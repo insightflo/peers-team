@@ -83,7 +83,7 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
 
     def _send_cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
     def _send_json(self, status: int, data: Any) -> None:
@@ -166,6 +166,17 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, data)
                 return
 
+            if path == "/api/projects":
+                include_archived = (
+                    self._qparam(query, "include_archived") or ""
+                ).lower() in ("1", "true", "yes")
+                with self.teamd.db_lock:
+                    data = db.list_projects(
+                        self.teamd.conn, include_archived=include_archived
+                    )
+                self._send_json(HTTPStatus.OK, {"projects": data})
+                return
+
             if path == "/api/milestones":
                 with self.teamd.db_lock:
                     data = db.list_milestones(
@@ -196,8 +207,18 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, {"tasks": data})
                 return
 
-            # GET /api/tasks/<id>/audit
+            # GET /api/projects/<project_id>
             parts = [unquote(p) for p in path.strip("/").split("/") if p]
+            if len(parts) == 3 and parts[0] == "api" and parts[1] == "projects":
+                project_id = parts[2]
+                with self.teamd.db_lock:
+                    proj = db.get_project(self.teamd.conn, project_id)
+                if proj is None:
+                    raise LookupError(f"Project not found: {project_id}")
+                self._send_json(HTTPStatus.OK, {"project": proj})
+                return
+
+            # GET /api/tasks/<id>/audit
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "audit":
                 task_id = parts[2]
                 with self.teamd.db_lock:
@@ -342,6 +363,15 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                     },
                 )
                 self._send_json(HTTPStatus.OK, updated)
+                return
+
+            if path == "/api/projects":
+                with self.teamd.db_lock:
+                    created = db.create_project(self.teamd.conn, body)
+                self.teamd.bus.publish(
+                    "project_created", {"project_id": created["project_id"]}
+                )
+                self._send_json(HTTPStatus.CREATED, {"project": created})
                 return
 
             if path == "/api/milestones":
@@ -633,6 +663,8 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": str(exc)})
         except LookupError as exc:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+        except db.ConflictError as exc:
+            self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
         except (ValueError, sqlite3.IntegrityError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except Exception as exc:  # pragma: no cover - defensive 500
@@ -645,6 +677,17 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json_body()
+
+            # PATCH /api/projects/<project_id>
+            if len(parts) == 3 and parts[0] == "api" and parts[1] == "projects":
+                project_id = parts[2]
+                with self.teamd.db_lock:
+                    updated = db.update_project(self.teamd.conn, project_id, body)
+                self.teamd.bus.publish(
+                    "project_updated", {"project_id": project_id}
+                )
+                self._send_json(HTTPStatus.OK, {"project": updated})
+                return
 
             # PATCH /api/milestones/<milestone_id>
             if len(parts) == 3 and parts[0] == "api" and parts[1] == "milestones":
@@ -667,6 +710,42 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                     )
                 self.teamd.bus.publish("task_updated", {"task_id": task_id})
                 self._send_json(HTTPStatus.OK, updated)
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
+        except LookupError as exc:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+        except db.ConflictError as exc:
+            self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+        except (ValueError, sqlite3.IntegrityError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except Exception as exc:  # pragma: no cover - defensive 500
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+        parts = [unquote(p) for p in path.strip("/").split("/") if p]
+
+        try:
+            # DELETE /api/projects/<project_id>?hard=1
+            if len(parts) == 3 and parts[0] == "api" and parts[1] == "projects":
+                project_id = parts[2]
+                hard = (self._qparam(query, "hard") or "").lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                )
+                with self.teamd.db_lock:
+                    result = db.archive_project(
+                        self.teamd.conn, project_id, hard=hard
+                    )
+                self.teamd.bus.publish(
+                    "project_deleted" if hard else "project_archived",
+                    {"project_id": project_id, "hard": hard},
+                )
+                self._send_json(HTTPStatus.OK, result)
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
