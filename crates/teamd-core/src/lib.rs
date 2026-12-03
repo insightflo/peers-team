@@ -1,4 +1,5 @@
 pub mod db;
+pub mod inflight;
 pub mod seed;
 
 #[cfg(test)]
