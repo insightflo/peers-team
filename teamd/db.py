@@ -1,0 +1,1637 @@
+"""SQLite schema, transactions, and live aggregation queries for teamd."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+CROCKFORD_BASE32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+ACTIVE_TASK_STATUSES = ("dispatched", "accepted", "running", "verifying")
+VALID_TASK_STATUSES = frozenset(
+    {
+        "queued",
+        "dispatched",
+        "accepted",
+        "running",
+        "verifying",
+        "verified",
+        "done",
+        "blocked",
+        "requeued",
+        "cancelled",
+        "human_closed",
+    }
+)
+CLOSED_TASK_STATUSES = frozenset({"done", "cancelled", "human_closed"})
+VALID_MILESTONE_STATUSES = frozenset({"planned", "active", "at_risk", "done", "cancelled"})
+VALID_PRIORITIES = frozenset({"P0", "P1", "P2"})
+VALID_THREAD_KINDS = frozenset({"risk", "agreement", "blocker", "decision"})
+VALID_THREAD_SEVERITIES = frozenset({"info", "warn", "critical"})
+VALID_THREAD_STATUSES = frozenset({"open", "needs_human", "resolved", "deferred"})
+VALID_BRANCH_MODES = frozenset({"two_tier", "direct"})
+
+SEVERITY_RANK = {"critical": 0, "warn": 1, "info": 2}
+PRIORITY_RANK = {"P0": 0, "P1": 1, "P2": 2}
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS projects (
+  project_id     TEXT PRIMARY KEY,
+  repo           TEXT NOT NULL UNIQUE,
+  default_branch TEXT NOT NULL DEFAULT 'main',
+  ci_ready       INTEGER NOT NULL DEFAULT 0,
+  drift_warn_n   INTEGER NOT NULL DEFAULT 20,
+  created_at     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS milestones (
+  milestone_id   TEXT PRIMARY KEY,
+  project_id     TEXT NOT NULL REFERENCES projects(project_id),
+  title          TEXT NOT NULL,
+  goal_criteria  TEXT NOT NULL,
+  due_at         INTEGER,
+  status         TEXT NOT NULL DEFAULT 'planned',
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+  host_id        TEXT PRIMARY KEY,
+  display_name   TEXT NOT NULL,
+  tailscale_ip   TEXT,
+  token_hash     TEXT NOT NULL,
+  status         TEXT NOT NULL DEFAULT 'active',
+  last_seen_at   INTEGER,
+  created_at     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS members (
+  peer_id        TEXT PRIMARY KEY,
+  host_id        TEXT NOT NULL REFERENCES devices(host_id),
+  agent_id       TEXT NOT NULL,
+  display_name   TEXT NOT NULL,
+  role           TEXT NOT NULL DEFAULT 'coder',
+  skills         TEXT NOT NULL DEFAULT '[]',
+  capacity       INTEGER NOT NULL DEFAULT 1,
+  active         INTEGER NOT NULL DEFAULT 1,
+  created_at     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS areas (
+  area_id         TEXT PRIMARY KEY,
+  project_id      TEXT NOT NULL REFERENCES projects(project_id),
+  name            TEXT NOT NULL,
+  scope_globs     TEXT NOT NULL,
+  branch          TEXT NOT NULL,
+  branch_mode     TEXT NOT NULL DEFAULT 'two_tier',
+  owner_host_id   TEXT REFERENCES devices(host_id),
+  base_commit     TEXT NOT NULL,
+  merge_order     TEXT NOT NULL DEFAULT '[]',
+  branch_state    TEXT NOT NULL DEFAULT 'provisioned',
+  head_sha        TEXT,
+  ahead_by        INTEGER NOT NULL DEFAULT 0,
+  behind_by       INTEGER NOT NULL DEFAULT 0,
+  open_pr_number  INTEGER,
+  ci_status       TEXT,
+  mergeable_state TEXT,
+  area_violation  INTEGER NOT NULL DEFAULT 0,
+  last_synced_at  INTEGER,
+  approved_by     TEXT,
+  approved_at     INTEGER,
+  created_at      INTEGER NOT NULL,
+  UNIQUE(project_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  task_id        TEXT PRIMARY KEY,
+  project_id     TEXT NOT NULL REFERENCES projects(project_id),
+  milestone_id   TEXT REFERENCES milestones(milestone_id),
+  area_id        TEXT NOT NULL REFERENCES areas(area_id),
+  parent_task_id TEXT REFERENCES tasks(task_id),
+  title          TEXT NOT NULL,
+  priority       TEXT NOT NULL DEFAULT 'P1',
+  due_at         INTEGER,
+  depends_on     TEXT NOT NULL DEFAULT '[]',
+  assignee_id    TEXT REFERENCES members(peer_id),
+  verifier_id    TEXT REFERENCES members(peer_id),
+  status         TEXT NOT NULL DEFAULT 'queued',
+  attempt        INTEGER NOT NULL DEFAULT 0,
+  broker_msg_id  INTEGER,
+  fork_id        TEXT,
+  target_head    TEXT,
+  branch         TEXT,
+  pr_number      INTEGER,
+  merge_sha      TEXT,
+  lease_until    INTEGER,
+  last_heartbeat INTEGER,
+  reworks        INTEGER NOT NULL DEFAULT 0,
+  close_reason   TEXT,
+  created_by     TEXT NOT NULL,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS evidence (
+  evidence_id       TEXT PRIMARY KEY,
+  idempotency_key   TEXT NOT NULL UNIQUE,
+  task_id           TEXT NOT NULL REFERENCES tasks(task_id),
+  fork_id           TEXT NOT NULL,
+  fork_status       TEXT NOT NULL,
+  target_head       TEXT NOT NULL,
+  decision          TEXT NOT NULL,
+  producer_model    TEXT,
+  merge_danger_door TEXT,
+  merge_danger_rad  TEXT,
+  reporter_host_id  TEXT NOT NULL REFERENCES devices(host_id),
+  reporter_peer_id  TEXT NOT NULL,
+  verdict_sha256    TEXT NOT NULL,
+  payload_path      TEXT NOT NULL,
+  valid             INTEGER NOT NULL,
+  reject_reason     TEXT,
+  reported_at       INTEGER NOT NULL,
+  received_at       INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS task_audit (
+  seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id   TEXT NOT NULL,
+  at        INTEGER NOT NULL,
+  actor     TEXT NOT NULL,
+  event     TEXT NOT NULL,
+  detail    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS threads (
+  thread_id      TEXT PRIMARY KEY,
+  project_id     TEXT NOT NULL REFERENCES projects(project_id),
+  area_id        TEXT REFERENCES areas(area_id),
+  related_areas  TEXT NOT NULL DEFAULT '[]',
+  milestone_id   TEXT REFERENCES milestones(milestone_id),
+  task_id        TEXT REFERENCES tasks(task_id),
+  kind           TEXT NOT NULL,
+  severity       TEXT NOT NULL DEFAULT 'warn',
+  status         TEXT NOT NULL DEFAULT 'open',
+  title          TEXT NOT NULL,
+  created_by     TEXT NOT NULL,
+  resolution     TEXT,
+  decided_by     TEXT,
+  decided_at     INTEGER,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS thread_comments (
+  comment_id     TEXT PRIMARY KEY,
+  thread_id      TEXT NOT NULL REFERENCES threads(thread_id),
+  author         TEXT NOT NULL,
+  body           TEXT NOT NULL,
+  mentions       TEXT NOT NULL DEFAULT '[]',
+  evidence_ref   TEXT,
+  created_at     INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_milestones_project ON milestones(project_id);
+CREATE INDEX IF NOT EXISTS idx_members_host ON members(host_id);
+CREATE INDEX IF NOT EXISTS idx_areas_project ON areas(project_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_milestone ON tasks(milestone_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_area ON tasks(area_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_assignee_status ON tasks(assignee_id, status);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE INDEX IF NOT EXISTS idx_task_audit_task ON task_audit(task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id);
+CREATE INDEX IF NOT EXISTS idx_threads_area ON threads(area_id);
+CREATE INDEX IF NOT EXISTS idx_threads_status ON threads(status);
+CREATE INDEX IF NOT EXISTS idx_thread_comments_thread ON thread_comments(thread_id, created_at);
+"""
+
+
+def now_ms() -> int:
+    """Return current UTC epoch timestamp in milliseconds."""
+    return int(time.time() * 1000)
+
+
+def _encode_base32(value: int, length: int) -> str:
+    chars = []
+    for _ in range(length):
+        chars.append(CROCKFORD_BASE32[value & 31])
+        value >>= 5
+    return "".join(reversed(chars))
+
+
+def new_id(prefix: str = "") -> str:
+    """Generate a ULID-like lexicographically sortable identifier."""
+    ts = now_ms() & ((1 << 48) - 1)
+    rand_bits = int.from_bytes(os.urandom(10), "big")
+    ulid = _encode_base32(ts, 10) + _encode_base32(rand_bits, 16)
+    return f"{prefix}{ulid}" if prefix else ulid
+
+
+def connect(db_path: str | Path) -> sqlite3.Connection:
+    """Open a SQLite connection configured for WAL mode and foreign keys."""
+    path_str = str(db_path)
+    if path_str != ":memory:":
+        Path(path_str).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(
+        path_str,
+        timeout=15.0,
+        isolation_level=None,
+        check_same_thread=False,
+    )
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute("PRAGMA busy_timeout=5000;")
+    return conn
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    """Create all 10 tables and indexes if they do not exist."""
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.executescript(SCHEMA_SQL)
+    conn.execute("PRAGMA foreign_keys=ON;")
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """Run a block inside a single atomic SQLite transaction."""
+    if conn.in_transaction:
+        sp = f"sp_{os.urandom(4).hex()}"
+        conn.execute(f"SAVEPOINT {sp}")
+        try:
+            yield conn
+            conn.execute(f"RELEASE SAVEPOINT {sp}")
+        except Exception:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {sp}")
+            conn.execute(f"RELEASE SAVEPOINT {sp}")
+            raise
+    else:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+
+def _parse_json(raw: Any, default: Any) -> Any:
+    if raw is None:
+        return default
+    if isinstance(raw, (list, dict)):
+        return raw
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def _normalize_glob(pattern: str) -> str:
+    p = pattern.strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    p = re.sub(r"/+", "/", p)
+    if len(p) > 1 and p.endswith("/"):
+        p = p.rstrip("/")
+    return p
+
+
+def _static_prefix(pattern: str) -> str:
+    """Return the path prefix before the first glob metacharacter."""
+    idx = len(pattern)
+    for ch in ("*", "?", "["):
+        pos = pattern.find(ch)
+        if pos != -1 and pos < idx:
+            idx = pos
+    prefix = pattern[:idx]
+    if idx < len(pattern):
+        # Trim to last slash boundary if metacharacter is inside a segment
+        if "/" in prefix:
+            prefix = prefix.rsplit("/", 1)[0]
+        else:
+            prefix = ""
+    return prefix.rstrip("/")
+
+
+def _is_dir_prefix(parent: str, child: str) -> bool:
+    if not parent:
+        return True
+    return child == parent or child.startswith(parent + "/")
+
+
+def globs_overlap(glob_a: str, glob_b: str) -> bool:
+    """Conservative static overlap check between two path glob patterns."""
+    a = _normalize_glob(glob_a)
+    b = _normalize_glob(glob_b)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+
+    # Root-level catch-all patterns overlap everything
+    if a in ("*", "**", "**/*") or b in ("*", "**", "**/*"):
+        return True
+
+    pa = _static_prefix(a)
+    pb = _static_prefix(b)
+
+    # Check if either pattern is a recursive/wildcard scope covering the other's prefix
+    a_has_wild = any(ch in a for ch in ("*", "?", "["))
+    b_has_wild = any(ch in b for ch in ("*", "?", "["))
+
+    if a_has_wild and _is_dir_prefix(pa, pb):
+        return True
+    if b_has_wild and _is_dir_prefix(pb, pa):
+        return True
+    return False
+
+
+def _default_project_id(conn: sqlite3.Connection) -> str | None:
+    row = conn.execute(
+        "SELECT project_id FROM projects ORDER BY created_at ASC LIMIT 1"
+    ).fetchone()
+    return row["project_id"] if row else None
+
+
+def _resolve_area_row(
+    conn: sqlite3.Connection, area_ref: str, project_id: str | None = None
+) -> sqlite3.Row | None:
+    row = conn.execute("SELECT * FROM areas WHERE area_id = ?", (area_ref,)).fetchone()
+    if row is not None:
+        return row
+    if project_id:
+        return conn.execute(
+            "SELECT * FROM areas WHERE project_id = ? AND name = ?",
+            (project_id, area_ref),
+        ).fetchone()
+    return conn.execute("SELECT * FROM areas WHERE name = ?", (area_ref,)).fetchone()
+
+
+def list_projects(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute("SELECT * FROM projects ORDER BY created_at ASC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def _enrich_task_row(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    d["depends_on"] = _parse_json(d.get("depends_on"), [])
+    return d
+
+
+def list_tasks(
+    conn: sqlite3.Connection,
+    project_id: str | None = None,
+    milestone_id: str | None = None,
+    status: str | None = None,
+    area_id: str | None = None,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if project_id:
+        clauses.append("t.project_id = ?")
+        params.append(project_id)
+    if milestone_id:
+        clauses.append("t.milestone_id = ?")
+        params.append(milestone_id)
+    if area_id:
+        clauses.append("t.area_id = ?")
+        params.append(area_id)
+    if status:
+        statuses = [s.strip() for s in status.split(",") if s.strip()]
+        if len(statuses) == 1:
+            clauses.append("t.status = ?")
+            params.append(statuses[0])
+        elif statuses:
+            placeholders = ",".join("?" for _ in statuses)
+            clauses.append(f"t.status IN ({placeholders})")
+            params.extend(statuses)
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = f"""
+        SELECT
+            t.*,
+            a.name AS area_name,
+            m.display_name AS assignee_name,
+            m.host_id AS assignee_host,
+            ms.title AS milestone_title,
+            (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+        {where_sql}
+        ORDER BY
+            CASE t.priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 ELSE 2 END ASC,
+            t.created_at DESC
+    """
+    rows = conn.execute(sql, params).fetchall()
+    return [_enrich_task_row(r) for r in rows]
+
+
+def get_task(conn: sqlite3.Connection, task_id: str) -> dict[str, Any] | None:
+    sql = """
+        SELECT
+            t.*,
+            a.name AS area_name,
+            m.display_name AS assignee_name,
+            m.host_id AS assignee_host,
+            ms.title AS milestone_title,
+            (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+        WHERE t.task_id = ?
+    """
+    row = conn.execute(sql, (task_id,)).fetchone()
+    return _enrich_task_row(row) if row else None
+
+
+def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
+    title = (data.get("title") or "").strip()
+    if not title:
+        raise ValueError("Task title is required.")
+
+    area_ref = (data.get("area_id") or "").strip()
+    if not area_ref:
+        raise ValueError("area_id is required.")
+
+    project_id = data.get("project_id")
+    area = _resolve_area_row(conn, area_ref, project_id=project_id)
+    if area is None:
+        raise ValueError(f"Unknown area: {area_ref}")
+    if area["approved_by"] is None:
+        raise ValueError(
+            f"Area '{area['name']}' is not approved yet (approved_by IS NULL)."
+        )
+
+    project_id = project_id or area["project_id"]
+    if project_id != area["project_id"]:
+        raise ValueError("area_id does not belong to the specified project_id.")
+
+    priority = data.get("priority") or "P1"
+    if priority not in VALID_PRIORITIES:
+        raise ValueError(f"Invalid priority: {priority}")
+
+    status = data.get("status") or "queued"
+    if status not in VALID_TASK_STATUSES:
+        raise ValueError(f"Invalid task status: {status}")
+
+    depends_on = data.get("depends_on") or []
+    if not isinstance(depends_on, list):
+        raise ValueError("depends_on must be a list of task IDs.")
+
+    task_id = data.get("task_id") or new_id("T-")
+    ts = now_ms()
+    created_by = data.get("created_by") or "human"
+    branch = data.get("branch")
+    if branch is None:
+        branch = area["branch"] if area["branch_mode"] == "direct" else f"task/{task_id}"
+
+    with transaction(conn):
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                task_id, project_id, milestone_id, area_id, parent_task_id,
+                title, priority, due_at, depends_on, assignee_id, verifier_id,
+                status, attempt, broker_msg_id, fork_id, target_head, branch,
+                pr_number, merge_sha, lease_until, last_heartbeat, reworks,
+                close_reason, created_by, created_at, updated_at
+            ) VALUES (
+                ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?,
+                ?, ?, ?, ?
+            )
+            """,
+            (
+                task_id,
+                project_id,
+                data.get("milestone_id"),
+                area["area_id"],
+                data.get("parent_task_id"),
+                title,
+                priority,
+                data.get("due_at"),
+                json.dumps(depends_on, ensure_ascii=False),
+                data.get("assignee_id"),
+                data.get("verifier_id"),
+                status,
+                int(data.get("attempt") or 0),
+                data.get("broker_msg_id"),
+                data.get("fork_id"),
+                data.get("target_head"),
+                branch,
+                data.get("pr_number"),
+                data.get("merge_sha"),
+                data.get("lease_until"),
+                data.get("last_heartbeat"),
+                int(data.get("reworks") or 0),
+                data.get("close_reason"),
+                created_by,
+                ts,
+                ts,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO task_audit (task_id, at, actor, event, detail)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                task_id,
+                ts,
+                created_by,
+                "created",
+                json.dumps(
+                    {
+                        "title": title,
+                        "area_id": area["area_id"],
+                        "milestone_id": data.get("milestone_id"),
+                        "priority": priority,
+                        "status": status,
+                    },
+                    ensure_ascii=False,
+                ),
+            ),
+        )
+
+    created = get_task(conn, task_id)
+    assert created is not None
+    return created
+
+
+def transition_task(
+    conn: sqlite3.Connection,
+    task_id: str,
+    new_status: str,
+    actor: str = "human",
+    close_reason: str | None = None,
+    assignee_id: str | None = None,
+    priority: str | None = None,
+) -> dict[str, Any]:
+    if new_status not in VALID_TASK_STATUSES:
+        raise ValueError(f"Invalid task status: {new_status}")
+    if priority is not None and priority not in VALID_PRIORITIES:
+        raise ValueError(f"Invalid priority: {priority}")
+
+    existing = conn.execute(
+        "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+    ).fetchone()
+    if existing is None:
+        raise LookupError(f"Task not found: {task_id}")
+
+    old_status = existing["status"]
+    ts = now_ms()
+    new_attempt = existing["attempt"] + (1 if new_status == "requeued" else 0)
+    effective_close_reason = (
+        close_reason
+        if new_status in ("cancelled", "human_closed")
+        else existing["close_reason"]
+    )
+    effective_assignee = (
+        assignee_id if assignee_id is not None else existing["assignee_id"]
+    )
+    effective_priority = priority if priority is not None else existing["priority"]
+    auto_thread_id: str | None = None
+
+    with transaction(conn):
+        conn.execute(
+            """
+            UPDATE tasks
+            SET status = ?,
+                attempt = ?,
+                close_reason = ?,
+                assignee_id = ?,
+                priority = ?,
+                updated_at = ?
+            WHERE task_id = ?
+            """,
+            (
+                new_status,
+                new_attempt,
+                effective_close_reason,
+                effective_assignee,
+                effective_priority,
+                ts,
+                task_id,
+            ),
+        )
+
+        audit_detail: dict[str, Any] = {
+            "from": old_status,
+            "to": new_status,
+        }
+        if close_reason is not None:
+            audit_detail["close_reason"] = close_reason
+        if assignee_id is not None and assignee_id != existing["assignee_id"]:
+            audit_detail["assignee_id"] = assignee_id
+        if priority is not None and priority != existing["priority"]:
+            audit_detail["priority"] = priority
+
+        conn.execute(
+            """
+            INSERT INTO task_audit (task_id, at, actor, event, detail)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                task_id,
+                ts,
+                actor,
+                "transition",
+                json.dumps(audit_detail, ensure_ascii=False),
+            ),
+        )
+
+        if new_status == "blocked":
+            open_blocker = conn.execute(
+                """
+                SELECT thread_id FROM threads
+                WHERE task_id = ?
+                  AND kind = 'blocker'
+                  AND status IN ('open', 'needs_human')
+                LIMIT 1
+                """,
+                (task_id,),
+            ).fetchone()
+            if open_blocker is None:
+                auto_thread_id = new_id("THR-")
+                conn.execute(
+                    """
+                    INSERT INTO threads (
+                        thread_id, project_id, area_id, related_areas, milestone_id,
+                        task_id, kind, severity, status, title, created_by,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'blocker', 'critical', 'needs_human', ?, ?, ?, ?)
+                    """,
+                    (
+                        auto_thread_id,
+                        existing["project_id"],
+                        existing["area_id"],
+                        json.dumps([existing["area_id"]], ensure_ascii=False),
+                        existing["milestone_id"],
+                        task_id,
+                        f"[blocked] {existing['title']}",
+                        "teamd",
+                        ts,
+                        ts,
+                    ),
+                )
+                reason_text = (
+                    close_reason
+                    or f"과제 {task_id}가 '{old_status}'에서 'blocked'로 전이되어 자동 개설되었습니다."
+                )
+                conn.execute(
+                    """
+                    INSERT INTO thread_comments (
+                        comment_id, thread_id, author, body, mentions, evidence_ref, created_at
+                    ) VALUES (?, ?, ?, ?, '[]', ?, ?)
+                    """,
+                    (
+                        new_id("CMT-"),
+                        auto_thread_id,
+                        actor,
+                        reason_text,
+                        f"task:{task_id}",
+                        ts,
+                    ),
+                )
+
+    updated = get_task(conn, task_id)
+    assert updated is not None
+    if auto_thread_id is not None:
+        updated["auto_thread_id"] = auto_thread_id
+    return updated
+
+
+def list_task_audit(conn: sqlite3.Connection, task_id: str) -> list[dict[str, Any]]:
+    exists = conn.execute(
+        "SELECT 1 FROM tasks WHERE task_id = ?", (task_id,)
+    ).fetchone()
+    if exists is None:
+        raise LookupError(f"Task not found: {task_id}")
+    rows = conn.execute(
+        "SELECT seq, task_id, at, actor, event, detail FROM task_audit WHERE task_id = ? ORDER BY seq ASC",
+        (task_id,),
+    ).fetchall()
+    result = []
+    for r in rows:
+        d = dict(r)
+        d["detail"] = _parse_json(d.get("detail"), d.get("detail"))
+        result.append(d)
+    return result
+
+
+def list_milestones(
+    conn: sqlite3.Connection, project_id: str | None = None
+) -> list[dict[str, Any]]:
+    params: list[Any] = []
+    where_sql = ""
+    if project_id:
+        where_sql = "WHERE project_id = ?"
+        params.append(project_id)
+
+    ms_rows = conn.execute(
+        f"SELECT * FROM milestones {where_sql} ORDER BY COALESCE(due_at, 9999999999999) ASC, created_at ASC",
+        params,
+    ).fetchall()
+
+    # Load tasks relevant to these projects/milestones
+    task_where = "WHERE t.project_id = ?" if project_id else ""
+    task_rows = conn.execute(
+        f"""
+        SELECT t.*, a.name AS area_name
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        {task_where}
+        """,
+        params,
+    ).fetchall()
+
+    # Map dependents across the project(s)
+    dependents_map: dict[str, list[str]] = {}
+    for tr in task_rows:
+        if tr["status"] in CLOSED_TASK_STATUSES:
+            continue
+        deps = _parse_json(tr["depends_on"], [])
+        for dep_id in deps:
+            dependents_map.setdefault(dep_id, []).append(tr["task_id"])
+
+    tasks_by_ms: dict[str, list[sqlite3.Row]] = {}
+    for tr in task_rows:
+        if tr["milestone_id"]:
+            tasks_by_ms.setdefault(tr["milestone_id"], []).append(tr)
+
+    results: list[dict[str, Any]] = []
+    for ms in ms_rows:
+        m = dict(ms)
+        m_tasks = tasks_by_ms.get(ms["milestone_id"], [])
+        total_count = len(m_tasks)
+        done_count = sum(1 for t in m_tasks if t["status"] == "done")
+        blocked_count = sum(1 for t in m_tasks if t["status"] == "blocked")
+        running_count = sum(1 for t in m_tasks if t["status"] in ACTIVE_TASK_STATUSES)
+        queued_count = sum(1 for t in m_tasks if t["status"] in ("queued", "requeued"))
+        verified_count = sum(1 for t in m_tasks if t["status"] == "verified")
+        pct = round((done_count / total_count) * 100) if total_count > 0 else 0
+
+        # Area breakdown
+        area_stats: dict[str, dict[str, Any]] = {}
+        for t in m_tasks:
+            aname = t["area_name"] or t["area_id"]
+            entry = area_stats.setdefault(
+                aname,
+                {
+                    "area_id": t["area_id"],
+                    "area_name": aname,
+                    "done": 0,
+                    "total": 0,
+                    "blocked": 0,
+                },
+            )
+            entry["total"] += 1
+            if t["status"] == "done":
+                entry["done"] += 1
+            if t["status"] == "blocked":
+                entry["blocked"] += 1
+
+        # Bottlenecks: blocked tasks or active P0 tasks
+        bottlenecks: list[dict[str, Any]] = []
+        for t in m_tasks:
+            if t["status"] == "blocked" or (
+                t["priority"] == "P0" and t["status"] not in CLOSED_TASK_STATUSES
+            ):
+                bottlenecks.append(
+                    {
+                        "task_id": t["task_id"],
+                        "title": t["title"],
+                        "priority": t["priority"],
+                        "status": t["status"],
+                        "area_id": t["area_id"],
+                        "area_name": t["area_name"] or t["area_id"],
+                        "waiting_task_ids": dependents_map.get(t["task_id"], []),
+                    }
+                )
+
+        m.update(
+            {
+                "done_count": done_count,
+                "total_count": total_count,
+                "blocked_count": blocked_count,
+                "running_count": running_count,
+                "queued_count": queued_count,
+                "verified_count": verified_count,
+                "pct": pct,
+                "area_progress": list(area_stats.values()),
+                "bottlenecks": bottlenecks,
+            }
+        )
+        results.append(m)
+    return results
+
+
+def create_milestone(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
+    title = (data.get("title") or "").strip()
+    if not title:
+        raise ValueError("Milestone title is required.")
+
+    project_id = data.get("project_id") or _default_project_id(conn)
+    if not project_id:
+        raise ValueError("project_id is required.")
+
+    proj = conn.execute(
+        "SELECT 1 FROM projects WHERE project_id = ?", (project_id,)
+    ).fetchone()
+    if proj is None:
+        raise ValueError(f"Unknown project_id: {project_id}")
+
+    status = data.get("status") or "planned"
+    if status not in VALID_MILESTONE_STATUSES:
+        raise ValueError(f"Invalid milestone status: {status}")
+
+    milestone_id = data.get("milestone_id") or new_id("M-")
+    goal_criteria = (data.get("goal_criteria") or "").strip()
+    due_at = data.get("due_at")
+    ts = now_ms()
+
+    with transaction(conn):
+        conn.execute(
+            """
+            INSERT INTO milestones (
+                milestone_id, project_id, title, goal_criteria, due_at,
+                status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (milestone_id, project_id, title, goal_criteria, due_at, status, ts, ts),
+        )
+
+    for m in list_milestones(conn, project_id=project_id):
+        if m["milestone_id"] == milestone_id:
+            return m
+    raise RuntimeError("Failed to retrieve created milestone.")
+
+
+def list_areas(
+    conn: sqlite3.Connection, project_id: str | None = None
+) -> list[dict[str, Any]]:
+    params: list[Any] = []
+    where_sql = ""
+    if project_id:
+        where_sql = "WHERE project_id = ?"
+        params.append(project_id)
+
+    rows = conn.execute(
+        f"SELECT * FROM areas {where_sql} ORDER BY created_at ASC", params
+    ).fetchall()
+
+    id_to_name = {r["area_id"]: r["name"] for r in rows}
+
+    task_where = "WHERE t.project_id = ?" if project_id else ""
+    task_rows = conn.execute(
+        f"""
+        SELECT t.task_id, t.area_id, t.title, t.branch, t.status, t.priority,
+               t.pr_number, t.assignee_id, m.display_name AS assignee_name
+        FROM tasks t
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        {task_where}
+        ORDER BY t.created_at DESC
+        """,
+        params,
+    ).fetchall()
+
+    sub_by_area: dict[str, list[dict[str, Any]]] = {}
+    counts_by_area: dict[str, dict[str, int]] = {}
+    for tr in task_rows:
+        aid = tr["area_id"]
+        c = counts_by_area.setdefault(aid, {"total": 0, "done": 0, "active": 0, "blocked": 0})
+        c["total"] += 1
+        if tr["status"] == "done":
+            c["done"] += 1
+        if tr["status"] in ACTIVE_TASK_STATUSES:
+            c["active"] += 1
+        if tr["status"] == "blocked":
+            c["blocked"] += 1
+
+        branch = tr["branch"] or ""
+        if branch.startswith("task/") or tr["status"] not in CLOSED_TASK_STATUSES:
+            sub_by_area.setdefault(aid, []).append(
+                {
+                    "task_id": tr["task_id"],
+                    "title": tr["title"],
+                    "branch": branch,
+                    "status": tr["status"],
+                    "priority": tr["priority"],
+                    "pr_number": tr["pr_number"],
+                    "assignee_id": tr["assignee_id"],
+                    "assignee_name": tr["assignee_name"],
+                }
+            )
+
+    result: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        d["scope_globs"] = _parse_json(d.get("scope_globs"), [])
+        merge_order = _parse_json(d.get("merge_order"), [])
+        d["merge_order"] = merge_order
+        d["merge_order_names"] = [id_to_name.get(ref, ref) for ref in merge_order]
+        d["sub_branches"] = sub_by_area.get(r["area_id"], [])
+        d["task_counts"] = counts_by_area.get(
+            r["area_id"], {"total": 0, "done": 0, "active": 0, "blocked": 0}
+        )
+        result.append(d)
+    return result
+
+
+def create_area(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
+    name = (data.get("name") or "").strip()
+    if not name:
+        raise ValueError("Area name is required.")
+
+    project_id = data.get("project_id") or _default_project_id(conn)
+    if not project_id:
+        raise ValueError("project_id is required.")
+
+    proj = conn.execute(
+        "SELECT 1 FROM projects WHERE project_id = ?", (project_id,)
+    ).fetchone()
+    if proj is None:
+        raise ValueError(f"Unknown project_id: {project_id}")
+
+    raw_globs = data.get("scope_globs")
+    if isinstance(raw_globs, str):
+        scope_globs = [g.strip() for g in raw_globs.split(",") if g.strip()]
+    elif isinstance(raw_globs, list):
+        scope_globs = [str(g).strip() for g in raw_globs if str(g).strip()]
+    else:
+        scope_globs = []
+    if not scope_globs:
+        raise ValueError("scope_globs must contain at least one glob pattern.")
+
+    branch_mode = data.get("branch_mode") or "two_tier"
+    if branch_mode not in VALID_BRANCH_MODES:
+        raise ValueError(f"Invalid branch_mode: {branch_mode}")
+
+    # Static glob overlap check against existing areas in the same project
+    existing_areas = conn.execute(
+        "SELECT area_id, name, scope_globs FROM areas WHERE project_id = ?",
+        (project_id,),
+    ).fetchall()
+    for ex in existing_areas:
+        if ex["name"] == name:
+            raise ValueError(f"Area '{name}' already exists in project '{project_id}'.")
+        ex_globs = _parse_json(ex["scope_globs"], [])
+        for ng in scope_globs:
+            norm_ng = _normalize_glob(ng)
+            if norm_ng in ("*", "**", "**/*"):
+                raise ValueError(f"Overly broad scope glob rejected: {ng}")
+            for eg in ex_globs:
+                if globs_overlap(ng, eg):
+                    raise ValueError(
+                        f"Scope glob overlap: '{ng}' overlaps with area '{ex['name']}' ('{eg}')."
+                    )
+
+    area_id = data.get("area_id") or new_id("AREA-")
+    branch = data.get("branch") or f"area/{name}"
+    base_commit = data.get("base_commit") or "9c1e4a2"
+    merge_order = data.get("merge_order") or []
+    if not isinstance(merge_order, list):
+        raise ValueError("merge_order must be a list.")
+
+    ts = now_ms()
+    with transaction(conn):
+        conn.execute(
+            """
+            INSERT INTO areas (
+                area_id, project_id, name, scope_globs, branch, branch_mode,
+                owner_host_id, base_commit, merge_order, branch_state,
+                head_sha, ahead_by, behind_by, open_pr_number, ci_status,
+                mergeable_state, area_violation, last_synced_at,
+                approved_by, approved_at, created_at
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, 'provisioned',
+                ?, 0, 0, NULL, NULL,
+                NULL, 0, NULL,
+                NULL, NULL, ?
+            )
+            """,
+            (
+                area_id,
+                project_id,
+                name,
+                json.dumps(scope_globs, ensure_ascii=False),
+                branch,
+                branch_mode,
+                data.get("owner_host_id"),
+                base_commit,
+                json.dumps(merge_order, ensure_ascii=False),
+                data.get("head_sha") or base_commit,
+                ts,
+            ),
+        )
+
+    for a in list_areas(conn, project_id=project_id):
+        if a["area_id"] == area_id:
+            return a
+    raise RuntimeError("Failed to retrieve created area.")
+
+
+def approve_area(
+    conn: sqlite3.Connection, area_id: str, approved_by: str = "human"
+) -> dict[str, Any]:
+    row = _resolve_area_row(conn, area_id)
+    if row is None:
+        raise LookupError(f"Area not found: {area_id}")
+    approver = (approved_by or "human").strip() or "human"
+    ts = now_ms()
+    with transaction(conn):
+        conn.execute(
+            "UPDATE areas SET approved_by = ?, approved_at = ? WHERE area_id = ?",
+            (approver, ts, row["area_id"]),
+        )
+    for a in list_areas(conn, project_id=row["project_id"]):
+        if a["area_id"] == row["area_id"]:
+            return a
+    raise RuntimeError("Failed to retrieve approved area.")
+
+
+def list_threads(
+    conn: sqlite3.Connection,
+    project_id: str | None = None,
+    area_id: str | None = None,
+    kind: str | None = None,
+    status: str | None = None,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if project_id:
+        clauses.append("th.project_id = ?")
+        params.append(project_id)
+    if kind:
+        clauses.append("th.kind = ?")
+        params.append(kind)
+    if status:
+        clauses.append("th.status = ?")
+        params.append(status)
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"""
+        SELECT
+            th.*,
+            a.name AS area_name,
+            (SELECT COUNT(*) FROM thread_comments tc WHERE tc.thread_id = th.thread_id) AS comment_count
+        FROM threads th
+        LEFT JOIN areas a ON a.area_id = th.area_id
+        {where_sql}
+        ORDER BY th.updated_at DESC, th.created_at DESC
+        """,
+        params,
+    ).fetchall()
+
+    area_rows = conn.execute("SELECT area_id, name FROM areas").fetchall()
+    id_to_name = {r["area_id"]: r["name"] for r in area_rows}
+
+    result: list[dict[str, Any]] = []
+    for r in rows:
+        d = dict(r)
+        related = _parse_json(d.get("related_areas"), [])
+        d["related_areas"] = related
+        d["related_area_names"] = [id_to_name.get(aid, aid) for aid in related]
+
+        if area_id:
+            if area_id in ("common", "null", "none"):
+                if d["area_id"] is not None:
+                    continue
+            else:
+                if (
+                    d["area_id"] != area_id
+                    and d["area_name"] != area_id
+                    and area_id not in related
+                    and area_id not in d["related_area_names"]
+                ):
+                    continue
+        result.append(d)
+    return result
+
+
+def get_thread_detail(conn: sqlite3.Connection, thread_id: str) -> dict[str, Any]:
+    rows = conn.execute(
+        """
+        SELECT
+            th.*,
+            a.name AS area_name,
+            (SELECT COUNT(*) FROM thread_comments tc WHERE tc.thread_id = th.thread_id) AS comment_count
+        FROM threads th
+        LEFT JOIN areas a ON a.area_id = th.area_id
+        WHERE th.thread_id = ?
+        """,
+        (thread_id,),
+    ).fetchall()
+    if not rows:
+        raise LookupError(f"Thread not found: {thread_id}")
+
+    area_rows = conn.execute("SELECT area_id, name FROM areas").fetchall()
+    id_to_name = {r["area_id"]: r["name"] for r in area_rows}
+
+    thread = dict(rows[0])
+    related = _parse_json(thread.get("related_areas"), [])
+    thread["related_areas"] = related
+    thread["related_area_names"] = [id_to_name.get(aid, aid) for aid in related]
+
+    c_rows = conn.execute(
+        "SELECT * FROM thread_comments WHERE thread_id = ? ORDER BY created_at ASC",
+        (thread_id,),
+    ).fetchall()
+    comments = []
+    for cr in c_rows:
+        cd = dict(cr)
+        cd["mentions"] = _parse_json(cd.get("mentions"), [])
+        comments.append(cd)
+
+    return {"thread": thread, "comments": comments}
+
+
+def create_thread(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
+    title = (data.get("title") or "").strip()
+    if not title:
+        raise ValueError("Thread title is required.")
+
+    project_id = data.get("project_id") or _default_project_id(conn)
+    if not project_id:
+        raise ValueError("project_id is required.")
+
+    kind = data.get("kind") or "agreement"
+    if kind not in VALID_THREAD_KINDS:
+        raise ValueError(f"Invalid thread kind: {kind}")
+
+    severity = data.get("severity") or "warn"
+    if severity not in VALID_THREAD_SEVERITIES:
+        raise ValueError(f"Invalid thread severity: {severity}")
+
+    status = data.get("status") or "open"
+    if status not in VALID_THREAD_STATUSES:
+        raise ValueError(f"Invalid thread status: {status}")
+
+    area_id = data.get("area_id")
+    if area_id:
+        arow = _resolve_area_row(conn, area_id, project_id=project_id)
+        if arow is None:
+            raise ValueError(f"Unknown area_id: {area_id}")
+        area_id = arow["area_id"]
+
+    related_areas = data.get("related_areas") or ([] if not area_id else [area_id])
+    if not isinstance(related_areas, list):
+        raise ValueError("related_areas must be a list.")
+
+    thread_id = data.get("thread_id") or new_id("THR-")
+    created_by = data.get("created_by") or "human"
+    ts = now_ms()
+    initial_body = (data.get("body") or "").strip()
+
+    with transaction(conn):
+        conn.execute(
+            """
+            INSERT INTO threads (
+                thread_id, project_id, area_id, related_areas, milestone_id,
+                task_id, kind, severity, status, title, created_by,
+                resolution, decided_by, decided_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                thread_id,
+                project_id,
+                area_id,
+                json.dumps(related_areas, ensure_ascii=False),
+                data.get("milestone_id"),
+                data.get("task_id"),
+                kind,
+                severity,
+                status,
+                title,
+                created_by,
+                data.get("resolution"),
+                data.get("decided_by"),
+                data.get("decided_at"),
+                ts,
+                ts,
+            ),
+        )
+        if initial_body:
+            conn.execute(
+                """
+                INSERT INTO thread_comments (
+                    comment_id, thread_id, author, body, mentions, evidence_ref, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    new_id("CMT-"),
+                    thread_id,
+                    created_by,
+                    initial_body,
+                    json.dumps(data.get("mentions") or [], ensure_ascii=False),
+                    data.get("evidence_ref"),
+                    ts,
+                ),
+            )
+
+    return get_thread_detail(conn, thread_id)["thread"]
+
+
+def add_thread_comment(
+    conn: sqlite3.Connection,
+    thread_id: str,
+    author: str,
+    body: str,
+    mentions: list[str] | None = None,
+    evidence_ref: str | None = None,
+) -> dict[str, Any]:
+    body_clean = (body or "").strip()
+    if not body_clean:
+        raise ValueError("Comment body is required.")
+    exists = conn.execute(
+        "SELECT 1 FROM threads WHERE thread_id = ?", (thread_id,)
+    ).fetchone()
+    if exists is None:
+        raise LookupError(f"Thread not found: {thread_id}")
+
+    comment_id = new_id("CMT-")
+    mentions_list = mentions if isinstance(mentions, list) else []
+    author_clean = (author or "human").strip() or "human"
+    ts = now_ms()
+
+    with transaction(conn):
+        conn.execute(
+            """
+            INSERT INTO thread_comments (
+                comment_id, thread_id, author, body, mentions, evidence_ref, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                comment_id,
+                thread_id,
+                author_clean,
+                body_clean,
+                json.dumps(mentions_list, ensure_ascii=False),
+                evidence_ref,
+                ts,
+            ),
+        )
+        conn.execute(
+            "UPDATE threads SET updated_at = ? WHERE thread_id = ?",
+            (ts, thread_id),
+        )
+
+    return {
+        "comment_id": comment_id,
+        "thread_id": thread_id,
+        "author": author_clean,
+        "body": body_clean,
+        "mentions": mentions_list,
+        "evidence_ref": evidence_ref,
+        "created_at": ts,
+    }
+
+
+def resolve_thread(
+    conn: sqlite3.Connection,
+    thread_id: str,
+    resolution: str,
+    decided_by: str = "human",
+    create_followup_task: bool = False,
+    followup_title: str | None = None,
+    followup_area_id: str | None = None,
+) -> dict[str, Any]:
+    res_clean = (resolution or "").strip()
+    if not res_clean:
+        raise ValueError("Resolution summary is required.")
+
+    row = conn.execute(
+        "SELECT * FROM threads WHERE thread_id = ?", (thread_id,)
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"Thread not found: {thread_id}")
+
+    decider = (decided_by or "human").strip() or "human"
+    ts = now_ms()
+    followup_task: dict[str, Any] | None = None
+
+    with transaction(conn):
+        conn.execute(
+            """
+            UPDATE threads
+            SET status = 'resolved',
+                resolution = ?,
+                decided_by = ?,
+                decided_at = ?,
+                updated_at = ?
+            WHERE thread_id = ?
+            """,
+            (res_clean, decider, ts, ts, thread_id),
+        )
+
+        if create_followup_task:
+            target_area_id = followup_area_id or row["area_id"]
+            if not target_area_id:
+                approved = conn.execute(
+                    "SELECT area_id FROM areas WHERE project_id = ? AND approved_by IS NOT NULL ORDER BY created_at ASC LIMIT 1",
+                    (row["project_id"],),
+                ).fetchone()
+                if approved is None:
+                    raise ValueError("No approved area available for follow-up task.")
+                target_area_id = approved["area_id"]
+            followup_task = create_task(
+                conn,
+                {
+                    "project_id": row["project_id"],
+                    "milestone_id": row["milestone_id"],
+                    "area_id": target_area_id,
+                    "title": (followup_title or "").strip() or f"[후속] {row['title']}",
+                    "priority": "P1",
+                    "status": "queued",
+                    "created_by": decider,
+                },
+            )
+
+    detail = get_thread_detail(conn, thread_id)
+    return {
+        "thread": detail["thread"],
+        "followup_task": followup_task,
+    }
+
+
+def list_inbox(
+    conn: sqlite3.Connection, project_id: str | None = None
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    params: list[Any] = [project_id] if project_id else []
+    proj_filter_a = "AND a.project_id = ?" if project_id else ""
+    proj_filter_th = "AND th.project_id = ?" if project_id else ""
+    proj_filter_t = "AND t.project_id = ?" if project_id else ""
+
+    # 1. area_approval
+    area_rows = conn.execute(
+        f"""
+        SELECT a.*
+        FROM areas a
+        WHERE a.approved_by IS NULL {proj_filter_a}
+        """,
+        params,
+    ).fetchall()
+    for a in area_rows:
+        globs = _parse_json(a["scope_globs"], [])
+        items.append(
+            {
+                "id": f"inbox-area-{a['area_id']}",
+                "kind": "area_approval",
+                "severity": "warn",
+                "title": f"영역 승인 대기: {a['name']} ({a['branch']})",
+                "subtitle": f"scope: {', '.join(globs)} · mode: {a['branch_mode']}",
+                "ref_id": a["area_id"],
+                "area_id": a["area_id"],
+                "area_name": a["name"],
+                "created_at": a["created_at"],
+                "meta": {
+                    "branch": a["branch"],
+                    "branch_mode": a["branch_mode"],
+                    "scope_globs": globs,
+                },
+            }
+        )
+
+    # 2. thread (needs_human)
+    th_rows = conn.execute(
+        f"""
+        SELECT th.*, a.name AS area_name,
+               (SELECT COUNT(*) FROM thread_comments tc WHERE tc.thread_id = th.thread_id) AS comment_count
+        FROM threads th
+        LEFT JOIN areas a ON a.area_id = th.area_id
+        WHERE th.status = 'needs_human' {proj_filter_th}
+        """,
+        params,
+    ).fetchall()
+    for th in th_rows:
+        items.append(
+            {
+                "id": f"inbox-thread-{th['thread_id']}",
+                "kind": "thread",
+                "severity": th["severity"] or "warn",
+                "title": th["title"],
+                "subtitle": f"{th['kind']} · 코멘트 {th['comment_count']}건 · 작성: {th['created_by']}",
+                "ref_id": th["thread_id"],
+                "area_id": th["area_id"],
+                "area_name": th["area_name"] or "공용",
+                "created_at": th["updated_at"] or th["created_at"],
+                "meta": {
+                    "thread_kind": th["kind"],
+                    "task_id": th["task_id"],
+                    "milestone_id": th["milestone_id"],
+                    "comment_count": th["comment_count"],
+                },
+            }
+        )
+
+    # 3. blocked_task
+    blk_rows = conn.execute(
+        f"""
+        SELECT t.*, a.name AS area_name, m.display_name AS assignee_name
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        WHERE t.status = 'blocked' {proj_filter_t}
+        """,
+        params,
+    ).fetchall()
+    for t in blk_rows:
+        sev = "critical" if t["priority"] == "P0" else "warn"
+        items.append(
+            {
+                "id": f"inbox-blocked-{t['task_id']}",
+                "kind": "blocked_task",
+                "severity": sev,
+                "title": f"[{t['priority']}] 막힘: {t['title']}",
+                "subtitle": f"담당: {t['assignee_name'] or '미배정'} · attempt {t['attempt']} · reworks {t['reworks']}",
+                "ref_id": t["task_id"],
+                "area_id": t["area_id"],
+                "area_name": t["area_name"] or t["area_id"],
+                "created_at": t["updated_at"] or t["created_at"],
+                "meta": {
+                    "priority": t["priority"],
+                    "attempt": t["attempt"],
+                    "reworks": t["reworks"],
+                    "pr_number": t["pr_number"],
+                },
+            }
+        )
+
+    # 4. merge_pr (verified tasks awaiting merge)
+    ver_rows = conn.execute(
+        f"""
+        SELECT t.*, a.name AS area_name, m.display_name AS assignee_name
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        WHERE t.status = 'verified' {proj_filter_t}
+        """,
+        params,
+    ).fetchall()
+    cutoff_24h = now_ms() - 24 * 3600 * 1000
+    for t in ver_rows:
+        sla_breached = (t["updated_at"] or t["created_at"]) < cutoff_24h
+        pr_label = f"PR #{t['pr_number']}" if t["pr_number"] else (t["branch"] or "브랜치")
+        items.append(
+            {
+                "id": f"inbox-merge-{t['task_id']}",
+                "kind": "merge_pr",
+                "severity": "warn" if sla_breached else "info",
+                "title": f"머지 승인 대기: {t['title']} ({pr_label})",
+                "subtitle": f"영역: {t['area_name'] or t['area_id']} · 담당: {t['assignee_name'] or '미배정'}",
+                "ref_id": t["task_id"],
+                "area_id": t["area_id"],
+                "area_name": t["area_name"] or t["area_id"],
+                "created_at": t["updated_at"] or t["created_at"],
+                "meta": {
+                    "pr_number": t["pr_number"],
+                    "branch": t["branch"],
+                    "sla_breached": sla_breached,
+                },
+            }
+        )
+
+    items.sort(
+        key=lambda x: (
+            SEVERITY_RANK.get(x["severity"], 9),
+            -(x["created_at"] or 0),
+        )
+    )
+    return items
+
+
+def list_devices(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    dev_rows = conn.execute(
+        "SELECT host_id, display_name, tailscale_ip, status, last_seen_at, created_at FROM devices ORDER BY created_at ASC"
+    ).fetchall()
+
+    placeholders = ",".join("?" for _ in ACTIVE_TASK_STATUSES)
+    mem_rows = conn.execute(
+        f"""
+        SELECT
+            m.peer_id,
+            m.host_id,
+            m.agent_id,
+            m.display_name,
+            m.role,
+            m.skills,
+            m.capacity,
+            m.active,
+            m.created_at,
+            (
+                SELECT COUNT(*)
+                FROM tasks t
+                WHERE t.assignee_id = m.peer_id
+                  AND t.status IN ({placeholders})
+            ) AS active_tasks
+        FROM members m
+        ORDER BY m.created_at ASC
+        """,
+        ACTIVE_TASK_STATUSES,
+    ).fetchall()
+
+    members_by_host: dict[str, list[dict[str, Any]]] = {}
+    for mr in mem_rows:
+        md = dict(mr)
+        md["skills"] = _parse_json(md.get("skills"), [])
+        md["active_tasks"] = int(md["active_tasks"])
+        members_by_host.setdefault(mr["host_id"], []).append(md)
+
+    devices: list[dict[str, Any]] = []
+    for dr in dev_rows:
+        dd = dict(dr)
+        dd["members"] = members_by_host.get(dr["host_id"], [])
+        devices.append(dd)
+    return devices
+
+
+def get_overview(
+    conn: sqlite3.Connection,
+    project_id: str | None = None,
+    milestone_id: str | None = None,
+) -> dict[str, Any]:
+    projects = list_projects(conn)
+    milestones = list_milestones(conn, project_id=project_id)
+    tasks = list_tasks(conn, project_id=project_id, milestone_id=milestone_id)
+    areas = list_areas(conn, project_id=project_id)
+    inbox = list_inbox(conn, project_id=project_id)
+    devices = list_devices(conn)
+
+    total_tasks = len(tasks)
+    done_tasks = sum(1 for t in tasks if t["status"] == "done")
+    blocked_tasks = sum(1 for t in tasks if t["status"] == "blocked")
+    active_tasks = sum(1 for t in tasks if t["status"] in ACTIVE_TASK_STATUSES)
+    verified_tasks = sum(1 for t in tasks if t["status"] == "verified")
+    pct = round((done_tasks / total_tasks) * 100) if total_tasks > 0 else 0
+
+    status_counts: dict[str, int] = {}
+    for t in tasks:
+        st = t["status"]
+        status_counts[st] = status_counts.get(st, 0) + 1
+
+    at_risk_milestones = sum(1 for m in milestones if m["status"] == "at_risk")
+    drift_areas = sum(
+        1 for a in areas if a["branch_state"] == "drift_warn" or a["area_violation"]
+    )
+    unapproved_areas = sum(1 for a in areas if a["approved_by"] is None)
+
+    inbox_counts = {
+        "total": len(inbox),
+        "area_approval": sum(1 for i in inbox if i["kind"] == "area_approval"),
+        "thread": sum(1 for i in inbox if i["kind"] == "thread"),
+        "blocked_task": sum(1 for i in inbox if i["kind"] == "blocked_task"),
+        "merge_pr": sum(1 for i in inbox if i["kind"] == "merge_pr"),
+    }
+
+    online_devices = sum(1 for d in devices if d["status"] == "active")
+
+    kpi = {
+        "total_tasks": total_tasks,
+        "done_tasks": done_tasks,
+        "pct": pct,
+        "at_risk_milestones": at_risk_milestones,
+        "inbox_count": len(inbox),
+        "drift_areas": drift_areas,
+        "blocked_tasks": blocked_tasks,
+        "active_tasks": active_tasks,
+        "verified_tasks": verified_tasks,
+        "unapproved_areas": unapproved_areas,
+        "online_devices": online_devices,
+        "total_devices": len(devices),
+    }
+
+    return {
+        "filters": {"project_id": project_id, "milestone_id": milestone_id},
+        "kpi": kpi,
+        "inbox_counts": inbox_counts,
+        "task_counts_by_status": status_counts,
+        "projects": projects,
+        "milestones": [
+            {
+                "milestone_id": m["milestone_id"],
+                "project_id": m["project_id"],
+                "title": m["title"],
+                "status": m["status"],
+                "due_at": m["due_at"],
+                "pct": m["pct"],
+                "done_count": m["done_count"],
+                "total_count": m["total_count"],
+            }
+            for m in milestones
+        ],
+    }
