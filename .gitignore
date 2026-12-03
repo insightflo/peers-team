@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 .worktrees/
 .herdr/
+target/
 *.db
 *.db-wal
 *.db-shm
