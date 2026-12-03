@@ -336,10 +336,51 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/milestones":
+                notify_agents = bool(body.get("notify_agents", False))
                 with self.teamd.db_lock:
                     created = db.create_milestone(self.teamd.conn, body)
-                self.teamd.bus.publish("milestone_created", {"milestone_id": created["milestone_id"]})
+                    if notify_agents:
+                        broadcast_info = broker_mod.broadcast_milestone_to_broker(
+                            self.teamd.conn,
+                            created["milestone_id"],
+                            client=self.teamd.broker_client,
+                        )
+                        created["last_broadcast_at"] = broadcast_info["last_broadcast_at"]
+                        created["notified_count"] = broadcast_info["notified_count"]
+                        created["broadcast"] = broadcast_info
+                self.teamd.bus.publish(
+                    "milestone_created",
+                    {
+                        "milestone_id": created["milestone_id"],
+                        "notified_count": created.get("notified_count", 0),
+                    },
+                )
                 self._send_json(HTTPStatus.CREATED, created)
+                return
+
+            # POST /api/milestones/<id>/broadcast
+            if (
+                len(parts) == 4
+                and parts[0] == "api"
+                and parts[1] == "milestones"
+                and parts[3] == "broadcast"
+            ):
+                milestone_id = parts[2]
+                with self.teamd.db_lock:
+                    result = broker_mod.broadcast_milestone_to_broker(
+                        self.teamd.conn,
+                        milestone_id,
+                        client=self.teamd.broker_client,
+                    )
+                self.teamd.bus.publish(
+                    "milestone_broadcast",
+                    {
+                        "milestone_id": milestone_id,
+                        "notified_count": result["notified_count"],
+                        "mode": result["mode"],
+                    },
+                )
+                self._send_json(HTTPStatus.OK, result)
                 return
 
             if path == "/api/tasks":

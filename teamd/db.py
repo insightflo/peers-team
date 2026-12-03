@@ -52,14 +52,16 @@ CREATE TABLE IF NOT EXISTS projects (
 );
 
 CREATE TABLE IF NOT EXISTS milestones (
-  milestone_id   TEXT PRIMARY KEY,
-  project_id     TEXT NOT NULL REFERENCES projects(project_id),
-  title          TEXT NOT NULL,
-  goal_criteria  TEXT NOT NULL,
-  due_at         INTEGER,
-  status         TEXT NOT NULL DEFAULT 'planned',
-  created_at     INTEGER NOT NULL,
-  updated_at     INTEGER NOT NULL
+  milestone_id      TEXT PRIMARY KEY,
+  project_id        TEXT NOT NULL REFERENCES projects(project_id),
+  title             TEXT NOT NULL,
+  goal_criteria     TEXT NOT NULL,
+  due_at            INTEGER,
+  status            TEXT NOT NULL DEFAULT 'planned',
+  last_broadcast_at INTEGER,
+  notified_count    INTEGER NOT NULL DEFAULT 0,
+  created_at        INTEGER NOT NULL,
+  updated_at        INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS devices (
@@ -257,6 +259,16 @@ def init_db(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
     conn.executescript(SCHEMA_SQL)
+    ms_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(milestones)").fetchall()
+    }
+    if "last_broadcast_at" not in ms_cols:
+        conn.execute("ALTER TABLE milestones ADD COLUMN last_broadcast_at INTEGER")
+    if "notified_count" not in ms_cols:
+        conn.execute(
+            "ALTER TABLE milestones ADD COLUMN notified_count INTEGER NOT NULL DEFAULT 0"
+        )
     conn.execute("PRAGMA foreign_keys=ON;")
 
 
@@ -825,6 +837,8 @@ def list_milestones(
 
         m.update(
             {
+                "last_broadcast_at": m.get("last_broadcast_at"),
+                "notified_count": int(m.get("notified_count") or 0),
                 "done_count": done_count,
                 "total_count": total_count,
                 "blocked_count": blocked_count,
@@ -879,6 +893,40 @@ def create_milestone(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str
         if m["milestone_id"] == milestone_id:
             return m
     raise RuntimeError("Failed to retrieve created milestone.")
+
+
+def record_milestone_broadcast(
+    conn: sqlite3.Connection,
+    milestone_id: str,
+    notified_count: int,
+    now: int | None = None,
+) -> dict[str, Any]:
+    existing = conn.execute(
+        "SELECT project_id FROM milestones WHERE milestone_id = ?",
+        (milestone_id,),
+    ).fetchone()
+    if existing is None:
+        raise LookupError(f"Milestone not found: {milestone_id}")
+
+    ts = now if now is not None else now_ms()
+    count = max(0, int(notified_count))
+
+    with transaction(conn):
+        conn.execute(
+            """
+            UPDATE milestones
+            SET last_broadcast_at = ?,
+                notified_count = ?,
+                updated_at = ?
+            WHERE milestone_id = ?
+            """,
+            (ts, count, ts, milestone_id),
+        )
+
+    for m in list_milestones(conn, project_id=existing["project_id"]):
+        if m["milestone_id"] == milestone_id:
+            return m
+    raise RuntimeError("Failed to retrieve updated milestone.")
 
 
 def list_areas(
@@ -1065,6 +1113,36 @@ def approve_area(
     raise RuntimeError("Failed to retrieve approved area.")
 
 
+def _attach_thread_impact(
+    d: dict[str, Any], id_to_name: dict[str, str]
+) -> dict[str, Any]:
+    related = _parse_json(d.get("related_areas"), [])
+    d["related_areas"] = related
+    related_area_names = [id_to_name.get(aid, aid) for aid in related]
+    d["related_area_names"] = related_area_names
+
+    if related_area_names:
+        impact_areas = list(related_area_names)
+    elif d.get("area_name"):
+        impact_areas = [d["area_name"]]
+    else:
+        impact_areas = []
+
+    task_milestone_id = d.pop("_task_milestone_id", None)
+    effective_milestone_id = d.get("milestone_id") or task_milestone_id
+
+    d["impact"] = {
+        "milestone_id": effective_milestone_id,
+        "milestone_title": d.get("milestone_title"),
+        "areas": impact_areas,
+        "task_id": d.get("task_id"),
+        "task_title": d.get("task_title"),
+        "task_status": d.get("task_status"),
+        "pr_number": d.get("task_pr_number"),
+    }
+    return d
+
+
 def list_threads(
     conn: sqlite3.Connection,
     project_id: str | None = None,
@@ -1090,9 +1168,16 @@ def list_threads(
         SELECT
             th.*,
             a.name AS area_name,
+            ms.title AS milestone_title,
+            t.title AS task_title,
+            t.status AS task_status,
+            t.pr_number AS task_pr_number,
+            t.milestone_id AS _task_milestone_id,
             (SELECT COUNT(*) FROM thread_comments tc WHERE tc.thread_id = th.thread_id) AS comment_count
         FROM threads th
         LEFT JOIN areas a ON a.area_id = th.area_id
+        LEFT JOIN tasks t ON t.task_id = th.task_id
+        LEFT JOIN milestones ms ON ms.milestone_id = COALESCE(th.milestone_id, t.milestone_id)
         {where_sql}
         ORDER BY th.updated_at DESC, th.created_at DESC
         """,
@@ -1104,10 +1189,8 @@ def list_threads(
 
     result: list[dict[str, Any]] = []
     for r in rows:
-        d = dict(r)
-        related = _parse_json(d.get("related_areas"), [])
-        d["related_areas"] = related
-        d["related_area_names"] = [id_to_name.get(aid, aid) for aid in related]
+        d = _attach_thread_impact(dict(r), id_to_name)
+        related = d["related_areas"]
 
         if area_id:
             if area_id in ("common", "null", "none"):
@@ -1131,9 +1214,16 @@ def get_thread_detail(conn: sqlite3.Connection, thread_id: str) -> dict[str, Any
         SELECT
             th.*,
             a.name AS area_name,
+            ms.title AS milestone_title,
+            t.title AS task_title,
+            t.status AS task_status,
+            t.pr_number AS task_pr_number,
+            t.milestone_id AS _task_milestone_id,
             (SELECT COUNT(*) FROM thread_comments tc WHERE tc.thread_id = th.thread_id) AS comment_count
         FROM threads th
         LEFT JOIN areas a ON a.area_id = th.area_id
+        LEFT JOIN tasks t ON t.task_id = th.task_id
+        LEFT JOIN milestones ms ON ms.milestone_id = COALESCE(th.milestone_id, t.milestone_id)
         WHERE th.thread_id = ?
         """,
         (thread_id,),
@@ -1144,10 +1234,7 @@ def get_thread_detail(conn: sqlite3.Connection, thread_id: str) -> dict[str, Any
     area_rows = conn.execute("SELECT area_id, name FROM areas").fetchall()
     id_to_name = {r["area_id"]: r["name"] for r in area_rows}
 
-    thread = dict(rows[0])
-    related = _parse_json(thread.get("related_areas"), [])
-    thread["related_areas"] = related
-    thread["related_area_names"] = [id_to_name.get(aid, aid) for aid in related]
+    thread = _attach_thread_impact(dict(rows[0]), id_to_name)
 
     c_rows = conn.execute(
         "SELECT * FROM thread_comments WHERE thread_id = ? ORDER BY created_at ASC",
@@ -1379,6 +1466,9 @@ def list_inbox(
     proj_filter_th = "AND th.project_id = ?" if project_id else ""
     proj_filter_t = "AND t.project_id = ?" if project_id else ""
 
+    area_name_rows = conn.execute("SELECT area_id, name FROM areas").fetchall()
+    id_to_name = {r["area_id"]: r["name"] for r in area_name_rows}
+
     # 1. area_approval
     area_rows = conn.execute(
         f"""
@@ -1405,6 +1495,12 @@ def list_inbox(
                     "branch": a["branch"],
                     "branch_mode": a["branch_mode"],
                     "scope_globs": globs,
+                    "milestone_id": None,
+                    "milestone_title": None,
+                    "affected_areas": [a["name"]],
+                    "task_id": None,
+                    "task_title": None,
+                    "pr_number": None,
                 },
             }
         )
@@ -1412,15 +1508,30 @@ def list_inbox(
     # 2. thread (needs_human)
     th_rows = conn.execute(
         f"""
-        SELECT th.*, a.name AS area_name,
+        SELECT th.*,
+               a.name AS area_name,
+               ms.title AS milestone_title,
+               t.title AS task_title,
+               t.pr_number AS task_pr_number,
+               t.milestone_id AS task_milestone_id,
                (SELECT COUNT(*) FROM thread_comments tc WHERE tc.thread_id = th.thread_id) AS comment_count
         FROM threads th
         LEFT JOIN areas a ON a.area_id = th.area_id
+        LEFT JOIN tasks t ON t.task_id = th.task_id
+        LEFT JOIN milestones ms ON ms.milestone_id = COALESCE(th.milestone_id, t.milestone_id)
         WHERE th.status = 'needs_human' {proj_filter_th}
         """,
         params,
     ).fetchall()
     for th in th_rows:
+        related = _parse_json(th["related_areas"], [])
+        related_names = [id_to_name.get(aid, aid) for aid in related]
+        if related_names:
+            affected_areas = related_names
+        elif th["area_name"]:
+            affected_areas = [th["area_name"]]
+        else:
+            affected_areas = []
         items.append(
             {
                 "id": f"inbox-thread-{th['thread_id']}",
@@ -1434,8 +1545,12 @@ def list_inbox(
                 "created_at": th["updated_at"] or th["created_at"],
                 "meta": {
                     "thread_kind": th["kind"],
+                    "milestone_id": th["milestone_id"] or th["task_milestone_id"],
+                    "milestone_title": th["milestone_title"],
+                    "affected_areas": affected_areas,
                     "task_id": th["task_id"],
-                    "milestone_id": th["milestone_id"],
+                    "task_title": th["task_title"],
+                    "pr_number": th["task_pr_number"],
                     "comment_count": th["comment_count"],
                 },
             }
@@ -1444,16 +1559,21 @@ def list_inbox(
     # 3. blocked_task
     blk_rows = conn.execute(
         f"""
-        SELECT t.*, a.name AS area_name, m.display_name AS assignee_name
+        SELECT t.*,
+               a.name AS area_name,
+               m.display_name AS assignee_name,
+               ms.title AS milestone_title
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         WHERE t.status = 'blocked' {proj_filter_t}
         """,
         params,
     ).fetchall()
     for t in blk_rows:
         sev = "critical" if t["priority"] == "P0" else "warn"
+        area_label = t["area_name"] or t["area_id"]
         items.append(
             {
                 "id": f"inbox-blocked-{t['task_id']}",
@@ -1463,12 +1583,17 @@ def list_inbox(
                 "subtitle": f"담당: {t['assignee_name'] or '미배정'} · attempt {t['attempt']} · reworks {t['reworks']}",
                 "ref_id": t["task_id"],
                 "area_id": t["area_id"],
-                "area_name": t["area_name"] or t["area_id"],
+                "area_name": area_label,
                 "created_at": t["updated_at"] or t["created_at"],
                 "meta": {
                     "priority": t["priority"],
                     "attempt": t["attempt"],
                     "reworks": t["reworks"],
+                    "milestone_id": t["milestone_id"],
+                    "milestone_title": t["milestone_title"],
+                    "affected_areas": [area_label] if area_label else [],
+                    "task_id": t["task_id"],
+                    "task_title": t["title"],
                     "pr_number": t["pr_number"],
                 },
             }
@@ -1477,10 +1602,14 @@ def list_inbox(
     # 4. merge_pr (verified tasks awaiting merge)
     ver_rows = conn.execute(
         f"""
-        SELECT t.*, a.name AS area_name, m.display_name AS assignee_name
+        SELECT t.*,
+               a.name AS area_name,
+               m.display_name AS assignee_name,
+               ms.title AS milestone_title
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         WHERE t.status = 'verified' {proj_filter_t}
         """,
         params,
@@ -1489,18 +1618,24 @@ def list_inbox(
     for t in ver_rows:
         sla_breached = (t["updated_at"] or t["created_at"]) < cutoff_24h
         pr_label = f"PR #{t['pr_number']}" if t["pr_number"] else (t["branch"] or "브랜치")
+        area_label = t["area_name"] or t["area_id"]
         items.append(
             {
                 "id": f"inbox-merge-{t['task_id']}",
                 "kind": "merge_pr",
                 "severity": "warn" if sla_breached else "info",
                 "title": f"머지 승인 대기: {t['title']} ({pr_label})",
-                "subtitle": f"영역: {t['area_name'] or t['area_id']} · 담당: {t['assignee_name'] or '미배정'}",
+                "subtitle": f"영역: {area_label} · 담당: {t['assignee_name'] or '미배정'}",
                 "ref_id": t["task_id"],
                 "area_id": t["area_id"],
-                "area_name": t["area_name"] or t["area_id"],
+                "area_name": area_label,
                 "created_at": t["updated_at"] or t["created_at"],
                 "meta": {
+                    "milestone_id": t["milestone_id"],
+                    "milestone_title": t["milestone_title"],
+                    "affected_areas": [area_label] if area_label else [],
+                    "task_id": t["task_id"],
+                    "task_title": t["title"],
                     "pr_number": t["pr_number"],
                     "branch": t["branch"],
                     "sla_breached": sla_breached,
