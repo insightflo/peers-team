@@ -56,10 +56,10 @@
 
 ---
 
-## P3 (Sprint 3) — 원격 `reporter` · 선행 ① CI 적용 · 실전 E2E 실증 (진행 중)
+## P3 (Sprint 3) — 원격 `reporter` · 선행 ① CI 적용 · 실전 E2E 실증 (완료 ✅)
 - [x] **P3-01** `reporter/reporter.py`: 로컬 `dgate` forks/verdict 읽기(`mode=ro`) + `~/.peers-team/outbox/` 원자적 저장(`write→fsync→rename`) + 지수 백오프(2s→60s) Tailscale 전송 + E2E 연동 테스트 통과
-- [ ] **P3-02** 대상 저장소에 `docs/ci-blueprint.md` 선행 ① CI(`ci-full` + `teamd-area-check`) + `main` Ruleset 적용 (대표 대상 저장소 승인 필요)
-- [ ] **P3-03** 실제 다중 장치(A1·맥)에서 과제 1건 생성 → 배정 → 실행 → 증거 수신(`verified`) → 머지(`done`) 실환경 E2E 완주
+- [x] **P3-02** `insightflo/peers-team`에 선행 ① CI(`.github/workflows/ci.yml` `ci-full` + `.github/workflows/area-check.yml` `teamd-area-check` + `.peers-team/areas.json`) + `ci-full` 라벨 + `main` Ruleset(`#28656842`) 실 적용 및 GitHub Actions GREEN 통과
+- [x] **P3-03** 실제 3-OS 다중 장치(macOS ARM64 · A1 Oracle Linux 9 aarch64 · Windows x64)에서 네이티브 Rust `peers-reporter` 빌드·하트비트·A1 장애 outbox(`1→0`) 복구·Windows `one-way` 자동 위험 스레드·증거 수신(`verified`) 실환경 E2E 완주
 
 ---
 
@@ -73,8 +73,8 @@
 
 ---
 
-## UI v4 (Purpose-Driven Visualization) — 7탭 비목록 기본 뷰 + 보조 표 토글 (`web/team.html`)
+## UI v4 (Purpose-Driven Visualization) — 7탭 비목록 기본 뷰 + 보조 표 토글 (`web/team.html`) (완료 ✅)
 
 - [x] **UI-01** 멀티 프로젝트 포트폴리오 매트릭스 (`0` 포트폴리오) + 전역 프로젝트 스위처 + 연속 L자 하단 상태 바(`[전체 | 레일 | 본문만]`) + 고정 우측 인스펙터(`인스펙터 | 피드`)
-- [x] **UI-02** 목적 중심 7탭 시각화 레이아웃: ① WBS/간트(`wbs`), ② 할일 보드 스윔레인/칸반/표(`tasks`), ③ 영역 소유권·Git 브랜치 그래프(`areas`), ④ Inflight PR 레일·6단계 `Path to production`(`inflight`), ⑤ 결정·논의(`threads`), ⑥ 모노라인 허브↔장치↔에이전트 SVG 토폴로지(`devices`)
-- [ ] **UI-03** v4 시각 폴리싱 및 최종 반응형/토글 일관성 점검 (`docs/design-handoff.md` v3 계약 기준)
+- [x] **UI-02** 목적 중심 7탭 시각화 레이아웃: ① WBS/간트↔캘린더(`wbs`), ② 할일 보드 칸반↔영역×장치 스윔레인(`tasks`), ③ 영역 소유권·Git 브랜치 그래프·Baalda 3열 권한 보드(`areas`), ④ Inflight PR 레일·6단계 `Path to production`(`inflight`), ⑤ Tucano×Teams/Slack×monday 회의실·4-레인·2×2 사분면(`threads`), ⑥ `peers-bridge` 전달률·아크·버블 모노라인 SVG 토폴로지(`devices`)
+- [x] **UI-03** v4.2 픽셀 폴리싱 및 독립 실행 Rust 바이너리(`target/release/teamd`) 내장 기준 Headless Chrome 12화면 전수 검수(`console_errors: 0`, `page_errors: 0`, 가로 넘침 `0`) 완료
