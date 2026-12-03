@@ -1,0 +1,1482 @@
+//! Inflight PR and deployment timeline engine for `teamd-core`.
+//!
+//! Matches the Python reference implementation (`teamd/inflight.py`) in
+//! section classification, stack grouping, `need_you` rules, actual+forecast
+//! rail segments, 6-step `path_to_production`, and summary KPIs.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap};
+
+use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, OptionalExtension};
+use serde_json::{json, Map, Value};
+
+use crate::db::{now_ms as db_now_ms, DbError};
+
+pub const MIN_MS: i64 = 60 * 1000;
+pub const SHIPPING_WINDOW_MS: i64 = 30 * MIN_MS;
+
+pub const INFLIGHT_SECTIONS: &[(&str, &str)] = &[
+    ("shipping", "Shipping"),
+    ("merge_queue", "Merge Queue"),
+    ("ready_review", "Ready for Review"),
+    ("verifying", "Verifying"),
+    ("failing", "Failing"),
+    ("agent_working", "Agent Working"),
+    ("shipped", "Shipped"),
+];
+
+const STEP_DEFS: &[(&str, &str)] = &[
+    ("agent_exec", "Agent Work"),
+    ("pr_checks", "PR Checks"),
+    ("verifier_pass", "Verifier Pass"),
+    ("human_review", "Human Review"),
+    ("merge_train", "Merge Train"),
+    ("live_deploy", "Live Deploy"),
+];
+
+const TIME_BUCKETS: &[&str] = &["agent_work", "verifying", "ready_wait", "failing", "shipping"];
+
+fn kind_to_bucket(kind: &str) -> Option<&'static str> {
+    match kind {
+        "agent_work" => Some("agent_work"),
+        "checks" | "verifying" => Some("verifying"),
+        "ready_wait" | "merge_queue" => Some("ready_wait"),
+        "failed" => Some("failing"),
+        "deploying" => Some("shipping"),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TaskRow {
+    task_id: String,
+    project_id: String,
+    area_id: String,
+    title: String,
+    assignee_id: Option<String>,
+    status: String,
+    attempt: i64,
+    branch: Option<String>,
+    pr_number: Option<i64>,
+    merge_sha: Option<String>,
+    last_heartbeat: Option<i64>,
+    reworks: i64,
+    created_at: i64,
+    updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct AreaRow {
+    area_id: String,
+    name: String,
+    branch: Option<String>,
+    merge_order: Vec<String>,
+    branch_state: Option<String>,
+    ci_status: Option<String>,
+    mergeable_state: Option<String>,
+    area_violation: i64,
+    last_synced_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+struct MemberRow {
+    peer_id: String,
+    display_name: String,
+    host_id: String,
+    active: i64,
+}
+
+#[derive(Debug, Clone)]
+struct AuditRow {
+    seq: i64,
+    task_id: String,
+    at: i64,
+    actor: String,
+    event: String,
+    detail: Value,
+}
+
+#[derive(Debug, Clone)]
+struct StackInfo {
+    group_id: Option<String>,
+    position: usize,
+    total: usize,
+    blocked_by_areas: Vec<String>,
+}
+
+impl StackInfo {
+    fn to_value(&self) -> Value {
+        json!({
+            "group_id": self.group_id,
+            "position": self.position,
+            "total": self.total,
+            "blocked_by_areas": self.blocked_by_areas,
+        })
+    }
+}
+
+fn parse_json_or(raw: Option<&str>, default: Value) -> Value {
+    let Some(s) = raw else {
+        return default;
+    };
+    serde_json::from_str::<Value>(s).unwrap_or(default)
+}
+
+fn parse_string_vec(raw: Option<&str>) -> Vec<String> {
+    let val = parse_json_or(raw, Value::Array(Vec::new()));
+    match val {
+        Value::Array(items) => items
+            .into_iter()
+            .filter_map(|v| match v {
+                Value::String(s) => Some(s),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn table_exists(conn: &Connection, table_name: &str) -> Result<bool, DbError> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table_name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+fn load_areas(conn: &Connection, project_id: Option<&str>) -> Result<HashMap<String, AreaRow>, DbError> {
+    let mut sql = String::from(
+        "SELECT area_id, name, branch, merge_order, branch_state, ci_status, mergeable_state, area_violation, last_synced_at FROM areas",
+    );
+    let mut params: Vec<SqlValue> = Vec::new();
+    if let Some(pid) = project_id {
+        sql.push_str(" WHERE project_id = ?1");
+        params.push(SqlValue::Text(pid.to_string()));
+    }
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(params), |row| {
+        let merge_order_raw: Option<String> = row.get(3)?;
+        let area_violation: Option<i64> = row.get(7)?;
+        Ok(AreaRow {
+            area_id: row.get(0)?,
+            name: row.get(1)?,
+            branch: row.get(2)?,
+            merge_order: parse_string_vec(merge_order_raw.as_deref()),
+            branch_state: row.get(4)?,
+            ci_status: row.get(5)?,
+            mergeable_state: row.get(6)?,
+            area_violation: area_violation.unwrap_or(0),
+            last_synced_at: row.get(8)?,
+        })
+    })?;
+
+    let mut areas = HashMap::new();
+    for row in rows {
+        let area = row?;
+        areas.insert(area.area_id.clone(), area);
+    }
+    Ok(areas)
+}
+
+fn load_members(conn: &Connection) -> Result<HashMap<String, MemberRow>, DbError> {
+    let mut stmt = conn.prepare("SELECT peer_id, display_name, host_id, active FROM members")?;
+    let rows = stmt.query_map([], |row| {
+        Ok(MemberRow {
+            peer_id: row.get(0)?,
+            display_name: row.get(1)?,
+            host_id: row.get(2)?,
+            active: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+        })
+    })?;
+
+    let mut members = HashMap::new();
+    for row in rows {
+        let m = row?;
+        members.insert(m.peer_id.clone(), m);
+    }
+    Ok(members)
+}
+
+fn load_latest_evidence(
+    conn: &Connection,
+    task_ids: &[String],
+) -> Result<HashMap<String, Option<String>>, DbError> {
+    if task_ids.is_empty() || !table_exists(conn, "evidence")? {
+        return Ok(HashMap::new());
+    }
+    let placeholders = vec!["?"; task_ids.len()].join(",");
+    let sql = format!(
+        "SELECT task_id, merge_danger_door FROM evidence \
+         WHERE task_id IN ({placeholders}) AND valid = 1 \
+         ORDER BY reported_at DESC, received_at DESC"
+    );
+    let params: Vec<SqlValue> = task_ids.iter().map(|id| SqlValue::Text(id.clone())).collect();
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(params), |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?;
+
+    let mut latest = HashMap::new();
+    for row in rows {
+        let (tid, door) = row?;
+        latest.entry(tid).or_insert(door);
+    }
+    Ok(latest)
+}
+
+fn load_audits(
+    conn: &Connection,
+    task_ids: &[String],
+) -> Result<HashMap<String, Vec<AuditRow>>, DbError> {
+    if task_ids.is_empty() || !table_exists(conn, "task_audit")? {
+        return Ok(HashMap::new());
+    }
+    let placeholders = vec!["?"; task_ids.len()].join(",");
+    let sql = format!(
+        "SELECT seq, task_id, at, actor, event, detail FROM task_audit \
+         WHERE task_id IN ({placeholders}) ORDER BY at ASC, seq ASC"
+    );
+    let params: Vec<SqlValue> = task_ids.iter().map(|id| SqlValue::Text(id.clone())).collect();
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params_from_iter(params), |row| {
+        let detail_raw: Option<String> = row.get(5)?;
+        Ok(AuditRow {
+            seq: row.get(0)?,
+            task_id: row.get(1)?,
+            at: row.get(2)?,
+            actor: row.get(3)?,
+            event: row.get(4)?,
+            detail: parse_json_or(detail_raw.as_deref(), json!({})),
+        })
+    })?;
+
+    let mut grouped: HashMap<String, Vec<AuditRow>> =
+        task_ids.iter().map(|id| (id.clone(), Vec::new())).collect();
+    for row in rows {
+        let entry = row?;
+        grouped.entry(entry.task_id.clone()).or_default().push(entry);
+    }
+    Ok(grouped)
+}
+
+fn compute_stack_map(areas: &HashMap<String, AreaRow>) -> HashMap<String, StackInfo> {
+    let mut dependents: HashMap<&str, Vec<&str>> =
+        areas.keys().map(|aid| (aid.as_str(), Vec::new())).collect();
+    for (aid, area) in areas {
+        for dep in &area.merge_order {
+            if let Some(list) = dependents.get_mut(dep.as_str()) {
+                list.push(aid.as_str());
+            }
+        }
+    }
+
+    let root_for = |aid: &str| -> Option<String> {
+        let order = &areas[aid].merge_order;
+        if let Some(first) = order.first() {
+            return Some(first.clone());
+        }
+        if dependents.get(aid).is_some_and(|d| !d.is_empty()) {
+            return Some(aid.to_string());
+        }
+        None
+    };
+
+    let mut group_totals: HashMap<String, usize> = HashMap::new();
+    for (aid, area) in areas {
+        if let Some(root) = root_for(aid) {
+            let pos = area.merge_order.len() + 1;
+            let entry = group_totals.entry(root).or_insert(1);
+            if pos > *entry {
+                *entry = pos;
+            }
+        }
+    }
+
+    let mut stack_map = HashMap::new();
+    for (aid, area) in areas {
+        let root = root_for(aid);
+        let position = if root.is_some() {
+            area.merge_order.len() + 1
+        } else {
+            1
+        };
+        let total = root
+            .as_ref()
+            .and_then(|r| group_totals.get(r).copied())
+            .unwrap_or(1);
+        let blocked_by = area
+            .merge_order
+            .iter()
+            .filter(|dep| {
+                areas
+                    .get(dep.as_str())
+                    .is_some_and(|a| a.branch_state.as_deref() != Some("merged"))
+            })
+            .cloned()
+            .collect();
+
+        stack_map.insert(
+            aid.clone(),
+            StackInfo {
+                group_id: root,
+                position,
+                total,
+                blocked_by_areas: blocked_by,
+            },
+        );
+    }
+    stack_map
+}
+
+fn find_done_at(task: &TaskRow, audits: &[AuditRow]) -> i64 {
+    for entry in audits.iter().rev() {
+        let ev = entry.event.as_str();
+        let to_state = entry.detail.get("to").and_then(Value::as_str);
+        if ev == "transition" && to_state == Some("done") {
+            return entry.at;
+        }
+        if ev == "merged" || ev == "done" {
+            return entry.at;
+        }
+    }
+    if task.updated_at != 0 {
+        task.updated_at
+    } else {
+        task.created_at
+    }
+}
+
+fn classify_section(
+    task: &TaskRow,
+    area: &AreaRow,
+    merge_danger_door: Option<&str>,
+    done_at: i64,
+    now_ms: i64,
+) -> &'static str {
+    let status = task.status.as_str();
+    let has_merge_sha = task.merge_sha.as_deref().is_some_and(|s| !s.is_empty());
+    let ci_status = area.ci_status.as_deref();
+    let mergeable_state = area.mergeable_state.as_deref();
+    let area_violation = area.area_violation;
+
+    if status == "done" {
+        if has_merge_sha && (now_ms - done_at) <= SHIPPING_WINDOW_MS {
+            return "shipping";
+        }
+        return "shipped";
+    }
+
+    if status == "blocked"
+        || area_violation == 1
+        || ci_status == Some("failing")
+        || mergeable_state == Some("dirty")
+    {
+        return "failing";
+    }
+
+    if status == "verified" {
+        if merge_danger_door == Some("one-way") {
+            return "ready_review";
+        }
+        if ci_status == Some("passing") && mergeable_state == Some("clean") && area_violation == 0 {
+            return "merge_queue";
+        }
+        return "ready_review";
+    }
+
+    if status == "verifying" {
+        return "verifying";
+    }
+
+    "agent_working"
+}
+
+fn compute_need_you(
+    section: &str,
+    area_violation: i64,
+    merge_danger_door: Option<&str>,
+) -> (bool, Option<&'static str>) {
+    if area_violation == 1 {
+        return (true, Some("영역 위반(shared 분리)"));
+    }
+    if section == "failing" {
+        return (true, Some("CI/검증 실패 — 수정 담당자 없음"));
+    }
+    if section == "ready_review" {
+        if merge_danger_door == Some("one-way") {
+            return (true, Some("one-way 리스크 확인"));
+        }
+        return (true, Some("머지 승인 대기"));
+    }
+    (false, None)
+}
+
+fn make_segment(
+    kind: &str,
+    label: &str,
+    start_ms: i64,
+    end_ms: i64,
+    seg_status: &str,
+    forecast: bool,
+) -> Value {
+    let e = end_ms.max(start_ms);
+    json!({
+        "kind": kind,
+        "label": label,
+        "start_ms": start_ms,
+        "end_ms": e,
+        "duration_ms": e - start_ms,
+        "status": seg_status,
+        "forecast": forecast,
+    })
+}
+
+fn build_rail_and_activity(
+    task: &TaskRow,
+    section: &str,
+    audits: &[AuditRow],
+    done_at: i64,
+    now_ms: i64,
+) -> (Vec<Value>, Value, Option<i64>) {
+    let created_at = if task.created_at != 0 {
+        task.created_at
+    } else {
+        now_ms
+    };
+    let mut segments: Vec<Value> = Vec::new();
+
+    let mut work_start: Option<i64> = None;
+    let mut verify_start: Option<i64> = None;
+    let mut verified_at: Option<i64> = None;
+    let mut failed_at: Option<i64> = None;
+
+    for entry in audits {
+        let at = entry.at.min(now_ms);
+        let ev = entry.event.as_str();
+        let to_state = entry.detail.get("to").and_then(Value::as_str);
+        if ev == "transition" {
+            if matches!(to_state, Some("running" | "accepted" | "dispatched"))
+                && work_start.is_none()
+            {
+                work_start = Some(at);
+            } else if to_state == Some("verifying") {
+                verify_start = Some(at);
+            } else if to_state == Some("verified") {
+                verified_at = Some(at);
+            } else if to_state == Some("blocked") {
+                failed_at = Some(at);
+            }
+        } else if ev == "evidence_verified" && verified_at.is_none() {
+            verified_at = Some(at);
+        } else if matches!(ev, "rework_requested" | "area_violation_detected")
+            && failed_at.is_none()
+        {
+            failed_at = Some(at);
+        }
+    }
+
+    let work_start = work_start.unwrap_or_else(|| created_at.min(now_ms));
+
+    // Actual elapsed segments (forecast=false)
+    let mut cursor = work_start;
+    if let Some(vs) = verify_start.filter(|&v| v >= cursor) {
+        segments.push(make_segment("agent_work", "Agent Work", cursor, vs, "done", false));
+        cursor = vs;
+    } else if let Some(va) = verified_at.filter(|&v| v >= cursor) {
+        segments.push(make_segment("agent_work", "Agent Work", cursor, va, "done", false));
+        cursor = va;
+    } else if let Some(fa) = failed_at.filter(|&v| v >= cursor) {
+        segments.push(make_segment("agent_work", "Agent Work", cursor, fa, "done", false));
+        cursor = fa;
+    } else if section == "agent_working" {
+        segments.push(make_segment("agent_work", "Agent Work", cursor, now_ms, "active", false));
+        cursor = now_ms;
+    } else if matches!(section, "shipping" | "shipped") {
+        let end_work = done_at.min(now_ms);
+        segments.push(make_segment("agent_work", "Agent Work", cursor, end_work, "done", false));
+        cursor = end_work;
+    }
+
+    if verify_start.is_some() {
+        if let Some(va) = verified_at.filter(|&v| v >= cursor) {
+            segments.push(make_segment("verifying", "Verifying", cursor, va, "done", false));
+            cursor = va;
+        } else if let Some(fa) = failed_at.filter(|&v| v >= cursor) {
+            segments.push(make_segment("verifying", "Verifying", cursor, fa, "failed", false));
+            cursor = fa;
+        } else if section == "verifying" {
+            segments.push(make_segment("verifying", "Verifying", cursor, now_ms, "active", false));
+            cursor = now_ms;
+        }
+    }
+
+    if verified_at.is_some() {
+        if matches!(section, "shipping" | "shipped") {
+            let end_wait = done_at.min(now_ms);
+            if end_wait > cursor {
+                segments.push(make_segment("ready_wait", "Ready Wait", cursor, end_wait, "done", false));
+                cursor = end_wait;
+            }
+        } else if section == "merge_queue" {
+            segments.push(make_segment("merge_queue", "Merge Queue", cursor, now_ms, "active", false));
+            cursor = now_ms;
+        } else if section == "ready_review" {
+            segments.push(make_segment("ready_wait", "Ready Wait", cursor, now_ms, "active", false));
+            cursor = now_ms;
+        }
+    }
+
+    if section == "failing" {
+        let fail_start = failed_at.filter(|&f| f >= cursor).unwrap_or(cursor);
+        if fail_start > cursor {
+            segments.push(make_segment("agent_work", "Agent Work", cursor, fail_start, "done", false));
+            cursor = fail_start;
+        }
+        segments.push(make_segment("failed", "Failed", cursor, now_ms, "failed", false));
+        cursor = now_ms;
+    } else if section == "shipping" {
+        let deploy_start = done_at.min(now_ms);
+        segments.push(make_segment("deploying", "Deploying", deploy_start, now_ms, "active", false));
+        cursor = now_ms;
+    } else if section == "shipped" {
+        let deploy_start = done_at.min(now_ms);
+        let deploy_end = (deploy_start + 15 * MIN_MS).min(now_ms);
+        segments.push(make_segment("deploying", "Deployed", deploy_start, deploy_end, "done", false));
+        cursor = deploy_end;
+    }
+
+    if segments.is_empty() {
+        segments.push(make_segment("agent_work", "Agent Work", work_start, now_ms, "active", false));
+        cursor = now_ms;
+    }
+
+    // Forecast segments after `now_ms` (forecast=true)
+    let mut forecast_cursor = cursor.max(now_ms);
+    let mut forecast_live_in_min: Option<i64> = None;
+
+    let forecast_plan: &[(&str, &str, i64)] = match section {
+        "agent_working" => &[
+            ("agent_work", "Est. Agent Work", 15),
+            ("checks", "Est. PR Checks", 5),
+            ("verifying", "Est. Verifying", 5),
+            ("merge_queue", "Est. Merge Queue", 8),
+            ("build_deploy", "Est. Build & Deploy", 15),
+        ],
+        "verifying" => &[
+            ("verifying", "Est. Verifying", 5),
+            ("merge_queue", "Est. Merge Queue", 8),
+            ("build_deploy", "Est. Build & Deploy", 15),
+        ],
+        "ready_review" => &[
+            ("ready_wait", "Est. Review", 10),
+            ("merge_queue", "Est. Merge Queue", 8),
+            ("build_deploy", "Est. Build & Deploy", 15),
+        ],
+        "merge_queue" => &[
+            ("merge_queue", "Est. Merge Queue", 8),
+            ("build_deploy", "Est. Build & Deploy", 15),
+        ],
+        _ => &[],
+    };
+
+    if !forecast_plan.is_empty() {
+        for &(kind, label, mins) in forecast_plan {
+            let nxt = forecast_cursor + mins * MIN_MS;
+            segments.push(make_segment(kind, label, forecast_cursor, nxt, "pending", true));
+            forecast_cursor = nxt;
+        }
+    } else if section == "shipping" {
+        let remaining_ms =
+            MIN_MS.max((15 * MIN_MS).min(SHIPPING_WINDOW_MS - (now_ms - done_at).max(0)));
+        let nxt = forecast_cursor + remaining_ms;
+        segments.push(make_segment(
+            "build_deploy",
+            "Est. Deploy Complete",
+            forecast_cursor,
+            nxt,
+            "active",
+            true,
+        ));
+        forecast_cursor = nxt;
+    }
+
+    if !matches!(section, "failing" | "shipped") && forecast_cursor > now_ms {
+        let mins = ((forecast_cursor - now_ms) as f64 / MIN_MS as f64).round() as i64;
+        forecast_live_in_min = Some(mins.max(1));
+    }
+
+    let is_active = section == "agent_working"
+        || matches!(task.status.as_str(), "running" | "accepted" | "dispatched");
+    let raw_act_end = if is_active {
+        now_ms
+    } else {
+        task.last_heartbeat
+            .filter(|&hb| hb != 0)
+            .unwrap_or_else(|| audits.last().map(|a| a.at).unwrap_or(work_start))
+    };
+    let act_end = raw_act_end.min(now_ms).max(work_start);
+    let last_event = audits.last().map(|a| a.event.clone());
+
+    let activity = json!({
+        "start_ms": work_start,
+        "end_ms": act_end,
+        "active": is_active,
+        "last_event": last_event,
+    });
+
+    (segments, activity, forecast_live_in_min)
+}
+
+fn build_path_to_production(
+    task: &TaskRow,
+    area: &AreaRow,
+    section: &str,
+    merge_danger_door: Option<&str>,
+    audits: &[AuditRow],
+    done_at: i64,
+) -> Vec<Value> {
+    let status = task.status.as_str();
+    let pr_number = task.pr_number;
+    let ci_status = area.ci_status.as_deref();
+    let mergeable_state = area.mergeable_state.as_deref();
+    let area_violation = area.area_violation;
+
+    let work_at = Some(task.created_at);
+    let mut verify_at: Option<i64> = None;
+    let mut verified_at: Option<i64> = None;
+
+    for entry in audits {
+        let ev = entry.event.as_str();
+        let to_state = entry.detail.get("to").and_then(Value::as_str);
+        if ev == "transition" {
+            if to_state == Some("verifying") {
+                verify_at = Some(entry.at);
+            } else if to_state == Some("verified") {
+                verified_at = Some(entry.at);
+            }
+        } else if ev == "evidence_verified" && verified_at.is_none() {
+            verified_at = Some(entry.at);
+        }
+    }
+
+    // 1. agent_exec
+    let s1 = if matches!(status, "verifying" | "verified" | "done")
+        || (status == "blocked" && pr_number.is_some())
+    {
+        "done"
+    } else if matches!(status, "running" | "accepted" | "dispatched") {
+        "active"
+    } else if status == "blocked" {
+        "failed"
+    } else {
+        "pending"
+    };
+
+    // 2. pr_checks
+    let s2 = if ci_status == Some("failing") || mergeable_state == Some("dirty") || area_violation == 1 {
+        "failed"
+    } else if ci_status == Some("passing") && mergeable_state == Some("clean") && area_violation == 0 {
+        "done"
+    } else if status == "verifying" || ci_status == Some("pending") {
+        "active"
+    } else {
+        "pending"
+    };
+
+    // 3. verifier_pass
+    let s3 = if matches!(status, "verified" | "done") {
+        "done"
+    } else if status == "blocked" {
+        "failed"
+    } else if status == "verifying" {
+        "active"
+    } else {
+        "pending"
+    };
+
+    // 4. human_review
+    let s4 = if matches!(section, "merge_queue" | "shipping" | "shipped") {
+        "done"
+    } else if section == "ready_review" {
+        "active"
+    } else if section == "failing" && status == "blocked" {
+        "failed"
+    } else {
+        "pending"
+    };
+
+    // 5. merge_train
+    let s5 = if matches!(section, "shipping" | "shipped") {
+        "done"
+    } else if section == "merge_queue" {
+        "active"
+    } else {
+        "pending"
+    };
+
+    // 6. live_deploy
+    let s6 = if section == "shipped" {
+        "done"
+    } else if section == "shipping" {
+        "active"
+    } else {
+        "pending"
+    };
+
+    let branch_label = task
+        .branch
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| area.branch.as_deref().filter(|s| !s.is_empty()))
+        .unwrap_or("None");
+
+    let shipped_at = if matches!(section, "shipping" | "shipped") {
+        Some(done_at)
+    } else {
+        None
+    };
+
+    let states: [(&str, Option<i64>, String); 6] = [
+        (s1, work_at, format!("branch={branch_label}")),
+        (
+            s2,
+            area.last_synced_at,
+            format!(
+                "ci={}, mergeable={}",
+                ci_status.unwrap_or("unknown"),
+                mergeable_state.unwrap_or("unknown")
+            ),
+        ),
+        (
+            s3,
+            verified_at.or(verify_at),
+            format!("door={}", merge_danger_door.unwrap_or("unknown")),
+        ),
+        (
+            s4,
+            verified_at,
+            if merge_danger_door == Some("one-way") {
+                "one-way risk check".to_string()
+            } else {
+                "approval".to_string()
+            },
+        ),
+        (
+            s5,
+            shipped_at,
+            match pr_number {
+                Some(pr) => format!("pr=#{pr}"),
+                None => "no pr".to_string(),
+            },
+        ),
+        (
+            s6,
+            shipped_at,
+            format!(
+                "sha={}",
+                task.merge_sha
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("-")
+            ),
+        ),
+    ];
+
+    STEP_DEFS
+        .iter()
+        .enumerate()
+        .map(|(idx, (step_key, label))| {
+            let (st, at_ms, ref detail) = states[idx];
+            json!({
+                "step": step_key,
+                "label": label,
+                "state": st,
+                "at_ms": at_ms,
+                "duration_ms": Value::Null,
+                "detail": detail,
+            })
+        })
+        .collect()
+}
+
+fn compute_time_breakdown_pct(items: &[Value]) -> Value {
+    let mut totals: HashMap<&str, i64> = TIME_BUCKETS.iter().map(|&b| (b, 0)).collect();
+    for item in items {
+        if let Some(rail) = item.get("rail").and_then(Value::as_array) {
+            for seg in rail {
+                if seg.get("forecast").and_then(Value::as_bool).unwrap_or(false) {
+                    continue;
+                }
+                let kind = seg.get("kind").and_then(Value::as_str).unwrap_or("");
+                if let Some(bucket) = kind_to_bucket(kind) {
+                    let dur = seg
+                        .get("duration_ms")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0)
+                        .max(0);
+                    *totals.entry(bucket).or_insert(0) += dur;
+                }
+            }
+        }
+    }
+
+    let grand_total: i64 = totals.values().sum();
+    if grand_total <= 0 {
+        let mut map = Map::new();
+        for &b in TIME_BUCKETS {
+            map.insert(b.to_string(), json!(0));
+        }
+        return Value::Object(map);
+    }
+
+    let mut raw: HashMap<&str, f64> = HashMap::new();
+    let mut floored: HashMap<&str, i64> = HashMap::new();
+    for &b in TIME_BUCKETS {
+        let r = (totals[b] as f64 * 100.0) / grand_total as f64;
+        raw.insert(b, r);
+        floored.insert(b, r.floor() as i64);
+    }
+
+    let remainder = 100 - floored.values().sum::<i64>();
+    if remainder > 0 {
+        let mut order: Vec<&str> = TIME_BUCKETS.to_vec();
+        order.sort_by(|a, b| {
+            let fa = raw[a] - floored[a] as f64;
+            let fb = raw[b] - floored[b] as f64;
+            fb.partial_cmp(&fa).unwrap_or(Ordering::Equal)
+        });
+        for &b in order.iter().take(remainder as usize) {
+            *floored.entry(b).or_insert(0) += 1;
+        }
+    }
+
+    let mut map = Map::new();
+    for &b in TIME_BUCKETS {
+        map.insert(b.to_string(), json!(floored[b]));
+    }
+    Value::Object(map)
+}
+
+/// Build deterministic inflight PR/deployment timeline board from SQLite state.
+pub fn build_inflight_board(
+    conn: &Connection,
+    project_id: Option<&str>,
+    now: Option<i64>,
+) -> Result<Value, DbError> {
+    let current_ms = now.unwrap_or_else(db_now_ms);
+
+    let mut sql = String::from(
+        "SELECT task_id, project_id, area_id, title, assignee_id, status, attempt, branch, pr_number, merge_sha, last_heartbeat, reworks, created_at, updated_at \
+         FROM tasks \
+         WHERE (pr_number IS NOT NULL OR status IN ('running', 'verifying', 'blocked'))",
+    );
+    let mut params: Vec<SqlValue> = Vec::new();
+    if let Some(pid) = project_id {
+        sql.push_str(" AND project_id = ?1");
+        params.push(SqlValue::Text(pid.to_string()));
+    }
+    sql.push_str(" ORDER BY sort_order ASC, created_at ASC");
+
+    let mut stmt = conn.prepare(&sql)?;
+    let task_rows: Vec<TaskRow> = stmt
+        .query_map(params_from_iter(params), |row| {
+            Ok(TaskRow {
+                task_id: row.get(0)?,
+                project_id: row.get(1)?,
+                area_id: row.get(2)?,
+                title: row.get(3)?,
+                assignee_id: row.get(4)?,
+                status: row.get(5)?,
+                attempt: row.get::<_, Option<i64>>(6)?.unwrap_or(0),
+                branch: row.get(7)?,
+                pr_number: row.get(8)?,
+                merge_sha: row.get(9)?,
+                last_heartbeat: row.get(10)?,
+                reworks: row.get::<_, Option<i64>>(11)?.unwrap_or(0),
+                created_at: row.get(12)?,
+                updated_at: row.get(13)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let task_ids: Vec<String> = task_rows.iter().map(|t| t.task_id.clone()).collect();
+    let areas = load_areas(conn, project_id)?;
+    let members = load_members(conn)?;
+    let latest_evidence = load_latest_evidence(conn, &task_ids)?;
+    let audits_by_task = load_audits(conn, &task_ids)?;
+    let stack_map = compute_stack_map(&areas);
+
+    let mut section_buckets: BTreeMap<&'static str, Vec<Value>> = INFLIGHT_SECTIONS
+        .iter()
+        .map(|&(key, _)| (key, Vec::new()))
+        .collect();
+    let mut all_items: Vec<Value> = Vec::new();
+
+    for task in &task_rows {
+        let tid = &task.task_id;
+        let aid = &task.area_id;
+        let default_area = AreaRow::default();
+        let area = areas.get(aid).unwrap_or(&default_area);
+        let audits = audits_by_task.get(tid).map(Vec::as_slice).unwrap_or(&[]);
+        let merge_danger_door = latest_evidence
+            .get(tid)
+            .and_then(|opt| opt.as_deref());
+        let done_at = find_done_at(task, audits);
+
+        let section = classify_section(task, area, merge_danger_door, done_at, current_ms);
+        let area_violation = area.area_violation;
+        let (need_you, need_you_reason) =
+            compute_need_you(section, area_violation, merge_danger_door);
+        let (rail, agent_activity, forecast_live_in_min) =
+            build_rail_and_activity(task, section, audits, done_at, current_ms);
+        let path_to_production =
+            build_path_to_production(task, area, section, merge_danger_door, audits, done_at);
+
+        let member = task
+            .assignee_id
+            .as_deref()
+            .and_then(|id| members.get(id));
+        let assignee = json!({
+            "peer_id": member.map(|m| m.peer_id.as_str()).or(task.assignee_id.as_deref()),
+            "display_name": member.map(|m| m.display_name.as_str()),
+            "host_id": member.map(|m| m.host_id.as_str()),
+            "active_now": member.is_some_and(|m| m.active != 0)
+                && matches!(task.status.as_str(), "running" | "accepted" | "dispatched"),
+        });
+
+        let recent_events: Vec<Value> = audits
+            .iter()
+            .rev()
+            .take(5)
+            .map(|e| {
+                json!({
+                    "seq": e.seq,
+                    "at": e.at,
+                    "actor": e.actor,
+                    "event": e.event,
+                    "detail": e.detail,
+                })
+            })
+            .collect();
+
+        let stack_val = stack_map
+            .get(aid)
+            .map(StackInfo::to_value)
+            .unwrap_or_else(|| {
+                json!({
+                    "group_id": Value::Null,
+                    "position": 1,
+                    "total": 1,
+                    "blocked_by_areas": [],
+                })
+            });
+
+        let area_name = if area.area_id.is_empty() {
+            aid.as_str()
+        } else {
+            area.name.as_str()
+        };
+
+        let branch_val = task
+            .branch
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| area.branch.as_deref().filter(|s| !s.is_empty()));
+
+        let item = json!({
+            "id": tid,
+            "project_id": task.project_id,
+            "pr_number": task.pr_number,
+            "title": task.title,
+            "branch": branch_val,
+            "area_id": aid,
+            "area_name": area_name,
+            "section": section,
+            "assignee": assignee,
+            "stack": stack_val,
+            "ci_status": area.ci_status,
+            "mergeable_state": area.mergeable_state,
+            "area_violation": area_violation,
+            "merge_danger_door": merge_danger_door,
+            "reworks": task.reworks,
+            "attempt": task.attempt,
+            "need_you": need_you,
+            "need_you_reason": need_you_reason,
+            "rail": rail,
+            "agent_activity": agent_activity,
+            "forecast_live_in_min": forecast_live_in_min,
+            "path_to_production": path_to_production,
+            "recent_events": recent_events,
+        });
+
+        if let Some(bucket) = section_buckets.get_mut(section) {
+            bucket.push(item.clone());
+        }
+        all_items.push(item);
+    }
+
+    let need_you_items: Vec<&Value> = all_items
+        .iter()
+        .filter(|it| it.get("need_you").and_then(Value::as_bool).unwrap_or(false))
+        .collect();
+
+    let to_approve = need_you_items
+        .iter()
+        .filter(|it| it.get("need_you_reason").and_then(Value::as_str) == Some("머지 승인 대기"))
+        .count();
+    let review_risk = need_you_items
+        .iter()
+        .filter(|it| it.get("need_you_reason").and_then(Value::as_str) == Some("one-way 리스크 확인"))
+        .count();
+    let failing = need_you_items
+        .iter()
+        .filter(|it| {
+            matches!(
+                it.get("need_you_reason").and_then(Value::as_str),
+                Some("영역 위반(shared 분리)" | "CI/검증 실패 — 수정 담당자 없음")
+            )
+        })
+        .count();
+
+    let next_live = all_items
+        .iter()
+        .filter_map(|it| {
+            let mins = it.get("forecast_live_in_min").and_then(Value::as_i64)?;
+            let id = it.get("id").and_then(Value::as_str).unwrap_or("");
+            Some((mins, id, it))
+        })
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)))
+        .map(|(mins, id, best)| {
+            json!({
+                "task_id": id,
+                "pr_number": best.get("pr_number").cloned().unwrap_or(Value::Null),
+                "title": best.get("title").cloned().unwrap_or(Value::Null),
+                "live_in_min": mins,
+            })
+        });
+
+    let mut min_start: Option<i64> = None;
+    let mut max_end: Option<i64> = None;
+    for it in &all_items {
+        if let Some(rail) = it.get("rail").and_then(Value::as_array) {
+            for seg in rail {
+                if let Some(s) = seg.get("start_ms").and_then(Value::as_i64) {
+                    min_start = Some(min_start.map_or(s, |cur| cur.min(s)));
+                }
+                if let Some(e) = seg.get("end_ms").and_then(Value::as_i64) {
+                    max_end = Some(max_end.map_or(e, |cur| cur.max(e)));
+                }
+            }
+        }
+    }
+    let min_ms = min_start.unwrap_or(current_ms - 60 * MIN_MS);
+    let max_ms = max_end.unwrap_or(current_ms + 60 * MIN_MS);
+
+    let landed_count = section_buckets["shipping"].len() + section_buckets["shipped"].len();
+
+    let summary = json!({
+        "need_you_count": need_you_items.len(),
+        "need_you_breakdown": {
+            "to_approve": to_approve,
+            "review_risk": review_risk,
+            "failing": failing,
+        },
+        "next_live": next_live,
+        "landed_count": landed_count,
+        "time_breakdown_pct": compute_time_breakdown_pct(&all_items),
+        "now_ms": current_ms,
+        "range": {
+            "min_ms": min_ms,
+            "max_ms": max_ms,
+        },
+    });
+
+    let sections: Vec<Value> = INFLIGHT_SECTIONS
+        .iter()
+        .map(|&(key, label)| {
+            let items = section_buckets.remove(key).unwrap_or_default();
+            json!({
+                "key": key,
+                "label": label,
+                "count": items.len(),
+                "items": items,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "summary": summary,
+        "sections": sections,
+    }))
+}
+
+/// Alias for `build_inflight_board` matching the timeline naming convention.
+pub fn build_inflight_timeline(
+    conn: &Connection,
+    project_id: Option<&str>,
+    now_ms_opt: Option<i64>,
+) -> Result<Value, DbError> {
+    build_inflight_board(conn, project_id, now_ms_opt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{init_db, now_ms};
+    use crate::seed::seed_demo_data;
+    use rusqlite::params;
+
+    const HOUR_MS: i64 = 60 * MIN_MS;
+
+    fn setup_db() -> Connection {
+        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        init_db(&conn).expect("init_db");
+        conn
+    }
+
+    fn find_item<'a>(board: &'a Value, task_id: &str) -> &'a Value {
+        for sec in board["sections"].as_array().expect("sections array") {
+            for item in sec["items"].as_array().expect("items array") {
+                if item["id"].as_str() == Some(task_id) {
+                    return item;
+                }
+            }
+        }
+        panic!("Task {task_id} not found in inflight board");
+    }
+
+    #[test]
+    fn test_seed_data_board_sections_summary_and_need_you() {
+        let conn = setup_db();
+        seed_demo_data(&conn, true).unwrap();
+        let now = now_ms() + 1000;
+        let board = build_inflight_board(&conn, Some("peers-bridge"), Some(now)).unwrap();
+
+        let section_keys: Vec<&str> = board["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            section_keys,
+            vec![
+                "shipping",
+                "merge_queue",
+                "ready_review",
+                "verifying",
+                "failing",
+                "agent_working",
+                "shipped",
+            ]
+        );
+
+        let by_key: HashMap<&str, &Value> = board["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["key"].as_str().unwrap(), s))
+            .collect();
+
+        let item_ids = |key: &str| -> Vec<&str> {
+            by_key[key]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"].as_str().unwrap())
+                .collect()
+        };
+
+        assert_eq!(item_ids("shipped"), vec!["T-01", "T-02"]);
+        assert_eq!(item_ids("merge_queue"), vec!["T-03"]);
+        assert_eq!(item_ids("verifying"), vec!["T-05"]);
+        assert_eq!(item_ids("failing"), vec!["T-04", "T-06"]);
+        assert_eq!(by_key["shipping"]["count"].as_i64(), Some(0));
+        assert_eq!(by_key["ready_review"]["count"].as_i64(), Some(0));
+        assert_eq!(by_key["agent_working"]["count"].as_i64(), Some(0));
+
+        let summary = &board["summary"];
+        assert_eq!(summary["need_you_count"].as_i64(), Some(2));
+        assert_eq!(
+            summary["need_you_breakdown"],
+            json!({"to_approve": 0, "review_risk": 0, "failing": 2})
+        );
+        assert_eq!(summary["landed_count"].as_i64(), Some(2));
+        assert_eq!(summary["now_ms"].as_i64(), Some(now));
+        assert!(
+            summary["range"]["min_ms"].as_i64().unwrap()
+                < summary["range"]["max_ms"].as_i64().unwrap()
+        );
+        let pct_sum: i64 = summary["time_breakdown_pct"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_i64().unwrap())
+            .sum();
+        assert_eq!(pct_sum, 100);
+
+        assert!(!summary["next_live"].is_null());
+        assert_eq!(summary["next_live"]["task_id"].as_str(), Some("T-03"));
+        assert_eq!(summary["next_live"]["pr_number"].as_i64(), Some(41));
+
+        let t05 = find_item(&board, "T-05");
+        assert_eq!(t05["stack"]["group_id"].as_str(), Some("shared"));
+        assert_eq!(t05["stack"]["position"].as_i64(), Some(2));
+        assert_eq!(t05["stack"]["total"].as_i64(), Some(3));
+        assert_eq!(t05["stack"]["blocked_by_areas"], json!(["shared"]));
+    }
+
+    #[test]
+    fn test_verified_one_way_risk_goes_to_ready_review_with_need_you() {
+        let conn = setup_db();
+        seed_demo_data(&conn, true).unwrap();
+        let now = now_ms();
+
+        conn.execute(
+            "INSERT INTO evidence (
+                evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                target_head, decision, producer_model, merge_danger_door,
+                merge_danger_rad, reporter_host_id, reporter_peer_id,
+                verdict_sha256, payload_path, valid, reject_reason,
+                reported_at, received_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                "EV-03",
+                "idem-ev-03",
+                "T-03",
+                "fk_shared_03",
+                "pass",
+                "aabbccddeeff00112233445566778899aabbccdd",
+                "pass",
+                "claude-sonnet",
+                "one-way",
+                "high",
+                "mac",
+                "mac-verifier",
+                "0".repeat(64),
+                "/tmp/ev03.json",
+                1,
+                Option::<String>::None,
+                now - 5 * MIN_MS,
+                now - 4 * MIN_MS,
+            ],
+        )
+        .unwrap();
+
+        let board = build_inflight_board(&conn, Some("peers-bridge"), Some(now)).unwrap();
+        let t03 = find_item(&board, "T-03");
+        assert_eq!(t03["section"].as_str(), Some("ready_review"));
+        assert_eq!(t03["need_you"].as_bool(), Some(true));
+        assert_eq!(
+            t03["need_you_reason"].as_str(),
+            Some("one-way 리스크 확인")
+        );
+        assert_eq!(t03["merge_danger_door"].as_str(), Some("one-way"));
+        assert_eq!(
+            board["summary"]["need_you_breakdown"]["review_risk"].as_i64(),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn test_area_violation_and_blocked_classify_as_failing_with_need_you() {
+        let conn = setup_db();
+        seed_demo_data(&conn, true).unwrap();
+        let now = now_ms();
+        let board = build_inflight_board(&conn, Some("peers-bridge"), Some(now)).unwrap();
+
+        let t04 = find_item(&board, "T-04");
+        assert_eq!(t04["section"].as_str(), Some("failing"));
+        assert_eq!(t04["need_you"].as_bool(), Some(true));
+        assert_eq!(
+            t04["need_you_reason"].as_str(),
+            Some("CI/검증 실패 — 수정 담당자 없음")
+        );
+
+        let t06 = find_item(&board, "T-06");
+        assert_eq!(t06["section"].as_str(), Some("failing"));
+        assert_eq!(t06["need_you"].as_bool(), Some(true));
+        assert_eq!(t06["area_violation"].as_i64(), Some(1));
+        assert_eq!(
+            t06["need_you_reason"].as_str(),
+            Some("영역 위반(shared 분리)")
+        );
+    }
+
+    #[test]
+    fn test_done_with_merge_sha_transitions_shipping_to_shipped() {
+        let conn = setup_db();
+        seed_demo_data(&conn, true).unwrap();
+        let now = now_ms();
+        let merge_time = now - 10 * MIN_MS;
+
+        conn.execute(
+            "UPDATE tasks SET status = 'done', merge_sha = 'deadbeef1', updated_at = ?1 WHERE task_id = 'T-03'",
+            params![merge_time],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail) VALUES (?1, ?2, 'teamd', 'transition', ?3)",
+            params![
+                "T-03",
+                merge_time,
+                json!({"from": "verified", "to": "done", "merge_sha": "deadbeef1"}).to_string(),
+            ],
+        )
+        .unwrap();
+
+        let board_shipping = build_inflight_board(&conn, Some("peers-bridge"), Some(now)).unwrap();
+        let t03_shipping = find_item(&board_shipping, "T-03");
+        assert_eq!(t03_shipping["section"].as_str(), Some("shipping"));
+        assert_eq!(t03_shipping["need_you"].as_bool(), Some(false));
+        assert!(!t03_shipping["forecast_live_in_min"].is_null());
+
+        let later = merge_time + SHIPPING_WINDOW_MS + 60_000;
+        let board_shipped =
+            build_inflight_board(&conn, Some("peers-bridge"), Some(later)).unwrap();
+        let t03_shipped = find_item(&board_shipped, "T-03");
+        assert_eq!(t03_shipped["section"].as_str(), Some("shipped"));
+        assert!(t03_shipped["forecast_live_in_min"].is_null());
+    }
+
+    #[test]
+    fn test_rail_actual_and_forecast_and_path_to_production() {
+        let conn = setup_db();
+        seed_demo_data(&conn, true).unwrap();
+        let now = now_ms();
+        let board = build_inflight_board(&conn, Some("peers-bridge"), Some(now)).unwrap();
+
+        let t05 = find_item(&board, "T-05");
+        let rail = t05["rail"].as_array().unwrap();
+        let actual: Vec<&Value> = rail
+            .iter()
+            .filter(|s| !s["forecast"].as_bool().unwrap())
+            .collect();
+        let forecast: Vec<&Value> = rail
+            .iter()
+            .filter(|s| s["forecast"].as_bool().unwrap())
+            .collect();
+        assert!(!actual.is_empty());
+        assert!(!forecast.is_empty());
+        assert!(actual.iter().all(|s| s["end_ms"].as_i64().unwrap() <= now));
+        assert!(forecast
+            .iter()
+            .all(|s| s["start_ms"].as_i64().unwrap() >= now));
+
+        let steps = t05["path_to_production"].as_array().unwrap();
+        let step_names: Vec<&str> = steps
+            .iter()
+            .map(|s| s["step"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            step_names,
+            vec![
+                "agent_exec",
+                "pr_checks",
+                "verifier_pass",
+                "human_review",
+                "merge_train",
+                "live_deploy",
+            ]
+        );
+        let step_map: HashMap<&str, &str> = steps
+            .iter()
+            .map(|s| (s["step"].as_str().unwrap(), s["state"].as_str().unwrap()))
+            .collect();
+        assert_eq!(step_map["agent_exec"], "done");
+        assert_eq!(step_map["verifier_pass"], "active");
+        assert_eq!(step_map["live_deploy"], "pending");
+        assert!(t05["recent_events"].as_array().unwrap().len() <= 5);
+    }
+
+    #[test]
+    fn test_project_id_filtering() {
+        let conn = setup_db();
+        seed_demo_data(&conn, true).unwrap();
+        let now = now_ms();
+
+        conn.execute(
+            "INSERT INTO projects (project_id, repo, default_branch, ci_ready, drift_warn_n, created_at) VALUES (?1, ?2, 'main', 1, 20, ?3)",
+            params!["other-proj", "insightflo/other-proj", now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (
+                area_id, project_id, name, scope_globs, branch, branch_mode,
+                owner_host_id, base_commit, merge_order, branch_state,
+                ci_status, mergeable_state, area_violation, approved_by, approved_at, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, 'direct', 'mac', 'abc', '[]', 'provisioned', 'passing', 'clean', 0, 'human', ?6, ?7)",
+            params![
+                "other-core",
+                "other-proj",
+                "core",
+                "[\"src/**\"]",
+                "area/core",
+                now - HOUR_MS,
+                now - HOUR_MS,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (
+                task_id, project_id, milestone_id, area_id, parent_task_id,
+                title, priority, depends_on, sort_order, assignee_id,
+                status, attempt, branch, pr_number, reworks,
+                created_by, created_at, updated_at
+            ) VALUES (?1, ?2, NULL, ?3, NULL, ?4, 'P1', '[]', 1, 'mac-coder', 'running', 1, 'task/O-01', 99, 0, 'human', ?5, ?6)",
+            params![
+                "O-01",
+                "other-proj",
+                "other-core",
+                "Other project task",
+                now - 30 * MIN_MS,
+                now - 5 * MIN_MS,
+            ],
+        )
+        .unwrap();
+
+        let board_other = build_inflight_board(&conn, Some("other-proj"), Some(now)).unwrap();
+        let other_ids: Vec<&str> = board_other["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|s| s["items"].as_array().unwrap().iter())
+            .map(|it| it["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(other_ids, vec!["O-01"]);
+
+        let board_peers = build_inflight_board(&conn, Some("peers-bridge"), Some(now)).unwrap();
+        let peers_ids: Vec<&str> = board_peers["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|s| s["items"].as_array().unwrap().iter())
+            .map(|it| it["id"].as_str().unwrap())
+            .collect();
+        assert!(!peers_ids.contains(&"O-01"));
+        assert!(peers_ids.contains(&"T-05"));
+    }
+
+    #[test]
+    fn test_empty_project_defaults() {
+        let conn = setup_db();
+        let now = 1_700_000_000_000_i64;
+        let board = build_inflight_timeline(&conn, Some("nonexistent"), Some(now)).unwrap();
+
+        assert_eq!(board["summary"]["need_you_count"].as_i64(), Some(0));
+        assert_eq!(board["summary"]["landed_count"].as_i64(), Some(0));
+        assert!(board["summary"]["next_live"].is_null());
+        assert_eq!(board["summary"]["now_ms"].as_i64(), Some(now));
+        assert_eq!(
+            board["summary"]["range"],
+            json!({"min_ms": now - 60 * MIN_MS, "max_ms": now + 60 * MIN_MS})
+        );
+        assert_eq!(board["sections"].as_array().unwrap().len(), 7);
+    }
+}
