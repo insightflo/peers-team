@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, broker_client as broker_mod, db, evidence, github_sync, state_machine
+from . import __version__, broker_client as broker_mod, db, evidence, github_sync, inflight, state_machine
 from .seed import seed_demo_data
 
 logger = logging.getLogger(__name__)
@@ -189,6 +189,15 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/wbs":
                 with self.teamd.db_lock:
                     data = db.get_wbs(
+                        self.teamd.conn,
+                        project_id=self._qparam(query, "project_id"),
+                    )
+                self._send_json(HTTPStatus.OK, data)
+                return
+
+            if path == "/api/inflight":
+                with self.teamd.db_lock:
+                    data = inflight.build_inflight_board(
                         self.teamd.conn,
                         project_id=self._qparam(query, "project_id"),
                     )
