@@ -1,5 +1,6 @@
 pub mod db;
 pub mod seed;
+pub mod state_machine;
 
 #[cfg(test)]
 mod tests;
