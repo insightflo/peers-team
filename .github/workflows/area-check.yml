@@ -25,8 +25,8 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
         run: |
           python3 - <<'PY'
-          import json, os, re, subprocess, sys
-          from pathlib import Path, PurePosixPath
+          import fnmatch, json, os, re, subprocess, sys
+          from pathlib import Path
 
           body = os.environ.get("PR_BODY", "") or ""
           head_ref = os.environ.get("HEAD_REF", "")
@@ -57,18 +57,17 @@ jobs:
 
           globs = areas[area_name].get("scope_globs", [])
 
-          # 3) 변경 파일 대조
+          # 3) 변경 파일 대조 (three-dot merge-base diff + full-path glob match)
           diff = subprocess.check_output(
-              ["git", "diff", "--name-only", f"{os.environ['BASE_SHA']}..{os.environ['HEAD_SHA']}"],
+              ["git", "diff", "--name-only", f"{os.environ['BASE_SHA']}...{os.environ['HEAD_SHA']}"],
               text=True,
           ).splitlines()
 
           def match_glob(path_str: str, pattern: str) -> bool:
-              p = PurePosixPath(path_str)
               if pattern.endswith("/**"):
                   prefix = pattern[:-3].rstrip("/")
                   return path_str == prefix or path_str.startswith(prefix + "/")
-              return p.match(pattern)
+              return fnmatch.fnmatchcase(path_str, pattern)
 
           violations = [f for f in diff if f and not any(match_glob(f, g) for g in globs)]
           if violations:
