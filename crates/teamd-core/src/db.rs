@@ -245,6 +245,17 @@ CREATE TABLE IF NOT EXISTS thread_comments (
   created_at     INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS enrollment_codes (
+  code_hash    TEXT PRIMARY KEY,
+  os           TEXT NOT NULL DEFAULT 'macos',
+  display_name TEXT NOT NULL DEFAULT '',
+  teamd_url    TEXT NOT NULL DEFAULT '',
+  expires_at   INTEGER NOT NULL,
+  used_at      INTEGER,
+  used_by_host TEXT,
+  created_at   INTEGER NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_milestones_project ON milestones(project_id);
 CREATE INDEX IF NOT EXISTS idx_members_host ON members(host_id);
 CREATE INDEX IF NOT EXISTS idx_areas_project ON areas(project_id);
@@ -258,6 +269,7 @@ CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id);
 CREATE INDEX IF NOT EXISTS idx_threads_area ON threads(area_id);
 CREATE INDEX IF NOT EXISTS idx_threads_status ON threads(status);
 CREATE INDEX IF NOT EXISTS idx_thread_comments_thread ON thread_comments(thread_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_enrollment_codes_expires ON enrollment_codes(expires_at);
 "#;
 
 /// Return current UTC epoch timestamp in milliseconds.
@@ -3815,6 +3827,333 @@ pub fn rotate_device_token(conn: &Connection, host_id: &str) -> Result<Value, Db
     }))
 }
 
+pub fn create_enrollment_code(
+    conn: &Connection,
+    os: &str,
+    display_name: &str,
+    teamd_url: &str,
+    ttl_ms: i64,
+) -> Result<Value, DbError> {
+    let os_trimmed = os.trim().to_ascii_lowercase();
+    let normalized_os = if os_trimmed.is_empty() {
+        "macos"
+    } else {
+        match os_trimmed.as_str() {
+            "macos" => "macos",
+            "linux" => "linux",
+            "windows" => "windows",
+            _ => {
+                return Err(DbError::Validation(format!(
+                    "Unsupported os '{os}': must be one of macos, linux, windows."
+                )));
+            }
+        }
+    };
+
+    let display_name = display_name.trim();
+    let teamd_url = teamd_url.trim();
+
+    let mut rand_bytes = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut rand_bytes);
+    let raw_code = format!("enr_{}", hex::encode(rand_bytes));
+    let code_hash = hash_token(&raw_code);
+    let now = now_ms();
+    let expires_at = now + ttl_ms.max(60_000);
+
+    with_transaction(conn, |c| {
+        c.execute(
+            "INSERT INTO enrollment_codes (
+                code_hash, os, display_name, teamd_url,
+                expires_at, used_at, used_by_host, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6)",
+            rusqlite::params![
+                code_hash,
+                normalized_os,
+                display_name,
+                teamd_url,
+                expires_at,
+                now
+            ],
+        )?;
+        Ok(())
+    })?;
+
+    Ok(json!({
+        "code": raw_code,
+        "os": normalized_os,
+        "display_name": display_name,
+        "teamd_url": teamd_url,
+        "expires_at": expires_at,
+        "created_at": now,
+    }))
+}
+
+pub fn validate_enrollment_code(conn: &Connection, raw_code: &str) -> Result<Value, DbError> {
+    let trimmed = raw_code.trim();
+    if trimmed.is_empty() {
+        return Err(DbError::Validation(
+            "Enrollment code is required.".to_string(),
+        ));
+    }
+
+    let code_hash = hash_token(trimmed);
+    let row = query_one_map(
+        conn,
+        "SELECT code_hash, os, display_name, teamd_url, expires_at, used_at, used_by_host, created_at
+         FROM enrollment_codes
+         WHERE code_hash = ?1",
+        &[SqlValue::Text(code_hash)],
+    )?
+    .ok_or_else(|| DbError::NotFound("Enrollment code not found.".to_string()))?;
+
+    if map_i64(&row, "used_at").is_some() {
+        return Err(DbError::Conflict(
+            "Enrollment code has already been used.".to_string(),
+        ));
+    }
+
+    let expires_at = map_i64(&row, "expires_at").unwrap_or(0);
+    if expires_at <= now_ms() {
+        return Err(DbError::Validation(
+            "Enrollment code has expired.".to_string(),
+        ));
+    }
+
+    Ok(json!({
+        "valid": true,
+        "os": row.get("os").cloned().unwrap_or_else(|| json!("macos")),
+        "display_name": row.get("display_name").cloned().unwrap_or_else(|| json!("")),
+        "teamd_url": row.get("teamd_url").cloned().unwrap_or_else(|| json!("")),
+        "expires_at": expires_at,
+        "created_at": row.get("created_at").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+pub fn consume_enrollment_code_and_register(
+    conn: &Connection,
+    raw_code: &str,
+    host_id: &str,
+    display_name: Option<&str>,
+    tailscale_ip: Option<&str>,
+    peer_id: Option<&str>,
+    role: Option<&str>,
+) -> Result<Value, DbError> {
+    let trimmed_code = raw_code.trim();
+    if trimmed_code.is_empty() {
+        return Err(DbError::Validation(
+            "Enrollment code is required.".to_string(),
+        ));
+    }
+    let host_id = host_id.trim();
+    if host_id.is_empty() {
+        return Err(DbError::Validation("host_id is required.".to_string()));
+    }
+
+    let code_hash = hash_token(trimmed_code);
+    let tailscale_ip_clean = tailscale_ip
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let peer_id_clean = peer_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let effective_role = role
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("coder");
+
+    with_transaction(conn, |c| {
+        let now = now_ms();
+        let row = query_one_map(
+            c,
+            "SELECT code_hash, os, display_name, teamd_url, expires_at, used_at, used_by_host, created_at
+             FROM enrollment_codes
+             WHERE code_hash = ?1",
+            &[SqlValue::Text(code_hash.clone())],
+        )?
+        .ok_or_else(|| DbError::NotFound("Enrollment code not found.".to_string()))?;
+
+        if map_i64(&row, "used_at").is_some() {
+            return Err(DbError::Conflict(
+                "Enrollment code has already been used.".to_string(),
+            ));
+        }
+
+        let expires_at = map_i64(&row, "expires_at").unwrap_or(0);
+        if expires_at <= now {
+            return Err(DbError::Validation(
+                "Enrollment code has expired.".to_string(),
+            ));
+        }
+
+        let updated = c.execute(
+            "UPDATE enrollment_codes
+             SET used_at = ?1, used_by_host = ?2
+             WHERE code_hash = ?3 AND used_at IS NULL",
+            rusqlite::params![now, host_id, code_hash],
+        )?;
+        if updated == 0 {
+            return Err(DbError::Conflict(
+                "Enrollment code has already been used.".to_string(),
+            ));
+        }
+
+        let code_display_name = map_str(&row, "display_name").unwrap_or("").trim();
+        let effective_name = display_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if !code_display_name.is_empty() {
+                    Some(code_display_name)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(host_id)
+            .to_string();
+
+        let raw_token = generate_urlsafe_token();
+        let token_hash = hash_token(&raw_token);
+
+        c.execute(
+            "INSERT INTO devices (
+                host_id, display_name, tailscale_ip, token_hash,
+                status, last_seen_at, created_at
+            ) VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?5)
+            ON CONFLICT(host_id) DO UPDATE SET
+                display_name = excluded.display_name,
+                tailscale_ip = COALESCE(excluded.tailscale_ip, devices.tailscale_ip),
+                token_hash = excluded.token_hash,
+                status = 'active',
+                last_seen_at = excluded.last_seen_at",
+            rusqlite::params![
+                host_id,
+                effective_name,
+                tailscale_ip_clean,
+                token_hash,
+                now
+            ],
+        )?;
+
+        let effective_tailscale_ip = query_one_map(
+            c,
+            "SELECT tailscale_ip FROM devices WHERE host_id = ?1",
+            &[SqlValue::Text(host_id.to_string())],
+        )?
+        .and_then(|r| r.get("tailscale_ip").cloned())
+        .unwrap_or(Value::Null);
+
+        if let Some(pid) = peer_id_clean.as_deref() {
+            c.execute(
+                "INSERT INTO members (
+                    peer_id, host_id, agent_id, display_name,
+                    role, skills, capacity, active, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, '[]', 1, 1, ?6)
+                ON CONFLICT(peer_id) DO UPDATE SET
+                    host_id = excluded.host_id,
+                    agent_id = excluded.agent_id,
+                    display_name = excluded.display_name,
+                    role = excluded.role,
+                    active = 1",
+                rusqlite::params![pid, host_id, pid, effective_name, effective_role, now],
+            )?;
+        }
+
+        Ok(json!({
+            "ok": true,
+            "host_id": host_id,
+            "display_name": effective_name,
+            "tailscale_ip": effective_tailscale_ip,
+            "token": raw_token,
+            "status": "active",
+            "enrolled_at": now,
+        }))
+    })
+}
+
+pub fn unregister_device(
+    conn: &Connection,
+    host_id: &str,
+    purge: bool,
+) -> Result<Value, DbError> {
+    let host_id = host_id.trim();
+    if host_id.is_empty() {
+        return Err(DbError::Validation("host_id is required.".to_string()));
+    }
+
+    with_transaction(conn, |c| {
+        if query_one_map(
+            c,
+            "SELECT 1 AS x FROM devices WHERE host_id = ?1",
+            &[SqlValue::Text(host_id.to_string())],
+        )?
+        .is_none()
+        {
+            return Err(DbError::NotFound(format!("Device not found: {host_id}")));
+        }
+
+        c.execute(
+            "UPDATE devices SET token_hash = '', status = 'revoked' WHERE host_id = ?1",
+            rusqlite::params![host_id],
+        )?;
+        c.execute(
+            "UPDATE members SET active = 0 WHERE host_id = ?1",
+            rusqlite::params![host_id],
+        )?;
+
+        let mut purged = false;
+        if purge {
+            c.execute(
+                "UPDATE tasks
+                 SET assignee_id = NULL
+                 WHERE assignee_id IN (SELECT peer_id FROM members WHERE host_id = ?1)",
+                rusqlite::params![host_id],
+            )?;
+            c.execute(
+                "UPDATE tasks
+                 SET verifier_id = NULL
+                 WHERE verifier_id IN (SELECT peer_id FROM members WHERE host_id = ?1)",
+                rusqlite::params![host_id],
+            )?;
+            c.execute(
+                "UPDATE areas SET owner_host_id = NULL WHERE owner_host_id = ?1",
+                rusqlite::params![host_id],
+            )?;
+
+            let _ = with_transaction(c, |sc| {
+                sc.execute(
+                    "DELETE FROM members WHERE host_id = ?1",
+                    rusqlite::params![host_id],
+                )?;
+                Ok(())
+            });
+
+            match with_transaction(c, |sc| {
+                sc.execute(
+                    "DELETE FROM devices WHERE host_id = ?1",
+                    rusqlite::params![host_id],
+                )?;
+                Ok(())
+            }) {
+                Ok(()) => {
+                    purged = true;
+                }
+                Err(DbError::Sqlite(_)) => {
+                    // Preserve device row as revoked if a non-nullable FK (e.g. evidence.reporter_host_id) references it.
+                    purged = false;
+                }
+                Err(other) => return Err(other),
+            }
+        }
+
+        Ok(json!({
+            "ok": true,
+            "host_id": host_id,
+            "purged": purged,
+            "status": if purged { "deleted" } else { "revoked" },
+        }))
+    })
+}
+
 pub fn get_overview(
     conn: &Connection,
     project_id: Option<&str>,
@@ -3935,4 +4274,401 @@ pub fn get_overview(
         "projects": projects,
         "milestones": ms_summary,
     }))
+}
+
+#[cfg(test)]
+mod onboarding_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn setup_db() -> Connection {
+        let conn = connect(Path::new(":memory:")).expect("connect in-memory");
+        init_db(&conn).expect("init_db");
+        conn
+    }
+
+    #[test]
+    fn test_create_and_validate_enrollment_code() {
+        let conn = setup_db();
+
+        // Empty os defaults to macos, tiny ttl is clamped to >= 60_000 ms
+        let created = create_enrollment_code(
+            &conn,
+            "",
+            "Mac Studio M2",
+            "https://teamd.tailnet.ts.net",
+            1_000,
+        )
+        .expect("create_enrollment_code");
+
+        let raw_code = created["code"].as_str().expect("code string");
+        assert!(raw_code.starts_with("enr_"));
+        assert_eq!(created["os"], "macos");
+        assert_eq!(created["display_name"], "Mac Studio M2");
+        assert_eq!(created["teamd_url"], "https://teamd.tailnet.ts.net");
+        let created_at = created["created_at"].as_i64().unwrap();
+        let expires_at = created["expires_at"].as_i64().unwrap();
+        assert_eq!(expires_at - created_at, 60_000);
+
+        // Only the SHA-256 hash is persisted, never the raw code
+        let stored_hash: String = conn
+            .query_row(
+                "SELECT code_hash FROM enrollment_codes WHERE code_hash = ?1",
+                rusqlite::params![hash_token(raw_code)],
+                |r| r.get(0),
+            )
+            .expect("hash stored");
+        assert_eq!(stored_hash, hash_token(raw_code));
+        assert_ne!(stored_hash, raw_code);
+
+        // Non-consuming validation can be called repeatedly
+        let v1 = validate_enrollment_code(&conn, raw_code).expect("validate #1");
+        let v2 = validate_enrollment_code(&conn, raw_code).expect("validate #2");
+        assert_eq!(v1["valid"], true);
+        assert_eq!(v2["valid"], true);
+        assert_eq!(v1["os"], "macos");
+        assert_eq!(v1["teamd_url"], "https://teamd.tailnet.ts.net");
+
+        // linux & windows accepted; unsupported os rejected
+        let linux = create_enrollment_code(&conn, "linux", "CI Box", "", 1_800_000).unwrap();
+        assert_eq!(linux["os"], "linux");
+        assert_eq!(
+            linux["expires_at"].as_i64().unwrap() - linux["created_at"].as_i64().unwrap(),
+            1_800_000
+        );
+        let win = create_enrollment_code(&conn, "windows", "Win GPU", "", 1_800_000).unwrap();
+        assert_eq!(win["os"], "windows");
+
+        let bad_os = create_enrollment_code(&conn, "freebsd", "BSD", "", 1_800_000).unwrap_err();
+        assert!(matches!(bad_os, DbError::Validation(_)));
+
+        // Unknown code -> NotFound
+        let missing = validate_enrollment_code(&conn, "enr_nonexistent").unwrap_err();
+        assert!(matches!(missing, DbError::NotFound(_)));
+    }
+
+    #[test]
+    fn test_enrollment_code_ttl_expiration() {
+        let conn = setup_db();
+        let created = create_enrollment_code(
+            &conn,
+            "macos",
+            "Expiring Mac",
+            "https://teamd.local",
+            1_800_000,
+        )
+        .unwrap();
+        let raw_code = created["code"].as_str().unwrap();
+
+        // Simulate 30-min TTL expiration by moving expires_at into the past
+        let past = now_ms() - 1_000;
+        conn.execute(
+            "UPDATE enrollment_codes SET expires_at = ?1 WHERE code_hash = ?2",
+            rusqlite::params![past, hash_token(raw_code)],
+        )
+        .unwrap();
+
+        let val_err = validate_enrollment_code(&conn, raw_code).unwrap_err();
+        assert!(matches!(val_err, DbError::Validation(_)));
+
+        let consume_err = consume_enrollment_code_and_register(
+            &conn,
+            raw_code,
+            "mac-expired",
+            Some("Expired Host"),
+            Some("100.64.0.99"),
+            Some("mac-expired:coder"),
+            Some("coder"),
+        )
+        .unwrap_err();
+        assert!(matches!(consume_err, DbError::Validation(_)));
+
+        // Ensure device was NOT created on failed consumption
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM devices WHERE host_id = 'mac-expired'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn test_consume_enrollment_code_single_use_and_auto_register() {
+        let conn = setup_db();
+        let created = create_enrollment_code(
+            &conn,
+            "linux",
+            "Worker Node 1",
+            "https://teamd.local",
+            1_800_000,
+        )
+        .unwrap();
+        let raw_code = created["code"].as_str().unwrap();
+
+        let enrolled = consume_enrollment_code_and_register(
+            &conn,
+            raw_code,
+            "worker-01",
+            None, // falls back to enrollment code display_name
+            Some("100.64.1.10"),
+            Some("worker-01:coder"),
+            Some("verifier"),
+        )
+        .expect("consume and register");
+
+        assert_eq!(enrolled["ok"], true);
+        assert_eq!(enrolled["host_id"], "worker-01");
+        assert_eq!(enrolled["display_name"], "Worker Node 1");
+        assert_eq!(enrolled["tailscale_ip"], "100.64.1.10");
+        assert_eq!(enrolled["status"], "active");
+        let token = enrolled["token"].as_str().expect("token");
+        assert!(!token.is_empty());
+
+        // Verify device row and hashed token
+        let (stored_hash, stored_status): (String, String) = conn
+            .query_row(
+                "SELECT token_hash, status FROM devices WHERE host_id = 'worker-01'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored_hash, hash_token(token));
+        assert_eq!(stored_status, "active");
+
+        // Verify member row was upserted
+        let (role, active): (String, i64) = conn
+            .query_row(
+                "SELECT role, active FROM members WHERE peer_id = 'worker-01:coder'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(role, "verifier");
+        assert_eq!(active, 1);
+
+        // Single-use: both validate and second consume must return Conflict
+        let reval = validate_enrollment_code(&conn, raw_code).unwrap_err();
+        assert!(matches!(reval, DbError::Conflict(_)));
+
+        let reconsume = consume_enrollment_code_and_register(
+            &conn,
+            raw_code,
+            "worker-02",
+            Some("Hijack"),
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(reconsume, DbError::Conflict(_)));
+
+        // Re-enrolling same host_id with a new code preserves tailscale_ip when None and rotates token
+        let created2 =
+            create_enrollment_code(&conn, "linux", "Worker Node 1 Renamed", "", 1_800_000).unwrap();
+        let enrolled2 = consume_enrollment_code_and_register(
+            &conn,
+            created2["code"].as_str().unwrap(),
+            "worker-01",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(enrolled2["display_name"], "Worker Node 1 Renamed");
+        assert_eq!(enrolled2["tailscale_ip"], "100.64.1.10");
+        assert_ne!(enrolled2["token"].as_str().unwrap(), token);
+    }
+
+    #[test]
+    fn test_unregister_device_revoke_and_purge() {
+        let conn = setup_db();
+
+        // Register two devices via enrollment codes
+        let c1 = create_enrollment_code(&conn, "macos", "Mac Revoke", "", 1_800_000).unwrap();
+        consume_enrollment_code_and_register(
+            &conn,
+            c1["code"].as_str().unwrap(),
+            "host-revoke",
+            None,
+            Some("100.64.2.1"),
+            Some("host-revoke:coder"),
+            None,
+        )
+        .unwrap();
+
+        let c2 = create_enrollment_code(&conn, "linux", "Linux Purge", "", 1_800_000).unwrap();
+        consume_enrollment_code_and_register(
+            &conn,
+            c2["code"].as_str().unwrap(),
+            "host-purge",
+            None,
+            Some("100.64.2.2"),
+            Some("host-purge:coder"),
+            None,
+        )
+        .unwrap();
+
+        // Create project, area owned by host-purge, and task assigned/verified by host-purge:coder
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, created_at) VALUES ('p1', 'P1', 'acme/p1', ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, owner_host_id, base_commit, created_at)
+             VALUES ('a1', 'p1', 'core', '[\"src/**\"]', 'area/core', 'host-purge', 'abc123', ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, assignee_id, verifier_id, created_by, created_at, updated_at)
+             VALUES ('t1', 'p1', 'a1', 'Task 1', 'host-purge:coder', 'host-purge:coder', 'human', ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+
+        // 1. Revoke (purge = false)
+        let revoked = unregister_device(&conn, "host-revoke", false).expect("revoke");
+        assert_eq!(revoked["ok"], true);
+        assert_eq!(revoked["host_id"], "host-revoke");
+        assert_eq!(revoked["purged"], false);
+        assert_eq!(revoked["status"], "revoked");
+
+        let (tok, status): (String, String) = conn
+            .query_row(
+                "SELECT token_hash, status FROM devices WHERE host_id = 'host-revoke'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(tok, "");
+        assert_eq!(status, "revoked");
+
+        let member_active: i64 = conn
+            .query_row(
+                "SELECT active FROM members WHERE peer_id = 'host-revoke:coder'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(member_active, 0);
+
+        // 2. Purge (purge = true) unlinks tasks & areas and deletes members & device row
+        let purged = unregister_device(&conn, "host-purge", true).expect("purge");
+        assert_eq!(purged["ok"], true);
+        assert_eq!(purged["host_id"], "host-purge");
+        assert_eq!(purged["purged"], true);
+        assert_eq!(purged["status"], "deleted");
+
+        let dev_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM devices WHERE host_id = 'host-purge'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dev_count, 0);
+
+        let mem_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM members WHERE host_id = 'host-purge'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(mem_count, 0);
+
+        let (assignee, verifier): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT assignee_id, verifier_id FROM tasks WHERE task_id = 't1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(assignee.is_none());
+        assert!(verifier.is_none());
+
+        let owner: Option<String> = conn
+            .query_row(
+                "SELECT owner_host_id FROM areas WHERE area_id = 'a1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(owner.is_none());
+
+        // 3. Non-existent device -> NotFound
+        let not_found = unregister_device(&conn, "host-purge", true).unwrap_err();
+        assert!(matches!(not_found, DbError::NotFound(_)));
+    }
+
+    #[test]
+    fn test_unregister_device_purge_fallback_when_evidence_exists_and_revoked_token_rejected() {
+        let conn = setup_db();
+        let c = create_enrollment_code(&conn, "macos", "Evidence Host", "", 1_800_000).unwrap();
+        let enrolled = consume_enrollment_code_and_register(
+            &conn,
+            c["code"].as_str().unwrap(),
+            "host-ev",
+            None,
+            None,
+            Some("host-ev:coder"),
+            None,
+        )
+        .unwrap();
+        let token = enrolled["token"].as_str().unwrap();
+        let bearer = format!("Bearer {token}");
+
+        // Active token authenticates cleanly before unregister
+        let authed =
+            crate::evidence::authenticate_device(&conn, Some(&bearer)).expect("auth active");
+        assert_eq!(authed["host_id"], "host-ev");
+
+        // Attach an evidence row referencing reporter_host_id = 'host-ev' (NOT NULL FK)
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, created_at) VALUES ('p1', 'P1', 'acme/p1', ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, owner_host_id, base_commit, created_at)
+             VALUES ('a1', 'p1', 'core', '[\"src/**\"]', 'area/core', 'host-ev', 'abc123', ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, assignee_id, created_by, created_at, updated_at)
+             VALUES ('t1', 'p1', 'a1', 'Task 1', 'host-ev:coder', 'human', ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO evidence (
+                evidence_id, idempotency_key, task_id, fork_id, fork_status, target_head,
+                decision, reporter_host_id, reporter_peer_id, verdict_sha256, payload_path,
+                valid, reported_at, received_at
+            ) VALUES ('ev1', 'idem1', 't1', 'f1', 'ok', 'abc123', 'pass', 'host-ev', 'host-ev:coder', 'sha', '/tmp/ev.json', 1, ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+
+        // Purge falls back cleanly to revoked (preserving evidence row) and invalidates Bearer token
+        let res = unregister_device(&conn, "host-ev", true).expect("unregister fallback");
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["purged"], false);
+        assert_eq!(res["status"], "revoked");
+
+        let auth_after = crate::evidence::authenticate_device(&conn, Some(&bearer));
+        assert!(auth_after.is_err());
+
+        let ev_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM evidence WHERE evidence_id = 'ev1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ev_count, 1);
+    }
 }
