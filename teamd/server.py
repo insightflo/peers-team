@@ -1,0 +1,492 @@
+"""Stdlib ThreadingHTTPServer + SSE EventBus for teamd."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import queue
+import sqlite3
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
+
+from . import __version__, db
+from .seed import seed_demo_data
+
+
+class EventBus:
+    """Thread-safe pub/sub broker for Server-Sent Events."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._subscribers: set[queue.Queue[str | None]] = set()
+        self._closed = False
+
+    def subscribe(self) -> queue.Queue[str | None]:
+        q: queue.Queue[str | None] = queue.Queue(maxsize=128)
+        with self._lock:
+            if self._closed:
+                q.put_nowait(None)
+            else:
+                self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue[str | None]) -> None:
+        with self._lock:
+            self._subscribers.discard(q)
+
+    def publish(self, reason: str, extra: dict[str, Any] | None = None) -> None:
+        payload: dict[str, Any] = {"ts": db.now_ms(), "reason": reason}
+        if extra:
+            payload.update(extra)
+        frame = f"event: update\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        with self._lock:
+            dead: list[queue.Queue[str | None]] = []
+            for q in self._subscribers:
+                try:
+                    q.put_nowait(frame)
+                except queue.Full:
+                    dead.append(q)
+            for q in dead:
+                self._subscribers.discard(q)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            for q in self._subscribers:
+                try:
+                    q.put_nowait(None)
+                except queue.Full:
+                    pass
+            self._subscribers.clear()
+
+
+class TeamdRequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        if getattr(self.server, "quiet", False):
+            return
+        super().log_message(format, *args)
+
+    @property
+    def teamd(self) -> "TeamdServer":
+        return self.server  # type: ignore[return-value]
+
+    def _send_cors_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
+    def _send_json(self, status: int, data: Any) -> None:
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self._send_cors_headers()
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_html(self, status: int, html_bytes: bytes) -> None:
+        self.send_response(status)
+        self._send_cors_headers()
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(html_bytes)))
+        self.end_headers()
+        self.wfile.write(html_bytes)
+
+    def _read_json_body(self) -> dict[str, Any]:
+        raw_len = self.headers.get("Content-Length")
+        if not raw_len:
+            return {}
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise ValueError("Invalid Content-Length header.") from exc
+        if length == 0:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Invalid JSON payload: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("JSON body must be an object.")
+        return parsed
+
+    def _qparam(self, query: dict[str, list[str]], key: str) -> str | None:
+        vals = query.get(key)
+        if not vals:
+            return None
+        v = vals[0].strip()
+        return v or None
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query)
+
+        try:
+            if path in ("/", "/team.html"):
+                self._handle_team_html()
+                return
+
+            if path == "/api/team/stream":
+                self._handle_sse_stream()
+                return
+
+            if path == "/api/team/overview":
+                with self.teamd.db_lock:
+                    data = db.get_overview(
+                        self.teamd.conn,
+                        project_id=self._qparam(query, "project_id"),
+                        milestone_id=self._qparam(query, "milestone_id"),
+                    )
+                self._send_json(HTTPStatus.OK, data)
+                return
+
+            if path == "/api/milestones":
+                with self.teamd.db_lock:
+                    data = db.list_milestones(
+                        self.teamd.conn,
+                        project_id=self._qparam(query, "project_id"),
+                    )
+                self._send_json(HTTPStatus.OK, {"milestones": data})
+                return
+
+            if path == "/api/tasks":
+                with self.teamd.db_lock:
+                    data = db.list_tasks(
+                        self.teamd.conn,
+                        project_id=self._qparam(query, "project_id"),
+                        milestone_id=self._qparam(query, "milestone_id"),
+                        status=self._qparam(query, "status"),
+                        area_id=self._qparam(query, "area_id"),
+                    )
+                self._send_json(HTTPStatus.OK, {"tasks": data})
+                return
+
+            # GET /api/tasks/<id>/audit
+            parts = [unquote(p) for p in path.strip("/").split("/") if p]
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "audit":
+                task_id = parts[2]
+                with self.teamd.db_lock:
+                    audit = db.list_task_audit(self.teamd.conn, task_id)
+                self._send_json(HTTPStatus.OK, {"task_id": task_id, "audit": audit})
+                return
+
+            if path == "/api/areas":
+                with self.teamd.db_lock:
+                    data = db.list_areas(
+                        self.teamd.conn,
+                        project_id=self._qparam(query, "project_id"),
+                    )
+                self._send_json(HTTPStatus.OK, {"areas": data})
+                return
+
+            if path == "/api/inbox":
+                with self.teamd.db_lock:
+                    data = db.list_inbox(
+                        self.teamd.conn,
+                        project_id=self._qparam(query, "project_id"),
+                    )
+                self._send_json(HTTPStatus.OK, {"items": data, "total": len(data)})
+                return
+
+            if path == "/api/threads":
+                with self.teamd.db_lock:
+                    data = db.list_threads(
+                        self.teamd.conn,
+                        project_id=self._qparam(query, "project_id"),
+                        area_id=self._qparam(query, "area_id"),
+                        kind=self._qparam(query, "kind"),
+                        status=self._qparam(query, "status"),
+                    )
+                self._send_json(HTTPStatus.OK, {"threads": data})
+                return
+
+            # GET /api/threads/<id>
+            if len(parts) == 3 and parts[0] == "api" and parts[1] == "threads":
+                thread_id = parts[2]
+                with self.teamd.db_lock:
+                    detail = db.get_thread_detail(self.teamd.conn, thread_id)
+                self._send_json(HTTPStatus.OK, detail)
+                return
+
+            if path == "/api/devices":
+                with self.teamd.db_lock:
+                    data = db.list_devices(self.teamd.conn)
+                self._send_json(HTTPStatus.OK, {"devices": data})
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
+        except LookupError as exc:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+        except (ValueError, sqlite3.IntegrityError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except Exception as exc:  # pragma: no cover - defensive 500
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        parts = [unquote(p) for p in path.strip("/").split("/") if p]
+
+        try:
+            body = self._read_json_body()
+
+            if path == "/api/milestones":
+                with self.teamd.db_lock:
+                    created = db.create_milestone(self.teamd.conn, body)
+                self.teamd.bus.publish("milestone_created", {"milestone_id": created["milestone_id"]})
+                self._send_json(HTTPStatus.CREATED, created)
+                return
+
+            if path == "/api/tasks":
+                with self.teamd.db_lock:
+                    created = db.create_task(self.teamd.conn, body)
+                self.teamd.bus.publish("task_created", {"task_id": created["task_id"]})
+                self._send_json(HTTPStatus.CREATED, created)
+                return
+
+            # POST /api/tasks/<id>/transition
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "transition":
+                task_id = parts[2]
+                new_status = body.get("status")
+                if not new_status:
+                    raise ValueError("status is required.")
+                with self.teamd.db_lock:
+                    updated = db.transition_task(
+                        self.teamd.conn,
+                        task_id=task_id,
+                        new_status=str(new_status),
+                        actor=str(body.get("actor") or "human"),
+                        close_reason=body.get("close_reason"),
+                        assignee_id=body.get("assignee_id"),
+                        priority=body.get("priority"),
+                    )
+                self.teamd.bus.publish("task_transition", {"task_id": task_id, "status": updated["status"]})
+                self._send_json(HTTPStatus.OK, updated)
+                return
+
+            if path == "/api/areas":
+                with self.teamd.db_lock:
+                    created = db.create_area(self.teamd.conn, body)
+                self.teamd.bus.publish("area_created", {"area_id": created["area_id"]})
+                self._send_json(HTTPStatus.CREATED, created)
+                return
+
+            # POST /api/areas/<id>/approve
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "areas" and parts[3] == "approve":
+                area_id = parts[2]
+                approved_by = str(body.get("approved_by") or "human")
+                with self.teamd.db_lock:
+                    updated = db.approve_area(self.teamd.conn, area_id, approved_by=approved_by)
+                self.teamd.bus.publish("area_approved", {"area_id": updated["area_id"]})
+                self._send_json(HTTPStatus.OK, updated)
+                return
+
+            if path == "/api/threads":
+                with self.teamd.db_lock:
+                    created = db.create_thread(self.teamd.conn, body)
+                self.teamd.bus.publish("thread_created", {"thread_id": created["thread_id"]})
+                self._send_json(HTTPStatus.CREATED, created)
+                return
+
+            # POST /api/threads/<id>/comments
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "threads" and parts[3] == "comments":
+                thread_id = parts[2]
+                with self.teamd.db_lock:
+                    comment = db.add_thread_comment(
+                        self.teamd.conn,
+                        thread_id=thread_id,
+                        author=str(body.get("author") or "human"),
+                        body=str(body.get("body") or ""),
+                        mentions=body.get("mentions"),
+                        evidence_ref=body.get("evidence_ref"),
+                    )
+                self.teamd.bus.publish("thread_comment", {"thread_id": thread_id})
+                self._send_json(HTTPStatus.CREATED, comment)
+                return
+
+            # POST /api/threads/<id>/resolve
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "threads" and parts[3] == "resolve":
+                thread_id = parts[2]
+                with self.teamd.db_lock:
+                    result = db.resolve_thread(
+                        self.teamd.conn,
+                        thread_id=thread_id,
+                        resolution=str(body.get("resolution") or ""),
+                        decided_by=str(body.get("decided_by") or "human"),
+                        create_followup_task=bool(body.get("create_followup_task", False)),
+                        followup_title=body.get("followup_title"),
+                        followup_area_id=body.get("followup_area_id"),
+                    )
+                self.teamd.bus.publish("thread_resolved", {"thread_id": thread_id})
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if path == "/api/dev/reset-seed":
+                with self.teamd.db_lock:
+                    summary = seed_demo_data(self.teamd.conn, force=True)
+                self.teamd.bus.publish("seed_reset")
+                self._send_json(HTTPStatus.OK, summary)
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
+        except LookupError as exc:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+        except (ValueError, sqlite3.IntegrityError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except Exception as exc:  # pragma: no cover - defensive 500
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+    def _handle_team_html(self) -> None:
+        html_path = self.teamd.web_dir / "team.html"
+        if html_path.is_file():
+            self._send_html(HTTPStatus.OK, html_path.read_bytes())
+            return
+        accept = self.headers.get("Accept", "")
+        if "text/html" in accept:
+            msg = (
+                "<!doctype html><html><head><meta charset='utf-8'><title>teamd</title></head>"
+                "<body><h1>web/team.html not found</h1>"
+                f"<p>Expected at: {html_path}</p>"
+                "<p>API endpoints are running under <code>/api/*</code>.</p></body></html>"
+            ).encode("utf-8")
+            self._send_html(HTTPStatus.NOT_FOUND, msg)
+        else:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "web/team.html not found", "expected_path": str(html_path)},
+            )
+
+    def _handle_sse_stream(self) -> None:
+        self.send_response(HTTPStatus.OK)
+        self._send_cors_headers()
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.end_headers()
+
+        q = self.teamd.bus.subscribe()
+        try:
+            self.wfile.write(b": connected\n\n")
+            self.wfile.flush()
+            while not self.teamd.stop_event.is_set():
+                try:
+                    frame = q.get(timeout=self.teamd.sse_keepalive_sec)
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    continue
+                if frame is None:
+                    break
+                self.wfile.write(frame.encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            self.teamd.bus.unsubscribe(q)
+
+
+class TeamdServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        conn: sqlite3.Connection,
+        web_dir: Path,
+        quiet: bool = False,
+        sse_keepalive_sec: float = 15.0,
+    ) -> None:
+        self.conn = conn
+        self.db_lock = threading.RLock()
+        self.web_dir = web_dir
+        self.bus = EventBus()
+        self.stop_event = threading.Event()
+        self.quiet = quiet
+        self.sse_keepalive_sec = sse_keepalive_sec
+        super().__init__(server_address, TeamdRequestHandler)
+
+    def shutdown(self) -> None:
+        self.stop_event.set()
+        self.bus.close()
+        super().shutdown()
+
+    def server_close(self) -> None:
+        self.stop_event.set()
+        self.bus.close()
+        try:
+            super().server_close()
+        finally:
+            with self.db_lock:
+                try:
+                    self.conn.close()
+                except sqlite3.Error:
+                    pass
+
+
+def create_server(
+    db_path: str | Path,
+    web_dir: str | Path | None = None,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    seed: bool = False,
+    quiet: bool = False,
+) -> TeamdServer:
+    """Initialize SQLite DB (and optional demo seed) and return a TeamdServer."""
+    conn = db.connect(db_path)
+    db.init_db(conn)
+    if seed:
+        seed_demo_data(conn, force=False)
+    resolved_web_dir = (
+        Path(web_dir)
+        if web_dir is not None
+        else Path(__file__).resolve().parent.parent / "web"
+    )
+    return TeamdServer((host, port), conn=conn, web_dir=resolved_web_dir, quiet=quiet)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=f"peers-team control plane daemon (teamd {__version__})"
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
+    parser.add_argument("--db", default="teamd.db", help="SQLite DB path (default: teamd.db)")
+    parser.add_argument("--web-dir", default=None, help="Directory containing team.html")
+    parser.add_argument("--seed", action="store_true", help="Seed demo data if DB is empty")
+    args = parser.parse_args(argv)
+
+    server = create_server(
+        db_path=args.db,
+        web_dir=args.web_dir,
+        host=args.host,
+        port=args.port,
+        seed=args.seed,
+    )
+    bound_host, bound_port = server.server_address[:2]
+    print(f"teamd {__version__} listening on http://{bound_host}:{bound_port} (db={args.db})")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
