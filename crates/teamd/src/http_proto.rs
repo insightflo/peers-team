@@ -1,0 +1,616 @@
+//! Pure-stdlib HTTP/1.1 request parser, response writer, and multi-threaded SSE EventBus.
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Maximum allowed HTTP request body size (4 MiB).
+pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+/// Default SSE keepalive interval (15 seconds).
+pub const DEFAULT_SSE_KEEPALIVE_SEC: u64 = 15;
+
+const SSE_CHANNEL_CAPACITY: usize = 128;
+
+/// Supported HTTP methods for teamd.
+const ALLOWED_METHODS: &[&str] = &["GET", "POST", "PATCH", "DELETE", "OPTIONS"];
+
+/// Errors returned while parsing an HTTP/1.1 request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HttpParseError {
+    EmptyRequest,
+    MalformedRequestLine(String),
+    UnsupportedMethod(String),
+    MalformedHeader(String),
+    InvalidContentLength(String),
+    BodyTooLarge(usize),
+    Io(String),
+}
+
+impl std::fmt::Display for HttpParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyRequest => write!(f, "empty HTTP request"),
+            Self::MalformedRequestLine(s) => write!(f, "malformed request line: {s}"),
+            Self::UnsupportedMethod(m) => write!(f, "unsupported HTTP method: {m}"),
+            Self::MalformedHeader(h) => write!(f, "malformed header: {h}"),
+            Self::InvalidContentLength(v) => write!(f, "invalid Content-Length: {v}"),
+            Self::BodyTooLarge(n) => {
+                write!(f, "request body size {n} exceeds limit of {MAX_BODY_BYTES} bytes")
+            }
+            Self::Io(e) => write!(f, "I/O error: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for HttpParseError {}
+
+/// Parsed HTTP/1.1 request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpRequest {
+    pub method: String,
+    pub path: String,
+    pub query: HashMap<String, String>,
+    pub headers: HashMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+impl HttpRequest {
+    /// Parse a single HTTP/1.1 request from any `Read` stream (e.g., `&mut TcpStream`).
+    pub fn parse<R: Read>(stream: R) -> Result<Self, HttpParseError> {
+        let mut reader = BufReader::new(stream);
+        let mut request_line = String::new();
+        let bytes_read = reader
+            .read_line(&mut request_line)
+            .map_err(|e| HttpParseError::Io(e.to_string()))?;
+        if bytes_read == 0 {
+            return Err(HttpParseError::EmptyRequest);
+        }
+
+        let trimmed = request_line.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.is_empty() {
+            return Err(HttpParseError::EmptyRequest);
+        }
+
+        let mut parts = trimmed.split_whitespace();
+        let method = parts
+            .next()
+            .ok_or_else(|| HttpParseError::MalformedRequestLine(trimmed.to_string()))?
+            .to_ascii_uppercase();
+        let raw_target = parts
+            .next()
+            .ok_or_else(|| HttpParseError::MalformedRequestLine(trimmed.to_string()))?;
+        let _version = parts
+            .next()
+            .ok_or_else(|| HttpParseError::MalformedRequestLine(trimmed.to_string()))?;
+
+        if !ALLOWED_METHODS.contains(&method.as_str()) {
+            return Err(HttpParseError::UnsupportedMethod(method));
+        }
+
+        let (raw_path, raw_query) = match raw_target.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (raw_target, None),
+        };
+        let path = percent_decode(raw_path, false);
+        let query = match raw_query {
+            Some(q) => parse_query_string(q),
+            None => HashMap::new(),
+        };
+
+        let mut headers = HashMap::new();
+        loop {
+            let mut line = String::new();
+            let n = reader
+                .read_line(&mut line)
+                .map_err(|e| HttpParseError::Io(e.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            let line = line.trim_end_matches(&['\r', '\n'][..]);
+            if line.is_empty() {
+                break;
+            }
+            let (name, value) = line
+                .split_once(':')
+                .ok_or_else(|| HttpParseError::MalformedHeader(line.to_string()))?;
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+
+        let content_length = match headers.get("content-length") {
+            Some(raw_len) => {
+                let len = raw_len
+                    .parse::<usize>()
+                    .map_err(|_| HttpParseError::InvalidContentLength(raw_len.clone()))?;
+                if len > MAX_BODY_BYTES {
+                    return Err(HttpParseError::BodyTooLarge(len));
+                }
+                len
+            }
+            None => 0,
+        };
+
+        let mut body = vec![0u8; content_length];
+        if content_length > 0 {
+            reader
+                .read_exact(&mut body)
+                .map_err(|e| HttpParseError::Io(e.to_string()))?;
+        }
+
+        Ok(Self {
+            method,
+            path,
+            query,
+            headers,
+            body,
+        })
+    }
+
+    /// Case-insensitive header lookup.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(&name.to_ascii_lowercase()).map(String::as_str)
+    }
+
+    /// Return a trimmed non-empty query parameter value.
+    pub fn query_param(&self, key: &str) -> Option<&str> {
+        self.query
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Extract a `Bearer <token>` credential from the `Authorization` header.
+    pub fn bearer_token(&self) -> Option<&str> {
+        let auth = self.header("authorization")?.trim();
+        let (scheme, token) = auth.split_once(char::is_whitespace)?;
+        if scheme.eq_ignore_ascii_case("bearer") {
+            let tok = token.trim();
+            if !tok.is_empty() {
+                return Some(tok);
+            }
+        }
+        None
+    }
+
+    /// Parse the request body as JSON (empty body returns `{}`).
+    pub fn json_body(&self) -> Result<serde_json::Value, String> {
+        if self.body.is_empty() {
+            return Ok(serde_json::json!({}));
+        }
+        serde_json::from_slice(&self.body).map_err(|e| format!("invalid JSON payload: {e}"))
+    }
+}
+
+/// Percent-decode a URL component. When `plus_as_space` is true, `+` becomes `' '`.
+pub fn percent_decode(input: &str, plus_as_space: bool) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' if plus_as_space => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Parse an application/x-www-form-urlencoded query string into a `HashMap`.
+pub fn parse_query_string(raw: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for pair in raw.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = match pair.split_once('=') {
+            Some((k, v)) => (percent_decode(k, true), percent_decode(v, true)),
+            None => (percent_decode(pair, true), String::new()),
+        };
+        if !k.is_empty() {
+            map.insert(k, v);
+        }
+    }
+    map
+}
+
+/// HTTP/1.1 response builder and writer with automatic CORS headers.
+#[derive(Debug, Clone)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub extra_headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl HttpResponse {
+    /// Construct a JSON response (`application/json; charset=utf-8`).
+    pub fn json<T: Serialize>(status: u16, value: T) -> Self {
+        let body = serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec());
+        Self {
+            status,
+            content_type: Some("application/json; charset=utf-8".to_string()),
+            extra_headers: Vec::new(),
+            body,
+        }
+    }
+
+    /// Construct an HTML response (`text/html; charset=utf-8`).
+    pub fn html(status: u16, body: impl Into<Vec<u8>>) -> Self {
+        Self {
+            status,
+            content_type: Some("text/html; charset=utf-8".to_string()),
+            extra_headers: Vec::new(),
+            body: body.into(),
+        }
+    }
+
+    /// Construct an empty response (e.g., `204 No Content` for CORS `OPTIONS`).
+    pub fn empty(status: u16) -> Self {
+        Self {
+            status,
+            content_type: None,
+            extra_headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    /// Append an additional HTTP response header.
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.extra_headers.push((name.into(), value.into()));
+        self
+    }
+
+    /// Write the full HTTP/1.1 response (including CORS headers) to `stream`.
+    pub fn write_to<W: Write>(&self, stream: &mut W) -> io::Result<()> {
+        let reason = status_reason(self.status);
+        write!(
+            stream,
+            "HTTP/1.1 {} {}\r\n\
+             Access-Control-Allow-Origin: *\r\n\
+             Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n\
+             Access-Control-Allow-Headers: Content-Type, Authorization\r\n",
+            self.status, reason
+        )?;
+        if let Some(ct) = &self.content_type {
+            write!(stream, "Content-Type: {ct}\r\n")?;
+        }
+        for (name, val) in &self.extra_headers {
+            write!(stream, "{name}: {val}\r\n")?;
+        }
+        write!(
+            stream,
+            "Content-Length: {}\r\nConnection: close\r\n\r\n",
+            self.body.len()
+        )?;
+        if !self.body.is_empty() {
+            stream.write_all(&self.body)?;
+        }
+        stream.flush()
+    }
+}
+
+fn status_reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        422 => "Unprocessable Entity",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "OK",
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[derive(Default)]
+struct EventBusInner {
+    subscribers: Vec<SyncSender<String>>,
+    closed: bool,
+}
+
+/// Multi-threaded pub/sub broadcast bus for Server-Sent Events.
+#[derive(Clone, Default)]
+pub struct EventBus {
+    inner: Arc<Mutex<EventBusInner>>,
+}
+
+impl EventBus {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Subscribe to receive formatted SSE `event: update` frames.
+    pub fn subscribe(&self) -> Receiver<String> {
+        let (tx, rx) = mpsc::sync_channel(SSE_CHANNEL_CAPACITY);
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.closed {
+            guard.subscribers.push(tx);
+        }
+        rx
+    }
+
+    /// Broadcast an SSE update frame to all live subscribers, pruning disconnected ones.
+    pub fn broadcast(&self, reason: &str) {
+        self.broadcast_with_extra(reason, None);
+    }
+
+    /// Broadcast an SSE update frame with optional extra JSON fields.
+    pub fn broadcast_with_extra(
+        &self,
+        reason: &str,
+        extra: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) {
+        let mut payload = serde_json::Map::new();
+        payload.insert("ts".to_string(), serde_json::json!(now_ms()));
+        payload.insert("reason".to_string(), serde_json::json!(reason));
+        if let Some(extra_map) = extra {
+            for (k, v) in extra_map {
+                payload.insert(k.clone(), v.clone());
+            }
+        }
+        let json_str = serde_json::Value::Object(payload).to_string();
+        let frame = format!("event: update\ndata: {json_str}\n\n");
+
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.subscribers.retain(|tx| match tx.try_send(frame.clone()) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => false,
+        });
+    }
+
+    /// Current number of registered subscribers (before next prune).
+    pub fn subscriber_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .subscribers
+            .len()
+    }
+
+    /// Close the bus, disconnecting all active SSE streams.
+    pub fn close(&self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.closed = true;
+        guard.subscribers.clear();
+    }
+}
+
+/// Serve a long-lived SSE response on `stream` using the default 15-second keepalive.
+pub fn serve_sse(stream: &mut TcpStream, bus: &EventBus) {
+    serve_sse_with_keepalive(stream, bus, Duration::from_secs(DEFAULT_SSE_KEEPALIVE_SEC));
+}
+
+/// Serve a long-lived SSE response on `stream` with a configurable keepalive duration.
+pub fn serve_sse_with_keepalive<W: Write>(stream: &mut W, bus: &EventBus, keepalive: Duration) {
+    let header = "HTTP/1.1 200 OK\r\n\
+        Access-Control-Allow-Origin: *\r\n\
+        Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n\
+        Access-Control-Allow-Headers: Content-Type, Authorization\r\n\
+        Content-Type: text/event-stream; charset=utf-8\r\n\
+        Cache-Control: no-cache\r\n\
+        Connection: keep-alive\r\n\r\n\
+        : connected\n\n";
+
+    if stream.write_all(header.as_bytes()).is_err() || stream.flush().is_err() {
+        return;
+    }
+
+    let rx = bus.subscribe();
+    loop {
+        match rx.recv_timeout(keepalive) {
+            Ok(frame) => {
+                if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if stream.write_all(b": ping\n\n").is_err() || stream.flush().is_err() {
+                    break;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn parses_query_decode_and_case_insensitive_headers() {
+        let raw = "GET /api/tasks?project_id=proj%2D1&q=hello+world%20%ED%85%8C%EC%8A%A4%ED%8A%B8 HTTP/1.1\r\n\
+                   Host: localhost:7878\r\n\
+                   X-Custom-Header:  Value123 \r\n\
+                   Authorization: Bearer tok-secret-1\r\n\
+                   \r\n";
+        let req = HttpRequest::parse(Cursor::new(raw.as_bytes())).expect("parse GET");
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path, "/api/tasks");
+        assert_eq!(req.query_param("project_id"), Some("proj-1"));
+        assert_eq!(req.query_param("q"), Some("hello world 테스트"));
+        assert_eq!(req.header("x-custom-header"), Some("Value123"));
+        assert_eq!(req.header("X-CUSTOM-HEADER"), Some("Value123"));
+        assert_eq!(req.bearer_token(), Some("tok-secret-1"));
+        assert!(req.body.is_empty());
+    }
+
+    #[test]
+    fn parses_post_json_body_with_exact_content_length() {
+        let payload = r#"{"title":"작업 A","priority":"P0"}"#;
+        let raw = format!(
+            "POST /api/tasks HTTP/1.1\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             \r\n\
+             {}EXTRA_IGNORED",
+            payload.len(),
+            payload
+        );
+        let req = HttpRequest::parse(Cursor::new(raw.as_bytes())).expect("parse POST");
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.body, payload.as_bytes());
+        let json = req.json_body().expect("json body");
+        assert_eq!(json["title"], "작업 A");
+        assert_eq!(json["priority"], "P0");
+    }
+
+    #[test]
+    fn rejects_body_over_4mb_limit() {
+        let raw = format!(
+            "POST /api/evidence HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            MAX_BODY_BYTES + 1
+        );
+        let err = HttpRequest::parse(Cursor::new(raw.as_bytes())).unwrap_err();
+        assert_eq!(err, HttpParseError::BodyTooLarge(MAX_BODY_BYTES + 1));
+    }
+
+    #[test]
+    fn writes_cors_options_and_json_responses() {
+        let mut opt_buf = Vec::new();
+        HttpResponse::empty(204).write_to(&mut opt_buf).unwrap();
+        let opt_text = String::from_utf8(opt_buf).unwrap();
+        assert!(opt_text.starts_with("HTTP/1.1 204 No Content\r\n"));
+        assert!(opt_text.contains("Access-Control-Allow-Origin: *\r\n"));
+        assert!(opt_text
+            .contains("Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n"));
+        assert!(opt_text.contains("Access-Control-Allow-Headers: Content-Type, Authorization\r\n"));
+        assert!(opt_text.contains("Content-Length: 0\r\n"));
+
+        let mut json_buf = Vec::new();
+        HttpResponse::json(200, serde_json::json!({"ok": true}))
+            .write_to(&mut json_buf)
+            .unwrap();
+        let json_text = String::from_utf8(json_buf).unwrap();
+        assert!(json_text.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(json_text.contains("Content-Type: application/json; charset=utf-8\r\n"));
+        assert!(json_text.ends_with(r#"{"ok":true}"#));
+    }
+
+    #[test]
+    fn sse_broadcast_delivers_frames_and_cleans_up_disconnected_clients() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let bus = EventBus::new();
+        let bus_server = bus.clone();
+
+        let server_handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let req = HttpRequest::parse(&mut stream).expect("parse SSE request");
+            assert_eq!(req.method, "GET");
+            assert_eq!(req.path, "/api/team/stream");
+            serve_sse_with_keepalive(&mut stream, &bus_server, Duration::from_millis(200));
+        });
+
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        client
+            .write_all(b"GET /api/team/stream HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        client.flush().unwrap();
+
+        let mut reader = BufReader::new(client);
+        // Read until `: connected`
+        let mut saw_connected = false;
+        for _ in 0..20 {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line == ": connected\n" {
+                saw_connected = true;
+                break;
+            }
+        }
+        assert!(saw_connected, "expected initial SSE connected comment");
+
+        // Broadcast an event and verify receipt
+        bus.broadcast("task_updated");
+
+        let mut event_line = String::new();
+        let mut data_line = String::new();
+        for _ in 0..10 {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.starts_with("event:") {
+                event_line = line;
+            } else if line.starts_with("data:") {
+                data_line = line;
+                break;
+            }
+        }
+        assert_eq!(event_line.trim(), "event: update");
+        let payload: serde_json::Value =
+            serde_json::from_str(data_line.trim_start_matches("data:").trim()).unwrap();
+        assert_eq!(payload["reason"], "task_updated");
+        assert!(payload["ts"].as_i64().unwrap() > 0);
+
+        // Close client & bus; verify disconnected subscriber is cleaned up
+        drop(reader);
+        bus.close();
+        server_handle.join().unwrap();
+        assert_eq!(bus.subscriber_count(), 0);
+    }
+
+    #[test]
+    fn event_bus_prunes_dropped_receivers_on_broadcast() {
+        let bus = EventBus::new();
+        let rx1 = bus.subscribe();
+        let rx2 = bus.subscribe();
+        assert_eq!(bus.subscriber_count(), 2);
+
+        drop(rx1);
+        bus.broadcast("prune_test");
+        assert_eq!(bus.subscriber_count(), 1);
+
+        let frame = rx2.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(frame.contains("event: update\n"));
+        assert!(frame.contains("\"reason\":\"prune_test\""));
+    }
+}

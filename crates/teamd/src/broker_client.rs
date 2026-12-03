@@ -1,0 +1,1536 @@
+//! peers-bridge broker HTTP client, message formatters, and SQLite sync helpers.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+/// Default task lease duration (10 minutes in milliseconds).
+pub const LEASE_DURATION_MS: i64 = 10 * 60 * 1000;
+
+/// Error returned by [`BrokerClient`] or broker DB sync operations.
+#[derive(Debug, Clone)]
+pub struct BrokerError {
+    pub message: String,
+    pub status_code: Option<u16>,
+}
+
+impl BrokerError {
+    pub fn new(message: impl Into<String>, status_code: Option<u16>) -> Self {
+        Self {
+            message: message.into(),
+            status_code,
+        }
+    }
+}
+
+impl std::fmt::Display for BrokerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl std::error::Error for BrokerError {}
+
+fn parse_scope_globs(raw: Option<&Value>) -> Vec<String> {
+    match raw {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect(),
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(s) {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            } else {
+                vec![s.trim().to_string()]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Convert Unix epoch seconds to UTC `(year, month, day)` using Howard Hinnant's civil algorithm.
+fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
+}
+
+fn format_due_date(due_at: Option<&Value>) -> String {
+    let Some(val) = due_at else {
+        return "미정".to_string();
+    };
+    if val.is_null() {
+        return "미정".to_string();
+    }
+    let ts_opt = val
+        .as_i64()
+        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<i64>().ok()));
+    if let Some(ts) = ts_opt {
+        let secs = if ts.abs() > 10_000_000_000 {
+            ts.div_euclid(1000)
+        } else {
+            ts
+        };
+        let days = secs.div_euclid(86_400);
+        let (y, m, d) = civil_from_days(days);
+        return format!("{y:04}-{m:02}-{d:02}");
+    }
+    match val {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn str_field<'a>(obj: &'a Value, key: &str) -> &'a str {
+    obj.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Format a structured task assignment message for peers-bridge.
+pub fn format_task_dispatch_message(
+    task: &Value,
+    area: &Value,
+    area_adrs: &[Value],
+    milestone: Option<&Value>,
+) -> String {
+    let task_id = str_field(task, "task_id");
+    let title = str_field(task, "title");
+    let area_name = {
+        let n = str_field(area, "name");
+        if !n.is_empty() {
+            n
+        } else {
+            str_field(area, "area_id")
+        }
+    };
+    let branch = {
+        let b = str_field(task, "branch");
+        if !b.is_empty() {
+            b
+        } else {
+            str_field(area, "branch")
+        }
+    };
+    let scope_globs = parse_scope_globs(area.get("scope_globs"));
+    let scope_text = if scope_globs.is_empty() {
+        "(none)".to_string()
+    } else {
+        scope_globs.join(", ")
+    };
+    let fork_id = {
+        let f = str_field(task, "fork_id");
+        if !f.is_empty() {
+            f
+        } else {
+            "<생성한 fork_id>"
+        }
+    };
+
+    let mut lines = vec![
+        format!("[task:{task_id}]"),
+        format!("제목: {title}"),
+        format!("영역: {area_name}"),
+        format!("브랜치: {branch}"),
+        format!("scope_globs: {scope_text}"),
+        String::new(),
+        "PR 본문 필수 메타 계약:".to_string(),
+        format!("task_id: {task_id}"),
+        format!("fork_id: {fork_id}"),
+        format!("area: {area_name}"),
+    ];
+
+    if let Some(ms) = milestone {
+        let ms_title = str_field(ms, "title");
+        let ms_due = format_due_date(ms.get("due_at"));
+        let ms_criteria = str_field(ms, "goal_criteria");
+        lines.push(String::new());
+        lines.push("## 마일스톤 목표".to_string());
+        lines.push(format!("제목: {ms_title}"));
+        lines.push(format!("마감일: {ms_due}"));
+        lines.push(format!("완료 기준: {ms_criteria}"));
+    }
+
+    let confirmed_adrs: Vec<&Value> = area_adrs
+        .iter()
+        .filter(|adr| {
+            str_field(adr, "status") == "resolved"
+                && matches!(str_field(adr, "kind"), "agreement" | "decision")
+        })
+        .collect();
+
+    if !confirmed_adrs.is_empty() {
+        lines.push(String::new());
+        lines.push("확정 합의(ADR):".to_string());
+        for adr in confirmed_adrs {
+            let tid = str_field(adr, "thread_id");
+            let adr_title = str_field(adr, "title");
+            let resolution = str_field(adr, "resolution");
+            let mut summary = format!("- [{tid}] {adr_title}");
+            if !resolution.is_empty() {
+                summary.push_str(" -> ");
+                summary.push_str(resolution);
+            }
+            lines.push(summary);
+        }
+    }
+
+    lines.join("\n")
+}
+
+/// Format a milestone goal broadcast message for all active team agents.
+pub fn format_milestone_broadcast_message(milestone: &Value, project: Option<&Value>) -> String {
+    let milestone_id = str_field(milestone, "milestone_id");
+    let title = str_field(milestone, "title");
+    let status = {
+        let s = str_field(milestone, "status");
+        if s.is_empty() {
+            "planned"
+        } else {
+            s
+        }
+    };
+    let due_text = format_due_date(milestone.get("due_at"));
+    let criteria = str_field(milestone, "goal_criteria");
+
+    let proj_label = project
+        .map(|p| {
+            let r = str_field(p, "repo");
+            if !r.is_empty() {
+                r
+            } else {
+                str_field(p, "project_id")
+            }
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| str_field(milestone, "project_id"));
+
+    [
+        format!("[milestone:{milestone_id}]"),
+        format!("프로젝트: {proj_label}"),
+        format!("제목: {title}"),
+        format!("상태: {status}"),
+        format!("마감일: {due_text}"),
+        format!("완료 기준: {criteria}"),
+    ]
+    .join("\n")
+}
+
+/// Format a structured thread mention notification for peers-bridge.
+pub fn format_thread_mention_message(
+    thread: &Value,
+    comment: &Value,
+    target_area_name: &str,
+) -> String {
+    let thread_id = str_field(thread, "thread_id");
+    let title = str_field(thread, "title");
+    let author = {
+        let a = str_field(comment, "author");
+        if a.is_empty() {
+            "unknown"
+        } else {
+            a
+        }
+    };
+    let body = str_field(comment, "body");
+
+    [
+        format!("[thread:{thread_id}]"),
+        format!("영역: {target_area_name}"),
+        format!("제목: {title}"),
+        format!("작성자: {author}"),
+        format!("내용: {body}"),
+    ]
+    .join("\n")
+}
+
+fn is_mention_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn is_mention_prefix_boundary(prev: Option<char>) -> bool {
+    match prev {
+        None => true,
+        Some(c) => c.is_whitespace() || matches!(c, '(' | '[' | '{' | ',' | ';'),
+    }
+}
+
+/// Extract deduplicated area names from `@area:<name>` / `@<name>` in `body` and `explicit` list.
+pub fn extract_area_mentions(body: &str, explicit: &[String]) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut result: Vec<String> = Vec::new();
+
+    let mut add = |name: &str| {
+        let cleaned = name.trim();
+        if !cleaned.is_empty() && seen.insert(cleaned.to_string()) {
+            result.push(cleaned.to_string());
+        }
+    };
+
+    for item in explicit {
+        let mut raw = item.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        if let Some(stripped) = raw.strip_prefix('@') {
+            raw = stripped;
+        }
+        if let Some(area_name) = raw.strip_prefix("area:") {
+            add(area_name);
+        } else if !raw.contains(':') {
+            add(raw);
+        }
+    }
+
+    // Scan `body` for (?:^|(?<=[\s(\[{,;]))@(?:([A-Za-z0-9_-]+):)?([A-Za-z0-9_-]+)(?![A-Za-z0-9_:-])
+    let bytes = body.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            let prev_char = body[..i].chars().next_back();
+            if is_mention_prefix_boundary(prev_char) {
+                let start = i + 1;
+                let mut j = start;
+                while j < bytes.len() && is_mention_ident_byte(bytes[j]) {
+                    j += 1;
+                }
+                if j > start {
+                    let first = &body[start..j];
+                    if j < bytes.len() && bytes[j] == b':' {
+                        let name_start = j + 1;
+                        let mut k = name_start;
+                        while k < bytes.len() && is_mention_ident_byte(bytes[k]) {
+                            k += 1;
+                        }
+                        if k > name_start {
+                            let next_invalid = k < bytes.len()
+                                && (is_mention_ident_byte(bytes[k]) || bytes[k] == b':');
+                            if !next_invalid && first == "area" {
+                                add(&body[name_start..k]);
+                            }
+                            i = k;
+                            continue;
+                        }
+                    } else {
+                        let next_invalid = j < bytes.len()
+                            && (is_mention_ident_byte(bytes[j]) || bytes[j] == b':');
+                        if !next_invalid {
+                            add(first);
+                        }
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    result
+}
+
+/// HTTP client for peers-bridge REST API + teamd SQLite synchronization.
+#[derive(Debug, Clone)]
+pub struct BrokerClient {
+    pub base_url: String,
+    pub hub_token: String,
+    pub timeout_sec: u64,
+}
+
+impl BrokerClient {
+    pub fn new(
+        base_url: impl Into<String>,
+        hub_token: impl Into<String>,
+        timeout_sec: u64,
+    ) -> Self {
+        Self {
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            hub_token: hub_token.into(),
+            timeout_sec: timeout_sec.max(1),
+        }
+    }
+
+    fn agent(&self) -> ureq::Agent {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(self.timeout_sec))
+            .build()
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<Value, BrokerError> {
+        let url = format!("{}{}", self.base_url, path);
+        let agent = self.agent();
+        let mut req = agent.request(method, &url).set("Accept", "application/json");
+        if !self.hub_token.is_empty() {
+            req = req.set("Authorization", &format!("Bearer {}", self.hub_token));
+        }
+
+        let call_res = if let Some(payload) = body {
+            req = req.set("Content-Type", "application/json");
+            let serialized = serde_json::to_string(payload)
+                .map_err(|e| BrokerError::new(format!("JSON encode failed: {e}"), None))?;
+            req.send_string(&serialized)
+        } else {
+            req.call()
+        };
+
+        match call_res {
+            Ok(resp) => {
+                let text = resp.into_string().map_err(|e| {
+                    BrokerError::new(format!("Broker read error on {method} {path}: {e}"), None)
+                })?;
+                if text.trim().is_empty() {
+                    return Ok(json!({}));
+                }
+                serde_json::from_str(&text).map_err(|e| {
+                    BrokerError::new(
+                        format!("Broker returned invalid JSON on {method} {path}: {e}"),
+                        None,
+                    )
+                })
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let detail = resp.into_string().unwrap_or_default();
+                let suffix = if detail.trim().is_empty() {
+                    format!("HTTP {code}")
+                } else {
+                    detail.trim().to_string()
+                };
+                Err(BrokerError::new(
+                    format!("Broker HTTP {code} on {method} {path}: {suffix}"),
+                    Some(code),
+                ))
+            }
+            Err(ureq::Error::Transport(t)) => Err(BrokerError::new(
+                format!("Broker connection failed on {method} {path}: {t}"),
+                None,
+            )),
+        }
+    }
+
+    /// `GET /api/peers`
+    pub fn get_peers(&self) -> Result<Vec<Value>, BrokerError> {
+        let payload = self.request("GET", "/api/peers", None)?;
+        if let Some(arr) = payload.as_array() {
+            return Ok(arr.clone());
+        }
+        if let Some(arr) = payload.get("peers").and_then(Value::as_array) {
+            return Ok(arr.clone());
+        }
+        Err(BrokerError::new("Unexpected /api/peers response shape", None))
+    }
+
+    /// `GET /api/messages?limit={limit}`
+    pub fn get_messages(&self, limit: usize) -> Result<Vec<Value>, BrokerError> {
+        let path = format!("/api/messages?limit={limit}");
+        let payload = self.request("GET", &path, None)?;
+        if let Some(arr) = payload.as_array() {
+            return Ok(arr.clone());
+        }
+        if let Some(arr) = payload.get("messages").and_then(Value::as_array) {
+            return Ok(arr.clone());
+        }
+        Err(BrokerError::new(
+            "Unexpected /api/messages response shape",
+            None,
+        ))
+    }
+
+    /// `POST /api/messages` with `{"to_id": ..., "text": ...}`
+    pub fn send_message(&self, to_id: &str, text: &str) -> Result<Value, BrokerError> {
+        let payload = self.request(
+            "POST",
+            "/api/messages",
+            Some(&json!({"to_id": to_id, "text": text})),
+        )?;
+        if !payload.is_object() || payload.get("id").map(Value::is_null).unwrap_or(true) {
+            return Err(BrokerError::new(
+                format!("Unexpected /api/messages POST response: {payload}"),
+                None,
+            ));
+        }
+        Ok(payload)
+    }
+
+    /// Synchronize broker peers (`openbot-host` -> `devices`, `openbot` -> `members`).
+    pub fn sync_peers_to_db(&self, conn: &Connection, now_ms: i64) -> Result<Value, BrokerError> {
+        let peers = self.get_peers()?;
+        let mut hosts_synced: i64 = 0;
+        let mut members_synced: i64 = 0;
+
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| BrokerError::new(format!("DB tx start failed: {e}"), None))?;
+
+        // Pass 1: sync openbot-host devices
+        for peer in &peers {
+            if str_field(peer, "kind") != "openbot-host" {
+                continue;
+            }
+            let host_id = {
+                let h = str_field(peer, "host_id");
+                if !h.is_empty() {
+                    h
+                } else {
+                    str_field(peer, "id")
+                }
+            };
+            if host_id.is_empty() {
+                continue;
+            }
+            let display_name = {
+                let a = str_field(peer, "alias");
+                if !a.is_empty() { a } else { host_id }
+            };
+            let is_online = str_field(peer, "status") == "online";
+            upsert_device(&tx, host_id, display_name, is_online, now_ms)
+                .map_err(|e| BrokerError::new(format!("DB upsert_device failed: {e}"), None))?;
+            hosts_synced += 1;
+        }
+
+        // Pass 2: sync openbot child agents into members
+        for peer in &peers {
+            if str_field(peer, "kind") != "openbot" {
+                continue;
+            }
+            let peer_id = str_field(peer, "id");
+            if peer_id.is_empty() {
+                continue;
+            }
+            let host_id = {
+                let h = str_field(peer, "host_id");
+                if !h.is_empty() { h } else { peer_id }
+            };
+            let agent_id = {
+                let a = str_field(peer, "agent_id");
+                if !a.is_empty() { a } else { peer_id }
+            };
+            let display_name = {
+                let a = str_field(peer, "alias");
+                if !a.is_empty() { a } else { agent_id }
+            };
+            let role = {
+                let r = str_field(peer, "role");
+                if !r.is_empty() { r } else { "coder" }
+            };
+            let status_str = peer
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("online");
+            let is_online = status_str == "online";
+            let active: i64 = if is_online { 1 } else { 0 };
+
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM devices WHERE host_id = ?1",
+                    params![host_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| BrokerError::new(format!("DB query device failed: {e}"), None))?;
+            if exists.is_none() {
+                upsert_device(&tx, host_id, host_id, is_online, now_ms)
+                    .map_err(|e| BrokerError::new(format!("DB upsert_device failed: {e}"), None))?;
+                hosts_synced += 1;
+            }
+
+            tx.execute(
+                "INSERT INTO members (
+                    peer_id, host_id, agent_id, display_name, role,
+                    skills, capacity, active, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, '[]', 1, ?6, ?7)
+                 ON CONFLICT(peer_id) DO UPDATE SET
+                    host_id = excluded.host_id,
+                    agent_id = excluded.agent_id,
+                    display_name = excluded.display_name,
+                    role = excluded.role,
+                    active = excluded.active",
+                params![peer_id, host_id, agent_id, display_name, role, active, now_ms],
+            )
+            .map_err(|e| BrokerError::new(format!("DB upsert member failed: {e}"), None))?;
+            members_synced += 1;
+        }
+
+        tx.commit()
+            .map_err(|e| BrokerError::new(format!("DB commit failed: {e}"), None))?;
+
+        Ok(json!({
+            "hosts_synced": hosts_synced,
+            "members_synced": members_synced,
+            "total_peers": peers.len(),
+        }))
+    }
+
+    /// Dispatch a queued task to its assignee via peers-bridge.
+    ///
+    /// On broker error (e.g. HTTP 503), returns `Err` without mutating SQLite so the task remains `queued`.
+    pub fn dispatch_task_to_broker(
+        &self,
+        conn: &Connection,
+        task_id: &str,
+        now_ms: i64,
+    ) -> Result<Value, BrokerError> {
+        let task_row: Option<(String, String, Option<String>, Option<String>, Option<String>, Option<String>, String)> = conn
+            .query_row(
+                "SELECT task_id, title, area_id, milestone_id, assignee_id, branch, status
+                 FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| BrokerError::new(format!("DB query task failed: {e}"), None))?;
+
+        let Some((tid, title, area_id_opt, milestone_id_opt, assignee_opt, branch_opt, old_status)) =
+            task_row
+        else {
+            return Err(BrokerError::new(format!("Task not found: {task_id}"), None));
+        };
+
+        let fork_id_opt: Option<String> = conn
+            .query_row(
+                "SELECT fork_id FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| BrokerError::new(format!("DB query fork_id failed: {e}"), None))?
+            .flatten();
+
+        let assignee_id = assignee_opt
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| BrokerError::new(format!("Task {task_id} has no assignee_id"), None))?;
+
+        let area_id = area_id_opt
+            .ok_or_else(|| BrokerError::new(format!("Task {task_id} has no area_id"), None))?;
+
+        let area_val: Value = conn
+            .query_row(
+                "SELECT area_id, name, branch, scope_globs FROM areas WHERE area_id = ?1",
+                params![area_id],
+                |r| {
+                    Ok(json!({
+                        "area_id": r.get::<_, String>(0)?,
+                        "name": r.get::<_, String>(1)?,
+                        "branch": r.get::<_, String>(2)?,
+                        "scope_globs": r.get::<_, String>(3)?,
+                    }))
+                },
+            )
+            .optional()
+            .map_err(|e| BrokerError::new(format!("DB query area failed: {e}"), None))?
+            .ok_or_else(|| BrokerError::new(format!("Area not found: {area_id}"), None))?;
+
+        let area_adrs: Vec<Value> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT thread_id, kind, status, title, resolution
+                     FROM threads
+                     WHERE area_id = ?1
+                       AND status = 'resolved'
+                       AND kind IN ('agreement', 'decision')
+                     ORDER BY decided_at DESC, updated_at DESC",
+                )
+                .map_err(|e| BrokerError::new(format!("DB prepare ADRs failed: {e}"), None))?;
+            let rows = stmt
+                .query_map(params![area_id], |r| {
+                    Ok(json!({
+                        "thread_id": r.get::<_, String>(0)?,
+                        "kind": r.get::<_, String>(1)?,
+                        "status": r.get::<_, String>(2)?,
+                        "title": r.get::<_, String>(3)?,
+                        "resolution": r.get::<_, Option<String>>(4)?,
+                    }))
+                })
+                .map_err(|e| BrokerError::new(format!("DB query ADRs failed: {e}"), None))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| BrokerError::new(format!("DB collect ADRs failed: {e}"), None))?
+        };
+
+        let milestone_val: Option<Value> = if let Some(ref mid) = milestone_id_opt {
+            conn.query_row(
+                "SELECT milestone_id, project_id, title, goal_criteria, due_at, status
+                 FROM milestones WHERE milestone_id = ?1",
+                params![mid],
+                |r| {
+                    Ok(json!({
+                        "milestone_id": r.get::<_, String>(0)?,
+                        "project_id": r.get::<_, String>(1)?,
+                        "title": r.get::<_, String>(2)?,
+                        "goal_criteria": r.get::<_, String>(3)?,
+                        "due_at": r.get::<_, Option<i64>>(4)?,
+                        "status": r.get::<_, String>(5)?,
+                    }))
+                },
+            )
+            .optional()
+            .map_err(|e| BrokerError::new(format!("DB query milestone failed: {e}"), None))?
+        } else {
+            None
+        };
+
+        let task_val = json!({
+            "task_id": tid,
+            "title": title,
+            "branch": branch_opt,
+            "fork_id": fork_id_opt,
+        });
+
+        let text = format_task_dispatch_message(
+            &task_val,
+            &area_val,
+            &area_adrs,
+            milestone_val.as_ref(),
+        );
+
+        // Send BEFORE modifying SQLite: failure keeps task in its previous state (e.g. `queued`).
+        let resp = self.send_message(&assignee_id, &text)?;
+        let broker_msg_id = resp
+            .get("id")
+            .and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+            })
+            .ok_or_else(|| {
+                BrokerError::new(
+                    format!("Broker did not return numeric message id for task {task_id}"),
+                    None,
+                )
+            })?;
+
+        let lease_until = now_ms + LEASE_DURATION_MS;
+        let detail = json!({
+            "from": old_status,
+            "to": "dispatched",
+            "assignee_id": assignee_id,
+            "broker_msg_id": broker_msg_id,
+            "lease_until": lease_until,
+        })
+        .to_string();
+
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| BrokerError::new(format!("DB tx start failed: {e}"), None))?;
+
+        tx.execute(
+            "UPDATE tasks
+             SET status = 'dispatched',
+                 broker_msg_id = ?1,
+                 lease_until = ?2,
+                 updated_at = ?3
+             WHERE task_id = ?4",
+            params![broker_msg_id, lease_until, now_ms, task_id],
+        )
+        .map_err(|e| BrokerError::new(format!("DB update task failed: {e}"), None))?;
+
+        tx.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail)
+             VALUES (?1, ?2, 'teamd', 'dispatch', ?3)",
+            params![task_id, now_ms, detail],
+        )
+        .map_err(|e| BrokerError::new(format!("DB insert task_audit failed: {e}"), None))?;
+
+        tx.commit()
+            .map_err(|e| BrokerError::new(format!("DB commit failed: {e}"), None))?;
+
+        Ok(json!({
+            "ok": true,
+            "task_id": task_id,
+            "broker_msg_id": broker_msg_id,
+            "to_id": assignee_id,
+            "status": "dispatched",
+            "lease_until": lease_until,
+        }))
+    }
+
+    /// Promote `dispatched` tasks to `accepted` when broker reports `delivered == 1`.
+    pub fn poll_delivery_acks(
+        &self,
+        conn: &Connection,
+        now_ms: i64,
+    ) -> Result<Vec<String>, BrokerError> {
+        let dispatched: Vec<(String, i64)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT task_id, broker_msg_id
+                     FROM tasks
+                     WHERE status = 'dispatched'
+                       AND broker_msg_id IS NOT NULL",
+                )
+                .map_err(|e| BrokerError::new(format!("DB prepare dispatched failed: {e}"), None))?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                .map_err(|e| BrokerError::new(format!("DB query dispatched failed: {e}"), None))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|e| BrokerError::new(format!("DB collect dispatched failed: {e}"), None))?
+        };
+
+        if dispatched.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let messages = self.get_messages(500)?;
+        let mut by_id: HashMap<i64, &Value> = HashMap::new();
+        for msg in &messages {
+            if let Some(id) = msg.get("id").and_then(|v| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+            }) {
+                by_id.insert(id, msg);
+            }
+        }
+
+        let lease_until = now_ms + LEASE_DURATION_MS;
+        let mut acked = Vec::new();
+
+        for (task_id, msg_id) in dispatched {
+            let Some(msg) = by_id.get(&msg_id) else {
+                continue;
+            };
+            let delivered = msg
+                .get("delivered")
+                .map(|v| v.as_i64() == Some(1) || v.as_bool() == Some(true))
+                .unwrap_or(false);
+            if !delivered {
+                continue;
+            }
+
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|e| BrokerError::new(format!("DB tx start failed: {e}"), None))?;
+            let updated = tx
+                .execute(
+                    "UPDATE tasks
+                     SET status = 'accepted',
+                         lease_until = ?1,
+                         updated_at = ?2
+                     WHERE task_id = ?3 AND status = 'dispatched'",
+                    params![lease_until, now_ms, task_id],
+                )
+                .map_err(|e| BrokerError::new(format!("DB update task ack failed: {e}"), None))?;
+
+            if updated > 0 {
+                let detail = json!({
+                    "from": "dispatched",
+                    "to": "accepted",
+                    "broker_msg_id": msg_id,
+                    "delivered": 1,
+                    "lease_until": lease_until,
+                })
+                .to_string();
+                tx.execute(
+                    "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                     VALUES (?1, ?2, 'teamd', 'delivery_ack', ?3)",
+                    params![task_id, now_ms, detail],
+                )
+                .map_err(|e| BrokerError::new(format!("DB insert ack audit failed: {e}"), None))?;
+                acked.push(task_id);
+            }
+            tx.commit()
+                .map_err(|e| BrokerError::new(format!("DB commit failed: {e}"), None))?;
+        }
+
+        Ok(acked)
+    }
+
+    /// Notify representative area agents mentioned in a thread comment.
+    pub fn notify_thread_mentions(
+        &self,
+        conn: &Connection,
+        thread_id: &str,
+        comment: &Value,
+    ) -> Result<Vec<Value>, BrokerError> {
+        let thread_opt: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT thread_id, project_id, title FROM threads WHERE thread_id = ?1",
+                params![thread_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| BrokerError::new(format!("DB query thread failed: {e}"), None))?;
+
+        let Some((tid, project_id, title)) = thread_opt else {
+            return Err(BrokerError::new(
+                format!("Thread not found: {thread_id}"),
+                None,
+            ));
+        };
+
+        let thread_val = json!({
+            "thread_id": tid,
+            "project_id": project_id,
+            "title": title,
+        });
+
+        let body = str_field(comment, "body");
+        let explicit: Vec<String> = comment
+            .get("mentions")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mentioned_areas = extract_area_mentions(body, &explicit);
+        if mentioned_areas.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut results = Vec::new();
+        for area_name in mentioned_areas {
+            let area_opt: Option<(String, String, Option<String>)> = conn
+                .query_row(
+                    "SELECT area_id, name, owner_host_id
+                     FROM areas
+                     WHERE project_id = ?1 AND (name = ?2 OR area_id = ?2)
+                     LIMIT 1",
+                    params![project_id, area_name],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| BrokerError::new(format!("DB query area failed: {e}"), None))?;
+
+            let Some((area_id, resolved_name, owner_host_id)) = area_opt else {
+                continue;
+            };
+
+            let Some(target_peer_id) =
+                find_area_representative(conn, &area_id, owner_host_id.as_deref())
+                    .map_err(|e| BrokerError::new(format!("DB query rep failed: {e}"), None))?
+            else {
+                continue;
+            };
+
+            let text = format_thread_mention_message(&thread_val, comment, &resolved_name);
+            match self.send_message(&target_peer_id, &text) {
+                Ok(resp) => results.push(json!({
+                    "area": resolved_name,
+                    "to_id": target_peer_id,
+                    "ok": true,
+                    "id": resp.get("id").cloned().unwrap_or(Value::Null),
+                })),
+                Err(e) => results.push(json!({
+                    "area": resolved_name,
+                    "to_id": target_peer_id,
+                    "ok": false,
+                    "error": e.to_string(),
+                })),
+            }
+        }
+
+        Ok(results)
+    }
+}
+
+fn upsert_device(
+    conn: &Connection,
+    host_id: &str,
+    display_name: &str,
+    is_online: bool,
+    ts: i64,
+) -> Result<(), rusqlite::Error> {
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT host_id FROM devices WHERE host_id = ?1",
+            params![host_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let new_status = if is_online { "active" } else { "offline" };
+
+    if existing.is_none() {
+        let last_seen = if is_online { Some(ts) } else { None };
+        conn.execute(
+            "INSERT INTO devices (
+                host_id, display_name, tailscale_ip, token_hash,
+                status, last_seen_at, created_at
+             ) VALUES (?1, ?2, NULL, '', ?3, ?4, ?5)",
+            params![host_id, display_name, new_status, last_seen, ts],
+        )?;
+        return Ok(());
+    }
+
+    // Never overwrite token_hash; preserve last_seen_at when offline.
+    if is_online {
+        conn.execute(
+            "UPDATE devices
+             SET display_name = ?1, status = ?2, last_seen_at = ?3
+             WHERE host_id = ?4",
+            params![display_name, new_status, ts, host_id],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE devices
+             SET display_name = ?1, status = ?2
+             WHERE host_id = ?3",
+            params![display_name, new_status, host_id],
+        )?;
+    }
+    Ok(())
+}
+
+fn find_area_representative(
+    conn: &Connection,
+    area_id: &str,
+    owner_host_id: Option<&str>,
+) -> Result<Option<String>, rusqlite::Error> {
+    if let Some(host_id) = owner_host_id {
+        if !host_id.is_empty() {
+            let row: Option<String> = conn
+                .query_row(
+                    "SELECT peer_id FROM members
+                     WHERE host_id = ?1 AND active = 1
+                     ORDER BY CASE WHEN role = 'coder' THEN 0 ELSE 1 END, created_at ASC
+                     LIMIT 1",
+                    params![host_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if row.is_some() {
+                return Ok(row);
+            }
+        }
+    }
+
+    conn.query_row(
+        "SELECT m.peer_id
+         FROM tasks t
+         JOIN members m ON m.peer_id = t.assignee_id
+         WHERE t.area_id = ?1 AND m.active = 1
+         ORDER BY t.updated_at DESC
+         LIMIT 1",
+        params![area_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Broadcast a milestone's goal & criteria to all active team members and record it in SQLite.
+pub fn broadcast_milestone_to_broker(
+    conn: &Connection,
+    milestone_id: &str,
+    client: Option<&BrokerClient>,
+    now_ms: i64,
+) -> Result<Value, BrokerError> {
+    let ms_opt: Option<Value> = conn
+        .query_row(
+            "SELECT milestone_id, project_id, title, goal_criteria, due_at, status
+             FROM milestones WHERE milestone_id = ?1",
+            params![milestone_id],
+            |r| {
+                Ok(json!({
+                    "milestone_id": r.get::<_, String>(0)?,
+                    "project_id": r.get::<_, String>(1)?,
+                    "title": r.get::<_, String>(2)?,
+                    "goal_criteria": r.get::<_, String>(3)?,
+                    "due_at": r.get::<_, Option<i64>>(4)?,
+                    "status": r.get::<_, String>(5)?,
+                }))
+            },
+        )
+        .optional()
+        .map_err(|e| BrokerError::new(format!("DB query milestone failed: {e}"), None))?;
+
+    let Some(milestone) = ms_opt else {
+        return Err(BrokerError::new(
+            format!("Milestone not found: {milestone_id}"),
+            None,
+        ));
+    };
+
+    let project_id = str_field(&milestone, "project_id");
+    let project_opt: Option<Value> = conn
+        .query_row(
+            "SELECT project_id, repo FROM projects WHERE project_id = ?1",
+            params![project_id],
+            |r| {
+                Ok(json!({
+                    "project_id": r.get::<_, String>(0)?,
+                    "repo": r.get::<_, String>(1)?,
+                }))
+            },
+        )
+        .optional()
+        .map_err(|e| BrokerError::new(format!("DB query project failed: {e}"), None))?;
+
+    let members: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT peer_id, display_name
+                 FROM members
+                 WHERE active = 1
+                 ORDER BY created_at ASC",
+            )
+            .map_err(|e| BrokerError::new(format!("DB prepare members failed: {e}"), None))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| BrokerError::new(format!("DB query members failed: {e}"), None))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| BrokerError::new(format!("DB collect members failed: {e}"), None))?
+    };
+
+    let msg = format_milestone_broadcast_message(&milestone, project_opt.as_ref());
+    let mut recipients = Vec::new();
+    let mode: &str;
+    let notified_count: i64;
+
+    if let Some(broker) = client {
+        mode = "broker";
+        let mut ok_cnt: i64 = 0;
+        for (peer_id, display_name) in &members {
+            match broker.send_message(peer_id, &msg) {
+                Ok(resp) => {
+                    ok_cnt += 1;
+                    recipients.push(json!({
+                        "peer_id": peer_id,
+                        "display_name": display_name,
+                        "ok": true,
+                        "id": resp.get("id").cloned().unwrap_or(Value::Null),
+                    }));
+                }
+                Err(e) => {
+                    recipients.push(json!({
+                        "peer_id": peer_id,
+                        "display_name": display_name,
+                        "ok": false,
+                        "error": e.to_string(),
+                    }));
+                }
+            }
+        }
+        notified_count = ok_cnt;
+    } else {
+        mode = "recorded_local";
+        for (peer_id, display_name) in &members {
+            recipients.push(json!({
+                "peer_id": peer_id,
+                "display_name": display_name,
+                "ok": true,
+                "recorded_local": true,
+            }));
+        }
+        notified_count = recipients.len() as i64;
+    }
+
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| BrokerError::new(format!("DB tx start failed: {e}"), None))?;
+    tx.execute(
+        "UPDATE milestones
+         SET last_broadcast_at = ?1,
+             notified_count = ?2,
+             updated_at = ?3
+         WHERE milestone_id = ?4",
+        params![now_ms, notified_count.max(0), now_ms, milestone_id],
+    )
+    .map_err(|e| BrokerError::new(format!("DB update milestone broadcast failed: {e}"), None))?;
+    tx.commit()
+        .map_err(|e| BrokerError::new(format!("DB commit failed: {e}"), None))?;
+
+    Ok(json!({
+        "ok": true,
+        "milestone_id": milestone_id,
+        "mode": mode,
+        "notified_count": notified_count,
+        "recipients": recipients,
+        "last_broadcast_at": now_ms,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_proto::{HttpRequest, HttpResponse};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    const TEST_SCHEMA: &str = r#"
+        CREATE TABLE projects (
+            project_id TEXT PRIMARY KEY,
+            repo TEXT NOT NULL UNIQUE,
+            default_branch TEXT NOT NULL DEFAULT 'main',
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE milestones (
+            milestone_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            goal_criteria TEXT NOT NULL,
+            due_at INTEGER,
+            status TEXT NOT NULL DEFAULT 'planned',
+            last_broadcast_at INTEGER,
+            notified_count INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE devices (
+            host_id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            tailscale_ip TEXT,
+            token_hash TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            last_seen_at INTEGER,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE members (
+            peer_id TEXT PRIMARY KEY,
+            host_id TEXT NOT NULL,
+            agent_id TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'coder',
+            skills TEXT NOT NULL DEFAULT '[]',
+            capacity INTEGER NOT NULL DEFAULT 1,
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE areas (
+            area_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            scope_globs TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            owner_host_id TEXT,
+            base_commit TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE tasks (
+            task_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            milestone_id TEXT,
+            area_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            assignee_id TEXT,
+            status TEXT NOT NULL DEFAULT 'queued',
+            broker_msg_id INTEGER,
+            fork_id TEXT,
+            branch TEXT,
+            lease_until INTEGER,
+            created_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE task_audit (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            actor TEXT NOT NULL,
+            event TEXT NOT NULL,
+            detail TEXT
+        );
+        CREATE TABLE threads (
+            thread_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            area_id TEXT,
+            kind TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'warn',
+            status TEXT NOT NULL DEFAULT 'open',
+            title TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            resolution TEXT,
+            decided_at INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+    "#;
+
+    fn seed_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(TEST_SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO projects (project_id, repo, created_at) VALUES ('P-1', 'acme/demo', 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO milestones (milestone_id, project_id, title, goal_criteria, due_at, status, created_at, updated_at)
+             VALUES ('M-1', 'P-1', 'Sprint 1', 'All tests green', 1796256000000, 'active', 1000, 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO devices (host_id, display_name, token_hash, status, created_at)
+             VALUES ('H-1', 'MacMini', 'keep-hash', 'active', 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, active, created_at)
+             VALUES ('peer-be', 'H-1', 'coder-be', 'Backend Bot', 'coder', 1, 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, active, created_at)
+             VALUES ('peer-fe', 'H-1', 'coder-fe', 'Frontend Bot', 'coder', 1, 1001)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, active, created_at)
+             VALUES ('peer-off', 'H-1', 'coder-off', 'Offline Bot', 'coder', 0, 1002)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, owner_host_id, base_commit, created_at)
+             VALUES ('A-be', 'P-1', 'backend', '[\"crates/teamd/**\"]', 'area/backend', 'H-1', 'abc123', 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, milestone_id, area_id, title, assignee_id, status, branch, created_by, created_at, updated_at)
+             VALUES ('T-1', 'P-1', 'M-1', 'A-be', 'Implement HTTP engine', 'peer-be', 'queued', 'area/backend', 'lead', 1000, 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (thread_id, project_id, area_id, kind, status, title, created_by, resolution, decided_at, created_at, updated_at)
+             VALUES ('THR-ADR1', 'P-1', 'A-be', 'decision', 'resolved', 'Use pure TcpListener', 'lead', 'Agreed zero deps', 1100, 1000, 1100)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (thread_id, project_id, area_id, kind, status, title, created_by, created_at, updated_at)
+             VALUES ('THR-1', 'P-1', 'A-be', 'risk', 'open', 'API contract check', 'lead', 1000, 1000)",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    fn spawn_mock_broker<F>(handler: F) -> (String, Arc<AtomicBool>, thread::JoinHandle<()>)
+    where
+        F: Fn(&HttpRequest) -> (u16, Value) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock broker");
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        if let Ok(req) = HttpRequest::parse(&mut stream) {
+                            let (status, body) = handler(&req);
+                            let _ = HttpResponse::json(status, body).write_to(&mut stream);
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        (format!("http://{addr}"), stop, handle)
+    }
+
+    #[test]
+    fn extract_mentions_and_formatters_work() {
+        let mentions = extract_area_mentions(
+            "Please check @area:backend and @frontend (also user@example.com should ignore, @other:skip ignored)",
+            &["@area:shared".to_string(), "backend".to_string()],
+        );
+        assert_eq!(mentions, vec!["shared", "backend", "frontend"]);
+
+        let msg = format_task_dispatch_message(
+            &json!({"task_id": "T-1", "title": "Build", "branch": "area/be"}),
+            &json!({"area_id": "A-1", "name": "backend", "scope_globs": ["crates/**"]}),
+            &[json!({"thread_id": "THR-1", "kind": "decision", "status": "resolved", "title": "No tokio", "resolution": "std net"})],
+            Some(&json!({"title": "M1", "due_at": 1796256000000i64, "goal_criteria": "Zero warnings"})),
+        );
+        assert!(msg.contains("[task:T-1]"));
+        assert!(msg.contains("PR 본문 필수 메타 계약:"));
+        assert!(msg.contains("## 마일스톤 목표"));
+        assert!(msg.contains("완료 기준: Zero warnings"));
+        assert!(msg.contains("확정 합의(ADR):"));
+        assert!(msg.contains("[THR-1] No tokio -> std net"));
+    }
+
+    #[test]
+    fn dispatch_success_ack_broadcast_and_mentions_via_mock_broker() {
+        let conn = seed_db();
+        let sent_messages: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_bg = sent_messages.clone();
+        let next_id = Arc::new(AtomicI64::new(100));
+        let next_id_bg = next_id.clone();
+
+        let (base_url, stop, handle) = spawn_mock_broker(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", "/api/messages") => {
+                    let body = req.json_body().unwrap_or_else(|_| json!({}));
+                    let id = next_id_bg.fetch_add(1, Ordering::SeqCst);
+                    let mut rec = body.clone();
+                    rec["id"] = json!(id);
+                    sent_bg.lock().unwrap().push(rec);
+                    (200, json!({"id": id, "ok": true}))
+                }
+                ("GET", "/api/messages") => (
+                    200,
+                    json!({
+                        "messages": [
+                            {"id": 100, "delivered": 1},
+                            {"id": 999, "delivered": 0}
+                        ]
+                    }),
+                ),
+                ("GET", "/api/peers") => (
+                    200,
+                    json!([
+                        {"id": "H-1", "kind": "openbot-host", "host_id": "H-1", "alias": "MacMini-New", "status": "online"},
+                        {"id": "peer-new", "kind": "openbot", "host_id": "H-1", "agent_id": "agent-new", "alias": "New Bot", "role": "reviewer", "status": "online"}
+                    ]),
+                ),
+                _ => (404, json!({"error": "not found"})),
+            }
+        });
+
+        let client = BrokerClient::new(base_url, "hub-secret", 5);
+
+        // 1. Dispatch task -> status becomes dispatched
+        let disp = client
+            .dispatch_task_to_broker(&conn, "T-1", 10_000)
+            .expect("dispatch T-1");
+        assert_eq!(disp["ok"], true);
+        assert_eq!(disp["broker_msg_id"], 100);
+        assert_eq!(disp["status"], "dispatched");
+        assert_eq!(disp["lease_until"], 10_000 + LEASE_DURATION_MS);
+
+        let (status, msg_id): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT status, broker_msg_id FROM tasks WHERE task_id = 'T-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "dispatched");
+        assert_eq!(msg_id, Some(100));
+
+        // 2. Poll delivery acks -> T-1 promoted to accepted
+        let acked = client.poll_delivery_acks(&conn, 20_000).expect("poll acks");
+        assert_eq!(acked, vec!["T-1"]);
+        let status_after: String = conn
+            .query_row("SELECT status FROM tasks WHERE task_id = 'T-1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(status_after, "accepted");
+
+        // 3. Broadcast milestone -> sends to 2 active members (not peer-off)
+        let bcast = broadcast_milestone_to_broker(&conn, "M-1", Some(&client), 30_000)
+            .expect("broadcast M-1");
+        assert_eq!(bcast["mode"], "broker");
+        assert_eq!(bcast["notified_count"], 2);
+        assert_eq!(bcast["last_broadcast_at"], 30_000);
+
+        let (db_bcast_at, db_notified): (Option<i64>, i64) = conn
+            .query_row(
+                "SELECT last_broadcast_at, notified_count FROM milestones WHERE milestone_id = 'M-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(db_bcast_at, Some(30_000));
+        assert_eq!(db_notified, 2);
+
+        // 4. Thread @area mention notification
+        let comment = json!({
+            "author": "lead",
+            "body": "확인 부탁드립니다 @area:backend",
+            "mentions": []
+        });
+        let notified = client
+            .notify_thread_mentions(&conn, "THR-1", &comment)
+            .expect("notify mentions");
+        assert_eq!(notified.len(), 1);
+        assert_eq!(notified[0]["area"], "backend");
+        assert_eq!(notified[0]["to_id"], "peer-be");
+        assert_eq!(notified[0]["ok"], true);
+
+        // 5. Sync peers preserves device token_hash and adds new member
+        let sync_res = client.sync_peers_to_db(&conn, 40_000).expect("sync peers");
+        assert_eq!(sync_res["hosts_synced"], 1);
+        assert_eq!(sync_res["members_synced"], 1);
+        let token_hash: String = conn
+            .query_row(
+                "SELECT token_hash FROM devices WHERE host_id = 'H-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(token_hash, "keep-hash");
+
+        // Verify sent payloads contain expected prefixes
+        let sent = sent_messages.lock().unwrap();
+        assert_eq!(sent.len(), 4); // 1 dispatch + 2 milestone broadcasts + 1 mention
+        assert!(sent[0]["text"].as_str().unwrap().contains("[task:T-1]"));
+        assert!(sent[1]["text"].as_str().unwrap().contains("[milestone:M-1]"));
+        assert!(sent[3]["text"].as_str().unwrap().contains("[thread:THR-1]"));
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn dispatch_503_failure_keeps_task_queued() {
+        let conn = seed_db();
+        let (base_url, stop, handle) =
+            spawn_mock_broker(|_req| (503, json!({"error": "broker overloaded"})));
+
+        let client = BrokerClient::new(base_url, "", 5);
+        let err = client
+            .dispatch_task_to_broker(&conn, "T-1", 10_000)
+            .unwrap_err();
+        assert_eq!(err.status_code, Some(503));
+
+        // Task must remain queued with no broker_msg_id and no audit rows
+        let (status, msg_id): (String, Option<i64>) = conn
+            .query_row(
+                "SELECT status, broker_msg_id FROM tasks WHERE task_id = 'T-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "queued");
+        assert_eq!(msg_id, None);
+
+        let audit_cnt: i64 = conn
+            .query_row("SELECT COUNT(*) FROM task_audit", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(audit_cnt, 0);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+}
