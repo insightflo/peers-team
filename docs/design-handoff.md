@@ -1,179 +1,78 @@
-# peers-team UI/UX 외부 디자인 전달서 (Handoff Bundle)
+# peers-team UI/UX 외부 디자인 전달서 v2 (멀티 프로젝트 · WBS/간트 · Inflight · 울돌목/AMOS 톤)
 
-> 이 파일 하나로 v0 · Stitch · Claude · GPT · Figma 디자이너에게 화면 구성/리디자인을 바로 의뢰할 수 있습니다.
-> 아래 **§1 복사·붙여넣기용 프롬프트**를 그대로 붙여넣고, 함께 생성된 `docs/handoff-screens/01~05.png` 5장(및 원할 경우 `web/team.html`)을 첨부하세요.
+> 갱신: 2026-12-03. 실 `:8787` 백엔드 전체 API(`/api/projects`, `/api/wbs`, `/api/inflight`, `/api/milestones/<id>/broadcast`, `/api/threads`, `/api/devices`) 라이브 JSON 샘플 포함.
 
----
+## 1. 핵심 디자인 & 기능 요구사항
+1. **시각 언어 (라이트 콘솔, 다크 모드 금지)**:
+   - `울돌목 콘솔`의 은은한 연세이지/뉴트럴 외곽 바탕(`#eef4f1`) 위 둥근 순백 면(`#ffffff`), 짙은 차콜 액티브 필(`#222629`), 에메랄드 정상(`#10b981`), **연속 L자 하단 상태 바**(`[전체 | 레일 | 본문만]` 레이아웃 전환 + `● API 연결됨` + 브레드크럼), **폴더 탭**, **고정 우측 인스펙터**(`인스펙터 | 피드` + 하단 입력).
+2. **멀티 프로젝트 등록·관리·전환 (`AMOS v6` 스타일 4열 카드)**:
+   - 상단 전역 스위처(`[전체 포트폴리오]` ↔ `[개별 프로젝트]`) + 프로젝트 기본정보 등록/편집/보관(`name`, `repo`, `default_branch`, `deploy_env`, `deploy_url`, `ci_ready`, `ruleset_ready`, `merge_strategy`, `drift_warn_n`).
+3. **① 목표·일정 = WBS 계층 트리 + 자유 조정 간트 차트**:
+   - 마일스톤→과제→하위작업 접기/펼치기, 인라인 수정, 순서 이동, 막대 드래그 이동/가장자리 리사이즈(`PATCH /api/milestones/<id>`, `PATCH /api/tasks/<id>`), 의존선 화살표, 에이전트 목표 전파(`POST /api/milestones/<id>/broadcast`).
+4. **② 할일 보드**: 상단 `LIVE` 스트립 + `[담당자·장치별]`(기본) / 영역별 / 칸반 / 고밀도 표.
+5. **③ 영역·브랜치**: 영역 경계 카드(`scope_globs`·승인·머지 순서) vs `main ← area/* ← task/*` Git 브랜치 트리 분리.
+6. **④ PR·배포 (`theexperiencecompany/inflight` 라이트 톤)**:
+   - 7섹션 그룹 PR + 수평 생애 레일(`NOW` 세로 기준선 + 실제 단계 필 + 예측 점선 + 하단 에이전트 활동선) + 상단 `Need you` 바 + 우측 고정 6단계 `Path to production` 스테퍼.
+7. **⑤ 결정·논의 & ⑥ 팀원·장치**:
+   - ⑤ 미결정 vs 결정완료(ADR) + 영향 범위 배지 + 고정 인스펙터.
+   - ⑥ `울돌목` 모노라인(선화) 아이콘 노드 + 점선 화살표 허브↔장치↔에이전트 SVG 토폴로지.
 
-## 1. 바로 복사해 쓰는 AI 디자인 의뢰 프롬프트
+## 2. 최신 API 엔드포인트 & 실제 JSON 샘플
 
-```text
-너는 개발팀 관제 대시보드 전문 시니어 프로덕트 디자이너이자 프론트엔드 엔지니어다.
-아래 제품 명세와 실제 API 계약을 바탕으로 `web/team.html`을 리디자인해 달라.
-
-[제품 정의]
-- 이름: peers-team (분산 AI 개발팀 PM · 관제탑)
-- 목적: 여러 장치(Mac · A1 서버 · Windows)에 흩어진 AI 코더/검증 에이전트들을
-  사람(대표)이 핵심 관문(영역 승인 · 결정/협의 · 머지 승인 · 목표/일정)만 잡고
-  운영하는 팀 관리 대시보드.
-
-[절대 지켜야 할 7대 UX/시각 조건]
-1. 색상 팔레트(중요): 다크 모드 금지. 따뜻한 종이 톤의 밝은 라이트 테마를 유지한다.
-   - 배경 --paper: oklch(97.6% .006 85), 패널 --panel: oklch(94.8% .008 85),
-     카드 --card: oklch(99.2% .003 85), 본문 --ink: oklch(24% .012 60),
-     보조 --ink-2: oklch(46% .012 60), 구분선 --rule: oklch(87% .012 80),
-     포인트: ok(초록 oklch 50% .12 150) / auto(청록 48% .09 205) /
-     human·warn(주황 58% .16 45) / danger(빨강 54% .17 25) / agent(보라 52% .10 290).
-2. 풀 와이드 고밀도 + 다건 대응:
-   - 화면 좌우 여백을 남기지 말고 100vw × 100dvh 꽉 채운다.
-   - 과제 50건·영역 10개·결정 30건 이상이어도 무너지지 않게
-     컴팩트한 행 높이, 전역 검색창, 필터, 좌/우 독립 스크롤을 설계한다.
-3. 고정 우측 인스펙터(팝오버/오버레이 드로어 금지):
-   - 좌측 메인 영역 + 우측 고정 상세 패널(약 420px) 2분할을 기본으로 한다.
-   - 목록에서 다른 항목을 클릭해도 화면을 덮는 팝업 없이 우측 패널 내용만 교체된다.
-4. 탭 ① 목표·일정:
-   - 마일스톤별 진척률·마감 D-day·병목 과제·연쇄 대기를 한눈에 보여준다.
-   - 각 마일스톤이 에이전트들에게 전파되었는지(`last_broadcast_at`, `notified_count`)
-     배지와 [목표 전파] 버튼, 추가 시 [생성 즉시 에이전트 전파] 옵션을 제공한다.
-5. 탭 ② 할일 보드:
-   - "누가(담당자) · 어디서(장치 + 영역/브랜치) · 무엇을(과제 + 현재 상태)"가
-     1초 만에 파악되어야 한다.
-   - 상단 LIVE 실행 중 스트립 + 기본 보기는 [담당자·장치별] 그룹(영역별/상태 칸반/고밀도 표 전환).
-6. 탭 ③ 영역·브랜치:
-   - "영역(코드 경계 scope_globs · 소유 장치 · 승인 · 머지 순서)"과
-     "Git 브랜치(main ← area/* ← task/* 트리 · +ahead/-behind · PR/CI/충돌)"를
-     한 목록에 섞지 말고 두 구획으로 명확히 분리한다.
-7. 탭 ④ 결정·논의 & 탭 ⑤ 팀원·장치:
-   - ④ 결정·논의: [🔴 미결정]과 [✅ 결정 완료 / ADR]을 명확히 분리하고,
-     모든 항목과 우측 고정 패널 상단에 영향 범위(마일스톤 · 관련 영역들 · 과제 · PR · one-way 여부)를 표시한다.
-   - ⑤ 팀원·장치: 허브(teamd/peers-bridge) ↔ 장치 노드(A1/Mac/Windows) ↔ 하위 에이전트를
-     보여주는 라이트 톤 SVG 토폴로지 + 클릭 시 우측 패널에서 팀원 가동률·토큰 재발급 확인.
-
-[기술 제약]
-- 빌드 체인·외부 CDN 프레임워크 0개(순수 단일 HTML + CSS + Vanilla JS).
-- 아래 §3의 실제 REST/SSE 엔드포인트와 JSON 필드명을 변경 없이 그대로 사용한다.
-- `file://` 직접 열기 시 `http://127.0.0.1:8787`로 자동 연결되게 유지한다.
-- 모든 동적 문자열은 HTML 이스케이프 처리(XSS 방지).
-```
-
----
-
-## 2. 현재 화면 구조 & 스크린샷 (5개 탭)
-
-함께 첨부할 현재 기준 스크린샷 (`1440×900`, 따뜻한 라이트 톤):
-- `docs/handoff-screens/01-roadmap.png` — ① 목표·일정 (마일스톤 · 에이전트 전파 · 병목)
-- `docs/handoff-screens/02-tasks.png` — ② 할일 보드 (LIVE 스트립 · 담당자/장치별 그룹)
-- `docs/handoff-screens/03-areas.png` — ③ 영역·브랜치 (영역 경계 vs Git 브랜치 트리 분리)
-- `docs/handoff-screens/04-inbox.png` — ④ 결정·논의 (미결정/결정완료 분리 · 영향 범위 · 우측 고정 인스펙터)
-- `docs/handoff-screens/05-devices.png` — ⑤ 팀원·장치 (허브-장치-에이전트 SVG 토폴로지)
-
----
-
-## 3. 실제 `teamd` API 계약 & 라이브 JSON 샘플
-
-### 엔드포인트 목록
-- `GET /api/team/stream` — SSE (`event: update`)
-- `GET /api/team/overview?project_id=&milestone_id=`
-- `GET /api/milestones?project_id=`, `POST /api/milestones` (`notify_agents?: bool`), `POST /api/milestones/{id}/broadcast`
-- `GET /api/tasks?project_id=&milestone_id=&status=`, `POST /api/tasks`, `POST /api/tasks/{id}/assign`, `POST /api/tasks/{id}/transition`, `GET /api/tasks/{id}/audit`, `GET /api/tasks/{id}/evidence`
-- `GET /api/areas?project_id=`, `POST /api/areas`, `POST /api/areas/{id}/approve`, `POST /api/projects/{id}/sync-github`
-- `GET /api/inbox?project_id=`
-- `GET /api/threads?project_id=&area_id=&kind=&status=`, `POST /api/threads`, `GET /api/threads/{id}`, `POST /api/threads/{id}/comments`, `POST /api/threads/{id}/resolve`
-- `GET /api/devices`, `POST /api/devices`, `POST /api/devices/{host_id}/rotate-token`
-- `POST /api/dev/reset-seed`
-
-### 실제 응답 JSON 샘플
-
-#### `GET /api/team/overview`
+### `GET /api/projects` (`POST / PATCH / DELETE` 지원)
 ```json
 {
-  "filters": {
-    "project_id": null,
-    "milestone_id": null
-  },
-  "kpi": {
-    "total_tasks": 8,
-    "done_tasks": 2,
-    "done": 2,
-    "total": 8,
-    "pct": 25,
-    "at_risk_milestones": 1,
-    "at_risk": 1,
-    "inbox_count": 5,
-    "drift_areas": 1,
-    "drift_count": 1,
-    "blocked_tasks": 1,
-    "active_tasks": 2,
-    "verified_tasks": 1,
-    "unapproved_areas": 1,
-    "online_devices": 3,
-    "total_devices": 3
-  },
-  "inbox_counts": {
-    "total": 5,
-    "area_approval": 1,
-    "thread": 2,
-    "blocked_task": 1,
-    "merge_pr": 1
-  },
-  "task_counts_by_status": {
-    "blocked": 1,
-    "done": 2,
-    "queued": 2,
-    "verifying": 1,
-    "running": 1,
-    "verified": 1
-  },
   "projects": [
     {
       "project_id": "peers-bridge",
+      "name": "peers-bridge",
+      "description": "",
       "repo": "insightflo/peers-bridge",
       "default_branch": "main",
+      "status": "active",
+      "deploy_env": "",
+      "deploy_url": "",
       "ci_ready": 1,
+      "ruleset_ready": 0,
       "drift_warn_n": 20,
-      "created_at": 1795076497546
-    }
-  ],
-  "milestones": [
-    {
-      "milestone_id": "M1",
-      "project_id": "peers-bridge",
-      "title": "v0.2 분산 검증 파이프라인",
-      "status": "at_risk",
-      "due_at": 1796458897546,
-      "pct": 33,
-      "done_count": 2,
-      "total_count": 6
-    },
-    {
-      "milestone_id": "M2",
-      "project_id": "peers-bridge",
-      "title": "Phase 2 교차 장치 자동화",
-      "status": "planned",
-      "due_at": 1797495697546,
-      "pct": 0,
-      "done_count": 0,
-      "total_count": 2
+      "merge_strategy": "squash",
+      "created_at": 1795080013853,
+      "updated_at": null,
+      "summary": {
+        "milestone_count": 2,
+        "area_count": 5,
+        "task_total": 8,
+        "task_done": 2,
+        "task_running": 2,
+        "task_blocked": 1,
+        "open_pr_count": 4,
+        "inbox_count": 5,
+        "drift_count": 1,
+        "pct": 25
+      }
     }
   ]
 }
 ```
 
-#### `GET /api/milestones` (1건 예시)
+### `GET /api/wbs` (`PATCH /api/milestones/<id>`, `PATCH /api/tasks/<id>` 지원)
 ```json
 {
+  "project_id": "peers-bridge",
   "milestones": [
     {
       "milestone_id": "M1",
       "project_id": "peers-bridge",
       "title": "v0.2 분산 검증 파이프라인",
       "goal_criteria": "A1·맥 reporter 증거 수신 + area-check CI 통과 + 머지 트레인 1회 실증",
-      "due_at": 1796458897546,
+      "start_at": 1795684813853,
+      "due_at": 1796462413853,
       "status": "at_risk",
+      "sort_order": 10,
       "last_broadcast_at": null,
       "notified_count": 0,
-      "created_at": 1795422097546,
-      "updated_at": 1796282497546,
+      "created_at": 1795425613853,
+      "updated_at": 1796286013853,
       "done_count": 2,
       "total_count": 6,
       "blocked_count": 1,
@@ -228,245 +127,1073 @@
             "T-08"
           ]
         }
+      ],
+      "tasks": [
+        {
+          "task_id": "T-01",
+          "project_id": "peers-bridge",
+          "milestone_id": "M1",
+          "area_id": "docs",
+          "parent_task_id": null,
+          "title": "설계 문서 v0.2 및 CI 블루프린트 반영",
+          "priority": "P1",
+          "start_at": 1795684813853,
+          "due_at": 1796116813853,
+          "depends_on": [],
+          "sort_order": 10,
+          "assignee_id": "mac-coder",
+          "verifier_id": "mac-verifier",
+          "status": "done",
+          "attempt": 1,
+          "broker_msg_id": 101,
+          "fork_id": "fk_docs_01",
+          "target_head": "e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0",
+          "branch": "area/docs",
+          "pr_number": 39,
+          "merge_sha": "9c1e4a2",
+          "lease_until": null,
+          "last_heartbeat": 1796030413853,
+          "reworks": 0,
+          "close_reason": null,
+          "created_by": "human",
+          "created_at": 1795771213853,
+          "updated_at": 1796030413853,
+          "area_name": "docs",
+          "assignee_name": "Mac 코더",
+          "assignee_host": "mac",
+          "milestone_title": "v0.2 분산 검증 파이프라인",
+          "thread_count": 0,
+          "children": []
+        },
+        {
+          "task_id": "T-02",
+          "project_id": "peers-bridge",
+          "milestone_id": "M1",
+          "area_id": "shared",
+          "parent_task_id": null,
+          "title": "공통 타입 패키지(src/shared/types.ts) v2 스키마 정의",
+          "priority": "P0",
+          "start_at": 1795771213853,
+          "due_at": 1796203213853,
+          "depends_on": [],
+          "sort_order": 20,
+          "assignee_id": "a1-coder",
+          "verifier_id": "mac-verifier",
+          "status": "done",
+          "attempt": 1,
+          "broker_msg_id": 102,
+          "fork_id": "fk_shared_02",
+          "target_head": "11223344556677889900aabbccddeeff00112233",
+          "branch": "area/shared",
+          "pr_number": 40,
+          "merge_sha": "a1b2c3d",
+          "lease_until": null,
+          "last_heartbeat": 1796116813853,
+          "reworks": 0,
+          "close_reason": null,
+          "created_by": "human",
+          "created_at": 1795857613853,
+          "updated_at": 1796116813853,
+          "area_name": "shared",
+          "assignee_name": "A1 코더",
+          "assignee_host": "a1",
+          "milestone_title": "v0.2 분산 검증 파이프라인",
+          "thread_count": 1,
+          "children": [
+            {
+              "task_id": "T-03",
+              "project_id": "peers-bridge",
+              "milestone_id": "M1",
+              "area_id": "shared",
+              "parent_task_id": "T-02",
+              "title": "증거 번들 해시·멱등키 유틸리티 추가",
+              "priority": "P1",
+              "start_at": 1796030413853,
+              "due_at": 1796376013853,
+              "depends_on": [
+                "T-02"
+              ],
+              "sort_order": 30,
+              "assignee_id": "a1-coder",
+              "verifier_id": "mac-verifier",
+              "status": "verified",
+              "attempt": 1,
+              "broker_msg_id": 103,
+              "fork_id": "fk_shared_03",
+              "target_head": "aabbccddeeff00112233445566778899aabbccdd",
+              "branch": "area/shared",
+              "pr_number": 41,
+              "merge_sha": null,
+              "lease_until": null,
+              "last_heartbeat": 1796275213853,
+              "reworks": 0,
+              "close_reason": null,
+              "created_by": "human",
+              "created_at": 1795944013853,
+              "updated_at": 1796275213853,
+              "area_name": "shared",
+              "assignee_name": "A1 코더",
+              "assignee_host": "a1",
+              "milestone_title": "v0.2 분산 검증 파이프라인",
+              "thread_count": 0,
+              "children": []
+            }
+          ]
+        },
+        {
+          "task_id": "T-04",
+          "project_id": "peers-bridge",
+          "milestone_id": "M1",
+          "area_id": "api",
+          "parent_task_id": null,
+          "title": "api 스키마 마이그레이션 (users.legacy_col 정리)",
+          "priority": "P0",
+          "start_at": 1796116813853,
+          "due_at": 1796376013853,
+          "depends_on": [
+            "T-02"
+          ],
+          "sort_order": 40,
+          "assignee_id": "a1-coder",
+          "verifier_id": "mac-verifier",
+          "status": "blocked",
+          "attempt": 2,
+          "broker_msg_id": 104,
+          "fork_id": "fk_api_04",
+          "target_head": "deadbeef00112233445566778899aabbccddeeff",
+          "branch": "task/T-04",
+          "pr_number": 42,
+          "merge_sha": null,
+          "lease_until": null,
+          "last_heartbeat": 1796282413853,
+          "reworks": 2,
+          "close_reason": null,
+          "created_by": "human",
+          "created_at": 1796030413853,
+          "updated_at": 1796286013853,
+          "area_name": "api",
+          "assignee_name": "A1 코더",
+          "assignee_host": "a1",
+          "milestone_title": "v0.2 분산 검증 파이프라인",
+          "thread_count": 1,
+          "children": [
+            {
+              "task_id": "T-05",
+              "project_id": "peers-bridge",
+              "milestone_id": "M1",
+              "area_id": "api",
+              "parent_task_id": "T-04",
+              "title": "원격 reporter 증거 수신 엔드포인트 구현",
+              "priority": "P1",
+              "start_at": 1796203213853,
+              "due_at": 1796462413853,
+              "depends_on": [
+                "T-03"
+              ],
+              "sort_order": 50,
+              "assignee_id": "a1-coder",
+              "verifier_id": "mac-verifier",
+              "status": "verifying",
+              "attempt": 1,
+              "broker_msg_id": 105,
+              "fork_id": "fk_api_05",
+              "target_head": "5566778899aabbccddeeff001122334455667788",
+              "branch": "task/T-05",
+              "pr_number": 44,
+              "merge_sha": null,
+              "lease_until": 1796290813853,
+              "last_heartbeat": 1796289313853,
+              "reworks": 0,
+              "close_reason": null,
+              "created_by": "human",
+              "created_at": 1796116813853,
+              "updated_at": 1796288713853,
+              "area_name": "api",
+              "assignee_name": "A1 코더",
+              "assignee_host": "a1",
+              "milestone_title": "v0.2 분산 검증 파이프라인",
+              "thread_count": 1,
+              "children": []
+            }
+          ]
+        },
+        {
+          "task_id": "T-06",
+          "project_id": "peers-bridge",
+          "milestone_id": "M1",
+          "area_id": "web",
+          "parent_task_id": null,
+          "title": "팀 대시보드 영역·브랜치 드리프트 표시 구현",
+          "priority": "P1",
+          "start_at": 1796116813853,
+          "due_at": 1796462413853,
+          "depends_on": [
+            "T-02"
+          ],
+          "sort_order": 60,
+          "assignee_id": "win-coder",
+          "verifier_id": "mac-verifier",
+          "status": "running",
+          "attempt": 1,
+          "broker_msg_id": 106,
+          "fork_id": "fk_web_06",
+          "target_head": "99887766554433221100ffeeddccbbaa99887766",
+          "branch": "task/T-06",
+          "pr_number": 43,
+          "merge_sha": null,
+          "lease_until": 1796292313853,
+          "last_heartbeat": 1796289493853,
+          "reworks": 1,
+          "close_reason": null,
+          "created_by": "human",
+          "created_at": 1796116813853,
+          "updated_at": 1796289493853,
+          "area_name": "web",
+          "assignee_name": "Win 코더",
+          "assignee_host": "win",
+          "milestone_title": "v0.2 분산 검증 파이프라인",
+          "thread_count": 1,
+          "children": []
+        }
+      ]
+    },
+    {
+      "milestone_id": "M2",
+      "project_id": "peers-bridge",
+      "title": "Phase 2 교차 장치 자동화",
+      "goal_criteria": "교차 장치 verifier 자동 배정 + 선행 머지 후 리베이스 과제 자동 생성",
+      "start_at": 1796548813853,
+      "due_at": 1797499213853,
+      "status": "planned",
+      "sort_order": 20,
+      "last_broadcast_at": null,
+      "notified_count": 0,
+      "created_at": 1795684813853,
+      "updated_at": 1796116813853,
+      "done_count": 0,
+      "total_count": 2,
+      "blocked_count": 0,
+      "running_count": 0,
+      "queued_count": 2,
+      "verified_count": 0,
+      "pct": 0,
+      "area_progress": [
+        {
+          "area_id": "api",
+          "area_name": "api",
+          "done": 0,
+          "total": 1,
+          "blocked": 0
+        },
+        {
+          "area_id": "web",
+          "area_name": "web",
+          "done": 0,
+          "total": 1,
+          "blocked": 0
+        }
+      ],
+      "bottlenecks": [],
+      "tasks": [
+        {
+          "task_id": "T-07",
+          "project_id": "peers-bridge",
+          "milestone_id": "M2",
+          "area_id": "api",
+          "parent_task_id": null,
+          "title": "교차 장치 verifier 자동 배정 스케줄러",
+          "priority": "P1",
+          "start_at": 1796548813853,
+          "due_at": 1797153613853,
+          "depends_on": [
+            "T-04"
+          ],
+          "sort_order": 70,
+          "assignee_id": null,
+          "verifier_id": null,
+          "status": "queued",
+          "attempt": 0,
+          "broker_msg_id": null,
+          "fork_id": null,
+          "target_head": null,
+          "branch": "task/T-07",
+          "pr_number": null,
+          "merge_sha": null,
+          "lease_until": null,
+          "last_heartbeat": null,
+          "reworks": 0,
+          "close_reason": null,
+          "created_by": "human",
+          "created_at": 1796203213853,
+          "updated_at": 1796203213853,
+          "area_name": "api",
+          "assignee_name": null,
+          "assignee_host": null,
+          "milestone_title": "Phase 2 교차 장치 자동화",
+          "thread_count": 0,
+          "children": []
+        },
+        {
+          "task_id": "T-08",
+          "project_id": "peers-bridge",
+          "milestone_id": "M2",
+          "area_id": "web",
+          "parent_task_id": null,
+          "title": "선행 머지 후 리베이스 일괄 트리거 UI",
+          "priority": "P2",
+          "start_at": 1796808013853,
+          "due_at": 1797326413853,
+          "depends_on": [
+            "T-04"
+          ],
+          "sort_order": 80,
+          "assignee_id": null,
+          "verifier_id": null,
+          "status": "queued",
+          "attempt": 0,
+          "broker_msg_id": null,
+          "fork_id": null,
+          "target_head": null,
+          "branch": "task/T-08",
+          "pr_number": null,
+          "merge_sha": null,
+          "lease_until": null,
+          "last_heartbeat": null,
+          "reworks": 0,
+          "close_reason": null,
+          "created_by": "human",
+          "created_at": 1796203214853,
+          "updated_at": 1796203214853,
+          "area_name": "web",
+          "assignee_name": null,
+          "assignee_host": null,
+          "milestone_title": "Phase 2 교차 장치 자동화",
+          "thread_count": 0,
+          "children": []
+        }
+      ]
+    }
+  ],
+  "unscheduled_tasks": [],
+  "edges": [
+    {
+      "from_task_id": "T-02",
+      "to_task_id": "T-03"
+    },
+    {
+      "from_task_id": "T-02",
+      "to_task_id": "T-04"
+    },
+    {
+      "from_task_id": "T-03",
+      "to_task_id": "T-05"
+    },
+    {
+      "from_task_id": "T-02",
+      "to_task_id": "T-06"
+    },
+    {
+      "from_task_id": "T-04",
+      "to_task_id": "T-07"
+    },
+    {
+      "from_task_id": "T-04",
+      "to_task_id": "T-08"
+    }
+  ],
+  "range": {
+    "min_start_at": 1795684813853,
+    "max_due_at": 1797499213853
+  }
+}
+```
+
+### `GET /api/inflight`
+```json
+{
+  "summary": {
+    "need_you_count": 2,
+    "need_you_breakdown": {
+      "to_approve": 0,
+      "review_risk": 0,
+      "failing": 2
+    },
+    "next_live": {
+      "task_id": "T-03",
+      "pr_number": 41,
+      "title": "증거 번들 해시·멱등키 유틸리티 추가",
+      "live_in_min": 23
+    },
+    "landed_count": 2,
+    "time_breakdown_pct": {
+      "agent_work": 87,
+      "verifying": 0,
+      "ready_wait": 12,
+      "failing": 1,
+      "shipping": 0
+    },
+    "now_ms": 1796289944928,
+    "range": {
+      "min_ms": 1795857613853,
+      "max_ms": 1796291624928
+    }
+  },
+  "sections": [
+    {
+      "key": "merge_queue",
+      "label": "Merge Queue",
+      "count": 1,
+      "items": [
+        {
+          "id": "T-03",
+          "project_id": "peers-bridge",
+          "pr_number": 41,
+          "title": "증거 번들 해시·멱등키 유틸리티 추가",
+          "branch": "area/shared",
+          "area_id": "shared",
+          "area_name": "shared",
+          "section": "merge_queue",
+          "assignee": {
+            "peer_id": "a1-coder",
+            "display_name": "A1 코더",
+            "host_id": "a1",
+            "active_now": false
+          },
+          "stack": {
+            "group_id": "shared",
+            "position": 1,
+            "total": 3,
+            "blocked_by_areas": []
+          },
+          "ci_status": "passing",
+          "mergeable_state": "clean",
+          "area_violation": 0,
+          "merge_danger_door": null,
+          "reworks": 0,
+          "attempt": 1,
+          "need_you": false,
+          "need_you_reason": null,
+          "rail": [
+            {
+              "kind": "agent_work",
+              "label": "Agent Work",
+              "start_ms": 1796116813853,
+              "end_ms": 1796275213853,
+              "duration_ms": 158400000,
+              "status": "done",
+              "forecast": false
+            },
+            {
+              "kind": "merge_queue",
+              "label": "Merge Queue",
+              "start_ms": 1796275213853,
+              "end_ms": 1796289944928,
+              "duration_ms": 14731075,
+              "status": "active",
+              "forecast": false
+            },
+            {
+              "kind": "merge_queue",
+              "label": "Est. Merge Queue",
+              "start_ms": 1796289944928,
+              "end_ms": 1796290424928,
+              "duration_ms": 480000,
+              "status": "pending",
+              "forecast": true
+            },
+            {
+              "kind": "build_deploy",
+              "label": "Est. Build & Deploy",
+              "start_ms": 1796290424928,
+              "end_ms": 1796291324928,
+              "duration_ms": 900000,
+              "status": "pending",
+              "forecast": true
+            }
+          ],
+          "agent_activity": {
+            "start_ms": 1796116813853,
+            "end_ms": 1796275213853,
+            "active": false,
+            "last_event": "transition"
+          },
+          "forecast_live_in_min": 23,
+          "path_to_production": [
+            {
+              "step": "agent_exec",
+              "label": "Agent Work",
+              "state": "done",
+              "at_ms": 1795944013853,
+              "duration_ms": null,
+              "detail": "branch=area/shared"
+            },
+            {
+              "step": "pr_checks",
+              "label": "PR Checks",
+              "state": "done",
+              "at_ms": 1796289433853,
+              "duration_ms": null,
+              "detail": "ci=passing, mergeable=clean"
+            },
+            {
+              "step": "verifier_pass",
+              "label": "Verifier Pass",
+              "state": "done",
+              "at_ms": 1796275213853,
+              "duration_ms": null,
+              "detail": "door=unknown"
+            },
+            {
+              "step": "human_review",
+              "label": "Human Review",
+              "state": "done",
+              "at_ms": 1796275213853,
+              "duration_ms": null,
+              "detail": "approval"
+            },
+            {
+              "step": "merge_train",
+              "label": "Merge Train",
+              "state": "active",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "pr=#41"
+            },
+            {
+              "step": "live_deploy",
+              "label": "Live Deploy",
+              "state": "pending",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "sha=-"
+            }
+          ],
+          "recent_events": [
+            {
+              "seq": 10,
+              "at": 1796275213853,
+              "actor": "mac-verifier",
+              "event": "transition",
+              "detail": {
+                "from": "verifying",
+                "to": "verified",
+                "pr_number": 41
+              }
+            },
+            {
+              "seq": 9,
+              "at": 1796116813853,
+              "actor": "teamd",
+              "event": "transition",
+              "detail": {
+                "from": "queued",
+                "to": "running",
+                "assignee_id": "a1-coder"
+              }
+            },
+            {
+              "seq": 8,
+              "at": 1795944013853,
+              "actor": "human",
+              "event": "created",
+              "detail": {
+                "status": "queued",
+                "area_id": "shared"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "verifying",
+      "label": "Verifying",
+      "count": 1,
+      "items": [
+        {
+          "id": "T-05",
+          "project_id": "peers-bridge",
+          "pr_number": 44,
+          "title": "원격 reporter 증거 수신 엔드포인트 구현",
+          "branch": "task/T-05",
+          "area_id": "api",
+          "area_name": "api",
+          "section": "verifying",
+          "assignee": {
+            "peer_id": "a1-coder",
+            "display_name": "A1 코더",
+            "host_id": "a1",
+            "active_now": false
+          },
+          "stack": {
+            "group_id": "shared",
+            "position": 2,
+            "total": 3,
+            "blocked_by_areas": [
+              "shared"
+            ]
+          },
+          "ci_status": "pending",
+          "mergeable_state": "clean",
+          "area_violation": 0,
+          "merge_danger_door": null,
+          "reworks": 0,
+          "attempt": 1,
+          "need_you": false,
+          "need_you_reason": null,
+          "rail": [
+            {
+              "kind": "agent_work",
+              "label": "Agent Work",
+              "start_ms": 1796203213853,
+              "end_ms": 1796288713853,
+              "duration_ms": 85500000,
+              "status": "done",
+              "forecast": false
+            },
+            {
+              "kind": "verifying",
+              "label": "Verifying",
+              "start_ms": 1796288713853,
+              "end_ms": 1796289944928,
+              "duration_ms": 1231075,
+              "status": "active",
+              "forecast": false
+            },
+            {
+              "kind": "verifying",
+              "label": "Est. Verifying",
+              "start_ms": 1796289944928,
+              "end_ms": 1796290244928,
+              "duration_ms": 300000,
+              "status": "pending",
+              "forecast": true
+            },
+            {
+              "kind": "merge_queue",
+              "label": "Est. Merge Queue",
+              "start_ms": 1796290244928,
+              "end_ms": 1796290724928,
+              "duration_ms": 480000,
+              "status": "pending",
+              "forecast": true
+            },
+            {
+              "kind": "build_deploy",
+              "label": "Est. Build & Deploy",
+              "start_ms": 1796290724928,
+              "end_ms": 1796291624928,
+              "duration_ms": 900000,
+              "status": "pending",
+              "forecast": true
+            }
+          ],
+          "agent_activity": {
+            "start_ms": 1796203213853,
+            "end_ms": 1796289313853,
+            "active": false,
+            "last_event": "transition"
+          },
+          "forecast_live_in_min": 28,
+          "path_to_production": [
+            {
+              "step": "agent_exec",
+              "label": "Agent Work",
+              "state": "done",
+              "at_ms": 1796116813853,
+              "duration_ms": null,
+              "detail": "branch=task/T-05"
+            },
+            {
+              "step": "pr_checks",
+              "label": "PR Checks",
+              "state": "active",
+              "at_ms": 1796289433853,
+              "duration_ms": null,
+              "detail": "ci=pending, mergeable=clean"
+            },
+            {
+              "step": "verifier_pass",
+              "label": "Verifier Pass",
+              "state": "active",
+              "at_ms": 1796288713853,
+              "duration_ms": null,
+              "detail": "door=unknown"
+            },
+            {
+              "step": "human_review",
+              "label": "Human Review",
+              "state": "pending",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "approval"
+            },
+            {
+              "step": "merge_train",
+              "label": "Merge Train",
+              "state": "pending",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "pr=#44"
+            },
+            {
+              "step": "live_deploy",
+              "label": "Live Deploy",
+              "state": "pending",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "sha=-"
+            }
+          ],
+          "recent_events": [
+            {
+              "seq": 17,
+              "at": 1796288713853,
+              "actor": "a1-coder",
+              "event": "transition",
+              "detail": {
+                "from": "running",
+                "to": "verifying",
+                "pr_number": 44
+              }
+            },
+            {
+              "seq": 16,
+              "at": 1796203213853,
+              "actor": "teamd",
+              "event": "transition",
+              "detail": {
+                "from": "queued",
+                "to": "running",
+                "assignee_id": "a1-coder"
+              }
+            },
+            {
+              "seq": 15,
+              "at": 1796116813853,
+              "actor": "human",
+              "event": "created",
+              "detail": {
+                "status": "queued",
+                "area_id": "api"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "failing",
+      "label": "Failing",
+      "count": 2,
+      "items": [
+        {
+          "id": "T-04",
+          "project_id": "peers-bridge",
+          "pr_number": 42,
+          "title": "api 스키마 마이그레이션 (users.legacy_col 정리)",
+          "branch": "task/T-04",
+          "area_id": "api",
+          "area_name": "api",
+          "section": "failing",
+          "assignee": {
+            "peer_id": "a1-coder",
+            "display_name": "A1 코더",
+            "host_id": "a1",
+            "active_now": false
+          },
+          "stack": {
+            "group_id": "shared",
+            "position": 2,
+            "total": 3,
+            "blocked_by_areas": [
+              "shared"
+            ]
+          },
+          "ci_status": "pending",
+          "mergeable_state": "clean",
+          "area_violation": 0,
+          "merge_danger_door": null,
+          "reworks": 2,
+          "attempt": 2,
+          "need_you": true,
+          "need_you_reason": "CI/검증 실패 — 수정 담당자 없음",
+          "rail": [
+            {
+              "kind": "agent_work",
+              "label": "Agent Work",
+              "start_ms": 1796116813853,
+              "end_ms": 1796286013853,
+              "duration_ms": 169200000,
+              "status": "done",
+              "forecast": false
+            },
+            {
+              "kind": "failed",
+              "label": "Failed",
+              "start_ms": 1796286013853,
+              "end_ms": 1796289944928,
+              "duration_ms": 3931075,
+              "status": "failed",
+              "forecast": false
+            }
+          ],
+          "agent_activity": {
+            "start_ms": 1796116813853,
+            "end_ms": 1796282413853,
+            "active": false,
+            "last_event": "transition"
+          },
+          "forecast_live_in_min": null,
+          "path_to_production": [
+            {
+              "step": "agent_exec",
+              "label": "Agent Work",
+              "state": "done",
+              "at_ms": 1796030413853,
+              "duration_ms": null,
+              "detail": "branch=task/T-04"
+            },
+            {
+              "step": "pr_checks",
+              "label": "PR Checks",
+              "state": "active",
+              "at_ms": 1796289433853,
+              "duration_ms": null,
+              "detail": "ci=pending, mergeable=clean"
+            },
+            {
+              "step": "verifier_pass",
+              "label": "Verifier Pass",
+              "state": "failed",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "door=unknown"
+            },
+            {
+              "step": "human_review",
+              "label": "Human Review",
+              "state": "failed",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "approval"
+            },
+            {
+              "step": "merge_train",
+              "label": "Merge Train",
+              "state": "pending",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "pr=#42"
+            },
+            {
+              "step": "live_deploy",
+              "label": "Live Deploy",
+              "state": "pending",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "sha=-"
+            }
+          ],
+          "recent_events": [
+            {
+              "seq": 14,
+              "at": 1796286013853,
+              "actor": "teamd",
+              "event": "transition",
+              "detail": {
+                "from": "verifying",
+                "to": "blocked",
+                "reason": "reworks >= 2 및 one-way 위험 확인 필요"
+              }
+            },
+            {
+              "seq": 13,
+              "at": 1796268013853,
+              "actor": "mac-verifier",
+              "event": "rework_requested",
+              "detail": {
+                "reworks": 2,
+                "reason": "one-way 마이그레이션 백업 계획 누락"
+              }
+            },
+            {
+              "seq": 12,
+              "at": 1796116813853,
+              "actor": "teamd",
+              "event": "transition",
+              "detail": {
+                "from": "queued",
+                "to": "running",
+                "assignee_id": "a1-coder"
+              }
+            },
+            {
+              "seq": 11,
+              "at": 1796030413853,
+              "actor": "human",
+              "event": "created",
+              "detail": {
+                "status": "queued",
+                "priority": "P0",
+                "area_id": "api"
+              }
+            }
+          ]
+        },
+        {
+          "id": "T-06",
+          "project_id": "peers-bridge",
+          "pr_number": 43,
+          "title": "팀 대시보드 영역·브랜치 드리프트 표시 구현",
+          "branch": "task/T-06",
+          "area_id": "web",
+          "area_name": "web",
+          "section": "failing",
+          "assignee": {
+            "peer_id": "win-coder",
+            "display_name": "Win 코더",
+            "host_id": "win",
+            "active_now": true
+          },
+          "stack": {
+            "group_id": "shared",
+            "position": 3,
+            "total": 3,
+            "blocked_by_areas": [
+              "shared",
+              "api"
+            ]
+          },
+          "ci_status": "failing",
+          "mergeable_state": "dirty",
+          "area_violation": 1,
+          "merge_danger_door": null,
+          "reworks": 1,
+          "attempt": 1,
+          "need_you": true,
+          "need_you_reason": "영역 위반(shared 분리)",
+          "rail": [
+            {
+              "kind": "agent_work",
+              "label": "Agent Work",
+              "start_ms": 1796203213853,
+              "end_ms": 1796282413853,
+              "duration_ms": 79200000,
+              "status": "done",
+              "forecast": false
+            },
+            {
+              "kind": "failed",
+              "label": "Failed",
+              "start_ms": 1796282413853,
+              "end_ms": 1796289944928,
+              "duration_ms": 7531075,
+              "status": "failed",
+              "forecast": false
+            }
+          ],
+          "agent_activity": {
+            "start_ms": 1796203213853,
+            "end_ms": 1796289944928,
+            "active": true,
+            "last_event": "area_violation_detected"
+          },
+          "forecast_live_in_min": null,
+          "path_to_production": [
+            {
+              "step": "agent_exec",
+              "label": "Agent Work",
+              "state": "active",
+              "at_ms": 1796116813853,
+              "duration_ms": null,
+              "detail": "branch=task/T-06"
+            },
+            {
+              "step": "pr_checks",
+              "label": "PR Checks",
+              "state": "failed",
+              "at_ms": 1796289433853,
+              "duration_ms": null,
+              "detail": "ci=failing, mergeable=dirty"
+            },
+            {
+              "step": "verifier_pass",
+              "label": "Verifier Pass",
+              "state": "pending",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "door=unknown"
+            },
+            {
+              "step": "human_review",
+              "label": "Human Review",
+              "state": "pending",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "approval"
+            },
+            {
+              "step": "merge_train",
+              "label": "Merge Train",
+              "state": "pending",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "pr=#43"
+            },
+            {
+              "step": "live_deploy",
+              "label": "Live Deploy",
+              "state": "pending",
+              "at_ms": null,
+              "duration_ms": null,
+              "detail": "sha=-"
+            }
+          ],
+          "recent_events": [
+            {
+              "seq": 20,
+              "at": 1796282413853,
+              "actor": "teamd",
+              "event": "area_violation_detected",
+              "detail": {
+                "pr_number": 43,
+                "file": "src/shared/types.ts"
+              }
+            },
+            {
+              "seq": 19,
+              "at": 1796203213853,
+              "actor": "teamd",
+              "event": "transition",
+              "detail": {
+                "from": "queued",
+                "to": "running",
+                "assignee_id": "win-coder"
+              }
+            },
+            {
+              "seq": 18,
+              "at": 1796116813853,
+              "actor": "human",
+              "event": "created",
+              "detail": {
+                "status": "queued",
+                "area_id": "web"
+              }
+            }
+          ]
+        }
       ]
     }
   ]
 }
 ```
 
-#### `GET /api/tasks` (2건 예시)
+### `GET /api/inbox` & `GET /api/threads` (영향 범위 `impact` 포함)
 ```json
 {
-  "tasks": [
-    {
-      "task_id": "T-04",
-      "project_id": "peers-bridge",
-      "milestone_id": "M1",
-      "area_id": "api",
-      "parent_task_id": null,
-      "title": "api 스키마 마이그레이션 (users.legacy_col 정리)",
-      "priority": "P0",
-      "due_at": 1796372497546,
-      "depends_on": [
-        "T-02"
-      ],
-      "assignee_id": "a1-coder",
-      "verifier_id": "mac-verifier",
-      "status": "blocked",
-      "attempt": 2,
-      "broker_msg_id": 104,
-      "fork_id": "fk_api_04",
-      "target_head": "deadbeef00112233445566778899aabbccddeeff",
-      "branch": "task/T-04",
-      "pr_number": 42,
-      "merge_sha": null,
-      "lease_until": null,
-      "last_heartbeat": 1796278897546,
-      "reworks": 2,
-      "close_reason": null,
-      "created_by": "human",
-      "created_at": 1796026897546,
-      "updated_at": 1796282497546,
-      "area_name": "api",
-      "assignee_name": "A1 코더",
-      "assignee_host": "a1",
-      "milestone_title": "v0.2 분산 검증 파이프라인",
-      "thread_count": 1
-    },
-    {
-      "task_id": "T-02",
-      "project_id": "peers-bridge",
-      "milestone_id": "M1",
-      "area_id": "shared",
-      "parent_task_id": null,
-      "title": "공통 타입 패키지(src/shared/types.ts) v2 스키마 정의",
-      "priority": "P0",
-      "due_at": 1796199697546,
-      "depends_on": [],
-      "assignee_id": "a1-coder",
-      "verifier_id": "mac-verifier",
-      "status": "done",
-      "attempt": 1,
-      "broker_msg_id": 102,
-      "fork_id": "fk_shared_02",
-      "target_head": "11223344556677889900aabbccddeeff00112233",
-      "branch": "area/shared",
-      "pr_number": 40,
-      "merge_sha": "a1b2c3d",
-      "lease_until": null,
-      "last_heartbeat": 1796113297546,
-      "reworks": 0,
-      "close_reason": null,
-      "created_by": "human",
-      "created_at": 1795854097546,
-      "updated_at": 1796113297546,
-      "area_name": "shared",
-      "assignee_name": "A1 코더",
-      "assignee_host": "a1",
-      "milestone_title": "v0.2 분산 검증 파이프라인",
-      "thread_count": 1
-    }
-  ]
-}
-```
-
-#### `GET /api/areas` (3건 예시)
-```json
-{
-  "areas": [
-    {
-      "area_id": "docs",
-      "project_id": "peers-bridge",
-      "name": "docs",
-      "scope_globs": [
-        "docs/**"
-      ],
-      "branch": "area/docs",
-      "branch_mode": "direct",
-      "owner_host_id": "mac",
-      "base_commit": "9c1e4a2",
-      "merge_order": [],
-      "branch_state": "merged",
-      "head_sha": "9c1e4a2",
-      "ahead_by": 0,
-      "behind_by": 0,
-      "open_pr_number": 39,
-      "ci_status": "passing",
-      "mergeable_state": "clean",
-      "area_violation": 0,
-      "last_synced_at": 1796285917546,
-      "approved_by": "human",
-      "approved_at": 1795335697546,
-      "created_at": 1795335697546,
-      "merge_order_names": [],
-      "sub_branches": [],
-      "task_counts": {
-        "total": 1,
-        "done": 1,
-        "active": 0,
-        "blocked": 0
-      }
-    },
-    {
-      "area_id": "shared",
-      "project_id": "peers-bridge",
-      "name": "shared",
-      "scope_globs": [
-        "src/shared/**"
-      ],
-      "branch": "area/shared",
-      "branch_mode": "direct",
-      "owner_host_id": "a1",
-      "base_commit": "9c1e4a2",
-      "merge_order": [],
-      "branch_state": "ready",
-      "head_sha": "a1b2c3d",
-      "ahead_by": 2,
-      "behind_by": 0,
-      "open_pr_number": 41,
-      "ci_status": "passing",
-      "mergeable_state": "clean",
-      "area_violation": 0,
-      "last_synced_at": 1796285917546,
-      "approved_by": "human",
-      "approved_at": 1795422097546,
-      "created_at": 1795422097546,
-      "merge_order_names": [],
-      "sub_branches": [
-        {
-          "task_id": "T-03",
-          "title": "증거 번들 해시·멱등키 유틸리티 추가",
-          "branch": "area/shared",
-          "status": "verified",
-          "priority": "P1",
-          "pr_number": 41,
-          "assignee_id": "a1-coder",
-          "assignee_name": "A1 코더"
-        }
-      ],
-      "task_counts": {
-        "total": 2,
-        "done": 1,
-        "active": 0,
-        "blocked": 0
-      }
-    },
-    {
-      "area_id": "api",
-      "project_id": "peers-bridge",
-      "name": "api",
-      "scope_globs": [
-        "src/api/**"
-      ],
-      "branch": "area/api",
-      "branch_mode": "two_tier",
-      "owner_host_id": "a1",
-      "base_commit": "9c1e4a2",
-      "merge_order": [
-        "shared"
-      ],
-      "branch_state": "active",
-      "head_sha": "d4e5f6a",
-      "ahead_by": 5,
-      "behind_by": 1,
-      "open_pr_number": 42,
-      "ci_status": "pending",
-      "mergeable_state": "clean",
-      "area_violation": 0,
-      "last_synced_at": 1796285917546,
-      "approved_by": "human",
-      "approved_at": 1795422097546,
-      "created_at": 1795422098546,
-      "merge_order_names": [
-        "shared"
-      ],
-      "sub_branches": [
-        {
-          "task_id": "T-07",
-          "title": "교차 장치 verifier 자동 배정 스케줄러",
-          "branch": "task/T-07",
-          "status": "queued",
-          "priority": "P1",
-          "pr_number": null,
-          "assignee_id": null,
-          "assignee_name": null
-        },
-        {
-          "task_id": "T-05",
-          "title": "원격 reporter 증거 수신 엔드포인트 구현",
-          "branch": "task/T-05",
-          "status": "verifying",
-          "priority": "P1",
-          "pr_number": 44,
-          "assignee_id": "a1-coder",
-          "assignee_name": "A1 코더"
-        },
-        {
-          "task_id": "T-04",
-          "title": "api 스키마 마이그레이션 (users.legacy_col 정리)",
-          "branch": "task/T-04",
-          "status": "blocked",
-          "priority": "P0",
-          "pr_number": 42,
-          "assignee_id": "a1-coder",
-          "assignee_name": "A1 코더"
-        }
-      ],
-      "task_counts": {
-        "total": 3,
-        "done": 0,
-        "active": 1,
-        "blocked": 1
-      }
-    }
-  ]
-}
-```
-
-#### `GET /api/inbox` (2건 예시)
-```json
-{
-  "items": [
+  "inbox": [
     {
       "id": "inbox-thread-THR-02",
       "kind": "thread",
@@ -476,7 +1203,7 @@
       "ref_id": "THR-02",
       "area_id": "web",
       "area_name": "web",
-      "created_at": 1796284297546,
+      "created_at": 1796287813853,
       "meta": {
         "thread_kind": "blocker",
         "milestone_id": "M1",
@@ -500,7 +1227,7 @@
       "ref_id": "T-04",
       "area_id": "api",
       "area_name": "api",
-      "created_at": 1796282497546,
+      "created_at": 1796286013853,
       "meta": {
         "priority": "P0",
         "attempt": 2,
@@ -515,13 +1242,7 @@
         "pr_number": 42
       }
     }
-  ]
-}
-```
-
-#### `GET /api/threads` (2건 예시)
-```json
-{
+  ],
   "threads": [
     {
       "thread_id": "THR-02",
@@ -541,8 +1262,8 @@
       "resolution": null,
       "decided_by": null,
       "decided_at": null,
-      "created_at": 1796275297546,
-      "updated_at": 1796284297546,
+      "created_at": 1796278813853,
+      "updated_at": 1796287813853,
       "area_name": "web",
       "milestone_title": "v0.2 분산 검증 파이프라인",
       "task_title": "팀 대시보드 영역·브랜치 드리프트 표시 구현",
@@ -584,8 +1305,8 @@
       "resolution": null,
       "decided_by": null,
       "decided_at": null,
-      "created_at": 1796268097546,
-      "updated_at": 1796282497546,
+      "created_at": 1796271613853,
+      "updated_at": 1796286013853,
       "area_name": "api",
       "milestone_title": "v0.2 분산 검증 파이프라인",
       "task_title": "api 스키마 마이그레이션 (users.legacy_col 정리)",
@@ -613,7 +1334,7 @@
 }
 ```
 
-#### `GET /api/devices` (2건 예시)
+### `GET /api/devices`
 ```json
 {
   "devices": [
@@ -622,8 +1343,8 @@
       "display_name": "A1 서버 (Ubuntu)",
       "tailscale_ip": "100.64.0.11",
       "status": "active",
-      "last_seen_at": 1796285977546,
-      "created_at": 1795076497546,
+      "last_seen_at": 1796289493853,
+      "created_at": 1795080013853,
       "members": [
         {
           "peer_id": "a1-coder",
@@ -638,7 +1359,7 @@
           ],
           "capacity": 2,
           "active": 1,
-          "created_at": 1795076497546,
+          "created_at": 1795080013853,
           "active_tasks": 1
         }
       ]
@@ -648,8 +1369,8 @@
       "display_name": "MacBook Pro (대표)",
       "tailscale_ip": "100.64.0.33",
       "status": "active",
-      "last_seen_at": 1796286037546,
-      "created_at": 1795076497546,
+      "last_seen_at": 1796289553853,
+      "created_at": 1795080013853,
       "members": [
         {
           "peer_id": "mac-coder",
@@ -664,7 +1385,7 @@
           ],
           "capacity": 2,
           "active": 1,
-          "created_at": 1795076497546,
+          "created_at": 1795080013853,
           "active_tasks": 0
         },
         {
@@ -680,7 +1401,7 @@
           ],
           "capacity": 2,
           "active": 1,
-          "created_at": 1795076497546,
+          "created_at": 1795080013853,
           "active_tasks": 0
         }
       ]
