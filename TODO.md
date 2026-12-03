@@ -2,7 +2,7 @@
 
 > 운영 방식: `dgate` 멀티워커(격리 worktree 병렬 코딩 + 이종 모델 독립 검증, Neon/Hydrogen 고속 모드) · 애자일 스프린트(뼈대·목업 → 수정 → 점진 완성)
 > ID 규칙: `P<스프린트>-<순번>` (예: `P0-01` = Phase 0 / Sprint 0 첫 번째 항목)
-> 설계 기준: [docs/design.md](docs/design.md) v0.2 · [docs/ui-spec.md](docs/ui-spec.md) v0.1 · [docs/scenarios.md](docs/scenarios.md) v0.3 · [docs/ci-blueprint.md](docs/ci-blueprint.md) v0.1
+> 설계 기준: [docs/design.md](docs/design.md) v0.2 · [docs/ui-spec.md](docs/ui-spec.md) v0.1 · [docs/scenarios.md](docs/scenarios.md) v0.3 · [docs/ci-blueprint.md](docs/ci-blueprint.md) v0.1 · [docs/design-handoff.md](docs/design-handoff.md) v3
 
 ---
 
@@ -60,3 +60,21 @@
 - [x] **P3-01** `reporter/reporter.py`: 로컬 `dgate` forks/verdict 읽기(`mode=ro`) + `~/.peers-team/outbox/` 원자적 저장(`write→fsync→rename`) + 지수 백오프(2s→60s) Tailscale 전송 + E2E 연동 테스트 통과
 - [ ] **P3-02** 대상 저장소에 `docs/ci-blueprint.md` 선행 ① CI(`ci-full` + `teamd-area-check`) + `main` Ruleset 적용 (대표 대상 저장소 승인 필요)
 - [ ] **P3-03** 실제 다중 장치(A1·맥)에서 과제 1건 생성 → 배정 → 실행 → 증거 수신(`verified`) → 머지(`done`) 실환경 E2E 완주
+
+---
+
+## R (Rust Production Engine) — `teamd-core` + `peers-reporter` + `teamd` 단일 바이너리 (진행 중)
+
+- [x] **R1** `crates/teamd-core` (`db.rs`, `seed.rs`, `tests.rs`): SQLite 10개 테이블(WAL, FK), WBS 계층 집계, 멀티 프로젝트 CRUD, 한국어 시드 이식 및 단위 테스트 통과
+- [x] **R2** `crates/peers-reporter` (`lib.rs`, `main.rs`): 읽기 전용 `dgate` SQLite 감시, `.herdr/verify` 스캔, schema-2 증거 빌더, `FileOutbox` 원자 저장 및 CLI(`--teamd-url`, `--token`, `--peer-id`, `--dgate-db`, `--verify-dir`, `--task-map`, `--outbox`, `--max-files`, `--timeout`, `--interval-sec`, `--flush-once`) 구현 (9 tests PASS)
+- [x] **R3** `crates/teamd` 프로토콜/연동 모듈 (`http_proto.rs`, `github_sync.rs`, `broker_client.rs`): HTTP/1.1 파서·SSE `EventBus`, GitHub REST 브랜치/PR/CI 동기화, `peers-bridge` 배정·멘션·브로드캐스트 구현 (11 tests PASS)
+- [x] **R4** `crates/teamd-core` 엔진 완성 (`R4a` `state_machine.rs` + `LeaseWatchdog`, `R4b` `evidence.rs` 6항목 검증 + SHA-256 Bearer 인증, `R4c` `inflight.rs` 7섹션 PR/배포 타임라인) (`teamd-core` 34 tests PASS)
+- [ ] **R5** `crates/teamd/src/main.rs` 단일 바이너리 HTTP/SSE 서버 통합 배선 (`--host`, `--port`, `--db`, `--seed`, `--web-dir` + `web/team.html` 내장 및 `cargo test --workspace` E2E 통합)
+
+---
+
+## UI v4 (Purpose-Driven Visualization) — 7탭 비목록 기본 뷰 + 보조 표 토글 (`web/team.html`)
+
+- [x] **UI-01** 멀티 프로젝트 포트폴리오 매트릭스 (`0` 포트폴리오) + 전역 프로젝트 스위처 + 연속 L자 하단 상태 바(`[전체 | 레일 | 본문만]`) + 고정 우측 인스펙터(`인스펙터 | 피드`)
+- [x] **UI-02** 목적 중심 7탭 시각화 레이아웃: ① WBS/간트(`wbs`), ② 할일 보드 스윔레인/칸반/표(`tasks`), ③ 영역 소유권·Git 브랜치 그래프(`areas`), ④ Inflight PR 레일·6단계 `Path to production`(`inflight`), ⑤ 결정·논의(`threads`), ⑥ 모노라인 허브↔장치↔에이전트 SVG 토폴로지(`devices`)
+- [ ] **UI-03** v4 시각 폴리싱 및 최종 반응형/토글 일관성 점검 (`docs/design-handoff.md` v3 계약 기준)
