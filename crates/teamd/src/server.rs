@@ -9,6 +9,7 @@ use crate::http_proto::{
     serve_sse_with_keepalive, EventBus, HttpParseError, HttpRequest, HttpResponse,
     DEFAULT_SSE_KEEPALIVE_SEC,
 };
+use crate::installer::{self, TargetOs};
 use rusqlite::{Connection, ErrorCode};
 use serde_json::{json, Map, Value};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -355,6 +356,56 @@ fn broker_err_response(err: BrokerError) -> HttpResponse {
     HttpResponse::json(status, json!({"error": err.message}))
 }
 
+fn derive_teamd_url(req: &HttpRequest, explicit: Option<&str>) -> String {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return raw.trim_end_matches('/').to_string();
+    }
+    if let Some(host) = req.header("host").map(str::trim).filter(|s| !s.is_empty()) {
+        let proto = req
+            .header("x-forwarded-proto")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("http");
+        return format!("{proto}://{}", host.trim_end_matches('/'));
+    }
+    "http://127.0.0.1:8787".to_string()
+}
+
+fn attachment_text_response(filename: &str, body: String) -> HttpResponse {
+    HttpResponse {
+        status: 200,
+        content_type: Some("text/plain; charset=utf-8".to_string()),
+        extra_headers: vec![(
+            "Content-Disposition".to_string(),
+            format!("attachment; filename=\"{filename}\""),
+        )],
+        body: body.into_bytes(),
+    }
+}
+
+fn unregister_device_response(
+    req: &HttpRequest,
+    state: &ServerState,
+    host_id: &str,
+) -> HttpResponse {
+    let purge = parse_bool_query(req, "purge");
+    let result = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        match db::unregister_device(&conn, host_id, purge) {
+            Ok(r) => r,
+            Err(e) => return db_err_response(e),
+        }
+    };
+    state.publish(
+        "device_unregistered",
+        Some(json!({
+            "host_id": host_id,
+            "purged": result.get("purged").cloned().unwrap_or(json!(false)),
+        })),
+    );
+    HttpResponse::json(200, result)
+}
+
 fn parse_bool_query(req: &HttpRequest, key: &str) -> bool {
     matches!(
         req.query_param(key)
@@ -594,6 +645,48 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
             Ok(data) => HttpResponse::json(200, json!({"devices": data})),
             Err(e) => db_err_response(e),
         };
+    }
+
+    // GET /api/devices/installer?os=macos|linux|windows&code=<raw_code>&teamd_url=<url>
+    if path == "/api/devices/installer" {
+        let os_raw = req.query_param("os").unwrap_or("macos");
+        let target_os = match TargetOs::parse(os_raw) {
+            Ok(os) => os,
+            Err(msg) => return HttpResponse::json(400, json!({"error": msg})),
+        };
+        let code = req.query_param("code").unwrap_or("").trim();
+        let validated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::validate_enrollment_code(&conn, code) {
+                Ok(v) => v,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        let stored_url = validated
+            .get("teamd_url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
+        let teamd_url = derive_teamd_url(req, req.query_param("teamd_url").or(stored_url));
+        let display_name = validated
+            .get("display_name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let (filename, script) =
+            installer::render_installer(target_os, code, &teamd_url, display_name);
+        return attachment_text_response(filename, script);
+    }
+
+    // GET /api/devices/uninstaller?os=macos|linux|windows&host_id=<id>&teamd_url=<url>
+    if path == "/api/devices/uninstaller" {
+        let os_raw = req.query_param("os").unwrap_or("macos");
+        let target_os = match TargetOs::parse(os_raw) {
+            Ok(os) => os,
+            Err(msg) => return HttpResponse::json(400, json!({"error": msg})),
+        };
+        let host_id = req.query_param("host_id").unwrap_or("").trim();
+        let teamd_url = derive_teamd_url(req, req.query_param("teamd_url"));
+        let (filename, script) = installer::render_uninstaller(target_os, host_id, &teamd_url);
+        return attachment_text_response(filename, script);
     }
 
     HttpResponse::json(404, json!({"error": format!("Not found: {path}")}))
@@ -1127,6 +1220,97 @@ fn handle_post(req: &HttpRequest, state: &ServerState) -> HttpResponse {
         return HttpResponse::json(200, result);
     }
 
+    // POST /api/devices/enroll-token
+    if path == "/api/devices/enroll-token" {
+        let os_raw = body.get("os").and_then(Value::as_str).unwrap_or("macos");
+        let target_os = match TargetOs::parse(os_raw) {
+            Ok(os) => os,
+            Err(msg) => return HttpResponse::json(400, json!({"error": msg})),
+        };
+        let display_name = body
+            .get("display_name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let teamd_url = derive_teamd_url(req, body.get("teamd_url").and_then(Value::as_str));
+        let ttl_sec = body.get("ttl_sec").and_then(Value::as_i64).unwrap_or(1800);
+        let ttl_ms = ttl_sec.saturating_mul(1000);
+
+        let created = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::create_enrollment_code(
+                &conn,
+                target_os.as_str(),
+                display_name,
+                &teamd_url,
+                ttl_ms,
+            ) {
+                Ok(c) => c,
+                Err(e) => return db_err_response(e),
+            }
+        };
+
+        let code = created.get("code").and_then(Value::as_str).unwrap_or("");
+        let installer_url = format!(
+            "/api/devices/installer?os={}&code={}&teamd_url={}",
+            target_os.as_str(),
+            installer::percent_encode(code),
+            installer::percent_encode(&teamd_url)
+        );
+        let one_liner = match target_os {
+            TargetOs::Macos | TargetOs::Linux => {
+                format!("curl -fsSL \"{teamd_url}{installer_url}\" | bash")
+            }
+            TargetOs::Windows => format!("irm \"{teamd_url}{installer_url}\" | iex"),
+        };
+
+        return HttpResponse::json(
+            201,
+            json!({
+                "code": code,
+                "os": target_os.as_str(),
+                "display_name": created.get("display_name").cloned().unwrap_or_else(|| json!("")),
+                "teamd_url": teamd_url,
+                "expires_at": created.get("expires_at").cloned().unwrap_or(Value::Null),
+                "installer_url": installer_url,
+                "one_liner": one_liner,
+            }),
+        );
+    }
+
+    // POST /api/devices/enroll
+    if path == "/api/devices/enroll" {
+        let code = body.get("code").and_then(Value::as_str).unwrap_or("");
+        let host_id = body.get("host_id").and_then(Value::as_str).unwrap_or("");
+        let display_name = body.get("display_name").and_then(Value::as_str);
+        let tailscale_ip = body.get("tailscale_ip").and_then(Value::as_str);
+        let peer_id = body.get("peer_id").and_then(Value::as_str);
+        let role = body.get("role").and_then(Value::as_str);
+
+        let enrolled = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::consume_enrollment_code_and_register(
+                &conn,
+                code,
+                host_id,
+                display_name,
+                tailscale_ip,
+                peer_id,
+                role,
+            ) {
+                Ok(e) => e,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "device_enrolled",
+            Some(json!({
+                "host_id": enrolled.get("host_id").cloned().unwrap_or(Value::Null),
+                "display_name": enrolled.get("display_name").cloned().unwrap_or(Value::Null),
+            })),
+        );
+        return HttpResponse::json(201, enrolled);
+    }
+
     // POST /api/devices
     if path == "/api/devices" {
         let created = {
@@ -1159,6 +1343,11 @@ fn handle_post(req: &HttpRequest, state: &ServerState) -> HttpResponse {
         };
         state.publish("device_token_rotated", Some(json!({"host_id": host_id})));
         return HttpResponse::json(200, rotated);
+    }
+
+    // POST /api/devices/<host_id>/revoke
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "devices" && parts[3] == "revoke" {
+        return unregister_device_response(req, state, parts[2]);
     }
 
     // POST /api/broker/sync
@@ -1300,6 +1489,11 @@ fn handle_delete(req: &HttpRequest, state: &ServerState) -> HttpResponse {
             Some(json!({"project_id": project_id, "hard": hard})),
         );
         return HttpResponse::json(200, result);
+    }
+
+    // DELETE /api/devices/<host_id>?purge=1|true
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "devices" {
+        return unregister_device_response(req, state, parts[2]);
     }
 
     HttpResponse::json(404, json!({"error": format!("Not found: {path}")}))
@@ -1827,5 +2021,234 @@ mod tests {
         let _ = mock_thread.join();
         handle2.shutdown();
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn device_onboarding_installer_enroll_heartbeat_and_unregister_flow() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        // Pick an existing seeded task_id for heartbeat verification.
+        let (s, tasks) = http_json("GET", &format!("{base}/api/tasks"), None, None);
+        assert_eq!(s, 200);
+        let task_id = tasks["tasks"][0]["task_id"].as_str().unwrap().to_string();
+
+        // 1. POST /api/devices/enroll-token (macOS)
+        let (s, tok_resp) = http_json(
+            "POST",
+            &format!("{base}/api/devices/enroll-token"),
+            Some(json!({
+                "os": "macos",
+                "display_name": "Studio Mac",
+                "teamd_url": base,
+                "ttl_sec": 1800
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "enroll-token failed: {tok_resp:?}");
+        let code = tok_resp["code"].as_str().unwrap().to_string();
+        assert!(code.starts_with("enr_"));
+        assert_eq!(tok_resp["os"], "macos");
+        assert_eq!(tok_resp["display_name"], "Studio Mac");
+        let installer_url = tok_resp["installer_url"].as_str().unwrap().to_string();
+        assert!(installer_url.starts_with("/api/devices/installer?os=macos&code="));
+        let one_liner = tok_resp["one_liner"].as_str().unwrap();
+        assert!(one_liner.starts_with("curl -fsSL \""));
+        assert!(one_liner.ends_with("\" | bash"));
+
+        // 2. GET /api/devices/installer (validates non-destructively + attachment header)
+        let inst_resp = ureq::get(&format!("{base}{installer_url}"))
+            .call()
+            .expect("GET installer");
+        assert_eq!(inst_resp.status(), 200);
+        assert_eq!(
+            inst_resp.header("Content-Type").unwrap_or(""),
+            "text/plain; charset=utf-8"
+        );
+        assert_eq!(
+            inst_resp.header("Content-Disposition").unwrap_or(""),
+            "attachment; filename=\"install-peers-reporter-macos.sh\""
+        );
+        let script = inst_resp.into_string().unwrap();
+        assert!(script.contains(&code));
+        assert!(script.contains("/api/devices/enroll"));
+        assert!(script.contains("si.insightflo.peers-team-reporter.plist"));
+
+        // Invalid code returns 404 JSON
+        let (s, _) = http_json(
+            "GET",
+            &format!("{base}/api/devices/installer?os=macos&code=enr_invalid"),
+            None,
+            None,
+        );
+        assert_eq!(s, 404);
+
+        // 3. POST /api/devices/enroll (201 + token)
+        let (s, enrolled) = http_json(
+            "POST",
+            &format!("{base}/api/devices/enroll"),
+            Some(json!({
+                "code": code,
+                "host_id": "studio-mac-01",
+                "tailscale_ip": "100.64.9.10",
+                "peer_id": "studio-mac-01-reporter",
+                "role": "reporter"
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "enroll failed: {enrolled:?}");
+        assert_eq!(enrolled["ok"], true);
+        assert_eq!(enrolled["host_id"], "studio-mac-01");
+        assert_eq!(enrolled["display_name"], "Studio Mac");
+        assert_eq!(enrolled["status"], "active");
+        let device_token = enrolled["token"].as_str().unwrap().to_string();
+        assert!(!device_token.is_empty());
+
+        // 4. Replay POST /api/devices/enroll -> 409 Conflict
+        let (s, conflict) = http_json(
+            "POST",
+            &format!("{base}/api/devices/enroll"),
+            Some(json!({
+                "code": code,
+                "host_id": "studio-mac-02"
+            })),
+            None,
+        );
+        assert_eq!(s, 409, "expected 409 replay conflict, got {conflict:?}");
+
+        // Used code on GET /api/devices/installer -> 409 Conflict
+        let (s, _) = http_json("GET", &format!("{base}{installer_url}"), None, None);
+        assert_eq!(s, 409);
+
+        // 5. POST /heartbeat with issued token -> 200
+        let (s, hb) = http_json(
+            "POST",
+            &format!("{base}/heartbeat"),
+            Some(json!({"task_id": task_id, "phase": "coding"})),
+            Some(&device_token),
+        );
+        assert_eq!(s, 200, "heartbeat failed: {hb:?}");
+
+        // 6. DELETE /api/devices/<host_id> -> 200 (revoked)
+        let (s, del_res) = http_json(
+            "DELETE",
+            &format!("{base}/api/devices/studio-mac-01"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "delete failed: {del_res:?}");
+        assert_eq!(del_res["ok"], true);
+        assert_eq!(del_res["status"], "revoked");
+        assert_eq!(del_res["purged"], false);
+
+        // 7. POST /heartbeat with revoked token -> 401
+        let (s, _) = http_json(
+            "POST",
+            &format!("{base}/heartbeat"),
+            Some(json!({"task_id": task_id, "phase": "coding"})),
+            Some(&device_token),
+        );
+        assert_eq!(s, 401);
+
+        // 8. POST /api/devices/<host_id>/revoke?purge=1 -> 200 (deleted)
+        let (s, purge_res) = http_json(
+            "POST",
+            &format!("{base}/api/devices/studio-mac-01/revoke?purge=1"),
+            Some(json!({})),
+            None,
+        );
+        assert_eq!(s, 200, "purge revoke failed: {purge_res:?}");
+        assert_eq!(purge_res["purged"], true);
+        assert_eq!(purge_res["status"], "deleted");
+
+        // Unknown host_id -> 404
+        let (s, _) = http_json(
+            "DELETE",
+            &format!("{base}/api/devices/studio-mac-01"),
+            None,
+            None,
+        );
+        assert_eq!(s, 404);
+
+        // 9. GET /api/devices/uninstaller for macos, linux, windows
+        for (os, expected_file, expected_snippet) in [
+            (
+                "macos",
+                "uninstall-peers-reporter-macos.sh",
+                "si.insightflo.peers-team-reporter.plist",
+            ),
+            (
+                "linux",
+                "uninstall-peers-reporter-linux.sh",
+                "peers-team-reporter.service",
+            ),
+            (
+                "windows",
+                "uninstall-peers-reporter-windows.ps1",
+                "PeersTeamReporter",
+            ),
+        ] {
+            let uninst = ureq::get(&format!(
+                "{base}/api/devices/uninstaller?os={os}&host_id=studio-mac-01"
+            ))
+            .call()
+            .expect("GET uninstaller");
+            assert_eq!(uninst.status(), 200);
+            assert_eq!(
+                uninst.header("Content-Type").unwrap_or(""),
+                "text/plain; charset=utf-8"
+            );
+            assert_eq!(
+                uninst.header("Content-Disposition").unwrap_or(""),
+                format!("attachment; filename=\"{expected_file}\"")
+            );
+            let body = uninst.into_string().unwrap();
+            assert!(body.contains(expected_snippet));
+            assert!(body.contains("studio-mac-01"));
+        }
+
+        // Windows & Linux enroll-token one-liner formats
+        let (s, win_tok) = http_json(
+            "POST",
+            &format!("{base}/api/devices/enroll-token"),
+            Some(json!({"os": "windows", "display_name": "Win GPU"})),
+            None,
+        );
+        assert_eq!(s, 201);
+        assert!(win_tok["one_liner"].as_str().unwrap().starts_with("irm \""));
+        assert!(win_tok["one_liner"].as_str().unwrap().ends_with("\" | iex"));
+
+        let win_inst = ureq::get(&format!("{base}{}", win_tok["installer_url"].as_str().unwrap()))
+            .call()
+            .expect("GET windows installer");
+        assert_eq!(win_inst.status(), 200);
+        assert_eq!(
+            win_inst.header("Content-Disposition").unwrap_or(""),
+            "attachment; filename=\"install-peers-reporter-windows.ps1\""
+        );
+        assert!(win_inst.into_string().unwrap().contains("PeersTeamReporter"));
+
+        let (s, lin_tok) = http_json(
+            "POST",
+            &format!("{base}/api/devices/enroll-token"),
+            Some(json!({"os": "linux", "display_name": "Linux CI"})),
+            None,
+        );
+        assert_eq!(s, 201);
+        let lin_inst = ureq::get(&format!("{base}{}", lin_tok["installer_url"].as_str().unwrap()))
+            .call()
+            .expect("GET linux installer");
+        assert_eq!(lin_inst.status(), 200);
+        assert_eq!(
+            lin_inst.header("Content-Disposition").unwrap_or(""),
+            "attachment; filename=\"install-peers-reporter-linux.sh\""
+        );
+        assert!(lin_inst
+            .into_string()
+            .unwrap()
+            .contains("peers-team-reporter.service"));
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
