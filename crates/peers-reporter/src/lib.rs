@@ -1,0 +1,1803 @@
+//! Device-local dgate watcher, schema-2 evidence builder, and idempotent outbox reporter.
+//!
+//! Rust port of `reporter/reporter.py` for `peers-team`:
+//! - `FileOutbox`: atomic write -> `sync_all()` -> `rename()` outbox with idempotency tracking
+//! - Read-only dgate SQLite inspection (`OpenFlags::SQLITE_OPEN_READ_ONLY`)
+//! - Evidence bundle schema 2 builder (`docs/design.md` §5)
+//! - `ReporterClient` & `ReporterDaemon` with exponential backoff (2s -> 60s)
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::env;
+use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+pub const DEFAULT_MAX_FILES: usize = 500;
+pub const PERMANENT_REJECT_STATUSES: [u16; 5] = [400, 401, 403, 409, 422];
+const SENT_FILE: &str = ".sent_keys.json";
+const REJECTED_FILE: &str = ".rejected_log.json";
+const MAX_REJECTED_LOG: usize = 500;
+
+#[derive(Debug)]
+pub enum ReporterError {
+    Io(std::io::Error),
+    Json(serde_json::Error),
+    Sqlite(rusqlite::Error),
+    OutboxFull(String),
+    InvalidInput(String),
+    NotFound(String),
+}
+
+impl fmt::Display for ReporterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReporterError::Io(e) => write!(f, "I/O error: {e}"),
+            ReporterError::Json(e) => write!(f, "JSON error: {e}"),
+            ReporterError::Sqlite(e) => write!(f, "SQLite error: {e}"),
+            ReporterError::OutboxFull(msg) => write!(f, "Outbox full: {msg}"),
+            ReporterError::InvalidInput(msg) => write!(f, "Invalid input: {msg}"),
+            ReporterError::NotFound(msg) => write!(f, "Not found: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for ReporterError {}
+
+impl From<std::io::Error> for ReporterError {
+    fn from(err: std::io::Error) -> Self {
+        ReporterError::Io(err)
+    }
+}
+
+impl From<serde_json::Error> for ReporterError {
+    fn from(err: serde_json::Error) -> Self {
+        ReporterError::Json(err)
+    }
+}
+
+impl From<rusqlite::Error> for ReporterError {
+    fn from(err: rusqlite::Error) -> Self {
+        ReporterError::Sqlite(err)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, ReporterError>;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn now_ns() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+}
+
+fn now_sec_f64() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+pub fn default_outbox_dir() -> PathBuf {
+    if let Ok(home) = env::var("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home).join(".peers-team").join("outbox");
+        }
+    }
+    if let Ok(profile) = env::var("USERPROFILE") {
+        if !profile.is_empty() {
+            return PathBuf::from(profile).join(".peers-team").join("outbox");
+        }
+    }
+    PathBuf::from(".peers-team").join("outbox")
+}
+
+/// Compute exponential backoff seconds capped at 60s: 2, 4, 8, 16, 32, 60, 60.
+pub fn backoff_sec(attempt: u32) -> u64 {
+    if attempt == 0 {
+        return 2;
+    }
+    let exp = 2u64.saturating_pow(attempt);
+    exp.min(60)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+/// Convert an idempotency key into a collision-resistant, filesystem-safe stem.
+fn safe_key(idempotency_key: &str) -> String {
+    let mut mapped = String::with_capacity(idempotency_key.len());
+    let mut last_underscore = false;
+    for ch in idempotency_key.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-' {
+            mapped.push(ch);
+            last_underscore = false;
+        } else if !last_underscore {
+            mapped.push('_');
+            last_underscore = true;
+        }
+    }
+    let mut cleaned = mapped.trim_matches(|c| c == '.' || c == '_').to_string();
+    let digest = &sha256_hex(idempotency_key.as_bytes())[..12];
+    if cleaned.is_empty() {
+        return format!("item_{digest}");
+    }
+    if cleaned.len() > 160 {
+        cleaned.truncate(160);
+        cleaned = cleaned.trim_end_matches(|c| c == '.' || c == '_').to_string();
+    }
+    if cleaned.is_empty() {
+        format!("item_{digest}")
+    } else {
+        format!("{cleaned}_{digest}")
+    }
+}
+
+/// Atomically write bytes via temp file -> write_all -> sync_all -> rename.
+fn atomic_write_bytes(target_path: &Path, data: &[u8]) -> Result<()> {
+    if let Some(parent) = target_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = target_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("item");
+    let tmp_name = format!(".tmp.{}.{}.{}", std::process::id(), now_ns(), file_name);
+    let tmp_path = target_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(tmp_name);
+
+    let write_result = (|| -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, target_path)?;
+        Ok(())
+    })();
+
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_result
+}
+
+fn atomic_write_json<T: Serialize>(target_path: &Path, obj: &T) -> Result<()> {
+    let raw = serde_json::to_vec_pretty(obj)?;
+    atomic_write_bytes(target_path, &raw)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutboxItem {
+    pub idempotency_key: String,
+    pub endpoint: String,
+    pub payload: Value,
+    pub created_at: u64,
+    pub created_at_ns: u128,
+    pub attempts: u32,
+    pub next_retry_at: f64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RejectedRecord {
+    pub idempotency_key: String,
+    pub path: String,
+    pub reason: String,
+    pub rejected_at: u64,
+}
+
+#[derive(Debug, Default)]
+struct OutboxState {
+    sent_keys: BTreeSet<String>,
+    rejected: Vec<RejectedRecord>,
+}
+
+/// Atomic filesystem outbox with idempotency tracking and max_files cap.
+pub struct FileOutbox {
+    dir: PathBuf,
+    max_files: usize,
+    state: Mutex<OutboxState>,
+}
+
+impl FileOutbox {
+    pub fn new(outbox_dir: impl Into<PathBuf>, max_files: usize) -> Result<Self> {
+        let dir = outbox_dir.into();
+        fs::create_dir_all(&dir)?;
+        let sent_keys = Self::load_sent_keys(&dir.join(SENT_FILE));
+        let rejected = Self::load_rejected(&dir.join(REJECTED_FILE));
+        Ok(Self {
+            dir,
+            max_files: max_files.max(1),
+            state: Mutex::new(OutboxState {
+                sent_keys,
+                rejected,
+            }),
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn max_files(&self) -> usize {
+        self.max_files
+    }
+
+    fn sent_path(&self) -> PathBuf {
+        self.dir.join(SENT_FILE)
+    }
+
+    fn rejected_path(&self) -> PathBuf {
+        self.dir.join(REJECTED_FILE)
+    }
+
+    fn load_sent_keys(path: &Path) -> BTreeSet<String> {
+        if !path.is_file() {
+            return BTreeSet::new();
+        }
+        if let Ok(raw) = fs::read_to_string(path) {
+            if let Ok(keys) = serde_json::from_str::<Vec<String>>(&raw) {
+                return keys.into_iter().collect();
+            }
+        }
+        BTreeSet::new()
+    }
+
+    fn save_sent_keys(&self, sent_keys: &BTreeSet<String>) -> Result<()> {
+        let sorted: Vec<&String> = sent_keys.iter().collect();
+        atomic_write_json(&self.sent_path(), &sorted)
+    }
+
+    fn load_rejected(path: &Path) -> Vec<RejectedRecord> {
+        if !path.is_file() {
+            return Vec::new();
+        }
+        if let Ok(raw) = fs::read_to_string(path) {
+            if let Ok(items) = serde_json::from_str::<Vec<RejectedRecord>>(&raw) {
+                return items;
+            }
+        }
+        Vec::new()
+    }
+
+    fn save_rejected(&self, rejected: &[RejectedRecord]) -> Result<()> {
+        let start = rejected.len().saturating_sub(MAX_REJECTED_LOG);
+        atomic_write_json(&self.rejected_path(), &&rejected[start..])
+    }
+
+    pub fn path_for_key(&self, idempotency_key: &str) -> PathBuf {
+        self.dir.join(format!("{}.json", safe_key(idempotency_key)))
+    }
+
+    pub fn is_sent(&self, idempotency_key: &str) -> bool {
+        let guard = self.state.lock().expect("outbox mutex poisoned");
+        guard.sent_keys.contains(idempotency_key)
+    }
+
+    pub fn is_pending(&self, idempotency_key: &str) -> bool {
+        let _guard = self.state.lock().expect("outbox mutex poisoned");
+        self.path_for_key(idempotency_key).is_file()
+    }
+
+    pub fn enqueue(
+        &self,
+        idempotency_key: &str,
+        endpoint: &str,
+        payload: Value,
+    ) -> Result<PathBuf> {
+        if idempotency_key.is_empty() {
+            return Err(ReporterError::InvalidInput(
+                "idempotency_key must be a non-empty string.".to_string(),
+            ));
+        }
+        if endpoint.is_empty() {
+            return Err(ReporterError::InvalidInput(
+                "endpoint must be a non-empty string.".to_string(),
+            ));
+        }
+
+        let _guard = self.state.lock().expect("outbox mutex poisoned");
+        let target = self.path_for_key(idempotency_key);
+        if _guard.sent_keys.contains(idempotency_key) || target.is_file() {
+            return Ok(target);
+        }
+
+        let pending = self.list_pending_unlocked()?;
+        if pending.len() >= self.max_files {
+            return Err(ReporterError::OutboxFull(format!(
+                "Outbox at {} reached max_files={}.",
+                self.dir.display(),
+                self.max_files
+            )));
+        }
+
+        let entry = OutboxItem {
+            idempotency_key: idempotency_key.to_string(),
+            endpoint: endpoint.to_string(),
+            payload,
+            created_at: now_ms(),
+            created_at_ns: now_ns(),
+            attempts: 0,
+            next_retry_at: 0.0,
+            last_error: None,
+        };
+        atomic_write_json(&target, &entry)?;
+        Ok(target)
+    }
+
+    fn list_pending_unlocked(&self) -> Result<Vec<PathBuf>> {
+        if !self.dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut candidates: Vec<(u128, String, PathBuf)> = Vec::new();
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') || !name.ends_with(".json") {
+                continue;
+            }
+            let order_ns = match fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|val| {
+                    val.get("created_at_ns")
+                        .and_then(|v| v.as_u64().map(|n| n as u128).or_else(|| v.as_str()?.parse().ok()))
+                }) {
+                Some(ns) => ns,
+                None => match fs::metadata(&path).and_then(|m| m.modified()) {
+                    Ok(mtime) => mtime
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos(),
+                    Err(_) => continue,
+                },
+            };
+            candidates.push((order_ns, name.to_string(), path));
+        }
+        candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        Ok(candidates.into_iter().map(|c| c.2).collect())
+    }
+
+    pub fn list_pending(&self) -> Result<Vec<PathBuf>> {
+        let _guard = self.state.lock().expect("outbox mutex poisoned");
+        self.list_pending_unlocked()
+    }
+
+    pub fn read_item(&self, path: &Path) -> Result<OutboxItem> {
+        let _guard = self.state.lock().expect("outbox mutex poisoned");
+        let raw = fs::read_to_string(path)?;
+        let item: OutboxItem = serde_json::from_str(&raw)?;
+        Ok(item)
+    }
+
+    pub fn update_item(&self, path: &Path, item: &OutboxItem) -> Result<()> {
+        let _guard = self.state.lock().expect("outbox mutex poisoned");
+        atomic_write_json(path, item)
+    }
+
+    pub fn mark_sent(&self, path: &Path, idempotency_key: &str) -> Result<()> {
+        let mut guard = self.state.lock().expect("outbox mutex poisoned");
+        guard.sent_keys.insert(idempotency_key.to_string());
+        self.save_sent_keys(&guard.sent_keys)?;
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    pub fn mark_rejected(&self, path: &Path, reason: &str) -> Result<()> {
+        let mut guard = self.state.lock().expect("outbox mutex poisoned");
+        let mut key = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+        if path.is_file() {
+            if let Ok(raw) = fs::read_to_string(path) {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    if let Some(k) = val.get("idempotency_key").and_then(|v| v.as_str()) {
+                        if !k.is_empty() {
+                            key = k.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        guard.rejected.push(RejectedRecord {
+            idempotency_key: key,
+            path: path.display().to_string(),
+            reason: reason.to_string(),
+            rejected_at: now_ms(),
+        });
+        self.save_rejected(&guard.rejected)?;
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
+    pub fn rejected_log(&self) -> Vec<RejectedRecord> {
+        let guard = self.state.lock().expect("outbox mutex poisoned");
+        guard.rejected.clone()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DgateForkInfo {
+    pub fork: Option<Map<String, Value>>,
+    pub fork_status: String,
+    pub intervals: Vec<Map<String, Value>>,
+}
+
+fn sqlite_val_to_json(val: ValueRef<'_>) -> Value {
+    match val {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(i) => Value::from(i),
+        ValueRef::Real(f) => Value::from(f),
+        ValueRef::Text(t) => Value::String(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Blob(b) => Value::String(hex::encode(b)),
+    }
+}
+
+fn row_to_map(row: &rusqlite::Row<'_>, col_names: &[String]) -> rusqlite::Result<Map<String, Value>> {
+    let mut map = Map::new();
+    for (idx, name) in col_names.iter().enumerate() {
+        let val = row.get_ref(idx)?;
+        map.insert(name.clone(), sqlite_val_to_json(val));
+    }
+    Ok(map)
+}
+
+/// Read fork metadata and intervals from dgate SQLite strictly in read-only mode.
+pub fn read_dgate_fork(dgate_db_path: &Path, fork_id: &str) -> Result<DgateForkInfo> {
+    if !dgate_db_path.is_file() {
+        return Err(ReporterError::NotFound(format!(
+            "dgate DB not found: {}",
+            dgate_db_path.display()
+        )));
+    }
+
+    let conn = Connection::open_with_flags(
+        dgate_db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+
+    let mut tables = HashSet::new();
+    {
+        let mut stmt =
+            conn.prepare("SELECT name FROM sqlite_master WHERE type='table'")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for r in rows {
+            tables.insert(r?);
+        }
+    }
+
+    let mut fork_map: Option<Map<String, Value>> = None;
+    if tables.contains("forks") {
+        let mut cols = HashSet::new();
+        let mut stmt = conn.prepare("PRAGMA table_info(forks)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for r in rows {
+            cols.insert(r?);
+        }
+        let id_col = if cols.contains("fork_id") {
+            Some("fork_id")
+        } else if cols.contains("id") {
+            Some("id")
+        } else {
+            None
+        };
+        if let Some(id_col) = id_col {
+            let sql = format!("SELECT * FROM forks WHERE {id_col} = ?1 LIMIT 1");
+            let mut stmt = conn.prepare(&sql)?;
+            let col_names: Vec<String> =
+                stmt.column_names().iter().map(|s| s.to_string()).collect();
+            let mut rows = stmt.query_map([fork_id], |row| row_to_map(row, &col_names))?;
+            if let Some(first) = rows.next() {
+                fork_map = Some(first?);
+            }
+        }
+    }
+
+    let mut intervals: Vec<Map<String, Value>> = Vec::new();
+    if tables.contains("fork_intervals") {
+        let mut iv_cols = HashSet::new();
+        let mut stmt = conn.prepare("PRAGMA table_info(fork_intervals)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for r in rows {
+            iv_cols.insert(r?);
+        }
+        if iv_cols.contains("fork_id") {
+            let mut order_parts = Vec::new();
+            if iv_cols.contains("attempt") {
+                order_parts.push("attempt");
+            }
+            if iv_cols.contains("started_at_ms") {
+                order_parts.push("started_at_ms");
+            }
+            let order_clause = if order_parts.is_empty() {
+                String::new()
+            } else {
+                format!(" ORDER BY {}", order_parts.join(", "))
+            };
+            let sql = format!("SELECT * FROM fork_intervals WHERE fork_id = ?1{order_clause}");
+            let mut stmt = conn.prepare(&sql)?;
+            let col_names: Vec<String> =
+                stmt.column_names().iter().map(|s| s.to_string()).collect();
+            let rows = stmt.query_map([fork_id], |row| row_to_map(row, &col_names))?;
+            for r in rows {
+                intervals.push(r?);
+            }
+        }
+    }
+
+    let mut fork_status = "unknown".to_string();
+    if let Some(ref fm) = fork_map {
+        for key in ["status", "fork_status", "state"] {
+            if let Some(val) = fm.get(key).and_then(|v| v.as_str()) {
+                if !val.is_empty() {
+                    fork_status = val.to_string();
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(DgateForkInfo {
+        fork: fork_map,
+        fork_status,
+        intervals,
+    })
+}
+
+/// Load verdict JSON file and return (parsed_object, raw_bytes_sha256_hex).
+pub fn read_verdict_file(verdict_path: &Path) -> Result<(Value, String)> {
+    let raw = fs::read(verdict_path)?;
+    let verdict_sha256 = sha256_hex(&raw);
+    let parsed: Value = serde_json::from_slice(&raw)?;
+    if !parsed.is_object() {
+        return Err(ReporterError::InvalidInput(format!(
+            "Verdict file must contain a JSON object: {}",
+            verdict_path.display()
+        )));
+    }
+    Ok((parsed, verdict_sha256))
+}
+
+/// Build canonical idempotency key per docs/design.md §5.
+pub fn make_idempotency_key(fork_id: &str, target_head: &str, verdict_sha256: &str) -> String {
+    format!("{fork_id}:{target_head}:{verdict_sha256}")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EvidenceFileMeta {
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EvidenceFileInput {
+    Meta(EvidenceFileMeta),
+    Path(PathBuf),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BundleOptions {
+    pub dgate_db_path: Option<PathBuf>,
+    pub branch: String,
+    pub head: String,
+    pub assignee_model: String,
+    pub reporter_peer_id: String,
+    pub evidence_files: Vec<EvidenceFileInput>,
+}
+
+fn hash_evidence_files(evidence_files: &[EvidenceFileInput]) -> Result<Vec<EvidenceFileMeta>> {
+    let mut out = Vec::with_capacity(evidence_files.len());
+    for entry in evidence_files {
+        match entry {
+            EvidenceFileInput::Meta(meta) => out.push(meta.clone()),
+            EvidenceFileInput::Path(p) => {
+                let raw = fs::read(p)?;
+                out.push(EvidenceFileMeta {
+                    path: p.display().to_string(),
+                    sha256: sha256_hex(&raw),
+                    size: raw.len() as u64,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn non_empty_str<'a>(val: Option<&'a Value>) -> Option<&'a str> {
+    val.and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+}
+
+/// Build a schema-2 evidence bundle matching docs/design.md §5.
+pub fn build_evidence_bundle(
+    task_id: &str,
+    fork_id: &str,
+    verdict_path: &Path,
+    opts: &BundleOptions,
+) -> Result<Value> {
+    let (verdict, verdict_sha256) = read_verdict_file(verdict_path)?;
+
+    let mut fork_status = "ok".to_string();
+    let mut intervals: Vec<Map<String, Value>> = Vec::new();
+    let mut fork_meta: Map<String, Value> = Map::new();
+
+    if let Some(ref db_path) = opts.dgate_db_path {
+        let info = read_dgate_fork(db_path, fork_id)?;
+        if !info.fork_status.is_empty() {
+            fork_status = info.fork_status;
+        } else {
+            fork_status = "unknown".to_string();
+        }
+        intervals = info.intervals;
+        if let Some(fm) = info.fork {
+            fork_meta = fm;
+        }
+    } else if let Some(decision) = non_empty_str(verdict.get("decision")) {
+        fork_status = if decision == "pass" {
+            "ok".to_string()
+        } else {
+            decision.to_string()
+        };
+    }
+
+    let target_head = non_empty_str(verdict.get("target_head"))
+        .map(|s| s.to_string())
+        .or_else(|| {
+            if !opts.head.is_empty() {
+                Some(opts.head.clone())
+            } else {
+                None
+            }
+        })
+        .or_else(|| non_empty_str(fork_meta.get("target_head")).map(|s| s.to_string()))
+        .or_else(|| non_empty_str(fork_meta.get("head")).map(|s| s.to_string()))
+        .unwrap_or_default();
+
+    let resolved_head = if !opts.head.is_empty() {
+        opts.head.clone()
+    } else {
+        target_head.clone()
+    };
+
+    let resolved_branch = if !opts.branch.is_empty() {
+        opts.branch.clone()
+    } else {
+        non_empty_str(fork_meta.get("branch"))
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let resolved_assignee_model = if !opts.assignee_model.is_empty() {
+        opts.assignee_model.clone()
+    } else {
+        non_empty_str(fork_meta.get("assignee_model"))
+            .or_else(|| non_empty_str(fork_meta.get("model")))
+            .unwrap_or("")
+            .to_string()
+    };
+
+    let computed_files = hash_evidence_files(&opts.evidence_files)?;
+    let idempotency_key = make_idempotency_key(fork_id, &target_head, &verdict_sha256);
+
+    Ok(json!({
+        "schema": 2,
+        "task_id": task_id,
+        "fork_id": fork_id,
+        "fork_status": fork_status,
+        "target_head": target_head,
+        "verdict_path": verdict_path.display().to_string(),
+        "verdict": verdict,
+        "intervals": intervals,
+        "evidence_files": computed_files,
+        "branch": resolved_branch,
+        "head": resolved_head,
+        "assignee_model": resolved_assignee_model,
+        "reporter_peer_id": opts.reporter_peer_id,
+        "reported_at": now_ms(),
+        "verdict_sha256": verdict_sha256,
+        "idempotency_key": idempotency_key,
+    }))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlushItemResult {
+    pub idempotency_key: Option<String>,
+    pub path: Option<String>,
+    pub outcome: String,
+    pub status: Option<u16>,
+    pub attempts: Option<u32>,
+    pub backoff_sec: Option<u64>,
+    pub reason: Option<String>,
+    pub error: Option<String>,
+    pub response: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FlushResult {
+    pub sent: usize,
+    pub rejected: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub pending: usize,
+    pub next_backoff_sec: u64,
+    pub results: Vec<FlushItemResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubmitResult {
+    pub idempotency_key: String,
+    pub outbox_path: String,
+    pub sent: usize,
+    pub rejected: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub pending: usize,
+    pub next_backoff_sec: u64,
+    pub results: Vec<FlushItemResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeartbeatResult {
+    pub ok: bool,
+    pub status: u16,
+    pub response: Value,
+}
+
+/// HTTP client for teamd with outbox-backed idempotent evidence delivery.
+pub struct ReporterClient {
+    teamd_url: String,
+    device_token: String,
+    outbox: FileOutbox,
+    agent: ureq::Agent,
+}
+
+impl ReporterClient {
+    pub fn new(
+        teamd_url: impl Into<String>,
+        device_token: impl Into<String>,
+        outbox: FileOutbox,
+        timeout_sec: f64,
+    ) -> Self {
+        let timeout = Duration::from_secs_f64(timeout_sec.max(0.1));
+        let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+        Self {
+            teamd_url: teamd_url.into().trim_end_matches('/').to_string(),
+            device_token: device_token.into(),
+            outbox,
+            agent,
+        }
+    }
+
+    pub fn outbox(&self) -> &FileOutbox {
+        &self.outbox
+    }
+
+    fn parse_response_body(raw: &str) -> Value {
+        if raw.is_empty() {
+            return json!({});
+        }
+        serde_json::from_str::<Value>(raw).unwrap_or_else(|_| Value::String(raw.to_string()))
+    }
+
+    fn post_json(&self, endpoint: &str, payload: &Value) -> (u16, Value) {
+        let url = format!("{}/{}", self.teamd_url, endpoint.trim_start_matches('/'));
+        let auth = format!("Bearer {}", self.device_token);
+        let resp = self
+            .agent
+            .post(&url)
+            .set("Content-Type", "application/json; charset=utf-8")
+            .set("Authorization", &auth)
+            .send_json(payload);
+
+        match resp {
+            Ok(ok_resp) => {
+                let status = ok_resp.status();
+                let raw = ok_resp.into_string().unwrap_or_default();
+                (status, Self::parse_response_body(&raw))
+            }
+            Err(ureq::Error::Status(code, err_resp)) => {
+                let raw = err_resp.into_string().unwrap_or_default();
+                (code, Self::parse_response_body(&raw))
+            }
+            Err(ureq::Error::Transport(transport)) => (0, Value::String(transport.to_string())),
+        }
+    }
+
+    /// Deliver pending outbox items in creation order.
+    pub fn flush_outbox(&self, respect_backoff: bool) -> FlushResult {
+        let mut sent = 0usize;
+        let mut rejected = 0usize;
+        let mut failed = 0usize;
+        let mut skipped = 0usize;
+        let mut next_backoff_sec = 0u64;
+        let mut results = Vec::new();
+        let now = now_sec_f64();
+
+        let pending_paths = self.outbox.list_pending().unwrap_or_default();
+        for path in pending_paths {
+            let mut item = match self.outbox.read_item(&path) {
+                Ok(it) => it,
+                Err(exc) => {
+                    let _ = self
+                        .outbox
+                        .mark_rejected(&path, &format!("Corrupt outbox item: {exc}"));
+                    rejected += 1;
+                    results.push(FlushItemResult {
+                        idempotency_key: None,
+                        path: Some(path.display().to_string()),
+                        outcome: "rejected".to_string(),
+                        status: None,
+                        attempts: None,
+                        backoff_sec: None,
+                        reason: None,
+                        error: Some(exc.to_string()),
+                        response: None,
+                    });
+                    continue;
+                }
+            };
+
+            if respect_backoff && item.next_retry_at > now {
+                skipped += 1;
+                continue;
+            }
+
+            let key = if item.idempotency_key.is_empty() {
+                path.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("unknown")
+                    .to_string()
+            } else {
+                item.idempotency_key.clone()
+            };
+            let endpoint = if item.endpoint.is_empty() {
+                "/evidence".to_string()
+            } else {
+                item.endpoint.clone()
+            };
+
+            if !item.payload.is_object() {
+                let _ = self
+                    .outbox
+                    .mark_rejected(&path, "Invalid outbox payload (expected object).");
+                rejected += 1;
+                results.push(FlushItemResult {
+                    idempotency_key: Some(key),
+                    path: None,
+                    outcome: "rejected".to_string(),
+                    status: Some(0),
+                    attempts: None,
+                    backoff_sec: None,
+                    reason: None,
+                    error: None,
+                    response: None,
+                });
+                continue;
+            }
+
+            let (status, resp_body) = self.post_json(&endpoint, &item.payload);
+            if (200..300).contains(&status) {
+                let _ = self.outbox.mark_sent(&path, &key);
+                sent += 1;
+                results.push(FlushItemResult {
+                    idempotency_key: Some(key),
+                    path: None,
+                    outcome: "sent".to_string(),
+                    status: Some(status),
+                    attempts: None,
+                    backoff_sec: None,
+                    reason: None,
+                    error: None,
+                    response: Some(resp_body),
+                });
+            } else if PERMANENT_REJECT_STATUSES.contains(&status) {
+                let reason = format!("HTTP {status}: {resp_body}");
+                let _ = self.outbox.mark_rejected(&path, &reason);
+                rejected += 1;
+                results.push(FlushItemResult {
+                    idempotency_key: Some(key),
+                    path: None,
+                    outcome: "rejected".to_string(),
+                    status: Some(status),
+                    attempts: None,
+                    backoff_sec: None,
+                    reason: Some(reason),
+                    error: None,
+                    response: None,
+                });
+            } else {
+                let attempts = item.attempts + 1;
+                let delay = backoff_sec(attempts);
+                item.attempts = attempts;
+                item.next_retry_at = now_sec_f64() + delay as f64;
+                let err_msg = if status > 0 {
+                    format!("HTTP {status}: {resp_body}")
+                } else {
+                    resp_body.to_string()
+                };
+                item.last_error = Some(err_msg.clone());
+                let _ = self.outbox.update_item(&path, &item);
+                failed += 1;
+                next_backoff_sec = next_backoff_sec.max(delay);
+                results.push(FlushItemResult {
+                    idempotency_key: Some(key),
+                    path: None,
+                    outcome: "retry".to_string(),
+                    status: Some(status),
+                    attempts: Some(attempts),
+                    backoff_sec: Some(delay),
+                    reason: None,
+                    error: Some(err_msg),
+                    response: None,
+                });
+            }
+        }
+
+        let pending = self.outbox.list_pending().map(|v| v.len()).unwrap_or(0);
+        FlushResult {
+            sent,
+            rejected,
+            failed,
+            skipped,
+            pending,
+            next_backoff_sec,
+            results,
+        }
+    }
+
+    /// Atomically persist bundle to outbox, then immediately attempt delivery.
+    pub fn submit_evidence(
+        &self,
+        bundle: Value,
+        endpoint: Option<&str>,
+    ) -> Result<SubmitResult> {
+        let key = bundle
+            .get("idempotency_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if key.is_empty() {
+            return Err(ReporterError::InvalidInput(
+                "Evidence bundle must contain a non-empty 'idempotency_key'.".to_string(),
+            ));
+        }
+        let ep = endpoint.unwrap_or("/evidence");
+        let outbox_path = self.outbox.enqueue(&key, ep, bundle)?;
+        let flush = self.flush_outbox(false);
+        Ok(SubmitResult {
+            idempotency_key: key,
+            outbox_path: outbox_path.display().to_string(),
+            sent: flush.sent,
+            rejected: flush.rejected,
+            failed: flush.failed,
+            skipped: flush.skipped,
+            pending: flush.pending,
+            next_backoff_sec: flush.next_backoff_sec,
+            results: flush.results,
+        })
+    }
+
+    /// Send POST /heartbeat to teamd; never propagates network errors.
+    pub fn send_heartbeat(
+        &self,
+        task_id: &str,
+        fork_id: &str,
+        peer_id: &str,
+        phase: &str,
+        extra: Option<Map<String, Value>>,
+    ) -> HeartbeatResult {
+        let mut payload = Map::new();
+        payload.insert("task_id".to_string(), Value::String(task_id.to_string()));
+        payload.insert("fork_id".to_string(), Value::String(fork_id.to_string()));
+        payload.insert("peer_id".to_string(), Value::String(peer_id.to_string()));
+        payload.insert("phase".to_string(), Value::String(phase.to_string()));
+        payload.insert("reported_at".to_string(), Value::from(now_ms()));
+        if let Some(extra_map) = extra {
+            for (k, v) in extra_map {
+                payload.insert(k, v);
+            }
+        }
+        let (status, response) = self.post_json("/heartbeat", &Value::Object(payload));
+        HeartbeatResult {
+            ok: (200..300).contains(&status),
+            status,
+            response,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetailedTaskMapping {
+    pub task_id: String,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub head: String,
+    #[serde(default)]
+    pub assignee_model: String,
+    #[serde(default)]
+    pub reporter_peer_id: String,
+    #[serde(default)]
+    pub evidence_files: Vec<EvidenceFileInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TaskMapping {
+    TaskId(String),
+    Detailed(DetailedTaskMapping),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnqueuedRecord {
+    pub task_id: String,
+    pub fork_id: String,
+    pub idempotency_key: String,
+    pub outbox_path: String,
+}
+
+/// Scan `*-verdict.json` files and enqueue new verdicts mapped in `task_map`.
+pub fn scan_verify_dir(
+    verify_dir: &Path,
+    task_map: &HashMap<String, TaskMapping>,
+    outbox: &FileOutbox,
+    dgate_db_path: Option<&Path>,
+    reporter_peer_id: &str,
+    endpoint: &str,
+) -> Result<Vec<EnqueuedRecord>> {
+    if !verify_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(verify_dir)? {
+        let entry = entry?;
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            if name.ends_with("-verdict.json") {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+
+    let mut enqueued = Vec::new();
+    for verdict_file in files {
+        let (verdict, _) = match read_verdict_file(&verdict_file) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+
+        let mut fork_id = verdict
+            .get("fork_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if fork_id.is_empty() {
+            if let Some(name) = verdict_file.file_name().and_then(|s| s.to_str()) {
+                if let Some(stripped) = name.strip_suffix("-verdict.json") {
+                    fork_id = stripped.to_string();
+                }
+            }
+        }
+        if fork_id.is_empty() {
+            continue;
+        }
+        let Some(mapping) = task_map.get(&fork_id) else {
+            continue;
+        };
+
+        let (task_id, opts) = match mapping {
+            TaskMapping::TaskId(tid) => (
+                tid.clone(),
+                BundleOptions {
+                    dgate_db_path: dgate_db_path.map(|p| p.to_path_buf()),
+                    reporter_peer_id: reporter_peer_id.to_string(),
+                    ..Default::default()
+                },
+            ),
+            TaskMapping::Detailed(det) => (
+                det.task_id.clone(),
+                BundleOptions {
+                    dgate_db_path: dgate_db_path.map(|p| p.to_path_buf()),
+                    branch: det.branch.clone(),
+                    head: det.head.clone(),
+                    assignee_model: det.assignee_model.clone(),
+                    reporter_peer_id: if det.reporter_peer_id.is_empty() {
+                        reporter_peer_id.to_string()
+                    } else {
+                        det.reporter_peer_id.clone()
+                    },
+                    evidence_files: det.evidence_files.clone(),
+                },
+            ),
+        };
+
+        if task_id.is_empty() {
+            continue;
+        }
+
+        let bundle = build_evidence_bundle(&task_id, &fork_id, &verdict_file, &opts)?;
+        let key = bundle
+            .get("idempotency_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if outbox.is_sent(&key) || outbox.is_pending(&key) {
+            continue;
+        }
+
+        let path = outbox.enqueue(&key, endpoint, bundle)?;
+        enqueued.push(EnqueuedRecord {
+            task_id,
+            fork_id,
+            idempotency_key: key,
+            outbox_path: path.display().to_string(),
+        });
+    }
+
+    Ok(enqueued)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonRunResult {
+    pub enqueued: Vec<EnqueuedRecord>,
+    pub flush: FlushResult,
+}
+
+/// Polling daemon that scans `verify_dir` and flushes outbox with backoff.
+pub struct ReporterDaemon {
+    client: ReporterClient,
+    verify_dir: Option<PathBuf>,
+    task_map: HashMap<String, TaskMapping>,
+    dgate_db_path: Option<PathBuf>,
+    reporter_peer_id: String,
+    poll_interval: Duration,
+}
+
+impl ReporterDaemon {
+    pub fn new(
+        client: ReporterClient,
+        verify_dir: Option<PathBuf>,
+        task_map: HashMap<String, TaskMapping>,
+        dgate_db_path: Option<PathBuf>,
+        reporter_peer_id: impl Into<String>,
+        poll_interval_sec: f64,
+    ) -> Self {
+        Self {
+            client,
+            verify_dir,
+            task_map,
+            dgate_db_path,
+            reporter_peer_id: reporter_peer_id.into(),
+            poll_interval: Duration::from_secs_f64(poll_interval_sec.max(0.1)),
+        }
+    }
+
+    pub fn run_once(&self, respect_backoff: bool) -> Result<DaemonRunResult> {
+        let mut enqueued = Vec::new();
+        if let Some(ref vdir) = self.verify_dir {
+            if !self.task_map.is_empty() {
+                enqueued = scan_verify_dir(
+                    vdir,
+                    &self.task_map,
+                    self.client.outbox(),
+                    self.dgate_db_path.as_deref(),
+                    &self.reporter_peer_id,
+                    "/evidence",
+                )?;
+            }
+        }
+        let flush = self.client.flush_outbox(respect_backoff);
+        Ok(DaemonRunResult { enqueued, flush })
+    }
+
+    pub fn run_forever(&self, stop_flag: &AtomicBool) -> Result<()> {
+        while !stop_flag.load(Ordering::Relaxed) {
+            let _ = self.run_once(true)?;
+            thread::sleep(self.poll_interval);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::{TcpListener, TcpStream};
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::AtomicU16;
+    use std::sync::Arc;
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            let path = env::temp_dir().join(format!(
+                "peers_reporter_{prefix}_{}_{}",
+                std::process::id(),
+                now_ns()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    struct RecordedRequest {
+        path: String,
+        authorization: String,
+        payload: Value,
+    }
+
+    struct MockTeamdServer {
+        url: String,
+        evidence_status: Arc<AtomicU16>,
+        #[allow(dead_code)]
+        heartbeat_status: Arc<AtomicU16>,
+        evidence_requests: Arc<Mutex<Vec<RecordedRequest>>>,
+        heartbeat_requests: Arc<Mutex<Vec<RecordedRequest>>>,
+        stop: Arc<AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+
+    impl MockTeamdServer {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let url = format!("http://127.0.0.1:{}", addr.port());
+
+            let evidence_status = Arc::new(AtomicU16::new(200));
+            let heartbeat_status = Arc::new(AtomicU16::new(200));
+            let evidence_requests = Arc::new(Mutex::new(Vec::new()));
+            let heartbeat_requests = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+
+            let es = Arc::clone(&evidence_status);
+            let hs = Arc::clone(&heartbeat_status);
+            let er = Arc::clone(&evidence_requests);
+            let hr = Arc::clone(&heartbeat_requests);
+            let st = Arc::clone(&stop);
+
+            let handle = thread::spawn(move || {
+                while !st.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            handle_conn(stream, &es, &hs, &er, &hr);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+
+            Self {
+                url,
+                evidence_status,
+                heartbeat_status,
+                evidence_requests,
+                heartbeat_requests,
+                stop,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for MockTeamdServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn handle_conn(
+        mut stream: TcpStream,
+        evidence_status: &AtomicU16,
+        heartbeat_status: &AtomicU16,
+        evidence_requests: &Mutex<Vec<RecordedRequest>>,
+        heartbeat_requests: &Mutex<Vec<RecordedRequest>>,
+    ) {
+        let _ = stream.set_nonblocking(false);
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut request_line = String::new();
+        if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+            return;
+        }
+        let parts: Vec<&str> = request_line.split_whitespace().collect();
+        if parts.len() < 2 {
+            return;
+        }
+        let req_path = parts[1].to_string();
+
+        let mut content_length: usize = 0;
+        let mut auth_header = String::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let kl = k.trim().to_ascii_lowercase();
+                if kl == "content-length" {
+                    content_length = v.trim().parse().unwrap_or(0);
+                } else if kl == "authorization" {
+                    auth_header = v.trim().to_string();
+                }
+            }
+        }
+
+        let mut body_bytes = vec![0u8; content_length];
+        if content_length > 0 {
+            let _ = reader.read_exact(&mut body_bytes);
+        }
+        let payload: Value = serde_json::from_slice(&body_bytes).unwrap_or_else(|_| json!({}));
+
+        let rec = RecordedRequest {
+            path: req_path.clone(),
+            authorization: auth_header,
+            payload,
+        };
+
+        let status = if req_path == "/evidence" {
+            evidence_requests.lock().unwrap().push(rec);
+            evidence_status.load(Ordering::Relaxed)
+        } else if req_path == "/heartbeat" {
+            heartbeat_requests.lock().unwrap().push(rec);
+            heartbeat_status.load(Ordering::Relaxed)
+        } else {
+            404
+        };
+
+        let resp_body = if (200..300).contains(&status) {
+            json!({ "ok": true, "received": req_path }).to_string()
+        } else {
+            json!({ "ok": false, "error": format!("simulated {status}") }).to_string()
+        };
+
+        let reason = match status {
+            200 => "OK",
+            201 => "Created",
+            404 => "Not Found",
+            422 => "Unprocessable Entity",
+            503 => "Service Unavailable",
+            _ => "Status",
+        };
+        let http_resp = format!(
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            resp_body.len(),
+            resp_body
+        );
+        let _ = stream.write_all(http_resp.as_bytes());
+        let _ = stream.flush();
+    }
+
+    fn create_sample_dgate_db(db_path: &Path, fork_id: &str) {
+        let conn = Connection::open(db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE forks (
+                fork_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                branch TEXT,
+                target_head TEXT,
+                assignee_model TEXT
+            );
+            CREATE TABLE fork_intervals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fork_id TEXT NOT NULL,
+                attempt INTEGER NOT NULL,
+                phase TEXT NOT NULL,
+                started_at_ms INTEGER NOT NULL,
+                ended_at_ms INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+        let head = "a".repeat(40);
+        conn.execute(
+            "INSERT INTO forks (fork_id, status, branch, target_head, assignee_model) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![fork_id, "ok", "task/T-101", head, "anthropic/claude-opus-4"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO fork_intervals (fork_id, attempt, phase, started_at_ms, ended_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![fork_id, 1, "exec", 1730000001000i64, 1730000005000i64],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO fork_intervals (fork_id, attempt, phase, started_at_ms, ended_at_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![fork_id, 1, "verify", 1730000006000i64, 1730000009000i64],
+        )
+        .unwrap();
+    }
+
+    fn write_sample_verdict(verdict_path: &Path, fork_id: &str, target_head: &str) -> Vec<u8> {
+        let verdict = json!({
+            "schema_version": 1,
+            "fork_id": fork_id,
+            "target_head": target_head,
+            "decision": "pass",
+            "reason": "all checks passed",
+            "findings": [],
+            "checked_commands": ["cargo test -p peers-reporter"],
+            "artifacts": ["crates/peers-reporter/src/lib.rs"],
+            "merge_danger": { "door": "two-way", "blast_radius": "isolated reporter crate" },
+            "producer_model": "openai/gpt-5.4",
+        });
+        let raw = serde_json::to_vec_pretty(&verdict).unwrap();
+        if let Some(p) = verdict_path.parent() {
+            fs::create_dir_all(p).unwrap();
+        }
+        fs::write(verdict_path, &raw).unwrap();
+        raw
+    }
+
+    #[test]
+    fn test_outage_503_persists_outbox_and_recovers_exactly_once() {
+        let tmp = TempDir::new("outage_503");
+        let outbox_dir = tmp.path.join("outbox");
+        let server = MockTeamdServer::start();
+
+        let outbox = FileOutbox::new(&outbox_dir, DEFAULT_MAX_FILES).unwrap();
+        let client = ReporterClient::new(&server.url, "dev-tok-123", outbox, 5.0);
+
+        let verdict_path = tmp.path.join("fk_01-verdict.json");
+        let head = "1".repeat(40);
+        write_sample_verdict(&verdict_path, "fk_01", &head);
+        let bundle = build_evidence_bundle(
+            "T-01",
+            "fk_01",
+            &verdict_path,
+            &BundleOptions {
+                branch: "task/T-01".to_string(),
+                head,
+                assignee_model: "anthropic/claude-opus-4".to_string(),
+                reporter_peer_id: "mac-coder".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        server.evidence_status.store(503, Ordering::Relaxed);
+        let res1 = client.submit_evidence(bundle.clone(), None).unwrap();
+        assert_eq!(res1.sent, 0);
+        assert_eq!(res1.failed, 1);
+        assert_eq!(res1.pending, 1);
+        assert_eq!(res1.next_backoff_sec, 2);
+
+        let pending = client.outbox().list_pending().unwrap();
+        assert_eq!(pending.len(), 1);
+        let tmp_files: Vec<_> = fs::read_dir(&outbox_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp."))
+            .collect();
+        assert!(tmp_files.is_empty());
+
+        server.evidence_status.store(200, Ordering::Relaxed);
+        let res2 = client.flush_outbox(false);
+        assert_eq!(res2.sent, 1);
+        assert_eq!(res2.failed, 0);
+        assert_eq!(res2.pending, 0);
+        assert!(client.outbox().list_pending().unwrap().is_empty());
+
+        let reqs = server.evidence_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs.last().unwrap().path, "/evidence");
+        assert_eq!(reqs.last().unwrap().authorization, "Bearer dev-tok-123");
+        assert_eq!(
+            reqs.last().unwrap().payload["idempotency_key"],
+            bundle["idempotency_key"]
+        );
+        drop(reqs);
+
+        // Re-submitting same idempotency_key must NOT re-enqueue or re-send
+        let res3 = client.submit_evidence(bundle, None).unwrap();
+        assert_eq!(res3.sent, 0);
+        assert_eq!(res3.pending, 0);
+        assert_eq!(server.evidence_requests.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_422_permanent_reject_removes_from_outbox() {
+        let tmp = TempDir::new("reject_422");
+        let outbox_dir = tmp.path.join("outbox");
+        let server = MockTeamdServer::start();
+
+        let outbox = FileOutbox::new(&outbox_dir, DEFAULT_MAX_FILES).unwrap();
+        let client = ReporterClient::new(&server.url, "dev-tok-422", outbox, 5.0);
+
+        let verdict_path = tmp.path.join("fk_422-verdict.json");
+        write_sample_verdict(&verdict_path, "fk_422", &"2".repeat(40));
+        let bundle =
+            build_evidence_bundle("T-422", "fk_422", &verdict_path, &BundleOptions::default())
+                .unwrap();
+
+        server.evidence_status.store(422, Ordering::Relaxed);
+        let res = client.submit_evidence(bundle, None).unwrap();
+        assert_eq!(res.sent, 0);
+        assert_eq!(res.rejected, 1);
+        assert_eq!(res.pending, 0);
+        assert!(client.outbox().list_pending().unwrap().is_empty());
+
+        let res2 = client.flush_outbox(false);
+        assert_eq!(res2.sent, 0);
+        assert_eq!(res2.rejected, 0);
+        assert_eq!(server.evidence_requests.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_exponential_backoff_sequence_and_cap() {
+        let expected = vec![2u64, 4, 8, 16, 32, 60, 60];
+        let actual: Vec<u64> = (1..=7).map(backoff_sec).collect();
+        assert_eq!(actual, expected);
+
+        let tmp = TempDir::new("backoff");
+        let outbox_dir = tmp.path.join("outbox");
+        let server = MockTeamdServer::start();
+
+        let outbox = FileOutbox::new(&outbox_dir, DEFAULT_MAX_FILES).unwrap();
+        let client = ReporterClient::new(&server.url, "dev-tok-bo", outbox, 5.0);
+
+        let verdict_path = tmp.path.join("fk_bo-verdict.json");
+        write_sample_verdict(&verdict_path, "fk_bo", &"3".repeat(40));
+        let bundle =
+            build_evidence_bundle("T-BO", "fk_bo", &verdict_path, &BundleOptions::default())
+                .unwrap();
+        let key = bundle["idempotency_key"].as_str().unwrap().to_string();
+        client.outbox().enqueue(&key, "/evidence", bundle).unwrap();
+
+        server.evidence_status.store(503, Ordering::Relaxed);
+        let mut observed = Vec::new();
+        for _ in 0..7 {
+            let r = client.flush_outbox(false);
+            observed.push(r.next_backoff_sec);
+        }
+        assert_eq!(observed, expected);
+
+        let skipped_res = client.flush_outbox(true);
+        assert_eq!(skipped_res.skipped, 1);
+        assert_eq!(skipped_res.failed, 0);
+    }
+
+    #[test]
+    fn test_readonly_dgate_sqlite_and_schema2_evidence_bundle() {
+        let tmp = TempDir::new("ro_sqlite");
+        let fork_id = "fk_ro_01";
+        let head = "a".repeat(40);
+        let db_path = tmp.path.join("dgate.db");
+        create_sample_dgate_db(&db_path, fork_id);
+
+        // Strictly read-only permissions at filesystem level
+        let mut perms = fs::metadata(&db_path).unwrap().permissions();
+        perms.set_mode(0o444);
+        fs::set_permissions(&db_path, perms).unwrap();
+
+        let dgate_info = read_dgate_fork(&db_path, fork_id).unwrap();
+        assert_eq!(dgate_info.fork_status, "ok");
+        assert_eq!(dgate_info.intervals.len(), 2);
+        assert_eq!(dgate_info.intervals[0]["phase"], "exec");
+        assert_eq!(dgate_info.intervals[1]["phase"], "verify");
+
+        let verdict_path = tmp.path.join(format!("{fork_id}-verdict.json"));
+        let raw_verdict = write_sample_verdict(&verdict_path, fork_id, &head);
+        let expected_sha = sha256_hex(&raw_verdict);
+
+        let (parsed_verdict, actual_sha) = read_verdict_file(&verdict_path).unwrap();
+        assert_eq!(actual_sha, expected_sha);
+        assert_eq!(parsed_verdict["decision"], "pass");
+
+        let artifact_file = tmp.path.join("proof.log");
+        let artifact_bytes = b"cargo test ok\n";
+        fs::write(&artifact_file, artifact_bytes).unwrap();
+
+        let bundle = build_evidence_bundle(
+            "T-101",
+            fork_id,
+            &verdict_path,
+            &BundleOptions {
+                dgate_db_path: Some(db_path.clone()),
+                reporter_peer_id: "a1-coder".to_string(),
+                evidence_files: vec![EvidenceFileInput::Path(artifact_file)],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Restore write perm for cleanup
+        let mut rw = fs::metadata(&db_path).unwrap().permissions();
+        rw.set_mode(0o644);
+        let _ = fs::set_permissions(&db_path, rw);
+
+        assert_eq!(bundle["schema"], 2);
+        assert_eq!(bundle["task_id"], "T-101");
+        assert_eq!(bundle["fork_id"], fork_id);
+        assert_eq!(bundle["fork_status"], "ok");
+        assert_eq!(bundle["target_head"], head);
+        assert_eq!(bundle["branch"], "task/T-101");
+        assert_eq!(bundle["head"], head);
+        assert_eq!(bundle["assignee_model"], "anthropic/claude-opus-4");
+        assert_eq!(bundle["reporter_peer_id"], "a1-coder");
+        assert_eq!(bundle["intervals"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            bundle["idempotency_key"],
+            make_idempotency_key(fork_id, &head, &expected_sha)
+        );
+        let files = bundle["evidence_files"].as_array().unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0]["sha256"], sha256_hex(artifact_bytes));
+        assert_eq!(files[0]["size"], artifact_bytes.len());
+    }
+
+    #[test]
+    fn test_bearer_token_and_heartbeat() {
+        let tmp = TempDir::new("heartbeat");
+        let outbox_dir = tmp.path.join("outbox");
+        let server = MockTeamdServer::start();
+
+        let outbox = FileOutbox::new(&outbox_dir, DEFAULT_MAX_FILES).unwrap();
+        let client = ReporterClient::new(&server.url, "secret-device-token", outbox, 5.0);
+
+        let hb_ok = client.send_heartbeat("T-09", "fk_09", "mac-coder", "exec", None);
+        assert!(hb_ok.ok);
+        assert_eq!(hb_ok.status, 200);
+
+        let reqs = server.heartbeat_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].path, "/heartbeat");
+        assert_eq!(reqs[0].authorization, "Bearer secret-device-token");
+        assert_eq!(reqs[0].payload["task_id"], "T-09");
+        assert_eq!(reqs[0].payload["fork_id"], "fk_09");
+        assert_eq!(reqs[0].payload["peer_id"], "mac-coder");
+        assert_eq!(reqs[0].payload["phase"], "exec");
+
+        let outbox2 = FileOutbox::new(tmp.path.join("outbox2"), DEFAULT_MAX_FILES).unwrap();
+        let unreachable = ReporterClient::new("http://127.0.0.1:1", "tok", outbox2, 0.5);
+        let hb_fail = unreachable.send_heartbeat("T-09", "fk_09", "mac-coder", "exec", None);
+        assert!(!hb_fail.ok);
+        assert_eq!(hb_fail.status, 0);
+    }
+
+    #[test]
+    fn test_outbox_max_files_and_creation_order() {
+        let tmp = TempDir::new("max_files");
+        let outbox = FileOutbox::new(tmp.path.join("outbox"), 2).unwrap();
+        let p1 = outbox.enqueue("k1", "/evidence", json!({"seq": 1})).unwrap();
+        thread::sleep(Duration::from_millis(2));
+        let p2 = outbox.enqueue("k2", "/evidence", json!({"seq": 2})).unwrap();
+        assert_eq!(outbox.list_pending().unwrap(), vec![p1.clone(), p2]);
+
+        // Duplicate enqueue is a no-op even at capacity
+        assert_eq!(
+            outbox.enqueue("k1", "/evidence", json!({"seq": 1})).unwrap(),
+            p1
+        );
+
+        let err = outbox.enqueue("k3", "/evidence", json!({"seq": 3})).unwrap_err();
+        assert!(matches!(err, ReporterError::OutboxFull(_)));
+    }
+
+    #[test]
+    fn test_scan_verify_dir_and_daemon_run_once() {
+        let tmp = TempDir::new("scan_verify");
+        let verify_dir = tmp.path.join(".herdr").join("verify");
+        write_sample_verdict(&verify_dir.join("fk_scan-verdict.json"), "fk_scan", &"b".repeat(40));
+        write_sample_verdict(
+            &verify_dir.join("fk_unmapped-verdict.json"),
+            "fk_unmapped",
+            &"c".repeat(40),
+        );
+
+        let outbox_dir = tmp.path.join("outbox");
+        let outbox = FileOutbox::new(&outbox_dir, DEFAULT_MAX_FILES).unwrap();
+        let mut task_map = HashMap::new();
+        task_map.insert(
+            "fk_scan".to_string(),
+            TaskMapping::Detailed(DetailedTaskMapping {
+                task_id: "T-SCAN".to_string(),
+                branch: "task/T-SCAN".to_string(),
+                head: String::new(),
+                assignee_model: String::new(),
+                reporter_peer_id: String::new(),
+                evidence_files: Vec::new(),
+            }),
+        );
+
+        let enqueued = scan_verify_dir(
+            &verify_dir,
+            &task_map,
+            &outbox,
+            None,
+            "win-coder",
+            "/evidence",
+        )
+        .unwrap();
+        assert_eq!(enqueued.len(), 1);
+        assert_eq!(enqueued[0].task_id, "T-SCAN");
+
+        // Re-scan must not duplicate pending items
+        let mut simple_map = HashMap::new();
+        simple_map.insert("fk_scan".to_string(), TaskMapping::TaskId("T-SCAN".to_string()));
+        let enqueued_again =
+            scan_verify_dir(&verify_dir, &simple_map, &outbox, None, "", "/evidence").unwrap();
+        assert!(enqueued_again.is_empty());
+
+        let server = MockTeamdServer::start();
+        let outbox_cli = FileOutbox::new(&outbox_dir, DEFAULT_MAX_FILES).unwrap();
+        let client = ReporterClient::new(&server.url, "cli-token", outbox_cli, 5.0);
+        let daemon = ReporterDaemon::new(client, None, HashMap::new(), None, "", 5.0);
+        let res = daemon.run_once(false).unwrap();
+        assert_eq!(res.flush.sent, 1);
+        assert_eq!(res.flush.pending, 0);
+        assert_eq!(
+            server.evidence_requests.lock().unwrap()[0].authorization,
+            "Bearer cli-token"
+        );
+    }
+
+    #[test]
+    fn test_safe_key_sanitizes_and_truncates() {
+        let long_key = format!("{}:{}", "a/b c".repeat(50), "d".repeat(40));
+        let sk = safe_key(&long_key);
+        assert!(!sk.contains('/'));
+        assert!(!sk.contains(' '));
+        assert!(sk.len() <= 160 + 1 + 12);
+    }
+}
