@@ -1,21 +1,23 @@
-# peers-team UI/UX 외부 디자인 전달서 v2 (멀티 프로젝트 · WBS/간트 · Inflight · 울돌목/AMOS 톤)
+# peers-team UI/UX 외부 디자인 전달서 v3 (7탭 목적 중심 시각화 · WBS/간트 · Inflight · 울돌목/AMOS 톤)
 
-> 갱신: 2026-12-03. 실 `:8787` 백엔드 전체 API(`/api/projects`, `/api/wbs`, `/api/inflight`, `/api/milestones/<id>/broadcast`, `/api/threads`, `/api/devices`) 라이브 JSON 샘플 포함.
+> 갱신: 2026-12-03. 7탭 비목록(Non-list) 기본 시각화 계약 + 보조 표 토글 + 실 백엔드 전체 API(`/api/projects`, `/api/wbs`, `/api/inflight`, `/api/milestones/<id>/broadcast`, `/api/threads`, `/api/devices`) 라이브 JSON 샘플 포함.
 
-## 1. 핵심 디자인 & 기능 요구사항
+## 1. 핵심 디자인 & 7탭 목적 중심 레이아웃 계약
+
 1. **시각 언어 (라이트 콘솔, 다크 모드 금지)**:
    - `울돌목 콘솔`의 은은한 연세이지/뉴트럴 외곽 바탕(`#eef4f1`) 위 둥근 순백 면(`#ffffff`), 짙은 차콜 액티브 필(`#222629`), 에메랄드 정상(`#10b981`), **연속 L자 하단 상태 바**(`[전체 | 레일 | 본문만]` 레이아웃 전환 + `● API 연결됨` + 브레드크럼), **폴더 탭**, **고정 우측 인스펙터**(`인스펙터 | 피드` + 하단 입력).
-2. **멀티 프로젝트 등록·관리·전환 (`AMOS v6` 스타일 4열 카드)**:
-   - 상단 전역 스위처(`[전체 포트폴리오]` ↔ `[개별 프로젝트]`) + 프로젝트 기본정보 등록/편집/보관(`name`, `repo`, `default_branch`, `deploy_env`, `deploy_url`, `ci_ready`, `ruleset_ready`, `merge_strategy`, `drift_warn_n`).
-3. **① 목표·일정 = WBS 계층 트리 + 자유 조정 간트 차트**:
-   - 마일스톤→과제→하위작업 접기/펼치기, 인라인 수정, 순서 이동, 막대 드래그 이동/가장자리 리사이즈(`PATCH /api/milestones/<id>`, `PATCH /api/tasks/<id>`), 의존선 화살표, 에이전트 목표 전파(`POST /api/milestones/<id>/broadcast`).
-4. **② 할일 보드**: 상단 `LIVE` 스트립 + `[담당자·장치별]`(기본) / 영역별 / 칸반 / 고밀도 표.
-5. **③ 영역·브랜치**: 영역 경계 카드(`scope_globs`·승인·머지 순서) vs `main ← area/* ← task/*` Git 브랜치 트리 분리.
-6. **④ PR·배포 (`theexperiencecompany/inflight` 라이트 톤)**:
-   - 7섹션 그룹 PR + 수평 생애 레일(`NOW` 세로 기준선 + 실제 단계 필 + 예측 점선 + 하단 에이전트 활동선) + 상단 `Need you` 바 + 우측 고정 6단계 `Path to production` 스테퍼.
-7. **⑤ 결정·논의 & ⑥ 팀원·장치**:
-   - ⑤ 미결정 vs 결정완료(ADR) + 영향 범위 배지 + 고정 인스펙터.
-   - ⑥ `울돌목` 모노라인(선화) 아이콘 노드 + 점선 화살표 허브↔장치↔에이전트 SVG 토폴로지.
+2. **원칙 — 비목록(Non-list) 기본 뷰 + 보조 표 토글**:
+   - 모든 탭은 단순 행 목록(list)이 아닌 **목적에 맞는 공간/시각 표현**(매트릭스·간트·스윔레인/칸반·브랜치 그래프·수평 레일·결정 보드·SVG 토폴로지)을 기본으로 렌더링하고, 고밀도 표(`table`)는 필요한 탭의 보조 토글로만 제공한다.
+
+| 탭 | View Key | 기본 시각화 (Non-list Default) | 보조 모드 / 주요 상호작용 |
+|---|---|---|---|
+| `0` | `portfolio` | **포트폴리오 헬스 매트릭스** (`AMOS v6` 4열 프로젝트 카드: 진척률·진행·차단·PR·대기함·드리프트) | 상단 전역 스위처(`[전체 포트폴리오]` ↔ `[개별 프로젝트]`), 프로젝트 등록/편집/보관(`/api/projects`) |
+| `①` | `wbs` | **WBS 계층 트리 + 자유 조정 간트 차트** (마일스톤→과제→하위작업 접기/펼치기, `NOW` 세로선, 의존선 화살표) | 인라인 수정, 막대 드래그/리사이즈(`PATCH /api/milestones/<id>`, `PATCH /api/tasks/<id>`), 목표 전파(`POST /api/milestones/<id>/broadcast`) |
+| `②` | `tasks` | **담당자·장치별 스윔레인 + 4열 칸반** + 상단 `LIVE` 스트립 | `[영역별]` 스윔레인 및 `[고밀도 표]` 보조 토글, 우측 인스펙터 빠른 상태 전이 |
+| `③` | `areas` | **영역 소유권 맵(`scope_globs`·승인·머지 순서) + `main ← area/* ← task/*` Git 브랜치 그래프** | 영역 승인(`POST /api/areas/<id>/approve`), 리베이스 과제 생성, 드리프트/`area_violation` 배지 |
+| `④` | `inflight` | **7섹션 Inflight PR 레일** (`NOW` 기준선, 실제 단계 필, 예측 점선, 하단 에이전트 활동선) | 상단 `Need you` 바 + 우측 고정 6단계 `Path to production` 스테퍼 |
+| `⑤` | `threads` | **결정·논의 보드** (미결정 대기함 4종 ↔ 결정완료 ADR 분리 + `impact` 영향 범위 배지 + 2×2 리스크/결정 프레이밍) | 고정 우측 인스펙터 코멘트(`@영역`), 결론 확정·1클릭 후속 과제 생성 |
+| `⑥` | `devices` | **모노라인 SVG 허브↔장치↔에이전트 토폴로지** (점선 화살표 + 줌/리셋 컨트롤) | 장치별 실시간 `active_tasks` 요약 및 토큰 회전(`/api/devices/<host_id>/rotate-token`) |
 
 ## 2. 최신 API 엔드포인트 & 실제 JSON 샘플
 
