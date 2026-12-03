@@ -36,6 +36,15 @@ VALID_THREAD_KINDS = frozenset({"risk", "agreement", "blocker", "decision"})
 VALID_THREAD_SEVERITIES = frozenset({"info", "warn", "critical"})
 VALID_THREAD_STATUSES = frozenset({"open", "needs_human", "resolved", "deferred"})
 VALID_BRANCH_MODES = frozenset({"two_tier", "direct"})
+VALID_PROJECT_STATUSES = frozenset({"active", "paused", "archived"})
+VALID_MERGE_STRATEGIES = frozenset({"squash", "merge", "rebase"})
+
+REPO_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+PROJECT_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+class ConflictError(ValueError):
+    """Raised when creating/updating a resource violates uniqueness constraints."""
 
 SEVERITY_RANK = {"critical": 0, "warn": 1, "info": 2}
 PRIORITY_RANK = {"P0": 0, "P1": 1, "P2": 2}
@@ -44,11 +53,19 @@ PRIORITY_RANK = {"P0": 0, "P1": 1, "P2": 2}
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS projects (
   project_id     TEXT PRIMARY KEY,
+  name           TEXT NOT NULL DEFAULT '',
+  description    TEXT NOT NULL DEFAULT '',
   repo           TEXT NOT NULL UNIQUE,
   default_branch TEXT NOT NULL DEFAULT 'main',
+  status         TEXT NOT NULL DEFAULT 'active',
+  deploy_env     TEXT NOT NULL DEFAULT '',
+  deploy_url     TEXT NOT NULL DEFAULT '',
   ci_ready       INTEGER NOT NULL DEFAULT 0,
+  ruleset_ready  INTEGER NOT NULL DEFAULT 0,
   drift_warn_n   INTEGER NOT NULL DEFAULT 20,
-  created_at     INTEGER NOT NULL
+  merge_strategy TEXT NOT NULL DEFAULT 'squash',
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS milestones (
@@ -263,6 +280,38 @@ def init_db(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA foreign_keys=ON;")
     conn.executescript(SCHEMA_SQL)
+    proj_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(projects)").fetchall()
+    }
+    if "name" not in proj_cols:
+        conn.execute("ALTER TABLE projects ADD COLUMN name TEXT NOT NULL DEFAULT ''")
+    if "description" not in proj_cols:
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT ''"
+        )
+    if "status" not in proj_cols:
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"
+        )
+    if "deploy_env" not in proj_cols:
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN deploy_env TEXT NOT NULL DEFAULT ''"
+        )
+    if "deploy_url" not in proj_cols:
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN deploy_url TEXT NOT NULL DEFAULT ''"
+        )
+    if "ruleset_ready" not in proj_cols:
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN ruleset_ready INTEGER NOT NULL DEFAULT 0"
+        )
+    if "merge_strategy" not in proj_cols:
+        conn.execute(
+            "ALTER TABLE projects ADD COLUMN merge_strategy TEXT NOT NULL DEFAULT 'squash'"
+        )
+    if "updated_at" not in proj_cols:
+        conn.execute("ALTER TABLE projects ADD COLUMN updated_at INTEGER")
     ms_cols = {
         row["name"]
         for row in conn.execute("PRAGMA table_info(milestones)").fetchall()
@@ -407,9 +456,344 @@ def _resolve_area_row(
     return conn.execute("SELECT * FROM areas WHERE name = ?", (area_ref,)).fetchone()
 
 
-def list_projects(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = conn.execute("SELECT * FROM projects ORDER BY created_at ASC").fetchall()
-    return [dict(r) for r in rows]
+def _validate_repo(raw_repo: Any) -> str:
+    repo = str(raw_repo or "").strip()
+    if not REPO_PATTERN.match(repo):
+        raise ValueError("repo must be in 'owner/name' format.")
+    owner, name = repo.split("/", 1)
+    if owner in (".", "..") or name in (".", ".."):
+        raise ValueError("repo must be in 'owner/name' format.")
+    return repo
+
+
+def _slugify_project_id(repo: str) -> str:
+    repo_name = repo.split("/", 1)[1].lower()
+    slug = re.sub(r"[^a-z0-9-]+", "-", repo_name)
+    slug = re.sub(r"-+", "-", slug).strip("-")
+    if not slug:
+        raise ValueError(f"Could not derive a valid project_id slug from repo: {repo}")
+    return slug
+
+
+def _parse_bool_flag(value: Any, field: str, default: int = 0) -> int:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, int) and value in (0, 1):
+        return value
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("1", "true", "yes"):
+            return 1
+        if low in ("0", "false", "no"):
+            return 0
+    raise ValueError(f"{field} must be a boolean or 0/1.")
+
+
+def _parse_drift_warn_n(value: Any, default: int = 20) -> int:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        raise ValueError("drift_warn_n must be an integer >= 1.")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("drift_warn_n must be an integer >= 1.") from exc
+    if parsed < 1:
+        raise ValueError("drift_warn_n must be >= 1.")
+    return parsed
+
+
+def _project_summary(conn: sqlite3.Connection, project_id: str) -> dict[str, int]:
+    milestone_count = int(
+        conn.execute(
+            "SELECT COUNT(*) AS cnt FROM milestones WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()["cnt"]
+    )
+    area_rows = conn.execute(
+        "SELECT branch_state, area_violation, open_pr_number FROM areas WHERE project_id = ?",
+        (project_id,),
+    ).fetchall()
+    area_count = len(area_rows)
+    drift_count = sum(
+        1 for a in area_rows if a["branch_state"] == "drift_warn" or a["area_violation"]
+    )
+
+    task_rows = conn.execute(
+        "SELECT status, pr_number FROM tasks WHERE project_id = ?",
+        (project_id,),
+    ).fetchall()
+    task_total = len(task_rows)
+    task_done = sum(1 for t in task_rows if t["status"] == "done")
+    task_running = sum(1 for t in task_rows if t["status"] in ACTIVE_TASK_STATUSES)
+    task_blocked = sum(1 for t in task_rows if t["status"] == "blocked")
+
+    open_prs: set[int] = set()
+    for a in area_rows:
+        if a["open_pr_number"] is not None and a["branch_state"] != "merged":
+            open_prs.add(int(a["open_pr_number"]))
+    for t in task_rows:
+        if t["pr_number"] is not None and t["status"] not in CLOSED_TASK_STATUSES:
+            open_prs.add(int(t["pr_number"]))
+
+    inbox_count = len(list_inbox(conn, project_id=project_id))
+    pct = round((task_done / task_total) * 100) if task_total > 0 else 0
+
+    return {
+        "milestone_count": milestone_count,
+        "area_count": area_count,
+        "task_total": task_total,
+        "task_done": task_done,
+        "task_running": task_running,
+        "task_blocked": task_blocked,
+        "open_pr_count": len(open_prs),
+        "inbox_count": inbox_count,
+        "drift_count": drift_count,
+        "pct": pct,
+    }
+
+
+def _enrich_project_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    pid = d["project_id"]
+    d["name"] = (d.get("name") or "").strip() or pid
+    d["description"] = d.get("description") or ""
+    d["status"] = d.get("status") or "active"
+    d["deploy_env"] = d.get("deploy_env") or ""
+    d["deploy_url"] = d.get("deploy_url") or ""
+    d["ci_ready"] = int(d.get("ci_ready") or 0)
+    d["ruleset_ready"] = int(d.get("ruleset_ready") or 0)
+    d["drift_warn_n"] = int(d.get("drift_warn_n") or 20)
+    d["merge_strategy"] = d.get("merge_strategy") or "squash"
+    d["summary"] = _project_summary(conn, pid)
+    return d
+
+
+def list_projects(
+    conn: sqlite3.Connection, include_archived: bool = False
+) -> list[dict[str, Any]]:
+    if include_archived:
+        rows = conn.execute("SELECT * FROM projects ORDER BY created_at ASC").fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM projects WHERE status != 'archived' ORDER BY created_at ASC"
+        ).fetchall()
+    return [_enrich_project_row(conn, r) for r in rows]
+
+
+def get_project(conn: sqlite3.Connection, project_id: str) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT * FROM projects WHERE project_id = ?", (project_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    return _enrich_project_row(conn, row)
+
+
+def create_project(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
+    repo = _validate_repo(data.get("repo"))
+
+    raw_pid = data.get("project_id")
+    if raw_pid is not None and str(raw_pid).strip():
+        project_id = str(raw_pid).strip()
+        if not PROJECT_ID_PATTERN.match(project_id) or project_id in (".", ".."):
+            raise ValueError(f"Invalid project_id: {project_id}")
+    else:
+        project_id = _slugify_project_id(repo)
+
+    if conn.execute(
+        "SELECT 1 FROM projects WHERE project_id = ?", (project_id,)
+    ).fetchone():
+        raise ConflictError(f"Project already exists: {project_id}")
+    if conn.execute("SELECT 1 FROM projects WHERE repo = ?", (repo,)).fetchone():
+        raise ConflictError(f"Repository already registered: {repo}")
+
+    name = (str(data.get("name") or "")).strip() or project_id
+    description = (str(data.get("description") or "")).strip()
+    default_branch = (str(data.get("default_branch") or "main")).strip()
+    if not default_branch:
+        raise ValueError("default_branch cannot be empty.")
+
+    status = (str(data.get("status") or "active")).strip()
+    if status not in VALID_PROJECT_STATUSES:
+        raise ValueError(f"Invalid project status: {status}")
+
+    deploy_env = (str(data.get("deploy_env") or "")).strip()
+    deploy_url = (str(data.get("deploy_url") or "")).strip()
+    ci_ready = _parse_bool_flag(data.get("ci_ready"), "ci_ready", default=0)
+    ruleset_ready = _parse_bool_flag(
+        data.get("ruleset_ready"), "ruleset_ready", default=0
+    )
+    drift_warn_n = _parse_drift_warn_n(data.get("drift_warn_n"), default=20)
+
+    merge_strategy = (str(data.get("merge_strategy") or "squash")).strip()
+    if merge_strategy not in VALID_MERGE_STRATEGIES:
+        raise ValueError(f"Invalid merge_strategy: {merge_strategy}")
+
+    ts = now_ms()
+    with transaction(conn):
+        conn.execute(
+            """
+            INSERT INTO projects (
+                project_id, name, description, repo, default_branch, status,
+                deploy_env, deploy_url, ci_ready, ruleset_ready, drift_warn_n,
+                merge_strategy, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                project_id,
+                name,
+                description,
+                repo,
+                default_branch,
+                status,
+                deploy_env,
+                deploy_url,
+                ci_ready,
+                ruleset_ready,
+                drift_warn_n,
+                merge_strategy,
+                ts,
+                ts,
+            ),
+        )
+
+    created = get_project(conn, project_id)
+    assert created is not None
+    return created
+
+
+def update_project(
+    conn: sqlite3.Connection, project_id: str, data: dict[str, Any]
+) -> dict[str, Any]:
+    existing = conn.execute(
+        "SELECT * FROM projects WHERE project_id = ?", (project_id,)
+    ).fetchone()
+    if existing is None:
+        raise LookupError(f"Project not found: {project_id}")
+
+    updates: dict[str, Any] = {}
+
+    if "name" in data:
+        updates["name"] = (str(data.get("name") or "")).strip() or project_id
+
+    if "description" in data:
+        updates["description"] = (str(data.get("description") or "")).strip()
+
+    if "repo" in data:
+        repo = _validate_repo(data.get("repo"))
+        dup = conn.execute(
+            "SELECT project_id FROM projects WHERE repo = ? AND project_id != ?",
+            (repo, project_id),
+        ).fetchone()
+        if dup is not None:
+            raise ConflictError(f"Repository already registered: {repo}")
+        updates["repo"] = repo
+
+    if "default_branch" in data:
+        default_branch = (str(data.get("default_branch") or "")).strip()
+        if not default_branch:
+            raise ValueError("default_branch cannot be empty.")
+        updates["default_branch"] = default_branch
+
+    if "status" in data:
+        status = (str(data.get("status") or "")).strip()
+        if status not in VALID_PROJECT_STATUSES:
+            raise ValueError(f"Invalid project status: {status}")
+        updates["status"] = status
+
+    if "deploy_env" in data:
+        updates["deploy_env"] = (str(data.get("deploy_env") or "")).strip()
+
+    if "deploy_url" in data:
+        updates["deploy_url"] = (str(data.get("deploy_url") or "")).strip()
+
+    if "ci_ready" in data:
+        updates["ci_ready"] = _parse_bool_flag(data.get("ci_ready"), "ci_ready")
+
+    if "ruleset_ready" in data:
+        updates["ruleset_ready"] = _parse_bool_flag(
+            data.get("ruleset_ready"), "ruleset_ready"
+        )
+
+    if "drift_warn_n" in data:
+        raw_drift = data.get("drift_warn_n")
+        if raw_drift is None or raw_drift == "":
+            raise ValueError("drift_warn_n must be >= 1.")
+        updates["drift_warn_n"] = _parse_drift_warn_n(raw_drift)
+
+    if "merge_strategy" in data:
+        merge_strategy = (str(data.get("merge_strategy") or "")).strip()
+        if merge_strategy not in VALID_MERGE_STRATEGIES:
+            raise ValueError(f"Invalid merge_strategy: {merge_strategy}")
+        updates["merge_strategy"] = merge_strategy
+
+    ts = now_ms()
+    updates["updated_at"] = ts
+    set_clause = ", ".join(f"{col} = ?" for col in updates)
+    params = list(updates.values()) + [project_id]
+
+    with transaction(conn):
+        conn.execute(f"UPDATE projects SET {set_clause} WHERE project_id = ?", params)
+
+    updated = get_project(conn, project_id)
+    assert updated is not None
+    return updated
+
+
+def archive_project(
+    conn: sqlite3.Connection, project_id: str, hard: bool = False
+) -> dict[str, Any]:
+    existing = conn.execute(
+        "SELECT * FROM projects WHERE project_id = ?", (project_id,)
+    ).fetchone()
+    if existing is None:
+        raise LookupError(f"Project not found: {project_id}")
+
+    if not hard:
+        ts = now_ms()
+        with transaction(conn):
+            conn.execute(
+                "UPDATE projects SET status = 'archived', updated_at = ? WHERE project_id = ?",
+                (ts, project_id),
+            )
+        proj = get_project(conn, project_id)
+        return {
+            "ok": True,
+            "project_id": project_id,
+            "archived": True,
+            "deleted": False,
+            "project": proj,
+        }
+
+    task_cnt = int(
+        conn.execute(
+            "SELECT COUNT(*) AS cnt FROM tasks WHERE project_id = ?", (project_id,)
+        ).fetchone()["cnt"]
+    )
+    if task_cnt > 0:
+        raise ValueError(
+            f"Cannot hard-delete project '{project_id}' while {task_cnt} task(s) exist."
+        )
+
+    with transaction(conn):
+        conn.execute(
+            "DELETE FROM thread_comments WHERE thread_id IN (SELECT thread_id FROM threads WHERE project_id = ?)",
+            (project_id,),
+        )
+        conn.execute("DELETE FROM threads WHERE project_id = ?", (project_id,))
+        conn.execute("DELETE FROM areas WHERE project_id = ?", (project_id,))
+        conn.execute("DELETE FROM milestones WHERE project_id = ?", (project_id,))
+        conn.execute("DELETE FROM projects WHERE project_id = ?", (project_id,))
+
+    return {
+        "ok": True,
+        "project_id": project_id,
+        "archived": False,
+        "deleted": True,
+    }
 
 
 def _parse_optional_int(value: Any, field: str) -> int | None:
