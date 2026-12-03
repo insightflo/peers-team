@@ -424,13 +424,18 @@
     setTimeout(() => { if (el.parentNode) el.remove(); }, 4500);
   }
 
+  const API_BASE = location.protocol === 'file:'
+    ? (new URLSearchParams(location.search).get('api') || 'http://127.0.0.1:8787').replace(/\/+$/, '')
+    : '';
+
   async function api(url, opts = {}) {
     const init = { ...opts };
     if (init.body && typeof init.body !== 'string') {
       init.headers = { 'Content-Type': 'application/json', ...(init.headers || {}) };
       init.body = JSON.stringify(init.body);
     }
-    const res = await fetch(url, init);
+    const targetUrl = typeof url === 'string' && url.startsWith('/') ? `${API_BASE}${url}` : url;
+    const res = await fetch(targetUrl, init);
     let data = null;
     const ct = res.headers.get('content-type') || '';
     if (ct.includes('application/json')) {
@@ -548,6 +553,27 @@
       renderView();
     } catch (err) {
       toast(`데이터 로드 실패: ${err.message}`, 'error');
+      const root = $('#viewRoot');
+      if (root && (!state.overview || !root.innerHTML.trim() || root.querySelector('.load-error-card'))) {
+        const target = API_BASE || location.origin;
+        root.innerHTML = `
+          <div class="card load-error-card" style="max-width:640px;margin:24px auto;border-color:var(--danger)">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+              <strong style="color:var(--danger);font-size:15px">서버에 연결할 수 없습니다</strong>
+              <span class="pill blocked">연결 실패</span>
+            </div>
+            <p style="margin:0 0 8px;color:var(--ink-2)">연결 대상: <code>${esc(target)}</code></p>
+            <p style="margin:0 0 12px;color:var(--ink-2);font-size:12.5px">오류: ${esc(err.message || String(err))}</p>
+            <div style="background:var(--panel);border:1px solid var(--rule);border-radius:var(--radius);padding:10px 12px;margin-bottom:14px;font-size:12.5px">
+              <div style="color:var(--ink-2);margin-bottom:4px">로컬 <code>teamd</code> 서버가 실행 중인지 확인하세요:</div>
+              <code>python3 -m teamd.server --port 8787 --seed</code>
+            </div>
+            <button type="button" class="btn primary" id="btnRetryLoad">다시 시도</button>
+          </div>
+        `;
+        const retryBtn = $('#btnRetryLoad', root);
+        if (retryBtn) retryBtn.addEventListener('click', () => loadCurrentTab());
+      }
     }
   }
 
@@ -1845,7 +1871,7 @@
     const setStatus = (cls, txt) => {
       badge.innerHTML = `<span class="dot ${cls}"></span><span>${esc(txt)}</span>`;
     };
-    const es = new EventSource('/api/team/stream');
+    const es = new EventSource(`${API_BASE}/api/team/stream`);
     es.onopen = () => setStatus('ok', '실시간 연결됨');
     const onUpdate = () => {
       if (sseTimer) clearTimeout(sseTimer);
