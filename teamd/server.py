@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import os
 import queue
+import secrets
 import sqlite3
 import threading
 from http import HTTPStatus
@@ -13,8 +16,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, db
+from . import __version__, broker_client as broker_mod, db, evidence, github_sync, state_machine
 from .seed import seed_demo_data
+
+logger = logging.getLogger(__name__)
 
 
 class EventBus:
@@ -124,6 +129,13 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
         v = vals[0].strip()
         return v or None
 
+    def _extract_bearer_token(self) -> str:
+        auth = self.headers.get("Authorization") or ""
+        parts = auth.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer":
+            return parts[1].strip()
+        return ""
+
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(HTTPStatus.NO_CONTENT)
         self._send_cors_headers()
@@ -182,6 +194,14 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 with self.teamd.db_lock:
                     audit = db.list_task_audit(self.teamd.conn, task_id)
                 self._send_json(HTTPStatus.OK, {"task_id": task_id, "audit": audit})
+                return
+
+            # GET /api/tasks/<id>/evidence
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "evidence":
+                task_id = parts[2]
+                with self.teamd.db_lock:
+                    items = evidence.list_task_evidence(self.teamd.conn, task_id)
+                self._send_json(HTTPStatus.OK, {"task_id": task_id, "evidence": items})
                 return
 
             if path == "/api/areas":
@@ -244,6 +264,77 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_json_body()
 
+            if path == "/evidence":
+                token = self._extract_bearer_token()
+                with self.teamd.db_lock:
+                    result = evidence.ingest_evidence(
+                        self.teamd.conn,
+                        body,
+                        bearer_token=token,
+                        evidence_dir=self.teamd.evidence_dir,
+                        require_cross_device=self.teamd.require_cross_device,
+                    )
+                is_accepted = (
+                    bool(result.get("valid"))
+                    or bool(result.get("idempotent"))
+                    or bool(result.get("late"))
+                )
+                if is_accepted:
+                    self.teamd.bus.publish(
+                        "evidence_ingested",
+                        {
+                            "task_id": result.get("task_id"),
+                            "evidence_id": result.get("evidence_id"),
+                            "task_status": result.get("task_status"),
+                        },
+                    )
+                    self._send_json(HTTPStatus.OK, result)
+                else:
+                    self.teamd.bus.publish(
+                        "evidence_rejected",
+                        {
+                            "task_id": result.get("task_id"),
+                            "evidence_id": result.get("evidence_id"),
+                            "task_status": result.get("task_status"),
+                            "reject_reason": result.get("reject_reason"),
+                        },
+                    )
+                    self._send_json(HTTPStatus.UNPROCESSABLE_ENTITY, result)
+                return
+
+            if path == "/heartbeat":
+                token = self._extract_bearer_token()
+                with self.teamd.db_lock:
+                    device = evidence.authenticate_device(self.teamd.conn, token)
+                    if device is None:
+                        self._send_json(
+                            HTTPStatus.UNAUTHORIZED,
+                            {"error": "Invalid or revoked device token."},
+                        )
+                        return
+                    task_id = str(body.get("task_id") or "").strip()
+                    if not task_id:
+                        raise ValueError("task_id is required.")
+                    updated = state_machine.record_heartbeat(
+                        self.teamd.conn,
+                        task_id=task_id,
+                        host_id=str(device["host_id"]),
+                        peer_id=str(body.get("peer_id") or device["host_id"]),
+                        fork_id=body.get("fork_id"),
+                        phase=body.get("phase"),
+                        task_kind=str(body.get("task_kind") or "coding"),
+                    )
+                self.teamd.bus.publish(
+                    "heartbeat",
+                    {
+                        "task_id": task_id,
+                        "host_id": device["host_id"],
+                        "status": updated["status"],
+                    },
+                )
+                self._send_json(HTTPStatus.OK, updated)
+                return
+
             if path == "/api/milestones":
                 with self.teamd.db_lock:
                     created = db.create_milestone(self.teamd.conn, body)
@@ -256,6 +347,41 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                     created = db.create_task(self.teamd.conn, body)
                 self.teamd.bus.publish("task_created", {"task_id": created["task_id"]})
                 self._send_json(HTTPStatus.CREATED, created)
+                return
+
+            # POST /api/tasks/<id>/assign
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "assign":
+                task_id = parts[2]
+                assignee_id = body.get("assignee_id")
+                if not assignee_id:
+                    raise ValueError("assignee_id is required.")
+                dispatch_broker = bool(body.get("dispatch_broker", False))
+                with self.teamd.db_lock:
+                    updated = state_machine.assign_task(
+                        self.teamd.conn,
+                        task_id=task_id,
+                        assignee_id=str(assignee_id),
+                        verifier_id=body.get("verifier_id"),
+                        actor=str(body.get("actor") or "human"),
+                        broker_msg_id=body.get("broker_msg_id"),
+                    )
+                    if dispatch_broker and self.teamd.broker_client is not None:
+                        dispatch_info = self.teamd.broker_client.dispatch_task_to_broker(
+                            self.teamd.conn, task_id
+                        )
+                        refreshed = db.get_task(self.teamd.conn, task_id)
+                        if refreshed is not None:
+                            updated = refreshed
+                        updated["dispatch"] = dispatch_info
+                self.teamd.bus.publish(
+                    "task_assigned",
+                    {
+                        "task_id": task_id,
+                        "assignee_id": updated.get("assignee_id"),
+                        "status": updated.get("status"),
+                    },
+                )
+                self._send_json(HTTPStatus.OK, updated)
                 return
 
             # POST /api/tasks/<id>/transition
@@ -314,6 +440,17 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                         mentions=body.get("mentions"),
                         evidence_ref=body.get("evidence_ref"),
                     )
+                    if self.teamd.broker_client is not None:
+                        try:
+                            self.teamd.broker_client.notify_thread_mentions(
+                                self.teamd.conn, thread_id, comment
+                            )
+                        except Exception as exc:
+                            logger.warning(
+                                "Best-effort broker mention notification failed for thread %s: %s",
+                                thread_id,
+                                exc,
+                            )
                 self.teamd.bus.publish("thread_comment", {"thread_id": thread_id})
                 self._send_json(HTTPStatus.CREATED, comment)
                 return
@@ -335,6 +472,105 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, result)
                 return
 
+            # POST /api/projects/<id>/sync-github
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "projects" and parts[3] == "sync-github":
+                project_id = parts[2]
+                if self.teamd.github_client is None:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "GitHub 토큰이 설정되지 않았습니다 (GITHUB_TOKEN 환경변수 필요)"},
+                    )
+                    return
+                with self.teamd.db_lock:
+                    result = github_sync.sync_project_branches(
+                        self.teamd.conn, project_id, self.teamd.github_client
+                    )
+                self.teamd.bus.publish(
+                    "github_synced",
+                    {
+                        "project_id": project_id,
+                        "synced_areas": result.get("synced_areas", 0),
+                    },
+                )
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if path == "/api/devices":
+                host_id = str(body.get("host_id") or "").strip()
+                display_name = str(body.get("display_name") or "").strip()
+                if not host_id:
+                    raise ValueError("host_id is required.")
+                if not display_name:
+                    raise ValueError("display_name is required.")
+                tailscale_ip = body.get("tailscale_ip")
+                if tailscale_ip is not None:
+                    tailscale_ip = str(tailscale_ip).strip() or None
+                raw_token = secrets.token_urlsafe(24)
+                token_hash = evidence.hash_token(raw_token)
+                ts = db.now_ms()
+                with self.teamd.db_lock:
+                    with db.transaction(self.teamd.conn):
+                        self.teamd.conn.execute(
+                            """
+                            INSERT INTO devices (
+                                host_id, display_name, tailscale_ip, token_hash,
+                                status, last_seen_at, created_at
+                            ) VALUES (?, ?, ?, ?, 'active', NULL, ?)
+                            """,
+                            (host_id, display_name, tailscale_ip, token_hash, ts),
+                        )
+                self.teamd.bus.publish("device_created", {"host_id": host_id})
+                self._send_json(
+                    HTTPStatus.CREATED,
+                    {
+                        "host_id": host_id,
+                        "display_name": display_name,
+                        "tailscale_ip": tailscale_ip,
+                        "status": "active",
+                        "created_at": ts,
+                        "token": raw_token,
+                    },
+                )
+                return
+
+            # POST /api/devices/<host_id>/rotate-token
+            if len(parts) == 4 and parts[0] == "api" and parts[1] == "devices" and parts[3] == "rotate-token":
+                host_id = parts[2]
+                raw_token = secrets.token_urlsafe(24)
+                token_hash = evidence.hash_token(raw_token)
+                with self.teamd.db_lock:
+                    with db.transaction(self.teamd.conn):
+                        row = self.teamd.conn.execute(
+                            """
+                            SELECT host_id, display_name, tailscale_ip, created_at
+                            FROM devices
+                            WHERE host_id = ?
+                            """,
+                            (host_id,),
+                        ).fetchone()
+                        if row is None:
+                            raise LookupError(f"Device not found: {host_id}")
+                        self.teamd.conn.execute(
+                            """
+                            UPDATE devices
+                            SET token_hash = ?, status = 'active'
+                            WHERE host_id = ?
+                            """,
+                            (token_hash, host_id),
+                        )
+                self.teamd.bus.publish("device_token_rotated", {"host_id": host_id})
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "host_id": host_id,
+                        "display_name": row["display_name"],
+                        "tailscale_ip": row["tailscale_ip"],
+                        "status": "active",
+                        "token": raw_token,
+                    },
+                )
+                return
+
             if path == "/api/dev/reset-seed":
                 with self.teamd.db_lock:
                     summary = seed_demo_data(self.teamd.conn, force=True)
@@ -343,6 +579,8 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
+        except evidence.EvidenceAuthError as exc:
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": str(exc)})
         except LookupError as exc:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
         except (ValueError, sqlite3.IntegrityError) as exc:
@@ -410,6 +648,11 @@ class TeamdServer(ThreadingHTTPServer):
         web_dir: Path,
         quiet: bool = False,
         sse_keepalive_sec: float = 15.0,
+        evidence_dir: Path | None = None,
+        github_client: github_sync.GitHubClient | None = None,
+        broker_client: broker_mod.BrokerClient | None = None,
+        require_cross_device: bool = False,
+        watchdog: state_machine.LeaseWatchdog | None = None,
     ) -> None:
         self.conn = conn
         self.db_lock = threading.RLock()
@@ -418,6 +661,11 @@ class TeamdServer(ThreadingHTTPServer):
         self.stop_event = threading.Event()
         self.quiet = quiet
         self.sse_keepalive_sec = sse_keepalive_sec
+        self.evidence_dir = evidence_dir if evidence_dir is not None else Path("evidence")
+        self.github_client = github_client
+        self.broker_client = broker_client
+        self.require_cross_device = require_cross_device
+        self.watchdog = watchdog
         super().__init__(server_address, TeamdRequestHandler)
 
     def shutdown(self) -> None:
@@ -428,6 +676,10 @@ class TeamdServer(ThreadingHTTPServer):
     def server_close(self) -> None:
         self.stop_event.set()
         self.bus.close()
+        watchdog = self.watchdog
+        self.watchdog = None
+        if watchdog is not None:
+            watchdog.stop()
         try:
             super().server_close()
         finally:
@@ -445,6 +697,11 @@ def create_server(
     port: int = 8765,
     seed: bool = False,
     quiet: bool = False,
+    evidence_dir: str | Path | None = None,
+    github_client: github_sync.GitHubClient | None = None,
+    broker_client: broker_mod.BrokerClient | None = None,
+    require_cross_device: bool = False,
+    watchdog_interval: float = 0.0,
 ) -> TeamdServer:
     """Initialize SQLite DB (and optional demo seed) and return a TeamdServer."""
     conn = db.connect(db_path)
@@ -456,7 +713,30 @@ def create_server(
         if web_dir is not None
         else Path(__file__).resolve().parent.parent / "web"
     )
-    return TeamdServer((host, port), conn=conn, web_dir=resolved_web_dir, quiet=quiet)
+    resolved_evidence_dir = (
+        Path(evidence_dir)
+        if evidence_dir is not None
+        else Path(db_path).parent / "evidence"
+    )
+    server = TeamdServer(
+        (host, port),
+        conn=conn,
+        web_dir=resolved_web_dir,
+        quiet=quiet,
+        evidence_dir=resolved_evidence_dir,
+        github_client=github_client,
+        broker_client=broker_client,
+        require_cross_device=require_cross_device,
+    )
+    if watchdog_interval and float(watchdog_interval) > 0:
+        watchdog = state_machine.LeaseWatchdog(
+            db_path=db_path,
+            interval_sec=float(watchdog_interval),
+            on_event=lambda events: server.bus.publish("lease_sweep", {"events": events}),
+        )
+        server.watchdog = watchdog
+        watchdog.start()
+    return server
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -468,7 +748,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", default="teamd.db", help="SQLite DB path (default: teamd.db)")
     parser.add_argument("--web-dir", default=None, help="Directory containing team.html")
     parser.add_argument("--seed", action="store_true", help="Seed demo data if DB is empty")
+    parser.add_argument("--evidence-dir", default=None, help="Directory for persisted evidence bundles")
+    parser.add_argument(
+        "--github-token",
+        default=os.environ.get("GITHUB_TOKEN", ""),
+        help="GitHub REST API token (default: GITHUB_TOKEN env var)",
+    )
+    parser.add_argument("--broker-url", default="", help="peers-bridge broker base URL")
+    parser.add_argument("--broker-token", default="", help="peers-bridge broker hub token")
+    parser.add_argument(
+        "--watchdog-sec",
+        type=float,
+        default=15.0,
+        help="Lease watchdog interval in seconds (0 disables; default: 15.0)",
+    )
     args = parser.parse_args(argv)
+
+    gh_client = github_sync.GitHubClient(token=args.github_token) if args.github_token else None
+    brk_client = (
+        broker_mod.BrokerClient(base_url=args.broker_url, hub_token=args.broker_token)
+        if args.broker_url
+        else None
+    )
 
     server = create_server(
         db_path=args.db,
@@ -476,6 +777,10 @@ def main(argv: list[str] | None = None) -> int:
         host=args.host,
         port=args.port,
         seed=args.seed,
+        evidence_dir=args.evidence_dir,
+        github_client=gh_client,
+        broker_client=brk_client,
+        watchdog_interval=args.watchdog_sec,
     )
     bound_host, bound_port = server.server_address[:2]
     print(f"teamd {__version__} listening on http://{bound_host}:{bound_port} (db={args.db})")
