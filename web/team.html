@@ -605,7 +605,7 @@
         <div class="bottleneck-box">
           <div style="font-weight:700;color:var(--danger);margin-bottom:4px">병목 과제 · 연쇄 대기</div>
           ${bns.map(b => {
-            const deps = parseList(b.waiting_tasks ?? b.blocked_dependents ?? b.dependents);
+            const deps = parseList(b.waiting_task_ids ?? b.waiting_tasks ?? b.blocked_dependents ?? b.dependents);
             return `<div class="bottleneck-item">
               <span class="pill ${esc((b.priority || 'p1').toLowerCase())}">${esc(b.priority || 'P1')}</span>
               <span class="pill ${esc(b.status || 'blocked')}">${esc(b.status || 'blocked')}</span>
@@ -755,11 +755,52 @@
       areas = allAreas.filter(a => a.branch_state === 'drift_warn' || a.area_violation || (a.behind_by ?? 0) > 10);
     }
 
-    // 머지 순서 체인 계산
-    const sortedForChain = [...allAreas].sort((a, b) => (a.merge_order ?? 999) - (b.merge_order ?? 999));
-    const chainNames = sortedForChain.length
-      ? (sortedForChain[0]?.merge_order_names?.length ? sortedForChain[0].merge_order_names : sortedForChain.map(a => a.name))
-      : [];
+    // 머지 순서 체인 계산 (merge_order가 선행 영역 ID 배열이면 위상 정렬)
+    let chainNames = [];
+    if (allAreas.length) {
+      const hasArrayOrder = allAreas.some(a => Array.isArray(a.merge_order));
+      if (hasArrayOrder) {
+        const byId = new Map(allAreas.map(a => [a.area_id, a]));
+        const nameToId = new Map(allAreas.map(a => [a.name, a.area_id]));
+        const inDegree = new Map();
+        const rawDepCount = new Map();
+        const dependents = new Map();
+        for (const a of allAreas) {
+          const deps = parseList(a.merge_order)
+            .map(ref => (byId.has(ref) ? ref : nameToId.get(ref)))
+            .filter(id => id && id !== a.area_id);
+          const uniqueDeps = [...new Set(deps)];
+          inDegree.set(a.area_id, uniqueDeps.length);
+          rawDepCount.set(a.area_id, uniqueDeps.length);
+          for (const depId of uniqueDeps) {
+            if (!dependents.has(depId)) dependents.set(depId, []);
+            dependents.get(depId).push(a.area_id);
+          }
+        }
+        const queue = allAreas.filter(a => (inDegree.get(a.area_id) ?? 0) === 0).map(a => a.area_id);
+        const ordered = [];
+        const visited = new Set();
+        while (queue.length) {
+          const id = queue.shift();
+          if (visited.has(id)) continue;
+          visited.add(id);
+          ordered.push(byId.get(id).name);
+          for (const nextId of (dependents.get(id) ?? [])) {
+            const deg = (inDegree.get(nextId) ?? 1) - 1;
+            inDegree.set(nextId, deg);
+            if (deg === 0 && !visited.has(nextId)) queue.push(nextId);
+          }
+        }
+        const remaining = allAreas
+          .filter(a => !visited.has(a.area_id))
+          .sort((a, b) => (rawDepCount.get(a.area_id) ?? 0) - (rawDepCount.get(b.area_id) ?? 0));
+        for (const a of remaining) ordered.push(a.name);
+        chainNames = ordered;
+      } else {
+        const sortedForChain = [...allAreas].sort((a, b) => (Number(a.merge_order) || 999) - (Number(b.merge_order) || 999));
+        chainNames = sortedForChain.map(a => a.name);
+      }
+    }
 
     const proj = state.projects.find(p => p.project_id === defaultProjectId());
     const repoLabel = proj?.repo || proj?.name || defaultProjectId() || '저장소';
@@ -797,7 +838,7 @@
           <td>
             <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center">
               ${a.open_pr_number ? `<span class="mono">#${esc(a.open_pr_number)}</span>` : '<span style="color:var(--ink-3)">—</span>'}
-              ${a.ci_status ? `<span class="pill ${a.ci_status === 'pass' || a.ci_status === 'success' ? 'verified' : a.ci_status === 'fail' ? 'blocked' : 'info'}">${esc(a.ci_status)}</span>` : ''}
+              ${a.ci_status ? `<span class="pill ${a.ci_status === 'passing' || a.ci_status === 'pass' || a.ci_status === 'success' ? 'verified' : a.ci_status === 'failing' || a.ci_status === 'fail' ? 'blocked' : 'info'}">${esc(a.ci_status)}</span>` : ''}
               ${a.mergeable_state && a.mergeable_state !== 'clean' ? `<span class="pill warn">${esc(a.mergeable_state)}</span>` : ''}
               ${a.area_violation ? `<span class="pill blocked-solid">영역위반</span>` : ''}
             </div>
@@ -1517,8 +1558,9 @@
       <div class="field"><label>브랜치 모드</label>
         <select name="branch_mode"><option value="direct">직결 (direct)</option><option value="two_tier">2단계 (two_tier)</option></select>
       </div>
-      <div class="field"><label>머지 순서 (merge_order)</label><input name="merge_order" type="number" min="1" value="10"></div>`, async (fd) => {
+      <div class="field"><label>선행 머지 영역 ID (merge_order, 쉼표 구분)</label><input name="merge_order" type="text" placeholder="예: shared, api (없으면 비움)"></div>`, async (fd) => {
       const globs = String(fd.get('scope_globs') || '').split(',').map(x => x.trim()).filter(Boolean);
+      const mergeOrder = String(fd.get('merge_order') || '').split(',').map(x => x.trim()).filter(Boolean);
       await api('/api/areas', {
         method: 'POST',
         body: {
@@ -1526,7 +1568,7 @@
           name: fd.get('name'),
           scope_globs: globs,
           branch_mode: fd.get('branch_mode'),
-          merge_order: Number(fd.get('merge_order') || 10)
+          merge_order: mergeOrder
         }
       });
       toast('새 영역을 제안했습니다 (승인 대기).', 'ok');
