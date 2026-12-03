@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>peers-team — 울돌목 L자 관제 콘솔 (v4)</title>
+<title>peers-team — 울돌목 L자 관제 콘솔 (v4.1)</title>
 <style>
 :root{
   color-scheme:light;
@@ -729,6 +729,270 @@ tr:hover td{background:var(--surface-2)}
   background:var(--surface-2);font:700 11.5px var(--sans);color:var(--soft);
 }
 .collapse-bar:hover{background:var(--surface-3);color:var(--text)}
+
+/* =========================================================
+   UI v4.1: Tucano 채널 회의실 · Baalda 3열 권한 보드 · peers-bridge 시그널
+   ========================================================= */
+/* 공용 Tucano 스타일 에이전트 아바타 */
+.agent-av{
+  display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;
+  border-radius:8px;font:800 10.5px var(--mono);color:#fff;letter-spacing:-.3px;user-select:none;
+  box-shadow:0 1px 2px rgba(20,30,25,.12);
+}
+.agent-av .av-dot{
+  position:absolute;right:-2px;bottom:-2px;width:8px;height:8px;border-radius:50%;
+  background:var(--emerald);border:1.5px solid #fff;
+}
+.agent-av .av-dot.off{background:var(--muted)}
+.av-stack{display:inline-flex;align-items:center}
+.av-stack .agent-av{border:2px solid #fff;margin-left:-6px}
+.av-stack .agent-av:first-child{margin-left:0}
+.av-stack-cnt{
+  margin-left:6px;font:700 10.5px var(--mono);color:var(--soft);
+  background:var(--surface-3);border:1px solid var(--border);border-radius:999px;padding:1px 7px;
+}
+
+/* Tab ⑤: Tucano × Teams/Slack × monday.com 라이브 채널 회의실 */
+.room-shell{
+  display:grid;grid-template-columns:242px minmax(0,1fr);gap:12px;
+  height:calc(100dvh - 172px);min-height:480px;
+}
+.room-rail{
+  background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-card);
+  display:flex;flex-direction:column;min-height:0;overflow:hidden;
+}
+.room-rail-scroll{overflow-y:auto;padding:10px 8px;display:flex;flex-direction:column;gap:12px;flex:1;min-height:0}
+.room-rail-sec{display:flex;flex-direction:column;gap:3px}
+.room-rail-hdr{
+  display:flex;align-items:center;justify-content:space-between;padding:2px 6px 4px;
+  font:700 9.5px var(--mono);letter-spacing:.9px;color:var(--muted);text-transform:uppercase;
+}
+.ch-btn{
+  width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;
+  padding:6px 8px;border:1px solid transparent;border-radius:8px;background:transparent;
+  text-align:left;font-size:11.5px;color:var(--soft);transition:background .12s,border-color .12s;
+}
+.ch-btn:hover{background:var(--surface-3);color:var(--text)}
+.ch-btn.active{background:var(--charcoal);color:var(--charcoal-text);font-weight:700}
+.ch-btn.active .ch-hash,.ch-btn.active .ch-sub{color:rgba(255,255,255,.72)}
+.ch-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1}
+.ch-hash{font:700 12px var(--mono);color:var(--muted);flex-shrink:0}
+.ch-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ch-cnt{
+  font:700 10px var(--mono);padding:1px 6px;border-radius:999px;flex-shrink:0;
+  background:var(--surface-3);color:var(--soft);border:1px solid var(--border);
+}
+.ch-cnt.crit{background:var(--red-bg);color:var(--red);border-color:var(--red-bd)}
+.ch-cnt.warn{background:var(--amber-bg);color:var(--amber);border-color:var(--amber-bd)}
+.ch-cnt.ok{background:var(--emerald-bg);color:var(--emerald-dark);border-color:var(--emerald-bd)}
+.ch-btn.active .ch-cnt{background:rgba(255,255,255,.16);color:#fff;border-color:transparent}
+.peer-dm-btn{
+  width:100%;display:flex;align-items:center;gap:8px;padding:5px 7px;border:1px solid transparent;
+  border-radius:8px;background:transparent;text-align:left;transition:background .12s;
+}
+.peer-dm-btn:hover{background:var(--surface-3)}
+.peer-dm-btn.active{background:var(--surface);border-color:var(--border-2);box-shadow:var(--shadow-sm)}
+.peer-dm-meta{min-width:0;flex:1}
+.peer-dm-name{font:700 11.5px var(--sans);color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:4px}
+.peer-dm-sub{font:500 10px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.room-main{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);
+  display:flex;flex-direction:column;min-height:0;overflow:hidden;position:relative;
+}
+.room-head{
+  padding:11px 14px;border-bottom:1px solid var(--border);background:var(--surface);
+  display:flex;flex-direction:column;gap:8px;flex-shrink:0;
+}
+.room-head-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.room-title-grp{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.room-title{margin:0;font-size:14px;font-weight:800;letter-spacing:-.2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.room-head-right{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.adr-banner{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:7px 10px;border-radius:9px;background:var(--emerald-bg);border:1px solid var(--emerald-bd);
+  font-size:11.5px;color:var(--text);
+}
+.adr-banner.draft{background:var(--surface-2);border-color:var(--border)}
+.adr-pill{
+  display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;
+  font:700 10px var(--mono);background:#fff;border:1px solid var(--emerald-bd);color:var(--emerald-dark);flex-shrink:0;
+}
+.adr-banner.draft .adr-pill{border-color:var(--border-2);color:var(--soft)}
+
+.room-stream{
+  flex:1;min-height:0;overflow-y:auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px;
+  background:linear-gradient(180deg,var(--surface) 0%,var(--surface-2) 100%);
+}
+.msg-row{display:flex;align-items:flex-start;gap:10px}
+.msg-body-col{min-width:0;flex:1;display:flex;flex-direction:column;gap:5px}
+.msg-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.msg-author{font:800 12px var(--sans);color:var(--text)}
+.msg-role{font:600 10px var(--mono);color:var(--soft);background:var(--surface-3);border:1px solid var(--border);border-radius:5px;padding:1px 5px}
+.msg-time{font:500 10px var(--mono);color:var(--muted)}
+.msg-bubble{
+  background:var(--surface);border:1px solid var(--border);border-radius:4px 12px 12px 12px;
+  padding:9px 12px;font-size:12.5px;line-height:1.55;color:var(--text);box-shadow:var(--shadow-sm);
+  white-space:pre-wrap;overflow-wrap:anywhere;
+}
+.msg-row.human .msg-bubble{background:#f8fafc;border-color:var(--border-2)}
+.mention-pill{
+  display:inline-flex;align-items:center;padding:0 5px;border-radius:5px;
+  font:700 11px var(--mono);background:var(--indigo-bg);color:var(--indigo);border:1px solid var(--indigo-bd);
+}
+.mention-pill.area-api{background:var(--cyan-bg);color:var(--cyan);border-color:var(--cyan-bd)}
+.mention-pill.area-web{background:var(--violet-bg);color:var(--violet);border-color:var(--violet-bd)}
+.mention-pill.area-infra{background:var(--amber-bg);color:var(--amber);border-color:var(--amber-bd)}
+.mention-pill.area-shared{background:var(--emerald-bg);color:var(--emerald-dark);border-color:var(--emerald-bd)}
+
+/* Tucano 접이식 작업 영수증 */
+.tucano-receipt{
+  border:1px solid var(--border);border-radius:9px;background:var(--surface-2);
+  padding:5px 10px;font-size:11px;max-width:560px;
+}
+.tucano-receipt summary{
+  list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;
+  font:700 10.5px var(--mono);color:var(--soft);user-select:none;
+}
+.tucano-receipt summary::-webkit-details-marker{display:none}
+.tucano-receipt summary .rc-chev{transition:transform .15s;display:inline-block}
+.tucano-receipt[open] summary .rc-chev{transform:rotate(90deg)}
+.tucano-steps{
+  margin:7px 0 3px 6px;padding-left:12px;border-left:2px solid var(--emerald-bd);
+  display:flex;flex-direction:column;gap:5px;
+}
+.tucano-step{display:flex;align-items:center;gap:7px;font:500 11px var(--mono);color:var(--soft)}
+.tucano-step-ok{
+  width:14px;height:14px;border-radius:50%;background:var(--emerald-bg);color:var(--emerald-dark);
+  border:1px solid var(--emerald-bd);display:inline-flex;align-items:center;justify-content:center;font-size:9px;flex-shrink:0;
+}
+
+/* Slack/Teams 빠른 리액션 */
+.msg-reacts{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.react-chip{
+  display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;
+  border:1px solid var(--border);background:var(--surface);font:600 10.5px var(--sans);color:var(--soft);
+  transition:border-color .12s,background .12s;
+}
+.react-chip:hover{border-color:var(--border-2);background:var(--surface-2)}
+.react-chip.on{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
+
+/* Tucano 스레드 내 인라인 Waiting for you 승인 카드 */
+.wait-card{
+  border:1.5px solid var(--amber-bd);border-left:4px solid var(--amber);border-radius:12px;
+  background:linear-gradient(180deg,#fffdf5 0%,#fffbeb 100%);padding:12px 14px;
+  display:flex;flex-direction:column;gap:8px;box-shadow:var(--shadow-sm);
+}
+.wait-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.wait-card-badge{
+  display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;
+  background:#fff;border:1px solid var(--amber-bd);color:var(--amber);font:800 10.5px var(--mono);
+}
+.wait-card-msg{font:700 12.5px var(--sans);color:var(--text);line-height:1.4}
+.wait-card-code{
+  font:500 11px var(--mono);background:var(--terminal-bg);color:var(--terminal-fg);
+  padding:8px 10px;border-radius:8px;overflow-x:auto;white-space:pre-wrap;
+}
+.wait-card-acts{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.wait-reject-box{display:flex;gap:6px;margin-top:4px}
+.wait-reject-box input{
+  flex:1;height:30px;padding:0 9px;border-radius:8px;border:1px solid var(--amber-bd);
+  background:#fff;font-size:11.5px;outline:none;
+}
+
+/* 하단 플로팅 라운드 컴포저 */
+.room-composer-wrap{
+  padding:10px 14px 12px;background:var(--surface-2);border-top:1px solid var(--border);flex-shrink:0;
+}
+.room-composer{
+  background:var(--surface);border:1.5px solid var(--border-2);border-radius:14px;
+  padding:8px 10px;box-shadow:var(--shadow-sm);display:flex;flex-direction:column;gap:7px;
+}
+.room-composer:focus-within{border-color:var(--charcoal)}
+.composer-mentions{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.mention-chip-btn{
+  padding:2px 7px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2);
+  font:700 10px var(--mono);color:var(--soft);
+}
+.mention-chip-btn:hover{border-color:var(--indigo-bd);background:var(--indigo-bg);color:var(--indigo)}
+.composer-row{display:flex;align-items:flex-end;gap:8px}
+.composer-row textarea{
+  flex:1;border:0;background:transparent;resize:none;outline:none;font-size:12.5px;line-height:1.45;
+  min-height:26px;max-height:96px;padding:2px 0;
+}
+.composer-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.composer-hint{font:500 10.5px var(--sans);color:var(--muted)}
+.adr-inline-panel{
+  margin-top:7px;padding:9px 10px;border-radius:10px;background:var(--emerald-bg);
+  border:1px solid var(--emerald-bd);display:flex;flex-direction:column;gap:6px;
+}
+.adr-inline-panel textarea{
+  width:100%;border:1px solid var(--emerald-bd);border-radius:7px;padding:6px 8px;background:#fff;
+  font-size:11.5px;resize:vertical;
+}
+
+/* Tab ③: Baalda 스타일 3열 접근권한 보드 */
+.baalda-panel{
+  border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface);overflow:hidden;
+}
+.baalda-head{
+  padding:11px 14px;border-bottom:1px solid var(--border);background:var(--surface-2);
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+}
+.baalda-tabs{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.baalda-area-pill{
+  padding:4px 9px;border-radius:999px;border:1px solid var(--border);background:var(--surface);
+  font:700 11px var(--mono);color:var(--soft);display:inline-flex;align-items:center;gap:5px;
+}
+.baalda-area-pill.active{background:var(--charcoal);color:#fff;border-color:var(--charcoal)}
+.baalda-cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding:12px}
+.baalda-col{
+  border:1px solid var(--border);border-radius:11px;background:var(--surface-2);padding:10px;
+  display:flex;flex-direction:column;gap:8px;min-height:170px;
+}
+.baalda-col.edit{border-top:3px solid var(--emerald)}
+.baalda-col.view{border-top:3px solid var(--amber)}
+.baalda-col.deny{border-top:3px solid var(--muted)}
+.baalda-col.deny.has-viol{border-top-color:var(--red);background:#fff8f8}
+.baalda-col-head{display:flex;align-items:center;justify-content:space-between;font:800 11.5px var(--sans)}
+.baalda-item{
+  background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:7px 9px;
+  display:flex;flex-direction:column;gap:3px;
+}
+.baalda-item.viol{border-color:var(--red-bd);background:var(--red-bg)}
+.baalda-path{font:700 11px var(--mono);color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:6px}
+.baalda-sub{font:500 10px var(--sans);color:var(--muted)}
+
+/* Tab ⑥: peers-bridge Delivery Fuel Bar · 메시지 버블 · Send/Receive 피드 */
+.pb-metrics{
+  display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  padding:8px 12px;background:var(--surface-2);border-bottom:1px solid var(--border);
+}
+.pb-delivery{display:flex;flex-direction:column;gap:4px;min-width:140px}
+.pb-delivery-top{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font:700 10.5px var(--mono);color:var(--soft)}
+.pb-delivery-top strong{font-size:13px;color:var(--emerald-dark)}
+.pb-fuel{height:6px;border-radius:999px;background:var(--border);overflow:hidden}
+.pb-fuel span{display:block;height:100%;border-radius:999px;background:var(--emerald);transition:width .3s}
+.pb-stat-pill{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:7px;
+  background:var(--surface);border:1px solid var(--border);font:700 10.5px var(--mono);color:var(--soft);
+}
+.pb-stat-pill.warn{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber)}
+.pb-stat-pill.ok{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
+.pb-toggles{margin-left:auto;display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.pb-msg-item{
+  border:1px solid var(--border);border-left:3px solid var(--emerald);border-radius:0 9px 9px 0;
+  background:var(--surface);padding:8px 10px;display:flex;flex-direction:column;gap:4px;
+}
+.pb-msg-item.queued{border-left-color:var(--amber);background:#fffdf7}
+.pb-msg-route{font:700 11px var(--mono);display:flex;align-items:center;justify-content:space-between;gap:6px}
+.pb-msg-body{font-size:11.5px;color:var(--text);line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+.pb-msg-foot{display:flex;align-items:center;gap:5px;font:600 10px var(--mono);color:var(--muted)}
+.pb-msg-foot time{margin-left:auto}
+@media(max-width:1100px){
+  .room-shell{grid-template-columns:1fr;height:auto}
+  .baalda-cols{grid-template-columns:1fr}
+}
 </style>
 </head>
 <body>
@@ -740,7 +1004,7 @@ tr:hover td{background:var(--surface-2)}
         <div class="brand-logo">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.2 15.8 7.2M7.3 8.1 10.7 15.9M16.7 8.1 13.3 15.9"/></svg>
         </div>
-        <div><b>peers-team</b><small>V4 CONSOLE</small></div>
+        <div><b>peers-team</b><small>V4.1 CONSOLE</small></div>
       </div>
 
       <div class="pill-select" title="전역 프로젝트 스위처">
@@ -911,13 +1175,25 @@ tr:hover td{background:var(--surface-2)}
     calMode: 'month', // month | week
     calCursorMs: Date.now(),
     taskViewMode: 'kanban', // kanban | matrix | table
-    areaViewMode: 'map', // map | table
-    threadViewMode: 'lanes', // lanes | quadrant | table
+    areaViewMode: 'map', // map | baalda | table
+    threadViewMode: 'room', // room | lanes | quadrant | table
+    activeThreadId: '',
+    roomCategory: 'all', // all | immediate | gate | cross | resolved
+    roomPeerFilter: '',
+    threadDetails: {}, // { [thread_id]: { thread, comments } }
+    taskAudits: {}, // { [task_id]: audit[] }
+    reactions: {}, // { [msgKey]: { agree, review, risk, mine: Set } }
+    adrDrawerOpen: false,
+    baaldaAreaId: '',
     wbsZoom: 'all', // day | week | all (기본 전체 fit)
     wbsCollapsed: new Set(),
     inflightCollapsed: new Set(),
     topoZoom: 1,
     topoPaused: false,
+    topoPairLinks: true,
+    topoBubbles: true,
+    bridgeMessages: [], // 로컬 직접 발송 & 실시간 수집 메시지
+    bridgeUndeliveredOnly: false,
     deviceTableOpen: false,
     // 선택 상태
     selected: null, // { type, id, title, data }
@@ -1061,17 +1337,101 @@ tr:hover td{background:var(--surface-2)}
   }
 
   // =========================================================
+  // Tucano & peers-bridge 공용 피어 색상 · 아바타 · 멘션 헬퍼
+  // =========================================================
+  const PEER_COLORS = [
+    { bg: '#7c3aed', soft: '#f5f3ff', bd: '#ddd6fe' }, // purple
+    { bg: '#0d9488', soft: '#f0fdfa', bd: '#99f6e4' }, // teal
+    { bg: '#0284c7', soft: '#f0f9ff', bd: '#bae6fd' }, // sky
+    { bg: '#d97706', soft: '#fffbeb', bd: '#fde68a' }, // amber
+    { bg: '#e11d48', soft: '#fff1f2', bd: '#fecdd3' }, // rose
+    { bg: '#4f46e5', soft: '#eef2ff', bd: '#c7d2fe' }, // indigo
+    { bg: '#059669', soft: '#ecfdf5', bd: '#a7f3d0' }, // emerald
+    { bg: '#ea580c', soft: '#fff7ed', bd: '#fed7aa' }  // orange
+  ];
+
+  const FIXED_PEER_COLOR = {
+    'a1-coder': PEER_COLORS[0],
+    'mac-coder': PEER_COLORS[1],
+    'mac-verifier': PEER_COLORS[2],
+    'win-coder': PEER_COLORS[3],
+    'teamd-hub': { bg: '#0891b2', soft: '#ecfeff', bd: '#a5f3fc' },
+    'human': { bg: '#222629', soft: '#f1f5f3', bd: '#cbd6cf' },
+    '대표': { bg: '#222629', soft: '#f1f5f3', bd: '#cbd6cf' }
+  };
+
+  function peerColor(peerId) {
+    const key = String(peerId || 'agent').trim();
+    const low = key.toLowerCase();
+    if (FIXED_PEER_COLOR[low]) return FIXED_PEER_COLOR[low];
+    if (low.includes('human') || low.includes('대표') || low === 'pm') return FIXED_PEER_COLOR.human;
+    if (low.includes('verif')) return PEER_COLORS[2];
+    if (low.includes('win')) return PEER_COLORS[3];
+    if (low.includes('a1')) return PEER_COLORS[0];
+    if (low.includes('mac')) return PEER_COLORS[1];
+    let h = 0;
+    for (let i = 0; i < key.length; i++) h = ((h << 5) - h + key.charCodeAt(i)) | 0;
+    return PEER_COLORS[Math.abs(h) % PEER_COLORS.length];
+  }
+
+  function peerInitials(peerId) {
+    const s = String(peerId || 'AG').trim();
+    if (s.toLowerCase() === 'human' || s === '대표') return '대표';
+    const parts = s.split(/[-_\s]+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return s.slice(0, 2).toUpperCase();
+  }
+
+  function allPeerMembers() {
+    const list = [];
+    (state.devices || []).forEach(d => {
+      (d.members || []).forEach(m => {
+        list.push({ ...m, host_id: d.host_id, host_name: d.display_name, host_status: d.status });
+      });
+    });
+    return list;
+  }
+
+  function agentAvatarHtml(peerId, size = 28, showDot = false, isOnline = true) {
+    const col = peerColor(peerId);
+    const ini = peerInitials(peerId);
+    const fs = Math.max(9, Math.round(size * 0.36));
+    const dot = showDot ? `<span class="av-dot ${isOnline ? '' : 'off'}"></span>` : '';
+    return `<span class="agent-av" title="${esc(peerId)}" style="width:${size}px;height:${size}px;background:${col.bg};font-size:${fs}px">${esc(ini)}${dot}</span>`;
+  }
+
+  function highlightMentions(rawText) {
+    const safe = esc(rawText || '');
+    return safe.replace(/@([a-zA-Z0-9가-힣_-]+)/g, (_, tok) => {
+      const low = tok.toLowerCase();
+      const cls = low === 'api' ? 'area-api' : low === 'web' ? 'area-web' : low === 'infra' ? 'area-infra' : low === 'shared' ? 'area-shared' : '';
+      return `<span class="mention-pill ${cls}">@${tok}</span>`;
+    });
+  }
+
+  function fmtClockTime(ms) {
+    if (!ms) return '';
+    const d = new Date(Number(ms));
+    if (Number.isNaN(d.getTime())) return '';
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
+
+  // =========================================================
   // 데이터 로드 & 글로벌 상태 동기화
   // =========================================================
   async function refreshAll() {
     try {
-      const [projRes, ovRes, areaRes, infRes, thrRes, devRes] = await Promise.all([
+      const [projRes, ovRes, areaRes, infRes, thrRes, devRes, taskRes, inboxRes] = await Promise.all([
         api(`/api/projects${qs({ include_archived: state.includeArchived ? '1' : '0' })}`),
         api(`/api/team/overview${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
         api(`/api/areas${qs({ project_id: state.projectId })}`),
         api(`/api/inflight${qs({ project_id: state.projectId })}`),
         api(`/api/threads${qs({ project_id: state.projectId })}`),
-        api('/api/devices')
+        api('/api/devices'),
+        api(`/api/tasks${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
+        api(`/api/inbox${qs({ project_id: state.projectId })}`)
       ]);
 
       state.projects = projRes.projects || [];
@@ -1080,6 +1440,8 @@ tr:hover td{background:var(--surface-2)}
       state.inflight = infRes || null;
       state.threads = thrRes.threads || [];
       state.devices = devRes.devices || [];
+      state.tasks = taskRes.tasks || [];
+      state.inbox = inboxRes.items || [];
 
       updateTopChrome();
       renderSidebarTree();
@@ -1113,12 +1475,48 @@ tr:hover td{background:var(--surface-2)}
     } else if (state.tab === 'inflight') {
       state.inflight = await api(`/api/inflight${qs({ project_id: pid })}`);
     } else if (state.tab === 'threads') {
-      const [tr, ib] = await Promise.all([
+      const [tr, ib, tk] = await Promise.all([
         api(`/api/threads${qs({ project_id: pid })}`),
-        api(`/api/inbox${qs({ project_id: pid })}`)
+        api(`/api/inbox${qs({ project_id: pid })}`),
+        api(`/api/tasks${qs({ project_id: pid, milestone_id: mid })}`)
       ]);
       state.threads = tr.threads || [];
       state.inbox = ib.items || [];
+      state.tasks = tk.tasks || [];
+      const targetId = state.activeThreadId && state.threads.some(x => x.thread_id === state.activeThreadId)
+        ? state.activeThreadId
+        : (state.threads.find(t => t.status === 'needs_human' || t.status === 'open')?.thread_id || state.threads[0]?.thread_id || '');
+      if (targetId) {
+        state.activeThreadId = targetId;
+        await ensureThreadDetail(targetId, true);
+      }
+    } else if (state.tab === 'devices') {
+      const [dv, tk] = await Promise.all([
+        api('/api/devices'),
+        api(`/api/tasks${qs({ project_id: pid })}`)
+      ]);
+      state.devices = dv.devices || [];
+      state.tasks = tk.tasks || [];
+    }
+  }
+
+  async function ensureThreadDetail(threadId, force = false) {
+    if (!threadId) return null;
+    if (!force && state.threadDetails[threadId]) return state.threadDetails[threadId];
+    try {
+      const d = await api(`/api/threads/${encodeURIComponent(threadId)}`);
+      const detail = { thread: d.thread || d, comments: d.comments || [] };
+      state.threadDetails[threadId] = detail;
+      const tid = detail.thread?.task_id;
+      if (tid && (force || !state.taskAudits[tid])) {
+        try {
+          const ar = await api(`/api/tasks/${encodeURIComponent(tid)}/audit`);
+          state.taskAudits[tid] = ar.audit || [];
+        } catch { /* ignore */ }
+      }
+      return detail;
+    } catch {
+      return state.threadDetails[threadId] || null;
     }
   }
 
@@ -2398,6 +2796,129 @@ tr:hover td{background:var(--surface-2)}
   // =========================================================
   // 뷰 ③ 영역·브랜치 (영역 경계·머지순서 SVG맵 + Git 브랜치 레일 SVG 그래프)
   // =========================================================
+  function areaAgents(area) {
+    const members = allPeerMembers();
+    const ids = new Set();
+    members.forEach(m => {
+      if (area.owner_host && m.host_id === area.owner_host) ids.add(m.peer_id);
+    });
+    state.tasks.filter(t => t.area_id === area.area_id && t.assignee_id).forEach(t => ids.add(t.assignee_id));
+    if (!ids.size && area.owner_host) ids.add(`${area.owner_host}-coder`);
+    return [...ids];
+  }
+
+  function renderBaaldaAccessBoardHtml(areas) {
+    if (!areas.length) return '<div class="muted" style="padding:16px">표시할 영역이 없습니다.</div>';
+    const selId = state.baaldaAreaId && areas.some(a => a.area_id === state.baaldaAreaId)
+      ? state.baaldaAreaId
+      : (state.selected?.type === 'area' && areas.some(a => a.area_id === state.selected.id) ? state.selected.id : areas[0].area_id);
+    state.baaldaAreaId = selId;
+    const cur = areas.find(a => a.area_id === selId) || areas[0];
+    const agents = areaAgents(cur);
+    const curOrder = Number(cur.merge_order || 99);
+    const editGlobs = parseList(cur.scope_globs);
+    const editItems = editGlobs.length ? editGlobs : [`src/${cur.name}/**`];
+
+    const viewAreas = areas.filter(a => {
+      if (a.area_id === cur.area_id) return false;
+      const ord = Number(a.merge_order || 99);
+      const low = String(a.name || '').toLowerCase();
+      return ord < curOrder || low === 'shared' || low === 'docs' || low === 'common';
+    });
+    const viewIds = new Set(viewAreas.map(a => a.area_id));
+
+    const denyAreas = areas.filter(a => a.area_id !== cur.area_id && !viewIds.has(a.area_id));
+
+    // 활성 경계 침범 스레드 탐지
+    const violatedTargets = new Set();
+    state.threads.filter(t => (t.status === 'open' || t.status === 'needs_human') && (String(t.title || '').includes('violation') || t.kind === 'blocker')).forEach(t => {
+      const rel = parseList(t.related_areas);
+      const fromKey = t.area_id || t.area_name;
+      if (fromKey === cur.area_id || fromKey === cur.name) {
+        rel.forEach(r => violatedTargets.add(r));
+      } else if (rel.includes(cur.area_id) || rel.includes(cur.name)) {
+        if (fromKey) violatedTargets.add(fromKey);
+      }
+    });
+    const anyViolation = denyAreas.some(a => violatedTargets.has(a.area_id) || violatedTargets.has(a.name) || (a.drift_count || 0) > 0);
+
+    const globIcon = g => (String(g).includes('**') || String(g).endsWith('/')) ? '📁' : '📄';
+
+    return `
+      <section class="baalda-panel">
+        <div class="baalda-head">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <span style="font:800 12.5px var(--sans)">Baalda 접근 권한 보드</span>
+            <div class="baalda-tabs" id="baaldaAreaPills">
+              ${areas.map(a => `
+                <button type="button" class="baalda-area-pill ${a.area_id === cur.area_id ? 'active' : ''}" data-baalda-area="${esc(a.area_id)}">
+                  <span>${esc(a.name)}</span>
+                  <span style="opacity:.7">#${a.merge_order || '-'}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <div class="av-stack">
+              ${agents.slice(0, 4).map(pid => agentAvatarHtml(pid, 24, false)).join('')}
+              <span class="av-stack-cnt">${esc(cur.name)} · ${agents.length} members</span>
+            </div>
+          </div>
+        </div>
+        <div class="baalda-cols">
+          <div class="baalda-col edit">
+            <div class="baalda-col-head">
+              <span>✏️ 쓰기 허용 (Can edit)</span>
+              <span class="badge ok">${editItems.length}</span>
+            </div>
+            ${editItems.map(g => `
+              <div class="baalda-item">
+                <div class="baalda-path"><span>${globIcon(g)} ${esc(g)}</span><span class="badge ok">RW</span></div>
+                <div class="baalda-sub">소유 브랜치: <code>${esc(cur.branch || `area/${cur.name}`)}</code> · ${esc(agents.join(', ') || cur.owner_host || '-')}</div>
+              </div>
+            `).join('')}
+          </div>
+
+          <div class="baalda-col view">
+            <div class="baalda-col-head">
+              <span>👁️ 읽기 참조 (Can view)</span>
+              <span class="badge warn">${viewAreas.length}</span>
+            </div>
+            ${viewAreas.length ? viewAreas.map(a => {
+              const gs = parseList(a.scope_globs);
+              return `
+                <div class="baalda-item">
+                  <div class="baalda-path"><span>📁 ${esc(a.name)} (${esc(gs[0] || `src/${a.name}/**`)})</span><span class="badge warn">RO</span></div>
+                  <div class="baalda-sub">상위 의존 영역 · 머지 #${a.merge_order || '-'} · 소유 ${esc(a.owner_host || '-')}</div>
+                </div>
+              `;
+            }).join('') : '<div class="muted" style="font-size:11px;padding:6px">상위 참조 영역 없음 (최상위 기반 영역)</div>'}
+          </div>
+
+          <div class="baalda-col deny ${anyViolation ? 'has-viol' : ''}">
+            <div class="baalda-col-head">
+              <span>🚫 접근 금지 (No access)</span>
+              <span class="badge ${anyViolation ? 'danger' : ''}">${denyAreas.length}</span>
+            </div>
+            ${denyAreas.length ? denyAreas.map(a => {
+              const gs = parseList(a.scope_globs);
+              const isViol = violatedTargets.has(a.area_id) || violatedTargets.has(a.name);
+              return `
+                <div class="baalda-item ${isViol ? 'viol' : ''}">
+                  <div class="baalda-path">
+                    <span>🔒 ${esc(a.name)} (${esc(gs[0] || `src/${a.name}/**`)})</span>
+                    ${isViol ? '<span class="badge danger">⚠ area_violation</span>' : '<span class="badge">DENY</span>'}
+                  </div>
+                  <div class="baalda-sub">${isViol ? '경계 침범 감지됨 — 대표 승인 또는 PR 분리 필요' : `보호 영역 · 수정 시 area_violation 경고 발생`}</div>
+                </div>
+              `;
+            }).join('') : '<div class="muted" style="font-size:11px;padding:6px">차단된 보호 영역 없음</div>'}
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
   function renderAreasView(el) {
     const areas = [...state.areas]
       .filter(a => matchSearch(a.name, a.area_id, a.branch, a.owner_host))
@@ -2406,14 +2927,37 @@ tr:hover td{background:var(--surface-2)}
     const proj = state.projects.find(p => p.project_id === pid);
     const defBranch = proj ? proj.default_branch : 'main';
 
+    const modeSwitchHtml = `
+      <div class="seg-pill" id="areaModeSwitch">
+        <button type="button" data-amode="map" class="${state.areaViewMode === 'map' ? 'active' : ''}">영역·브랜치 맵 (기본)</button>
+        <button type="button" data-amode="baalda" class="${state.areaViewMode === 'baalda' ? 'active' : ''}">Baalda 권한 보드</button>
+        <button type="button" data-amode="table" class="${state.areaViewMode === 'table' ? 'active' : ''}">표 보기</button>
+      </div>
+    `;
+
+    if (state.areaViewMode === 'baalda') {
+      el.innerHTML = `
+        <div class="toolbar">
+          <div class="toolbar-left">
+            ${modeSwitchHtml}
+            <h2 class="sec-title">영역 접근 경계 보드 (${areas.length})</h2>
+          </div>
+          <div class="toolbar-right">
+            <button class="btn sm" id="btnSyncGh">🔄 GitHub 동기화</button>
+            <button class="btn sm primary" id="btnAddArea">+ 영역 제안</button>
+          </div>
+        </div>
+        ${renderBaaldaAccessBoardHtml(areas)}
+      `;
+      bindAreasEvents(el);
+      return;
+    }
+
     if (state.areaViewMode === 'table') {
       el.innerHTML = `
         <div class="toolbar">
           <div class="toolbar-left">
-            <div class="seg-pill" id="areaModeSwitch">
-              <button type="button" data-amode="map">시각 맵 (기본)</button>
-              <button type="button" data-amode="table" class="active">표 보기</button>
-            </div>
+            ${modeSwitchHtml}
             <h2 class="sec-title">영역 · 브랜치 (${areas.length})</h2>
           </div>
           <div class="toolbar-right">
@@ -2450,10 +2994,10 @@ tr:hover td{background:var(--surface-2)}
       return;
     }
 
-    // 1. 상단 SVG: 영역 경계 & 머지 순서 맵
-    const cardW = 166, cardH = 112, gapX = 46, padX = 24, topY = 44;
+    // 1. 상단 SVG: 영역 경계 & 머지 순서 맵 (Tucano 에이전트 아바타 필 포함)
+    const cardW = 176, cardH = 122, gapX = 44, padX = 24, topY = 44;
     const mapW = Math.max(760, padX * 2 + areas.length * cardW + Math.max(0, areas.length - 1) * gapX);
-    const mapH = 205;
+    const mapH = 215;
     const areaCoords = new Map();
     areas.forEach((a, i) => {
       const x = padX + i * (cardW + gapX);
@@ -2497,14 +3041,26 @@ tr:hover td{background:var(--surface-2)}
       const areaTasks = state.tasks.filter(t => t.area_id === a.area_id);
       const activeCnt = areaTasks.filter(t => t.status !== 'done' && t.status !== 'cancelled').length;
       const approved = Boolean(a.approved_by);
-      const isSel = state.selected?.type === 'area' && state.selected?.id === a.area_id;
+      const isSel = (state.selected?.type === 'area' && state.selected?.id === a.area_id) || state.baaldaAreaId === a.area_id;
       const hasDrift = (a.drift_count || 0) > 0;
       const strokeCol = isSel ? '#222629' : hasDrift ? '#dc2626' : approved ? '#10b981' : '#d97706';
+      const agents = areaAgents(a).slice(0, 3);
+      const agentPillsSvg = agents.map((pid, idx) => {
+        const pCol = peerColor(pid);
+        const px = c.x + 10 + idx * 52;
+        const py = c.y + 92;
+        return `
+          <rect x="${px}" y="${py}" width="48" height="19" rx="6" fill="${pCol.soft}" stroke="${pCol.bd}"/>
+          <rect x="${px + 3}" y="${py + 3}" width="13" height="13" rx="3.5" fill="${pCol.bg}"/>
+          <text x="${px + 9.5}" y="${py + 12.5}" text-anchor="middle" font-size="7" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(pid))}</text>
+          <text x="${px + 19}" y="${py + 12.5}" font-size="7.5" font-weight="700" font-family="monospace" fill="#1c2124">${esc(pid.slice(0, 5))}</text>
+        `;
+      }).join('');
 
       return `
         <g class="svg-node-card" data-area-card="${esc(a.area_id)}">
           <rect x="${c.x}" y="${c.y}" width="${cardW}" height="${cardH}" rx="11" fill="#ffffff" stroke="${strokeCol}" stroke-width="${isSel ? 2.2 : 1.5}"/>
-          <rect x="${c.x + 10}" y="${c.y + 10}" width="78" height="18" rx="9" fill="#f1f5f3" stroke="#dde5e0"/>
+          <rect x="${c.x + 10}" y="${c.y + 10}" width="84" height="18" rx="9" fill="#f1f5f3" stroke="#dde5e0"/>
           <text x="${c.x + 17}" y="${c.y + 22}" font-size="9.5" font-weight="700" font-family="monospace" fill="#1c2124">${esc(a.branch || `area/${a.name}`)}</text>
           <rect x="${c.x + cardW - 60}" y="${c.y + 10}" width="50" height="18" rx="9" fill="${approved ? '#ecfdf5' : '#fffbeb'}" stroke="${approved ? '#a7f3d0' : '#fde68a'}"/>
           <text x="${c.x + cardW - 35}" y="${c.y + 22}" text-anchor="middle" font-size="9" font-weight="700" fill="${approved ? '#059669' : '#d97706'}">${approved ? '승인됨' : '승인대기'}</text>
@@ -2514,12 +3070,10 @@ tr:hover td{background:var(--surface-2)}
           <text x="${c.x + cardW - 10}" y="${c.y + 80}" text-anchor="end" font-size="9.5" font-weight="700" fill="${hasDrift ? '#dc2626' : '#059669'}">${hasDrift ? `드리프트 ${a.drift_count}` : `머지 #${a.merge_order || '-'}`}</text>
           ${!approved ? `
             <g data-approve-area="${esc(a.area_id)}" style="cursor:pointer">
-              <rect x="${c.x + 10}" y="${c.y + 88}" width="${cardW - 20}" height="18" rx="6" fill="#10b981"/>
-              <text x="${c.cx}" y="${c.y + 100}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">1클릭 영역 승인</text>
+              <rect x="${c.x + 10}" y="${c.y + 92}" width="${cardW - 20}" height="20" rx="6" fill="#10b981"/>
+              <text x="${c.cx}" y="${c.y + 105}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">1클릭 영역 승인</text>
             </g>
-          ` : `
-            <text x="${c.x + 10}" y="${c.y + 101}" font-size="9.5" font-family="monospace" fill="#738087">장치: ${esc(a.owner_host || '-')}</text>
-          `}
+          ` : agentPillsSvg}
         </g>
       `;
     }).join('');
@@ -2597,10 +3151,7 @@ tr:hover td{background:var(--surface-2)}
     el.innerHTML = `
       <div class="toolbar">
         <div class="toolbar-left">
-          <div class="seg-pill" id="areaModeSwitch">
-            <button type="button" data-amode="map" class="active">시각 맵 (기본)</button>
-            <button type="button" data-amode="table">표 보기</button>
-          </div>
+          ${modeSwitchHtml}
           <h2 class="sec-title">영역 경계 · 머지 순서 &amp; Git 브랜치 그래프</h2>
         </div>
         <div class="toolbar-right">
@@ -2612,7 +3163,7 @@ tr:hover td{background:var(--surface-2)}
       <div class="area-map-box">
         <div class="box-head">
           <span>상단 맵 · 영역 경계 및 머지 순서 (${areas.length}개 영역)</span>
-          <span class="muted" style="font:500 10.5px var(--mono)">클릭: 인스펙터 · 빨간 점선: 경계 침범 경고</span>
+          <span class="muted" style="font:500 10.5px var(--mono)">클릭: Baalda 권한 &amp; 인스펙터 · 빨간 점선: 경계 침범 경고</span>
         </div>
         <div class="area-map-scroll">
           <svg width="${mapW}" height="${mapH}" viewBox="0 0 ${mapW} ${mapH}" style="display:block">
@@ -2626,6 +3177,8 @@ tr:hover td{background:var(--surface-2)}
           </svg>
         </div>
       </div>
+
+      ${renderBaaldaAccessBoardHtml(areas)}
 
       <div class="git-graph-box">
         <div class="box-head">
@@ -2651,6 +3204,12 @@ tr:hover td{background:var(--surface-2)}
       state.areaViewMode = b.dataset.amode;
       renderAreasView(el);
     }));
+    el.querySelectorAll('[data-baalda-area]').forEach(b => b.addEventListener('click', () => {
+      state.baaldaAreaId = b.dataset.baaldaArea;
+      const a = state.areas.find(x => x.area_id === state.baaldaAreaId);
+      if (a) openAreaInspector(a);
+      renderAreasView(el);
+    }));
     el.querySelector('#btnSyncGh')?.addEventListener('click', () => syncGithub());
     el.querySelector('#btnAddArea')?.addEventListener('click', openAddAreaModal);
     el.querySelectorAll('[data-approve-area]').forEach(b => b.addEventListener('click', async e => {
@@ -2664,7 +3223,7 @@ tr:hover td{background:var(--surface-2)}
     el.querySelectorAll('[data-area-card]').forEach(c => c.addEventListener('click', e => {
       if (e.target.closest('[data-approve-area], button')) return;
       const a = state.areas.find(x => x.area_id === c.dataset.areaCard);
-      if (a) { openAreaInspector(a); renderAreasView(el); }
+      if (a) { state.baaldaAreaId = a.area_id; openAreaInspector(a); renderAreasView(el); }
     }));
     el.querySelectorAll('[data-task-jump]').forEach(n => n.addEventListener('click', () => {
       const t = state.tasks.find(x => x.task_id === n.dataset.taskJump);
@@ -2893,11 +3452,366 @@ tr:hover td{background:var(--surface-2)}
     return items;
   }
 
+  function getReactions(msgKey, seedIdx = 0) {
+    if (!state.reactions[msgKey]) {
+      state.reactions[msgKey] = {
+        agree: (seedIdx % 2) + 1,
+        review: seedIdx % 2 === 0 ? 1 : 0,
+        risk: 0,
+        mine: new Set()
+      };
+    }
+    return state.reactions[msgKey];
+  }
+
+  function buildWorkReceiptSteps(author, thread, linkedTask, audits) {
+    const low = String(author || '').toLowerCase();
+    if (low === 'human' || low === '대표' || low === 'pm') return null;
+    const areaName = thread?.area_name || thread?.area_id || 'shared';
+    const steps = [];
+    if (Array.isArray(audits) && audits.length) {
+      audits.slice(0, 4).forEach(a => {
+        steps.push({ label: `${a.event || 'step'} · ${a.actor || author}`, ms: a.at });
+      });
+    } else {
+      const modelHint = low.includes('verif') ? 'Claude Sonnet' : low.includes('win') ? 'Gemini Pro' : 'Claude / Gemini';
+      steps.push({ label: `Thought · ${modelHint}` });
+      steps.push({ label: `Read /src/${areaName}/** (scope check)` });
+      if (linkedTask?.pr_number) {
+        steps.push({ label: `Checked PR #${linkedTask.pr_number} · ${linkedTask.merge_danger_door || 'two-way'}` });
+      } else {
+        steps.push({ label: `Ran area boundary & contract verification` });
+      }
+      steps.push({ label: thread?.status === 'needs_human' ? 'Asked for human approval' : `Posted to #${areaName}` });
+    }
+    const secs = 8 + (steps.length * 4) + (String(author || '').length % 7);
+    return { count: steps.length, secs, steps };
+  }
+
+  function findInlineApprovalGate(thread, linkedTask, linkedArea) {
+    if (!thread) return null;
+    // 1) 연결된 미승인 영역
+    if (linkedArea && !linkedArea.approved_by) {
+      return {
+        kind: 'area_approval',
+        targetId: linkedArea.area_id,
+        headline: `${linkedArea.owner_host || '에이전트'}가 ${linkedArea.name} 영역 경계 승인을 기다리고 있습니다`,
+        code: `area: ${linkedArea.name} (${linkedArea.branch || '-'})\nscope_globs: ${parseList(linkedArea.scope_globs).join(', ') || '*'}`,
+        approveLabel: '승인 · 영역 활성화'
+      };
+    }
+    // 2) 연결된 차단/머지 대기 과제 또는 inbox 항목
+    const relInbox = (state.inbox || []).find(ib =>
+      (thread.task_id && ib.ref_id === thread.task_id) ||
+      (thread.area_id && ib.area_id === thread.area_id && ib.kind !== 'thread')
+    );
+    if (relInbox && (relInbox.kind === 'merge_pr' || relInbox.kind === 'blocked_task')) {
+      const prTxt = linkedTask?.pr_number ? `PR #${linkedTask.pr_number}` : relInbox.ref_id;
+      const danger = linkedTask?.merge_danger_door || (relInbox.severity === 'critical' ? 'one-way' : 'two-way');
+      return {
+        kind: relInbox.kind,
+        targetId: relInbox.ref_id,
+        headline: `${linkedTask?.assignee_id || 'mac-verifier'}가 ${prTxt} (${danger}) 진행 승인을 요청했습니다`,
+        code: `task: ${relInbox.ref_id} · merge_danger: ${danger}\nblast_radius: ${(relInbox.meta?.affected_areas || [thread.area_name || 'core']).join(', ')}`,
+        approveLabel: relInbox.kind === 'merge_pr' ? '승인 · 병합 진행' : '승인 · 차단 해제'
+      };
+    }
+    // 3) one-way / needs_human / blocker 미해결 스레드
+    if (thread.status !== 'resolved' && thread.status !== 'deferred' &&
+        (thread.status === 'needs_human' || thread.severity === 'critical' || thread.kind === 'blocker')) {
+      const areas = [...new Set([thread.area_name || thread.area_id, ...parseList(thread.related_areas)].filter(Boolean))];
+      return {
+        kind: 'thread_resolve',
+        targetId: thread.thread_id,
+        headline: `${thread.created_by || '에이전트'}가 [${thread.title}] 안건에 대한 대표 결단(ADR)을 기다리고 있습니다`,
+        code: `thread: ${thread.thread_id} · severity: ${thread.severity || 'critical'}\nimpact_areas: ${areas.join(' ↔ ') || 'shared'} · kind: ${thread.kind || 'decision'}`,
+        approveLabel: '승인 · ADR 확정'
+      };
+    }
+    return null;
+  }
+
+  function renderThreadsRoomHtml(items) {
+    const threads = state.threads.filter(t => matchSearch(t.thread_id, t.title, t.area_name, t.task_id));
+    const catCounts = {
+      immediate: items.filter(i => i.lane === 'immediate').length,
+      gate: items.filter(i => i.lane === 'gate').length,
+      cross: items.filter(i => i.lane === 'cross').length,
+      resolved: items.filter(i => i.lane === 'resolved').length
+    };
+
+    const laneOfThread = t => {
+      if (t.status === 'resolved' || t.status === 'deferred') return 'resolved';
+      if (t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker') return 'immediate';
+      return 'cross';
+    };
+
+    const filteredThreads = state.roomCategory === 'all'
+      ? threads
+      : state.roomCategory === 'gate'
+        ? threads.filter(t => (state.inbox || []).some(ib => ib.ref_id === t.thread_id || (t.task_id && ib.ref_id === t.task_id) || (t.area_id && ib.area_id === t.area_id)))
+        : threads.filter(t => laneOfThread(t) === state.roomCategory);
+
+    let activeThr = threads.find(t => t.thread_id === state.activeThreadId) || filteredThreads[0] || threads[0] || null;
+    if (activeThr && state.activeThreadId !== activeThr.thread_id) {
+      state.activeThreadId = activeThr.thread_id;
+    }
+
+    const detail = activeThr ? state.threadDetails[activeThr.thread_id] : null;
+    const thrObj = detail?.thread || activeThr;
+    const comments = detail?.comments || [];
+    const linkedTask = thrObj?.task_id ? state.tasks.find(x => x.task_id === thrObj.task_id) : null;
+    const linkedArea = thrObj?.area_id ? state.areas.find(x => x.area_id === thrObj.area_id || x.name === thrObj.area_name) : null;
+    const audits = thrObj?.task_id ? (state.taskAudits[thrObj.task_id] || []) : [];
+
+    const peers = allPeerMembers();
+    const displayPeers = peers.length ? peers : [
+      { peer_id: 'a1-coder', role: 'coder', host_name: 'A1', host_status: 'active' },
+      { peer_id: 'mac-coder', role: 'coder', host_name: 'Mac', host_status: 'active' },
+      { peer_id: 'mac-verifier', role: 'verifier', host_name: 'Mac', host_status: 'active' },
+      { peer_id: 'win-coder', role: 'coder', host_name: 'Win', host_status: 'active' }
+    ];
+
+    const impactAreas = thrObj
+      ? [...new Set([thrObj.area_name || thrObj.area_id, ...parseList(thrObj.related_areas)].filter(Boolean))]
+      : [];
+    const statusPill = !thrObj ? ''
+      : (thrObj.status === 'resolved' || thrObj.status === 'deferred') ? `<span class="badge ok">🟢 ADR 확정</span>`
+      : (thrObj.severity === 'critical' || thrObj.status === 'needs_human') ? `<span class="badge danger">🔴 즉시 결단</span>`
+      : `<span class="badge indigo">🔵 협의 중</span>`;
+
+    // 스트림 메시지 목록 (원글 + 코멘트)
+    const streamMsgs = [];
+    if (thrObj) {
+      streamMsgs.push({
+        key: `${thrObj.thread_id}:root`,
+        author: thrObj.created_by || linkedTask?.assignee_id || 'a1-coder',
+        role: `${thrObj.area_name || thrObj.area_id || 'core'} · 발제`,
+        at: thrObj.created_at,
+        body: thrObj.description || thrObj.body || `[${thrObj.title}] 안건 논의를 시작합니다. ${impactAreas.map(a => `@${a}`).join(' ')} 확인 부탁드립니다.`,
+        isRoot: true
+      });
+      comments.forEach((c, idx) => {
+        const isHuman = String(c.author || '').toLowerCase() === 'human' || c.author === '대표';
+        const peerInfo = displayPeers.find(p => p.peer_id === c.author);
+        streamMsgs.push({
+          key: `${thrObj.thread_id}:c:${c.comment_id || idx}`,
+          author: isHuman ? '대표 (PM)' : (c.author || 'agent'),
+          rawAuthor: c.author || 'agent',
+          role: isHuman ? 'PM · 의사결정' : `${peerInfo?.host_name || 'agent'} · ${peerInfo?.role || thrObj.area_name || 'coder'}`,
+          at: c.created_at,
+          body: c.body || '',
+          isHuman
+        });
+      });
+    }
+
+    const visibleMsgs = state.roomPeerFilter
+      ? streamMsgs.filter(m => String(m.rawAuthor || m.author).toLowerCase().includes(state.roomPeerFilter.toLowerCase()) || String(m.body).toLowerCase().includes(`@${state.roomPeerFilter.toLowerCase()}`))
+      : streamMsgs;
+
+    const approvalGate = findInlineApprovalGate(thrObj, linkedTask, linkedArea);
+    const mentionAreas = [...new Set([...state.areas.map(a => a.name).filter(Boolean), 'api', 'web', 'shared', 'docs', 'infra'])].slice(0, 7);
+
+    return `
+      <div class="room-shell">
+        <aside class="room-rail">
+          <div class="room-rail-scroll">
+            <div class="room-rail-sec">
+              <div class="room-rail-hdr"><span>CHANNELS</span><span class="mono">${threads.length}</span></div>
+              <button type="button" class="ch-btn ${state.roomCategory === 'all' ? 'active' : ''}" data-room-cat="all">
+                <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">전체-회의실</span></span>
+                <span class="ch-cnt">${threads.length}</span>
+              </button>
+              <button type="button" class="ch-btn ${state.roomCategory === 'immediate' ? 'active' : ''}" data-room-cat="immediate">
+                <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">긴급-결단</span></span>
+                <span class="ch-cnt ${catCounts.immediate ? 'crit' : ''}">${catCounts.immediate}</span>
+              </button>
+              <button type="button" class="ch-btn ${state.roomCategory === 'gate' ? 'active' : ''}" data-room-cat="gate">
+                <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">승인-관문</span></span>
+                <span class="ch-cnt ${catCounts.gate ? 'warn' : ''}">${catCounts.gate}</span>
+              </button>
+              <button type="button" class="ch-btn ${state.roomCategory === 'cross' ? 'active' : ''}" data-room-cat="cross">
+                <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">영역-협의</span></span>
+                <span class="ch-cnt">${catCounts.cross}</span>
+              </button>
+              <button type="button" class="ch-btn ${state.roomCategory === 'resolved' ? 'active' : ''}" data-room-cat="resolved">
+                <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">확정-ADR</span></span>
+                <span class="ch-cnt ${catCounts.resolved ? 'ok' : ''}">${catCounts.resolved}</span>
+              </button>
+            </div>
+
+            <div class="room-rail-sec">
+              <div class="room-rail-hdr"><span>안건 서브룸 (${filteredThreads.length})</span></div>
+              ${filteredThreads.map(t => {
+                const isAct = activeThr && activeThr.thread_id === t.thread_id;
+                const isCrit = t.severity === 'critical' || t.status === 'needs_human';
+                const isRes = t.status === 'resolved' || t.status === 'deferred';
+                return `
+                  <button type="button" class="ch-btn ${isAct ? 'active' : ''}" data-room-thread="${esc(t.thread_id)}">
+                    <span class="ch-left">
+                      <span class="dot ${isRes ? 'ok' : isCrit ? 'danger' : 'warn'}" style="width:6px;height:6px"></span>
+                      <span class="ch-title">${esc(t.area_name || t.area_id || 'core')} · ${esc(t.title)}</span>
+                    </span>
+                    <span class="ch-cnt">${t.comment_count || 0}</span>
+                  </button>
+                `;
+              }).join('') || '<div class="muted" style="font-size:11px;padding:4px 8px">표시할 채널 없음</div>'}
+              <button type="button" class="btn xs primary" id="btnRailNewChannel" style="margin-top:4px;width:100%">+ 새 안건 채널</button>
+            </div>
+
+            <div class="room-rail-sec">
+              <div class="room-rail-hdr"><span>AGENT PEERS (DM)</span><span>${displayPeers.length}</span></div>
+              ${displayPeers.map(p => {
+                const isAct = state.roomPeerFilter === p.peer_id;
+                const online = p.host_status !== 'offline';
+                return `
+                  <button type="button" class="peer-dm-btn ${isAct ? 'active' : ''}" data-room-peer="${esc(p.peer_id)}">
+                    ${agentAvatarHtml(p.peer_id, 26, true, online)}
+                    <div class="peer-dm-meta">
+                      <div class="peer-dm-name"><span>${esc(p.peer_id)}</span><span class="mono muted" style="font-size:9.5px">${esc(p.host_name || '')}</span></div>
+                      <div class="peer-dm-sub">${esc(p.role || 'coder')} · ${online ? 'online' : 'offline'}</div>
+                    </div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        </aside>
+
+        <section class="room-main">
+          ${thrObj ? `
+            <header class="room-head">
+              <div class="room-head-top">
+                <div class="room-title-grp">
+                  <h3 class="room-title"># ${esc(thrObj.area_name || thrObj.area_id || 'core')} · ${esc(thrObj.title)}</h3>
+                  ${statusPill}
+                  ${impactAreas.length ? `<span class="badge cyan">${esc(impactAreas.join(' ↔ '))}</span>` : ''}
+                  ${state.roomPeerFilter ? `<button type="button" class="badge warn" id="btnClearPeerFilter" style="cursor:pointer">필터: ${esc(state.roomPeerFilter)} ✕</button>` : ''}
+                </div>
+                <div class="room-head-right">
+                  <div class="av-stack" title="참여 에이전트">
+                    ${displayPeers.slice(0, 4).map(p => agentAvatarHtml(p.peer_id, 24, false)).join('')}
+                    <span class="av-stack-cnt">${displayPeers.length} agents +</span>
+                  </div>
+                  <button type="button" class="btn xs emerald" id="btnToggleAdrDrawer">ADR 요약 · 확정</button>
+                </div>
+              </div>
+              <div class="adr-banner ${thrObj.resolution ? '' : 'draft'}">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">
+                  <span class="adr-pill">대표(PM) + AI 에이전트 공동 합의 문서</span>
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                    ${thrObj.resolution ? `<b>확정 ADR:</b> ${esc(thrObj.resolution)}` : `초안 논의 중 · 합의 완료 시 [ADR 요약 · 확정]으로 전 영역에 전파됩니다.`}
+                  </span>
+                </div>
+                <span class="mono muted" style="font-size:10px;flex-shrink:0">${esc(thrObj.thread_id)}</span>
+              </div>
+            </header>
+
+            <div class="room-stream" id="roomStream">
+              ${visibleMsgs.map((m, idx) => {
+                const receipt = buildWorkReceiptSteps(m.rawAuthor || m.author, thrObj, linkedTask, m.isRoot ? audits : []);
+                const rx = getReactions(m.key, idx);
+                return `
+                  <article class="msg-row ${m.isHuman ? 'human' : ''}">
+                    ${agentAvatarHtml(m.isHuman ? 'human' : (m.rawAuthor || m.author), 32, !m.isHuman, true)}
+                    <div class="msg-body-col">
+                      <div class="msg-meta">
+                        <span class="msg-author">${esc(m.author)}</span>
+                        <span class="msg-role">${esc(m.role)}</span>
+                        <span class="msg-time">${esc(fmtClockTime(m.at) || fmtTimeAgo(m.at))}</span>
+                      </div>
+                      ${receipt ? `
+                        <details class="tucano-receipt">
+                          <summary><span class="rc-chev">▸</span> ⌄ ${receipt.count} steps · ${receipt.secs}s</summary>
+                          <div class="tucano-steps">
+                            ${receipt.steps.map(st => `<div class="tucano-step"><span class="tucano-step-ok">✓</span><span>${esc(st.label)}</span></div>`).join('')}
+                          </div>
+                        </details>
+                      ` : ''}
+                      <div class="msg-bubble">${highlightMentions(m.body)}</div>
+                      <div class="msg-reacts">
+                        <button type="button" class="react-chip ${rx.mine.has('agree') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="agree">👍 동의 ${rx.agree}</button>
+                        <button type="button" class="react-chip ${rx.mine.has('review') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="review">👀 검토중 ${rx.review}</button>
+                        <button type="button" class="react-chip ${rx.mine.has('risk') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="risk">🚨 위험 ${rx.risk}</button>
+                      </div>
+                    </div>
+                  </article>
+                `;
+              }).join('') || '<div class="muted" style="padding:20px;text-align:center">선택한 필터에 해당하는 메시지가 없습니다.</div>'}
+
+              ${approvalGate ? `
+                <div class="wait-card" id="inlineWaitCard">
+                  <div class="wait-card-head">
+                    <span class="wait-card-badge">
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                      Waiting for you
+                    </span>
+                    <span class="mono muted" style="font-size:10px">${esc(approvalGate.kind)} · ${esc(approvalGate.targetId)}</span>
+                  </div>
+                  <div class="wait-card-msg">${esc(approvalGate.headline)}</div>
+                  <div class="wait-card-code">${esc(approvalGate.code)}</div>
+                  <div class="wait-card-acts">
+                    <button type="button" class="btn sm emerald" id="btnInlineApprove" data-gate-kind="${esc(approvalGate.kind)}" data-gate-target="${esc(approvalGate.targetId)}">${esc(approvalGate.approveLabel)}</button>
+                    <button type="button" class="btn sm danger" id="btnInlineRejectToggle">반려 · 사유 입력</button>
+                  </div>
+                  <div class="wait-reject-box" id="inlineRejectBox" hidden>
+                    <input type="text" id="inlineRejectInput" placeholder="반려 사유 또는 수정 요청을 입력하세요...">
+                    <button type="button" class="btn sm danger" id="btnInlineRejectSubmit" data-gate-kind="${esc(approvalGate.kind)}" data-gate-target="${esc(approvalGate.targetId)}">반려 전송</button>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+
+            <div class="room-composer-wrap">
+              <div class="room-composer">
+                <div class="composer-mentions">
+                  ${mentionAreas.map(a => `<button type="button" class="mention-chip-btn" data-insert-mention="@${esc(a)}">@${esc(a)}</button>`).join('')}
+                </div>
+                <div class="composer-row">
+                  <textarea id="roomMsgInput" rows="1" placeholder="Message #${esc(thrObj.area_name || thrObj.area_id || 'channel')}..."></textarea>
+                  <button type="button" class="btn sm primary" id="btnRoomSend">전송</button>
+                </div>
+                <div class="composer-foot">
+                  <span class="composer-hint">@ 멘션으로 에이전트·영역 호출 · Enter 전송</span>
+                  <button type="button" class="btn xs emerald" id="btnRoomAdrQuick">ADR 확정</button>
+                </div>
+                ${state.adrDrawerOpen ? `
+                  <div class="adr-inline-panel" id="adrInlinePanel">
+                    <div style="display:flex;justify-content:space-between;align-items:center;font:700 11px var(--sans);color:var(--emerald-dark)">
+                      <span>ADR 결론 확정 및 전 영역 전파</span>
+                      <button type="button" class="btn xs ghost" id="btnCloseAdrInline">✕</button>
+                    </div>
+                    <textarea id="roomAdrInput" rows="2" placeholder="합의된 아키텍처/실행 결론을 입력하세요...">${esc(thrObj.resolution || '')}</textarea>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                      <label style="font-size:11px;display:flex;align-items:center;gap:5px"><input type="checkbox" id="roomAdrFollowup"> 후속 과제 자동 생성</label>
+                      <button type="button" class="btn xs emerald" id="btnRoomAdrSubmit">ADR 확정 · 전파</button>
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+            </div>
+          ` : `
+            <div style="display:grid;place-items:center;height:100%;padding:24px;text-align:center">
+              <div>
+                <div style="font-weight:800;font-size:14px;margin-bottom:6px">열린 논의 채널이 없습니다</div>
+                <div class="muted" style="font-size:12px;margin-bottom:12px">새 안건 채널을 열어 에이전트들과 실시간으로 협업하세요.</div>
+                <button type="button" class="btn sm primary" id="btnEmptyNewChannel">+ 새 안건 채널 열기</button>
+              </div>
+            </div>
+          `}
+        </section>
+      </div>
+    `;
+  }
+
   function renderThreadsView(el) {
     const items = buildDecisionItems();
 
     let bodyHtml = '';
-    if (state.threadViewMode === 'table') {
+    if (state.threadViewMode === 'room') {
+      bodyHtml = renderThreadsRoomHtml(items);
+    } else if (state.threadViewMode === 'table') {
       bodyHtml = `
         <div class="tbl-wrap">
           <table>
@@ -2934,7 +3848,7 @@ tr:hover td{background:var(--surface-2)}
         const cy = padT + (1 - uy) * plotH;
         const r = Math.min(34, 16 + it.areas.length * 4 + (it.severity === 'critical' ? 5 : 0));
         const col = it.lane === 'immediate' ? '#dc2626' : it.lane === 'gate' ? '#d97706' : it.lane === 'resolved' ? '#10b981' : '#4f46e5';
-        const isSel = state.selected?.id === it.refId;
+        const isSel = state.selected?.id === it.refId || state.activeThreadId === it.refId;
         return `
           <g class="quad-bubble" data-dec-uid="${esc(it.uid)}">
             <circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="0.16" stroke="${col}" stroke-width="${isSel ? 3 : 1.8}"/>
@@ -2948,7 +3862,7 @@ tr:hover td{background:var(--surface-2)}
         <div class="quad-box">
           <div class="box-head">
             <span>2×2 파급 범위 × 긴급도 결정 사분면</span>
-            <span class="muted" style="font:500 10.5px var(--mono)">버블 크기: 영향 영역 수 · 클릭: 인스펙터 열기</span>
+            <span class="muted" style="font:500 10.5px var(--mono)">버블 크기: 영향 영역 수 · 클릭: 채널 회의실 열기</span>
           </div>
           <svg class="quad-svg" viewBox="0 0 ${W} ${H}">
             <rect x="${padL}" y="${padT}" width="${plotW / 2}" height="${plotH / 2}" fill="#f5f3ff" fill-opacity="0.55"/>
@@ -2969,7 +3883,7 @@ tr:hover td{background:var(--surface-2)}
         </div>
       `;
     } else {
-      // 기본: 4-레인 결정 보드
+      // 4-레인 결정 보드
       const lanes = [
         { key: 'immediate', label: '🔴 즉시 결단', hint: 'one-way · 차단 · 경계위반' },
         { key: 'gate', label: '🟡 관문 · 승인 대기', hint: '영역 승인 · PR 머지' },
@@ -2985,7 +3899,7 @@ tr:hover td{background:var(--surface-2)}
                 <div class="lane-head"><span>${l.label}</span><span class="badge">${laneItems.length}</span></div>
                 <div class="muted" style="font-size:10px;padding:0 4px">${l.hint}</div>
                 ${laneItems.map(it => {
-                  const isSel = state.selected?.id === it.refId;
+                  const isSel = state.selected?.id === it.refId || state.activeThreadId === it.refId;
                   const agePct = Math.min(100, Math.max(8, it.ageHrs * 4));
                   return `
                     <article class="thread-card ${isSel ? 'selected' : ''}" data-dec-uid="${esc(it.uid)}">
@@ -3014,8 +3928,9 @@ tr:hover td{background:var(--surface-2)}
       <div class="toolbar">
         <div class="toolbar-left">
           <div class="seg-pill" id="threadModeSwitch">
+            <button type="button" data-thmode="room" class="${state.threadViewMode === 'room' ? 'active' : ''}">회의실 · 채널</button>
             <button type="button" data-thmode="lanes" class="${state.threadViewMode === 'lanes' ? 'active' : ''}">4-레인 결정 보드</button>
-            <button type="button" data-thmode="quadrant" class="${state.threadViewMode === 'quadrant' ? 'active' : ''}">2×2 사분면</button>
+            <button type="button" data-thmode="quadrant" class="${state.threadViewMode === 'quadrant' ? 'active' : ''}">2×2 사분면 맵</button>
             <button type="button" data-thmode="table" class="${state.threadViewMode === 'table' ? 'active' : ''}">표 보기</button>
           </div>
         </div>
@@ -3024,34 +3939,365 @@ tr:hover td{background:var(--surface-2)}
       ${bodyHtml}
     `;
 
-    el.querySelectorAll('#threadModeSwitch button').forEach(b => b.addEventListener('click', () => {
+    el.querySelectorAll('#threadModeSwitch button').forEach(b => b.addEventListener('click', async () => {
       state.threadViewMode = b.dataset.thmode;
+      if (state.threadViewMode === 'room' && state.activeThreadId) {
+        await ensureThreadDetail(state.activeThreadId);
+      }
       renderThreadsView(el);
     }));
-    el.querySelector('#btnAddThread').addEventListener('click', openAddThreadModal);
+    el.querySelector('#btnAddThread')?.addEventListener('click', openAddThreadModal);
+    el.querySelector('#btnRailNewChannel')?.addEventListener('click', openAddThreadModal);
+    el.querySelector('#btnEmptyNewChannel')?.addEventListener('click', openAddThreadModal);
+
+    // 4-레인 / 2×2 / 표 클릭 → 채널 회의실 및 인스펙터 열기
     el.querySelectorAll('[data-dec-uid]').forEach(node => node.addEventListener('click', async () => {
       const it = items.find(x => x.uid === node.dataset.decUid);
       if (!it) return;
       if (it.kind === 'thread') {
+        state.activeThreadId = it.refId;
+        state.threadViewMode = 'room';
+        await ensureThreadDetail(it.refId);
         await openThreadInspector(it.refId);
       } else if (it.kind === 'blocked_task' || it.kind === 'merge_pr') {
         const t = state.tasks.find(x => x.task_id === it.refId);
         if (t) await openTaskInspector(t);
+        const relThr = state.threads.find(x => x.task_id === it.refId);
+        if (relThr) {
+          state.activeThreadId = relThr.thread_id;
+          state.threadViewMode = 'room';
+          await ensureThreadDetail(relThr.thread_id);
+        }
       } else if (it.kind === 'area_approval') {
         const a = state.areas.find(x => x.area_id === it.refId);
         if (a) openAreaInspector(a);
       }
       renderThreadsView(el);
     }));
+
+    // 회의실 이벤트 바인딩
+    if (state.threadViewMode === 'room') {
+      el.querySelectorAll('[data-room-cat]').forEach(b => b.addEventListener('click', () => {
+        state.roomCategory = b.dataset.roomCat;
+        renderThreadsView(el);
+      }));
+      el.querySelectorAll('[data-room-thread]').forEach(b => b.addEventListener('click', async () => {
+        state.activeThreadId = b.dataset.roomThread;
+        state.adrDrawerOpen = false;
+        await ensureThreadDetail(state.activeThreadId);
+        await openThreadInspector(state.activeThreadId);
+        renderThreadsView(el);
+      }));
+      el.querySelectorAll('[data-room-peer]').forEach(b => b.addEventListener('click', () => {
+        const pid = b.dataset.roomPeer;
+        state.roomPeerFilter = state.roomPeerFilter === pid ? '' : pid;
+        renderThreadsView(el);
+      }));
+      el.querySelector('#btnClearPeerFilter')?.addEventListener('click', () => {
+        state.roomPeerFilter = '';
+        renderThreadsView(el);
+      });
+      el.querySelectorAll('[data-react-key]').forEach(b => b.addEventListener('click', () => {
+        const key = b.dataset.reactKey;
+        const kind = b.dataset.reactKind;
+        const rx = getReactions(key);
+        if (rx.mine.has(kind)) { rx.mine.delete(kind); rx[kind] = Math.max(0, rx[kind] - 1); }
+        else { rx.mine.add(kind); rx[kind] += 1; }
+        renderThreadsView(el);
+      }));
+      el.querySelectorAll('[data-insert-mention]').forEach(b => b.addEventListener('click', () => {
+        const inp = el.querySelector('#roomMsgInput');
+        if (!inp) return;
+        const tok = b.dataset.insertMention;
+        inp.value = `${inp.value}${inp.value && !inp.value.endsWith(' ') ? ' ' : ''}${tok} `;
+        inp.focus();
+      }));
+
+      const sendRoomComment = async () => {
+        const inp = el.querySelector('#roomMsgInput');
+        const body = inp ? inp.value.trim() : '';
+        if (!body || !state.activeThreadId) return;
+        const mentions = [...new Set((body.match(/@([a-zA-Z0-9가-힣_-]+)/g) || []).map(s => s.slice(1)))];
+        try {
+          await api(`/api/threads/${encodeURIComponent(state.activeThreadId)}/comments`, {
+            method: 'POST',
+            body: JSON.stringify({ author: 'human', body, mentions })
+          });
+          inp.value = '';
+          await ensureThreadDetail(state.activeThreadId, true);
+          toast('메시지가 채널에 전송되었습니다.', 'ok');
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
+      };
+
+      el.querySelector('#btnRoomSend')?.addEventListener('click', sendRoomComment);
+      el.querySelector('#roomMsgInput')?.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          sendRoomComment();
+        }
+      });
+
+      const toggleAdr = () => { state.adrDrawerOpen = !state.adrDrawerOpen; renderThreadsView(el); };
+      el.querySelector('#btnToggleAdrDrawer')?.addEventListener('click', toggleAdr);
+      el.querySelector('#btnRoomAdrQuick')?.addEventListener('click', toggleAdr);
+      el.querySelector('#btnCloseAdrInline')?.addEventListener('click', () => { state.adrDrawerOpen = false; renderThreadsView(el); });
+      el.querySelector('#btnRoomAdrSubmit')?.addEventListener('click', async () => {
+        const resTxt = el.querySelector('#roomAdrInput')?.value.trim();
+        if (!resTxt) return toast('ADR 결론 내용을 입력하세요.', 'err');
+        const followup = Boolean(el.querySelector('#roomAdrFollowup')?.checked);
+        const thr = state.threads.find(x => x.thread_id === state.activeThreadId);
+        try {
+          await api(`/api/threads/${encodeURIComponent(state.activeThreadId)}/resolve`, {
+            method: 'POST',
+            body: JSON.stringify({
+              resolution: resTxt,
+              decided_by: 'human',
+              create_followup_task: followup,
+              followup_title: thr ? `[후속] ${thr.title}` : '[후속] ADR 실행',
+              followup_area_id: thr?.area_id || undefined
+            })
+          });
+          state.adrDrawerOpen = false;
+          await ensureThreadDetail(state.activeThreadId, true);
+          toast('ADR이 확정되어 전 영역에 전파되었습니다.', 'ok');
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+
+      // 인라인 Waiting for you 승인/반려 카드 핸들러
+      el.querySelector('#btnInlineApprove')?.addEventListener('click', async e => {
+        const kind = e.currentTarget.dataset.gateKind;
+        const target = e.currentTarget.dataset.gateTarget;
+        try {
+          if (kind === 'area_approval') {
+            await api(`/api/areas/${encodeURIComponent(target)}/approve`, { method: 'POST', body: JSON.stringify({ approved_by: 'human' }) });
+            toast('영역 경계가 승인되었습니다.', 'ok');
+          } else if (kind === 'merge_pr' || kind === 'blocked_task') {
+            const nextSt = kind === 'merge_pr' ? 'done' : 'running';
+            await api(`/api/tasks/${encodeURIComponent(target)}/transition`, { method: 'POST', body: JSON.stringify({ status: nextSt, actor: 'human' }) });
+            toast(`${target} 승인 처리되었습니다 (${nextSt}).`, 'ok');
+          } else if (kind === 'thread_resolve') {
+            await api(`/api/threads/${encodeURIComponent(target)}/resolve`, {
+              method: 'POST',
+              body: JSON.stringify({ resolution: '대표(PM) 인라인 승인 확정 — 제안안대로 진행', decided_by: 'human' })
+            });
+            toast('안건이 승인·ADR 확정되었습니다.', 'ok');
+          }
+          await ensureThreadDetail(state.activeThreadId, true);
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+
+      el.querySelector('#btnInlineRejectToggle')?.addEventListener('click', () => {
+        const box = el.querySelector('#inlineRejectBox');
+        if (box) { box.hidden = !box.hidden; if (!box.hidden) el.querySelector('#inlineRejectInput')?.focus(); }
+      });
+      el.querySelector('#btnInlineRejectSubmit')?.addEventListener('click', async e => {
+        const reason = el.querySelector('#inlineRejectInput')?.value.trim();
+        if (!reason) return toast('반려 사유를 입력하세요.', 'err');
+        const kind = e.currentTarget.dataset.gateKind;
+        const target = e.currentTarget.dataset.gateTarget;
+        try {
+          if (state.activeThreadId) {
+            await api(`/api/threads/${encodeURIComponent(state.activeThreadId)}/comments`, {
+              method: 'POST',
+              body: JSON.stringify({ author: 'human', body: `[반려] ${reason}`, mentions: [] })
+            });
+          }
+          if (kind === 'merge_pr' || kind === 'blocked_task') {
+            await api(`/api/tasks/${encodeURIComponent(target)}/transition`, {
+              method: 'POST',
+              body: JSON.stringify({ status: 'blocked', close_reason: reason, actor: 'human' })
+            });
+          }
+          await ensureThreadDetail(state.activeThreadId, true);
+          toast('반려 사유가 기록되었습니다.', 'ok');
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+    }
+  }
+
+  function buildBridgeMessages() {
+    const members = allPeerMembers();
+    const peerIds = members.map(m => m.peer_id);
+    const msgs = [];
+    const now = Date.now();
+
+    // 1) 로컬 직접 발송 메시지 (최신 우선)
+    (state.bridgeMessages || []).forEach(m => msgs.push(m));
+
+    // 2) 과제 배정/진행 시그널 ([task:T-XX])
+    (state.tasks || []).slice(0, 12).forEach((t, idx) => {
+      const toPeer = t.assignee_id || peerIds[idx % Math.max(1, peerIds.length)] || 'a1-coder';
+      const isQueued = t.status === 'queued' || t.status === 'assigned' || t.status === 'blocked';
+      const at = Number(t.updated_at || t.created_at || (now - (idx + 1) * 180000));
+      msgs.push({
+        id: `task:${t.task_id}`,
+        from_id: 'teamd-hub',
+        to_id: toPeer,
+        tag: `[task:${t.task_id}]`,
+        text: `[task:${t.task_id}] ${t.title}`,
+        delivered: !isQueued,
+        sent_at: at
+      });
+      // 검증자 ↔ 코더 간 교차 피어 시그널 (verified/verifying/blocked 과제)
+      const verifier = peerIds.find(p => p.includes('verif')) || peerIds[1];
+      if (verifier && verifier !== toPeer && (t.status === 'verifying' || t.status === 'verified' || t.status === 'blocked' || t.pr_number)) {
+        msgs.push({
+          id: `verify:${t.task_id}`,
+          from_id: toPeer,
+          to_id: verifier,
+          tag: t.pr_number ? `[PR #${t.pr_number}]` : `[task:${t.task_id}]`,
+          text: `${t.pr_number ? `[PR #${t.pr_number}] ` : ''}${t.title} 검증 요청`,
+          delivered: t.status !== 'blocked',
+          sent_at: at + 30000
+        });
+      }
+    });
+
+    // 3) 스레드 @영역 크로스 피어 멘션 시그널
+    (state.threads || []).slice(0, 8).forEach((th, idx) => {
+      const fromPeer = th.created_by && th.created_by !== 'human' ? th.created_by : (peerIds[idx % Math.max(1, peerIds.length)] || 'a1-coder');
+      const toPeer = peerIds.find(p => p !== fromPeer) || 'mac-coder';
+      const areaTag = `@${th.area_name || th.area_id || 'shared'}`;
+      msgs.push({
+        id: `thr:${th.thread_id}`,
+        from_id: fromPeer,
+        to_id: toPeer,
+        tag: areaTag,
+        text: `${areaTag} ${th.title}`,
+        delivered: th.status !== 'needs_human',
+        sent_at: Number(th.updated_at || th.created_at || (now - (idx + 2) * 240000))
+      });
+    });
+
+    // 4) 마일스톤 목표 전파 시그널
+    const msList = (state.overview && state.overview.milestones) || [];
+    msList.slice(0, 2).forEach((ms, idx) => {
+      const toPeer = peerIds[idx % Math.max(1, peerIds.length)] || 'mac-coder';
+      msgs.push({
+        id: `ms:${ms.milestone_id}`,
+        from_id: 'teamd-hub',
+        to_id: toPeer,
+        tag: `[milestone:${ms.milestone_id}]`,
+        text: `[milestone:${ms.milestone_id}] ${ms.title} 목표 전파`,
+        delivered: true,
+        sent_at: Number(ms.updated_at || (now - (idx + 3) * 300000))
+      });
+    });
+
+    return msgs.sort((a, b) => Number(b.sent_at || 0) - Number(a.sent_at || 0));
+  }
+
+  function renderBridgeInspectorSection(filterPeerId = '', pairPeerId = '') {
+    const allMsgs = buildBridgeMessages();
+    const members = allPeerMembers();
+    const peerIds = [...new Set(members.map(m => m.peer_id))];
+
+    const matched = allMsgs.filter(m => {
+      if (state.bridgeUndeliveredOnly && m.delivered) return false;
+      if (filterPeerId && pairPeerId) {
+        return (m.from_id === filterPeerId && m.to_id === pairPeerId) || (m.from_id === pairPeerId && m.to_id === filterPeerId);
+      }
+      if (filterPeerId) {
+        return m.from_id === filterPeerId || m.to_id === filterPeerId;
+      }
+      return true;
+    });
+
+    const routeSpan = id => `<span style="color:${peerColor(id).bg}">${esc(id)}</span>`;
+
+    return `
+      <div class="insp-sec">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <h4>peers-bridge Send / Receive (${matched.length})</h4>
+          <label style="font-size:10.5px;display:flex;align-items:center;gap:4px;color:var(--soft);cursor:pointer">
+            <input type="checkbox" id="inspBridgeUndelivered" ${state.bridgeUndeliveredOnly ? 'checked' : ''}> 미전달만
+          </label>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px;max-height:260px;overflow-y:auto">
+          ${matched.slice(0, 18).map(m => `
+            <article class="pb-msg-item ${m.delivered ? '' : 'queued'}">
+              <div class="pb-msg-route">
+                <span>${routeSpan(m.from_id)} → ${routeSpan(m.to_id)}</span>
+                <span class="badge ${m.delivered ? 'ok' : 'warn'}">${m.delivered ? '전달됨' : '대기열'}</span>
+              </div>
+              <div class="pb-msg-body">${highlightMentions(m.text)}</div>
+              <div class="pb-msg-foot">
+                ${m.tag ? `<span class="badge">${esc(m.tag)}</span>` : ''}
+                <time>${esc(fmtTimeAgo(m.sent_at))}</time>
+              </div>
+            </article>
+          `).join('') || '<div class="muted" style="font-size:11px;padding:6px">조건에 맞는 시그널 메시지가 없습니다.</div>'}
+        </div>
+      </div>
+
+      <div class="insp-sec">
+        <h4>직접 메시지 발송 (peers-bridge)</h4>
+        <div class="field-grid">
+          <div class="f-group full">
+            <label>수신 피어</label>
+            <select id="inspBridgeTo">
+              ${peerIds.map(pid => `<option value="${esc(pid)}" ${(filterPeerId === pid || pairPeerId === pid) ? 'selected' : ''}>${esc(pid)}</option>`).join('') || '<option value="a1-coder">a1-coder</option>'}
+            </select>
+          </div>
+          <div class="f-group full">
+            <label>메시지</label>
+            <textarea id="inspBridgeText" rows="2" placeholder="예: @api 스키마 변경 확인 후 PR 검증 부탁합니다"></textarea>
+          </div>
+        </div>
+        <button type="button" class="btn sm primary" id="btnInspBridgeSend">전송 (peers-bridge)</button>
+      </div>
+    `;
+  }
+
+  function bindBridgeInspectorEvents(reopenFn) {
+    document.getElementById('inspBridgeUndelivered')?.addEventListener('change', e => {
+      state.bridgeUndeliveredOnly = e.target.checked;
+      reopenFn();
+    });
+    document.getElementById('btnInspBridgeSend')?.addEventListener('click', () => {
+      const toId = document.getElementById('inspBridgeTo')?.value || 'a1-coder';
+      const txt = document.getElementById('inspBridgeText')?.value.trim();
+      if (!txt) return toast('전송할 메시지를 입력하세요.', 'err');
+      const tagMatch = txt.match(/(\[(?:task|milestone|PR)[^\]]+\]|@[a-zA-Z0-9가-힣_-]+)/);
+      const msg = {
+        id: `local:${Date.now()}`,
+        from_id: 'human',
+        to_id: toId,
+        tag: tagMatch ? tagMatch[1] : 'direct',
+        text: txt,
+        delivered: true,
+        sent_at: Date.now()
+      };
+      state.bridgeMessages.unshift(msg);
+      state.feedEvents.unshift({ at: msg.sent_at, kind: 'peers-bridge', msg: `human → ${toId}: ${txt}` });
+      toast(`${toId}에게 메시지를 발송했습니다.`, 'ok');
+      reopenFn();
+      if (state.tab === 'devices') renderDevicesView(document.getElementById('mainView'));
+    });
   }
 
   function renderDevicesView(el) {
     const devs = state.devices.filter(d => matchSearch(d.host_id, d.display_name, d.tailscale_ip));
-    const hubX = 460, hubTop = 20, hubW = 156, hubH = 54, hubBottom = hubTop + hubH;
-    const devTop = 136, devW = 184, devH = 100, devBottom = devTop + devH;
-    const memY = 330, memTop = memY - 22;
+    const msgs = buildBridgeMessages();
+    const totalMsgs = msgs.length;
+    const deliveredCnt = msgs.filter(m => m.delivered).length;
+    const queuedCnt = totalMsgs - deliveredCnt;
+    const deliveryPct = totalMsgs ? Math.round((deliveredCnt / totalMsgs) * 100) : 100;
+    const onlineDevs = devs.filter(d => d.status === 'active').length;
+
+    const hubX = 480, hubTop = 18, hubW = 166, hubH = 54, hubBottom = hubTop + hubH;
+    const devTop = 128, devW = 184, devH = 98, devBottom = devTop + devH;
+    const memY = 318, memTop = memY - 22;
     const stepX = devs.length ? Math.min(280, 820 / Math.max(1, devs.length)) : 250;
     const startX = hubX - ((devs.length - 1) * stepX) / 2;
+
+    // 좌표 맵 (피어 링크 아크 & 메시지 버블 배치용)
+    const peerCoords = new Map();
+    peerCoords.set('teamd-hub', { x: hubX, y: hubTop + hubH / 2, isHub: true });
 
     const svgNodes = devs.map((d, idx) => {
       const dx = startX + idx * stepX;
@@ -3065,18 +4311,27 @@ tr:hover td{background:var(--surface-2)}
       const isDevSel = state.selected?.type === 'device' && state.selected?.id === d.host_id;
 
       const memberNodes = members.map((m, mi) => {
-        const mx = dx + (mi - (members.length - 1) / 2) * 114;
+        const mx = dx + (mi - (members.length - 1) / 2) * 116;
         const modelFam = String(m.agent_id || 'openbot').split('-')[0];
         const isMemSel = state.selected?.type === 'member' && state.selected?.id === m.peer_id;
+        const pCol = peerColor(m.peer_id);
+        const peerQueued = msgs.filter(x => !x.delivered && (x.to_id === m.peer_id || x.from_id === m.peer_id)).length;
+        peerCoords.set(m.peer_id, { x: mx, y: memTop + 34, member: m, device: d });
         return `
-          <line class="flow-line" x1="${dx}" y1="${devBottom}" x2="${mx}" y2="${memTop - 4}" stroke="#0891b2" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>
+          <line class="flow-line" x1="${dx}" y1="${devBottom}" x2="${mx}" y2="${memTop - 4}" stroke="${pCol.bg}" stroke-opacity="0.65" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>
           <g class="topo-node" data-topo-member="${esc(m.peer_id)}" style="cursor:pointer">
-            <rect x="${mx - 48}" y="${memTop}" width="96" height="68" rx="10" fill="#fff" stroke="${isMemSel ? '#0891b2' : '#1c2124'}" stroke-width="${isMemSel ? 2.2 : 1.4}"/>
-            <circle cx="${mx}" cy="${memY - 4}" r="11" fill="#f8faf9" stroke="#1c2124" stroke-width="1.3"/>
-            <path d="M${mx - 5} ${memY + 1}c0-3 10-3 10 0M${mx} ${memY - 6}a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z" fill="none" stroke="#1c2124" stroke-width="1.2"/>
-            <text x="${mx}" y="${memY + 19}" text-anchor="middle" font-size="10" font-weight="700" fill="#1c2124">${esc(m.peer_id)}</text>
-            <rect x="${mx - 34}" y="${memY + 24}" width="68" height="15" rx="7" fill="#eef2ff" stroke="#c7d2fe"/>
-            <text x="${mx}" y="${memY + 34}" text-anchor="middle" font-size="8.5" font-weight="700" font-family="monospace" fill="#4f46e5">${esc(modelFam)} · ${esc(m.role || 'coder')}</text>
+            <rect x="${mx - 50}" y="${memTop}" width="100" height="70" rx="10" fill="#fff" stroke="${isMemSel ? pCol.bg : '#cbd6cf'}" stroke-width="${isMemSel ? 2.4 : 1.4}"/>
+            <rect x="${mx - 50}" y="${memTop}" width="4" height="70" rx="2" fill="${pCol.bg}"/>
+            <circle cx="${mx + 38}" cy="${memTop + 12}" r="3.8" fill="${online ? '#10b981' : '#94a3b8'}"/>
+            <rect x="${mx - 36}" y="${memTop + 9}" width="22" height="22" rx="6" fill="${pCol.bg}"/>
+            <text x="${mx - 25}" y="${memTop + 23.5}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(m.peer_id))}</text>
+            <text x="${mx - 9}" y="${memTop + 23}" font-size="9.5" font-weight="800" fill="${pCol.bg}">${esc(m.peer_id.slice(0, 9))}</text>
+            <rect x="${mx - 38}" y="${memTop + 40}" width="78" height="16" rx="7" fill="${pCol.soft}" stroke="${pCol.bd}"/>
+            <text x="${mx + 1}" y="${memTop + 51}" text-anchor="middle" font-size="8.2" font-weight="700" font-family="monospace" fill="${pCol.bg}">${esc(modelFam)} · ${esc(m.role || 'coder')}</text>
+            ${peerQueued > 0 ? `
+              <rect x="${mx + 26}" y="${memTop - 9}" width="28" height="16" rx="8" fill="#fffbeb" stroke="#fde68a"/>
+              <text x="${mx + 40}" y="${memTop + 2}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="monospace" fill="#d97706">Q${peerQueued}</text>
+            ` : ''}
           </g>
         `;
       }).join('');
@@ -3098,30 +4353,118 @@ tr:hover td{background:var(--surface-2)}
       `;
     }).join('');
 
+    // 방향성 피어 링크 아크 (발신→수신 그라데이션 + 굵기 비례 + 인라인 배지)
+    const pairMap = new Map();
+    msgs.forEach(m => {
+      if (!peerCoords.has(m.from_id) || !peerCoords.has(m.to_id) || m.from_id === m.to_id) return;
+      if (m.from_id === 'teamd-hub' || m.to_id === 'teamd-hub') return;
+      const key = `${m.from_id}->${m.to_id}`;
+      const prev = pairMap.get(key) || { from: m.from_id, to: m.to_id, count: 0, queued: 0, lastAt: 0 };
+      prev.count += 1;
+      if (!m.delivered) prev.queued += 1;
+      prev.lastAt = Math.max(prev.lastAt, Number(m.sent_at || 0));
+      pairMap.set(key, prev);
+    });
+
+    const arcDefs = [];
+    const pairArcsSvg = state.topoPairLinks ? [...pairMap.values()].map((p, idx) => {
+      const a = peerCoords.get(p.from);
+      const b = peerCoords.get(p.to);
+      const cFrom = peerColor(p.from).bg;
+      const cTo = peerColor(p.to).bg;
+      const gradId = `pbGrad${idx}`;
+      const arrId = `pbArr${idx}`;
+      arcDefs.push(`
+        <linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="${a.x}" y1="${a.y + 35}" x2="${b.x}" y2="${b.y + 35}">
+          <stop offset="0%" stop-color="${cFrom}"/>
+          <stop offset="100%" stop-color="${cTo}"/>
+        </linearGradient>
+        <marker id="${arrId}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 1 L 10 5 L 0 9 z" fill="${cTo}"/>
+        </marker>
+      `);
+      const midX = (a.x + b.x) / 2;
+      const curveY = Math.max(a.y, b.y) + 64 + (idx % 3) * 20;
+      const w = (1.6 + Math.min(2.6, p.count * 0.5)).toFixed(1);
+      const badgeTxt = p.queued > 0 ? `queued ${p.queued}` : (fmtClockTime(p.lastAt) || `${p.count}건`);
+      const isWarn = p.queued > 0;
+      return `
+        <g data-topo-pair="${esc(p.from)}|${esc(p.to)}" style="cursor:pointer">
+          <path d="M ${a.x} ${a.y + 36} Q ${midX} ${curveY} ${b.x} ${b.y + 36}" fill="none" stroke="url(#${gradId})" stroke-width="${w}" marker-end="url(#${arrId})"/>
+          <rect x="${midX - 34}" y="${curveY - 16}" width="68" height="17" rx="8" fill="${isWarn ? '#fffbeb' : '#ffffff'}" stroke="${isWarn ? '#fde68a' : '#cbd6cf'}"/>
+          <text x="${midX}" y="${curveY - 5}" text-anchor="middle" font-size="8.5" font-weight="700" font-family="monospace" fill="${isWarn ? '#d97706' : '#4b555b'}">${esc(badgeTxt)}</text>
+        </g>
+      `;
+    }).join('') : '';
+
+    // 실시간 메시지 버블 (180px 폭, 겹치지 않게 활성 피어 하단/측면 배치)
+    const activeBubblePeers = [...peerCoords.entries()].filter(([id]) => id !== 'teamd-hub').slice(0, 4);
+    const bubblesSvg = state.topoBubbles ? activeBubblePeers.map(([pid, pos], idx) => {
+      const latest = msgs.find(m => m.to_id === pid || m.from_id === pid);
+      if (!latest) return '';
+      const bw = 180, bh = 52;
+      const bx = Math.max(12, Math.min(960 - bw - 12, pos.x - bw / 2 + (idx % 2 === 0 ? -18 : 18)));
+      const by = 434 + (idx % 2) * 58;
+      const pCol = peerColor(latest.from_id).bg;
+      const toCol = peerColor(latest.to_id).bg;
+      const line1 = String(latest.text || '').slice(0, 24);
+      const line2 = String(latest.text || '').slice(24, 48);
+      return `
+        <g data-topo-member="${esc(pid)}" style="cursor:pointer">
+          <line x1="${pos.x}" y1="${pos.y + 36}" x2="${bx + bw / 2}" y2="${by}" stroke="${pCol}" stroke-opacity="0.35" stroke-dasharray="3 3" stroke-width="1.2"/>
+          <rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="10" fill="#ffffff" stroke="${pCol}" stroke-width="1.5"/>
+          <text x="${bx + 9}" y="${by + 15}" font-size="8.5" font-weight="800" font-family="monospace">
+            <tspan fill="${pCol}">${esc(latest.from_id.slice(0, 10))}</tspan>
+            <tspan fill="#738087"> → </tspan>
+            <tspan fill="${toCol}">${esc(latest.to_id.slice(0, 10))}</tspan>
+          </text>
+          <text x="${bx + 9}" y="${by + 30}" font-size="9.5" fill="#1c2124">${esc(line1)}</text>
+          ${line2 ? `<text x="${bx + 9}" y="${by + 43}" font-size="9" fill="#4b555b">${esc(line2)}${latest.text.length > 48 ? '…' : ''}</text>` : ''}
+        </g>
+      `;
+    }).join('') : '';
+
+    const svgH = state.topoBubbles ? 556 : 450;
+
     el.innerHTML = `
       <div class="toolbar">
-        <div class="toolbar-left"><h2 class="sec-title">울돌목 모노라인 라이브 토폴로지</h2></div>
+        <div class="toolbar-left"><h2 class="sec-title">울돌목 모노라인 · peers-bridge 라이브 토폴로지</h2></div>
         <div class="toolbar-right">
-          <button class="btn sm" id="btnTopoPause">${state.topoPaused ? '▶ 애니메이션 재개' : '⏸ 애니메이션 일시 정지'}</button>
           <button class="btn sm primary" id="btnAddDevice">+ 장치 등록</button>
         </div>
       </div>
 
       <div class="topo-box full-topo ${state.topoPaused ? 'topo-paused' : ''}">
-        <div class="topo-bar">
-          <span class="mono soft" style="font-size:11px">teamd :8787 중앙 허브 ↔ Tailscale 장치 (${devs.length}대) ↔ 에이전트 워커</span>
-          <div style="display:flex;gap:5px">
+        <div class="pb-metrics">
+          <div class="pb-delivery">
+            <div class="pb-delivery-top">
+              <span>peers-bridge 전달률</span>
+              <strong>${deliveryPct}%</strong>
+            </div>
+            <div class="pb-fuel" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${deliveryPct}">
+              <span style="width:${deliveryPct}%"></span>
+            </div>
+          </div>
+          <span class="pb-stat-pill ${queuedCnt > 0 ? 'warn' : 'ok'}">대기열 ${queuedCnt}건</span>
+          <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${devs.length}</span>
+          <span class="pb-stat-pill">시그널 ${totalMsgs}건</span>
+
+          <div class="pb-toggles">
+            <button class="btn xs ${state.topoPairLinks ? 'primary' : ''}" id="btnTopoPairLinks">피어 링크 ${state.topoPairLinks ? 'ON' : 'OFF'}</button>
+            <button class="btn xs ${state.topoBubbles ? 'primary' : ''}" id="btnTopoBubbles">메시지 버블 ${state.topoBubbles ? 'ON' : 'OFF'}</button>
+            <button class="btn xs" id="btnTopoPause">${state.topoPaused ? '▶ 재개' : '⏸ 정지'}</button>
             <button class="btn xs" id="btnTopoZoomOut">-</button>
             <button class="btn xs" id="btnTopoReset">${Math.round(state.topoZoom * 100)}%</button>
             <button class="btn xs" id="btnTopoZoomIn">+</button>
           </div>
         </div>
         <div class="topo-canvas full-topo-canvas">
-          <svg viewBox="0 0 920 420" style="transform:scale(${state.topoZoom});transform-origin:center center;transition:transform .15s">
+          <svg viewBox="0 0 960 ${svgH}" style="transform:scale(${state.topoZoom});transform-origin:center top;transition:transform .15s">
             <defs>
               <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                 <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0891b2"/>
               </marker>
+              ${arcDefs.join('')}
             </defs>
             <g class="topo-node" id="topoHubNode" style="cursor:pointer">
               <rect x="${hubX - hubW / 2}" y="${hubTop}" width="${hubW}" height="${hubH}" rx="12" fill="#fff" stroke="#1c2124" stroke-width="2"/>
@@ -3129,6 +4472,8 @@ tr:hover td{background:var(--surface-2)}
               <text x="${hubX}" y="${hubTop + 40}" text-anchor="middle" font-size="10" font-family="monospace" fill="#0891b2">:8787 · ${state.sseConnected ? 'SSE LIVE' : 'HTTP'}</text>
             </g>
             ${svgNodes}
+            ${pairArcsSvg}
+            ${bubblesSvg}
           </svg>
         </div>
       </div>
@@ -3149,7 +4494,7 @@ tr:hover td{background:var(--surface-2)}
                   <td>${esc(d.display_name)}</td>
                   <td class="mono">${esc(d.tailscale_ip || '-')}</td>
                   <td><span class="badge ${d.status === 'active' ? 'ok' : 'danger'}">${esc(d.status)}</span></td>
-                  <td>${(d.members || []).map(m => `<span class="badge">${esc(m.peer_id)}</span>`).join(' ') || '-'}</td>
+                  <td>${(d.members || []).map(m => `<span class="badge" style="border-color:${peerColor(m.peer_id).bd};color:${peerColor(m.peer_id).bg}">${esc(m.peer_id)}</span>`).join(' ') || '-'}</td>
                   <td class="mono">${fmtTimeAgo(d.last_seen_at)}</td>
                   <td><button class="btn xs" data-rotate-tok="${esc(d.host_id)}">토큰 재발급</button></td>
                 </tr>
@@ -3161,6 +4506,8 @@ tr:hover td{background:var(--surface-2)}
     `;
 
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
+    el.querySelector('#btnTopoPairLinks').addEventListener('click', () => { state.topoPairLinks = !state.topoPairLinks; renderDevicesView(el); });
+    el.querySelector('#btnTopoBubbles').addEventListener('click', () => { state.topoBubbles = !state.topoBubbles; renderDevicesView(el); });
     el.querySelector('#btnTopoPause').addEventListener('click', () => { state.topoPaused = !state.topoPaused; renderDevicesView(el); });
     el.querySelector('#btnTopoZoomIn').addEventListener('click', () => { state.topoZoom = Math.min(1.6, +(state.topoZoom + 0.15).toFixed(2)); renderDevicesView(el); });
     el.querySelector('#btnTopoZoomOut').addEventListener('click', () => { state.topoZoom = Math.max(0.7, +(state.topoZoom - 0.15).toFixed(2)); renderDevicesView(el); });
@@ -3179,19 +4526,32 @@ tr:hover td{background:var(--surface-2)}
         if (m) { openMemberInspector(m, d); renderDevicesView(el); break; }
       }
     }));
+    el.querySelectorAll('[data-topo-pair]').forEach(g => g.addEventListener('click', () => {
+      const [fromId, toId] = String(g.dataset.topoPair || '').split('|');
+      if (fromId && toId) openPairBridgeInspector(fromId, toId);
+    }));
+  }
+
+  function openPairBridgeInspector(fromId, toId) {
+    setInspector('PEER LINK', `${fromId} ↔ ${toId}`, `
+      ${renderBridgeInspectorSection(fromId, toId)}
+    `, { type: 'pair', id: `${fromId}|${toId}`, title: `${fromId} ↔ ${toId}`, data: { fromId, toId } });
+    bindBridgeInspectorEvents(() => openPairBridgeInspector(fromId, toId));
   }
 
   function openHubInspector() {
     const online = state.devices.filter(d => d.status === 'active').length;
-    setInspector('HUB', 'teamd :8787 중앙 허브', `
+    setInspector('HUB · PEERS-BRIDGE', 'teamd :8787 중앙 허브', `
       <div class="insp-sec">
         <h4>실시간 연결 상태</h4>
         <div style="font-size:11.5px"><b>SSE 스트림:</b> ${state.sseConnected ? '연결됨 (LIVE)' : '폴링/대기'}</div>
         <div style="font-size:11.5px"><b>온라인 장치:</b> ${online} / ${state.devices.length}대</div>
         <button class="btn sm primary" id="btnHubAddDev">+ 새 장치 등록</button>
       </div>
+      ${renderBridgeInspectorSection('', '')}
     `, { type: 'hub', id: 'teamd', title: 'teamd :8787', data: {} });
     document.getElementById('btnHubAddDev')?.addEventListener('click', openAddDeviceModal);
+    bindBridgeInspectorEvents(openHubInspector);
   }
 
   function openMemberInspector(m, d) {
@@ -3199,17 +4559,23 @@ tr:hover td{background:var(--surface-2)}
     const assigned = state.tasks.filter(t => t.assignee_id === m.peer_id);
     setInspector('AGENT WORKER', `${m.display_name || m.peer_id} (${m.peer_id})`, `
       <div class="insp-sec">
-        <h4>워커 프로필</h4>
-        <div style="font-size:11.5px"><b>소속 장치:</b> ${esc(d.display_name)} (${esc(d.host_id)})</div>
-        <div style="font-size:11.5px"><b>에이전트 ID:</b> <code>${esc(m.agent_id || '-')}</code></div>
-        <div style="font-size:11.5px"><b>역할 / 용량:</b> ${esc(m.role || 'coder')} · ${m.active_tasks || 0}/${m.capacity || 1} 슬롯</div>
+        <div style="display:flex;align-items:center;gap:9px">
+          ${agentAvatarHtml(m.peer_id, 34, true, d.status === 'active')}
+          <div>
+            <div style="font:800 12.5px var(--sans)">${esc(m.peer_id)}</div>
+            <div class="mono muted" style="font-size:10.5px">${esc(d.display_name)} (${esc(d.host_id)}) · ${esc(m.role || 'coder')}</div>
+          </div>
+        </div>
+        <div style="font-size:11.5px"><b>에이전트 ID:</b> <code>${esc(m.agent_id || '-')}</code> · 슬롯 ${m.active_tasks || 0}/${m.capacity || 1}</div>
         <div style="display:flex;gap:4px;flex-wrap:wrap">${skills.map(s => `<span class="badge cyan">${esc(s)}</span>`).join('')}</div>
       </div>
       <div class="insp-sec">
         <h4>할당 과제 (${assigned.length})</h4>
         ${assigned.length ? assigned.map(t => `<div style="font-size:11px"><b>${esc(t.task_id)}</b> ${esc(t.title)} ${statusBadge(t.status)}</div>`).join('') : '<div class="muted" style="font-size:11px">할당된 과제가 없습니다.</div>'}
       </div>
+      ${renderBridgeInspectorSection(m.peer_id, '')}
     `, { type: 'member', id: m.peer_id, title: m.peer_id, data: m });
+    bindBridgeInspectorEvents(() => openMemberInspector(m, d));
   }
 
   // =========================================================
@@ -3492,16 +4858,19 @@ tr:hover td{background:var(--surface-2)}
   }
 
   function openDeviceInspector(d) {
+    const firstPeer = (d.members || [])[0]?.peer_id || '';
     setInspector('DEVICE', `${d.display_name} (${d.host_id})`, `
       <div class="insp-sec">
         <h4>장치 상세</h4>
         <div style="font-size:11.5px"><b>Tailscale IP:</b> <code>${esc(d.tailscale_ip || '-')}</code></div>
-        <div style="font-size:11.5px"><b>상태:</b> ${esc(d.status)}</div>
+        <div style="font-size:11.5px"><b>상태:</b> ${esc(d.status)} · 소속 피어 ${(d.members || []).length}명</div>
         <button class="btn sm" id="btnInspRotateTok">토큰 재발급</button>
       </div>
+      ${renderBridgeInspectorSection(firstPeer, '')}
     `, { type: 'device', id: d.host_id, title: d.display_name, data: d });
 
     document.getElementById('btnInspRotateTok').addEventListener('click', () => rotateDeviceToken(d.host_id));
+    bindBridgeInspectorEvents(() => openDeviceInspector(d));
   }
 
   // =========================================================
