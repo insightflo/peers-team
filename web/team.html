@@ -160,7 +160,17 @@ code,.mono{font-family:var(--mono);font-size:.9em}
   border-top:1px solid var(--border);
   border-top-right-radius:14px;
   display:flex;flex-direction:column;align-items:center;
-  padding:8px 0;gap:4px;z-index:20;
+  padding:8px 0 9px;gap:4px;
+  position:relative;z-index:26;margin-bottom:-1px;
+}
+.icon-rail::before{
+  content:"";position:absolute;left:0;right:0;bottom:0;height:2px;
+  background:var(--surface);pointer-events:none;
+}
+.icon-rail::after{
+  content:"";position:absolute;right:-12px;bottom:0;width:12px;height:12px;
+  background:radial-gradient(circle at 100% 0,transparent 10.5px,var(--border) 10.5px,var(--border) 11.5px,var(--surface) 11.5px);
+  pointer-events:none;
 }
 .rail-btn{
   width:36px;height:36px;border-radius:10px;border:0;background:transparent;
@@ -289,7 +299,8 @@ code,.mono{font-family:var(--mono);font-size:.9em}
 .bottom-bar{
   height:34px;background:var(--surface);border-top:1px solid var(--border);
   display:flex;align-items:center;justify-content:space-between;gap:12px;
-  padding:0 14px 0 8px;font-size:11px;color:var(--soft);z-index:25;
+  padding:0 14px 0 58px;font-size:11px;color:var(--soft);z-index:25;
+  position:relative;
 }
 .bottom-left{display:flex;align-items:center;gap:10px}
 .breadcrumb{display:flex;align-items:center;gap:5px;font:500 11px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -346,9 +357,9 @@ code,.mono{font-family:var(--mono);font-size:.9em}
 .amos-title{font-size:14px;font-weight:700;line-height:1.25}
 .amos-sub{font:500 10.5px var(--mono);color:var(--muted);margin-top:2px;word-break:break-all}
 .mini-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
-.mini-cell{background:var(--surface-2);border:1px solid var(--border);border-radius:7px;padding:6px 5px;text-align:center}
-.mini-cell b{display:block;font:700 13px var(--mono);color:var(--text)}
-.mini-cell span{font-size:9.5px;color:var(--muted)}
+.mini-cell{background:var(--surface-2);border:1px solid var(--border);border-radius:7px;padding:6px 3px;text-align:center;min-width:0}
+.mini-cell b{display:block;font:700 13px var(--mono);color:var(--text);white-space:nowrap}
+.mini-cell span{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .prog-track{height:6px;background:var(--surface-3);border-radius:999px;overflow:hidden}
 .prog-fill{height:100%;background:var(--emerald);border-radius:999px;transition:width .25s}
 .amos-foot{display:flex;align-items:center;gap:6px;padding-top:4px;border-top:1px solid var(--border)}
@@ -358,7 +369,7 @@ code,.mono{font-family:var(--mono);font-size:.9em}
    뷰 ① WBS 트리 + 인터랙티브 간트 차트
    ========================================================= */
 .wbs-wrap{
-  display:grid;grid-template-columns:44% 56%;
+  display:grid;grid-template-columns:56% 44%;
   border:1px solid var(--border);border-radius:var(--r-card);
   background:var(--surface);overflow:hidden;min-height:420px;flex:1;
 }
@@ -377,25 +388,28 @@ code,.mono{font-family:var(--mono);font-size:.9em}
 .wbs-row.ms-row{background:#f7faf8;font-weight:700}
 .wbs-row.ms-row.selected{background:var(--cyan-bg)}
 
-.wbs-c-name{flex:1;min-width:190px;padding:0 8px;display:flex;align-items:center;gap:5px;overflow:hidden}
-.wbs-c-owner{width:82px;flex-shrink:0;padding:0 5px;font-size:10.5px;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wbs-c-dates{width:116px;flex-shrink:0;padding:0 4px;display:flex;align-items:center;gap:2px;font:500 10px var(--mono)}
-.wbs-c-dates input{width:54px;border:1px solid transparent;background:transparent;font:500 10px var(--mono);padding:1px 2px;border-radius:4px;color:var(--soft)}
-.wbs-c-dates input:hover,.wbs-c-dates input:focus{border-color:var(--border-2);background:var(--surface);color:var(--text)}
-.wbs-c-stat{width:64px;flex-shrink:0;padding:0 4px;text-align:center}
-.wbs-c-act{width:64px;flex-shrink:0;padding:0 4px;display:flex;align-items:center;justify-content:flex-end;gap:2px}
+.wbs-c-name{flex:1;min-width:120px;padding:0 6px;display:flex;align-items:center;gap:4px;overflow:hidden;position:relative}
+.wbs-indent-guide{display:inline-flex;align-items:center;width:12px;height:18px;border-left:1.5px solid var(--border-2);border-bottom:1.5px solid var(--border-2);border-bottom-left-radius:3px;margin-right:2px;flex-shrink:0;transform:translateY(-4px)}
+.wbs-c-owner{width:58px;flex-shrink:0;padding:0 4px;font-size:10px;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wbs-c-dates{width:78px;flex-shrink:0;padding:0 3px;display:flex;align-items:center;justify-content:center;font:500 9.5px var(--mono);color:var(--soft);white-space:nowrap}
+.wbs-date-pill{border:1px solid transparent;background:transparent;font:500 9.5px var(--mono);padding:2px 3px;border-radius:4px;color:var(--soft);white-space:nowrap;cursor:pointer}
+.wbs-date-pill:hover{border-color:var(--border-2);background:var(--surface);color:var(--text)}
+.wbs-c-stat{width:48px;flex-shrink:0;padding:0 2px;text-align:center}
+.wbs-c-stat .badge{padding:1px 5px;font-size:9.5px}
+.wbs-c-act{width:66px;flex-shrink:0;padding:0 4px;display:flex;align-items:center;justify-content:flex-end;gap:2px}
+.wbs-c-act .btn.xs{height:20px;min-width:20px;padding:0 4px;font-size:10px}
 .wbs-title-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 .wbs-inline-edit{width:100%;height:24px;border:1px solid var(--cyan);border-radius:4px;padding:0 5px;font-size:11.5px;background:var(--surface)}
 
 /* 간트 타임라인 */
 .gantt-canvas{position:relative;min-width:100%}
-.gantt-ticks{height:40px;border-bottom:1px solid var(--border);background:var(--surface-2);position:relative;display:flex;align-items:flex-end}
-.gantt-tick{position:absolute;top:0;bottom:0;border-left:1px solid var(--border);padding:4px 5px;font:600 10px var(--mono);color:var(--muted);pointer-events:none}
+.gantt-ticks{height:40px;border-bottom:1px solid var(--border);background:var(--surface-2);position:relative;display:flex;align-items:flex-end;overflow:hidden}
+.gantt-tick{position:absolute;top:0;bottom:0;border-left:1px solid var(--border);padding:4px 4px;font:600 9.5px var(--mono);color:var(--muted);pointer-events:none;white-space:nowrap}
 .gantt-rows{position:relative}
 .gantt-row{height:42px;border-bottom:1px solid var(--border);position:relative}
 .gantt-row.selected{background:rgba(8,145,178,.06)}
 .gantt-now{position:absolute;top:0;bottom:0;width:2px;background:var(--red);z-index:6;pointer-events:none}
-.gantt-now-lbl{position:absolute;top:2px;left:3px;background:var(--red);color:#fff;font:700 8.5px var(--mono);padding:1px 4px;border-radius:3px}
+.gantt-now-lbl{position:absolute;top:2px;left:3px;background:var(--red);color:#fff;font:700 8.5px var(--mono);padding:1px 5px;border-radius:3px;white-space:nowrap;line-height:1.3}
 .gantt-svg{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:3}
 .gantt-bar{
   position:absolute;top:10px;height:22px;border-radius:6px;
@@ -459,24 +473,35 @@ code,.mono{font-family:var(--mono);font-size:.9em}
 }
 .dist-bar{height:8px;border-radius:999px;overflow:hidden;display:flex;background:var(--surface-3);margin-top:4px}
 .inflight-board{
-  display:grid;grid-template-columns:36% 64%;
+  display:grid;grid-template-columns:42% 58%;
   border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface);overflow:hidden;flex:1;
 }
 .inf-left{border-right:1px solid var(--border);overflow-y:auto}
 .inf-right{overflow-y:auto;overflow-x:hidden;position:relative;background:var(--surface-2)}
 .inf-sec-head{
-  padding:7px 12px;background:var(--surface-2);border-bottom:1px solid var(--border);
+  height:32px;padding:0 12px;background:var(--surface-2);border-bottom:1px solid var(--border);
   display:flex;align-items:center;justify-content:space-between;font:700 11px var(--mono);color:var(--soft);cursor:pointer;
 }
 .inf-item{
-  height:52px;padding:6px 12px;border-bottom:1px solid var(--border);
-  display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;
+  height:70px;padding:6px 11px;border-bottom:1px solid var(--border);
+  display:flex;flex-direction:column;justify-content:center;gap:3px;cursor:pointer;overflow:hidden;
 }
 .inf-item:hover{background:var(--surface-2)}
 .inf-item.selected{background:var(--cyan-bg)}
-.inf-rail-sec-spacer{height:31px;border-bottom:1px solid var(--border);background:rgba(238,244,241,.45)}
-.inf-rail-row{height:52px;border-bottom:1px solid var(--border);position:relative;padding:10px 12px 6px}
-.rail-track{position:relative;height:18px;width:100%}
+.inf-line1{display:flex;align-items:center;gap:5px;min-width:0}
+.inf-line1 .inf-pr-num{font:700 11px var(--mono);color:var(--cyan);flex-shrink:0}
+.inf-line1 .inf-pr-title{font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+.inf-line2{display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden}
+.inf-line2 .badge{padding:0 5px;font-size:9.5px}
+.inf-line3{display:flex;align-items:center;gap:5px;min-height:17px;overflow:hidden}
+.inf-line3 .badge{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;padding:1px 6px;font-size:9.5px}
+.inf-rail-sec-spacer{height:32px;border-bottom:1px solid var(--border);background:rgba(238,244,241,.45)}
+.inf-rail-row{height:70px;border-bottom:1px solid var(--border);position:relative;padding:24px 10px 8px}
+.rail-track{position:relative;height:20px;width:100%}
+.rail-forecast-lbl{
+  position:absolute;top:1px;font:600 9.5px var(--mono);color:var(--cyan);
+  white-space:nowrap;pointer-events:none;padding-left:4px;
+}
 .rail-seg{
   position:absolute;top:0;height:18px;border-radius:5px;
   display:flex;align-items:center;justify-content:center;
@@ -538,7 +563,7 @@ code,.mono{font-family:var(--mono);font-size:.9em}
   padding:8px 12px;border-bottom:1px solid var(--border);background:var(--surface-2);
   display:flex;align-items:center;justify-content:space-between;
 }
-.topo-canvas{width:100%;height:330px;background:#ffffff;overflow:hidden;position:relative}
+.topo-canvas{width:100%;height:365px;background:#ffffff;overflow:hidden;position:relative}
 .topo-canvas svg{width:100%;height:100%;display:block}
 
 /* 테이블 */
@@ -759,7 +784,7 @@ tr:hover td{background:var(--surface-2)}
     feedEvents: [],
     // 뷰 상태
     taskViewMode: 'assignee', // assignee | area | kanban | table
-    wbsZoom: 'week', // day | week | all
+    wbsZoom: 'all', // day | week | all (기본 전체 fit)
     wbsCollapsed: new Set(),
     inflightCollapsed: new Set(),
     topoZoom: 1,
@@ -804,6 +829,20 @@ tr:hover td{background:var(--surface-2)}
     const m = String(d.getMonth() + 1).padStart(2, '0');
     const day = String(d.getDate()).padStart(2, '0');
     return `${m}.${day}`;
+  }
+
+  function fmtCompactDate(ms) {
+    if (!ms) return '--/--';
+    const d = new Date(Number(ms));
+    if (Number.isNaN(d.getTime())) return '--/--';
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${m}/${day}`;
+  }
+
+  function fmtDateRange(startMs, dueMs) {
+    if (!startMs && !dueMs) return '-';
+    return `${fmtCompactDate(startMs)}~${fmtCompactDate(dueMs)}`;
   }
 
   function fmtIsoInput(ms) {
@@ -895,9 +934,10 @@ tr:hover td{background:var(--surface-2)}
   // =========================================================
   async function refreshAll() {
     try {
-      const [projRes, ovRes, infRes, thrRes, devRes] = await Promise.all([
+      const [projRes, ovRes, areaRes, infRes, thrRes, devRes] = await Promise.all([
         api(`/api/projects${qs({ include_archived: state.includeArchived ? '1' : '0' })}`),
         api(`/api/team/overview${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
+        api(`/api/areas${qs({ project_id: state.projectId })}`),
         api(`/api/inflight${qs({ project_id: state.projectId })}`),
         api(`/api/threads${qs({ project_id: state.projectId })}`),
         api('/api/devices')
@@ -905,6 +945,7 @@ tr:hover td{background:var(--surface-2)}
 
       state.projects = projRes.projects || [];
       state.overview = ovRes || null;
+      state.areas = areaRes.areas || [];
       state.inflight = infRes || null;
       state.threads = thrRes.threads || [];
       state.devices = devRes.devices || [];
@@ -912,9 +953,12 @@ tr:hover td{background:var(--surface-2)}
       updateTopChrome();
       renderSidebarTree();
       await loadActiveViewData();
+      if (state.inspMode === 'feed') {
+        renderFeedInspector();
+      } else {
+        await autoSelectForCurrentTab();
+      }
       renderMainView();
-      if (state.inspMode === 'feed') renderFeedInspector();
-      else if (!state.selected) renderDefaultInspector();
     } catch (err) {
       setApiOffline(err.message);
     }
@@ -1015,7 +1059,7 @@ tr:hover td{background:var(--surface-2)}
   function renderSidebarTree() {
     const el = document.getElementById('subSidebarTree');
     const msList = (state.overview && state.overview.milestones) || [];
-    const arList = (state.overview && state.overview.areas) || [];
+    const arList = state.areas || [];
 
     el.innerHTML = `
       <div class="tree-sec">
@@ -1084,11 +1128,67 @@ tr:hover td{background:var(--surface-2)}
     updateBreadcrumb();
   }
 
+  async function autoSelectForCurrentTab() {
+    if (state.inspMode === 'feed') return;
+    const sel = state.selected;
+    if (state.tab === 'portfolio') {
+      if (!sel) renderDefaultInspector();
+      return;
+    }
+    if (state.tab === 'wbs') {
+      if (sel && (sel.type === 'milestone' || sel.type === 'task')) return;
+      const firstMs = state.wbs?.milestones?.[0];
+      if (firstMs) { openMilestoneInspector(firstMs); return; }
+      const firstTask = state.wbs?.unscheduled_tasks?.[0];
+      if (firstTask) { await openTaskInspector(firstTask); return; }
+      renderDefaultInspector();
+      return;
+    }
+    if (state.tab === 'tasks') {
+      if (sel && sel.type === 'task') return;
+      const firstTask = state.tasks?.[0];
+      if (firstTask) { await openTaskInspector(firstTask); return; }
+      renderDefaultInspector();
+      return;
+    }
+    if (state.tab === 'areas') {
+      if (sel && sel.type === 'area') return;
+      const firstArea = state.areas?.[0];
+      if (firstArea) { openAreaInspector(firstArea); return; }
+      renderDefaultInspector();
+      return;
+    }
+    if (state.tab === 'inflight') {
+      if (sel && sel.type === 'inflight') return;
+      let firstPr = null;
+      for (const sec of (state.inflight?.sections || [])) {
+        if ((sec.items || []).length) { firstPr = sec.items[0]; break; }
+      }
+      if (firstPr) { await openInflightInspector(firstPr); return; }
+      renderDefaultInspector();
+      return;
+    }
+    if (state.tab === 'threads') {
+      if (sel && sel.type === 'thread') return;
+      const pending = state.threads.find(t => t.status === 'open' || t.status === 'needs_human') || state.threads[0];
+      if (pending) { await openThreadInspector(pending.thread_id); return; }
+      renderDefaultInspector();
+      return;
+    }
+    if (state.tab === 'devices') {
+      if (sel && sel.type === 'device') return;
+      const firstDev = state.devices?.[0];
+      if (firstDev) { openDeviceInspector(firstDev); return; }
+      renderDefaultInspector();
+    }
+  }
+
   async function switchTab(tabName) {
     if (!TAB_META[tabName]) return;
     state.tab = tabName;
     syncTabUi();
     await loadActiveViewData();
+    await autoSelectForCurrentTab();
     renderMainView();
   }
 
@@ -1167,9 +1267,9 @@ tr:hover td{background:var(--surface-2)}
                 </div>
               </div>
               <div class="mini-4">
-                <div class="mini-cell"><b>${s.task_done || 0}/${s.task_total || 0}</b><span>완료/전체</span></div>
-                <div class="mini-cell"><b>${s.task_running || 0}</b><span>실행중</span></div>
-                <div class="mini-cell"><b>${s.open_pr_count || 0}</b><span>열린 PR</span></div>
+                <div class="mini-cell"><b>${s.task_done || 0}/${s.task_total || 0}</b><span>완료</span></div>
+                <div class="mini-cell"><b>${s.task_running || 0}</b><span>실행</span></div>
+                <div class="mini-cell"><b>${s.open_pr_count || 0}</b><span>PR</span></div>
                 <div class="mini-cell"><b>${s.inbox_count || 0}</b><span>미결정</span></div>
               </div>
               <div>
@@ -1221,7 +1321,15 @@ tr:hover td{background:var(--surface-2)}
       rows.push({ kind: 'milestone', id: ms.milestone_id, data: ms, depth: 0, collapsed: msCollapsed });
       if (!msCollapsed) {
         const tasks = ms.tasks || [];
-        const byId = new Map(tasks.map(t => [t.task_id, t]));
+        const byId = new Map();
+        const registerAll = list => {
+          (list || []).forEach(t => {
+            byId.set(t.task_id, t);
+            if (Array.isArray(t.children) && t.children.length) registerAll(t.children);
+          });
+        };
+        registerAll(tasks);
+
         const childrenMap = new Map();
         const roots = [];
         tasks.forEach(t => {
@@ -1233,7 +1341,10 @@ tr:hover td{background:var(--surface-2)}
           }
         });
         const walk = (t, depth) => {
-          const kids = childrenMap.get(t.task_id) || [];
+          const nestedKids = Array.isArray(t.children) ? t.children : [];
+          const flatKids = childrenMap.get(t.task_id) || [];
+          const seen = new Set(nestedKids.map(k => k.task_id));
+          const kids = [...nestedKids, ...flatKids.filter(k => !seen.has(k.task_id))];
           const collapsed = state.wbsCollapsed.has(`T:${t.task_id}`);
           if (matchSearch(t.task_id, t.title, t.area_name, t.assignee_id)) {
             rows.push({ kind: 'task', id: t.task_id, data: t, depth, hasKids: kids.length > 0, collapsed });
@@ -1262,28 +1373,35 @@ tr:hover td{background:var(--surface-2)}
     // 타임라인 범위 계산
     const DAY = 86400000;
     const nowMs = Date.now();
-    let minMs = wbs.range?.min_start_at ? Number(wbs.range.min_start_at) - DAY * 2 : nowMs - DAY * 5;
-    let maxMs = wbs.range?.max_due_at ? Number(wbs.range.max_due_at) + DAY * 3 : nowMs + DAY * 14;
+    let minMs = wbs.range?.min_start_at ? Number(wbs.range.min_start_at) - DAY : nowMs - DAY * 5;
+    let maxMs = wbs.range?.max_due_at ? Number(wbs.range.max_due_at) + DAY * 2 : nowMs + DAY * 14;
     if (state.wbsZoom === 'day') { minMs = nowMs - DAY * 3; maxMs = nowMs + DAY * 10; }
     else if (state.wbsZoom === 'week') { minMs = Math.min(minMs, nowMs - DAY * 4); maxMs = Math.max(maxMs, nowMs + DAY * 12); }
     if (maxMs <= minMs) maxMs = minMs + DAY * 14;
     const totalMs = maxMs - minMs;
 
-    const pxPerDay = state.wbsZoom === 'day' ? 54 : state.wbsZoom === 'week' ? 32 : 20;
-    const canvasWidth = Math.max(620, Math.ceil((totalMs / DAY) * pxPerDay));
+    const existingGanttW = el.querySelector('#wbsGanttScroll')?.clientWidth;
+    const fitWidth = Math.max(300, existingGanttW ? existingGanttW - 2 : Math.floor((el.clientWidth || 720) * 0.44) - 4);
+    const pxPerDay = state.wbsZoom === 'day' ? 54 : 32;
+    const canvasWidth = state.wbsZoom === 'all'
+      ? fitWidth
+      : Math.max(fitWidth, Math.ceil((totalMs / DAY) * pxPerDay));
     const msToX = ms => ((Number(ms) - minMs) / totalMs) * canvasWidth;
 
-    // 날짜 눈금
+    // 날짜 눈금 (겹치지 않게 자동 간격 조정)
     const ticks = [];
     const startDay = new Date(minMs); startDay.setHours(0, 0, 0, 0);
-    const stepDays = state.wbsZoom === 'all' ? 3 : 1;
+    const totalDays = Math.max(1, totalMs / DAY);
+    const minTickPx = 46;
+    const stepDays = Math.max(1, Math.ceil((minTickPx / Math.max(1, canvasWidth)) * totalDays));
     for (let t = startDay.getTime(); t <= maxMs; t += DAY * stepDays) {
       const x = msToX(t);
-      if (x >= 0 && x <= canvasWidth - 20) {
+      if (x >= 0 && x <= canvasWidth - 32) {
         ticks.push(`<div class="gantt-tick" style="left:${x}px">${fmtDate(t)}</div>`);
       }
     }
     const nowX = msToX(nowMs);
+    const nowLblStyle = nowX > canvasWidth - 42 ? 'left:auto;right:3px;' : '';
 
     // 바 좌표 맵 (SVG 의존선 계산용)
     const barPosMap = new Map();
@@ -1291,7 +1409,7 @@ tr:hover td{background:var(--surface-2)}
       const s = r.data.start_at || r.data.created_at || minMs;
       const e = r.data.due_at || (Number(s) + DAY * 2);
       const x1 = Math.max(0, msToX(s));
-      const x2 = Math.max(x1 + 24, msToX(e));
+      const x2 = Math.max(x1 + 20, msToX(e));
       if (r.kind === 'task') barPosMap.set(r.id, { idx, x1, x2, y: idx * 42 + 21 });
     });
 
@@ -1299,7 +1417,7 @@ tr:hover td{background:var(--surface-2)}
       const a = barPosMap.get(edge.from_task_id);
       const b = barPosMap.get(edge.to_task_id);
       if (!a || !b) return '';
-      const midX = a.x2 + 10;
+      const midX = Math.min(canvasWidth - 6, a.x2 + 8);
       const d = `M ${a.x2} ${a.y} L ${midX} ${a.y} L ${midX} ${b.y} L ${b.x1} ${b.y}`;
       return `<path d="${d}" fill="none" stroke="#0891b2" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#wbsArrow)"/>`;
     }).join('');
@@ -1325,28 +1443,27 @@ tr:hover td{background:var(--surface-2)}
         <div class="wbs-left">
           <div class="wbs-thead">
             <div class="wbs-c-name">WBS 작업명</div>
-            <div class="wbs-c-owner">담당/영역</div>
+            <div class="wbs-c-owner">담당</div>
             <div class="wbs-c-dates">시작~마감</div>
             <div class="wbs-c-stat">상태</div>
             <div class="wbs-c-act">조작</div>
           </div>
           ${rows.length ? rows.map(r => {
             const isSel = state.selected && state.selected.id === r.id;
-            const pad = r.depth * 16 + 6;
+            const pad = r.depth === 0 ? 6 : r.depth === 1 ? 14 : 14 + (r.depth - 1) * 14;
             if (r.kind === 'milestone') {
               const m = r.data;
               return `
                 <div class="wbs-row ms-row ${isSel ? 'selected' : ''}" data-wbs-row="ms" data-id="${esc(m.milestone_id)}">
                   <div class="wbs-c-name" style="padding-left:${pad}px">
-                    <button class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}">${r.collapsed ? '▸' : '▾'}</button>
+                    <button class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}" style="width:18px;padding:0">${r.collapsed ? '▸' : '▾'}</button>
                     <span class="badge dark">${esc(m.milestone_id)}</span>
                     <span class="wbs-title-txt" data-wbs-edit="ms:${esc(m.milestone_id)}" title="더블클릭으로 제목 수정">${esc(m.title)}</span>
-                    ${m.last_broadcast_at ? `<span class="badge ok">📢 ${m.notified_count || 0}명</span>` : ''}
+                    ${m.last_broadcast_at ? `<span class="badge ok">📢 ${m.notified_count || 0}</span>` : ''}
                   </div>
-                  <div class="wbs-c-owner">${m.pct || 0}% (${m.done_count || 0}/${m.total_count || 0})</div>
+                  <div class="wbs-c-owner" title="${m.pct || 0}% (${m.done_count || 0}/${m.total_count || 0})">${m.pct || 0}% (${m.done_count || 0}/${m.total_count || 0})</div>
                   <div class="wbs-c-dates">
-                    <input type="date" value="${fmtIsoInput(m.start_at)}" data-wbs-date="ms:${esc(m.milestone_id)}:start_at">
-                    <input type="date" value="${fmtIsoInput(m.due_at)}" data-wbs-date="ms:${esc(m.milestone_id)}:due_at">
+                    <button type="button" class="wbs-date-pill" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (클릭해 편집)">${fmtDateRange(m.start_at, m.due_at)}</button>
                   </div>
                   <div class="wbs-c-stat">${statusBadge(m.status)}</div>
                   <div class="wbs-c-act">
@@ -1359,14 +1476,14 @@ tr:hover td{background:var(--surface-2)}
             return `
               <div class="wbs-row ${isSel ? 'selected' : ''}" data-wbs-row="task" data-id="${esc(t.task_id)}">
                 <div class="wbs-c-name" style="padding-left:${pad}px">
-                  ${r.hasKids ? `<button class="btn xs ghost" data-wbs-toggle="T:${esc(t.task_id)}">${r.collapsed ? '▸' : '▾'}</button>` : '<span style="width:18px;display:inline-block"></span>'}
-                  <span class="mono muted" style="font-size:10px">${esc(t.task_id)}</span>
-                  <span class="wbs-title-txt" data-wbs-edit="task:${esc(t.task_id)}" title="더블클릭으로 제목 수정">${esc(t.title)}</span>
+                  ${r.depth >= 2 ? '<span class="wbs-indent-guide" aria-hidden="true"></span>' : ''}
+                  ${r.hasKids ? `<button class="btn xs ghost" data-wbs-toggle="T:${esc(t.task_id)}" style="width:18px;padding:0">${r.collapsed ? '▸' : '▾'}</button>` : (r.depth >= 2 ? '' : '<span style="width:14px;display:inline-block;flex-shrink:0"></span>')}
+                  <span class="mono muted" style="font-size:9.5px;flex-shrink:0">${esc(t.task_id)}</span>
+                  <span class="wbs-title-txt" data-wbs-edit="task:${esc(t.task_id)}" title="더블클릭으로 제목 수정: ${esc(t.title)}">${esc(t.title)}</span>
                 </div>
-                <div class="wbs-c-owner">${esc(t.assignee_id || t.area_name || '-')}</div>
+                <div class="wbs-c-owner" title="${esc(t.assignee_id || t.area_name || '-')}">${esc(t.assignee_id || t.area_name || '-')}</div>
                 <div class="wbs-c-dates">
-                  <input type="date" value="${fmtIsoInput(t.start_at)}" data-wbs-date="task:${esc(t.task_id)}:start_at">
-                  <input type="date" value="${fmtIsoInput(t.due_at)}" data-wbs-date="task:${esc(t.task_id)}:due_at">
+                  <button type="button" class="wbs-date-pill" data-wbs-open-date="task:${esc(t.task_id)}" title="${fmtIsoInput(t.start_at)} ~ ${fmtIsoInput(t.due_at)} (클릭해 편집)">${fmtDateRange(t.start_at, t.due_at)}</button>
                 </div>
                 <div class="wbs-c-stat">${statusBadge(t.status)}</div>
                 <div class="wbs-c-act">
@@ -1383,7 +1500,7 @@ tr:hover td{background:var(--surface-2)}
           <div class="gantt-canvas" style="width:${canvasWidth}px">
             <div class="gantt-ticks">
               ${ticks.join('')}
-              ${nowX >= 0 && nowX <= canvasWidth ? `<div class="gantt-now" style="left:${nowX}px"><span class="gantt-now-lbl">오늘</span></div>` : ''}
+              ${nowX >= 0 && nowX <= canvasWidth ? `<div class="gantt-now" style="left:${nowX}px"><span class="gantt-now-lbl" style="${nowLblStyle}">오늘</span></div>` : ''}
             </div>
             <div class="gantt-rows" style="height:${Math.max(rows.length * 42, 160)}px">
               ${nowX >= 0 && nowX <= canvasWidth ? `<div class="gantt-now" style="left:${nowX}px"></div>` : ''}
@@ -1395,7 +1512,7 @@ tr:hover td{background:var(--surface-2)}
                 const s = r.data.start_at || r.data.created_at || minMs;
                 const e = r.data.due_at || (Number(s) + DAY * 2);
                 const left = Math.max(0, msToX(s));
-                const width = Math.max(24, msToX(e) - left);
+                const width = Math.max(20, Math.min(canvasWidth - left, msToX(e) - left));
                 const isSel = state.selected && state.selected.id === r.id;
                 const cls = r.kind === 'milestone' ? 'ms-bar' : `st-${r.data.status || 'queued'}`;
                 return `
@@ -1475,18 +1592,18 @@ tr:hover td{background:var(--surface-2)}
       inp.addEventListener('blur', commit);
       inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') inp.blur(); if (ev.key === 'Escape') renderWbsView(el); });
     }));
-    // 인라인 날짜 수정
-    el.querySelectorAll('[data-wbs-date]').forEach(inp => inp.addEventListener('change', async e => {
+    // 컴팩트 날짜 클릭 → 인스펙터 날짜 입력 포커스
+    el.querySelectorAll('[data-wbs-open-date]').forEach(btn => btn.addEventListener('click', async e => {
       e.stopPropagation();
-      const [kind, id, field] = inp.dataset.wbsDate.split(':');
-      const msVal = parseIsoDateMs(inp.value, field === 'due_at');
-      try {
-        await api(`/api/${kind === 'ms' ? 'milestones' : 'tasks'}/${encodeURIComponent(id)}`, {
-          method: 'PATCH', body: JSON.stringify({ [field]: msVal })
-        });
-        toast('일정이 저장되었습니다.', 'ok');
-        await refreshAll();
-      } catch (err) { toast(err.message, 'err'); await refreshAll(); }
+      const [kind, id] = btn.dataset.wbsOpenDate.split(':');
+      if (kind === 'ms') {
+        const m = msList.find(x => x.milestone_id === id);
+        if (m) { openMilestoneInspector(m); document.getElementById('imStart')?.focus(); }
+      } else {
+        const t = findWbsTask(id);
+        if (t) { await openTaskInspector(t); document.getElementById('itStart')?.focus(); }
+      }
+      renderWbsView(el);
     }));
     // 전파 / 순서이동 / 하위작업
     el.querySelectorAll('[data-wbs-bcast]').forEach(b => b.addEventListener('click', async e => {
@@ -1577,8 +1694,18 @@ tr:hover td{background:var(--surface-2)}
 
   function findWbsTask(taskId) {
     const wbs = state.wbs || {};
+    const searchTree = list => {
+      for (const t of (list || [])) {
+        if (t.task_id === taskId) return t;
+        if (Array.isArray(t.children) && t.children.length) {
+          const hit = searchTree(t.children);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
     for (const m of (wbs.milestones || [])) {
-      const f = (m.tasks || []).find(t => t.task_id === taskId);
+      const f = searchTree(m.tasks || []);
       if (f) return f;
     }
     return (wbs.unscheduled_tasks || []).find(t => t.task_id === taskId) || state.tasks.find(t => t.task_id === taskId);
@@ -1811,13 +1938,30 @@ tr:hover td{background:var(--surface-2)}
     const sum = inf.summary || {};
     const bd = sum.need_you_breakdown || {};
     const tb = sum.time_breakdown_pct || {};
-    const range = sum.range || { min_ms: Date.now() - 3600000, max_ms: Date.now() + 1800000 };
     const nowMs = sum.now_ms || Date.now();
-    const spanMs = Math.max(1, range.max_ms - range.min_ms);
-    const pctPos = ms => Math.max(0, Math.min(100, ((ms - range.min_ms) / spanMs) * 100));
-    const nowPct = pctPos(nowMs);
-
+    const range = sum.range || { min_ms: nowMs - 3600000, max_ms: nowMs + 2700000 };
     const sections = inf.sections || [];
+
+    // NOW 기준선을 ~72% 지점에 배치하고, 우측 28% 예측 영역(최소 now + 45분) 확보
+    let maxForecastMs = Math.max(Number(range.max_ms || nowMs), nowMs + 45 * 60000);
+    sections.forEach(sec => {
+      (sec.items || []).forEach(it => {
+        (it.rail || []).forEach(seg => {
+          if (seg.end_ms && Number(seg.end_ms) > maxForecastMs) maxForecastMs = Number(seg.end_ms);
+        });
+      });
+    });
+    const NOW_PCT = 72;
+    const pastSpan = Math.max(1, nowMs - Number(range.min_ms));
+    const futureSpan = Math.max(45 * 60000, maxForecastMs - nowMs);
+    const pctPos = ms => {
+      const t = Number(ms);
+      if (t <= nowMs) {
+        return Math.max(0, Math.min(NOW_PCT, ((t - Number(range.min_ms)) / pastSpan) * NOW_PCT));
+      }
+      return Math.max(NOW_PCT, Math.min(98, NOW_PCT + ((t - nowMs) / futureSpan) * (98 - NOW_PCT)));
+    };
+    const nowPct = NOW_PCT;
 
     el.innerHTML = `
       <div class="toolbar">
@@ -1866,22 +2010,21 @@ tr:hover td{background:var(--surface-2)}
               </div>
               ${collapsed ? '' : items.map(it => {
                 const isSel = state.selected && state.selected.id === `INF:${it.id}`;
+                const badgeHtml = it.need_you
+                  ? `<span class="badge ${it.section === 'failing' ? 'danger' : 'warn'}" title="${esc(it.need_you_reason || 'Need you')}">${esc(it.need_you_reason || 'Need you')}</span>`
+                  : (it.forecast_live_in_min ? `<span class="badge indigo">live +${it.forecast_live_in_min}m</span>` : `<span class="badge ok">정상 진행</span>`);
                 return `
                   <div class="inf-item ${isSel ? 'selected' : ''}" data-inf-item="${esc(it.id)}">
-                    <div style="min-width:0;flex:1">
-                      <div style="display:flex;align-items:center;gap:5px">
-                        <span class="mono" style="font-weight:700;color:var(--cyan)">${it.pr_number ? `#${it.pr_number}` : esc(it.id)}</span>
-                        <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.title)}</span>
-                      </div>
-                      <div style="display:flex;align-items:center;gap:5px;font-size:10.5px;color:var(--muted);margin-top:2px">
-                        <span>${esc(it.area_name || '-')}</span> ·
-                        <span>${it.assignee?.active_now ? '<span class="dot ok pulse"></span> ' : ''}${esc(it.assignee?.display_name || it.assignee?.peer_id || '-')}</span>
-                        ${it.stack ? `<span class="badge">Stack ${it.stack.position}/${it.stack.total}</span>` : ''}
-                      </div>
+                    <div class="inf-line1">
+                      <span class="inf-pr-num">${it.pr_number ? `#${it.pr_number}` : esc(it.id)}</span>
+                      <span class="inf-pr-title" title="${esc(it.title)}">${esc(it.title)}</span>
                     </div>
-                    <div style="flex-shrink:0">
-                      ${it.need_you ? `<span class="badge ${it.section === 'failing' ? 'danger' : 'warn'}">${esc(it.need_you_reason || 'Need you')}</span>` : (it.forecast_live_in_min ? `<span class="badge indigo">live +${it.forecast_live_in_min}m</span>` : '')}
+                    <div class="inf-line2">
+                      <span>${esc(it.area_name || '-')}</span> ·
+                      <span>${it.assignee?.active_now ? '<span class="dot ok pulse"></span> ' : ''}${esc(it.assignee?.display_name || it.assignee?.peer_id || '-')}</span>
+                      ${it.stack ? `<span class="badge">Stack ${it.stack.position}/${it.stack.total}</span>` : ''}
                     </div>
+                    <div class="inf-line3">${badgeHtml}</div>
                   </div>
                 `;
               }).join('')}
@@ -1897,16 +2040,22 @@ tr:hover td{background:var(--surface-2)}
             return `
               <div class="inf-rail-sec-spacer"></div>
               ${collapsed ? '' : items.map(it => {
+                let lastForecastRight = 0;
                 const segs = (it.rail || []).map(seg => {
                   const l = pctPos(seg.start_ms);
-                  const w = Math.max(2.5, pctPos(seg.end_ms) - l);
+                  const r = pctPos(seg.end_ms);
+                  const w = seg.forecast ? Math.max(2, r - l) : Math.max(1.8, r - l);
+                  if (seg.forecast) lastForecastRight = Math.max(lastForecastRight, l + w);
                   const durMin = Math.max(1, Math.round((seg.duration_ms || 0) / 60000));
-                  const lbl = seg.forecast ? `+${durMin}m` : (w > 9 ? seg.label : '');
+                  const lbl = seg.forecast ? (w >= 3.2 ? `+${durMin}m` : '') : (w > 11 ? seg.label : '');
                   return `<div class="rail-seg kind-${esc(seg.kind)} ${seg.forecast ? 'forecast' : ''}" style="left:${l}%;width:${w}%" title="${esc(seg.label)} (${durMin}m)">${esc(lbl)}</div>`;
                 }).join('');
+                const liveLbl = (it.forecast_live_in_min && lastForecastRight > 0 && lastForecastRight < 91)
+                  ? `<span class="rail-forecast-lbl" style="left:${Math.min(lastForecastRight + 0.6, 86)}%">live in ${it.forecast_live_in_min}m</span>`
+                  : '';
                 const act = it.agent_activity;
                 const actHtml = act ? `<div class="agent-act-line" style="left:${pctPos(act.start_ms)}%;width:${Math.max(2, pctPos(act.end_ms) - pctPos(act.start_ms))}%"></div>` : '';
-                return `<div class="inf-rail-row" data-inf-item="${esc(it.id)}" style="cursor:pointer"><div class="rail-track">${segs}</div>${actHtml}</div>`;
+                return `<div class="inf-rail-row" data-inf-item="${esc(it.id)}" style="cursor:pointer"><div class="rail-track">${segs}${liveLbl}</div>${actHtml}</div>`;
               }).join('')}
             `;
           }).join('')}
@@ -1990,37 +2139,38 @@ tr:hover td{background:var(--surface-2)}
 
   function renderDevicesView(el) {
     const devs = state.devices.filter(d => matchSearch(d.host_id, d.display_name, d.tailscale_ip));
-    const hubX = 450, hubY = 62;
-    const stepX = devs.length ? Math.min(260, 760 / Math.max(1, devs.length)) : 240;
+    const hubX = 450, hubTop = 18, hubW = 136, hubH = 48, hubBottom = hubTop + hubH;
+    const devTop = 128, devW = 156, devH = 78, devBottom = devTop + devH;
+    const memY = 292, memTop = memY - 16;
+    const stepX = devs.length ? Math.min(270, 780 / Math.max(1, devs.length)) : 240;
     const startX = hubX - ((devs.length - 1) * stepX) / 2;
 
     const svgNodes = devs.map((d, idx) => {
       const dx = startX + idx * stepX;
-      const dy = 175;
       const online = d.status === 'active';
       const members = d.members || [];
       const memberNodes = members.map((m, mi) => {
-        const mx = dx + (mi - (members.length - 1) / 2) * 95;
-        const my = 278;
+        const mx = dx + (mi - (members.length - 1) / 2) * 102;
         return `
-          <line x1="${dx}" y1="${dy + 26}" x2="${mx}" y2="${my - 18}" stroke="#0891b2" stroke-width="1.4" stroke-dasharray="4 4"/>
+          <line x1="${dx}" y1="${devBottom}" x2="${mx}" y2="${memTop - 3}" stroke="#0891b2" stroke-width="1.4" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>
           <g class="topo-node" data-topo-member="${esc(m.peer_id)}" style="cursor:pointer">
-            <circle cx="${mx}" cy="${my}" r="16" fill="#fff" stroke="#1c2124" stroke-width="1.5"/>
-            <path d="M${mx - 6} ${my + 5}c0-3.5 12-3.5 12 0M${mx} ${my - 3}a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" fill="none" stroke="#1c2124" stroke-width="1.4"/>
-            <text x="${mx}" y="${my + 28}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1c2124">${esc(m.peer_id)}</text>
-            <text x="${mx}" y="${my + 41}" text-anchor="middle" font-size="9.5" fill="#738087">${esc(m.role || 'coder')}</text>
+            <circle cx="${mx}" cy="${memY}" r="16" fill="#fff" stroke="#1c2124" stroke-width="1.5"/>
+            <path d="M${mx - 6} ${memY + 5}c0-3.5 12-3.5 12 0M${mx} ${memY - 3}a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" fill="none" stroke="#1c2124" stroke-width="1.4"/>
+            <text x="${mx}" y="${memY + 30}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1c2124">${esc(m.peer_id)}</text>
+            <text x="${mx}" y="${memY + 43}" text-anchor="middle" font-size="9.5" fill="#738087">${esc(m.role || 'coder')}</text>
           </g>
         `;
       }).join('');
 
       return `
-        <line x1="${hubX}" y1="${hubY + 24}" x2="${dx}" y2="${dy - 24}" stroke="#0891b2" stroke-width="1.6" stroke-dasharray="5 4"/>
+        <line x1="${hubX}" y1="${hubBottom}" x2="${dx}" y2="${devTop - 3}" stroke="#0891b2" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow-cyan)"/>
         <g class="topo-node" data-topo-dev="${esc(d.host_id)}" style="cursor:pointer">
-          <rect x="${dx - 24}" y="${dy - 20}" width="48" height="36" rx="7" fill="#fff" stroke="#1c2124" stroke-width="1.6"/>
-          <path d="M${dx - 10} ${dy + 22}h20M${dx} ${dy + 16}v6" stroke="#1c2124" stroke-width="1.6"/>
-          <circle cx="${dx + 16}" cy="${dy - 12}" r="4" fill="${online ? '#10b981' : '#dc2626'}"/>
-          <text x="${dx}" y="${dy + 36}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1c2124">${esc(d.display_name)}</text>
-          <text x="${dx}" y="${dy + 49}" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#738087">${esc(d.tailscale_ip || d.host_id)} · ${members.length}명</text>
+          <rect x="${dx - devW / 2}" y="${devTop}" width="${devW}" height="${devH}" rx="10" fill="#fff" stroke="#1c2124" stroke-width="1.5"/>
+          <rect x="${dx - 16}" y="${devTop + 10}" width="32" height="21" rx="4" fill="#f8faf9" stroke="#1c2124" stroke-width="1.3"/>
+          <path d="M${dx - 7} ${devTop + 35}h14M${dx} ${devTop + 31}v4" stroke="#1c2124" stroke-width="1.3"/>
+          <circle cx="${dx + devW / 2 - 12}" cy="${devTop + 13}" r="4" fill="${online ? '#10b981' : '#dc2626'}"/>
+          <text x="${dx}" y="${devTop + 52}" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1c2124">${esc(d.display_name)}</text>
+          <text x="${dx}" y="${devTop + 67}" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#738087">${esc(d.tailscale_ip || d.host_id)} · ${members.length}명</text>
         </g>
         ${memberNodes}
       `;
@@ -2042,11 +2192,16 @@ tr:hover td{background:var(--surface-2)}
           </div>
         </div>
         <div class="topo-canvas">
-          <svg viewBox="0 0 900 340" style="transform:scale(${state.topoZoom});transform-origin:center center;transition:transform .15s">
+          <svg viewBox="0 0 900 365" style="transform:scale(${state.topoZoom});transform-origin:center center;transition:transform .15s">
+            <defs>
+              <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0891b2"/>
+              </marker>
+            </defs>
             <g>
-              <rect x="${hubX - 36}" y="${hubY - 22}" width="72" height="40" rx="10" fill="#fff" stroke="#1c2124" stroke-width="1.8"/>
-              <text x="${hubX}" y="${hubY + 2}" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1c2124">teamd</text>
-              <text x="${hubX}" y="${hubY + 32}" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#0891b2">:8787 허브</text>
+              <rect x="${hubX - hubW / 2}" y="${hubTop}" width="${hubW}" height="${hubH}" rx="10" fill="#fff" stroke="#1c2124" stroke-width="1.8"/>
+              <text x="${hubX}" y="${hubTop + 21}" text-anchor="middle" font-size="12" font-weight="800" fill="#1c2124">teamd</text>
+              <text x="${hubX}" y="${hubTop + 37}" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#0891b2">:8787 중앙 허브</text>
             </g>
             ${svgNodes}
           </svg>
@@ -2532,7 +2687,7 @@ tr:hover td{background:var(--surface-2)}
 
   function openAddTaskModal(parentTaskId) {
     const pid = activeProjectIdFallback();
-    const arList = state.overview?.areas || [];
+    const arList = state.areas || [];
     const msList = state.overview?.milestones || [];
     openModal(parentTaskId ? `하위 과제 추가 (상위: ${parentTaskId})` : '새 과제 추가', `
       <div class="field-grid">
@@ -2597,7 +2752,7 @@ tr:hover td{background:var(--surface-2)}
 
   function openAddThreadModal() {
     const pid = activeProjectIdFallback();
-    const arList = state.overview?.areas || [];
+    const arList = state.areas || [];
     openModal('새 결정·논의 열기', `
       <div class="field-grid">
         <div class="f-group full"><label>제목</label><input id="mthTitle" required></div>
