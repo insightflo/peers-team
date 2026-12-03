@@ -1,0 +1,1348 @@
+//! GitHub REST API branch synchronization, drift detection, and area violation checks.
+
+use rand::Rng;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+pub const AREA_VIOLATION_TITLE_PREFIX: &str = "[area-violation]";
+pub const DRIFT_WARN_TITLE_PREFIX: &str = "[drift]";
+
+const FAILING_CHECK_CONCLUSIONS: &[&str] = &[
+    "failure",
+    "timed_out",
+    "cancelled",
+    "action_required",
+    "stale",
+];
+const PASSING_CHECK_CONCLUSIONS: &[&str] = &["success", "neutral", "skipped"];
+const DRIFT_CONFLICT_STATES: &[&str] = &["dirty", "conflicting"];
+
+const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Error returned by [`GitHubClient`] requests.
+#[derive(Debug, Clone)]
+pub struct GitHubError {
+    pub status_code: u16,
+    pub url: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for GitHubError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "GitHub API error {} for {}: {}",
+            self.status_code, self.url, self.message
+        )
+    }
+}
+
+impl std::error::Error for GitHubError {}
+
+fn normalize_posix_path(value: &str) -> String {
+    let mut p = value.trim().replace('\\', "/");
+    while let Some(rest) = p.strip_prefix("./") {
+        p = rest.to_string();
+    }
+    p = p.trim_start_matches('/').to_string();
+    while p.contains("//") {
+        p = p.replace("//", "/");
+    }
+    p
+}
+
+/// Match a single path segment against a wildcard pattern supporting `*` and `?`.
+fn wildcard_match_segment(text: &str, pattern: &str) -> bool {
+    let t: Vec<char> = text.chars().collect();
+    let p: Vec<char> = pattern.chars().collect();
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+/// Match path segments against pattern segments (supports `**`, `*`, `?`).
+fn match_segments(path_segs: &[&str], pat_segs: &[&str]) -> bool {
+    if pat_segs.is_empty() {
+        return path_segs.is_empty();
+    }
+    if pat_segs[0] == "**" {
+        if match_segments(path_segs, &pat_segs[1..]) {
+            return true;
+        }
+        if !path_segs.is_empty() {
+            return match_segments(&path_segs[1..], pat_segs);
+        }
+        return false;
+    }
+    if path_segs.is_empty() {
+        return false;
+    }
+    if wildcard_match_segment(path_segs[0], pat_segs[0]) {
+        match_segments(&path_segs[1..], &pat_segs[1..])
+    } else {
+        false
+    }
+}
+
+/// Match a repository-relative POSIX path against an area scope glob.
+///
+/// Mirrors `teamd/github_sync.py`:
+/// - `**` and `**/*` match everything.
+/// - Patterns ending with `/**` match the directory prefix and all descendants.
+/// - Other patterns follow `PurePosixPath.match` right-aligned segment semantics
+///   with `*` and `?` wildcards.
+pub fn match_scope_glob(path: &str, pattern: &str) -> bool {
+    let norm_path = normalize_posix_path(path);
+    let norm_pattern = normalize_posix_path(pattern);
+    if norm_path.is_empty() || norm_pattern.is_empty() {
+        return false;
+    }
+
+    if norm_pattern == "**" || norm_pattern == "**/*" {
+        return true;
+    }
+
+    if let Some(prefix_raw) = norm_pattern.strip_suffix("/**") {
+        let prefix = prefix_raw.trim_end_matches('/');
+        if prefix.is_empty() {
+            return true;
+        }
+        return norm_path == prefix
+            || (norm_path.starts_with(prefix)
+                && norm_path.as_bytes().get(prefix.len()) == Some(&b'/'));
+    }
+
+    let path_segs: Vec<&str> = norm_path.split('/').collect();
+    let pat_segs: Vec<&str> = norm_pattern.split('/').collect();
+
+    if pat_segs.contains(&"**") {
+        return match_segments(&path_segs, &pat_segs);
+    }
+
+    if pat_segs.len() > path_segs.len() {
+        return false;
+    }
+
+    // Python PurePosixPath.match matches relative patterns from the right.
+    let offset = path_segs.len() - pat_segs.len();
+    path_segs[offset..]
+        .iter()
+        .zip(pat_segs.iter())
+        .all(|(ps, gs)| wildcard_match_segment(ps, gs))
+}
+
+/// Return changed file paths that fall outside all declared `scope_globs`.
+pub fn find_area_violations(changed_files: &[String], scope_globs: &[String]) -> Vec<String> {
+    let globs: Vec<&str> = scope_globs
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut violations = Vec::new();
+    for raw in changed_files {
+        let path_str = raw.trim();
+        if path_str.is_empty() {
+            continue;
+        }
+        if globs.is_empty() || !globs.iter().any(|g| match_scope_glob(path_str, g)) {
+            violations.push(path_str.to_string());
+        }
+    }
+    violations
+}
+
+/// Summarize GitHub check-runs entries into `passing | failing | pending | unknown`.
+pub fn summarize_check_runs(runs: &[Value]) -> String {
+    if runs.is_empty() {
+        return "unknown".to_string();
+    }
+
+    let mut has_pending = false;
+    let mut has_unknown = false;
+
+    for run in runs {
+        let Some(obj) = run.as_object() else {
+            continue;
+        };
+        let status = obj
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let conclusion = obj
+            .get("conclusion")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if FAILING_CHECK_CONCLUSIONS.contains(&conclusion.as_str()) {
+            return "failing".to_string();
+        }
+        if status != "completed" || conclusion.is_empty() {
+            has_pending = true;
+        } else if !PASSING_CHECK_CONCLUSIONS.contains(&conclusion.as_str()) {
+            has_unknown = true;
+        }
+    }
+
+    if has_pending {
+        "pending".to_string()
+    } else if has_unknown {
+        "unknown".to_string()
+    } else {
+        "passing".to_string()
+    }
+}
+
+fn percent_encode_path(input: &str, keep_slash: bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        let safe = b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'_' | b'.' | b'~')
+            || (keep_slash && b == b'/');
+        if safe {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// Minimal GitHub REST API client built on `ureq`.
+#[derive(Debug, Clone)]
+pub struct GitHubClient {
+    pub token: String,
+    pub base_url: String,
+    pub timeout_sec: u64,
+}
+
+impl GitHubClient {
+    pub fn new(
+        token: impl Into<String>,
+        base_url: impl Into<String>,
+        timeout_sec: u64,
+    ) -> Self {
+        let base = base_url.into();
+        let trimmed = if base.trim().is_empty() {
+            "https://api.github.com".to_string()
+        } else {
+            base.trim_end_matches('/').to_string()
+        };
+        Self {
+            token: token.into(),
+            base_url: trimmed,
+            timeout_sec: timeout_sec.max(1),
+        }
+    }
+
+    fn agent(&self) -> ureq::Agent {
+        ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(self.timeout_sec))
+            .build()
+    }
+
+    fn get_json(&self, path: &str, query: &[(&str, String)]) -> Result<Value, GitHubError> {
+        let url = format!("{}{}", self.base_url, path);
+        let agent = self.agent();
+        let mut req = agent
+            .get(&url)
+            .set("Accept", "application/vnd.github+json")
+            .set("User-Agent", "peers-team-teamd")
+            .set("X-GitHub-Api-Version", "2022-11-28");
+        if !self.token.is_empty() {
+            req = req.set("Authorization", &format!("Bearer {}", self.token));
+        }
+        for (k, v) in query {
+            req = req.query(k, v);
+        }
+
+        match req.call() {
+            Ok(resp) => {
+                let text = resp.into_string().map_err(|e| GitHubError {
+                    status_code: 0,
+                    url: url.clone(),
+                    message: format!("failed reading response body: {e}"),
+                })?;
+                if text.trim().is_empty() {
+                    return Ok(Value::Null);
+                }
+                serde_json::from_str(&text).map_err(|e| GitHubError {
+                    status_code: 0,
+                    url,
+                    message: format!("invalid JSON response: {e}"),
+                })
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let raw = resp.into_string().unwrap_or_default();
+                let msg = serde_json::from_str::<Value>(&raw)
+                    .ok()
+                    .and_then(|v| v.get("message").and_then(Value::as_str).map(String::from))
+                    .unwrap_or_else(|| {
+                        if raw.trim().is_empty() {
+                            format!("HTTP {code}")
+                        } else {
+                            raw.trim().to_string()
+                        }
+                    });
+                Err(GitHubError {
+                    status_code: code,
+                    url,
+                    message: msg,
+                })
+            }
+            Err(ureq::Error::Transport(t)) => Err(GitHubError {
+                status_code: 0,
+                url,
+                message: t.to_string(),
+            }),
+        }
+    }
+
+    /// `GET /repos/{repo}/branches/{branch}` — returns `Ok(None)` on HTTP 404.
+    pub fn get_branch(&self, repo: &str, branch: &str) -> Result<Option<Value>, GitHubError> {
+        let enc_branch = percent_encode_path(branch, true);
+        let path = format!("/repos/{repo}/branches/{enc_branch}");
+        match self.get_json(&path, &[]) {
+            Ok(v) if v.is_object() => Ok(Some(v)),
+            Ok(_) => Ok(None),
+            Err(e) if e.status_code == 404 => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `GET /repos/{repo}/compare/{base}...{head}`.
+    pub fn compare(&self, repo: &str, base: &str, head: &str) -> Result<Value, GitHubError> {
+        let enc_base = percent_encode_path(base, true);
+        let enc_head = percent_encode_path(head, true);
+        let path = format!("/repos/{repo}/compare/{enc_base}...{enc_head}");
+        let v = self.get_json(&path, &[])?;
+        Ok(if v.is_object() { v } else { json!({}) })
+    }
+
+    /// `GET /repos/{repo}/pulls`.
+    pub fn list_pulls(
+        &self,
+        repo: &str,
+        head_branch: Option<&str>,
+        state: &str,
+    ) -> Result<Vec<Value>, GitHubError> {
+        let mut query = vec![("state", state.to_string())];
+        if let Some(branch) = head_branch {
+            if !branch.is_empty() {
+                let head = if branch.contains(':') {
+                    branch.to_string()
+                } else {
+                    let owner = repo.split('/').next().unwrap_or("");
+                    format!("{owner}:{branch}")
+                };
+                query.push(("head", head));
+            }
+        }
+        let path = format!("/repos/{repo}/pulls");
+        let v = self.get_json(&path, &query)?;
+        Ok(v.as_array().cloned().unwrap_or_default())
+    }
+
+    /// `GET /repos/{repo}/pulls/{pr_number}`.
+    pub fn get_pull(&self, repo: &str, pr_number: i64) -> Result<Value, GitHubError> {
+        let path = format!("/repos/{repo}/pulls/{pr_number}");
+        let v = self.get_json(&path, &[])?;
+        Ok(if v.is_object() { v } else { json!({}) })
+    }
+
+    /// `GET /repos/{repo}/pulls/{pr_number}/files`.
+    pub fn list_pull_files(&self, repo: &str, pr_number: i64) -> Result<Vec<Value>, GitHubError> {
+        let path = format!("/repos/{repo}/pulls/{pr_number}/files");
+        let query = vec![("per_page", "100".to_string())];
+        let v = self.get_json(&path, &query)?;
+        Ok(v.as_array().cloned().unwrap_or_default())
+    }
+
+    /// `GET /repos/{repo}/commits/{ref}/check-runs` -> `passing|failing|pending|unknown`.
+    pub fn list_check_runs(&self, repo: &str, git_ref: &str) -> Result<String, GitHubError> {
+        let enc_ref = percent_encode_path(git_ref, false);
+        let path = format!("/repos/{repo}/commits/{enc_ref}/check-runs");
+        let data = match self.get_json(&path, &[]) {
+            Ok(v) => v,
+            Err(e) if e.status_code == 404 => return Ok("unknown".to_string()),
+            Err(e) => return Err(e),
+        };
+        let runs: Vec<Value> = if let Some(arr) = data.get("check_runs").and_then(Value::as_array) {
+            arr.clone()
+        } else if let Some(arr) = data.as_array() {
+            arr.clone()
+        } else {
+            Vec::new()
+        };
+        Ok(summarize_check_runs(&runs))
+    }
+}
+
+fn select_area_pr<'a>(pulls: &'a [Value], branch: &str) -> Option<&'a Value> {
+    let mut matching: Vec<&Value> = Vec::new();
+    for pr in pulls {
+        if !pr.is_object() {
+            continue;
+        }
+        if let Some(head_ref) = pr
+            .get("head")
+            .and_then(|h| h.get("ref"))
+            .and_then(Value::as_str)
+        {
+            if !head_ref.is_empty() && head_ref != branch {
+                continue;
+            }
+        }
+        matching.push(pr);
+    }
+
+    let mut open_prs: Vec<&Value> = matching
+        .iter()
+        .copied()
+        .filter(|p| {
+            p.get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .eq_ignore_ascii_case("open")
+        })
+        .collect();
+    if !open_prs.is_empty() {
+        open_prs.sort_by_key(|p| std::cmp::Reverse(p.get("number").and_then(Value::as_i64).unwrap_or(0)));
+        return Some(open_prs[0]);
+    }
+
+    let mut merged_prs: Vec<&Value> = matching
+        .iter()
+        .copied()
+        .filter(|p| {
+            p.get("merged").and_then(Value::as_bool).unwrap_or(false)
+                || p.get("merged_at")
+                    .and_then(Value::as_str)
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
+                || p.get("merge_commit_sha")
+                    .and_then(Value::as_str)
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
+        })
+        .collect();
+    if !merged_prs.is_empty() {
+        merged_prs.sort_by_key(|p| std::cmp::Reverse(p.get("number").and_then(Value::as_i64).unwrap_or(0)));
+        return Some(merged_prs[0]);
+    }
+
+    None
+}
+
+fn encode_base32(mut value: u128, len: usize) -> String {
+    let mut chars = vec![b'0'; len];
+    for i in (0..len).rev() {
+        chars[i] = CROCKFORD_BASE32[(value & 31) as usize];
+        value >>= 5;
+    }
+    String::from_utf8(chars).unwrap_or_default()
+}
+
+fn new_id(prefix: &str, ts_ms: i64) -> String {
+    let ts = (ts_ms.max(0) as u128) & ((1u128 << 48) - 1);
+    let mut rng = rand::thread_rng();
+    let rand_bits: u128 = rng.gen::<u128>() & ((1u128 << 80) - 1);
+    let ulid = format!("{}{}", encode_base32(ts, 10), encode_base32(rand_bits, 16));
+    format!("{prefix}{ulid}")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ensure_auto_thread(
+    conn: &Connection,
+    project_id: &str,
+    area_id: &str,
+    related_areas: &[String],
+    kind: &str,
+    severity: &str,
+    title_prefix: &str,
+    title: &str,
+    body: &str,
+    evidence_ref: Option<&str>,
+    ts: i64,
+) -> Result<Option<String>, rusqlite::Error> {
+    let like_pattern = format!("{title_prefix}%");
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT thread_id FROM threads
+             WHERE project_id = ?1
+               AND area_id = ?2
+               AND kind = ?3
+               AND status IN ('open', 'needs_human')
+               AND title LIKE ?4
+             LIMIT 1",
+            params![project_id, area_id, kind, like_pattern],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if existing.is_some() {
+        return Ok(None);
+    }
+
+    let thread_id = new_id("THR-", ts);
+    let related_json = serde_json::to_string(related_areas).unwrap_or_else(|_| "[]".to_string());
+    conn.execute(
+        "INSERT INTO threads (
+            thread_id, project_id, area_id, related_areas, milestone_id,
+            task_id, kind, severity, status, title, created_by,
+            created_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, 'needs_human', ?7, 'teamd', ?8, ?9)",
+        params![
+            thread_id,
+            project_id,
+            area_id,
+            related_json,
+            kind,
+            severity,
+            title,
+            ts,
+            ts
+        ],
+    )?;
+
+    if !body.is_empty() {
+        let comment_id = new_id("CMT-", ts);
+        conn.execute(
+            "INSERT INTO thread_comments (
+                comment_id, thread_id, author, body, mentions, evidence_ref, created_at
+            ) VALUES (?1, ?2, 'teamd', ?3, '[]', ?4, ?5)",
+            params![comment_id, thread_id, body, evidence_ref, ts],
+        )?;
+    }
+
+    Ok(Some(thread_id))
+}
+
+struct AreaRow {
+    area_id: String,
+    name: String,
+    branch: String,
+    scope_globs: Vec<String>,
+    head_sha: Option<String>,
+}
+
+/// Synchronize all area branches of `project_id` against the GitHub REST API and update SQLite.
+///
+/// Returns `{project_id, synced_areas, drift_warnings, violations, merged_tasks, errors}`.
+pub fn sync_project_branches(
+    conn: &Connection,
+    project_id: &str,
+    client: &GitHubClient,
+    now_ms: i64,
+) -> Result<Value, String> {
+    let proj_opt: Option<(String, String, i64)> = conn
+        .query_row(
+            "SELECT repo, default_branch, drift_warn_n FROM projects WHERE project_id = ?1",
+            params![project_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| format!("DB error loading project {project_id}: {e}"))?;
+
+    let Some((repo, raw_default_branch, drift_warn_n)) = proj_opt else {
+        return Err(format!("Project not found: {project_id}"));
+    };
+    let default_branch = if raw_default_branch.trim().is_empty() {
+        "main".to_string()
+    } else {
+        raw_default_branch
+    };
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT area_id, name, branch, scope_globs, head_sha
+             FROM areas WHERE project_id = ?1 ORDER BY created_at ASC",
+        )
+        .map_err(|e| format!("DB error preparing areas query: {e}"))?;
+
+    let areas: Vec<AreaRow> = stmt
+        .query_map(params![project_id], |row| {
+            let globs_raw: String = row.get(3)?;
+            let scope_globs: Vec<String> =
+                serde_json::from_str(&globs_raw).unwrap_or_default();
+            Ok(AreaRow {
+                area_id: row.get(0)?,
+                name: row.get(1)?,
+                branch: row.get(2)?,
+                scope_globs,
+                head_sha: row.get(4)?,
+            })
+        })
+        .map_err(|e| format!("DB error querying areas: {e}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("DB error reading area row: {e}"))?;
+
+    let shared_area_id = areas
+        .iter()
+        .find(|a| a.name == "shared")
+        .map(|a| a.area_id.clone());
+
+    let mut synced_areas: i64 = 0;
+    let mut drift_warnings: i64 = 0;
+    let mut violations: i64 = 0;
+    let mut merged_tasks: i64 = 0;
+    let mut errors: Vec<Value> = Vec::new();
+
+    for area in &areas {
+        let area_res: Result<(bool, bool, i64), String> = (|| {
+            // 1. Check branch existence
+            let branch_info = client
+                .get_branch(&repo, &area.branch)
+                .map_err(|e| e.to_string())?;
+
+            let Some(branch_info) = branch_info else {
+                conn.execute(
+                    "UPDATE areas
+                     SET branch_state = 'provisioned',
+                         last_synced_at = ?1
+                     WHERE area_id = ?2",
+                    params![now_ms, area.area_id],
+                )
+                .map_err(|e| format!("DB update failed: {e}"))?;
+                return Ok((false, false, 0));
+            };
+
+            let mut head_sha = branch_info
+                .get("commit")
+                .and_then(|c| c.get("sha"))
+                .and_then(Value::as_str)
+                .map(String::from)
+                .or_else(|| area.head_sha.clone());
+
+            // 2. Compare against default branch
+            let cmp_data = client
+                .compare(&repo, &default_branch, &area.branch)
+                .map_err(|e| e.to_string())?;
+            let ahead_by = cmp_data.get("ahead_by").and_then(Value::as_i64).unwrap_or(0);
+            let behind_by = cmp_data
+                .get("behind_by")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+
+            // 3. Inspect PRs for this branch
+            let pulls = client
+                .list_pulls(&repo, Some(&area.branch), "all")
+                .map_err(|e| e.to_string())?;
+            let selected_pr = select_area_pr(&pulls, &area.branch);
+
+            let mut open_pr_number: Option<i64> = None;
+            let mut mergeable_state: Option<String> = None;
+            let mut ci_status: Option<String> = None;
+            let mut pr_merged = false;
+            let mut merge_commit_sha: Option<String> = None;
+            let mut pr_number: Option<i64> = None;
+
+            if let Some(sel) = selected_pr {
+                if let Some(num) = sel.get("number").and_then(Value::as_i64) {
+                    pr_number = Some(num);
+                    let pr_detail = client.get_pull(&repo, num).map_err(|e| e.to_string())?;
+                    let pr_state = pr_detail
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .or_else(|| sel.get("state").and_then(Value::as_str))
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+
+                    if let Some(sha) = pr_detail
+                        .get("head")
+                        .and_then(|h| h.get("sha"))
+                        .and_then(Value::as_str)
+                    {
+                        if !sha.is_empty() {
+                            head_sha = Some(sha.to_string());
+                        }
+                    }
+
+                    let raw_ms = pr_detail
+                        .get("mergeable_state")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_else(|| "unknown".to_string());
+                    mergeable_state = Some(raw_ms);
+
+                    pr_merged = pr_detail
+                        .get("merged")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    merge_commit_sha = pr_detail
+                        .get("merge_commit_sha")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+
+                    if pr_state == "open" && !pr_merged {
+                        open_pr_number = Some(num);
+                    }
+                }
+            }
+
+            // 4. Check CI runs for open PR
+            if open_pr_number.is_some() {
+                if let Some(ref sha) = head_sha {
+                    ci_status = Some(
+                        client
+                            .list_check_runs(&repo, sha)
+                            .map_err(|e| e.to_string())?,
+                    );
+                }
+            }
+
+            // 5. Area scope violation check on open PR
+            let mut violation_files: Vec<String> = Vec::new();
+            let mut area_violation: i64 = 0;
+            if let Some(open_num) = open_pr_number {
+                let pr_files = client
+                    .list_pull_files(&repo, open_num)
+                    .map_err(|e| e.to_string())?;
+                let changed_files: Vec<String> = pr_files
+                    .iter()
+                    .filter_map(|f| {
+                        f.get("filename")
+                            .and_then(Value::as_str)
+                            .or_else(|| f.as_str())
+                            .map(String::from)
+                    })
+                    .collect();
+                violation_files = find_area_violations(&changed_files, &area.scope_globs);
+                if !violation_files.is_empty() {
+                    area_violation = 1;
+                }
+            }
+
+            // 6. Determine branch_state
+            let is_merged =
+                pr_merged && merge_commit_sha.is_some() && open_pr_number.is_none();
+            let is_conflict = mergeable_state
+                .as_deref()
+                .map(|s| DRIFT_CONFLICT_STATES.contains(&s))
+                .unwrap_or(false);
+            let is_drift = !is_merged && (behind_by >= drift_warn_n || is_conflict);
+
+            let branch_state = if is_merged {
+                "merged"
+            } else if is_drift {
+                "drift_warn"
+            } else if open_pr_number.is_some()
+                && ci_status.as_deref() == Some("passing")
+                && mergeable_state.as_deref() == Some("clean")
+                && area_violation == 0
+            {
+                "ready"
+            } else if ahead_by > 0 || open_pr_number.is_some() {
+                "active"
+            } else {
+                "provisioned"
+            };
+
+            // 7. Persist updates, auto-threads, and merged task transitions atomically
+            let mut merged_count_for_area: i64 = 0;
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|e| format!("DB tx start failed: {e}"))?;
+
+            tx.execute(
+                "UPDATE areas
+                 SET branch_state = ?1,
+                     head_sha = ?2,
+                     ahead_by = ?3,
+                     behind_by = ?4,
+                     open_pr_number = ?5,
+                     ci_status = ?6,
+                     mergeable_state = ?7,
+                     area_violation = ?8,
+                     last_synced_at = ?9
+                 WHERE area_id = ?10",
+                params![
+                    branch_state,
+                    head_sha,
+                    ahead_by,
+                    behind_by,
+                    open_pr_number,
+                    ci_status,
+                    mergeable_state,
+                    area_violation,
+                    now_ms,
+                    area.area_id,
+                ],
+            )
+            .map_err(|e| format!("DB update area failed: {e}"))?;
+
+            if area_violation == 1 {
+                let mut related = vec![area.area_id.clone()];
+                if let Some(ref sid) = shared_area_id {
+                    if sid != &area.area_id {
+                        related.push(sid.clone());
+                    }
+                }
+                let files_bullet = violation_files
+                    .iter()
+                    .map(|f| format!("- {f}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let pr_num_str = open_pr_number
+                    .map(|n| n.to_string())
+                    .unwrap_or_default();
+                let title = format!(
+                    "{AREA_VIOLATION_TITLE_PREFIX} {} ({}) scope 밖 파일 변경",
+                    area.name, area.branch
+                );
+                let body = format!(
+                    "PR #{pr_num_str}에서 영역 '{}'의 허용 scope({}) 밖 파일 {}건이 변경되었습니다:\n{files_bullet}",
+                    area.name,
+                    area.scope_globs.join(", "),
+                    violation_files.len()
+                );
+                let ev_ref = format!("pr:{pr_num_str}");
+                ensure_auto_thread(
+                    &tx,
+                    project_id,
+                    &area.area_id,
+                    &related,
+                    "blocker",
+                    "critical",
+                    AREA_VIOLATION_TITLE_PREFIX,
+                    &title,
+                    &body,
+                    Some(&ev_ref),
+                    now_ms,
+                )
+                .map_err(|e| format!("DB create violation thread failed: {e}"))?;
+            }
+
+            if is_drift {
+                let mut reasons = Vec::new();
+                if behind_by >= drift_warn_n {
+                    reasons.push(format!("behind_by={behind_by} >= drift_warn_n={drift_warn_n}"));
+                }
+                if is_conflict {
+                    reasons.push(format!(
+                        "mergeable_state={}",
+                        mergeable_state.as_deref().unwrap_or("")
+                    ));
+                }
+                let title = format!(
+                    "{DRIFT_WARN_TITLE_PREFIX} {} ({}) 드리프트/충돌 경고",
+                    area.name, area.branch
+                );
+                let body = format!(
+                    "브랜치 `{}`가 `{default_branch}` 대비 동기화가 필요합니다 ({}, ahead_by={ahead_by}, behind_by={behind_by}).",
+                    area.branch,
+                    reasons.join(", ")
+                );
+                let ev_ref = match open_pr_number {
+                    Some(n) => format!("pr:{n}"),
+                    None => format!("compare:{default_branch}...{}", area.branch),
+                };
+                ensure_auto_thread(
+                    &tx,
+                    project_id,
+                    &area.area_id,
+                    &[area.area_id.clone()],
+                    "risk",
+                    "warn",
+                    DRIFT_WARN_TITLE_PREFIX,
+                    &title,
+                    &body,
+                    Some(&ev_ref),
+                    now_ms,
+                )
+                .map_err(|e| format!("DB create drift thread failed: {e}"))?;
+            }
+
+            if is_merged {
+                if let (Some(pnum), Some(ref msha)) = (pr_number, merge_commit_sha) {
+                    let task_ids: Vec<String> = {
+                        let mut tstmt = tx
+                            .prepare(
+                                "SELECT task_id FROM tasks
+                                 WHERE project_id = ?1
+                                   AND pr_number = ?2
+                                   AND status = 'verified'",
+                            )
+                            .map_err(|e| format!("DB prepare verified tasks failed: {e}"))?;
+                        let rows = tstmt
+                            .query_map(params![project_id, pnum], |r| r.get::<_, String>(0))
+                            .map_err(|e| format!("DB query verified tasks failed: {e}"))?;
+                        rows.collect::<Result<Vec<_>, _>>()
+                            .map_err(|e| format!("DB collect verified tasks failed: {e}"))?
+                    };
+
+                    for tid in task_ids {
+                        tx.execute(
+                            "UPDATE tasks
+                             SET status = 'done',
+                                 merge_sha = ?1,
+                                 updated_at = ?2
+                             WHERE task_id = ?3",
+                            params![msha, now_ms, tid],
+                        )
+                        .map_err(|e| format!("DB update task done failed: {e}"))?;
+
+                        let detail = json!({
+                            "from": "verified",
+                            "to": "done",
+                            "pr_number": pnum,
+                            "merge_sha": msha,
+                            "branch": area.branch,
+                            "area_id": area.area_id,
+                        })
+                        .to_string();
+
+                        tx.execute(
+                            "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                             VALUES (?1, ?2, 'teamd', 'merged', ?3)",
+                            params![tid, now_ms, detail],
+                        )
+                        .map_err(|e| format!("DB insert task_audit failed: {e}"))?;
+
+                        merged_count_for_area += 1;
+                    }
+                }
+            }
+
+            tx.commit().map_err(|e| format!("DB commit failed: {e}"))?;
+            Ok((area_violation == 1, is_drift, merged_count_for_area))
+        })();
+
+        match area_res {
+            Ok((has_violation, has_drift, merged_cnt)) => {
+                synced_areas += 1;
+                if has_violation {
+                    violations += 1;
+                }
+                if has_drift {
+                    drift_warnings += 1;
+                }
+                merged_tasks += merged_cnt;
+            }
+            Err(err_msg) => {
+                errors.push(json!({
+                    "area_id": area.area_id,
+                    "branch": area.branch,
+                    "error": err_msg,
+                }));
+            }
+        }
+    }
+
+    Ok(json!({
+        "project_id": project_id,
+        "synced_areas": synced_areas,
+        "drift_warnings": drift_warnings,
+        "violations": violations,
+        "merged_tasks": merged_tasks,
+        "errors": errors,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http_proto::{HttpRequest, HttpResponse};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+
+    const TEST_SCHEMA: &str = r#"
+        CREATE TABLE projects (
+            project_id TEXT PRIMARY KEY,
+            name TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            repo TEXT NOT NULL UNIQUE,
+            default_branch TEXT NOT NULL DEFAULT 'main',
+            status TEXT NOT NULL DEFAULT 'active',
+            deploy_env TEXT NOT NULL DEFAULT '',
+            deploy_url TEXT NOT NULL DEFAULT '',
+            ci_ready INTEGER NOT NULL DEFAULT 0,
+            ruleset_ready INTEGER NOT NULL DEFAULT 0,
+            drift_warn_n INTEGER NOT NULL DEFAULT 20,
+            merge_strategy TEXT NOT NULL DEFAULT 'squash',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER
+        );
+        CREATE TABLE areas (
+            area_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            scope_globs TEXT NOT NULL,
+            branch TEXT NOT NULL,
+            branch_mode TEXT NOT NULL DEFAULT 'two_tier',
+            owner_host_id TEXT,
+            base_commit TEXT NOT NULL,
+            merge_order TEXT NOT NULL DEFAULT '[]',
+            branch_state TEXT NOT NULL DEFAULT 'provisioned',
+            head_sha TEXT,
+            ahead_by INTEGER NOT NULL DEFAULT 0,
+            behind_by INTEGER NOT NULL DEFAULT 0,
+            open_pr_number INTEGER,
+            ci_status TEXT,
+            mergeable_state TEXT,
+            area_violation INTEGER NOT NULL DEFAULT 0,
+            last_synced_at INTEGER,
+            approved_by TEXT,
+            approved_at INTEGER,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE tasks (
+            task_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            milestone_id TEXT,
+            area_id TEXT NOT NULL,
+            parent_task_id TEXT,
+            title TEXT NOT NULL,
+            priority TEXT NOT NULL DEFAULT 'P1',
+            start_at INTEGER,
+            due_at INTEGER,
+            depends_on TEXT NOT NULL DEFAULT '[]',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            assignee_id TEXT,
+            verifier_id TEXT,
+            status TEXT NOT NULL DEFAULT 'queued',
+            attempt INTEGER NOT NULL DEFAULT 0,
+            broker_msg_id INTEGER,
+            fork_id TEXT,
+            target_head TEXT,
+            branch TEXT,
+            pr_number INTEGER,
+            merge_sha TEXT,
+            lease_until INTEGER,
+            last_heartbeat INTEGER,
+            reworks INTEGER NOT NULL DEFAULT 0,
+            close_reason TEXT,
+            created_by TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE task_audit (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            actor TEXT NOT NULL,
+            event TEXT NOT NULL,
+            detail TEXT
+        );
+        CREATE TABLE threads (
+            thread_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            area_id TEXT,
+            related_areas TEXT NOT NULL DEFAULT '[]',
+            milestone_id TEXT,
+            task_id TEXT,
+            kind TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'warn',
+            status TEXT NOT NULL DEFAULT 'open',
+            title TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            resolution TEXT,
+            decided_by TEXT,
+            decided_at INTEGER,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE thread_comments (
+            comment_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            author TEXT NOT NULL,
+            body TEXT NOT NULL,
+            mentions TEXT NOT NULL DEFAULT '[]',
+            evidence_ref TEXT,
+            created_at INTEGER NOT NULL
+        );
+    "#;
+
+    fn spawn_mock_github<F>(handler: F) -> (String, Arc<AtomicBool>, thread::JoinHandle<()>)
+    where
+        F: Fn(&HttpRequest) -> (u16, Value) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock github");
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        if let Ok(req) = HttpRequest::parse(&mut stream) {
+                            let (status, body) = handler(&req);
+                            let _ = HttpResponse::json(status, body).write_to(&mut stream);
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        (format!("http://{addr}"), stop, handle)
+    }
+
+    #[test]
+    fn scope_glob_and_check_runs_helpers() {
+        assert!(match_scope_glob("crates/teamd/src/main.rs", "crates/teamd/**"));
+        assert!(match_scope_glob("crates/teamd", "crates/teamd/**"));
+        assert!(!match_scope_glob("crates/teamd-core/src/lib.rs", "crates/teamd/**"));
+        assert!(match_scope_glob("src/app.rs", "*.rs"));
+        assert!(match_scope_glob("src/a1.rs", "src/a?.rs"));
+        assert!(!match_scope_glob("src/ab1.rs", "src/a?.rs"));
+
+        let violations = find_area_violations(
+            &[
+                "crates/teamd/src/http_proto.rs".to_string(),
+                "crates/teamd-core/src/lib.rs".to_string(),
+            ],
+            &["crates/teamd/**".to_string()],
+        );
+        assert_eq!(violations, vec!["crates/teamd-core/src/lib.rs"]);
+
+        assert_eq!(summarize_check_runs(&[]), "unknown");
+        assert_eq!(
+            summarize_check_runs(&[
+                json!({"status": "completed", "conclusion": "success"}),
+                json!({"status": "completed", "conclusion": "skipped"}),
+            ]),
+            "passing"
+        );
+        assert_eq!(
+            summarize_check_runs(&[
+                json!({"status": "completed", "conclusion": "success"}),
+                json!({"status": "in_progress", "conclusion": null}),
+            ]),
+            "pending"
+        );
+        assert_eq!(
+            summarize_check_runs(&[
+                json!({"status": "in_progress", "conclusion": null}),
+                json!({"status": "completed", "conclusion": "failure"}),
+            ]),
+            "failing"
+        );
+    }
+
+    #[test]
+    fn sync_project_branches_handles_drift_violation_merged_and_404() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(TEST_SCHEMA).unwrap();
+
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, default_branch, drift_warn_n, created_at)
+             VALUES ('P-1', 'Demo', 'acme/demo', 'main', 5, 1000)",
+            [],
+        )
+        .unwrap();
+
+        // 4 areas:
+        // A-1: drift_warn + area_violation (open PR #11)
+        // A-2: merged PR #22 -> transitions verified task T-22 to done
+        // A-3: missing branch (404) -> provisioned
+        // A-4: shared area (also missing branch -> provisioned, included in related_areas for violation)
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, base_commit, created_at)
+             VALUES ('A-1', 'P-1', 'backend', '[\"crates/teamd/**\"]', 'area/backend', 'base1', 1001)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, base_commit, created_at)
+             VALUES ('A-2', 'P-1', 'frontend', '[\"web/**\"]', 'area/frontend', 'base1', 1002)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, base_commit, branch_state, created_at)
+             VALUES ('A-3', 'P-1', 'docs', '[\"docs/**\"]', 'area/docs', 'base1', 'active', 1003)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, base_commit, created_at)
+             VALUES ('A-4', 'P-1', 'shared', '[\"shared/**\"]', 'area/shared', 'base1', 1004)",
+            [],
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, status, pr_number, created_by, created_at, updated_at)
+             VALUES ('T-22', 'P-1', 'A-2', 'UI polish', 'verified', 22, 'lead', 1000, 1000)",
+            [],
+        )
+        .unwrap();
+
+        let (base_url, stop, handle) = spawn_mock_github(|req| match req.path.as_str() {
+            // Branches
+            "/repos/acme/demo/branches/area/backend" => {
+                (200, json!({"name": "area/backend", "commit": {"sha": "sha-be-1"}}))
+            }
+            "/repos/acme/demo/branches/area/frontend" => {
+                (200, json!({"name": "area/frontend", "commit": {"sha": "sha-fe-1"}}))
+            }
+            "/repos/acme/demo/branches/area/docs" | "/repos/acme/demo/branches/area/shared" => {
+                (404, json!({"message": "Branch not found"}))
+            }
+            // Compare
+            "/repos/acme/demo/compare/main...area/backend" => {
+                (200, json!({"ahead_by": 2, "behind_by": 7}))
+            }
+            "/repos/acme/demo/compare/main...area/frontend" => {
+                (200, json!({"ahead_by": 0, "behind_by": 0}))
+            }
+            // Pulls list
+            "/repos/acme/demo/pulls" => match req.query_param("head") {
+                Some("acme:area/backend") => (
+                    200,
+                    json!([{"number": 11, "state": "open", "head": {"ref": "area/backend"}}]),
+                ),
+                Some("acme:area/frontend") => (
+                    200,
+                    json!([{"number": 22, "state": "closed", "merged_at": "2026-12-01T00:00:00Z", "merge_commit_sha": "merge-sha-22", "head": {"ref": "area/frontend"}}]),
+                ),
+                _ => (200, json!([])),
+            },
+            // PR detail
+            "/repos/acme/demo/pulls/11" => (
+                200,
+                json!({
+                    "number": 11,
+                    "state": "open",
+                    "merged": false,
+                    "mergeable_state": "dirty",
+                    "head": {"sha": "sha-be-pr11"}
+                }),
+            ),
+            "/repos/acme/demo/pulls/22" => (
+                200,
+                json!({
+                    "number": 22,
+                    "state": "closed",
+                    "merged": true,
+                    "merge_commit_sha": "merge-sha-22",
+                    "mergeable_state": "clean",
+                    "head": {"sha": "sha-fe-pr22"}
+                }),
+            ),
+            // Check runs
+            "/repos/acme/demo/commits/sha-be-pr11/check-runs" => (
+                200,
+                json!({"check_runs": [{"status": "completed", "conclusion": "success"}]}),
+            ),
+            // PR files (contains out-of-scope file)
+            "/repos/acme/demo/pulls/11/files" => (
+                200,
+                json!([
+                    {"filename": "crates/teamd/src/http_proto.rs"},
+                    {"filename": "Cargo.toml"}
+                ]),
+            ),
+            _ => (404, json!({"message": "not found"})),
+        });
+
+        let client = GitHubClient::new("ghp_test", base_url, 5);
+        let summary = sync_project_branches(&conn, "P-1", &client, 50_000).expect("sync 1");
+        assert_eq!(summary["synced_areas"], 4);
+        assert_eq!(summary["drift_warnings"], 1);
+        assert_eq!(summary["violations"], 1);
+        assert_eq!(summary["merged_tasks"], 1);
+        assert_eq!(summary["errors"].as_array().unwrap().len(), 0);
+
+        // Verify A-1: drift_warn + area_violation=1
+        let (a1_state, a1_viol, a1_ci): (String, i64, Option<String>) = conn
+            .query_row(
+                "SELECT branch_state, area_violation, ci_status FROM areas WHERE area_id = 'A-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(a1_state, "drift_warn");
+        assert_eq!(a1_viol, 1);
+        assert_eq!(a1_ci.as_deref(), Some("passing"));
+
+        // Verify A-2: merged, and T-22 -> done with merge_sha + audit
+        let a2_state: String = conn
+            .query_row(
+                "SELECT branch_state FROM areas WHERE area_id = 'A-2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(a2_state, "merged");
+
+        let (t22_status, t22_sha): (String, Option<String>) = conn
+            .query_row(
+                "SELECT status, merge_sha FROM tasks WHERE task_id = 'T-22'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(t22_status, "done");
+        assert_eq!(t22_sha.as_deref(), Some("merge-sha-22"));
+
+        let audit_cnt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM task_audit WHERE task_id = 'T-22' AND event = 'merged'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(audit_cnt, 1);
+
+        // Verify A-3: 404 -> provisioned
+        let a3_state: String = conn
+            .query_row(
+                "SELECT branch_state FROM areas WHERE area_id = 'A-3'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(a3_state, "provisioned");
+
+        // Verify auto-threads created (1 blocker + 1 risk) and deduplicated on second sync
+        let thr_cnt_1: i64 = conn
+            .query_row("SELECT COUNT(*) FROM threads WHERE area_id = 'A-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(thr_cnt_1, 2);
+
+        let _summary2 = sync_project_branches(&conn, "P-1", &client, 60_000).expect("sync 2");
+        let thr_cnt_2: i64 = conn
+            .query_row("SELECT COUNT(*) FROM threads WHERE area_id = 'A-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(thr_cnt_2, 2, "auto-threads must not duplicate on repeat sync");
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+}
