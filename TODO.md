@@ -41,22 +41,22 @@
 
 ---
 
-## P1 (Sprint 1) — 핵심 상태 기계 · 임대(Lease) 감시 · 6항목 증거 검증기 (진행 중)
-- [ ] **P1-01** `teamd/state_machine.py`: 허용 전이 테이블, 15초 백그라운드 lease 만료 회수(`dispatched`/`accepted` 10m, `running` 10/60m, `verifying` 30m), `attempt≥3` 자동 `blocked` + `blocker` 스레드 개설
-- [ ] **P1-02** `teamd/evidence.py`: `POST /evidence` 6항목 검증(장치 토큰·커밋 결속·`pass`·`merge_danger` 필수/`one-way` 자동 리스크 스레드·이종 모델 계열·디스크 원문+단일 트랜잭션), `idempotency_key` 멱등
-- [ ] **P1-03** `teamd/threads.py`: 자동 안건 발화 연동 + 확정 합의(ADR) 조회 API
-- [ ] **P1-04** `tests/test_state_machine.py` · `tests/test_evidence.py` 전체 통과 및 독립 교차검증
+## P1 (Sprint 1) — 핵심 상태 기계 · 임대(Lease) 감시 · 6항목 증거 검증기 (완료 ✅)
+- [x] **P1-01** `teamd/state_machine.py`: 허용 전이 테이블, 15초 백그라운드 lease 만료 회수(`dispatched`/`accepted` 10m, `running` 10/60m, `verifying` 30m), `attempt≥3` 자동 `blocked` + `blocker` 스레드 개설
+- [x] **P1-02** `teamd/evidence.py`: `POST /evidence` 6항목 검증(장치 토큰·커밋 결속·`pass`·`merge_danger` 필수/`one-way` 자동 리스크 스레드·이종 모델 계열·디스크 원문+단일 트랜잭션), `idempotency_key` 멱등
+- [x] **P1-03** `teamd/server.py` · `web/team.html` 통합 배선: `/evidence`, `/heartbeat`, `/assign`, `/api/tasks/{id}/evidence`, `/api/devices` 및 `/rotate-token`, `LeaseWatchdog` 기동, UI 4종 실 액션 연결
+- [x] **P1-04** `tests/test_state_machine.py` · `tests/test_evidence.py` · `tests/test_e2e_wiring.py` 전체 통과 및 이종 교차검증 `PASS`
 
 ---
 
-## P2 (Sprint 2) — GitHub REST API 브랜치 동기화 · `peers-bridge` 연동 (대기)
-- [ ] **P2-01** `teamd/github_sync.py`: `urllib` 기반 `branches`·`compare`·`pulls`·`pulls/{n}/files`·`check-runs` 5분 동기화 + `[지금 동기화]` 엔드포인트 + 드리프트·`area_violation` 자동 감지
-- [ ] **P2-02** `teamd/broker_client.py`: `peers-bridge` `/api/peers`·`/api/stream` 읽기 구독 + `POST /api/messages` 배정(`[task:<id>]` + 영역 ADR 요약) 및 `@영역` 스레드 알림 발송
-- [ ] **P2-03** `tests/test_github_sync.py` · `tests/test_broker_client.py` (모의 HTTP 서버 기반) 통과 및 독립 교차검증
+## P2 (Sprint 2) — GitHub REST API 브랜치 동기화 · `peers-bridge` 연동 (완료 ✅)
+- [x] **P2-01** `teamd/github_sync.py`: `urllib` 기반 `branches`·`compare`·`pulls`·`pulls/{n}/files`·`check-runs` 5분 동기화 + `[지금 동기화]` 엔드포인트 + 드리프트·`area_violation` 자동 감지
+- [x] **P2-02** `teamd/broker_client.py`: `peers-bridge` `/api/peers`·`/api/stream` 읽기 구독 + `POST /api/messages` 배정(`[task:<id>]` + 영역 ADR 요약) 및 `@영역` 스레드 알림 발송
+- [x] **P2-03** `tests/test_github_sync.py` · `tests/test_broker_client.py` (모의 HTTP 서버 기반) 전체 통과 및 이종 교차검증 `PASS`
 
 ---
 
-## P3 (Sprint 3) — 원격 `reporter` · 선행 ① CI 적용 · E2E 실증 (대기)
-- [ ] **P3-01** `reporter/reporter.py`: 로컬 `dgate` forks/verdict 읽기 + `~/.peers-team/outbox/` 원자적 저장(`write→fsync→rename`) + 지수 백오프(2s→60s) Tailscale 전송
-- [ ] **P3-02** 대상 저장소에 `docs/ci-blueprint.md` 선행 ① CI(`ci-full` + `teamd-area-check`) + `main` Ruleset 적용(대표 승인 후)
-- [ ] **P3-03** 실제 과제 1건 생성 → 배정 → 실행 → 증거 수신(`verified`) → 머지(`done`) E2E 완주
+## P3 (Sprint 3) — 원격 `reporter` · 선행 ① CI 적용 · 실전 E2E 실증 (진행 중)
+- [x] **P3-01** `reporter/reporter.py`: 로컬 `dgate` forks/verdict 읽기(`mode=ro`) + `~/.peers-team/outbox/` 원자적 저장(`write→fsync→rename`) + 지수 백오프(2s→60s) Tailscale 전송 + E2E 연동 테스트 통과
+- [ ] **P3-02** 대상 저장소에 `docs/ci-blueprint.md` 선행 ① CI(`ci-full` + `teamd-area-check`) + `main` Ruleset 적용 (대표 대상 저장소 승인 필요)
+- [ ] **P3-03** 실제 다중 장치(A1·맥)에서 과제 1건 생성 → 배정 → 실행 → 증거 수신(`verified`) → 머지(`done`) 실환경 E2E 완주
