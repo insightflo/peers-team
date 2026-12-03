@@ -1124,7 +1124,7 @@ tbody tr.selected{background:#12262e}
     }
     const rels = parseList(item.related_area_names);
     if (item.area_name || rels.length) {
-      const areaText = [item.area_name, ...rels].filter(Boolean).join(' ↔ ');
+      const areaText = [...new Set([item.area_name, ...rels].filter(Boolean))].join(' ↔ ');
       chips.push(`<span class="badge info">영역: ${esc(areaText)}</span>`);
     }
     if (item.task_id) chips.push(`<span class="badge">과제 ${esc(item.task_id)}</span>`);
@@ -1427,6 +1427,7 @@ tbody tr.selected{background:#12262e}
     $$('[data-open-area]').forEach(el => el.addEventListener('click', (e) => {
       if (e.target.closest('[data-approve-area]')) return;
       openAreaInspector(el.dataset.openArea);
+      renderView();
     }));
 
     $$('[data-area-drift]').forEach(b => b.addEventListener('click', () => {
@@ -2294,6 +2295,10 @@ tbody tr.selected{background:#12262e}
   }
 
   function init() {
+    if (location.protocol === 'file:') {
+      const peerMapLink = $('a[href="/dashboard.html"]');
+      if (peerMapLink) peerMapLink.href = `${API_BASE}/dashboard.html`;
+    }
     $$('.nav-tab').forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
 
     $('#filterProject').addEventListener('change', e => {
