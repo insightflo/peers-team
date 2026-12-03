@@ -809,6 +809,7 @@ def list_milestones(
             if t["status"] == "blocked" or (
                 t["priority"] == "P0" and t["status"] not in CLOSED_TASK_STATUSES
             ):
+                waiting_ids = dependents_map.get(t["task_id"], [])
                 bottlenecks.append(
                     {
                         "task_id": t["task_id"],
@@ -817,7 +818,8 @@ def list_milestones(
                         "status": t["status"],
                         "area_id": t["area_id"],
                         "area_name": t["area_name"] or t["area_id"],
-                        "waiting_task_ids": dependents_map.get(t["task_id"], []),
+                        "waiting_task_ids": waiting_ids,
+                        "waiting_tasks": list(waiting_ids),
                     }
                 )
 
@@ -1603,10 +1605,14 @@ def get_overview(
     kpi = {
         "total_tasks": total_tasks,
         "done_tasks": done_tasks,
+        "done": done_tasks,
+        "total": total_tasks,
         "pct": pct,
         "at_risk_milestones": at_risk_milestones,
+        "at_risk": at_risk_milestones,
         "inbox_count": len(inbox),
         "drift_areas": drift_areas,
+        "drift_count": drift_areas,
         "blocked_tasks": blocked_tasks,
         "active_tasks": active_tasks,
         "verified_tasks": verified_tasks,

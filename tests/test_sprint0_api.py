@@ -120,8 +120,12 @@ class Sprint0ApiTest(unittest.TestCase):
         self.assertIn("inbox_counts", overview)
         self.assertEqual(overview["kpi"]["total_tasks"], 8)
         self.assertEqual(overview["kpi"]["done_tasks"], 2)
+        self.assertEqual(overview["kpi"]["total"], 8)
+        self.assertEqual(overview["kpi"]["done"], 2)
         self.assertEqual(overview["kpi"]["at_risk_milestones"], 1)
+        self.assertEqual(overview["kpi"]["at_risk"], 1)
         self.assertEqual(overview["kpi"]["drift_areas"], 1)
+        self.assertEqual(overview["kpi"]["drift_count"], 1)
         self.assertEqual(overview["kpi"]["online_devices"], 3)
 
         # Milestones
@@ -135,7 +139,14 @@ class Sprint0ApiTest(unittest.TestCase):
         self.assertEqual(m1["done_count"], 2)
         self.assertEqual(m1["blocked_count"], 1)
         self.assertTrue(len(m1["area_progress"]) >= 3)
-        self.assertTrue(any(b["task_id"] == "T-04" and set(b["waiting_task_ids"]) == {"T-07", "T-08"} for b in m1["bottlenecks"]))
+        self.assertTrue(
+            any(
+                b["task_id"] == "T-04"
+                and set(b["waiting_task_ids"]) == {"T-07", "T-08"}
+                and set(b["waiting_tasks"]) == {"T-07", "T-08"}
+                for b in m1["bottlenecks"]
+            )
+        )
 
         # Tasks
         status, task_data = self._request("GET", "/api/tasks")
