@@ -666,7 +666,7 @@ tr:hover td{background:var(--surface-2)}
 .ring-fg.warn{stroke:var(--amber)}
 .ring-fg.danger{stroke:var(--red)}
 .ring-txt{position:absolute;font:800 11.5px var(--mono);color:var(--text)}
-.traffic-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font:700 10px var(--mono);border:1px solid var(--border);background:var(--surface-2)}
+.traffic-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font:700 10px var(--mono);border:1px solid var(--border);background:var(--surface-2);white-space:nowrap;flex-shrink:0}
 
 /* Tab ①: 간트 마일스톤 다이아몬드 & 인터랙티브 캘린더 */
 .gantt-diamond{
@@ -762,7 +762,7 @@ tr:hover td{background:var(--surface-2)}
 
 /* Tab ⑥: 전면 울돌목 모노라인 토폴로지 & 접힘 표 */
 .topo-box.full-topo{flex:1;min-height:460px}
-.topo-canvas.full-topo-canvas{height:calc(100dvh - 255px);min-height:440px}
+.topo-canvas.full-topo-canvas{height:calc(100dvh - 255px);min-height:440px;overflow:auto}
 @keyframes topoFlow{to{stroke-dashoffset:-24}}
 .flow-line{animation:topoFlow 1.2s linear infinite}
 .topo-paused .flow-line{animation-play-state:paused}
@@ -1258,6 +1258,36 @@ tr:hover td{background:var(--surface-2)}
       .replace(/'/g, '&#39;');
   }
 
+  function truncText(str, maxChars) {
+    const s = String(str || '').trim();
+    if (!s || s.length <= maxChars) return s;
+    return `${s.slice(0, Math.max(1, maxChars - 1))}…`;
+  }
+
+  function truncSvgText(str, maxUnits) {
+    const s = String(str || '').trim();
+    if (!s) return '';
+    let used = 0, out = '';
+    for (const ch of s) {
+      const w = ch.charCodeAt(0) > 0x2e7f ? 1.55 : 1;
+      if (used + w > maxUnits) return `${out.trimEnd()}…`;
+      used += w;
+      out += ch;
+    }
+    return s;
+  }
+
+  function fmtMilestoneLabel(m, maxLen = 22, { compactShortId = false } = {}) {
+    if (!m) return '';
+    const id = String(m.milestone_id || '').trim();
+    const title = String(m.title || '').trim();
+    const isShortId = id.length > 0 && id.length <= 6;
+    const raw = isShortId
+      ? (compactShortId ? id : (title ? `${id} ${title}` : id))
+      : (title || id);
+    return truncText(raw, maxLen);
+  }
+
   function qs(params) {
     const sp = new URLSearchParams();
     Object.entries(params || {}).forEach(([k, v]) => {
@@ -1658,12 +1688,15 @@ tr:hover td{background:var(--surface-2)}
       </div>
       <div class="tree-sec">
         <div class="tree-sec-title"><span>마일스톤 (${msList.length})</span></div>
-        ${msList.length ? msList.map(m => `
-          <button class="tree-item ${state.milestoneId === m.milestone_id ? 'active' : ''}" data-side-ms="${esc(m.milestone_id)}">
-            <span class="t-left"><span class="dot ${m.status === 'at_risk' ? 'warn' : m.status === 'done' ? 'ok' : ''}"></span><span class="t-txt">${esc(m.milestone_id)} ${esc(m.title)}</span></span>
+        ${msList.length ? msList.map(m => {
+          const msSideLbl = fmtMilestoneLabel(m, 28);
+          return `
+          <button class="tree-item ${state.milestoneId === m.milestone_id ? 'active' : ''}" data-side-ms="${esc(m.milestone_id)}" title="${esc(m.title || m.milestone_id)} (${esc(m.milestone_id)})">
+            <span class="t-left"><span class="dot ${m.status === 'at_risk' ? 'warn' : m.status === 'done' ? 'ok' : ''}"></span><span class="t-txt">${esc(msSideLbl)}</span></span>
             <span class="t-cnt">${m.pct || 0}%</span>
           </button>
-        `).join('') : '<div class="muted" style="padding:4px 8px;font-size:11px">마일스톤 없음</div>'}
+        `;
+        }).join('') : '<div class="muted" style="padding:4px 8px;font-size:11px">마일스톤 없음</div>'}
       </div>
       <div class="tree-sec">
         <div class="tree-sec-title"><span>영역 경계 (${arList.length})</span></div>
@@ -1857,9 +1890,13 @@ tr:hover td{background:var(--surface-2)}
 
           const pMs = msAll.filter(m => m.project_id === p.project_id).sort((a, b) => (a.due_at || 0) - (b.due_at || 0))[0];
           let dDayTxt = `마일스톤 ${s.milestone_count || 0}개`;
+          let dDayTitle = dDayTxt;
           if (pMs && pMs.due_at) {
             const dDays = Math.ceil((Number(pMs.due_at) - Date.now()) / 86400000);
-            dDayTxt = `${pMs.milestone_id} ${dDays >= 0 ? `D-${dDays}` : `D+${Math.abs(dDays)}`}`;
+            const msLbl = fmtMilestoneLabel(pMs, 22, { compactShortId: true });
+            const dTag = dDays >= 0 ? `D-${dDays}` : `D+${Math.abs(dDays)}`;
+            dDayTxt = `${msLbl} ${dTag}`;
+            dDayTitle = `${pMs.title || pMs.milestone_id} (${pMs.milestone_id}) · ${dTag}`;
           }
           const runCnt = s.task_running || 0;
 
@@ -1867,7 +1904,7 @@ tr:hover td{background:var(--surface-2)}
             <article class="amos-card ${isCur || isSel ? 'active-proj' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
               <div class="amos-head">
                 <div style="min-width:0;flex:1">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px">
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;flex-wrap:wrap">
                     <span class="traffic-pill"><span class="dot ${trafficDot} ${runCnt > 0 ? 'pulse' : ''}"></span>${trafficLbl}</span>
                     ${p.deploy_env ? `<span class="badge cyan">${esc(p.deploy_env)}</span>` : `<span class="badge">${esc(p.merge_strategy || 'squash')}</span>`}
                   </div>
@@ -1891,7 +1928,7 @@ tr:hover td{background:var(--surface-2)}
               </div>
 
               <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
-                <span class="badge indigo">◆ ${esc(dDayTxt)}</span>
+                <span class="badge indigo" title="${esc(dDayTitle)}">◆ ${esc(dDayTxt)}</span>
                 <span class="badge ${runCnt > 0 ? 'ok' : ''}"><span class="dot ${runCnt > 0 ? 'ok pulse' : ''}" style="width:6px;height:6px"></span> 에이전트 ${runCnt}명 가동</span>
                 ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ''}
                 ${(s.drift_count || 0) > 0 ? `<span class="badge warn">드리프트 ${s.drift_count}</span>` : ''}
@@ -4378,69 +4415,143 @@ tr:hover td{background:var(--surface-2)}
     const deliveryPct = totalMsgs ? Math.round((deliveredCnt / totalMsgs) * 100) : 100;
     const onlineDevs = devs.filter(d => d.status === 'active').length;
 
-    const hubX = 480, hubTop = 18, hubW = 166, hubH = 54, hubBottom = hubTop + hubH;
-    const devTop = 128, devW = 184, devH = 98, devBottom = devTop + devH;
-    const memY = 318, memTop = memY - 22;
-    const stepX = devs.length ? Math.min(310, 840 / Math.max(1, devs.length)) : 260;
-    const startX = hubX - ((devs.length - 1) * stepX) / 2;
+    const svgW = 960;
+    const hubX = svgW / 2, hubTop = 18, hubW = 166, hubH = 54, hubBottom = hubTop + hubH;
+    const maxPerRow = 4;
+    const devW = 175, devH = 98, gapX = 28, colPitch = devW + gapX;
+
+    // 온라인/활성 장치를 상단 행(Row 1) 우선 배치, 이후 나머지 장치 균형 멀티로우(최대 4대/행)
+    const topoDevs = [...devs].sort((a, b) => (a.status === 'active' ? 0 : 1) - (b.status === 'active' ? 0 : 1));
+    const rows = [];
+    for (let i = 0; i < topoDevs.length; i += maxPerRow) {
+      rows.push(topoDevs.slice(i, i + maxPerRow));
+    }
+    const isMultiRow = rows.length > 1;
 
     // 좌표 맵 (피어 링크 아크 & 메시지 버블 배치용)
     const peerCoords = new Map();
-    peerCoords.set('teamd-hub', { x: hubX, y: hubTop + hubH / 2, isHub: true });
+    peerCoords.set('teamd-hub', { x: hubX, y: hubTop + hubH / 2, bottomY: hubBottom, isHub: true });
 
-    const svgNodes = devs.map((d, idx) => {
-      const dx = startX + idx * stepX;
-      const online = d.status === 'active';
-      const members = d.members || [];
-      const totalCap = members.reduce((s, m) => s + Number(m.capacity || 1), 0) || 1;
-      const activeTasks = members.reduce((s, m) => s + Number(m.active_tasks || 0), 0);
-      const leasePct = Math.min(100, Math.round((activeTasks / totalCap) * 100));
-      const leaseCol = leasePct > 85 ? '#dc2626' : leasePct > 50 ? '#d97706' : '#10b981';
-      const hbAge = fmtTimeAgo(d.last_seen_at);
-      const isDevSel = state.selected?.type === 'device' && state.selected?.id === d.host_id;
+    let cursorY = hubBottom + 42;
+    let lastBusY = hubBottom;
+    let lastRowBottom = hubBottom + 80;
+    const rowSvgParts = [];
 
-      const memberNodes = members.map((m, mi) => {
-        const mx = dx + (mi - (members.length - 1) / 2) * 128;
-        const modelFam = String(m.agent_id || 'openbot').split('-')[0];
-        const isMemSel = state.selected?.type === 'member' && state.selected?.id === m.peer_id;
-        const pCol = peerColor(m.peer_id);
-        const peerQueued = msgs.filter(x => !x.delivered && (x.to_id === m.peer_id || x.from_id === m.peer_id)).length;
-        peerCoords.set(m.peer_id, { x: mx, y: memTop + 34, member: m, device: d });
+    rows.forEach((rowDevs, rIdx) => {
+      const n = rowDevs.length;
+      const rowPitch = (!isMultiRow && n <= 3)
+        ? (n <= 1 ? 260 : Math.min(260, Math.floor((svgW - 120) / n)))
+        : colPitch;
+      const rowDevTop = cursorY;
+      const rowDevBottom = rowDevTop + devH;
+      const busY = rowDevTop - 20;
+      lastBusY = busY;
+
+      let rowMaxBottom = rowDevBottom;
+
+      const rowNodesSvg = rowDevs.map((d, colIdx) => {
+        const dx = hubX + (colIdx - (n - 1) / 2) * rowPitch;
+        const online = d.status === 'active';
+        const members = d.members || [];
+        const totalCap = members.reduce((s, m) => s + Number(m.capacity || 1), 0) || 1;
+        const activeTasks = members.reduce((s, m) => s + Number(m.active_tasks || 0), 0);
+        const leasePct = Math.min(100, Math.round((activeTasks / totalCap) * 100));
+        const leaseCol = leasePct > 85 ? '#dc2626' : leasePct > 50 ? '#d97706' : '#10b981';
+        const hbAge = fmtTimeAgo(d.last_seen_at);
+        const isDevSel = state.selected?.type === 'device' && state.selected?.id === d.host_id;
+        const devNameDisp = truncSvgText(d.display_name || d.host_id, 17);
+        const devHostDisp = truncSvgText(d.tailscale_ip || d.host_id, 15);
+
+        const canHorizontalMembers = members.length <= 1 || (!isMultiRow && rowPitch >= members.length * 134 + 12);
+        const memberNodes = members.map((m, mi) => {
+          const modelFam = String(m.agent_id || 'openbot').split('-')[0];
+          const isMemSel = state.selected?.type === 'member' && state.selected?.id === m.peer_id;
+          const pCol = peerColor(m.peer_id);
+          const peerQueued = msgs.filter(x => !x.delivered && (x.to_id === m.peer_id || x.from_id === m.peer_id)).length;
+
+          if (canHorizontalMembers) {
+            const memW = 128, memH = 66, memTop = rowDevBottom + 24;
+            const mx = dx + (mi - (members.length - 1) / 2) * 134;
+            const memBottom = memTop + memH;
+            rowMaxBottom = Math.max(rowMaxBottom, memBottom);
+            peerCoords.set(m.peer_id, { x: mx, y: memTop + memH / 2, bottomY: memBottom, member: m, device: d });
+            const peerDisp = truncSvgText(m.peer_id, 12);
+            const roleDisp = truncSvgText(`${modelFam} · ${m.role || 'coder'}`, 16);
+            return `
+              <line class="flow-line" x1="${dx}" y1="${rowDevBottom}" x2="${mx}" y2="${memTop - 4}" stroke="${pCol.bg}" stroke-opacity="0.65" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>
+              <g class="topo-node" data-topo-member="${esc(m.peer_id)}" style="cursor:pointer">
+                <title>${esc(m.peer_id)} (${esc(m.agent_id || '')} · ${esc(m.role || 'coder')})</title>
+                <rect x="${mx - memW / 2}" y="${memTop}" width="${memW}" height="${memH}" rx="10" fill="#fff" stroke="${isMemSel ? pCol.bg : '#cbd6cf'}" stroke-width="${isMemSel ? 2.4 : 1.4}"/>
+                <rect x="${mx - memW / 2}" y="${memTop}" width="4" height="${memH}" rx="2" fill="${pCol.bg}"/>
+                <circle cx="${mx + memW / 2 - 10}" cy="${memTop + 12}" r="3.8" fill="${online ? '#10b981' : '#94a3b8'}"/>
+                <rect x="${mx - memW / 2 + 10}" y="${memTop + 9}" width="20" height="20" rx="6" fill="${pCol.bg}"/>
+                <text x="${mx - memW / 2 + 20}" y="${memTop + 22.5}" text-anchor="middle" font-size="8" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(m.peer_id))}</text>
+                <text x="${mx - memW / 2 + 35}" y="${memTop + 22.5}" font-size="9.5" font-weight="800" fill="${pCol.bg}">${esc(peerDisp)}</text>
+                <rect x="${mx - 54}" y="${memTop + 38}" width="108" height="16" rx="7" fill="${pCol.soft}" stroke="${pCol.bd}"/>
+                <text x="${mx}" y="${memTop + 49}" text-anchor="middle" font-size="8.2" font-weight="700" font-family="monospace" fill="${pCol.bg}">${esc(roleDisp)}</text>
+                ${peerQueued > 0 ? `
+                  <rect x="${mx + memW / 2 - 26}" y="${memTop - 9}" width="28" height="16" rx="8" fill="#fffbeb" stroke="#fde68a"/>
+                  <text x="${mx + memW / 2 - 12}" y="${memTop + 2}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="monospace" fill="#d97706">Q${peerQueued}</text>
+                ` : ''}
+              </g>
+            `;
+          }
+
+          // 멀티로우(4대/행)에서 단일 장치에 에이전트가 2명 이상일 때 열 경계 침범 방지를 위해 세로 스택 배치
+          const memW = 152, memH = 44, memGapY = 6;
+          const memTop = rowDevBottom + 20 + mi * (memH + memGapY);
+          const mx = dx;
+          const memBottom = memTop + memH;
+          rowMaxBottom = Math.max(rowMaxBottom, memBottom);
+          peerCoords.set(m.peer_id, { x: mx, y: memTop + memH / 2, bottomY: memBottom, member: m, device: d });
+          const peerDisp = truncSvgText(m.peer_id, 15);
+          const roleDisp = truncSvgText(`${modelFam} · ${m.role || 'coder'}`, 18);
+          return `
+            ${mi === 0 ? `<line class="flow-line" x1="${dx}" y1="${rowDevBottom}" x2="${mx}" y2="${memTop - 4}" stroke="${pCol.bg}" stroke-opacity="0.65" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>` : ''}
+            <g class="topo-node" data-topo-member="${esc(m.peer_id)}" style="cursor:pointer">
+              <title>${esc(m.peer_id)} (${esc(m.agent_id || '')} · ${esc(m.role || 'coder')})</title>
+              <rect x="${mx - memW / 2}" y="${memTop}" width="${memW}" height="${memH}" rx="9" fill="#fff" stroke="${isMemSel ? pCol.bg : '#cbd6cf'}" stroke-width="${isMemSel ? 2.4 : 1.4}"/>
+              <rect x="${mx - memW / 2}" y="${memTop}" width="4" height="${memH}" rx="2" fill="${pCol.bg}"/>
+              <circle cx="${mx + memW / 2 - 10}" cy="${memTop + 12}" r="3.4" fill="${online ? '#10b981' : '#94a3b8'}"/>
+              <rect x="${mx - memW / 2 + 10}" y="${memTop + 12}" width="18" height="18" rx="5" fill="${pCol.bg}"/>
+              <text x="${mx - memW / 2 + 19}" y="${memTop + 24}" text-anchor="middle" font-size="7.5" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(m.peer_id))}</text>
+              <text x="${mx - memW / 2 + 33}" y="${memTop + 19}" font-size="9.2" font-weight="800" fill="${pCol.bg}">${esc(peerDisp)}</text>
+              <text x="${mx - memW / 2 + 33}" y="${memTop + 34}" font-size="8" font-weight="700" font-family="monospace" fill="#5e6b73">${esc(roleDisp)}</text>
+              ${peerQueued > 0 ? `
+                <rect x="${mx + memW / 2 - 26}" y="${memTop - 8}" width="26" height="15" rx="7" fill="#fffbeb" stroke="#fde68a"/>
+                <text x="${mx + memW / 2 - 13}" y="${memTop + 2.5}" text-anchor="middle" font-size="8" font-weight="800" font-family="monospace" fill="#d97706">Q${peerQueued}</text>
+              ` : ''}
+            </g>
+          `;
+        }).join('');
+
         return `
-          <line class="flow-line" x1="${dx}" y1="${devBottom}" x2="${mx}" y2="${memTop - 4}" stroke="${pCol.bg}" stroke-opacity="0.65" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>
-          <g class="topo-node" data-topo-member="${esc(m.peer_id)}" style="cursor:pointer">
-            <rect x="${mx - 59}" y="${memTop}" width="118" height="70" rx="10" fill="#fff" stroke="${isMemSel ? pCol.bg : '#cbd6cf'}" stroke-width="${isMemSel ? 2.4 : 1.4}"/>
-            <rect x="${mx - 59}" y="${memTop}" width="4" height="70" rx="2" fill="${pCol.bg}"/>
-            <circle cx="${mx + 49}" cy="${memTop + 12}" r="3.8" fill="${online ? '#10b981' : '#94a3b8'}"/>
-            <rect x="${mx - 48}" y="${memTop + 9}" width="20" height="20" rx="6" fill="${pCol.bg}"/>
-            <text x="${mx - 38}" y="${memTop + 22.5}" text-anchor="middle" font-size="8" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(m.peer_id))}</text>
-            <text x="${mx - 23}" y="${memTop + 22.5}" font-size="9.5" font-weight="800" fill="${pCol.bg}">${esc(m.peer_id.slice(0, 14))}</text>
-            <rect x="${mx - 48}" y="${memTop + 40}" width="96" height="16" rx="7" fill="${pCol.soft}" stroke="${pCol.bd}"/>
-            <text x="${mx}" y="${memTop + 51}" text-anchor="middle" font-size="8.2" font-weight="700" font-family="monospace" fill="${pCol.bg}">${esc(modelFam)} · ${esc(m.role || 'coder')}</text>
-            ${peerQueued > 0 ? `
-              <rect x="${mx + 33}" y="${memTop - 9}" width="28" height="16" rx="8" fill="#fffbeb" stroke="#fde68a"/>
-              <text x="${mx + 47}" y="${memTop + 2}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="monospace" fill="#d97706">Q${peerQueued}</text>
-            ` : ''}
+          <path class="flow-line" d="M ${hubX} ${busY} L ${dx} ${busY} L ${dx} ${rowDevTop - 4}" fill="none" stroke="#0891b2" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-cyan)"/>
+          <g class="topo-node" data-topo-dev="${esc(d.host_id)}" style="cursor:pointer">
+            <title>${esc(d.display_name || d.host_id)} (${esc(d.host_id)}${d.tailscale_ip ? ` · ${esc(d.tailscale_ip)}` : ''})</title>
+            <rect x="${dx - devW / 2}" y="${rowDevTop}" width="${devW}" height="${devH}" rx="12" fill="#fff" stroke="${isDevSel ? '#0891b2' : '#1c2124'}" stroke-width="${isDevSel ? 2.4 : 1.6}"/>
+            <rect x="${dx - 18}" y="${rowDevTop + 10}" width="36" height="22" rx="4" fill="#f8faf9" stroke="#1c2124" stroke-width="1.3"/>
+            <path d="M${dx - 8} ${rowDevTop + 36}h16M${dx} ${rowDevTop + 32}v4" stroke="#1c2124" stroke-width="1.3"/>
+            <circle cx="${dx + devW / 2 - 14}" cy="${rowDevTop + 14}" r="4.5" fill="${online ? '#10b981' : '#dc2626'}"/>
+            <text x="${dx - devW / 2 + 12}" y="${rowDevTop + 17}" font-size="9" font-family="monospace" fill="#738087">${esc(hbAge)}</text>
+            <text x="${dx}" y="${rowDevTop + 53}" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1c2124">${esc(devNameDisp)}</text>
+            <text x="${dx}" y="${rowDevTop + 68}" text-anchor="middle" font-size="9.2" font-family="monospace" fill="#738087">${esc(devHostDisp)} · 슬롯 ${activeTasks}/${totalCap}</text>
+            <rect x="${dx - 64}" y="${rowDevTop + 78}" width="128" height="6" rx="3" fill="#f1f5f3"/>
+            <rect x="${dx - 64}" y="${rowDevTop + 78}" width="${Math.max(6, Math.round(128 * (leasePct / 100)))}" height="6" rx="3" fill="${leaseCol}"/>
           </g>
+          ${memberNodes}
         `;
       }).join('');
 
-      return `
-        <line class="flow-line" x1="${hubX}" y1="${hubBottom}" x2="${dx}" y2="${devTop - 4}" stroke="#0891b2" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-cyan)"/>
-        <g class="topo-node" data-topo-dev="${esc(d.host_id)}" style="cursor:pointer">
-          <rect x="${dx - devW / 2}" y="${devTop}" width="${devW}" height="${devH}" rx="12" fill="#fff" stroke="${isDevSel ? '#0891b2' : '#1c2124'}" stroke-width="${isDevSel ? 2.4 : 1.6}"/>
-          <rect x="${dx - 18}" y="${devTop + 10}" width="36" height="22" rx="4" fill="#f8faf9" stroke="#1c2124" stroke-width="1.3"/>
-          <path d="M${dx - 8} ${devTop + 36}h16M${dx} ${devTop + 32}v4" stroke="#1c2124" stroke-width="1.3"/>
-          <circle cx="${dx + devW / 2 - 14}" cy="${devTop + 14}" r="4.5" fill="${online ? '#10b981' : '#dc2626'}"/>
-          <text x="${dx - devW / 2 + 12}" y="${devTop + 17}" font-size="9" font-family="monospace" fill="#738087">${esc(hbAge)}</text>
-          <text x="${dx}" y="${devTop + 53}" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1c2124">${esc(d.display_name)}</text>
-          <text x="${dx}" y="${devTop + 68}" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#738087">${esc(d.tailscale_ip || d.host_id)} · 슬롯 ${activeTasks}/${totalCap}</text>
-          <rect x="${dx - 64}" y="${devTop + 78}" width="128" height="6" rx="3" fill="#f1f5f3"/>
-          <rect x="${dx - 64}" y="${devTop + 78}" width="${Math.max(6, Math.round(128 * (leasePct / 100)))}" height="6" rx="3" fill="${leaseCol}"/>
-        </g>
-        ${memberNodes}
-      `;
-    }).join('');
+      rowSvgParts.push(rowNodesSvg);
+      lastRowBottom = rowMaxBottom;
+      cursorY = rowMaxBottom + 46;
+    });
+
+    const hubSpineSvg = rows.length
+      ? `<line class="flow-line" x1="${hubX}" y1="${hubBottom}" x2="${hubX}" y2="${lastBusY}" stroke="#0891b2" stroke-width="1.8" stroke-dasharray="5 4"/>`
+      : '';
+    const svgNodes = hubSpineSvg + rowSvgParts.join('');
 
     // 방향성 피어 링크 아크 (발신→수신 그라데이션 + 굵기 비례 + 인라인 배지)
     const pairMap = new Map();
@@ -4456,15 +4567,18 @@ tr:hover td{background:var(--surface-2)}
     });
 
     const arcDefs = [];
+    let maxArcY = lastRowBottom;
     const pairArcsSvg = state.topoPairLinks ? [...pairMap.values()].map((p, idx) => {
       const a = peerCoords.get(p.from);
       const b = peerCoords.get(p.to);
+      const aY = (a.bottomY || (a.y + 34)) + 2;
+      const bY = (b.bottomY || (b.y + 34)) + 2;
       const cFrom = peerColor(p.from).bg;
       const cTo = peerColor(p.to).bg;
       const gradId = `pbGrad${idx}`;
       const arrId = `pbArr${idx}`;
       arcDefs.push(`
-        <linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="${a.x}" y1="${a.y + 35}" x2="${b.x}" y2="${b.y + 35}">
+        <linearGradient id="${gradId}" gradientUnits="userSpaceOnUse" x1="${a.x}" y1="${aY}" x2="${b.x}" y2="${bY}">
           <stop offset="0%" stop-color="${cFrom}"/>
           <stop offset="100%" stop-color="${cTo}"/>
         </linearGradient>
@@ -4473,20 +4587,21 @@ tr:hover td{background:var(--surface-2)}
         </marker>
       `);
       const midX = (a.x + b.x) / 2;
-      const curveY = Math.max(a.y, b.y) + 64 + (idx % 3) * 20;
+      const curveY = Math.max(aY, bY) + 32 + (idx % 3) * 16;
+      maxArcY = Math.max(maxArcY, curveY + 8);
       const w = (1.6 + Math.min(2.6, p.count * 0.5)).toFixed(1);
       const badgeTxt = p.queued > 0 ? `queued ${p.queued}` : (fmtClockTime(p.lastAt) || `${p.count}건`);
       const isWarn = p.queued > 0;
       return `
         <g data-topo-pair="${esc(p.from)}|${esc(p.to)}" style="cursor:pointer">
-          <path d="M ${a.x} ${a.y + 36} Q ${midX} ${curveY} ${b.x} ${b.y + 36}" fill="none" stroke="url(#${gradId})" stroke-width="${w}" marker-end="url(#${arrId})"/>
+          <path d="M ${a.x} ${aY} Q ${midX} ${curveY} ${b.x} ${bY}" fill="none" stroke="url(#${gradId})" stroke-width="${w}" marker-end="url(#${arrId})"/>
           <rect x="${midX - 34}" y="${curveY - 16}" width="68" height="17" rx="8" fill="${isWarn ? '#fffbeb' : '#ffffff'}" stroke="${isWarn ? '#fde68a' : '#cbd6cf'}"/>
           <text x="${midX}" y="${curveY - 5}" text-anchor="middle" font-size="8.5" font-weight="700" font-family="monospace" fill="${isWarn ? '#d97706' : '#4b555b'}">${esc(badgeTxt)}</text>
         </g>
       `;
     }).join('') : '';
 
-    // 실시간 메시지 버블 (중복 제거 후 아크 하단 좌/중/우 3개 슬롯에 비겹침 배치)
+    // 실시간 메시지 버블 (중복 제거 후 마지막 행·아크 하단 좌/중/우 3개 슬롯에 비겹침 배치)
     const uniqueBubbleMsgs = [];
     const seenBubbleKeys = new Set();
     for (const m of msgs) {
@@ -4499,13 +4614,16 @@ tr:hover td{background:var(--surface-2)}
       if (uniqueBubbleMsgs.length >= 3) break;
     }
 
+    const contentBottom = Math.max(lastRowBottom, maxArcY);
+    const bubbleY = contentBottom + 28;
     const bubbleSlotsX = [42, 355, 668];
     const bubblesSvg = state.topoBubbles ? uniqueBubbleMsgs.map((latest, idx) => {
       const bw = 250, bh = 52;
       const bx = bubbleSlotsX[idx] ?? 42;
-      const by = 468;
-      const anchorPos = peerCoords.get(latest.from_id) || peerCoords.get(latest.to_id) || { x: bx + bw / 2, y: 330 };
+      const by = bubbleY;
+      const anchorPos = peerCoords.get(latest.from_id) || peerCoords.get(latest.to_id) || { x: bx + bw / 2, bottomY: lastRowBottom };
       const anchorPid = peerCoords.has(latest.from_id) ? latest.from_id : latest.to_id;
+      const anchorY = anchorPos.bottomY || (anchorPos.y + 34);
       const pCol = peerColor(latest.from_id).bg;
       const toCol = peerColor(latest.to_id).bg;
       const rawTxt = String(latest.text || '');
@@ -4513,12 +4631,12 @@ tr:hover td{background:var(--surface-2)}
       const line2 = rawTxt.slice(32, 62);
       return `
         <g data-topo-member="${esc(anchorPid)}" style="cursor:pointer">
-          <line x1="${anchorPos.x}" y1="${anchorPos.y + 36}" x2="${bx + bw / 2}" y2="${by}" stroke="${pCol}" stroke-opacity="0.32" stroke-dasharray="3 3" stroke-width="1.2"/>
+          <line x1="${anchorPos.x}" y1="${anchorY}" x2="${bx + bw / 2}" y2="${by}" stroke="${pCol}" stroke-opacity="0.32" stroke-dasharray="3 3" stroke-width="1.2"/>
           <rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="10" fill="#ffffff" stroke="${pCol}" stroke-width="1.5"/>
           <text x="${bx + 10}" y="${by + 15}" font-size="8.5" font-weight="800" font-family="monospace">
-            <tspan fill="${pCol}">${esc(latest.from_id.slice(0, 14))}</tspan>
+            <tspan fill="${pCol}">${esc(truncSvgText(latest.from_id, 13))}</tspan>
             <tspan fill="#738087"> → </tspan>
-            <tspan fill="${toCol}">${esc(latest.to_id.slice(0, 14))}</tspan>
+            <tspan fill="${toCol}">${esc(truncSvgText(latest.to_id, 13))}</tspan>
           </text>
           <text x="${bx + 10}" y="${by + 30}" font-size="9.5" fill="#1c2124">${esc(line1)}</text>
           ${line2 ? `<text x="${bx + 10}" y="${by + 43}" font-size="9" fill="#4b555b">${esc(line2)}${rawTxt.length > 62 ? '…' : ''}</text>` : ''}
@@ -4526,7 +4644,7 @@ tr:hover td{background:var(--surface-2)}
       `;
     }).join('') : '';
 
-    const svgH = state.topoBubbles && uniqueBubbleMsgs.length ? 540 : 450;
+    const svgH = Math.max(420, state.topoBubbles && uniqueBubbleMsgs.length ? bubbleY + 52 + 22 : contentBottom + 32);
 
     el.innerHTML = `
       <div class="toolbar">
