@@ -63,8 +63,10 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
                 "peers-bridge",
                 "v0.2 분산 검증 파이프라인",
                 "A1·맥 reporter 증거 수신 + area-check CI 통과 + 머지 트레인 1회 실증",
+                ts - 7 * DAY_MS,
                 ts + 2 * DAY_MS,
                 "at_risk",
+                10,
                 ts - 10 * DAY_MS,
                 ts - 1 * HOUR_MS,
             ),
@@ -73,8 +75,10 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
                 "peers-bridge",
                 "Phase 2 교차 장치 자동화",
                 "교차 장치 verifier 자동 배정 + 선행 머지 후 리베이스 과제 자동 생성",
+                ts + 3 * DAY_MS,
                 ts + 14 * DAY_MS,
                 "planned",
+                20,
                 ts - 7 * DAY_MS,
                 ts - 2 * DAY_MS,
             ),
@@ -82,9 +86,9 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
         conn.executemany(
             """
             INSERT INTO milestones (
-                milestone_id, project_id, title, goal_criteria, due_at,
-                status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                milestone_id, project_id, title, goal_criteria, start_at, due_at,
+                status, sort_order, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             milestones,
         )
@@ -323,7 +327,7 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
             areas,
         )
 
-        # 6. Tasks (8 total: M1 x 6, M2 x 2)
+        # 6. Tasks (8 total: M1 x 6, M2 x 2; includes 2 subtasks for hierarchical WBS)
         # Statuses: done x2, verified x1, verifying x1, running x1, blocked x1 (P0), queued x2 (depends on P0)
         tasks = [
             (
@@ -334,8 +338,10 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
                 None,
                 "설계 문서 v0.2 및 CI 블루프린트 반영",
                 "P1",
+                ts - 7 * DAY_MS,
                 ts - 2 * DAY_MS,
                 json.dumps([]),
+                10,
                 "mac-coder",
                 "mac-verifier",
                 "done",
@@ -362,8 +368,10 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
                 None,
                 "공통 타입 패키지(src/shared/types.ts) v2 스키마 정의",
                 "P0",
+                ts - 6 * DAY_MS,
                 ts - 1 * DAY_MS,
                 json.dumps([]),
+                20,
                 "a1-coder",
                 "mac-verifier",
                 "done",
@@ -387,11 +395,13 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
                 "peers-bridge",
                 "M1",
                 "shared",
-                None,
+                "T-02",
                 "증거 번들 해시·멱등키 유틸리티 추가",
                 "P1",
+                ts - 3 * DAY_MS,
                 ts + 1 * DAY_MS,
                 json.dumps(["T-02"]),
+                30,
                 "a1-coder",
                 "mac-verifier",
                 "verified",
@@ -418,8 +428,10 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
                 None,
                 "api 스키마 마이그레이션 (users.legacy_col 정리)",
                 "P0",
+                ts - 2 * DAY_MS,
                 ts + 1 * DAY_MS,
                 json.dumps(["T-02"]),
+                40,
                 "a1-coder",
                 "mac-verifier",
                 "blocked",
@@ -443,11 +455,13 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
                 "peers-bridge",
                 "M1",
                 "api",
-                None,
+                "T-04",
                 "원격 reporter 증거 수신 엔드포인트 구현",
                 "P1",
+                ts - 1 * DAY_MS,
                 ts + 2 * DAY_MS,
                 json.dumps(["T-03"]),
+                50,
                 "a1-coder",
                 "mac-verifier",
                 "verifying",
@@ -474,8 +488,10 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
                 None,
                 "팀 대시보드 영역·브랜치 드리프트 표시 구현",
                 "P1",
+                ts - 2 * DAY_MS,
                 ts + 2 * DAY_MS,
                 json.dumps(["T-02"]),
+                60,
                 "win-coder",
                 "mac-verifier",
                 "running",
@@ -502,8 +518,10 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
                 None,
                 "교차 장치 verifier 자동 배정 스케줄러",
                 "P1",
+                ts + 3 * DAY_MS,
                 ts + 10 * DAY_MS,
                 json.dumps(["T-04"]),
+                70,
                 None,
                 None,
                 "queued",
@@ -530,8 +548,10 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
                 None,
                 "선행 머지 후 리베이스 일괄 트리거 UI",
                 "P2",
+                ts + 6 * DAY_MS,
                 ts + 12 * DAY_MS,
                 json.dumps(["T-04"]),
+                80,
                 None,
                 None,
                 "queued",
@@ -555,13 +575,15 @@ def seed_demo_data(conn: sqlite3.Connection, force: bool = False) -> dict[str, A
             """
             INSERT INTO tasks (
                 task_id, project_id, milestone_id, area_id, parent_task_id,
-                title, priority, due_at, depends_on, assignee_id, verifier_id,
+                title, priority, start_at, due_at, depends_on, sort_order,
+                assignee_id, verifier_id,
                 status, attempt, broker_msg_id, fork_id, target_head, branch,
                 pr_number, merge_sha, lease_until, last_heartbeat, reworks,
                 close_reason, created_by, created_at, updated_at
             ) VALUES (
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?,
+                ?, ?,
                 ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?
