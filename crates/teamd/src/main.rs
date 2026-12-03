@@ -4,6 +4,7 @@ pub mod broker_client;
 pub mod github_sync;
 #[allow(dead_code)]
 pub mod http_proto;
+pub mod installer;
 pub mod server;
 
 use crate::server::{ServerConfig, TeamServer};
