@@ -63,13 +63,13 @@
 
 ---
 
-## R (Rust Production Engine) — `teamd-core` + `peers-reporter` + `teamd` 단일 바이너리 (진행 중)
+## R (Rust Production Engine) — `teamd-core` + `peers-reporter` + `teamd` 단일 바이너리 (완료 ✅)
 
 - [x] **R1** `crates/teamd-core` (`db.rs`, `seed.rs`, `tests.rs`): SQLite 10개 테이블(WAL, FK), WBS 계층 집계, 멀티 프로젝트 CRUD, 한국어 시드 이식 및 단위 테스트 통과
 - [x] **R2** `crates/peers-reporter` (`lib.rs`, `main.rs`): 읽기 전용 `dgate` SQLite 감시, `.herdr/verify` 스캔, schema-2 증거 빌더, `FileOutbox` 원자 저장 및 CLI(`--teamd-url`, `--token`, `--peer-id`, `--dgate-db`, `--verify-dir`, `--task-map`, `--outbox`, `--max-files`, `--timeout`, `--interval-sec`, `--flush-once`) 구현 (9 tests PASS)
 - [x] **R3** `crates/teamd` 프로토콜/연동 모듈 (`http_proto.rs`, `github_sync.rs`, `broker_client.rs`): HTTP/1.1 파서·SSE `EventBus`, GitHub REST 브랜치/PR/CI 동기화, `peers-bridge` 배정·멘션·브로드캐스트 구현 (11 tests PASS)
 - [x] **R4** `crates/teamd-core` 엔진 완성 (`R4a` `state_machine.rs` + `LeaseWatchdog`, `R4b` `evidence.rs` 6항목 검증 + SHA-256 Bearer 인증, `R4c` `inflight.rs` 7섹션 PR/배포 타임라인) (`teamd-core` 34 tests PASS)
-- [ ] **R5** `crates/teamd/src/main.rs` 단일 바이너리 HTTP/SSE 서버 통합 배선 (`--host`, `--port`, `--db`, `--seed`, `--web-dir` + `web/team.html` 내장 및 `cargo test --workspace` E2E 통합)
+- [x] **R5** `crates/teamd/src/main.rs` · `server.rs` 단일 바이너리 HTTP/SSE 서버 통합 배선 (`--host`, `--port`, `--db`, `--seed`, `--web-dir` + `web/team.html` 내장 및 `cargo test --workspace` 59/59 E2E 통합 통과)
 
 ---
 
