@@ -1,0 +1,1709 @@
+//! Complete pure-stdlib HTTP/1.1 + SSE server for `teamd`.
+//!
+//! Maintains 100% route, status-code, JSON payload, CORS, and SSE EventBus parity
+//! with the Python reference server (`teamd/server.py`).
+
+use crate::broker_client::{self, BrokerClient, BrokerError};
+use crate::github_sync::{self, GitHubClient};
+use crate::http_proto::{
+    serve_sse_with_keepalive, EventBus, HttpParseError, HttpRequest, HttpResponse,
+    DEFAULT_SSE_KEEPALIVE_SEC,
+};
+use rusqlite::{Connection, ErrorCode};
+use serde_json::{json, Map, Value};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use teamd_core::db::{self, DbError};
+use teamd_core::evidence::{self, EvidenceError};
+use teamd_core::inflight;
+use teamd_core::seed;
+use teamd_core::state_machine::{self, LeaseWatchdog};
+
+/// Embedded single-file web dashboard (`web/team.html`).
+pub const EMBEDDED_TEAM_HTML: &str = include_str!("../../../web/team.html");
+
+/// Runtime configuration for [`TeamServer`].
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub host: String,
+    pub port: u16,
+    pub db_path: PathBuf,
+    pub seed: bool,
+    pub evidence_dir: PathBuf,
+    pub web_dir: Option<PathBuf>,
+    pub github_token: Option<String>,
+    pub broker_url: Option<String>,
+    pub broker_token: Option<String>,
+    pub watchdog_sec: u64,
+    pub require_cross_device: bool,
+    pub sse_keepalive_sec: u64,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 8787,
+            db_path: PathBuf::from("teamd.db"),
+            seed: false,
+            evidence_dir: PathBuf::from(".teamd-evidence"),
+            web_dir: None,
+            github_token: None,
+            broker_url: None,
+            broker_token: None,
+            watchdog_sec: 15,
+            require_cross_device: false,
+            sse_keepalive_sec: DEFAULT_SSE_KEEPALIVE_SEC,
+        }
+    }
+}
+
+struct ServerState {
+    db: Mutex<Connection>,
+    bus: EventBus,
+    web_dir: Option<PathBuf>,
+    evidence_dir: PathBuf,
+    github_client: Option<GitHubClient>,
+    broker_client: Option<BrokerClient>,
+    require_cross_device: bool,
+    sse_keepalive: Duration,
+}
+
+impl ServerState {
+    fn publish(&self, reason: &str, extra: Option<Value>) {
+        match extra {
+            Some(Value::Object(map)) => self.bus.broadcast_with_extra(reason, Some(&map)),
+            _ => self.bus.broadcast(reason),
+        }
+    }
+}
+
+/// Bound `teamd` HTTP/SSE server instance.
+pub struct TeamServer {
+    listener: TcpListener,
+    addr: SocketAddr,
+    state: Arc<ServerState>,
+    stop: Arc<AtomicBool>,
+    watchdog: Option<LeaseWatchdog>,
+}
+
+/// Handle to a [`TeamServer`] running on a background thread.
+pub struct ServerHandle {
+    addr: SocketAddr,
+    bus: EventBus,
+    stop: Arc<AtomicBool>,
+    watchdog: Option<LeaseWatchdog>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ServerHandle {
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub fn bus(&self) -> &EventBus {
+        &self.bus
+    }
+
+    /// Gracefully stop the accept loop, SSE streams, and lease watchdog.
+    pub fn shutdown(mut self) {
+        self.stop_inner();
+    }
+
+    fn stop_inner(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.bus.close();
+        if let Some(wd) = self.watchdog.take() {
+            wd.stop();
+        }
+        // Wake blocking `TcpListener::accept()` immediately.
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        self.stop_inner();
+    }
+}
+
+impl TeamServer {
+    /// Initialize SQLite (and optional seed), bind TCP listener, and start lease watchdog if enabled.
+    pub fn bind(config: ServerConfig) -> Result<Self, String> {
+        let conn = db::connect(&config.db_path)
+            .map_err(|e| format!("failed to open SQLite DB {}: {e}", config.db_path.display()))?;
+        db::init_db(&conn).map_err(|e| format!("failed to initialize DB schema: {e}"))?;
+        if config.seed {
+            seed::seed_demo_data(&conn, false)
+                .map_err(|e| format!("failed to seed demo data: {e}"))?;
+        }
+
+        let bind_addr = format!("{}:{}", config.host, config.port);
+        let listener = TcpListener::bind(&bind_addr)
+            .map_err(|e| format!("failed to bind {bind_addr}: {e}"))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|e| format!("failed to resolve local_addr: {e}"))?;
+
+        let github_client = config
+            .github_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|tok| GitHubClient::new(tok, "https://api.github.com", 15));
+
+        let broker_client = config
+            .broker_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|url| {
+                let tok = config.broker_token.as_deref().unwrap_or("");
+                BrokerClient::new(url, tok, 10)
+            });
+
+        let bus = EventBus::new();
+        let watchdog = if config.watchdog_sec > 0 {
+            let bus_cb = bus.clone();
+            let wd = LeaseWatchdog::new(
+                &config.db_path,
+                Duration::from_secs(config.watchdog_sec),
+                Some(Arc::new(move |events: &[Value]| {
+                    let mut map = Map::new();
+                    map.insert("events".to_string(), Value::Array(events.to_vec()));
+                    bus_cb.broadcast_with_extra("lease_sweep", Some(&map));
+                })),
+                None,
+            );
+            wd.start();
+            Some(wd)
+        } else {
+            None
+        };
+
+        let state = Arc::new(ServerState {
+            db: Mutex::new(conn),
+            bus,
+            web_dir: config.web_dir,
+            evidence_dir: config.evidence_dir,
+            github_client,
+            broker_client,
+            require_cross_device: config.require_cross_device,
+            sse_keepalive: Duration::from_secs(config.sse_keepalive_sec.max(1)),
+        });
+
+        Ok(Self {
+            listener,
+            addr,
+            state,
+            stop: Arc::new(AtomicBool::new(false)),
+            watchdog,
+        })
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub fn bus(&self) -> &EventBus {
+        &self.state.bus
+    }
+
+    /// Stop the server (useful when running `serve_forever` from another thread).
+    pub fn shutdown(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.state.bus.close();
+        if let Some(wd) = &self.watchdog {
+            wd.stop();
+        }
+        let _ = TcpStream::connect(self.addr);
+    }
+
+    /// Run the blocking accept loop on the current thread until [`Self::shutdown`] is triggered.
+    pub fn serve_forever(mut self) -> std::io::Result<()> {
+        run_accept_loop(self.listener, self.state.clone(), self.stop.clone());
+        self.state.bus.close();
+        if let Some(wd) = self.watchdog.take() {
+            wd.stop();
+        }
+        Ok(())
+    }
+
+    /// Spawn the accept loop on a background thread and return a [`ServerHandle`].
+    pub fn serve_in_background(self) -> ServerHandle {
+        let addr = self.addr;
+        let bus = self.state.bus.clone();
+        let stop = self.stop.clone();
+        let watchdog = self.watchdog;
+        let listener = self.listener;
+        let state = self.state;
+        let stop_loop = stop.clone();
+
+        let thread = thread::Builder::new()
+            .name("teamd-http-accept".to_string())
+            .spawn(move || {
+                run_accept_loop(listener, state, stop_loop);
+            })
+            .expect("spawn teamd accept loop");
+
+        ServerHandle {
+            addr,
+            bus,
+            stop,
+            watchdog,
+            thread: Some(thread),
+        }
+    }
+}
+
+fn run_accept_loop(listener: TcpListener, state: Arc<ServerState>, stop: Arc<AtomicBool>) {
+    for incoming in listener.incoming() {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        match incoming {
+            Ok(stream) => {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let st = state.clone();
+                let _ = thread::spawn(move || {
+                    handle_connection(stream, &st);
+                });
+            }
+            Err(_) => {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn handle_connection(mut stream: TcpStream, state: &ServerState) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+
+    let req = match HttpRequest::parse(&mut stream) {
+        Ok(r) => r,
+        Err(HttpParseError::EmptyRequest) => return,
+        Err(HttpParseError::BodyTooLarge(n)) => {
+            let _ = HttpResponse::json(
+                413,
+                json!({"error": format!("Request body too large: {n} bytes")}),
+            )
+            .write_to(&mut stream);
+            return;
+        }
+        Err(HttpParseError::UnsupportedMethod(m)) => {
+            let _ = HttpResponse::json(405, json!({"error": format!("Method not allowed: {m}")}))
+                .write_to(&mut stream);
+            return;
+        }
+        Err(e) => {
+            let _ = HttpResponse::json(400, json!({"error": e.to_string()})).write_to(&mut stream);
+            return;
+        }
+    };
+
+    if req.method == "GET" && req.path == "/api/team/stream" {
+        // SSE connections are long-lived; clear read/write timeouts.
+        let _ = stream.set_read_timeout(None);
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+        serve_sse_with_keepalive(&mut stream, &state.bus, state.sse_keepalive);
+        return;
+    }
+
+    let resp = dispatch_request(&req, state);
+    let _ = resp.write_to(&mut stream);
+}
+
+fn db_err_response(err: DbError) -> HttpResponse {
+    let status = match &err {
+        DbError::NotFound(_) => 404,
+        DbError::Validation(_) => 400,
+        DbError::Conflict(_) => 409,
+        DbError::Sqlite(rusqlite::Error::SqliteFailure(f, _))
+            if f.code == ErrorCode::ConstraintViolation =>
+        {
+            400
+        }
+        DbError::Sqlite(_) => 500,
+    };
+    HttpResponse::json(status, json!({"error": err.to_string()}))
+}
+
+fn evidence_err_response(err: EvidenceError) -> HttpResponse {
+    HttpResponse::json(err.status_code(), json!({"error": err.to_string()}))
+}
+
+fn broker_err_response(err: BrokerError) -> HttpResponse {
+    let status = err.status_code.unwrap_or_else(|| {
+        if err.message.contains("not found") || err.message.contains("Not found") {
+            404
+        } else {
+            400
+        }
+    });
+    HttpResponse::json(status, json!({"error": err.message}))
+}
+
+fn parse_bool_query(req: &HttpRequest, key: &str) -> bool {
+    matches!(
+        req.query_param(key)
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("1" | "true" | "yes")
+    )
+}
+
+fn parse_json_object(req: &HttpRequest) -> Result<Value, HttpResponse> {
+    let val = req
+        .json_body()
+        .map_err(|e| HttpResponse::json(400, json!({"error": e})))?;
+    if !val.is_object() {
+        return Err(HttpResponse::json(
+            400,
+            json!({"error": "JSON body must be an object."}),
+        ));
+    }
+    Ok(val)
+}
+
+fn path_segments(path: &str) -> Vec<&str> {
+    path.trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn dispatch_request(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+    match req.method.as_str() {
+        "OPTIONS" => HttpResponse::empty(204),
+        "GET" => handle_get(req, state),
+        "POST" => handle_post(req, state),
+        "PATCH" => handle_patch(req, state),
+        "DELETE" => handle_delete(req, state),
+        other => HttpResponse::json(405, json!({"error": format!("Method not allowed: {other}")})),
+    }
+}
+
+fn serve_team_html(state: &ServerState) -> HttpResponse {
+    if let Some(dir) = &state.web_dir {
+        let candidate = dir.join("team.html");
+        if candidate.is_file() {
+            if let Ok(bytes) = std::fs::read(&candidate) {
+                return HttpResponse::html(200, bytes);
+            }
+        }
+    }
+    HttpResponse::html(200, EMBEDDED_TEAM_HTML.as_bytes())
+}
+
+fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+    let path = req.path.as_str();
+    let parts = path_segments(path);
+
+    if matches!(path, "/" | "/team.html" | "/web/team.html") {
+        return serve_team_html(state);
+    }
+
+    if path == "/health" {
+        return HttpResponse::json(
+            200,
+            json!({
+                "ok": true,
+                "engine": "rust",
+                "version": teamd_core::VERSION,
+            }),
+        );
+    }
+
+    if path == "/api/team/overview" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_overview(
+            &conn,
+            req.query_param("project_id"),
+            req.query_param("milestone_id"),
+        ) {
+            Ok(data) => HttpResponse::json(200, data),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/projects" {
+        let include_archived = parse_bool_query(req, "include_archived");
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_projects(&conn, include_archived) {
+            Ok(data) => HttpResponse::json(200, json!({"projects": data})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if parts.as_slice() == ["api", "projects", parts.get(2).copied().unwrap_or("")]
+        && parts.len() == 3
+    {
+        let project_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_project(&conn, project_id) {
+            Ok(Some(proj)) => HttpResponse::json(200, json!({"project": proj})),
+            Ok(None) => HttpResponse::json(
+                404,
+                json!({"error": format!("Project not found: {project_id}")}),
+            ),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/milestones" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_milestones(&conn, req.query_param("project_id")) {
+            Ok(data) => HttpResponse::json(200, json!({"milestones": data})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/wbs" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_wbs(&conn, req.query_param("project_id")) {
+            Ok(data) => HttpResponse::json(200, data),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/inflight" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match inflight::build_inflight_board(&conn, req.query_param("project_id"), None) {
+            Ok(data) => HttpResponse::json(200, data),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/tasks" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_tasks(
+            &conn,
+            req.query_param("project_id"),
+            req.query_param("milestone_id"),
+            req.query_param("status"),
+            req.query_param("area_id"),
+        ) {
+            Ok(mut data) => {
+                if let Some(host) = req.query_param("assignee_host") {
+                    data.retain(|t| {
+                        t.get("assignee_host")
+                            .and_then(Value::as_str)
+                            .map(|h| h == host)
+                            .unwrap_or(false)
+                            || t.get("assignee_id")
+                                .and_then(Value::as_str)
+                                .map(|a| a == host)
+                                .unwrap_or(false)
+                    });
+                }
+                HttpResponse::json(200, json!({"tasks": data}))
+            }
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/tasks/<id>
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "tasks" {
+        let task_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_task(&conn, task_id) {
+            Ok(Some(task)) => HttpResponse::json(200, task),
+            Ok(None) => HttpResponse::json(404, json!({"error": format!("Task not found: {task_id}")})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/tasks/<id>/audit
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "audit" {
+        let task_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_task_audit(&conn, task_id) {
+            Ok(audit) => HttpResponse::json(200, json!({"task_id": task_id, "audit": audit})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/tasks/<id>/evidence
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "evidence" {
+        let task_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match evidence::list_task_evidence(&conn, task_id) {
+            Ok(items) => HttpResponse::json(200, json!({"task_id": task_id, "evidence": items})),
+            Err(e) => evidence_err_response(e),
+        };
+    }
+
+    if path == "/api/areas" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_areas(&conn, req.query_param("project_id")) {
+            Ok(data) => HttpResponse::json(200, json!({"areas": data})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/inbox" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_inbox(&conn, req.query_param("project_id")) {
+            Ok(data) => {
+                let total = data.len();
+                HttpResponse::json(200, json!({"items": data, "total": total}))
+            }
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/threads" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_threads(
+            &conn,
+            req.query_param("project_id"),
+            req.query_param("area_id"),
+            req.query_param("kind"),
+            req.query_param("status"),
+        ) {
+            Ok(data) => HttpResponse::json(200, json!({"threads": data})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/threads/<id>
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "threads" {
+        let thread_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_thread_detail(&conn, thread_id) {
+            Ok(detail) => HttpResponse::json(200, detail),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/devices" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_devices(&conn) {
+            Ok(data) => HttpResponse::json(200, json!({"devices": data})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    HttpResponse::json(404, json!({"error": format!("Not found: {path}")}))
+}
+
+fn handle_post(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+    let path = req.path.as_str();
+    let parts = path_segments(path);
+
+    let body = match parse_json_object(req) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+
+    // POST /evidence
+    if path == "/evidence" {
+        let token = req.bearer_token().unwrap_or("");
+        let result = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            evidence::ingest_evidence(
+                &conn,
+                &body,
+                token,
+                &state.evidence_dir,
+                state.require_cross_device,
+                None,
+            )
+        };
+        return match result {
+            Ok(res) => {
+                let status = evidence::evidence_result_status_code(&res);
+                if status == 200 {
+                    state.publish(
+                        "evidence_ingested",
+                        Some(json!({
+                            "task_id": res.get("task_id").cloned().unwrap_or(Value::Null),
+                            "evidence_id": res.get("evidence_id").cloned().unwrap_or(Value::Null),
+                            "task_status": res.get("task_status").cloned().unwrap_or(Value::Null),
+                        })),
+                    );
+                } else {
+                    state.publish(
+                        "evidence_rejected",
+                        Some(json!({
+                            "task_id": res.get("task_id").cloned().unwrap_or(Value::Null),
+                            "evidence_id": res.get("evidence_id").cloned().unwrap_or(Value::Null),
+                            "task_status": res.get("task_status").cloned().unwrap_or(Value::Null),
+                            "reject_reason": res.get("reject_reason").cloned().unwrap_or(Value::Null),
+                        })),
+                    );
+                }
+                HttpResponse::json(status, res)
+            }
+            Err(e) => evidence_err_response(e),
+        };
+    }
+
+    // POST /heartbeat
+    if path == "/heartbeat" {
+        let token = req.bearer_token().unwrap_or("");
+        let (device_host_id, updated) = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let device = match evidence::authenticate_device_token(&conn, token) {
+                Ok(Some(d)) => d,
+                Ok(None) => {
+                    return HttpResponse::json(
+                        401,
+                        json!({"error": "Invalid or revoked device token."}),
+                    );
+                }
+                Err(e) => return evidence_err_response(e),
+            };
+            let task_id = body
+                .get("task_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if task_id.is_empty() {
+                return HttpResponse::json(400, json!({"error": "task_id is required."}));
+            }
+            let host_id = device
+                .get("host_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let peer_id = body
+                .get("peer_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&host_id);
+            let fork_id = body.get("fork_id").and_then(Value::as_str);
+            let phase = body.get("phase").and_then(Value::as_str);
+            let task_kind = body
+                .get("task_kind")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("coding");
+
+            match state_machine::record_heartbeat(
+                &conn, task_id, &host_id, peer_id, fork_id, phase, task_kind, None,
+            ) {
+                Ok(u) => (host_id, u),
+                Err(e) => return db_err_response(e),
+            }
+        };
+
+        state.publish(
+            "heartbeat",
+            Some(json!({
+                "task_id": body.get("task_id").and_then(Value::as_str).unwrap_or(""),
+                "host_id": device_host_id,
+                "status": updated.get("status").cloned().unwrap_or(Value::Null),
+            })),
+        );
+        return HttpResponse::json(200, updated);
+    }
+
+    // POST /api/projects
+    if path == "/api/projects" {
+        let created = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::create_project(&conn, &body) {
+                Ok(c) => c,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "project_created",
+            Some(json!({"project_id": created.get("project_id").cloned().unwrap_or(Value::Null)})),
+        );
+        return HttpResponse::json(201, json!({"project": created}));
+    }
+
+    // POST /api/milestones
+    if path == "/api/milestones" {
+        let notify_agents = body
+            .get("notify_agents")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let created = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let mut ms = match db::create_milestone(&conn, &body) {
+                Ok(c) => c,
+                Err(e) => return db_err_response(e),
+            };
+            if notify_agents {
+                let ms_id = ms
+                    .get("milestone_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let broadcast_info = match broker_client::broadcast_milestone_to_broker(
+                    &conn,
+                    &ms_id,
+                    state.broker_client.as_ref(),
+                    db::now_ms(),
+                ) {
+                    Ok(info) => info,
+                    Err(e) => return broker_err_response(e),
+                };
+                if let Some(obj) = ms.as_object_mut() {
+                    obj.insert(
+                        "last_broadcast_at".to_string(),
+                        broadcast_info
+                            .get("last_broadcast_at")
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                    );
+                    obj.insert(
+                        "notified_count".to_string(),
+                        broadcast_info
+                            .get("notified_count")
+                            .cloned()
+                            .unwrap_or(json!(0)),
+                    );
+                    obj.insert("broadcast".to_string(), broadcast_info);
+                }
+            }
+            ms
+        };
+        state.publish(
+            "milestone_created",
+            Some(json!({
+                "milestone_id": created.get("milestone_id").cloned().unwrap_or(Value::Null),
+                "notified_count": created.get("notified_count").cloned().unwrap_or(json!(0)),
+            })),
+        );
+        return HttpResponse::json(201, created);
+    }
+
+    // POST /api/milestones/<id>/broadcast
+    if parts.len() == 4
+        && parts[0] == "api"
+        && parts[1] == "milestones"
+        && parts[3] == "broadcast"
+    {
+        let milestone_id = parts[2];
+        let result = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match broker_client::broadcast_milestone_to_broker(
+                &conn,
+                milestone_id,
+                state.broker_client.as_ref(),
+                db::now_ms(),
+            ) {
+                Ok(r) => r,
+                Err(e) => return broker_err_response(e),
+            }
+        };
+        state.publish(
+            "milestone_broadcast",
+            Some(json!({
+                "milestone_id": milestone_id,
+                "notified_count": result.get("notified_count").cloned().unwrap_or(json!(0)),
+                "mode": result.get("mode").cloned().unwrap_or(Value::Null),
+            })),
+        );
+        return HttpResponse::json(200, result);
+    }
+
+    // POST /api/tasks
+    if path == "/api/tasks" {
+        let created = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::create_task(&conn, &body) {
+                Ok(c) => c,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "task_created",
+            Some(json!({"task_id": created.get("task_id").cloned().unwrap_or(Value::Null)})),
+        );
+        return HttpResponse::json(201, created);
+    }
+
+    // POST /api/tasks/<id>/assign
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "assign" {
+        let task_id = parts[2];
+        let assignee_id = body
+            .get("assignee_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if assignee_id.is_empty() {
+            return HttpResponse::json(400, json!({"error": "assignee_id is required."}));
+        }
+        let dispatch_broker = body
+            .get("dispatch_broker")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let verifier_id = body.get("verifier_id").and_then(Value::as_str);
+        let actor = body
+            .get("actor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("human");
+        let broker_msg_id = body.get("broker_msg_id").and_then(Value::as_i64);
+
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let mut task = match state_machine::assign_task(
+                &conn,
+                task_id,
+                assignee_id,
+                verifier_id,
+                actor,
+                broker_msg_id,
+                None,
+            ) {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            };
+            if dispatch_broker {
+                if let Some(client) = &state.broker_client {
+                    let dispatch_info = match client.dispatch_task_to_broker(&conn, task_id, db::now_ms()) {
+                        Ok(info) => info,
+                        Err(e) => return broker_err_response(e),
+                    };
+                    if let Ok(Some(refreshed)) = db::get_task(&conn, task_id) {
+                        task = refreshed;
+                    }
+                    if let Some(obj) = task.as_object_mut() {
+                        obj.insert("dispatch".to_string(), dispatch_info);
+                    }
+                }
+            }
+            task
+        };
+
+        state.publish(
+            "task_assigned",
+            Some(json!({
+                "task_id": task_id,
+                "assignee_id": updated.get("assignee_id").cloned().unwrap_or(Value::Null),
+                "status": updated.get("status").cloned().unwrap_or(Value::Null),
+            })),
+        );
+        return HttpResponse::json(200, updated);
+    }
+
+    // POST /api/tasks/<id>/dispatch
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "dispatch" {
+        let task_id = parts[2];
+        let Some(client) = &state.broker_client else {
+            return HttpResponse::json(
+                400,
+                json!({"error": "Broker client is not configured (--broker-url required)."}),
+            );
+        };
+        let result = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match client.dispatch_task_to_broker(&conn, task_id, db::now_ms()) {
+                Ok(r) => r,
+                Err(e) => return broker_err_response(e),
+            }
+        };
+        state.publish("task_dispatched", Some(json!({"task_id": task_id})));
+        return HttpResponse::json(200, result);
+    }
+
+    // POST /api/tasks/<id>/transition
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "transition" {
+        let task_id = parts[2];
+        let new_status = body
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if new_status.is_empty() {
+            return HttpResponse::json(400, json!({"error": "status is required."}));
+        }
+        let actor = body
+            .get("actor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("human");
+        let close_reason = body.get("close_reason").and_then(Value::as_str);
+        let assignee_id = body.get("assignee_id").and_then(Value::as_str);
+        let priority = body.get("priority").and_then(Value::as_str);
+
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::transition_task(
+                &conn,
+                task_id,
+                new_status,
+                actor,
+                close_reason,
+                assignee_id,
+                priority,
+            ) {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "task_transition",
+            Some(json!({
+                "task_id": task_id,
+                "status": updated.get("status").cloned().unwrap_or(Value::Null),
+            })),
+        );
+        return HttpResponse::json(200, updated);
+    }
+
+    // POST /api/areas
+    if path == "/api/areas" {
+        let created = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::create_area(&conn, &body) {
+                Ok(c) => c,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "area_created",
+            Some(json!({"area_id": created.get("area_id").cloned().unwrap_or(Value::Null)})),
+        );
+        return HttpResponse::json(201, created);
+    }
+
+    // POST /api/areas/<id>/approve
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "areas" && parts[3] == "approve" {
+        let area_id = parts[2];
+        let approved_by = body
+            .get("approved_by")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("human");
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::approve_area(&conn, area_id, approved_by) {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "area_approved",
+            Some(json!({"area_id": updated.get("area_id").cloned().unwrap_or(Value::Null)})),
+        );
+        return HttpResponse::json(200, updated);
+    }
+
+    // POST /api/threads
+    if path == "/api/threads" {
+        let created = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::create_thread(&conn, &body) {
+                Ok(c) => c,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "thread_created",
+            Some(json!({"thread_id": created.get("thread_id").cloned().unwrap_or(Value::Null)})),
+        );
+        return HttpResponse::json(201, created);
+    }
+
+    // POST /api/threads/<id>/comments
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "threads" && parts[3] == "comments" {
+        let thread_id = parts[2];
+        let author = body
+            .get("author")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("human");
+        let comment_body = body.get("body").and_then(Value::as_str).unwrap_or("");
+        let mentions: Option<Vec<String>> = body
+            .get("mentions")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            });
+        let evidence_ref = body.get("evidence_ref").and_then(Value::as_str);
+
+        let comment = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let c = match db::add_thread_comment(
+                &conn,
+                thread_id,
+                author,
+                comment_body,
+                mentions.as_deref(),
+                evidence_ref,
+            ) {
+                Ok(c) => c,
+                Err(e) => return db_err_response(e),
+            };
+            if let Some(client) = &state.broker_client {
+                let _ = client.notify_thread_mentions(&conn, thread_id, &c);
+            }
+            c
+        };
+        state.publish("thread_comment", Some(json!({"thread_id": thread_id})));
+        return HttpResponse::json(201, comment);
+    }
+
+    // POST /api/threads/<id>/resolve
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "threads" && parts[3] == "resolve" {
+        let thread_id = parts[2];
+        let resolution = body.get("resolution").and_then(Value::as_str).unwrap_or("");
+        let decided_by = body
+            .get("decided_by")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("human");
+        let create_followup_task = body
+            .get("create_followup_task")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let followup_title = body.get("followup_title").and_then(Value::as_str);
+        let followup_area_id = body.get("followup_area_id").and_then(Value::as_str);
+
+        let result = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::resolve_thread(
+                &conn,
+                thread_id,
+                resolution,
+                decided_by,
+                create_followup_task,
+                followup_title,
+                followup_area_id,
+            ) {
+                Ok(r) => r,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish("thread_resolved", Some(json!({"thread_id": thread_id})));
+        return HttpResponse::json(200, result);
+    }
+
+    // POST /api/projects/<id>/sync-github
+    if parts.len() == 4
+        && parts[0] == "api"
+        && parts[1] == "projects"
+        && parts[3] == "sync-github"
+    {
+        let project_id = parts[2];
+        let Some(client) = &state.github_client else {
+            return HttpResponse::json(
+                400,
+                json!({"error": "GitHub 토큰이 설정되지 않았습니다 (GITHUB_TOKEN 환경변수 필요)"}),
+            );
+        };
+        let result = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match github_sync::sync_project_branches(&conn, project_id, client, db::now_ms()) {
+                Ok(r) => r,
+                Err(msg) => {
+                    let status = if msg.starts_with("Project not found:") {
+                        404
+                    } else {
+                        400
+                    };
+                    return HttpResponse::json(status, json!({"error": msg}));
+                }
+            }
+        };
+        state.publish(
+            "github_synced",
+            Some(json!({
+                "project_id": project_id,
+                "synced_areas": result.get("synced_areas").cloned().unwrap_or(json!(0)),
+            })),
+        );
+        return HttpResponse::json(200, result);
+    }
+
+    // POST /api/devices
+    if path == "/api/devices" {
+        let created = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::create_device(&conn, &body) {
+                Ok(c) => c,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "device_created",
+            Some(json!({"host_id": created.get("host_id").cloned().unwrap_or(Value::Null)})),
+        );
+        return HttpResponse::json(201, created);
+    }
+
+    // POST /api/devices/<host_id>/rotate-token
+    if parts.len() == 4
+        && parts[0] == "api"
+        && parts[1] == "devices"
+        && parts[3] == "rotate-token"
+    {
+        let host_id = parts[2];
+        let rotated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::rotate_device_token(&conn, host_id) {
+                Ok(r) => r,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish("device_token_rotated", Some(json!({"host_id": host_id})));
+        return HttpResponse::json(200, rotated);
+    }
+
+    // POST /api/dev/reset-seed
+    if path == "/api/dev/reset-seed" {
+        let summary = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = seed::seed_demo_data(&conn, true) {
+                return db_err_response(e);
+            }
+            seed_summary(&conn)
+        };
+        state.publish("seed_reset", None);
+        return HttpResponse::json(200, summary);
+    }
+
+    HttpResponse::json(404, json!({"error": format!("Not found: {path}")}))
+}
+
+fn seed_summary(conn: &Connection) -> Value {
+    let count = |table: &str| -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap_or(0)
+    };
+    json!({
+        "seeded": true,
+        "projects": count("projects"),
+        "milestones": count("milestones"),
+        "devices": count("devices"),
+        "members": count("members"),
+        "areas": count("areas"),
+        "tasks": count("tasks"),
+        "threads": count("threads"),
+    })
+}
+
+fn handle_patch(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+    let path = req.path.as_str();
+    let parts = path_segments(path);
+
+    let body = match parse_json_object(req) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+
+    // PATCH /api/projects/<project_id>
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "projects" {
+        let project_id = parts[2];
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::update_project(&conn, project_id, &body) {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish("project_updated", Some(json!({"project_id": project_id})));
+        return HttpResponse::json(200, json!({"project": updated}));
+    }
+
+    // PATCH /api/milestones/<milestone_id>
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "milestones" {
+        let milestone_id = parts[2];
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::update_milestone(&conn, milestone_id, &body) {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish("milestone_updated", Some(json!({"milestone_id": milestone_id})));
+        return HttpResponse::json(200, updated);
+    }
+
+    // PATCH /api/tasks/<task_id>
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "tasks" {
+        let task_id = parts[2];
+        let actor = body
+            .get("actor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("human");
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::update_task(&conn, task_id, &body, actor) {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish("task_updated", Some(json!({"task_id": task_id})));
+        return HttpResponse::json(200, updated);
+    }
+
+    HttpResponse::json(404, json!({"error": format!("Not found: {path}")}))
+}
+
+fn handle_delete(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+    let path = req.path.as_str();
+    let parts = path_segments(path);
+
+    // DELETE /api/projects/<project_id>?hard=1
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "projects" {
+        let project_id = parts[2];
+        let hard = parse_bool_query(req, "hard");
+        let result = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::archive_project(&conn, project_id, hard) {
+                Ok(r) => r,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            if hard {
+                "project_deleted"
+            } else {
+                "project_archived"
+            },
+            Some(json!({"project_id": project_id, "hard": hard})),
+        );
+        return HttpResponse::json(200, result);
+    }
+
+    HttpResponse::json(404, json!({"error": format!("Not found: {path}")}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn start_test_server(seed: bool) -> (ServerHandle, PathBuf) {
+        let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "teamd_r5_test_{}_{}",
+            std::process::id(),
+            id
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("teamd.db");
+        let evidence_dir = dir.join("evidence");
+
+        let config = ServerConfig {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            db_path,
+            seed,
+            evidence_dir,
+            web_dir: None,
+            github_token: None,
+            broker_url: None,
+            broker_token: None,
+            watchdog_sec: 0,
+            require_cross_device: false,
+            sse_keepalive_sec: 2,
+        };
+        let server = TeamServer::bind(config).expect("bind test server");
+        (server.serve_in_background(), dir)
+    }
+
+    fn http_json(
+        method: &str,
+        url: &str,
+        body: Option<Value>,
+        bearer: Option<&str>,
+    ) -> (u16, Value) {
+        let mut req = ureq::request(method, url).set("Accept", "application/json");
+        if let Some(tok) = bearer {
+            req = req.set("Authorization", &format!("Bearer {tok}"));
+        }
+        let resp = match body {
+            Some(b) => req.send_json(b),
+            None => req.call(),
+        };
+        match resp {
+            Ok(r) => {
+                let status = r.status();
+                let val: Value = r.into_json().unwrap_or(Value::Null);
+                (status, val)
+            }
+            Err(ureq::Error::Status(status, r)) => {
+                let val: Value = r.into_json().unwrap_or(Value::Null);
+                (status, val)
+            }
+            Err(e) => panic!("HTTP {method} {url} failed: {e}"),
+        }
+    }
+
+    #[test]
+    fn embedded_html_health_and_seeded_get_endpoints() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        // GET / and /web/team.html serve embedded HTML
+        for path in ["/", "/team.html", "/web/team.html"] {
+            let resp = ureq::get(&format!("{base}{path}")).call().expect("GET html");
+            assert_eq!(resp.status(), 200);
+            assert!(resp
+                .header("Content-Type")
+                .unwrap_or("")
+                .starts_with("text/html"));
+            let html = resp.into_string().unwrap();
+            assert!(
+                html.contains("peers-team"),
+                "expected embedded team.html to contain 'peers-team'"
+            );
+        }
+
+        // GET /health
+        let (status, health) = http_json("GET", &format!("{base}/health"), None, None);
+        assert_eq!(status, 200);
+        assert_eq!(health["ok"], true);
+        assert_eq!(health["engine"], "rust");
+        assert_eq!(health["version"], teamd_core::VERSION);
+
+        // GET all primary read endpoints
+        let (s, overview) = http_json("GET", &format!("{base}/api/team/overview"), None, None);
+        assert_eq!(s, 200);
+        assert!(overview.get("projects").is_some());
+        assert!(overview.get("kpi").is_some());
+
+        let (s, projects) = http_json("GET", &format!("{base}/api/projects"), None, None);
+        assert_eq!(s, 200);
+        assert!(!projects["projects"].as_array().unwrap().is_empty());
+
+        let (s, wbs) = http_json("GET", &format!("{base}/api/wbs"), None, None);
+        assert_eq!(s, 200);
+        assert!(wbs.get("milestones").is_some());
+
+        let (s, inflight_data) = http_json("GET", &format!("{base}/api/inflight"), None, None);
+        assert_eq!(s, 200);
+        assert!(inflight_data.get("sections").is_some());
+
+        let (s, tasks) = http_json("GET", &format!("{base}/api/tasks"), None, None);
+        assert_eq!(s, 200);
+        let task_list = tasks["tasks"].as_array().unwrap();
+        assert!(!task_list.is_empty());
+        let first_task_id = task_list[0]["task_id"].as_str().unwrap();
+
+        let (s, task_detail) =
+            http_json("GET", &format!("{base}/api/tasks/{first_task_id}"), None, None);
+        assert_eq!(s, 200);
+        assert_eq!(task_detail["task_id"], first_task_id);
+
+        let (s, areas) = http_json("GET", &format!("{base}/api/areas"), None, None);
+        assert_eq!(s, 200);
+        assert!(!areas["areas"].as_array().unwrap().is_empty());
+
+        let (s, inbox) = http_json("GET", &format!("{base}/api/inbox"), None, None);
+        assert_eq!(s, 200);
+        assert!(inbox.get("items").is_some());
+        assert!(inbox.get("total").is_some());
+
+        let (s, threads) = http_json("GET", &format!("{base}/api/threads"), None, None);
+        assert_eq!(s, 200);
+        assert!(!threads["threads"].as_array().unwrap().is_empty());
+
+        let (s, devices) = http_json("GET", &format!("{base}/api/devices"), None, None);
+        assert_eq!(s, 200);
+        assert!(!devices["devices"].as_array().unwrap().is_empty());
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn full_crud_device_heartbeat_and_evidence_lifecycle() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        // 1. Project CRUD: POST -> PATCH -> DELETE
+        let (s, created_proj) = http_json(
+            "POST",
+            &format!("{base}/api/projects"),
+            Some(json!({
+                "project_id": "r5-proj",
+                "repo": "insightflo/r5-proj",
+                "default_branch": "main"
+            })),
+            None,
+        );
+        assert_eq!(s, 201);
+        assert_eq!(created_proj["project"]["project_id"], "r5-proj");
+
+        let (s, patched_proj) = http_json(
+            "PATCH",
+            &format!("{base}/api/projects/r5-proj"),
+            Some(json!({"drift_warn_n": 30})),
+            None,
+        );
+        assert_eq!(s, 200);
+        assert_eq!(patched_proj["project"]["drift_warn_n"], 30);
+
+        let (s, archived) = http_json(
+            "DELETE",
+            &format!("{base}/api/projects/r5-proj"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200);
+        assert_eq!(archived["archived"], true);
+
+        // 2. Task CRUD: POST -> PATCH -> assign -> transition
+        let (s, created_task) = http_json(
+            "POST",
+            &format!("{base}/api/tasks"),
+            Some(json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "R5 통합 테스트 작업",
+                "priority": "P1"
+            })),
+            None,
+        );
+        assert_eq!(s, 201);
+        let task_id = created_task["task_id"].as_str().unwrap().to_string();
+
+        let (s, patched_task) = http_json(
+            "PATCH",
+            &format!("{base}/api/tasks/{task_id}"),
+            Some(json!({"priority": "P0"})),
+            None,
+        );
+        assert_eq!(s, 200);
+        assert_eq!(patched_task["priority"], "P0");
+
+        let (s, assigned) = http_json(
+            "POST",
+            &format!("{base}/api/tasks/{task_id}/assign"),
+            Some(json!({
+                "assignee_id": "a1-coder",
+                "broker_msg_id": 777
+            })),
+            None,
+        );
+        assert_eq!(s, 200);
+        assert_eq!(assigned["status"], "dispatched");
+        assert_eq!(assigned["assignee_id"], "a1-coder");
+
+        let (s, transitioned) = http_json(
+            "POST",
+            &format!("{base}/api/tasks/{task_id}/transition"),
+            Some(json!({"status": "running", "actor": "a1-coder"})),
+            None,
+        );
+        assert_eq!(s, 200);
+        assert_eq!(transitioned["status"], "running");
+
+        // 3. Device creation -> Heartbeat (401 without Bearer, 200 with Bearer)
+        let (s, dev) = http_json(
+            "POST",
+            &format!("{base}/api/devices"),
+            Some(json!({
+                "host_id": "r5-worker",
+                "display_name": "R5 Worker",
+                "tailscale_ip": "100.64.0.99"
+            })),
+            None,
+        );
+        assert_eq!(s, 201);
+        let token = dev["token"].as_str().unwrap().to_string();
+        assert!(!token.is_empty());
+
+        let (s, _) = http_json(
+            "POST",
+            &format!("{base}/heartbeat"),
+            Some(json!({"task_id": task_id})),
+            None,
+        );
+        assert_eq!(s, 401);
+
+        let (s, hb) = http_json(
+            "POST",
+            &format!("{base}/heartbeat"),
+            Some(json!({"task_id": task_id, "phase": "coding"})),
+            Some(&token),
+        );
+        assert_eq!(s, 200);
+        assert_eq!(hb["status"], "running");
+
+        // 4. Evidence ingestion (422 missing merge_danger, 200 valid)
+        let (s, rejected) = http_json(
+            "POST",
+            &format!("{base}/evidence"),
+            Some(json!({
+                "task_id": task_id,
+                "idempotency_key": "r5-ev-reject-1",
+                "fork_id": "fork-r5-1",
+                "verdict": {
+                    "decision": "pass",
+                    "target_head": "def5678",
+                    "producer_model": "gemini-2.5-pro"
+                }
+            })),
+            Some(&token),
+        );
+        assert_eq!(s, 422);
+        assert_eq!(rejected["valid"], false);
+        assert_eq!(rejected["reject_reason"], "missing_or_invalid_merge_danger");
+
+        let (s, accepted) = http_json(
+            "POST",
+            &format!("{base}/evidence"),
+            Some(json!({
+                "task_id": task_id,
+                "idempotency_key": "r5-ev-accept-1",
+                "fork_id": "fork-r5-2",
+                "verdict": {
+                    "decision": "pass",
+                    "target_head": "def5678",
+                    "producer_model": "gemini-2.5-pro",
+                    "checked_commands": ["cargo test --workspace"],
+                    "artifacts": ["target/test-report.json"],
+                    "merge_danger": {
+                        "door": "two-way",
+                        "blast_radius": "Isolated R5 server integration test"
+                    }
+                }
+            })),
+            Some(&token),
+        );
+        assert_eq!(s, 200, "unexpected evidence response: {accepted:?}");
+        assert_eq!(accepted["valid"], true);
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cors_options_and_sse_stream_receive_broadcast() {
+        let (handle, dir) = start_test_server(true);
+        let addr = handle.addr();
+
+        // OPTIONS /api/projects returns 204 with CORS headers including PATCH, DELETE
+        let mut opt_conn = TcpStream::connect(addr).expect("connect OPTIONS");
+        opt_conn
+            .write_all(b"OPTIONS /api/projects HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        opt_conn.flush().unwrap();
+        let mut opt_reader = BufReader::new(opt_conn);
+        let mut header_block = String::new();
+        loop {
+            let mut line = String::new();
+            let n = opt_reader.read_line(&mut line).unwrap();
+            if n == 0 || line == "\r\n" {
+                break;
+            }
+            header_block.push_str(&line);
+        }
+        assert!(header_block.starts_with("HTTP/1.1 204 No Content\r\n"));
+        assert!(header_block.contains("Access-Control-Allow-Origin: *\r\n"));
+        assert!(header_block.contains("PATCH"));
+        assert!(header_block.contains("DELETE"));
+
+        // GET /api/team/stream returns text/event-stream and receives mutation broadcast
+        let mut sse_conn = TcpStream::connect(addr).expect("connect SSE");
+        sse_conn
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        sse_conn
+            .write_all(b"GET /api/team/stream HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        sse_conn.flush().unwrap();
+
+        let mut reader = BufReader::new(sse_conn);
+        let mut saw_ct = false;
+        let mut saw_connected = false;
+        for _ in 0..30 {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.to_ascii_lowercase().contains("text/event-stream") {
+                saw_ct = true;
+            }
+            if line == ": connected\n" {
+                saw_connected = true;
+                break;
+            }
+        }
+        assert!(saw_ct, "expected text/event-stream header");
+        assert!(saw_connected, "expected initial ': connected' SSE comment");
+
+        // Trigger a mutation to verify live SSE delivery
+        let base = format!("http://{addr}");
+        let (s, _) = http_json(
+            "POST",
+            &format!("{base}/api/projects"),
+            Some(json!({"project_id": "sse-proj", "repo": "insightflo/sse-proj"})),
+            None,
+        );
+        assert_eq!(s, 201);
+
+        let mut data_line = String::new();
+        for _ in 0..15 {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.starts_with("data:") {
+                data_line = line;
+                break;
+            }
+        }
+        let payload: Value =
+            serde_json::from_str(data_line.trim_start_matches("data:").trim()).unwrap();
+        assert_eq!(payload["reason"], "project_created");
+        assert_eq!(payload["project_id"], "sse-proj");
+
+        drop(reader);
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_dir_override_serves_custom_html() {
+        let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "teamd_r5_webdir_{}_{}",
+            std::process::id(),
+            id
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let custom_web = dir.join("web");
+        std::fs::create_dir_all(&custom_web).unwrap();
+        std::fs::write(custom_web.join("team.html"), "<html>override-ui</html>").unwrap();
+
+        let config = ServerConfig {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            db_path: dir.join("teamd.db"),
+            seed: false,
+            evidence_dir: dir.join("evidence"),
+            web_dir: Some(custom_web),
+            watchdog_sec: 0,
+            ..ServerConfig::default()
+        };
+        let handle = TeamServer::bind(config)
+            .expect("bind override server")
+            .serve_in_background();
+        let resp = ureq::get(&format!("http://{}/", handle.addr()))
+            .call()
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.into_string().unwrap(), "<html>override-ui</html>");
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
