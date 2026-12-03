@@ -7,3 +7,5 @@ target/
 *.db-wal
 *.db-shm
 .DS_Store
+.teamd-evidence/
+docs/handoff-screens/aistudio-preview*.png
