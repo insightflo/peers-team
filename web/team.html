@@ -886,6 +886,7 @@
           </div>
         </div>
         <div class="toolbar-right">
+          <button class="btn" id="btnSyncGithub" type="button">🔄 지금 동기화</button>
           <button class="btn primary" id="btnAddArea" type="button">+ 영역 제안</button>
         </div>
       </div>
@@ -1004,9 +1005,18 @@
   // ⑤ 팀원·장치 가동판
   function renderDevices() {
     const devs = state.devices ?? [];
-    if (!devs.length) return `<div class="empty">등록된 장치가 없습니다.</div>`;
+    const toolbar = `
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <span style="font-size:13px;color:var(--ink-2)">등록된 장치 <strong>${devs.length}</strong>대</span>
+        </div>
+        <div class="toolbar-right">
+          <button class="btn primary" id="btnAddDevice" type="button">+ 장치 등록</button>
+        </div>
+      </div>`;
+    if (!devs.length) return toolbar + `<div class="empty">등록된 장치가 없습니다.</div>`;
 
-    return `<div class="grid-2">` + devs.map(d => {
+    return toolbar + `<div class="grid-2">` + devs.map(d => {
       const online = d.status === 'online';
       const members = d.members ?? [];
       const memberRows = members.length ? members.map(m => {
@@ -1042,7 +1052,10 @@
                 host: ${esc(d.host_id)} · Tailscale: ${esc(d.tailscale_ip || '—')}
               </div>
             </div>
-            <div class="mono" style="font-size:11.5px;color:var(--ink-3)">최근 통신: ${esc(fmtDate(d.last_seen_at))}</div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="mono" style="font-size:11.5px;color:var(--ink-3)">최근 통신: ${esc(fmtDate(d.last_seen_at))}</span>
+              <button class="btn sm" data-rotate-device="${esc(d.host_id)}" type="button">토큰 재발급</button>
+            </div>
           </div>
           <div class="table-wrap">
             <table>
@@ -1087,8 +1100,15 @@
       state.areasFilterDrift = b.dataset.areaDrift === '1';
       renderView();
     }));
+    const btnSyncGh = $('#btnSyncGithub');
+    if (btnSyncGh) btnSyncGh.addEventListener('click', () => syncGithub(btnSyncGh));
     const btnAddArea = $('#btnAddArea');
     if (btnAddArea) btnAddArea.addEventListener('click', openAddAreaModal);
+    const btnAddDev = $('#btnAddDevice');
+    if (btnAddDev) btnAddDev.addEventListener('click', openAddDeviceModal);
+    $$('[data-rotate-device]').forEach(b => b.addEventListener('click', async () => {
+      await rotateDeviceToken(b.dataset.rotateDevice, b);
+    }));
     $$('[data-toggle-area]').forEach(b => b.addEventListener('click', () => {
       const id = b.dataset.toggleArea;
       state.expandedAreas[id] = !state.expandedAreas[id];
@@ -1118,6 +1138,62 @@
   }
 
   // 액션 핸들러
+  async function syncGithub(btn) {
+    const pid = defaultProjectId();
+    if (!pid) {
+      toast('선택된 프로젝트가 없습니다.', 'error');
+      return;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '동기화 중...';
+    }
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(pid)}/sync-github`, {
+        method: 'POST',
+        body: {}
+      });
+      const syncedCount = Array.isArray(res.synced_areas)
+        ? res.synced_areas.length
+        : (res.synced_areas ?? res.synced_count ?? res.synced ?? res.updated ?? 0);
+      const driftCount = Array.isArray(res.drifts)
+        ? res.drifts.length
+        : (res.drift_count ?? res.drifts ?? 0);
+      const violationCount = Array.isArray(res.violations)
+        ? res.violations.length
+        : (res.violation_count ?? res.violations ?? 0);
+      toast(`GitHub 동기화 완료: 영역 ${syncedCount}건 · 드리프트 ${driftCount}건 · 위반 ${violationCount}건`, 'ok');
+      await loadCurrentTab();
+    } catch (err) {
+      toast(`GitHub 동기화 실패: ${err.message}`, 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '🔄 지금 동기화';
+      }
+    }
+  }
+
+  async function rotateDeviceToken(hostId, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api(`/api/devices/${encodeURIComponent(hostId)}/rotate-token`, {
+        method: 'POST',
+        body: {}
+      });
+      const token = res.token || res.device_token || '';
+      toast(`${hostId} 토큰을 재발급했습니다.`, 'ok');
+      if (token) {
+        showDeviceTokenModal(res.host_id || hostId, token, '장치 토큰 재발급 — 1회성 토큰');
+      }
+      await loadCurrentTab();
+    } catch (err) {
+      toast(`토큰 재발급 실패: ${err.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   async function approveArea(areaId) {
     try {
       await api(`/api/areas/${encodeURIComponent(areaId)}/approve`, {
@@ -1204,15 +1280,68 @@
     }
 
     let audit = [];
-    try {
-      const ad = await api(`/api/tasks/${encodeURIComponent(taskId)}/audit`);
-      audit = ad.audit ?? [];
-    } catch (err) {
-      toast(`감사 로그 조회 실패: ${err.message}`, 'error');
+    let evidence = [];
+    const [auditRes, evRes] = await Promise.allSettled([
+      api(`/api/tasks/${encodeURIComponent(taskId)}/audit`),
+      api(`/api/tasks/${encodeURIComponent(taskId)}/evidence`),
+      (!state.devices || !state.devices.length)
+        ? api('/api/devices').then(dd => { state.devices = dd.devices ?? []; })
+        : Promise.resolve()
+    ]);
+    if (auditRes.status === 'fulfilled') {
+      audit = auditRes.value.audit ?? [];
+    } else {
+      toast(`감사 로그 조회 실패: ${auditRes.reason.message}`, 'error');
+    }
+    if (evRes.status === 'fulfilled') {
+      const ed = evRes.value;
+      evidence = Array.isArray(ed) ? ed : (ed.evidence ?? ed.items ?? []);
+    } else {
+      toast(`제출 증거 조회 실패: ${evRes.reason.message}`, 'error');
+    }
+
+    const memberOpts = [];
+    const seenPeers = new Set();
+    for (const dev of (state.devices ?? [])) {
+      for (const m of (dev.members ?? [])) {
+        if (!m || !m.peer_id || seenPeers.has(m.peer_id)) continue;
+        seenPeers.add(m.peer_id);
+        memberOpts.push({
+          peer_id: m.peer_id,
+          label: `${m.display_name || m.peer_id} (${dev.display_name || dev.host_id}${m.role ? ' · ' + m.role : ''})`
+        });
+      }
+    }
+    if (task.assignee_id && !seenPeers.has(task.assignee_id)) {
+      memberOpts.unshift({
+        peer_id: task.assignee_id,
+        label: task.assignee_name || task.assignee_id
+      });
     }
 
     const deps = parseList(task.depends_on);
     const transitions = ['running', 'verifying', 'verified', 'done', 'blocked', 'requeued', 'cancelled', 'human_closed'];
+
+    const evidenceHtml = evidence.length ? evidence.map(ev => {
+      const isValid = ev.valid === true || ev.valid === 1 || ev.valid === '1';
+      const dec = String(ev.decision || '—');
+      const decLower = dec.toLowerCase();
+      const decCls = (decLower === 'approve' || decLower === 'pass' || decLower === 'verified') ? 'verified'
+        : (decLower === 'reject' || decLower === 'fail' || decLower === 'block') ? 'blocked' : 'warn';
+      return `
+        <div class="comment-item" style="margin-bottom:6px">
+          <div class="comment-h">
+            <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center">
+              <span class="pill ${decCls}">${esc(dec)}</span>
+              <span class="pill ${isValid ? 'verified' : 'blocked'}">${isValid ? 'valid' : 'invalid'}</span>
+              ${ev.merge_danger_door ? `<span class="tag">${esc(ev.merge_danger_door)}</span>` : ''}
+              ${ev.producer_model ? `<span class="mono" style="font-size:11px;color:var(--ink-2)">${esc(ev.producer_model)}</span>` : ''}
+            </div>
+            <span class="mono">${esc(fmtDate(ev.reported_at))}</span>
+          </div>
+          ${ev.reject_reason ? `<div style="color:var(--danger);font-size:12px;margin-top:4px">반려 사유: ${esc(ev.reject_reason)}</div>` : ''}
+        </div>`;
+    }).join('') : '<div style="font-size:12.5px;color:var(--ink-3);padding:4px 0">제출된 증거가 없습니다.</div>';
 
     const html = `
       <div>
@@ -1235,6 +1364,17 @@
       </div>
 
       <div>
+        <div class="sec-label">담당자 배정 / 변경</div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <select id="selTaskAssignee" style="flex:1;padding:6px 8px;border:1px solid var(--rule-2);border-radius:var(--radius);background:var(--card);font-size:13px">
+            <option value="">(미배정)</option>
+            ${memberOpts.map(m => `<option value="${esc(m.peer_id)}" ${m.peer_id === task.assignee_id ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}
+          </select>
+          <button class="btn primary sm" id="btnAssignTask" type="button">배정</button>
+        </div>
+      </div>
+
+      <div>
         <div class="sec-label">빠른 상태 전이</div>
         <div class="trans-grid">
           ${transitions.map(st => `<button class="btn sm ${st === task.status ? 'primary' : ''}" data-trans="${esc(st)}" type="button" ${st === task.status ? 'disabled' : ''}>${esc(st)}</button>`).join('')}
@@ -1249,6 +1389,11 @@
             <button class="btn human sm" id="btnConfirmCloseReason" type="button">전이 확정</button>
           </div>
         </div>
+      </div>
+
+      <div>
+        <div class="sec-label">제출 증거 (${evidence.length}건)</div>
+        <div>${evidenceHtml}</div>
       </div>
 
       <div>
@@ -1292,6 +1437,25 @@
       const reason = $('#inpCloseReason').value.trim();
       if (!reason) { toast('종료 사유를 입력해주세요.', 'error'); return; }
       await runTaskTransition(taskId, { status: pendingCloseStatus, close_reason: reason, actor: 'human' });
+    });
+
+    const btnAssign = $('#btnAssignTask');
+    if (btnAssign) btnAssign.addEventListener('click', async () => {
+      const assigneeId = $('#selTaskAssignee').value || null;
+      btnAssign.disabled = true;
+      try {
+        await api(`/api/tasks/${encodeURIComponent(taskId)}/assign`, {
+          method: 'POST',
+          body: { assignee_id: assigneeId }
+        });
+        toast(assigneeId ? `담당자를 ${assigneeId}(으)로 배정했습니다.` : '담당자 배정을 해제했습니다.', 'ok');
+        await loadCurrentTab();
+        await openTaskDrawer(taskId);
+      } catch (err) {
+        toast(`담당자 배정 실패: ${err.message}`, 'error');
+      } finally {
+        btnAssign.disabled = false;
+      }
     });
   }
 
@@ -1473,8 +1637,71 @@
 
   function closeModal() {
     state.modalSubmit = null;
+    $('#btnCancelModal').style.display = '';
+    $('#btnSubmitModal').textContent = '저장';
     $('#modalBackdrop').classList.remove('open');
     $('#modalBackdrop').setAttribute('aria-hidden', 'true');
+  }
+
+  function showDeviceTokenModal(hostId, token, title = '1회성 장치 토큰') {
+    openModal(title, `
+      <div style="font-size:12.5px;color:var(--warn);background:var(--warn-bg);border:1px solid oklch(85% .06 75);padding:9px 11px;border-radius:var(--radius)">
+        이 평문 토큰은 지금 <strong>단 1회</strong>만 표시됩니다. 안전한 곳에 즉시 복사해 저장하세요.
+      </div>
+      <div class="field">
+        <label>장치 (host_id)</label>
+        <input type="text" class="mono" value="${esc(hostId)}" readonly>
+      </div>
+      <div class="field">
+        <label>발급 토큰</label>
+        <div style="display:flex;gap:6px;align-items:center">
+          <input id="inpDeviceTokenVal" type="text" class="mono" value="${esc(token)}" readonly style="flex:1">
+          <button class="btn sm" id="btnCopyDeviceToken" type="button">복사</button>
+        </div>
+      </div>`, async () => {});
+    $('#btnCancelModal').style.display = 'none';
+    $('#btnSubmitModal').textContent = '확인';
+    const btnCopy = $('#btnCopyDeviceToken');
+    const inp = $('#inpDeviceTokenVal');
+    if (btnCopy && inp) {
+      btnCopy.addEventListener('click', async () => {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(token);
+          } else {
+            inp.select();
+            document.execCommand('copy');
+          }
+          toast('토큰을 클립보드에 복사했습니다.', 'ok');
+        } catch (_) {
+          inp.select();
+          toast('자동 복사에 실패했습니다. 직접 선택해 복사하세요.', 'error');
+        }
+      });
+    }
+  }
+
+  function openAddDeviceModal() {
+    openModal('새 장치 등록', `
+      <div class="field"><label>호스트 ID (host_id)</label><input name="host_id" type="text" placeholder="예: mac-mini-01" required></div>
+      <div class="field"><label>표시 이름 (display_name)</label><input name="display_name" type="text" placeholder="예: 맥미니 워커 #1" required></div>
+      <div class="field"><label>Tailscale IP (tailscale_ip)</label><input name="tailscale_ip" type="text" placeholder="예: 100.64.0.12"></div>`, async (fd) => {
+      const hostId = String(fd.get('host_id') || '').trim();
+      const res = await api('/api/devices', {
+        method: 'POST',
+        body: {
+          host_id: hostId,
+          display_name: String(fd.get('display_name') || '').trim(),
+          tailscale_ip: String(fd.get('tailscale_ip') || '').trim() || undefined
+        }
+      });
+      toast('장치를 등록했습니다.', 'ok');
+      const token = res.token || res.device_token || '';
+      if (token) {
+        showDeviceTokenModal(res.host_id || hostId, token, '장치 등록 완료 — 1회성 토큰');
+        return false;
+      }
+    });
   }
 
   function openAddMilestoneModal() {
@@ -1688,8 +1915,8 @@
       e.preventDefault();
       if (!state.modalSubmit) return;
       try {
-        await state.modalSubmit(new FormData(e.target));
-        closeModal();
+        const result = await state.modalSubmit(new FormData(e.target));
+        if (result !== false) closeModal();
         await loadCurrentTab();
       } catch (err) {
         toast(`저장 실패: ${err.message}`, 'error');
