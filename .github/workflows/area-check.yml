@@ -1,0 +1,82 @@
+name: teamd-area-check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  teamd-area-check:
+    name: teamd-area-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify PR metadata and area scope
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+          from pathlib import Path, PurePosixPath
+
+          body = os.environ.get("PR_BODY", "") or ""
+          head_ref = os.environ.get("HEAD_REF", "")
+
+          # 1) PR 본문 메타 확인 (task_id, fork_id, area)
+          def field(name: str) -> str:
+              m = re.search(rf"(?im)^\s*{name}\s*:\s*([A-Za-z0-9_./-]+)", body)
+              return m.group(1).strip() if m else ""
+
+          area_name = field("area")
+          task_id = field("task_id")
+          fork_id = field("fork_id")
+
+          missing = [k for k, v in [("area", area_name), ("task_id", task_id), ("fork_id", fork_id)] if not v]
+          if missing:
+              print(f"::error::PR 본문 메타 누락: {', '.join(missing)} (형식: area: <name>, task_id: <id>, fork_id: <id>)")
+              sys.exit(1)
+
+          # 2) 영역표 로드
+          cfg_path = Path(".peers-team/areas.json")
+          if not cfg_path.exists():
+              print("::error::.peers-team/areas.json 이 없습니다.")
+              sys.exit(1)
+          areas = json.loads(cfg_path.read_text(encoding="utf-8")).get("areas", {})
+          if area_name not in areas:
+              print(f"::error::미등록 영역: {area_name} (허용: {', '.join(sorted(areas))})")
+              sys.exit(1)
+
+          globs = areas[area_name].get("scope_globs", [])
+
+          # 3) 변경 파일 대조
+          diff = subprocess.check_output(
+              ["git", "diff", "--name-only", f"{os.environ['BASE_SHA']}..{os.environ['HEAD_SHA']}"],
+              text=True,
+          ).splitlines()
+
+          def match_glob(path_str: str, pattern: str) -> bool:
+              p = PurePosixPath(path_str)
+              if pattern.endswith("/**"):
+                  prefix = pattern[:-3].rstrip("/")
+                  return path_str == prefix or path_str.startswith(prefix + "/")
+              return p.match(pattern)
+
+          violations = [f for f in diff if f and not any(match_glob(f, g) for g in globs)]
+          if violations:
+              print(f"::error::영역 '{area_name}' scope 밖 파일 변경 감지 ({len(violations)}건):")
+              for v in violations:
+                  print(f"  - {v}")
+              print("조치: shared 영역으로 분리하거나 영역표 재승인이 필요합니다.")
+              sys.exit(1)
+
+          print(f"OK: area={area_name} task={task_id} fork={fork_id} files={len(diff)} (head={head_ref})")
+          PY
