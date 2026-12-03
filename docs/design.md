@@ -1,240 +1,396 @@
-# peers-team 설계안 v0.1
+# peers-team 설계안 v0.2
 
-> 상태: 설계 초안(구현 없음). 2026-12-01. 검토 대상은 이 문서와 `scenarios.md`다.
-> 근거 파일은 `peers_bridge/` 와 `dgate/` 기준이며 줄 번호는 작성 시점 기준이다.
+> 상태: 설계안 v0.2 (구현 없음 · 문서 단계). 2026-12-03.
+> v0.1 대비 변경: ① 4개 기둥(PM·영역/브랜치·실행/신뢰·리스크/협의) 확장 ② `dgate`/`peers_bridge` 대조에서 발견한 결함 5건 수정 ③ Phase 1/2 단계 분할.
+> 함께 볼 문서: [scenarios.md](scenarios.md) · [scenarios.html](scenarios.html) · [ui-spec.md](ui-spec.md)
 
-## 1. 결론
+## 1. 목표와 4축 구조
 
-- peers-team은 **peers-bridge 허브 위의 과제 장부(ledger) 층**이다. 허브는 디렉터리·전송·대시보드를 맡고, peers-team은 **과제의 상태·임대(lease)·증거·영역**을 맡는다. dgate는 장치별 실행기 그대로 두고 코드를 고치지 않는다. dgate의 역할계약서·verdict JSON·fork/재작업 한도 개념만 과제 프로토콜로 차용한다.
-- 신뢰의 뿌리는 허브가 아니다. **verdict 원문 + fork_id + target_head + 실행 증거**를 받아야 과제가 `verified`가 되고, 머지 승인은 GitHub 보호 규칙이 집행한다. 에이전트 자기 보고(self-report)로는 `done`이 될 수 없다.
-- 첫 버전(v0)은 **스케줄러 없이 ledger·lease·audit·재시도**만 넣는다. 배정은 사람(또는 리드 에이전트)이 한다. 사람 승인 지점은 두 곳: ① 영역표 승인 ② 머지 승인(GitHub required review).
-- 구현 전 **선행 3건**이 필요하다: ① 대상 저장소 GitHub CI + 브랜치 보호 ② 과제 ledger(임대·감사) ③ 검증 증거 수신 경로. 이게 끝나야 팀 층 첫 증분을 만든다.
-
-## 2. 범위
-
-| 포함 | 제외 |
-|---|---|
-| `teamd`(A1, Python 표준 라이브러리 단일 파일) + 자체 SQLite | dgate 코드 수정 |
-| `reporter`(각 장치, dgate 파일을 읽어 증거 push) | 허브에 스케줄러 지능 넣기 |
-| `team.html`(Team 탭; 지도는 peers-bridge 대시보드 그대로, 링크만) | GOAT 설치·통합(보류) |
-| 데이터 모델 3개(팀원·과제 ledger·영역표) + 증거 계약 | 장치 원격 제어·GUI 조작 |
-| 브로커 접점: 기존 API만 사용(수정 최소화) | 운영 반영(이번엔 문서만) |
-
-## 3. 구성 요소
+**목표**: 여러 장치(맥·A1·Windows·Proxmox·Instabox)에 흩어진 에이전트를 ‘채팅으로 따로 시키는 워커’가 아니라, 사람이 핵심 관문만 잡고 운영하는 **하나의 신뢰 가능한 분산 개발 팀**으로 묶는다.
 
 ```
-사용자 ──▶ 대시보드(team.html Team 탭) ──▶ teamd (A1 localhost)
-                                             │  자체 SQLite: members/tasks/areas/evidence/audit
-                                             │  읽기 전용 구독: GET /api/peers, /api/messages, /api/stream (SSE)
-                                             │  발송: POST /api/messages (허브 토큰)
-                                             ▼
-                                   peers-bridge 브로커(broker.remote-hub.ts)
-                                             │ /register /heartbeat /poll-messages /mark-message-delivered
-                 ┌─────────────┬──────────────┼──────────────┬─────────────┐
-               맥(A1 외)      A1(대표 에이전트)  Windows       Proxmox      Instabox
-                 │              │              │              │             │
-             openbot_bridge  openbot_bridge   ...            ...          ...
-                 │              │
-             reporter ──────▶ teamd (증거 push, localhost 전용 엔드포인트)
-                 │
-             dgate (forks DB, .herdr/verify/<fork_id>-verdict.json, dg merge-train)
+┌──────────────────────────────────────────────────────────────────────┐
+│  peers-team (teamd + team.html) — 분산 개발팀 PM · 관제탑 (신규)      │
+│  [1] PM: 프로젝트 · 목표(마일스톤) · 일정 · 할일 · 전체 진척         │
+│  [2] 영역·브랜치: scope 경계 · 영역 브랜치 생명주기 · 머지 순서      │
+│  [3] 실행·신뢰: 과제 상태 기계 · 임대(lease) · 증거 게이트 · 감사    │
+│  [4] 리스크·협의: 영역별/간 논의 스레드 · 대표 결정 대기함 · 합의(ADR)│
+└───────────┬──────────────────────────┬──────────────────┬────────────┘
+            │ 읽기 구독 + 알림 발송     │ 장치별 토큰 push │ REST API (PAT)
+            ▼                          ▼                  ▼
+  ┌───────────────────┐     ┌────────────────────┐   ┌─────────────────┐
+  │ peers-bridge 허브 │     │ 각 장치 reporter   │   │ GitHub (SSOT)   │
+  │ 통신·접속·메시지  │     │ → dgate (무수정)   │   │ 코드·브랜치·CI  │
+  │ (무수정 원칙)     │     │ 로컬 실행·이종검증 │   │ 보호규칙·머지   │
+  └───────────────────┘     └────────────────────┘   └─────────────────┘
 ```
 
-- **teamd**: 과제 ledger의 유일한 작성자. 브로커를 읽기 전용으로 구독해 피어 상태·메시지를 보고, 배정 메시지는 브로커 `POST /api/messages`로 보낸다. 증거 수신용 localhost 엔드포인트(`POST /evidence`)를 따로 연다(브로커 수정 0을 위해).
-- **reporter**: 각 장치에서 dgate의 `forks` 상태·`fork_intervals`·verdict 파일을 읽어 teamd로 push한다. 로컬 outbox 파일에 먼저 쓰고 멱등 키로 재전송한다(허브 다운 대비). dgate를 호출만 하고 고치지 않는다.
-- **team.html**: Team 탭. 과제 목록·상태·증거 링크·영역표. 피어 지도는 기존 대시보드 유지.
-- **브로커**: `broker.remote-hub.ts` 그대로. teamd는 `HUB_TOKEN`(`CLAUDE_PEERS_HUB_TOKEN`)을 받아 `Authorization: Bearer`로 호출한다(`route()` L1382-1393). 변경이 필요해도 최대 1건(§7).
+- **원칙 1 — 무수정 접착층**: `peers-bridge`와 `dgate` 코드는 고치지 않는다. `teamd`는 자체 SQLite 장부와 REST/UI만 소유한다.
+- **원칙 2 — 신뢰의 뿌리는 증거 + GitHub 보호 규칙**: 에이전트 자기 보고("끝냈다")로 `done`이 될 수 없다. 검증 증거 번들 통과(`verified`) + GitHub required review/CI 머지(`merge_sha`)가 있어야 완료된다.
+- **원칙 3 — A1 무의존 설계**: A1에는 `gh` 바이너리도, 모든 대상 저장소의 로컬 git 클론도 두지 않는다. `teamd`는 Python 표준 라이브러리(`urllib`)로 **GitHub REST API**를 직접 조회하고, `dg merge-train`은 **맥**(또는 GitHub Actions)에서 실행한다.
+- **원칙 4 — 사람 관문 집중**: 사람은 4곳만 판단한다 — ① 영역표 승인 ② 대표 결정 대기함(리스크·협의·`blocked`) ③ PR 머지 승인 ④ 목표/일정 우선순위 조정.
+
+## 2. 범위와 단계 분할
+
+| 구분 | Phase 1 (v0 — 관제·신뢰 기반) | Phase 2 (분산 확장·자동화) | 제외 |
+|---|---|---|---|
+| **PM 층** | `projects`·`milestones`·`tasks` 장부, 목표 진척률·일정 지연 계산, `team.html` 4개 뷰 | 마일스톤 자동 리스크 예측, 과제 템플릿 | AI 자동 스케줄러(사람/리드가 배정) |
+| **영역·브랜치** | `areas` 승인, GitHub API 기반 브랜치 현황판(`ahead/behind`·CI·충돌), CI `area-check` | 선행 머지 후 리베이스 과제 자동 생성·`merge-train` 연동 | import 그래프 정적 분석 |
+| **실행·신뢰** | 상태 기계·lease·감사, Tailscale+장치 토큰 `POST /evidence`, 동일 장치 이종 모델 검증 | 교차 장치 `verifier` 자동 배정 + verifier 독립 reporter 직접 제출 | `dgate` 내부 코드 수정 |
+| **리스크·협의** | 영역별/간 `threads`·`thread_comments`, 자동 안건 생성, `@영역` 브로커 알림, 대표 대기함 | 스레드 → 과제 1클릭 일괄 분할, 결정 요약 프롬프트 자동 주입 | 실시간 일반 잡담 메신저 |
+
+## 3. 구성 요소와 네트워크 경계
+
+```
+사용자 ──▶ team.html (대시보드: 목표/보드/브랜치/대기함/논의)
+              │ HTTPS/Tailscale (대시보드 토큰)
+              ▼
+          teamd (A1, Python stdlib 단일 서버 + 자체 SQLite + evidence 디스크 디렉터리)
+              ├──(읽기 구독)──▶ peers-bridge: GET /api/peers, /api/messages, /api/stream
+              ├──(배정·알림)──▶ peers-bridge: POST /api/messages (HUB_TOKEN)
+              ├──(GitHub API)─▶ api.github.com: branches, compare, pulls, files, status (PAT)
+              └──(증거 수신)◀── 각 장치 reporter (Tailscale IP 바인딩, POST /evidence, 장치별 Bearer 토큰)
+                                    │ 로컬 읽기 전용
+                                    ▼
+                                dgate (forks DB, .herdr/verify/<fork_id>-verdict.json)
+```
+
+- **teamd (A1)**: 장부의 유일한 작성자. Tailscale 인터페이스에 바인딩해 원격 `reporter`와 `team.html`을 받는다(공용 인터넷 비노출).
+  - **인증 분리**: ① `HUB_TOKEN`(브로커 호출용, teamd만 보유) ② `DEVICE_TOKEN`(장치별 개별 발급, `devices.token_hash`에 SHA256 저장 — 특정 장치 폐기/교체 가능) ③ `GITHUB_PAT`(최소 권한: `contents:read`, `pull_requests:read`, 필요 시 `statuses:write`) ④ `UI_TOKEN`(대시보드 접근용).
+- **reporter (각 장치)**: 로컬 dgate의 `forks`·`fork_intervals`·verdict 파일을 읽어 `~/.peers-team/outbox/<idempotency_key>.json`에 원자적 기록(`write→fsync→rename`) 후 teamd `POST /evidence`·`POST /heartbeat`로 push한다.
+- **merge-train 실행기 (맥)**: `gh`와 저장소 클론이 있는 맥(또는 GitHub Actions)에서 `dg merge-train --pr N`을 실행한다. 머지 완료는 teamd가 GitHub API로 `merge_commit_sha`를 확인해 `done`으로 반영한다.
 
 ## 4. 데이터 모델 (SQLite, teamd 소유)
 
-### 4.1 팀원 `members` — 피어 1행에 1:1
+### 4.1 프로젝트·목표(일정) — `projects`, `milestones`
 
 ```sql
+CREATE TABLE projects (
+  project_id     TEXT PRIMARY KEY,          -- 예: peers-bridge, peers-team
+  repo           TEXT NOT NULL UNIQUE,      -- GitHub "owner/name"
+  default_branch TEXT NOT NULL DEFAULT 'main',
+  ci_ready       INTEGER NOT NULL DEFAULT 0,-- 선행 ① CI·보호규칙 점검 여부
+  drift_warn_n   INTEGER NOT NULL DEFAULT 20,-- main 대비 behind 경고 커밋 수
+  created_at     INTEGER NOT NULL
+);
+
+CREATE TABLE milestones (
+  milestone_id   TEXT PRIMARY KEY,          -- ULID
+  project_id     TEXT NOT NULL REFERENCES projects(project_id),
+  title          TEXT NOT NULL,             -- 예: "v0.2 분산 검증 파이프라인"
+  goal_criteria  TEXT NOT NULL,             -- 완료 기준 요약
+  due_at         INTEGER,                   -- 목표일 (epoch ms, nullable)
+  status         TEXT NOT NULL DEFAULT 'planned',
+    -- planned | active | at_risk | done | cancelled
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+```
+
+- 마일스톤 진척률(`done / total`, `blocked` 수, `due_at` 경과/위험)은 별도 카운터 컬럼 없이 `tasks` 집계 뷰로 계산한다(드리프트 원천 차단).
+
+### 4.2 팀원·장치 인증 — `members`, `devices`
+
+```sql
+CREATE TABLE devices (
+  host_id        TEXT PRIMARY KEY,          -- 브로커 peers.host_id
+  display_name   TEXT NOT NULL,
+  tailscale_ip   TEXT,
+  token_hash     TEXT NOT NULL,             -- reporter Bearer 토큰 SHA256
+  status         TEXT NOT NULL DEFAULT 'active', -- active | revoked
+  last_seen_at   INTEGER,
+  created_at     INTEGER NOT NULL
+);
+
 CREATE TABLE members (
-  peer_id      TEXT PRIMARY KEY,   -- 브로커 peers.id (kind='openbot' 자식)
-  host_id      TEXT NOT NULL,      -- 브로커 peers.host_id (장치)
-  agent_id     TEXT NOT NULL,      -- OpenBot agent id
-  display_name TEXT NOT NULL,
-  role         TEXT NOT NULL DEFAULT 'coder',  -- lead|sublead|coder|verifier|advisor|explore
-  skills       TEXT NOT NULL DEFAULT '[]',     -- JSON ["python","react","docs"]
-  capacity     INTEGER NOT NULL DEFAULT 1,     -- 동시 과제 한도
-  active_tasks INTEGER NOT NULL DEFAULT 0,
-  created_at   INTEGER NOT NULL
+  peer_id        TEXT PRIMARY KEY,          -- 브로커 peers.id (kind='openbot')
+  host_id        TEXT NOT NULL REFERENCES devices(host_id),
+  agent_id       TEXT NOT NULL,
+  display_name   TEXT NOT NULL,
+  role           TEXT NOT NULL DEFAULT 'coder',
+    -- lead | sublead | coder | verifier | advisor | explore
+  skills         TEXT NOT NULL DEFAULT '[]',-- JSON ["python","react","docs"]
+  capacity       INTEGER NOT NULL DEFAULT 1,-- 동시 활성 과제 상한
+  active         INTEGER NOT NULL DEFAULT 1,-- 교체 시 0 (감사 이력 보존)
+  created_at     INTEGER NOT NULL
 );
 ```
 
-- 브로커 `peers.role` 컬럼(기본값 `'peer'`, 대시보드 폼 기본 `'openbot'`)은 그대로 두고, teamd가 역할 어휘를 따로 가진다. 두 역할 열을 동기화하지 않는다(허브는 표시용).
-- 역할 어휘는 dgate `roster.rs:25-33` `RoleSlot { Lead, Explore, Coder, Verifier, Advisor }`에서 가져오되, 세션 역할 `HERDR_ROLE=sublead`(`hook.rs:462-465`)와 맞추기 위해 `sublead`를 추가한다. **dgate `.herdr/roles/`에는 `carbon.md/explore.md/lead.md/verifier.md`만 있어 `coder.md`·`sublead.md`가 없다** — 어휘 결정은 §12 미결정 사항.
+- v0.1의 비정규화 컬럼 `members.active_tasks`는 제거했다. 가동 중인 과제 수는 `SELECT COUNT(*) FROM tasks WHERE assignee_id = ? AND status IN ('dispatched','accepted','running','verifying')`로 산출한다.
+- 역할 어휘는 dgate `roster.rs` 5종 + `sublead`를 쓴다. dgate `.herdr/roles/`에 없는 `coder.md`·`sublead.md`는 `dgate`를 건드리지 않기 위해 v0에서는 `peers-team` 과제 배정 프롬프트 템플릿으로 보완한다.
 
-### 4.2 과제 ledger `tasks`
-
-```sql
-CREATE TABLE tasks (
-  task_id       TEXT PRIMARY KEY,            -- teamd 생성 ULID
-  title         TEXT NOT NULL,
-  area_id       TEXT REFERENCES areas(id),
-  assignee_id   TEXT REFERENCES members(peer_id),
-  verifier_id   TEXT REFERENCES members(peer_id),  -- assignee와 다른 장치/세션
-  status        TEXT NOT NULL DEFAULT 'queued',
-    -- queued|dispatched|accepted|running|verified|done|blocked|requeued
-  attempt       INTEGER NOT NULL DEFAULT 0,
-  broker_msg_id INTEGER,                -- 브로커 messages.id (배정 메시지)
-  fork_id       TEXT,                   -- reporter가 보고한 dgate fork_id
-  target_head   TEXT,                   -- 검증 대상 커밋
-  branch        TEXT,                   -- area/<이름> 또는 task/<id>
-  pr_number     INTEGER,
-  merge_sha     TEXT,                   -- 머지 완료 커밋 (done 조건)
-  lease_until   INTEGER,                -- 임대 만료 ms
-  last_heartbeat INTEGER,
-  reworks       INTEGER NOT NULL DEFAULT 0,
-  created_by    TEXT NOT NULL,          -- 사람 또는 리드 peer_id
-  created_at    INTEGER NOT NULL,
-  updated_at    INTEGER NOT NULL
-);
-CREATE TABLE task_audit (
-  seq INTEGER PRIMARY KEY, task_id TEXT NOT NULL, at INTEGER NOT NULL,
-  actor TEXT NOT NULL, event TEXT NOT NULL, detail TEXT  -- JSON
-);
-```
-
-- **상태 기계** (적대적 검토 B 대응). 브로커의 `delivered=1`은 OpenBot 큐 수신일 뿐 응답 완료가 아니다(`OpenBotClient.send()` L308-331이 `deliveries[]`만 확인하고 바로 성공 처리, L670에서 `/mark-message-delivered`). 그래서 다섯 단계로 나눈다.
-
-| 상태 | 진입 조건 | 근거 |
-|---|---|---|
-| `queued` | 과제 생성, 배정 대상 미정 | teamd |
-| `dispatched` | 배정 메시지를 `POST /api/messages`로 보냄, `broker_msg_id` 기록 | 브로커 `insertMessageRow` |
-| `accepted` | 해당 메시지 `delivered=1` 관측 | `GET /api/messages?limit=` 폴링 / `/api/stream` |
-| `running` | reporter가 `fork_id` 보고 + `fork_intervals.phase='exec'` | `db.rs:417-427` |
-| `verified` | verdict 원문 `decision='pass'` 수신 + §5 증거 검증 통과 | `verdict.rs:563` |
-| `done` | PR 머지 + `merge_sha` 기록 + 영역표 반영 | GitHub |
-| `blocked` | rework 한도 초과·verdict `fail`/`human`·영역 충돌 | `backprop.rs:14` exit 3 |
-| `requeued` | 임대 만료·무응답 → `queued`로 재진입(attempt+1) | teamd |
-
-- **임대(lease)**: `running` 진입 시 `lease_until = now + TTL`. TTL은 dgate fork TTL을 그대로 쓴다: 탐색형 10분(`engine.rs:39 TTL_EXPLORE_MS`), 코딩형 60분(`TTL_CODING_MS`). reporter는 dgate `touch_fork`(L1774) 시점에 heartbeat를 보낸다. 만료·3회 연속 미수신 → `requeued`. dgate의 `settle_orphans()`(L2057)가 `closed_by='ttl'`로 닫는 것과 같은 규칙이다.
-- **재작업 한도**: dgate `DEFAULT_MAX_REWORKS=2`(`pipeline.rs:26`), `apply_verdict_to_fork`에서 `rework_count >= max_reworks`면 에스컬레이션(`engine.rs:2876`). teamd는 같은 값(2)을 쓰고 초과 시 `blocked`.
-- **audit**: 모든 상태 전이를 `task_audit`에 append-only로 남긴다. 갱신·삭제 없음.
-
-### 4.3 영역표 `areas`
+### 4.3 영역·브랜치 생명주기 — `areas`
 
 ```sql
 CREATE TABLE areas (
-  area_id      TEXT PRIMARY KEY,
-  project      TEXT NOT NULL,
-  name         TEXT NOT NULL,          -- api / web / docs / shared
-  scope_globs  TEXT NOT NULL,          -- JSON ["src/api/**"]
-  branch       TEXT NOT NULL,          -- area/<name>
-  device_id    TEXT,                   -- 담당 장치 host_id (nullable = 미배정)
-  base_commit  TEXT NOT NULL,          -- 분기 기준 커밋
-  depends_on   TEXT NOT NULL DEFAULT '[]', -- JSON [area_id] 머지 순서
-  approved_by  TEXT,                   -- 사람 승인자 (NULL이면 배정 불가)
-  created_at   INTEGER NOT NULL
+  area_id         TEXT PRIMARY KEY,         -- ULID
+  project_id      TEXT NOT NULL REFERENCES projects(project_id),
+  name            TEXT NOT NULL,            -- api | web | docs | shared
+  scope_globs     TEXT NOT NULL,            -- JSON ["src/api/**"]
+  branch          TEXT NOT NULL,            -- area/<name>
+  branch_mode     TEXT NOT NULL DEFAULT 'two_tier', -- two_tier(area←task) | direct(area만)
+  owner_host_id   TEXT REFERENCES devices(host_id),
+  base_commit     TEXT NOT NULL,            -- 분기 기준 main SHA
+  merge_order     TEXT NOT NULL DEFAULT '[]',-- JSON [area_id] 선행 머지 대상(v0.1 depends_on 개명)
+  -- GitHub API 동기화 필드 (브랜치 생명주기)
+  branch_state    TEXT NOT NULL DEFAULT 'provisioned',
+    -- provisioned | active | drift_warn | ready | merged | archived
+  head_sha        TEXT,
+  ahead_by        INTEGER NOT NULL DEFAULT 0,
+  behind_by       INTEGER NOT NULL DEFAULT 0,
+  open_pr_number  INTEGER,
+  ci_status       TEXT,                     -- pending | passing | failing | unknown
+  mergeable_state TEXT,                     -- clean | dirty | behind | blocked | unknown
+  area_violation  INTEGER NOT NULL DEFAULT 0,
+  last_synced_at  INTEGER,
+  -- 사람 승인
+  approved_by     TEXT,                     -- NULL이면 배정 불가 (사람 승인 지점 ①)
+  approved_at     INTEGER,
+  created_at      INTEGER NOT NULL,
+  UNIQUE(project_id, name)
 );
 ```
 
-- **비겹침 검사** (적대적 검토 C 대응). 1단계는 dgate `scopes_overlap()`(`suggest_sublead.rs:54-56`, 접두어 비교)과 같은 규칙으로 glob 겹침을 거른다. 2단계는 영역 가지의 변경 파일 목록(`git diff --name-only base..head`)이 선언 scope 밖이면 위반으로 표시한다. 3단계(미결정)는 import 정적 분석. 공용 타입·스키마·마이그레이션은 **`shared` 영역**으로 분리해 직렬 머지한다.
-- `approved_by`가 NULL인 영역에는 과제를 배정할 수 없다(사람 승인 지점 ①).
+- **2단계 브랜치 계층**: 기본은 `main ← area/<name> ← task/<task_id>`(과제별 PR이 영역 브랜치로 모이고, 마일스톤·영역 단위로 `area/<name> → main` 직렬 머지). 단일 과제만 있는 소규모 영역은 `branch_mode='direct'`로 `area/<name> → main` 직접 PR을 허용한다.
+- **비겹침 검사**: ① 등록 시 glob 겹침 정적 검사(접두어 비교 + 와일드카드 교집합 경고, `src/**` 등 상위 포괄 패턴은 승인 전 차단) ② PR 생성/갱신 시 GitHub API `GET /repos/{owner}/{repo}/pulls/{n}/files`로 변경 파일 전체를 선언 `scope_globs`와 대조. 위반 시 `area_violation=1` + `blocker` 스레드 자동 개설 + CI check 실패.
+- **드리프트 관리**: `teamd`가 주기적으로(기본 5분 + PR 이벤트 시) `GET /repos/{owner}/{repo}/compare/{default_branch}...{branch}`를 호출해 `ahead_by`/`behind_by`를 갱신한다. `behind_by >= projects.drift_warn_n`이거나 `mergeable_state == 'dirty'`면 `branch_state='drift_warn'`으로 표시하고 리스크 스레드를 올린다.
 
-## 5. 증거 계약 (적대적 검토 E 대응)
+### 4.4 과제 장부·증거·감사 — `tasks`, `evidence`, `task_audit`
 
-reporter가 teamd `POST /evidence`로 보내는 번들. **`verified`는 이 번들이 온전할 때만** 진입한다.
+```sql
+CREATE TABLE tasks (
+  task_id        TEXT PRIMARY KEY,          -- ULID
+  project_id     TEXT NOT NULL REFERENCES projects(project_id),
+  milestone_id   TEXT REFERENCES milestones(milestone_id),
+  area_id        TEXT NOT NULL REFERENCES areas(area_id),
+  parent_task_id TEXT REFERENCES tasks(task_id),
+  title          TEXT NOT NULL,
+  priority       TEXT NOT NULL DEFAULT 'P1',-- P0 | P1 | P2
+  due_at         INTEGER,
+  depends_on     TEXT NOT NULL DEFAULT '[]',-- JSON [task_id] 선행 과제
+  assignee_id    TEXT REFERENCES members(peer_id),
+  verifier_id    TEXT REFERENCES members(peer_id),
+  status         TEXT NOT NULL DEFAULT 'queued',
+    -- queued | dispatched | accepted | running | verifying
+    -- | verified | done | blocked | requeued | cancelled | human_closed
+  attempt        INTEGER NOT NULL DEFAULT 0,
+  broker_msg_id  INTEGER,
+  fork_id        TEXT,
+  target_head    TEXT,
+  branch         TEXT,                      -- task/<id> 또는 area/<name>
+  pr_number      INTEGER,
+  merge_sha      TEXT,
+  lease_until    INTEGER,                   -- dispatched/accepted/running/verifying 공통 임대 만료 ms
+  last_heartbeat INTEGER,
+  reworks        INTEGER NOT NULL DEFAULT 0,
+  close_reason   TEXT,                      -- cancelled/human_closed 사유
+  created_by     TEXT NOT NULL,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+
+CREATE TABLE evidence (
+  evidence_id      TEXT PRIMARY KEY,        -- ULID
+  idempotency_key  TEXT NOT NULL UNIQUE,    -- "<fork_id>:<target_head>:<verdict_sha256>"
+  task_id          TEXT NOT NULL REFERENCES tasks(task_id),
+  fork_id          TEXT NOT NULL,
+  fork_status      TEXT NOT NULL,
+  target_head      TEXT NOT NULL,
+  decision         TEXT NOT NULL,           -- pass | rework | fail | human
+  producer_model   TEXT,
+  merge_danger_door TEXT,                   -- one-way | two-way | NULL
+  merge_danger_rad TEXT,                    -- blast_radius (<=500자)
+  reporter_host_id TEXT NOT NULL REFERENCES devices(host_id),
+  reporter_peer_id TEXT NOT NULL,
+  verdict_sha256   TEXT NOT NULL,
+  payload_path     TEXT NOT NULL,           -- 디스크 저장 경로 (evidence/<task_id>/<id>.json)
+  valid            INTEGER NOT NULL,        -- 1=통과, 0=거부
+  reject_reason    TEXT,
+  reported_at      INTEGER NOT NULL,
+  received_at      INTEGER NOT NULL
+);
+
+CREATE TABLE task_audit (
+  seq       INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id   TEXT NOT NULL,
+  at        INTEGER NOT NULL,
+  actor     TEXT NOT NULL,
+  event     TEXT NOT NULL,
+  detail    TEXT                            -- JSON
+);
+```
+
+#### 상태 기계와 단계별 타임아웃
+
+| 상태 | 진입 조건 | 임대(lease) TTL | 만료/실패 시 |
+|---|---|---|---|
+| `queued` | 과제 생성(선행 `depends_on` 미완료 시 대기) | 없음 | — |
+| `dispatched` | 브로커 `POST /api/messages` 성공(`broker_msg_id` 기록) | **10분** | `requeued`(attempt+1) |
+| `accepted` | 브로커 `delivered=1` 관측 | **10분** | `requeued` (fork 미생성·무응답 대응) |
+| `running` | reporter가 `fork_id` + `phase='exec'` 보고(`accepted` 미관측이어도 직행 허용) | 탐색 **10분** / 코딩 **60분** | heartbeat 3회 누락 또는 만료 → `requeued` |
+| `verifying` | coder가 PR/커밋 완료 보고 → verifier 검증 대기·진행 | **30분** | 만료 → `requeued` 또는 verifier 재배정 |
+| `verified` | §5 증거 검증 통과(`decision='pass'`) + 영역 위반 없음 | 없음(사람 머지 대기) | 머지 지연 SLA 초과 시 알림 |
+| `done` | GitHub API로 PR 머지 + `merge_sha` 확인 | 종료 | — |
+| `blocked` | rework ≥ 2 · `fail`/`human` · `attempt` ≥ 3 · 영역 위반 · 증거 거부 | 없음 | 자동 `blocker` 스레드 개설 → 사람 결정 |
+| `requeued` | 임대 만료·장치 교체 → `queued` 재진입(`attempt+1`) | 즉시 | `attempt ≥ 3` → `blocked` |
+| `cancelled` | 사람이 진행 전/중 과제 취소(`close_reason` 필수) | 종료 | 배정 에이전트에게 취소 알림 발송 |
+| `human_closed` | 사람이 `dg close --ok` 또는 수동 예외 종료를 **명시 승인** | 종료 | `verdict` 없이도 audit에 승인자 기록 |
+
+- **브로커 메시지 캡 보완**: `broker.remote-hub.ts`의 `/api/stream` 스냅샷은 `recent_messages` 100건, `/api/messages`는 최대 500건만 반환한다. 장기 오프라인 등으로 `delivered=1`을 놓치더라도 reporter가 해당 `task_id`의 `fork_id`를 보고하면 `dispatched → running` 직행을 허용해 허위 만료를 막는다.
+
+### 4.5 리스크·협의 논의 공간 — `threads`, `thread_comments`
+
+```sql
+CREATE TABLE threads (
+  thread_id      TEXT PRIMARY KEY,          -- ULID
+  project_id     TEXT NOT NULL REFERENCES projects(project_id),
+  area_id        TEXT REFERENCES areas(area_id), -- NULL = 프로젝트 공용
+  related_areas  TEXT NOT NULL DEFAULT '[]',-- JSON [area_id] 영역 간 협의 대상
+  milestone_id   TEXT REFERENCES milestones(milestone_id),
+  task_id        TEXT REFERENCES tasks(task_id),
+  kind           TEXT NOT NULL,             -- risk | agreement | blocker | decision
+  severity       TEXT NOT NULL DEFAULT 'warn', -- info | warn | critical
+  status         TEXT NOT NULL DEFAULT 'open', -- open | needs_human | resolved | deferred
+  title          TEXT NOT NULL,
+  created_by     TEXT NOT NULL,             -- peer_id | "human" | "teamd"
+  resolution     TEXT,                      -- 확정된 합의/결정 요약
+  decided_by     TEXT,
+  decided_at     INTEGER,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL
+);
+
+CREATE TABLE thread_comments (
+  comment_id     TEXT PRIMARY KEY,          -- ULID
+  thread_id      TEXT NOT NULL REFERENCES threads(thread_id),
+  author         TEXT NOT NULL,             -- peer_id | "human" | "teamd"
+  body           TEXT NOT NULL,
+  mentions       TEXT NOT NULL DEFAULT '[]',-- JSON ["area:api","peer:mac-coder"]
+  evidence_ref   TEXT,                      -- PR/커밋/evidence_id 링크
+  created_at     INTEGER NOT NULL
+);
+```
+
+- **자동 안건 발화**:
+  1. `area_violation=1` 감지 → 해당 영역 + `shared`에 `kind='blocker', severity='critical', status='needs_human'` 자동 생성.
+  2. 증거 번들의 `merge_danger.door == 'one-way'` → 해당 영역에 `kind='risk', severity='warn', status='needs_human'` 자동 생성(머지 전 사람 확인 강제).
+  3. `rework >= 2` / `attempt >= 3` / `branch_state == 'drift_warn'` → `blocker`/`risk` 스레드 자동 생성 + findings/compare 링크 첨부.
+- **에이전트 간 협의 전달**: 코멘트에 `mentions`로 영역(`area:api`)을 지정하면 `teamd`가 브로커 `POST /api/messages`로 해당 영역 대표 에이전트에게 `[thread:<thread_id>]` 알림을 발송한다. 에이전트 응답은 CLI/HTTP API(`POST /api/threads/{id}/comments`) 또는 태그 회신으로 스레드에 적재된다.
+- **합의 축적(ADR)**: `status='resolved'`된 `agreement`·`decision` 스레드는 해당 영역의 확정 규약 목록으로 유지되어, 이후 같은 영역에 새 과제를 배정할 때 배정 메시지 요약에 링크/결론이 함께 포함된다.
+
+## 5. 증거 계약과 검증 규칙 (v0.1 결함 수정)
+
+reporter가 `POST /evidence` (`Authorization: Bearer <DEVICE_TOKEN>`)로 전송하는 번들:
 
 ```json
 {
-  "schema": 1,
-  "task_id": "01J…",
-  "fork_id": "…",                         // dgate forks.fork_id
-  "fork_status": "ok",                    // forks.status 원문
-  "target_head": "sha",                   // verdict.target_head 또는 HEAD
+  "schema": 2,
+  "task_id": "01J...",
+  "fork_id": "fk_...",
+  "fork_status": "ok",
+  "target_head": "full_40_char_sha",
   "verdict_path": ".herdr/verify/<fork_id>-verdict.json",
-  "verdict": { /* 원문 그대로: decision, reason, findings, checked_commands, artifacts, merge_danger, producer_model */ },
-  "intervals": [ {"attempt":1,"phase":"exec","started_at_ms":…,"ended_at_ms":…} ],
-  "evidence_files": [ {"path":"…","sha256":"…","size":…,"content_base64?":…} ],
-  "branch": "area/api", "head": "sha",
-  "reporter_peer": "a1-coder", "reported_at": 1730000000000,
+  "verdict": {
+    "schema_version": 1,
+    "fork_id": "fk_...",
+    "target_head": "full_40_char_sha",
+    "decision": "pass",
+    "reason": "...",
+    "findings": [],
+    "checked_commands": ["pytest -q"],
+    "artifacts": ["..."],
+    "merge_danger": { "door": "two-way", "blast_radius": "..." },
+    "producer_model": "openai/gpt-5.4"
+  },
+  "intervals": [{ "attempt": 1, "phase": "exec", "started_at_ms": 0, "ended_at_ms": 0 }],
+  "evidence_files": [{ "path": "...", "sha256": "...", "size": 1234 }],
+  "branch": "task/01J...",
+  "head": "full_40_char_sha",
+  "assignee_model": "anthropic/claude-opus-4",
+  "reporter_peer_id": "a1-coder",
+  "reported_at": 1730000000000,
   "idempotency_key": "<fork_id>:<target_head>:<verdict_sha256>"
 }
 ```
 
-- teamd 검증 항목: ① verdict 원문의 `fork_id`·`target_head`가 과제 기록과 일치 ② `producer_model`이 assignee와 다른 세션/장치(verifier 분리) ③ `decision='pass'` ④ `merge_danger` 없음(backprop의 strict 게임과 같은 기준, `backprop.rs:14`) ⑤ `checked_commands`·`artifacts` 비어 있지 않음.
-- 실패 시 `blocked` + audit. self-report(메시지 텍스트로 "끝났다")는 상태를 바꾸지 않는다.
-- 멱등: 같은 `idempotency_key`는 중복 저장하지 않는다.
+### teamd 검증 규칙 (6항목)
 
-## 6. 브로커 접점 (수정 최소화)
+1. **장치 토큰 인증**: Bearer 토큰이 `devices` 테이블의 활성 장치와 일치하고, `reporter_host_id`가 해당 장치와 일치해야 한다.
+2. **과제·커밋 결속**: `verdict.fork_id == tasks.fork_id`, `verdict.target_head`가 PR HEAD(또는 `tasks.target_head`)와 일치(7자 이상 prefix 또는 full SHA — `verdict.rs:145` 동일). 이미 재배정된 옛 `fork_id`의 늦은 증거는 거부하고 `task_audit`에 `late_evidence`로 기록.
+3. **판정·근거 충실성**: `decision == 'pass'`이고 `checked_commands`·`artifacts`가 비어 있지 않아야 한다. `decision == 'rework'`면 `reworks++`(2회 도달 시 `blocked`), `fail`/`human`은 즉시 `blocked`.
+4. **`merge_danger` 검증 (v0.1 역전 오류 수정)**: `dgate` `verdict.rs:448-468`에 맞춰 strict 모드에서는 **`merge_danger` 객체 존재가 필수**다(`door ∈ {one-way, two-way}`, `blast_radius` 1~500자). 누락 시 거부(`blocked`). **`door == 'one-way'`인 경우 거부하지 않고 `verified` 전이 + `risk`(`needs_human`) 스레드를 자동 생성**해 머지 전 사람 검토를 강제한다.
+5. **이종 검증자 확인 (v0.1 오해 수정)**:
+   - **Phase 1 (동일 장치 이종 모델)**: `verdict.producer_model`이 존재하고 `assignee_model`과 **다른 모델 계열**이어야 한다(`dgate` `normalize_model_family` 규칙 동일).
+   - **Phase 2 (교차 장치 독립 검증)**: `tasks.verifier_id`가 별도 장치에 배정되며, **verifier 장치의 토큰으로 인증된 reporter**가 직접 `POST /evidence`를 제출해야만 통과한다(coder 장치에서의 로컬 파일 위조 원천 차단).
+6. **원자적 저장·디스크 보관**: 원문 JSON은 A1 디스크(`$TEAMD_DATA/evidence/<task_id>/<evidence_id>.json`)에 저장하고, `evidence` 메타 insert + `tasks` 상태 갱신 + `task_audit` append를 **단일 SQLite 트랜잭션**으로 커밋한다. 같은 `idempotency_key` 재전송은 HTTP 200 idempotent 응답.
 
-| 방향 | API | 비고 |
+## 6. 브로커·GitHub 접점
+
+### 6.1 peers-bridge (변경 0건)
+- **읽기**: `GET /api/peers`, `GET /api/messages?limit=500`, `GET /api/stream` (SSE).
+- **쓰기**: `POST /api/messages` — 본문 첫 줄에 `[task:<task_id>]` 또는 `[thread:<thread_id>]` 구조화 태그를 붙여 일반 대화와 구분한다.
+- **대표 에이전트 계약**: 배정 메시지를 받은 대표 에이전트는 ① 작업 시작 시 `fork_id`를 생성(또는 회신) ② PR 본문에 `task_id:` · `fork_id:` · `area:` 메타 라인을 포함한다.
+
+### 6.2 GitHub REST API (teamd 직접 호출, `gh` 불필요)
+- `GET /repos/{owner}/{repo}/branches/{branch}` → `head_sha`
+- `GET /repos/{owner}/{repo}/compare/{default}...{branch}` → `ahead_by`, `behind_by`
+- `GET /repos/{owner}/{repo}/pulls?head=...&state=all` → `open_pr_number`, `mergeable_state`, `merge_commit_sha`
+- `GET /repos/{owner}/{repo}/pulls/{n}/files` → 변경 파일 목록(영역 감사)
+- `GET /repos/{owner}/{repo}/commits/{sha}/check-runs` → `ci_status`
+
+### 6.3 가지 통제·머지
+- **main 직접 push 금지**: GitHub ruleset(PR 필수, required review 1, required status check: `ci-full` + `teamd-area-check`)으로 집행. `HERDR_MERGE_GATE` env는 로컬 보조 가드로만 둔다.
+- **영역 감사 강제**: 대상 저장소 `.github/workflows/area-check.yml`이 PR 본문의 `area:`와 영역표(`areas.json` 또는 teamd API)를 대조해 scope 밖 파일 변경 시 CI를 fail 시킨다(절차가 아니라 기술적 차단).
+- **머지 실행**: 사람이 PR을 승인하면 맥에서 `dg merge-train --pr N`을 실행한다. `merge_order` 선행 영역이 머지되면 `teamd`가 후속 영역의 `behind_by`를 갱신해 `drift_warn`/`sync_needed`를 띄운다.
+
+## 7. 신뢰 경계 (사람 관문 4곳)
+
+| 관문 | 자동 처리 | 사람 승인/결정 |
 |---|---|---|
-| 읽기 | `GET /api/peers`(`dashboardPeers()`), `GET /api/messages?limit=`(`recentMessages`), `GET /api/stream`(SSE) | teamd 구독. 읽기만 하므로 허브 상태를 오염시키지 않는다 |
-| 쓰기 | `POST /api/messages`(`resolveRecipient`+`insertMessageRow`) | 호스트 주소로 보내면 `representativeChild()`(L446-449)가 대표 에이전트로 리다이렉트 |
-| 쓰기 | `PATCH /api/peers/{id}`로 `role` 표시 갱신(선택) | 동기화하지 않음. 표시용 |
-| 안 함 | `/mark-message-delivered`·`/register`·`/heartbeat` | bridge 전용. teamd는 건드리지 않음 |
+| ① **영역표 승인** | glob 겹침 정적 검사, 브랜치 상태 조회 | `areas.approved_by` 서명(승인 전 배정 차단) |
+| ② **대표 결정 대기함** | `area-violation`·`one-way`·`rework≥2`·장기 드리프트 스레드 자동 개설 | 리스크 수용/기각, 영역 분리(`shared`), `blocked` 재배정·`cancelled`·`human_closed` 확정 |
+| ③ **PR 머지 승인** | 증거 검증, `area-check`, `ci-full`, `merge_sha` 기록 | GitHub required review 승인 (머지 지연 SLA 24h 초과 시 리마인드) |
+| ④ **목표·일정 관리** | 마일스톤 진척률·지연 위험 자동 집계 | 마일스톤 생성, 우선순위(`P0~P2`)·마감일 조정 |
 
-- **v0 브로커 변경 0건.** 필요해도 최대 1건: 메시지에 `kind`/`ref_id` 메타 컬럼 추가(과제 배정 메시지를 일반 대화와 구분). 지금은 메시지 본문 첫 줄 `[task:<task_id>]` 태그로 구분한다.
-- 오프라인 장치: 브로커는 미전달 메시지를 `messages.delivered=0`으로 보관하고 호스트가 재접속하면 `handlePollMessages()`(L774)로 흘려보낸다. teamd는 별도 큐를 두지 않고 이를 신뢰하되, `accepted` 미진입이 lease만료를 넘으면 `requeued`한다.
+## 8. 실패 모드별 동작
 
-## 7. 가지 통제·머지 (적대적 검토 D·F 대응)
-
-- 영역 가지 `area/<이름>`은 PR로만 머지. **main 직접 push 금지**는 GitHub ruleset으로 강제한다. `HERDR_MERGE_GATE`(`hook.rs:461 run_guard()`)는 리드 세션 env일 뿐이라 다른 장치 셸은 우회되므로 보조 수단으로만 둔다.
-- 머지는 `dg merge-train --pr N`(`merge_train.rs:216`)을 쓴다. 절차: `update_branch → add_label(ci-full) → wait_for_ci_run → check_merge_state==Clean → squash_merge(--delete-branch)`. **이 저장소(peers_bridge)엔 `.github/workflows`가 없고 CI가 없다** → 선행 ①.
-- merge-train은 `fork_id`·`merge_commit_sha`를 기록하지 않는다(`MergeTrainReport` L165에 `ci_run_id`만). teamd가 보완한다: PR 본문에 `task_id:`·`fork_id:`·`area:` 메타를 강제하고, 머지 후 `gh pr view --json mergeCommit`으로 `merge_sha`를 받아 ledger에 기록한다.
-- 여러 영역 PR: `depends_on` 순서로 직렬 머지. 머지 후 남은 영역은 리베이스 과제(`rebase:<area>` 제목, 자동 생성)를 만나고, 충돌하면 `blocked`로 올린다. 마지막에 통합 검증 과제(전체 CI + verifier)를 하나 둔다.
-- 가지 수명: `base_commit`이 main HEAD와 20커밋 이상 벌어지면 재동기화 권고.
-- 장치별 토큰: gh 토큰은 장치마다 최소 권한(contents: write, PR만)으로 둔다. 브로커 토큰은 하나뿐이라 v0에서는 teamd만 갖고 reporter는 teamd 전용 엔드포인트(localhost)로 보고한다.
-
-## 8. 신뢰 경계
-
-| 단계 | 자동 | 사람 승인 |
+| 상황 | 감지 | 동작 |
 |---|---|---|
-| 팀원 등록 | 브로커 피어 → members 동기화(대표 에이전트 1개) | 추가 팀원 등록은 사람이 |
-| 프로젝트 → 영역표 | glob 겹침 검사, 제안 | **① 영역표 승인**(`approved_by`) |
-| 과제 배정 | 사람/리드가 지정, teamd는 capacity·role만 검사 | — |
-| 실행·검증 | dgate fork·verdict, reporter 증거 push | — |
-| `verified` → 머지 | teamd 증거 검증, PR 생성, merge-train | **② 머지 승인**(GitHub required review) |
-| `blocked` | audit 기록 | 사람이 재배정·폐기·영역 분리 결정 |
+| 허브 다운 | `teamd` SSE 단절 / `POST /api/messages` 실패 | `teamd`는 증거 수신·GitHub 동기화 유지. 배정은 `queued` 유지 후 복구 시 재전송 |
+| `teamd` 재시작 | reporter HTTP 오류·타임아웃 | 로컬 outbox 유지 + 지수 백오프(2s→60s) 재전송, `idempotency_key`로 1회만 반영 |
+| 장치 슬립·토큰 만료 | 브로커 `offline` / heartbeat 누락 | lease 만료 → `requeued`(`attempt+1`), `attempt≥3`이면 `blocked` + `blocker` 스레드 |
+| 대표 에이전트 fork 미생성 | `accepted` 후 10분 경과 | lease 만료 → `requeued` + 감사 기록 |
+| `merge_danger: one-way` | `POST /evidence` 파싱 | `verified` 전이 + `risk`(`needs_human`) 스레드 자동 생성 → 사람 확인 전 머지 보류 |
+| 두 영역 같은 파일 수정 | GitHub Actions `area-check` + `teamd` PR files 조회 | PR 차단, `area_violation=1`, `blocked` + `blocker` 스레드 → 사람이 `shared` 분리 |
+| A1 전체 장애 | 운영자 확인 | 각 장치 dgate DB·reporter outbox + GitHub PR/브랜치에서 장부 재구성(오프사이트 스냅샷 병행) |
+| 팀원·장치 교체 | `GET /api/peers` 새 `peer_id` / 토큰 폐기 | 기존 `members.active=0`, 진행 과제는 `requeued(member_replaced)`, `devices.status='revoked'` |
 
-## 9. 실패 모드별 동작
+## 9. 구현 전 선행 3건과 단계별 로드맵
 
-| 상황 | 동작 |
-|---|---|
-| 허브 다운 | teamd(A1에 있음)는 증거 수신·ledger 유지. reporter는 outbox에 쌓고 멱등 재전송. 배정 메시지는 브로커 복구 뒤 발송 재시도 |
-| 장치 슬립·로그인 만료 | 호스트 `status='offline'`(`cleanStalePeers()` L194). 과제는 `accepted` 미진입 또는 heartbeat 미수신 → lease 만료 → `requeued`(attempt+1). `attempt ≥ 3`이면 `blocked` |
-| 한도 소진(rework > 2) | `blocked` + audit. dgate `apply_verdict_to_fork` 에스컬레이션(exit 3)과 동일 |
-| 검증자 = 담당자 | teamd가 증거 거부(`producer_model`·peer_id 검사) → `blocked` |
-| 두 영역 같은 파일 수정 | 변경 파일 감사에서 위반 → PR에 `area-violation` 라벨, merge-train 중단, `blocked` → 사람이 `shared` 영역으로 분리 |
-| 허브 재시작 중 보고 유실 | reporter outbox + `idempotency_key`로 재전송, teamd 중복 무시 |
-| 대표 에이전트 응답 없음 | `queued`로 유지. 사람이 다른 팀원 재배정 |
+### 선행 3건 (Phase 1 진입 조건)
+1. **대상 저장소 GitHub CI + 브랜치 보호**: `.github/workflows/ci.yml`(테스트) + `area-check.yml`(영역 파일 감사) + main ruleset(PR 필수, required review 1).
+2. **장부·PM·브랜치 코어 (`teamd` CLI/API)**: §4 스키마 + 상태 기계 + GitHub API 동기화 + `threads` 기본 CRUD.
+3. **원격 증거 수신 프로토타입**: Tailscale 바인딩 + 장치별 토큰 발급 + A1/맥 reporter → `POST /evidence` → `verified` 전이 1회 실증.
 
-## 10. 선행 3건 (구현 전)
+### 단계별 구현
+- **Phase 1**: 선행 3건 + [ui-spec.md](ui-spec.md)의 `team.html` 4개 대시보드 뷰(목표·일정 / 할일 보드 / 영역·브랜치 현황판 / 대표 결정 대기함·논의 스레드).
+- **Phase 2**: 교차 장치 `verifier` 자동 배정 + verifier 독립 reporter 제출, 선행 머지 후 리베이스 과제 자동 생성, 맥 `merge-train` 반자동 트리거, 오프사이트 SQLite 스냅샷 복제.
 
-1. **GitHub CI + 브랜치 보호**(대상 저장소마다): merge-train이 `ci-full` 라벨·`check_merge_state==Clean`을 요구한다. peers_bridge엔 `.github/workflows` 없음 → `python3 -m unittest`를 돌리는 워크플로 + main ruleset(PR만, required review 1)이 먼저다.
-2. **과제 ledger**: §4.2 스키마 + 상태 기계 + lease + audit. UI 없이 CLI(`teamd add/assign/status`)로 먼저.
-3. **검증 증거 수신**: reporter 프로토타입 1개(A1) → teamd `POST /evidence` → `verified` 전이 1회 관측.
+## 10. 적대적 검토 및 v0.1 결함 해결 매트릭스
 
-그 뒤 팀 층 첫 증분: `team.html` Team 탭, 다중 장치 reporter, 영역표 UI.
+| 항목 | 원 지적 | v0.2 해결 |
+|---|---|---|
+| A. 허브/A1 단일 실패점 | 허브·첨부 A1 로컬 | `teamd` 별도 SQLite + 디스크 evidence + reporter outbox + GitHub SSOT. 오프사이트 복제는 Phase 2 |
+| B. 상태 기계 위반 | `delivered≠완료`, 타임아웃·종료 상태 누락 | `dispatched`/`accepted`(10분)·`running`(10/60분)·`verifying`(30분), `cancelled`·`human_closed` 추가 |
+| C. 영역 비겹침 | 접두어만, 머지 전 차단 부재 | GitHub API `pulls/{n}/files` + GitHub Actions `area-check` required status check |
+| D. merge-train 전제 | A1 `gh` 없음, 로컬 클론 부재 | `teamd`는 GitHub REST API 직접 조회, `dg merge-train`은 맥에서 실행 |
+| E. 증거 검증 역전·위조 | `merge_danger` 조건 역전, `producer_model` 오해, localhost 모순 | `merge_danger` 필수로 교정(`one-way`→리스크 스레드), Tailscale+장치별 토큰, Phase 2 verifier 독립 제출 |
+| F. `HERDR_MERGE_GATE` 우회 | 로컬 env만으론 우회 가능 | GitHub ruleset·required review·required check가 집행 |
+| G. PM·논의 부재 | 평면 과제 목록, 브랜치·협의 공간 없음 | `projects`/`milestones` 계층, 영역 브랜치 생명주기, `threads` 리스크·협의 공간 통합 |
 
-## 11. 적대적 검토 7항목 대응
+## 11. 남은 확인 사항 (최소화 — 구현 착수 전 4건)
 
-| # | 지적 | 이 설계의 답 | 상태 |
-|---|---|---|---|
-| A | 허브 단일 실패점, 첨부 A1 로컬 | teamd는 허브와 같은 A1에 두되 ledger는 별도 SQLite. reporter outbox·멱등. DB 스냅샷/오프사이트 복제는 선행 ②에 포함(미구현) | 부분 — 복제는 미결정 |
-| B | 상태 기계 위반(delivered≠완료) | §4.2 다섯 단계 분리, lease TTL, heartbeat, done은 머지 후만 | 대응 |
-| C | 영역 비겹침(접두어만) | §4.3 glob + 변경 파일 감사 + `shared` 영역. import 분석은 미결정 | 부분 |
-| D | merge-train 전제(CI·PR), fork_id/merge_sha 누락 | 선행 ① CI·보호, PR 본문 메타 강제, teamd가 `merge_sha` 기록 | 대응(선행 필요) |
-| E | self-report 보고 | §5 증거 번들 + verifier 분리 + teamd 검증, self-report는 상태 불변 | 대응 |
-| F | `HERDR_MERGE_GATE` env 우회 | GitHub ruleset·required review가 집행, env는 보조. 장치별 최소 권한 토큰 | 대응(선행 필요) |
-| G | 스케줄러 없는 팀 층의 가치 | v0는 ledger·lease·audit·재시도만. 배정은 사람/리드. 가치는 "상태 추적 + 독립 검증 + 재시도" | 대응 |
-
-## 12. 미결정 사항 (사용자 확인 필요)
-
-1. **CI 도입 범위**: peers_bridge·dgate·새 저장소 전부? 워크플로 내용(유닛 테스트만 / lint 포함)?
-2. **역할 어휘**: dgate 로스터(Lead/Explore/Coder/Verifier/Advisor) + `sublead`? `.herdr/roles/`에 없는 `coder.md`·`sublead.md`를 만들 것인가?
-3. **리드를 에이전트로 둘지**: 사람 리드만 v0 / A1 대표 에이전트를 lead로?
-4. **영역 판정 도구 수준**: v0 glob + 변경 파일 감사, import 분석은 v1?
-5. **대표 에이전트 외 추가 팀원 등록**: 호스트당 1개 유지 / 다수 허용(`createManagedPeer`로 가능)?
-6. **merge-train 실행 위치**: A1(gh·repo 필요) vs 맥. A1에 gh 로그인이 되어 있는지 확인 필요.
-7. **증거 저장소 크기**: evidence 파일을 SQLite에 넣을지 디스크 파일로 둘지.
-8. **허브 DB 복제**: A1 로컬 `ATTACHMENT_DIR`·DB 스냅샷을 어디에 둘지(라즈베리파이 Proxmox?).
-9. **`shared` 영역 운영**: 누가 담당하나(사람 / 리드 에이전트)?
-10. **브로커 `kind`/`ref_id` 컬럼 추가**: v0는 메시지 태그로 충분한지, 아님 브로커 1건 수정을 승인할지.
-11. (시나리오 점검에서 추가) 사람이 `dg close --ok`로 수동 종료한 fork의 상태 — `human_closed`를 둘지, 무조건 `blocked`로 둘지.
-12. (추가) PR 생성 시점 영역 감사를 GitHub required status check(`teamd-area-check`)로 기술적 강제할지 — CI 설계 범위에 포함되는지.
-13. (추가) 늦은 증거·옛 fork PR, 대표 에이전트 계약(fork_id 회신·PR 메타 의무) 규칙을 `design.md` 정문에 넣을지.
+1. **선행 ① CI 첫 대상 저장소**: `peers_bridge`부터 붙일지, 새 실습 저장소부터 붙일지.
+2. **오프사이트 스냅샷 대상**: A1 `teamd.db`·`evidence/` 백업을 Proxmox로 보낼지(주기: 일 1회 / 6시간).
+3. **머지 승인 지연 SLA**: `verified` 후 사람 머지 대기 리마인드 기준(기본안: 24시간).
+4. **팀원 교체 시 진행 과제 처리**: `members.active=0` 시 즉시 자동 `requeued`할지, 사람 확인 후 회수할지(기본안: 즉시 `requeued` + 알림).

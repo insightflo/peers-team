@@ -1,0 +1,669 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>peers-team 시나리오 v0.3 — 4개 기둥 · 대응 · 실행 · 관리</title>
+<style>
+  :root{
+    --paper:oklch(97.6% .006 85); --panel:oklch(94.8% .008 85); --panel-2:oklch(92.5% .01 82);
+    --ink:oklch(24% .012 60); --ink-2:oklch(46% .012 60); --ink-3:oklch(60% .012 60);
+    --rule:oklch(87% .012 80); --rule-2:oklch(80% .012 80);
+    --human:oklch(60% .16 45); --human-bg:oklch(95% .04 60);
+    --auto:oklch(48% .09 205); --auto-bg:oklch(94% .03 210);
+    --agent:oklch(52% .10 290); --agent-bg:oklch(94% .03 290);
+    --danger:oklch(55% .17 25); --danger-bg:oklch(94% .03 25);
+    --warn:oklch(68% .13 75); --warn-bg:oklch(96% .05 80);
+    --ok:oklch(52% .12 150); --ok-bg:oklch(94% .04 150);
+    --sans:"Pretendard Variable","Pretendard","Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;
+    --mono:"JetBrains Mono","D2Coding","SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html{background:var(--paper)}
+  body{margin:0;color:var(--ink);font:15px/1.65 var(--sans);-webkit-font-smoothing:antialiased}
+  a{color:inherit}
+  code,.mono{font-family:var(--mono);font-size:.88em}
+  code{background:var(--panel-2);padding:.08em .35em;border-radius:3px}
+  h1,h2,h3,h4{margin:0;line-height:1.25;letter-spacing:-.01em}
+  h1{font-size:30px;font-weight:800;letter-spacing:-.02em}
+  h2{font-size:22px;font-weight:750}
+  h3{font-size:15px;font-weight:700;color:var(--ink-2);letter-spacing:.02em}
+  h4{font-size:14px;font-weight:700}
+  p{margin:.4em 0}
+  ul{margin:.3em 0;padding-left:1.2em}
+  li{margin:.15em 0}
+  .layout{display:grid;grid-template-columns:272px minmax(0,1fr);min-height:100vh}
+  /* 사이드바 */
+  .side{position:sticky;top:0;align-self:start;height:100vh;overflow:auto;border-right:1px solid var(--rule);padding:22px 16px 30px;background:var(--paper)}
+  .side .brand{font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--ink-3);text-transform:uppercase}
+  .side h1{font-size:17px;font-weight:800;margin:.2em 0 .9em;letter-spacing:-.01em}
+  .cat{margin:14px 0 4px;font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--ink-3)}
+  .cat button{all:unset;cursor:pointer}
+  .navlist{list-style:none;padding:0;margin:2px 0 0}
+  .navlist li{margin:0}
+  .navlist button{all:unset;display:grid;grid-template-columns:32px 1fr;gap:6px;width:100%;padding:6px 8px;border-radius:4px;cursor:pointer;font-size:13px;line-height:1.4;color:var(--ink-2)}
+  .navlist button .n{font-family:var(--mono);font-size:11px;color:var(--ink-3);padding-top:2px}
+  .navlist button:hover{background:var(--panel)}
+  .navlist button[aria-current="true"]{background:var(--ink);color:var(--paper)}
+  .navlist button[aria-current="true"] .n{color:var(--paper);opacity:.7}
+  .navlist button.hidden{display:none}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 6px}
+  .chip{all:unset;cursor:pointer;font-size:12px;padding:3px 9px;border:1px solid var(--rule-2);border-radius:999px;color:var(--ink-2)}
+  .chip[aria-pressed="true"]{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+  .side .foot{margin-top:18px;font-size:12px;color:var(--ink-3);line-height:1.5}
+  /* 본문 */
+  main{padding:34px clamp(20px,4vw,56px) 80px;max-width:1180px}
+  .lede{font-size:17px;color:var(--ink-2);max-width:74ch;margin:.6em 0 1em}
+  .meta{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12.5px;color:var(--ink-3);margin-bottom:26px}
+  .meta b{color:var(--ink-2);font-weight:600}
+  section{border-top:1px solid var(--rule);padding:26px 0 10px;margin-top:26px}
+  section:first-of-type{border-top:0;margin-top:0;padding-top:0}
+  .sec-h{display:flex;align-items:baseline;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:14px}
+  .sec-h small{color:var(--ink-3);font-size:12.5px}
+  /* 상태 스트립 */
+  .strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px 4px;margin:6px 0 4px}
+  .st{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:4px;font:600 12.5px var(--mono);border:1px solid var(--rule-2);color:var(--ink-2);background:#fff6}
+  .st[aria-pressed="true"]{outline:2px solid var(--ink);outline-offset:1px}
+  .st.dispatched{background:var(--auto-bg);border-color:oklch(80% .04 210)}
+  .st.accepted{background:var(--auto-bg);border-color:oklch(78% .05 210);color:var(--auto)}
+  .st.running{background:var(--auto);border-color:var(--auto);color:#fff}
+  .st.verifying{background:var(--agent-bg);border-color:oklch(78% .07 290);color:var(--agent)}
+  .st.verified{background:var(--ok-bg);border-color:oklch(80% .06 150);color:var(--ok)}
+  .st.done{background:var(--ok);border-color:var(--ok);color:#fff}
+  .st.blocked{background:var(--danger);border-color:var(--danger);color:#fff}
+  .st.requeued{background:var(--warn-bg);border-color:oklch(80% .09 75);color:oklch(48% .11 70)}
+  .st.cancelled{border-style:dashed;color:var(--ink-2);background:var(--panel)}
+  .st.human_closed{background:var(--human-bg);border-color:oklch(80% .08 50);color:var(--human)}
+  .arrow{color:var(--ink-3);font-size:13px;padding:0 2px}
+  .loop{font-size:12.5px;color:var(--ink-3);margin:8px 0 0}
+  .pill{display:inline-block;font:600 11.5px var(--mono);padding:2px 7px;border-radius:3px;vertical-align:middle;white-space:nowrap}
+  .pill.queued{background:var(--panel-2);color:var(--ink-2)}
+  .pill.dispatched{background:var(--auto-bg);color:var(--auto)}
+  .pill.accepted{background:var(--auto-bg);color:var(--auto);border:1px solid oklch(80% .05 210)}
+  .pill.running{background:var(--auto);color:#fff}
+  .pill.verifying{background:var(--agent-bg);color:var(--agent);border:1px solid oklch(80% .06 290)}
+  .pill.verified{background:var(--ok-bg);color:var(--ok)}
+  .pill.done{background:var(--ok);color:#fff}
+  .pill.blocked{background:var(--danger);color:#fff}
+  .pill.requeued{background:var(--warn-bg);color:oklch(48% .11 70);border:1px solid oklch(80% .09 75)}
+  .pill.cancelled{border:1px dashed var(--rule-2);color:var(--ink-2);background:var(--panel)}
+  .pill.human_closed{background:var(--human-bg);color:var(--human);border:1px solid oklch(82% .08 50)}
+  .pill.fork{background:#fff0;border:1px solid var(--rule-2);color:var(--ink-3)}
+  /* 행위자 지도 */
+  .map{display:grid;grid-template-columns:1fr;gap:10px;margin-top:10px}
+  .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+  .actor{display:inline-flex;align-items:center;gap:7px;padding:6px 10px;border:1px solid var(--rule-2);background:#fff8;border-radius:4px;font-size:13px;line-height:1.3}
+  .actor .dot{width:8px;height:8px;border-radius:50%;background:var(--auto)}
+  .actor.human .dot{background:var(--human)} .actor.agent .dot{background:var(--agent)}
+  .actor small{display:block;color:var(--ink-3);font-size:11px}
+  .lk{font-size:12px;color:var(--ink-2);padding:0 4px;white-space:nowrap}
+  .lk.dashed{border-top:1px dashed var(--rule-2);padding-top:3px}
+  .legend{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:12.5px;color:var(--ink-2);margin-top:8px}
+  .legend .actor{padding:2px 8px;font-size:12px}
+  /* 표 */
+  table{border-collapse:collapse;width:100%;font-size:13px;margin-top:6px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--rule);vertical-align:top}
+  th{font-size:11.5px;font-weight:700;color:var(--ink-3);letter-spacing:.04em;border-bottom:1px solid var(--rule-2)}
+  td.num{font-family:var(--mono);color:var(--ink-3);width:36px}
+  tbody tr{cursor:pointer}
+  tbody tr:hover{background:var(--panel)}
+  tbody tr[aria-current="true"]{background:var(--panel-2)}
+  td.end{white-space:nowrap}
+  .tag{display:inline-block;font-size:11.5px;font-weight:600;padding:1px 7px;border-radius:999px;border:1px solid var(--rule-2);color:var(--ink-2);white-space:nowrap}
+  .tag.src{background:var(--panel);border-color:transparent}
+  .tag.new{background:var(--human-bg);color:var(--human);border-color:transparent}
+  .tag.cat{background:transparent}
+  .tag.open{background:var(--warn-bg);color:oklch(48% .11 70);border-color:transparent}
+  /* 시나리오 상세 */
+  .scn{padding:22px 0 6px;border-top:1px solid var(--rule)}
+  .scn:first-child{border-top:0;padding-top:6px}
+  .scn .head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 12px;margin-bottom:6px}
+  .scn .head .id{font:700 13px var(--mono);color:var(--ink-3)}
+  .scn .head h2{font-size:20px}
+  .scn .summary{color:var(--ink-2);max-width:80ch;margin:.2em 0 14px}
+  .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px 28px;margin:10px 0 6px}
+  .block h3{margin-bottom:4px}
+  .block ul{margin:.2em 0}
+  .humanbox{border:1px solid oklch(82% .08 50);background:var(--human-bg);padding:10px 12px;border-radius:4px}
+  .humanbox h3{color:var(--human)}
+  .humanbox ul{margin:.2em 0 0}
+  /* 절차 */
+  .steps{list-style:none;padding:0;margin:8px 0 0;counter-reset:s}
+  .steps li{counter-increment:s;display:grid;grid-template-columns:34px 1fr auto;gap:4px 12px;padding:10px 0;border-bottom:1px dashed var(--rule)}
+  .steps li:last-child{border-bottom:0}
+  .steps li::before{content:counter(s);font:700 12px var(--mono);color:var(--ink-3);padding-top:3px}
+  .steps .flow-line{display:flex;flex-wrap:wrap;align-items:center;gap:6px;grid-column:2}
+  .steps .delta{grid-column:3;justify-self:end;display:flex;gap:4px;flex-wrap:wrap;padding-top:2px}
+  .steps .note{grid-column:2/4;color:var(--ink-2);font-size:13.5px}
+  .steps .msg{font-family:var(--mono);font-size:12.5px;color:var(--ink);background:var(--panel);padding:2px 7px;border-radius:3px}
+  /* 화면·장부 모습 */
+  .mock{display:grid;grid-template-columns:minmax(300px,1.4fr) minmax(260px,1fr);gap:18px;margin-top:8px}
+  @media (max-width:900px){.mock{grid-template-columns:1fr}}
+  .ui{border:1px solid var(--rule-2);background:#fff9;border-radius:5px;overflow:hidden;font-size:13px}
+  .ui .bar{background:var(--panel);padding:6px 10px;font-size:11.5px;color:var(--ink-3);display:flex;justify-content:space-between}
+  .ui .tr{display:grid;grid-template-columns:1fr auto;gap:4px 10px;padding:9px 10px;border-top:1px solid var(--rule)}
+  .ui .tr .t{font-weight:600}
+  .ui .tr .s{color:var(--ink-2);font-size:12.5px}
+  .ui .tr .r{justify-self:end}
+  .ui .kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;padding:8px 10px;border-top:1px solid var(--rule);font-size:12.5px}
+  .ui .kv span:nth-child(odd){color:var(--ink-3);font-family:var(--mono);font-size:11.5px}
+  .audit{font-family:var(--mono);font-size:12px;line-height:1.7;background:var(--ink);color:oklch(88% .01 85);padding:10px 12px;border-radius:5px;overflow:auto}
+  .audit .k{color:oklch(72% .08 80)} .audit .h{color:oklch(80% .12 55)} .audit .m{color:oklch(80% .08 210)}
+  .unres li{margin:.3em 0}
+  .refs{font-family:var(--mono);font-size:11.5px;color:var(--ink-3);margin-top:14px;line-height:1.6}
+  .s11 td:first-child{font-family:var(--mono);white-space:nowrap}
+  .s11 button{all:unset;cursor:pointer;color:var(--auto);font-weight:600;margin-right:6px}
+  .printall{all:unset;cursor:pointer;font-size:12.5px;color:var(--ink-2);border:1px solid var(--rule-2);padding:4px 10px;border-radius:999px}
+  .printall[aria-pressed="true"]{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+  @media (max-width:960px){.layout{grid-template-columns:1fr}.side{position:static;height:auto;border-right:0;border-bottom:1px solid var(--rule)}}
+  @media print{.side,.chips,.printall{display:none}.layout{grid-template-columns:1fr}main{max-width:none;padding:0}.scn{break-inside:avoid}}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="side">
+    <div class="brand">peers-team · 설계 v0.3</div>
+    <h1>시나리오 카탈로그</h1>
+    <nav id="nav" aria-label="시나리오 목록"></nav>
+    <div class="chips" id="filters" role="group" aria-label="필터">
+      <button class="chip" data-f="all" aria-pressed="true">전체 18</button>
+      <button class="chip" data-f="human" aria-pressed="false">사람 관문</button>
+      <button class="chip" data-f="auto" aria-pressed="false">자동 처리</button>
+      <button class="chip" data-f="open" aria-pressed="false">확인 필요</button>
+    </div>
+    <div class="foot">T = 과제 상태 · B = 영역 브랜치 · Th = 논의 스레드 · F = dgate fork.<br>기준: design.md v0.2 · scenarios.md v0.3 · ui-spec.md v0.1.</div>
+  </aside>
+  <main>
+    <h1>분산 개발팀 18개 시나리오 — 실행 · 브랜치 · 협의 · 관제</h1>
+    <p class="lede">peers-team v0.2는 <b>PM(목표·일정·할일) · 영역·브랜치 · 실행·신뢰 · 리스크·협의</b> 4개 기둥으로 구성된 분산 개발팀 관제탑이다. 18개 케이스에 대해 발생·감지 → 절차 → 화면·장부 모습 → 사람 관문 4곳을 정리한다.</p>
+    <div class="meta">
+      <span><b>갱신</b> 2026-12-03</span>
+      <span><b>기준</b> design.md v0.2 · scenarios.md v0.3 · ui-spec.md v0.1</span>
+      <span><b>범위</b> 설계(코드 없음)</span>
+      <span><b>기존 14건</b> v0.2 계약 반영</span>
+      <span><b>신규 4건</b> PM·브랜치·논의·교차검증(S15~S18)</span>
+    </div>
+
+    <section id="overview">
+      <div class="sec-h"><h2>한눈에 보기</h2><small>상태를 누르면 그 상태를 지나는 시나리오만 남습니다.</small></div>
+      <h3>과제 상태 기계 (T)</h3>
+      <div class="strip" id="strip"></div>
+      <p class="loop">↺ <span class="pill dispatched">dispatched</span>/<span class="pill accepted">accepted</span> 10분 · <span class="pill running">running</span> 10/60분 · <span class="pill verifying">verifying</span> 30분 만료 → <span class="pill requeued">requeued</span>(attempt+1) · <span class="pill blocked">blocked</span>는 자동 스레드 개설 후 사람 결정 · <span class="pill cancelled">cancelled</span>/<span class="pill human_closed">human_closed</span>는 명시적 종료 상태</p>
+
+      <h3 style="margin-top:22px">행위자 지도 (4축 구조)</h3>
+      <div class="map">
+        <div class="row">
+          <span class="actor human"><span class="dot"></span><span>사람(대표)<small>4개 관문 판단</small></span></span>
+          <span class="lk">▶ 목표·배정·결정·승인</span>
+          <span class="actor"><span class="dot"></span><span>team.html<small>5개 뷰 대시보드</small></span></span>
+          <span class="lk">▶ REST / SSE</span>
+          <span class="actor"><span class="dot"></span><span>teamd (A1)<small>Tailscale · SQLite · evidence 디스크</small></span></span>
+          <span class="lk">▶ POST /api/messages</span>
+          <span class="actor"><span class="dot"></span><span>허브 브로커<small>peers-bridge (무수정)</small></span></span>
+        </div>
+        <div class="row">
+          <span class="actor agent"><span class="dot"></span><span>대표 에이전트<small>장치별 대표 · 합의 요약 수신</small></span></span>
+          <span class="lk">▶ dg send/dispatch</span>
+          <span class="actor agent"><span class="dot"></span><span>dgate fork<small>이종 검증 · verdict.json</small></span></span>
+          <span class="lk">◀ 로컬 읽기</span>
+          <span class="actor"><span class="dot"></span><span>reporter<small>각 장치 · outbox 멱등</small></span></span>
+          <span class="lk dashed">▷ Tailscale + DEVICE_TOKEN</span>
+          <span class="actor"><span class="dot"></span><span>teamd</span></span>
+        </div>
+        <div class="row">
+          <span class="actor human"><span class="dot"></span><span>사람</span></span>
+          <span class="lk">▶ required review</span>
+          <span class="actor"><span class="dot"></span><span>GitHub (SSOT)<small>PR · CI · area-check · ruleset</small></span></span>
+          <span class="lk">◀ REST API (PAT)</span>
+          <span class="actor"><span class="dot"></span><span>teamd</span></span>
+          <span class="lk">·</span>
+          <span class="actor"><span class="dot"></span><span>맥 merge-train<small>dg merge-train --pr N</small></span></span>
+          <span class="lk">→ <span class="pill done">done</span></span>
+        </div>
+      </div>
+      <div class="legend">
+        <span class="actor human"><span class="dot"></span>사람 관문 ① 영역표 ② 결정대기함 ③ 머지 ④ 목표·일정</span>
+        <span class="actor"><span class="dot"></span>시스템(자동)</span>
+        <span class="actor agent"><span class="dot"></span>에이전트</span>
+      </div>
+
+      <h3 style="margin-top:22px">18개 케이스 요약</h3>
+      <table id="matrix"><thead><tr><th></th><th>케이스</th><th>감지 주체</th><th>끝 상태</th><th>사람 관문</th><th>확인</th></tr></thead><tbody></tbody></table>
+    </section>
+
+    <section>
+      <div class="sec-h"><h2>시나리오 상세</h2><button class="printall" id="printall" aria-pressed="false">전체 펼치기 (인쇄용)</button></div>
+      <div id="detail"></div>
+    </section>
+
+    <section class="s11">
+      <div class="sec-h"><h2>남은 확인 4건 ↔ 시나리오</h2><small>design.md §11. 번호를 누르면 연결된 시나리오로 갑니다.</small></div>
+      <table id="s11"><thead><tr><th>§11</th><th>구현 착수 전 확인할 것</th><th>영향 시나리오</th></tr></thead><tbody></tbody></table>
+    </section>
+  </main>
+</div>
+
+<script>
+const STATES = ['queued','dispatched','accepted','running','verifying','verified','done','blocked','requeued','cancelled','human_closed'];
+const S11 = [
+  ['1','선행 ① CI 첫 대상 저장소 (peers_bridge vs 새 실습 저장소)',['S1','S2','S11']],
+  ['2','A1 teamd.db·evidence 오프사이트 스냅샷 대상·주기 (Proxmox)',['S13']],
+  ['3','머지 승인 지연 리마인드 SLA (기본안 24시간)',['S4','S17']],
+  ['4','팀원 교체 시 진행 과제 자동 requeued vs 사람 확인 후 회수',['S14']]
+];
+const CATS = {
+  A:'정상 흐름',
+  B:'사람 개입',
+  C:'실패·회수',
+  D:'신뢰·영역',
+  E:'운영·장애',
+  F:'PM·브랜치·협의 (v0.2)'
+};
+const SCN = [
+{id:'S1',cat:'A',src:'scenarios.md #1',detect:'teamd (SSE·reporter·GH API)',end:'done',humanSum:'영역표 ① · 머지 ③',
+ title:'단일 과제 지시 — 생성부터 머지까지 (Phase 1)',
+ summary:'마일스톤 아래 과제가 생성되어 Tailscale+장치 토큰 증거 검증과 GitHub Actions area-check·맥 merge-train을 거쳐 done까지 가는 표준 경로.',
+ trigger:['사람이 마일스톤 M1 아래 과제 생성(영역 docs, 담당 a1-coder)','전제: 선행 ① CI(ci-full+area-check)·보호 규칙, 영역 승인, DEVICE_TOKEN 발급'],
+ detect:'teamd가 영역 승인·선행 depends_on 완료·capacity(집계 쿼리)를 확인.',
+ steps:[
+  {f:'사람(리드)',t:'teamd',msg:'과제 생성 (milestone=M1, P1)',d:'queued',note:'approved_by NULL이면 거절. 선행 과제 미완료면 대기.'},
+  {f:'teamd',t:'허브',msg:'POST /api/messages [task:<id>] + 영역 합의 요약',d:'dispatched',note:'lease_until = now + 10분. broker_msg_id 기록.'},
+  {f:'허브',t:'대표 에이전트',msg:'poll_and_deliver → /mark-message-delivered',d:'accepted',note:'delivered=1 관측 시 accepted(10분). 스냅샷 100건 캡으로 놓쳐도 4단계에서 running 직행 허용.'},
+  {f:'대표 에이전트',t:'dgate',msg:'dg send → fork 생성 · A1 reporter가 Tailscale로 heartbeat',d:'running',note:'DEVICE_TOKEN 인증. lease_until = now + 60분. B=active.'},
+  {f:'dgate',t:'dgate',msg:'PR 생성(메타 포함) → 동일 장치 이종 모델 Verifier verdict 작성',d:'verifying',note:'lease_until = now + 30분. merge_danger 필수, producer_model ≠ assignee_model.'},
+  {f:'reporter',t:'teamd',msg:'POST /evidence (Bearer DEVICE_TOKEN · outbox 멱등)',d:'verified',note:'6항목 검증 통과 → evidence 디스크+SQLite 원자 커밋. one-way면 risk 스레드 자동 개설.'},
+  {f:'사람(리드)',t:'GitHub',msg:'required review 승인 → 맥에서 dg merge-train --pr N',d:'done',note:'teamd가 GitHub REST API로 merge_commit_sha 확인 → done·B=merged·마일스톤 진척 갱신.'}
+ ],
+ screen:{row:'docs/design.md 오타 수정',sub:'M1 · a1-coder · area/docs · PR #12 · two-way',st:'verified',extra:'area-check ✓ · ci-full ✓ · 맥 merge-train 대기',
+  audit:['seq 11  dispatched  teamd    msg=4821 lease=+10m','seq 13  running     reporter a1-coder fork=8f3a lease=+60m','seq 14  verifying   reporter pr=#12 lease=+30m','seq 15  verified    teamd    model=gpt-5.4!=claude door=two-way','seq 16  done        teamd    gh_api merge_sha=4de1']},
+ manage:['evidence 원문은 A1 디스크 저장, SQLite엔 메타·SHA256만','A1에 gh·로컬 클론 불필요(GitHub REST API 직접 조회)','members.active_tasks 컬럼 제거 → 쿼리 집계'],
+ human:['① 영역표 승인(배정 전 필수)','③ PR 머지 승인(GitHub required review)'],
+ unres:['§11-1 선행 ① CI 첫 대상 저장소 결정'],
+ refs:'design §4.4 · §5 · §6 | verdict.rs:448-468 merge_danger · broker.remote-hub.ts:855'},
+
+{id:'S2',cat:'A',src:'scenarios.md #2',detect:'teamd (GH API · area-check)',end:'done',humanSum:'영역표 ① · 머지 ③',
+ title:'여러 영역 병행 — 2단계 브랜치·직렬 머지·리베이스',
+ summary:'api·web·docs가 각 장치에서 병행된다. 기본은 main ← area/<name> ← task/<id> 2단계이며, merge_order 순서로 직렬 머지 후 GitHub API로 드리프트를 추적한다.',
+ trigger:['영역 3건 승인(branch_mode=two_tier) + 과제 3건 배정','각 장치에서 task/<id> 작업 후 영역 PR 생성'],
+ detect:'teamd가 GitHub API로 각 영역의 ahead/behind·PR·CI 상태를 주기(5분) 동기화.',
+ steps:[
+  {f:'사람(리드)',t:'teamd',msg:'영역 3건 승인 + 과제 3건 배정',d:'queued×3',note:'branch_mode=two_tier(task/<id> → area/<name>) 또는 direct.'},
+  {f:'대표 에이전트',t:'dgate',msg:'각 장치 병행 실행·이종 검증·PR 생성',d:'running×3',note:'장치별 DEVICE_TOKEN reporter가 heartbeat·증거 push.'},
+  {f:'reporter',t:'teamd',msg:'증거 번들 통과 (도착 순)',d:'verified',note:'GitHub Actions area-check + ci-full 통과 → B=ready.'},
+  {f:'사람(리드)',t:'GitHub',msg:'PR 승인 → 맥 merge-train 직렬 (merge_order 순)',d:'done',note:'예: shared → docs → api → web.'},
+  {f:'teamd',t:'teamd',msg:'GitHub compare API 조회 → 남은 영역 behind_by 갱신',d:'B=drift_warn',note:'임계치 초과/충돌 시 drift_warn 표시. Phase 2에서 리베이스 과제 자동 생성.'},
+  {f:'teamd',t:'대표 에이전트',msg:'통합 검증 과제 1건(전체 CI + verifier)',d:'done',note:'마일스톤 완료 기준 충족 시 M1 done.'}
+ ],
+ screen:{row:'M1 영역 진행 (3/4)',sub:'docs merged · api ready(+5/-0) · web drift_warn(+4/-22)',st:'verified',extra:'merge_order: shared → docs → api → web',
+  audit:['seq 31  done        teamd  area/docs merge_sha=7b1c','seq 32  drift_warn  teamd  area/web behind=22 (limit=20)','seq 33  verified    teamd  area/api evidence ok']},
+ manage:['areas.merge_order(v0.1 depends_on 개명)로 직렬 순서 관리','GitHub API compare로 로컬 클론 없이 드리프트 추적'],
+ human:['① 영역표 승인','③ PR마다 머지 승인','리베이스 충돌 시 조정'],
+ unres:['§11-1 선행 ① CI 적용 저장소'],
+ refs:'scenarios.md #2 · design §4.3 · §6.2'},
+
+{id:'S3',cat:'A',src:'신규',detect:'teamd (피어 폴링)',end:'queued',humanSum:'장치 토큰 · 영역표 ①',
+ title:'팀원 등록·장치 토큰 발급·영역표 승인 — 온보딩',
+ summary:'새 장치가 합류하면 devices에 Tailscale IP와 전용 토큰을 발급하고, 영역표(scope_globs·branch_mode)를 사람이 승인해야 배정이 열린다.',
+ trigger:['새 장치 허브 등록 · 프로젝트 초기화'],
+ detect:'teamd가 GET /api/peers 폴링으로 새 host_id·peer_id 관측.',
+ steps:[
+  {f:'허브',t:'teamd',msg:'GET /api/peers — 새 host_id + 대표 에이전트',d:'members',note:'members upsert(active=1, role=coder, capacity=1).'},
+  {f:'사람(리드)',t:'teamd',msg:'devices 등록 + DEVICE_TOKEN 발급(SHA256 저장)',d:'devices',note:'장치별 개별 폐기·교체 가능.'},
+  {f:'사람(리드)',t:'teamd',msg:'영역표 초안(scope_globs, branch_mode, merge_order)',d:'areas',note:'glob 겹침 정적 검사(src/** 포괄 패턴 차단).'},
+  {f:'사람(리드)',t:'teamd',msg:'영역표 승인(approved_by 서명)',d:'approved_by',note:'승인 전에는 과제 배정 불가(관문 ①).'},
+  {f:'reporter',t:'teamd',msg:'장치 reporter 기동 → Tailscale heartbeat',d:'ready',note:'devices.last_seen_at 갱신.'}
+ ],
+ screen:{row:'온보딩 · Areas',sub:'A1✓ · Windows✓ · Mac✓ (토큰 활성)',st:'queued',extra:'areas: api✓ web✓ docs✓ infra(승인 대기)',
+  audit:['seq 3  device_token  사람    host=win token_sha=9a1b','seq 6  area_overlap  teamd   rejected src/** vs src/api/**','seq 9  area_approved 사람    api web docs']},
+ manage:['devices 테이블로 장치별 인증·폐기 관리','dgate 미존재 role md는 배정 프롬프트 템플릿으로 보완'],
+ human:['장치 토큰 발급','① 영역표 승인'],
+ unres:[],
+ refs:'design §4.2 · §4.3 · §7'},
+
+{id:'S4',cat:'B',src:'신규',detect:'teamd (GH API pulls)',end:'done',humanSum:'머지 ③',
+ title:'병합 승인 지연·거절 — 자동 머지는 없다',
+ summary:'verified에 도달해도 사람의 GitHub required review 없이는 머지되지 않는다. SLA 초과 지연은 대표 결정 대기함에 리마인드된다.',
+ trigger:['PR이 verified 상태로 승인 대기','리뷰어가 Changes requested'],
+ detect:'teamd가 GitHub REST API로 PR review 상태·mergeable_state 폴링.',
+ steps:[
+  {f:'대표 에이전트',t:'GitHub',msg:'PR 생성 (본문 메타 task_id·fork_id·area)',d:'verified',note:'GitHub Actions area-check + ci-full 통과.'},
+  {f:'사람(리드)',t:'GitHub',msg:'required review — 승인 / 거절 / 보류',d:'대기',note:'24h(기본안) 초과 시 대표 결정 대기함에 지연 배지.'},
+  {f:'사람(리드)',t:'GitHub',msg:'승인 → 맥에서 dg merge-train --pr N',d:'done',note:'teamd가 GH API로 merge_commit_sha 기록.'},
+  {f:'teamd',t:'대표 에이전트',msg:'Changes requested → 브로커 알림 + 재작업',d:'running',note:'reworks++ (한도 2회는 S8).'}
+ ],
+ screen:{row:'docs 오타 수정',sub:'a1-coder · PR #12 · CI ✓ · area-check ✓',st:'verified',extra:'대표 대기함: 머지 승인 대기 26h (SLA 초과)',
+  audit:['seq 15  verified       teamd  evidence ok','seq 17  merge_remind   teamd  pr=#12 wait=26h','seq 18  done           teamd  merge_sha=4de1']},
+ manage:['머지 대기 PR도 대표 결정 대기함에 통합 노출','지연 중 main 드리프트 발생 시 B=drift_warn 연동'],
+ human:['③ 머지 승인(자동화 금지 지점)'],
+ unres:['§11-3 머지 승인 지연 SLA 시간 확정(기본안 24h)'],
+ refs:'design §6.3 · §7 · ui-spec §3 뷰④'},
+
+{id:'S5',cat:'B',src:'신규',detect:'사람(리드)',end:'cancelled',humanSum:'전부 (취소·재배정)',
+ title:'진행 중 과제 취소·재배정·우선순위 변경',
+ summary:'사람이 진행 중 과제를 취소(cancelled)하거나 우선순위를 바꾸고 재배정한다. v0.2에서 cancelled 상태와 priority(P0~P2) 필드가 정식 도입됐다.',
+ trigger:['우선순위 변경(P0 긴급 투입) · 범위 축소로 취소'],
+ detect:'사람 지시. teamd가 close_reason·audit을 기록.',
+ steps:[
+  {f:'사람(리드)',t:'teamd',msg:'취소 지시(close_reason 필수) 또는 재배정·priority 변경',d:'cancelled',note:'cancelled는 정식 종료 상태. capacity 즉시 회복.'},
+  {f:'teamd',t:'허브',msg:'[task:<id>] cancel 알림 → 대표 에이전트',d:'전달',note:'진행 중 fork 정리를 요청.'},
+  {f:'대표 에이전트',t:'dgate',msg:'dg close --fork <id>',d:'F=closed',note:'closed_by=human.'},
+  {f:'teamd',t:'허브',msg:'(재배정 시) 새 담당자에게 [task:<id>] 배정',d:'requeued',note:'기존 task/<id> 브랜치 링크를 함께 전달.'}
+ ],
+ screen:{row:'web 레거시 정리',sub:'P2 · win-coder · 취소됨',st:'cancelled',extra:'사유: M1 범위 축소 · M2로 이관',
+  audit:['seq 41  cancelled  사람   reason="M1 범위 축소"','seq 42  notify     teamd  → win-coder [task:…] cancel']},
+ manage:['tasks.status=cancelled · close_reason · priority(P0|P1|P2)','취소 즉시 집계 쿼리상 담당자 capacity 회수'],
+ human:['취소·재배정·우선순위 결정'],
+ unres:[],
+ refs:'design §4.4 · ui-spec §3 뷰②'},
+
+{id:'S6',cat:'B',src:'scenarios.md #4',detect:'teamd',end:'human_closed',humanSum:'결정 대기함 ②',
+ title:'blocked 처리 — 결정 대기함 3선택과 human_closed 예외',
+ summary:'blocked 진입 시 자동으로 blocker 스레드가 열려 대표 결정 대기함에 올라간다. 수동 종료(dg close --ok)는 human_closed 상태로 명시 승인한다.',
+ trigger:['rework≥2 · verdict fail/human · area-violation · 증거 거부 · attempt≥3'],
+ detect:'teamd가 blocked 전이와 동시에 blocker 스레드(needs_human) 생성.',
+ steps:[
+  {f:'teamd',t:'사람(리드)',msg:'blocked + blocker 스레드 자동 개설 (verdict/findings 첨부)',d:'blocked',note:'대표 결정 대기함(뷰 ④)에 즉시 노출.'},
+  {f:'사람(리드)',t:'teamd',msg:'선택 ① 재배정(requeued) ② 분할(새 과제) ③ 취소(cancelled)',d:'requeued',note:'스레드 resolution 확정 시 자동 연결.'},
+  {f:'사람(리드)',t:'teamd',msg:'선택 ④ 예외 수동 종료 승인(dg close --ok)',d:'human_closed',note:'verdict 없이도 대표 서명·close_reason으로 감사 기록 보존.'}
+ ],
+ screen:{row:'api 엔드포인트 추가',sub:'a1-coder · rework 2/2 · 스레드 #Th-14',st:'blocked',extra:'[재배정] [분할] [취소] [human_closed]',
+  audit:['seq 27  blocked       teamd  reason=rework_limit → thread=#Th-14','seq 30  human_closed  사람   reason="수동 검증 완료"']},
+ manage:['human_closed 정식 도입(self-report와 구분, 사람 승인자 필수)','모든 blocked는 결정 스레드와 1:1 연결'],
+ human:['② 대표 결정 대기함에서 처리 방법 확정'],
+ unres:[],
+ refs:'scenarios.md #4 · design §4.4 · §4.5'},
+
+{id:'S7',cat:'C',src:'scenarios.md #3',detect:'teamd (heartbeat·lease)',end:'running',humanSum:'재배정 선택',
+ title:'장치 슬립·로그인 만료 — lease 만료·재배정·늦은 증거 거부',
+ summary:'장치가 잠들거나 토큰이 만료되면 lease 만료로 requeued한다. 복귀 후 옛 fork의 늦은 증거·PR은 task의 현재 fork_id와 대조해 차단한다.',
+ trigger:['Windows 슬립 · OpenBot 로그인 만료'],
+ detect:'브로커 cleanStalePeers(30초) offline · teamd heartbeat 3회 누락/TTL 만료.',
+ steps:[
+  {f:'허브',t:'허브',msg:'cleanStalePeers → 호스트·자식 offline',d:'F=open 유지',note:'openbot 자식은 호스트 상태를 따른다.'},
+  {f:'teamd',t:'teamd',msg:'lease_until 만료(코딩 60분 / 탐색 10분)',d:'requeued',note:'attempt 1→2. attempt≥3이면 blocked + blocker 스레드.'},
+  {f:'사람(리드)',t:'teamd',msg:'여유 장치(맥 mac-coder)로 재배정',d:'dispatched',note:'새 fork_id가 할당됨.'},
+  {f:'reporter',t:'teamd',msg:'Windows 복귀 후 옛 fork_id 늦은 증거 push',d:'거부',note:'tasks.fork_id 불일치 → late_evidence 감사 기록, 상태 불변.'}
+ ],
+ screen:{row:'web 리팩터링',sub:'win-coder → mac-coder',st:'running',extra:'attempt 2 · late_evidence 1건 거부',
+  audit:['seq 51  lease_expired  teamd  win-coder','seq 52  requeued       teamd  → mac-coder','seq 55  late_evidence  teamd  fork=8f3a rejected']},
+ manage:['dispatched/accepted(10m) · running(10/60m) · verifying(30m) TTL 명시','한 번 재배정되면 늦은 heartbeat로 되돌리지 않음'],
+ human:['재배정 대상 선택'],
+ unres:[],
+ refs:'scenarios.md #3 · design §4.4 · §8'},
+
+{id:'S8',cat:'C',src:'scenarios.md #4',detect:'teamd (POST /evidence)',end:'blocked',humanSum:'결정 대기함 ②',
+ title:'rework 한도 초과·verdict fail/human — 에스컬레이션',
+ summary:'Verifier가 rework를 2회 내거나 fail/human 판정을 내면 blocked로 올리고 blocker 스레드를 자동 생성한다.',
+ trigger:['decision=rework 2회 · decision=fail · decision=human'],
+ detect:'reporter가 verdict 원문 push → teamd가 reworks·decision 판정.',
+ steps:[
+  {f:'dgate',t:'reporter',msg:'1차 rework → reworks=1 (< 2)',d:'running',note:'F=open 유지, lease 연장.'},
+  {f:'dgate',t:'reporter',msg:'2차 rework → reworks=2 (≥ 2, exit 3)',d:'blocked',note:'blocker 스레드 자동 생성 + verdict findings 링크.'},
+  {f:'dgate',t:'reporter',msg:'decision=fail | human',d:'blocked',note:'즉시 대표 결정 대기함(S6)으로 에스컬레이션.'}
+ ],
+ screen:{row:'api 엔드포인트 추가',sub:'a1-coder · rework 2/2 · blocker #Th-14',st:'blocked',extra:'findings: 마이그레이션 롤백 누락',
+  audit:['seq 24  rework   reporter  rework_count=1','seq 26  blocked  teamd     reason=rework_limit thread=#Th-14']},
+ manage:['DEFAULT_MAX_REWORKS=2(dgate 동일)','findings가 스레드 본문에 자동 링크'],
+ human:['② 대표 결정 대기함(S6)'],
+ unres:[],
+ refs:'scenarios.md #4 · design §5 · engine.rs:2704'},
+
+{id:'S9',cat:'D',src:'scenarios.md #4',detect:'teamd (6항목 검증)',end:'blocked',humanSum:'결정 대기함 ②',
+ title:'증거 검증 실패·merge_danger 누락·self-report 차단',
+ summary:'v0.1의 merge_danger 역전 오류를 교정했다. strict 모드에서는 merge_danger가 필수이며, 토큰·커밋·이종 모델 6항목 중 하나라도 실패하면 blocked. self-report는 무시한다.',
+ trigger:['merge_danger 누락 · producer_model=assignee_model · 토큰 불일치 · 메시지로 "끝났다" 보고'],
+ detect:'teamd POST /evidence 6항목 검증.',
+ steps:[
+  {f:'reporter',t:'teamd',msg:'POST /evidence (Bearer DEVICE_TOKEN)',d:'검증',note:'devices.token_hash + reporter_host_id 일치 확인.'},
+  {f:'teamd',t:'teamd',msg:'6항목 검증 (결속·pass·merge_danger 필수·이종 모델)',d:'verified',note:'merge_danger 누락 시 거부(verdict.rs:448 일치). one-way는 S17 리스크 스레드.'},
+  {f:'teamd',t:'reporter',msg:'검증 실패 → evidence.valid=0, 거부 응답',d:'blocked',note:'blocker 스레드 생성, reporter outbox에서 제거.'},
+  {f:'대표 에이전트',t:'허브',msg:'메시지 "작업 끝났습니다" (self-report)',d:'불변',note:'상태 변화 없음, audit self_report_ignored.'}
+ ],
+ screen:{row:'api 엔드포인트 추가',sub:'a1-coder · evidence 거부',st:'blocked',extra:'사유: same_model_family (claude==claude)',
+  audit:['seq 61  evidence_rejected  teamd  same_model_family','seq 62  blocked            teamd  thread=#Th-19','seq 63  self_report_ignored teamd msg="끝났습니다"']},
+ manage:['evidence 원문은 디스크 파일 + SQLite 메타(SHA256·idempotency_key)','Phase 2에서는 verifier 장치 토큰 직접 제출로 위조 원천 차단(S18)'],
+ human:['② 대표 결정 대기함(S6)'],
+ unres:[],
+ refs:'design §5 · verdict.rs:85,448-468,517'},
+
+{id:'S10',cat:'C',src:'scenarios.md #3',detect:'teamd (10분 타임아웃)',end:'requeued',humanSum:'질문 답변·재배정',
+ title:'대표 에이전트가 fork를 만들지 않음·전달 무응답',
+ summary:'dispatched와 accepted 단계에 각각 10분 lease를 명시해, 전달 지연이나 답장만 하고 fork를 만들지 않는 교착을 자동 회수한다.',
+ trigger:['에이전트가 질문·거절·침묵 · 호스트 장시간 오프라인'],
+ detect:'teamd: dispatched 10분 미전달 또는 accepted 10분 fork_id 미보고.',
+ steps:[
+  {f:'teamd',t:'teamd',msg:'dispatched 10분 경과 (delivered=0)',d:'requeued',note:'attempt+1. 호스트 오프라인 시 자동 회수.'},
+  {f:'teamd',t:'teamd',msg:'accepted 10분 경과 (fork_id 미보고)',d:'requeued',note:'답장이 질문이면 관련 영역 스레드로 안내.'},
+  {f:'teamd',t:'사람(리드)',msg:'attempt≥3 → blocked + 대표 대기함',d:'blocked',note:'대표 에이전트 계약에 fork_id 회신·PR 메타 의무 명시.'}
+ ],
+ screen:{row:'docs 오타 수정',sub:'a1-coder · accepted 타임아웃',st:'requeued',extra:'lease(10m) 만료 · attempt 2',
+  audit:['seq 71  accepted      teamd  delivered=1 lease=+10m','seq 72  lease_expired teamd  phase=accepted','seq 73  requeued      teamd  attempt=2']},
+ manage:['dispatched/accepted 10분 타임아웃 정문화(v0.1 미해결 해소)','스냅샷 100건 캡 누락 대비: fork_id 수신 시 running 직행 허용'],
+ human:['질문 답변 · 재배정'],
+ unres:[],
+ refs:'design §4.4 · §6.1'},
+
+{id:'S11',cat:'D',src:'scenarios.md #2',detect:'GH Actions area-check · teamd',end:'blocked',humanSum:'결정 대기함 ② · 영역 ①',
+ title:'영역 위반 — scope 밖 변경·두 영역 같은 파일 수정',
+ summary:'GitHub Actions area-check(required status check)가 PR 머지를 기술적으로 물리 차단하고, teamd가 blocker 스레드를 열어 shared 분리를 유도한다.',
+ trigger:['web PR이 src/shared/types.ts 수정 · api·web 둘 다 src/config.py 수정'],
+ detect:'GitHub Actions area-check 실패 + teamd GitHub API pulls/{n}/files 검사.',
+ steps:[
+  {f:'대표 에이전트',t:'GitHub',msg:'PR 생성 (본문 area:web)',d:'verifying',note:'GitHub Actions area-check가 PR 변경 파일을 areas scope와 대조.'},
+  {f:'GitHub',t:'teamd',msg:'area-check FAIL + teamd area_violation=1 감지',d:'blocked',note:'required status check 실패로 merge-train 실행 불가(물리 차단).'},
+  {f:'teamd',t:'사람(리드)',msg:'blocker 스레드 자동 개설(related_areas=[web,api,shared])',d:'Th=needs_human',note:'위반 파일 목록과 shared 분리 제안 첨부.'},
+  {f:'사람(리드)',t:'teamd',msg:'shared 영역 승인 + 스레드 확정 → 1클릭 분리 과제 생성',d:'requeued',note:'shared 먼저 머지 후 원 과제 리베이스.'}
+ ],
+ screen:{row:'web 검색 UI',sub:'PR #18 · area-check ✗ · src/shared/types.ts',st:'blocked',extra:'스레드 #Th-21 [shared 분리 과제 생성]',
+  audit:['seq 81  area_violation  teamd  pr=#18 files=[src/shared/types.ts]','seq 82  blocked         teamd  thread=#Th-21','seq 84  thread_resolved 사람   shared 영역 분리 확정']},
+ manage:['v0.1의 "절차상 감사"를 GitHub required status check로 기술 강제','A1 로컬 git diff 대신 GitHub REST API pulls/{n}/files 사용'],
+ human:['② 스레드에서 shared 분리 결정','① shared 영역 승인'],
+ unres:['§11-1 선행 ① CI 첫 대상 저장소'],
+ refs:'scenarios.md #2 · design §4.3 · §6.3'},
+
+{id:'S12',cat:'E',src:'scenarios.md #5',detect:'reporter · teamd',end:'verified',humanSum:'없음 (자동)',
+ title:'허브·teamd 재시작 — outbox·멱등·단일 트랜잭션',
+ summary:'브로커 재시작 중에도 Tailscale 직접 보고로 증거는 무중단이다. teamd 재시작은 reporter outbox + idempotency_key + 단일 트랜잭션으로 무손실 수렴한다.',
+ trigger:['브로커 프로세스 재시작 · teamd 재시작'],
+ detect:'reporter HTTP 오류/타임아웃 · teamd 브로커 POST 실패.',
+ steps:[
+  {f:'reporter',t:'reporter',msg:'push 전 outbox 원자 기록(write→fsync→rename)',d:'유지',note:'~/.peers-team/outbox/<key>.json.'},
+  {f:'reporter',t:'teamd',msg:'지수 백오프(2s→60s) 재전송(Tailscale 직접)',d:'전달',note:'브로커 재시작과 무관하게 증거 수신 유지.'},
+  {f:'teamd',t:'teamd',msg:'디스크 저장 + evidence/tasks/audit 단일 트랜잭션',d:'verified',note:'idempotency_key 중복 시 HTTP 200 idempotent.'},
+  {f:'teamd',t:'허브',msg:'배정 메시지 실패 → queued 유지 → 복구 후 재전송',d:'queued',note:'dispatched는 insertMessageRow 성공 후만.'}
+ ],
+ screen:{row:'(무중단) running 유지',sub:'복귀 후 verified · evidence_retry 1건',st:'verified',extra:'idempotency_key 중복 0건',
+  audit:['seq 91  evidence_retry  reporter  503 → 2s','seq 92  verified        teamd     key=8f3a:9c1e:d2 (1회)']},
+ manage:['evidence 디스크 파일 + SQLite 메타 단일 트랜잭션','브로커 장애 중에도 GitHub API 동기화·증거 수신 정상 동작'],
+ human:[],
+ unres:[],
+ refs:'scenarios.md #5 · design §5 · §8'},
+
+{id:'S13',cat:'E',src:'scenarios.md #5',detect:'운영자',end:'수렴',humanSum:'운영 복구',
+ title:'A1 전체 장애 — 무엇이 살아남고 무엇이 복원되나',
+ summary:'A1 장애 시에도 각 장치 dgate·reporter outbox와 GitHub 브랜치·PR이 살아 있어, 오프사이트 스냅샷 복원 후 장부를 수렴시킬 수 있다.',
+ trigger:['A1 인스턴스·디스크 장애'],
+ detect:'운영자 확인.',
+ steps:[
+  {f:'대표 에이전트',t:'dgate',msg:'각 장치 dgate 로컬 실행·outbox 적체 계속',d:'로컬',note:'증거 원본은 장치 outbox에 보존.'},
+  {f:'운영자',t:'A1',msg:'오프사이트 스냅샷(teamd.db·evidence/) 복원',d:'복구',note:'Phase 2 Proxmox 주기 백업.'},
+  {f:'reporter',t:'teamd',msg:'outbox 재전송 + teamd GitHub API 전체 재동기화',d:'수렴',note:'브랜치·PR·merge_sha는 GitHub SSOT에서 완전 복구.'}
+ ],
+ screen:{row:'A1 복구 상태',sub:'스냅샷 복원 + outbox 12건 재생 + GH API 동기화',st:'requeued',extra:'브랜치/PR SSOT 일치',
+  audit:['recovered snapshot=02:00 replayed=12 gh_synced=4']},
+ manage:['GitHub이 코드·브랜치·PR SSOT라 A1 장애 영향이 크게 축소됨'],
+ human:['운영자 복구 실행'],
+ unres:['§11-2 오프사이트 스냅샷 대상(Proxmox)·주기 결정'],
+ refs:'scenarios.md #5 · design §8 · §10-A'},
+
+{id:'S14',cat:'E',src:'신규',detect:'teamd (피어 폴링)',end:'requeued',humanSum:'토큰 폐기·교체',
+ title:'팀원·장치 교체 — active=0 비활성화와 토큰 폐기',
+ summary:'장치를 교체하면 기존 devices 토큰을 revoked로 폐기하고 members.active=0으로 보존한 뒤, 진행 중 과제를 requeued해 새 팀원에게 넘긴다.',
+ trigger:['장치 교체(host_id 변경) · OpenBot 에이전트 교체'],
+ detect:'teamd GET /api/peers 새 peer_id 관측 또는 운영자 토큰 폐기.',
+ steps:[
+  {f:'사람(리드)',t:'teamd',msg:'기존 devices.status=revoked · 새 장치 토큰 발급',d:'devices',note:'구 장치 reporter의 늦은 push 차단.'},
+  {f:'teamd',t:'teamd',msg:'기존 members.active=0 (감사 이력 보존) + 새 행 upsert',d:'members',note:'진행 중 과제는 requeued(reason=member_replaced).'},
+  {f:'reporter',t:'teamd',msg:'새 장치 reporter 기동 → heartbeat',d:'ready',note:'capacity 즉시 반영.'}
+ ],
+ screen:{row:'팀원·장치 가동판',sub:'win-coder(비활성) → win-coder2(활성)',st:'requeued',extra:'구 토큰 폐기 · 진행 과제 1건 회수',
+  audit:['seq 101 device_revoked  사람   host=win-old','seq 102 requeued        teamd  task=… reason=member_replaced']},
+ manage:['members.active=0으로 task_audit 과거 이력 무결성 유지','devices.status=revoked로 구 토큰 즉시 무효화'],
+ human:['구 장치 토큰 폐기 · 새 장치 토큰 발급'],
+ unres:['§11-4 교체 시 진행 과제 즉시 자동 회수 vs 사람 확인 후 회수'],
+ refs:'design §4.2 · §8 · ui-spec §3 뷰⑤'},
+
+{id:'S15',cat:'F',src:'scenarios.md #6',detect:'teamd (마일스톤 집계)',end:'active',humanSum:'목표·일정 ④',
+ title:'목표·일정 지연 감지 및 우선순위 재조정',
+ summary:'마일스톤 마감 임박 + P0 핵심 과제 blocked로 후속 과제가 연쇄 대기할 때, teamd가 at_risk를 자동 경보하고 대표가 범위·일정·우선순위를 조정한다.',
+ trigger:['마일스톤 M1 마감 D-2 · 진척률 33% · P0 과제 blocked'],
+ detect:'teamd 집계 뷰가 due_at 임박 + P0 blocked + depends_on 연쇄 대기를 감지.',
+ steps:[
+  {f:'teamd',t:'teamd',msg:'M1 status → at_risk 자동 갱신 + risk 스레드 개설',d:'Th=needs_human',note:'병목 과제(api P0)와 연쇄 대기 2건(web)을 함께 표기.'},
+  {f:'사람(리드)',t:'team.html',msg:'목표·일정 뷰(뷰 ①)에서 진척·병목·대기 체인 확인',d:'검토',note:'KPI 스트립 ⚠ 지연위험 1 클릭으로 즉시 이동.'},
+  {f:'사람(리드)',t:'teamd',msg:'P2 과제 M2 이관(또는 cancelled) + P0 여유 장치 재배정',d:'requeued',note:'마일스톤 진척률·예상 완료 즉시 재계산.'}
+ ],
+ screen:{row:'M1: v0.2 분산 검증 파이프라인',sub:'D-2 · 33% (2/6) · 병목 #T-04(P0) → 대기 #T-07,#T-08',st:'blocked',extra:'[M2 이관] [우선순위 조정] [마감 변경]',
+  audit:['seq 111 milestone_at_risk teamd  M1 done=2/6 blocked=1(P0)','seq 112 task_moved        사람   #T-09 M1→M2','seq 113 requeued          사람   #T-04 → mac-coder']},
+ manage:['projects → milestones → tasks 3단 계층 + tasks.depends_on','진척률은 카운터 없이 쿼리 집계(드리프트 방지)'],
+ human:['④ 목표·일정 조정(이관·우선순위·마감일)'],
+ unres:[],
+ refs:'scenarios.md #6 · design §4.1 · ui-spec §3 뷰①'},
+
+{id:'S16',cat:'F',src:'scenarios.md #7',detect:'teamd (GH compare API)',end:'ready',humanSum:'리베이스 트리거',
+ title:'영역 브랜치 드리프트 감지 및 2단계 브랜치 동기화',
+ summary:'main에 선행 영역이 머지돼 후속 영역 브랜치가 임계치(20커밋) 이상 뒤처지거나 충돌하면 GitHub API로 감지해 리베이스 동기화를 유도한다.',
+ trigger:['shared PR 머지 후 area/web이 behind_by=22 · mergeable_state=dirty'],
+ detect:'teamd 5분 주기 GitHub API compare/main...area/web + pulls 조회.',
+ steps:[
+  {f:'teamd',t:'GitHub',msg:'GET /compare/main...area/web → behind=22, dirty',d:'B=drift_warn',note:'A1에 로컬 클론 없이 GitHub REST API로 감지.'},
+  {f:'teamd',t:'사람(리드)',msg:'web 영역 risk 스레드 생성 + 영역·브랜치 현황판 경고 배지',d:'Th=open',note:'compare 링크와 충돌 상태 표시.'},
+  {f:'사람(리드)',t:'teamd',msg:'뷰 ③에서 [리베이스 과제 생성] 클릭 (Phase 2 자동)',d:'queued',note:'rebase:web 과제 생성 → web 담당 장치 배정.'},
+  {f:'대표 에이전트',t:'GitHub',msg:'area/web 리베이스 + CI 통과 → teamd 동기화',d:'B=ready',note:'behind_by=0, mergeable_state=clean 복귀.'}
+ ],
+ screen:{row:'area/web (2단계)',sub:'main 대비 +4 / -22 ⚠ · PR #43 dirty',st:'blocked',extra:'[리베이스 과제 생성] [compare ↗]',
+  audit:['seq 121 branch_drift   teamd  area/web behind=22 dirty','seq 122 task_created   사람   rebase:web','seq 125 branch_ready   teamd  area/web behind=0 clean']},
+ manage:['areas 브랜치 생명주기: provisioned→active→drift_warn→ready→merged','projects.drift_warn_n 저장소별 임계치 설정 가능'],
+ human:['Phase 1 리베이스 과제 생성 클릭 · 충돌 시 조정'],
+ unres:[],
+ refs:'scenarios.md #7 · design §4.3 · §6.2 · ui-spec §3 뷰③'},
+
+{id:'S17',cat:'F',src:'scenarios.md #8',detect:'에이전트/teamd (스레드·one-way)',end:'done',humanSum:'결정 대기함 ② · 머지 ③',
+ title:'영역 간 인터페이스 협의 & one-way 리스크 논의 → 합의 확정',
+ summary:'web·api 간 스펙 협의와 one-way DB 변경 리스크를 threads에서 논의하고, 대표가 결론을 확정하면 영역 ADR로 영구 축적된다.',
+ trigger:['web이 api 응답 스키마 변경 요청','api verdict에 merge_danger.door="one-way" 포함'],
+ detect:'에이전트/사람의 스레드 생성 + teamd의 POST /evidence one-way 감지.',
+ steps:[
+  {f:'대표 에이전트',t:'teamd',msg:'threads 생성(kind=agreement, related=[api,web], @area:api)',d:'Th=open',note:'teamd가 브로커로 api 대표 에이전트에게 [thread:<id>] 알림.'},
+  {f:'대표 에이전트',t:'teamd',msg:'api 에이전트가 영향 범위·대안을 thread_comments로 회신',d:'Th=open',note:'PR·커밋 링크를 evidence_ref로 첨부.'},
+  {f:'reporter',t:'teamd',msg:'POST /evidence (merge_danger: door=one-way, blast_radius)',d:'verified',note:'verdict 자체는 유효하므로 verified + risk(needs_human) 스레드 자동 개설.'},
+  {f:'사람(리드)',t:'teamd',msg:'대표 결정 대기함에서 blast_radius 확인 후 resolution 확정',d:'Th=resolved',note:'확정 합의가 api·web 영역 ADR 목록에 영구 등록(후속 과제 배정 시 자동 첨부).'},
+  {f:'사람(리드)',t:'GitHub',msg:'PR 머지 승인 → 맥 merge-train',d:'done',note:'one-way 리스크까지 사람 승인 아래 안전하게 착지.'}
+ ],
+ screen:{row:'[risk] users.legacy_col 삭제 (one-way)',sub:'관련: api ↔ web · PR #42 · blast_radius 142자',st:'verified',extra:'[결론 확정(ADR)] [후속 과제 생성] [PR ↗]',
+  audit:['seq 131 thread_open     web-coder agreement api↔web','seq 132 risk_one_way    teamd     pr=#42 → Th-30 needs_human','seq 133 thread_resolved 사람      resolution="백업 후 삭제·v2 병행"','seq 134 done            teamd     merge_sha=9f2a']},
+ manage:['threads + thread_comments(append-only) + resolution(ADR 축적)','merge_danger.door=one-way는 거부가 아니라 사람 확인 강제'],
+ human:['② 대표 결정 대기함에서 합의·리스크 확정','③ PR 머지 승인'],
+ unres:['§11-3 머지 지연 SLA 시간'],
+ refs:'scenarios.md #8 · design §4.5 · §5 · ui-spec §3 뷰④'},
+
+{id:'S18',cat:'F',src:'scenarios.md #9',detect:'teamd (교차 장치 토큰)',end:'verified',humanSum:'머지 ③',
+ title:'Phase 2 교차 장치 독립 검증 (verifying + verifier 직접 제출)',
+ summary:'Phase 2에서 coder(A1)와 verifier(맥)가 다른 장치일 때, verifier 장치의 전용 토큰으로 직접 증거를 제출해 coder 측 로컬 파일 위조를 원천 차단한다.',
+ trigger:['Phase 2 활성 · assignee=a1-coder(A1) · verifier=mac-verifier(맥)'],
+ detect:'coder PR 생성 시 teamd가 verifying 전이 및 verifier 장치에 검증 지시.',
+ steps:[
+  {f:'대표 에이전트',t:'GitHub',msg:'a1-coder가 task/<id> push · PR 생성',d:'verifying',note:'lease_until = now + 30분.'},
+  {f:'teamd',t:'허브',msg:'mac-verifier에게 [task:<id>] PR·target_head 검증 지시',d:'전달',note:'A1 로컬 파일에 의존하지 않고 GitHub PR 커밋 기준 검증.'},
+  {f:'대표 에이전트',t:'dgate',msg:'mac-verifier가 맥에서 PR 체크아웃·테스트·verdict 작성',d:'F=ok',note:'이종 모델 + 독립 장치.'},
+  {f:'reporter',t:'teamd',msg:'맥 reporter가 맥 DEVICE_TOKEN으로 POST /evidence 직접 제출',d:'verified',note:'reporter_host_id(mac) ≠ assignee.host_id(a1) AND 이종 모델 모두 통과.'}
+ ],
+ screen:{row:'api 인증 모듈 개선',sub:'coder: a1-coder(A1) · verifier: mac-verifier(Mac)',st:'verified',extra:'교차 장치 토큰 ✓ · 이종 모델 ✓',
+  audit:['seq 141 verifying  teamd     assigned verifier=mac-verifier','seq 142 verified   teamd     host=mac!=a1 model=gpt!=claude']},
+ manage:['Phase 1(단일 장치 이종 모델) → Phase 2(교차 장치 독립 제출) 점진 전환','A1에서 로컬 verdict 파일을 조작해도 맥 토큰 없이는 통과 불가'],
+ human:['③ PR 머지 승인'],
+ unres:[],
+ refs:'scenarios.md #9 · design §2 · §5'}
+];
+
+// ---- 유틸 ----
+const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const md = s => esc(s).replace(/`([^`]+)`/g,'<code>$1</code>');
+const pill = s => `<span class="pill ${esc(s)}">${esc(s)}</span>`;
+const ACTOR_TYPE = {'사람(리드)':'human','사람':'human','운영자':'human','대표 에이전트':'agent','dgate':'agent'};
+const actorChip = a => `<span class="actor ${ACTOR_TYPE[a]||''}"><span class="dot"></span>${esc(a)}</span>`;
+const delta = d => d ? d.split('·').map(x=>x.trim()).filter(Boolean).map(x => /^(queued|dispatched|accepted|running|verifying|verified|done|blocked|requeued|cancelled|human_closed)(×\d)?$/.test(x) ? pill(x.replace(/×\d$/,'')) : `<span class="pill fork">${esc(x)}</span>`).join('') : '';
+
+// ---- 상태 스트립 ----
+const strip = document.getElementById('strip');
+strip.innerHTML = STATES.map((s,i)=>`<button class="st ${s}" data-s="${s}" aria-pressed="false" title="이 상태를 지나는 시나리오만 보기">${s}</button>${i<STATES.length-1?'<span class="arrow">→</span>':''}`).join('');
+
+// ---- 네비 ----
+const nav = document.getElementById('nav');
+let navHtml = '';
+for (const c of Object.keys(CATS)) {
+  navHtml += `<div class="cat"><button data-cat="${c}">${c} · ${CATS[c]}</button></div><ul class="navlist">` +
+    SCN.filter(s=>s.cat===c).map(s=>`<li><button data-id="${s.id}" data-cat="${s.cat}"><span class="n">${s.id}</span><span>${esc(s.title.split(' — ')[0])}</span></button></li>`).join('') + '</ul>';
+}
+nav.innerHTML = navHtml;
+
+// ---- 요약 표 ----
+const endPill = e => /^(done|blocked|verified|requeued|running|queued|cancelled|human_closed|verifying)$/.test(e) ? pill(e) : `<span class="pill fork">${esc(e)}</span>`;
+document.querySelector('#matrix tbody').innerHTML = SCN.map(s=>`<tr data-id="${s.id}"><td class="num">${s.id}</td><td>${esc(s.title)} <span class="tag cat">${CATS[s.cat]}</span> <span class="tag ${s.cat==='F'?'new':'src'}">${esc(s.src)}</span></td><td>${esc(s.detect)}</td><td class="end">${endPill(s.end)}</td><td>${esc(s.humanSum||'—')}</td><td>${s.unres.length?`<span class="tag open">${s.unres.length}</span>`:'—'}</td></tr>`).join('');
+
+// ---- §11 표 ----
+document.querySelector('#s11 tbody').innerHTML = S11.map(([n,t,ids])=>`<tr><td>§11-${n}</td><td>${esc(t)}</td><td>${ids.map(i=>`<button data-go="${i}">${i}</button>`).join('')}</td></tr>`).join('');
+
+// ---- 상세 ----
+function renderScn(s){
+  const humanBox = s.human.length ? `<div class="humanbox"><h3>사람 관문 · 결정 지점</h3><ul>${s.human.map(h=>`<li>${md(h)}</li>`).join('')}</ul></div>` : `<div class="humanbox" style="border-style:dashed;background:transparent"><h3 style="color:var(--ink-3)">사람 승인 지점 없음</h3><p style="margin:0;color:var(--ink-2)">시스템이 자동으로 처리한다. 사람은 결과만 본다.</p></div>`;
+  return `<article class="scn" id="${s.id}">
+    <div class="head"><span class="id">${s.id}</span><h2>${esc(s.title)}</h2><span class="tag cat">${CATS[s.cat]}</span><span class="tag ${s.cat==='F'?'new':'src'}">${esc(s.src)}</span></div>
+    <p class="summary">${md(s.summary)}</p>
+    <div class="grid2">
+      <div class="block"><h3>언제 생기나</h3><ul>${s.trigger.map(t=>`<li>${md(t)}</li>`).join('')}</ul></div>
+      <div class="block"><h3>누가 어떻게 감지하나</h3><p>${md(s.detect)}</p></div>
+      ${humanBox}
+    </div>
+    <div class="block" style="margin-top:14px"><h3>대응 절차 — 실행 모습 (누가 → 누구에게, 상태 변화)</h3>
+      <ol class="steps">${s.steps.map(st=>`<li><span class="flow-line">${actorChip(st.f)}<span class="arrow">→</span>${actorChip(st.t)}<span class="msg">${esc(st.msg)}</span></span><span class="delta">${delta(st.d)}</span><span class="note">${md(st.note)}</span></li>`).join('')}</ol>
+    </div>
+    <div class="block" style="margin-top:14px"><h3>화면·장부 모습 — 관리 모습</h3>
+      <div class="mock">
+        <div class="ui"><div class="bar"><span>team.html</span><span>design v0.2</span></div>
+          <div class="tr"><span class="t">${esc(s.screen.row)}</span><span class="r">${pill(s.screen.st)}</span><span class="s" style="grid-column:1/3">${esc(s.screen.sub)}</span><span class="s" style="grid-column:1/3;color:var(--ink-3)">${esc(s.screen.extra)}</span></div>
+          <div class="kv"><span>ledger</span><span>${s.manage.map(md).join(' · ')}</span></div>
+        </div>
+        <div><div style="font-size:11.5px;color:var(--ink-3);margin-bottom:4px">task_audit / events (append-only)</div><div class="audit">${s.screen.audit.map(a=>{const m=a.match(/^(\S+)\s+(\S+)\s+(.+)$/);return m?`<span class="k">${esc(m[1])}</span>  <span class="h">${esc(m[2].padEnd(15))}</span><span class="m">${esc(m[3])}</span>`:esc(a)}).join('<br>')}</div></div>
+      </div>
+    </div>
+    <div class="grid2" style="margin-top:10px">
+      <div class="block"><h3>남은 확인 (§11)</h3><ul class="unres">${s.unres.map(u=>`<li>${md(u)}</li>`).join('')||'<li>없음 (v0.2에서 해소)</li>'}</ul></div>
+      <div class="block"><h3>근거</h3><div class="refs" style="margin-top:4px">${esc(s.refs)}</div></div>
+    </div>
+  </article>`;
+}
+const detail = document.getElementById('detail');
+let current = 'S1', showAll = false, stateFilter = null, chipFilter = 'all';
+const hasState = (s, st) => s.steps.some(x => x.d.split('·').some(p => p.trim().replace(/×\d$/,'')===st)) || s.end===st || s.screen.st===st;
+const passes = s => (!stateFilter || hasState(s, stateFilter)) && (chipFilter==='all' || (chipFilter==='human' ? s.human.length>0 : chipFilter==='open' ? s.unres.length>0 : s.human.length===0));
+function paint(){
+  document.querySelectorAll('.navlist button').forEach(b=>{const s=SCN.find(x=>x.id===b.dataset.id); b.classList.toggle('hidden',!passes(s)); b.setAttribute('aria-current', (!showAll && b.dataset.id===current)?'true':'false');});
+  document.querySelectorAll('#matrix tbody tr').forEach(r=>{const s=SCN.find(x=>x.id===r.dataset.id); r.style.display = passes(s)?'':'none'; r.setAttribute('aria-current', r.dataset.id===current?'true':'false');});
+  document.querySelectorAll('.st').forEach(b=>b.setAttribute('aria-pressed', stateFilter===b.dataset.s?'true':'false'));
+  const shown = SCN.filter(passes);
+  if (!shown.some(x=>x.id===current) && shown.length) current = shown[0].id;
+  detail.innerHTML = showAll ? shown.map(renderScn).join('') : (SCN.find(x=>x.id===current) ? renderScn(SCN.find(x=>x.id===current)) : '<p>조건에 맞는 시나리오가 없습니다.</p>');
+  if (showAll) { const el=document.getElementById(current); if(el) el.scrollIntoView({block:'start'}); }
+}
+function go(id){current=id; showAll=false; document.getElementById('printall').setAttribute('aria-pressed','false'); paint(); window.scrollTo({top:document.getElementById('detail').offsetTop-20,behavior:'smooth'});}
+nav.addEventListener('click',e=>{const b=e.target.closest('button'); if(!b) return; if(b.dataset.id) go(b.dataset.id); else if(b.dataset.cat){const first=SCN.find(s=>s.cat===b.dataset.cat); if(first) go(first.id);}});
+document.querySelector('#matrix tbody').addEventListener('click',e=>{const r=e.target.closest('tr'); if(r) go(r.dataset.id);});
+document.getElementById('s11').addEventListener('click',e=>{const b=e.target.closest('button'); if(b) go(b.dataset.go);});
+strip.addEventListener('click',e=>{const b=e.target.closest('.st'); if(!b) return; stateFilter = stateFilter===b.dataset.s?null:b.dataset.s; paint();});
+document.getElementById('filters').addEventListener('click',e=>{const c=e.target.closest('.chip'); if(!c) return; chipFilter=c.dataset.f; document.querySelectorAll('.chip').forEach(x=>x.setAttribute('aria-pressed',x===c?'true':'false')); paint();});
+document.getElementById('printall').addEventListener('click',e=>{showAll=!showAll; e.currentTarget.setAttribute('aria-pressed',showAll?'true':'false'); paint();});
+paint();
+</script>
+</body>
+</html>
