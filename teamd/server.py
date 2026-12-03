@@ -175,6 +175,15 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, {"milestones": data})
                 return
 
+            if path == "/api/wbs":
+                with self.teamd.db_lock:
+                    data = db.get_wbs(
+                        self.teamd.conn,
+                        project_id=self._qparam(query, "project_id"),
+                    )
+                self._send_json(HTTPStatus.OK, data)
+                return
+
             if path == "/api/tasks":
                 with self.teamd.db_lock:
                     data = db.list_tasks(
@@ -622,6 +631,45 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
         except evidence.EvidenceAuthError as exc:
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": str(exc)})
+        except LookupError as exc:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+        except (ValueError, sqlite3.IntegrityError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except Exception as exc:  # pragma: no cover - defensive 500
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        parts = [unquote(p) for p in path.strip("/").split("/") if p]
+
+        try:
+            body = self._read_json_body()
+
+            # PATCH /api/milestones/<milestone_id>
+            if len(parts) == 3 and parts[0] == "api" and parts[1] == "milestones":
+                milestone_id = parts[2]
+                with self.teamd.db_lock:
+                    updated = db.update_milestone(self.teamd.conn, milestone_id, body)
+                self.teamd.bus.publish(
+                    "milestone_updated", {"milestone_id": milestone_id}
+                )
+                self._send_json(HTTPStatus.OK, updated)
+                return
+
+            # PATCH /api/tasks/<task_id>
+            if len(parts) == 3 and parts[0] == "api" and parts[1] == "tasks":
+                task_id = parts[2]
+                actor = str(body.get("actor") or "human")
+                with self.teamd.db_lock:
+                    updated = db.update_task(
+                        self.teamd.conn, task_id, body, actor=actor
+                    )
+                self.teamd.bus.publish("task_updated", {"task_id": task_id})
+                self._send_json(HTTPStatus.OK, updated)
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Not found: {path}"})
         except LookupError as exc:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
         except (ValueError, sqlite3.IntegrityError) as exc:

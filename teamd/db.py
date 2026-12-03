@@ -56,8 +56,10 @@ CREATE TABLE IF NOT EXISTS milestones (
   project_id        TEXT NOT NULL REFERENCES projects(project_id),
   title             TEXT NOT NULL,
   goal_criteria     TEXT NOT NULL,
+  start_at          INTEGER,
   due_at            INTEGER,
   status            TEXT NOT NULL DEFAULT 'planned',
+  sort_order        INTEGER NOT NULL DEFAULT 0,
   last_broadcast_at INTEGER,
   notified_count    INTEGER NOT NULL DEFAULT 0,
   created_at        INTEGER NOT NULL,
@@ -119,8 +121,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   parent_task_id TEXT REFERENCES tasks(task_id),
   title          TEXT NOT NULL,
   priority       TEXT NOT NULL DEFAULT 'P1',
+  start_at       INTEGER,
   due_at         INTEGER,
   depends_on     TEXT NOT NULL DEFAULT '[]',
+  sort_order     INTEGER NOT NULL DEFAULT 0,
   assignee_id    TEXT REFERENCES members(peer_id),
   verifier_id    TEXT REFERENCES members(peer_id),
   status         TEXT NOT NULL DEFAULT 'queued',
@@ -263,11 +267,27 @@ def init_db(conn: sqlite3.Connection) -> None:
         row["name"]
         for row in conn.execute("PRAGMA table_info(milestones)").fetchall()
     }
+    if "start_at" not in ms_cols:
+        conn.execute("ALTER TABLE milestones ADD COLUMN start_at INTEGER")
+    if "sort_order" not in ms_cols:
+        conn.execute(
+            "ALTER TABLE milestones ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
+        )
     if "last_broadcast_at" not in ms_cols:
         conn.execute("ALTER TABLE milestones ADD COLUMN last_broadcast_at INTEGER")
     if "notified_count" not in ms_cols:
         conn.execute(
             "ALTER TABLE milestones ADD COLUMN notified_count INTEGER NOT NULL DEFAULT 0"
+        )
+    task_cols = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
+    }
+    if "start_at" not in task_cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN start_at INTEGER")
+    if "sort_order" not in task_cols:
+        conn.execute(
+            "ALTER TABLE tasks ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
         )
     conn.execute("PRAGMA foreign_keys=ON;")
 
@@ -392,9 +412,38 @@ def list_projects(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+def _parse_optional_int(value: Any, field: str) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be an integer or null.")
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be an integer or null.") from exc
+
+
+def _parse_sort_order(value: Any, default: int = 0) -> int:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        raise ValueError("sort_order must be an integer.")
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("sort_order must be an integer.") from exc
+
+
+def _validate_date_range(start_at: int | None, due_at: int | None) -> None:
+    if start_at is not None and due_at is not None and start_at > due_at:
+        raise ValueError("start_at cannot be greater than due_at.")
+
+
 def _enrich_task_row(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     d["depends_on"] = _parse_json(d.get("depends_on"), [])
+    d["start_at"] = d.get("start_at")
+    d["sort_order"] = int(d.get("sort_order") or 0)
     return d
 
 
@@ -441,8 +490,8 @@ def list_tasks(
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         {where_sql}
         ORDER BY
-            CASE t.priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 ELSE 2 END ASC,
-            t.created_at DESC
+            t.sort_order ASC,
+            t.created_at ASC
     """
     rows = conn.execute(sql, params).fetchall()
     return [_enrich_task_row(r) for r in rows]
@@ -501,7 +550,15 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
     if not isinstance(depends_on, list):
         raise ValueError("depends_on must be a list of task IDs.")
 
+    start_at = _parse_optional_int(data.get("start_at"), "start_at")
+    due_at = _parse_optional_int(data.get("due_at"), "due_at")
+    _validate_date_range(start_at, due_at)
+    sort_order = _parse_sort_order(data.get("sort_order"), default=0)
+
     task_id = data.get("task_id") or new_id("T-")
+    parent_task_id = data.get("parent_task_id") or None
+    if parent_task_id == task_id:
+        raise ValueError("parent_task_id cannot reference the task itself.")
     ts = now_ms()
     created_by = data.get("created_by") or "human"
     branch = data.get("branch")
@@ -513,13 +570,15 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
             """
             INSERT INTO tasks (
                 task_id, project_id, milestone_id, area_id, parent_task_id,
-                title, priority, due_at, depends_on, assignee_id, verifier_id,
+                title, priority, start_at, due_at, depends_on, sort_order,
+                assignee_id, verifier_id,
                 status, attempt, broker_msg_id, fork_id, target_head, branch,
                 pr_number, merge_sha, lease_until, last_heartbeat, reworks,
                 close_reason, created_by, created_at, updated_at
             ) VALUES (
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?,
+                ?, ?,
                 ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?
@@ -530,11 +589,13 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
                 project_id,
                 data.get("milestone_id"),
                 area["area_id"],
-                data.get("parent_task_id"),
+                parent_task_id,
                 title,
                 priority,
-                data.get("due_at"),
+                start_at,
+                due_at,
                 json.dumps(depends_on, ensure_ascii=False),
+                sort_order,
                 data.get("assignee_id"),
                 data.get("verifier_id"),
                 status,
@@ -580,6 +641,211 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
     created = get_task(conn, task_id)
     assert created is not None
     return created
+
+
+def update_task(
+    conn: sqlite3.Connection,
+    task_id: str,
+    data: dict[str, Any],
+    actor: str = "human",
+) -> dict[str, Any]:
+    existing = conn.execute(
+        "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+    ).fetchone()
+    if existing is None:
+        raise LookupError(f"Task not found: {task_id}")
+
+    updates: dict[str, Any] = {}
+    changes: dict[str, dict[str, Any]] = {}
+
+    if "title" in data:
+        title = (data.get("title") or "").strip()
+        if not title:
+            raise ValueError("Task title cannot be empty.")
+        updates["title"] = title
+        if title != existing["title"]:
+            changes["title"] = {"from": existing["title"], "to": title}
+
+    if "milestone_id" in data:
+        raw_ms = data.get("milestone_id")
+        if raw_ms is None or raw_ms == "":
+            ms_id = None
+        else:
+            ms_id = str(raw_ms).strip()
+            ms_row = conn.execute(
+                "SELECT project_id FROM milestones WHERE milestone_id = ?", (ms_id,)
+            ).fetchone()
+            if ms_row is None:
+                raise ValueError(f"Unknown milestone_id: {ms_id}")
+            if ms_row["project_id"] != existing["project_id"]:
+                raise ValueError("milestone_id does not belong to the task's project.")
+        updates["milestone_id"] = ms_id
+        if ms_id != existing["milestone_id"]:
+            changes["milestone_id"] = {"from": existing["milestone_id"], "to": ms_id}
+
+    if "parent_task_id" in data:
+        raw_parent = data.get("parent_task_id")
+        if raw_parent is None or raw_parent == "":
+            parent_id = None
+        else:
+            parent_id = str(raw_parent).strip()
+            if parent_id == task_id:
+                raise ValueError("parent_task_id cannot reference the task itself.")
+            cur: str | None = parent_id
+            visited = {task_id}
+            while cur is not None:
+                if cur in visited:
+                    raise ValueError("Cyclic parent_task_id relationship is not allowed.")
+                visited.add(cur)
+                p_row = conn.execute(
+                    "SELECT parent_task_id, project_id FROM tasks WHERE task_id = ?",
+                    (cur,),
+                ).fetchone()
+                if p_row is None:
+                    if cur == parent_id:
+                        raise ValueError(f"Unknown parent_task_id: {parent_id}")
+                    break
+                if cur == parent_id and p_row["project_id"] != existing["project_id"]:
+                    raise ValueError("parent_task_id must belong to the same project.")
+                cur = p_row["parent_task_id"]
+        updates["parent_task_id"] = parent_id
+        if parent_id != existing["parent_task_id"]:
+            changes["parent_task_id"] = {
+                "from": existing["parent_task_id"],
+                "to": parent_id,
+            }
+
+    if "area_id" in data:
+        area_ref = (data.get("area_id") or "").strip()
+        if not area_ref:
+            raise ValueError("area_id cannot be empty.")
+        area = _resolve_area_row(conn, area_ref, project_id=existing["project_id"])
+        if area is None:
+            raise ValueError(f"Unknown area: {area_ref}")
+        if area["approved_by"] is None:
+            raise ValueError(
+                f"Area '{area['name']}' is not approved yet (approved_by IS NULL)."
+            )
+        if area["project_id"] != existing["project_id"]:
+            raise ValueError("area_id does not belong to the task's project.")
+        updates["area_id"] = area["area_id"]
+        if area["area_id"] != existing["area_id"]:
+            changes["area_id"] = {"from": existing["area_id"], "to": area["area_id"]}
+
+    if "assignee_id" in data:
+        raw_assignee = data.get("assignee_id")
+        if raw_assignee is None or raw_assignee == "":
+            assignee_id = None
+        else:
+            assignee_id = str(raw_assignee).strip()
+            mem = conn.execute(
+                "SELECT 1 FROM members WHERE peer_id = ?", (assignee_id,)
+            ).fetchone()
+            if mem is None:
+                raise ValueError(f"Unknown assignee_id: {assignee_id}")
+        updates["assignee_id"] = assignee_id
+        if assignee_id != existing["assignee_id"]:
+            changes["assignee_id"] = {
+                "from": existing["assignee_id"],
+                "to": assignee_id,
+            }
+
+    if "priority" in data:
+        priority = data.get("priority")
+        if priority not in VALID_PRIORITIES:
+            raise ValueError(f"Invalid priority: {priority}")
+        updates["priority"] = priority
+        if priority != existing["priority"]:
+            changes["priority"] = {"from": existing["priority"], "to": priority}
+
+    eff_start = existing["start_at"]
+    eff_due = existing["due_at"]
+    if "start_at" in data:
+        eff_start = _parse_optional_int(data.get("start_at"), "start_at")
+        updates["start_at"] = eff_start
+        if eff_start != existing["start_at"]:
+            changes["start_at"] = {"from": existing["start_at"], "to": eff_start}
+    if "due_at" in data:
+        eff_due = _parse_optional_int(data.get("due_at"), "due_at")
+        updates["due_at"] = eff_due
+        if eff_due != existing["due_at"]:
+            changes["due_at"] = {"from": existing["due_at"], "to": eff_due}
+    _validate_date_range(eff_start, eff_due)
+
+    if "depends_on" in data:
+        raw_deps = data.get("depends_on")
+        if not isinstance(raw_deps, list):
+            raise ValueError("depends_on must be a list of task IDs.")
+        deps: list[str] = []
+        seen_deps: set[str] = set()
+        for dep in raw_deps:
+            dep_str = str(dep).strip()
+            if not dep_str:
+                continue
+            if dep_str == task_id:
+                raise ValueError("Task cannot depend on itself.")
+            if dep_str not in seen_deps:
+                seen_deps.add(dep_str)
+                deps.append(dep_str)
+        old_deps = _parse_json(existing["depends_on"], [])
+        updates["depends_on"] = json.dumps(deps, ensure_ascii=False)
+        if deps != old_deps:
+            changes["depends_on"] = {"from": old_deps, "to": deps}
+
+    if "sort_order" in data:
+        raw_sort = data.get("sort_order")
+        if raw_sort is None or raw_sort == "":
+            raise ValueError("sort_order must be an integer.")
+        sort_order = _parse_sort_order(raw_sort)
+        updates["sort_order"] = sort_order
+        old_sort = int(existing["sort_order"] or 0)
+        if sort_order != old_sort:
+            changes["sort_order"] = {"from": old_sort, "to": sort_order}
+
+    if updates:
+        ts = now_ms()
+        actor_clean = (actor or "human").strip() or "human"
+        set_clauses = [f"{col} = ?" for col in updates]
+        set_clauses.append("updated_at = ?")
+        params = list(updates.values()) + [ts, task_id]
+
+        schedule_fields = {
+            "start_at",
+            "due_at",
+            "sort_order",
+            "parent_task_id",
+            "depends_on",
+            "milestone_id",
+        }
+        event_name = (
+            "schedule_updated"
+            if any(k in schedule_fields for k in (changes or updates))
+            else "updated"
+        )
+
+        with transaction(conn):
+            conn.execute(
+                f"UPDATE tasks SET {', '.join(set_clauses)} WHERE task_id = ?",
+                params,
+            )
+            if changes:
+                conn.execute(
+                    """
+                    INSERT INTO task_audit (task_id, at, actor, event, detail)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        task_id,
+                        ts,
+                        actor_clean,
+                        event_name,
+                        json.dumps({"changes": changes}, ensure_ascii=False),
+                    ),
+                )
+
+    updated = get_task(conn, task_id)
+    assert updated is not None
+    return updated
 
 
 def transition_task(
@@ -753,7 +1019,7 @@ def list_milestones(
         params.append(project_id)
 
     ms_rows = conn.execute(
-        f"SELECT * FROM milestones {where_sql} ORDER BY COALESCE(due_at, 9999999999999) ASC, created_at ASC",
+        f"SELECT * FROM milestones {where_sql} ORDER BY sort_order ASC, created_at ASC",
         params,
     ).fetchall()
 
@@ -837,6 +1103,8 @@ def list_milestones(
 
         m.update(
             {
+                "start_at": m.get("start_at"),
+                "sort_order": int(m.get("sort_order") or 0),
                 "last_broadcast_at": m.get("last_broadcast_at"),
                 "notified_count": int(m.get("notified_count") or 0),
                 "done_count": done_count,
@@ -875,24 +1143,170 @@ def create_milestone(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str
 
     milestone_id = data.get("milestone_id") or new_id("M-")
     goal_criteria = (data.get("goal_criteria") or "").strip()
-    due_at = data.get("due_at")
+    start_at = _parse_optional_int(data.get("start_at"), "start_at")
+    due_at = _parse_optional_int(data.get("due_at"), "due_at")
+    _validate_date_range(start_at, due_at)
+    sort_order = _parse_sort_order(data.get("sort_order"), default=0)
     ts = now_ms()
 
     with transaction(conn):
         conn.execute(
             """
             INSERT INTO milestones (
-                milestone_id, project_id, title, goal_criteria, due_at,
-                status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                milestone_id, project_id, title, goal_criteria, start_at, due_at,
+                status, sort_order, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (milestone_id, project_id, title, goal_criteria, due_at, status, ts, ts),
+            (
+                milestone_id,
+                project_id,
+                title,
+                goal_criteria,
+                start_at,
+                due_at,
+                status,
+                sort_order,
+                ts,
+                ts,
+            ),
         )
 
     for m in list_milestones(conn, project_id=project_id):
         if m["milestone_id"] == milestone_id:
             return m
     raise RuntimeError("Failed to retrieve created milestone.")
+
+
+def update_milestone(
+    conn: sqlite3.Connection, milestone_id: str, data: dict[str, Any]
+) -> dict[str, Any]:
+    existing = conn.execute(
+        "SELECT * FROM milestones WHERE milestone_id = ?", (milestone_id,)
+    ).fetchone()
+    if existing is None:
+        raise LookupError(f"Milestone not found: {milestone_id}")
+
+    updates: dict[str, Any] = {}
+
+    if "title" in data:
+        title = (data.get("title") or "").strip()
+        if not title:
+            raise ValueError("Milestone title cannot be empty.")
+        updates["title"] = title
+
+    if "goal_criteria" in data:
+        updates["goal_criteria"] = (data.get("goal_criteria") or "").strip()
+
+    if "status" in data:
+        status = data.get("status")
+        if status not in VALID_MILESTONE_STATUSES:
+            raise ValueError(f"Invalid milestone status: {status}")
+        updates["status"] = status
+
+    eff_start = existing["start_at"]
+    eff_due = existing["due_at"]
+    if "start_at" in data:
+        eff_start = _parse_optional_int(data.get("start_at"), "start_at")
+        updates["start_at"] = eff_start
+    if "due_at" in data:
+        eff_due = _parse_optional_int(data.get("due_at"), "due_at")
+        updates["due_at"] = eff_due
+    _validate_date_range(eff_start, eff_due)
+
+    if "sort_order" in data:
+        raw_sort = data.get("sort_order")
+        if raw_sort is None or raw_sort == "":
+            raise ValueError("sort_order must be an integer.")
+        updates["sort_order"] = _parse_sort_order(raw_sort)
+
+    if updates:
+        ts = now_ms()
+        set_clauses = [f"{col} = ?" for col in updates]
+        set_clauses.append("updated_at = ?")
+        params = list(updates.values()) + [ts, milestone_id]
+        with transaction(conn):
+            conn.execute(
+                f"UPDATE milestones SET {', '.join(set_clauses)} WHERE milestone_id = ?",
+                params,
+            )
+
+    for m in list_milestones(conn, project_id=existing["project_id"]):
+        if m["milestone_id"] == milestone_id:
+            return m
+    raise RuntimeError("Failed to retrieve updated milestone.")
+
+
+def _build_task_tree(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    nodes: dict[str, dict[str, Any]] = {}
+    ordered_ids: list[str] = []
+    for t in tasks:
+        node = dict(t)
+        node["children"] = []
+        tid = node["task_id"]
+        nodes[tid] = node
+        ordered_ids.append(tid)
+
+    roots: list[dict[str, Any]] = []
+    for tid in ordered_ids:
+        node = nodes[tid]
+        pid = node.get("parent_task_id")
+        if pid and pid in nodes and pid != tid:
+            nodes[pid]["children"].append(node)
+        else:
+            roots.append(node)
+    return roots
+
+
+def get_wbs(
+    conn: sqlite3.Connection, project_id: str | None = None
+) -> dict[str, Any]:
+    milestones = list_milestones(conn, project_id=project_id)
+    tasks = list_tasks(conn, project_id=project_id)
+
+    ms_ids = {m["milestone_id"] for m in milestones}
+    tasks_by_ms: dict[str, list[dict[str, Any]]] = {mid: [] for mid in ms_ids}
+    unscheduled_flat: list[dict[str, Any]] = []
+
+    edges: list[dict[str, str]] = []
+    timestamps: list[int] = []
+
+    for m in milestones:
+        if m.get("start_at") is not None:
+            timestamps.append(int(m["start_at"]))
+        if m.get("due_at") is not None:
+            timestamps.append(int(m["due_at"]))
+
+    for t in tasks:
+        if t.get("start_at") is not None:
+            timestamps.append(int(t["start_at"]))
+        if t.get("due_at") is not None:
+            timestamps.append(int(t["due_at"]))
+        for dep in t.get("depends_on") or []:
+            edges.append({"from_task_id": dep, "to_task_id": t["task_id"]})
+        mid = t.get("milestone_id")
+        if mid and mid in tasks_by_ms:
+            tasks_by_ms[mid].append(t)
+        else:
+            unscheduled_flat.append(t)
+
+    wbs_milestones: list[dict[str, Any]] = []
+    for m in milestones:
+        m_entry = dict(m)
+        m_entry["tasks"] = _build_task_tree(tasks_by_ms.get(m["milestone_id"], []))
+        wbs_milestones.append(m_entry)
+
+    wbs_range = {
+        "min_start_at": min(timestamps) if timestamps else None,
+        "max_due_at": max(timestamps) if timestamps else None,
+    }
+
+    return {
+        "project_id": project_id or _default_project_id(conn),
+        "milestones": wbs_milestones,
+        "unscheduled_tasks": _build_task_tree(unscheduled_flat),
+        "edges": edges,
+        "range": wbs_range,
+    }
 
 
 def record_milestone_broadcast(
@@ -1768,7 +2182,9 @@ def get_overview(
                 "project_id": m["project_id"],
                 "title": m["title"],
                 "status": m["status"],
+                "start_at": m.get("start_at"),
                 "due_at": m["due_at"],
+                "sort_order": int(m.get("sort_order") or 0),
                 "pct": m["pct"],
                 "done_count": m["done_count"],
                 "total_count": m["total_count"],
