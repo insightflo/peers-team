@@ -1,0 +1,1672 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>peers-team — 에이전트 팀 관제 대시보드</title>
+<style>
+  :root{
+    --paper:oklch(97.6% .006 85);
+    --panel:oklch(94.8% .008 85);
+    --panel-2:oklch(92.0% .010 82);
+    --card:oklch(99.2% .003 85);
+    --ink:oklch(24% .012 60);
+    --ink-2:oklch(46% .012 60);
+    --ink-3:oklch(60% .012 60);
+    --rule:oklch(87% .012 80);
+    --rule-2:oklch(79% .012 80);
+    --human:oklch(58% .16 45);
+    --human-bg:oklch(95% .04 60);
+    --auto:oklch(48% .09 205);
+    --auto-bg:oklch(94% .03 210);
+    --agent:oklch(52% .10 290);
+    --agent-bg:oklch(94% .03 290);
+    --danger:oklch(54% .17 25);
+    --danger-bg:oklch(94% .03 25);
+    --warn:oklch(62% .14 75);
+    --warn-bg:oklch(95% .05 80);
+    --ok:oklch(50% .12 150);
+    --ok-bg:oklch(94% .04 150);
+    --sans:"Pretendard Variable","Pretendard","Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;
+    --mono:"JetBrains Mono","D2Coding","SF Mono",Menlo,Consolas,monospace;
+    --radius:6px;
+  }
+  *{box-sizing:border-box}
+  html{background:var(--paper);color:var(--ink)}
+  body{margin:0;font:14px/1.55 var(--sans);-webkit-font-smoothing:antialiased;min-height:100vh;display:flex;flex-direction:column}
+  a{color:inherit;text-decoration:none}
+  button,input,select,textarea{font:inherit;color:inherit}
+  code,.mono{font-family:var(--mono);font-size:.88em}
+
+  /* 상단 헤더 */
+  .topbar{position:sticky;top:0;z-index:30;background:var(--paper);border-bottom:1px solid var(--rule-2);padding:10px 20px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+  .brand-wrap{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  .brand{display:flex;align-items:baseline;gap:8px}
+  .brand h1{margin:0;font-size:17px;font-weight:800;letter-spacing:-.02em}
+  .brand span{font:600 11px var(--mono);color:var(--ink-3);text-transform:uppercase;letter-spacing:.06em}
+  .filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .select-wrap{display:inline-flex;align-items:center;gap:6px;background:var(--card);border:1px solid var(--rule-2);border-radius:var(--radius);padding:4px 8px;font-size:12.5px}
+  .select-wrap label{color:var(--ink-3);font-size:11.5px;font-weight:600}
+  .select-wrap select{border:0;background:transparent;outline:none;font-weight:600;cursor:pointer;padding-right:4px}
+  .top-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+  .btn{display:inline-flex;align-items:center;gap:5px;padding:6px 11px;border-radius:var(--radius);border:1px solid var(--rule-2);background:var(--card);font-size:12.5px;font-weight:600;cursor:pointer;transition:background .12s,border-color .12s;white-space:nowrap}
+  .btn:hover{background:var(--panel)}
+  .btn.primary{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+  .btn.primary:hover{opacity:.9}
+  .btn.human{background:var(--human);color:#fff;border-color:var(--human)}
+  .btn.human:hover{opacity:.9}
+  .btn.ok{background:var(--ok);color:#fff;border-color:var(--ok)}
+  .btn.danger{background:var(--danger);color:#fff;border-color:var(--danger)}
+  .btn.sm{padding:4px 8px;font-size:11.5px}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+
+  .sse-badge{display:inline-flex;align-items:center;gap:6px;font:600 11.5px var(--mono);color:var(--ink-2);padding:4px 9px;border-radius:999px;border:1px solid var(--rule);background:var(--panel)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--ink-3);flex-shrink:0}
+  .dot.ok{background:var(--ok)}
+  .dot.warn{background:var(--warn)}
+  .dot.danger{background:var(--danger)}
+
+  /* KPI 스트립 */
+  .kpi-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:12px 20px;background:var(--panel);border-bottom:1px solid var(--rule)}
+  @media (max-width:860px){.kpi-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  .kpi-card{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:3px;padding:10px 14px;background:var(--card);border:1px solid var(--rule);border-radius:var(--radius);transition:border-color .12s,transform .12s}
+  .kpi-card:hover{border-color:var(--ink-2);transform:translateY(-1px)}
+  .kpi-card.active{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+  .kpi-card .k-label{font-size:11.5px;font-weight:700;color:var(--ink-3);display:flex;align-items:center;justify-content:space-between;gap:6px}
+  .kpi-card .k-val{font:800 22px/1.2 var(--mono);color:var(--ink)}
+  .kpi-card .k-sub{font-size:12px;color:var(--ink-2)}
+  .kpi-card.alert .k-val{color:var(--human)}
+  .kpi-card.danger .k-val{color:var(--danger)}
+
+  /* 5개 탭 네비게이션 */
+  .tabs{display:flex;align-items:center;gap:2px;padding:0 20px;background:var(--paper);border-bottom:1px solid var(--rule-2);overflow-x:auto}
+  .tab{all:unset;cursor:pointer;display:inline-flex;align-items:center;gap:7px;padding:11px 14px;font-size:13.5px;font-weight:600;color:var(--ink-2);border-bottom:2px solid transparent;white-space:nowrap}
+  .tab:hover{color:var(--ink);background:var(--panel)}
+  .tab[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--ink);font-weight:750}
+  .tab .t-num{font:700 11px var(--mono);color:var(--ink-3)}
+  .tab .t-badge{font:700 11px var(--mono);padding:1px 6px;border-radius:999px;background:var(--human);color:#fff}
+  .tab .t-badge.zero{background:var(--panel-2);color:var(--ink-3)}
+
+  /* 메인 컨텐츠 */
+  .main{flex:1;padding:18px 20px 60px;max-width:1440px;width:100%;margin:0 auto}
+  .toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+  .toolbar-left,.toolbar-right{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+  .chips{display:flex;flex-wrap:wrap;gap:6px}
+  .chip{all:unset;cursor:pointer;font-size:12px;font-weight:600;padding:4px 10px;border:1px solid var(--rule-2);border-radius:999px;color:var(--ink-2);background:var(--card)}
+  .chip:hover{background:var(--panel)}
+  .chip[aria-pressed="true"]{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+
+  /* 카드 & 패널 */
+  .card{background:var(--card);border:1px solid var(--rule);border-radius:var(--radius);padding:14px 16px}
+  .stack{display:flex;flex-direction:column;gap:12px}
+  .grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px}
+
+  /* 배지 & 상태 필 */
+  .pill{display:inline-flex;align-items:center;gap:4px;font:600 11px var(--mono);padding:2px 7px;border-radius:4px;white-space:nowrap;border:1px solid transparent}
+  .pill.queued,.pill.planned,.pill.provisioned{background:var(--panel-2);color:var(--ink-2)}
+  .pill.requeued{background:var(--warn-bg);color:oklch(45% .12 70);border-color:oklch(82% .08 75)}
+  .pill.dispatched,.pill.accepted,.pill.ready{background:var(--auto-bg);color:var(--auto);border-color:oklch(82% .05 210)}
+  .pill.running,.pill.active{background:var(--auto);color:#fff}
+  .pill.verifying{background:var(--agent-bg);color:var(--agent);border-color:oklch(80% .06 290)}
+  .pill.verified{background:var(--ok-bg);color:var(--ok);border-color:oklch(80% .06 150)}
+  .pill.done,.pill.merged,.pill.resolved{background:var(--ok);color:#fff}
+  .pill.blocked,.pill.critical,.pill.at_risk,.pill.drift_warn{background:var(--danger-bg);color:var(--danger);border-color:oklch(82% .08 25)}
+  .pill.blocked-solid{background:var(--danger);color:#fff}
+  .pill.cancelled,.pill.deferred{border:1px dashed var(--rule-2);color:var(--ink-2);background:var(--panel)}
+  .pill.human_closed,.pill.needs_human{background:var(--human-bg);color:var(--human);border-color:oklch(82% .08 50)}
+  .pill.warn{background:var(--warn-bg);color:oklch(45% .12 70);border-color:oklch(82% .08 75)}
+  .pill.info,.pill.open{background:var(--panel);color:var(--ink-2);border-color:var(--rule-2)}
+  .pill.p0{background:var(--danger);color:#fff}
+  .pill.p1{background:var(--human-bg);color:var(--human);border-color:oklch(82% .08 50)}
+  .pill.p2{background:var(--panel-2);color:var(--ink-2)}
+
+  .tag{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--panel);color:var(--ink-2);border:1px solid var(--rule)}
+  .tag.ok{background:var(--ok-bg);color:var(--ok);border-color:oklch(82% .05 150)}
+  .tag.danger{background:var(--danger-bg);color:var(--danger);border-color:oklch(82% .08 25)}
+
+  /* 프로그레스 바 */
+  .prog-wrap{display:flex;align-items:center;gap:10px;margin:8px 0}
+  .prog-bar{flex:1;height:8px;background:var(--panel-2);border-radius:999px;overflow:hidden}
+  .prog-fill{height:100%;background:var(--ok);border-radius:999px;transition:width .25s}
+  .prog-fill.risk{background:var(--danger)}
+  .prog-text{font:700 12px var(--mono);color:var(--ink);white-space:nowrap}
+
+  /* 뷰 1: 마일스톤 */
+  .ms-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+  .ms-title{font-size:16px;font-weight:750;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .ms-criteria{font-size:13px;color:var(--ink-2);margin:4px 0 8px}
+  .ms-areas{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .bottleneck-box{margin-top:10px;padding:9px 12px;border-radius:var(--radius);background:var(--danger-bg);border:1px solid oklch(85% .06 25);font-size:12.5px}
+  .bottleneck-item{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:3px 0}
+  .link-btn{all:unset;cursor:pointer;color:var(--auto);font-weight:600}
+  .link-btn:hover{text-decoration:underline}
+
+  /* 뷰 2: 칸반 보드 & 표 */
+  .kanban{display:grid;grid-template-columns:repeat(6,minmax(220px,1fr));gap:10px;overflow-x:auto;padding-bottom:8px;align-items:start}
+  .kanban.with-closed{grid-template-columns:repeat(7,minmax(220px,1fr))}
+  .k-col{background:var(--panel);border:1px solid var(--rule);border-radius:var(--radius);padding:8px;min-height:240px}
+  .k-col-h{display:flex;align-items:center;justify-content:space-between;padding:4px 4px 8px;font-size:12px;font-weight:750;color:var(--ink-2);border-bottom:1px solid var(--rule);margin-bottom:8px}
+  .k-col-h .cnt{font:700 11px var(--mono);background:var(--card);border:1px solid var(--rule);padding:1px 6px;border-radius:999px}
+  .k-list{display:flex;flex-direction:column;gap:8px}
+  .t-card{background:var(--card);border:1px solid var(--rule);border-radius:var(--radius);padding:9px 10px;cursor:pointer;transition:border-color .12s,box-shadow .12s}
+  .t-card:hover{border-color:var(--ink-2);box-shadow:0 2px 6px oklch(20% .01 60 / .06)}
+  .t-card.is-blocked{border-left:3px solid var(--danger)}
+  .t-card-top{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px}
+  .t-card-title{font-size:13px;font-weight:650;line-height:1.35;margin-bottom:6px;word-break:break-word}
+  .t-card-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;font-size:11.5px;color:var(--ink-2)}
+
+  /* 표 */
+  .table-wrap{overflow-x:auto;background:var(--card);border:1px solid var(--rule);border-radius:var(--radius)}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+  th{font-size:11.5px;font-weight:700;color:var(--ink-3);background:var(--panel);white-space:nowrap}
+  tbody tr.clickable{cursor:pointer}
+  tbody tr.clickable:hover{background:var(--panel)}
+  .sub-row{background:var(--panel)}
+  .sub-tree{padding:6px 12px 6px 28px;display:flex;flex-direction:column;gap:5px}
+  .sub-branch-item{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px}
+
+  /* 뷰 3: 머지 체인 */
+  .merge-chain{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:10px 14px;background:var(--card);border:1px solid var(--rule);border-radius:var(--radius);margin-bottom:12px;font-size:12.5px}
+  .merge-node{padding:3px 9px;border-radius:4px;background:var(--panel);border:1px solid var(--rule-2);font:600 12px var(--mono)}
+
+  /* 뷰 4: 대기함 & 스레드 */
+  .inbox-item{display:grid;grid-template-columns:1fr auto;gap:8px 14px;align-items:center;padding:11px 14px;background:var(--card);border:1px solid var(--rule);border-radius:var(--radius)}
+  .inbox-item.sev-critical{border-left:3px solid var(--danger)}
+  .inbox-item.sev-warn{border-left:3px solid var(--warn)}
+  .inbox-item.sev-info{border-left:3px solid var(--auto)}
+  .inbox-actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+  @media (max-width:700px){.inbox-item{grid-template-columns:1fr}.inbox-actions{justify-content:flex-start}}
+
+  .thread-card{background:var(--card);border:1px solid var(--rule);border-radius:var(--radius);padding:12px 14px;cursor:pointer;transition:border-color .12s}
+  .thread-card:hover{border-color:var(--ink-2)}
+  .thread-res{margin-top:8px;padding:7px 10px;border-radius:4px;background:var(--ok-bg);border:1px solid oklch(84% .05 150);font-size:12px;color:var(--ink)}
+
+  /* 뷰 5: 장치 & 팀원 */
+  .device-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--rule);margin-bottom:10px}
+  .cap-gauge{display:inline-flex;align-items:center;gap:6px;min-width:110px}
+  .cap-bar{width:64px;height:6px;background:var(--panel-2);border-radius:999px;overflow:hidden}
+  .cap-fill{height:100%;background:var(--auto)}
+  .cap-fill.full{background:var(--danger)}
+
+  /* 우측 슬라이드 드로어 */
+  .drawer-backdrop{position:fixed;inset:0;background:oklch(20% .01 60 / .28);z-index:50;display:none;justify-content:flex-end}
+  .drawer-backdrop.open{display:flex}
+  .drawer{width:min(560px,100vw);height:100vh;background:var(--paper);border-left:1px solid var(--rule-2);display:flex;flex-direction:column;box-shadow:-8px 0 28px oklch(20% .01 60 / .14)}
+  .drawer-h{padding:14px 18px;border-bottom:1px solid var(--rule-2);background:var(--card);display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+  .drawer-body{flex:1;overflow-y:auto;padding:16px 18px;display:flex;flex-direction:column;gap:16px}
+  .kv-grid{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;font-size:12.5px;background:var(--card);border:1px solid var(--rule);border-radius:var(--radius);padding:10px 12px}
+  .kv-grid .k{color:var(--ink-3);font:600 11.5px var(--mono)}
+  .kv-grid .v{word-break:break-word}
+  .sec-label{font-size:12px;font-weight:750;color:var(--ink-2);margin-bottom:6px;text-transform:uppercase;letter-spacing:.03em}
+  .trans-grid{display:flex;flex-wrap:wrap;gap:6px}
+  .audit-log{font:12px/1.65 var(--mono);background:var(--ink);color:oklch(90% .01 85);padding:12px;border-radius:var(--radius);overflow-x:auto;max-height:320px;overflow-y:auto}
+  .audit-line{padding:2px 0;border-bottom:1px dashed oklch(35% .01 60)}
+  .audit-line:last-child{border-bottom:0}
+  .audit-line .a-seq{color:oklch(65% .02 85)}
+  .audit-line .a-at{color:oklch(72% .08 80)}
+  .audit-line .a-ev{color:oklch(82% .11 210);font-weight:700}
+  .audit-line .a-act{color:oklch(82% .12 55)}
+
+  .comment-item{background:var(--card);border:1px solid var(--rule);border-radius:var(--radius);padding:9px 11px;font-size:12.5px}
+  .comment-h{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--ink-3);margin-bottom:4px}
+  .comment-h strong{color:var(--ink);font-family:var(--mono)}
+  .mention{background:var(--auto-bg);color:var(--auto);padding:0 4px;border-radius:3px;font-family:var(--mono);font-size:.92em}
+
+  /* 모달 */
+  .modal-backdrop{position:fixed;inset:0;background:oklch(20% .01 60 / .35);z-index:60;display:none;align-items:center;justify-content:center;padding:16px}
+  .modal-backdrop.open{display:flex}
+  .modal{width:min(480px,100%);background:var(--paper);border:1px solid var(--rule-2);border-radius:8px;box-shadow:0 12px 36px oklch(20% .01 60 / .2);overflow:hidden}
+  .modal-h{padding:12px 16px;background:var(--card);border-bottom:1px solid var(--rule);display:flex;align-items:center;justify-content:space-between}
+  .modal-h h3{margin:0;font-size:15px;font-weight:750}
+  .modal-body{padding:14px 16px;display:flex;flex-direction:column;gap:10px;max-height:75vh;overflow-y:auto}
+  .modal-f{padding:10px 16px;background:var(--panel);border-top:1px solid var(--rule);display:flex;justify-content:flex-end;gap:8px}
+  .field{display:flex;flex-direction:column;gap:4px}
+  .field label{font-size:12px;font-weight:650;color:var(--ink-2)}
+  .field input,.field select,.field textarea{border:1px solid var(--rule-2);background:var(--card);border-radius:var(--radius);padding:7px 9px;font-size:13px;outline:none}
+  .field input:focus,.field select:focus,.field textarea:focus{border-color:var(--ink)}
+
+  /* 토스트 */
+  .toast-wrap{position:fixed;bottom:18px;right:18px;z-index:80;display:flex;flex-direction:column;gap:8px;max-width:360px}
+  .toast{padding:10px 14px;border-radius:var(--radius);background:var(--ink);color:var(--paper);font-size:12.5px;box-shadow:0 6px 18px oklch(20% .01 60 / .22);display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .toast.error{background:var(--danger);color:#fff}
+  .toast.ok{background:var(--ok);color:#fff}
+  .toast button{all:unset;cursor:pointer;font-weight:700;opacity:.8}
+
+  .empty{padding:32px 16px;text-align:center;color:var(--ink-3);background:var(--card);border:1px dashed var(--rule-2);border-radius:var(--radius);font-size:13px}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand-wrap">
+    <div class="brand">
+      <h1>peers-team</h1>
+      <span>Control Deck</span>
+    </div>
+    <div class="filters">
+      <div class="select-wrap">
+        <label for="filterProject">프로젝트</label>
+        <select id="filterProject"><option value="">전체</option></select>
+      </div>
+      <div class="select-wrap">
+        <label for="filterMilestone">마일스톤</label>
+        <select id="filterMilestone"><option value="">전체</option></select>
+      </div>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span class="sse-badge" id="sseStatus"><span class="dot warn"></span><span>연결 중...</span></span>
+    <a class="btn" href="/dashboard.html" target="_blank" rel="noopener">피어 지도 ↗</a>
+    <button class="btn" id="btnResetSeed" type="button">샘플 초기화</button>
+  </div>
+</header>
+
+<section class="kpi-strip" aria-label="핵심 지표">
+  <button class="kpi-card" id="kpiProgress" type="button">
+    <span class="k-label"><span>진척률</span><span>① 목표·일정 →</span></span>
+    <span class="k-val" id="kpiPctVal">0%</span>
+    <span class="k-sub" id="kpiPctSub">0 / 0 완료</span>
+  </button>
+  <button class="kpi-card" id="kpiRisk" type="button">
+    <span class="k-label"><span>⚠ 지연위험</span><span>위험 필터 →</span></span>
+    <span class="k-val" id="kpiRiskVal">0</span>
+    <span class="k-sub">at_risk 마일스톤</span>
+  </button>
+  <button class="kpi-card" id="kpiInbox" type="button">
+    <span class="k-label"><span>🔴 대표 결정대기</span><span>④ 대기함 →</span></span>
+    <span class="k-val" id="kpiInboxVal">0</span>
+    <span class="k-sub">승인·협의·막힘·머지</span>
+  </button>
+  <button class="kpi-card" id="kpiDrift" type="button">
+    <span class="k-label"><span>🌿 브랜치 드리프트</span><span>③ 영역·브랜치 →</span></span>
+    <span class="k-val" id="kpiDriftVal">0</span>
+    <span class="k-sub">drift_warn / 영역 위반</span>
+  </button>
+</section>
+
+<nav class="tabs" role="tablist" aria-label="대시보드 뷰">
+  <button class="tab" role="tab" data-tab="roadmap" aria-selected="true"><span class="t-num">①</span>목표·일정</button>
+  <button class="tab" role="tab" data-tab="tasks" aria-selected="false"><span class="t-num">②</span>할일 보드</button>
+  <button class="tab" role="tab" data-tab="areas" aria-selected="false"><span class="t-num">③</span>영역·브랜치</button>
+  <button class="tab" role="tab" data-tab="inbox" aria-selected="false"><span class="t-num">④</span>결정·논의 <span class="t-badge zero" id="tabInboxBadge">0</span></button>
+  <button class="tab" role="tab" data-tab="devices" aria-selected="false"><span class="t-num">⑤</span>팀원·장치</button>
+</nav>
+
+<main class="main" id="viewRoot">
+  <div class="empty">데이터를 불러오는 중입니다...</div>
+</main>
+
+<!-- 우측 상세 드로어 -->
+<div class="drawer-backdrop" id="drawerBackdrop" aria-hidden="true">
+  <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <div class="drawer-h">
+      <div>
+        <div id="drawerSub" class="mono" style="font-size:11.5px;color:var(--ink-3);margin-bottom:2px"></div>
+        <h2 id="drawerTitle" style="margin:0;font-size:16px;font-weight:750">상세 정보</h2>
+      </div>
+      <button class="btn sm" id="btnCloseDrawer" type="button" aria-label="닫기">✕</button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+</div>
+
+<!-- 공통 모달 -->
+<div class="modal-backdrop" id="modalBackdrop" aria-hidden="true">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-h">
+      <h3 id="modalTitle">모달</h3>
+      <button class="btn sm" id="btnCloseModal" type="button" aria-label="닫기">✕</button>
+    </div>
+    <form id="modalForm">
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-f">
+        <button class="btn" id="btnCancelModal" type="button">취소</button>
+        <button class="btn primary" id="btnSubmitModal" type="submit">저장</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const state = {
+    tab: 'roadmap',
+    projectId: '',
+    milestoneId: '',
+    overview: null,
+    projects: [],
+    milestonesList: [],
+    milestonesFilter: 'all', // all | active | at_risk | planned | done
+    tasks: [],
+    tasksMode: 'kanban', // kanban | table
+    tasksShowClosed: false,
+    tasksAreaFilter: '',
+    areas: [],
+    areasFilterDrift: false,
+    expandedAreas: {},
+    inbox: [],
+    threads: [],
+    threadsFilterArea: '',
+    threadsFilterKind: '',
+    threadsFilterStatus: '',
+    threadsAdrOnly: false,
+    devices: [],
+    drawer: null, // { type: 'task'|'thread', id: string }
+    modalSubmit: null
+  };
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  function esc(v) {
+    if (v === null || v === undefined) return '';
+    return String(v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function parseList(val) {
+    if (Array.isArray(val)) return val;
+    if (typeof val === 'string') {
+      const s = val.trim();
+      if (!s) return [];
+      if (s.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(s);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch (_) {}
+      }
+      return s.split(',').map(x => x.trim()).filter(Boolean);
+    }
+    return [];
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${m}/${day} ${hh}:${mm}`;
+  }
+
+  function fmtDday(dueAt) {
+    if (!dueAt) return '';
+    const due = new Date(dueAt);
+    if (Number.isNaN(due.getTime())) return String(dueAt);
+    const now = new Date();
+    const diffDays = Math.ceil((due.setHours(0,0,0,0) - now.setHours(0,0,0,0)) / 86400000);
+    const m = String(due.getMonth() + 1).padStart(2, '0');
+    const d = String(due.getDate()).padStart(2, '0');
+    if (diffDays === 0) return `D-Day (${m}/${d})`;
+    if (diffDays > 0) return `D-${diffDays} (${m}/${d})`;
+    return `D+${Math.abs(diffDays)} 지연 (${m}/${d})`;
+  }
+
+  function toast(msg, kind = 'info') {
+    const wrap = $('#toastWrap');
+    const el = document.createElement('div');
+    el.className = `toast ${kind}`;
+    el.innerHTML = `<span>${esc(msg)}</span><button type="button" aria-label="닫기">✕</button>`;
+    el.querySelector('button').addEventListener('click', () => el.remove());
+    wrap.appendChild(el);
+    setTimeout(() => { if (el.parentNode) el.remove(); }, 4500);
+  }
+
+  async function api(url, opts = {}) {
+    const init = { ...opts };
+    if (init.body && typeof init.body !== 'string') {
+      init.headers = { 'Content-Type': 'application/json', ...(init.headers || {}) };
+      init.body = JSON.stringify(init.body);
+    }
+    const res = await fetch(url, init);
+    let data = null;
+    const ct = res.headers.get('content-type') || '';
+    if (ct.includes('application/json')) {
+      data = await res.json().catch(() => null);
+    } else {
+      const txt = await res.text().catch(() => '');
+      try { data = txt ? JSON.parse(txt) : null; } catch (_) { data = { message: txt }; }
+    }
+    if (!res.ok) {
+      const errMsg = (data && (data.error || data.detail || data.message)) || `HTTP ${res.status}`;
+      throw new Error(errMsg);
+    }
+    return data ?? {};
+  }
+
+  function qs(params) {
+    const sp = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') sp.set(k, v);
+    });
+    const str = sp.toString();
+    return str ? `?${str}` : '';
+  }
+
+  function defaultProjectId() {
+    if (state.projectId) return state.projectId;
+    return state.projects[0]?.project_id || '';
+  }
+
+  // 데이터 로드
+  async function loadOverview() {
+    const data = await api(`/api/team/overview${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`);
+    state.overview = data;
+    state.projects = data.projects ?? [];
+    const ms = data.milestones ?? [];
+    renderTopFilters(state.projects, ms);
+    renderKpi(data.kpi ?? {});
+  }
+
+  function renderTopFilters(projects, milestones) {
+    const pSel = $('#filterProject');
+    const prevP = state.projectId;
+    pSel.innerHTML = `<option value="">전체</option>` + projects.map(p =>
+      `<option value="${esc(p.project_id)}">${esc(p.name || p.title || p.project_id)}</option>`
+    ).join('');
+    pSel.value = prevP;
+
+    const mSel = $('#filterMilestone');
+    const prevM = state.milestoneId;
+    const filteredMs = state.projectId ? milestones.filter(m => m.project_id === state.projectId) : milestones;
+    mSel.innerHTML = `<option value="">전체</option>` + filteredMs.map(m =>
+      `<option value="${esc(m.milestone_id)}">${esc(m.title || m.milestone_id)}</option>`
+    ).join('');
+    mSel.value = filteredMs.some(m => m.milestone_id === prevM) ? prevM : '';
+    if (mSel.value !== prevM) state.milestoneId = mSel.value;
+  }
+
+  function renderKpi(kpi) {
+    const done = kpi.done ?? 0;
+    const total = kpi.total ?? 0;
+    const pct = kpi.pct ?? (total ? Math.round((done / total) * 100) : 0);
+    const atRisk = kpi.at_risk ?? 0;
+    const inboxCount = kpi.inbox_count ?? 0;
+    const driftCount = kpi.drift_count ?? 0;
+
+    $('#kpiPctVal').textContent = `${pct}%`;
+    $('#kpiPctSub').textContent = `${done} / ${total} 완료`;
+    $('#kpiRiskVal').textContent = String(atRisk);
+    $('#kpiInboxVal').textContent = String(inboxCount);
+    $('#kpiDriftVal').textContent = String(driftCount);
+
+    $('#kpiRisk').classList.toggle('danger', atRisk > 0);
+    $('#kpiInbox').classList.toggle('alert', inboxCount > 0);
+    $('#kpiDrift').classList.toggle('danger', driftCount > 0);
+
+    const badge = $('#tabInboxBadge');
+    badge.textContent = String(inboxCount);
+    badge.classList.toggle('zero', inboxCount === 0);
+  }
+
+  async function loadCurrentTab() {
+    try {
+      await loadOverview();
+      if (state.tab === 'roadmap') {
+        const d = await api(`/api/milestones${qs({ project_id: state.projectId })}`);
+        state.milestonesList = d.milestones ?? [];
+      } else if (state.tab === 'tasks') {
+        const [td, ad] = await Promise.all([
+          api(`/api/tasks${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
+          api(`/api/areas${qs({ project_id: state.projectId })}`)
+        ]);
+        state.tasks = td.tasks ?? [];
+        state.areas = ad.areas ?? [];
+      } else if (state.tab === 'areas') {
+        const d = await api(`/api/areas${qs({ project_id: state.projectId })}`);
+        state.areas = d.areas ?? [];
+      } else if (state.tab === 'inbox') {
+        const [id, td, ad] = await Promise.all([
+          api(`/api/inbox${qs({ project_id: state.projectId })}`),
+          api(`/api/threads${qs({
+            project_id: state.projectId,
+            area_id: state.threadsFilterArea,
+            kind: state.threadsFilterKind,
+            status: state.threadsAdrOnly ? 'resolved' : state.threadsFilterStatus
+          })}`),
+          api(`/api/areas${qs({ project_id: state.projectId })}`)
+        ]);
+        state.inbox = id.items ?? [];
+        state.threads = td.threads ?? [];
+        state.areas = ad.areas ?? [];
+      } else if (state.tab === 'devices') {
+        const d = await api('/api/devices');
+        state.devices = d.devices ?? [];
+      }
+      renderView();
+    } catch (err) {
+      toast(`데이터 로드 실패: ${err.message}`, 'error');
+    }
+  }
+
+  function switchTab(tabName) {
+    state.tab = tabName;
+    $$('.tab').forEach(btn => btn.setAttribute('aria-selected', btn.dataset.tab === tabName ? 'true' : 'false'));
+    loadCurrentTab();
+  }
+
+  // 뷰 렌더링
+  function renderView() {
+    const root = $('#viewRoot');
+    if (state.tab === 'roadmap') root.innerHTML = renderRoadmap();
+    else if (state.tab === 'tasks') root.innerHTML = renderTasks();
+    else if (state.tab === 'areas') root.innerHTML = renderAreas();
+    else if (state.tab === 'inbox') root.innerHTML = renderInbox();
+    else if (state.tab === 'devices') root.innerHTML = renderDevices();
+    bindViewEvents();
+  }
+
+  // ① 목표·일정
+  function renderRoadmap() {
+    const f = state.milestonesFilter;
+    let items = state.milestonesList ?? [];
+    if (state.milestoneId) items = items.filter(m => m.milestone_id === state.milestoneId);
+    if (f !== 'all') items = items.filter(m => m.status === f);
+
+    const chips = [
+      ['all', '전체'],
+      ['active', '진행중'],
+      ['at_risk', '지연위험'],
+      ['planned', '예정'],
+      ['done', '완료']
+    ].map(([k, label]) => `<button class="chip" data-ms-filter="${k}" aria-pressed="${f === k}">${label}</button>`).join('');
+
+    const cards = items.length ? items.map(m => {
+      const done = m.done_count ?? 0;
+      const total = m.total_count ?? 0;
+      const blocked = m.blocked_count ?? 0;
+      const running = m.running_count ?? 0;
+      const queued = m.queued_count ?? 0;
+      const pct = m.pct ?? (total ? Math.round((done / total) * 100) : 0);
+      const areaProg = (m.area_progress ?? []).map(a => {
+        const aName = a.area_name || a.name || a.area_id;
+        const aDone = a.done ?? a.done_count ?? 0;
+        const aTotal = a.total ?? a.total_count ?? 0;
+        const aBlocked = a.blocked ?? a.blocked_count ?? 0;
+        const cls = aBlocked > 0 ? 'tag danger' : (aTotal > 0 && aDone === aTotal ? 'tag ok' : 'tag');
+        const mark = aBlocked > 0 ? ' ⚠' : (aTotal > 0 && aDone === aTotal ? ' ✓' : '');
+        return `<span class="${cls}">${esc(aName)} [${aDone}/${aTotal}${mark}]</span>`;
+      }).join('');
+
+      const bns = m.bottlenecks ?? [];
+      const bnHtml = bns.length ? `
+        <div class="bottleneck-box">
+          <div style="font-weight:700;color:var(--danger);margin-bottom:4px">병목 과제 · 연쇄 대기</div>
+          ${bns.map(b => {
+            const deps = parseList(b.waiting_tasks ?? b.blocked_dependents ?? b.dependents);
+            return `<div class="bottleneck-item">
+              <span class="pill ${esc((b.priority || 'p1').toLowerCase())}">${esc(b.priority || 'P1')}</span>
+              <span class="pill ${esc(b.status || 'blocked')}">${esc(b.status || 'blocked')}</span>
+              <button class="link-btn" data-open-task="${esc(b.task_id)}" type="button">${esc(b.task_id)} ${esc(b.title)}</button>
+              ${deps.length ? `<span style="color:var(--ink-2)">→ 대기중: ${deps.map(x => `<code>${esc(x)}</code>`).join(', ')}</span>` : ''}
+            </div>`;
+          }).join('')}
+        </div>` : '';
+
+      return `
+        <article class="card">
+          <div class="ms-head">
+            <div class="ms-title">
+              <span>${esc(m.title)}</span>
+              <span class="pill ${esc(m.status || 'planned')}">${esc(m.status || 'planned')}</span>
+            </div>
+            <div class="mono" style="font-size:12px;color:var(--ink-2)">
+              ${esc(fmtDday(m.due_at))}
+            </div>
+          </div>
+          ${m.goal_criteria ? `<p class="ms-criteria">완료 기준: ${esc(m.goal_criteria)}</p>` : ''}
+          <div class="prog-wrap">
+            <div class="prog-bar"><div class="prog-fill ${m.status === 'at_risk' ? 'risk' : ''}" style="width:${Math.min(100, Math.max(0, pct))}%"></div></div>
+            <span class="prog-text">${pct}% (${done}/${total} done · ${running} running · ${blocked} blocked · ${queued} queued)</span>
+          </div>
+          ${areaProg ? `<div class="ms-areas">${areaProg}</div>` : ''}
+          ${bnHtml}
+        </article>`;
+    }).join('') : `<div class="empty">조건에 맞는 마일스톤이 없습니다.</div>`;
+
+    return `
+      <div class="toolbar">
+        <div class="toolbar-left"><div class="chips">${chips}</div></div>
+        <div class="toolbar-right">
+          <button class="btn primary" id="btnAddMilestone" type="button">+ 마일스톤 추가</button>
+        </div>
+      </div>
+      <div class="stack">${cards}</div>`;
+  }
+
+  // ② 할일 보드
+  function renderTasks() {
+    let tasks = state.tasks ?? [];
+    if (state.tasksAreaFilter) tasks = tasks.filter(t => t.area_id === state.tasksAreaFilter);
+
+    const closedStatuses = new Set(['done', 'cancelled', 'human_closed']);
+    const visibleTasks = state.tasksShowClosed ? tasks : tasks.filter(t => !closedStatuses.has(t.status));
+
+    const areaOpts = `<option value="">영역: 전체</option>` + (state.areas ?? []).map(a =>
+      `<option value="${esc(a.area_id)}" ${state.tasksAreaFilter === a.area_id ? 'selected' : ''}>${esc(a.name)}</option>`
+    ).join('');
+
+    const toolbar = `
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <div class="chips">
+            <button class="chip" data-task-mode="kanban" aria-pressed="${state.tasksMode === 'kanban'}">칸반 보드</button>
+            <button class="chip" data-task-mode="table" aria-pressed="${state.tasksMode === 'table'}">표 보기</button>
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px;cursor:pointer">
+            <input type="checkbox" id="chkShowClosed" ${state.tasksShowClosed ? 'checked' : ''}>
+            종료 상태 포함 (done / cancelled / human_closed)
+          </label>
+          <select id="selTaskAreaFilter" class="btn sm">${areaOpts}</select>
+        </div>
+        <div class="toolbar-right">
+          <button class="btn primary" id="btnAddTask" type="button">+ 과제 추가</button>
+        </div>
+      </div>`;
+
+    if (state.tasksMode === 'table') {
+      const rows = visibleTasks.length ? visibleTasks.map(t => `
+        <tr class="clickable" data-open-task="${esc(t.task_id)}">
+          <td class="mono">${esc(t.task_id)}</td>
+          <td><span class="pill ${esc((t.priority || 'p2').toLowerCase())}">${esc(t.priority || 'P2')}</span></td>
+          <td style="font-weight:600">${esc(t.title)}</td>
+          <td><span class="tag">${esc(t.area_name || t.area_id || '—')}</span></td>
+          <td><span class="pill ${esc(t.status)}">${esc(t.status)}</span></td>
+          <td>${esc(t.assignee_name || t.assignee_id || '미배정')}${t.assignee_host ? ` <span class="mono" style="color:var(--ink-3)">(${esc(t.assignee_host)})</span>` : ''}</td>
+          <td class="mono">${t.pr_number ? `#${esc(t.pr_number)}` : esc(t.branch || '—')}</td>
+          <td class="mono">${t.attempt ?? 0} / ${t.reworks ?? 0}</td>
+          <td class="mono" style="color:var(--ink-3)">${esc(fmtDate(t.updated_at))}</td>
+        </tr>`).join('') : `<tr><td colspan="9" style="text-align:center;color:var(--ink-3);padding:24px">표시할 과제가 없습니다.</td></tr>`;
+
+      return toolbar + `
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>ID</th><th>우선</th><th>제목</th><th>영역</th><th>상태</th><th>담당자(장치)</th><th>PR / 브랜치</th><th>시도/재작업</th><th>갱신</th></tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>`;
+    }
+
+    const cols = [
+      { key: 'queued', label: '대기', statuses: ['queued', 'requeued'] },
+      { key: 'dispatched', label: '전달됨', statuses: ['dispatched', 'accepted'] },
+      { key: 'running', label: '실행 중', statuses: ['running'] },
+      { key: 'verifying', label: '검증 중', statuses: ['verifying'] },
+      { key: 'verified', label: '머지 대기', statuses: ['verified'] },
+      { key: 'blocked', label: '막힘', statuses: ['blocked'] }
+    ];
+    if (state.tasksShowClosed) {
+      cols.push({ key: 'closed', label: '종료', statuses: ['done', 'cancelled', 'human_closed'] });
+    }
+
+    const boardHtml = cols.map(col => {
+      const colTasks = visibleTasks.filter(t => col.statuses.includes(t.status));
+      const cardsHtml = colTasks.length ? colTasks.map(t => {
+        const deps = parseList(t.depends_on);
+        return `
+          <div class="t-card ${t.status === 'blocked' ? 'is-blocked' : ''}" data-open-task="${esc(t.task_id)}">
+            <div class="t-card-top">
+              <div style="display:flex;gap:4px;align-items:center">
+                <span class="pill ${esc((t.priority || 'p2').toLowerCase())}">${esc(t.priority || 'P2')}</span>
+                <span class="mono" style="font-size:11px;color:var(--ink-3)">${esc(t.task_id)}</span>
+              </div>
+              <span class="pill ${esc(t.status)}">${esc(t.status)}</span>
+            </div>
+            <div class="t-card-title">${esc(t.title)}</div>
+            <div class="t-card-meta">
+              <span class="tag">${esc(t.area_name || t.area_id || '—')}</span>
+              <span>${esc(t.assignee_name || t.assignee_id || '미배정')}${t.assignee_host ? `(${esc(t.assignee_host)})` : ''}</span>
+              <span class="mono">${t.attempt ?? 0}/${t.reworks ?? 0}</span>
+              ${t.pr_number ? `<span class="mono">PR #${esc(t.pr_number)}</span>` : ''}
+              ${deps.length ? `<span class="pill warn">의존 ${deps.length}</span>` : ''}
+            </div>
+          </div>`;
+      }).join('') : `<div style="font-size:12px;color:var(--ink-3);text-align:center;padding:18px 6px">비어 있음</div>`;
+
+      return `
+        <div class="k-col">
+          <div class="k-col-h"><span>${esc(col.label)}</span><span class="cnt">${colTasks.length}</span></div>
+          <div class="k-list">${cardsHtml}</div>
+        </div>`;
+    }).join('');
+
+    return toolbar + `<div class="kanban ${state.tasksShowClosed ? 'with-closed' : ''}">${boardHtml}</div>`;
+  }
+
+  // ③ 영역·브랜치 현황판
+  function renderAreas() {
+    const allAreas = state.areas ?? [];
+    let areas = allAreas;
+    if (state.areasFilterDrift) {
+      areas = allAreas.filter(a => a.branch_state === 'drift_warn' || a.area_violation || (a.behind_by ?? 0) > 10);
+    }
+
+    // 머지 순서 체인 계산
+    const sortedForChain = [...allAreas].sort((a, b) => (a.merge_order ?? 999) - (b.merge_order ?? 999));
+    const chainNames = sortedForChain.length
+      ? (sortedForChain[0]?.merge_order_names?.length ? sortedForChain[0].merge_order_names : sortedForChain.map(a => a.name))
+      : [];
+
+    const proj = state.projects.find(p => p.project_id === defaultProjectId());
+    const repoLabel = proj?.repo || proj?.name || defaultProjectId() || '저장소';
+
+    const chainHtml = `
+      <div class="merge-chain">
+        <strong style="margin-right:4px">저장소: <code>${esc(repoLabel)}</code></strong>
+        <span style="color:var(--ink-3)">|</span>
+        <span style="color:var(--ink-2)">머지 순서 체인:</span>
+        ${chainNames.length ? chainNames.map((n, i) => `${i > 0 ? '<span style="color:var(--ink-3)">→</span>' : ''}<span class="merge-node">${esc(n)}</span>`).join('') : '<span style="color:var(--ink-3)">정의 없음</span>'}
+      </div>`;
+
+    const rows = areas.length ? areas.map(a => {
+      const globs = parseList(a.scope_globs);
+      const subs = a.sub_branches ?? [];
+      const isTwoTier = a.branch_mode === 'two_tier';
+      const expanded = !!state.expandedAreas[a.area_id];
+      const modeLabel = isTwoTier ? '2단계' : '직결';
+      const approved = !!a.approved_by;
+      const hasDrift = a.branch_state === 'drift_warn' || (a.behind_by ?? 0) > 10;
+
+      const mainRow = `
+        <tr>
+          <td style="font-weight:700">
+            ${isTwoTier ? `<button class="btn sm" data-toggle-area="${esc(a.area_id)}" type="button" style="margin-right:4px">${expanded ? '▾' : '▸'}</button>` : ''}
+            ${esc(a.name)}
+          </td>
+          <td class="mono">${esc(a.branch || `area/${a.name}`)} <span class="tag">${modeLabel}</span></td>
+          <td class="mono">${globs.map(g => `<code>${esc(g)}</code>`).join(' ') || '—'}</td>
+          <td><span class="pill ${esc(a.branch_state || 'provisioned')}">${esc(a.branch_state || 'provisioned')}</span></td>
+          <td class="mono">
+            +${a.ahead_by ?? 0} / -${a.behind_by ?? 0}
+            ${hasDrift ? ' <span title="드리프트 주의">⚠</span>' : ''}
+          </td>
+          <td>
+            <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center">
+              ${a.open_pr_number ? `<span class="mono">#${esc(a.open_pr_number)}</span>` : '<span style="color:var(--ink-3)">—</span>'}
+              ${a.ci_status ? `<span class="pill ${a.ci_status === 'pass' || a.ci_status === 'success' ? 'verified' : a.ci_status === 'fail' ? 'blocked' : 'info'}">${esc(a.ci_status)}</span>` : ''}
+              ${a.mergeable_state && a.mergeable_state !== 'clean' ? `<span class="pill warn">${esc(a.mergeable_state)}</span>` : ''}
+              ${a.area_violation ? `<span class="pill blocked-solid">영역위반</span>` : ''}
+            </div>
+          </td>
+          <td>
+            ${approved
+              ? `<span class="tag ok">${esc(a.approved_by)} ✓</span>`
+              : `<button class="btn human sm" data-approve-area="${esc(a.area_id)}" type="button">영역 승인</button>`}
+          </td>
+          <td>
+            <div style="display:flex;flex-wrap:wrap;gap:4px">
+              ${hasDrift ? `<button class="btn sm" data-rebase-area="${esc(a.area_id)}" data-area-name="${esc(a.name)}" type="button">리베이스 과제 생성</button>` : ''}
+              ${a.area_violation ? `<button class="btn sm" data-violation-area="${esc(a.area_id)}" data-area-name="${esc(a.name)}" type="button">위반 논의</button>` : ''}
+            </div>
+          </td>
+        </tr>`;
+
+      const subRow = (isTwoTier && expanded) ? `
+        <tr class="sub-row">
+          <td colspan="8">
+            <div class="sub-tree">
+              <div style="font-size:11.5px;font-weight:700;color:var(--ink-3)">하위 작업 브랜치 (${subs.length}건)</div>
+              ${subs.length ? subs.map(sb => `
+                <div class="sub-branch-item">
+                  <span class="mono">↳ ${esc(sb.branch || sb.task_id)}</span>
+                  ${sb.task_id ? `<button class="link-btn mono" data-open-task="${esc(sb.task_id)}" type="button">${esc(sb.task_id)}</button>` : ''}
+                  ${sb.title ? `<span>${esc(sb.title)}</span>` : ''}
+                  ${sb.pr_number ? `<span class="mono">PR #${esc(sb.pr_number)}</span>` : ''}
+                  ${sb.status ? `<span class="pill ${esc(sb.status)}">${esc(sb.status)}</span>` : ''}
+                  ${sb.ci_status ? `<span class="pill info">${esc(sb.ci_status)}</span>` : ''}
+                </div>`).join('') : `<div style="font-size:12px;color:var(--ink-3)">활성 하위 브랜치가 없습니다.</div>`}
+            </div>
+          </td>
+        </tr>` : '';
+
+      return mainRow + subRow;
+    }).join('') : `<tr><td colspan="8" style="text-align:center;color:var(--ink-3);padding:24px">조건에 맞는 영역이 없습니다.</td></tr>`;
+
+    return `
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <div class="chips">
+            <button class="chip" data-area-drift="0" aria-pressed="${!state.areasFilterDrift}">전체 영역</button>
+            <button class="chip" data-area-drift="1" aria-pressed="${state.areasFilterDrift}">드리프트 · 위반만</button>
+          </div>
+        </div>
+        <div class="toolbar-right">
+          <button class="btn primary" id="btnAddArea" type="button">+ 영역 제안</button>
+        </div>
+      </div>
+      ${chainHtml}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>영역</th><th>브랜치 (모드)</th><th>scope_globs</th><th>상태</th><th>main 대비</th><th>PR / CI / 충돌</th><th>승인</th><th>액션</th></tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>`;
+  }
+
+  // ④ 대표 결정 대기함 & 영역 논의 공간
+  function renderInbox() {
+    const sevOrder = { critical: 0, warn: 1, info: 2 };
+    const inboxItems = [...(state.inbox ?? [])].sort((a, b) => (sevOrder[a.severity] ?? 9) - (sevOrder[b.severity] ?? 9));
+
+    const kindLabel = {
+      area_approval: '영역 승인',
+      thread: '협의 필요',
+      blocked_task: '막힌 과제',
+      merge_pr: '머지 대기'
+    };
+
+    const inboxHtml = inboxItems.length ? inboxItems.map(it => {
+      let actionBtns = '';
+      if (it.kind === 'area_approval') {
+        actionBtns = `
+          <button class="btn human sm" data-approve-area="${esc(it.ref_id)}" type="button">승인</button>
+          <button class="btn sm" data-go-areas="1" type="button">영역 보기</button>`;
+      } else if (it.kind === 'thread') {
+        actionBtns = `<button class="btn primary sm" data-open-thread="${esc(it.ref_id)}" type="button">논의 열기</button>`;
+      } else if (it.kind === 'blocked_task' || it.kind === 'merge_pr') {
+        actionBtns = `<button class="btn primary sm" data-open-task="${esc(it.ref_id)}" type="button">과제 보기</button>`;
+      }
+
+      return `
+        <div class="inbox-item sev-${esc(it.severity || 'info')}">
+          <div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:3px">
+              <span class="pill ${esc(it.severity || 'info')}">${esc(it.severity || 'info')}</span>
+              <span class="tag">${esc(kindLabel[it.kind] || it.kind)}</span>
+              ${it.area_name ? `<span class="tag">${esc(it.area_name)}</span>` : ''}
+              <strong style="font-size:13.5px">${esc(it.title)}</strong>
+            </div>
+            ${it.subtitle ? `<div style="font-size:12.5px;color:var(--ink-2)">${esc(it.subtitle)}</div>` : ''}
+          </div>
+          <div class="inbox-actions">${actionBtns}</div>
+        </div>`;
+    }).join('') : `<div class="empty">현재 대표 결정 대기 항목이 없습니다.</div>`;
+
+    const areaOpts = `<option value="">영역: 전체</option>` + (state.areas ?? []).map(a =>
+      `<option value="${esc(a.area_id)}" ${state.threadsFilterArea === a.area_id ? 'selected' : ''}>${esc(a.name)}</option>`
+    ).join('');
+    const kindOpts = [
+      ['', '유형: 전체'],
+      ['risk', 'risk'],
+      ['agreement', 'agreement'],
+      ['blocker', 'blocker'],
+      ['decision', 'decision']
+    ].map(([v, l]) => `<option value="${v}" ${state.threadsFilterKind === v ? 'selected' : ''}>${l}</option>`).join('');
+    const statusOpts = [
+      ['', '상태: 전체'],
+      ['open', 'open'],
+      ['needs_human', 'needs_human'],
+      ['resolved', 'resolved'],
+      ['deferred', 'deferred']
+    ].map(([v, l]) => `<option value="${v}" ${state.threadsFilterStatus === v ? 'selected' : ''}>${l}</option>`).join('');
+
+    const threadsHtml = (state.threads ?? []).length ? state.threads.map(th => {
+      const relNames = parseList(th.related_area_names);
+      return `
+        <article class="thread-card" data-open-thread="${esc(th.thread_id)}">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+              <span class="pill ${esc(th.severity || 'info')}">${esc(th.severity || 'info')}</span>
+              <span class="tag">${esc(th.kind || 'risk')}</span>
+              <span class="pill ${esc(th.status || 'open')}">${esc(th.status || 'open')}</span>
+              ${th.area_name ? `<span class="tag">${esc(th.area_name)}</span>` : ''}
+              ${relNames.map(rn => `<span class="tag">↔ ${esc(rn)}</span>`).join('')}
+            </div>
+            <span class="mono" style="font-size:11.5px;color:var(--ink-3)">댓글 ${th.comment_count ?? 0} · ${esc(fmtDate(th.updated_at))}</span>
+          </div>
+          <div style="font-size:14px;font-weight:700;margin-bottom:3px">${esc(th.title)}</div>
+          <div style="font-size:12px;color:var(--ink-3)">작성: ${esc(th.created_by || '—')}${th.task_id ? ` · 관련 과제: <code>${esc(th.task_id)}</code>` : ''}</div>
+          ${th.resolution ? `<div class="thread-res"><strong>확정 결론 (${esc(th.decided_by || 'human')}):</strong> ${esc(th.resolution)}</div>` : ''}
+        </article>`;
+    }).join('') : `<div class="empty">조건에 맞는 논의 스레드가 없습니다.</div>`;
+
+    return `
+      <section style="margin-bottom:24px">
+        <div class="toolbar">
+          <div class="toolbar-left"><h2 style="margin:0;font-size:16px">대표 결정 대기함 (${inboxItems.length})</h2></div>
+        </div>
+        <div class="stack">${inboxHtml}</div>
+      </section>
+      <section>
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <h2 style="margin:0;font-size:16px;margin-right:6px">영역별 리스크·협의 공간</h2>
+            <select id="selThreadArea" class="btn sm">${areaOpts}</select>
+            <select id="selThreadKind" class="btn sm">${kindOpts}</select>
+            <select id="selThreadStatus" class="btn sm" ${state.threadsAdrOnly ? 'disabled' : ''}>${statusOpts}</select>
+            <button class="chip" id="btnToggleAdr" aria-pressed="${state.threadsAdrOnly}">확정 합의(ADR)만</button>
+          </div>
+          <div class="toolbar-right">
+            <button class="btn primary" id="btnAddThread" type="button">+ 새 논의/리스크 등록</button>
+          </div>
+        </div>
+        <div class="stack">${threadsHtml}</div>
+      </section>`;
+  }
+
+  // ⑤ 팀원·장치 가동판
+  function renderDevices() {
+    const devs = state.devices ?? [];
+    if (!devs.length) return `<div class="empty">등록된 장치가 없습니다.</div>`;
+
+    return `<div class="grid-2">` + devs.map(d => {
+      const online = d.status === 'online';
+      const members = d.members ?? [];
+      const memberRows = members.length ? members.map(m => {
+        const skills = parseList(m.skills);
+        const cap = m.capacity ?? 1;
+        const activeTasks = m.active_tasks ?? 0;
+        const ratio = Math.min(100, Math.round((activeTasks / Math.max(1, cap)) * 100));
+        return `
+          <tr>
+            <td style="font-weight:650">${esc(m.display_name || m.peer_id)}<div class="mono" style="font-size:11px;color:var(--ink-3)">${esc(m.peer_id)}</div></td>
+            <td>${esc(m.role || '—')}</td>
+            <td>${skills.map(s => `<span class="tag" style="margin:1px">${esc(s)}</span>`).join('') || '—'}</td>
+            <td>
+              <div class="cap-gauge">
+                <div class="cap-bar"><div class="cap-fill ${activeTasks >= cap ? 'full' : ''}" style="width:${ratio}%"></div></div>
+                <span class="mono">${activeTasks}/${cap}</span>
+              </div>
+            </td>
+            <td><span class="pill ${m.active === false ? 'cancelled' : 'verified'}">${m.active === false ? '비활성' : '가동'}</span></td>
+          </tr>`;
+      }).join('') : `<tr><td colspan="5" style="text-align:center;color:var(--ink-3)">소속 팀원이 없습니다.</td></tr>`;
+
+      return `
+        <article class="card">
+          <div class="device-head">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px">
+                <span class="dot ${online ? 'ok' : 'danger'}"></span>
+                <strong style="font-size:15px">${esc(d.display_name || d.host_id)}</strong>
+                <span class="pill ${online ? 'verified' : 'blocked'}">${esc(d.status || 'unknown')}</span>
+              </div>
+              <div class="mono" style="font-size:11.5px;color:var(--ink-3);margin-top:3px">
+                host: ${esc(d.host_id)} · Tailscale: ${esc(d.tailscale_ip || '—')}
+              </div>
+            </div>
+            <div class="mono" style="font-size:11.5px;color:var(--ink-3)">최근 통신: ${esc(fmtDate(d.last_seen_at))}</div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>팀원</th><th>역할</th><th>스킬</th><th>가동률</th><th>상태</th></tr></thead>
+              <tbody>${memberRows}</tbody>
+            </table>
+          </div>
+        </article>`;
+    }).join('') + `</div>`;
+  }
+
+  // 뷰 이벤트 바인딩
+  function bindViewEvents() {
+    $$('[data-ms-filter]').forEach(b => b.addEventListener('click', () => {
+      state.milestonesFilter = b.dataset.msFilter;
+      renderView();
+    }));
+    const btnAddMs = $('#btnAddMilestone');
+    if (btnAddMs) btnAddMs.addEventListener('click', openAddMilestoneModal);
+
+    $$('[data-task-mode]').forEach(b => b.addEventListener('click', () => {
+      state.tasksMode = b.dataset.taskMode;
+      renderView();
+    }));
+    const chkClosed = $('#chkShowClosed');
+    if (chkClosed) chkClosed.addEventListener('change', () => {
+      state.tasksShowClosed = chkClosed.checked;
+      renderView();
+    });
+    const selArea = $('#selTaskAreaFilter');
+    if (selArea) selArea.addEventListener('change', () => {
+      state.tasksAreaFilter = selArea.value;
+      renderView();
+    });
+    const btnAddTask = $('#btnAddTask');
+    if (btnAddTask) btnAddTask.addEventListener('click', openAddTaskModal);
+
+    $$('[data-open-task]').forEach(el => el.addEventListener('click', () => openTaskDrawer(el.dataset.openTask)));
+    $$('[data-open-thread]').forEach(el => el.addEventListener('click', () => openThreadDrawer(el.dataset.openThread)));
+
+    $$('[data-area-drift]').forEach(b => b.addEventListener('click', () => {
+      state.areasFilterDrift = b.dataset.areaDrift === '1';
+      renderView();
+    }));
+    const btnAddArea = $('#btnAddArea');
+    if (btnAddArea) btnAddArea.addEventListener('click', openAddAreaModal);
+    $$('[data-toggle-area]').forEach(b => b.addEventListener('click', () => {
+      const id = b.dataset.toggleArea;
+      state.expandedAreas[id] = !state.expandedAreas[id];
+      renderView();
+    }));
+    $$('[data-approve-area]').forEach(b => b.addEventListener('click', async () => {
+      await approveArea(b.dataset.approveArea);
+    }));
+    $$('[data-rebase-area]').forEach(b => b.addEventListener('click', async () => {
+      await createRebaseTask(b.dataset.rebaseArea, b.dataset.areaName);
+    }));
+    $$('[data-violation-area]').forEach(b => b.addEventListener('click', async () => {
+      await createViolationThread(b.dataset.violationArea, b.dataset.areaName);
+    }));
+    $$('[data-go-areas]').forEach(b => b.addEventListener('click', () => switchTab('areas')));
+
+    const sTA = $('#selThreadArea');
+    if (sTA) sTA.addEventListener('change', () => { state.threadsFilterArea = sTA.value; loadCurrentTab(); });
+    const sTK = $('#selThreadKind');
+    if (sTK) sTK.addEventListener('change', () => { state.threadsFilterKind = sTK.value; loadCurrentTab(); });
+    const sTS = $('#selThreadStatus');
+    if (sTS) sTS.addEventListener('change', () => { state.threadsFilterStatus = sTS.value; loadCurrentTab(); });
+    const btnAdr = $('#btnToggleAdr');
+    if (btnAdr) btnAdr.addEventListener('click', () => { state.threadsAdrOnly = !state.threadsAdrOnly; loadCurrentTab(); });
+    const btnAddTh = $('#btnAddThread');
+    if (btnAddTh) btnAddTh.addEventListener('click', openAddThreadModal);
+  }
+
+  // 액션 핸들러
+  async function approveArea(areaId) {
+    try {
+      await api(`/api/areas/${encodeURIComponent(areaId)}/approve`, {
+        method: 'POST',
+        body: { approved_by: 'human' }
+      });
+      toast('영역이 승인되었습니다.', 'ok');
+      await loadCurrentTab();
+    } catch (err) {
+      toast(`영역 승인 실패: ${err.message}`, 'error');
+    }
+  }
+
+  async function createRebaseTask(areaId, areaName) {
+    try {
+      const pid = defaultProjectId();
+      await api('/api/tasks', {
+        method: 'POST',
+        body: {
+          project_id: pid,
+          milestone_id: state.milestoneId || undefined,
+          area_id: areaId,
+          title: `[리베이스] ${areaName} 브랜치 main 동기화`,
+          priority: 'P1'
+        }
+      });
+      toast(`${areaName} 리베이스 과제를 생성했습니다.`, 'ok');
+      await loadCurrentTab();
+    } catch (err) {
+      toast(`리베이스 과제 생성 실패: ${err.message}`, 'error');
+    }
+  }
+
+  async function createViolationThread(areaId, areaName) {
+    try {
+      const pid = defaultProjectId();
+      const res = await api('/api/threads', {
+        method: 'POST',
+        body: {
+          project_id: pid,
+          area_id: areaId,
+          kind: 'blocker',
+          severity: 'critical',
+          title: `[영역 위반] ${areaName} scope_globs 외부 파일 수정 검토`,
+          body: `${areaName} 영역에서 scope_globs 경계를 벗어난 변경이 감지되었습니다. shared 분리 또는 범위 조정이 필요합니다.`,
+          created_by: 'human'
+        }
+      });
+      toast('영역 위반 논의 스레드를 열었습니다.', 'ok');
+      const tid = res.thread?.thread_id || res.thread_id;
+      if (tid) openThreadDrawer(tid);
+      else await loadCurrentTab();
+    } catch (err) {
+      toast(`스레드 생성 실패: ${err.message}`, 'error');
+    }
+  }
+
+  // 우측 상세 드로어
+  function showDrawer(title, sub, html) {
+    $('#drawerTitle').textContent = title;
+    $('#drawerSub').textContent = sub;
+    $('#drawerBody').innerHTML = html;
+    $('#drawerBackdrop').classList.add('open');
+    $('#drawerBackdrop').setAttribute('aria-hidden', 'false');
+  }
+
+  function closeDrawer() {
+    state.drawer = null;
+    $('#drawerBackdrop').classList.remove('open');
+    $('#drawerBackdrop').setAttribute('aria-hidden', 'true');
+  }
+
+  async function openTaskDrawer(taskId) {
+    state.drawer = { type: 'task', id: taskId };
+    let task = (state.tasks ?? []).find(t => t.task_id === taskId);
+    if (!task) {
+      const td = await api(`/api/tasks${qs({ project_id: state.projectId })}`);
+      state.tasks = td.tasks ?? [];
+      task = state.tasks.find(t => t.task_id === taskId);
+    }
+    if (!task) {
+      toast(`과제(${taskId})를 찾을 수 없습니다.`, 'error');
+      return;
+    }
+
+    let audit = [];
+    try {
+      const ad = await api(`/api/tasks/${encodeURIComponent(taskId)}/audit`);
+      audit = ad.audit ?? [];
+    } catch (err) {
+      toast(`감사 로그 조회 실패: ${err.message}`, 'error');
+    }
+
+    const deps = parseList(task.depends_on);
+    const transitions = ['running', 'verifying', 'verified', 'done', 'blocked', 'requeued', 'cancelled', 'human_closed'];
+
+    const html = `
+      <div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">
+          <span class="pill ${esc((task.priority || 'p2').toLowerCase())}">${esc(task.priority || 'P2')}</span>
+          <span class="pill ${esc(task.status)}">${esc(task.status)}</span>
+          ${task.area_name ? `<span class="tag">${esc(task.area_name)}</span>` : ''}
+        </div>
+        <div class="kv-grid">
+          <span class="k">project</span><span class="v mono">${esc(task.project_id)}</span>
+          <span class="k">milestone</span><span class="v mono">${esc(task.milestone_id || '—')}</span>
+          <span class="k">assignee</span><span class="v">${esc(task.assignee_name || task.assignee_id || '미배정')}${task.assignee_host ? ` (${esc(task.assignee_host)})` : ''}</span>
+          <span class="k">branch</span><span class="v mono">${esc(task.branch || '—')}</span>
+          <span class="k">PR</span><span class="v mono">${task.pr_number ? `#${esc(task.pr_number)}` : '—'}</span>
+          <span class="k">attempt/rework</span><span class="v mono">${task.attempt ?? 0} / ${task.reworks ?? 0}</span>
+          <span class="k">depends_on</span><span class="v mono">${deps.length ? deps.map(d => esc(d)).join(', ') : '—'}</span>
+          <span class="k">close_reason</span><span class="v">${esc(task.close_reason || '—')}</span>
+          <span class="k">updated_at</span><span class="v mono">${esc(fmtDate(task.updated_at))}</span>
+        </div>
+      </div>
+
+      <div>
+        <div class="sec-label">빠른 상태 전이</div>
+        <div class="trans-grid">
+          ${transitions.map(st => `<button class="btn sm ${st === task.status ? 'primary' : ''}" data-trans="${esc(st)}" type="button" ${st === task.status ? 'disabled' : ''}>${esc(st)}</button>`).join('')}
+        </div>
+        <div id="closeReasonBox" style="display:none;margin-top:8px;padding:10px;background:var(--panel);border:1px solid var(--rule);border-radius:var(--radius)">
+          <div class="field">
+            <label for="inpCloseReason">종료 사유 (<span id="lblCloseStatus" class="mono"></span>)</label>
+            <input id="inpCloseReason" type="text" placeholder="사유를 입력하세요 (필수)">
+          </div>
+          <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px">
+            <button class="btn sm" id="btnCancelCloseReason" type="button">취소</button>
+            <button class="btn human sm" id="btnConfirmCloseReason" type="button">전이 확정</button>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="sec-label">실시간 감사 로그 (task_audit)</div>
+        <div class="audit-log">
+          ${audit.length ? audit.map(a => `
+            <div class="audit-line">
+              <span class="a-seq">#${esc(a.seq)}</span>
+              <span class="a-at">[${esc(fmtDate(a.at))}]</span>
+              <span class="a-ev">${esc(a.event)}</span>
+              <span class="a-act">(${esc(a.actor || 'system')})</span>
+              <span>${esc(typeof a.detail === 'object' && a.detail !== null ? JSON.stringify(a.detail) : (a.detail || ''))}</span>
+            </div>`).join('') : '<div style="color:oklch(68% .01 85)">기록된 감사 로그가 없습니다.</div>'}
+        </div>
+      </div>`;
+
+    showDrawer(task.title, `TASK · ${task.task_id}`, html);
+
+    let pendingCloseStatus = null;
+    $$('[data-trans]', $('#drawerBody')).forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const nextStatus = btn.dataset.trans;
+        if (nextStatus === 'cancelled' || nextStatus === 'human_closed') {
+          pendingCloseStatus = nextStatus;
+          $('#lblCloseStatus').textContent = nextStatus;
+          $('#closeReasonBox').style.display = 'block';
+          $('#inpCloseReason').focus();
+          return;
+        }
+        await runTaskTransition(taskId, { status: nextStatus, actor: 'human' });
+      });
+    });
+
+    const btnCancelCR = $('#btnCancelCloseReason');
+    if (btnCancelCR) btnCancelCR.addEventListener('click', () => {
+      pendingCloseStatus = null;
+      $('#closeReasonBox').style.display = 'none';
+    });
+    const btnConfirmCR = $('#btnConfirmCloseReason');
+    if (btnConfirmCR) btnConfirmCR.addEventListener('click', async () => {
+      const reason = $('#inpCloseReason').value.trim();
+      if (!reason) { toast('종료 사유를 입력해주세요.', 'error'); return; }
+      await runTaskTransition(taskId, { status: pendingCloseStatus, close_reason: reason, actor: 'human' });
+    });
+  }
+
+  async function runTaskTransition(taskId, payload) {
+    try {
+      await api(`/api/tasks/${encodeURIComponent(taskId)}/transition`, {
+        method: 'POST',
+        body: payload
+      });
+      toast(`과제 상태가 ${payload.status}(으)로 변경되었습니다.`, 'ok');
+      await loadCurrentTab();
+      await openTaskDrawer(taskId);
+    } catch (err) {
+      toast(`상태 전이 실패: ${err.message}`, 'error');
+    }
+  }
+
+  function highlightMentions(escapedText) {
+    return escapedText.replace(/(@area:[a-zA-Z0-9_-]+)/g, '<span class="mention">$1</span>');
+  }
+
+  async function openThreadDrawer(threadId) {
+    state.drawer = { type: 'thread', id: threadId };
+    let data;
+    try {
+      data = await api(`/api/threads/${encodeURIComponent(threadId)}`);
+    } catch (err) {
+      toast(`스레드 조회 실패: ${err.message}`, 'error');
+      return;
+    }
+    const th = data.thread ?? data;
+    const comments = data.comments ?? [];
+    const relNames = parseList(th.related_area_names);
+    const areaOpts = (state.areas ?? []).map(a =>
+      `<option value="${esc(a.area_id)}" ${a.area_id === th.area_id ? 'selected' : ''}>${esc(a.name)}</option>`
+    ).join('');
+
+    const html = `
+      <div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+          <span class="pill ${esc(th.severity || 'info')}">${esc(th.severity || 'info')}</span>
+          <span class="tag">${esc(th.kind || 'risk')}</span>
+          <span class="pill ${esc(th.status || 'open')}">${esc(th.status || 'open')}</span>
+          ${th.area_name ? `<span class="tag">${esc(th.area_name)}</span>` : ''}
+          ${relNames.map(rn => `<span class="tag">↔ ${esc(rn)}</span>`).join('')}
+        </div>
+        <div class="kv-grid">
+          <span class="k">created_by</span><span class="v mono">${esc(th.created_by || '—')}</span>
+          <span class="k">task_id</span><span class="v mono">${th.task_id ? `<button class="link-btn" id="btnJumpThreadTask" type="button">${esc(th.task_id)}</button>` : '—'}</span>
+          <span class="k">updated_at</span><span class="v mono">${esc(fmtDate(th.updated_at))}</span>
+        </div>
+        ${th.resolution ? `
+          <div class="thread-res" style="margin-top:10px">
+            <strong>확정 결론 (${esc(th.decided_by || 'human')} · ${esc(fmtDate(th.decided_at))})</strong><br>
+            ${esc(th.resolution)}
+          </div>` : ''}
+      </div>
+
+      <div>
+        <div class="sec-label">코멘트 스레드 (${comments.length})</div>
+        <div class="stack">
+          ${comments.length ? comments.map(c => `
+            <div class="comment-item">
+              <div class="comment-h">
+                <strong>${esc(c.author || 'unknown')}</strong>
+                <span class="mono">${esc(fmtDate(c.created_at))}</span>
+              </div>
+              <div style="white-space:pre-wrap;word-break:break-word">${highlightMentions(esc(c.body))}</div>
+              ${c.evidence_ref ? `<div class="mono" style="font-size:11px;color:var(--ink-3);margin-top:4px">근거: ${esc(c.evidence_ref)}</div>` : ''}
+            </div>`).join('') : `<div style="font-size:12.5px;color:var(--ink-3)">아직 코멘트가 없습니다.</div>`}
+        </div>
+      </div>
+
+      <form id="formThreadComment" class="card" style="display:flex;flex-direction:column;gap:8px">
+        <div class="sec-label" style="margin:0">새 코멘트 작성</div>
+        <div class="field">
+          <label for="inpCommentAuthor">작성자</label>
+          <input id="inpCommentAuthor" type="text" value="human" required>
+        </div>
+        <div class="field">
+          <label for="inpCommentBody">내용 (@area:api 멘션 지원)</label>
+          <textarea id="inpCommentBody" rows="3" placeholder="의견이나 @area:api 멘션을 입력하세요..." required></textarea>
+        </div>
+        <div style="display:flex;justify-content:flex-end">
+          <button class="btn primary sm" type="submit">코멘트 등록</button>
+        </div>
+      </form>
+
+      <form id="formThreadResolve" class="card" style="display:flex;flex-direction:column;gap:8px">
+        <div class="sec-label" style="margin:0">결론 확정 (Resolve)</div>
+        <div class="field">
+          <label for="inpResolveText">결론 (resolution)</label>
+          <textarea id="inpResolveText" rows="2" placeholder="합의된 결론 또는 결정 사항을 입력하세요" required>${esc(th.resolution || '')}</textarea>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer">
+          <input type="checkbox" id="chkFollowupTask">
+          후속 과제 1클릭 생성
+        </label>
+        <div id="followupFields" style="display:none;flex-direction:column;gap:8px;padding:8px;background:var(--panel);border-radius:var(--radius)">
+          <div class="field">
+            <label for="inpFollowupTitle">후속 과제 제목</label>
+            <input id="inpFollowupTitle" type="text" value="[후속] ${esc(th.title)}">
+          </div>
+          <div class="field">
+            <label for="selFollowupArea">후속 과제 영역</label>
+            <select id="selFollowupArea">${areaOpts || '<option value="">영역 없음</option>'}</select>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end">
+          <button class="btn ok sm" type="submit">합의 확정</button>
+        </div>
+      </form>`;
+
+    showDrawer(th.title, `THREAD · ${th.thread_id}`, html);
+
+    const btnJump = $('#btnJumpThreadTask');
+    if (btnJump) btnJump.addEventListener('click', () => openTaskDrawer(th.task_id));
+
+    const chkFU = $('#chkFollowupTask');
+    chkFU.addEventListener('change', () => {
+      $('#followupFields').style.display = chkFU.checked ? 'flex' : 'none';
+    });
+
+    $('#formThreadComment').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const author = $('#inpCommentAuthor').value.trim() || 'human';
+      const body = $('#inpCommentBody').value.trim();
+      if (!body) return;
+      const mentions = Array.from(new Set((body.match(/@area:[a-zA-Z0-9_-]+/g) || [])));
+      try {
+        await api(`/api/threads/${encodeURIComponent(threadId)}/comments`, {
+          method: 'POST',
+          body: { author, body, mentions }
+        });
+        toast('코멘트를 등록했습니다.', 'ok');
+        await loadCurrentTab();
+        await openThreadDrawer(threadId);
+      } catch (err) {
+        toast(`코멘트 등록 실패: ${err.message}`, 'error');
+      }
+    });
+
+    $('#formThreadResolve').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const resolution = $('#inpResolveText').value.trim();
+      if (!resolution) return;
+      const createFollowup = chkFU.checked;
+      const payload = {
+        resolution,
+        decided_by: 'human',
+        create_followup_task: createFollowup
+      };
+      if (createFollowup) {
+        payload.followup_title = $('#inpFollowupTitle').value.trim() || `[후속] ${th.title}`;
+        payload.followup_area_id = $('#selFollowupArea').value || th.area_id || undefined;
+      }
+      try {
+        await api(`/api/threads/${encodeURIComponent(threadId)}/resolve`, {
+          method: 'POST',
+          body: payload
+        });
+        toast(createFollowup ? '합의 확정 및 후속 과제를 생성했습니다.' : '합의를 확정했습니다.', 'ok');
+        await loadCurrentTab();
+        await openThreadDrawer(threadId);
+      } catch (err) {
+        toast(`결론 확정 실패: ${err.message}`, 'error');
+      }
+    });
+  }
+
+  // 모달 공통
+  function openModal(title, bodyHtml, onSubmit) {
+    $('#modalTitle').textContent = title;
+    $('#modalBody').innerHTML = bodyHtml;
+    state.modalSubmit = onSubmit;
+    $('#modalBackdrop').classList.add('open');
+    $('#modalBackdrop').setAttribute('aria-hidden', 'false');
+  }
+
+  function closeModal() {
+    state.modalSubmit = null;
+    $('#modalBackdrop').classList.remove('open');
+    $('#modalBackdrop').setAttribute('aria-hidden', 'true');
+  }
+
+  function openAddMilestoneModal() {
+    const pid = defaultProjectId();
+    const pOpts = state.projects.map(p =>
+      `<option value="${esc(p.project_id)}" ${p.project_id === pid ? 'selected' : ''}>${esc(p.name || p.project_id)}</option>`
+    ).join('');
+    openModal('새 마일스톤 추가', `
+      <div class="field"><label>프로젝트</label><select name="project_id" required>${pOpts}</select></div>
+      <div class="field"><label>제목</label><input name="title" type="text" placeholder="예: M2: GitHub 동기화" required></div>
+      <div class="field"><label>완료 기준 (goal_criteria)</label><textarea name="goal_criteria" rows="2" required placeholder="예: CI 통과 및 드리프트 자동 감지"></textarea></div>
+      <div class="field"><label>마감일 (due_at)</label><input name="due_at" type="date"></div>
+      <div class="field"><label>상태</label>
+        <select name="status">
+          <option value="planned">planned</option>
+          <option value="active" selected>active</option>
+          <option value="at_risk">at_risk</option>
+        </select>
+      </div>`, async (fd) => {
+      await api('/api/milestones', {
+        method: 'POST',
+        body: {
+          project_id: fd.get('project_id'),
+          title: fd.get('title'),
+          goal_criteria: fd.get('goal_criteria'),
+          due_at: fd.get('due_at') || undefined,
+          status: fd.get('status')
+        }
+      });
+      toast('마일스톤을 추가했습니다.', 'ok');
+    });
+  }
+
+  function openAddTaskModal() {
+    const pid = defaultProjectId();
+    const pOpts = state.projects.map(p =>
+      `<option value="${esc(p.project_id)}" ${p.project_id === pid ? 'selected' : ''}>${esc(p.name || p.project_id)}</option>`
+    ).join('');
+    const aOpts = (state.areas ?? []).map(a => {
+      const label = a.approved_by ? a.name : `${a.name} (미승인)`;
+      return `<option value="${esc(a.area_id)}">${esc(label)}</option>`;
+    }).join('');
+    const mOpts = `<option value="">(없음)</option>` + (state.overview?.milestones ?? []).map(m =>
+      `<option value="${esc(m.milestone_id)}" ${m.milestone_id === state.milestoneId ? 'selected' : ''}>${esc(m.title)}</option>`
+    ).join('');
+
+    openModal('새 과제 추가', `
+      <div class="field"><label>프로젝트</label><select name="project_id" required>${pOpts}</select></div>
+      <div class="field"><label>마일스톤</label><select name="milestone_id">${mOpts}</select></div>
+      <div class="field"><label>영역 (승인된 영역만 생성 가능)</label><select name="area_id" required>${aOpts}</select></div>
+      <div class="field"><label>제목</label><input name="title" type="text" placeholder="과제 제목을 입력하세요" required></div>
+      <div class="field"><label>우선순위</label>
+        <select name="priority"><option value="P0">P0</option><option value="P1" selected>P1</option><option value="P2">P2</option></select>
+      </div>
+      <div class="field"><label>선행 의존 (depends_on, 쉼표 구분)</label><input name="depends_on" type="text" placeholder="예: T-01, T-02"></div>`, async (fd) => {
+      const deps = String(fd.get('depends_on') || '').split(',').map(x => x.trim()).filter(Boolean);
+      await api('/api/tasks', {
+        method: 'POST',
+        body: {
+          project_id: fd.get('project_id'),
+          milestone_id: fd.get('milestone_id') || undefined,
+          area_id: fd.get('area_id'),
+          title: fd.get('title'),
+          priority: fd.get('priority'),
+          depends_on: deps.length ? deps : undefined
+        }
+      });
+      toast('과제를 추가했습니다.', 'ok');
+    });
+  }
+
+  function openAddAreaModal() {
+    const pid = defaultProjectId();
+    const pOpts = state.projects.map(p =>
+      `<option value="${esc(p.project_id)}" ${p.project_id === pid ? 'selected' : ''}>${esc(p.name || p.project_id)}</option>`
+    ).join('');
+    openModal('새 영역 제안', `
+      <div class="field"><label>프로젝트</label><select name="project_id" required>${pOpts}</select></div>
+      <div class="field"><label>영역 이름</label><input name="name" type="text" placeholder="예: cli" required></div>
+      <div class="field"><label>scope_globs (쉼표 구분)</label><input name="scope_globs" type="text" placeholder="예: src/cli/**, bin/**" required></div>
+      <div class="field"><label>브랜치 모드</label>
+        <select name="branch_mode"><option value="direct">직결 (direct)</option><option value="two_tier">2단계 (two_tier)</option></select>
+      </div>
+      <div class="field"><label>머지 순서 (merge_order)</label><input name="merge_order" type="number" min="1" value="10"></div>`, async (fd) => {
+      const globs = String(fd.get('scope_globs') || '').split(',').map(x => x.trim()).filter(Boolean);
+      await api('/api/areas', {
+        method: 'POST',
+        body: {
+          project_id: fd.get('project_id'),
+          name: fd.get('name'),
+          scope_globs: globs,
+          branch_mode: fd.get('branch_mode'),
+          merge_order: Number(fd.get('merge_order') || 10)
+        }
+      });
+      toast('새 영역을 제안했습니다 (승인 대기).', 'ok');
+    });
+  }
+
+  function openAddThreadModal() {
+    const pid = defaultProjectId();
+    const pOpts = state.projects.map(p =>
+      `<option value="${esc(p.project_id)}" ${p.project_id === pid ? 'selected' : ''}>${esc(p.name || p.project_id)}</option>`
+    ).join('');
+    const aOpts = `<option value="">공용 (영역 미지정)</option>` + (state.areas ?? []).map(a =>
+      `<option value="${esc(a.area_id)}">${esc(a.name)}</option>`
+    ).join('');
+
+    openModal('새 논의/리스크 등록', `
+      <div class="field"><label>프로젝트</label><select name="project_id" required>${pOpts}</select></div>
+      <div class="field"><label>주 영역</label><select name="area_id">${aOpts}</select></div>
+      <div class="field"><label>유형</label>
+        <select name="kind"><option value="risk">risk</option><option value="agreement">agreement</option><option value="blocker">blocker</option><option value="decision">decision</option></select>
+      </div>
+      <div class="field"><label>심각도</label>
+        <select name="severity"><option value="info">info</option><option value="warn" selected>warn</option><option value="critical">critical</option></select>
+      </div>
+      <div class="field"><label>제목</label><input name="title" type="text" placeholder="논의 안건 또는 리스크 제목" required></div>
+      <div class="field"><label>본문 (선택)</label><textarea name="body" rows="3" placeholder="상세 맥락이나 @area:api 멘션을 입력하세요"></textarea></div>`, async (fd) => {
+      await api('/api/threads', {
+        method: 'POST',
+        body: {
+          project_id: fd.get('project_id'),
+          area_id: fd.get('area_id') || undefined,
+          kind: fd.get('kind'),
+          severity: fd.get('severity'),
+          title: fd.get('title'),
+          body: fd.get('body') || undefined,
+          created_by: 'human'
+        }
+      });
+      toast('논의 스레드를 등록했습니다.', 'ok');
+    });
+  }
+
+  // SSE 실시간 연결
+  let sseTimer = null;
+  function connectSse() {
+    const badge = $('#sseStatus');
+    const setStatus = (cls, txt) => {
+      badge.innerHTML = `<span class="dot ${cls}"></span><span>${esc(txt)}</span>`;
+    };
+    const es = new EventSource('/api/team/stream');
+    es.onopen = () => setStatus('ok', '실시간 연결됨');
+    const onUpdate = () => {
+      if (sseTimer) clearTimeout(sseTimer);
+      sseTimer = setTimeout(async () => {
+        await loadCurrentTab();
+        if (state.drawer) {
+          if (state.drawer.type === 'task') await openTaskDrawer(state.drawer.id);
+          else if (state.drawer.type === 'thread') await openThreadDrawer(state.drawer.id);
+        }
+      }, 250);
+    };
+    es.addEventListener('update', onUpdate);
+    es.onmessage = onUpdate;
+    es.onerror = () => setStatus('warn', '재연결 중...');
+  }
+
+  // 전역 이벤트 초기화
+  function init() {
+    $$('.tab').forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+
+    $('#filterProject').addEventListener('change', e => {
+      state.projectId = e.target.value;
+      state.milestoneId = '';
+      loadCurrentTab();
+    });
+    $('#filterMilestone').addEventListener('change', e => {
+      state.milestoneId = e.target.value;
+      loadCurrentTab();
+    });
+
+    $('#kpiProgress').addEventListener('click', () => {
+      state.milestonesFilter = 'all';
+      switchTab('roadmap');
+    });
+    $('#kpiRisk').addEventListener('click', () => {
+      state.milestonesFilter = 'at_risk';
+      switchTab('roadmap');
+    });
+    $('#kpiInbox').addEventListener('click', () => switchTab('inbox'));
+    $('#kpiDrift').addEventListener('click', () => {
+      state.areasFilterDrift = true;
+      switchTab('areas');
+    });
+
+    $('#btnResetSeed').addEventListener('click', async () => {
+      try {
+        await api('/api/dev/reset-seed', { method: 'POST', body: {} });
+        closeDrawer();
+        toast('샘플 데이터를 초기화했습니다.', 'ok');
+        await loadCurrentTab();
+      } catch (err) {
+        toast(`샘플 초기화 실패: ${err.message}`, 'error');
+      }
+    });
+
+    $('#btnCloseDrawer').addEventListener('click', closeDrawer);
+    $('#drawerBackdrop').addEventListener('click', e => {
+      if (e.target === $('#drawerBackdrop')) closeDrawer();
+    });
+
+    $('#btnCloseModal').addEventListener('click', closeModal);
+    $('#btnCancelModal').addEventListener('click', closeModal);
+    $('#modalBackdrop').addEventListener('click', e => {
+      if (e.target === $('#modalBackdrop')) closeModal();
+    });
+    $('#modalForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      if (!state.modalSubmit) return;
+      try {
+        await state.modalSubmit(new FormData(e.target));
+        closeModal();
+        await loadCurrentTab();
+      } catch (err) {
+        toast(`저장 실패: ${err.message}`, 'error');
+      }
+    });
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        if ($('#modalBackdrop').classList.contains('open')) closeModal();
+        else if ($('#drawerBackdrop').classList.contains('open')) closeDrawer();
+      }
+    });
+
+    loadCurrentTab();
+    connectSse();
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
