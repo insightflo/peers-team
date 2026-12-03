@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23222629'/><circle cx='16' cy='16' r='7' fill='%2310b981'/></svg>">
 <title>peers-team — 울돌목 L자 관제 콘솔 (v4.1)</title>
 <style>
 :root{
@@ -268,6 +269,7 @@ code,.mono{font-family:var(--mono);font-size:.9em}
   display:flex;flex-direction:column;min-height:0;overflow:hidden;
   margin-bottom:8px;
 }
+@media(max-width:1500px){.inspector{width:360px}}
 .app.mode-focus .inspector{display:none}
 .insp-top{
   padding:8px 12px;border-bottom:1px solid var(--border);
@@ -355,7 +357,7 @@ code,.mono{font-family:var(--mono);font-size:.9em}
 .amos-card.active-proj{border-color:var(--charcoal);box-shadow:0 0 0 1px var(--charcoal)}
 .amos-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
 .amos-title{font-size:14px;font-weight:700;line-height:1.25}
-.amos-sub{font:500 10.5px var(--mono);color:var(--muted);margin-top:2px;word-break:break-all}
+.amos-sub{font:500 10.5px var(--mono);color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mini-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
 .mini-cell{background:var(--surface-2);border:1px solid var(--border);border-radius:7px;padding:6px 3px;text-align:center;min-width:0}
 .mini-cell b{display:block;font:700 13px var(--mono);color:var(--text);white-space:nowrap}
@@ -677,7 +679,11 @@ tr:hover td{background:var(--surface-2)}
 }
 
 /* Tab ②: 5-열 칸반 & 영역×장치 스윔레인 매트릭스 */
-.kanban-cols-5{display:grid;grid-template-columns:repeat(5,minmax(190px,1fr));gap:9px;align-items:start;overflow-x:auto}
+.kanban-cols-5{display:grid;grid-template-columns:repeat(5,minmax(128px,1fr));gap:8px;align-items:start}
+@media(max-width:1280px){.kanban-cols-5{overflow-x:auto;grid-template-columns:repeat(5,minmax(170px,1fr))}}
+.kanban-cols-5 .kanban-col{padding:8px;gap:7px;min-width:0}
+.kanban-cols-5 .kanban-col-head{font-size:11.5px;white-space:nowrap}
+.kanban-cols-5 .task-card{padding:8px;gap:5px}
 .lease-bar{height:4px;background:var(--surface-3);border-radius:999px;overflow:hidden;margin-top:2px}
 .lease-fill{height:100%;background:var(--emerald);border-radius:999px}
 .lease-fill.warn{background:var(--amber)}
@@ -707,8 +713,8 @@ tr:hover td{background:var(--surface-2)}
 .stack-pill{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:999px;font:700 9.5px var(--mono);background:var(--indigo-bg);border:1px solid var(--indigo-bd);color:var(--indigo)}
 
 /* Tab ⑤: 4-레인 결정 보드 & 2x2 사분면 버블맵 */
-.decision-lanes{display:grid;grid-template-columns:repeat(4,minmax(210px,1fr));gap:10px;align-items:start;overflow-x:auto}
-.decision-lane{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-card);padding:9px;display:flex;flex-direction:column;gap:8px;min-height:260px}
+.decision-lanes{display:grid;grid-template-columns:repeat(4,minmax(150px,1fr));gap:8px;align-items:start;overflow-x:auto}
+.decision-lane{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-card);padding:10px;display:flex;flex-direction:column;gap:8px;min-height:260px;min-width:0}
 .lane-head{display:flex;align-items:center;justify-content:space-between;font:700 11.5px var(--sans);padding:2px 4px}
 .wait-age-track{height:4px;border-radius:999px;background:var(--surface-3);overflow:hidden}
 .wait-age-fill{height:100%;border-radius:999px;background:var(--amber)}
@@ -805,6 +811,7 @@ tr:hover td{background:var(--surface-2)}
   display:flex;flex-direction:column;gap:8px;flex-shrink:0;
 }
 .room-head-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.room-head-sub{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .room-title-grp{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
 .room-title{margin:0;font-size:14px;font-weight:800;letter-spacing:-.2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .room-head-right{display:flex;align-items:center;gap:8px;flex-shrink:0}
@@ -1822,7 +1829,7 @@ tr:hover td{background:var(--surface-2)}
           return `
             <article class="amos-card ${isCur || isSel ? 'active-proj' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
               <div class="amos-head">
-                <div style="min-width:0">
+                <div style="min-width:0;flex:1">
                   <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px">
                     <span class="traffic-pill"><span class="dot ${trafficDot} ${runCnt > 0 ? 'pulse' : ''}"></span>${trafficLbl}</span>
                     ${p.deploy_env ? `<span class="badge cyan">${esc(p.deploy_env)}</span>` : `<span class="badge">${esc(p.merge_strategy || 'squash')}</span>`}
@@ -2807,8 +2814,8 @@ tr:hover td{background:var(--surface-2)}
     return [...ids];
   }
 
-  function renderBaaldaAccessBoardHtml(areas) {
-    if (!areas.length) return '<div class="muted" style="padding:16px">표시할 영역이 없습니다.</div>';
+  function computeBaaldaAccess(areas) {
+    if (!areas.length) return null;
     const selId = state.baaldaAreaId && areas.some(a => a.area_id === state.baaldaAreaId)
       ? state.baaldaAreaId
       : (state.selected?.type === 'area' && areas.some(a => a.area_id === state.selected.id) ? state.selected.id : areas[0].area_id);
@@ -2826,10 +2833,8 @@ tr:hover td{background:var(--surface-2)}
       return ord < curOrder || low === 'shared' || low === 'docs' || low === 'common';
     });
     const viewIds = new Set(viewAreas.map(a => a.area_id));
-
     const denyAreas = areas.filter(a => a.area_id !== cur.area_id && !viewIds.has(a.area_id));
 
-    // 활성 경계 침범 스레드 탐지
     const violatedTargets = new Set();
     state.threads.filter(t => (t.status === 'open' || t.status === 'needs_human') && (String(t.title || '').includes('violation') || t.kind === 'blocker')).forEach(t => {
       const rel = parseList(t.related_areas);
@@ -2841,6 +2846,31 @@ tr:hover td{background:var(--surface-2)}
       }
     });
     const anyViolation = denyAreas.some(a => violatedTargets.has(a.area_id) || violatedTargets.has(a.name) || (a.drift_count || 0) > 0);
+    return { cur, agents, editItems, viewAreas, denyAreas, violatedTargets, anyViolation };
+  }
+
+  function renderBaaldaSummaryBarHtml(areas) {
+    const info = computeBaaldaAccess(areas);
+    if (!info) return '';
+    const { cur, editItems, viewAreas, denyAreas, anyViolation } = info;
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface-2)">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:11.5px">
+          <span style="font-weight:700;color:var(--text)">선택 영역 권한 (${esc(cur.name)}):</span>
+          <span class="badge ok">쓰기 ${editItems.length}</span>
+          <span class="badge warn">참조 ${viewAreas.length}</span>
+          <span class="badge ${anyViolation ? 'danger' : ''}">금지 ${denyAreas.length}</span>
+          ${anyViolation ? '<span class="badge danger">⚠ 경계 침범</span>' : ''}
+        </div>
+        <button type="button" class="btn xs" id="btnOpenBaaldaTab">Baalda 보드 열기 →</button>
+      </div>
+    `;
+  }
+
+  function renderBaaldaAccessBoardHtml(areas) {
+    const info = computeBaaldaAccess(areas);
+    if (!info) return '<div class="muted" style="padding:16px">표시할 영역이 없습니다.</div>';
+    const { cur, agents, editItems, viewAreas, denyAreas, violatedTargets, anyViolation } = info;
 
     const globIcon = g => (String(g).includes('**') || String(g).endsWith('/')) ? '📁' : '📄';
 
@@ -2995,9 +3025,9 @@ tr:hover td{background:var(--surface-2)}
     }
 
     // 1. 상단 SVG: 영역 경계 & 머지 순서 맵 (Tucano 에이전트 아바타 필 포함)
-    const cardW = 176, cardH = 122, gapX = 44, padX = 24, topY = 44;
-    const mapW = Math.max(760, padX * 2 + areas.length * cardW + Math.max(0, areas.length - 1) * gapX);
-    const mapH = 215;
+    const cardW = 160, cardH = 122, gapX = 20, padX = 16, topY = 42;
+    const mapW = Math.max(920, padX * 2 + areas.length * cardW + Math.max(0, areas.length - 1) * gapX);
+    const mapH = 190;
     const areaCoords = new Map();
     areas.forEach((a, i) => {
       const x = padX + i * (cardW + gapX);
@@ -3047,23 +3077,23 @@ tr:hover td{background:var(--surface-2)}
       const agents = areaAgents(a).slice(0, 3);
       const agentPillsSvg = agents.map((pid, idx) => {
         const pCol = peerColor(pid);
-        const px = c.x + 10 + idx * 52;
+        const px = c.x + 8 + idx * 49;
         const py = c.y + 92;
         return `
-          <rect x="${px}" y="${py}" width="48" height="19" rx="6" fill="${pCol.soft}" stroke="${pCol.bd}"/>
+          <rect x="${px}" y="${py}" width="46" height="19" rx="6" fill="${pCol.soft}" stroke="${pCol.bd}"/>
           <rect x="${px + 3}" y="${py + 3}" width="13" height="13" rx="3.5" fill="${pCol.bg}"/>
           <text x="${px + 9.5}" y="${py + 12.5}" text-anchor="middle" font-size="7" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(pid))}</text>
-          <text x="${px + 19}" y="${py + 12.5}" font-size="7.5" font-weight="700" font-family="monospace" fill="#1c2124">${esc(pid.slice(0, 5))}</text>
+          <text x="${px + 18}" y="${py + 12.5}" font-size="7.5" font-weight="700" font-family="monospace" fill="#1c2124">${esc(pid.slice(0, 4))}</text>
         `;
       }).join('');
 
       return `
         <g class="svg-node-card" data-area-card="${esc(a.area_id)}">
           <rect x="${c.x}" y="${c.y}" width="${cardW}" height="${cardH}" rx="11" fill="#ffffff" stroke="${strokeCol}" stroke-width="${isSel ? 2.2 : 1.5}"/>
-          <rect x="${c.x + 10}" y="${c.y + 10}" width="84" height="18" rx="9" fill="#f1f5f3" stroke="#dde5e0"/>
-          <text x="${c.x + 17}" y="${c.y + 22}" font-size="9.5" font-weight="700" font-family="monospace" fill="#1c2124">${esc(a.branch || `area/${a.name}`)}</text>
-          <rect x="${c.x + cardW - 60}" y="${c.y + 10}" width="50" height="18" rx="9" fill="${approved ? '#ecfdf5' : '#fffbeb'}" stroke="${approved ? '#a7f3d0' : '#fde68a'}"/>
-          <text x="${c.x + cardW - 35}" y="${c.y + 22}" text-anchor="middle" font-size="9" font-weight="700" fill="${approved ? '#059669' : '#d97706'}">${approved ? '승인됨' : '승인대기'}</text>
+          <rect x="${c.x + 8}" y="${c.y + 10}" width="80" height="18" rx="9" fill="#f1f5f3" stroke="#dde5e0"/>
+          <text x="${c.x + 14}" y="${c.y + 22}" font-size="9" font-weight="700" font-family="monospace" fill="#1c2124">${esc((a.branch || `area/${a.name}`).slice(0, 12))}</text>
+          <rect x="${c.x + cardW - 56}" y="${c.y + 10}" width="48" height="18" rx="9" fill="${approved ? '#ecfdf5' : '#fffbeb'}" stroke="${approved ? '#a7f3d0' : '#fde68a'}"/>
+          <text x="${c.x + cardW - 32}" y="${c.y + 22}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${approved ? '#059669' : '#d97706'}">${approved ? '승인됨' : '승인대기'}</text>
           <text x="${c.x + 10}" y="${c.y + 46}" font-size="13" font-weight="800" fill="#1c2124">${esc(a.name)}</text>
           <text x="${c.x + 10}" y="${c.y + 62}" font-size="9.5" font-family="monospace" fill="#4b555b">${esc(globTxt)}</text>
           <text x="${c.x + 10}" y="${c.y + 80}" font-size="9.5" font-family="monospace" fill="#738087">활성 ${activeCnt}건 · +${a.ahead_of_main || 0}/-${a.behind_main || 0}</text>
@@ -3083,15 +3113,15 @@ tr:hover td{background:var(--surface-2)}
     const rails = [{ kind: 'main', label: defBranch, color: '#222629', y: 34 }];
     areas.forEach((a, idx) => {
       const col = railColors[idx % railColors.length];
-      rails.push({ kind: 'area', area: a, label: a.branch || `area/${a.name}`, color: col, y: rails.length * 42 + 34 });
+      rails.push({ kind: 'area', area: a, label: a.branch || `area/${a.name}`, color: col, y: rails.length * 46 + 34 });
       const areaTasks = state.tasks.filter(t => t.area_id === a.area_id && (t.branch || t.branch_name || t.pr_number));
       areaTasks.forEach(t => {
-        rails.push({ kind: 'task', task: t, parentIdx: rails.length - 1, label: t.branch || t.branch_name || `task/${t.task_id}`, color: col, y: rails.length * 42 + 34 });
+        rails.push({ kind: 'task', task: t, parentIdx: rails.length - 1, label: t.branch || t.branch_name || `task/${t.task_id}`, color: col, y: rails.length * 46 + 34 });
       });
     });
 
-    const graphW = 860;
-    const graphH = Math.max(220, rails.length * 42 + 40);
+    const graphW = 920;
+    const graphH = Math.max(220, rails.length * 46 + 36);
     const trunkEndX = graphW - 40;
 
     const gitSvgContent = rails.map((r, rIdx) => {
@@ -3132,6 +3162,8 @@ tr:hover td{background:var(--surface-2)}
       const commitX = 430;
       const mergeX = t.status === 'done' || t.status === 'verified' ? 680 : 540;
       const isDone = t.status === 'done';
+      const titleTxt = (t.title || '').slice(0, 22);
+      const titleW = Math.max(60, titleTxt.length * 8.5 + 14);
       return `
         <path d="M ${splitX} ${pRail.y} C ${splitX + 18} ${pRail.y}, ${splitX + 8} ${r.y}, ${splitX + 26} ${r.y} L ${mergeX} ${r.y}" fill="none" stroke="${r.color}" stroke-width="1.6" stroke-dasharray="${isDone ? 'none' : '4 3'}"/>
         ${isDone ? `<path d="M ${mergeX} ${r.y} C ${mergeX + 20} ${r.y}, ${mergeX + 10} 34, ${mergeX + 36} 34" fill="none" stroke="#10b981" stroke-width="1.8" marker-end="url(#gitMergeArr)"/>` : ''}
@@ -3139,7 +3171,8 @@ tr:hover td{background:var(--surface-2)}
           <rect x="26" y="${r.y - 9}" width="102" height="18" rx="5" fill="#ffffff" stroke="#dde5e0"/>
           <text x="77" y="${r.y + 3}" text-anchor="middle" font-size="9" font-family="monospace" fill="#4b555b">${esc(t.task_id)} · ${esc(t.status)}</text>
           <circle cx="${commitX}" cy="${r.y}" r="4.5" fill="#ffffff" stroke="${r.color}" stroke-width="2"/>
-          <text x="${commitX + 10}" y="${r.y + 3}" font-size="9.5" fill="#1c2124">${esc((t.title || '').slice(0, 22))}</text>
+          <rect x="${commitX + 6}" y="${r.y - 21}" width="${titleW}" height="15" rx="4" fill="#ffffff" fill-opacity="0.95" stroke="#eef2f0" stroke-width="0.8"/>
+          <text x="${commitX + 12}" y="${r.y - 10}" font-size="9.5" font-weight="600" fill="#1c2124">${esc(titleTxt)}</text>
           ${t.pr_number ? `
             <rect x="${mergeX + 6}" y="${r.y - 9}" width="54" height="18" rx="9" fill="#ecfeff" stroke="#a5f3fc"/>
             <text x="${mergeX + 33}" y="${r.y + 3}" text-anchor="middle" font-size="9" font-weight="700" font-family="monospace" fill="#0891b2">PR #${t.pr_number}</text>
@@ -3166,7 +3199,7 @@ tr:hover td{background:var(--surface-2)}
           <span class="muted" style="font:500 10.5px var(--mono)">클릭: Baalda 권한 &amp; 인스펙터 · 빨간 점선: 경계 침범 경고</span>
         </div>
         <div class="area-map-scroll">
-          <svg width="${mapW}" height="${mapH}" viewBox="0 0 ${mapW} ${mapH}" style="display:block">
+          <svg width="100%" height="auto" viewBox="0 0 ${mapW} ${mapH}" preserveAspectRatio="xMidYMid meet" style="display:block;max-width:100%">
             <defs>
               <marker id="areaMergeArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#0891b2"/></marker>
               <marker id="areaWarnArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/></marker>
@@ -3178,7 +3211,7 @@ tr:hover td{background:var(--surface-2)}
         </div>
       </div>
 
-      ${renderBaaldaAccessBoardHtml(areas)}
+      ${renderBaaldaSummaryBarHtml(areas)}
 
       <div class="git-graph-box">
         <div class="box-head">
@@ -3186,7 +3219,7 @@ tr:hover td{background:var(--surface-2)}
           <span class="muted" style="font:500 10.5px var(--mono)">실선: 활성/머지 · 점선: 진행 중 브랜치</span>
         </div>
         <div class="git-graph-scroll">
-          <svg width="${graphW}" height="${graphH}" viewBox="0 0 ${graphW} ${graphH}" style="display:block">
+          <svg width="100%" height="auto" viewBox="0 0 ${graphW} ${graphH}" preserveAspectRatio="xMidYMid meet" style="display:block;max-width:100%">
             <defs>
               <marker id="gitMergeArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/></marker>
             </defs>
@@ -3204,6 +3237,10 @@ tr:hover td{background:var(--surface-2)}
       state.areaViewMode = b.dataset.amode;
       renderAreasView(el);
     }));
+    el.querySelector('#btnOpenBaaldaTab')?.addEventListener('click', () => {
+      state.areaViewMode = 'baalda';
+      renderAreasView(el);
+    });
     el.querySelectorAll('[data-baalda-area]').forEach(b => b.addEventListener('click', () => {
       state.baaldaAreaId = b.dataset.baaldaArea;
       const a = state.areas.find(x => x.area_id === state.baaldaAreaId);
@@ -3686,15 +3723,19 @@ tr:hover td{background:var(--surface-2)}
                 <div class="room-title-grp">
                   <h3 class="room-title"># ${esc(thrObj.area_name || thrObj.area_id || 'core')} · ${esc(thrObj.title)}</h3>
                   ${statusPill}
+                </div>
+                <div class="room-head-right">
+                  <button type="button" class="btn xs emerald" id="btnToggleAdrDrawer">ADR 요약 · 확정</button>
+                </div>
+              </div>
+              <div class="room-head-sub">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
                   ${impactAreas.length ? `<span class="badge cyan">${esc(impactAreas.join(' ↔ '))}</span>` : ''}
                   ${state.roomPeerFilter ? `<button type="button" class="badge warn" id="btnClearPeerFilter" style="cursor:pointer">필터: ${esc(state.roomPeerFilter)} ✕</button>` : ''}
                 </div>
-                <div class="room-head-right">
-                  <div class="av-stack" title="참여 에이전트">
-                    ${displayPeers.slice(0, 4).map(p => agentAvatarHtml(p.peer_id, 24, false)).join('')}
-                    <span class="av-stack-cnt">${displayPeers.length} agents +</span>
-                  </div>
-                  <button type="button" class="btn xs emerald" id="btnToggleAdrDrawer">ADR 요약 · 확정</button>
+                <div class="av-stack" title="참여 에이전트">
+                  ${displayPeers.slice(0, 4).map(p => agentAvatarHtml(p.peer_id, 24, false)).join('')}
+                  <span class="av-stack-cnt">${displayPeers.length} agents +</span>
                 </div>
               </div>
               <div class="adr-banner ${thrObj.resolution ? '' : 'draft'}">
@@ -3833,7 +3874,7 @@ tr:hover td{background:var(--surface-2)}
       `;
     } else if (state.threadViewMode === 'quadrant') {
       // 2x2 영향도 × 긴급도 SVG 사분면 버블맵
-      const W = 820, H = 450, padL = 62, padR = 30, padT = 30, padB = 46;
+      const W = 820, H = 460, padL = 62, padR = 30, padT = 30, padB = 56;
       const plotW = W - padL - padR, plotH = H - padT - padB;
       const midX = padL + plotW / 2, midY = padT + plotH / 2;
 
@@ -3843,17 +3884,22 @@ tr:hover td{background:var(--surface-2)}
         const jitterX = ((idx % 5) - 2) * 0.05;
         const jitterY = ((idx % 3) - 1) * 0.05;
         const ux = Math.max(0.08, Math.min(0.94, urgBase + jitterX));
-        const uy = Math.max(0.08, Math.min(0.92, impBase + jitterY));
+        const uy = Math.max(0.12, Math.min(0.92, impBase + jitterY));
         const cx = padL + ux * plotW;
         const cy = padT + (1 - uy) * plotH;
-        const r = Math.min(34, 16 + it.areas.length * 4 + (it.severity === 'critical' ? 5 : 0));
+        const r = Math.min(32, 16 + it.areas.length * 4 + (it.severity === 'critical' ? 4 : 0));
         const col = it.lane === 'immediate' ? '#dc2626' : it.lane === 'gate' ? '#d97706' : it.lane === 'resolved' ? '#10b981' : '#4f46e5';
         const isSel = state.selected?.id === it.refId || state.activeThreadId === it.refId;
+        const lbl = (it.title || '').slice(0, 12);
+        const pillW = Math.max(46, lbl.length * 8 + 14);
         return `
           <g class="quad-bubble" data-dec-uid="${esc(it.uid)}">
             <circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="0.16" stroke="${col}" stroke-width="${isSel ? 3 : 1.8}"/>
-            <text x="${cx}" y="${cy - 2}" text-anchor="middle" font-size="10" font-weight="800" font-family="monospace" fill="#1c2124">${esc(it.refId)}</text>
-            <text x="${cx}" y="${cy + 10}" text-anchor="middle" font-size="8.5" fill="#4b555b">${esc((it.title || '').slice(0, 12))}</text>
+            <text x="${cx}" y="${cy + 3.5}" text-anchor="middle" font-size="10" font-weight="800" font-family="monospace" fill="#1c2124">${esc(it.refId)}</text>
+            ${lbl ? `
+              <rect x="${cx - pillW / 2}" y="${cy + r + 3}" width="${pillW}" height="15" rx="7.5" fill="#ffffff" fill-opacity="0.94" stroke="#dde5e0" stroke-width="0.8"/>
+              <text x="${cx}" y="${cy + r + 13}" text-anchor="middle" font-size="9" font-weight="600" fill="#4b555b">${esc(lbl)}</text>
+            ` : ''}
           </g>
         `;
       }).join('');
@@ -4116,6 +4162,12 @@ tr:hover td{background:var(--surface-2)}
           await refreshAll();
         } catch (err) { toast(err.message, 'err'); }
       });
+
+      const streamEl = el.querySelector('#roomStream');
+      if (streamEl) {
+        streamEl.scrollTop = streamEl.scrollHeight;
+        requestAnimationFrame(() => { streamEl.scrollTop = streamEl.scrollHeight; });
+      }
     }
   }
 
@@ -4292,7 +4344,7 @@ tr:hover td{background:var(--surface-2)}
     const hubX = 480, hubTop = 18, hubW = 166, hubH = 54, hubBottom = hubTop + hubH;
     const devTop = 128, devW = 184, devH = 98, devBottom = devTop + devH;
     const memY = 318, memTop = memY - 22;
-    const stepX = devs.length ? Math.min(280, 820 / Math.max(1, devs.length)) : 250;
+    const stepX = devs.length ? Math.min(310, 840 / Math.max(1, devs.length)) : 260;
     const startX = hubX - ((devs.length - 1) * stepX) / 2;
 
     // 좌표 맵 (피어 링크 아크 & 메시지 버블 배치용)
@@ -4311,7 +4363,7 @@ tr:hover td{background:var(--surface-2)}
       const isDevSel = state.selected?.type === 'device' && state.selected?.id === d.host_id;
 
       const memberNodes = members.map((m, mi) => {
-        const mx = dx + (mi - (members.length - 1) / 2) * 116;
+        const mx = dx + (mi - (members.length - 1) / 2) * 128;
         const modelFam = String(m.agent_id || 'openbot').split('-')[0];
         const isMemSel = state.selected?.type === 'member' && state.selected?.id === m.peer_id;
         const pCol = peerColor(m.peer_id);
@@ -4320,17 +4372,17 @@ tr:hover td{background:var(--surface-2)}
         return `
           <line class="flow-line" x1="${dx}" y1="${devBottom}" x2="${mx}" y2="${memTop - 4}" stroke="${pCol.bg}" stroke-opacity="0.65" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>
           <g class="topo-node" data-topo-member="${esc(m.peer_id)}" style="cursor:pointer">
-            <rect x="${mx - 50}" y="${memTop}" width="100" height="70" rx="10" fill="#fff" stroke="${isMemSel ? pCol.bg : '#cbd6cf'}" stroke-width="${isMemSel ? 2.4 : 1.4}"/>
-            <rect x="${mx - 50}" y="${memTop}" width="4" height="70" rx="2" fill="${pCol.bg}"/>
-            <circle cx="${mx + 38}" cy="${memTop + 12}" r="3.8" fill="${online ? '#10b981' : '#94a3b8'}"/>
-            <rect x="${mx - 36}" y="${memTop + 9}" width="22" height="22" rx="6" fill="${pCol.bg}"/>
-            <text x="${mx - 25}" y="${memTop + 23.5}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(m.peer_id))}</text>
-            <text x="${mx - 9}" y="${memTop + 23}" font-size="9.5" font-weight="800" fill="${pCol.bg}">${esc(m.peer_id.slice(0, 9))}</text>
-            <rect x="${mx - 38}" y="${memTop + 40}" width="78" height="16" rx="7" fill="${pCol.soft}" stroke="${pCol.bd}"/>
-            <text x="${mx + 1}" y="${memTop + 51}" text-anchor="middle" font-size="8.2" font-weight="700" font-family="monospace" fill="${pCol.bg}">${esc(modelFam)} · ${esc(m.role || 'coder')}</text>
+            <rect x="${mx - 59}" y="${memTop}" width="118" height="70" rx="10" fill="#fff" stroke="${isMemSel ? pCol.bg : '#cbd6cf'}" stroke-width="${isMemSel ? 2.4 : 1.4}"/>
+            <rect x="${mx - 59}" y="${memTop}" width="4" height="70" rx="2" fill="${pCol.bg}"/>
+            <circle cx="${mx + 49}" cy="${memTop + 12}" r="3.8" fill="${online ? '#10b981' : '#94a3b8'}"/>
+            <rect x="${mx - 48}" y="${memTop + 9}" width="20" height="20" rx="6" fill="${pCol.bg}"/>
+            <text x="${mx - 38}" y="${memTop + 22.5}" text-anchor="middle" font-size="8" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(m.peer_id))}</text>
+            <text x="${mx - 23}" y="${memTop + 22.5}" font-size="9.5" font-weight="800" fill="${pCol.bg}">${esc(m.peer_id.slice(0, 14))}</text>
+            <rect x="${mx - 48}" y="${memTop + 40}" width="96" height="16" rx="7" fill="${pCol.soft}" stroke="${pCol.bd}"/>
+            <text x="${mx}" y="${memTop + 51}" text-anchor="middle" font-size="8.2" font-weight="700" font-family="monospace" fill="${pCol.bg}">${esc(modelFam)} · ${esc(m.role || 'coder')}</text>
             ${peerQueued > 0 ? `
-              <rect x="${mx + 26}" y="${memTop - 9}" width="28" height="16" rx="8" fill="#fffbeb" stroke="#fde68a"/>
-              <text x="${mx + 40}" y="${memTop + 2}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="monospace" fill="#d97706">Q${peerQueued}</text>
+              <rect x="${mx + 33}" y="${memTop - 9}" width="28" height="16" rx="8" fill="#fffbeb" stroke="#fde68a"/>
+              <text x="${mx + 47}" y="${memTop + 2}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="monospace" fill="#d97706">Q${peerQueued}</text>
             ` : ''}
           </g>
         `;
@@ -4397,34 +4449,47 @@ tr:hover td{background:var(--surface-2)}
       `;
     }).join('') : '';
 
-    // 실시간 메시지 버블 (180px 폭, 겹치지 않게 활성 피어 하단/측면 배치)
-    const activeBubblePeers = [...peerCoords.entries()].filter(([id]) => id !== 'teamd-hub').slice(0, 4);
-    const bubblesSvg = state.topoBubbles ? activeBubblePeers.map(([pid, pos], idx) => {
-      const latest = msgs.find(m => m.to_id === pid || m.from_id === pid);
-      if (!latest) return '';
-      const bw = 180, bh = 52;
-      const bx = Math.max(12, Math.min(960 - bw - 12, pos.x - bw / 2 + (idx % 2 === 0 ? -18 : 18)));
-      const by = 434 + (idx % 2) * 58;
+    // 실시간 메시지 버블 (중복 제거 후 아크 하단 좌/중/우 3개 슬롯에 비겹침 배치)
+    const uniqueBubbleMsgs = [];
+    const seenBubbleKeys = new Set();
+    for (const m of msgs) {
+      if (!peerCoords.has(m.from_id) && !peerCoords.has(m.to_id)) continue;
+      if (m.from_id === 'teamd-hub' && m.to_id === 'teamd-hub') continue;
+      const bKey = `${m.from_id}->${m.to_id}|${String(m.text || '').trim()}`;
+      if (seenBubbleKeys.has(bKey)) continue;
+      seenBubbleKeys.add(bKey);
+      uniqueBubbleMsgs.push(m);
+      if (uniqueBubbleMsgs.length >= 3) break;
+    }
+
+    const bubbleSlotsX = [42, 355, 668];
+    const bubblesSvg = state.topoBubbles ? uniqueBubbleMsgs.map((latest, idx) => {
+      const bw = 250, bh = 52;
+      const bx = bubbleSlotsX[idx] ?? 42;
+      const by = 468;
+      const anchorPos = peerCoords.get(latest.from_id) || peerCoords.get(latest.to_id) || { x: bx + bw / 2, y: 330 };
+      const anchorPid = peerCoords.has(latest.from_id) ? latest.from_id : latest.to_id;
       const pCol = peerColor(latest.from_id).bg;
       const toCol = peerColor(latest.to_id).bg;
-      const line1 = String(latest.text || '').slice(0, 24);
-      const line2 = String(latest.text || '').slice(24, 48);
+      const rawTxt = String(latest.text || '');
+      const line1 = rawTxt.slice(0, 32);
+      const line2 = rawTxt.slice(32, 62);
       return `
-        <g data-topo-member="${esc(pid)}" style="cursor:pointer">
-          <line x1="${pos.x}" y1="${pos.y + 36}" x2="${bx + bw / 2}" y2="${by}" stroke="${pCol}" stroke-opacity="0.35" stroke-dasharray="3 3" stroke-width="1.2"/>
+        <g data-topo-member="${esc(anchorPid)}" style="cursor:pointer">
+          <line x1="${anchorPos.x}" y1="${anchorPos.y + 36}" x2="${bx + bw / 2}" y2="${by}" stroke="${pCol}" stroke-opacity="0.32" stroke-dasharray="3 3" stroke-width="1.2"/>
           <rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="10" fill="#ffffff" stroke="${pCol}" stroke-width="1.5"/>
-          <text x="${bx + 9}" y="${by + 15}" font-size="8.5" font-weight="800" font-family="monospace">
-            <tspan fill="${pCol}">${esc(latest.from_id.slice(0, 10))}</tspan>
+          <text x="${bx + 10}" y="${by + 15}" font-size="8.5" font-weight="800" font-family="monospace">
+            <tspan fill="${pCol}">${esc(latest.from_id.slice(0, 14))}</tspan>
             <tspan fill="#738087"> → </tspan>
-            <tspan fill="${toCol}">${esc(latest.to_id.slice(0, 10))}</tspan>
+            <tspan fill="${toCol}">${esc(latest.to_id.slice(0, 14))}</tspan>
           </text>
-          <text x="${bx + 9}" y="${by + 30}" font-size="9.5" fill="#1c2124">${esc(line1)}</text>
-          ${line2 ? `<text x="${bx + 9}" y="${by + 43}" font-size="9" fill="#4b555b">${esc(line2)}${latest.text.length > 48 ? '…' : ''}</text>` : ''}
+          <text x="${bx + 10}" y="${by + 30}" font-size="9.5" fill="#1c2124">${esc(line1)}</text>
+          ${line2 ? `<text x="${bx + 10}" y="${by + 43}" font-size="9" fill="#4b555b">${esc(line2)}${rawTxt.length > 62 ? '…' : ''}</text>` : ''}
         </g>
       `;
     }).join('') : '';
 
-    const svgH = state.topoBubbles ? 556 : 450;
+    const svgH = state.topoBubbles && uniqueBubbleMsgs.length ? 540 : 450;
 
     el.innerHTML = `
       <div class="toolbar">
