@@ -9,8 +9,10 @@ import sqlite3
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from typing import Any
 
+from . import db
 from .db import now_ms, transaction
 
 logger = logging.getLogger(__name__)
@@ -42,10 +44,22 @@ def _parse_scope_globs(raw: Any) -> list[str]:
     return []
 
 
+def _format_due_date(due_at: Any) -> str:
+    if due_at is None:
+        return "미정"
+    try:
+        ts = int(due_at)
+        sec = ts / 1000.0 if abs(ts) > 10_000_000_000 else float(ts)
+        return datetime.fromtimestamp(sec, tz=timezone.utc).strftime("%Y-%m-%d")
+    except (TypeError, ValueError, OSError):
+        return str(due_at)
+
+
 def format_task_dispatch_message(
     task: dict[str, Any],
     area: dict[str, Any],
     area_adrs: list[dict[str, Any]],
+    milestone: dict[str, Any] | None = None,
 ) -> str:
     """Format a structured task assignment message for peers-bridge."""
     task_id = str(task["task_id"])
@@ -69,6 +83,16 @@ def format_task_dispatch_message(
         f"area: {area_name}",
     ]
 
+    if milestone:
+        ms_title = str(milestone.get("title") or "")
+        ms_due = _format_due_date(milestone.get("due_at"))
+        ms_criteria = str(milestone.get("goal_criteria") or "")
+        lines.append("")
+        lines.append("## 마일스톤 목표")
+        lines.append(f"제목: {ms_title}")
+        lines.append(f"마감일: {ms_due}")
+        lines.append(f"완료 기준: {ms_criteria}")
+
     confirmed_adrs = [
         adr
         for adr in (area_adrs or [])
@@ -88,6 +112,34 @@ def format_task_dispatch_message(
             lines.append(summary)
 
     return "\n".join(lines)
+
+
+def format_milestone_broadcast_message(
+    milestone: dict[str, Any],
+    project: dict[str, Any] | None = None,
+) -> str:
+    """Format a milestone goal broadcast message for all active team agents."""
+    milestone_id = str(milestone["milestone_id"])
+    title = str(milestone.get("title") or "")
+    status = str(milestone.get("status") or "planned")
+    due_text = _format_due_date(milestone.get("due_at"))
+    criteria = str(milestone.get("goal_criteria") or "")
+    proj_label = ""
+    if project:
+        proj_label = str(project.get("repo") or project.get("project_id") or "")
+    if not proj_label:
+        proj_label = str(milestone.get("project_id") or "")
+
+    return "\n".join(
+        [
+            f"[milestone:{milestone_id}]",
+            f"프로젝트: {proj_label}",
+            f"제목: {title}",
+            f"상태: {status}",
+            f"마감일: {due_text}",
+            f"완료 기준: {criteria}",
+        ]
+    )
 
 
 def format_thread_mention_message(
@@ -392,7 +444,16 @@ class BrokerClient:
         ).fetchall()
         area_adrs = [dict(r) for r in adr_rows]
 
-        text = format_task_dispatch_message(task, area, area_adrs)
+        milestone: dict[str, Any] | None = None
+        if task.get("milestone_id"):
+            ms_row = conn.execute(
+                "SELECT * FROM milestones WHERE milestone_id = ?",
+                (task["milestone_id"],),
+            ).fetchone()
+            if ms_row is not None:
+                milestone = dict(ms_row)
+
+        text = format_task_dispatch_message(task, area, area_adrs, milestone=milestone)
         resp = self.send_message(str(assignee_id), text)
         broker_msg_id = resp.get("id")
         if broker_msg_id is None:
@@ -621,3 +682,97 @@ class BrokerClient:
             (area["area_id"],),
         ).fetchone()
         return str(row["peer_id"]) if row is not None else None
+
+
+def broadcast_milestone_to_broker(
+    conn: sqlite3.Connection,
+    milestone_id: str,
+    client: BrokerClient | None = None,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Broadcast a milestone's goal & criteria to all active team members."""
+    ms_row = conn.execute(
+        "SELECT * FROM milestones WHERE milestone_id = ?",
+        (milestone_id,),
+    ).fetchone()
+    if ms_row is None:
+        raise LookupError(f"Milestone not found: {milestone_id}")
+    milestone = dict(ms_row)
+
+    proj_row = conn.execute(
+        "SELECT * FROM projects WHERE project_id = ?",
+        (milestone["project_id"],),
+    ).fetchone()
+    project = dict(proj_row) if proj_row is not None else None
+
+    member_rows = conn.execute(
+        """
+        SELECT peer_id, display_name, host_id, role
+        FROM members
+        WHERE active = 1
+        ORDER BY created_at ASC
+        """
+    ).fetchall()
+
+    msg = format_milestone_broadcast_message(milestone, project=project)
+    recipients: list[dict[str, Any]] = []
+
+    if client is not None:
+        mode = "broker"
+        notified_count = 0
+        for m in member_rows:
+            peer_id = str(m["peer_id"])
+            try:
+                resp = client.send_message(peer_id, msg)
+                notified_count += 1
+                recipients.append(
+                    {
+                        "peer_id": peer_id,
+                        "display_name": m["display_name"],
+                        "ok": True,
+                        "id": resp.get("id"),
+                    }
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Failed to broadcast milestone '%s' to peer '%s': %s",
+                    milestone_id,
+                    peer_id,
+                    exc,
+                )
+                recipients.append(
+                    {
+                        "peer_id": peer_id,
+                        "display_name": m["display_name"],
+                        "ok": False,
+                        "error": str(exc),
+                    }
+                )
+    else:
+        mode = "recorded_local"
+        for m in member_rows:
+            recipients.append(
+                {
+                    "peer_id": str(m["peer_id"]),
+                    "display_name": m["display_name"],
+                    "ok": True,
+                    "recorded_local": True,
+                }
+            )
+        notified_count = len(recipients)
+
+    updated_ms = db.record_milestone_broadcast(
+        conn,
+        milestone_id,
+        notified_count,
+        now=now,
+    )
+
+    return {
+        "ok": True,
+        "milestone_id": milestone_id,
+        "mode": mode,
+        "notified_count": notified_count,
+        "recipients": recipients,
+        "last_broadcast_at": updated_ms["last_broadcast_at"],
+    }
