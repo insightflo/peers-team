@@ -1,0 +1,54 @@
+name: ci-full
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci-full:
+    name: ci-full
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Build Rust release binaries
+        run: cargo build --release --workspace
+
+      - name: Run Python unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Verify Rust/Python parity
+        run: python3 scripts/verify_rust_parity.py --teamd-bin target/release/teamd --reporter-bin target/release/peers-reporter
+
+      - name: Check inline script syntax in web/team.html
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, tempfile
+          from pathlib import Path
+
+          html = Path("web/team.html").read_text(encoding="utf-8")
+          scripts = re.findall(r"<script(?:\s[^>]*)?>(.*?)</script>", html, flags=re.DOTALL | re.IGNORECASE)
+          assert scripts, "No <script> tag found in web/team.html"
+          with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8") as f:
+              f.write("\n".join(scripts))
+              f.flush()
+              subprocess.run(["node", "--check", f.name], check=True)
+          print(f"OK: checked {len(scripts)} inline script block(s) in web/team.html")
+          PY

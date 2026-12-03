@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "project": "peers-team",
+  "areas": {
+    "core": {
+      "branch": "area/core",
+      "scope_globs": ["crates/teamd-core/**"]
+    },
+    "server": {
+      "branch": "area/server",
+      "scope_globs": ["crates/teamd/**"]
+    },
+    "reporter": {
+      "branch": "area/reporter",
+      "scope_globs": ["crates/peers-reporter/**"]
+    },
+    "web": {
+      "branch": "area/web",
+      "scope_globs": ["web/**"]
+    },
+    "python": {
+      "branch": "area/python",
+      "scope_globs": ["teamd/**", "reporter/**", "tests/**"]
+    },
+    "scripts": {
+      "branch": "area/scripts",
+      "scope_globs": ["scripts/**"]
+    },
+    "docs": {
+      "branch": "area/docs",
+      "scope_globs": ["README*.md", "TODO.md", "docs/**"]
+    },
+    "shared": {
+      "branch": "area/shared",
+      "scope_globs": [".github/**", ".peers-team/**", ".gitignore", "Cargo.toml", "Cargo.lock"]
+    }
+  }
+}
