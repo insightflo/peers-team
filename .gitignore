@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.worktrees/
+.herdr/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
