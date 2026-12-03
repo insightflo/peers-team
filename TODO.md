@@ -6,7 +6,7 @@
 
 ---
 
-## P0 (Sprint 0) — 실행 가능한 뼈대 + 클릭 가능한 5개 뷰 목업 (진행 중)
+## P0 (Sprint 0) — 실행 가능한 뼈대 + 클릭 가능한 5개 뷰 목업 (완료 ✅)
 
 **목표**: 대표님이 브라우저에서 `team.html` 5개 뷰를 직접 클릭·조작하며 동선·항목·용어를 바로 피드백할 수 있는 실행 가능 프로토타입 완성.
 
@@ -23,25 +23,25 @@
 - 개발용 시드 초기화: `POST /api/dev/reset-seed`
 
 ### Track S0-A: `teamd` SQLite + 시드 + HTTP/SSE 서버 (`scope: teamd/**, tests/**`)
-- [ ] **P0-01** `teamd/db.py`: `design.md` §4 전체 10개 테이블 스키마(WAL, FK) + 실시간 집계 쿼리(`active_tasks`, 마일스톤 진척률, 대기함 집계)
-- [ ] **P0-02** `teamd/seed.py`: 실감 한국어 샘플 데이터(프로젝트 `peers-bridge`, 마일스톤 M1 `at_risk` / M2 `planned`, 장치 3대·팀원 4명, 영역 5개 `shared`/`api`/`web`/`docs`/`infra`, 과제 8건, 스레드 4건 — `one-way`·`area-violation`·`api↔web` 협의·확정 ADR)
-- [ ] **P0-03** `teamd/server.py`: Python stdlib `ThreadingHTTPServer`, 위 공유 API 전체 구현 + SSE 브로드캐스트 + CLI(`python3 -m teamd.server --port 8765 --seed`)
-- [ ] **P0-04** `tests/test_sprint0_api.py`: 스키마·시드·API 전 엔드포인트·상태 전이·감사 로그·영역 승인·스레드 결론/후속과제 단위·통합 테스트 통과
+- [x] **P0-01** `teamd/db.py`: `design.md` §4 전체 10개 테이블 스키마(WAL, FK) + 실시간 집계 쿼리(`active_tasks`, 마일스톤 진척률, 대기함 집계)
+- [x] **P0-02** `teamd/seed.py`: 실감 한국어 샘플 데이터(프로젝트 `peers-bridge`, 마일스톤 M1 `at_risk` / M2 `planned`, 장치 3대·팀원 4명, 영역 5개 `shared`/`api`/`web`/`docs`/`infra`, 과제 8건, 스레드 4건 — `one-way`·`area-violation`·`api↔web` 협의·확정 ADR)
+- [x] **P0-03** `teamd/server.py`: Python stdlib `ThreadingHTTPServer`, 위 공유 API 전체 구현 + SSE 브로드캐스트 + CLI(`python3 -m teamd.server --port 8765 --seed`)
+- [x] **P0-04** `tests/test_sprint0_api.py`: 스키마·시드·API 전 엔드포인트·상태 전이·감사 로그·영역 승인·스레드 결론/후속과제 단위·통합 테스트 통과
 
 ### Track S0-B: `web/team.html` 5개 뷰 클릭 가능 대시보드 (`scope: web/**`)
-- [ ] **P0-05** `web/team.html` 전역 셸: 빌드 없는 단일 HTML, 프로젝트/마일스톤 전역 필터, 클릭 가능한 KPI 스트립, SSE 연결 상태
-- [ ] **P0-06** 뷰 ① 목표·일정: 진척 바, 영역별 미니 배지, 병목·연쇄 대기 표시, 마일스톤 추가 모달
-- [ ] **P0-07** 뷰 ② 할일 보드: 칸반 6열 ↔ 표 토글, 종료 상태 필터, 과제 추가 모달
-- [ ] **P0-08** 뷰 ③ 영역·브랜치 현황판: 2단계 브랜치 트리 펼치기, 머지 순서 체인, `[영역 승인]`, `[리베이스 과제 생성]`
-- [ ] **P0-09** 뷰 ④ 대표 결정 대기함 & 영역 논의 공간: 4종 통합 대기함, 영역·유형·상태 필터, 코멘트(`@영역`), 결론 확정·ADR 보기, 1클릭 후속 과제 생성
-- [ ] **P0-10** 뷰 ⑤ 팀원·장치 가동판 + 우측 슬라이드 상세 드로어(`task_audit` 타임라인·빠른 상태 전이·스레드 상세)
+- [x] **P0-05** `web/team.html` 전역 셸: 빌드 없는 단일 HTML, 프로젝트/마일스톤 전역 필터, 클릭 가능한 KPI 스트립, SSE 연결 상태
+- [x] **P0-06** 뷰 ① 목표·일정: 진척 바, 영역별 미니 배지, 병목·연쇄 대기 표시, 마일스톤 추가 모달
+- [x] **P0-07** 뷰 ② 할일 보드: 칸반 6열 ↔ 표 토글, 종료 상태 필터, 과제 추가 모달
+- [x] **P0-08** 뷰 ③ 영역·브랜치 현황판: 2단계 브랜치 트리 펼치기, 머지 순서 체인, `[영역 승인]`, `[리베이스 과제 생성]`
+- [x] **P0-09** 뷰 ④ 대표 결정 대기함 & 영역 논의 공간: 4종 통합 대기함, 영역·유형·상태 필터, 코멘트(`@영역`), 결론 확정·ADR 보기, 1클릭 후속 과제 생성
+- [x] **P0-10** 뷰 ⑤ 팀원·장치 가동판 + 우측 슬라이드 상세 드로어(`task_audit` 타임라인·빠른 상태 전이·스레드 상세)
 
 ### P0 검증·통합
-- [ ] **P0-11** Track S0-A · S0-B 독립 교차검증(Hydrogen) `pass` → 통합 머지 → `unittest` + 로컬 서버(`:8765`) 기동 실확인
+- [x] **P0-11** Track S0-A · S0-B 독립 교차검증(Hydrogen/Neon) `pass` → 통합 머지 → `unittest`(9/9) + 라이브 API 대조 완료
 
 ---
 
-## P1 (Sprint 1) — 핵심 상태 기계 · 임대(Lease) 감시 · 6항목 증거 검증기 (대기)
+## P1 (Sprint 1) — 핵심 상태 기계 · 임대(Lease) 감시 · 6항목 증거 검증기 (진행 중)
 - [ ] **P1-01** `teamd/state_machine.py`: 허용 전이 테이블, 15초 백그라운드 lease 만료 회수(`dispatched`/`accepted` 10m, `running` 10/60m, `verifying` 30m), `attempt≥3` 자동 `blocked` + `blocker` 스레드 개설
 - [ ] **P1-02** `teamd/evidence.py`: `POST /evidence` 6항목 검증(장치 토큰·커밋 결속·`pass`·`merge_danger` 필수/`one-way` 자동 리스크 스레드·이종 모델 계열·디스크 원문+단일 트랜잭션), `idempotency_key` 멱등
 - [ ] **P1-03** `teamd/threads.py`: 자동 안건 발화 연동 + 확정 합의(ADR) 조회 API
