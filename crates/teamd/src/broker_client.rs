@@ -362,7 +362,41 @@ impl BrokerClient {
     fn agent(&self) -> ureq::Agent {
         ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(self.timeout_sec))
+            .redirects(0)
             .build()
+    }
+
+    fn normalize_auth_header(hub_token: &str) -> Option<String> {
+        let trimmed = hub_token.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed
+            .get(..7)
+            .map(|p| p.eq_ignore_ascii_case("bearer "))
+            .unwrap_or(false)
+        {
+            Some(trimmed.to_string())
+        } else {
+            Some(format!("Bearer {trimmed}"))
+        }
+    }
+
+    fn should_try_fallback(err: &BrokerError) -> bool {
+        !matches!(err.status_code, Some(500..=599))
+    }
+
+    fn extract_peers(payload: &Value, endpoint: &str) -> Result<Vec<Value>, BrokerError> {
+        if let Some(arr) = payload.as_array() {
+            return Ok(arr.clone());
+        }
+        if let Some(arr) = payload.get("peers").and_then(Value::as_array) {
+            return Ok(arr.clone());
+        }
+        Err(BrokerError::new(
+            format!("Unexpected {endpoint} response shape"),
+            None,
+        ))
     }
 
     fn request(
@@ -374,8 +408,8 @@ impl BrokerClient {
         let url = format!("{}{}", self.base_url, path);
         let agent = self.agent();
         let mut req = agent.request(method, &url).set("Accept", "application/json");
-        if !self.hub_token.is_empty() {
-            req = req.set("Authorization", &format!("Bearer {}", self.hub_token));
+        if let Some(auth) = Self::normalize_auth_header(&self.hub_token) {
+            req = req.set("Authorization", &auth);
         }
 
         let call_res = if let Some(payload) = body {
@@ -389,9 +423,21 @@ impl BrokerClient {
 
         match call_res {
             Ok(resp) => {
+                let status = resp.status();
                 let text = resp.into_string().map_err(|e| {
                     BrokerError::new(format!("Broker read error on {method} {path}: {e}"), None)
                 })?;
+                if status >= 300 {
+                    let suffix = if text.trim().is_empty() {
+                        format!("HTTP {status}")
+                    } else {
+                        text.trim().chars().take(200).collect()
+                    };
+                    return Err(BrokerError::new(
+                        format!("Broker HTTP {status} on {method} {path}: {suffix}"),
+                        Some(status),
+                    ));
+                }
                 if text.trim().is_empty() {
                     return Ok(json!({}));
                 }
@@ -421,16 +467,25 @@ impl BrokerClient {
         }
     }
 
-    /// `GET /api/peers`
+    /// `GET /api/peers` with automatic fallback to `POST /list-peers` (Cloudflare Access compat).
     pub fn get_peers(&self) -> Result<Vec<Value>, BrokerError> {
-        let payload = self.request("GET", "/api/peers", None)?;
-        if let Some(arr) = payload.as_array() {
-            return Ok(arr.clone());
+        match self
+            .request("GET", "/api/peers", None)
+            .and_then(|p| Self::extract_peers(&p, "/api/peers"))
+        {
+            Ok(peers) => Ok(peers),
+            Err(primary_err) if Self::should_try_fallback(&primary_err) => {
+                match self
+                    .request("POST", "/list-peers", Some(&json!({"scope": "machine"})))
+                    .and_then(|p| Self::extract_peers(&p, "/list-peers"))
+                {
+                    Ok(peers) => Ok(peers),
+                    Err(fallback_err) if fallback_err.status_code != Some(404) => Err(fallback_err),
+                    Err(_) => Err(primary_err),
+                }
+            }
+            Err(primary_err) => Err(primary_err),
         }
-        if let Some(arr) = payload.get("peers").and_then(Value::as_array) {
-            return Ok(arr.clone());
-        }
-        Err(BrokerError::new("Unexpected /api/peers response shape", None))
     }
 
     /// `GET /api/messages?limit={limit}`
@@ -449,20 +504,62 @@ impl BrokerClient {
         ))
     }
 
-    /// `POST /api/messages` with `{"to_id": ..., "text": ...}`
+    /// `POST /api/messages` with `{"to_id": ..., "text": ...}`, falling back to `POST /send-message`.
     pub fn send_message(&self, to_id: &str, text: &str) -> Result<Value, BrokerError> {
-        let payload = self.request(
-            "POST",
-            "/api/messages",
-            Some(&json!({"to_id": to_id, "text": text})),
-        )?;
-        if !payload.is_object() || payload.get("id").map(Value::is_null).unwrap_or(true) {
-            return Err(BrokerError::new(
-                format!("Unexpected /api/messages POST response: {payload}"),
-                None,
-            ));
+        let primary = self
+            .request(
+                "POST",
+                "/api/messages",
+                Some(&json!({"to_id": to_id, "text": text})),
+            )
+            .and_then(|payload| {
+                if !payload.is_object() || payload.get("id").map(Value::is_null).unwrap_or(true) {
+                    return Err(BrokerError::new(
+                        format!("Unexpected /api/messages POST response: {payload}"),
+                        None,
+                    ));
+                }
+                Ok(payload)
+            });
+
+        match primary {
+            Ok(payload) => Ok(payload),
+            Err(primary_err) if Self::should_try_fallback(&primary_err) => {
+                let fallback = self
+                    .request(
+                        "POST",
+                        "/send-message",
+                        Some(&json!({
+                            "from_id": "teamd-hub",
+                            "to_id": to_id,
+                            "text": text,
+                        })),
+                    )
+                    .and_then(|payload| {
+                        let has_id = payload
+                            .get("id")
+                            .map(|v| !v.is_null())
+                            .unwrap_or(false);
+                        let is_ok = payload
+                            .get("ok")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if !payload.is_object() || (!has_id && !is_ok) {
+                            return Err(BrokerError::new(
+                                format!("Unexpected /send-message POST response: {payload}"),
+                                None,
+                            ));
+                        }
+                        Ok(payload)
+                    });
+                match fallback {
+                    Ok(payload) => Ok(payload),
+                    Err(fallback_err) if fallback_err.status_code != Some(404) => Err(fallback_err),
+                    Err(_) => Err(primary_err),
+                }
+            }
+            Err(primary_err) => Err(primary_err),
         }
-        Ok(payload)
     }
 
     /// Synchronize broker peers (`openbot-host` -> `devices`, `openbot` -> `members`).
@@ -559,6 +656,90 @@ impl BrokerClient {
                     role = excluded.role,
                     active = excluded.active",
                 params![peer_id, host_id, agent_id, display_name, role, active, now_ms],
+            )
+            .map_err(|e| BrokerError::new(format!("DB upsert member failed: {e}"), None))?;
+            members_synced += 1;
+        }
+
+        // Pass 3: sync peers without `kind` (e.g. production `/list-peers` responses)
+        let mut pass3_hosts: HashSet<String> = HashSet::new();
+        for peer in &peers {
+            if !str_field(peer, "kind").trim().is_empty() {
+                continue;
+            }
+            let peer_id = str_field(peer, "id").trim();
+            if peer_id.is_empty() {
+                continue;
+            }
+            let alias = str_field(peer, "alias").trim();
+            let host_id = {
+                let explicit_host = str_field(peer, "host_id").trim();
+                if !explicit_host.is_empty() {
+                    explicit_host.to_string()
+                } else if !alias.is_empty() {
+                    let stripped = strip_rep_suffix(alias);
+                    let normalized = normalize_host_id(stripped);
+                    if !normalized.is_empty() {
+                        normalized
+                    } else {
+                        peer_id.to_string()
+                    }
+                } else {
+                    peer_id.to_string()
+                }
+            };
+            let device_display_name = if !alias.is_empty() {
+                let stripped = strip_rep_suffix(alias).trim();
+                if !stripped.is_empty() {
+                    stripped
+                } else {
+                    host_id.as_str()
+                }
+            } else {
+                host_id.as_str()
+            };
+            let agent_id = {
+                let a = str_field(peer, "agent_id").trim();
+                if !a.is_empty() { a } else { peer_id }
+            };
+            let member_display_name = if !alias.is_empty() { alias } else { agent_id };
+            let role = {
+                let r = str_field(peer, "role").trim();
+                if !r.is_empty() { r } else { "coder" }
+            };
+            let status_str = peer
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("online");
+            let is_online = status_str == "online";
+            let active: i64 = if is_online { 1 } else { 0 };
+
+            upsert_device(&tx, &host_id, device_display_name, is_online, now_ms)
+                .map_err(|e| BrokerError::new(format!("DB upsert_device failed: {e}"), None))?;
+            if pass3_hosts.insert(host_id.clone()) {
+                hosts_synced += 1;
+            }
+
+            tx.execute(
+                "INSERT INTO members (
+                    peer_id, host_id, agent_id, display_name, role,
+                    skills, capacity, active, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, '[]', 1, ?6, ?7)
+                 ON CONFLICT(peer_id) DO UPDATE SET
+                    host_id = excluded.host_id,
+                    agent_id = excluded.agent_id,
+                    display_name = excluded.display_name,
+                    role = excluded.role,
+                    active = excluded.active",
+                params![
+                    peer_id,
+                    host_id,
+                    agent_id,
+                    member_display_name,
+                    role,
+                    active,
+                    now_ms
+                ],
             )
             .map_err(|e| BrokerError::new(format!("DB upsert member failed: {e}"), None))?;
             members_synced += 1;
@@ -944,6 +1125,42 @@ impl BrokerClient {
 
         Ok(results)
     }
+}
+
+fn strip_rep_suffix(alias: &str) -> &str {
+    if alias.len() >= 4
+        && alias.is_char_boundary(alias.len() - 4)
+        && alias[alias.len() - 4..].eq_ignore_ascii_case("-rep")
+    {
+        &alias[..alias.len() - 4]
+    } else {
+        alias
+    }
+}
+
+fn normalize_host_id(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            let c = ch.to_ascii_lowercase();
+            if c == '-' {
+                if !prev_dash && !out.is_empty() {
+                    out.push('-');
+                    prev_dash = true;
+                }
+            } else {
+                out.push(c);
+                prev_dash = false;
+            }
+        } else if ch.is_whitespace() || ch == '.' || ch == '/' {
+            if !prev_dash && !out.is_empty() {
+                out.push('-');
+                prev_dash = true;
+            }
+        }
+    }
+    out.trim_end_matches('-').to_string()
 }
 
 fn upsert_device(
@@ -1529,6 +1746,191 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM task_audit", [], |r| r.get(0))
             .unwrap();
         assert_eq!(audit_cnt, 0);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    fn spawn_raw_mock_broker<F>(handler: F) -> (String, Arc<AtomicBool>, thread::JoinHandle<()>)
+    where
+        F: Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind raw mock broker");
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        if let Ok(req) = HttpRequest::parse(&mut stream) {
+                            let resp = handler(&req);
+                            let _ = resp.write_to(&mut stream);
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        (format!("http://{addr}"), stop, handle)
+    }
+
+    #[test]
+    fn authorization_header_avoids_double_bearer_prefix() {
+        let seen_auth: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_bg = seen_auth.clone();
+
+        let (base_url, stop, handle) = spawn_mock_broker(move |req| {
+            seen_bg
+                .lock()
+                .unwrap()
+                .push(req.header("authorization").map(String::from));
+            (200, json!([]))
+        });
+
+        let c_raw = BrokerClient::new(&base_url, "raw-secret", 5);
+        let _ = c_raw.get_peers().unwrap();
+
+        let c_prefixed = BrokerClient::new(&base_url, "Bearer raw-secret", 5);
+        let _ = c_prefixed.get_peers().unwrap();
+
+        let c_lower = BrokerClient::new(&base_url, "  bearer raw-secret  ", 5);
+        let _ = c_lower.get_peers().unwrap();
+
+        let c_empty = BrokerClient::new(&base_url, "   ", 5);
+        let _ = c_empty.get_peers().unwrap();
+
+        let headers = seen_auth.lock().unwrap();
+        assert_eq!(headers.len(), 4);
+        assert_eq!(headers[0].as_deref(), Some("Bearer raw-secret"));
+        assert_eq!(headers[1].as_deref(), Some("Bearer raw-secret"));
+        assert_eq!(headers[2].as_deref(), Some("bearer raw-secret"));
+        assert_eq!(headers[3], None);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn cloudflare_302_html_falls_back_to_list_peers_and_send_message() {
+        let list_peers_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let list_bg = list_peers_bodies.clone();
+        let send_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let send_bg = send_bodies.clone();
+
+        let (base_url, stop, handle) = spawn_raw_mock_broker(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                // Simulate Cloudflare Access 302 HTML redirect on /api/*
+                ("GET", "/api/peers") | ("POST", "/api/messages") => HttpResponse::html(
+                    302,
+                    b"<html><body>Cloudflare Access Redirect</body></html>",
+                )
+                .with_header("Location", "https://example.cloudflareaccess.com/cdn-cgi/access/login"),
+                ("POST", "/list-peers") => {
+                    let body = req.json_body().unwrap_or_else(|_| json!({}));
+                    list_bg.lock().unwrap().push(body);
+                    HttpResponse::json(
+                        200,
+                        json!({
+                            "peers": [
+                                {"id": "peer-a1", "alias": "OpenBot-A1-Rep", "role": "coder", "status": "online"},
+                                {"id": "peer-b2", "alias": "OpenBot B2", "status": "offline"}
+                            ]
+                        }),
+                    )
+                }
+                ("POST", "/send-message") => {
+                    let body = req.json_body().unwrap_or_else(|_| json!({}));
+                    send_bg.lock().unwrap().push(body);
+                    HttpResponse::json(200, json!({"ok": true, "queued": 1}))
+                }
+                _ => HttpResponse::json(404, json!({"error": "not found"})),
+            }
+        });
+
+        let client = BrokerClient::new(&base_url, "Bearer cf-live-tok", 5);
+
+        // 1. get_peers falls back to POST /list-peers with {"scope": "machine"}
+        let peers = client.get_peers().expect("get_peers fallback");
+        assert_eq!(peers.len(), 2);
+        assert_eq!(peers[0]["id"], "peer-a1");
+        {
+            let lp_bodies = list_peers_bodies.lock().unwrap();
+            assert_eq!(lp_bodies.len(), 1);
+            assert_eq!(lp_bodies[0], json!({"scope": "machine"}));
+        }
+
+        // 2. send_message falls back to POST /send-message with from_id: "teamd-hub" and accepts {"ok": true}
+        let sent = client
+            .send_message("peer-a1", "hello production")
+            .expect("send_message fallback");
+        assert_eq!(sent["ok"], true);
+        {
+            let sm_bodies = send_bodies.lock().unwrap();
+            assert_eq!(sm_bodies.len(), 1);
+            assert_eq!(
+                sm_bodies[0],
+                json!({
+                    "from_id": "teamd-hub",
+                    "to_id": "peer-a1",
+                    "text": "hello production"
+                })
+            );
+        }
+
+        // 3. sync_peers_to_db Pass 3 normalizes kind-less peers, preserves existing token_hash, and upserts devices & members
+        let conn = seed_db();
+        conn.execute(
+            "INSERT INTO devices (host_id, display_name, token_hash, status, created_at)
+             VALUES ('openbot-a1', 'Old A1', 'keep-a1-hash', 'offline', 1000)",
+            [],
+        )
+        .unwrap();
+
+        let summary = client.sync_peers_to_db(&conn, 55_000).expect("pass3 sync");
+        assert_eq!(summary["hosts_synced"], 2);
+        assert_eq!(summary["members_synced"], 2);
+        assert_eq!(summary["total_peers"], 2);
+
+        let (a1_status, a1_token): (String, String) = conn
+            .query_row(
+                "SELECT status, token_hash FROM devices WHERE host_id = 'openbot-a1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(a1_status, "active");
+        assert_eq!(a1_token, "keep-a1-hash");
+
+        let (m1_host, m1_name, m1_role, m1_active): (String, String, String, i64) = conn
+            .query_row(
+                "SELECT host_id, display_name, role, active FROM members WHERE peer_id = 'peer-a1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(m1_host, "openbot-a1");
+        assert_eq!(m1_name, "OpenBot-A1-Rep");
+        assert_eq!(m1_role, "coder");
+        assert_eq!(m1_active, 1);
+
+        let (m2_host, m2_active): (String, i64) = conn
+            .query_row(
+                "SELECT host_id, active FROM members WHERE peer_id = 'peer-b2'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(m2_host, "openbot-b2");
+        assert_eq!(m2_active, 0);
 
         stop.store(true, Ordering::Relaxed);
         let _ = handle.join();

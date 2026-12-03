@@ -1161,6 +1161,29 @@ fn handle_post(req: &HttpRequest, state: &ServerState) -> HttpResponse {
         return HttpResponse::json(200, rotated);
     }
 
+    // POST /api/broker/sync
+    if path == "/api/broker/sync" {
+        let Some(client) = &state.broker_client else {
+            return HttpResponse::json(400, json!({"error": "broker_url not configured"}));
+        };
+        let result = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match client.sync_peers_to_db(&conn, db::now_ms()) {
+                Ok(r) => r,
+                Err(e) => return HttpResponse::json(502, json!({"error": e.message})),
+            }
+        };
+        state.publish(
+            "broker_synced",
+            Some(json!({
+                "hosts_synced": result.get("hosts_synced").cloned().unwrap_or(json!(0)),
+                "members_synced": result.get("members_synced").cloned().unwrap_or(json!(0)),
+                "total_peers": result.get("total_peers").cloned().unwrap_or(json!(0)),
+            })),
+        );
+        return HttpResponse::json(200, result);
+    }
+
     // POST /api/dev/reset-seed
     if path == "/api/dev/reset-seed" {
         let summary = {
@@ -1705,5 +1728,104 @@ mod tests {
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broker_sync_endpoint_unconfigured_configured_and_error() {
+        // 1. Unconfigured broker_url -> 400 {"error": "broker_url not configured"}
+        let (handle, dir) = start_test_server(false);
+        let base = format!("http://{}", handle.addr());
+        let (s, body) = http_json("POST", &format!("{base}/api/broker/sync"), None, None);
+        assert_eq!(s, 400);
+        assert_eq!(body["error"], "broker_url not configured");
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 2. Configured broker_url with Cloudflare-style /list-peers fallback -> 200 + SSE broadcast
+        let mock_listener = TcpListener::bind("127.0.0.1:0").expect("bind mock broker");
+        let mock_addr = mock_listener.local_addr().unwrap();
+        mock_listener.set_nonblocking(true).unwrap();
+        let mock_stop = Arc::new(AtomicBool::new(false));
+        let mock_stop_bg = mock_stop.clone();
+        let fail_mode = Arc::new(AtomicBool::new(false));
+        let fail_bg = fail_mode.clone();
+
+        let mock_thread = thread::spawn(move || {
+            while !mock_stop_bg.load(Ordering::Relaxed) {
+                match mock_listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        if let Ok(req) = HttpRequest::parse(&mut stream) {
+                            let resp = if fail_bg.load(Ordering::Relaxed) {
+                                HttpResponse::json(503, json!({"error": "upstream unavailable"}))
+                            } else if req.method == "POST" && req.path == "/list-peers" {
+                                HttpResponse::json(
+                                    200,
+                                    json!({
+                                        "peers": [
+                                            {"id": "p-sync-1", "alias": "OpenBot-A1-Rep", "role": "coder", "status": "online"}
+                                        ]
+                                    }),
+                                )
+                            } else {
+                                HttpResponse::html(302, b"<html>CF Access</html>")
+                            };
+                            let _ = resp.write_to(&mut stream);
+                        }
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+        let dir2 = std::env::temp_dir().join(format!(
+            "teamd_broker_sync_test_{}_{}",
+            std::process::id(),
+            id
+        ));
+        let _ = std::fs::remove_dir_all(&dir2);
+        std::fs::create_dir_all(&dir2).unwrap();
+
+        let config = ServerConfig {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            db_path: dir2.join("teamd.db"),
+            seed: false,
+            evidence_dir: dir2.join("evidence"),
+            broker_url: Some(format!("http://{mock_addr}")),
+            broker_token: Some("Bearer live-tok".to_string()),
+            watchdog_sec: 0,
+            ..ServerConfig::default()
+        };
+        let handle2 = TeamServer::bind(config)
+            .expect("bind broker-configured server")
+            .serve_in_background();
+        let base2 = format!("http://{}", handle2.addr());
+
+        let (s, synced) = http_json("POST", &format!("{base2}/api/broker/sync"), None, None);
+        assert_eq!(s, 200, "unexpected sync response: {synced:?}");
+        assert_eq!(synced["hosts_synced"], 1);
+        assert_eq!(synced["members_synced"], 1);
+        assert_eq!(synced["total_peers"], 1);
+
+        let (s, devices) = http_json("GET", &format!("{base2}/api/devices"), None, None);
+        assert_eq!(s, 200);
+        assert_eq!(devices["devices"][0]["host_id"], "openbot-a1");
+
+        // 3. Broker upstream error -> 502
+        fail_mode.store(true, Ordering::Relaxed);
+        let (s, err_body) = http_json("POST", &format!("{base2}/api/broker/sync"), None, None);
+        assert_eq!(s, 502);
+        assert!(err_body["error"].as_str().unwrap_or("").contains("503"));
+
+        mock_stop.store(true, Ordering::Relaxed);
+        let _ = mock_thread.join();
+        handle2.shutdown();
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 }
