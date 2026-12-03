@@ -1,0 +1,1626 @@
+//! Evidence ingestion, 6-point verification, device Bearer auth, and atomic disk persistence.
+//!
+//! Matches the Python reference implementation (`teamd/evidence.py`) and test suite
+//! (`tests/test_evidence.py`) with 100% contract parity.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::Path;
+
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+use crate::db::{self, DbError};
+
+pub const KNOWN_MODEL_FAMILIES: &[&str] = &[
+    "claude",
+    "gemini",
+    "gpt",
+    "glm",
+    "deepseek",
+    "qwen",
+    "llama",
+    "mistral",
+    "grok",
+];
+pub const VALID_DECISIONS: &[&str] = &["pass", "rework", "fail", "human"];
+pub const VALID_DOORS: &[&str] = &["one-way", "two-way"];
+pub const MAX_REWORKS_BEFORE_BLOCK: i64 = 2;
+pub const MIN_HEAD_PREFIX_LEN: usize = 7;
+pub const MAX_BLAST_RADIUS_LEN: usize = 500;
+
+/// Errors returned by device authentication and evidence ingestion.
+#[derive(Debug)]
+pub enum EvidenceError {
+    /// Device token authentication (401) or host binding mismatch (403).
+    Auth { message: String, status_code: u16 },
+    /// Malformed or missing required request parameters (400).
+    Validation(String),
+    /// Referenced task or record does not exist (404).
+    NotFound(String),
+    /// Filesystem error while persisting raw evidence payload (500).
+    Io(std::io::Error),
+    /// Underlying SQLite / `teamd_core::db` error.
+    Db(DbError),
+}
+
+impl EvidenceError {
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        EvidenceError::Auth {
+            message: message.into(),
+            status_code: 401,
+        }
+    }
+
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        EvidenceError::Auth {
+            message: message.into(),
+            status_code: 403,
+        }
+    }
+
+    /// Map this error to its corresponding HTTP status code.
+    pub fn status_code(&self) -> u16 {
+        match self {
+            EvidenceError::Auth { status_code, .. } => *status_code,
+            EvidenceError::Validation(_) => 400,
+            EvidenceError::NotFound(_) => 404,
+            EvidenceError::Io(_) => 500,
+            EvidenceError::Db(DbError::NotFound(_)) => 404,
+            EvidenceError::Db(DbError::Validation(_)) => 400,
+            EvidenceError::Db(DbError::Conflict(_)) => 409,
+            EvidenceError::Db(DbError::Sqlite(_)) => 500,
+        }
+    }
+}
+
+impl fmt::Display for EvidenceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EvidenceError::Auth { message, .. } => write!(f, "{message}"),
+            EvidenceError::Validation(msg) => write!(f, "{msg}"),
+            EvidenceError::NotFound(msg) => write!(f, "{msg}"),
+            EvidenceError::Io(err) => write!(f, "I/O error: {err}"),
+            EvidenceError::Db(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for EvidenceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            EvidenceError::Io(err) => Some(err),
+            EvidenceError::Db(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<DbError> for EvidenceError {
+    fn from(err: DbError) -> Self {
+        EvidenceError::Db(err)
+    }
+}
+
+impl From<rusqlite::Error> for EvidenceError {
+    fn from(err: rusqlite::Error) -> Self {
+        EvidenceError::Db(DbError::Sqlite(err))
+    }
+}
+
+impl From<std::io::Error> for EvidenceError {
+    fn from(err: std::io::Error) -> Self {
+        EvidenceError::Io(err)
+    }
+}
+
+/// Return the lowercase SHA-256 hex digest of a raw device token.
+pub fn hash_token(raw_token: &str) -> String {
+    db::hash_token(raw_token)
+}
+
+/// Extract the raw token from an HTTP `Authorization: Bearer <token>` header.
+pub fn extract_bearer_token(auth_header: Option<&str>) -> Option<&str> {
+    let header = auth_header?.trim();
+    if header.is_empty() {
+        return None;
+    }
+    let mut parts = header.splitn(2, char::is_whitespace);
+    let scheme = parts.next()?;
+    let rest = parts.next()?.trim();
+    if scheme.eq_ignore_ascii_case("bearer") && !rest.is_empty() {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+/// Look up an active device matching the given raw bearer token.
+///
+/// Mirrors Python `teamd.evidence.authenticate_device(conn, bearer_token)`.
+pub fn authenticate_device_token(
+    conn: &Connection,
+    bearer_token: &str,
+) -> Result<Option<Value>, EvidenceError> {
+    if bearer_token.is_empty() {
+        return Ok(None);
+    }
+    let token_digest = hash_token(bearer_token);
+    let row = conn
+        .query_row(
+            "SELECT host_id, display_name, tailscale_ip, token_hash, status, last_seen_at, created_at
+             FROM devices
+             WHERE token_hash = ?1 AND status = 'active'
+             LIMIT 1",
+            params![token_digest],
+            device_row_to_json,
+        )
+        .optional()?;
+    Ok(row)
+}
+
+/// Authenticate an HTTP `Authorization: Bearer <token>` header against active devices.
+///
+/// Returns the active device JSON object or `401 Unauthorized`.
+pub fn authenticate_device(
+    conn: &Connection,
+    auth_header: Option<&str>,
+) -> Result<Value, EvidenceError> {
+    let token = extract_bearer_token(auth_header)
+        .ok_or_else(|| EvidenceError::unauthorized("Invalid or revoked device token."))?;
+    authenticate_device_token(conn, token)?
+        .ok_or_else(|| EvidenceError::unauthorized("Invalid or revoked device token."))
+}
+
+/// Normalize a model identifier into its model family (matches `teamd/evidence.py` & `dgate verdict.rs`).
+pub fn normalize_model_family(model: Option<&str>) -> Option<String> {
+    let cleaned = model?.trim().to_ascii_lowercase();
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    for family in KNOWN_MODEL_FAMILIES {
+        if cleaned.contains(family) {
+            return Some((*family).to_string());
+        }
+    }
+
+    if cleaned.contains("devin") || cleaned.contains("swe-") || cleaned == "swe" {
+        return Some("swe".to_string());
+    }
+
+    let last_segment = cleaned.rsplit('/').next().unwrap_or(&cleaned);
+    let token = last_segment
+        .split(|c| matches!(c, '-' | '_' | ':' | '.'))
+        .next()
+        .unwrap_or("");
+    if token.is_empty() {
+        Some(last_segment.to_string())
+    } else {
+        Some(token.to_string())
+    }
+}
+
+/// Compare two git commit SHAs allowing full match or `>= 7`-char prefix match.
+pub fn heads_match(doc_head: Option<&str>, expected_head: Option<&str>) -> bool {
+    let (Some(raw_a), Some(raw_b)) = (doc_head, expected_head) else {
+        return false;
+    };
+    let a = raw_a.trim().to_ascii_lowercase();
+    let b = raw_b.trim().to_ascii_lowercase();
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    a.len().min(b.len()) >= MIN_HEAD_PREFIX_LEN && (a.starts_with(&b) || b.starts_with(&a))
+}
+
+/// Map an `ingest_evidence` / `submit_evidence` result payload to its HTTP status code
+/// (`200` when valid, idempotent, or late; `422` when rejected).
+pub fn evidence_result_status_code(result: &Value) -> u16 {
+    let valid = result.get("valid").and_then(Value::as_bool).unwrap_or(false);
+    let idempotent = result
+        .get("idempotent")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let late = result.get("late").and_then(Value::as_bool).unwrap_or(false);
+    if valid || idempotent || late {
+        200
+    } else {
+        422
+    }
+}
+
+/// Authenticate (via `Authorization: Bearer <token>`), persist, verify (6-point rules),
+/// and commit an evidence bundle.
+pub fn submit_evidence(
+    conn: &Connection,
+    payload: &Value,
+    auth_header: Option<&str>,
+    evidence_dir: &Path,
+    require_cross_device: bool,
+    now: Option<i64>,
+) -> Result<Value, EvidenceError> {
+    let token = extract_bearer_token(auth_header).unwrap_or("");
+    ingest_evidence(
+        conn,
+        payload,
+        token,
+        evidence_dir,
+        require_cross_device,
+        now,
+    )
+}
+
+/// Authenticate (via raw bearer token), persist, verify (6-point rules), and commit an evidence bundle.
+///
+/// Matches Python `teamd.evidence.ingest_evidence` 100%.
+pub fn ingest_evidence(
+    conn: &Connection,
+    payload: &Value,
+    bearer_token: &str,
+    evidence_dir: &Path,
+    require_cross_device: bool,
+    now: Option<i64>,
+) -> Result<Value, EvidenceError> {
+    // 0) Device token authentication & host_id binding
+    let device = authenticate_device_token(conn, bearer_token)?
+        .ok_or_else(|| EvidenceError::unauthorized("Invalid or revoked device token."))?;
+    let reporter_host_id = device
+        .get("host_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    if let Some(payload_host_val) = payload.get("reporter_host_id") {
+        if !payload_host_val.is_null() {
+            let matches_host = payload_host_val
+                .as_str()
+                .map(|s| s == reporter_host_id)
+                .unwrap_or(false);
+            if !matches_host {
+                return Err(EvidenceError::forbidden(format!(
+                    "reporter_host_id mismatch: expected {reporter_host_id}, got {}",
+                    value_to_string(payload_host_val)
+                )));
+            }
+        }
+    }
+
+    let ts = now.unwrap_or_else(db::now_ms);
+    let task_id = payload
+        .get("task_id")
+        .map(value_to_string)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if task_id.is_empty() {
+        return Err(EvidenceError::Validation(
+            "task_id is required.".to_string(),
+        ));
+    }
+
+    let empty_obj = Value::Object(Map::new());
+    let verdict = match payload.get("verdict") {
+        Some(v) if v.is_object() => v,
+        _ => &empty_obj,
+    };
+
+    let fork_id = first_truthy_string(&[verdict.get("fork_id"), payload.get("fork_id")])
+        .unwrap_or_default();
+    let fork_status =
+        first_truthy_string(&[payload.get("fork_status")]).unwrap_or_else(|| "ok".to_string());
+    let target_head = first_truthy_string(&[
+        verdict.get("target_head"),
+        payload.get("target_head"),
+        payload.get("head"),
+    ])
+    .unwrap_or_default();
+    let decision = first_truthy_string(&[verdict.get("decision")]).unwrap_or_default();
+    let producer_model = verdict
+        .get("producer_model")
+        .filter(|v| !v.is_null())
+        .map(value_to_string);
+    let assignee_model =
+        first_truthy_string(&[payload.get("assignee_model"), verdict.get("assignee_model")]);
+    let reporter_peer_id = first_truthy_string(&[payload.get("reporter_peer_id")])
+        .unwrap_or_else(|| reporter_host_id.clone());
+    let reported_at = payload
+        .get("reported_at")
+        .and_then(value_as_i64)
+        .filter(|&v| v != 0)
+        .unwrap_or(ts);
+
+    let verdict_sha256 = canonical_verdict_sha256(verdict);
+    let idempotency_key = first_truthy_string(&[payload.get("idempotency_key")])
+        .unwrap_or_else(|| format!("{fork_id}:{target_head}:{verdict_sha256}"));
+
+    // Idempotency check (return cached result with zero duplicate audit/writes)
+    let existing_ev: Option<(String, String, i64, Option<String>)> = conn
+        .query_row(
+            "SELECT evidence_id, task_id, valid, reject_reason
+             FROM evidence
+             WHERE idempotency_key = ?1
+             LIMIT 1",
+            params![idempotency_key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+
+    if let Some((existing_id, existing_task_id, existing_valid, existing_reject)) = existing_ev {
+        let task_status: Option<String> = conn
+            .query_row(
+                "SELECT status FROM tasks WHERE task_id = ?1",
+                params![existing_task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        return Ok(json!({
+            "ok": true,
+            "idempotent": true,
+            "evidence_id": existing_id,
+            "task_id": existing_task_id,
+            "task_status": task_status,
+            "valid": existing_valid != 0,
+            "reject_reason": existing_reject,
+        }));
+    }
+
+    // 1) Task existence check
+    let task = conn
+        .query_row(
+            "SELECT task_id, project_id, area_id, milestone_id, title, status,
+                    fork_id, target_head, assignee_id, reworks
+             FROM tasks
+             WHERE task_id = ?1",
+            params![task_id],
+            |row| {
+                Ok(TaskSnapshot {
+                    task_id: row.get(0)?,
+                    project_id: row.get(1)?,
+                    area_id: row.get(2)?,
+                    milestone_id: row.get(3)?,
+                    title: row.get(4)?,
+                    status: row.get(5)?,
+                    fork_id: row.get(6)?,
+                    target_head: row.get(7)?,
+                    assignee_id: row.get(8)?,
+                    reworks: row.get(9)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| EvidenceError::NotFound(format!("Task not found: {task_id}")))?;
+
+    let evidence_id = db::new_id("EV-");
+    let payload_path = write_payload_atomic(evidence_dir, &task_id, &evidence_id, payload)?;
+
+    // 2) Task & commit binding: fork_id check (late evidence must not mutate task)
+    if let Some(expected_fork_id) = task.fork_id.as_deref().filter(|s| !s.is_empty()) {
+        if fork_id != expected_fork_id {
+            let audit_detail = json!({
+                "evidence_id": evidence_id,
+                "expected_fork_id": expected_fork_id,
+                "got_fork_id": fork_id,
+            })
+            .to_string();
+            db::with_transaction(conn, |c| {
+                c.execute(
+                    "INSERT INTO evidence (
+                        evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                        target_head, decision, producer_model, merge_danger_door,
+                        merge_danger_rad, reporter_host_id, reporter_peer_id,
+                        verdict_sha256, payload_path, valid, reject_reason,
+                        reported_at, received_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?10, ?11, ?12, 0, 'late_evidence', ?13, ?14)",
+                    params![
+                        evidence_id,
+                        idempotency_key,
+                        task_id,
+                        fork_id,
+                        fork_status,
+                        target_head,
+                        decision,
+                        producer_model,
+                        reporter_host_id,
+                        reporter_peer_id,
+                        verdict_sha256,
+                        payload_path,
+                        reported_at,
+                        ts,
+                    ],
+                )?;
+                c.execute(
+                    "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                     VALUES (?1, ?2, ?3, 'late_evidence', ?4)",
+                    params![task_id, ts, reporter_peer_id, audit_detail],
+                )?;
+                Ok(())
+            })?;
+
+            return Ok(json!({
+                "ok": false,
+                "idempotent": false,
+                "late": true,
+                "evidence_id": evidence_id,
+                "task_id": task_id,
+                "task_status": task.status,
+                "valid": false,
+                "reject_reason": "late_evidence",
+                "payload_path": payload_path,
+            }));
+        }
+    }
+
+    // Evaluate remaining verification rules (Rules 2b, 3, 4, 5)
+    let (md_ok, md_door, md_rad) = validate_merge_danger(verdict);
+    let mut reject_reason: Option<&'static str> = None;
+
+    if task
+        .target_head
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .is_some_and(|expected_head| !heads_match(Some(&target_head), Some(expected_head)))
+    {
+        reject_reason = Some("target_head_mismatch");
+    } else if !md_ok {
+        reject_reason = Some("missing_or_invalid_merge_danger");
+    } else {
+        let producer_family = normalize_model_family(producer_model.as_deref());
+        let assignee_family = normalize_model_family(assignee_model.as_deref());
+        if producer_family.is_none() {
+            reject_reason = Some("missing_producer_model");
+        } else if assignee_family.is_some() && producer_family == assignee_family {
+            reject_reason = Some("same_model_family");
+        } else if require_cross_device {
+            if let Some(assignee_id) = task.assignee_id.as_deref().filter(|s| !s.is_empty()) {
+                let assignee_host: Option<String> = conn
+                    .query_row(
+                        "SELECT host_id FROM members WHERE peer_id = ?1",
+                        params![assignee_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if assignee_host.as_deref() == Some(reporter_host_id.as_str()) {
+                    reject_reason = Some("same_device_verifier");
+                }
+            }
+        }
+    }
+
+    if reject_reason.is_none() && !VALID_DECISIONS.contains(&decision.as_str()) {
+        reject_reason = Some("invalid_decision");
+    }
+
+    if reject_reason.is_none() && decision == "pass" {
+        let cmds_ok = verdict
+            .get("checked_commands")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        let arts_ok = verdict
+            .get("artifacts")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        if !cmds_ok || !arts_ok {
+            reject_reason = Some("missing_pass_evidence");
+        }
+    }
+
+    // Determine state transition, audit event, and auto-threads
+    let valid: i64 = if reject_reason.is_none() { 1 } else { 0 };
+    let new_status: &str;
+    let mut new_reworks = task.reworks;
+    let audit_event: &str;
+    let mut audit_detail = Map::new();
+    audit_detail.insert("evidence_id".to_string(), json!(evidence_id));
+    audit_detail.insert("decision".to_string(), json!(decision));
+    audit_detail.insert("from".to_string(), json!(task.status));
+
+    let mut thread_spec: Option<AutoThreadSpec> = None;
+
+    if valid == 0 {
+        let reason_str = reject_reason.unwrap_or("unknown");
+        new_status = "blocked";
+        audit_event = "evidence_rejected";
+        audit_detail.insert("to".to_string(), json!("blocked"));
+        audit_detail.insert("reason".to_string(), json!(reason_str));
+        thread_spec = Some(AutoThreadSpec {
+            kind: "blocker",
+            severity: "critical",
+            title: format!("[evidence_rejected:{reason_str}] {}", task.title),
+            body: format!(
+                "증거 검증 거부({reason_str}). {}",
+                format_findings(verdict)
+            ),
+        });
+    } else if decision == "pass" {
+        new_status = "verified";
+        audit_event = "evidence_verified";
+        audit_detail.insert("to".to_string(), json!("verified"));
+        audit_detail.insert("door".to_string(), json!(md_door));
+        if md_door.as_deref() == Some("one-way") {
+            thread_spec = Some(AutoThreadSpec {
+                kind: "risk",
+                severity: "warn",
+                title: format!("[one-way] {}", task.title),
+                body: format!(
+                    "one-way 변경 확인 필요: {}",
+                    md_rad.as_deref().unwrap_or("")
+                ),
+            });
+        }
+    } else if decision == "rework" {
+        new_reworks += 1;
+        audit_event = "rework";
+        audit_detail.insert("reworks".to_string(), json!(new_reworks));
+        if new_reworks >= MAX_REWORKS_BEFORE_BLOCK {
+            new_status = "blocked";
+            audit_detail.insert("to".to_string(), json!("blocked"));
+            thread_spec = Some(AutoThreadSpec {
+                kind: "blocker",
+                severity: "critical",
+                title: format!("[rework>={MAX_REWORKS_BEFORE_BLOCK}] {}", task.title),
+                body: format!(
+                    "재작업 {new_reworks}회 도달로 차단됨.\n{}",
+                    format_findings(verdict)
+                ),
+            });
+        } else {
+            new_status = "running";
+            audit_detail.insert("to".to_string(), json!("running"));
+        }
+    } else {
+        // decision in ("fail", "human")
+        new_status = "blocked";
+        audit_event = "evidence_blocked";
+        audit_detail.insert("to".to_string(), json!("blocked"));
+        thread_spec = Some(AutoThreadSpec {
+            kind: "blocker",
+            severity: "critical",
+            title: format!("[{decision}] {}", task.title),
+            body: format_findings(verdict),
+        });
+    }
+
+    let audit_detail_json = Value::Object(audit_detail).to_string();
+
+    // 6) Single atomic SQLite transaction
+    let auto_thread_id = db::with_transaction(conn, |c| {
+        c.execute(
+            "INSERT INTO evidence (
+                evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                target_head, decision, producer_model, merge_danger_door,
+                merge_danger_rad, reporter_host_id, reporter_peer_id,
+                verdict_sha256, payload_path, valid, reject_reason,
+                reported_at, received_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                evidence_id,
+                idempotency_key,
+                task_id,
+                fork_id,
+                fork_status,
+                target_head,
+                decision,
+                producer_model,
+                md_door,
+                md_rad,
+                reporter_host_id,
+                reporter_peer_id,
+                verdict_sha256,
+                payload_path,
+                valid,
+                reject_reason,
+                reported_at,
+                ts,
+            ],
+        )?;
+        c.execute(
+            "UPDATE tasks
+             SET status = ?1,
+                 reworks = ?2,
+                 updated_at = ?3
+             WHERE task_id = ?4",
+            params![new_status, new_reworks, ts, task_id],
+        )?;
+        c.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![task_id, ts, reporter_peer_id, audit_event, audit_detail_json],
+        )?;
+
+        let tid = if let Some(spec) = &thread_spec {
+            Some(open_auto_thread(
+                c,
+                &task,
+                spec,
+                &evidence_id,
+                "teamd",
+                ts,
+            )?)
+        } else {
+            None
+        };
+        Ok(tid)
+    })?;
+
+    Ok(json!({
+        "ok": valid != 0,
+        "idempotent": false,
+        "late": false,
+        "evidence_id": evidence_id,
+        "task_id": task_id,
+        "task_status": new_status,
+        "valid": valid != 0,
+        "reject_reason": reject_reason,
+        "payload_path": payload_path,
+        "auto_thread_id": auto_thread_id,
+        "reworks": new_reworks,
+    }))
+}
+
+/// Return all submitted evidence records for a given task, newest first.
+pub fn list_task_evidence(conn: &Connection, task_id: &str) -> Result<Vec<Value>, EvidenceError> {
+    let mut stmt = conn.prepare(
+        "SELECT evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                target_head, decision, producer_model, merge_danger_door,
+                merge_danger_rad, reporter_host_id, reporter_peer_id,
+                verdict_sha256, payload_path, valid, reject_reason,
+                reported_at, received_at
+         FROM evidence
+         WHERE task_id = ?1
+         ORDER BY received_at DESC, evidence_id DESC",
+    )?;
+    let rows = stmt
+        .query_map(params![task_id], evidence_row_to_json)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Return a single evidence record by `evidence_id`, or `None` if not found.
+pub fn get_evidence(conn: &Connection, evidence_id: &str) -> Result<Option<Value>, EvidenceError> {
+    let row = conn
+        .query_row(
+            "SELECT evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                    target_head, decision, producer_model, merge_danger_door,
+                    merge_danger_rad, reporter_host_id, reporter_peer_id,
+                    verdict_sha256, payload_path, valid, reject_reason,
+                    reported_at, received_at
+             FROM evidence
+             WHERE evidence_id = ?1
+             LIMIT 1",
+            params![evidence_id],
+            evidence_row_to_json,
+        )
+        .optional()?;
+    Ok(row)
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+struct TaskSnapshot {
+    task_id: String,
+    project_id: String,
+    area_id: String,
+    milestone_id: Option<String>,
+    title: String,
+    status: String,
+    fork_id: Option<String>,
+    target_head: Option<String>,
+    assignee_id: Option<String>,
+    reworks: i64,
+}
+
+struct AutoThreadSpec {
+    kind: &'static str,
+    severity: &'static str,
+    title: String,
+    body: String,
+}
+
+fn device_row_to_json(row: &Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "host_id": row.get::<_, String>(0)?,
+        "display_name": row.get::<_, String>(1)?,
+        "tailscale_ip": row.get::<_, Option<String>>(2)?,
+        "token_hash": row.get::<_, String>(3)?,
+        "status": row.get::<_, String>(4)?,
+        "last_seen_at": row.get::<_, Option<i64>>(5)?,
+        "created_at": row.get::<_, i64>(6)?,
+    }))
+}
+
+fn evidence_row_to_json(row: &Row<'_>) -> rusqlite::Result<Value> {
+    let valid_int: i64 = row.get(14)?;
+    Ok(json!({
+        "evidence_id": row.get::<_, String>(0)?,
+        "idempotency_key": row.get::<_, String>(1)?,
+        "task_id": row.get::<_, String>(2)?,
+        "fork_id": row.get::<_, String>(3)?,
+        "fork_status": row.get::<_, String>(4)?,
+        "target_head": row.get::<_, String>(5)?,
+        "decision": row.get::<_, String>(6)?,
+        "producer_model": row.get::<_, Option<String>>(7)?,
+        "merge_danger_door": row.get::<_, Option<String>>(8)?,
+        "merge_danger_rad": row.get::<_, Option<String>>(9)?,
+        "reporter_host_id": row.get::<_, String>(10)?,
+        "reporter_peer_id": row.get::<_, String>(11)?,
+        "verdict_sha256": row.get::<_, String>(12)?,
+        "payload_path": row.get::<_, String>(13)?,
+        "valid": valid_int != 0,
+        "reject_reason": row.get::<_, Option<String>>(15)?,
+        "reported_at": row.get::<_, i64>(16)?,
+        "received_at": row.get::<_, i64>(17)?,
+    }))
+}
+
+fn canonicalize_json(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<&String, Value> = map
+                .iter()
+                .map(|(k, v)| (k, canonicalize_json(v)))
+                .collect();
+            let mut out = Map::new();
+            for (k, v) in sorted {
+                out.insert(k.clone(), v);
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(canonicalize_json).collect()),
+        other => other.clone(),
+    }
+}
+
+fn canonical_verdict_sha256(verdict: &Value) -> String {
+    let canonical = canonicalize_json(verdict);
+    let encoded = serde_json::to_string(&canonical).unwrap_or_else(|_| "{}".to_string());
+    let mut hasher = Sha256::new();
+    hasher.update(encoded.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn write_payload_atomic(
+    evidence_dir: &Path,
+    task_id: &str,
+    evidence_id: &str,
+    payload: &Value,
+) -> Result<String, EvidenceError> {
+    let task_dir = evidence_dir.join(task_id);
+    fs::create_dir_all(&task_dir)?;
+    let target_path = task_dir.join(format!("{evidence_id}.json"));
+    let tmp_path = task_dir.join(format!(".{evidence_id}.{}.tmp", std::process::id()));
+    let serialized = serde_json::to_string_pretty(payload)
+        .map_err(|e| EvidenceError::Validation(format!("Failed to serialize payload: {e}")))?;
+
+    {
+        let mut file = File::create(&tmp_path)?;
+        file.write_all(serialized.as_bytes())?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp_path, &target_path)?;
+    Ok(target_path.to_string_lossy().into_owned())
+}
+
+fn validate_merge_danger(verdict: &Value) -> (bool, Option<String>, Option<String>) {
+    let Some(md) = verdict.get("merge_danger").and_then(Value::as_object) else {
+        return (false, None, None);
+    };
+    let door_val = md.get("door");
+    let door_str = door_val.and_then(Value::as_str);
+    let Some(door) = door_str.filter(|d| VALID_DOORS.contains(d)) else {
+        return (false, door_str.map(ToString::to_string), None);
+    };
+    let Some(blast_radius) = md.get("blast_radius").and_then(Value::as_str) else {
+        return (false, Some(door.to_string()), None);
+    };
+    let stripped = blast_radius.trim();
+    let char_len = stripped.chars().count();
+    if !(1..=MAX_BLAST_RADIUS_LEN).contains(&char_len) {
+        let truncated = if stripped.is_empty() {
+            None
+        } else {
+            Some(stripped.chars().take(MAX_BLAST_RADIUS_LEN).collect())
+        };
+        return (false, Some(door.to_string()), truncated);
+    }
+    (true, Some(door.to_string()), Some(stripped.to_string()))
+}
+
+fn format_findings(verdict: &Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(reason) = verdict.get("reason").and_then(Value::as_str) {
+        let trimmed = reason.trim();
+        if !trimmed.is_empty() {
+            parts.push(trimmed.to_string());
+        }
+    }
+    if let Some(findings) = verdict.get("findings").and_then(Value::as_array) {
+        if !findings.is_empty() {
+            let rendered: Vec<String> = findings
+                .iter()
+                .map(|item| match item {
+                    Value::String(s) => s.clone(),
+                    Value::Object(_) => serde_json::to_string(item).unwrap_or_default(),
+                    other => other.to_string(),
+                })
+                .collect();
+            parts.push(format!("Findings: {}", rendered.join("; ")));
+        }
+    }
+    if parts.is_empty() {
+        "Automated verification triggered human review.".to_string()
+    } else {
+        parts.join("\n")
+    }
+}
+
+fn open_auto_thread(
+    conn: &Connection,
+    task: &TaskSnapshot,
+    spec: &AutoThreadSpec,
+    evidence_id: &str,
+    actor: &str,
+    ts: i64,
+) -> Result<String, DbError> {
+    if spec.kind == "blocker" {
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT thread_id FROM threads
+                 WHERE task_id = ?1
+                   AND kind = 'blocker'
+                   AND status IN ('open', 'needs_human')
+                 LIMIT 1",
+                params![task.task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(thread_id) = existing {
+            conn.execute(
+                "INSERT INTO thread_comments (
+                    comment_id, thread_id, author, body, mentions, evidence_ref, created_at
+                ) VALUES (?1, ?2, ?3, ?4, '[]', ?5, ?6)",
+                params![db::new_id("CMT-"), thread_id, actor, spec.body, evidence_id, ts],
+            )?;
+            conn.execute(
+                "UPDATE threads SET updated_at = ?1 WHERE thread_id = ?2",
+                params![ts, thread_id],
+            )?;
+            return Ok(thread_id);
+        }
+    }
+
+    let thread_id = db::new_id("THR-");
+    let related_areas = json!([task.area_id]).to_string();
+    conn.execute(
+        "INSERT INTO threads (
+            thread_id, project_id, area_id, related_areas, milestone_id,
+            task_id, kind, severity, status, title, created_by,
+            created_at, updated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'needs_human', ?9, 'teamd', ?10, ?11)",
+        params![
+            thread_id,
+            task.project_id,
+            task.area_id,
+            related_areas,
+            task.milestone_id,
+            task.task_id,
+            spec.kind,
+            spec.severity,
+            spec.title,
+            ts,
+            ts,
+        ],
+    )?;
+    conn.execute(
+        "INSERT INTO thread_comments (
+            comment_id, thread_id, author, body, mentions, evidence_ref, created_at
+        ) VALUES (?1, ?2, ?3, ?4, '[]', ?5, ?6)",
+        params![db::new_id("CMT-"), thread_id, actor, spec.body, evidence_id, ts],
+    )?;
+    Ok(thread_id)
+}
+
+fn value_to_string(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn value_as_i64(v: &Value) -> Option<i64> {
+    match v {
+        Value::Number(n) => n.as_i64(),
+        Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn first_truthy_string(candidates: &[Option<&Value>]) -> Option<String> {
+    for cand in candidates {
+        let Some(val) = cand else {
+            continue;
+        };
+        match val {
+            Value::Null => continue,
+            Value::Bool(false) => continue,
+            Value::String(s) if s.is_empty() => continue,
+            Value::String(s) => return Some(s.clone()),
+            Value::Number(n) if n.as_i64() == Some(0) => continue,
+            other => return Some(other.to_string()),
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests (porting tests/test_evidence.py + Bearer auth & get_evidence)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::seed::seed_demo_data;
+    use std::path::PathBuf;
+
+    struct TestEnv {
+        root: PathBuf,
+        evidence_dir: PathBuf,
+        conn: Connection,
+        task_id: String,
+        fork_id: String,
+        target_head: String,
+    }
+
+    impl TestEnv {
+        fn new(label: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "teamd_evidence_test_{label}_{}_{}",
+                std::process::id(),
+                db::new_id("")
+            ));
+            fs::create_dir_all(&root).unwrap();
+            let db_path = root.join("teamd_evidence_test.db");
+            let evidence_dir = root.join("evidence");
+            let conn = db::connect(&db_path).unwrap();
+            db::init_db(&conn).unwrap();
+            seed_demo_data(&conn, true).unwrap();
+
+            let task_id = "T-EV-01".to_string();
+            let fork_id = "fk_ev_01_current".to_string();
+            let target_head = "abcdef1234567890abcdef1234567890abcdef12".to_string();
+            let ts: i64 = 1_730_000_000_000;
+            db::with_transaction(&conn, |c| {
+                c.execute(
+                    "INSERT INTO tasks (
+                        task_id, project_id, milestone_id, area_id, title,
+                        priority, assignee_id, status, attempt, fork_id,
+                        target_head, branch, reworks, created_by, created_at, updated_at
+                    ) VALUES (
+                        ?1, 'peers-bridge', 'M1', 'api', '증거 검증 테스트 과제',
+                        'P1', 'a1-coder', 'verifying', 1, ?2, ?3, 'task/T-EV-01', 0,
+                        'human', ?4, ?5
+                    )",
+                    params![task_id, fork_id, target_head, ts, ts],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+            Self {
+                root,
+                evidence_dir,
+                conn,
+                task_id,
+                fork_id,
+                target_head,
+            }
+        }
+
+        fn make_payload(&self) -> Value {
+            json!({
+                "schema": 2,
+                "task_id": self.task_id,
+                "fork_id": self.fork_id,
+                "fork_status": "ok",
+                "target_head": self.target_head,
+                "verdict": {
+                    "schema_version": 1,
+                    "fork_id": self.fork_id,
+                    "target_head": self.target_head,
+                    "decision": "pass",
+                    "reason": "All checks passed.",
+                    "findings": [],
+                    "checked_commands": ["cargo test -p teamd-core"],
+                    "artifacts": ["crates/teamd-core/src/evidence.rs"],
+                    "merge_danger": {
+                        "door": "two-way",
+                        "blast_radius": "Isolated module addition; easily reversible."
+                    },
+                    "producer_model": "openai/gpt-5.4"
+                },
+                "assignee_model": "anthropic/claude-opus-4",
+                "reporter_peer_id": "a1-verifier",
+                "reported_at": 1_730_000_001_000_i64
+            })
+        }
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn test_normalize_model_family_and_heads_match() {
+        assert_eq!(
+            normalize_model_family(Some("anthropic/claude-opus-4")).as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            normalize_model_family(Some("google/gemini-2.5-pro")).as_deref(),
+            Some("gemini")
+        );
+        assert_eq!(
+            normalize_model_family(Some("openai/gpt-5.4")).as_deref(),
+            Some("gpt")
+        );
+        assert_eq!(
+            normalize_model_family(Some("zhipu/glm-4")).as_deref(),
+            Some("glm")
+        );
+        assert_eq!(
+            normalize_model_family(Some("deepseek-r1")).as_deref(),
+            Some("deepseek")
+        );
+        assert_eq!(
+            normalize_model_family(Some("qwen2.5-coder")).as_deref(),
+            Some("qwen")
+        );
+        assert_eq!(
+            normalize_model_family(Some("meta/llama-3.3-70b")).as_deref(),
+            Some("llama")
+        );
+        assert_eq!(
+            normalize_model_family(Some("mistral-large")).as_deref(),
+            Some("mistral")
+        );
+        assert_eq!(
+            normalize_model_family(Some("xai/grok-3")).as_deref(),
+            Some("grok")
+        );
+        assert_eq!(
+            normalize_model_family(Some("cognition/devin-v2")).as_deref(),
+            Some("swe")
+        );
+        assert_eq!(
+            normalize_model_family(Some("swe-agent-1.0")).as_deref(),
+            Some("swe")
+        );
+        assert_eq!(
+            normalize_model_family(Some("custom/phi3-mini")).as_deref(),
+            Some("phi3")
+        );
+        assert_eq!(normalize_model_family(None), None);
+        assert_eq!(normalize_model_family(Some("   ")), None);
+
+        let target = "abcdef1234567890abcdef1234567890abcdef12";
+        assert!(heads_match(Some(target), Some(target)));
+        assert!(heads_match(Some("abcdef1"), Some(target)));
+        assert!(heads_match(Some(target), Some("ABCDEF123")));
+        assert!(!heads_match(Some("abcdef"), Some(target))); // < 7 chars
+        assert!(!heads_match(Some("1234567"), Some(target)));
+        assert!(!heads_match(None, Some(target)));
+    }
+
+    #[test]
+    fn test_valid_two_way_pass_and_idempotent_replay() {
+        let env = TestEnv::new("two_way_pass");
+        let payload = env.make_payload();
+
+        let res1 = submit_evidence(
+            &env.conn,
+            &payload,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_002_000),
+        )
+        .unwrap();
+
+        assert_eq!(res1["ok"], json!(true));
+        assert_eq!(res1["idempotent"], json!(false));
+        assert_eq!(res1["valid"], json!(true));
+        assert_eq!(res1["task_status"], json!("verified"));
+        assert!(res1["auto_thread_id"].is_null());
+        assert_eq!(evidence_result_status_code(&res1), 200);
+
+        let disk_path = PathBuf::from(res1["payload_path"].as_str().unwrap());
+        assert!(disk_path.exists());
+        assert_eq!(
+            disk_path.parent().unwrap().file_name().unwrap(),
+            env.task_id.as_str()
+        );
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(&disk_path).unwrap()).unwrap();
+        assert_eq!(saved["task_id"], json!(env.task_id));
+
+        let audits = db::list_task_audit(&env.conn, &env.task_id).unwrap();
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0]["event"], json!("evidence_verified"));
+
+        let ev_list = list_task_evidence(&env.conn, &env.task_id).unwrap();
+        assert_eq!(ev_list.len(), 1);
+        assert_eq!(ev_list[0]["valid"], json!(true));
+
+        let ev_one = get_evidence(&env.conn, res1["evidence_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev_one["evidence_id"], res1["evidence_id"]);
+        assert_eq!(ev_one["valid"], json!(true));
+
+        // Idempotent replay should return cached result without duplicating audit or evidence
+        let res2 = submit_evidence(
+            &env.conn,
+            &payload,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_003_000),
+        )
+        .unwrap();
+        assert_eq!(res2["ok"], json!(true));
+        assert_eq!(res2["idempotent"], json!(true));
+        assert_eq!(res2["evidence_id"], res1["evidence_id"]);
+        assert_eq!(res2["task_status"], json!("verified"));
+        assert_eq!(evidence_result_status_code(&res2), 200);
+        assert_eq!(db::list_task_audit(&env.conn, &env.task_id).unwrap().len(), 1);
+        assert_eq!(list_task_evidence(&env.conn, &env.task_id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_one_way_pass_auto_opens_risk_needs_human_thread() {
+        let env = TestEnv::new("one_way_risk");
+        let mut payload = env.make_payload();
+        payload["verdict"]["merge_danger"] = json!({
+            "door": "one-way",
+            "blast_radius": "Drops legacy column in production SQLite."
+        });
+
+        let res = ingest_evidence(
+            &env.conn,
+            &payload,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["task_status"], json!("verified"));
+        let thread_id = res["auto_thread_id"].as_str().expect("risk thread expected");
+
+        let detail = db::get_thread_detail(&env.conn, thread_id).unwrap();
+        let thread = &detail["thread"];
+        assert_eq!(thread["kind"], json!("risk"));
+        assert_eq!(thread["severity"], json!("warn"));
+        assert_eq!(thread["status"], json!("needs_human"));
+        assert_eq!(thread["area_id"], json!("api"));
+        assert_eq!(thread["task_id"], json!(env.task_id));
+    }
+
+    #[test]
+    fn test_missing_merge_danger_rejected_and_blocks_task() {
+        let env = TestEnv::new("missing_md");
+        let mut payload = env.make_payload();
+        payload["verdict"].as_object_mut().unwrap().remove("merge_danger");
+
+        let res = ingest_evidence(
+            &env.conn,
+            &payload,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res["ok"], json!(false));
+        assert_eq!(res["valid"], json!(false));
+        assert_eq!(res["reject_reason"], json!("missing_or_invalid_merge_danger"));
+        assert_eq!(res["task_status"], json!("blocked"));
+        assert_eq!(evidence_result_status_code(&res), 422);
+
+        let thread_id = res["auto_thread_id"]
+            .as_str()
+            .expect("blocker thread expected");
+        let thread = &db::get_thread_detail(&env.conn, thread_id).unwrap()["thread"];
+        assert_eq!(thread["kind"], json!("blocker"));
+        assert_eq!(thread["status"], json!("needs_human"));
+    }
+
+    #[test]
+    fn test_same_model_family_rejected_and_blocks_task() {
+        let env = TestEnv::new("same_family");
+        let mut payload = env.make_payload();
+        payload["assignee_model"] = json!("anthropic/claude-opus-4");
+        payload["verdict"]["producer_model"] = json!("claude-sonnet-4-5");
+
+        let res = ingest_evidence(
+            &env.conn,
+            &payload,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res["ok"], json!(false));
+        assert_eq!(res["valid"], json!(false));
+        assert_eq!(res["reject_reason"], json!("same_model_family"));
+        assert_eq!(res["task_status"], json!("blocked"));
+        assert_eq!(evidence_result_status_code(&res), 422);
+    }
+
+    #[test]
+    fn test_phase2_cross_device_verification() {
+        let env = TestEnv::new("cross_device");
+        let mut same_host_payload = env.make_payload();
+        same_host_payload["idempotency_key"] = json!("idem-same-host");
+
+        let res_fail = ingest_evidence(
+            &env.conn,
+            &same_host_payload,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res_fail["ok"], json!(false));
+        assert_eq!(res_fail["valid"], json!(false));
+        assert_eq!(res_fail["reject_reason"], json!("same_device_verifier"));
+        assert_eq!(res_fail["task_status"], json!("blocked"));
+
+        db::with_transaction(&env.conn, |c| {
+            c.execute(
+                "UPDATE tasks SET status = 'verifying' WHERE task_id = ?1",
+                params![env.task_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let mut diff_host_payload = env.make_payload();
+        diff_host_payload["idempotency_key"] = json!("idem-diff-host");
+        diff_host_payload["reporter_peer_id"] = json!("mac-verifier");
+
+        let res_ok = ingest_evidence(
+            &env.conn,
+            &diff_host_payload,
+            "dev-token-mac-demo",
+            &env.evidence_dir,
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res_ok["ok"], json!(true));
+        assert_eq!(res_ok["valid"], json!(true));
+        assert_eq!(res_ok["task_status"], json!("verified"));
+    }
+
+    #[test]
+    fn test_rework_once_stays_running_then_twice_blocks_with_findings() {
+        let env = TestEnv::new("rework_twice");
+        let mut p1 = env.make_payload();
+        p1["idempotency_key"] = json!("rework-1");
+        p1["verdict"]["decision"] = json!("rework");
+        p1["verdict"]["reason"] = json!("Missing edge case test.");
+        p1["verdict"]["findings"] = json!(["Add null check in parser"]);
+
+        let r1 = ingest_evidence(
+            &env.conn,
+            &p1,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r1["ok"], json!(true));
+        assert_eq!(r1["task_status"], json!("running"));
+        assert_eq!(r1["reworks"], json!(1));
+        assert!(r1["auto_thread_id"].is_null());
+
+        let audits1 = db::list_task_audit(&env.conn, &env.task_id).unwrap();
+        assert_eq!(audits1.last().unwrap()["event"], json!("rework"));
+
+        let mut p2 = env.make_payload();
+        p2["idempotency_key"] = json!("rework-2");
+        p2["verdict"]["decision"] = json!("rework");
+        p2["verdict"]["reason"] = json!("Still failing boundary check.");
+        p2["verdict"]["findings"] = json!(["Handle empty payload"]);
+
+        let r2 = ingest_evidence(
+            &env.conn,
+            &p2,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r2["ok"], json!(true));
+        assert_eq!(r2["task_status"], json!("blocked"));
+        assert_eq!(r2["reworks"], json!(2));
+        let thread_id = r2["auto_thread_id"].as_str().unwrap();
+
+        let detail = db::get_thread_detail(&env.conn, thread_id).unwrap();
+        assert_eq!(detail["thread"]["kind"], json!("blocker"));
+        assert_eq!(detail["thread"]["status"], json!("needs_human"));
+        assert!(detail["comments"][0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Handle empty payload"));
+    }
+
+    #[test]
+    fn test_fail_and_human_decisions_block_immediately() {
+        let env = TestEnv::new("fail_human");
+        let mut payload = env.make_payload();
+        payload["verdict"]["decision"] = json!("fail");
+        payload["verdict"]["reason"] = json!("Security regression detected.");
+        payload["verdict"]["findings"] = json!(["SQL injection vector"]);
+
+        let res = ingest_evidence(
+            &env.conn,
+            &payload,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["task_status"], json!("blocked"));
+        assert!(res["auto_thread_id"].is_string());
+    }
+
+    #[test]
+    fn test_late_evidence_for_old_fork_id_preserves_task_state() {
+        let env = TestEnv::new("late_evidence");
+        db::with_transaction(&env.conn, |c| {
+            c.execute(
+                "UPDATE tasks SET status = 'running' WHERE task_id = ?1",
+                params![env.task_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        let mut stale = env.make_payload();
+        stale["fork_id"] = json!("fk_old_reassigned");
+        stale["verdict"]["fork_id"] = json!("fk_old_reassigned");
+
+        let res = ingest_evidence(
+            &env.conn,
+            &stale,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res["ok"], json!(false));
+        assert_eq!(res["late"], json!(true));
+        assert_eq!(res["valid"], json!(false));
+        assert_eq!(res["reject_reason"], json!("late_evidence"));
+        assert_eq!(res["task_status"], json!("running"));
+        assert_eq!(evidence_result_status_code(&res), 200);
+
+        let task = db::get_task(&env.conn, &env.task_id).unwrap().unwrap();
+        assert_eq!(task["status"], json!("running"));
+        assert_eq!(task["fork_id"], json!(env.fork_id));
+
+        let audits = db::list_task_audit(&env.conn, &env.task_id).unwrap();
+        assert_eq!(audits.last().unwrap()["event"], json!("late_evidence"));
+    }
+
+    #[test]
+    fn test_invalid_revoked_token_and_host_mismatch_raise_auth_error() {
+        let env = TestEnv::new("auth_errors");
+        let payload = env.make_payload();
+
+        // Bad Bearer header & bad token -> 401
+        let err_missing = authenticate_device(&env.conn, None).unwrap_err();
+        assert_eq!(err_missing.status_code(), 401);
+
+        let err_bad_scheme =
+            authenticate_device(&env.conn, Some("Basic dev-token-a1-demo")).unwrap_err();
+        assert_eq!(err_bad_scheme.status_code(), 401);
+
+        let err1 = ingest_evidence(
+            &env.conn,
+            &payload,
+            "wrong-token",
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err1.status_code(), 401);
+
+        // Revoke a1 device
+        db::with_transaction(&env.conn, |c| {
+            c.execute("UPDATE devices SET status = 'revoked' WHERE host_id = 'a1'", [])?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(authenticate_device_token(&env.conn, "dev-token-a1-demo")
+            .unwrap()
+            .is_none());
+        let err2 = submit_evidence(
+            &env.conn,
+            &payload,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err2.status_code(), 401);
+
+        // Host mismatch with active mac token -> 403
+        let mut mismatch_payload = env.make_payload();
+        mismatch_payload["reporter_host_id"] = json!("a1");
+        let err3 = submit_evidence(
+            &env.conn,
+            &mismatch_payload,
+            Some("Bearer dev-token-mac-demo"),
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err3.status_code(), 403);
+    }
+
+    #[test]
+    fn test_target_head_mismatch_and_empty_pass_evidence() {
+        let env = TestEnv::new("head_and_empty_pass");
+
+        let mut bad_head = env.make_payload();
+        bad_head["idempotency_key"] = json!("bad-head");
+        bad_head["target_head"] = json!("deadbeefdeadbeef");
+        bad_head["verdict"]["target_head"] = json!("deadbeefdeadbeef");
+
+        let r1 = ingest_evidence(
+            &env.conn,
+            &bad_head,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r1["valid"], json!(false));
+        assert_eq!(r1["reject_reason"], json!("target_head_mismatch"));
+        assert_eq!(r1["task_status"], json!("blocked"));
+        assert_eq!(evidence_result_status_code(&r1), 422);
+
+        let mut empty_cmds = env.make_payload();
+        empty_cmds["idempotency_key"] = json!("empty-cmds");
+        empty_cmds["verdict"]["checked_commands"] = json!([]);
+
+        let r2 = ingest_evidence(
+            &env.conn,
+            &empty_cmds,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r2["valid"], json!(false));
+        assert_eq!(r2["reject_reason"], json!("missing_pass_evidence"));
+        assert_eq!(r2["task_status"], json!("blocked"));
+        assert_eq!(evidence_result_status_code(&r2), 422);
+    }
+
+    #[test]
+    fn test_validation_not_found_and_blocker_thread_deduplication() {
+        let env = TestEnv::new("edge_cases");
+
+        // 400 on missing task_id
+        let mut missing_tid = env.make_payload();
+        missing_tid["task_id"] = json!("   ");
+        let err_400 = submit_evidence(
+            &env.conn,
+            &missing_tid,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err_400.status_code(), 400);
+
+        // 404 on unknown task_id
+        let mut unknown_tid = env.make_payload();
+        unknown_tid["task_id"] = json!("T-DOES-NOT-EXIST");
+        let err_404 = submit_evidence(
+            &env.conn,
+            &unknown_tid,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err_404.status_code(), 404);
+
+        // Over-500-char Korean blast_radius rejected -> opens blocker thread
+        let mut long_rad = env.make_payload();
+        long_rad["idempotency_key"] = json!("long-rad");
+        long_rad["verdict"]["merge_danger"] = json!({
+            "door": "two-way",
+            "blast_radius": "가".repeat(MAX_BLAST_RADIUS_LEN + 1)
+        });
+        let r1 = ingest_evidence(
+            &env.conn,
+            &long_rad,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_010_000),
+        )
+        .unwrap();
+        assert_eq!(r1["reject_reason"], json!("missing_or_invalid_merge_danger"));
+        let tid1 = r1["auto_thread_id"].as_str().unwrap().to_string();
+
+        // Second rejection (missing producer_model) deduplicates into the same blocker thread
+        let mut no_producer = env.make_payload();
+        no_producer["idempotency_key"] = json!("no-producer");
+        no_producer["verdict"]
+            .as_object_mut()
+            .unwrap()
+            .remove("producer_model");
+        let r2 = ingest_evidence(
+            &env.conn,
+            &no_producer,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_020_000),
+        )
+        .unwrap();
+        assert_eq!(r2["reject_reason"], json!("missing_producer_model"));
+        assert_eq!(r2["auto_thread_id"].as_str(), Some(tid1.as_str()));
+
+        let detail = db::get_thread_detail(&env.conn, &tid1).unwrap();
+        assert_eq!(detail["comments"].as_array().unwrap().len(), 2);
+
+        // Invalid decision rejected
+        let mut bad_dec = env.make_payload();
+        bad_dec["idempotency_key"] = json!("bad-dec");
+        bad_dec["verdict"]["decision"] = json!("ship_it");
+        let r3 = ingest_evidence(
+            &env.conn,
+            &bad_dec,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_030_000),
+        )
+        .unwrap();
+        assert_eq!(r3["reject_reason"], json!("invalid_decision"));
+    }
+}
