@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
 from teamd import db
 from teamd.inflight import INFLIGHT_SECTIONS, SHIPPING_WINDOW_MS, build_inflight_board
 from teamd.seed import seed_demo_data
+from teamd.server import create_server
 
 
 MIN_MS = 60 * 1000
@@ -257,6 +260,39 @@ class InflightBoardTest(unittest.TestCase):
         peers_ids = [it["id"] for sec in board_peers["sections"] for it in sec["items"]]
         self.assertNotIn("O-01", peers_ids)
         self.assertIn("T-05", peers_ids)
+
+    def test_http_get_api_inflight(self) -> None:
+        server_db = Path(self.tmpdir.name) / "server_test.db"
+        server = create_server(
+            db_path=server_db,
+            host="127.0.0.1",
+            port=0,
+            seed=True,
+            quiet=True,
+        )
+        host, port = server.server_address[:2]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection(host, port, timeout=5)
+            try:
+                conn.request("GET", "/api/inflight?project_id=peers-bridge")
+                resp = conn.getresponse()
+                body = json.loads(resp.read().decode("utf-8"))
+            finally:
+                conn.close()
+            self.assertEqual(resp.status, 200)
+            self.assertIn("summary", body)
+            self.assertIn("sections", body)
+            self.assertEqual(
+                [s["key"] for s in body["sections"]],
+                [k for k, _ in INFLIGHT_SECTIONS],
+            )
+            self.assertEqual(body["summary"]["landed_count"], 2)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
 
 
 if __name__ == "__main__":
