@@ -142,8 +142,45 @@ code,.mono{font-family:var(--mono);font-size:.9em}
 .btn.cyan{background:var(--cyan-bg);border-color:var(--cyan-bd);color:var(--cyan)}
 .btn.amber{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber)}
 .btn.danger{background:var(--red);border-color:var(--red);color:#fff}
+.btn.danger-outline{background:var(--surface);border-color:var(--red-bd);color:var(--red)}
+.btn.danger-outline:hover{background:var(--red-bg);border-color:var(--red)}
 .btn.ghost{background:transparent;border-color:transparent;box-shadow:none}
 .btn.ghost:hover{background:var(--surface-3)}
+
+/* 장치 온보딩 & 등록 해지 */
+.os-seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.os-seg-btn{
+  display:flex;align-items:center;justify-content:center;gap:5px;
+  padding:8px 8px;border-radius:9px;border:1px solid var(--border-2);
+  background:var(--surface-2);color:var(--soft);font-size:11.5px;font-weight:600;
+  transition:all .12s;
+}
+.os-seg-btn:hover{border-color:var(--soft);color:var(--text);background:var(--surface)}
+.os-seg-btn.active{background:var(--charcoal);border-color:var(--charcoal);color:#fff;box-shadow:var(--shadow-sm)}
+.onb-result{
+  border:1px solid var(--emerald-bd);background:var(--emerald-bg);
+  border-radius:11px;padding:12px;display:flex;flex-direction:column;gap:9px;
+}
+.onb-cmd-row{
+  display:flex;align-items:center;gap:6px;background:var(--terminal-bg);color:var(--terminal-fg);
+  border-radius:8px;padding:8px 10px;font:11px/1.4 var(--mono);
+}
+.onb-cmd-row code{flex:1;overflow-x:auto;white-space:nowrap;user-select:all}
+.onb-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:10.5px;color:var(--soft)}
+.onb-step{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:6px 8px;line-height:1.35}
+.onb-step b{display:block;color:var(--text);font-size:11px;margin-bottom:2px}
+details.onb-adv{border:1px solid var(--border);border-radius:10px;padding:8px 10px;background:var(--surface-2)}
+details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:var(--soft);user-select:none}
+.unreg-box{
+  border:1px solid var(--red-bd);background:var(--red-bg);border-radius:9px;
+  padding:10px;display:flex;flex-direction:column;gap:8px;margin-top:4px;
+}
+.unreg-links{display:flex;flex-wrap:wrap;gap:6px;padding-top:6px;border-top:1px dashed var(--red-bd)}
+.unreg-link{
+  display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:6px;
+  background:var(--surface);border:1px solid var(--border-2);font:600 10.5px var(--mono);color:var(--text);
+}
+.unreg-link:hover{border-color:var(--charcoal);background:var(--surface-2)}
 
 /* =========================================================
    중단 워크스페이스 (연속 L자 프레임)
@@ -4495,7 +4532,8 @@ tr:hover td{background:var(--surface-2)}
       <div class="toolbar">
         <div class="toolbar-left"><h2 class="sec-title">울돌목 모노라인 · peers-bridge 라이브 토폴로지</h2></div>
         <div class="toolbar-right">
-          <button class="btn sm primary" id="btnAddDevice">+ 장치 등록</button>
+          <button class="btn sm primary" id="btnAddDevice">+ 새 장치 연결 (설치 파일)</button>
+          <button class="btn sm" id="btnBrokerSync">브로커 동기화</button>
         </div>
       </div>
 
@@ -4551,17 +4589,20 @@ tr:hover td{background:var(--surface-2)}
       ${state.deviceTableOpen ? `
         <div class="tbl-wrap">
           <table>
-            <thead><tr><th>Host ID</th><th>표시명</th><th>Tailscale IP</th><th>상태</th><th>소속 팀원</th><th>마지막 접속</th><th>토큰</th></tr></thead>
+            <thead><tr><th>Host ID</th><th>표시명</th><th>Tailscale IP</th><th>상태</th><th>소속 팀원</th><th>마지막 접속</th><th>관리</th></tr></thead>
             <tbody>
               ${devs.map(d => `
                 <tr>
                   <td class="mono"><b>${esc(d.host_id)}</b></td>
                   <td>${esc(d.display_name)}</td>
                   <td class="mono">${esc(d.tailscale_ip || '-')}</td>
-                  <td><span class="badge ${d.status === 'active' ? 'ok' : 'danger'}">${esc(d.status)}</span></td>
+                  <td><span class="badge ${d.status === 'active' ? 'ok' : 'danger'}">${d.status === 'revoked' ? '해지됨' : esc(d.status)}</span></td>
                   <td>${(d.members || []).map(m => `<span class="badge" style="border-color:${peerColor(m.peer_id).bd};color:${peerColor(m.peer_id).bg}">${esc(m.peer_id)}</span>`).join(' ') || '-'}</td>
                   <td class="mono">${fmtTimeAgo(d.last_seen_at)}</td>
-                  <td><button class="btn xs" data-rotate-tok="${esc(d.host_id)}">토큰 재발급</button></td>
+                  <td style="white-space:nowrap">
+                    <button class="btn xs" data-rotate-tok="${esc(d.host_id)}">토큰 재발급</button>
+                    <button class="btn xs danger-outline" data-unreg-dev="${esc(d.host_id)}">해지</button>
+                  </td>
                 </tr>
               `).join('')}
             </tbody>
@@ -4571,6 +4612,7 @@ tr:hover td{background:var(--surface-2)}
     `;
 
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
+    el.querySelector('#btnBrokerSync').addEventListener('click', syncBroker);
     el.querySelector('#btnTopoPairLinks').addEventListener('click', () => { state.topoPairLinks = !state.topoPairLinks; renderDevicesView(el); });
     el.querySelector('#btnTopoBubbles').addEventListener('click', () => { state.topoBubbles = !state.topoBubbles; renderDevicesView(el); });
     el.querySelector('#btnTopoPause').addEventListener('click', () => { state.topoPaused = !state.topoPaused; renderDevicesView(el); });
@@ -4580,6 +4622,10 @@ tr:hover td{background:var(--surface-2)}
     el.querySelector('#btnToggleDevTable').addEventListener('click', () => { state.deviceTableOpen = !state.deviceTableOpen; renderDevicesView(el); });
     el.querySelector('#topoHubNode')?.addEventListener('click', () => { openHubInspector(); renderDevicesView(el); });
     el.querySelectorAll('[data-rotate-tok]').forEach(b => b.addEventListener('click', () => rotateDeviceToken(b.dataset.rotateTok)));
+    el.querySelectorAll('[data-unreg-dev]').forEach(b => b.addEventListener('click', () => {
+      const d = state.devices.find(x => x.host_id === b.dataset.unregDev);
+      if (d) openDeviceInspector(d, { openUnreg: true });
+    }));
     el.querySelectorAll('[data-topo-dev]').forEach(g => g.addEventListener('click', () => {
       const d = state.devices.find(x => x.host_id === g.dataset.topoDev);
       if (d) { openDeviceInspector(d); renderDevicesView(el); }
@@ -4922,19 +4968,56 @@ tr:hover td{background:var(--surface-2)}
     } catch (err) { toast(err.message, 'err'); }
   }
 
-  function openDeviceInspector(d) {
+  function openDeviceInspector(d, opts = {}) {
     const firstPeer = (d.members || [])[0]?.peer_id || '';
+    const baseUrl = API_BASE || location.origin;
+    const uninstUrl = os => `${API_BASE}/api/devices/uninstaller?os=${os}&host_id=${encodeURIComponent(d.host_id)}&teamd_url=${encodeURIComponent(baseUrl)}`;
+    const statusLabel = d.status === 'revoked' ? '<span class="badge danger">해지됨</span>' : `<span class="badge ${d.status === 'active' ? 'ok' : 'warn'}">${esc(d.status)}</span>`;
+
     setInspector('DEVICE', `${d.display_name} (${d.host_id})`, `
       <div class="insp-sec">
         <h4>장치 상세</h4>
         <div style="font-size:11.5px"><b>Tailscale IP:</b> <code>${esc(d.tailscale_ip || '-')}</code></div>
-        <div style="font-size:11.5px"><b>상태:</b> ${esc(d.status)} · 소속 피어 ${(d.members || []).length}명</div>
-        <button class="btn sm" id="btnInspRotateTok">토큰 재발급</button>
+        <div style="font-size:11.5px;display:flex;align-items:center;gap:6px"><b>상태:</b> ${statusLabel} <span>· 소속 피어 ${(d.members || []).length}명</span></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn sm" id="btnInspRotateTok">토큰 재발급</button>
+          <button class="btn sm danger-outline" id="btnInspUnregister">장치 등록 해지</button>
+        </div>
+        <div class="unreg-box" id="inspUnregBox" ${opts.openUnreg ? '' : 'hidden'}>
+          <div style="font-size:11px;color:var(--red);line-height:1.45">
+            즉시 Bearer 토큰이 폐기되어 원격 리포터 연결이 차단되고 대시보드에서 해지됩니다.
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;font-size:11px;cursor:pointer">
+            <input type="checkbox" id="chkInspPurge" checked>
+            <span>목록에서 완전히 삭제 (purge)</span>
+          </label>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm danger" id="btnInspUnregConfirm">등록 해지 실행</button>
+            <button class="btn sm" id="btnInspUnregCancel">취소</button>
+          </div>
+          <div class="unreg-links">
+            <span class="muted" style="font-size:10px;width:100%">원격 서비스 제거 파일 내려받기:</span>
+            <a class="unreg-link" href="${esc(uninstUrl('macos'))}" download>macOS .sh</a>
+            <a class="unreg-link" href="${esc(uninstUrl('linux'))}" download>Linux .sh</a>
+            <a class="unreg-link" href="${esc(uninstUrl('windows'))}" download>Windows .ps1</a>
+          </div>
+        </div>
       </div>
       ${renderBridgeInspectorSection(firstPeer, '')}
     `, { type: 'device', id: d.host_id, title: d.display_name, data: d });
 
     document.getElementById('btnInspRotateTok').addEventListener('click', () => rotateDeviceToken(d.host_id));
+    document.getElementById('btnInspUnregister').addEventListener('click', () => {
+      const box = document.getElementById('inspUnregBox');
+      box.hidden = !box.hidden;
+    });
+    document.getElementById('btnInspUnregCancel').addEventListener('click', () => {
+      document.getElementById('inspUnregBox').hidden = true;
+    });
+    document.getElementById('btnInspUnregConfirm').addEventListener('click', async () => {
+      const purge = Boolean(document.getElementById('chkInspPurge')?.checked);
+      await unregisterDevice(d.host_id, purge);
+    });
     bindBridgeInspectorEvents(() => openDeviceInspector(d));
   }
 
@@ -4983,10 +5066,42 @@ tr:hover td{background:var(--surface-2)}
     } catch (err) { toast(err.message, 'err'); }
   }
 
+  async function unregisterDevice(hostId, purge = true) {
+    try {
+      const q = purge ? '?purge=1' : '';
+      await api(`/api/devices/${encodeURIComponent(hostId)}${q}`, { method: 'DELETE' });
+      toast(purge ? `장치 '${hostId}' 등록 해지 및 삭제 완료` : `장치 '${hostId}' 토큰 폐기 및 해지 완료`, 'ok');
+      state.selected = null;
+      await refreshAll();
+      if (!purge) {
+        const updated = state.devices.find(x => x.host_id === hostId);
+        if (updated) openDeviceInspector(updated);
+      }
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  async function syncBroker() {
+    const btn = document.getElementById('btnBrokerSync');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await api('/api/broker/sync', { method: 'POST', body: '{}' });
+      toast(`브로커 동기화 완료 (호스트 ${r.hosts_synced ?? 0} · 팀원 ${r.members_synced ?? 0} · 총 ${r.total_peers ?? 0}명)`, 'ok');
+      await refreshAll();
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function openModal(title, bodyHtml, onSubmit, showArchiveBtn = false, onArchive = null) {
     document.getElementById('modalTitle').textContent = title;
     document.getElementById('modalBody').innerHTML = bodyHtml;
     state.modalOnSubmit = onSubmit;
+    const submitBtn = document.getElementById('btnSubmitModal');
+    const cancelBtn = document.getElementById('btnCancelModal');
+    if (submitBtn) submitBtn.hidden = false;
+    if (cancelBtn) cancelBtn.textContent = '취소';
     const foot = document.getElementById('modalFoot');
     const oldArch = foot.querySelector('#btnModalArchive');
     if (oldArch) oldArch.remove();
@@ -5186,24 +5301,137 @@ tr:hover td{background:var(--surface-2)}
   }
 
   function openAddDeviceModal() {
-    openModal('새 장치 등록', `
-      <div class="field-grid">
-        <div class="f-group"><label>Host ID</label><input id="mdHost" required placeholder="예: win-gpu"></div>
-        <div class="f-group"><label>표시명</label><input id="mdName" required placeholder="예: Windows GPU"></div>
-        <div class="f-group full"><label>Tailscale IP</label><input id="mdIp" placeholder="100.x.x.x"></div>
+    const ua = (navigator.userAgent || '').toLowerCase();
+    let selectedOs = ua.includes('win') ? 'windows' : (ua.includes('linux') && !ua.includes('mac') ? 'linux' : 'macos');
+    const defaultTeamdUrl = API_BASE || location.origin;
+
+    openModal('새 장치 연결 (설치 파일 · 1줄 자동설치)', `
+      <div class="f-group">
+        <label>대상 운영체제 (OS)</label>
+        <div class="os-seg" id="onbOsSeg">
+          <button type="button" class="os-seg-btn ${selectedOs === 'macos' ? 'active' : ''}" data-os="macos">🍎 macOS (launchd)</button>
+          <button type="button" class="os-seg-btn ${selectedOs === 'linux' ? 'active' : ''}" data-os="linux">🐧 Linux / A1 (systemd)</button>
+          <button type="button" class="os-seg-btn ${selectedOs === 'windows' ? 'active' : ''}" data-os="windows">🪟 Windows (작업 스케줄러)</button>
+        </div>
       </div>
-    `, async () => {
-      const r = await api('/api/devices', {
-        method: 'POST',
-        body: JSON.stringify({
-          host_id: document.getElementById('mdHost').value.trim(),
-          display_name: document.getElementById('mdName').value.trim(),
-          tailscale_ip: document.getElementById('mdIp').value.trim() || undefined
-        })
+
+      <div class="field-grid">
+        <div class="f-group">
+          <label>장치 표시명 (선택)</label>
+          <input id="onbDisplayName" placeholder="예: A1 코더 서버">
+        </div>
+        <div class="f-group">
+          <label>teamd 접속 URL</label>
+          <input id="onbTeamdUrl" value="${esc(defaultTeamdUrl)}" placeholder="http://127.0.0.1:18787">
+        </div>
+        <div class="f-group full">
+          <span class="muted" style="font-size:10.5px">원격 서버는 Tailscale IP 또는 SSH 터널 <code>http://127.0.0.1:18787</code> 입력 가능</span>
+        </div>
+      </div>
+
+      <button type="button" class="btn primary" id="btnIssueEnrollToken">1회용 연결 코드 발급 &amp; 설치 파일 준비</button>
+
+      <div class="onb-result" id="onbResultBox" hidden>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <span class="badge ok">30분 유효 · 1회용 자동 등록 코드 발급됨</span>
+          <span class="mono muted" id="onbCodeLabel" style="font-size:10.5px"></span>
+        </div>
+        <a class="btn emerald" id="onbDownloadLink" href="#" download>⬇ 설치 파일 내려받기</a>
+        <div class="f-group">
+          <label>1줄 실행 명령어</label>
+          <div class="onb-cmd-row">
+            <code id="onbOneLiner"></code>
+            <button type="button" class="btn xs" id="btnCopyOneLiner">복사</button>
+          </div>
+        </div>
+        <div class="onb-steps">
+          <div class="onb-step"><b>① 내려받기</b>설치 스크립트 또는 1줄 명령 준비</div>
+          <div class="onb-step"><b>② 실행</b>호스트명·OS 자동 감지 및 자동 등록 + 상시 서비스 설치</div>
+          <div class="onb-step"><b>③ 자동 출현</b>토폴로지에 실시간 자동 출현</div>
+        </div>
+      </div>
+
+      <details class="onb-adv">
+        <summary>고급: 수동 장치 등록 (직접 Host ID/토큰 발급)</summary>
+        <div class="field-grid" style="margin-top:10px">
+          <div class="f-group"><label>Host ID</label><input id="mdHost" placeholder="예: win-gpu"></div>
+          <div class="f-group"><label>표시명</label><input id="mdName" placeholder="예: Windows GPU"></div>
+          <div class="f-group full"><label>Tailscale IP</label><input id="mdIp" placeholder="100.x.x.x"></div>
+        </div>
+        <div style="margin-top:10px;display:flex;justify-content:flex-end">
+          <button type="button" class="btn sm" id="btnManualDeviceAdd">수동 등록 &amp; 토큰 발급</button>
+        </div>
+      </details>
+    `, () => { closeModal(); });
+
+    const submitBtn = document.getElementById('btnSubmitModal');
+    const cancelBtn = document.getElementById('btnCancelModal');
+    if (submitBtn) submitBtn.hidden = true;
+    if (cancelBtn) cancelBtn.textContent = '닫기';
+
+    document.querySelectorAll('#onbOsSeg .os-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        selectedOs = btn.dataset.os;
+        document.querySelectorAll('#onbOsSeg .os-seg-btn').forEach(b => b.classList.toggle('active', b === btn));
       });
-      closeModal();
-      showTokenModal(r.host_id, r.token);
-      await refreshAll();
+    });
+
+    document.getElementById('btnIssueEnrollToken').addEventListener('click', async () => {
+      const btn = document.getElementById('btnIssueEnrollToken');
+      const displayName = document.getElementById('onbDisplayName').value.trim();
+      const teamdUrl = document.getElementById('onbTeamdUrl').value.trim();
+      btn.disabled = true;
+      try {
+        const r = await api('/api/devices/enroll-token', {
+          method: 'POST',
+          body: JSON.stringify({
+            os: selectedOs,
+            display_name: displayName || undefined,
+            teamd_url: teamdUrl || undefined
+          })
+        });
+        document.getElementById('onbCodeLabel').textContent = r.code ? `코드: ${r.code}` : '';
+        const dl = document.getElementById('onbDownloadLink');
+        dl.href = `${API_BASE}${r.installer_url}`;
+        document.getElementById('onbOneLiner').textContent = r.one_liner || '';
+        document.getElementById('onbResultBox').hidden = false;
+        toast('1회용 연결 코드가 발급되었습니다.', 'ok');
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById('btnCopyOneLiner').addEventListener('click', async () => {
+      const txt = document.getElementById('onbOneLiner').textContent;
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        toast('1줄 설치 명령어가 복사되었습니다.', 'ok');
+      } catch {
+        toast('명령어 영역을 선택해 직접 복사하세요.', 'warn');
+      }
+    });
+
+    document.getElementById('btnManualDeviceAdd').addEventListener('click', async () => {
+      const hostId = document.getElementById('mdHost').value.trim();
+      const displayName = document.getElementById('mdName').value.trim();
+      const tailscaleIp = document.getElementById('mdIp').value.trim();
+      if (!hostId || !displayName) return toast('Host ID와 표시명을 입력하세요.', 'err');
+      try {
+        const r = await api('/api/devices', {
+          method: 'POST',
+          body: JSON.stringify({
+            host_id: hostId,
+            display_name: displayName,
+            tailscale_ip: tailscaleIp || undefined
+          })
+        });
+        closeModal();
+        showTokenModal(r.host_id, r.token);
+        await refreshAll();
+      } catch (err) { toast(err.message, 'err'); }
     });
   }
 
