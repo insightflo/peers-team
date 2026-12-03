@@ -19,7 +19,7 @@
 | Crate | Path | Role |
 |---|---|---|
 | `teamd-core` | `crates/teamd-core` | SQLite 10-table WAL schema (`db`), demo seed (`seed`), lease watchdog & state machine (`state_machine`), 6-point evidence & Bearer auth (`evidence`), 7-section PR timeline (`inflight`). |
-| `teamd` | `crates/teamd` | HTTP/1.1 & SSE `EventBus` (`http_proto`), GitHub REST sync (`github_sync`), `peers-bridge` client (`broker_client`), binary entrypoint (`src/main.rs`). |
+| `teamd` | `crates/teamd` | HTTP/1.1 & SSE `EventBus` (`http_proto`), GitHub REST sync (`github_sync`), `peers-bridge` client (`broker_client`), single-binary HTTP/SSE server (`server`) & CLI (`src/main.rs`) with embedded `web/team.html`. |
 | `peers-reporter` | `crates/peers-reporter` | Device-local `dgate` SQLite (`SQLITE_OPEN_READ_ONLY`) & `.herdr/verify` watcher, schema-2 evidence builder, atomic `FileOutbox` (`write → sync_all → rename`) with exponential backoff (`2s → 60s`). |
 
 ### Python Reference Oracle & UI
@@ -39,22 +39,27 @@ cargo build --release --workspace
 cargo test --workspace
 ```
 
-> **Note on `crates/teamd/src/main.rs`**: On this branch, `crates/teamd` contains the `http_proto`, `github_sync`, and `broker_client` modules while `main.rs` is at the R3 stub (`teamd 0.2.0`). Full R5 single-binary HTTP server wiring (`--host`, `--port`, `--db`, `--seed`, `--web-dir` with embedded `web/team.html`) is tracked under `R5` in [TODO.md](TODO.md). For an immediately runnable HTTP/SSE server today, use the Python reference server below.
-
-### 2. Run `teamd` Server (Python Reference Oracle)
+### 2. Run `teamd` Server (Rust Release Binary)
 
 ```bash
-python3 -m teamd.server --host 127.0.0.1 --port 8787 --db teamd-demo.db --seed
+./target/release/teamd --host 127.0.0.1 --port 8787 --db teamd-demo.db --seed
 ```
 
-Options (`teamd/server.py`):
+Options (`crates/teamd/src/main.rs`):
 - `--host <HOST>` (default `127.0.0.1`)
-- `--port <PORT>` (default `8765`)
+- `--port <PORT>` (default `8787`)
 - `--db <PATH>` (default `teamd.db`)
-- `--web-dir <DIR>` (optional override directory containing `team.html`)
 - `--seed` (seed demo data if DB is empty)
+- `--evidence-dir <DIR>` (default `.teamd-evidence`)
+- `--github-token <TOKEN>` (default `GITHUB_TOKEN` env)
+- `--broker-url <URL>` (default `PEERS_BROKER_URL` env)
+- `--broker-token <TOKEN>` (default `PEERS_BROKER_TOKEN` env)
+- `--watchdog-sec <SECS>` (default `15`, `0` disables)
+- `--web-dir <DIR>` (optional override directory containing `team.html`; otherwise serves embedded `web/team.html`)
 
 Open `http://127.0.0.1:8787` in a browser.
+
+> **Python Reference Oracle** (optional): `python3 -m teamd.server --host 127.0.0.1 --port 8787 --db teamd-demo.db --seed` (optional `--web-dir web`).
 
 ### 3. Run `peers-reporter` (Rust Binary)
 
@@ -87,7 +92,7 @@ python3 -m unittest discover -s tests
 ```
 
 Current verified test counts:
-- `cargo test --workspace`: **54 passed** (`teamd-core` 34, `teamd` 11, `peers-reporter` 9)
+- `cargo test --workspace`: **59 passed** (`teamd-core` 34, `teamd` 16, `peers-reporter` 9)
 - `python3 -m unittest discover -s tests`: **72 passed**
 
 ---

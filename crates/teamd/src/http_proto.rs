@@ -570,17 +570,34 @@ mod tests {
         }
         assert!(saw_connected, "expected initial SSE connected comment");
 
+        // Wait until the server thread has registered its EventBus subscriber.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while bus.subscriber_count() < 1 && std::time::Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            bus.subscriber_count() >= 1,
+            "SSE server did not register subscriber in time"
+        );
+
         // Broadcast an event and verify receipt
         bus.broadcast("task_updated");
 
         let mut event_line = String::new();
         let mut data_line = String::new();
-        for _ in 0..10 {
+        for _ in 0..32 {
             let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line.starts_with("event:") {
+            let n = reader.read_line(&mut line).unwrap();
+            if n == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with(':') {
+                continue;
+            }
+            if trimmed.starts_with("event:") {
                 event_line = line;
-            } else if line.starts_with("data:") {
+            } else if trimmed.starts_with("data:") {
                 data_line = line;
                 break;
             }
