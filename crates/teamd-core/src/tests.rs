@@ -58,6 +58,7 @@ fn test_schema_10_tables_wal_and_safe_migrations() {
         "task_audit",
         "threads",
         "thread_comments",
+        "enrollment_codes",
     ]
     .into_iter()
     .map(String::from)
