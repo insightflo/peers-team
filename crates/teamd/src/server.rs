@@ -3,6 +3,9 @@
 //! Maintains 100% route, status-code, JSON payload, CORS, and SSE EventBus parity
 //! with the Python reference server (`teamd/server.py`).
 
+use crate::auth::{
+    client_rate_key, is_https_request, AuthConfig, AuthMode, LoginRateLimiter,
+};
 use crate::broker_client::{self, BrokerClient, BrokerError};
 use crate::github_sync::{self, GitHubClient};
 use crate::http_proto::{
@@ -42,6 +45,7 @@ pub struct ServerConfig {
     pub watchdog_sec: u64,
     pub require_cross_device: bool,
     pub sse_keepalive_sec: u64,
+    pub auth: AuthConfig,
 }
 
 impl Default for ServerConfig {
@@ -59,6 +63,7 @@ impl Default for ServerConfig {
             watchdog_sec: 15,
             require_cross_device: false,
             sse_keepalive_sec: DEFAULT_SSE_KEEPALIVE_SEC,
+            auth: AuthConfig::default(),
         }
     }
 }
@@ -72,6 +77,8 @@ struct ServerState {
     broker_client: Option<BrokerClient>,
     require_cross_device: bool,
     sse_keepalive: Duration,
+    auth: AuthConfig,
+    rate_limiter: Arc<LoginRateLimiter>,
 }
 
 impl ServerState {
@@ -198,6 +205,8 @@ impl TeamServer {
             broker_client,
             require_cross_device: config.require_cross_device,
             sse_keepalive: Duration::from_secs(config.sse_keepalive_sec.max(1)),
+            auth: config.auth.normalized(),
+            rate_limiter: Arc::new(LoginRateLimiter::default()),
         });
 
         Ok(Self {
@@ -288,9 +297,40 @@ fn run_accept_loop(listener: TcpListener, state: Arc<ServerState>, stop: Arc<Ato
     }
 }
 
+fn is_auth_exempt(method: &str, path: &str) -> bool {
+    if method == "OPTIONS" {
+        return true;
+    }
+    match (method, path) {
+        ("GET", "/health" | "/" | "/team.html" | "/web/team.html") => true,
+        ("GET", "/api/auth/me") => true,
+        ("POST", "/api/auth/login" | "/api/auth/logout") => true,
+        ("POST", "/heartbeat" | "/evidence") => true,
+        ("POST", "/api/devices/enroll") => true,
+        ("GET", "/api/devices/installer" | "/api/devices/uninstaller") => true,
+        _ => false,
+    }
+}
+
+fn unauthorized_response(auth: &AuthConfig) -> HttpResponse {
+    HttpResponse::json(
+        401,
+        json!({
+            "error": "unauthorized",
+            "auth_mode": auth.mode.as_str(),
+            "password_enabled": auth.mode.password_enabled(),
+            "cloudflare_enabled": auth.mode.cloudflare_enabled(),
+        }),
+    )
+}
+
 fn handle_connection(mut stream: TcpStream, state: &ServerState) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let peer_ip = stream
+        .peer_addr()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
 
     let req = match HttpRequest::parse(&mut stream) {
         Ok(r) => r,
@@ -314,6 +354,14 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
         }
     };
 
+    if state.auth.mode.is_enabled()
+        && !is_auth_exempt(&req.method, &req.path)
+        && state.auth.authenticate_human(&req).is_none()
+    {
+        let _ = unauthorized_response(&state.auth).write_to(&mut stream);
+        return;
+    }
+
     if req.method == "GET" && req.path == "/api/team/stream" {
         // SSE connections are long-lived; clear read/write timeouts.
         let _ = stream.set_read_timeout(None);
@@ -322,7 +370,7 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
         return;
     }
 
-    let resp = dispatch_request(&req, state);
+    let resp = dispatch_request(&req, state, &peer_ip);
     let _ = resp.write_to(&mut stream);
 }
 
@@ -435,11 +483,11 @@ fn path_segments(path: &str) -> Vec<&str> {
         .collect()
 }
 
-fn dispatch_request(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+fn dispatch_request(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpResponse {
     match req.method.as_str() {
         "OPTIONS" => HttpResponse::empty(204),
         "GET" => handle_get(req, state),
-        "POST" => handle_post(req, state),
+        "POST" => handle_post(req, state, peer_ip),
         "PATCH" => handle_patch(req, state),
         "DELETE" => handle_delete(req, state),
         other => HttpResponse::json(405, json!({"error": format!("Method not allowed: {other}")})),
@@ -475,6 +523,49 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
                 "version": teamd_core::VERSION,
             }),
         );
+    }
+
+    if path == "/api/auth/me" {
+        let auth_mode = state.auth.mode.as_str();
+        let password_enabled = state.auth.mode.password_enabled();
+        let cloudflare_enabled = state.auth.mode.cloudflare_enabled();
+        if state.auth.mode == AuthMode::None {
+            return HttpResponse::json(
+                200,
+                json!({
+                    "authenticated": true,
+                    "auth_mode": auth_mode,
+                    "password_enabled": password_enabled,
+                    "cloudflare_enabled": cloudflare_enabled,
+                    "user": "local",
+                    "provider": "none",
+                }),
+            );
+        }
+        return match state.auth.authenticate_human(req) {
+            Some(id) => HttpResponse::json(
+                200,
+                json!({
+                    "authenticated": true,
+                    "auth_mode": auth_mode,
+                    "password_enabled": password_enabled,
+                    "cloudflare_enabled": cloudflare_enabled,
+                    "user": id.user,
+                    "provider": id.provider,
+                }),
+            ),
+            None => HttpResponse::json(
+                200,
+                json!({
+                    "authenticated": false,
+                    "auth_mode": auth_mode,
+                    "password_enabled": password_enabled,
+                    "cloudflare_enabled": cloudflare_enabled,
+                    "user": Value::Null,
+                    "provider": Value::Null,
+                }),
+            ),
+        };
     }
 
     if path == "/api/team/overview" {
@@ -692,14 +783,64 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
     HttpResponse::json(404, json!({"error": format!("Not found: {path}")}))
 }
 
-fn handle_post(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpResponse {
     let path = req.path.as_str();
     let parts = path_segments(path);
+
+    // POST /api/auth/logout
+    if path == "/api/auth/logout" {
+        let cookie = AuthConfig::clear_session_cookie(is_https_request(req));
+        return HttpResponse::json(200, json!({"ok": true, "authenticated": false}))
+            .with_header("Set-Cookie", cookie);
+    }
 
     let body = match parse_json_object(req) {
         Ok(b) => b,
         Err(resp) => return resp,
     };
+
+    // POST /api/auth/login
+    if path == "/api/auth/login" {
+        if !state.auth.mode.password_enabled() {
+            return HttpResponse::json(
+                403,
+                json!({"error": "Password login is disabled for current auth_mode."}),
+            );
+        }
+        let rate_key = client_rate_key(req, peer_ip);
+        if state.rate_limiter.is_limited(&rate_key) {
+            return HttpResponse::json(
+                429,
+                json!({"error": "Too many failed login attempts. Try again later."}),
+            );
+        }
+        let username = body
+            .get("username")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let password = body
+            .get("password")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !state.auth.verify_login_credentials(username, password) {
+            state.rate_limiter.record_failure(&rate_key);
+            return HttpResponse::json(401, json!({"error": "Invalid username or password."}));
+        }
+        state.rate_limiter.clear(&rate_key);
+        let cookie = state
+            .auth
+            .issue_session_cookie(&state.auth.admin_user, is_https_request(req));
+        return HttpResponse::json(
+            200,
+            json!({
+                "ok": true,
+                "authenticated": true,
+                "user": state.auth.admin_user,
+                "provider": "password",
+            }),
+        )
+        .with_header("Set-Cookie", cookie);
+    }
 
     // POST /evidence
     if path == "/evidence" {
@@ -1508,6 +1649,10 @@ mod tests {
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     fn start_test_server(seed: bool) -> (ServerHandle, PathBuf) {
+        start_test_server_with_auth(seed, AuthConfig::default())
+    }
+
+    fn start_test_server_with_auth(seed: bool, auth: AuthConfig) -> (ServerHandle, PathBuf) {
         let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
         let dir = std::env::temp_dir().join(format!(
             "teamd_r5_test_{}_{}",
@@ -1532,6 +1677,7 @@ mod tests {
             watchdog_sec: 0,
             require_cross_device: false,
             sse_keepalive_sec: 2,
+            auth,
         };
         let server = TeamServer::bind(config).expect("bind test server");
         (server.serve_in_background(), dir)
@@ -2247,6 +2393,298 @@ mod tests {
             .into_string()
             .unwrap()
             .contains("peers-team-reporter.service"));
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn http_json_with_headers(
+        method: &str,
+        url: &str,
+        body: Option<Value>,
+        headers: &[(&str, &str)],
+    ) -> (u16, Option<String>, Value) {
+        let mut req = ureq::request(method, url).set("Accept", "application/json");
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        let resp = match body {
+            Some(b) => req.send_json(b),
+            None => req.call(),
+        };
+        match resp {
+            Ok(r) => {
+                let status = r.status();
+                let set_cookie = r.header("Set-Cookie").map(str::to_string);
+                let val: Value = r.into_json().unwrap_or(Value::Null);
+                (status, set_cookie, val)
+            }
+            Err(ureq::Error::Status(status, r)) => {
+                let set_cookie = r.header("Set-Cookie").map(str::to_string);
+                let val: Value = r.into_json().unwrap_or(Value::Null);
+                (status, set_cookie, val)
+            }
+            Err(e) => panic!("HTTP {method} {url} failed: {e}"),
+        }
+    }
+
+    fn make_cf_jwt(payload: &Value) -> String {
+        let header = crate::auth::base64url_encode(br#"{"alg":"RS256","typ":"JWT"}"#);
+        let body = crate::auth::base64url_encode(&serde_json::to_vec(payload).unwrap());
+        let sig = crate::auth::base64url_encode(b"cf-test-sig");
+        format!("{header}.{body}.{sig}")
+    }
+
+    #[test]
+    fn dual_auth_both_mode_password_cloudflare_rate_limit_and_device_exemptions() {
+        let pw_hash = crate::auth::hash_password_with_iterations("correct-horse-battery", 1_000);
+        let auth = AuthConfig {
+            mode: AuthMode::Both,
+            admin_user: "admin".to_string(),
+            admin_password_hash: Some(pw_hash),
+            session_secret: "test-session-secret-0123456789abcdef".to_string(),
+            session_ttl_sec: 3600,
+            cf_allowed_emails: vec!["ops@insightflo.com".to_string()],
+            cf_aud: Some("cf-aud-teamd".to_string()),
+            cf_team_domain: Some("dry-mud-b1ea.cloudflareaccess.com".to_string()),
+        };
+
+        let (handle, dir) = start_test_server_with_auth(true, auth);
+        let base = format!("http://{}", handle.addr());
+
+        // 1. Unauthenticated protected endpoints -> 401 with auth metadata
+        let (s, _, unauth) = http_json_with_headers("GET", &format!("{base}/api/projects"), None, &[]);
+        assert_eq!(s, 401);
+        assert_eq!(unauth["error"], "unauthorized");
+        assert_eq!(unauth["auth_mode"], "both");
+        assert_eq!(unauth["password_enabled"], true);
+        assert_eq!(unauth["cloudflare_enabled"], true);
+
+        // SSE stream also gated by human auth
+        let (s_sse, _, _) =
+            http_json_with_headers("GET", &format!("{base}/api/team/stream"), None, &[]);
+        assert_eq!(s_sse, 401);
+
+        // 2. Exempt paths (/health, /, /api/auth/me, /api/devices/uninstaller) return 200
+        let (s, _, health) = http_json_with_headers("GET", &format!("{base}/health"), None, &[]);
+        assert_eq!(s, 200);
+        assert_eq!(health["ok"], true);
+
+        let html_resp = ureq::get(&format!("{base}/")).call().expect("GET /");
+        assert_eq!(html_resp.status(), 200);
+
+        let (s, _, me_unauth) =
+            http_json_with_headers("GET", &format!("{base}/api/auth/me"), None, &[]);
+        assert_eq!(s, 200);
+        assert_eq!(me_unauth["authenticated"], false);
+        assert_eq!(me_unauth["auth_mode"], "both");
+        assert_eq!(me_unauth["password_enabled"], true);
+        assert_eq!(me_unauth["cloudflare_enabled"], true);
+        assert!(me_unauth["user"].is_null());
+
+        let uninst = ureq::get(&format!("{base}/api/devices/uninstaller?os=macos&host_id=mac1"))
+            .call()
+            .expect("GET uninstaller exempt");
+        assert_eq!(uninst.status(), 200);
+
+        // 3. POST /api/auth/login with wrong password -> 401
+        let (s, set_cookie, _) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/auth/login"),
+            Some(json!({"username": "admin", "password": "wrong-password"})),
+            &[("X-Forwarded-For", "198.51.100.10")],
+        );
+        assert_eq!(s, 401);
+        assert!(set_cookie.is_none());
+
+        // 4. POST /api/auth/login with right password -> 200 + Set-Cookie
+        let (s, set_cookie, login_res) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/auth/login"),
+            Some(json!({"username": "admin", "password": "correct-horse-battery"})),
+            &[("X-Forwarded-For", "198.51.100.10")],
+        );
+        assert_eq!(s, 200, "login failed: {login_res:?}");
+        assert_eq!(login_res["ok"], true);
+        assert_eq!(login_res["authenticated"], true);
+        assert_eq!(login_res["user"], "admin");
+        assert_eq!(login_res["provider"], "password");
+        let raw_set_cookie = set_cookie.expect("expected Set-Cookie header");
+        assert!(raw_set_cookie.starts_with("teamd_session="));
+        assert!(raw_set_cookie.contains("HttpOnly"));
+        let cookie_pair = raw_set_cookie.split(';').next().unwrap().to_string();
+
+        // 5. Authenticated /api/projects and /api/auth/me with session Cookie -> 200
+        let (s, _, projects) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/projects"),
+            None,
+            &[("Cookie", &cookie_pair)],
+        );
+        assert_eq!(s, 200);
+        assert!(!projects["projects"].as_array().unwrap().is_empty());
+
+        let (s, _, me_pw) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/auth/me"),
+            None,
+            &[("Cookie", &cookie_pair)],
+        );
+        assert_eq!(s, 200);
+        assert_eq!(me_pw["authenticated"], true);
+        assert_eq!(me_pw["user"], "admin");
+        assert_eq!(me_pw["provider"], "password");
+
+        // 6. POST /api/auth/logout clears cookie
+        let (s, clear_cookie, logout_res) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/auth/logout"),
+            None,
+            &[("Cookie", &cookie_pair)],
+        );
+        assert_eq!(s, 200);
+        assert_eq!(logout_res["ok"], true);
+        assert_eq!(logout_res["authenticated"], false);
+        let clear_hdr = clear_cookie.expect("expected clearing Set-Cookie");
+        assert!(clear_hdr.starts_with("teamd_session=;"));
+        assert!(clear_hdr.contains("Max-Age=0"));
+
+        // 7. Cloudflare Access JWT via Cf-Access-Jwt-Assertion header -> 200
+        let now = crate::auth::now_unix_sec();
+        let valid_cf_jwt = make_cf_jwt(&json!({
+            "email": "ops@insightflo.com",
+            "aud": ["cf-aud-teamd"],
+            "iss": "https://dry-mud-b1ea.cloudflareaccess.com",
+            "exp": now + 600
+        }));
+        let (s, _, _) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/projects"),
+            None,
+            &[("Cf-Access-Jwt-Assertion", &valid_cf_jwt)],
+        );
+        assert_eq!(s, 200);
+
+        let (s, _, me_cf) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/auth/me"),
+            None,
+            &[("Cf-Access-Jwt-Assertion", &valid_cf_jwt)],
+        );
+        assert_eq!(s, 200);
+        assert_eq!(me_cf["authenticated"], true);
+        assert_eq!(me_cf["user"], "ops@insightflo.com");
+        assert_eq!(me_cf["provider"], "cloudflare");
+
+        // Cloudflare JWT via CF_Authorization cookie -> 200
+        let cf_cookie = format!("CF_Authorization={valid_cf_jwt}");
+        let (s, _, _) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/projects"),
+            None,
+            &[("Cookie", &cf_cookie)],
+        );
+        assert_eq!(s, 200);
+
+        // Disallowed email in CF JWT -> 401
+        let bad_email_jwt = make_cf_jwt(&json!({
+            "email": "intruder@evil.com",
+            "aud": ["cf-aud-teamd"],
+            "iss": "https://dry-mud-b1ea.cloudflareaccess.com",
+            "exp": now + 600
+        }));
+        let (s, _, _) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/projects"),
+            None,
+            &[("Cf-Access-Jwt-Assertion", &bad_email_jwt)],
+        );
+        assert_eq!(s, 401);
+
+        // 8. Device /heartbeat exempt from human login gate (uses device Bearer token)
+        // First create a task & device using authenticated admin session
+        let (s, _, created_task) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/tasks"),
+            Some(json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "Auth exempt device heartbeat test",
+                "priority": "P1"
+            })),
+            &[("Cookie", &cookie_pair)],
+        );
+        assert_eq!(s, 201);
+        let task_id = created_task["task_id"].as_str().unwrap().to_string();
+
+        let (s, _, dev) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/devices"),
+            Some(json!({
+                "host_id": "auth-test-worker",
+                "display_name": "Auth Test Worker",
+                "tailscale_ip": "100.64.9.55"
+            })),
+            &[("Cookie", &cookie_pair)],
+        );
+        assert_eq!(s, 201);
+        let dev_token = dev["token"].as_str().unwrap().to_string();
+
+        // Without Bearer -> 401 (device auth error, not human login gate)
+        let (s, _, hb_no_tok) = http_json_with_headers(
+            "POST",
+            &format!("{base}/heartbeat"),
+            Some(json!({"task_id": task_id})),
+            &[],
+        );
+        assert_eq!(s, 401);
+        assert_eq!(hb_no_tok["error"], "Invalid or revoked device token.");
+
+        // With Bearer (and NO human cookie/CF header) -> 200
+        let auth_hdr = format!("Bearer {dev_token}");
+        let (s, _, hb_ok) = http_json_with_headers(
+            "POST",
+            &format!("{base}/heartbeat"),
+            Some(json!({"task_id": task_id, "phase": "coding"})),
+            &[("Authorization", &auth_hdr)],
+        );
+        assert_eq!(s, 200, "device heartbeat failed: {hb_ok:?}");
+
+        // 9. Rate limiting: 5 failed logins -> 6th returns 429
+        for _ in 0..5 {
+            let (s, _, _) = http_json_with_headers(
+                "POST",
+                &format!("{base}/api/auth/login"),
+                Some(json!({"username": "admin", "password": "bad"})),
+                &[("X-Forwarded-For", "203.0.113.77")],
+            );
+            assert_eq!(s, 401);
+        }
+        let (s, _, limited) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/auth/login"),
+            Some(json!({"username": "admin", "password": "correct-horse-battery"})),
+            &[("X-Forwarded-For", "203.0.113.77")],
+        );
+        assert_eq!(s, 429, "expected 429 rate limit, got {limited:?}");
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auth_mode_none_me_endpoint_returns_local_authenticated() {
+        let (handle, dir) = start_test_server(false);
+        let base = format!("http://{}", handle.addr());
+
+        let (s, _, me) = http_json_with_headers("GET", &format!("{base}/api/auth/me"), None, &[]);
+        assert_eq!(s, 200);
+        assert_eq!(me["authenticated"], true);
+        assert_eq!(me["auth_mode"], "none");
+        assert_eq!(me["password_enabled"], false);
+        assert_eq!(me["cloudflare_enabled"], false);
+        assert_eq!(me["user"], "local");
+        assert_eq!(me["provider"], "none");
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
