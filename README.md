@@ -127,3 +127,9 @@ Light-mode console (`#eef4f1` canvas, `#ffffff` cards, `#222629` active pills, L
 - [docs/design.md](docs/design.md) — Core architecture & 10-table SQLite schema
 - [docs/design-handoff.md](docs/design-handoff.md) — UI/UX v3 layout contract & live JSON API schemas
 - [docs/ci-blueprint.md](docs/ci-blueprint.md) — Target repository CI (`ci-full` + `teamd-area-check`) & branch ruleset
+
+---
+
+## License
+
+Licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE) (`PolyForm-Noncommercial-1.0.0`, <https://polyformproject.org/licenses/noncommercial/1.0.0>).
