@@ -1,135 +1,187 @@
-# peers-team
+<p align="center">
+  <b>English</b> &nbsp;·&nbsp; <a href="./README.ko.md">한국어</a>
+</p>
 
-> Distributed AI development team operating layer over [`peers-bridge`](https://github.com/insightflo/peers-bridge), `dgate`, and GitHub.
+<p align="center">
+  <img src="./assets/readme/hero.png" width="100%" alt="peers-team — Distributed AI development control tower coordinating macOS, Linux, and Windows coding agents from a single-binary Rust console">
+</p>
 
-`peers-team` coordinates multi-device AI coders and verifiers across **4 core pillars**, **multi-project portfolio tracking**, and an **`inflight` PR/deploy rail**:
+<p align="center">
+  <code>Rust v0.2.0</code> &nbsp;·&nbsp;
+  <code>Single Binary + SQLite WAL + SSE</code> &nbsp;·&nbsp;
+  <code>macOS · Linux · Windows</code> &nbsp;·&nbsp;
+  <code>75 Rust + 72 Oracle Tests</code> &nbsp;·&nbsp;
+  <a href="./LICENSE"><code>PolyForm-Noncommercial-1.0.0</code></a>
+</p>
 
-1. **Goals & WBS/Gantt** — Project → Milestone → Task hierarchy, draggable Gantt bars, dependency arrows, and agent goal broadcasts (`POST /api/milestones/<id>/broadcast`).
-2. **Task Execution & Evidence** — Lease-watched task state machine (`queued → dispatched → accepted → running → verifying → verified → done`), 6-point verification (`POST /evidence`), and automatic `attempt >= 3` escalation.
-3. **Area & Branch Lifecycle** — File-scope ownership (`scope_globs`), `main ← area/* ← task/*` drift/ahead-behind tracking, `area_violation` detection, and merge ordering.
-4. **Decision Inbox & Area Threads** — Unified human decision inbox (`area_approval`, `thread`, `blocked_task`, `merge_pr`) and cross-area ADR threads with `@area` mentions.
-5. **Multi-Project & Inflight PR Rail** — Portfolio switcher (`0`), 7-section PR lifecycle rail (`NOW` baseline, agent activity, `Need you` bar, 6-step `Path to production`).
+`peers-team` is a **single-binary Rust control tower** for running multi-device AI coders and verifiers across GitHub repositories—layered over [`peers-bridge`](https://github.com/insightflo/peers-bridge), `dgate`, and GitHub Actions. It turns scattered agent terminals into one auditable workspace with WBS Gantt scheduling, cryptographic evidence verification, branch-scope isolation, PR deploy rails, and human approval gates.
 
 ---
 
-## Workspace Architecture
+## Live Console Showcase
 
-### Rust Workspace (`Cargo.toml` v0.2.0)
+The entire 7-tab light console (`web/team.html`) is embedded directly inside the `teamd` binary with zero external CDN dependencies and real-time Server-Sent Events (`/api/team/stream`).
 
-| Crate | Path | Role |
+<table>
+  <tr>
+    <td width="50%">
+      <img src="./assets/readme/screen-wbs-gantt.png" width="100%" alt="Goals and WBS Gantt console tab with draggable milestone timelines, task dependencies, and team broadcast">
+      <p align="center"><b>① Goals &amp; WBS Gantt</b> — Milestone timelines, dependency arrows, and agent goal broadcasts</p>
+    </td>
+    <td width="50%">
+      <img src="./assets/readme/screen-inflight-pr.png" width="100%" alt="Inflight PR and deploy pipeline console tab showing NOW baseline, PR health rail, and 6-step path to production">
+      <p align="center"><b>④ Inflight PR &amp; Deploy Rail</b> — <code>NOW</code> baseline, merge-train forecast, and 6-step path to production</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="./assets/readme/screen-meeting-room.png" width="100%" alt="Decision meeting room console tab with channel sidebar, collapsible agent work receipts, and inline Waiting for you ADR approval card">
+      <p align="center"><b>⑤ Decision Meeting Room</b> — Channel threads, collapsible work receipts, and inline ADR approvals</p>
+    </td>
+    <td width="50%">
+      <img src="./assets/readme/screen-device-topology.png" width="100%" alt="Team and Devices console tab showing live multi-host SVG topology over peers-bridge with delivery fuel bar and message inspector">
+      <p align="center"><b>⑥ Multi-OS Device Topology</b> — Live <code>peers-bridge</code> mesh, delivery bar, and 3-OS device onboarding</p>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>View Portfolio Health Matrix (<code>0 Portfolio</code>)</summary>
+<br>
+<p align="center">
+  <img src="./assets/readme/screen-portfolio.png" width="100%" alt="Portfolio health matrix showing registered repositories, progress rings, active agents, and bottleneck alerts">
+</p>
+</details>
+
+---
+
+## Why `peers-team`
+
+Running multiple autonomous agents across laptops, cloud ARM boxes, and desktop GPUs breaks down in four predictable ways. `peers-team` replaces ad-hoc chat coordination with enforceable invariants:
+
+| Failure Mode | `peers-team` Mechanism |
+|---|---|
+| **Agents silently stall or drop leases** | Lease-watched 7-stage state machine automatically recovers expired leases and escalates `attempt >= 3` into the human `Need you` inbox. |
+| **Parallel agents edit overlapping files** | Each area owns explicit `scope_globs` (`area/*` branches); both the 6-point evidence verifier and GitHub `teamd-area-check` flag out-of-scope diffs. |
+| **Unverified "done" claims** | `POST /evidence` enforces SHA-256 Bearer device auth, `fork_id` / commit binding, scope checks, and auto-opens a blocking risk thread on `one-way` changes. |
+| **Manual daemon & credential setup per host** | Built-in 3-OS self-service installer downloads (`macOS launchd`, `Linux systemd --user`, `Windows Scheduled Task`) auto-enroll with one-time codes and support one-click revocation. |
+
+---
+
+## Architecture & Verification Pipeline
+
+<p align="center">
+  <img src="./assets/readme/architecture.svg" width="100%" alt="peers-team three-layer architecture: macOS, Linux, and Windows peers-reporter daemons sending verified evidence to the single-binary Rust teamd hub synced with peers-bridge and GitHub">
+</p>
+
+### Rust Workspace Crates (`Cargo.toml` v0.2.0)
+
+| Crate | Path | Responsibility |
 |---|---|---|
-| `teamd-core` | `crates/teamd-core` | SQLite 10-table WAL schema (`db`), demo seed (`seed`), lease watchdog & state machine (`state_machine`), 6-point evidence & Bearer auth (`evidence`), 7-section PR timeline (`inflight`). |
-| `teamd` | `crates/teamd` | HTTP/1.1 & SSE `EventBus` (`http_proto`), GitHub REST sync (`github_sync`), `peers-bridge` client (`broker_client`), single-binary HTTP/SSE server (`server`) & CLI (`src/main.rs`) with embedded `web/team.html`. |
-| `peers-reporter` | `crates/peers-reporter` | Device-local `dgate` SQLite (`SQLITE_OPEN_READ_ONLY`) & `.herdr/verify` watcher, schema-2 evidence builder, atomic `FileOutbox` (`write → sync_all → rename`) with exponential backoff (`2s → 60s`). |
+| `teamd-core` | [`crates/teamd-core`](./crates/teamd-core) | 11-table SQLite WAL schema, lease watchdog & state machine, 6-point evidence verifier, SHA-256 device & enrollment auth, 7-section PR rail. |
+| `teamd` | [`crates/teamd`](./crates/teamd) | Pure-Rust HTTP/1.1 & SSE server, embedded `web/team.html`, dual console auth (`PBKDF2` / `Cloudflare Access JWT`), 3-OS installer generator, GitHub REST & `peers-bridge` sync. |
+| `peers-reporter` | [`crates/peers-reporter`](./crates/peers-reporter) | Cross-OS native daemon (`macOS ARM64`, `Linux aarch64/x64`, `Windows x64`) watching read-only `dgate` SQLite & `.herdr/verify` via atomic `FileOutbox` with exponential backoff (`2s → 60s`). |
 
-### Python Reference Oracle & UI
-
-- `teamd/` (`db.py`, `seed.py`, `state_machine.py`, `evidence.py`, `inflight.py`, `github_sync.py`, `broker_client.py`, `server.py`) — Runnable reference HTTP/SSE server and behavior oracle.
-- `reporter/reporter.py` — Python reference reporter.
-- `web/team.html` — Build-free single-file 7-tab light console.
+<p align="center">
+  <img src="./assets/readme/lifecycle.svg" width="100%" alt="Seven-stage lease-watched task state machine from queued to done backed by automatic timeout escalation and 6-point evidence verification">
+</p>
 
 ---
 
 ## Quick Start
 
-### 1. Rust Workspace Build & Tests
+### 1. Build & Launch the Hub (`teamd`)
 
 ```bash
 cargo build --release --workspace
-cargo test --workspace
-```
-
-### 2. Run `teamd` Server (Rust Release Binary)
-
-```bash
 ./target/release/teamd --host 127.0.0.1 --port 8787 --db teamd-demo.db --seed
 ```
 
-Options (`crates/teamd/src/main.rs`):
-- `--host <HOST>` (default `127.0.0.1`)
-- `--port <PORT>` (default `8787`)
-- `--db <PATH>` (default `teamd.db`)
-- `--seed` (seed demo data if DB is empty)
-- `--evidence-dir <DIR>` (default `.teamd-evidence`)
-- `--github-token <TOKEN>` (default `GITHUB_TOKEN` env)
-- `--broker-url <URL>` (default `PEERS_BROKER_URL` env)
-- `--broker-token <TOKEN>` (default `PEERS_BROKER_TOKEN` env)
-- `--watchdog-sec <SECS>` (default `15`, `0` disables)
-- `--web-dir <DIR>` (optional override directory containing `team.html`; otherwise serves embedded `web/team.html`)
+Open **`http://127.0.0.1:8787`** in your browser.
 
-Open `http://127.0.0.1:8787` in a browser.
+### 2. Connect Worker Machines (3-OS Auto-Installer)
 
-> **Python Reference Oracle** (optional): `python3 -m teamd.server --host 127.0.0.1 --port 8787 --db teamd-demo.db --seed` (optional `--web-dir web`).
+1. Open tab **`⑥ Team & Devices`** and click **`+ 새 장치 연결` (`+ Connect Device`)**.
+2. Choose **macOS**, **Linux**, or **Windows** and enter a device name.
+3. Download the generated installer script (or copy the one-line command) and run it on the target machine:
+   - Exchanges the one-time enrollment code via `POST /api/devices/enroll`
+   - Installs and starts the background `peers-reporter` service (`launchd` / `systemd --user` / Windows Scheduled Task)
+4. Revoke any device anytime from the device inspector (**`장치 등록 해지`**) and run the matching OS uninstaller script.
 
-### 3. Run `peers-reporter` (Rust Binary)
+### 3. Enable Console Authentication (Optional)
+
+`teamd` supports **ID/Password** (pure-Rust PBKDF2-HMAC-SHA256 100k iterations, `HttpOnly` HMAC cookie, 5-fail/60s `429` rate limit) and **Cloudflare Access JWT** (`Cf-Access-Jwt-Assertion` / `CF_Authorization`), while keeping device API endpoints (`/evidence`, `/heartbeat`, `/api/devices/enroll`) authenticated by their own device tokens.
+
+```bash
+# Interactive mode switcher: none | password | cloudflare | both
+./scripts/set-auth.sh
+```
+
+<details>
+<summary>CLI flags &amp; manual <code>peers-reporter</code> invocation</summary>
+
+#### `teamd` flags (`crates/teamd/src/main.rs`)
+
+| Flag | Default | Description |
+|---|---|---|
+| `--host <HOST>` | `127.0.0.1` | Bind address |
+| `--port <PORT>` | `8787` | Listen port |
+| `--db <PATH>` | `teamd.db` | SQLite WAL database path |
+| `--seed` | off | Populate demo workspace if DB is empty |
+| `--evidence-dir <DIR>` | `.teamd-evidence` | Evidence artifact storage directory |
+| `--watchdog-sec <SECS>` | `15` | Lease expiration sweep interval (`0` disables) |
+| `--web-dir <DIR>` | embedded | Optional override directory for `team.html` |
+| `--github-token` / `--broker-url` / `--broker-token` | env | `GITHUB_TOKEN`, `PEERS_BROKER_URL`, `PEERS_BROKER_TOKEN` |
+| `--hash-password-stdin` | — | Print PBKDF2-HMAC-SHA256 password hash for `TEAMD_AUTH_PASSWORD_HASH` |
+
+#### `peers-reporter` flags (`crates/peers-reporter/src/main.rs`)
 
 ```bash
 ./target/release/peers-reporter \
   --teamd-url http://127.0.0.1:8787 \
-  --peer-id mac \
+  --peer-id mac-coder \
   --token <DEVICE_TOKEN> \
   --dgate-db /path/to/.dgate/dgate.db \
   --verify-dir /path/to/.herdr/verify
 ```
 
-Actual `peers-reporter` CLI flags (`crates/peers-reporter/src/main.rs`):
-- `--teamd-url <URL>` (required): Base URL of `teamd`
-- `--token <TOKEN>` (required): Device Bearer token for `teamd`
-- `--peer-id <ID>`: Reporter `peer_id`
-- `--dgate-db <PATH>`: Optional `dgate` SQLite path (opened read-only)
-- `--verify-dir <DIR>`: Optional `.herdr/verify` directory to scan
-- `--task-map <PATH>`: Optional JSON file mapping `fork_id -> task_id`
-- `--outbox <DIR>`: Outbox directory (default: `~/.peers-team/outbox`)
-- `--max-files <N>`: Max pending outbox files (default: `500`)
-- `--timeout <SEC>`: HTTP timeout seconds (default: `10.0`)
-- `--interval-sec <N>` / `--interval <N>`: Daemon poll interval seconds (default: `5.0`)
-- `--flush-once`: Scan (if configured) and flush outbox once, then exit
+</details>
 
-### 4. Python Reference Tests
+---
+
+## 7-Tab Console Overview
+
+| Tab | View | Primary Capabilities |
+|---|---|---|
+| `0` | **Portfolio** (`portfolio`) | Multi-repo health cards, progress rings, active/blocked/PR/drift KPIs, global switcher |
+| `①` | **Goals & WBS** (`wbs`) | WBS Gantt ↔ Calendar toggle, draggable bars, dependency arrows, milestone broadcast |
+| `②` | **Task Board** (`tasks`) | `LIVE` strip, Area × Device swimlane, 4-column Kanban, dense table |
+| `③` | **Areas & Branches** (`areas`) | `scope_globs` ownership map, `main ← area/* ← task/*` Git branch graph, access board |
+| `④` | **PR & Deploy** (`inflight`) | 7-section PR rail, `NOW` baseline, `Need you` bar, 6-step `Path to production` |
+| `⑤` | **Decisions & Threads** (`threads`) | Channel meeting room, collapsible work receipts, inline ADR approval cards, 4-lane & 2×2 views |
+| `⑥` | **Team & Devices** (`devices`) | Multi-host `peers-bridge` SVG topology, delivery bar, Send/Receive feed, 3-OS onboarding & revocation |
+
+---
+
+## Verification & Reference Suite
 
 ```bash
+# Rust workspace test suite (75 tests: teamd-core 39, teamd 27, peers-reporter 9)
+cargo test --workspace
+
+# Python reference oracle suite (72 tests)
 python3 -m unittest discover -s tests
 ```
 
-Current verified test counts:
-- `cargo test --workspace`: **59 passed** (`teamd-core` 34, `teamd` 16, `peers-reporter` 9)
-- `python3 -m unittest discover -s tests`: **72 passed**
+### Further Documentation
 
----
-
-## 7-Tab Purpose-Driven Visual Console (`web/team.html`)
-
-Light-mode console (`#eef4f1` canvas, `#ffffff` cards, `#222629` active pills, L-shaped bottom status bar, fixed right `인스펙터 | 피드` drawer):
-
-| Tab | View | Purpose-Driven Default & Secondary Modes |
-|---|---|---|
-| `0` | **Portfolio** (`portfolio`) | Project health matrix (4-column cards, progress, active/blocked/PR/inbox/drift KPIs) + global project switcher |
-| `①` | **Goals & WBS** (`wbs`) | Collapsible WBS tree + interactive Gantt chart (drag/resize bars, dependency arrows, milestone broadcast) |
-| `②` | **Task Board** (`tasks`) | `LIVE` strip + assignee/device swimlane (default), area swimlane, 4-column Kanban, or dense table toggle |
-| `③` | **Areas & Branches** (`areas`) | Area ownership cards (`scope_globs`, approval, merge order) + `main ← area/* ← task/*` Git branch graph |
-| `④` | **PR & Deploy** (`inflight`) | 7-section `Inflight` PR rail (`NOW` line, phase pills, forecast, agent line) + `Need you` bar + 6-step `Path to production` |
-| `⑤` | **Decisions & Threads** (`threads`) | Unresolved vs. resolved (ADR) decision board, `impact` scope badges, 2×2 risk/decision framing, fixed inspector |
-| `⑥` | **Team & Devices** (`devices`) | Monoline SVG hub↔device↔agent topology with zoom/reset + live active task counts |
-
----
-
-## Cross-Device Tailscale + Bearer Token Setup
-
-1. **Register or rotate device token** on the hub (`POST /api/devices` or `POST /api/devices/<host_id>/rotate-token`). Raw tokens are returned once and stored as SHA-256 `token_hash` in `devices`.
-2. **Bind `teamd` to the Tailscale interface** (e.g. `--host <TAILSCALE_IP> --port 8787`) so remote workers reach it over the tailnet.
-3. **Run `peers-reporter` on each worker device** (e.g. `mac`, `a1`) with `--teamd-url http://<TAILSCALE_IP>:8787`, `--peer-id <ID>`, and `--token <DEVICE_TOKEN>`. Requests to `/evidence` and `/heartbeat` authenticate via `Authorization: Bearer <token>`.
-
----
-
-## Further Documentation
-
-- [TODO.md](TODO.md) — Sprint backlog (`P0`–`P3`, Rust `R1`–`R5`, UI v4)
-- [docs/design.md](docs/design.md) — Core architecture & 10-table SQLite schema
-- [docs/design-handoff.md](docs/design-handoff.md) — UI/UX v3 layout contract & live JSON API schemas
-- [docs/ci-blueprint.md](docs/ci-blueprint.md) — Target repository CI (`ci-full` + `teamd-area-check`) & branch ruleset
+- [TODO.md](./TODO.md) — Roadmap & completed milestones (`P0`–`P3`, Rust `R1`–`R5`, UI v4)
+- [docs/design.md](./docs/design.md) — System architecture & SQLite WAL schema
+- [docs/design-handoff.md](./docs/design-handoff.md) — UI layout contract & live HTTP/SSE API schemas
+- [docs/ci-blueprint.md](./docs/ci-blueprint.md) — Target repository CI (`ci-full` + `teamd-area-check`) & branch rulesets
 
 ---
 
 ## License
 
-Licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE) (`PolyForm-Noncommercial-1.0.0`, <https://polyformproject.org/licenses/noncommercial/1.0.0>).
+Licensed under the **[PolyForm Noncommercial License 1.0.0](./LICENSE)** (`PolyForm-Noncommercial-1.0.0`, <https://polyformproject.org/licenses/noncommercial/1.0.0>).

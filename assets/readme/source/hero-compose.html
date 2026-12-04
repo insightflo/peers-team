@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1280px; height: 640px; overflow: hidden;
+    background: transparent;
+    font-family: -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .banner {
+    position: relative;
+    width: 1280px; height: 640px;
+    border-radius: 26px;
+    overflow: hidden;
+    background: #e9f2ee;
+    border: 2px solid #d7e2dc;
+  }
+  .art {
+    position: absolute;
+    inset: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    object-position: 78% 50%;
+  }
+  .fade {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg,
+      rgba(235, 243, 239, 0.98) 0%,
+      rgba(235, 243, 239, 0.96) 40%,
+      rgba(235, 243, 239, 0.72) 52%,
+      rgba(235, 243, 239, 0.0) 64%);
+  }
+  .content {
+    position: relative;
+    z-index: 2;
+    width: 680px;
+    height: 100%;
+    padding: 58px 0 52px 64px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    align-self: flex-start;
+    padding: 8px 16px;
+    border-radius: 999px;
+    background: #222629;
+    color: #ffffff;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: 0.9px;
+    text-transform: uppercase;
+  }
+  .eyebrow .dot {
+    width: 9px; height: 9px; border-radius: 50%;
+    background: #10b981;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.28);
+  }
+  .title-wrap {
+    margin-top: 12px;
+  }
+  h1 {
+    font-size: 76px;
+    font-weight: 850;
+    line-height: 1.02;
+    letter-spacing: -2.6px;
+    color: #1c2124;
+    margin-bottom: 18px;
+  }
+  .sub {
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 1.44;
+    color: #3a4741;
+    letter-spacing: -0.3px;
+    max-width: 570px;
+  }
+  .chips {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+    gap: 10px 12px;
+    margin-top: 28px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 14px;
+    border-radius: 11px;
+    background: rgba(255, 255, 255, 0.92);
+    border: 1.5px solid #d5e1db;
+    font-size: 15px;
+    font-weight: 700;
+    color: #222629;
+    box-shadow: 0 2px 8px rgba(20, 38, 30, 0.05);
+  }
+  .chip i {
+    width: 8px; height: 8px; border-radius: 50%; display: inline-block;
+  }
+  .c-em { background: #10b981; }
+  .c-cy { background: #0891b2; }
+  .c-am { background: #d97706; }
+  .c-dk { background: #222629; }
+  .meta {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 14px;
+    font-weight: 600;
+    color: #54635c;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .meta span { display: inline-flex; align-items: center; gap: 6px; }
+</style>
+</head>
+<body>
+  <div class="banner">
+    <img class="art" src="./hero-art.jpg" alt="">
+    <div class="fade"></div>
+    <div class="content">
+      <div>
+        <div class="eyebrow"><span class="dot"></span><span id="t-eyebrow">DISTRIBUTED AI DEV CONTROL TOWER</span></div>
+        <div class="title-wrap">
+          <h1>peers-team</h1>
+          <p class="sub" id="t-sub">Coordinate multi-device AI coders &amp; verifiers from one single-binary Rust console.</p>
+        </div>
+        <div class="chips" id="t-chips">
+          <div class="chip"><i class="c-em"></i>7-Tab Light Console</div>
+          <div class="chip"><i class="c-cy"></i>6-Point Evidence Gate</div>
+          <div class="chip"><i class="c-dk"></i>3-OS Auto-Installer</div>
+          <div class="chip"><i class="c-am"></i>Human ADR Approvals</div>
+        </div>
+      </div>
+      <div class="meta" id="t-meta">
+        <span>Rust v0.2.0</span>·<span>macOS · Linux · Windows</span>·<span>SQLite WAL + SSE</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
