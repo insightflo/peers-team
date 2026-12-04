@@ -1,3 +1,4 @@
+pub mod auth;
 #[allow(dead_code)]
 pub mod broker_client;
 #[allow(dead_code)]
@@ -7,8 +8,10 @@ pub mod http_proto;
 pub mod installer;
 pub mod server;
 
+use crate::auth::{parse_allowed_emails, AuthConfig, AuthMode};
 use crate::server::{ServerConfig, TeamServer};
 use std::env;
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process;
 
@@ -20,17 +23,28 @@ fn print_help() {
            teamd [OPTIONS]\n\
          \n\
          OPTIONS:\n\
-           --host <HOST>              Bind host (default: 127.0.0.1)\n\
-           --port <PORT>              Bind port (default: 8787)\n\
-           --db <PATH>                SQLite DB path (default: teamd.db)\n\
-           --seed                     Seed demo data if DB is empty\n\
-           --evidence-dir <DIR>       Directory for persisted evidence bundles (default: .teamd-evidence)\n\
-           --github-token <TOKEN>     GitHub REST API token (default: GITHUB_TOKEN env)\n\
-           --broker-url <URL>         peers-bridge broker base URL (default: PEERS_BROKER_URL env)\n\
-           --broker-token <TOKEN>     peers-bridge broker hub token (default: PEERS_BROKER_TOKEN env)\n\
-           --watchdog-sec <SECS>      Lease watchdog interval in seconds, 0 disables (default: 15)\n\
-           --web-dir <DIR>            Optional directory containing team.html override\n\
-           -h, --help                 Show this help message",
+           --host <HOST>                  Bind host (default: 127.0.0.1)\n\
+           --port <PORT>                  Bind port (default: 8787)\n\
+           --db <PATH>                    SQLite DB path (default: teamd.db)\n\
+           --seed                         Seed demo data if DB is empty\n\
+           --evidence-dir <DIR>           Directory for persisted evidence bundles (default: .teamd-evidence)\n\
+           --github-token <TOKEN>         GitHub REST API token (default: GITHUB_TOKEN env)\n\
+           --broker-url <URL>             peers-bridge broker base URL (default: PEERS_BROKER_URL env)\n\
+           --broker-token <TOKEN>         peers-bridge broker hub token (default: PEERS_BROKER_TOKEN env)\n\
+           --watchdog-sec <SECS>          Lease watchdog interval in seconds, 0 disables (default: 15)\n\
+           --web-dir <DIR>                Optional directory containing team.html override\n\
+         \n\
+         AUTH OPTIONS:\n\
+           --auth-mode <MODE>             none|password|cloudflare|both (default: TEAMD_AUTH_MODE or none)\n\
+           --admin-user <USER>            Admin username (default: TEAMD_ADMIN_USER or admin)\n\
+           --admin-password-hash <HASH>   PBKDF2-SHA256 hash (default: TEAMD_ADMIN_PASSWORD_HASH env)\n\
+           --session-secret <SECRET>      HMAC session signing secret (default: TEAMD_SESSION_SECRET or random)\n\
+           --cf-allowed-emails <LIST>     Comma-separated allowed CF emails (default: TEAMD_CF_ALLOWED_EMAILS env)\n\
+           --cf-aud <AUD>                 Expected Cloudflare Access JWT aud (default: TEAMD_CF_AUD env)\n\
+           --cf-team-domain <DOMAIN>      Expected Cloudflare Access issuer host (default: TEAMD_CF_TEAM_DOMAIN env)\n\
+           --hash-password <PW>           Print PBKDF2-SHA256 hash for <PW> and exit 0\n\
+           --hash-password-stdin          Read password from stdin, print PBKDF2-SHA256 hash and exit 0\n\
+           -h, --help                     Show this help message",
         teamd_core::VERSION
     );
 }
@@ -38,21 +52,50 @@ fn print_help() {
 #[derive(Debug)]
 enum ParseOutcome {
     Run(ServerConfig),
+    HashPassword(String),
+    HashPasswordStdin,
     Help,
+}
+
+fn env_non_empty(key: &str) -> Option<String> {
+    env::var(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn parse_args<I>(args: I) -> Result<ParseOutcome, String>
 where
     I: IntoIterator<Item = String>,
 {
+    let mut auth_cfg = AuthConfig::default();
+    if let Some(raw_mode) = env_non_empty("TEAMD_AUTH_MODE") {
+        auth_cfg.mode = AuthMode::parse(&raw_mode)?;
+    }
+    if let Some(user) = env_non_empty("TEAMD_ADMIN_USER") {
+        auth_cfg.admin_user = user;
+    }
+    if let Some(hash) = env_non_empty("TEAMD_ADMIN_PASSWORD_HASH") {
+        auth_cfg.admin_password_hash = Some(hash);
+    }
+    if let Some(secret) = env_non_empty("TEAMD_SESSION_SECRET") {
+        auth_cfg.session_secret = secret;
+    }
+    if let Some(emails) = env_non_empty("TEAMD_CF_ALLOWED_EMAILS") {
+        auth_cfg.cf_allowed_emails = parse_allowed_emails(&emails);
+    }
+    if let Some(aud) = env_non_empty("TEAMD_CF_AUD") {
+        auth_cfg.cf_aud = Some(aud);
+    }
+    if let Some(domain) = env_non_empty("TEAMD_CF_TEAM_DOMAIN") {
+        auth_cfg.cf_team_domain = Some(domain);
+    }
+
     let mut cfg = ServerConfig {
-        github_token: env::var("GITHUB_TOKEN").ok().filter(|s| !s.trim().is_empty()),
-        broker_url: env::var("PEERS_BROKER_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty()),
-        broker_token: env::var("PEERS_BROKER_TOKEN")
-            .ok()
-            .filter(|s| !s.trim().is_empty()),
+        github_token: env_non_empty("GITHUB_TOKEN"),
+        broker_url: env_non_empty("PEERS_BROKER_URL"),
+        broker_token: env_non_empty("PEERS_BROKER_TOKEN"),
+        auth: auth_cfg,
         ..ServerConfig::default()
     };
 
@@ -75,6 +118,11 @@ where
 
         match flag {
             "-h" | "--help" => return Ok(ParseOutcome::Help),
+            "--hash-password" => {
+                let pw = take_val("--hash-password")?;
+                return Ok(ParseOutcome::HashPassword(pw));
+            }
+            "--hash-password-stdin" => return Ok(ParseOutcome::HashPasswordStdin),
             "--host" => cfg.host = take_val("--host")?,
             "--port" => {
                 let raw = take_val("--port")?;
@@ -111,10 +159,55 @@ where
                     Some(PathBuf::from(v))
                 };
             }
+            "--auth-mode" => {
+                let raw = take_val("--auth-mode")?;
+                cfg.auth.mode = AuthMode::parse(&raw)?;
+            }
+            "--admin-user" => {
+                let v = take_val("--admin-user")?;
+                if !v.trim().is_empty() {
+                    cfg.auth.admin_user = v.trim().to_string();
+                }
+            }
+            "--admin-password-hash" => {
+                let v = take_val("--admin-password-hash")?;
+                cfg.auth.admin_password_hash = if v.trim().is_empty() {
+                    None
+                } else {
+                    Some(v.trim().to_string())
+                };
+            }
+            "--session-secret" => {
+                let v = take_val("--session-secret")?;
+                if !v.trim().is_empty() {
+                    cfg.auth.session_secret = v.trim().to_string();
+                }
+            }
+            "--cf-allowed-emails" => {
+                let v = take_val("--cf-allowed-emails")?;
+                cfg.auth.cf_allowed_emails = parse_allowed_emails(&v);
+            }
+            "--cf-aud" => {
+                let v = take_val("--cf-aud")?;
+                cfg.auth.cf_aud = if v.trim().is_empty() {
+                    None
+                } else {
+                    Some(v.trim().to_string())
+                };
+            }
+            "--cf-team-domain" => {
+                let v = take_val("--cf-team-domain")?;
+                cfg.auth.cf_team_domain = if v.trim().is_empty() {
+                    None
+                } else {
+                    Some(v.trim().to_string())
+                };
+            }
             unknown => return Err(format!("unknown argument: {unknown}")),
         }
     }
 
+    cfg.auth = cfg.auth.normalized();
     Ok(ParseOutcome::Run(cfg))
 }
 
@@ -123,6 +216,24 @@ fn main() {
     let cfg = match parse_args(args) {
         Ok(ParseOutcome::Help) => {
             print_help();
+            return;
+        }
+        Ok(ParseOutcome::HashPassword(pw)) => {
+            println!("{}", auth::hash_password(&pw));
+            return;
+        }
+        Ok(ParseOutcome::HashPasswordStdin) => {
+            let mut raw = String::new();
+            if let Err(err) = io::stdin().read_to_string(&mut raw) {
+                eprintln!("error: failed to read password from stdin: {err}");
+                process::exit(1);
+            }
+            let pw = raw.trim_end_matches(&['\r', '\n'][..]);
+            if pw.is_empty() {
+                eprintln!("error: password from stdin must not be empty");
+                process::exit(2);
+            }
+            println!("{}", auth::hash_password(pw));
             return;
         }
         Ok(ParseOutcome::Run(c)) => c,
@@ -134,6 +245,7 @@ fn main() {
     };
 
     let db_display = cfg.db_path.display().to_string();
+    let auth_mode_display = cfg.auth.mode.as_str();
     let server = match TeamServer::bind(cfg) {
         Ok(s) => s,
         Err(msg) => {
@@ -144,10 +256,11 @@ fn main() {
 
     let addr = server.addr();
     println!(
-        "teamd (rust) listening on http://{}:{} db={}",
+        "teamd (rust) listening on http://{}:{} db={} auth_mode={}",
         addr.ip(),
         addr.port(),
-        db_display
+        db_display,
+        auth_mode_display
     );
 
     if let Err(err) = server.serve_forever() {
@@ -165,6 +278,12 @@ mod tests {
         let help = parse_args(["--help".to_string()]).unwrap();
         assert!(matches!(help, ParseOutcome::Help));
 
+        let hash_pw = parse_args(["--hash-password".to_string(), "my-secret".to_string()]).unwrap();
+        assert!(matches!(hash_pw, ParseOutcome::HashPassword(ref pw) if pw == "my-secret"));
+
+        let hash_stdin = parse_args(["--hash-password-stdin".to_string()]).unwrap();
+        assert!(matches!(hash_stdin, ParseOutcome::HashPasswordStdin));
+
         let parsed = parse_args([
             "--host".to_string(),
             "0.0.0.0".to_string(),
@@ -178,6 +297,20 @@ mod tests {
             "0".to_string(),
             "--web-dir".to_string(),
             "/tmp/web".to_string(),
+            "--auth-mode".to_string(),
+            "both".to_string(),
+            "--admin-user".to_string(),
+            "root".to_string(),
+            "--admin-password-hash".to_string(),
+            "pbkdf2_sha256$100000$aa$bb".to_string(),
+            "--session-secret".to_string(),
+            "fixed-secret".to_string(),
+            "--cf-allowed-emails".to_string(),
+            "Alice@Example.com, bob@example.com".to_string(),
+            "--cf-aud".to_string(),
+            "aud-123".to_string(),
+            "--cf-team-domain".to_string(),
+            "team.cloudflareaccess.com".to_string(),
         ])
         .unwrap();
 
@@ -190,8 +323,24 @@ mod tests {
                 assert_eq!(cfg.evidence_dir, PathBuf::from("/tmp/ev"));
                 assert_eq!(cfg.watchdog_sec, 0);
                 assert_eq!(cfg.web_dir, Some(PathBuf::from("/tmp/web")));
+                assert_eq!(cfg.auth.mode, AuthMode::Both);
+                assert_eq!(cfg.auth.admin_user, "root");
+                assert_eq!(
+                    cfg.auth.admin_password_hash.as_deref(),
+                    Some("pbkdf2_sha256$100000$aa$bb")
+                );
+                assert_eq!(cfg.auth.session_secret, "fixed-secret");
+                assert_eq!(
+                    cfg.auth.cf_allowed_emails,
+                    vec!["alice@example.com", "bob@example.com"]
+                );
+                assert_eq!(cfg.auth.cf_aud.as_deref(), Some("aud-123"));
+                assert_eq!(
+                    cfg.auth.cf_team_domain.as_deref(),
+                    Some("team.cloudflareaccess.com")
+                );
             }
-            ParseOutcome::Help => panic!("expected Run"),
+            other => panic!("expected Run, got {other:?}"),
         }
     }
 }
