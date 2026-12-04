@@ -206,8 +206,8 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
   background:var(--surface);pointer-events:none;
 }
 .icon-rail::after{
-  content:"";position:absolute;right:-12px;bottom:0;width:12px;height:12px;
-  background:radial-gradient(circle at 100% 0,transparent 10.5px,var(--border) 10.5px,var(--border) 11.5px,var(--surface) 11.5px);
+  content:"";position:absolute;right:-14px;bottom:0;width:14px;height:14px;
+  background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' shape-rendering='geometricPrecision'%3E%3Cpath d='M0 0C0 7.732 6.268 14 14 14L0 14Z' fill='%23ffffff'/%3E%3Cpath d='M0.5 0C0.5 7.456 6.544 13.5 14 13.5' fill='none' stroke='%23dde5e0' stroke-width='1'/%3E%3C/svg%3E") no-repeat 0 0 / 14px 14px;
   pointer-events:none;
 }
 .rail-btn{
@@ -267,21 +267,43 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
   margin-bottom:8px;
 }
 .folder-tabs{
-  display:flex;align-items:flex-end;gap:3px;padding:0 10px;
-  flex-shrink:0;overflow-x:auto;
+  display:flex;align-items:flex-end;gap:5px;padding:3px 18px 0;
+  flex-shrink:0;overflow:visible;position:relative;z-index:4;
 }
 .folder-tab{
   display:inline-flex;align-items:center;gap:6px;
-  padding:7px 13px;border:1px solid transparent;border-bottom:0;
-  border-radius:11px 11px 0 0;background:rgba(255,255,255,.52);
+  padding:7px 14px 8px;
+  border:1px solid rgba(203,217,210,.62);border-bottom:0;
+  border-radius:12px 12px 0 0;
+  background:linear-gradient(180deg, rgba(255,255,255,.70) 0%, rgba(240,247,244,.84) 68%, rgba(226,238,233,.94) 100%);
+  box-shadow:inset 0 -7px 11px -7px rgba(15,23,42,.14), inset 0 1px 0 rgba(255,255,255,.82);
   color:var(--soft);font-size:11.5px;font-weight:600;white-space:nowrap;
-  transition:background .12s,color .12s;position:relative;top:1px;
+  transition:background .16s ease, color .16s ease, box-shadow .16s ease, transform .14s ease;
+  position:relative;margin-bottom:0;z-index:1;
 }
-.folder-tab:hover{background:rgba(255,255,255,.85);color:var(--text)}
+.folder-tab:hover{
+  background:linear-gradient(180deg, rgba(255,255,255,.92) 0%, rgba(244,249,247,.94) 75%, rgba(235,244,240,.96) 100%);
+  box-shadow:inset 0 -5px 8px -6px rgba(15,23,42,.09), inset 0 1px 0 rgba(255,255,255,.95);
+  color:var(--text);
+}
 .folder-tab[aria-selected="true"]{
   background:var(--surface);color:var(--text);font-weight:700;
-  border-color:var(--border);z-index:2;
+  border-color:var(--border);border-bottom:0;
+  padding:8px 15px 9px;margin-bottom:-1px;z-index:6;
+  box-shadow:0 -4px 12px -5px rgba(15,23,42,.08), inset 0 1px 0 #ffffff;
 }
+.folder-tab[aria-selected="true"]::after{
+  content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;
+  background:var(--surface);pointer-events:none;z-index:7;
+}
+.folder-tab .ft-ear{
+  position:absolute;bottom:0;width:14px;height:14px;
+  pointer-events:none;opacity:0;transition:opacity .14s ease;
+  overflow:visible;z-index:7;
+}
+.folder-tab .ft-ear.left{left:-14px}
+.folder-tab .ft-ear.right{right:-14px}
+.folder-tab[aria-selected="true"] .ft-ear{opacity:1}
 .folder-tab .ft-num{font:700 10px var(--mono);color:var(--muted)}
 .folder-tab[aria-selected="true"] .ft-num{color:var(--charcoal)}
 .ft-badge{
@@ -1183,13 +1205,13 @@ tr:hover td{background:var(--surface-2)}
     <!-- 중앙 메인 영역: 폴더 탭 + 둥근 순백 면 -->
     <main class="center-col">
       <div class="folder-tabs" id="folderTabs" role="tablist">
-        <button class="folder-tab" data-tab="portfolio" role="tab" aria-selected="false"><span class="ft-num">0</span>포트폴리오</button>
-        <button class="folder-tab" data-tab="wbs" role="tab" aria-selected="false"><span class="ft-num">①</span>목표·WBS</button>
-        <button class="folder-tab" data-tab="tasks" role="tab" aria-selected="false"><span class="ft-num">②</span>할일 보드</button>
-        <button class="folder-tab" data-tab="areas" role="tab" aria-selected="false"><span class="ft-num">③</span>영역·브랜치</button>
-        <button class="folder-tab" data-tab="inflight" role="tab" aria-selected="false"><span class="ft-num">④</span>PR·배포 <span class="ft-badge zero" id="tabInflightBadge">0</span></button>
-        <button class="folder-tab" data-tab="threads" role="tab" aria-selected="false"><span class="ft-num">⑤</span>결정·논의 <span class="ft-badge zero" id="tabThreadBadge">0</span></button>
-        <button class="folder-tab" data-tab="devices" role="tab" aria-selected="false"><span class="ft-num">⑥</span>팀원·장치</button>
+        <button class="folder-tab" data-tab="portfolio" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 14 0 C 14 7.732 7.732 14 0 14 L 14 14 Z" fill="#ffffff"/><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">0</span>포트폴리오<svg class="ft-ear right" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 0 0 C 0 7.732 6.268 14 14 14 L 0 14 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <button class="folder-tab" data-tab="wbs" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 14 0 C 14 7.732 7.732 14 0 14 L 14 14 Z" fill="#ffffff"/><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">①</span>목표·WBS<svg class="ft-ear right" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 0 0 C 0 7.732 6.268 14 14 14 L 0 14 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <button class="folder-tab" data-tab="tasks" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 14 0 C 14 7.732 7.732 14 0 14 L 14 14 Z" fill="#ffffff"/><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">②</span>할일 보드<svg class="ft-ear right" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 0 0 C 0 7.732 6.268 14 14 14 L 0 14 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <button class="folder-tab" data-tab="areas" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 14 0 C 14 7.732 7.732 14 0 14 L 14 14 Z" fill="#ffffff"/><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">③</span>영역·브랜치<svg class="ft-ear right" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 0 0 C 0 7.732 6.268 14 14 14 L 0 14 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <button class="folder-tab" data-tab="inflight" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 14 0 C 14 7.732 7.732 14 0 14 L 14 14 Z" fill="#ffffff"/><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">④</span>PR·배포 <span class="ft-badge zero" id="tabInflightBadge">0</span><svg class="ft-ear right" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 0 0 C 0 7.732 6.268 14 14 14 L 0 14 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <button class="folder-tab" data-tab="threads" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 14 0 C 14 7.732 7.732 14 0 14 L 14 14 Z" fill="#ffffff"/><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">⑤</span>결정·논의 <span class="ft-badge zero" id="tabThreadBadge">0</span><svg class="ft-ear right" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 0 0 C 0 7.732 6.268 14 14 14 L 0 14 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <button class="folder-tab" data-tab="devices" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 14 0 C 14 7.732 7.732 14 0 14 L 14 14 Z" fill="#ffffff"/><path d="M 13.5 0 C 13.5 7.456 7.456 13.5 0 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">⑥</span>팀원·장치<svg class="ft-ear right" viewBox="0 0 14 14" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="rgba(15,23,42,0.06)" stroke-width="2.5"/><path d="M 0 0 C 0 7.732 6.268 14 14 14 L 0 14 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 7.456 6.544 13.5 14 13.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
       </div>
 
       <section class="main-surface">
