@@ -3,6 +3,7 @@ pub mod evidence;
 pub mod inflight;
 pub mod seed;
 pub mod state_machine;
+pub mod todo_scan;
 
 #[cfg(test)]
 mod tests;

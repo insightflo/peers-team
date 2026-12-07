@@ -196,6 +196,14 @@ impl TeamServer {
             None
         };
 
+        let auth = config.auth.normalized();
+        if auth.mode.cloudflare_enabled() && auth.cf_team_domain.is_some() {
+            let auth_warm = auth.clone();
+            thread::spawn(move || {
+                let _ = auth_warm.warm_up_cf_jwks();
+            });
+        }
+
         let state = Arc::new(ServerState {
             db: Mutex::new(conn),
             bus,
@@ -205,7 +213,7 @@ impl TeamServer {
             broker_client,
             require_cross_device: config.require_cross_device,
             sse_keepalive: Duration::from_secs(config.sse_keepalive_sec.max(1)),
-            auth: config.auth.normalized(),
+            auth,
             rate_limiter: Arc::new(LoginRateLimiter::default()),
         });
 
@@ -589,6 +597,43 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
         };
     }
 
+    if parts.len() == 4
+        && parts[0] == "api"
+        && parts[1] == "projects"
+        && parts[3] == "repo-todos"
+    {
+        let project_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_project(&conn, project_id) {
+            Ok(Some(proj)) => {
+                let local_path = proj
+                    .get("local_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let scanned = if local_path.is_empty() {
+                    None
+                } else {
+                    teamd_core::todo_scan::scan_repo_todos(std::path::Path::new(&local_path))
+                };
+                HttpResponse::json(
+                    200,
+                    json!({
+                        "project_id": project_id,
+                        "local_path": local_path,
+                        "repo_todos": scanned,
+                    }),
+                )
+            }
+            Ok(None) => HttpResponse::json(
+                404,
+                json!({"error": format!("Project not found: {project_id}")}),
+            ),
+            Err(e) => db_err_response(e),
+        };
+    }
+
     if parts.as_slice() == ["api", "projects", parts.get(2).copied().unwrap_or("")]
         && parts.len() == 3
     {
@@ -878,6 +923,43 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
                             "reject_reason": res.get("reject_reason").cloned().unwrap_or(Value::Null),
                         })),
                     );
+                }
+                if let (Some(client), Some(auto_tid)) = (
+                    state.broker_client.as_ref(),
+                    res.get("auto_thread_id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty()),
+                ) {
+                    let thread_opt = {
+                        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                        db::get_thread_detail(&conn, auto_tid)
+                            .ok()
+                            .map(|v| v.get("thread").cloned().unwrap_or(v))
+                    };
+                    if let Some(th) = thread_opt {
+                        let title = th.get("title").and_then(Value::as_str).unwrap_or(auto_tid).to_string();
+                        let kind = th.get("kind").and_then(Value::as_str).unwrap_or("risk").to_string();
+                        let sev = th.get("severity").and_then(Value::as_str).unwrap_or("warn").to_string();
+                        let area = th.get("area_id").and_then(Value::as_str).map(String::from);
+                        let summary_body = res
+                            .get("reject_reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("자동 위험/차단 스레드가 열렸습니다.")
+                            .to_string();
+                        let (push_text, choices) = broker_client::format_need_you_push_message(
+                            &title,
+                            &kind,
+                            &sev,
+                            area.as_deref(),
+                            &summary_body,
+                            auto_tid,
+                            None,
+                        );
+                        let client_clone = client.clone();
+                        thread::spawn(move || {
+                            let _ = client_clone.notify_human(&push_text, &choices);
+                        });
+                    }
                 }
                 HttpResponse::json(status, res)
             }
@@ -1241,6 +1323,32 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
                 Err(e) => return db_err_response(e),
             }
         };
+        if let Some(client) = state.broker_client.as_ref() {
+            let status_str = created.get("status").and_then(Value::as_str).unwrap_or("");
+            let kind_str = created.get("kind").and_then(Value::as_str).unwrap_or("");
+            if status_str == "needs_human"
+                || matches!(kind_str, "decision" | "risk" | "blocker")
+            {
+                let tid = created.get("thread_id").and_then(Value::as_str).unwrap_or("");
+                let title = created.get("title").and_then(Value::as_str).unwrap_or(tid);
+                let sev = created.get("severity").and_then(Value::as_str).unwrap_or("warn");
+                let area = created.get("area_id").and_then(Value::as_str);
+                let initial_body = body.get("body").and_then(Value::as_str).unwrap_or("");
+                let (push_text, choices) = broker_client::format_need_you_push_message(
+                    title,
+                    kind_str,
+                    sev,
+                    area,
+                    initial_body,
+                    tid,
+                    None,
+                );
+                let client_clone = client.clone();
+                thread::spawn(move || {
+                    let _ = client_clone.notify_human(&push_text, &choices);
+                });
+            }
+        }
         state.publish(
             "thread_created",
             Some(json!({"thread_id": created.get("thread_id").cloned().unwrap_or(Value::Null)})),
@@ -2437,6 +2545,21 @@ mod tests {
 
     #[test]
     fn dual_auth_both_mode_password_cloudflare_rate_limit_and_device_exemptions() {
+        const JWK_1_JSON: &str = r#"{"keys":[{"kid":"kid-1","kty":"RSA","alg":"RS256","use":"sig","n":"jG_Q9o7AksfVPTfQ2suRe_pBTpxx5vaxITtVtqBJhtooGEOexmJrits48eP6y1EURHrEAd2iX9GATeEnYQLOvq60kDHCyleMQAfBYZjafcGwftKgzOS7OM-iVGflgpSw0bWbWDYsykYRy-nUzSw9YpGFG2ULHamTDhC1sx0GSsc5Wu4DQjLsxYz0_uJ6wgLztBZHv4VY38Y0qm5s7uXLg6MawtnfhoqAiuTcx4xUTNdafTdVGJdjEDe1kGdFXHVwr8QLV3Ra6ISgkP8HnQ6-ubQnggNowq9P_xEB3Q4aNR5Py9P2OkNXAfph7JIBkLsd21nbeOqD1pF8jUGnHabjYw","e":"AQAB"}]}"#;
+        const JWT_VALID_K1_STR_AUD: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImtpZC0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2V4YW1wbGUtdGVhbS5jbG91ZGZsYXJlYWNjZXNzLmNvbS8iLCJhdWQiOiJhdWQtdGFnLTEyMzQ1Njc4OTAiLCJlbWFpbCI6Ik93bmVyQEV4YW1wbGUuQ09NIiwiaWF0IjoxNzk5OTk5OTQwLCJleHAiOjE4MDAwMDM2MDB9.V2sAyFGxrw_g60Xex1rFU1vUrwIe8lPMdfIg-qtqJvd7op5NQzzzkIWLPjl2fcWdSegNuVz90vZJBGyggSqgWu1xmF5KVgMx1IHaiSx8PJxH4siTYHqluXauCFwLc2DaIXepTcPQ1VlvvNjYoQxIuBvRxANyx8huV1I1FpxyMvtDn79V_2up0Qz8xeXberO7dITg_cXDj9NOBA_s_AGPx1sGXzoJx1E1wA7i49TjteHkQtESix8ZEINOk-_uojmzJ-bk1Mv8g201qcUqRl4dx7tsYUcyerhbaiBe4-0R59mgnCSF6I9As1MyLMfb5FGmsSR3SgjmoIp3v11j34TdHw";
+        const JWT_WRONG_EMAIL: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImtpZC0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2V4YW1wbGUtdGVhbS5jbG91ZGZsYXJlYWNjZXNzLmNvbSIsImF1ZCI6WyJhdWQtdGFnLTEyMzQ1Njc4OTAiXSwiZW1haWwiOiJpbnRydWRlckBleGFtcGxlLmNvbSIsImlhdCI6MTc5OTk5OTk0MCwiZXhwIjoxODAwMDAzNjAwfQ.DkZwFZFe23UoEK97UH7wp3T9ENFKCQy6EsiQLpBQyelk_XrOLX3FmUCwD0ODzz2b1eSaxvum2U5ceOUAoPDTF6KQJFo89Cuxzn8Y0yq-7OK_Ausx5QdkeJN0aoIvZNuRG87uMbQ8KJ3eazC3VZaQcaoJb0rxduHFlTzR_6GqxWIPqKAnC5zu9SJSNKaTzOWmGZNAtYAi7T3FVVoe3QqK0_3wLqK5aKUyitO2c_ONJx6AqQ5q0e59DNGR6JIi8jT5C0lWZDbUULaW2_UWzQOhW2cds9yB2Ffmw0Zp3uSBDbzlC-Xo-J6pO1znW8_D6CNk9zv8b8lWuKRISf2GKNze-A";
+
+        let test_domain = "example-team.cloudflareaccess.com";
+        let jwks_url = format!("https://{test_domain}/cdn-cgi/access/certs");
+        crate::auth::register_cf_jwks_verifier(
+            test_domain,
+            Arc::new(crate::auth::CfJwksVerifier::with_fetcher(
+                jwks_url,
+                Arc::new(|_| Ok(JWK_1_JSON.to_string())),
+            )),
+        )
+        .expect("register mock jwks");
+
         let pw_hash = crate::auth::hash_password_with_iterations("correct-horse-battery", 1_000);
         let auth = AuthConfig {
             mode: AuthMode::Both,
@@ -2444,9 +2567,9 @@ mod tests {
             admin_password_hash: Some(pw_hash),
             session_secret: "test-session-secret-0123456789abcdef".to_string(),
             session_ttl_sec: 3600,
-            cf_allowed_emails: vec!["ops@insightflo.com".to_string()],
-            cf_aud: Some("cf-aud-teamd".to_string()),
-            cf_team_domain: Some("dry-mud-b1ea.cloudflareaccess.com".to_string()),
+            cf_allowed_emails: vec!["owner@example.com".to_string()],
+            cf_aud: Some("aud-tag-1234567890".to_string()),
+            cf_team_domain: Some(test_domain.to_string()),
         };
 
         let (handle, dir) = start_test_server_with_auth(true, auth);
@@ -2549,19 +2672,12 @@ mod tests {
         assert!(clear_hdr.starts_with("teamd_session=;"));
         assert!(clear_hdr.contains("Max-Age=0"));
 
-        // 7. Cloudflare Access JWT via Cf-Access-Jwt-Assertion header -> 200
-        let now = crate::auth::now_unix_sec();
-        let valid_cf_jwt = make_cf_jwt(&json!({
-            "email": "ops@insightflo.com",
-            "aud": ["cf-aud-teamd"],
-            "iss": "https://dry-mud-b1ea.cloudflareaccess.com",
-            "exp": now + 600
-        }));
+        // 7. Cloudflare Access RS256-verified JWT via Cf-Access-Jwt-Assertion header -> 200
         let (s, _, _) = http_json_with_headers(
             "GET",
             &format!("{base}/api/projects"),
             None,
-            &[("Cf-Access-Jwt-Assertion", &valid_cf_jwt)],
+            &[("Cf-Access-Jwt-Assertion", JWT_VALID_K1_STR_AUD)],
         );
         assert_eq!(s, 200);
 
@@ -2569,15 +2685,15 @@ mod tests {
             "GET",
             &format!("{base}/api/auth/me"),
             None,
-            &[("Cf-Access-Jwt-Assertion", &valid_cf_jwt)],
+            &[("Cf-Access-Jwt-Assertion", JWT_VALID_K1_STR_AUD)],
         );
         assert_eq!(s, 200);
         assert_eq!(me_cf["authenticated"], true);
-        assert_eq!(me_cf["user"], "ops@insightflo.com");
+        assert_eq!(me_cf["user"], "Owner@Example.COM");
         assert_eq!(me_cf["provider"], "cloudflare");
 
-        // Cloudflare JWT via CF_Authorization cookie -> 200
-        let cf_cookie = format!("CF_Authorization={valid_cf_jwt}");
+        // Cloudflare RS256 JWT via CF_Authorization cookie -> 200
+        let cf_cookie = format!("CF_Authorization={JWT_VALID_K1_STR_AUD}");
         let (s, _, _) = http_json_with_headers(
             "GET",
             &format!("{base}/api/projects"),
@@ -2586,20 +2702,31 @@ mod tests {
         );
         assert_eq!(s, 200);
 
-        // Disallowed email in CF JWT -> 401
-        let bad_email_jwt = make_cf_jwt(&json!({
-            "email": "intruder@evil.com",
-            "aud": ["cf-aud-teamd"],
-            "iss": "https://dry-mud-b1ea.cloudflareaccess.com",
+        // Forged / unsigned JWT -> 401 (RS256 signature verification enforced!)
+        let now = crate::auth::now_unix_sec();
+        let forged_jwt = make_cf_jwt(&json!({
+            "email": "owner@example.com",
+            "aud": ["aud-tag-1234567890"],
+            "iss": "https://example-team.cloudflareaccess.com",
             "exp": now + 600
         }));
         let (s, _, _) = http_json_with_headers(
             "GET",
             &format!("{base}/api/projects"),
             None,
-            &[("Cf-Access-Jwt-Assertion", &bad_email_jwt)],
+            &[("Cf-Access-Jwt-Assertion", &forged_jwt)],
         );
         assert_eq!(s, 401);
+
+        // Disallowed email in valid RS256 CF JWT -> 401
+        let (s, _, _) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/projects"),
+            None,
+            &[("Cf-Access-Jwt-Assertion", JWT_WRONG_EMAIL)],
+        );
+        assert_eq!(s, 401);
+        let _ = crate::auth::unregister_cf_jwks_verifier(test_domain);
 
         // 8. Device /heartbeat exempt from human login gate (uses device Bearer token)
         // First create a task & device using authenticated admin session

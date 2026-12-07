@@ -1,16 +1,19 @@
 //! Dual authentication backend for `teamd`:
 //! - Local username/password with pure-Rust RFC 2898 PBKDF2-HMAC-SHA256
 //! - Stateless HMAC-SHA256 signed `teamd_session` cookies
-//! - Cloudflare Access JWT verification (`Cf-Access-Jwt-Assertion` header or `CF_Authorization` cookie)
+//! - Cloudflare Access JWT RS256 cryptographic signature verification via JWKS (`ring`)
+//!   (`Cf-Access-Jwt-Assertion` header or `CF_Authorization` cookie)
 //! - In-memory brute-force login rate limiter
 
 use crate::http_proto::HttpRequest;
 use rand::RngCore;
+use ring::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::fmt;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Default PBKDF2-HMAC-SHA256 iteration count.
 pub const DEFAULT_PBKDF2_ITERATIONS: u32 = 100_000;
@@ -29,6 +32,378 @@ pub const MAX_LOGIN_FAILURES: usize = 5;
 
 /// Sliding window (seconds) for failed login attempts.
 pub const LOGIN_RATE_WINDOW_SEC: u64 = 60;
+
+/// Maximum accepted Cloudflare Access JWT byte length.
+pub const MAX_CF_JWT_BYTES: usize = 8192;
+
+/// Clock skew tolerance (seconds) for Cloudflare Access JWT `exp` and `nbf` checks.
+pub const CF_JWT_CLOCK_SKEW_SECS: u64 = 60;
+
+/// Cache TTL for fetched Cloudflare Access JWKS keys.
+pub const CF_JWKS_TTL: Duration = Duration::from_secs(3600);
+
+/// Cooldown between JWKS refreshes triggered by an unknown `kid` (DoS protection).
+pub const CF_UNKNOWN_KID_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
+
+/// Cooldown between retries when the JWKS cache is empty and the last fetch failed.
+pub const CF_FAILED_FETCH_RETRY_COOLDOWN: Duration = Duration::from_secs(5);
+
+/// HTTP timeout for fetching `{issuer}/cdn-cgi/access/certs`.
+pub const CF_JWKS_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Custom JWKS JSON fetcher hook (used for deterministic offline tests or custom transports).
+pub type CfJwksFetcher = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+/// Normalize a Cloudflare Access team domain into an SSRF-safe HTTPS issuer URL.
+///
+/// Examples:
+/// - `my-team` -> `https://my-team.cloudflareaccess.com`
+/// - `my-team.cloudflareaccess.com` -> `https://my-team.cloudflareaccess.com`
+/// - `https://my-team.cloudflareaccess.com/` -> `https://my-team.cloudflareaccess.com`
+///
+/// Rejects `http://`, paths, query strings, fragments, userinfo (`@`), ports, and invalid/IP hostnames.
+pub fn normalize_cf_issuer(raw: &str) -> Result<String, String> {
+    let s = raw.trim().trim_end_matches('/');
+    if s.is_empty() {
+        return Err("cf_team_domain must not be empty".to_string());
+    }
+    if s.chars().any(|c| {
+        !c.is_ascii()
+            || c.is_ascii_whitespace()
+            || c.is_ascii_control()
+            || matches!(c, '@' | '?' | '#' | '\\')
+    }) {
+        return Err(format!("invalid cf_team_domain \"{raw}\""));
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("http://") {
+        return Err("cf_team_domain must use https (not http)".to_string());
+    }
+    let host = if let Some(rest) = lower.strip_prefix("https://") {
+        if rest.contains('/') {
+            return Err(format!("cf_team_domain must not include a path: \"{raw}\""));
+        }
+        rest.to_string()
+    } else if lower.contains("://") || lower.contains('/') {
+        return Err(format!("invalid cf_team_domain \"{raw}\""));
+    } else if lower.contains('.') {
+        lower
+    } else {
+        format!("{lower}.cloudflareaccess.com")
+    };
+    if !is_valid_cf_hostname(&host) {
+        return Err(format!("invalid cf_team_domain host \"{host}\""));
+    }
+    Ok(format!("https://{host}"))
+}
+
+fn is_valid_cf_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || !host.contains('.') || host.contains("..") {
+        return false;
+    }
+    let labels_ok = host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    });
+    if !labels_ok {
+        return false;
+    }
+    // Reject all-numeric TLDs (e.g. IPv4 literals such as 127.0.0.1 / 169.254.169.254)
+    host.rsplit('.')
+        .next()
+        .is_some_and(|tld| tld.bytes().any(|b| b.is_ascii_alphabetic()))
+}
+
+#[derive(Debug, Clone)]
+struct RsaJwk {
+    n: Vec<u8>,
+    e: Vec<u8>,
+}
+
+#[derive(Debug, Default)]
+struct JwksCache {
+    keys: HashMap<String, RsaJwk>,
+    fetched_at: Option<Instant>,
+    last_attempt: Option<Instant>,
+}
+
+/// Caching RS256 JWKS verifier for Cloudflare Access `{issuer}/cdn-cgi/access/certs`.
+#[derive(Clone)]
+pub struct CfJwksVerifier {
+    jwks_url: String,
+    cache: Arc<Mutex<JwksCache>>,
+    fetcher: CfJwksFetcher,
+}
+
+impl fmt::Debug for CfJwksVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CfJwksVerifier")
+            .field("jwks_url", &self.jwks_url)
+            .finish()
+    }
+}
+
+impl CfJwksVerifier {
+    /// Create a verifier backed by the default `ureq` HTTPS fetcher (5s timeout, no redirects).
+    pub fn new(jwks_url: impl Into<String>) -> Self {
+        Self::with_fetcher(jwks_url, Arc::new(fetch_cf_jwks_http))
+    }
+
+    /// Create a verifier backed by a custom JWKS fetcher (e.g. offline test fixture).
+    pub fn with_fetcher(jwks_url: impl Into<String>, fetcher: CfJwksFetcher) -> Self {
+        Self {
+            jwks_url: jwks_url.into(),
+            cache: Arc::new(Mutex::new(JwksCache::default())),
+            fetcher,
+        }
+    }
+
+    pub fn jwks_url(&self) -> &str {
+        &self.jwks_url
+    }
+
+    /// Eagerly fetch and cache JWKS keys, returning the number of usable RS256 RSA keys loaded.
+    pub fn warm_up(&self) -> Result<usize, String> {
+        let keys = self.fetch_and_parse_jwks()?;
+        let count = keys.len();
+        let now = Instant::now();
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.keys = keys;
+            guard.fetched_at = Some(now);
+            guard.last_attempt = Some(now);
+        }
+        Ok(count)
+    }
+
+    /// Seed the JWKS cache directly from raw JWKS JSON (useful for tests or static key bundles).
+    pub fn preload_jwks_json(&self, raw_json: &str) -> Result<usize, String> {
+        let keys = parse_cf_jwks_json(raw_json)?;
+        let count = keys.len();
+        let now = Instant::now();
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.keys = keys;
+            guard.fetched_at = Some(now);
+            guard.last_attempt = Some(now);
+        }
+        Ok(count)
+    }
+
+    /// Verify an RS256 signature over `signing_input` using the cached/fetched JWK matching `kid`.
+    pub fn verify_rs256(
+        &self,
+        kid: &str,
+        signing_input: &[u8],
+        signature: &[u8],
+    ) -> Result<(), String> {
+        let key = self.resolve_key(kid)?;
+        let public_key = RsaPublicKeyComponents {
+            n: key.n.as_slice(),
+            e: key.e.as_slice(),
+        };
+        public_key
+            .verify(&RSA_PKCS1_2048_8192_SHA256, signing_input, signature)
+            .map_err(|_| "invalid Cloudflare Access JWT RS256 signature".to_string())
+    }
+
+    fn resolve_key(&self, kid: &str) -> Result<RsaJwk, String> {
+        let now = Instant::now();
+        let (cached_key, should_fetch, cache_empty) = {
+            let guard = self
+                .cache
+                .lock()
+                .map_err(|_| "JWKS cache lock poisoned".to_string())?;
+            let empty = guard.keys.is_empty();
+            let fresh = guard
+                .fetched_at
+                .is_some_and(|t| now.saturating_duration_since(t) < CF_JWKS_TTL);
+            if fresh {
+                if let Some(k) = guard.keys.get(kid) {
+                    return Ok(k.clone());
+                }
+            }
+            let cooldown = if empty {
+                CF_FAILED_FETCH_RETRY_COOLDOWN
+            } else {
+                CF_UNKNOWN_KID_REFRESH_COOLDOWN
+            };
+            let cooldown_ok = guard
+                .last_attempt
+                .is_none_or(|t| now.saturating_duration_since(t) >= cooldown);
+            let fallback_key = guard.keys.get(kid).cloned();
+            let need_refresh = (!fresh || fallback_key.is_none()) && cooldown_ok;
+            (fallback_key, need_refresh, empty)
+        };
+
+        if should_fetch {
+            match self.fetch_and_parse_jwks() {
+                Ok(keys) => {
+                    let fetched_now = Instant::now();
+                    let found = keys.get(kid).cloned();
+                    if let Ok(mut guard) = self.cache.lock() {
+                        guard.keys = keys;
+                        guard.fetched_at = Some(fetched_now);
+                        guard.last_attempt = Some(fetched_now);
+                    }
+                    return found
+                        .ok_or_else(|| "unknown Cloudflare Access signing key".to_string());
+                }
+                Err(err) => {
+                    if let Ok(mut guard) = self.cache.lock() {
+                        guard.last_attempt = Some(Instant::now());
+                    }
+                    if cache_empty {
+                        return Err(format!("Cloudflare Access JWKS fetch failed: {err}"));
+                    }
+                    return cached_key
+                        .ok_or_else(|| "unknown Cloudflare Access signing key".to_string());
+                }
+            }
+        }
+
+        if let Some(k) = cached_key {
+            return Ok(k);
+        }
+        if cache_empty {
+            return Err("Cloudflare Access JWKS not loaded".to_string());
+        }
+        Err("unknown Cloudflare Access signing key".to_string())
+    }
+
+    fn fetch_and_parse_jwks(&self) -> Result<HashMap<String, RsaJwk>, String> {
+        let body = (self.fetcher)(&self.jwks_url)?;
+        parse_cf_jwks_json(&body)
+    }
+}
+
+static GLOBAL_CF_JWKS: OnceLock<Mutex<HashMap<String, Arc<CfJwksVerifier>>>> = OnceLock::new();
+
+fn global_cf_jwks_map() -> &'static Mutex<HashMap<String, Arc<CfJwksVerifier>>> {
+    GLOBAL_CF_JWKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn global_cf_jwks_verifier(jwks_url: &str) -> Arc<CfJwksVerifier> {
+    let mut guard = global_cf_jwks_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(jwks_url.to_string())
+        .or_insert_with(|| Arc::new(CfJwksVerifier::new(jwks_url)))
+        .clone()
+}
+
+/// Register a custom [`CfJwksVerifier`] in the process-wide JWKS cache for `team_domain`.
+///
+/// Returns the normalized `{issuer}/cdn-cgi/access/certs` URL key.
+pub fn register_cf_jwks_verifier(
+    team_domain: &str,
+    verifier: Arc<CfJwksVerifier>,
+) -> Result<String, String> {
+    let issuer = normalize_cf_issuer(team_domain)?;
+    let jwks_url = format!("{issuer}/cdn-cgi/access/certs");
+    let mut guard = global_cf_jwks_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.insert(jwks_url.clone(), verifier);
+    Ok(jwks_url)
+}
+
+/// Remove any registered [`CfJwksVerifier`] for `team_domain` from the process-wide cache.
+pub fn unregister_cf_jwks_verifier(team_domain: &str) -> Result<(), String> {
+    let issuer = normalize_cf_issuer(team_domain)?;
+    let jwks_url = format!("{issuer}/cdn-cgi/access/certs");
+    let mut guard = global_cf_jwks_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.remove(&jwks_url);
+    Ok(())
+}
+
+fn fetch_cf_jwks_http(url: &str) -> Result<String, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(CF_JWKS_FETCH_TIMEOUT)
+        .timeout_read(CF_JWKS_FETCH_TIMEOUT)
+        .timeout(CF_JWKS_FETCH_TIMEOUT)
+        .redirects(0)
+        .build();
+    let http_res = agent
+        .get(url)
+        .set("Accept", "application/json")
+        .call()
+        .map_err(|e| format!("GET {url} failed: {e}"))
+        .and_then(|resp| {
+            resp.into_string()
+                .map_err(|e| format!("read {url} body failed: {e}"))
+        });
+    match http_res {
+        Ok(body) => Ok(body),
+        Err(http_err) => {
+            if let Ok(path) = std::env::var("TEAMD_CF_JWKS_FILE") {
+                let trimmed = path.trim();
+                if !trimmed.is_empty() {
+                    if let Ok(file_body) = std::fs::read_to_string(trimmed) {
+                        return Ok(file_body);
+                    }
+                }
+            }
+            Err(http_err)
+        }
+    }
+}
+
+fn parse_cf_jwks_json(raw: &str) -> Result<HashMap<String, RsaJwk>, String> {
+    let v: Value = serde_json::from_str(raw).map_err(|e| format!("invalid JWKS JSON: {e}"))?;
+    let keys = v
+        .get("keys")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "JWKS missing keys array".to_string())?;
+    let mut out = HashMap::new();
+    for item in keys {
+        let kty = item.get("kty").and_then(Value::as_str).unwrap_or("");
+        if kty != "RSA" {
+            continue;
+        }
+        if let Some(u) = item.get("use").and_then(Value::as_str) {
+            if u != "sig" {
+                continue;
+            }
+        }
+        if let Some(alg) = item.get("alg").and_then(Value::as_str) {
+            if alg != "RS256" {
+                continue;
+            }
+        }
+        let Some(kid) = item
+            .get("kid")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let (Some(n_b64), Some(e_b64)) = (
+            item.get("n").and_then(Value::as_str),
+            item.get("e").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let (Some(n), Some(e)) = (base64url_decode(n_b64), base64url_decode(e_b64)) else {
+            continue;
+        };
+        if n.is_empty() || e.is_empty() {
+            continue;
+        }
+        out.insert(kid.to_string(), RsaJwk { n, e });
+    }
+    if out.is_empty() {
+        return Err("JWKS contained no usable RS256 RSA keys".to_string());
+    }
+    Ok(out)
+}
 
 /// Human authentication mode for `teamd`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -216,9 +591,41 @@ impl AuthConfig {
         })
     }
 
+    /// Return the normalized Cloudflare Access JWKS URL if `cf_team_domain` is configured.
+    pub fn cf_jwks_url(&self) -> Result<Option<String>, String> {
+        let Some(raw_domain) = self
+            .cf_team_domain
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(None);
+        };
+        let issuer = normalize_cf_issuer(raw_domain)?;
+        Ok(Some(format!("{issuer}/cdn-cgi/access/certs")))
+    }
+
+    /// Warm up the process-wide Cloudflare Access JWKS cache for `self.cf_team_domain`.
+    pub fn warm_up_cf_jwks(&self) -> Result<usize, String> {
+        let Some(jwks_url) = self.cf_jwks_url()? else {
+            return Ok(0);
+        };
+        global_cf_jwks_verifier(&jwks_url).warm_up()
+    }
+
     /// Verify a Cloudflare Access request using `Cf-Access-Jwt-Assertion` header first,
     /// falling back to the `CF_Authorization` cookie.
     pub fn verify_cloudflare_request(&self, req: &HttpRequest) -> Option<AuthIdentity> {
+        self.verify_cloudflare_request_with_verifier_at(req, now_unix_sec(), None)
+    }
+
+    /// Verify a Cloudflare Access HTTP request at an explicit Unix timestamp and optional verifier.
+    pub fn verify_cloudflare_request_with_verifier_at(
+        &self,
+        req: &HttpRequest,
+        now_sec: u64,
+        verifier: Option<&CfJwksVerifier>,
+    ) -> Option<AuthIdentity> {
         let jwt = req
             .header("cf-access-jwt-assertion")
             .map(str::trim)
@@ -228,35 +635,129 @@ impl AuthConfig {
             .header("cf-access-authenticated-user-email")
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        self.verify_cloudflare_jwt_at(jwt, header_email, now_unix_sec())
+        self.verify_cloudflare_jwt_with_verifier_at(jwt, header_email, now_sec, verifier)
     }
 
-    /// Verify a Cloudflare Access JWT string against configured `aud`, `iss`, `exp`, and `cf_allowed_emails`.
+    /// Verify a Cloudflare Access JWT string using RS256 JWKS verification (when `cf_team_domain`
+    /// is configured) plus `exp`, `nbf`, `aud`, `iss`, email mismatch, and `cf_allowed_emails`.
     pub fn verify_cloudflare_jwt_at(
         &self,
         jwt: &str,
         fallback_email: Option<&str>,
         now_sec: u64,
     ) -> Option<AuthIdentity> {
-        let mut parts = jwt.trim().split('.');
+        self.verify_cloudflare_jwt_with_verifier_at(jwt, fallback_email, now_sec, None)
+    }
+
+    /// Verify a Cloudflare Access JWT string using a one-shot custom JWKS fetcher (offline tests).
+    pub fn verify_cloudflare_jwt_with_jwks_at(
+        &self,
+        jwt: &str,
+        fallback_email: Option<&str>,
+        now_sec: u64,
+        fetcher: CfJwksFetcher,
+    ) -> Option<AuthIdentity> {
+        let jwks_url = match self.cf_jwks_url() {
+            Ok(Some(url)) => url,
+            Ok(None) => "https://custom-jwks.invalid/cdn-cgi/access/certs".to_string(),
+            Err(_) => return None,
+        };
+        let verifier = CfJwksVerifier::with_fetcher(jwks_url, fetcher);
+        self.verify_cloudflare_jwt_with_verifier_at(jwt, fallback_email, now_sec, Some(&verifier))
+    }
+
+    /// Verify a Cloudflare Access JWT string against an explicit [`CfJwksVerifier`] (or the
+    /// process-wide cached verifier when `verifier` is `None` and `cf_team_domain` is set).
+    pub fn verify_cloudflare_jwt_with_verifier_at(
+        &self,
+        jwt: &str,
+        fallback_email: Option<&str>,
+        now_sec: u64,
+        verifier: Option<&CfJwksVerifier>,
+    ) -> Option<AuthIdentity> {
+        let token = jwt.trim();
+        if token.is_empty() || token.len() > MAX_CF_JWT_BYTES {
+            return None;
+        }
+
+        let mut parts = token.split('.');
         let header_b64 = parts.next().filter(|s| !s.is_empty())?;
         let payload_b64 = parts.next().filter(|s| !s.is_empty())?;
         let sig_b64 = parts.next().filter(|s| !s.is_empty())?;
         if parts.next().is_some() {
             return None;
         }
-        let _ = (header_b64, sig_b64);
+
+        let header_bytes = base64url_decode(header_b64)?;
+        let header_val: Value = serde_json::from_slice(&header_bytes).ok()?;
+        let alg = header_val.get("alg").and_then(Value::as_str).unwrap_or("");
+
+        // Normalize configured cf_team_domain (fail-closed if invalid/unsafe).
+        let expected_issuer = if let Some(raw_domain) = self
+            .cf_team_domain
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(normalize_cf_issuer(raw_domain).ok()?)
+        } else {
+            None
+        };
+
+        // Enforce RS256 cryptographic signature verification whenever cf_team_domain or an
+        // explicit JWKS verifier is present (fail-closed).
+        if expected_issuer.is_some() || verifier.is_some() {
+            if alg != "RS256" {
+                return None;
+            }
+            let kid = header_val
+                .get("kid")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+
+            let sig_bytes = base64url_decode(sig_b64)?;
+            let signing_input = format!("{header_b64}.{payload_b64}");
+
+            let global_holder;
+            let active_verifier: &CfJwksVerifier = match verifier {
+                Some(v) => v,
+                None => {
+                    let issuer = expected_issuer.as_deref()?;
+                    let jwks_url = format!("{issuer}/cdn-cgi/access/certs");
+                    global_holder = global_cf_jwks_verifier(&jwks_url);
+                    global_holder.as_ref()
+                }
+            };
+
+            active_verifier
+                .verify_rs256(kid, signing_input.as_bytes(), &sig_bytes)
+                .ok()?;
+        } else if alg.is_empty() || alg.eq_ignore_ascii_case("none") {
+            return None;
+        }
 
         let payload_bytes = base64url_decode(payload_b64)?;
         let payload: Value = serde_json::from_slice(&payload_bytes).ok()?;
 
-        // Require numeric exp > now_sec
+        // Require numeric exp with 60s clock skew tolerance.
         let exp = payload.get("exp").and_then(Value::as_u64)?;
-        if exp <= now_sec {
+        if now_sec > exp.saturating_add(CF_JWT_CLOCK_SKEW_SECS) {
             return None;
         }
 
-        // Optional aud claim check (string or array of strings)
+        // Optional nbf claim check with 60s clock skew tolerance.
+        if let Some(nbf_val) = payload.get("nbf").filter(|v| !v.is_null()) {
+            let nbf = nbf_val.as_i64()?;
+            let max_allowed = i64::try_from(now_sec)
+                .ok()?
+                .saturating_add(CF_JWT_CLOCK_SKEW_SECS as i64);
+            if nbf > max_allowed {
+                return None;
+            }
+        }
+
+        // Optional aud claim check (string or array of strings).
         if let Some(expected_aud) = self
             .cf_aud
             .as_deref()
@@ -275,37 +776,40 @@ impl AuthConfig {
             }
         }
 
-        // Optional issuer host check
-        if let Some(expected_domain) = self
-            .cf_team_domain
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let iss = payload.get("iss").and_then(Value::as_str)?;
-            if !iss
-                .to_ascii_lowercase()
-                .contains(&expected_domain.to_ascii_lowercase())
-            {
+        // Exact normalized issuer match against normalize_cf_issuer(cf_team_domain).
+        if let Some(expected_iss) = expected_issuer.as_deref() {
+            let iss_raw = payload.get("iss").and_then(Value::as_str)?.trim();
+            let iss_norm = iss_raw
+                .strip_suffix('/')
+                .unwrap_or(iss_raw)
+                .to_ascii_lowercase();
+            if iss_norm != expected_iss {
                 return None;
             }
         }
 
-        // Extract email from JWT payload or fallback header
-        let email = payload
+        // Extract email from JWT payload and optional header; reject mismatch if both exist.
+        let jwt_email = payload
             .get("email")
             .and_then(Value::as_str)
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| fallback_email.map(str::trim).filter(|s| !s.is_empty()))?;
+            .filter(|s| !s.is_empty());
+        let header_email = fallback_email.map(str::trim).filter(|s| !s.is_empty());
 
-        // Optional email whitelist check (case-insensitive)
+        if let (Some(j), Some(h)) = (jwt_email, header_email) {
+            if !j.eq_ignore_ascii_case(h) {
+                return None;
+            }
+        }
+
+        let email = jwt_email.or(header_email)?;
+
+        // Optional email whitelist check (case-insensitive).
         if !self.cf_allowed_emails.is_empty() {
-            let email_lower = email.to_ascii_lowercase();
             let allowed = self
                 .cf_allowed_emails
                 .iter()
-                .any(|a| a.eq_ignore_ascii_case(&email_lower));
+                .any(|a| a.eq_ignore_ascii_case(email));
             if !allowed {
                 return None;
             }
@@ -661,13 +1165,26 @@ fn b64_val(b: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn make_test_jwt(payload: &Value) -> String {
-        let header = base64url_encode(br#"{"alg":"RS256","typ":"JWT"}"#);
-        let body = base64url_encode(&serde_json::to_vec(payload).unwrap());
-        let sig = base64url_encode(b"cf-signature-placeholder");
-        format!("{header}.{body}.{sig}")
-    }
+    // Pre-signed public JWK + RS256 test vectors (zero private keys in repository).
+    const TEST_TEAM: &str = "example-team";
+    const TEST_ISSUER: &str = "https://example-team.cloudflareaccess.com";
+    const TEST_AUD: &str = "aud-tag-1234567890";
+    const TEST_NOW: u64 = 1_800_000_000;
+
+    const JWK_1_JSON: &str = r#"{"keys":[{"kid":"kid-1","kty":"RSA","alg":"RS256","use":"sig","n":"jG_Q9o7AksfVPTfQ2suRe_pBTpxx5vaxITtVtqBJhtooGEOexmJrits48eP6y1EURHrEAd2iX9GATeEnYQLOvq60kDHCyleMQAfBYZjafcGwftKgzOS7OM-iVGflgpSw0bWbWDYsykYRy-nUzSw9YpGFG2ULHamTDhC1sx0GSsc5Wu4DQjLsxYz0_uJ6wgLztBZHv4VY38Y0qm5s7uXLg6MawtnfhoqAiuTcx4xUTNdafTdVGJdjEDe1kGdFXHVwr8QLV3Ra6ISgkP8HnQ6-ubQnggNowq9P_xEB3Q4aNR5Py9P2OkNXAfph7JIBkLsd21nbeOqD1pF8jUGnHabjYw","e":"AQAB"}],"public_cert":{"kid":"kid-1","cert":"unused"},"public_certs":[]}"#;
+
+    const JWK_1_AND_2_JSON: &str = r#"{"keys":[{"kid":"kid-1","kty":"RSA","alg":"RS256","use":"sig","n":"jG_Q9o7AksfVPTfQ2suRe_pBTpxx5vaxITtVtqBJhtooGEOexmJrits48eP6y1EURHrEAd2iX9GATeEnYQLOvq60kDHCyleMQAfBYZjafcGwftKgzOS7OM-iVGflgpSw0bWbWDYsykYRy-nUzSw9YpGFG2ULHamTDhC1sx0GSsc5Wu4DQjLsxYz0_uJ6wgLztBZHv4VY38Y0qm5s7uXLg6MawtnfhoqAiuTcx4xUTNdafTdVGJdjEDe1kGdFXHVwr8QLV3Ra6ISgkP8HnQ6-ubQnggNowq9P_xEB3Q4aNR5Py9P2OkNXAfph7JIBkLsd21nbeOqD1pF8jUGnHabjYw","e":"AQAB"},{"kid":"kid-2","kty":"RSA","alg":"RS256","use":"sig","n":"4_MUhyRassvi_XnCcfc8wbuTe3vzjp5BRyU8tIc3yRF4Np8ej6EE_dnWNIA53b0J1EwWef1CcCGCg5izzulfsns5YfWW8A3_advGe2nFy2715bJ0qISru0DgppltuZ1lh8oViSm0ISV6S1DXV-7ALFRBlNBoXsVBAfYYmquKUSQsBeQqbF7fEuz6LCbu-0KzkFLPZaGxsTs4Eu8f8RwXhOcPFuAYHopz_lN-chg9fmdHHqk_H0BKVjhszxPC2lz5msnujvNd0Jux4Eo-P3LIDVFG3NE4S-r0bOEcGoPhOI_RR3QtuYbUg3CMVTs86uUxv_jDxZIm3pTlcb9egbGp8w","e":"AQAB"}]}"#;
+
+    const JWT_VALID_K1: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImtpZC0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2V4YW1wbGUtdGVhbS5jbG91ZGZsYXJlYWNjZXNzLmNvbSIsImF1ZCI6WyJhdWQtdGFnLTEyMzQ1Njc4OTAiXSwiZW1haWwiOiJvd25lckBleGFtcGxlLmNvbSIsImlhdCI6MTc5OTk5OTk0MCwibmJmIjoxNzk5OTk5OTQwLCJleHAiOjE4MDAwMDM2MDAsInR5cGUiOiJhcHAifQ.GSMBbHsVodmbk5z4H4biBOPdkrp5bfJ-F8ljryVvoAl1m-Q6hIm9weVIixae6jWfjKQzthfyRfVM9h6KTXACp__2nGTkbANbRB5CzTw8LnE1xRUhMuyHmsXJCz2oxrl0JCHc8zvePEpaBc9In-Xeg4OW_A9PzSNpr30xro6rp1IIdglni3hG0WxdQyOdeTNtAesOerF9heopL_z7u8G9Oz1duIIhM2LNyGadGVGJbAzkeJcF2-0XQTJ3X49q7tl4Ang9gRhNV-dVFxaCvY9GrJa9MWmlwvem0DNNTqvjZ65CKoT7TwznbLtYSt5bHfnTV3PSUNGMfutsUTuMqbg0qw";
+    const JWT_VALID_K1_STR_AUD: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImtpZC0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2V4YW1wbGUtdGVhbS5jbG91ZGZsYXJlYWNjZXNzLmNvbS8iLCJhdWQiOiJhdWQtdGFnLTEyMzQ1Njc4OTAiLCJlbWFpbCI6Ik93bmVyQEV4YW1wbGUuQ09NIiwiaWF0IjoxNzk5OTk5OTQwLCJleHAiOjE4MDAwMDM2MDB9.V2sAyFGxrw_g60Xex1rFU1vUrwIe8lPMdfIg-qtqJvd7op5NQzzzkIWLPjl2fcWdSegNuVz90vZJBGyggSqgWu1xmF5KVgMx1IHaiSx8PJxH4siTYHqluXauCFwLc2DaIXepTcPQ1VlvvNjYoQxIuBvRxANyx8huV1I1FpxyMvtDn79V_2up0Qz8xeXberO7dITg_cXDj9NOBA_s_AGPx1sGXzoJx1E1wA7i49TjteHkQtESix8ZEINOk-_uojmzJ-bk1Mv8g201qcUqRl4dx7tsYUcyerhbaiBe4-0R59mgnCSF6I9As1MyLMfb5FGmsSR3SgjmoIp3v11j34TdHw";
+    const JWT_VALID_K2: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImtpZC0yIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2V4YW1wbGUtdGVhbS5jbG91ZGZsYXJlYWNjZXNzLmNvbSIsImF1ZCI6WyJhdWQtdGFnLTEyMzQ1Njc4OTAiXSwiZW1haWwiOiJvd25lckBleGFtcGxlLmNvbSIsImlhdCI6MTc5OTk5OTk0MCwiZXhwIjoxODAwMDAzNjAwfQ.wXMctEkInNjsH21hvvl5q49EDfxsmA8VSVLK3jL8S9-Tc1KlfdTiLg1DtFeHJdLRvh93iBK2VfXCWorpygbmvVVyJPsY4Sv7rLM3e5BuX_rY1lZAVniuHpwjFjsIWOwnyz30xHKKrN8qLwQadsJPpV7pbSNBJRzWqZIrM9LPMUXrGTuec6Jj3k72Ue8Fe65jWO_FDTcsRfNg0lK8G70ueKZp7Jo4tTpglhcwv6SvkpWfrk4MHKUfOCK9ob-sofFi0t7ewpwHr4bzAyynaN_Ql8UI7WIULm65cukT4gczZaRvNMftX-jdckbAKH7QtdFzTmOP4oeyc2i04d9dJwKjeQ";
+    const JWT_WRONG_EMAIL: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImtpZC0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2V4YW1wbGUtdGVhbS5jbG91ZGZsYXJlYWNjZXNzLmNvbSIsImF1ZCI6WyJhdWQtdGFnLTEyMzQ1Njc4OTAiXSwiZW1haWwiOiJpbnRydWRlckBleGFtcGxlLmNvbSIsImlhdCI6MTc5OTk5OTk0MCwiZXhwIjoxODAwMDAzNjAwfQ.DkZwFZFe23UoEK97UH7wp3T9ENFKCQy6EsiQLpBQyelk_XrOLX3FmUCwD0ODzz2b1eSaxvum2U5ceOUAoPDTF6KQJFo89Cuxzn8Y0yq-7OK_Ausx5QdkeJN0aoIvZNuRG87uMbQ8KJ3eazC3VZaQcaoJb0rxduHFlTzR_6GqxWIPqKAnC5zu9SJSNKaTzOWmGZNAtYAi7T3FVVoe3QqK0_3wLqK5aKUyitO2c_ONJx6AqQ5q0e59DNGR6JIi8jT5C0lWZDbUULaW2_UWzQOhW2cds9yB2Ffmw0Zp3uSBDbzlC-Xo-J6pO1znW8_D6CNk9zv8b8lWuKRISf2GKNze-A";
+    const JWT_WRONG_AUD: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImtpZC0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2V4YW1wbGUtdGVhbS5jbG91ZGZsYXJlYWNjZXNzLmNvbSIsImF1ZCI6WyJvdGhlci1hdWQiXSwiZW1haWwiOiJvd25lckBleGFtcGxlLmNvbSIsImlhdCI6MTc5OTk5OTk0MCwiZXhwIjoxODAwMDAzNjAwfQ.OWCCJxThXxL3e-lmze7sECU2roPinOO6DYf_lL501ULa3QiYl43VbSylf6ADqTF4CUaPdVI1-I1y7gex3mYflyV9pZCleMTRUxwpzEqDA1k4WaoPIEpbUvc0ksA1e95VdubSROlsAp-Ff24MCU6bHOmXbQANXNSlQSBKFAPEAl1IGNNfws9UsKYES-qFz121TITN87Tx5X_H9oHOmhmO6ybtbYVbxEWVgBMuIR100Un8Qs_Apl_h22Kv5k9YqVbgSox9XWpZxZD1anFbHKWAvXGTanQlTKtFxYfjLBJw5KRqyHIaBG3Apl-7-yxl32M3KlmPvhdR2YmjgcpTldFMNw";
+    const JWT_WRONG_ISS: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImtpZC0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL290aGVyLXRlYW0uY2xvdWRmbGFyZWFjY2Vzcy5jb20iLCJhdWQiOlsiYXVkLXRhZy0xMjM0NTY3ODkwIl0sImVtYWlsIjoib3duZXJAZXhhbXBsZS5jb20iLCJpYXQiOjE3OTk5OTk5NDAsImV4cCI6MTgwMDAwMzYwMH0.JUPq27f6Q3vBA_o5dNsy_f-_dCosXKqHtgoQ83DAtZBJHwOCjsjopZSamlyrXxheuRLu619GaEYaXMIrjNGF4pHy01JSzZLCasK1DZ91NhsjCPdR-Z1leTO-ff0C_h39jypUQNm37uWrzlO9gNd2Zhr6Y41QcYI46n8ul9iCfyjOHt1FsbKSxzWHfNvY4vJ0Mv7tLr3hDu4jAd6vZIcnzs_deMdHwYqBTPOfNOWYyShxugICnt3rmYjWylN5oKB1d63e4C-NQKGg245pywmiCZZDjS3lFeushMWcqsSQU5l9dQ1e7a0fyDuD8IfkfUOPK_W9TQ4rkEfMrEvJxAQJnA";
+    const JWT_FUTURE_NBF: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImtpZC0xIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2V4YW1wbGUtdGVhbS5jbG91ZGZsYXJlYWNjZXNzLmNvbSIsImF1ZCI6WyJhdWQtdGFnLTEyMzQ1Njc4OTAiXSwiZW1haWwiOiJvd25lckBleGFtcGxlLmNvbSIsIm5iZiI6MTgwMDAwMDYwMCwiZXhwIjoxODAwMDAzNjAwfQ.FXcfH6kZFPffXyZIxJXYtWnkRPA7lwN88x2a_6e3KzsgX-UPy0NfQdF5KRMzes5ei8CEAdLMPbbLAbWhgkzySKMd0IrIfGE8HOvovTX-ZKqyzS0uSTqLGr3cjG4WaH9pXerUjLYxnoXeAnEhjO-KYRTX0k3joWkX7l51DS_IAaBDZVTL__Km7HzEADdgthNFgBVEPnVzLDxZA5XCw6Xytzp3neQlsUqcTgNFwpUv6rv6IEbwGeBQF0nFzNyyEav-T5Yw7KEq69AJA3Nahyf7zCL-r9KDBCyi2PZuNqPQD4QvlFx3TP8qXn7RX_8yZ_c4_Faz17L37SnqwAfHp_nX8A";
+    const JWT_UNKNOWN_KID: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImtpZC11bmtub3duIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2V4YW1wbGUtdGVhbS5jbG91ZGZsYXJlYWNjZXNzLmNvbSIsImF1ZCI6WyJhdWQtdGFnLTEyMzQ1Njc4OTAiXSwiZW1haWwiOiJvd25lckBleGFtcGxlLmNvbSIsImV4cCI6MTgwMDAwMzYwMH0.OuUP3pOrk0dD__CHOAowEOP2x1x4Aocn953YzE-hzsQIiIw6lxSK1Al2PrGFgRV_LCBiggqK34DMW9byKjBSASuPj7Xvi5MK4yzhFFSasXlvl73sthdmibTnjEBpBz9dg7nEni7jXkXWaMWYLvUIdVkHotkBYG-8j99Wx7nIrAVoJZ6KIo8XJYFah0ycAOvuu6qeMsOd0bc513i-Zx0WW7bgmKJT3iCjomkvjNcNYJEPf11q59i-pxb27gxu-3CPM44QIAwgMhvJ3PWpBQbkj6pGOWXWF3HMO_XGqqRVw1WynIzuKwS0UdjnqKs7eySKqluIzhrq40XtdKmZNXmfVg";
 
     fn make_req(headers: &[(&str, &str)]) -> HttpRequest {
         let mut map = HashMap::new();
@@ -681,6 +1198,51 @@ mod tests {
             headers: map,
             body: Vec::new(),
         }
+    }
+
+    fn make_cf_cfg(allowed_emails: &[&str]) -> AuthConfig {
+        AuthConfig {
+            mode: AuthMode::Cloudflare,
+            cf_allowed_emails: allowed_emails.iter().map(|s| (*s).to_string()).collect(),
+            cf_aud: Some(TEST_AUD.to_string()),
+            cf_team_domain: Some(TEST_TEAM.to_string()),
+            ..AuthConfig::default()
+        }
+        .normalized()
+    }
+
+    fn static_fetcher(body: &'static str) -> CfJwksFetcher {
+        Arc::new(move |_| Ok(body.to_string()))
+    }
+
+    #[test]
+    fn normalize_cf_issuer_enforces_ssrf_safe_https_host() {
+        assert_eq!(
+            normalize_cf_issuer("my-team").unwrap(),
+            "https://my-team.cloudflareaccess.com"
+        );
+        assert_eq!(
+            normalize_cf_issuer("My-Team.cloudflareaccess.com").unwrap(),
+            "https://my-team.cloudflareaccess.com"
+        );
+        assert_eq!(
+            normalize_cf_issuer("https://my-team.cloudflareaccess.com/").unwrap(),
+            "https://my-team.cloudflareaccess.com"
+        );
+
+        // SSRF / scheme / path / query / userinfo / IP / malformed rejections
+        assert!(normalize_cf_issuer("").is_err());
+        assert!(normalize_cf_issuer("http://my-team.cloudflareaccess.com").is_err());
+        assert!(normalize_cf_issuer("https://my-team.cloudflareaccess.com/path").is_err());
+        assert!(normalize_cf_issuer("https://my-team.cloudflareaccess.com?foo=bar").is_err());
+        assert!(normalize_cf_issuer("https://my-team.cloudflareaccess.com#frag").is_err());
+        assert!(normalize_cf_issuer("https://user@my-team.cloudflareaccess.com").is_err());
+        assert!(normalize_cf_issuer("https://my-team.cloudflareaccess.com:8443").is_err());
+        assert!(normalize_cf_issuer("https://169.254.169.254").is_err());
+        assert!(normalize_cf_issuer("127.0.0.1").is_err());
+        assert!(normalize_cf_issuer("ftp://my-team.cloudflareaccess.com").is_err());
+        assert!(normalize_cf_issuer("-bad.cloudflareaccess.com").is_err());
+        assert!(normalize_cf_issuer("a..b.cloudflareaccess.com").is_err());
     }
 
     #[test]
@@ -755,96 +1317,247 @@ mod tests {
     }
 
     #[test]
-    fn cloudflare_jwt_validation_checks_exp_aud_iss_and_whitelist() {
-        let now = now_unix_sec();
-        let cfg = AuthConfig {
-            mode: AuthMode::Cloudflare,
-            cf_allowed_emails: vec!["alice@example.com".to_string()],
-            cf_aud: Some("aud-tag-123".to_string()),
-            cf_team_domain: Some("dry-mud-b1ea.cloudflareaccess.com".to_string()),
-            ..AuthConfig::default()
-        };
+    fn cloudflare_rs256_jwt_verification_and_rejections() {
+        let cfg = make_cf_cfg(&["owner@example.com"]);
+        let verifier = CfJwksVerifier::with_fetcher(
+            format!("{TEST_ISSUER}/cdn-cgi/access/certs"),
+            static_fetcher(JWK_1_JSON),
+        );
 
-        // 1. Valid JWT via Cf-Access-Jwt-Assertion header
-        let valid_jwt = make_test_jwt(&json!({
-            "email": "Alice@Example.com",
-            "aud": ["aud-tag-123"],
-            "iss": "https://dry-mud-b1ea.cloudflareaccess.com",
-            "exp": now + 600
-        }));
-        let req_header = make_req(&[("Cf-Access-Jwt-Assertion", &valid_jwt)]);
+        // 1. Valid RS256 JWT via Cf-Access-Jwt-Assertion header (matching email header)
+        let req_header = make_req(&[
+            ("Cf-Access-Jwt-Assertion", JWT_VALID_K1),
+            ("Cf-Access-Authenticated-User-Email", "OWNER@example.com"),
+        ]);
         let id = cfg
-            .verify_cloudflare_request(&req_header)
-            .expect("valid CF header");
-        assert_eq!(id.user, "Alice@Example.com");
+            .verify_cloudflare_request_with_verifier_at(&req_header, TEST_NOW, Some(&verifier))
+            .expect("valid RS256 CF header");
+        assert_eq!(id.user, "owner@example.com");
         assert_eq!(id.provider, "cloudflare");
 
-        // 2. Valid JWT via CF_Authorization cookie
-        let cookie_val = format!("other=1; CF_Authorization={valid_jwt}; foo=bar");
+        // 2. Valid RS256 JWT via CF_Authorization cookie
+        let cookie_val = format!("other=1; CF_Authorization={JWT_VALID_K1}; foo=bar");
         let req_cookie = make_req(&[("Cookie", &cookie_val)]);
         let id_cookie = cfg
-            .verify_cloudflare_request(&req_cookie)
-            .expect("valid CF cookie");
-        assert_eq!(id_cookie.user, "Alice@Example.com");
+            .verify_cloudflare_request_with_verifier_at(&req_cookie, TEST_NOW, Some(&verifier))
+            .expect("valid RS256 CF cookie");
+        assert_eq!(id_cookie.user, "owner@example.com");
 
-        // 3. Expired JWT rejected
-        let expired_jwt = make_test_jwt(&json!({
-            "email": "alice@example.com",
-            "aud": "aud-tag-123",
-            "iss": "https://dry-mud-b1ea.cloudflareaccess.com",
-            "exp": now.saturating_sub(10)
-        }));
+        // 3. String aud + trailing-slash iss + mixed-case email passes via one-shot fetcher helper
+        let id_str_aud = cfg
+            .verify_cloudflare_jwt_with_jwks_at(
+                JWT_VALID_K1_STR_AUD,
+                None,
+                TEST_NOW,
+                static_fetcher(JWK_1_JSON),
+            )
+            .expect("valid string-aud RS256 JWT");
+        assert_eq!(id_str_aud.user, "Owner@Example.COM");
+
+        // 4. Tampered signature rejected
+        let mut tampered_sig = JWT_VALID_K1.to_string();
+        let last = tampered_sig.pop().unwrap();
+        tampered_sig.push(if last == 'A' { 'B' } else { 'A' });
         assert!(cfg
-            .verify_cloudflare_request(&make_req(&[("Cf-Access-Jwt-Assertion", &expired_jwt)]))
+            .verify_cloudflare_jwt_with_verifier_at(&tampered_sig, None, TEST_NOW, Some(&verifier))
             .is_none());
 
-        // 4. Wrong aud rejected
-        let wrong_aud_jwt = make_test_jwt(&json!({
-            "email": "alice@example.com",
-            "aud": ["other-aud"],
-            "iss": "https://dry-mud-b1ea.cloudflareaccess.com",
-            "exp": now + 600
-        }));
+        // 5. Tampered payload rejected
+        let parts: Vec<&str> = JWT_VALID_K1.split('.').collect();
+        let forged_payload = base64url_encode(
+            br#"{"iss":"https://example-team.cloudflareaccess.com","aud":["aud-tag-1234567890"],"email":"owner@example.com","exp":1800003600,"admin":true}"#,
+        );
+        let tampered_body = format!("{}.{}.{}", parts[0], forged_payload, parts[2]);
         assert!(cfg
-            .verify_cloudflare_request(&make_req(&[("Cf-Access-Jwt-Assertion", &wrong_aud_jwt)]))
+            .verify_cloudflare_jwt_with_verifier_at(
+                &tampered_body,
+                None,
+                TEST_NOW,
+                Some(&verifier)
+            )
             .is_none());
 
-        // 5. Wrong iss rejected
-        let wrong_iss_jwt = make_test_jwt(&json!({
-            "email": "alice@example.com",
-            "aud": ["aud-tag-123"],
-            "iss": "https://evil.cloudflareaccess.com",
-            "exp": now + 600
-        }));
+        // 6. alg: none rejected
+        let none_hdr = base64url_encode(br#"{"alg":"none","kid":"kid-1","typ":"JWT"}"#);
+        let forged_none = format!("{none_hdr}.{}.{}", parts[1], parts[2]);
         assert!(cfg
-            .verify_cloudflare_request(&make_req(&[("Cf-Access-Jwt-Assertion", &wrong_iss_jwt)]))
+            .verify_cloudflare_jwt_with_verifier_at(&forged_none, None, TEST_NOW, Some(&verifier))
             .is_none());
 
-        // 6. Email not in whitelist rejected
-        let other_email_jwt = make_test_jwt(&json!({
-            "email": "bob@example.com",
-            "aud": ["aud-tag-123"],
-            "iss": "https://dry-mud-b1ea.cloudflareaccess.com",
-            "exp": now + 600
-        }));
+        // 7. Missing kid rejected
+        let no_kid_hdr = base64url_encode(br#"{"alg":"RS256","typ":"JWT"}"#);
+        let forged_no_kid = format!("{no_kid_hdr}.{}.{}", parts[1], parts[2]);
         assert!(cfg
-            .verify_cloudflare_request(&make_req(&[(
-                "Cf-Access-Jwt-Assertion",
-                &other_email_jwt
-            )]))
+            .verify_cloudflare_jwt_with_verifier_at(
+                &forged_no_kid,
+                None,
+                TEST_NOW,
+                Some(&verifier)
+            )
             .is_none());
 
-        // 7. Fallback to Cf-Access-Authenticated-User-Email header when JWT lacks email
-        let no_email_jwt = make_test_jwt(&json!({
-            "aud": "aud-tag-123",
-            "iss": "https://dry-mud-b1ea.cloudflareaccess.com",
-            "exp": now + 600
-        }));
-        let req_fallback = make_req(&[
-            ("Cf-Access-Jwt-Assertion", &no_email_jwt),
-            ("Cf-Access-Authenticated-User-Email", "alice@example.com"),
-        ]);
-        assert!(cfg.verify_cloudflare_request(&req_fallback).is_some());
+        // 8. Oversized JWT (> 8192 bytes) rejected
+        let huge_jwt = format!("{}.{}.{}", parts[0], parts[1], "A".repeat(MAX_CF_JWT_BYTES));
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(&huge_jwt, None, TEST_NOW, Some(&verifier))
+            .is_none());
+
+        // 9. Unknown kid rejected
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(
+                JWT_UNKNOWN_KID,
+                None,
+                TEST_NOW,
+                Some(&verifier)
+            )
+            .is_none());
+
+        // 10. Expired JWT rejected beyond 60s skew, accepted at exact 60s skew boundary
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(
+                JWT_VALID_K1,
+                None,
+                TEST_NOW + 3600 + CF_JWT_CLOCK_SKEW_SECS,
+                Some(&verifier)
+            )
+            .is_some());
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(
+                JWT_VALID_K1,
+                None,
+                TEST_NOW + 3600 + CF_JWT_CLOCK_SKEW_SECS + 1,
+                Some(&verifier)
+            )
+            .is_none());
+
+        // 11. Future nbf rejected (nbf = TEST_NOW + 600), accepted once within 60s skew
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(
+                JWT_FUTURE_NBF,
+                None,
+                TEST_NOW,
+                Some(&verifier)
+            )
+            .is_none());
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(
+                JWT_FUTURE_NBF,
+                None,
+                TEST_NOW + 600 - CF_JWT_CLOCK_SKEW_SECS,
+                Some(&verifier)
+            )
+            .is_some());
+
+        // 12. Wrong aud rejected
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(
+                JWT_WRONG_AUD,
+                None,
+                TEST_NOW,
+                Some(&verifier)
+            )
+            .is_none());
+
+        // 13. Wrong iss rejected
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(
+                JWT_WRONG_ISS,
+                None,
+                TEST_NOW,
+                Some(&verifier)
+            )
+            .is_none());
+
+        // 14. Email not in whitelist rejected
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(
+                JWT_WRONG_EMAIL,
+                None,
+                TEST_NOW,
+                Some(&verifier)
+            )
+            .is_none());
+
+        // 15. Header email vs JWT email mismatch rejected (even if both are whitelisted)
+        let multi_cfg = make_cf_cfg(&["owner@example.com", "spoofed@example.com"]);
+        assert!(multi_cfg
+            .verify_cloudflare_jwt_with_verifier_at(
+                JWT_VALID_K1,
+                Some("spoofed@example.com"),
+                TEST_NOW,
+                Some(&verifier)
+            )
+            .is_none());
+    }
+
+    #[test]
+    fn cloudflare_jwks_cache_hit_rotation_cooldown_and_fail_closed() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let verifier = CfJwksVerifier::with_fetcher(
+            format!("{TEST_ISSUER}/cdn-cgi/access/certs"),
+            Arc::new(move |_| {
+                let n = calls_ref.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Ok(JWK_1_JSON.to_string())
+                } else {
+                    Ok(JWK_1_AND_2_JSON.to_string())
+                }
+            }),
+        );
+        let cfg = make_cf_cfg(&["owner@example.com"]);
+
+        // First verification fetches JWKS (call #1)
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(JWT_VALID_K1, None, TEST_NOW, Some(&verifier))
+            .is_some());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Second verification hits warm cache (still 1 fetch)
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(JWT_VALID_K1, None, TEST_NOW, Some(&verifier))
+            .is_some());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Unknown kid within 30s cooldown is rejected WITHOUT hitting fetcher (DoS protection)
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(JWT_VALID_K2, None, TEST_NOW, Some(&verifier))
+            .is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Once 30s unknown-kid cooldown elapses, kid-2 triggers refresh (call #2) and succeeds
+        verifier.cache.lock().unwrap().last_attempt =
+            Some(Instant::now() - Duration::from_secs(60));
+        let rotated = cfg
+            .verify_cloudflare_jwt_with_verifier_at(JWT_VALID_K2, None, TEST_NOW, Some(&verifier))
+            .expect("rotated kid-2 should pass after JWKS refresh");
+        assert_eq!(rotated.user, "owner@example.com");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Subsequent unknown-kid spam right after refresh is throttled (no call #3)
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(
+                JWT_UNKNOWN_KID,
+                None,
+                TEST_NOW,
+                Some(&verifier)
+            )
+            .is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Empty cache + JWKS fetch outage fails closed
+        let failing_verifier = CfJwksVerifier::with_fetcher(
+            format!("{TEST_ISSUER}/cdn-cgi/access/certs"),
+            Arc::new(|_| Err("network unreachable".to_string())),
+        );
+        assert!(cfg
+            .verify_cloudflare_jwt_with_verifier_at(
+                JWT_VALID_K1,
+                None,
+                TEST_NOW,
+                Some(&failing_verifier)
+            )
+            .is_none());
     }
 
     #[test]

@@ -453,11 +453,46 @@ impl FileOutbox {
     }
 }
 
+fn default_cost_status() -> String {
+    "unknown".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForkTelemetry {
+    #[serde(default)]
+    pub input_tokens: i64,
+    #[serde(default)]
+    pub output_tokens: i64,
+    #[serde(default)]
+    pub cache_read_tokens: i64,
+    #[serde(default)]
+    pub cache_write_tokens: i64,
+    #[serde(default)]
+    pub cost_usd: f64,
+    #[serde(default = "default_cost_status")]
+    pub cost_status: String,
+}
+
+impl Default for ForkTelemetry {
+    fn default() -> Self {
+        Self {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_usd: 0.0,
+            cost_status: default_cost_status(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DgateForkInfo {
     pub fork: Option<Map<String, Value>>,
     pub fork_status: String,
     pub intervals: Vec<Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<ForkTelemetry>,
 }
 
 fn sqlite_val_to_json(val: ValueRef<'_>) -> Value {
@@ -562,6 +597,102 @@ pub fn read_dgate_fork(dgate_db_path: &Path, fork_id: &str) -> Result<DgateForkI
         }
     }
 
+    let mut telemetry: Option<ForkTelemetry> = None;
+    if tables.contains("decision_events") {
+        let mut ev_cols = HashSet::new();
+        let mut stmt = conn.prepare("PRAGMA table_info(decision_events)")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+        for r in rows {
+            ev_cols.insert(r?);
+        }
+        const TELEMETRY_COLS: [&str; 6] = [
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+            "cost_usd",
+            "cost_status",
+        ];
+        let has_telemetry_cols = TELEMETRY_COLS.iter().any(|c| ev_cols.contains(*c));
+        if ev_cols.contains("fork_id") && has_telemetry_cols {
+            let sel_in = if ev_cols.contains("input_tokens") {
+                "CAST(COALESCE(input_tokens, 0) AS INTEGER)"
+            } else {
+                "0"
+            };
+            let sel_out = if ev_cols.contains("output_tokens") {
+                "CAST(COALESCE(output_tokens, 0) AS INTEGER)"
+            } else {
+                "0"
+            };
+            let sel_cr = if ev_cols.contains("cache_read_tokens") {
+                "CAST(COALESCE(cache_read_tokens, 0) AS INTEGER)"
+            } else {
+                "0"
+            };
+            let sel_cw = if ev_cols.contains("cache_write_tokens") {
+                "CAST(COALESCE(cache_write_tokens, 0) AS INTEGER)"
+            } else {
+                "0"
+            };
+            let sel_cost = if ev_cols.contains("cost_usd") {
+                "CAST(COALESCE(cost_usd, 0.0) AS REAL)"
+            } else {
+                "0.0"
+            };
+            let sel_status = if ev_cols.contains("cost_status") {
+                "CAST(COALESCE(cost_status, '') AS TEXT)"
+            } else {
+                "''"
+            };
+            let sql = format!(
+                "SELECT {sel_in}, {sel_out}, {sel_cr}, {sel_cw}, {sel_cost}, {sel_status} \
+                 FROM decision_events WHERE fork_id = ?1"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map([fork_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, f64>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })?;
+            let mut matched = 0usize;
+            let mut acc = ForkTelemetry::default();
+            let mut has_reported = false;
+            let mut has_estimated = false;
+            for r in rows {
+                let (inp, out, cr, cw, cost, status) = r?;
+                matched += 1;
+                acc.input_tokens = acc.input_tokens.saturating_add(inp);
+                acc.output_tokens = acc.output_tokens.saturating_add(out);
+                acc.cache_read_tokens = acc.cache_read_tokens.saturating_add(cr);
+                acc.cache_write_tokens = acc.cache_write_tokens.saturating_add(cw);
+                if cost.is_finite() {
+                    acc.cost_usd += cost;
+                }
+                match status.trim().to_ascii_lowercase().as_str() {
+                    "reported" => has_reported = true,
+                    "estimated" => has_estimated = true,
+                    _ => {}
+                }
+            }
+            if matched > 0 {
+                acc.cost_status = if has_reported {
+                    "reported".to_string()
+                } else if has_estimated {
+                    "estimated".to_string()
+                } else {
+                    "unknown".to_string()
+                };
+                telemetry = Some(acc);
+            }
+        }
+    }
+
     let mut fork_status = "unknown".to_string();
     if let Some(ref fm) = fork_map {
         for key in ["status", "fork_status", "state"] {
@@ -578,6 +709,7 @@ pub fn read_dgate_fork(dgate_db_path: &Path, fork_id: &str) -> Result<DgateForkI
         fork: fork_map,
         fork_status,
         intervals,
+        telemetry,
     })
 }
 
@@ -658,6 +790,7 @@ pub fn build_evidence_bundle(
     let mut fork_status = "ok".to_string();
     let mut intervals: Vec<Map<String, Value>> = Vec::new();
     let mut fork_meta: Map<String, Value> = Map::new();
+    let mut telemetry: Option<ForkTelemetry> = None;
 
     if let Some(ref db_path) = opts.dgate_db_path {
         let info = read_dgate_fork(db_path, fork_id)?;
@@ -670,6 +803,7 @@ pub fn build_evidence_bundle(
         if let Some(fm) = info.fork {
             fork_meta = fm;
         }
+        telemetry = info.telemetry;
     } else if let Some(decision) = non_empty_str(verdict.get("decision")) {
         fork_status = if decision == "pass" {
             "ok".to_string()
@@ -717,7 +851,7 @@ pub fn build_evidence_bundle(
     let computed_files = hash_evidence_files(&opts.evidence_files)?;
     let idempotency_key = make_idempotency_key(fork_id, &target_head, &verdict_sha256);
 
-    Ok(json!({
+    let mut bundle = json!({
         "schema": 2,
         "task_id": task_id,
         "fork_id": fork_id,
@@ -734,7 +868,19 @@ pub fn build_evidence_bundle(
         "reported_at": now_ms(),
         "verdict_sha256": verdict_sha256,
         "idempotency_key": idempotency_key,
-    }))
+    });
+    if let Some(t) = telemetry {
+        let has_tokens = t.input_tokens > 0
+            || t.output_tokens > 0
+            || t.cache_read_tokens > 0
+            || t.cache_write_tokens > 0;
+        if has_tokens || t.cost_usd > 0.0 || t.cost_status != "unknown" {
+            if let Some(obj) = bundle.as_object_mut() {
+                obj.insert("telemetry".to_string(), serde_json::to_value(t)?);
+            }
+        }
+    }
+    Ok(bundle)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1799,5 +1945,145 @@ mod tests {
         assert!(!sk.contains('/'));
         assert!(!sk.contains(' '));
         assert!(sk.len() <= 160 + 1 + 12);
+    }
+
+    #[test]
+    fn test_dgate_v2_decision_events_telemetry_and_v1_compat() {
+        let tmp = TempDir::new("dgate_telemetry");
+        let head = "e".repeat(40);
+
+        // 1) v1 DB without decision_events table -> telemetry is None and omitted from bundle
+        let v1_db = tmp.path.join("dgate_v1.db");
+        create_sample_dgate_db(&v1_db, "fk_v1");
+        let v1_info = read_dgate_fork(&v1_db, "fk_v1").unwrap();
+        assert!(v1_info.telemetry.is_none());
+
+        let v1_verdict = tmp.path.join("fk_v1-verdict.json");
+        write_sample_verdict(&v1_verdict, "fk_v1", &head);
+        let v1_bundle = build_evidence_bundle(
+            "T-V1",
+            "fk_v1",
+            &v1_verdict,
+            &BundleOptions {
+                dgate_db_path: Some(v1_db),
+                reporter_peer_id: "mac-coder".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(v1_bundle["schema"], 2);
+        assert!(v1_bundle.get("telemetry").is_none());
+
+        // 2) v2 DB with decision_events table containing token/cost columns
+        let v2_db = tmp.path.join("dgate_v2.db");
+        create_sample_dgate_db(&v2_db, "fk_v2");
+        {
+            let conn = Connection::open(&v2_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE decision_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    fork_id TEXT NOT NULL,
+                    input_tokens INTEGER,
+                    output_tokens INTEGER,
+                    cache_read_tokens INTEGER,
+                    cache_write_tokens INTEGER,
+                    cost_usd REAL,
+                    cost_status TEXT
+                );",
+            )
+            .unwrap();
+            // Two rows for fk_v2: estimated + reported -> resolved as reported
+            conn.execute(
+                "INSERT INTO decision_events (fork_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, cost_status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params!["fk_v2", 1200i64, 300i64, 400i64, 50i64, 0.015f64, "estimated"],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO decision_events (fork_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, cost_status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params!["fk_v2", 800i64, 200i64, 100i64, 25i64, 0.025f64, "reported"],
+            )
+            .unwrap();
+            // Unrelated fork row must NOT be mixed in
+            conn.execute(
+                "INSERT INTO decision_events (fork_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, cost_status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params!["fk_other", 99999i64, 99999i64, 0i64, 0i64, 9.99f64, "reported"],
+            )
+            .unwrap();
+            // Estimated-only fork
+            conn.execute(
+                "INSERT INTO decision_events (fork_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, cost_status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params!["fk_est", 500i64, 100i64, 0i64, 0i64, 0.005f64, "estimated"],
+            )
+            .unwrap();
+            // Zero/unknown-only fork -> read_dgate_fork returns Some(unknown), bundle omits telemetry
+            conn.execute(
+                "INSERT INTO decision_events (fork_id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, cost_status)
+                 VALUES (?1, 0, 0, 0, 0, 0.0, 'unknown')",
+                rusqlite::params!["fk_zero"],
+            )
+            .unwrap();
+        }
+
+        let v2_info = read_dgate_fork(&v2_db, "fk_v2").unwrap();
+        let telem = v2_info.telemetry.expect("expected aggregated telemetry");
+        assert_eq!(telem.input_tokens, 2000);
+        assert_eq!(telem.output_tokens, 500);
+        assert_eq!(telem.cache_read_tokens, 500);
+        assert_eq!(telem.cache_write_tokens, 75);
+        assert!((telem.cost_usd - 0.04).abs() < 1e-9);
+        assert_eq!(telem.cost_status, "reported");
+
+        let v2_verdict = tmp.path.join("fk_v2-verdict.json");
+        write_sample_verdict(&v2_verdict, "fk_v2", &head);
+        let v2_bundle = build_evidence_bundle(
+            "T-V2",
+            "fk_v2",
+            &v2_verdict,
+            &BundleOptions {
+                dgate_db_path: Some(v2_db.clone()),
+                reporter_peer_id: "a1-coder".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(v2_bundle["schema"], 2);
+        assert_eq!(v2_bundle["task_id"], "T-V2");
+        assert_eq!(v2_bundle["fork_id"], "fk_v2");
+        assert_eq!(v2_bundle["telemetry"]["input_tokens"], 2000);
+        assert_eq!(v2_bundle["telemetry"]["output_tokens"], 500);
+        assert_eq!(v2_bundle["telemetry"]["cache_read_tokens"], 500);
+        assert_eq!(v2_bundle["telemetry"]["cache_write_tokens"], 75);
+        assert!((v2_bundle["telemetry"]["cost_usd"].as_f64().unwrap() - 0.04).abs() < 1e-9);
+        assert_eq!(v2_bundle["telemetry"]["cost_status"], "reported");
+
+        let est_info = read_dgate_fork(&v2_db, "fk_est").unwrap();
+        assert_eq!(est_info.telemetry.unwrap().cost_status, "estimated");
+
+        let zero_verdict = tmp.path.join("fk_zero-verdict.json");
+        write_sample_verdict(&zero_verdict, "fk_zero", &head);
+        let zero_bundle = build_evidence_bundle(
+            "T-ZERO",
+            "fk_zero",
+            &zero_verdict,
+            &BundleOptions {
+                dgate_db_path: Some(v2_db.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(zero_bundle.get("telemetry").is_none());
+
+        // Fork absent from decision_events -> telemetry is None
+        let absent_info = read_dgate_fork(&v2_db, "fk_absent").unwrap();
+        assert!(absent_info.telemetry.is_none());
+
+        // Default ForkTelemetry has cost_status == "unknown"
+        let def = ForkTelemetry::default();
+        assert_eq!(def.cost_status, "unknown");
+        assert_eq!(def.input_tokens, 0);
     }
 }

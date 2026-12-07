@@ -339,6 +339,7 @@ pub fn ingest_evidence(
     let verdict_sha256 = canonical_verdict_sha256(verdict);
     let idempotency_key = first_truthy_string(&[payload.get("idempotency_key")])
         .unwrap_or_else(|| format!("{fork_id}:{target_head}:{verdict_sha256}"));
+    let telemetry = extract_telemetry(payload);
 
     // Idempotency check (return cached result with zero duplicate audit/writes)
     let existing_ev: Option<(String, String, i64, Option<String>)> = conn
@@ -416,8 +417,10 @@ pub fn ingest_evidence(
                         target_head, decision, producer_model, merge_danger_door,
                         merge_danger_rad, reporter_host_id, reporter_peer_id,
                         verdict_sha256, payload_path, valid, reject_reason,
-                        reported_at, received_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?10, ?11, ?12, 0, 'late_evidence', ?13, ?14)",
+                        reported_at, received_at,
+                        input_tokens, output_tokens, cache_read_tokens,
+                        cache_write_tokens, cost_usd, cost_status
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?10, ?11, ?12, 0, 'late_evidence', ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
                     params![
                         evidence_id,
                         idempotency_key,
@@ -433,6 +436,12 @@ pub fn ingest_evidence(
                         payload_path,
                         reported_at,
                         ts,
+                        telemetry.input_tokens,
+                        telemetry.output_tokens,
+                        telemetry.cache_read_tokens,
+                        telemetry.cache_write_tokens,
+                        telemetry.cost_usd,
+                        telemetry.cost_status,
                     ],
                 )?;
                 c.execute(
@@ -597,8 +606,10 @@ pub fn ingest_evidence(
                 target_head, decision, producer_model, merge_danger_door,
                 merge_danger_rad, reporter_host_id, reporter_peer_id,
                 verdict_sha256, payload_path, valid, reject_reason,
-                reported_at, received_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                reported_at, received_at,
+                input_tokens, output_tokens, cache_read_tokens,
+                cache_write_tokens, cost_usd, cost_status
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
             params![
                 evidence_id,
                 idempotency_key,
@@ -618,6 +629,12 @@ pub fn ingest_evidence(
                 reject_reason,
                 reported_at,
                 ts,
+                telemetry.input_tokens,
+                telemetry.output_tokens,
+                telemetry.cache_read_tokens,
+                telemetry.cache_write_tokens,
+                telemetry.cost_usd,
+                telemetry.cost_status,
             ],
         )?;
         c.execute(
@@ -671,7 +688,9 @@ pub fn list_task_evidence(conn: &Connection, task_id: &str) -> Result<Vec<Value>
                 target_head, decision, producer_model, merge_danger_door,
                 merge_danger_rad, reporter_host_id, reporter_peer_id,
                 verdict_sha256, payload_path, valid, reject_reason,
-                reported_at, received_at
+                reported_at, received_at,
+                input_tokens, output_tokens, cache_read_tokens,
+                cache_write_tokens, cost_usd, cost_status
          FROM evidence
          WHERE task_id = ?1
          ORDER BY received_at DESC, evidence_id DESC",
@@ -690,7 +709,9 @@ pub fn get_evidence(conn: &Connection, evidence_id: &str) -> Result<Option<Value
                     target_head, decision, producer_model, merge_danger_door,
                     merge_danger_rad, reporter_host_id, reporter_peer_id,
                     verdict_sha256, payload_path, valid, reject_reason,
-                    reported_at, received_at
+                    reported_at, received_at,
+                    input_tokens, output_tokens, cache_read_tokens,
+                    cache_write_tokens, cost_usd, cost_status
              FROM evidence
              WHERE evidence_id = ?1
              LIMIT 1",
@@ -737,8 +758,86 @@ fn device_row_to_json(row: &Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
+struct ExtractedTelemetry {
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_read_tokens: i64,
+    cache_write_tokens: i64,
+    cost_usd: f64,
+    cost_status: String,
+}
+
+fn value_as_f64(v: &Value) -> Option<f64> {
+    match v {
+        Value::Number(n) => n.as_f64().filter(|f| f.is_finite()),
+        Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
+        _ => None,
+    }
+}
+
+fn extract_telemetry(payload: &Value) -> ExtractedTelemetry {
+    let Some(t) = payload.get("telemetry").and_then(Value::as_object) else {
+        return ExtractedTelemetry {
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_usd: 0.0,
+            cost_status: "unknown".to_string(),
+        };
+    };
+
+    let input_tokens = t
+        .get("input_tokens")
+        .and_then(value_as_i64)
+        .unwrap_or(0)
+        .max(0);
+    let output_tokens = t
+        .get("output_tokens")
+        .and_then(value_as_i64)
+        .unwrap_or(0)
+        .max(0);
+    let cache_read_tokens = t
+        .get("cache_read_tokens")
+        .and_then(value_as_i64)
+        .unwrap_or(0)
+        .max(0);
+    let cache_write_tokens = t
+        .get("cache_write_tokens")
+        .and_then(value_as_i64)
+        .unwrap_or(0)
+        .max(0);
+    let cost_usd = t
+        .get("cost_usd")
+        .and_then(value_as_f64)
+        .filter(|&v| v >= 0.0)
+        .unwrap_or(0.0);
+    let cost_status = t
+        .get("cost_status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "unknown".to_string());
+
+    ExtractedTelemetry {
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        cost_usd,
+        cost_status,
+    }
+}
+
 fn evidence_row_to_json(row: &Row<'_>) -> rusqlite::Result<Value> {
     let valid_int: i64 = row.get(14)?;
+    let input_tokens: i64 = row.get(18)?;
+    let output_tokens: i64 = row.get(19)?;
+    let cache_read_tokens: i64 = row.get(20)?;
+    let cache_write_tokens: i64 = row.get(21)?;
+    let cost_usd: f64 = row.get(22)?;
+    let cost_status: String = row.get(23)?;
     Ok(json!({
         "evidence_id": row.get::<_, String>(0)?,
         "idempotency_key": row.get::<_, String>(1)?,
@@ -758,6 +857,14 @@ fn evidence_row_to_json(row: &Row<'_>) -> rusqlite::Result<Value> {
         "reject_reason": row.get::<_, Option<String>>(15)?,
         "reported_at": row.get::<_, i64>(16)?,
         "received_at": row.get::<_, i64>(17)?,
+        "telemetry": {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cache_read_tokens": cache_read_tokens,
+            "cache_write_tokens": cache_write_tokens,
+            "cost_usd": cost_usd,
+            "cost_status": cost_status,
+        },
     }))
 }
 
@@ -1622,5 +1729,115 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r3["reject_reason"], json!("invalid_decision"));
+    }
+
+    #[test]
+    fn test_evidence_telemetry_persistence_defaults_late_and_aggregation() {
+        let env = TestEnv::new("telemetry_persist");
+
+        // 1) Valid pass evidence with explicit telemetry
+        let mut p1 = env.make_payload();
+        p1["idempotency_key"] = json!("telem-1");
+        p1["telemetry"] = json!({
+            "input_tokens": 4200,
+            "output_tokens": 950,
+            "cache_read_tokens": 1100,
+            "cache_write_tokens": 150,
+            "cost_usd": 0.085,
+            "cost_status": "reported"
+        });
+        let r1 = ingest_evidence(
+            &env.conn,
+            &p1,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_100_000),
+        )
+        .unwrap();
+        assert_eq!(r1["valid"], json!(true));
+
+        // 2) Evidence without telemetry -> defaults safely to 0 / 0.0 / "unknown"
+        let mut p2 = env.make_payload();
+        p2["idempotency_key"] = json!("telem-2");
+        p2["verdict"]["decision"] = json!("rework");
+        let r2 = ingest_evidence(
+            &env.conn,
+            &p2,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_200_000),
+        )
+        .unwrap();
+        assert_eq!(r2["valid"], json!(true));
+
+        // 3) Late evidence with estimated telemetry -> also persisted
+        let mut p3 = env.make_payload();
+        p3["idempotency_key"] = json!("telem-3-late");
+        p3["fork_id"] = json!("fk_old_fork");
+        p3["verdict"]["fork_id"] = json!("fk_old_fork");
+        p3["telemetry"] = json!({
+            "input_tokens": 800,
+            "output_tokens": 250,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 50,
+            "cost_usd": 0.015,
+            "cost_status": "estimated"
+        });
+        let r3 = ingest_evidence(
+            &env.conn,
+            &p3,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_300_000),
+        )
+        .unwrap();
+        assert_eq!(r3["late"], json!(true));
+
+        // Verify list_task_evidence returns telemetry on every row (newest first)
+        let rows = list_task_evidence(&env.conn, &env.task_id).unwrap();
+        assert_eq!(rows.len(), 3);
+
+        assert_eq!(rows[0]["telemetry"]["input_tokens"], json!(800));
+        assert_eq!(rows[0]["telemetry"]["output_tokens"], json!(250));
+        assert_eq!(rows[0]["telemetry"]["cache_write_tokens"], json!(50));
+        assert!((rows[0]["telemetry"]["cost_usd"].as_f64().unwrap() - 0.015).abs() < 1e-9);
+        assert_eq!(rows[0]["telemetry"]["cost_status"], json!("estimated"));
+
+        assert_eq!(rows[1]["telemetry"]["input_tokens"], json!(0));
+        assert_eq!(rows[1]["telemetry"]["output_tokens"], json!(0));
+        assert_eq!(rows[1]["telemetry"]["cost_usd"], json!(0.0));
+        assert_eq!(rows[1]["telemetry"]["cost_status"], json!("unknown"));
+
+        assert_eq!(rows[2]["telemetry"]["input_tokens"], json!(4200));
+        assert_eq!(rows[2]["telemetry"]["output_tokens"], json!(950));
+        assert_eq!(rows[2]["telemetry"]["cache_read_tokens"], json!(1100));
+        assert_eq!(rows[2]["telemetry"]["cache_write_tokens"], json!(150));
+        assert!((rows[2]["telemetry"]["cost_usd"].as_f64().unwrap() - 0.085).abs() < 1e-9);
+        assert_eq!(rows[2]["telemetry"]["cost_status"], json!("reported"));
+
+        // Verify get_evidence also includes telemetry
+        let ev1 = get_evidence(&env.conn, r1["evidence_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev1["telemetry"]["input_tokens"], json!(4200));
+        assert_eq!(ev1["telemetry"]["cost_status"], json!("reported"));
+
+        // Verify db::get_telemetry_summary aggregates across all persisted rows
+        let summary = db::get_telemetry_summary(&env.conn, Some("peers-bridge")).unwrap();
+        assert_eq!(summary["total_input_tokens"], json!(5000));
+        assert_eq!(summary["total_output_tokens"], json!(1200));
+        assert_eq!(summary["total_cache_tokens"], json!(1300));
+        assert!((summary["total_cost_usd"].as_f64().unwrap() - 0.10).abs() < 1e-9);
+        assert_eq!(summary["evidence_count"], json!(3));
+        assert_eq!(summary["cost_known_count"], json!(2));
+
+        // Unrelated project sees zeroes
+        let empty = db::get_telemetry_summary(&env.conn, Some("other-project")).unwrap();
+        assert_eq!(empty["evidence_count"], json!(0));
+        assert_eq!(empty["total_input_tokens"], json!(0));
+        assert_eq!(empty["total_cost_usd"], json!(0.0));
     }
 }

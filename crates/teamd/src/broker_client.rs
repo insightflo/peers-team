@@ -253,6 +253,92 @@ pub fn format_thread_mention_message(
     .join("\n")
 }
 
+/// Append a peers-bridge `[선택지]` quick-reply button block when `choices` has non-empty entries.
+pub fn format_message_with_choices(text: &str, choices: &[&str]) -> String {
+    let base = text.trim_end();
+    let cleaned: Vec<&str> = choices
+        .iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        return base.to_string();
+    }
+    let mut out = String::from(base);
+    out.push_str("\n\n[선택지]");
+    for choice in cleaned {
+        out.push_str("\n- ");
+        out.push_str(choice);
+    }
+    out
+}
+
+/// Build a concise mobile/web push summary and contextual `[선택지]` quick-reply options
+/// for a human-decision ("Need You") thread.
+pub fn format_need_you_push_message(
+    title: &str,
+    kind: &str,
+    severity: &str,
+    area_name: Option<&str>,
+    body: &str,
+    thread_id: &str,
+    console_url: Option<&str>,
+) -> (String, Vec<&'static str>) {
+    let kind_norm = kind.trim().to_ascii_lowercase();
+    let sev_norm = severity.trim().to_ascii_lowercase();
+    let title_clean = title.trim();
+    let header_title = if title_clean.is_empty() {
+        thread_id
+    } else {
+        title_clean
+    };
+
+    let mut lines = vec![format!("[peers-team · 결단 필요] {header_title}")];
+
+    let mut meta = vec![format!(
+        "유형: {}",
+        if kind_norm.is_empty() {
+            "decision"
+        } else {
+            kind_norm.as_str()
+        }
+    )];
+    if !sev_norm.is_empty() {
+        meta.push(format!("심각도: {sev_norm}"));
+    }
+    if let Some(area) = area_name.map(str::trim).filter(|s| !s.is_empty()) {
+        meta.push(format!("영역: {area}"));
+    }
+    if !thread_id.trim().is_empty() {
+        meta.push(format!("스레드: {}", thread_id.trim()));
+    }
+    lines.push(meta.join(" · "));
+
+    let body_clean = body.trim();
+    if !body_clean.is_empty() {
+        let mut chars = body_clean.chars();
+        let taken: String = chars.by_ref().take(240).collect();
+        let summary = if chars.next().is_some() {
+            format!("{taken}…")
+        } else {
+            taken
+        };
+        lines.push(format!("요약: {summary}"));
+    }
+
+    if let Some(url) = console_url.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(format!("콘솔: {url}"));
+    }
+
+    let choices = match kind_norm.as_str() {
+        "risk" | "blocker" => vec!["위험 감수 승인", "수정 후 재검증", "작업 보류"],
+        "decision" | "agreement" => vec!["승인 · ADR 확정", "보류 · 추가 논의", "반려"],
+        _ => vec!["승인 · ADR 확정", "보류 · 추가 논의", "반려"],
+    };
+
+    (lines.join("\n"), choices)
+}
+
 fn is_mention_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
@@ -504,6 +590,24 @@ impl BrokerClient {
         ))
     }
 
+    fn validate_send_response(payload: Value, endpoint: &str) -> Result<Value, BrokerError> {
+        let has_id = payload
+            .get("id")
+            .map(|v| !v.is_null())
+            .unwrap_or(false);
+        let is_ok = payload
+            .get("ok")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !payload.is_object() || (!has_id && !is_ok) {
+            return Err(BrokerError::new(
+                format!("Unexpected {endpoint} POST response: {payload}"),
+                None,
+            ));
+        }
+        Ok(payload)
+    }
+
     /// `POST /api/messages` with `{"to_id": ..., "text": ...}`, falling back to `POST /send-message`.
     pub fn send_message(&self, to_id: &str, text: &str) -> Result<Value, BrokerError> {
         let primary = self
@@ -535,23 +639,52 @@ impl BrokerClient {
                             "text": text,
                         })),
                     )
-                    .and_then(|payload| {
-                        let has_id = payload
-                            .get("id")
-                            .map(|v| !v.is_null())
-                            .unwrap_or(false);
-                        let is_ok = payload
-                            .get("ok")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        if !payload.is_object() || (!has_id && !is_ok) {
-                            return Err(BrokerError::new(
-                                format!("Unexpected /send-message POST response: {payload}"),
-                                None,
-                            ));
-                        }
-                        Ok(payload)
-                    });
+                    .and_then(|payload| Self::validate_send_response(payload, "/send-message"));
+                match fallback {
+                    Ok(payload) => Ok(payload),
+                    Err(fallback_err) if fallback_err.status_code != Some(404) => Err(fallback_err),
+                    Err(_) => Err(primary_err),
+                }
+            }
+            Err(primary_err) => Err(primary_err),
+        }
+    }
+
+    /// Proactively notify the human operator via peers-bridge (`proactive: true`) with optional
+    /// `[선택지]` quick-reply buttons.
+    ///
+    /// Calls `POST /send-message` first (live `peers-bridge v0.5.12`), falling back to
+    /// `POST /api/messages` on 404/non-5xx fallback errors for local mock broker compatibility.
+    pub fn notify_human(&self, text: &str, choices: &[&str]) -> Result<Value, BrokerError> {
+        let formatted = format_message_with_choices(text, choices);
+        let primary = self
+            .request(
+                "POST",
+                "/send-message",
+                Some(&json!({
+                    "from_id": "teamd-hub",
+                    "to_id": "human",
+                    "to": "human",
+                    "proactive": true,
+                    "text": formatted,
+                })),
+            )
+            .and_then(|payload| Self::validate_send_response(payload, "/send-message"));
+
+        match primary {
+            Ok(payload) => Ok(payload),
+            Err(primary_err) if Self::should_try_fallback(&primary_err) => {
+                let fallback = self
+                    .request(
+                        "POST",
+                        "/api/messages",
+                        Some(&json!({
+                            "to_id": "human",
+                            "proactive": true,
+                            "text": formatted,
+                        })),
+                    )
+                    .and_then(|payload| Self::validate_send_response(payload, "/api/messages"));
                 match fallback {
                     Ok(payload) => Ok(payload),
                     Err(fallback_err) if fallback_err.status_code != Some(404) => Err(fallback_err),
@@ -615,10 +748,15 @@ impl BrokerClient {
                 let a = str_field(peer, "agent_id");
                 if !a.is_empty() { a } else { peer_id }
             };
-            let display_name = {
-                let a = str_field(peer, "alias");
-                if !a.is_empty() { a } else { agent_id }
-            };
+            let display_name = [
+                str_field(peer, "display_name").trim(),
+                str_field(peer, "agent_name").trim(),
+                str_field(peer, "alias").trim(),
+                agent_id,
+            ]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or(peer_id);
             let role = {
                 let r = str_field(peer, "role");
                 if !r.is_empty() { r } else { "coder" }
@@ -628,7 +766,11 @@ impl BrokerClient {
                 .and_then(Value::as_str)
                 .unwrap_or("online");
             let is_online = status_str == "online";
-            let active: i64 = if is_online { 1 } else { 0 };
+            let is_muted = peer
+                .get("muted")
+                .map(|v| v.as_bool() == Some(true) || v.as_i64() == Some(1))
+                .unwrap_or(false);
+            let active: i64 = if is_online && !is_muted { 1 } else { 0 };
 
             let exists: Option<i64> = tx
                 .query_row(
@@ -688,21 +830,31 @@ impl BrokerClient {
                     peer_id.to_string()
                 }
             };
+            let agent_id = {
+                let a = str_field(peer, "agent_id").trim();
+                if !a.is_empty() { a } else { peer_id }
+            };
+            let member_display_name = [
+                str_field(peer, "display_name").trim(),
+                str_field(peer, "agent_name").trim(),
+                alias,
+                agent_id,
+            ]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or(peer_id);
             let device_display_name = if !alias.is_empty() {
                 let stripped = strip_rep_suffix(alias).trim();
                 if !stripped.is_empty() {
                     stripped
                 } else {
-                    host_id.as_str()
+                    member_display_name
                 }
+            } else if !member_display_name.is_empty() {
+                member_display_name
             } else {
                 host_id.as_str()
             };
-            let agent_id = {
-                let a = str_field(peer, "agent_id").trim();
-                if !a.is_empty() { a } else { peer_id }
-            };
-            let member_display_name = if !alias.is_empty() { alias } else { agent_id };
             let role = {
                 let r = str_field(peer, "role").trim();
                 if !r.is_empty() { r } else { "coder" }
@@ -712,7 +864,11 @@ impl BrokerClient {
                 .and_then(Value::as_str)
                 .unwrap_or("online");
             let is_online = status_str == "online";
-            let active: i64 = if is_online { 1 } else { 0 };
+            let is_muted = peer
+                .get("muted")
+                .map(|v| v.as_bool() == Some(true) || v.as_i64() == Some(1))
+                .unwrap_or(false);
+            let active: i64 = if is_online && !is_muted { 1 } else { 0 };
 
             upsert_device(&tx, &host_id, device_display_name, is_online, now_ms)
                 .map_err(|e| BrokerError::new(format!("DB upsert_device failed: {e}"), None))?;
@@ -1931,6 +2087,255 @@ mod tests {
             .unwrap();
         assert_eq!(m2_host, "openbot-b2");
         assert_eq!(m2_active, 0);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn format_need_you_push_and_choices_cover_decision_and_risk_kinds() {
+        let (msg_dec, choices_dec) = format_need_you_push_message(
+            "RS256 JWKS 강제 전환",
+            "decision",
+            "high",
+            Some("auth"),
+            "Cloudflare Access 서명 검증을 기본 활성화합니다.",
+            "THR-42",
+            Some("https://team.insightflo.si/#thread=THR-42"),
+        );
+        assert!(msg_dec.starts_with("[peers-team · 결단 필요] RS256 JWKS 강제 전환"));
+        assert!(msg_dec.contains("유형: decision"));
+        assert!(msg_dec.contains("심각도: high"));
+        assert!(msg_dec.contains("영역: auth"));
+        assert!(msg_dec.contains("스레드: THR-42"));
+        assert!(msg_dec.contains("콘솔: https://team.insightflo.si/#thread=THR-42"));
+        assert_eq!(choices_dec, vec!["승인 · ADR 확정", "보류 · 추가 논의", "반려"]);
+
+        let formatted_dec = format_message_with_choices(&msg_dec, &choices_dec);
+        assert!(formatted_dec.contains("\n\n[선택지]\n- 승인 · ADR 확정\n- 보류 · 추가 논의\n- 반려"));
+
+        let (_msg_agree, choices_agree) = format_need_you_push_message(
+            "API 스키마 합의",
+            "agreement",
+            "warn",
+            None,
+            "변경안 검토 요청",
+            "THR-43",
+            None,
+        );
+        assert_eq!(choices_agree, vec!["승인 · ADR 확정", "보류 · 추가 논의", "반려"]);
+
+        let (msg_risk, choices_risk) = format_need_you_push_message(
+            "마이그레이션 롤백 리스크",
+            "risk",
+            "critical",
+            Some("db"),
+            "다운타임 가능성 확인 필요",
+            "THR-44",
+            None,
+        );
+        assert!(msg_risk.contains("유형: risk"));
+        assert_eq!(choices_risk, vec!["위험 감수 승인", "수정 후 재검증", "작업 보류"]);
+
+        let (_msg_blk, choices_blk) = format_need_you_push_message(
+            "외부 API 차단",
+            "blocker",
+            "critical",
+            Some("infra"),
+            "방화벽 포트 허용 대기",
+            "THR-45",
+            None,
+        );
+        assert_eq!(choices_blk, vec!["위험 감수 승인", "수정 후 재검증", "작업 보류"]);
+
+        // Empty choices leaves text cleanly untouched
+        assert_eq!(format_message_with_choices("단순 알림  ", &[]), "단순 알림");
+        assert_eq!(format_message_with_choices("단순 알림", &["  ", ""]), "단순 알림");
+    }
+
+    #[test]
+    fn notify_human_sends_proactive_choices_and_falls_back_to_api_messages() {
+        // 1. Live peers-bridge path: POST /send-message succeeds directly
+        let sent_live: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_live_bg = sent_live.clone();
+        let (live_url, stop_live, handle_live) = spawn_mock_broker(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", "/send-message") => {
+                    let body = req.json_body().unwrap_or_else(|_| json!({}));
+                    sent_live_bg.lock().unwrap().push(body);
+                    (200, json!({"ok": true, "id": 701}))
+                }
+                _ => (404, json!({"error": "not found"})),
+            }
+        });
+
+        let live_client = BrokerClient::new(&live_url, "live-tok", 5);
+        let (push_text, push_choices) = format_need_you_push_message(
+            "배포 승인 요청",
+            "decision",
+            "high",
+            Some("release"),
+            "v1.2 배포를 진행할까요?",
+            "THR-99",
+            None,
+        );
+        let resp = live_client
+            .notify_human(&push_text, &push_choices)
+            .expect("notify_human via /send-message");
+        assert_eq!(resp["ok"], true);
+        assert_eq!(resp["id"], 701);
+
+        {
+            let payloads = sent_live.lock().unwrap();
+            assert_eq!(payloads.len(), 1);
+            assert_eq!(payloads[0]["from_id"], "teamd-hub");
+            assert_eq!(payloads[0]["to_id"], "human");
+            assert_eq!(payloads[0]["to"], "human");
+            assert_eq!(payloads[0]["proactive"], true);
+            let txt = payloads[0]["text"].as_str().unwrap();
+            assert!(txt.contains("[peers-team · 결단 필요] 배포 승인 요청"));
+            assert!(txt.contains("[선택지]\n- 승인 · ADR 확정\n- 보류 · 추가 논의\n- 반려"));
+        }
+
+        stop_live.store(true, Ordering::Relaxed);
+        let _ = handle_live.join();
+
+        // 2. Local mock broker path: /send-message returns 404 -> falls back to POST /api/messages
+        let sent_fallback: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let sent_fb_bg = sent_fallback.clone();
+        let (mock_url, stop_mock, handle_mock) = spawn_mock_broker(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", "/api/messages") => {
+                    let body = req.json_body().unwrap_or_else(|_| json!({}));
+                    sent_fb_bg.lock().unwrap().push(body);
+                    (200, json!({"id": 808, "ok": true}))
+                }
+                _ => (404, json!({"error": "not found"})),
+            }
+        });
+
+        let mock_client = BrokerClient::new(&mock_url, "mock-tok", 5);
+        let fb_resp = mock_client
+            .notify_human("긴급 리스크 감지", &["위험 감수 승인", "작업 보류"])
+            .expect("notify_human fallback via /api/messages");
+        assert_eq!(fb_resp["id"], 808);
+        {
+            let payloads = sent_fallback.lock().unwrap();
+            assert_eq!(payloads.len(), 1);
+            assert_eq!(payloads[0]["to_id"], "human");
+            assert_eq!(payloads[0]["proactive"], true);
+            let txt = payloads[0]["text"].as_str().unwrap();
+            assert!(txt.contains("긴급 리스크 감지"));
+            assert!(txt.contains("[선택지]\n- 위험 감수 승인\n- 작업 보류"));
+        }
+
+        stop_mock.store(true, Ordering::Relaxed);
+        let _ = handle_mock.join();
+    }
+
+    #[test]
+    fn pass3_sync_prefers_display_name_and_marks_muted_peers_inactive() {
+        let (base_url, stop, handle) = spawn_raw_mock_broker(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/api/peers") => HttpResponse::json(404, json!({"error": "use list-peers"})),
+                ("POST", "/list-peers") => HttpResponse::json(
+                    200,
+                    json!({
+                        "peers": [
+                            {
+                                "id": "peer-kr-1",
+                                "alias": "OpenBot-Mac-Rep",
+                                "display_name": "맥대표",
+                                "agent_name": "mac-agent",
+                                "role": "lead",
+                                "status": "online",
+                                "muted": false
+                            },
+                            {
+                                "id": "peer-kr-2",
+                                "alias": "OpenBot-A1-Rep",
+                                "agent_name": "비서실장",
+                                "role": "coder",
+                                "status": "online",
+                                "muted": true
+                            },
+                            {
+                                "id": "peer-kr-3",
+                                "alias": "OpenBot-Win",
+                                "status": "online"
+                            },
+                            {
+                                "id": "peer-kr-4",
+                                "agent_id": "agent-fallback-4",
+                                "status": "offline",
+                                "muted": false
+                            }
+                        ]
+                    }),
+                ),
+                _ => HttpResponse::json(404, json!({"error": "not found"})),
+            }
+        });
+
+        let client = BrokerClient::new(&base_url, "Bearer live-tok", 5);
+        let conn = seed_db();
+        let summary = client.sync_peers_to_db(&conn, 66_000).expect("sync pass3");
+        assert_eq!(summary["hosts_synced"], 4);
+        assert_eq!(summary["members_synced"], 4);
+
+        // 1. display_name wins over agent_name/alias/agent_id; unmuted + online => active = 1
+        let (name1, active1): (String, i64) = conn
+            .query_row(
+                "SELECT display_name, active FROM members WHERE peer_id = 'peer-kr-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(name1, "맥대표");
+        assert_eq!(active1, 1);
+
+        // 2. agent_name wins when display_name absent; muted: true => active = 0 while device still synced
+        let (host2, name2, active2): (String, String, i64) = conn
+            .query_row(
+                "SELECT host_id, display_name, active FROM members WHERE peer_id = 'peer-kr-2'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(host2, "openbot-a1");
+        assert_eq!(name2, "비서실장");
+        assert_eq!(active2, 0);
+
+        let dev2_status: String = conn
+            .query_row(
+                "SELECT status FROM devices WHERE host_id = 'openbot-a1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dev2_status, "active");
+
+        // 3. alias wins when display_name & agent_name absent
+        let (name3, active3): (String, i64) = conn
+            .query_row(
+                "SELECT display_name, active FROM members WHERE peer_id = 'peer-kr-3'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(name3, "OpenBot-Win");
+        assert_eq!(active3, 1);
+
+        // 4. agent_id fallback when display_name/agent_name/alias all absent; offline => active = 0
+        let (name4, active4): (String, i64) = conn
+            .query_row(
+                "SELECT display_name, active FROM members WHERE peer_id = 'peer-kr-4'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(name4, "agent-fallback-4");
+        assert_eq!(active4, 0);
 
         stop.store(true, Ordering::Relaxed);
         let _ = handle.join();

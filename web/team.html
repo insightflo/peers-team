@@ -1378,6 +1378,8 @@ tr:hover td{background:var(--surface-2)}
     topoPaused: false,
     topoPairLinks: true,
     topoBubbles: true,
+    topoHideOffline: false,
+    pendingSseRefresh: false,
     bridgeMessages: [], // 로컬 직접 발송 & 실시간 수집 메시지
     bridgeUndeliveredOnly: false,
     deviceTableOpen: false,
@@ -1446,6 +1448,35 @@ tr:hover td{background:var(--surface-2)}
     });
     const s = sp.toString();
     return s ? `?${s}` : '';
+  }
+
+  function fmtCompactTokens(n) {
+    const v = Number(n || 0);
+    if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+    if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+    return String(Math.round(v));
+  }
+
+  function fmtUsd(v) {
+    const n = Number(v || 0);
+    if (n === 0) return '$0';
+    if (n < 0.01) return `$${n.toFixed(4)}`;
+    return `$${n.toFixed(2)}`;
+  }
+
+  function userHoldsUi() {
+    const ae = document.activeElement;
+    if (ae && ae !== document.body && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) {
+      return true;
+    }
+    const sel = window.getSelection && window.getSelection();
+    return Boolean(sel && sel.rangeCount && !sel.isCollapsed && String(sel).trim().length > 0);
+  }
+
+  function flushPendingSseRefresh() {
+    if (!state.pendingSseRefresh || userHoldsUi()) return;
+    state.pendingSseRefresh = false;
+    refreshAll();
   }
 
   function parseList(val) {
@@ -2092,6 +2123,8 @@ tr:hover td{background:var(--surface-2)}
               <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
                 <span class="badge indigo" title="${esc(dDayTitle)}">◆ ${esc(dDayTxt)}</span>
                 <span class="badge ${runCnt > 0 ? 'ok' : ''}"><span class="dot ${runCnt > 0 ? 'ok pulse' : ''}" style="width:6px;height:6px"></span> 에이전트 ${runCnt}명 가동</span>
+                ${(s.repo_todos && s.repo_todos.total > 0) ? `<span class="badge cyan" title="저장소 체크박스 자동 스캔 (${esc((s.repo_todos.sources || []).map(x => `${x.path} ${x.done}/${x.total}`).join(', '))})">☑ TODO ${s.repo_todos.done}/${s.repo_todos.total} (${s.repo_todos.pct}%)</span>` : ''}
+                ${(s.telemetry && ((s.telemetry.total_cost_usd || 0) > 0 || (s.telemetry.total_input_tokens || 0) > 0 || (s.telemetry.total_output_tokens || 0) > 0)) ? `<span class="badge" title="dgate 워커 토큰·비용 집계">⚡ ${esc(fmtUsd(s.telemetry.total_cost_usd))} · ${esc(fmtCompactTokens((s.telemetry.total_input_tokens || 0) + (s.telemetry.total_output_tokens || 0)))} tok</span>` : ''}
                 ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ''}
                 ${(s.drift_count || 0) > 0 ? `<span class="badge warn">드리프트 ${s.drift_count}</span>` : ''}
                 <span class="badge ${p.ci_ready ? 'ok' : 'warn'}">${p.ci_ready ? '✓ CI' : '○ CI'}</span>
@@ -4569,13 +4602,14 @@ tr:hover td{background:var(--surface-2)}
   }
 
   function renderDevicesView(el) {
-    const devs = state.devices.filter(d => matchSearch(d.host_id, d.display_name, d.tailscale_ip));
+    const allDevs = state.devices.filter(d => matchSearch(d.host_id, d.display_name, d.tailscale_ip));
+    const onlineDevs = allDevs.filter(d => d.status === 'active').length;
+    const devs = state.topoHideOffline ? allDevs.filter(d => d.status === 'active') : allDevs;
     const msgs = buildBridgeMessages();
     const totalMsgs = msgs.length;
     const deliveredCnt = msgs.filter(m => m.delivered).length;
     const queuedCnt = totalMsgs - deliveredCnt;
     const deliveryPct = totalMsgs ? Math.round((deliveredCnt / totalMsgs) * 100) : 100;
-    const onlineDevs = devs.filter(d => d.status === 'active').length;
 
     const svgW = 960;
     const hubX = svgW / 2, hubTop = 18, hubW = 166, hubH = 54, hubBottom = hubTop + hubH;
@@ -4829,10 +4863,11 @@ tr:hover td{background:var(--surface-2)}
             </div>
           </div>
           <span class="pb-stat-pill ${queuedCnt > 0 ? 'warn' : 'ok'}">대기열 ${queuedCnt}건</span>
-          <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${devs.length}</span>
+          <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
           <span class="pb-stat-pill">시그널 ${totalMsgs}건</span>
 
           <div class="pb-toggles">
+            <button class="btn xs ${state.topoHideOffline ? 'primary' : ''}" id="btnTopoHideOffline">오프라인 ${state.topoHideOffline ? '숨김' : '표시'}</button>
             <button class="btn xs ${state.topoPairLinks ? 'primary' : ''}" id="btnTopoPairLinks">피어 링크 ${state.topoPairLinks ? 'ON' : 'OFF'}</button>
             <button class="btn xs ${state.topoBubbles ? 'primary' : ''}" id="btnTopoBubbles">메시지 버블 ${state.topoBubbles ? 'ON' : 'OFF'}</button>
             <button class="btn xs" id="btnTopoPause">${state.topoPaused ? '▶ 재개' : '⏸ 정지'}</button>
@@ -4893,6 +4928,7 @@ tr:hover td{background:var(--surface-2)}
 
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
     el.querySelector('#btnBrokerSync').addEventListener('click', syncBroker);
+    el.querySelector('#btnTopoHideOffline').addEventListener('click', () => { state.topoHideOffline = !state.topoHideOffline; renderDevicesView(el); });
     el.querySelector('#btnTopoPairLinks').addEventListener('click', () => { state.topoPairLinks = !state.topoPairLinks; renderDevicesView(el); });
     el.querySelector('#btnTopoBubbles').addEventListener('click', () => { state.topoBubbles = !state.topoBubbles; renderDevicesView(el); });
     el.querySelector('#btnTopoPause').addEventListener('click', () => { state.topoPaused = !state.topoPaused; renderDevicesView(el); });
@@ -5416,6 +5452,7 @@ tr:hover td{background:var(--surface-2)}
         </div>
         <div class="f-group"><label>배포 환경</label><input id="mpEnv" value="${esc(proj?.deploy_env || '')}" placeholder="production"></div>
         <div class="f-group"><label>배포 URL</label><input id="mpUrl" value="${esc(proj?.deploy_url || '')}" placeholder="https://..."></div>
+        <div class="f-group full"><label>로컬 저장소 경로 (TODO·.sdd·.todo-flow 자동 스캔, 선택)</label><input id="mpLocalPath" value="${esc(proj?.local_path || '')}" placeholder="/path/to/local/repo"></div>
         <div class="f-group"><label>드리프트 경고 임계(N)</label><input id="mpDrift" type="number" value="${proj?.drift_warn_n ?? 20}"></div>
         <div class="f-group"><label>머지 전략</label>
           <select id="mpMerge">${['squash', 'merge', 'rebase'].map(s => `<option value="${s}" ${proj?.merge_strategy === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
@@ -5432,6 +5469,7 @@ tr:hover td{background:var(--surface-2)}
         status: document.getElementById('mpStatus').value,
         deploy_env: document.getElementById('mpEnv').value.trim(),
         deploy_url: document.getElementById('mpUrl').value.trim(),
+        local_path: document.getElementById('mpLocalPath').value.trim(),
         drift_warn_n: Number(document.getElementById('mpDrift').value || 20),
         merge_strategy: document.getElementById('mpMerge').value,
         description: document.getElementById('mpDesc').value.trim(),
@@ -5936,10 +5974,17 @@ tr:hover td{background:var(--surface-2)}
           state.feedEvents.unshift({ at: Date.now(), kind: msg.event || 'stream', msg: JSON.stringify(msg.data || msg) });
           if (state.feedEvents.length > 30) state.feedEvents.pop();
         } catch { /* ignore */ }
+        if (userHoldsUi()) {
+          state.pendingSseRefresh = true;
+          return;
+        }
         await refreshAll();
       };
     } catch { /* ignore */ }
   }
+
+  document.addEventListener('focusout', () => setTimeout(flushPendingSseRefresh, 60));
+  document.addEventListener('selectionchange', () => setTimeout(flushPendingSseRefresh, 60));
 
   function init() {
     // 레일 & 폴더 탭

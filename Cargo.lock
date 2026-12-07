@@ -668,6 +668,7 @@ version = "0.2.0"
 dependencies = [
  "hex",
  "rand",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

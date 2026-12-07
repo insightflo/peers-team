@@ -90,7 +90,8 @@ CREATE TABLE IF NOT EXISTS projects (
   drift_warn_n   INTEGER NOT NULL DEFAULT 20,
   merge_strategy TEXT NOT NULL DEFAULT 'squash',
   created_at     INTEGER NOT NULL,
-  updated_at     INTEGER
+  updated_at     INTEGER,
+  local_path     TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS milestones (
@@ -204,7 +205,13 @@ CREATE TABLE IF NOT EXISTS evidence (
   valid             INTEGER NOT NULL,
   reject_reason     TEXT,
   reported_at       INTEGER NOT NULL,
-  received_at       INTEGER NOT NULL
+  received_at       INTEGER NOT NULL,
+  input_tokens      INTEGER NOT NULL DEFAULT 0,
+  output_tokens     INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_usd          REAL NOT NULL DEFAULT 0.0,
+  cost_status       TEXT NOT NULL DEFAULT 'unknown'
 );
 
 CREATE TABLE IF NOT EXISTS task_audit (
@@ -360,85 +367,151 @@ fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>, DbEr
     Ok(cols)
 }
 
+fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    existing_cols: &HashSet<String>,
+    col_name: &str,
+    col_def: &str,
+) -> Result<(), DbError> {
+    if !existing_cols.contains(col_name) {
+        conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 /// Create all 10 tables and indexes if they do not exist, and run safe ALTER TABLE migrations.
 pub fn init_db(conn: &Connection) -> Result<(), DbError> {
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
     conn.execute_batch(SCHEMA_SQL)?;
 
     let proj_cols = table_columns(conn, "projects")?;
-    if !proj_cols.contains("name") {
-        conn.execute("ALTER TABLE projects ADD COLUMN name TEXT NOT NULL DEFAULT ''", [])?;
-    }
-    if !proj_cols.contains("description") {
-        conn.execute(
-            "ALTER TABLE projects ADD COLUMN description TEXT NOT NULL DEFAULT ''",
-            [],
-        )?;
-    }
-    if !proj_cols.contains("status") {
-        conn.execute(
-            "ALTER TABLE projects ADD COLUMN status TEXT NOT NULL DEFAULT 'active'",
-            [],
-        )?;
-    }
-    if !proj_cols.contains("deploy_env") {
-        conn.execute(
-            "ALTER TABLE projects ADD COLUMN deploy_env TEXT NOT NULL DEFAULT ''",
-            [],
-        )?;
-    }
-    if !proj_cols.contains("deploy_url") {
-        conn.execute(
-            "ALTER TABLE projects ADD COLUMN deploy_url TEXT NOT NULL DEFAULT ''",
-            [],
-        )?;
-    }
-    if !proj_cols.contains("ruleset_ready") {
-        conn.execute(
-            "ALTER TABLE projects ADD COLUMN ruleset_ready INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    if !proj_cols.contains("merge_strategy") {
-        conn.execute(
-            "ALTER TABLE projects ADD COLUMN merge_strategy TEXT NOT NULL DEFAULT 'squash'",
-            [],
-        )?;
-    }
-    if !proj_cols.contains("updated_at") {
-        conn.execute("ALTER TABLE projects ADD COLUMN updated_at INTEGER", [])?;
-    }
+    ensure_column(conn, "projects", &proj_cols, "name", "TEXT NOT NULL DEFAULT ''")?;
+    ensure_column(
+        conn,
+        "projects",
+        &proj_cols,
+        "description",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(
+        conn,
+        "projects",
+        &proj_cols,
+        "status",
+        "TEXT NOT NULL DEFAULT 'active'",
+    )?;
+    ensure_column(
+        conn,
+        "projects",
+        &proj_cols,
+        "deploy_env",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(
+        conn,
+        "projects",
+        &proj_cols,
+        "deploy_url",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(
+        conn,
+        "projects",
+        &proj_cols,
+        "ruleset_ready",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        conn,
+        "projects",
+        &proj_cols,
+        "merge_strategy",
+        "TEXT NOT NULL DEFAULT 'squash'",
+    )?;
+    ensure_column(conn, "projects", &proj_cols, "updated_at", "INTEGER")?;
+    ensure_column(
+        conn,
+        "projects",
+        &proj_cols,
+        "local_path",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
 
     let ms_cols = table_columns(conn, "milestones")?;
-    if !ms_cols.contains("start_at") {
-        conn.execute("ALTER TABLE milestones ADD COLUMN start_at INTEGER", [])?;
-    }
-    if !ms_cols.contains("sort_order") {
-        conn.execute(
-            "ALTER TABLE milestones ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    if !ms_cols.contains("last_broadcast_at") {
-        conn.execute("ALTER TABLE milestones ADD COLUMN last_broadcast_at INTEGER", [])?;
-    }
-    if !ms_cols.contains("notified_count") {
-        conn.execute(
-            "ALTER TABLE milestones ADD COLUMN notified_count INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
+    ensure_column(conn, "milestones", &ms_cols, "start_at", "INTEGER")?;
+    ensure_column(
+        conn,
+        "milestones",
+        &ms_cols,
+        "sort_order",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(conn, "milestones", &ms_cols, "last_broadcast_at", "INTEGER")?;
+    ensure_column(
+        conn,
+        "milestones",
+        &ms_cols,
+        "notified_count",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
 
     let task_cols = table_columns(conn, "tasks")?;
-    if !task_cols.contains("start_at") {
-        conn.execute("ALTER TABLE tasks ADD COLUMN start_at INTEGER", [])?;
-    }
-    if !task_cols.contains("sort_order") {
-        conn.execute(
-            "ALTER TABLE tasks ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
+    ensure_column(conn, "tasks", &task_cols, "start_at", "INTEGER")?;
+    ensure_column(
+        conn,
+        "tasks",
+        &task_cols,
+        "sort_order",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+
+    let ev_cols = table_columns(conn, "evidence")?;
+    ensure_column(
+        conn,
+        "evidence",
+        &ev_cols,
+        "input_tokens",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        conn,
+        "evidence",
+        &ev_cols,
+        "output_tokens",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        conn,
+        "evidence",
+        &ev_cols,
+        "cache_read_tokens",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        conn,
+        "evidence",
+        &ev_cols,
+        "cache_write_tokens",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        conn,
+        "evidence",
+        &ev_cols,
+        "cost_usd",
+        "REAL NOT NULL DEFAULT 0.0",
+    )?;
+    ensure_column(
+        conn,
+        "evidence",
+        &ev_cols,
+        "cost_status",
+        "TEXT NOT NULL DEFAULT 'unknown'",
+    )?;
 
     conn.execute_batch("PRAGMA foreign_keys=ON;")?;
     Ok(())
@@ -862,10 +935,81 @@ fn severity_rank(sev: &str) -> i32 {
 }
 
 // ---------------------------------------------------------------------------
-// Projects
+// Telemetry & Projects
 // ---------------------------------------------------------------------------
 
-fn project_summary(conn: &Connection, project_id: &str) -> Result<Value, DbError> {
+pub fn get_telemetry_summary(
+    conn: &Connection,
+    project_id: Option<&str>,
+) -> Result<Value, DbError> {
+    let row: (i64, i64, i64, f64, i64, i64) =
+        if let Some(pid) = project_id.filter(|s| !s.is_empty()) {
+            conn.query_row(
+                "SELECT
+                    COALESCE(SUM(e.input_tokens), 0),
+                    COALESCE(SUM(e.output_tokens), 0),
+                    COALESCE(SUM(e.cache_read_tokens + e.cache_write_tokens), 0),
+                    COALESCE(SUM(e.cost_usd), 0.0),
+                    COUNT(*),
+                    COALESCE(SUM(CASE
+                        WHEN LOWER(TRIM(COALESCE(e.cost_status, 'unknown'))) NOT IN ('', 'unknown')
+                        THEN 1 ELSE 0 END), 0)
+                 FROM evidence e
+                 INNER JOIN tasks t ON t.task_id = e.task_id
+                 WHERE t.project_id = ?1",
+                [pid],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )?
+        } else {
+            conn.query_row(
+                "SELECT
+                    COALESCE(SUM(e.input_tokens), 0),
+                    COALESCE(SUM(e.output_tokens), 0),
+                    COALESCE(SUM(e.cache_read_tokens + e.cache_write_tokens), 0),
+                    COALESCE(SUM(e.cost_usd), 0.0),
+                    COUNT(*),
+                    COALESCE(SUM(CASE
+                        WHEN LOWER(TRIM(COALESCE(e.cost_status, 'unknown'))) NOT IN ('', 'unknown')
+                        THEN 1 ELSE 0 END), 0)
+                 FROM evidence e",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )?
+        };
+
+    Ok(json!({
+        "total_input_tokens": row.0,
+        "total_output_tokens": row.1,
+        "total_cache_tokens": row.2,
+        "total_cost_usd": row.3,
+        "evidence_count": row.4,
+        "cost_known_count": row.5,
+    }))
+}
+
+fn project_summary(
+    conn: &Connection,
+    project_id: &str,
+    local_path: &str,
+) -> Result<Value, DbError> {
     let milestone_count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM milestones WHERE project_id = ?",
         [project_id],
@@ -928,19 +1072,31 @@ fn project_summary(conn: &Connection, project_id: &str) -> Result<Value, DbError
 
     let inbox_count = list_inbox(conn, Some(project_id))?.len();
     let pct = round_pct(task_done, task_total);
+    let telemetry = get_telemetry_summary(conn, Some(project_id))?;
 
-    Ok(json!({
-        "milestone_count": milestone_count,
-        "area_count": area_count,
-        "task_total": task_total,
-        "task_done": task_done,
-        "task_running": task_running,
-        "task_blocked": task_blocked,
-        "open_pr_count": open_prs.len(),
-        "inbox_count": inbox_count,
-        "drift_count": drift_count,
-        "pct": pct,
-    }))
+    let mut summary = Map::new();
+    summary.insert("milestone_count".into(), json!(milestone_count));
+    summary.insert("area_count".into(), json!(area_count));
+    summary.insert("task_total".into(), json!(task_total));
+    summary.insert("task_done".into(), json!(task_done));
+    summary.insert("task_running".into(), json!(task_running));
+    summary.insert("task_blocked".into(), json!(task_blocked));
+    summary.insert("open_pr_count".into(), json!(open_prs.len()));
+    summary.insert("inbox_count".into(), json!(inbox_count));
+    summary.insert("drift_count".into(), json!(drift_count));
+    summary.insert("pct".into(), json!(pct));
+    summary.insert("telemetry".into(), telemetry);
+
+    let trimmed_path = local_path.trim();
+    if !trimmed_path.is_empty() {
+        if let Some(repo_todos) = crate::todo_scan::scan_repo_todos(Path::new(trimmed_path)) {
+            if let Ok(val) = serde_json::to_value(repo_todos) {
+                summary.insert("repo_todos".into(), val);
+            }
+        }
+    }
+
+    Ok(Value::Object(summary))
 }
 
 fn enrich_project_row(conn: &Connection, mut row: Map<String, Value>) -> Result<Value, DbError> {
@@ -968,6 +1124,7 @@ fn enrich_project_row(conn: &Connection, mut row: Map<String, Value>) -> Result<
         Some(s) if !s.is_empty() => s.to_string(),
         _ => "squash".to_string(),
     };
+    let local_path = map_str(&row, "local_path").unwrap_or("").to_string();
 
     row.insert("name".into(), Value::from(name));
     row.insert("description".into(), Value::from(description));
@@ -978,7 +1135,8 @@ fn enrich_project_row(conn: &Connection, mut row: Map<String, Value>) -> Result<
     row.insert("ruleset_ready".into(), Value::from(ruleset_ready));
     row.insert("drift_warn_n".into(), Value::from(drift_warn_n));
     row.insert("merge_strategy".into(), Value::from(merge_strategy));
-    row.insert("summary".into(), project_summary(conn, &pid)?);
+    row.insert("local_path".into(), Value::from(local_path.clone()));
+    row.insert("summary".into(), project_summary(conn, &pid, &local_path)?);
     Ok(Value::Object(row))
 }
 
@@ -1099,14 +1257,16 @@ pub fn create_project(conn: &Connection, data: &Value) -> Result<Value, DbError>
         )));
     }
 
+    let local_path = data_str_trimmed(obj, "local_path");
+
     let ts = now_ms();
     with_transaction(conn, |c| {
         c.execute(
             "INSERT INTO projects (
                 project_id, name, description, repo, default_branch, status,
                 deploy_env, deploy_url, ci_ready, ruleset_ready, drift_warn_n,
-                merge_strategy, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                merge_strategy, local_path, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             rusqlite::params![
                 project_id,
                 name,
@@ -1120,6 +1280,7 @@ pub fn create_project(conn: &Connection, data: &Value) -> Result<Value, DbError>
                 ruleset_ready,
                 drift_warn_n,
                 merge_strategy,
+                local_path,
                 ts,
                 ts,
             ],
@@ -1245,6 +1406,10 @@ pub fn update_project(
         }
         cols.push("merge_strategy");
         vals.push(SqlValue::Text(ms));
+    }
+    if obj.contains_key("local_path") {
+        cols.push("local_path");
+        vals.push(SqlValue::Text(data_str_trimmed(obj, "local_path")));
     }
 
     let ts = now_ms();
@@ -4263,12 +4428,15 @@ pub fn get_overview(
         })
         .collect();
 
+    let telemetry = get_telemetry_summary(conn, project_id)?;
+
     Ok(json!({
         "filters": {
             "project_id": project_id,
             "milestone_id": milestone_id,
         },
         "kpi": kpi,
+        "telemetry": telemetry,
         "inbox_counts": inbox_counts,
         "task_counts_by_status": status_counts,
         "projects": projects,
@@ -4670,5 +4838,210 @@ mod onboarding_tests {
             .query_row("SELECT COUNT(*) FROM evidence WHERE evidence_id = 'ev1'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(ev_count, 1);
+    }
+
+    #[test]
+    fn test_legacy_db_upgrade_adds_local_path_and_telemetry_columns_idempotently() {
+        let conn = connect(Path::new(":memory:")).expect("connect");
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                project_id TEXT PRIMARY KEY,
+                repo TEXT NOT NULL UNIQUE,
+                default_branch TEXT NOT NULL DEFAULT 'main',
+                ci_ready INTEGER NOT NULL DEFAULT 0,
+                drift_warn_n INTEGER NOT NULL DEFAULT 20,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE evidence (
+                evidence_id TEXT PRIMARY KEY,
+                idempotency_key TEXT NOT NULL UNIQUE,
+                task_id TEXT NOT NULL,
+                fork_id TEXT NOT NULL,
+                fork_status TEXT NOT NULL,
+                target_head TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                producer_model TEXT,
+                merge_danger_door TEXT,
+                merge_danger_rad TEXT,
+                reporter_host_id TEXT NOT NULL,
+                reporter_peer_id TEXT NOT NULL,
+                verdict_sha256 TEXT NOT NULL,
+                payload_path TEXT NOT NULL,
+                valid INTEGER NOT NULL,
+                reject_reason TEXT,
+                reported_at INTEGER NOT NULL,
+                received_at INTEGER NOT NULL
+            );",
+        )
+        .unwrap();
+
+        // Run init_db twice to verify idempotency
+        init_db(&conn).expect("first init_db");
+        init_db(&conn).expect("second init_db");
+
+        let proj_cols = table_columns(&conn, "projects").unwrap();
+        assert!(proj_cols.contains("local_path"));
+
+        let ev_cols = table_columns(&conn, "evidence").unwrap();
+        for col in [
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+            "cost_usd",
+            "cost_status",
+        ] {
+            assert!(ev_cols.contains(col), "missing evidence.{col}");
+        }
+    }
+
+    #[test]
+    fn test_projects_local_path_repo_todos_and_telemetry_overview() {
+        let conn = setup_db();
+
+        // Create a temporary repo with TODO.md and .sdd/specs/core/tasks.md
+        let tmp_repo = std::env::temp_dir().join(format!(
+            "teamd_proj_todos_{}_{}",
+            std::process::id(),
+            new_id("")
+        ));
+        fs::create_dir_all(tmp_repo.join(".sdd").join("specs").join("core")).unwrap();
+        fs::write(
+            tmp_repo.join("TODO.md"),
+            "- [x] Wire telemetry\n- [ ] Ship UI panel\n```md\n- [ ] Ignored fenced\n```\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp_repo.join(".sdd").join("specs").join("core").join("tasks.md"),
+            "* [X] Add migration\n* [ ] Write release notes\n",
+        )
+        .unwrap();
+
+        let repo_str = tmp_repo.to_string_lossy().to_string();
+
+        // Create project with local_path
+        let p1 = create_project(
+            &conn,
+            &json!({
+                "project_id": "proj-alpha",
+                "repo": "acme/alpha",
+                "name": "Alpha",
+                "local_path": repo_str,
+            }),
+        )
+        .expect("create proj-alpha");
+        assert_eq!(p1["local_path"], repo_str);
+        assert_eq!(p1["summary"]["repo_todos"]["done"], 2);
+        assert_eq!(p1["summary"]["repo_todos"]["total"], 4);
+        assert_eq!(p1["summary"]["repo_todos"]["pct"], 50);
+        assert_eq!(
+            p1["summary"]["repo_todos"]["open_items"],
+            json!(["Ship UI panel", "Write release notes"])
+        );
+        assert_eq!(p1["summary"]["telemetry"]["evidence_count"], 0);
+
+        // Create second project without local_path (defaults to "")
+        let p2 = create_project(
+            &conn,
+            &json!({
+                "project_id": "proj-beta",
+                "repo": "acme/beta",
+            }),
+        )
+        .expect("create proj-beta");
+        assert_eq!(p2["local_path"], "");
+        assert!(p2["summary"].get("repo_todos").is_none());
+
+        // Seed devices, areas, tasks, and evidence with telemetry for both projects
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO devices (host_id, display_name, token_hash, status, created_at)
+             VALUES ('h1', 'Host 1', 'hash', 'active', ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, base_commit, approved_by, approved_at, created_at)
+             VALUES ('a-alpha', 'proj-alpha', 'core', '[\"src/**\"]', 'area/core', 'abc', 'human', ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, base_commit, approved_by, approved_at, created_at)
+             VALUES ('a-beta', 'proj-beta', 'core', '[\"src/**\"]', 'area/core', 'def', 'human', ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, created_by, created_at, updated_at)
+             VALUES ('T-A1', 'proj-alpha', 'a-alpha', 'Alpha Task', 'human', ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, created_by, created_at, updated_at)
+             VALUES ('T-B1', 'proj-beta', 'a-beta', 'Beta Task', 'human', ?1, ?1)",
+            rusqlite::params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO evidence (
+                evidence_id, idempotency_key, task_id, fork_id, fork_status, target_head,
+                decision, reporter_host_id, reporter_peer_id, verdict_sha256, payload_path,
+                valid, reported_at, received_at,
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, cost_status
+            ) VALUES
+                ('EV-1', 'k1', 'T-A1', 'fk1', 'ok', '1111111', 'pass', 'h1', 'p1', 's1', '/tmp/1.json', 1, ?1, ?1, 1000, 400, 200, 50, 0.03, 'reported'),
+                ('EV-2', 'k2', 'T-A1', 'fk2', 'ok', '2222222', 'rework', 'h1', 'p1', 's2', '/tmp/2.json', 1, ?1, ?1, 500, 100, 0, 0, 0.0, 'unknown'),
+                ('EV-3', 'k3', 'T-B1', 'fk3', 'ok', '3333333', 'pass', 'h1', 'p1', 's3', '/tmp/3.json', 1, ?1, ?1, 2000, 800, 300, 100, 0.07, 'estimated')",
+            rusqlite::params![now],
+        )
+        .unwrap();
+
+        // Project-scoped telemetry summary
+        let alpha_telem = get_telemetry_summary(&conn, Some("proj-alpha")).unwrap();
+        assert_eq!(alpha_telem["total_input_tokens"], 1500);
+        assert_eq!(alpha_telem["total_output_tokens"], 500);
+        assert_eq!(alpha_telem["total_cache_tokens"], 250);
+        assert!((alpha_telem["total_cost_usd"].as_f64().unwrap() - 0.03).abs() < 1e-9);
+        assert_eq!(alpha_telem["evidence_count"], 2);
+        assert_eq!(alpha_telem["cost_known_count"], 1);
+
+        // Global telemetry summary & overview
+        let ov_all = get_overview(&conn, None, None).unwrap();
+        assert_eq!(ov_all["telemetry"]["total_input_tokens"], 3500);
+        assert_eq!(ov_all["telemetry"]["total_output_tokens"], 1300);
+        assert_eq!(ov_all["telemetry"]["total_cache_tokens"], 650);
+        assert!((ov_all["telemetry"]["total_cost_usd"].as_f64().unwrap() - 0.10).abs() < 1e-9);
+        assert_eq!(ov_all["telemetry"]["evidence_count"], 3);
+        assert_eq!(ov_all["telemetry"]["cost_known_count"], 2);
+
+        // Overview filtered by project_id + projects list carries per-project telemetry & repo_todos
+        let ov_alpha = get_overview(&conn, Some("proj-alpha"), None).unwrap();
+        assert_eq!(ov_alpha["telemetry"]["evidence_count"], 2);
+        assert_eq!(ov_alpha["telemetry"]["total_input_tokens"], 1500);
+
+        let projects = ov_alpha["projects"].as_array().unwrap();
+        let alpha_proj = projects
+            .iter()
+            .find(|p| p["project_id"] == "proj-alpha")
+            .unwrap();
+        assert_eq!(alpha_proj["local_path"], repo_str);
+        assert_eq!(alpha_proj["summary"]["repo_todos"]["done"], 2);
+        assert_eq!(alpha_proj["summary"]["repo_todos"]["total"], 4);
+        assert_eq!(alpha_proj["summary"]["telemetry"]["total_input_tokens"], 1500);
+        assert_eq!(alpha_proj["summary"]["telemetry"]["cost_known_count"], 1);
+
+        // update_project can clear or change local_path
+        let updated = update_project(
+            &conn,
+            "proj-alpha",
+            &json!({ "local_path": "/nonexistent/path/for/test" }),
+        )
+        .unwrap();
+        assert_eq!(updated["local_path"], "/nonexistent/path/for/test");
+        assert!(updated["summary"].get("repo_todos").is_none());
+
+        let _ = fs::remove_dir_all(&tmp_repo);
     }
 }
