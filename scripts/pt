@@ -1,0 +1,684 @@
+#!/usr/bin/env python3
+"""pt — Zero-dependency CLI bridge between AI coding agents and peers-team (teamd).
+
+Environment variables:
+  TEAMD_URL        Base URL of teamd (default: http://127.0.0.1:8787)
+  TEAMD_PROJECT    Default project_id (optional; auto-inferred from git repo or first active project)
+  TEAMD_ACTOR      Default actor name (default: agent)
+  TEAMD_USER       Optional console login username when auth mode is password/both
+  TEAMD_PASSWORD   Optional console login password when auth mode is password/both
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.cookiejar
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from typing import Any
+
+DEFAULT_URL = os.environ.get("TEAMD_URL", "http://127.0.0.1:8787").rstrip("/")
+DEFAULT_ACTOR = os.environ.get("TEAMD_ACTOR", "agent")
+DAY_MS = 86_400_000
+
+
+class TeamdClient:
+    def __init__(self, base_url: str) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
+        self._logged_in = False
+
+    def _maybe_login(self) -> None:
+        if self._logged_in:
+            return
+        user = os.environ.get("TEAMD_USER", "")
+        pw = os.environ.get("TEAMD_PASSWORD", "")
+        if not (user and pw):
+            return
+        self._logged_in = True
+        try:
+            self.request("POST", "/api/auth/login", {"username": user, "password": pw}, retry_auth=False)
+        except RuntimeError:
+            pass
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        retry_auth: bool = True,
+    ) -> Any:
+        url = f"{self.base_url}{path}"
+        data = None
+        headers = {"Accept": "application/json"}
+        if payload is not None:
+            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with self.opener.open(req, timeout=15) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            if exc.code == 401 and retry_auth:
+                self._maybe_login()
+                if self._logged_in:
+                    return self.request(method, path, payload, retry_auth=False)
+            try:
+                err_obj = json.loads(body)
+                msg = err_obj.get("error") or body
+            except json.JSONDecodeError:
+                msg = body
+            raise RuntimeError(f"HTTP {exc.code} {method} {path}: {msg}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Cannot reach teamd at {self.base_url}: {exc.reason}") from exc
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def parse_date_ms(value: str | None) -> int | None:
+    if not value:
+        return None
+    s = value.strip()
+    if s.isdigit():
+        return int(s)
+    dt = datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    return int(dt.timestamp() * 1000)
+
+
+def infer_project_id(client: TeamdClient, explicit: str | None) -> str:
+    if explicit:
+        return explicit
+    env_proj = os.environ.get("TEAMD_PROJECT", "").strip()
+    if env_proj:
+        return env_proj
+
+    projects = client.request("GET", "/api/projects").get("projects", [])
+    if not projects:
+        raise RuntimeError("No projects registered in teamd.")
+
+    # Try matching current git repo origin name
+    try:
+        origin = subprocess.check_output(
+            ["git", "remote", "get-url", "origin"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        repo_tail = origin.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git").lower()
+        for p in projects:
+            pid = (p.get("project_id") or "").lower()
+            pname = (p.get("name") or "").lower()
+            prepo = (p.get("repo") or "").lower()
+            if repo_tail in (pid, pname) or prepo.endswith(f"/{repo_tail}"):
+                return p["project_id"]
+    except Exception:
+        pass
+
+    for p in projects:
+        if p.get("status") == "active":
+            return p["project_id"]
+    return projects[0]["project_id"]
+
+
+def fmt_date(ms: int | None) -> str:
+    if not ms:
+        return "-"
+    return datetime.fromtimestamp(ms / 1000).strftime("%m/%d")
+
+
+def print_json(obj: Any) -> None:
+    print(json.dumps(obj, ensure_ascii=False, indent=2))
+
+
+def cmd_status(client: TeamdClient, args: argparse.Namespace) -> None:
+    projects = client.request("GET", "/api/projects").get("projects", [])
+    devices = client.request("GET", "/api/devices").get("devices", [])
+    inbox = client.request("GET", "/api/inbox")
+    pid = infer_project_id(client, args.project) if projects else None
+    milestones = client.request("GET", f"/api/milestones?project_id={urllib.parse.quote(pid)}").get("milestones", []) if pid else []
+    tasks = client.request("GET", f"/api/tasks?project_id={urllib.parse.quote(pid)}").get("tasks", []) if pid else []
+    threads = client.request("GET", f"/api/threads?project_id={urllib.parse.quote(pid)}").get("threads", []) if pid else []
+
+    if args.json:
+        print_json({
+            "teamd_url": client.base_url,
+            "project_id": pid,
+            "projects": len(projects),
+            "devices_active": sum(1 for d in devices if d.get("status") == "active"),
+            "devices_total": len(devices),
+            "inbox_total": inbox.get("total", 0),
+            "milestones": milestones,
+            "tasks": tasks,
+            "open_threads": [t for t in threads if t.get("status") in ("open", "needs_human")],
+        })
+        return
+
+    active_devs = sum(1 for d in devices if d.get("status") == "active")
+    print(f"peers-team ({client.base_url}) | project={pid} | devices={active_devs}/{len(devices)} active | inbox={inbox.get('total', 0)}")
+
+    if milestones:
+        print("\n[Milestones]")
+        for m in milestones:
+            print(f"  {m['milestone_id']} [{m.get('status')}] {m.get('pct', 0)}% ({m.get('done_count',0)}/{m.get('total_count',0)}) {fmt_date(m.get('start_at'))}~{fmt_date(m.get('due_at'))}  {m['title']}")
+
+    if tasks:
+        member_names = {
+            m.get("peer_id"): (m.get("display_name") or m.get("peer_id"))
+            for d in devices
+            for m in (d.get("members") or [])
+        }
+        print("\n[Tasks]")
+        for t in tasks:
+            raw_who = t.get("assignee_id")
+            who = member_names.get(raw_who, raw_who) if raw_who else "-"
+            print(f"  {t['task_id']} [{t['status']:<10}] {t.get('priority','P1')} area={t.get('area_name') or t.get('area_id')} assignee={who}  {t['title']}")
+    else:
+        print("\n[Tasks] (none)")
+
+    open_threads = [t for t in threads if t.get("status") in ("open", "needs_human")]
+    if open_threads:
+        print("\n[Open Decisions / Threads]")
+        for th in open_threads:
+            print(f"  {th['thread_id']} [{th.get('kind')}/{th.get('severity')}] {th['title']}")
+
+
+def cmd_projects(client: TeamdClient, args: argparse.Namespace) -> None:
+    data = client.request("GET", "/api/projects")
+    if args.json:
+        print_json(data)
+        return
+    for p in data.get("projects", []):
+        s = p.get("summary") or {}
+        print(f"{p['project_id']:<16} [{p.get('status')}] {p.get('repo',''):<30} {s.get('pct',0)}% ({s.get('task_done',0)}/{s.get('task_total',0)}) areas={s.get('area_count',0)}")
+
+
+def cmd_areas(client: TeamdClient, args: argparse.Namespace) -> None:
+    pid = infer_project_id(client, args.project)
+    data = client.request("GET", f"/api/areas?project_id={urllib.parse.quote(pid)}")
+    if args.json:
+        print_json(data)
+        return
+    for a in data.get("areas", []):
+        ok = "approved" if a.get("approved_by") else "pending"
+        print(f"{a['name']:<12} {a['area_id']} [{ok}] branch={a.get('branch')} owner={a.get('owner_host_id') or '-'}")
+
+
+def list_all_members(client: TeamdClient) -> list[dict[str, Any]]:
+    devices = client.request("GET", "/api/devices").get("devices", [])
+    out: list[dict[str, Any]] = []
+    for d in devices:
+        for m in d.get("members", []) or []:
+            item = dict(m)
+            item["_device_status"] = d.get("status")
+            item["_device_name"] = d.get("display_name") or d.get("host_id")
+            out.append(item)
+    return out
+
+
+def resolve_member_id(client: TeamdClient, query: str | None) -> str | None:
+    if not query:
+        return None
+    q = query.strip()
+    if not q:
+        return None
+    members = list_all_members(client)
+    q_low = q.lower()
+
+    # 1. Exact peer_id match
+    for m in members:
+        if (m.get("peer_id") or "").lower() == q_low:
+            return m["peer_id"]
+
+    # 2. Substring match on peer_id / display_name / host_id / device_name
+    matches = []
+    for m in members:
+        hay = " ".join([
+            str(m.get("peer_id") or ""),
+            str(m.get("display_name") or ""),
+            str(m.get("host_id") or ""),
+            str(m.get("_device_name") or ""),
+        ]).lower()
+        if q_low in hay:
+            is_worker = 1 if (m.get("role") or "") != "reporter" else 0
+            is_active = 1 if (m.get("active") and m.get("_device_status") == "active") else 0
+            matches.append((is_worker, is_active, m["peer_id"]))
+
+    if matches:
+        matches.sort(reverse=True)
+        return matches[0][2]
+
+    avail = ", ".join(f"{m['peer_id']}({m.get('display_name')})" for m in members) or "(none)"
+    raise RuntimeError(f"Unknown member/assignee '{query}'. Available: {avail}")
+
+
+def cmd_devices(client: TeamdClient, args: argparse.Namespace) -> None:
+    data = client.request("GET", "/api/devices")
+    if args.json:
+        print_json(data)
+        return
+    for d in data.get("devices", []):
+        members = ", ".join(
+            f"{m.get('peer_id')}[{m.get('role')}:{m.get('display_name')}]"
+            for m in (d.get("members") or [])
+        )
+        name = d.get("display_name") or d.get("host_id")
+        print(f"{name:<34} [{d.get('status'):<7}] members={members or '-'}")
+
+
+def cmd_members(client: TeamdClient, args: argparse.Namespace) -> None:
+    members = list_all_members(client)
+    if args.json:
+        print_json({"members": members})
+        return
+    for m in members:
+        st = "online" if (m.get("active") and m.get("_device_status") == "active") else "offline"
+        print(f"{m['peer_id']:<48} [{st:<7}] role={m.get('role','-'):<9} {m.get('display_name')}")
+
+
+def cmd_inbox(client: TeamdClient, args: argparse.Namespace) -> None:
+    data = client.request("GET", "/api/inbox")
+    if args.json:
+        print_json(data)
+        return
+    items = data.get("items", [])
+    if not items:
+        print("Inbox is empty (0 items needing human action).")
+        return
+    for it in items:
+        print(f"[{it.get('item_type')}] {it.get('id') or it.get('ref_id')} — {it.get('title')}")
+
+
+def cmd_milestone_add(client: TeamdClient, args: argparse.Namespace) -> None:
+    pid = infer_project_id(client, args.project)
+    start_at = parse_date_ms(args.start) or now_ms()
+    due_at = parse_date_ms(args.due) or (start_at + args.days * DAY_MS)
+    payload: dict[str, Any] = {
+        "project_id": pid,
+        "title": args.title,
+        "goal_criteria": args.goal or "",
+        "status": args.status,
+        "start_at": start_at,
+        "due_at": due_at,
+        "notify_agents": bool(args.broadcast),
+    }
+    created = client.request("POST", "/api/milestones", payload)
+    if args.json:
+        print_json(created)
+        return
+    print(f"Created milestone: {created['milestone_id']} ({created['title']}) [{created['status']}]")
+
+
+def cmd_milestone_update(client: TeamdClient, args: argparse.Namespace) -> None:
+    payload: dict[str, Any] = {}
+    if args.status:
+        payload["status"] = args.status
+    if args.title:
+        payload["title"] = args.title
+    if args.goal is not None:
+        payload["goal_criteria"] = args.goal
+    updated = client.request("PATCH", f"/api/milestones/{urllib.parse.quote(args.milestone_id)}", payload)
+    if args.json:
+        print_json(updated)
+        return
+    print(f"Updated milestone: {updated['milestone_id']} [{updated['status']}] {updated['title']}")
+
+
+def cmd_milestone_broadcast(client: TeamdClient, args: argparse.Namespace) -> None:
+    res = client.request("POST", f"/api/milestones/{urllib.parse.quote(args.milestone_id)}/broadcast", {})
+    if args.json:
+        print_json(res)
+        return
+    print(f"Broadcast milestone {args.milestone_id}: notified={res.get('notified_count', 0)} mode={res.get('mode')}")
+
+
+def cmd_task_add(client: TeamdClient, args: argparse.Namespace) -> None:
+    pid = infer_project_id(client, args.project)
+    milestone_id = args.milestone
+    if not milestone_id:
+        ms_list = client.request("GET", f"/api/milestones?project_id={urllib.parse.quote(pid)}").get("milestones", [])
+        active_ms = [m for m in ms_list if m.get("status") in ("active", "at_risk", "planned")]
+        if active_ms:
+            milestone_id = active_ms[-1]["milestone_id"]
+
+    start_at = parse_date_ms(args.start) or now_ms()
+    due_at = parse_date_ms(args.due) or (start_at + args.days * DAY_MS)
+    depends = [x.strip() for x in (args.depends or "").split(",") if x.strip()]
+
+    payload: dict[str, Any] = {
+        "project_id": pid,
+        "title": args.title,
+        "area_id": args.area,
+        "priority": args.priority,
+        "status": args.status,
+        "created_by": args.actor,
+        "start_at": start_at,
+        "due_at": due_at,
+        "depends_on": depends,
+    }
+    if milestone_id:
+        payload["milestone_id"] = milestone_id
+    resolved_assignee = resolve_member_id(client, args.assignee)
+    resolved_verifier = resolve_member_id(client, args.verifier)
+    if resolved_assignee:
+        payload["assignee_id"] = resolved_assignee
+    if resolved_verifier:
+        payload["verifier_id"] = resolved_verifier
+
+    created = client.request("POST", "/api/tasks", payload)
+    tid = created["task_id"]
+    if args.dispatch and resolved_assignee:
+        client.request("POST", f"/api/tasks/{urllib.parse.quote(tid)}/assign", {
+            "assignee_id": resolved_assignee,
+            "verifier_id": resolved_verifier,
+            "actor": args.actor,
+            "dispatch_broker": True,
+        })
+        created = client.request("GET", f"/api/tasks/{urllib.parse.quote(tid)}")
+
+    if args.json:
+        print_json(created)
+        return
+    print(f"Created task: {tid} [{created['status']}] area={args.area} assignee={created.get('assignee_id') or '-'}  {created['title']}")
+
+
+def cmd_task_assign(client: TeamdClient, args: argparse.Namespace) -> None:
+    resolved_assignee = resolve_member_id(client, args.assignee)
+    resolved_verifier = resolve_member_id(client, args.verifier)
+    payload: dict[str, Any] = {
+        "assignee_id": resolved_assignee,
+        "actor": args.actor,
+        "dispatch_broker": bool(args.dispatch),
+    }
+    if resolved_verifier:
+        payload["verifier_id"] = resolved_verifier
+    res = client.request("POST", f"/api/tasks/{urllib.parse.quote(args.task_id)}/assign", payload)
+    if args.json:
+        print_json(res)
+        return
+    print(f"Assigned {args.task_id} -> {res.get('assignee_id')} [{res.get('status')}]")
+
+
+def cmd_task_move(client: TeamdClient, task_id: str, status: str, actor: str, reason: str | None, as_json: bool) -> None:
+    payload: dict[str, Any] = {"status": status, "actor": actor}
+    if reason:
+        payload["close_reason"] = reason
+    res = client.request("POST", f"/api/tasks/{urllib.parse.quote(task_id)}/transition", payload)
+    if status == "blocked" and reason:
+        # Also open a visible blocker decision thread in tab 5 so human can act on it
+        try:
+            task = client.request("GET", f"/api/tasks/{urllib.parse.quote(task_id)}")
+            client.request("POST", "/api/threads", {
+                "project_id": task.get("project_id"),
+                "area_id": task.get("area_id"),
+                "milestone_id": task.get("milestone_id"),
+                "task_id": task_id,
+                "kind": "blocker",
+                "severity": "critical",
+                "status": "needs_human",
+                "title": f"[차단] {task.get('title', task_id)}",
+                "body": reason,
+                "created_by": actor,
+            })
+        except RuntimeError:
+            pass
+    if as_json:
+        print_json(res)
+        return
+    print(f"Task {task_id} -> [{res.get('status')}]")
+
+
+def cmd_ask(client: TeamdClient, args: argparse.Namespace) -> None:
+    pid = infer_project_id(client, args.project)
+    payload: dict[str, Any] = {
+        "project_id": pid,
+        "kind": args.kind,
+        "severity": args.severity,
+        "status": "needs_human",
+        "title": args.title,
+        "body": args.body or args.title,
+        "created_by": args.actor,
+    }
+    if args.area:
+        payload["area_id"] = args.area
+    if args.task:
+        payload["task_id"] = args.task
+    if args.milestone:
+        payload["milestone_id"] = args.milestone
+    res = client.request("POST", "/api/threads", payload)
+    if args.json:
+        print_json(res)
+        return
+    print(f"Opened decision thread: {res['thread_id']} [{res['kind']}/{res['severity']}] {res['title']}")
+
+
+def cmd_reply(client: TeamdClient, args: argparse.Namespace) -> None:
+    res = client.request("POST", f"/api/threads/{urllib.parse.quote(args.thread_id)}/comments", {
+        "author": args.actor,
+        "body": args.body,
+    })
+    if args.json:
+        print_json(res)
+        return
+    print(f"Replied to {args.thread_id} as {args.actor}")
+
+
+def cmd_resolve(client: TeamdClient, args: argparse.Namespace) -> None:
+    payload: dict[str, Any] = {
+        "resolution": args.resolution,
+        "decided_by": args.actor,
+        "create_followup_task": bool(args.followup),
+    }
+    if args.followup:
+        payload["followup_title"] = args.followup
+    if args.area:
+        payload["followup_area_id"] = args.area
+    res = client.request("POST", f"/api/threads/{urllib.parse.quote(args.thread_id)}/resolve", payload)
+    if args.json:
+        print_json(res)
+        return
+    print(f"Resolved thread {args.thread_id}: {args.resolution}")
+
+
+def cmd_sync(client: TeamdClient, args: argparse.Namespace) -> None:
+    out: dict[str, Any] = {}
+    try:
+        out["broker"] = client.request("POST", "/api/broker/sync", {})
+    except RuntimeError as exc:
+        out["broker_error"] = str(exc)
+
+    pid = infer_project_id(client, args.project)
+    try:
+        out["github"] = client.request("POST", f"/api/projects/{urllib.parse.quote(pid)}/sync-github", {})
+    except RuntimeError as exc:
+        out["github_error"] = str(exc)
+
+    if args.json:
+        print_json(out)
+        return
+    b = out.get("broker") or {}
+    g = out.get("github") or {}
+    print(f"Sync ({pid}): broker={b.get('synced_peers', out.get('broker_error', 'ok'))} | github_areas={g.get('synced_areas', out.get('github_error', 'ok'))}")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="pt", description="CLI helper for peers-team control tower")
+    p.add_argument("--url", default=DEFAULT_URL, help=f"teamd base URL (default: {DEFAULT_URL})")
+    p.add_argument("--json", action="store_true", help="Emit JSON output")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sp = sub.add_parser("status", help="Show live project/milestone/task/device/inbox summary")
+    sp.add_argument("-p", "--project", help="Project ID")
+
+    sub.add_parser("projects", help="List registered projects")
+
+    sp = sub.add_parser("areas", help="List areas for a project")
+    sp.add_argument("-p", "--project", help="Project ID")
+
+    sub.add_parser("devices", help="List connected worker devices")
+    sub.add_parser("members", help="List assignable agent/reporter members")
+    sub.add_parser("inbox", help="List human Need-you inbox items")
+
+    # milestone subgroup
+    ms = sub.add_parser("milestone", help="Manage milestones")
+    ms_sub = ms.add_subparsers(dest="ms_cmd", required=True)
+    m_add = ms_sub.add_parser("add", help="Create a milestone")
+    m_add.add_argument("title")
+    m_add.add_argument("-p", "--project")
+    m_add.add_argument("--goal", default="")
+    m_add.add_argument("--status", default="active", choices=["planned", "active", "at_risk", "done", "cancelled"])
+    m_add.add_argument("--start", help="YYYY-MM-DD")
+    m_add.add_argument("--due", help="YYYY-MM-DD")
+    m_add.add_argument("--days", type=int, default=7, help="Duration days if --due omitted")
+    m_add.add_argument("--broadcast", action="store_true", help="Broadcast goal to peers-bridge immediately")
+
+    m_upd = ms_sub.add_parser("update", help="Update a milestone")
+    m_upd.add_argument("milestone_id")
+    m_upd.add_argument("--status", choices=["planned", "active", "at_risk", "done", "cancelled"])
+    m_upd.add_argument("--title")
+    m_upd.add_argument("--goal")
+
+    m_bc = ms_sub.add_parser("broadcast", help="Broadcast milestone goal to peers-bridge")
+    m_bc.add_argument("milestone_id")
+
+    # task subgroup
+    tk = sub.add_parser("task", help="Manage tasks")
+    tk_sub = tk.add_subparsers(dest="tk_cmd", required=True)
+    t_add = tk_sub.add_parser("add", help="Create a task")
+    t_add.add_argument("title")
+    t_add.add_argument("--area", required=True, help="Area name or area_id")
+    t_add.add_argument("-p", "--project")
+    t_add.add_argument("-m", "--milestone")
+    t_add.add_argument("--priority", default="P1", choices=["P0", "P1", "P2"])
+    t_add.add_argument("--status", default="queued")
+    t_add.add_argument("--assignee")
+    t_add.add_argument("--verifier")
+    t_add.add_argument("--start", help="YYYY-MM-DD")
+    t_add.add_argument("--due", help="YYYY-MM-DD")
+    t_add.add_argument("--days", type=int, default=3)
+    t_add.add_argument("--depends", help="Comma-separated parent/dependency task IDs")
+    t_add.add_argument("--actor", default=DEFAULT_ACTOR)
+    t_add.add_argument("--dispatch", action="store_true", help="Dispatch task to peers-bridge")
+
+    t_as = tk_sub.add_parser("assign", help="Assign (and optionally dispatch) a task")
+    t_as.add_argument("task_id")
+    t_as.add_argument("assignee")
+    t_as.add_argument("--verifier")
+    t_as.add_argument("--actor", default=DEFAULT_ACTOR)
+    t_as.add_argument("--dispatch", action="store_true")
+
+    t_mv = tk_sub.add_parser("move", help="Transition task status")
+    t_mv.add_argument("task_id")
+    t_mv.add_argument("status")
+    t_mv.add_argument("--actor", default=DEFAULT_ACTOR)
+    t_mv.add_argument("--reason")
+
+    # Quick transition shortcuts
+    for name, help_txt in [
+        ("start", "Move task to running"),
+        ("verify", "Move task to verifying"),
+        ("done", "Move task to done"),
+        ("block", "Move task to blocked (and open Need-you blocker thread when --reason given)"),
+    ]:
+        sc = sub.add_parser(name, help=help_txt)
+        sc.add_argument("task_id")
+        sc.add_argument("--actor", default=DEFAULT_ACTOR)
+        sc.add_argument("--reason", help="Reason / note")
+
+    # Decision threads
+    ask = sub.add_parser("ask", help="Open a human decision / ADR thread in tab 5")
+    ask.add_argument("title")
+    ask.add_argument("-p", "--project")
+    ask.add_argument("--area")
+    ask.add_argument("--task")
+    ask.add_argument("--milestone")
+    ask.add_argument("--kind", default="decision", choices=["decision", "risk", "blocker", "agreement"])
+    ask.add_argument("--severity", default="warn", choices=["info", "warn", "critical"])
+    ask.add_argument("--body", default="")
+    ask.add_argument("--actor", default=DEFAULT_ACTOR)
+
+    rep = sub.add_parser("reply", help="Post a comment to a thread")
+    rep.add_argument("thread_id")
+    rep.add_argument("body")
+    rep.add_argument("--actor", default=DEFAULT_ACTOR)
+
+    res = sub.add_parser("resolve", help="Resolve a decision thread")
+    res.add_argument("thread_id")
+    res.add_argument("resolution")
+    res.add_argument("--actor", default="human")
+    res.add_argument("--followup", help="Optional follow-up task title")
+    res.add_argument("--area", help="Area for follow-up task")
+
+    sy = sub.add_parser("sync", help="Sync peers-bridge devices and GitHub branches/PRs")
+    sy.add_argument("-p", "--project")
+
+    sub.add_parser("url", help="Show live and demo console URLs")
+    return p
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.cmd == "url":
+        print(f"Live console : {args.url}")
+        print("Demo sandbox : http://127.0.0.1:8788")
+        return 0
+
+    client = TeamdClient(args.url)
+    try:
+        if args.cmd == "status":
+            cmd_status(client, args)
+        elif args.cmd == "projects":
+            cmd_projects(client, args)
+        elif args.cmd == "areas":
+            cmd_areas(client, args)
+        elif args.cmd == "devices":
+            cmd_devices(client, args)
+        elif args.cmd == "members":
+            cmd_members(client, args)
+        elif args.cmd == "inbox":
+            cmd_inbox(client, args)
+        elif args.cmd == "milestone":
+            if args.ms_cmd == "add":
+                cmd_milestone_add(client, args)
+            elif args.ms_cmd == "update":
+                cmd_milestone_update(client, args)
+            elif args.ms_cmd == "broadcast":
+                cmd_milestone_broadcast(client, args)
+        elif args.cmd == "task":
+            if args.tk_cmd == "add":
+                cmd_task_add(client, args)
+            elif args.tk_cmd == "assign":
+                cmd_task_assign(client, args)
+            elif args.tk_cmd == "move":
+                cmd_task_move(client, args.task_id, args.status, args.actor, args.reason, args.json)
+        elif args.cmd in ("start", "verify", "done", "block"):
+            status_map = {"start": "running", "verify": "verifying", "done": "done", "block": "blocked"}
+            cmd_task_move(client, args.task_id, status_map[args.cmd], args.actor, args.reason, args.json)
+        elif args.cmd == "ask":
+            cmd_ask(client, args)
+        elif args.cmd == "reply":
+            cmd_reply(client, args)
+        elif args.cmd == "resolve":
+            cmd_resolve(client, args)
+        elif args.cmd == "sync":
+            cmd_sync(client, args)
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
