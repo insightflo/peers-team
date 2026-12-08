@@ -1270,6 +1270,145 @@ tr:hover td{background:var(--surface-2)}
 }
 .shortcut-row:last-child{border-bottom:0}
 .shortcut-keys{display:inline-flex;align-items:center;gap:3px}
+
+/* =========================================================
+   UIX-R02: 셸 인체공학·다크 테마·밀도·저장 뷰·리사이저·토스트·타이포
+   ========================================================= */
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --frame-bg:#0f1315;
+  --frame-bg-2:#141a1d;
+  --frame-soft:#161c1f;
+  --surface:#181f23;
+  --surface-2:#1e262b;
+  --surface-3:#252f35;
+  --border:#2a353c;
+  --border-2:#36444d;
+  --text:#edf2f5;
+  --soft:#b6c2c9;
+  --muted:#8796a0;
+  --charcoal:#e5edf2;
+  --accent:#e5edf2;
+  --charcoal-text:#111618;
+  --emerald:#34d399;
+  --emerald-dark:#6ee7b7;
+  --emerald-bg:rgba(16,185,129,.14);
+  --emerald-bd:rgba(52,211,153,.35);
+  --cyan:#22d3ee;
+  --cyan-bg:rgba(34,211,238,.12);
+  --cyan-bd:rgba(34,211,238,.34);
+  --amber:#fbbf24;
+  --amber-bg:rgba(245,158,11,.14);
+  --amber-bd:rgba(251,191,36,.35);
+  --red:#f87171;
+  --red-bg:rgba(239,68,68,.15);
+  --red-bd:rgba(248,113,113,.38);
+  --violet:#a78bfa;
+  --violet-bg:rgba(139,92,246,.15);
+  --violet-bd:rgba(167,139,250,.35);
+  --indigo:#818cf8;
+  --indigo-bg:rgba(99,102,241,.16);
+  --indigo-bd:rgba(129,140,248,.36);
+  --terminal-bg:#0b0e10;
+  --terminal-fg:#e5edf2;
+  --shadow-sm:0 1px 2px rgba(0,0,0,.3);
+  --shadow-md:0 8px 24px rgba(0,0,0,.45);
+}
+:root[data-theme="dark"] .folder-tab{
+  background:var(--surface-2);border-color:var(--border);box-shadow:none;
+}
+:root[data-theme="dark"] .folder-tab:hover{background:var(--surface-3);box-shadow:none}
+:root[data-theme="dark"] .folder-tab[aria-selected="true"]{
+  background:var(--surface);box-shadow:none;border-color:var(--border);
+}
+:root[data-theme="dark"] .folder-tab .ft-ear path[fill="#ffffff"]{fill:var(--surface)}
+:root[data-theme="dark"] .icon-rail::after{opacity:0}
+:root[data-theme="dark"] .rail-btn.active,:root[data-theme="dark"] .tree-item.active,:root[data-theme="dark"] .seg-pill button.active{
+  color:var(--charcoal-text);
+}
+
+/* R02-02: Compact Density Mode */
+:root[data-density="compact"] .main-scroll{padding:9px 12px 18px;gap:8px}
+:root[data-density="compact"] .amos-card,:root[data-density="compact"] .t-card,:root[data-density="compact"] .area-card{padding:8px 10px}
+:root[data-density="compact"] .kpi-card{padding:8px 10px}
+:root[data-density="compact"] .tree-item{padding:3px 7px;font-size:11px}
+:root[data-density="compact"] .insp-body{padding:9px 11px;gap:8px}
+:root[data-density="compact"] table td,:root[data-density="compact"] table th{padding:5px 7px;font-size:11px}
+
+/* R02-04: 우측 인스펙터 리사이저 */
+.insp-resizer{
+  width:6px;margin:0 -6px 8px -6px;cursor:col-resize;flex-shrink:0;
+  position:relative;z-index:20;display:flex;align-items:center;justify-content:center;
+}
+.insp-resizer::after{
+  content:"";width:2px;height:36px;border-radius:99px;background:transparent;
+  transition:background .14s;
+}
+.insp-resizer:hover::after,.insp-resizer.dragging::after{background:var(--cyan)}
+.app.mode-focus .insp-resizer{display:none}
+body.resizing-insp{cursor:col-resize;user-select:none}
+
+/* R02-05/06: 접기 가능한 사이드바 섹션 & 저장된 필터 뷰 */
+.tree-sec-toggle{
+  display:inline-flex;align-items:center;gap:4px;border:0;background:transparent;
+  color:inherit;font:inherit;padding:0;text-transform:inherit;letter-spacing:inherit;
+}
+.tree-sec-toggle .chev{display:inline-block;transition:transform .14s ease;font-size:9px}
+.tree-sec.collapsed .tree-sec-toggle .chev{transform:rotate(-90deg)}
+.tree-sec.collapsed .tree-sec-body{display:none}
+.saved-view-row{display:flex;align-items:center;gap:2px}
+.saved-view-row .tree-item{flex:1;min-width:0}
+.saved-view-del{
+  border:0;background:transparent;color:var(--muted);width:20px;height:20px;
+  border-radius:5px;display:grid;place-items:center;font-size:11px;flex-shrink:0;
+}
+.saved-view-del:hover{background:var(--red-bg);color:var(--red)}
+
+/* R02-07: 클릭 가능 브레드크럼 */
+.bc-btn{
+  border:0;background:transparent;padding:1px 5px;border-radius:5px;
+  color:var(--soft);font:inherit;transition:background .12s,color .12s;
+}
+.bc-btn:hover{background:var(--surface-3);color:var(--text)}
+.bc-cnt{
+  font:600 10px var(--mono);font-variant-numeric:tabular-nums;
+  padding:1px 6px;border-radius:999px;background:var(--surface-3);color:var(--soft);margin-left:4px;
+}
+
+/* R02-08: 스택형 토스트 알림 */
+.toast-wrap{display:flex;flex-direction:column;gap:6px;align-items:flex-end}
+.toast{
+  display:inline-flex;align-items:center;gap:8px;max-width:380px;
+  padding:8px 10px 8px 12px;border-radius:10px;
+  box-shadow:var(--shadow-md);transition:transform .16s ease-out,opacity .16s ease-out;
+}
+.toast .toast-msg{flex:1;line-height:1.35;text-wrap:pretty}
+.toast .toast-x{
+  border:0;background:transparent;color:inherit;opacity:.7;padding:0 3px;
+  font-size:13px;line-height:1;border-radius:4px;
+}
+.toast .toast-x:hover{opacity:1;background:rgba(255,255,255,.15)}
+
+/* R02-09: 플로팅 Scroll-to-Top */
+.scroll-top-btn{
+  position:absolute;right:18px;bottom:16px;z-index:18;
+  width:34px;height:34px;border-radius:999px;border:1px solid var(--border-2);
+  background:var(--surface);color:var(--text);box-shadow:var(--shadow-md);
+  display:grid;place-items:center;font-size:14px;font-weight:700;
+  transition:transform .15s ease-out,opacity .15s ease-out;
+}
+.scroll-top-btn:hover{background:var(--charcoal);color:var(--charcoal-text);border-color:var(--charcoal);transform:translateY(-2px)}
+
+/* R02-10: baseline-ui 타이포그래피 & prefers-reduced-motion */
+h1,h2,h3,.sec-title,.insp-title,.amos-title{text-wrap:balance}
+p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
+.k-val,.t-cnt,.ft-badge,.rail-badge,.ring-txt,.mini-cell b,.badge,td.num{font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{
+    animation-duration:.01ms!important;animation-iteration-count:1!important;
+    transition-duration:.01ms!important;scroll-behavior:auto!important;
+  }
+}
 </style>
 </head>
 <body>
@@ -1310,6 +1449,8 @@ tr:hover td{background:var(--surface-2)}
       <div class="status-chip" id="topApiChip"><span class="dot" id="topApiDot"></span><span id="topApiTxt">연결 확인 중</span></div>
       <div class="status-chip warn" id="topAlertChip" title="주의 필요 항목 보기">주의 필요 <b id="topAlertCount">0</b>건</div>
       <button class="btn sm" id="btnPeerMap" title="⑥ 팀원·장치 토폴로지 열기">피어 지도 ↗</button>
+      <button class="btn sm" id="btnDensityToggle" type="button" title="표시 밀도 전환 (Comfort / Compact)" aria-label="표시 밀도 전환">밀도</button>
+      <button class="btn sm" id="btnThemeToggle" type="button" title="라이트/다크 테마 전환" aria-label="라이트/다크 테마 전환">🌙</button>
       <button class="btn sm" id="btnResetDemo" title="데모 시드 초기화">초기화</button>
       <div class="auth-user-pill" id="topAuthPill" hidden><span class="dot ok"></span><span id="topAuthLabel"></span></div>
       <button class="btn sm" id="btnAuthLogout" type="button" hidden>로그아웃</button>
@@ -1358,8 +1499,12 @@ tr:hover td{background:var(--surface-2)}
           <button class="btn xs danger" id="btnRetryApi" type="button">↻ 재연결</button>
         </div>
         <div class="main-scroll" id="mainView"></div>
+        <button type="button" class="scroll-top-btn" id="btnScrollTop" hidden title="맨 위로 이동" aria-label="맨 위로 이동">↑</button>
       </section>
     </main>
+
+    <!-- UIX-R02: 인스펙터 폭 드래그 리사이저 -->
+    <div class="insp-resizer" id="inspResizer" role="separator" aria-orientation="vertical" aria-label="인스펙터 너비 조절 (더블클릭 초기화)" title="드래그하여 인스펙터 폭 조절 (더블클릭 초기화)"></div>
 
     <!-- 우측 고정 인스펙터 (410px, 오버레이 금지) -->
     <aside class="inspector" id="rightInspector">
@@ -1708,11 +1853,27 @@ tr:hover td{background:var(--surface-2)}
 
   function toast(msg, kind = 'info') {
     const wrap = document.getElementById('toastWrap');
+    if (!wrap) return;
+    while (wrap.children.length >= 4) {
+      wrap.firstElementChild?.remove();
+    }
     const el = document.createElement('div');
     el.className = `toast ${kind}`;
-    el.textContent = msg;
+    el.setAttribute('role', kind === 'err' ? 'alert' : 'status');
+    const icon = kind === 'ok' ? '✓' : kind === 'err' ? '⚠' : 'ℹ';
+    el.innerHTML = `<span aria-hidden="true">${icon}</span><span class="toast-msg">${esc(msg)}</span><button type="button" class="toast-x" aria-label="알림 닫기">×</button>`;
+    let timer = null;
+    const dismiss = () => {
+      if (timer) clearTimeout(timer);
+      el.style.opacity = '0';
+      el.style.transform = 'translateY(4px)';
+      setTimeout(() => el.remove(), 150);
+    };
+    el.querySelector('.toast-x')?.addEventListener('click', dismiss);
+    el.addEventListener('mouseenter', () => { if (timer) { clearTimeout(timer); timer = null; } });
+    el.addEventListener('mouseleave', () => { timer = setTimeout(dismiss, 1800); });
     wrap.appendChild(el);
-    setTimeout(() => { el.remove(); }, 3200);
+    timer = setTimeout(dismiss, kind === 'err' ? 4600 : 3200);
   }
 
   async function api(url, opts = {}) {
@@ -2013,13 +2174,89 @@ tr:hover td{background:var(--surface-2)}
     updateBreadcrumb();
   }
 
+  function currentTabItemCount() {
+    if (state.tab === 'portfolio') return (state.projects || []).length;
+    if (state.tab === 'tasks') return (state.tasks || []).length;
+    if (state.tab === 'areas') return (state.areas || []).length;
+    if (state.tab === 'threads') return (state.threads || []).length;
+    if (state.tab === 'devices') return (state.devices || []).length;
+    if (state.tab === 'wbs') return (state.wbs?.milestones || []).length;
+    if (state.tab === 'inflight') {
+      return (state.inflight?.sections || []).reduce((acc, s) => acc + (s.items || []).length, 0);
+    }
+    return 0;
+  }
+
+  function syncUrlHashState() {
+    if (location.protocol === 'file:') return;
+    if (location.hash && location.hash.startsWith('#enroll=')) return;
+    const p = new URLSearchParams();
+    if (state.tab && state.tab !== 'portfolio') p.set('tab', state.tab);
+    if (state.projectId) p.set('project', state.projectId);
+    if (state.milestoneId) p.set('milestone', state.milestoneId);
+    if (state.search.trim()) p.set('q', state.search.trim());
+    const qsStr = p.toString();
+    const targetHash = qsStr ? `#${qsStr}` : '';
+    if (location.hash !== targetHash) {
+      try { history.replaceState(null, '', targetHash || location.pathname + location.search); } catch {}
+    }
+  }
+
+  function hydrateStateFromUrlHash() {
+    const raw = (location.hash || '').replace(/^#/, '');
+    if (!raw || raw.startsWith('enroll=')) return;
+    const p = new URLSearchParams(raw);
+    const t = p.get('tab');
+    if (t && TAB_META[t]) state.tab = t;
+    const proj = p.get('project');
+    if (proj !== null) state.projectId = proj;
+    const ms = p.get('milestone');
+    if (ms !== null) state.milestoneId = ms;
+    const q = p.get('q');
+    if (q !== null) {
+      state.search = q;
+      const sInp = document.getElementById('globalSearchInput');
+      const sClr = document.getElementById('btnClearSearch');
+      const sKbd = document.getElementById('searchKbdHint');
+      if (sInp) sInp.value = q;
+      if (sClr) sClr.hidden = !q;
+      if (sKbd) sKbd.hidden = Boolean(q);
+    }
+  }
+
   function updateBreadcrumb() {
+    const bc = document.getElementById('bottomBreadcrumb');
+    if (!bc) return;
     const pName = state.projectId
       ? (state.projects.find(p => p.project_id === state.projectId)?.name || state.projectId)
       : '전체 포트폴리오';
     const tMeta = TAB_META[state.tab] || { label: state.tab };
-    const selTxt = state.selected ? ` &gt; <b>${esc(state.selected.title || state.selected.id)}</b>` : '';
-    document.getElementById('bottomBreadcrumb').innerHTML = `${esc(pName)} &gt; ${esc(tMeta.label)}${selTxt}`;
+    const selTxt = state.selected ? ` <span aria-hidden="true">&gt;</span> <b>${esc(truncText(state.selected.title || state.selected.id, 34))}</b>` : '';
+    const cnt = currentTabItemCount();
+    bc.innerHTML = `<button type="button" class="bc-btn" id="bcProjJump" title="포트폴리오로 이동">${esc(pName)}</button><span aria-hidden="true">&gt;</span><button type="button" class="bc-btn" id="bcTabJump" title="현재 뷰 맨 위로">${esc(tMeta.label)}</button>${selTxt}<span class="bc-cnt">${cnt}건</span>`;
+    bc.querySelector('#bcProjJump')?.addEventListener('click', () => switchTab('portfolio'));
+    bc.querySelector('#bcTabJump')?.addEventListener('click', () => {
+      const mv = document.getElementById('mainView');
+      if (mv) mv.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    syncUrlHashState();
+  }
+
+  function loadSideCollapsed() {
+    try { return new Set(JSON.parse(localStorage.getItem('pt.side.collapsed') || '[]')); }
+    catch { return new Set(); }
+  }
+  function saveSideCollapsed(setObj) {
+    try { localStorage.setItem('pt.side.collapsed', JSON.stringify(Array.from(setObj))); } catch {}
+  }
+  function loadSavedViews() {
+    try {
+      const arr = JSON.parse(localStorage.getItem('pt.saved.views') || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch { return []; }
+  }
+  function saveSavedViews(arr) {
+    try { localStorage.setItem('pt.saved.views', JSON.stringify(arr.slice(0, 12))); } catch {}
   }
 
   function renderSidebarTree() {
@@ -2030,10 +2267,20 @@ tr:hover td{background:var(--surface-2)}
     const blockedTasks = (state.tasks || []).filter(t => t.status === 'blocked');
     const activeTasks = (state.tasks || []).filter(t => t.status === 'running' || t.status === 'verifying');
     const needCount = needThreads.length + blockedTasks.length;
+    const collapsed = loadSideCollapsed();
+    const savedViews = loadSavedViews();
+    const pinnedSet = new Set((() => { try { return JSON.parse(localStorage.getItem('pt.proj.pinned') || '[]'); } catch { return []; } })());
+    const orderedProjs = [...state.projects].sort((a, b) => Number(pinnedSet.has(b.project_id)) - Number(pinnedSet.has(a.project_id)));
+
+    const secHdr = (key, label, rightHtml = '') => {
+      const isCol = collapsed.has(key);
+      return `<div class="tree-sec-title"><button type="button" class="tree-sec-toggle" data-side-collapse="${key}" aria-expanded="${isCol ? 'false' : 'true'}"><span class="chev" aria-hidden="true">▾</span><span>${label}</span></button>${rightHtml}</div>`;
+    };
 
     el.innerHTML = `
-      <div class="tree-sec">
-        <div class="tree-sec-title"><span>지금 결단 필요 (${needCount})</span>${needCount > 0 ? '<span class="dot warn pulse"></span>' : ''}</div>
+      <div class="tree-sec ${collapsed.has('need') ? 'collapsed' : ''}">
+        ${secHdr('need', `지금 결단 필요 (${needCount})`, needCount > 0 ? '<span class="dot warn pulse"></span>' : '')}
+        <div class="tree-sec-body">
         ${needCount > 0 ? `
           ${needThreads.slice(0, 4).map(th => `
             <button class="tree-item" data-side-need-thread="${esc(th.thread_id)}" title="${esc(th.title)}">
@@ -2048,33 +2295,53 @@ tr:hover td{background:var(--surface-2)}
             </button>
           `).join('')}
         ` : '<div class="muted" style="padding:3px 8px;font-size:11px;color:var(--emerald)">✓ 대기 중인 결단 없음</div>'}
+        </div>
       </div>
       ${activeTasks.length ? `
-      <div class="tree-sec">
-        <div class="tree-sec-title"><span>가동 중 (${activeTasks.length})</span></div>
+      <div class="tree-sec ${collapsed.has('active') ? 'collapsed' : ''}">
+        ${secHdr('active', `가동 중 (${activeTasks.length})`)}
+        <div class="tree-sec-body">
         ${activeTasks.slice(0, 5).map(tk => `
           <button class="tree-item" data-side-task="${esc(tk.task_id)}" title="${esc(tk.title)}">
             <span class="t-left"><span class="dot ${tk.status === 'verifying' ? 'warn' : 'ok'} pulse"></span><span class="t-txt">${esc(truncText(tk.title, 24))}</span></span>
             <span class="t-cnt">${tk.status === 'verifying' ? '검증' : '실행'}</span>
           </button>
         `).join('')}
+        </div>
       </div>
       ` : ''}
-      <div class="tree-sec">
-        <div class="tree-sec-title"><span>프로젝트 (${state.projects.length})</span><button class="btn xs ghost" id="sideAddProj">+</button></div>
+      <div class="tree-sec ${collapsed.has('saved') ? 'collapsed' : ''}">
+        ${secHdr('saved', `저장된 뷰 (${savedViews.length})`, '<button type="button" class="btn xs ghost" id="btnSaveCurrentView" title="현재 탭·프로젝트·검색 필터 저장" aria-label="현재 뷰 저장">+</button>')}
+        <div class="tree-sec-body">
+          ${savedViews.length ? savedViews.map((sv, idx) => `
+            <div class="saved-view-row">
+              <button type="button" class="tree-item" data-apply-view="${idx}" title="${esc(sv.tab)} · ${esc(sv.search || '필터 없음')}">
+                <span class="t-left"><span class="dot ok"></span><span class="t-txt">${esc(sv.name)}</span></span>
+                <span class="t-cnt">${esc((TAB_META[sv.tab]?.num) || '')}</span>
+              </button>
+              <button type="button" class="saved-view-del" data-del-view="${idx}" aria-label="저장된 뷰 삭제" title="삭제">×</button>
+            </div>
+          `).join('') : '<div class="muted" style="padding:3px 8px;font-size:10.5px">+ 눌러 현재 필터 뷰 저장</div>'}
+        </div>
+      </div>
+      <div class="tree-sec ${collapsed.has('projects') ? 'collapsed' : ''}">
+        ${secHdr('projects', `프로젝트 (${state.projects.length})`, '<button type="button" class="btn xs ghost" id="sideAddProj" aria-label="새 프로젝트 추가">+</button>')}
+        <div class="tree-sec-body">
         <button class="tree-item ${state.projectId === '' ? 'active' : ''}" data-side-proj="">
           <span class="t-left"><span class="dot ok"></span><span class="t-txt">전체 포트폴리오</span></span>
           <span class="t-cnt">${state.projects.length}</span>
         </button>
-        ${state.projects.map(p => `
+        ${orderedProjs.map(p => `
           <button class="tree-item ${state.projectId === p.project_id ? 'active' : ''}" data-side-proj="${esc(p.project_id)}">
-            <span class="t-left"><span class="dot ${p.status === 'active' ? 'ok' : 'warn'}"></span><span class="t-txt">${esc(p.name)}</span></span>
+            <span class="t-left"><span class="dot ${p.status === 'active' ? 'ok' : 'warn'}"></span><span class="t-txt">${pinnedSet.has(p.project_id) ? '★ ' : ''}${esc(p.name)}</span></span>
             <span class="t-cnt">${p.summary?.task_done || 0}/${p.summary?.task_total || 0}</span>
           </button>
         `).join('')}
+        </div>
       </div>
-      <div class="tree-sec">
-        <div class="tree-sec-title"><span>마일스톤 (${msList.length})</span></div>
+      <div class="tree-sec ${collapsed.has('milestones') ? 'collapsed' : ''}">
+        ${secHdr('milestones', `마일스톤 (${msList.length})`)}
+        <div class="tree-sec-body">
         ${msList.length ? msList.map(m => {
           const msSideLbl = fmtMilestoneLabel(m, 28);
           return `
@@ -2084,18 +2351,62 @@ tr:hover td{background:var(--surface-2)}
           </button>
         `;
         }).join('') : '<div class="muted" style="padding:4px 8px;font-size:11px">마일스톤 없음</div>'}
+        </div>
       </div>
-      <div class="tree-sec">
-        <div class="tree-sec-title"><span>영역 경계 (${arList.length})</span></div>
+      <div class="tree-sec ${collapsed.has('areas') ? 'collapsed' : ''}">
+        ${secHdr('areas', `영역 경계 (${arList.length})`)}
+        <div class="tree-sec-body">
         ${arList.length ? arList.map(a => `
           <button class="tree-item" data-side-area="${esc(a.area_id)}">
             <span class="t-left"><span class="dot ${a.drift_count > 0 ? 'danger' : a.approved_by ? 'ok' : 'warn'}"></span><span class="t-txt">${esc(a.name)}</span></span>
             <span class="t-cnt">${esc(a.branch || '')}</span>
           </button>
         `).join('') : '<div class="muted" style="padding:4px 8px;font-size:11px">영역 없음</div>'}
+        </div>
       </div>
     `;
 
+    el.querySelectorAll('[data-side-collapse]').forEach(btn => btn.addEventListener('click', () => {
+      const k = btn.dataset.sideCollapse;
+      const next = loadSideCollapsed();
+      if (next.has(k)) next.delete(k); else next.add(k);
+      saveSideCollapsed(next);
+      renderSidebarTree();
+    }));
+    el.querySelector('#btnSaveCurrentView')?.addEventListener('click', () => {
+      const tabLbl = TAB_META[state.tab]?.label || state.tab;
+      const projName = state.projectId ? (state.projects.find(p => p.project_id === state.projectId)?.name || state.projectId) : '전체';
+      const defaultName = `${projName} · ${tabLbl}${state.search ? ` (${state.search.trim()})` : ''}`;
+      const body = `<div class="f-group"><label class="f-label" for="svNameInput">저장할 뷰 이름</label><input id="svNameInput" class="f-input" type="text" value="${esc(defaultName)}" required autocomplete="off"></div>`;
+      openModal('현재 필터 뷰 저장', body, async () => {
+        const name = (document.getElementById('svNameInput')?.value || '').trim();
+        if (!name) return;
+        const list = loadSavedViews();
+        list.unshift({ name, tab: state.tab, projectId: state.projectId, milestoneId: state.milestoneId, search: state.search });
+        saveSavedViews(list);
+        closeModal();
+        renderSidebarTree();
+        toast(`뷰 "${name}" 저장됨`, 'ok');
+      });
+    });
+    el.querySelectorAll('[data-apply-view]').forEach(btn => btn.addEventListener('click', async () => {
+      const sv = loadSavedViews()[Number(btn.dataset.applyView)];
+      if (!sv) return;
+      state.projectId = sv.projectId || '';
+      state.milestoneId = sv.milestoneId || '';
+      state.search = sv.search || '';
+      const sInp = document.getElementById('globalSearchInput');
+      if (sInp) sInp.value = state.search;
+      await switchTab(sv.tab || 'portfolio');
+      await refreshAll();
+      toast(`저장된 뷰 "${sv.name}" 적용`, 'ok');
+    }));
+    el.querySelectorAll('[data-del-view]').forEach(btn => btn.addEventListener('click', () => {
+      const list = loadSavedViews();
+      list.splice(Number(btn.dataset.delView), 1);
+      saveSavedViews(list);
+      renderSidebarTree();
+    }));
     el.querySelector('#sideAddProj')?.addEventListener('click', () => openProjectModal(null));
     el.querySelectorAll('[data-side-need-thread]').forEach(b => b.addEventListener('click', async () => {
       const tid = b.dataset.sideNeedThread;
@@ -7145,7 +7456,106 @@ tr:hover td{background:var(--surface-2)}
     document.getElementById('btnCfRecheck')?.addEventListener('click', recheckCloudflareAuth);
     document.getElementById('btnAuthLogout')?.addEventListener('click', logoutAuth);
 
+    // UIX-R02: 테마·밀도·인스펙터 리사이저·스크롤 탑·URL 해시 초기화
+    function applyTheme(theme) {
+      const t = theme === 'dark' ? 'dark' : 'light';
+      document.documentElement.dataset.theme = t;
+      const btn = document.getElementById('btnThemeToggle');
+      if (btn) {
+        btn.textContent = t === 'dark' ? '☀' : '🌙';
+        btn.title = t === 'dark' ? '라이트 테마로 전환' : '다크 테마로 전환';
+        btn.setAttribute('aria-pressed', t === 'dark' ? 'true' : 'false');
+      }
+      try { localStorage.setItem('pt.theme', t); } catch {}
+    }
+    function applyDensity(density) {
+      const d = density === 'compact' ? 'compact' : 'comfort';
+      document.documentElement.dataset.density = d;
+      const btn = document.getElementById('btnDensityToggle');
+      if (btn) {
+        btn.textContent = d === 'compact' ? '고밀도' : '표준';
+        btn.setAttribute('aria-pressed', d === 'compact' ? 'true' : 'false');
+      }
+      try { localStorage.setItem('pt.density', d); } catch {}
+    }
+    const initTheme = (() => {
+      try {
+        const saved = localStorage.getItem('pt.theme');
+        if (saved === 'dark' || saved === 'light') return saved;
+      } catch {}
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    })();
+    applyTheme(initTheme);
+    applyDensity((() => { try { return localStorage.getItem('pt.density') || 'comfort'; } catch { return 'comfort'; } })());
+    document.getElementById('btnThemeToggle')?.addEventListener('click', () => {
+      applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+    });
+    document.getElementById('btnDensityToggle')?.addEventListener('click', () => {
+      applyDensity(document.documentElement.dataset.density === 'compact' ? 'comfort' : 'compact');
+    });
+
+    // 인스펙터 폭 드래그 리사이즈
+    const inspEl = document.getElementById('rightInspector');
+    const resizerEl = document.getElementById('inspResizer');
+    try {
+      const savedW = Number(localStorage.getItem('pt.insp.width') || '0');
+      if (savedW >= 280 && savedW <= 560 && inspEl) inspEl.style.width = `${savedW}px`;
+    } catch {}
+    if (resizerEl && inspEl) {
+      let dragging = false, startX = 0, startW = 410;
+      resizerEl.addEventListener('mousedown', e => {
+        dragging = true; startX = e.clientX; startW = inspEl.getBoundingClientRect().width;
+        resizerEl.classList.add('dragging'); document.body.classList.add('resizing-insp');
+        e.preventDefault();
+      });
+      window.addEventListener('mousemove', e => {
+        if (!dragging) return;
+        const w = Math.max(280, Math.min(560, Math.round(startW + (startX - e.clientX))));
+        inspEl.style.width = `${w}px`;
+      });
+      window.addEventListener('mouseup', () => {
+        if (!dragging) return;
+        dragging = false; resizerEl.classList.remove('dragging'); document.body.classList.remove('resizing-insp');
+        const w = Math.round(inspEl.getBoundingClientRect().width);
+        try { localStorage.setItem('pt.insp.width', String(w)); } catch {}
+      });
+      resizerEl.addEventListener('dblclick', () => {
+        inspEl.style.width = '';
+        try { localStorage.removeItem('pt.insp.width'); } catch {}
+        toast('인스펙터 너비가 기본값으로 복원되었습니다.', 'ok');
+      });
+    }
+
+    // 메인 뷰 스크롤 탑 플로팅 버튼
+    const mvEl = document.getElementById('mainView');
+    const scrollBtn = document.getElementById('btnScrollTop');
+    if (mvEl && scrollBtn) {
+      mvEl.addEventListener('scroll', () => { scrollBtn.hidden = mvEl.scrollTop < 360; }, { passive: true });
+      scrollBtn.addEventListener('click', () => mvEl.scrollTo({ top: 0, behavior: 'smooth' }));
+    }
+
+    // 커맨드 팔레트 확장 명령 등록 (테마/밀도/UI 설정 초기화)
+    window.__ptExtraCommands = () => [
+      { id: 'act:theme', group: '빠른 실행', icon: '◐', title: '라이트 / 다크 테마 전환', sub: `현재: ${document.documentElement.dataset.theme || 'light'}`, kbd: '', run: () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark') },
+      { id: 'act:density', group: '빠른 실행', icon: '≡', title: '표시 밀도 전환 (표준 ↔ 고밀도)', sub: `현재: ${document.documentElement.dataset.density || 'comfort'}`, kbd: '', run: () => applyDensity(document.documentElement.dataset.density === 'compact' ? 'comfort' : 'compact') },
+      { id: 'act:reset-prefs', group: '빠른 실행', icon: '↺', title: 'UI 클라이언트 설정(pt.*) 초기화', sub: '테마·밀도·저장 뷰·핀·WIP 로컬 설정 리셋', kbd: '', run: () => {
+        Object.keys(localStorage).filter(k => k.startsWith('pt.')).forEach(k => localStorage.removeItem(k));
+        applyTheme('light'); applyDensity('comfort');
+        if (inspEl) inspEl.style.width = '';
+        renderSidebarTree(); renderMainView();
+        toast('UI 로컬 설정이 모두 초기화되었습니다.', 'ok');
+      }},
+    ];
+
+    window.addEventListener('hashchange', () => {
+      if (location.hash.startsWith('#enroll=')) return;
+      hydrateStateFromUrlHash();
+      syncTabUi();
+      renderMainView();
+    });
+
     state.pendingEnroll = consumeEnrollFragment();
+    if (!state.pendingEnroll) hydrateStateFromUrlHash();
     startWakeWatch();
     syncTabUi();
     checkAuth().then(async ok => {
