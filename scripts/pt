@@ -36,11 +36,50 @@ class TeamdClient:
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
         self._logged_in = False
 
+    def _is_loopback_target(self) -> bool:
+        try:
+            host = (urllib.parse.urlparse(self.base_url).hostname or "").strip().lower()
+        except ValueError:
+            return False
+        return host in ("127.0.0.1", "localhost", "::1")
+
+    def _load_local_credentials(self) -> tuple[str, str]:
+        env_user = os.environ.get("TEAMD_USER", "").strip()
+        env_pw = os.environ.get("TEAMD_PASSWORD", "")
+        if env_user and env_pw:
+            return env_user, env_pw
+        # Never auto-read local console credentials for non-loopback --url targets.
+        if not self._is_loopback_target():
+            return env_user, env_pw
+        cred_path = os.path.expanduser("~/.config/peers-team/console-credentials.env")
+        if not os.path.isfile(cred_path):
+            return env_user, env_pw
+        try:
+            vals: dict[str, str] = {}
+            with open(cred_path, "r", encoding="utf-8") as f:
+                for raw in f:
+                    line = raw.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if line.startswith("export "):
+                        line = line[len("export ") :].strip()
+                    if "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    v = v.strip()
+                    if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                        v = v[1:-1]
+                    vals[k.strip()] = v
+            user = env_user or vals.get("TEAMD_USER", "").strip()
+            pw = env_pw or vals.get("TEAMD_PASSWORD", "")
+            return user, pw
+        except OSError:
+            return env_user, env_pw
+
     def _maybe_login(self) -> None:
         if self._logged_in:
             return
-        user = os.environ.get("TEAMD_USER", "")
-        pw = os.environ.get("TEAMD_PASSWORD", "")
+        user, pw = self._load_local_credentials()
         if not (user and pw):
             return
         self._logged_in = True

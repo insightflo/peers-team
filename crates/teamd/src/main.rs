@@ -35,6 +35,10 @@ fn print_help() {
            --watchdog-sec <SECS>          Lease watchdog interval in seconds, 0 disables (default: 15)\n\
            --web-dir <DIR>                Optional directory containing team.html override\n\
          \n\
+         RELAY OPTIONS (Zero-VPN Blind E2EE Uplink):\n\
+           --relay-url <WS_URL>           Outbound peers-relay URL (default: TEAMD_RELAY_URL env)\n\
+           --relay-key-file <PATH>        Host Ed25519 keypair JSON path (default: TEAMD_RELAY_KEY_FILE env)\n\
+         \n\
          AUTH OPTIONS:\n\
            --auth-mode <MODE>             none|password|cloudflare|both (default: TEAMD_AUTH_MODE or none)\n\
            --admin-user <USER>            Admin username (default: TEAMD_ADMIN_USER or admin)\n\
@@ -52,7 +56,7 @@ fn print_help() {
 
 #[derive(Debug)]
 enum ParseOutcome {
-    Run(ServerConfig),
+    Run(Box<ServerConfig>),
     HashPassword(String),
     HashPasswordStdin,
     Help,
@@ -96,6 +100,8 @@ where
         github_token: env_non_empty("GITHUB_TOKEN"),
         broker_url: env_non_empty("PEERS_BROKER_URL"),
         broker_token: env_non_empty("PEERS_BROKER_TOKEN"),
+        relay_url: env_non_empty("TEAMD_RELAY_URL"),
+        relay_key_file: env_non_empty("TEAMD_RELAY_KEY_FILE").map(PathBuf::from),
         auth: auth_cfg,
         ..ServerConfig::default()
     };
@@ -160,6 +166,18 @@ where
                     Some(PathBuf::from(v))
                 };
             }
+            "--relay-url" => {
+                let v = take_val("--relay-url")?;
+                cfg.relay_url = if v.trim().is_empty() { None } else { Some(v) };
+            }
+            "--relay-key-file" => {
+                let v = take_val("--relay-key-file")?;
+                cfg.relay_key_file = if v.trim().is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(v))
+                };
+            }
             "--auth-mode" => {
                 let raw = take_val("--auth-mode")?;
                 cfg.auth.mode = AuthMode::parse(&raw)?;
@@ -209,7 +227,7 @@ where
     }
 
     cfg.auth = cfg.auth.normalized();
-    Ok(ParseOutcome::Run(cfg))
+    Ok(ParseOutcome::Run(Box::new(cfg)))
 }
 
 fn main() {
@@ -237,7 +255,7 @@ fn main() {
             println!("{}", auth::hash_password(pw));
             return;
         }
-        Ok(ParseOutcome::Run(c)) => c,
+        Ok(ParseOutcome::Run(c)) => *c,
         Err(msg) => {
             eprintln!("error: {msg}");
             eprintln!("Try 'teamd --help' for usage.");
@@ -263,6 +281,12 @@ fn main() {
         db_display,
         auth_mode_display
     );
+    if let Some(rs) = server.relay_status() {
+        println!(
+            "teamd relay uplink: url={} host_id={} sign_pub={}",
+            rs.relay_url, rs.host_id, rs.sign_pub
+        );
+    }
 
     if let Err(err) = server.serve_forever() {
         eprintln!("server error: {err}");
@@ -312,6 +336,9 @@ mod tests {
             "aud-123".to_string(),
             "--cf-team-domain".to_string(),
             "team.cloudflareaccess.com".to_string(),
+            "--relay-url".to_string(),
+            "wss://relay.example.com".to_string(),
+            "--relay-key-file=/tmp/relay-host-key.json".to_string(),
         ])
         .unwrap();
 
@@ -339,6 +366,11 @@ mod tests {
                 assert_eq!(
                     cfg.auth.cf_team_domain.as_deref(),
                     Some("team.cloudflareaccess.com")
+                );
+                assert_eq!(cfg.relay_url.as_deref(), Some("wss://relay.example.com"));
+                assert_eq!(
+                    cfg.relay_key_file,
+                    Some(PathBuf::from("/tmp/relay-host-key.json"))
                 );
             }
             other => panic!("expected Run, got {other:?}"),

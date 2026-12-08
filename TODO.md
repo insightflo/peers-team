@@ -98,3 +98,13 @@
 - [x] **P5-02** `crates/teamd-core/src/{todo_scan.rs,db.rs}` · `crates/teamd/src/github_sync.rs`: GitHub `GET /repos/{owner}/{repo}/contents/TODO.md` 원격 체크박스 파싱·캐시(`remote_todos_json`) 및 `local_path` 없는 프로젝트 `repo_todos` 폴백 지원 + 단위/모의 HTTP 테스트
 - [x] **P5-03** `web/team.html`: 새 장치/에이전트 연결 모달 `⚡ 무설치 MCP 연결 (권장)` 기본 탭화(Claude Code / Codex·Cursor / 범용 JSON 프리셋 · 1클릭 키 발급 · 복사 · curl 검증 · SHA-256 지문) + 기존 `📦 설치형 리포터` 보조 탭(`#fragment` 공유 링크 포함) 유지 (`baseline-ui`·`fixing-accessibility` 적용)
 - [x] **P5-04** 워크스페이스 전체 `RUSTFLAGS="-D warnings" cargo test --workspace` (117/117 PASS) + 릴리즈 빌드 + 라이브 `:8787`/`:8788` 재기동 + 실전 `/mcp` E2E & Chrome UI 검수 + 이종 독립 검증(`Gemini 4 Neon` `PASS`) · 자문 관문 3(`Gemini 4 Carbon` `[advisor:pass]`) 통과 및 `main` 커밋·푸시
+
+---
+
+## P6 (Sprint 6) — `:8787` 프로덕션 인증 확정 & `teamd`·`peers-reporter` Blind E2EE 릴레이 터널 (완료 ✅)
+
+- [x] **P6-00** `:8787` 프로덕션 인증 `TEAMD_AUTH_MODE=password` 적용 (`chmod 600 ~/.config/peers-team/console-credentials.env` · `scripts/pt` 자동 인증 연동 · 미인증 `401` 검증 · 대표 결정 대기함 ADR 스레드 `THR-01M99DV2H40BDKQD5N69X3EKC4` 확정)
+- [x] **P6-01** `crates/peers-relay/src/tunnel.rs`: `ring` 기반 무추가의존성 1.5-RTT E2EE 터널 엔진 (`Ed25519` 호스트 신원 핀닝 + 양측 Ephemeral `X25519` PFS + `HKDF-SHA256` + `ChaCha20-Poly1305` AEAD, `HostKeypair` `0600` 영속화, `HostUplinkBridge` Doriterm `a:<total>` 수신 ACK·`WakeWatch`·자동 재연결·비동기 포워딩·세션 리퍼, `RelayClientConfig` + `relay_http_request`) + 단위·MitM 변조 차단·블라인드 와이어 스니핑·>4.8 MiB ACK 테스트
+- [x] **P6-02** `crates/teamd`: `--relay-url` / `--relay-key-file` (`TEAMD_RELAY_URL`, `TEAMD_RELAY_KEY_FILE`) 아웃바운드 업링크 브리지 통합 및 `GET /health` 릴레이 상태(`host_id`, `sign_pub`, `connected`) 노출
+- [x] **P6-03** `crates/peers-reporter`: `--relay-url` / `--relay-host-id` / `--relay-host-pub` (`PEERS_RELAY_*`) E2EE 전송기 통합 (기존 `FileOutbox`·백오프·`WakeWatch` 100% 유지) + 3-자 실전 E2E (`TeamServer` ↔ `RelayServer` ↔ `ReporterClient` `POST /heartbeat`·`/evidence` 통과 + 평문 토큰/페이로드 릴레이 0B 노출 검증)
+- [x] **P6-04** 워크스페이스 전체 `RUSTFLAGS="-D warnings" cargo test --workspace` (124/124 PASS) + `clippy` 0경고 + 릴리즈 빌드 + 라이브 `:8787`/`:8788` 재기동 + 이종 독립 검증(`Gemini 4 Neon` `PASS`) & 자문 관문 3(`Gemini 4 Carbon` `[advisor:pass]`) 통과 및 `main` 커밋·푸시

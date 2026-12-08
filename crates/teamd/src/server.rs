@@ -14,6 +14,7 @@ use crate::http_proto::{
 };
 use crate::installer::{self, TargetOs};
 use crate::mcp;
+use peers_relay::tunnel::{default_relay_key_path, HostUplinkHandle, HostUplinkStatus};
 use rusqlite::{Connection, ErrorCode};
 use serde_json::{json, Map, Value};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -47,6 +48,8 @@ pub struct ServerConfig {
     pub require_cross_device: bool,
     pub sse_keepalive_sec: u64,
     pub auth: AuthConfig,
+    pub relay_url: Option<String>,
+    pub relay_key_file: Option<PathBuf>,
 }
 
 impl Default for ServerConfig {
@@ -65,6 +68,8 @@ impl Default for ServerConfig {
             require_cross_device: false,
             sse_keepalive_sec: DEFAULT_SSE_KEEPALIVE_SEC,
             auth: AuthConfig::default(),
+            relay_url: None,
+            relay_key_file: None,
         }
     }
 }
@@ -80,6 +85,7 @@ pub(crate) struct ServerState {
     pub(crate) sse_keepalive: Duration,
     pub(crate) auth: AuthConfig,
     pub(crate) rate_limiter: Arc<LoginRateLimiter>,
+    pub(crate) relay_status: Option<HostUplinkStatus>,
 }
 
 impl ServerState {
@@ -98,6 +104,7 @@ pub struct TeamServer {
     state: Arc<ServerState>,
     stop: Arc<AtomicBool>,
     watchdog: Option<LeaseWatchdog>,
+    relay_uplink: Option<HostUplinkHandle>,
 }
 
 /// Handle to a [`TeamServer`] running on a background thread.
@@ -106,6 +113,7 @@ pub struct ServerHandle {
     bus: EventBus,
     stop: Arc<AtomicBool>,
     watchdog: Option<LeaseWatchdog>,
+    relay_uplink: Option<HostUplinkHandle>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -118,7 +126,7 @@ impl ServerHandle {
         &self.bus
     }
 
-    /// Gracefully stop the accept loop, SSE streams, and lease watchdog.
+    /// Gracefully stop the accept loop, SSE streams, relay uplink, and lease watchdog.
     pub fn shutdown(mut self) {
         self.stop_inner();
     }
@@ -126,6 +134,9 @@ impl ServerHandle {
     fn stop_inner(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         self.bus.close();
+        if let Some(up) = self.relay_uplink.take() {
+            up.shutdown();
+        }
         if let Some(wd) = self.watchdog.take() {
             wd.stop();
         }
@@ -205,6 +216,27 @@ impl TeamServer {
             });
         }
 
+        let relay_uplink = if let Some(ref raw_relay_url) = config.relay_url {
+            let trimmed = raw_relay_url.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                let key_path = config
+                    .relay_key_file
+                    .clone()
+                    .unwrap_or_else(|| default_relay_key_path(&config.db_path));
+                let local_target = if addr.ip().is_unspecified() {
+                    SocketAddr::from(([127, 0, 0, 1], addr.port()))
+                } else {
+                    addr
+                };
+                Some(HostUplinkHandle::start(trimmed, Some(&key_path), local_target)?)
+            }
+        } else {
+            None
+        };
+        let relay_status = relay_uplink.as_ref().map(HostUplinkHandle::status);
+
         let state = Arc::new(ServerState {
             db: Mutex::new(conn),
             bus,
@@ -216,6 +248,7 @@ impl TeamServer {
             sse_keepalive: Duration::from_secs(config.sse_keepalive_sec.max(1)),
             auth,
             rate_limiter: Arc::new(LoginRateLimiter::default()),
+            relay_status,
         });
 
         Ok(Self {
@@ -224,6 +257,7 @@ impl TeamServer {
             state,
             stop: Arc::new(AtomicBool::new(false)),
             watchdog,
+            relay_uplink,
         })
     }
 
@@ -233,6 +267,10 @@ impl TeamServer {
 
     pub fn bus(&self) -> &EventBus {
         &self.state.bus
+    }
+
+    pub fn relay_status(&self) -> Option<HostUplinkStatus> {
+        self.state.relay_status.clone()
     }
 
     /// Stop the server (useful when running `serve_forever` from another thread).
@@ -249,6 +287,9 @@ impl TeamServer {
     pub fn serve_forever(mut self) -> std::io::Result<()> {
         run_accept_loop(self.listener, self.state.clone(), self.stop.clone());
         self.state.bus.close();
+        if let Some(up) = self.relay_uplink.take() {
+            up.shutdown();
+        }
         if let Some(wd) = self.watchdog.take() {
             wd.stop();
         }
@@ -261,6 +302,7 @@ impl TeamServer {
         let bus = self.state.bus.clone();
         let stop = self.stop.clone();
         let watchdog = self.watchdog;
+        let relay_uplink = self.relay_uplink;
         let listener = self.listener;
         let state = self.state;
         let stop_loop = stop.clone();
@@ -277,6 +319,7 @@ impl TeamServer {
             bus,
             stop,
             watchdog,
+            relay_uplink,
             thread: Some(thread),
         }
     }
@@ -530,14 +573,15 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
     }
 
     if path == "/health" {
-        return HttpResponse::json(
-            200,
-            json!({
-                "ok": true,
-                "engine": "rust",
-                "version": teamd_core::VERSION,
-            }),
-        );
+        let mut payload = json!({
+            "ok": true,
+            "engine": "rust",
+            "version": teamd_core::VERSION,
+        });
+        if let Some(rs) = &state.relay_status {
+            payload["relay"] = rs.as_json();
+        }
+        return HttpResponse::json(200, payload);
     }
 
     if path == "/api/auth/me" {
@@ -1844,6 +1888,8 @@ mod tests {
             require_cross_device: false,
             sse_keepalive_sec: 2,
             auth,
+            relay_url: None,
+            relay_key_file: None,
         };
         let server = TeamServer::bind(config).expect("bind test server");
         (server.serve_in_background(), dir)
@@ -3149,5 +3195,203 @@ mod tests {
 
         ah.shutdown();
         let _ = std::fs::remove_dir_all(&auth_dir);
+    }
+
+    #[test]
+    fn three_party_blind_e2ee_relay_tunnel_delivers_heartbeat_evidence_and_mcp() {
+        use peers_relay::tunnel::{
+            relay_http_request_blocking, BackgroundRelayHandle, RelayClientConfig,
+            TunnelHttpRequest,
+        };
+        use peers_relay::RelayConfig;
+
+        // 1. Start real peers-relay on a background thread
+        let relay = BackgroundRelayHandle::start(RelayConfig {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            ..Default::default()
+        })
+        .expect("start background relay");
+        let relay_url = format!("ws://{}", relay.addr());
+
+        // 2. Start real TeamServer with password auth ENABLED + --relay-url
+        let dir = std::env::temp_dir().join(format!("peers-team-relay-e2ee-{}", db::new_id("")));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pw_hash = crate::auth::hash_password_with_iterations("relay-pass", 1_000);
+        let cfg = ServerConfig {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            db_path: dir.join("teamd.db"),
+            seed: true,
+            evidence_dir: dir.join("evidence"),
+            watchdog_sec: 0,
+            relay_url: Some(relay_url.clone()),
+            relay_key_file: Some(dir.join("relay-host-key.json")),
+            auth: AuthConfig {
+                mode: AuthMode::Password,
+                admin_user: "admin".to_string(),
+                admin_password_hash: Some(pw_hash),
+                session_secret: "relay-e2ee-test-session-secret-0123456".to_string(),
+                session_ttl_sec: 3600,
+                cf_allowed_emails: Vec::new(),
+                cf_aud: None,
+                cf_team_domain: None,
+            },
+            ..ServerConfig::default()
+        };
+        let srv = TeamServer::bind(cfg).expect("bind teamd with relay");
+        let handle = srv.serve_in_background();
+        let base = format!("http://{}", handle.addr());
+
+        // Wait until /health reports relay.connected == true
+        let mut host_id = String::new();
+        let mut sign_pub = String::new();
+        let mut connected = false;
+        for _ in 0..60 {
+            let (s, _, h) = http_json_with_headers("GET", &format!("{base}/health"), None, &[]);
+            assert_eq!(s, 200);
+            if h["relay"]["connected"] == true {
+                host_id = h["relay"]["host_id"].as_str().unwrap().to_string();
+                sign_pub = h["relay"]["sign_pub"].as_str().unwrap().to_string();
+                connected = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(connected, "teamd relay uplink failed to connect");
+
+        // Login as human to create a device Bearer token + get a seeded task ID
+        let (s, set_cookie, _) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/auth/login"),
+            Some(json!({"username": "admin", "password": "relay-pass"})),
+            &[],
+        );
+        assert_eq!(s, 200);
+        let cookie = set_cookie.unwrap().split(';').next().unwrap().to_string();
+
+        let (s, _, dev) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/devices"),
+            Some(json!({"host_id": "relay-remote-1", "display_name": "Relay Remote"})),
+            &[("Cookie", &cookie)],
+        );
+        assert_eq!(s, 201);
+        let dev_token = dev["token"].as_str().unwrap().to_string();
+
+        let (s, _, tasks) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/tasks"),
+            None,
+            &[("Cookie", &cookie)],
+        );
+        assert_eq!(s, 200);
+        let task_id = tasks["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["status"] == "running" || t["status"] == "queued")
+            .unwrap()["task_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 3. Deliver POST /heartbeat, POST /evidence, and POST /mcp THROUGH blind E2EE relay!
+        let rcfg = RelayClientConfig::new(&relay_url, &host_id, &sign_pub).unwrap();
+        let auth_hdr = format!("Bearer {dev_token}");
+
+        let hb_resp = relay_http_request_blocking(
+            &rcfg,
+            &TunnelHttpRequest {
+                method: "POST".to_string(),
+                path: "/heartbeat".to_string(),
+                headers: vec![
+                    ("Content-Type".to_string(), "application/json".to_string()),
+                    ("Authorization".to_string(), auth_hdr.clone()),
+                ],
+                body: json!({"task_id": task_id, "fork_id": "fk_relay_1", "phase": "coding"}).to_string(),
+            },
+            Duration::from_secs(5),
+        )
+        .expect("relay heartbeat");
+        assert_eq!(hb_resp.status, 200, "relay heartbeat failed: {}", hb_resp.body);
+
+        let ev_resp = relay_http_request_blocking(
+            &rcfg,
+            &TunnelHttpRequest {
+                method: "POST".to_string(),
+                path: "/evidence".to_string(),
+                headers: vec![
+                    ("Content-Type".to_string(), "application/json".to_string()),
+                    ("Authorization".to_string(), auth_hdr.clone()),
+                ],
+                body: json!({
+                    "schema_version": 2,
+                    "task_id": task_id,
+                    "fork_id": "fk_relay_1",
+                    "target_head": "deadbeef12345678",
+                    "decision": "pass",
+                    "producer_model": "agy/gemini-4-neon-high",
+                    "coder_model": "devin/swe-2-1-max",
+                    "reason": "e2ee relay verified",
+                    "checked_commands": ["cargo test"],
+                    "merge_danger": {"door": "two-way", "blast_radius": "relay e2e"},
+                    "idempotency_key": "relay-e2e-ev-1"
+                })
+                .to_string(),
+            },
+            Duration::from_secs(5),
+        )
+        .expect("relay evidence");
+        assert_eq!(ev_resp.status, 200, "relay evidence failed: {}", ev_resp.body);
+
+        let mcp_resp = relay_http_request_blocking(
+            &rcfg,
+            &TunnelHttpRequest {
+                method: "POST".to_string(),
+                path: "/mcp".to_string(),
+                headers: vec![
+                    ("Content-Type".to_string(), "application/json".to_string()),
+                    ("Authorization".to_string(), auth_hdr),
+                ],
+                body: json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string(),
+            },
+            Duration::from_secs(5),
+        )
+        .expect("relay mcp ping");
+        assert_eq!(mcp_resp.status, 200, "relay mcp failed: {}", mcp_resp.body);
+
+        // 4. Disallowed non-agent admin path through tunnel is rejected with 502!
+        let admin_resp = relay_http_request_blocking(
+            &rcfg,
+            &TunnelHttpRequest {
+                method: "GET".to_string(),
+                path: "/api/projects".to_string(),
+                headers: vec![],
+                body: String::new(),
+            },
+            Duration::from_secs(5),
+        )
+        .expect("tunnel should return 502 on disallowed path");
+        assert_eq!(admin_resp.status, 502);
+
+        // 5. Unauthenticated /mcp (missing device Bearer/X-Device-Token) is rejected at tunnel boundary (502)!
+        let unauth_mcp = relay_http_request_blocking(
+            &rcfg,
+            &TunnelHttpRequest {
+                method: "POST".to_string(),
+                path: "/mcp".to_string(),
+                headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+                body: json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}).to_string(),
+            },
+            Duration::from_secs(5),
+        )
+        .expect("tunnel should return 502 on unauthenticated /mcp");
+        assert_eq!(unauth_mcp.status, 502);
+
+        handle.shutdown();
+        relay.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

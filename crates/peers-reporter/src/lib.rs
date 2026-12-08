@@ -1021,12 +1021,15 @@ pub struct HeartbeatResult {
     pub response: Value,
 }
 
-/// HTTP client for teamd with outbox-backed idempotent evidence delivery.
+/// HTTP client for teamd with outbox-backed idempotent evidence delivery
+/// and optional zero-VPN Blind E2EE `peers-relay` transport.
 pub struct ReporterClient {
     teamd_url: String,
     device_token: String,
     outbox: FileOutbox,
     agent: ureq::Agent,
+    timeout: Duration,
+    relay: Option<peers_relay::tunnel::RelayClientConfig>,
 }
 
 impl ReporterClient {
@@ -1043,7 +1046,16 @@ impl ReporterClient {
             device_token: device_token.into(),
             outbox,
             agent,
+            timeout,
+            relay: None,
         }
+    }
+
+    /// Route all `POST /heartbeat` and `POST /evidence` calls through a pinned
+    /// Blind E2EE `peers-relay` tunnel instead of direct HTTP.
+    pub fn with_relay(mut self, relay_cfg: peers_relay::tunnel::RelayClientConfig) -> Self {
+        self.relay = Some(relay_cfg);
+        self
     }
 
     pub fn outbox(&self) -> &FileOutbox {
@@ -1063,8 +1075,33 @@ impl ReporterClient {
     }
 
     fn post_json(&self, endpoint: &str, payload: &Value) -> (u16, Value) {
-        let url = format!("{}/{}", self.teamd_url, endpoint.trim_start_matches('/'));
         let auth = format!("Bearer {}", self.device_token);
+        if let Some(ref relay_cfg) = self.relay {
+            let path = format!("/{}", endpoint.trim_start_matches('/'));
+            let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
+            let treq = peers_relay::tunnel::TunnelHttpRequest {
+                method: "POST".to_string(),
+                path,
+                headers: vec![
+                    (
+                        "Content-Type".to_string(),
+                        "application/json; charset=utf-8".to_string(),
+                    ),
+                    ("Authorization".to_string(), auth),
+                ],
+                body,
+            };
+            return match peers_relay::tunnel::relay_http_request_blocking(
+                relay_cfg,
+                &treq,
+                self.timeout,
+            ) {
+                Ok(resp) => (resp.status, Self::parse_response_body(&resp.body)),
+                Err(err) => (0, Value::String(err)),
+            };
+        }
+
+        let url = format!("{}/{}", self.teamd_url, endpoint.trim_start_matches('/'));
         let resp = self
             .agent
             .post(&url)
@@ -2479,5 +2516,75 @@ mod tests {
         assert_eq!(hbs[0].payload["task_id"], "wake-probe");
         assert_eq!(hbs[0].payload["peer_id"], "mac-loop");
         assert_eq!(hbs[0].payload["phase"], "wake");
+    }
+
+    #[test]
+    fn test_reporter_client_with_relay_delivers_heartbeat_and_outbox_over_e2ee() {
+        use peers_relay::tunnel::{
+            BackgroundRelayHandle, HostKeypair, HostUplinkHandle, RelayClientConfig,
+        };
+        use peers_relay::RelayConfig;
+
+        let server = MockTeamdServer::start();
+        let teamd_addr: std::net::SocketAddr = server
+            .url
+            .trim_start_matches("http://")
+            .parse()
+            .unwrap();
+
+        let relay = BackgroundRelayHandle::start(RelayConfig {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            ..Default::default()
+        })
+        .expect("start background relay");
+        let relay_url = format!("ws://{}", relay.addr());
+
+        let kp = HostKeypair::generate().unwrap();
+        let uplink =
+            HostUplinkHandle::start_with_keypair(&relay_url, kp.clone(), teamd_addr).unwrap();
+        let status = uplink.status();
+        for _ in 0..40 {
+            if status.is_connected() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(status.is_connected(), "relay uplink did not connect");
+
+        let dir = TempDir::new("reporter_relay_e2ee");
+        let outbox = FileOutbox::new(dir.path.join("outbox"), 100).unwrap();
+        let relay_cfg =
+            RelayClientConfig::new(&relay_url, kp.host_id(), &kp.sign_pub_b64()).unwrap();
+        let client = ReporterClient::new("relay://e2ee", "secret-relay-tok", outbox, 5.0)
+            .with_relay(relay_cfg);
+
+        // 1. Heartbeat over blind E2EE relay
+        let hb = client.send_heartbeat("T-RELAY-1", "fk_r1", "win-relay", "coding", None);
+        assert!(hb.ok, "relay heartbeat failed: {hb:?}");
+        assert_eq!(hb.status, 200);
+        {
+            let hbs = server.heartbeat_requests.lock().unwrap();
+            assert_eq!(hbs.len(), 1);
+            assert_eq!(hbs[0].authorization, "Bearer secret-relay-tok");
+            assert_eq!(hbs[0].payload["task_id"], "T-RELAY-1");
+        }
+
+        // 2. Outbox evidence delivery over blind E2EE relay
+        client
+            .outbox()
+            .enqueue(
+                "ev-relay-1",
+                "/evidence",
+                json!({"task_id": "T-RELAY-1", "idempotency_key": "ev-relay-1"}),
+            )
+            .unwrap();
+        let flushed = client.flush_outbox(false);
+        assert_eq!(flushed.sent, 1);
+        assert_eq!(flushed.failed, 0);
+        assert!(client.outbox().list_pending().unwrap().is_empty());
+
+        uplink.shutdown();
+        relay.shutdown();
     }
 }

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process;
 use std::sync::atomic::AtomicBool;
 
+use peers_relay::tunnel::RelayClientConfig;
 use peers_reporter::{
     default_outbox_dir, FileOutbox, ReporterClient, ReporterDaemon, TaskMapping, DEFAULT_MAX_FILES,
 };
@@ -12,6 +13,9 @@ use peers_reporter::{
 struct CliArgs {
     teamd_url: String,
     token: String,
+    relay_url: Option<String>,
+    relay_host_id: Option<String>,
+    relay_host_pub: Option<String>,
     outbox: PathBuf,
     max_files: usize,
     timeout: f64,
@@ -29,22 +33,33 @@ fn print_usage() {
 
 USAGE:
     peers-reporter --teamd-url <URL> --token <TOKEN> [OPTIONS]
+    peers-reporter --relay-url <WS_URL> --relay-host-id <ID> --relay-host-pub <B64URL> --token <TOKEN> [OPTIONS]
 
 OPTIONS:
-    --teamd-url <URL>       Base URL of teamd (e.g. http://127.0.0.1:8765)
-    --token <TOKEN>         Device Bearer token for teamd
-    --outbox <DIR>          Outbox directory (default: ~/.peers-team/outbox)
-    --max-files <N>         Max pending outbox files (default: 500)
-    --timeout <SEC>         HTTP timeout seconds (default: 10.0)
-    --verify-dir <DIR>      Optional .herdr/verify directory to scan
-    --task-map <PATH>       Optional JSON file mapping fork_id -> task_id
-    --dgate-db <PATH>       Optional dgate SQLite path (opened read-only)
-    --peer-id <ID>          Reporter peer_id
-    --interval-sec <N>      Daemon poll interval seconds (default: 5.0)
-    --flush-once            Scan (if configured) and flush outbox once, then exit
-    -h, --help              Show this help message",
+    --teamd-url <URL>          Base URL of teamd (e.g. http://127.0.0.1:8787; optional when --relay-url is set)
+    --token <TOKEN>            Device Bearer token for teamd
+    --relay-url <WS_URL>       Blind E2EE peers-relay URL (env: PEERS_RELAY_URL)
+    --relay-host-id <ID>       Target teamd 26-char relay hostId (env: PEERS_RELAY_HOST_ID)
+    --relay-host-pub <B64URL>  Pinned Ed25519 sign_pub of target teamd (env: PEERS_RELAY_HOST_PUB)
+    --outbox <DIR>             Outbox directory (default: ~/.peers-team/outbox)
+    --max-files <N>            Max pending outbox files (default: 500)
+    --timeout <SEC>            HTTP/relay timeout seconds (default: 10.0)
+    --verify-dir <DIR>         Optional .herdr/verify directory to scan
+    --task-map <PATH>          Optional JSON file mapping fork_id -> task_id
+    --dgate-db <PATH>          Optional dgate SQLite path (opened read-only)
+    --peer-id <ID>             Reporter peer_id
+    --interval-sec <N>         Daemon poll interval seconds (default: 5.0)
+    --flush-once               Scan (if configured) and flush outbox once, then exit
+    -h, --help                 Show this help message",
         env!("CARGO_PKG_VERSION")
     );
+}
+
+fn env_opt(key: &str) -> Option<String> {
+    env::var(key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn next_val(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {
@@ -57,6 +72,9 @@ fn next_val(args: &[String], idx: &mut usize, flag: &str) -> Result<String, Stri
 fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
     let mut teamd_url: Option<String> = None;
     let mut token: Option<String> = None;
+    let mut relay_url: Option<String> = env_opt("PEERS_RELAY_URL");
+    let mut relay_host_id: Option<String> = env_opt("PEERS_RELAY_HOST_ID");
+    let mut relay_host_pub: Option<String> = env_opt("PEERS_RELAY_HOST_PUB");
     let mut outbox: PathBuf = default_outbox_dir();
     let mut max_files: usize = DEFAULT_MAX_FILES;
     let mut timeout: f64 = 10.0;
@@ -74,6 +92,9 @@ fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
             "-h" | "--help" => return Ok(None),
             "--teamd-url" => teamd_url = Some(next_val(args, &mut i, "--teamd-url")?),
             "--token" => token = Some(next_val(args, &mut i, "--token")?),
+            "--relay-url" => relay_url = Some(next_val(args, &mut i, "--relay-url")?),
+            "--relay-host-id" => relay_host_id = Some(next_val(args, &mut i, "--relay-host-id")?),
+            "--relay-host-pub" => relay_host_pub = Some(next_val(args, &mut i, "--relay-host-pub")?),
             "--outbox" => outbox = PathBuf::from(next_val(args, &mut i, "--outbox")?),
             "--max-files" => {
                 let raw = next_val(args, &mut i, "--max-files")?;
@@ -103,12 +124,26 @@ fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
         i += 1;
     }
 
-    let teamd_url = teamd_url.ok_or_else(|| "Missing required --teamd-url".to_string())?;
+    let teamd_url = match (teamd_url, &relay_url) {
+        (Some(u), _) => u,
+        (None, Some(_)) => "relay://e2ee".to_string(),
+        (None, None) => return Err("Missing required --teamd-url (or --relay-url)".to_string()),
+    };
     let token = token.ok_or_else(|| "Missing required --token".to_string())?;
+
+    if relay_url.is_some() && (relay_host_id.is_none() || relay_host_pub.is_none()) {
+        return Err(
+            "--relay-url requires both --relay-host-id and --relay-host-pub (pinned Ed25519 key)"
+                .to_string(),
+        );
+    }
 
     Ok(Some(CliArgs {
         teamd_url,
         token,
+        relay_url,
+        relay_host_id,
+        relay_host_pub,
         outbox,
         max_files,
         timeout,
@@ -142,7 +177,16 @@ fn run() -> Result<(), String> {
 
     let outbox = FileOutbox::new(&parsed.outbox, parsed.max_files)
         .map_err(|e| format!("Failed to initialize outbox: {e}"))?;
-    let client = ReporterClient::new(&parsed.teamd_url, &parsed.token, outbox, parsed.timeout);
+    let mut client = ReporterClient::new(&parsed.teamd_url, &parsed.token, outbox, parsed.timeout);
+    if let (Some(rurl), Some(rhid), Some(rpub)) = (
+        parsed.relay_url.as_deref(),
+        parsed.relay_host_id.as_deref(),
+        parsed.relay_host_pub.as_deref(),
+    ) {
+        let relay_cfg = RelayClientConfig::new(rurl, rhid, rpub)
+            .map_err(|e| format!("Invalid relay configuration: {e}"))?;
+        client = client.with_relay(relay_cfg);
+    }
     let daemon = ReporterDaemon::new(
         client,
         parsed.verify_dir,
@@ -212,5 +256,40 @@ mod tests {
         assert_eq!(cfg.peer_id, "mac-1");
         assert!((cfg.interval_sec - 2.5).abs() < f64::EPSILON);
         assert!(cfg.flush_once);
+    }
+
+    #[test]
+    fn test_parse_args_relay_mode() {
+        let args: Vec<String> = vec![
+            "peers-reporter",
+            "--relay-url",
+            "wss://relay.example.com",
+            "--relay-host-id",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "--relay-host-pub",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "--token",
+            "tok-relay",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let cfg = parse_args(&args).unwrap().unwrap();
+        assert_eq!(cfg.teamd_url, "relay://e2ee");
+        assert_eq!(cfg.relay_url.as_deref(), Some("wss://relay.example.com"));
+        assert_eq!(cfg.relay_host_id.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaaaaaa"));
+
+        // Missing --relay-host-pub must fail cleanly
+        let bad: Vec<String> = vec![
+            "peers-reporter",
+            "--relay-url",
+            "wss://relay.example.com",
+            "--token",
+            "tok-relay",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        assert!(parse_args(&bad).is_err());
     }
 }
