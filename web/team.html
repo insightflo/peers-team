@@ -1475,6 +1475,46 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   background:var(--surface-2);padding:14px;display:flex;flex-direction:column;gap:10px;
 }
 .pf-skel-bar{height:12px;border-radius:6px;background:var(--surface-3);opacity:.85}
+
+/* =========================================================
+   UIX-R04: WBS·간트 타임라인·캘린더 정밀 UX 10종
+   ========================================================= */
+.gantt-weekend{
+  position:absolute;top:0;bottom:0;pointer-events:none;z-index:0;
+  background:rgba(115,128,135,.075);border-left:1px dashed rgba(115,128,135,.14);
+}
+:root[data-theme="dark"] .gantt-weekend{background:rgba(255,255,255,.035)}
+.gantt-bar.overdue{
+  border-left:3.5px solid var(--red)!important;
+  box-shadow:inset 0 0 0 1px rgba(220,38,38,.28);
+}
+.gantt-row.gantt-dimmed{opacity:.24;transition:opacity .14s}
+.gantt-rich-tip{
+  position:fixed;z-index:130;pointer-events:none;min-width:210px;max-width:300px;
+  padding:9px 11px;border-radius:10px;background:var(--surface);color:var(--text);
+  border:1px solid var(--border-2);box-shadow:var(--shadow-md);font-size:11px;
+  display:flex;flex-direction:column;gap:4px;
+}
+.gantt-rich-tip b{font-size:12px;line-height:1.3}
+.gantt-rich-tip .gt-meta{display:flex;justify-content:space-between;gap:8px;font:600 10px var(--mono);color:var(--soft);font-variant-numeric:tabular-nums}
+.wbs-right.panning{cursor:grabbing!important;user-select:none}
+.wbs-right{cursor:grab}
+.wbs-overdue-tag{
+  display:inline-flex;align-items:center;padding:0 5px;height:16px;border-radius:999px;
+  background:var(--red-bg);border:1px solid var(--red-bd);color:var(--red);
+  font:700 9.5px var(--mono);font-variant-numeric:tabular-nums;margin-left:3px;flex-shrink:0;
+}
+.cal-cell.is-today{box-shadow:inset 0 0 0 2px var(--cyan);background:var(--cyan-bg)}
+.cal-more-btn{
+  border:0;background:var(--surface-3);color:var(--cyan);font:700 9.5px var(--mono);
+  padding:1px 6px;border-radius:5px;text-align:left;cursor:pointer;align-self:flex-start;
+}
+.cal-more-btn:hover{background:var(--cyan-bg)}
+.cal-more-pop{
+  position:fixed;z-index:125;width:270px;max-height:280px;overflow-y:auto;
+  background:var(--surface);border:1px solid var(--border-2);border-radius:11px;
+  box-shadow:var(--shadow-md);padding:9px 10px;display:flex;flex-direction:column;gap:5px;
+}
 </style>
 </head>
 <body>
@@ -3063,13 +3103,32 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       return;
     }
     const wbs = state.wbs || { milestones: [], edges: [], range: {} };
-    const rows = buildWbsRows();
+    const allRows = buildWbsRows();
+    const nowMs = Date.now();
+    const DAY = 86400000;
+    const isRowOverdue = r => {
+      const st = r.data.status;
+      return Boolean(r.data.due_at && Number(r.data.due_at) < nowMs && st !== 'done' && st !== 'cancelled');
+    };
+    const isRowBlocked = r => r.data.status === 'blocked' || r.data.status === 'failed' || r.data.status === 'at_risk';
+    const isRowRunning = r => r.data.status === 'running' || r.data.status === 'verifying' || r.data.status === 'active';
+    state.wbsQuickFilter = state.wbsQuickFilter || 'all';
+    state.wbsCriticalOnly = Boolean(state.wbsCriticalOnly);
+
+    const rows = allRows.filter(r => {
+      if (state.wbsQuickFilter === 'overdue') return isRowOverdue(r);
+      if (state.wbsQuickFilter === 'blocked') return isRowBlocked(r);
+      if (state.wbsQuickFilter === 'running') return isRowRunning(r);
+      return true;
+    });
+    const cntOverdue = allRows.filter(isRowOverdue).length;
+    const cntBlocked = allRows.filter(isRowBlocked).length;
+    const cntRunning = allRows.filter(isRowRunning).length;
+
     const msList = wbs.milestones || [];
     const broadcastedCnt = msList.filter(m => m.last_broadcast_at).length;
 
     // 타임라인 범위 계산
-    const DAY = 86400000;
-    const nowMs = Date.now();
     let minMs = wbs.range?.min_start_at ? Number(wbs.range.min_start_at) - DAY : nowMs - DAY * 5;
     let maxMs = wbs.range?.max_due_at ? Number(wbs.range.max_due_at) + DAY * 2 : nowMs + DAY * 14;
     if (state.wbsZoom === 'day') { minMs = nowMs - DAY * 3; maxMs = nowMs + DAY * 10; }
@@ -3085,12 +3144,21 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       : Math.max(fitWidth, Math.ceil((totalMs / DAY) * pxPerDay));
     const msToX = ms => ((Number(ms) - minMs) / totalMs) * canvasWidth;
 
-    // 날짜 눈금 (겹치지 않게 자동 간격 조정)
+    // 날짜 눈금 & 주말 음영 (R04-02)
     const ticks = [];
+    const weekendBands = [];
     const startDay = new Date(minMs); startDay.setHours(0, 0, 0, 0);
     const totalDays = Math.max(1, totalMs / DAY);
     const minTickPx = 46;
     const stepDays = Math.max(1, Math.ceil((minTickPx / Math.max(1, canvasWidth)) * totalDays));
+    for (let t = startDay.getTime(); t <= maxMs; t += DAY) {
+      const dow = new Date(t).getDay();
+      if ((state.wbsZoom === 'day' || state.wbsZoom === 'week') && (dow === 0 || dow === 6)) {
+        const wx = Math.max(0, msToX(t));
+        const ww = Math.max(6, Math.min(canvasWidth - wx, msToX(t + DAY) - wx));
+        weekendBands.push(`<div class="gantt-weekend" style="left:${wx}px;width:${ww}px" title="주말"></div>`);
+      }
+    }
     for (let t = startDay.getTime(); t <= maxMs; t += DAY * stepDays) {
       const x = msToX(t);
       if (x >= 0 && x <= canvasWidth - 32) {
@@ -3128,15 +3196,24 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           </div>
           <button class="btn sm primary" id="btnWbsAddMs">+ 마일스톤</button>
           <button class="btn sm" id="btnWbsAddTask">+ 과제</button>
-          <div class="seg-pill" id="wbsZoomSwitch">
+          <div class="seg-pill" id="wbsZoomSwitch" title="단축키: + / - / 0">
             <button type="button" data-zoom="day" class="${state.wbsZoom === 'day' ? 'active' : ''}">일간</button>
             <button type="button" data-zoom="week" class="${state.wbsZoom === 'week' ? 'active' : ''}">주간</button>
             <button type="button" data-zoom="all" class="${state.wbsZoom === 'all' ? 'active' : ''}">전체</button>
           </div>
-          <button class="btn sm" id="btnWbsToday">오늘로</button>
+          <button class="btn sm" id="btnWbsToday" title="오늘 기준선으로 스크롤">오늘로</button>
+          <button class="btn xs ghost" id="btnWbsExpandAll" title="모든 마일스톤·작업 펼치기">모두 펼침</button>
+          <button class="btn xs ghost" id="btnWbsCollapseAll" title="모든 마일스톤 접기">모두 접기</button>
+          <button class="btn xs ${state.wbsCriticalOnly ? 'danger' : ''}" id="btnWbsCritOnly" aria-pressed="${state.wbsCriticalOnly ? 'true' : 'false'}" title="지연·차단 크리티컬 패스 강조">🔥 차단·지연 강조</button>
         </div>
         <div class="toolbar-right">
-          <span class="badge ${broadcastedCnt === msList.length && msList.length > 0 ? 'ok' : 'warn'}">📢 목표 전파 ${broadcastedCnt}/${msList.length} 마일스톤</span>
+          <div class="pf-pills" role="group" aria-label="WBS 빠른 필터">
+            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'all' ? 'active' : ''}" data-wbs-qf="all">전체 <span class="cnt">${allRows.length}</span></button>
+            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'overdue' ? 'active' : ''}" data-wbs-qf="overdue">지연 <span class="cnt">${cntOverdue}</span></button>
+            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'blocked' ? 'active' : ''}" data-wbs-qf="blocked">차단 <span class="cnt">${cntBlocked}</span></button>
+            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'running' ? 'active' : ''}" data-wbs-qf="running">진행 <span class="cnt">${cntRunning}</span></button>
+          </div>
+          <span class="badge ${broadcastedCnt === msList.length && msList.length > 0 ? 'ok' : 'warn'}">📢 전파 ${broadcastedCnt}/${msList.length}</span>
         </div>
       </div>
 
@@ -3184,7 +3261,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
                 </div>
                 <div class="wbs-c-owner" title="${esc(t.assignee_id || t.area_name || '-')}">${esc(t.assignee_id || t.area_name || '-')}</div>
                 <div class="wbs-c-dates">
-                  <button type="button" class="wbs-date-pill" data-wbs-open-date="task:${esc(t.task_id)}" title="${fmtIsoInput(t.start_at)} ~ ${fmtIsoInput(t.due_at)} (클릭해 편집)">${fmtDateRange(t.start_at, t.due_at)}</button>
+                  <button type="button" class="wbs-date-pill" data-wbs-open-date="task:${esc(t.task_id)}" title="${fmtIsoInput(t.start_at)} ~ ${fmtIsoInput(t.due_at)} (클릭해 편집)">${fmtDateRange(t.start_at, t.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">D+${Math.max(1, Math.ceil((nowMs - Number(t.due_at)) / DAY))}</span>` : ''}
                 </div>
                 <div class="wbs-c-stat">${statusBadge(t.status)}</div>
                 <div class="wbs-c-act">
@@ -3204,6 +3281,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
               ${nowX >= 0 && nowX <= canvasWidth ? `<div class="gantt-now" style="left:${nowX}px"><span class="gantt-now-lbl" style="${nowLblStyle}">오늘</span></div>` : ''}
             </div>
             <div class="gantt-rows" style="height:${Math.max(rows.length * 42, 160)}px">
+              ${weekendBands.join('')}
               ${nowX >= 0 && nowX <= canvasWidth ? `<div class="gantt-now" style="left:${nowX}px"></div>` : ''}
               <svg class="gantt-svg" viewBox="0 0 ${canvasWidth} ${Math.max(rows.length * 42, 160)}" preserveAspectRatio="none">
                 <defs><marker id="wbsArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#0891b2"/></marker></defs>
@@ -3215,12 +3293,20 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
                 const left = Math.max(0, msToX(s));
                 const width = Math.max(20, Math.min(canvasWidth - left, msToX(e) - left));
                 const isSel = state.selected && state.selected.id === r.id;
+                const overdue = isRowOverdue(r);
+                const isCrit = overdue || isRowBlocked(r);
                 const cls = r.kind === 'milestone' ? 'ms-bar' : `st-${r.data.status || 'queued'}`;
+                const tipTitle = r.data.title || r.id;
+                const tipOwner = r.kind === 'milestone' ? `${r.data.pct || 0}% (${r.data.done_count || 0}/${r.data.total_count || 0})` : (r.data.assignee_id || r.data.area_name || '미배정');
+                const tipDelta = r.data.due_at ? (Number(r.data.due_at) < nowMs ? `D+${Math.max(1, Math.ceil((nowMs - Number(r.data.due_at)) / DAY))} 지연` : `D-${Math.max(0, Math.ceil((Number(r.data.due_at) - nowMs) / DAY))}`) : '기한 없음';
                 return `
-                  <div class="gantt-row ${isSel ? 'selected' : ''}">
-                    <div class="gantt-bar ${cls}"
+                  <div class="gantt-row ${isSel ? 'selected' : ''} ${state.wbsCriticalOnly && !isCrit ? 'gantt-dimmed' : ''}">
+                    <div class="gantt-bar ${cls} ${overdue ? 'overdue' : ''}"
                       data-gantt-kind="${r.kind}" data-gantt-id="${esc(r.id)}"
                       data-start-ms="${Number(s)}" data-end-ms="${Number(e)}"
+                      data-tip-title="${esc(tipTitle)}" data-tip-range="${esc(fmtDateRange(s, e))}"
+                      data-tip-stat="${esc(r.data.status || '')}" data-tip-owner="${esc(tipOwner)}"
+                      data-tip-delta="${esc(tipDelta)}"
                       style="left:${left}px;width:${width}px">
                       <div class="gantt-handle left" data-handle="left"></div>
                       <span style="overflow:hidden;text-overflow:ellipsis">${esc(r.kind === 'milestone' ? `${r.id} (${r.data.pct || 0}%)` : r.id)}</span>
@@ -3249,8 +3335,76 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     }));
     el.querySelector('#btnWbsToday').addEventListener('click', () => {
       const sc = el.querySelector('#wbsGanttScroll');
-      if (sc) sc.scrollLeft = Math.max(0, nowX - sc.clientWidth / 2);
+      if (sc) sc.scrollTo({ left: Math.max(0, nowX - sc.clientWidth / 2), behavior: 'smooth' });
     });
+    el.querySelector('#btnWbsExpandAll')?.addEventListener('click', () => {
+      state.wbsCollapsed.clear();
+      renderWbsView(el);
+    });
+    el.querySelector('#btnWbsCollapseAll')?.addEventListener('click', () => {
+      msList.forEach(m => state.wbsCollapsed.add(`M:${m.milestone_id}`));
+      renderWbsView(el);
+    });
+    el.querySelector('#btnWbsCritOnly')?.addEventListener('click', () => {
+      state.wbsCriticalOnly = !state.wbsCriticalOnly;
+      renderWbsView(el);
+    });
+    el.querySelectorAll('[data-wbs-qf]').forEach(b => b.addEventListener('click', () => {
+      state.wbsQuickFilter = b.dataset.wbsQf;
+      renderWbsView(el);
+    }));
+
+    // R04-06: 간트 바 호버 리치 툴팁
+    const ensureTip = () => {
+      let t = document.getElementById('ganttRichTip');
+      if (!t) { t = document.createElement('div'); t.id = 'ganttRichTip'; t.className = 'gantt-rich-tip'; t.hidden = true; document.body.appendChild(t); }
+      return t;
+    };
+    el.querySelectorAll('.gantt-bar').forEach(bar => {
+      bar.addEventListener('mouseenter', ev => {
+        const tip = ensureTip();
+        tip.innerHTML = `<b>${esc(bar.dataset.tipTitle || bar.dataset.ganttId)}</b><div class="gt-meta"><span>${esc(bar.dataset.tipRange)}</span><span>${esc(bar.dataset.tipDelta)}</span></div><div class="gt-meta"><span>상태: ${esc(bar.dataset.tipStat)}</span><span>${esc(bar.dataset.tipOwner)}</span></div>`;
+        tip.hidden = false;
+        tip.style.left = `${Math.min(window.innerWidth - 310, ev.clientX + 14)}px`;
+        tip.style.top = `${Math.min(window.innerHeight - 100, ev.clientY + 14)}px`;
+      });
+      bar.addEventListener('mousemove', ev => {
+        const tip = document.getElementById('ganttRichTip');
+        if (tip && !tip.hidden) {
+          tip.style.left = `${Math.min(window.innerWidth - 310, ev.clientX + 14)}px`;
+          tip.style.top = `${Math.min(window.innerHeight - 100, ev.clientY + 14)}px`;
+        }
+      });
+      bar.addEventListener('mouseleave', () => {
+        const tip = document.getElementById('ganttRichTip');
+        if (tip) tip.hidden = true;
+      });
+    });
+
+    // R04-10: Shift+휠 및 배경 드래그 가로 패닝
+    const ganttScrollEl = el.querySelector('#wbsGanttScroll');
+    if (ganttScrollEl) {
+      ganttScrollEl.addEventListener('wheel', ev => {
+        if (ev.shiftKey && Math.abs(ev.deltaY) > 0) {
+          ev.preventDefault();
+          ganttScrollEl.scrollLeft += ev.deltaY;
+        }
+      }, { passive: false });
+      let panActive = false, panX = 0, panLeft = 0;
+      ganttScrollEl.addEventListener('mousedown', ev => {
+        if (ev.target.closest('.gantt-bar, button')) return;
+        panActive = true; panX = ev.clientX; panLeft = ganttScrollEl.scrollLeft;
+        ganttScrollEl.classList.add('panning');
+      });
+      window.addEventListener('mousemove', ev => {
+        if (!panActive) return;
+        ganttScrollEl.scrollLeft = panLeft - (ev.clientX - panX);
+      });
+      window.addEventListener('mouseup', () => {
+        if (!panActive) return;
+        panActive = false; ganttScrollEl.classList.remove('panning');
+      });
+    }
     el.querySelectorAll('[data-wbs-toggle]').forEach(b => b.addEventListener('click', e => {
       e.stopPropagation();
       const k = b.dataset.wbsToggle;
@@ -3503,7 +3657,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
               </div>
             `;
           }).join('')}
-          ${dayTasks.length > (state.calMode === 'week' ? 8 : 3) ? `<div class="mono muted" style="font-size:9.5px">+${dayTasks.length - (state.calMode === 'week' ? 8 : 3)} 더보기</div>` : ''}
+          ${dayTasks.length > (state.calMode === 'week' ? 8 : 3) ? `<button type="button" class="cal-more-btn" data-cal-more="${iso}">+${dayTasks.length - (state.calMode === 'week' ? 8 : 3)} 더보기</button>` : ''}
         </div>
       `);
     }
@@ -3634,10 +3788,40 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       });
 
       cell.addEventListener('click', e => {
-        if (e.target.closest('.cal-bar, .cal-ms-flag')) return;
+        if (e.target.closest('.cal-bar, .cal-ms-flag, .cal-more-btn')) return;
         openCalQuickAddPopover(cell.dataset.calDate, e.clientX, e.clientY);
       });
     });
+
+    // R04-08: +N 더보기 날짜 팝오버
+    el.querySelectorAll('[data-cal-more]').forEach(btn => btn.addEventListener('click', e => {
+      e.stopPropagation();
+      document.getElementById('calMorePopover')?.remove();
+      const iso = btn.dataset.calMore;
+      const dStart = parseIsoDateMs(iso, false);
+      const dEnd = parseIsoDateMs(iso, true);
+      const dayItems = filteredTasks.filter(t => {
+        const s = Number(t.start_at || t.created_at || 0);
+        const en = Number(t.due_at || s);
+        return s && dStart <= en && dEnd >= s;
+      });
+      const pop = document.createElement('div');
+      pop.id = 'calMorePopover';
+      pop.className = 'cal-more-pop';
+      pop.style.left = `${Math.min(window.innerWidth - 285, Math.max(12, e.clientX - 40))}px`;
+      pop.style.top = `${Math.min(window.innerHeight - 290, Math.max(54, e.clientY + 8))}px`;
+      pop.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center"><b class="mono">${esc(iso)} (${dayItems.length}건)</b><button type="button" class="btn xs ghost" id="btnCloseCalMore" aria-label="닫기">✕</button></div>
+        ${dayItems.map(t => `<button type="button" class="tree-item" data-pop-task="${esc(t.task_id)}"><span class="t-left">${statusBadge(t.status)}<span class="t-txt">${esc(t.title)}</span></span></button>`).join('')}
+      `;
+      document.body.appendChild(pop);
+      pop.querySelector('#btnCloseCalMore')?.addEventListener('click', () => pop.remove());
+      pop.querySelectorAll('[data-pop-task]').forEach(b => b.addEventListener('click', () => {
+        const t = findWbsTask(b.dataset.popTask);
+        pop.remove();
+        if (t) openTaskInspector(t);
+      }));
+    }));
   }
 
   function openCalQuickAddPopover(isoDate, clientX, clientY) {
@@ -7677,6 +7861,26 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       if (lower === 'd') { e.preventDefault(); openAddDeviceModal(); return; }
       if (lower === 'j') { e.preventDefault(); moveKbdListCursor(1); return; }
       if (lower === 'k') { e.preventDefault(); moveKbdListCursor(-1); return; }
+      if (state.tab === 'wbs' && state.wbsViewMode === 'gantt') {
+        if (key === '+' || key === '=') {
+          e.preventDefault();
+          state.wbsZoom = state.wbsZoom === 'all' ? 'week' : 'day';
+          renderMainView();
+          return;
+        }
+        if (key === '-') {
+          e.preventDefault();
+          state.wbsZoom = state.wbsZoom === 'day' ? 'week' : 'all';
+          renderMainView();
+          return;
+        }
+        if (key === '0') {
+          e.preventDefault();
+          state.wbsZoom = 'all';
+          renderMainView();
+          return;
+        }
+      }
       if (key === 'Enter') {
         const cur = document.querySelector('.kbd-selected');
         if (cur) { e.preventDefault(); cur.click(); return; }
