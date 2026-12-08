@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/teamd-core", "crates/teamd", "crates/peers-reporter"]
-default-members = ["crates/teamd", "crates/peers-reporter"]
+members = ["crates/teamd-core", "crates/teamd", "crates/peers-reporter", "crates/peers-relay"]
+default-members = ["crates/teamd", "crates/peers-reporter", "crates/peers-relay"]
 
 [workspace.package]
 version = "0.2.0"

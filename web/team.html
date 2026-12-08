@@ -1864,8 +1864,40 @@ tr:hover td{background:var(--surface-2)}
     const el = document.getElementById('subSidebarTree');
     const msList = (state.overview && state.overview.milestones) || [];
     const arList = state.areas || [];
+    const needThreads = (state.threads || []).filter(t => t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision')));
+    const blockedTasks = (state.tasks || []).filter(t => t.status === 'blocked');
+    const activeTasks = (state.tasks || []).filter(t => t.status === 'running' || t.status === 'verifying');
+    const needCount = needThreads.length + blockedTasks.length;
 
     el.innerHTML = `
+      <div class="tree-sec">
+        <div class="tree-sec-title"><span>지금 결단 필요 (${needCount})</span>${needCount > 0 ? '<span class="dot warn pulse"></span>' : ''}</div>
+        ${needCount > 0 ? `
+          ${needThreads.slice(0, 4).map(th => `
+            <button class="tree-item" data-side-need-thread="${esc(th.thread_id)}" title="${esc(th.title)}">
+              <span class="t-left"><span class="dot ${th.severity === 'critical' || th.kind === 'blocker' ? 'danger' : 'warn'} pulse"></span><span class="t-txt">${esc(truncText(th.title, 24))}</span></span>
+              <span class="t-cnt">${esc(th.kind === 'blocker' ? '차단' : th.kind === 'risk' ? '위험' : '결단')}</span>
+            </button>
+          `).join('')}
+          ${blockedTasks.slice(0, 3).map(tk => `
+            <button class="tree-item" data-side-task="${esc(tk.task_id)}" title="${esc(tk.title)}">
+              <span class="t-left"><span class="dot danger"></span><span class="t-txt">${esc(truncText(tk.title, 24))}</span></span>
+              <span class="t-cnt">차단</span>
+            </button>
+          `).join('')}
+        ` : '<div class="muted" style="padding:3px 8px;font-size:11px;color:var(--emerald)">✓ 대기 중인 결단 없음</div>'}
+      </div>
+      ${activeTasks.length ? `
+      <div class="tree-sec">
+        <div class="tree-sec-title"><span>가동 중 (${activeTasks.length})</span></div>
+        ${activeTasks.slice(0, 5).map(tk => `
+          <button class="tree-item" data-side-task="${esc(tk.task_id)}" title="${esc(tk.title)}">
+            <span class="t-left"><span class="dot ${tk.status === 'verifying' ? 'warn' : 'ok'} pulse"></span><span class="t-txt">${esc(truncText(tk.title, 24))}</span></span>
+            <span class="t-cnt">${tk.status === 'verifying' ? '검증' : '실행'}</span>
+          </button>
+        `).join('')}
+      </div>
+      ` : ''}
       <div class="tree-sec">
         <div class="tree-sec-title"><span>프로젝트 (${state.projects.length})</span><button class="btn xs ghost" id="sideAddProj">+</button></div>
         <button class="tree-item ${state.projectId === '' ? 'active' : ''}" data-side-proj="">
@@ -1903,6 +1935,22 @@ tr:hover td{background:var(--surface-2)}
     `;
 
     el.querySelector('#sideAddProj')?.addEventListener('click', () => openProjectModal(null));
+    el.querySelectorAll('[data-side-need-thread]').forEach(b => b.addEventListener('click', async () => {
+      const tid = b.dataset.sideNeedThread;
+      state.activeThreadId = tid;
+      state.tab = 'threads';
+      syncTabUi();
+      await refreshAll();
+      await openThreadInspector(tid);
+    }));
+    el.querySelectorAll('[data-side-task]').forEach(b => b.addEventListener('click', async () => {
+      const tid = b.dataset.sideTask;
+      state.tab = 'tasks';
+      syncTabUi();
+      await refreshAll();
+      const tk = state.tasks.find(x => x.task_id === tid);
+      if (tk) openTaskInspector(tk);
+    }));
     el.querySelectorAll('[data-side-proj]').forEach(b => b.addEventListener('click', async () => {
       state.projectId = b.dataset.sideProj;
       state.milestoneId = '';
@@ -5662,6 +5710,14 @@ tr:hover td{background:var(--surface-2)}
             <button type="button" class="btn xs" id="btnCopyOneLiner">복사</button>
           </div>
         </div>
+        <div class="f-group">
+          <label>보안 공유 링크 (<code>#fragment</code> 전용 · 프록시/서버 로그 미기록)</label>
+          <div class="onb-cmd-row">
+            <code id="onbFragLink"></code>
+            <button type="button" class="btn xs" id="btnCopyFragLink">링크 복사</button>
+          </div>
+          <span class="mono muted" id="onbFingerprint" style="font-size:10px;margin-top:2px"></span>
+        </div>
         <div class="onb-steps">
           <div class="onb-step"><b>① 내려받기</b>설치 스크립트 또는 1줄 명령 준비</div>
           <div class="onb-step"><b>② 실행</b>호스트명·OS 자동 감지 및 자동 등록 + 상시 서비스 설치</div>
@@ -5712,6 +5768,12 @@ tr:hover td{background:var(--surface-2)}
         const dl = document.getElementById('onbDownloadLink');
         dl.href = `${API_BASE}${r.installer_url}`;
         document.getElementById('onbOneLiner').textContent = r.one_liner || '';
+        const fragParams = new URLSearchParams({ os: selectedOs, c: r.code || '', u: teamdUrl || defaultTeamdUrl });
+        const fragUrl = `${location.origin}${location.pathname}#enroll=${encodeURIComponent(fragParams.toString())}`;
+        const fragEl = document.getElementById('onbFragLink');
+        if (fragEl) fragEl.textContent = fragUrl;
+        const fpEl = document.getElementById('onbFingerprint');
+        if (fpEl) fpEl.textContent = await formatCodeFingerprint(r.code || '', teamdUrl || defaultTeamdUrl);
         document.getElementById('onbResultBox').hidden = false;
         toast('1회용 연결 코드가 발급되었습니다.', 'ok');
       } catch (err) {
@@ -5729,6 +5791,17 @@ tr:hover td{background:var(--surface-2)}
         toast('1줄 설치 명령어가 복사되었습니다.', 'ok');
       } catch {
         toast('명령어 영역을 선택해 직접 복사하세요.', 'warn');
+      }
+    });
+
+    document.getElementById('btnCopyFragLink')?.addEventListener('click', async () => {
+      const txt = document.getElementById('onbFragLink')?.textContent;
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        toast('#fragment 보안 공유 링크가 복사되었습니다.', 'ok');
+      } catch {
+        toast('링크 영역을 선택해 직접 복사하세요.', 'warn');
       }
     });
 
@@ -5912,6 +5985,7 @@ tr:hover td{background:var(--surface-2)}
         updateAuthUi();
         await refreshAll();
         connectSse();
+        await applyPendingEnroll();
       }
     } catch (err) {
       if (errBox) {
@@ -5933,6 +6007,7 @@ tr:hover td{background:var(--surface-2)}
         updateAuthUi();
         await refreshAll();
         connectSse();
+        await applyPendingEnroll();
       } else if (location.protocol !== 'file:') {
         location.reload();
       } else {
@@ -5981,6 +6056,135 @@ tr:hover td{background:var(--surface-2)}
         await refreshAll();
       };
     } catch { /* ignore */ }
+  }
+
+  async function formatCodeFingerprint(code, urlStr) {
+    const raw = `${code}|${urlStr}`;
+    try {
+      if (crypto && crypto.subtle) {
+        const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+        const hex = Array.from(new Uint8Array(buf)).slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+        return `지문(SHA-256): ${hex.match(/.{1,4}/g).join(' ')}`;
+      }
+    } catch { /* fallback below */ }
+    let h = 2166136261;
+    for (let i = 0; i < raw.length; i++) { h ^= raw.charCodeAt(i); h = Math.imul(h, 16777619); }
+    const hex = (h >>> 0).toString(16).padStart(8, '0').toUpperCase();
+    return `지문: ${hex.slice(0, 4)} ${hex.slice(4, 8)}`;
+  }
+
+  function rfc3986Encode(str) {
+    return encodeURIComponent(String(str)).replace(/[!'()*]/g, c =>
+      '%' + c.charCodeAt(0).toString(16).toUpperCase()
+    );
+  }
+
+  function sanitizeEnrollUrl(rawUrl) {
+    const defaultOrigin = (API_BASE || location.origin || '').replace(/\/$/, '');
+    const trimmed = (rawUrl || '').trim();
+    const candidate = trimmed || defaultOrigin;
+    if (!candidate || /['"`\\\s<>|;&$()]/.test(candidate)) return null;
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+      if (parsed.username || parsed.password) return null;
+      const isSameOrigin = defaultOrigin && parsed.origin === defaultOrigin;
+      const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname);
+      if (!isSameOrigin && !isLoopback) return null;
+      return parsed.origin;
+    } catch {
+      return null;
+    }
+  }
+
+  function consumeEnrollFragment() {
+    const hash = location.hash || '';
+    if (!hash.startsWith('#enroll=')) return null;
+    const encoded = hash.slice('#enroll='.length);
+    try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ }
+    try {
+      const sp = new URLSearchParams(decodeURIComponent(encoded));
+      const code = (sp.get('c') || '').trim();
+      const os = (sp.get('os') || 'macos').trim().toLowerCase();
+      const url = sanitizeEnrollUrl(sp.get('u') || '');
+      if (!/^enr_[A-Za-z0-9_-]{4,128}$/.test(code)) return null;
+      if (!['macos', 'linux', 'windows'].includes(os)) return null;
+      if (!url) return null;
+      return { code, os, url };
+    } catch {
+      return null;
+    }
+  }
+
+  async function applyPendingEnroll() {
+    const pe = state.pendingEnroll;
+    if (!pe) return;
+    state.pendingEnroll = null;
+    openAddDeviceModal();
+    document.querySelectorAll('#onbOsSeg .os-seg-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.os === pe.os);
+    });
+    const urlInp = document.getElementById('onbTeamdUrl');
+    if (urlInp) urlInp.value = pe.url;
+    const baseOrigin = (API_BASE || location.origin || '').replace(/\/$/, '');
+    const instUrl = `${baseOrigin}/api/devices/installer?os=${rfc3986Encode(pe.os)}&code=${rfc3986Encode(pe.code)}&teamd_url=${rfc3986Encode(pe.url)}`;
+    const dl = document.getElementById('onbDownloadLink');
+    if (dl) dl.href = instUrl;
+    const cl = document.getElementById('onbCodeLabel');
+    if (cl) cl.textContent = `코드: ${pe.code}`;
+    const ol = document.getElementById('onbOneLiner');
+    if (ol && /^https?:\/\/[A-Za-z0-9:\/?&=._~%\[\]-]+$/.test(instUrl)) {
+      ol.textContent = pe.os === 'windows'
+        ? `powershell -ExecutionPolicy Bypass -Command "irm '${instUrl}' | iex"`
+        : `curl -fsSL '${instUrl}' | bash`;
+    }
+    const fragParams = new URLSearchParams({ os: pe.os, c: pe.code, u: pe.url });
+    const fragEl = document.getElementById('onbFragLink');
+    if (fragEl) fragEl.textContent = `${location.origin}${location.pathname}#enroll=${encodeURIComponent(fragParams.toString())}`;
+    const fpEl = document.getElementById('onbFingerprint');
+    if (fpEl) fpEl.textContent = await formatCodeFingerprint(pe.code, pe.url);
+    const rb = document.getElementById('onbResultBox');
+    if (rb) rb.hidden = false;
+    toast('#fragment 연결 코드를 불러왔습니다 (URL에서 즉시 제거됨).', 'ok');
+  }
+
+  let _lastWakeTick = Date.now();
+  let _wakeProbeInFlight = false;
+  async function handleWakeReconnect(reason) {
+    if (_wakeProbeInFlight || !state.auth.authenticated) return;
+    _wakeProbeInFlight = true;
+    try {
+      await fetch(`${API_BASE}/health`, { cache: 'no-store' });
+      if (!state.sseConnected || reason === 'clock-jump') {
+        connectSse();
+      }
+      if (userHoldsUi()) {
+        state.pendingSseRefresh = true;
+      } else {
+        await refreshAll();
+      }
+    } catch {
+      closeSse();
+      setTimeout(() => { if (state.auth.authenticated) connectSse(); }, 1200);
+    } finally {
+      _wakeProbeInFlight = false;
+    }
+  }
+
+  function startWakeWatch() {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') handleWakeReconnect('visible');
+    });
+    window.addEventListener('pageshow', () => handleWakeReconnect('pageshow'));
+    window.addEventListener('online', () => handleWakeReconnect('online'));
+    setInterval(() => {
+      const now = Date.now();
+      const delta = now - _lastWakeTick;
+      _lastWakeTick = now;
+      if (delta > 10_000 || delta < -10_000) {
+        handleWakeReconnect('clock-jump');
+      }
+    }, 2000);
   }
 
   document.addEventListener('focusout', () => setTimeout(flushPendingSseRefresh, 60));
@@ -6087,6 +6291,8 @@ tr:hover td{background:var(--surface-2)}
     document.getElementById('btnCfRecheck')?.addEventListener('click', recheckCloudflareAuth);
     document.getElementById('btnAuthLogout')?.addEventListener('click', logoutAuth);
 
+    state.pendingEnroll = consumeEnrollFragment();
+    startWakeWatch();
     syncTabUi();
     checkAuth().then(async ok => {
       updateAuthUi();
@@ -6094,6 +6300,7 @@ tr:hover td{background:var(--surface-2)}
         hideAuthOverlay();
         await refreshAll();
         connectSse();
+        await applyPendingEnroll();
       } else {
         showAuthOverlay();
       }

@@ -78,3 +78,14 @@
 - [x] **UI-01** 멀티 프로젝트 포트폴리오 매트릭스 (`0` 포트폴리오) + 전역 프로젝트 스위처 + 연속 L자 하단 상태 바(`[전체 | 레일 | 본문만]`) + 고정 우측 인스펙터(`인스펙터 | 피드`)
 - [x] **UI-02** 목적 중심 7탭 시각화 레이아웃: ① WBS/간트↔캘린더(`wbs`), ② 할일 보드 칸반↔영역×장치 스윔레인(`tasks`), ③ 영역 소유권·Git 브랜치 그래프·Baalda 3열 권한 보드(`areas`), ④ Inflight PR 레일·6단계 `Path to production`(`inflight`), ⑤ Tucano×Teams/Slack×monday 회의실·4-레인·2×2 사분면(`threads`), ⑥ `peers-bridge` 전달률·아크·버블 모노라인 SVG 토폴로지(`devices`)
 - [x] **UI-03** v4.2 픽셀 폴리싱 및 독립 실행 Rust 바이너리(`target/release/teamd`) 내장 기준 Headless Chrome 12화면 전수 검수(`console_errors: 0`, `page_errors: 0`, 가로 넘침 `0`) 완료
+
+---
+
+## P4 (Sprint 4) — 보안·푸시·텔레메트리 고도화 & Doriterm 호환 자체 릴레이 (`peers-relay`) (완료 ✅)
+
+- [x] **P4-01** 보안·UX·텔레메트리 5종 반영: Cloudflare Access `ring` RS256 JWKS 서명 검증(`auth.rs`), `peers-bridge` `Need you`/`ADR` 선제 푸시 + `[선택지]` 1클릭 연동(`broker_client.rs`), `dgate` v2 토큰·비용 수집(`peers-reporter`) + 저장소 `TODO.md`/`.sdd`/`.todo-flow` 자동 스캔(`todo_scan.rs`), SSE 입력/드래그 보호 가드 및 오프라인 피어 숨김(`web/team.html`)
+- [x] **P4-02** 자체 호스팅 Blind E2EE 릴레이 아키텍처 설계서 작성 (`docs/relay-architecture.md` — CF Workers DO vs Rust 단일 바이너리 2-트랙, 5B Mux, Noise IK/IKpsk2, CREDIT/BATCH, Session Resume, Wake-watch)
+- [x] **P4-03** `web/team.html` Doriterm UX 이식 (`#fragment` 무로그 페어링 링크·SHA-256 지문·URL 즉시 제거, 브라우저 `Wake-watch` 슬립 복귀 재연결, 좌측 사이드바 `지금 결단 필요 / 가동 중` 블록) + `peers-bridge` 모바일 UX 참고 6종 전달
+- [x] **P4-04** `crates/peers-reporter` 시스템 슬립/복귀 클럭 점프 감지(`WakeWatch`) 및 백오프 즉시 리셋 구현 + 단위 테스트 (13/13 PASS)
+- [x] **P4-05** `crates/peers-relay` Doriterm 와이어 규격(`docs/transport.md` v1.13) 호환 단일 바이너리 Rust 자체 릴레이 구현 (`/healthz`, Ed25519 오리진 결속 업링크 인증, 5B Mux `OPEN`/`DATA`/`CLOSE`/`PAIR_SLOT`/`CREDIT`/`PASS`/`BATCH`, `GET /v1/pair/<slot>` 예산·레이트리밋, `pending(8)`→`active(32)` 공정 축출, `a:<n>` 4MiB 백프레셔, 90s 유휴 리퍼, `scripts/run-relay.sh`) + 전체 WebSocket E2E 테스트 (16/16 PASS, clippy 0 warnings)
+- [x] **P4-06** 워크스페이스 전체 `RUSTFLAGS="-D warnings" cargo test --workspace` (108/108 PASS) + `clippy` 0경고 + 릴리즈 빌드 + 라이브 `:8787`/`:8788` 재기동·Chrome 보안 E2E 검증 + `peers-relay` 라이브 기동 + 이종 독립 검증(`PASS`) & 자문 관문 3(`[advisor:pass]`) 통과 및 `main` 커밋·푸시

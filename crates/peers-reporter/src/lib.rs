@@ -4,7 +4,7 @@
 //! - `FileOutbox`: atomic write -> `sync_all()` -> `rename()` outbox with idempotency tracking
 //! - Read-only dgate SQLite inspection (`OpenFlags::SQLITE_OPEN_READ_ONLY`)
 //! - Evidence bundle schema 2 builder (`docs/design.md` §5)
-//! - `ReporterClient` & `ReporterDaemon` with exponential backoff (2s -> 60s)
+//! - `ReporterClient` & `ReporterDaemon` with exponential backoff (2s -> 60s) and `WakeWatch` sleep/wake recovery
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::env;
@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
@@ -24,6 +24,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 pub const DEFAULT_MAX_FILES: usize = 500;
+pub const DEFAULT_WAKE_JUMP_SEC: f64 = 10.0;
 pub const PERMANENT_REJECT_STATUSES: [u16; 5] = [400, 401, 403, 409, 422];
 const SENT_FILE: &str = ".sent_keys.json";
 const REJECTED_FILE: &str = ".rejected_log.json";
@@ -116,6 +117,76 @@ pub fn backoff_sec(attempt: u32) -> u64 {
     }
     let exp = 2u64.saturating_pow(attempt);
     exp.min(60)
+}
+
+/// Detect a laptop sleep/wake or large clock jump by comparing both wall-clock delta
+/// `|now_wall - prev_wall|` and monotonic elapsed time `elapsed_mono_sec` against
+/// `expected_interval_sec + threshold_sec`.
+pub fn check_wake_jump(
+    prev_wall: f64,
+    now_wall: f64,
+    elapsed_mono_sec: f64,
+    expected_interval_sec: f64,
+    threshold_sec: f64,
+) -> bool {
+    let limit = expected_interval_sec.max(0.0) + threshold_sec.max(0.0);
+    if !limit.is_finite() {
+        return false;
+    }
+    let wall_delta = (now_wall - prev_wall).abs();
+    wall_delta > limit || elapsed_mono_sec > limit
+}
+
+/// Tracks previous `(wall_sec, mono)` samples to detect OS suspend/resume or clock jumps.
+#[derive(Debug, Clone)]
+pub struct WakeWatch {
+    threshold_sec: f64,
+    wall_sec: f64,
+    mono: Instant,
+}
+
+impl WakeWatch {
+    pub fn new(threshold_sec: f64) -> Self {
+        Self {
+            threshold_sec: threshold_sec.max(0.0),
+            wall_sec: now_sec_f64(),
+            mono: Instant::now(),
+        }
+    }
+
+    pub fn threshold_sec(&self) -> f64 {
+        self.threshold_sec
+    }
+
+    /// Refresh the stored `(wall_sec, mono)` baseline sample to the current instant.
+    pub fn mark(&mut self) {
+        self.wall_sec = now_sec_f64();
+        self.mono = Instant::now();
+    }
+
+    /// Sample current clocks against the previous `(wall_sec, mono)` sample, advance
+    /// the stored sample, and return `true` when a wake or clock jump is detected.
+    pub fn poll(&mut self, expected_interval_sec: f64) -> bool {
+        let now_wall = now_sec_f64();
+        let now_mono = Instant::now();
+        let elapsed_mono_sec = now_mono.saturating_duration_since(self.mono).as_secs_f64();
+        let jumped = check_wake_jump(
+            self.wall_sec,
+            now_wall,
+            elapsed_mono_sec,
+            expected_interval_sec,
+            self.threshold_sec,
+        );
+        self.wall_sec = now_wall;
+        self.mono = now_mono;
+        jumped
+    }
+}
+
+impl Default for WakeWatch {
+    fn default() -> Self {
+        Self::new(DEFAULT_WAKE_JUMP_SEC)
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -404,6 +475,29 @@ impl FileOutbox {
     pub fn update_item(&self, path: &Path, item: &OutboxItem) -> Result<()> {
         let _guard = self.state.lock().expect("outbox mutex poisoned");
         atomic_write_json(path, item)
+    }
+
+    /// Reset exponential backoff (`attempts = 0`, `next_retry_at = 0.0`) on all pending
+    /// outbox items so paused retries fire immediately (e.g. after system wake).
+    pub fn reset_backoff(&self) -> Result<usize> {
+        let _guard = self.state.lock().expect("outbox mutex poisoned");
+        let pending = self.list_pending_unlocked()?;
+        let mut reset_count = 0usize;
+        for path in pending {
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(mut item) = serde_json::from_str::<OutboxItem>(&raw) else {
+                continue;
+            };
+            if item.attempts != 0 || item.next_retry_at != 0.0 {
+                item.attempts = 0;
+                item.next_retry_at = 0.0;
+                atomic_write_json(&path, &item)?;
+                reset_count += 1;
+            }
+        }
+        Ok(reset_count)
     }
 
     pub fn mark_sent(&self, path: &Path, idempotency_key: &str) -> Result<()> {
@@ -956,6 +1050,11 @@ impl ReporterClient {
         &self.outbox
     }
 
+    /// Reset exponential backoff (`attempts = 0`, `next_retry_at = 0.0`) for all pending outbox items.
+    pub fn reset_backoff(&self) -> Result<usize> {
+        self.outbox.reset_backoff()
+    }
+
     fn parse_response_body(raw: &str) -> Value {
         if raw.is_empty() {
             return json!({});
@@ -1332,7 +1431,7 @@ pub struct DaemonRunResult {
     pub flush: FlushResult,
 }
 
-/// Polling daemon that scans `verify_dir` and flushes outbox with backoff.
+/// Polling daemon that scans `verify_dir` and flushes outbox with backoff and wake-watch recovery.
 pub struct ReporterDaemon {
     client: ReporterClient,
     verify_dir: Option<PathBuf>,
@@ -1340,6 +1439,7 @@ pub struct ReporterDaemon {
     dgate_db_path: Option<PathBuf>,
     reporter_peer_id: String,
     poll_interval: Duration,
+    wake_threshold_sec: f64,
 }
 
 impl ReporterDaemon {
@@ -1358,7 +1458,17 @@ impl ReporterDaemon {
             dgate_db_path,
             reporter_peer_id: reporter_peer_id.into(),
             poll_interval: Duration::from_secs_f64(poll_interval_sec.max(0.1)),
+            wake_threshold_sec: DEFAULT_WAKE_JUMP_SEC,
         }
+    }
+
+    pub fn with_wake_threshold(mut self, threshold_sec: f64) -> Self {
+        self.wake_threshold_sec = threshold_sec.max(0.0);
+        self
+    }
+
+    pub fn client(&self) -> &ReporterClient {
+        &self.client
     }
 
     pub fn run_once(&self, respect_backoff: bool) -> Result<DaemonRunResult> {
@@ -1379,12 +1489,99 @@ impl ReporterDaemon {
         Ok(DaemonRunResult { enqueued, flush })
     }
 
-    pub fn run_forever(&self, stop_flag: &AtomicBool) -> Result<()> {
+    fn send_wake_heartbeat(&self) -> Vec<HeartbeatResult> {
+        let mut extra = Map::new();
+        extra.insert(
+            "reason".to_string(),
+            Value::String("system_wake".to_string()),
+        );
+
+        let mut fork_ids: Vec<&String> = self.task_map.keys().collect();
+        fork_ids.sort();
+
+        let mut results = Vec::new();
+        for fork_id in fork_ids {
+            let Some(mapping) = self.task_map.get(fork_id) else {
+                continue;
+            };
+            let (task_id, peer_id) = match mapping {
+                TaskMapping::TaskId(tid) => (tid.as_str(), self.reporter_peer_id.as_str()),
+                TaskMapping::Detailed(det) => (
+                    det.task_id.as_str(),
+                    if det.reporter_peer_id.is_empty() {
+                        self.reporter_peer_id.as_str()
+                    } else {
+                        det.reporter_peer_id.as_str()
+                    },
+                ),
+            };
+            if task_id.is_empty() {
+                continue;
+            }
+            results.push(self.client.send_heartbeat(
+                task_id,
+                fork_id,
+                peer_id,
+                "wake",
+                Some(extra.clone()),
+            ));
+        }
+
+        if results.is_empty() {
+            results.push(self.client.send_heartbeat(
+                "wake-probe",
+                "",
+                &self.reporter_peer_id,
+                "wake",
+                Some(extra),
+            ));
+        }
+        results
+    }
+
+    /// React to a detected system wake: log notice, reset outbox exponential backoff
+    /// (`attempts = 0`, `next_retry_at = 0.0`), send an immediate heartbeat probe, and
+    /// force an immediate `run_once(false)` tick.
+    pub fn handle_wake(&self) -> Result<DaemonRunResult> {
+        eprintln!("[peers-reporter] system wake detected; resetting backoff and probing teamd");
+        let _ = self.client.reset_backoff()?;
+        let _ = self.send_wake_heartbeat();
+        self.run_once(false)
+    }
+
+    /// Execute one daemon tick, resetting backoff and probing teamd when `wake_detected` is `true`.
+    pub fn run_tick(&self, wake_detected: bool) -> Result<DaemonRunResult> {
+        if wake_detected {
+            self.handle_wake()
+        } else {
+            self.run_once(true)
+        }
+    }
+
+    fn run_forever_with_sleep<F>(&self, stop_flag: &AtomicBool, mut sleep_fn: F) -> Result<()>
+    where
+        F: FnMut(Duration),
+    {
+        let mut wake_watch = WakeWatch::new(self.wake_threshold_sec);
+        let sleep_sec = self.poll_interval.as_secs_f64();
+        let mut woke = false;
         while !stop_flag.load(Ordering::Relaxed) {
-            let _ = self.run_once(true)?;
-            thread::sleep(self.poll_interval);
+            let _ = self.run_tick(woke)?;
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            wake_watch.mark();
+            sleep_fn(self.poll_interval);
+            if stop_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            woke = wake_watch.poll(sleep_sec);
         }
         Ok(())
+    }
+
+    pub fn run_forever(&self, stop_flag: &AtomicBool) -> Result<()> {
+        self.run_forever_with_sleep(stop_flag, thread::sleep)
     }
 }
 
@@ -2085,5 +2282,202 @@ mod tests {
         let def = ForkTelemetry::default();
         assert_eq!(def.cost_status, "unknown");
         assert_eq!(def.input_tokens, 0);
+    }
+
+    #[test]
+    fn test_check_wake_jump_and_wake_watch() {
+        // Normal tick -> false
+        assert!(!check_wake_jump(1000.0, 1005.0, 5.0, 5.0, DEFAULT_WAKE_JUMP_SEC));
+        assert!(!check_wake_jump(1000.0, 1009.5, 9.5, 5.0, DEFAULT_WAKE_JUMP_SEC));
+
+        // Exact boundary (expected 5.0 + threshold 10.0 == 15.0) -> false; strictly exceeding -> true
+        assert!(!check_wake_jump(1000.0, 1015.0, 15.0, 5.0, DEFAULT_WAKE_JUMP_SEC));
+        assert!(!check_wake_jump(1000.0, 985.0, 5.0, 5.0, DEFAULT_WAKE_JUMP_SEC));
+        assert!(check_wake_jump(1000.0, 1015.001, 5.0, 5.0, DEFAULT_WAKE_JUMP_SEC));
+        assert!(check_wake_jump(1000.0, 1005.0, 15.001, 5.0, DEFAULT_WAKE_JUMP_SEC));
+
+        // >10s monotonic jump (wall normal, mono jumped) -> true
+        assert!(check_wake_jump(1000.0, 1005.0, 16.0, 5.0, DEFAULT_WAKE_JUMP_SEC));
+
+        // >10s forward wall-clock jump (mono paused during macOS/Linux sleep) -> true
+        assert!(check_wake_jump(1000.0, 1020.0, 5.0, 5.0, DEFAULT_WAKE_JUMP_SEC));
+        assert!(check_wake_jump(1000.0, 4605.0, 5.0, 5.0, DEFAULT_WAKE_JUMP_SEC));
+
+        // Backward NTP wall-clock jump >10s -> true
+        assert!(check_wake_jump(1000.0, 980.0, 5.0, 5.0, DEFAULT_WAKE_JUMP_SEC));
+        assert!(check_wake_jump(1000.0, 989.0, 0.0, 0.0, DEFAULT_WAKE_JUMP_SEC));
+
+        // WakeWatch stateful helper
+        let mut default_ww = WakeWatch::default();
+        assert_eq!(default_ww.threshold_sec(), DEFAULT_WAKE_JUMP_SEC);
+        assert!(!default_ww.poll(0.0));
+
+        let mut fast_ww = WakeWatch::new(0.02);
+        thread::sleep(Duration::from_millis(50));
+        assert!(fast_ww.poll(0.0));
+        // Subsequent immediate poll sees fresh baseline -> false
+        assert!(!fast_ww.poll(0.0));
+    }
+
+    #[test]
+    fn test_daemon_wake_resets_backoff_and_probes_teamd() {
+        let tmp = TempDir::new("wake_backoff_reset");
+        let outbox_dir = tmp.path.join("outbox");
+        let server = MockTeamdServer::start();
+
+        let outbox = FileOutbox::new(&outbox_dir, DEFAULT_MAX_FILES).unwrap();
+        let client = ReporterClient::new(&server.url, "dev-tok-wake", outbox, 5.0);
+
+        let mut task_map = HashMap::new();
+        task_map.insert("fk_wake".to_string(), TaskMapping::TaskId("T-WAKE".to_string()));
+        let daemon = ReporterDaemon::new(client, None, task_map, None, "mac-laptop", 5.0);
+
+        // 1) Enqueue an item and fail 6 times so it sits at 60s max exponential backoff
+        let verdict_path = tmp.path.join("fk_wake-verdict.json");
+        write_sample_verdict(&verdict_path, "fk_wake", &"4".repeat(40));
+        let bundle =
+            build_evidence_bundle("T-WAKE", "fk_wake", &verdict_path, &BundleOptions::default())
+                .unwrap();
+        let key = bundle["idempotency_key"].as_str().unwrap().to_string();
+        let item_path = daemon
+            .client()
+            .outbox()
+            .enqueue(&key, "/evidence", bundle)
+            .unwrap();
+
+        server.evidence_status.store(503, Ordering::Relaxed);
+        let mut last_backoff = 0;
+        for _ in 0..6 {
+            last_backoff = daemon.run_once(false).unwrap().flush.next_backoff_sec;
+        }
+        assert_eq!(last_backoff, 60);
+
+        // Normal backoff-respecting tick skips the paused item
+        let skipped = daemon.run_once(true).unwrap();
+        assert_eq!(skipped.flush.skipped, 1);
+        assert_eq!(skipped.flush.sent, 0);
+        let paused_item = daemon.client().outbox().read_item(&item_path).unwrap();
+        assert_eq!(paused_item.attempts, 6);
+        assert!(paused_item.next_retry_at > now_sec_f64() + 30.0);
+
+        // 2) Teamd recovers while laptop was asleep; wake resets backoff and delivers immediately
+        server.evidence_status.store(200, Ordering::Relaxed);
+        let wake_res = daemon.handle_wake().unwrap();
+        assert_eq!(wake_res.flush.sent, 1);
+        assert_eq!(wake_res.flush.skipped, 0);
+        assert_eq!(wake_res.flush.pending, 0);
+        assert!(daemon.client().outbox().list_pending().unwrap().is_empty());
+
+        let hbs = server.heartbeat_requests.lock().unwrap();
+        assert_eq!(hbs.len(), 1);
+        assert_eq!(hbs[0].path, "/heartbeat");
+        assert_eq!(hbs[0].authorization, "Bearer dev-tok-wake");
+        assert_eq!(hbs[0].payload["task_id"], "T-WAKE");
+        assert_eq!(hbs[0].payload["fork_id"], "fk_wake");
+        assert_eq!(hbs[0].payload["peer_id"], "mac-laptop");
+        assert_eq!(hbs[0].payload["phase"], "wake");
+        assert_eq!(hbs[0].payload["reason"], "system_wake");
+        drop(hbs);
+
+        // 3) If teamd is still returning 503 on wake, backoff restarts from attempt 1 (2s), not 60s
+        let verdict2 = tmp.path.join("fk_wake2-verdict.json");
+        write_sample_verdict(&verdict2, "fk_wake2", &"5".repeat(40));
+        let bundle2 =
+            build_evidence_bundle("T-WAKE2", "fk_wake2", &verdict2, &BundleOptions::default())
+                .unwrap();
+        let key2 = bundle2["idempotency_key"].as_str().unwrap().to_string();
+        let item2_path = daemon
+            .client()
+            .outbox()
+            .enqueue(&key2, "/evidence", bundle2)
+            .unwrap();
+
+        server.evidence_status.store(503, Ordering::Relaxed);
+        for _ in 0..6 {
+            let _ = daemon.run_once(false).unwrap();
+        }
+        assert_eq!(daemon.run_once(true).unwrap().flush.skipped, 1);
+
+        let wake_503 = daemon.handle_wake().unwrap();
+        assert_eq!(wake_503.flush.skipped, 0);
+        assert_eq!(wake_503.flush.failed, 1);
+        assert_eq!(wake_503.flush.next_backoff_sec, 2);
+        let refreshed_item = daemon.client().outbox().read_item(&item2_path).unwrap();
+        assert_eq!(refreshed_item.attempts, 1);
+
+        // Direct reset_backoff clears next_retry_at to 0.0 and is idempotent
+        assert_eq!(daemon.client().reset_backoff().unwrap(), 1);
+        let reset_item = daemon.client().outbox().read_item(&item2_path).unwrap();
+        assert_eq!(reset_item.attempts, 0);
+        assert_eq!(reset_item.next_retry_at, 0.0);
+        assert_eq!(daemon.client().reset_backoff().unwrap(), 0);
+    }
+
+    #[test]
+    fn test_daemon_run_forever_triggers_wake_watch_on_clock_jump() {
+        let tmp = TempDir::new("wake_loop");
+        let outbox_dir = tmp.path.join("outbox");
+        let server = MockTeamdServer::start();
+
+        let outbox = FileOutbox::new(&outbox_dir, DEFAULT_MAX_FILES).unwrap();
+        let client = ReporterClient::new(&server.url, "dev-tok-loop", outbox, 5.0);
+        // Empty task_map exercises fallback "wake-probe" heartbeat
+        let daemon = ReporterDaemon::new(client, None, HashMap::new(), None, "mac-loop", 0.1)
+            .with_wake_threshold(0.02);
+
+        let verdict_path = tmp.path.join("fk_loop-verdict.json");
+        write_sample_verdict(&verdict_path, "fk_loop", &"6".repeat(40));
+        let bundle =
+            build_evidence_bundle("T-LOOP", "fk_loop", &verdict_path, &BundleOptions::default())
+                .unwrap();
+        let key = bundle["idempotency_key"].as_str().unwrap().to_string();
+        daemon
+            .client()
+            .outbox()
+            .enqueue(&key, "/evidence", bundle)
+            .unwrap();
+
+        // Fail 6 times -> paused for 60s
+        server.evidence_status.store(503, Ordering::Relaxed);
+        for _ in 0..6 {
+            let _ = daemon.run_once(false).unwrap();
+        }
+        let pre_loop_evidence_count = server.evidence_requests.lock().unwrap().len();
+
+        // Server is now healthy, but backoff still pauses normal ticks
+        server.evidence_status.store(200, Ordering::Relaxed);
+        let stop = AtomicBool::new(false);
+        let mut sleep_calls = 0usize;
+        daemon
+            .run_forever_with_sleep(&stop, |_dur| {
+                sleep_calls += 1;
+                if sleep_calls == 1 {
+                    // Tick 1 respected 60s backoff -> still no retry sent and no wake heartbeat yet
+                    assert_eq!(
+                        server.evidence_requests.lock().unwrap().len(),
+                        pre_loop_evidence_count
+                    );
+                    assert!(server.heartbeat_requests.lock().unwrap().is_empty());
+                    // Simulate suspend/wake exceeding poll_interval (0.1s) + threshold (0.02s)
+                    thread::sleep(Duration::from_millis(180));
+                } else {
+                    // Tick 2 handled wake; stop cleanly now
+                    stop.store(true, Ordering::Relaxed);
+                }
+            })
+            .unwrap();
+
+        assert_eq!(sleep_calls, 2);
+        assert!(daemon.client().outbox().list_pending().unwrap().is_empty());
+        assert_eq!(
+            server.evidence_requests.lock().unwrap().len(),
+            pre_loop_evidence_count + 1
+        );
+
+        let hbs = server.heartbeat_requests.lock().unwrap();
+        assert_eq!(hbs.len(), 1);
+        assert_eq!(hbs[0].payload["task_id"], "wake-probe");
+        assert_eq!(hbs[0].payload["peer_id"], "mac-loop");
+        assert_eq!(hbs[0].payload["phase"], "wake");
     }
 }
