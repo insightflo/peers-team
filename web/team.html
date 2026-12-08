@@ -1179,6 +1179,97 @@ tr:hover td{background:var(--surface-2)}
 }
 .auth-cf-btn:hover{background:var(--surface-2);border-color:var(--soft)}
 .auth-cf-btn:disabled{opacity:.5;cursor:not-allowed}
+
+/* =========================================================
+   UIX-R01: 글로벌 커맨드 팔레트(⌘K) & 키보드 퍼스트 내비게이션
+   ========================================================= */
+.kbd-cap{
+  display:inline-flex;align-items:center;justify-content:center;min-width:20px;height:20px;
+  padding:0 5px;border-radius:5px;border:1px solid var(--border-2);
+  background:var(--surface-2);color:var(--soft);font:600 10px/1 var(--mono);
+  box-shadow:inset 0 -1px 0 var(--border-2);white-space:nowrap;
+}
+.search-kbd{cursor:pointer;pointer-events:auto!important;transition:background .12s,color .12s}
+.search-kbd:hover{background:var(--charcoal);color:var(--charcoal-text);border-color:var(--charcoal)}
+.cmd-backdrop{
+  position:fixed;inset:0;z-index:120;background:rgba(15,23,20,.46);
+  display:flex;align-items:flex-start;justify-content:center;padding:10vh 16px 24px;
+}
+.cmd-dialog{
+  width:min(620px,100%);max-height:74dvh;display:flex;flex-direction:column;
+  background:var(--surface);border:1px solid var(--border-2);border-radius:14px;
+  box-shadow:0 20px 50px rgba(10,20,16,.24);overflow:hidden;
+  transform:translateY(0);opacity:1;transition:transform .14s ease-out,opacity .14s ease-out;
+}
+.cmd-input-row{
+  display:flex;align-items:center;gap:10px;padding:12px 14px;
+  border-bottom:1px solid var(--border);background:var(--surface);
+}
+.cmd-input-row svg{color:var(--muted);flex-shrink:0}
+.cmd-input-row input{
+  flex:1;border:0;outline:none;background:transparent;color:var(--text);
+  font-size:13.5px;font-weight:500;min-width:0;
+}
+.cmd-input-row input::placeholder{color:var(--muted)}
+.cmd-list{
+  flex:1;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:2px;
+}
+.cmd-group-lbl{
+  padding:8px 10px 4px;font:700 10px var(--mono);color:var(--muted);
+  text-transform:uppercase;letter-spacing:.6px;
+}
+.cmd-opt{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  width:100%;padding:8px 10px;border-radius:8px;border:1px solid transparent;
+  background:transparent;color:var(--text);text-align:left;font-size:12px;
+  transition:background .1s,border-color .1s;
+}
+.cmd-opt:hover,.cmd-opt[aria-selected="true"]{
+  background:var(--surface-3);border-color:var(--border-2);
+}
+.cmd-opt[aria-selected="true"]{background:var(--cyan-bg);border-color:var(--cyan-bd)}
+.cmd-opt-main{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.cmd-opt-ico{
+  width:22px;height:22px;border-radius:6px;background:var(--surface-2);border:1px solid var(--border);
+  display:grid;place-items:center;font:700 10.5px var(--mono);color:var(--soft);flex-shrink:0;
+}
+.cmd-opt[aria-selected="true"] .cmd-opt-ico{background:var(--charcoal);color:var(--charcoal-text);border-color:var(--charcoal)}
+.cmd-opt-txt{min-width:0;flex:1;display:flex;flex-direction:column;gap:1px}
+.cmd-opt-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cmd-opt-sub{font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cmd-opt-meta{display:flex;align-items:center;gap:4px;flex-shrink:0}
+.cmd-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding:8px 14px;border-top:1px solid var(--border);background:var(--surface-2);
+  font-size:10.5px;color:var(--muted);
+}
+.cmd-foot-hints{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.cmd-foot-hints span{display:inline-flex;align-items:center;gap:4px}
+.cmd-empty{padding:28px 16px;text-align:center;color:var(--muted);font-size:12px}
+.kbd-selected{
+  outline:2px solid var(--cyan)!important;outline-offset:2px;
+  box-shadow:0 0 0 4px rgba(8,145,178,.14)!important;
+}
+.chord-pill{
+  display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;
+  background:var(--charcoal);color:var(--charcoal-text);font:700 10px var(--mono);
+  margin-left:8px;
+}
+.shortcut-grid{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;
+}
+.shortcut-sec{
+  background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;
+}
+.shortcut-sec h4{
+  margin:0 0 8px;font:700 10.5px var(--mono);color:var(--muted);text-transform:uppercase;
+}
+.shortcut-row{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:4px 0;font-size:11.5px;border-bottom:1px dashed var(--border);
+}
+.shortcut-row:last-child{border-bottom:0}
+.shortcut-keys{display:inline-flex;align-items:center;gap:3px}
 </style>
 </head>
 <body>
@@ -1209,9 +1300,9 @@ tr:hover td{background:var(--surface-2)}
         <span class="search-ico">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
         </span>
-        <input id="globalSearchInput" type="text" placeholder="과제·PR·영역·논의 검색..." autocomplete="off">
-        <span class="search-kbd" id="searchKbdHint">Ctrl+K</span>
-        <button class="search-clr" id="btnClearSearch" hidden title="검색 초기화">×</button>
+        <input id="globalSearchInput" type="text" placeholder="과제·PR·영역·논의 검색 (/ 필터)..." autocomplete="off">
+        <button type="button" class="search-kbd" id="searchKbdHint" title="글로벌 커맨드 팔레트 열기" aria-label="커맨드 팔레트 열기">Ctrl+K</button>
+        <button class="search-clr" id="btnClearSearch" hidden title="검색 초기화" aria-label="검색 초기화">×</button>
       </div>
     </div>
 
@@ -1300,6 +1391,8 @@ tr:hover td{background:var(--surface-2)}
         <button type="button" data-layout="focus">본문만</button>
       </div>
       <span class="mono" id="bottomSseStatus"><span class="dot ok"></span> API 연결됨</span>
+      <span class="chord-pill" id="chordHintPill" hidden>G → 0~6</span>
+      <button type="button" class="btn xs ghost" id="btnShortcutHelp" title="키보드 단축키 안내 (?)" aria-label="키보드 단축키 안내">? 단축키</button>
     </div>
     <div class="breadcrumb" id="bottomBreadcrumb">전체 포트폴리오 &gt; 포트폴리오</div>
   </footer>
@@ -1321,7 +1414,29 @@ tr:hover td{background:var(--surface-2)}
     </form>
   </div>
 </div>
-<div class="toast-wrap" id="toastWrap"></div>
+<div class="toast-wrap" id="toastWrap" aria-live="polite" aria-atomic="false"></div>
+
+<!-- UIX-R01: 글로벌 커맨드 팔레트 모달 (⌘K / Ctrl+K) -->
+<div class="cmd-backdrop" id="cmdBackdrop" hidden>
+  <div class="cmd-dialog" role="dialog" aria-modal="true" aria-labelledby="cmdDialogLabel">
+    <div class="cmd-input-row">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <span id="cmdDialogLabel" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">글로벌 커맨드 팔레트</span>
+      <input id="cmdInput" type="text" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="cmdList" aria-activedescendant="" placeholder="명령·탭·프로젝트·과제·스레드·장치 검색..." autocomplete="off">
+      <span class="kbd-cap">Esc</span>
+    </div>
+    <div class="cmd-list" id="cmdList" role="listbox" aria-label="커맨드 검색 결과"></div>
+    <div class="cmd-foot">
+      <div class="cmd-foot-hints">
+        <span><span class="kbd-cap">↑</span><span class="kbd-cap">↓</span> 이동</span>
+        <span><span class="kbd-cap">Enter</span> 실행</span>
+        <span><span class="kbd-cap">G</span>+<span class="kbd-cap">0-6</span> 탭 점프</span>
+        <span><span class="kbd-cap">?</span> 전체 단축키</span>
+      </div>
+      <span class="mono tabular-nums" id="cmdMatchCount">0건</span>
+    </div>
+  </div>
+</div>
 
 <!-- 울돌목 라이트 로그인 오버레이 (v4.5) -->
 <div class="auth-overlay" id="authOverlay" hidden role="dialog" aria-modal="true" aria-labelledby="authOverlayTitle">
@@ -6557,18 +6672,434 @@ tr:hover td{background:var(--surface-2)}
     sClr.addEventListener('click', () => {
       sInp.value = ''; state.search = ''; sClr.hidden = true; sKbd.hidden = false; renderMainView();
     });
+    // UIX-R01: 글로벌 커맨드 팔레트 · 키보드 퍼스트 내비게이션
+    const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+    const MOD_KEY_LABEL = IS_MAC ? '⌘K' : 'Ctrl+K';
+    if (sKbd) sKbd.textContent = MOD_KEY_LABEL;
+
+    const CMD_RECENT_KEY = 'pt.cmd.recent';
+    const TAB_ORDER = ['portfolio', 'wbs', 'tasks', 'areas', 'inflight', 'threads', 'devices'];
+    let cmdItems = [];
+    let cmdActiveIdx = 0;
+    let cmdPrevFocus = null;
+    let chordWaiting = false;
+    let chordTimer = null;
+    let kbdCursorIdx = -1;
+
+    function loadRecentCmds() {
+      try {
+        const arr = JSON.parse(localStorage.getItem(CMD_RECENT_KEY) || '[]');
+        return Array.isArray(arr) ? arr.slice(0, 8) : [];
+      } catch { return []; }
+    }
+    function saveRecentCmd(id) {
+      try {
+        const prev = loadRecentCmds().filter(x => x !== id);
+        prev.unshift(id);
+        localStorage.setItem(CMD_RECENT_KEY, JSON.stringify(prev.slice(0, 8)));
+      } catch {}
+    }
+
+    function fuzzyScore(query, text) {
+      const q = query.trim().toLowerCase();
+      if (!q) return 1;
+      const t = String(text || '').toLowerCase();
+      if (!t) return 0;
+      const idx = t.indexOf(q);
+      if (idx === 0) return 120;
+      if (idx > 0) return 90 - Math.min(idx, 40);
+      let qi = 0, streak = 0, score = 0;
+      for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+        if (t[ti] === q[qi]) {
+          qi++;
+          streak++;
+          score += 10 + streak * 4;
+        } else {
+          streak = 0;
+        }
+      }
+      return qi === q.length ? score : 0;
+    }
+
+    function buildCommandPaletteCatalog() {
+      const catalog = [];
+      // 1. 빠른 실행 액션
+      catalog.push(
+        { id: 'act:new-task', group: '빠른 실행', icon: '+', title: '새 할일 과제 만들기', sub: '할일 생성 모달 열기', kbd: 'C', run: () => openAddTaskModal(null) },
+        { id: 'act:new-thread', group: '빠른 실행', icon: '💬', title: '새 결정·논의 스레드 열기', sub: '논의 스레드 생성 모달', kbd: 'N', run: () => openAddThreadModal() },
+        { id: 'act:new-ms', group: '빠른 실행', icon: '◆', title: '새 마일스톤 등록', sub: '마일스톤 생성 모달', kbd: 'M', run: () => openAddMilestoneModal() },
+        { id: 'act:add-dev', group: '빠른 실행', icon: '⚡', title: '새 장치 / 무설치 MCP 연결', sub: 'MCP 키 발급 및 리포터 온보딩', kbd: 'D', run: () => openAddDeviceModal() },
+        { id: 'act:new-proj', group: '빠른 실행', icon: '◫', title: '새 프로젝트 등록', sub: '저장소 연동 프로젝트 추가', kbd: '', run: () => openProjectModal(null) },
+        { id: 'act:refresh', group: '빠른 실행', icon: '↻', title: '전체 데이터 새로고침', sub: 'teamd API 최신 상태 동기화', kbd: '', run: () => refreshAll() },
+        { id: 'act:shortcuts', group: '빠른 실행', icon: '?', title: '키보드 단축키 치트시트 보기', sub: '전역·뷰별 단축키 안내', kbd: '?', run: () => openShortcutCheatsheet() }
+      );
+      if (typeof window.__ptExtraCommands === 'function') {
+        try { catalog.push(...window.__ptExtraCommands()); } catch {}
+      }
+      // 2. 7개 탭 이동
+      TAB_ORDER.forEach((tabKey, idx) => {
+        const meta = TAB_META[tabKey];
+        catalog.push({
+          id: `tab:${tabKey}`,
+          group: '뷰 이동',
+          icon: meta.num,
+          title: `${meta.label} 탭으로 이동`,
+          sub: `G → ${idx}`,
+          kbd: `G ${idx}`,
+          run: () => switchTab(tabKey),
+        });
+      });
+      // 3. 프로젝트
+      (state.projects || []).forEach(p => {
+        catalog.push({
+          id: `proj:${p.project_id}`,
+          group: '프로젝트',
+          icon: 'P',
+          title: p.name || p.project_id,
+          sub: `${p.repo || ''} · 완료 ${p.summary?.task_done || 0}/${p.summary?.task_total || 0}`,
+          kbd: '',
+          run: async () => {
+            state.projectId = p.project_id;
+            state.milestoneId = '';
+            await switchTab('wbs');
+            await refreshAll();
+          },
+        });
+      });
+      // 4. 할일 과제
+      (state.tasks || []).slice(0, 80).forEach(tk => {
+        catalog.push({
+          id: `task:${tk.task_id}`,
+          group: '할일 과제',
+          icon: tk.status === 'blocked' ? '!' : '✓',
+          title: tk.title || tk.task_id,
+          sub: `${tk.task_id} · ${tk.status}${tk.area_name ? ' · ' + tk.area_name : ''}`,
+          kbd: '',
+          run: async () => {
+            if (state.tab !== 'tasks') await switchTab('tasks');
+            await openTaskInspector(tk);
+          },
+        });
+      });
+      // 5. 결정·논의 스레드
+      (state.threads || []).slice(0, 50).forEach(th => {
+        catalog.push({
+          id: `thread:${th.thread_id}`,
+          group: '결정·논의',
+          icon: '§',
+          title: th.title || th.thread_id,
+          sub: `${th.kind || 'discussion'} · ${th.status}`,
+          kbd: '',
+          run: async () => {
+            state.activeThreadId = th.thread_id;
+            if (state.tab !== 'threads') await switchTab('threads');
+            await openThreadInspector(th.thread_id);
+          },
+        });
+      });
+      // 6. 영역
+      (state.areas || []).slice(0, 40).forEach(ar => {
+        catalog.push({
+          id: `area:${ar.area_id}`,
+          group: '영역·브랜치',
+          icon: '⌥',
+          title: ar.name || ar.area_id,
+          sub: `${ar.branch || '-'} · ${ar.approved_by ? '승인됨' : '미승인'}`,
+          kbd: '',
+          run: async () => {
+            if (state.tab !== 'areas') await switchTab('areas');
+            openAreaInspector(ar);
+          },
+        });
+      });
+      // 7. 장치
+      (state.devices || []).slice(0, 40).forEach(dv => {
+        catalog.push({
+          id: `dev:${dv.host_id}`,
+          group: '팀원·장치',
+          icon: '●',
+          title: dv.display_name || dv.host_id,
+          sub: `${dv.host_id} · ${dv.status}`,
+          kbd: '',
+          run: async () => {
+            if (state.tab !== 'devices') await switchTab('devices');
+            openDeviceInspector(dv);
+          },
+        });
+      });
+      return catalog;
+    }
+
+    function renderCommandPaletteList(query) {
+      const listEl = document.getElementById('cmdList');
+      const inpEl = document.getElementById('cmdInput');
+      const cntEl = document.getElementById('cmdMatchCount');
+      const catalog = buildCommandPaletteCatalog();
+      const q = (query || '').trim();
+      let filtered = [];
+      if (!q) {
+        const recentIds = loadRecentCmds();
+        const byId = new Map(catalog.map(c => [c.id, c]));
+        const recents = recentIds.map(id => byId.get(id)).filter(Boolean).map(c => ({ ...c, group: '최근 사용' }));
+        const seen = new Set(recents.map(c => c.id));
+        const base = catalog.filter(c => !seen.has(c.id) && (c.group === '빠른 실행' || c.group === '뷰 이동' || c.group === '프로젝트')).slice(0, 22);
+        filtered = [...recents, ...base];
+      } else {
+        filtered = catalog
+          .map(c => ({ item: c, score: Math.max(fuzzyScore(q, c.title), fuzzyScore(q, c.sub) * 0.85, fuzzyScore(q, c.group) * 0.5) }))
+          .filter(x => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 30)
+          .map(x => x.item);
+      }
+      cmdItems = filtered;
+      if (cmdActiveIdx >= cmdItems.length) cmdActiveIdx = Math.max(0, cmdItems.length - 1);
+      if (cntEl) cntEl.textContent = `${cmdItems.length}건`;
+      if (!cmdItems.length) {
+        listEl.innerHTML = `<div class="cmd-empty">“${esc(q)}”와 일치하는 명령·항목이 없습니다.</div>`;
+        inpEl.setAttribute('aria-activedescendant', '');
+        return;
+      }
+      let lastGroup = '';
+      let html = '';
+      cmdItems.forEach((item, i) => {
+        if (item.group !== lastGroup) {
+          lastGroup = item.group;
+          html += `<div class="cmd-group-lbl">${esc(item.group)}</div>`;
+        }
+        const optId = `cmd-opt-${i}`;
+        const sel = i === cmdActiveIdx;
+        html += `
+          <button type="button" class="cmd-opt" id="${optId}" role="option" aria-selected="${sel ? 'true' : 'false'}" data-cmd-idx="${i}">
+            <span class="cmd-opt-main">
+              <span class="cmd-opt-ico" aria-hidden="true">${esc(item.icon)}</span>
+              <span class="cmd-opt-txt">
+                <span class="cmd-opt-title">${esc(item.title)}</span>
+                <span class="cmd-opt-sub">${esc(item.sub)}</span>
+              </span>
+            </span>
+            <span class="cmd-opt-meta">${item.kbd ? `<span class="kbd-cap">${esc(item.kbd)}</span>` : ''}</span>
+          </button>`;
+      });
+      listEl.innerHTML = html;
+      inpEl.setAttribute('aria-activedescendant', `cmd-opt-${cmdActiveIdx}`);
+      listEl.querySelectorAll('.cmd-opt').forEach(btn => {
+        btn.addEventListener('click', () => executeCommandAt(Number(btn.dataset.cmdIdx)));
+        btn.addEventListener('mouseenter', () => {
+          cmdActiveIdx = Number(btn.dataset.cmdIdx);
+          updateCmdSelectionHighlight();
+        });
+      });
+    }
+
+    function updateCmdSelectionHighlight() {
+      const listEl = document.getElementById('cmdList');
+      const inpEl = document.getElementById('cmdInput');
+      listEl.querySelectorAll('.cmd-opt').forEach((el, idx) => {
+        const isSel = idx === cmdActiveIdx;
+        el.setAttribute('aria-selected', isSel ? 'true' : 'false');
+        if (isSel) el.scrollIntoView({ block: 'nearest' });
+      });
+      if (cmdItems[cmdActiveIdx]) {
+        inpEl.setAttribute('aria-activedescendant', `cmd-opt-${cmdActiveIdx}`);
+      }
+    }
+
+    function openCommandPalette() {
+      const bd = document.getElementById('cmdBackdrop');
+      const inp = document.getElementById('cmdInput');
+      if (!bd || !inp) return;
+      cmdPrevFocus = document.activeElement;
+      bd.hidden = false;
+      inp.value = '';
+      cmdActiveIdx = 0;
+      renderCommandPaletteList('');
+      requestAnimationFrame(() => inp.focus());
+    }
+
+    function closeCommandPalette(restoreFocus = true) {
+      const bd = document.getElementById('cmdBackdrop');
+      if (!bd || bd.hidden) return;
+      bd.hidden = true;
+      if (restoreFocus && cmdPrevFocus && typeof cmdPrevFocus.focus === 'function') {
+        try { cmdPrevFocus.focus(); } catch {}
+      }
+    }
+
+    async function executeCommandAt(idx) {
+      const item = cmdItems[idx];
+      if (!item) return;
+      saveRecentCmd(item.id);
+      closeCommandPalette(false);
+      try { await item.run(); } catch (err) { toast(err.message || '명령 실행 실패', 'err'); }
+    }
+
+    function openShortcutCheatsheet() {
+      const body = `
+        <div class="shortcut-grid">
+          <div class="shortcut-sec">
+            <h4>전역 내비게이션</h4>
+            <div class="shortcut-row"><span>글로벌 커맨드 팔레트</span><span class="shortcut-keys"><span class="kbd-cap">${esc(MOD_KEY_LABEL)}</span></span></div>
+            <div class="shortcut-row"><span>빠른 필터 검색창 포커스</span><span class="shortcut-keys"><span class="kbd-cap">/</span></span></div>
+            <div class="shortcut-row"><span>단축키 치트시트 열기</span><span class="shortcut-keys"><span class="kbd-cap">?</span></span></div>
+            <div class="shortcut-row"><span>모달·팔레트·선택 닫기</span><span class="shortcut-keys"><span class="kbd-cap">Esc</span></span></div>
+          </div>
+          <div class="shortcut-sec">
+            <h4>탭 코드 점프 (G → 숫자)</h4>
+            <div class="shortcut-row"><span>0 포트폴리오 · ① WBS</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">0</span> / <span class="kbd-cap">1</span></span></div>
+            <div class="shortcut-row"><span>② 할일 보드 · ③ 영역</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">2</span> / <span class="kbd-cap">3</span></span></div>
+            <div class="shortcut-row"><span>④ PR·배포 · ⑤ 결정·논의</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">4</span> / <span class="kbd-cap">5</span></span></div>
+            <div class="shortcut-row"><span>⑥ 팀원·장치 토폴로지</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">6</span></span></div>
+          </div>
+          <div class="shortcut-sec">
+            <h4>빠른 생성 액션</h4>
+            <div class="shortcut-row"><span>새 할일 과제 만들기</span><span class="shortcut-keys"><span class="kbd-cap">C</span></span></div>
+            <div class="shortcut-row"><span>새 결정·논의 스레드</span><span class="shortcut-keys"><span class="kbd-cap">N</span></span></div>
+            <div class="shortcut-row"><span>새 마일스톤 등록</span><span class="shortcut-keys"><span class="kbd-cap">M</span></span></div>
+            <div class="shortcut-row"><span>새 장치 / 무설치 MCP 연결</span><span class="shortcut-keys"><span class="kbd-cap">D</span></span></div>
+          </div>
+          <div class="shortcut-sec">
+            <h4>리스트·보드 탐색</h4>
+            <div class="shortcut-row"><span>다음 항목 커서 이동</span><span class="shortcut-keys"><span class="kbd-cap">J</span></span></div>
+            <div class="shortcut-row"><span>이전 항목 커서 이동</span><span class="shortcut-keys"><span class="kbd-cap">K</span></span></div>
+            <div class="shortcut-row"><span>선택 항목 인스펙터 열기</span><span class="shortcut-keys"><span class="kbd-cap">Enter</span></span></div>
+            <div class="shortcut-row"><span>간트 줌 인/아웃/전체</span><span class="shortcut-keys"><span class="kbd-cap">+</span><span class="kbd-cap">-</span><span class="kbd-cap">0</span></span></div>
+          </div>
+        </div>`;
+      openModal('키보드 단축키 안내', body, async () => { closeModal(); });
+      const subBtn = document.getElementById('btnSubmitModal');
+      if (subBtn) subBtn.textContent = '확인';
+    }
+
+    function getNavigableMainItems() {
+      const mv = document.getElementById('mainView');
+      if (!mv) return [];
+      const sels = [
+        '.amos-card', '.t-card', '.wbs-row', '.area-card', '.pr-card',
+        '.room-item', '.dev-card', 'tbody tr[data-task-id]', 'tbody tr[data-proj-row]', 'tbody tr[data-area-row]'
+      ];
+      return Array.from(mv.querySelectorAll(sels.join(','))).filter(el => el.offsetParent !== null);
+    }
+
+    function moveKbdListCursor(delta) {
+      const items = getNavigableMainItems();
+      if (!items.length) return;
+      items.forEach(x => x.classList.remove('kbd-selected'));
+      if (kbdCursorIdx < 0 || kbdCursorIdx >= items.length) {
+        kbdCursorIdx = delta > 0 ? 0 : items.length - 1;
+      } else {
+        kbdCursorIdx = (kbdCursorIdx + delta + items.length) % items.length;
+      }
+      const target = items[kbdCursorIdx];
+      target.classList.add('kbd-selected');
+      target.scrollIntoView({ block: 'nearest' });
+    }
+
+    function isEditableTarget(el) {
+      if (!el) return false;
+      const tag = (el.tagName || '').toLowerCase();
+      return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
+    }
+
+    function clearChord() {
+      chordWaiting = false;
+      if (chordTimer) { clearTimeout(chordTimer); chordTimer = null; }
+      const pill = document.getElementById('chordHintPill');
+      if (pill) pill.hidden = true;
+    }
+
+    document.getElementById('searchKbdHint')?.addEventListener('click', openCommandPalette);
+    document.getElementById('btnShortcutHelp')?.addEventListener('click', openShortcutCheatsheet);
+    document.getElementById('cmdBackdrop')?.addEventListener('click', e => {
+      if (e.target.id === 'cmdBackdrop') closeCommandPalette();
+    });
+    document.getElementById('cmdInput')?.addEventListener('input', e => {
+      cmdActiveIdx = 0;
+      renderCommandPaletteList(e.target.value);
+    });
+    document.getElementById('cmdInput')?.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (cmdItems.length) { cmdActiveIdx = (cmdActiveIdx + 1) % cmdItems.length; updateCmdSelectionHighlight(); }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (cmdItems.length) { cmdActiveIdx = (cmdActiveIdx - 1 + cmdItems.length) % cmdItems.length; updateCmdSelectionHighlight(); }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        executeCommandAt(cmdActiveIdx);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeCommandPalette();
+      }
+    });
+
     window.addEventListener('keydown', e => {
+      const authOv = document.getElementById('authOverlay');
+      if (authOv && !authOv.hidden) return;
+      const cmdBd = document.getElementById('cmdBackdrop');
+      const mb = document.getElementById('modalBackdrop');
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (cmdBd && !cmdBd.hidden) closeCommandPalette();
+        else openCommandPalette();
+        return;
+      }
+
       if (e.key === 'Escape') {
-        const mb = document.getElementById('modalBackdrop');
-        if (mb && !mb.hidden) {
+        clearChord();
+        if (cmdBd && !cmdBd.hidden) { e.preventDefault(); closeCommandPalette(); return; }
+        if (mb && !mb.hidden) { e.preventDefault(); closeModal(); return; }
+        const selEl = document.querySelector('.kbd-selected');
+        if (selEl) { selEl.classList.remove('kbd-selected'); kbdCursorIdx = -1; }
+        return;
+      }
+
+      if ((cmdBd && !cmdBd.hidden) || (mb && !mb.hidden)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isEditableTarget(document.activeElement)) return;
+
+      const key = e.key;
+      if (chordWaiting) {
+        clearChord();
+        const idx = Number(key);
+        if (key >= '0' && key <= '6' && TAB_ORDER[idx]) {
           e.preventDefault();
-          closeModal();
+          kbdCursorIdx = -1;
+          switchTab(TAB_ORDER[idx]);
           return;
         }
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+
+      if (key === '/') {
         e.preventDefault();
         sInp.focus();
+        sInp.select();
+        return;
+      }
+      if (key === '?') {
+        e.preventDefault();
+        openShortcutCheatsheet();
+        return;
+      }
+      const lower = key.toLowerCase();
+      if (lower === 'g') {
+        e.preventDefault();
+        chordWaiting = true;
+        const pill = document.getElementById('chordHintPill');
+        if (pill) pill.hidden = false;
+        chordTimer = setTimeout(clearChord, 1200);
+        return;
+      }
+      if (lower === 'c') { e.preventDefault(); openAddTaskModal(null); return; }
+      if (lower === 'n') { e.preventDefault(); openAddThreadModal(); return; }
+      if (lower === 'm') { e.preventDefault(); openAddMilestoneModal(); return; }
+      if (lower === 'd') { e.preventDefault(); openAddDeviceModal(); return; }
+      if (lower === 'j') { e.preventDefault(); moveKbdListCursor(1); return; }
+      if (lower === 'k') { e.preventDefault(); moveKbdListCursor(-1); return; }
+      if (key === 'Enter') {
+        const cur = document.querySelector('.kbd-selected');
+        if (cur) { e.preventDefault(); cur.click(); return; }
       }
     });
 
