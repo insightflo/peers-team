@@ -13,6 +13,7 @@ use crate::http_proto::{
     DEFAULT_SSE_KEEPALIVE_SEC,
 };
 use crate::installer::{self, TargetOs};
+use crate::mcp;
 use rusqlite::{Connection, ErrorCode};
 use serde_json::{json, Map, Value};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -68,21 +69,21 @@ impl Default for ServerConfig {
     }
 }
 
-struct ServerState {
-    db: Mutex<Connection>,
-    bus: EventBus,
-    web_dir: Option<PathBuf>,
-    evidence_dir: PathBuf,
-    github_client: Option<GitHubClient>,
-    broker_client: Option<BrokerClient>,
-    require_cross_device: bool,
-    sse_keepalive: Duration,
-    auth: AuthConfig,
-    rate_limiter: Arc<LoginRateLimiter>,
+pub(crate) struct ServerState {
+    pub(crate) db: Mutex<Connection>,
+    pub(crate) bus: EventBus,
+    pub(crate) web_dir: Option<PathBuf>,
+    pub(crate) evidence_dir: PathBuf,
+    pub(crate) github_client: Option<GitHubClient>,
+    pub(crate) broker_client: Option<BrokerClient>,
+    pub(crate) require_cross_device: bool,
+    pub(crate) sse_keepalive: Duration,
+    pub(crate) auth: AuthConfig,
+    pub(crate) rate_limiter: Arc<LoginRateLimiter>,
 }
 
 impl ServerState {
-    fn publish(&self, reason: &str, extra: Option<Value>) {
+    pub(crate) fn publish(&self, reason: &str, extra: Option<Value>) {
         match extra {
             Some(Value::Object(map)) => self.bus.broadcast_with_extra(reason, Some(&map)),
             _ => self.bus.broadcast(reason),
@@ -314,6 +315,7 @@ fn is_auth_exempt(method: &str, path: &str) -> bool {
         ("GET", "/api/auth/me") => true,
         ("POST", "/api/auth/login" | "/api/auth/logout") => true,
         ("POST", "/heartbeat" | "/evidence") => true,
+        ("POST" | "GET" | "DELETE", "/mcp") => true,
         ("POST", "/api/devices/enroll") => true,
         ("GET", "/api/devices/installer" | "/api/devices/uninstaller") => true,
         _ => false,
@@ -492,8 +494,13 @@ fn path_segments(path: &str) -> Vec<&str> {
 }
 
 fn dispatch_request(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpResponse {
+    if req.method == "OPTIONS" {
+        return HttpResponse::empty(204);
+    }
+    if req.path == "/mcp" {
+        return mcp::handle_mcp_request(req, state);
+    }
     match req.method.as_str() {
-        "OPTIONS" => HttpResponse::empty(204),
         "GET" => handle_get(req, state),
         "POST" => handle_post(req, state, peer_ip),
         "PATCH" => handle_patch(req, state),
@@ -603,6 +610,7 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
         && parts[3] == "repo-todos"
     {
         let project_id = parts[2];
+        let force_refresh = parse_bool_query(req, "refresh");
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
         return match db::get_project(&conn, project_id) {
             Ok(Some(proj)) => {
@@ -612,17 +620,61 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
                     .unwrap_or("")
                     .trim()
                     .to_string();
-                let scanned = if local_path.is_empty() {
+                let local_scanned = if local_path.is_empty() {
                     None
                 } else {
                     teamd_core::todo_scan::scan_repo_todos(std::path::Path::new(&local_path))
+                };
+                if let Some(scanned) = local_scanned {
+                    let mut val = serde_json::to_value(scanned).unwrap_or(Value::Null);
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("source".into(), json!("local"));
+                    }
+                    return HttpResponse::json(
+                        200,
+                        json!({
+                            "project_id": project_id,
+                            "local_path": local_path,
+                            "source": "local",
+                            "repo_todos": val,
+                        }),
+                    );
+                }
+
+                // Fallback to cached (or live GitHub-synced) remote TODO.md summary.
+                let now = db::now_ms();
+                let cached = db::get_project_remote_todos(&conn, project_id)
+                    .ok()
+                    .flatten();
+                let stale = match &cached {
+                    Some((_, synced_at)) => now.saturating_sub(*synced_at) > 300_000,
+                    None => true,
+                };
+                let remote_val = if (force_refresh || stale) && state.github_client.is_some() {
+                    if let Some(client) = state.github_client.as_ref() {
+                        match github_sync::sync_project_remote_todos(&conn, project_id, client, now) {
+                            Ok(Some(v)) => Some(v),
+                            _ => cached.map(|(v, _)| v),
+                        }
+                    } else {
+                        cached.map(|(v, _)| v)
+                    }
+                } else {
+                    cached.map(|(v, _)| v)
+                };
+
+                let source = if remote_val.is_some() {
+                    json!("github")
+                } else {
+                    Value::Null
                 };
                 HttpResponse::json(
                     200,
                     json!({
                         "project_id": project_id,
                         "local_path": local_path,
-                        "repo_todos": scanned,
+                        "source": source,
+                        "repo_todos": remote_val,
                     }),
                 )
             }
@@ -1467,6 +1519,12 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
             })),
         );
         return HttpResponse::json(200, result);
+    }
+
+    // POST /api/devices/mcp-token
+    if path == "/api/devices/mcp-token" {
+        let default_origin = derive_teamd_url(req, None);
+        return mcp::handle_issue_mcp_token(req, &body, &default_origin, state);
     }
 
     // POST /api/devices/enroll-token
@@ -2815,5 +2873,281 @@ mod tests {
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_streamable_http_and_token_endpoint_and_auth_guards() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        // 1. POST /api/devices/mcp-token issues device Bearer token & safe snippets
+        let (s, _, bad_url) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/devices/mcp-token"),
+            Some(json!({"display_name": "evil", "teamd_url": "http://x.com/'$(id)'"})),
+            &[],
+        );
+        assert_eq!(s, 400, "disallowed URL chars must fail: {bad_url:?}");
+
+        let (s, _, issued) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/devices/mcp-token"),
+            Some(json!({"display_name": "Win Claude", "teamd_url": base})),
+            &[],
+        );
+        assert_eq!(s, 201, "mcp-token issue failed: {issued:?}");
+        let host_id = issued["host_id"].as_str().unwrap().to_string();
+        let token = issued["token"].as_str().unwrap().to_string();
+        assert!(host_id.starts_with("mcp-win-claude-"));
+        assert_eq!(issued["mcp_url"], format!("{base}/mcp"));
+        assert!(issued["snippets"]["claude_code"]
+            .as_str()
+            .unwrap()
+            .contains(&token));
+        assert_eq!(issued["tools"].as_array().unwrap().len(), 8);
+
+        let auth_hdr = format!("Bearer {token}");
+
+        // 2. GET /mcp -> 405; DELETE /mcp -> 204
+        let (s_get, _, _) = http_json_with_headers("GET", &format!("{base}/mcp"), None, &[]);
+        assert_eq!(s_get, 405);
+        let (s_del, _, _) = http_json_with_headers(
+            "DELETE",
+            &format!("{base}/mcp"),
+            None,
+            &[("Authorization", &auth_hdr)],
+        );
+        assert_eq!(s_del, 204);
+
+        // 3. Invalid Bearer token on /mcp -> 401 even in AuthMode::None
+        let (s_bad, _, bad_tok) = http_json_with_headers(
+            "POST",
+            &format!("{base}/mcp"),
+            Some(json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})),
+            &[("Authorization", "Bearer pt_bogus_invalid")],
+        );
+        assert_eq!(s_bad, 401, "invalid bearer must fail: {bad_tok:?}");
+
+        // 4. initialize + notifications/initialized + tools/list
+        let init_http = ureq::post(&format!("{base}/mcp"))
+            .set("Content-Type", "application/json")
+            .set("Authorization", &auth_hdr)
+            .send_json(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
+            }))
+            .expect("POST /mcp initialize");
+        assert_eq!(init_http.status(), 200);
+        let sid = init_http
+            .header("Mcp-Session-Id")
+            .map(str::to_string)
+            .expect("Mcp-Session-Id header missing");
+        let init_resp: Value = init_http.into_json().unwrap();
+        assert_eq!(init_resp["result"]["serverInfo"]["name"], "peers-team");
+        assert_eq!(init_resp["result"]["protocolVersion"], "2025-03-26");
+
+        let (s_notif, _, _) = http_json_with_headers(
+            "POST",
+            &format!("{base}/mcp"),
+            Some(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})),
+            &[("Authorization", &auth_hdr), ("Mcp-Session-Id", &sid)],
+        );
+        assert_eq!(s_notif, 202);
+
+        let (s, _, list_resp) = http_json_with_headers(
+            "POST",
+            &format!("{base}/mcp"),
+            Some(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})),
+            &[("Authorization", &auth_hdr), ("Mcp-Session-Id", &sid)],
+        );
+        assert_eq!(s, 200);
+        assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 8);
+
+        // Verify implicit live heartbeat updated device last_seen_at!
+        let (s, _, devs) = http_json_with_headers("GET", &format!("{base}/api/devices"), None, &[]);
+        assert_eq!(s, 200);
+        let mcp_dev = devs["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["host_id"] == host_id)
+            .expect("mcp device must appear in /api/devices");
+        assert!(
+            mcp_dev["last_seen_at"].as_i64().unwrap_or(0) > 0,
+            "MCP call must auto-update device last_seen_at"
+        );
+
+        // 5. Call tools: team_overview, list_tasks, next_task, claim_task, heartbeat, open_decision, check_decisions, submit_evidence
+        let call_mcp = |id: i64, name: &str, arguments: Value| {
+            http_json_with_headers(
+                "POST",
+                &format!("{base}/mcp"),
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": { "name": name, "arguments": arguments }
+                })),
+                &[("Authorization", &auth_hdr), ("Mcp-Session-Id", &sid)],
+            )
+        };
+
+        let (s, _, ov) = call_mcp(3, "team_overview", json!({}));
+        assert_eq!(s, 200);
+        assert_eq!(ov["result"]["isError"], false);
+        assert!(ov["result"]["structuredContent"]["kpi"].is_object());
+
+        let (s, _, next_r) = call_mcp(4, "next_task", json!({}));
+        assert_eq!(s, 200);
+        assert_eq!(next_r["result"]["isError"], false);
+        let tasks_arr = next_r["result"]["structuredContent"]["actionable_tasks"]
+            .as_array()
+            .unwrap();
+        assert!(!tasks_arr.is_empty());
+        let target_tid = tasks_arr[0]["task_id"].as_str().unwrap().to_string();
+
+        let (s, _, claim_r) = call_mcp(
+            5,
+            "claim_task",
+            json!({"task_id": target_tid, "status": "running"}),
+        );
+        assert_eq!(s, 200);
+        assert_eq!(claim_r["result"]["isError"], false);
+        assert_eq!(claim_r["result"]["structuredContent"]["status"], "running");
+
+        let (s, _, hb_r) = call_mcp(
+            6,
+            "heartbeat",
+            json!({"task_id": target_tid, "fork_id": "fk_mcp_test", "phase": "coding"}),
+        );
+        assert_eq!(s, 200);
+        assert_eq!(hb_r["result"]["isError"], false);
+
+        let (s, _, dec_r) = call_mcp(
+            7,
+            "open_decision",
+            json!({"title": "MCP 테스트 결단", "body": "진행할까요?", "kind": "decision", "needs_human": true}),
+        );
+        assert_eq!(s, 200);
+        assert_eq!(dec_r["result"]["isError"], false);
+        assert_eq!(dec_r["result"]["structuredContent"]["status"], "needs_human");
+
+        let (s, _, chk_r) = call_mcp(8, "check_decisions", json!({"status": "needs_human"}));
+        assert_eq!(s, 200);
+        assert_eq!(chk_r["result"]["isError"], false);
+        assert!(!chk_r["result"]["structuredContent"]["threads"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+
+        let (s, _, ev_r) = call_mcp(
+            9,
+            "submit_evidence",
+            json!({
+                "task_id": target_tid,
+                "fork_id": "fk_mcp_test",
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "agy/gemini-4-neon-high",
+                "coder_model": "devin/swe-2-1-max",
+                "reason": "MCP evidence ok",
+                "checked_commands": ["cargo test"],
+                "merge_danger": {"door": "two-way", "blast_radius": "isolated test"},
+                "idempotency_key": "mcp-ev-1"
+            }),
+        );
+        assert_eq!(s, 200);
+        assert_eq!(ev_r["result"]["isError"], false, "submit_evidence error: {ev_r:?}");
+
+        // 6. Unknown method (-32601) and unknown tool (-32602)
+        let (s, _, m_err) = http_json_with_headers(
+            "POST",
+            &format!("{base}/mcp"),
+            Some(json!({"jsonrpc": "2.0", "id": 10, "method": "no/such/method"})),
+            &[("Authorization", &auth_hdr)],
+        );
+        assert_eq!(s, 200);
+        assert_eq!(m_err["error"]["code"], -32601);
+
+        let (s, _, t_err) = call_mcp(11, "does_not_exist", json!({}));
+        assert_eq!(s, 200);
+        assert_eq!(t_err["error"]["code"], -32602);
+
+        // 7. Malformed JSON -> 400 with -32700
+        let raw_bad = ureq::post(&format!("{base}/mcp"))
+            .set("Content-Type", "application/json")
+            .set("Authorization", &auth_hdr)
+            .send_string("{not-json");
+        match raw_bad {
+            Err(ureq::Error::Status(code, resp)) => {
+                assert_eq!(code, 400);
+                let v: Value = serde_json::from_str(&resp.into_string().unwrap()).unwrap();
+                assert_eq!(v["error"]["code"], -32700);
+            }
+            other => panic!("expected 400 parse error, got {other:?}"),
+        }
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 8. When password auth is enabled, unauthenticated POST /mcp MUST return 401,
+        //    while valid device Bearer token succeeds!
+        let pw_hash = crate::auth::hash_password_with_iterations("pw-secret", 1_000);
+        let auth = AuthConfig {
+            mode: AuthMode::Password,
+            admin_user: "admin".to_string(),
+            admin_password_hash: Some(pw_hash),
+            session_secret: "secret-mcp-auth-test-0123456789abcdef".to_string(),
+            session_ttl_sec: 3600,
+            cf_allowed_emails: Vec::new(),
+            cf_aud: None,
+            cf_team_domain: None,
+        };
+        let (ah, auth_dir) = start_test_server_with_auth(true, auth);
+        let abase = format!("http://{}", ah.addr());
+
+        let (s_unauth, _, _) = http_json_with_headers(
+            "POST",
+            &format!("{abase}/mcp"),
+            Some(json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})),
+            &[],
+        );
+        assert_eq!(s_unauth, 401);
+
+        let (s_login, set_cookie, _) = http_json_with_headers(
+            "POST",
+            &format!("{abase}/api/auth/login"),
+            Some(json!({"username": "admin", "password": "pw-secret"})),
+            &[],
+        );
+        assert_eq!(s_login, 200);
+        let cookie = set_cookie
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let (s_iss, _, iss) = http_json_with_headers(
+            "POST",
+            &format!("{abase}/api/devices/mcp-token"),
+            Some(json!({"display_name": "AuthAgent", "teamd_url": abase})),
+            &[("Cookie", &cookie)],
+        );
+        assert_eq!(s_iss, 201, "auth mcp-token issue failed: {iss:?}");
+        let dev_auth = format!("Bearer {}", iss["token"].as_str().unwrap());
+
+        let (s_ok, _, ok_ping) = http_json_with_headers(
+            "POST",
+            &format!("{abase}/mcp"),
+            Some(json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})),
+            &[("Authorization", &dev_auth)],
+        );
+        assert_eq!(s_ok, 200, "device bearer /mcp failed: {ok_ping:?}");
+
+        ah.shutdown();
+        let _ = std::fs::remove_dir_all(&auth_dir);
     }
 }

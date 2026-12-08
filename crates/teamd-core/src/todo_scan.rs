@@ -112,6 +112,50 @@ pub fn scan_repo_todos(repo_root: &Path) -> Option<RepoTodoSummary> {
     })
 }
 
+fn cap_str_bytes(input: &str, max_bytes: u64) -> &str {
+    let max = max_bytes as usize;
+    if input.len() <= max {
+        return input;
+    }
+    let mut end = max;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    &input[..end]
+}
+
+/// Parse Markdown checkbox progress from an in-memory document.
+///
+/// The input is capped at the same byte limit used for repository file scans,
+/// fenced code blocks are ignored, and open-item count/length caps are enforced.
+pub fn parse_markdown_todo_summary(source_path: &str, markdown: &str) -> RepoTodoSummary {
+    let capped = cap_str_bytes(markdown, MAX_FILE_BYTES);
+    let mut open_items: Vec<String> = Vec::new();
+    let (done, total) = parse_checkboxes(capped, &mut open_items);
+    let pct = if total == 0 {
+        0
+    } else {
+        ((done as f64 / total as f64) * 100.0).round() as i64
+    };
+    let sources = if total > 0 {
+        vec![TodoSourceSummary {
+            path: source_path.to_string(),
+            done,
+            total,
+        }]
+    } else {
+        Vec::new()
+    };
+
+    RepoTodoSummary {
+        done,
+        total,
+        pct,
+        sources,
+        open_items,
+    }
+}
+
 /// Return sorted `(file_name, full_path, is_dir, is_file)` entries without following symlinks.
 fn read_sorted_entries(dir: &Path) -> Vec<(String, PathBuf, bool, bool)> {
     let Ok(rd) = fs::read_dir(dir) else {
@@ -456,5 +500,43 @@ Inline ```not a fence``` should not swallow below:
         assert_eq!(many_summary.sources.len(), 32);
         assert_eq!(many_summary.done, 32);
         assert_eq!(many_summary.total, 32);
+    }
+
+    #[test]
+    fn test_parse_markdown_todo_summary_fences_and_caps() {
+        let long_korean = "가".repeat(150);
+        let mut markdown = String::from("# Tasks\n- [x] Real done\n");
+        markdown.push_str(&format!("- [ ] {long_korean}\n"));
+        for i in 2..=15 {
+            markdown.push_str(&format!("- [ ] Open item #{i}\n"));
+        }
+        markdown.push_str(
+            "```markdown\n- [ ] Fenced open\n- [x] Fenced done\n```\n~~~text\n- [ ] Tilde fenced\n~~~\n",
+        );
+
+        let summary = parse_markdown_todo_summary("github:TODO.md", &markdown);
+        assert_eq!(summary.done, 1);
+        assert_eq!(summary.total, 16);
+        assert_eq!(summary.pct, 6);
+        assert_eq!(summary.sources.len(), 1);
+        assert_eq!(summary.sources[0].path, "github:TODO.md");
+        assert_eq!(summary.sources[0].done, 1);
+        assert_eq!(summary.sources[0].total, 16);
+        assert_eq!(summary.open_items.len(), MAX_OPEN_ITEMS);
+        assert_eq!(summary.open_items[0].chars().count(), MAX_OPEN_ITEM_CHARS);
+        assert!(!summary.open_items.iter().any(|item| item.contains("Fenced")));
+
+        let no_boxes = parse_markdown_todo_summary("github:EMPTY.md", "# No checkboxes\n");
+        assert_eq!(no_boxes.done, 0);
+        assert_eq!(no_boxes.total, 0);
+        assert!(no_boxes.sources.is_empty());
+        assert!(no_boxes.open_items.is_empty());
+
+        let mut big = String::from("- [x] Before cap\n");
+        big.push_str(&"x".repeat(70 * 1024));
+        big.push_str("\n- [ ] After 64KiB cap\n");
+        let capped = parse_markdown_todo_summary("github:BIG.md", &big);
+        assert_eq!(capped.done, 1);
+        assert_eq!(capped.total, 1);
     }
 }

@@ -89,3 +89,12 @@
 - [x] **P4-04** `crates/peers-reporter` 시스템 슬립/복귀 클럭 점프 감지(`WakeWatch`) 및 백오프 즉시 리셋 구현 + 단위 테스트 (13/13 PASS)
 - [x] **P4-05** `crates/peers-relay` Doriterm 와이어 규격(`docs/transport.md` v1.13) 호환 단일 바이너리 Rust 자체 릴레이 구현 (`/healthz`, Ed25519 오리진 결속 업링크 인증, 5B Mux `OPEN`/`DATA`/`CLOSE`/`PAIR_SLOT`/`CREDIT`/`PASS`/`BATCH`, `GET /v1/pair/<slot>` 예산·레이트리밋, `pending(8)`→`active(32)` 공정 축출, `a:<n>` 4MiB 백프레셔, 90s 유휴 리퍼, `scripts/run-relay.sh`) + 전체 WebSocket E2E 테스트 (16/16 PASS, clippy 0 warnings)
 - [x] **P4-06** 워크스페이스 전체 `RUSTFLAGS="-D warnings" cargo test --workspace` (108/108 PASS) + `clippy` 0경고 + 릴리즈 빌드 + 라이브 `:8787`/`:8788` 재기동·Chrome 보안 E2E 검증 + `peers-relay` 라이브 기동 + 이종 독립 검증(`PASS`) & 자문 관문 3(`[advisor:pass]`) 통과 및 `main` 커밋·푸시
+
+---
+
+## P5 (Sprint 5) — 무설치 에이전트 온보딩: `teamd` 내장 HTTP MCP + GitHub 원격 `TODO.md` (완료 ✅)
+
+- [x] **P5-01** `crates/teamd/src/mcp.rs` · `server.rs`: Streamable HTTP MCP 서버(`POST /mcp`, JSON-RPC 2.0, `initialize`/`tools/list`/`tools/call`, 8개 핵심 도구: `team_overview`, `list_tasks`, `next_task`, `claim_task`, `heartbeat`, `submit_evidence`, `open_decision`, `check_decisions`), 장치 Bearer 자동 하트비트·이중 인증, `POST /api/devices/mcp-token` 스니펫 발급 + 통합 테스트
+- [x] **P5-02** `crates/teamd-core/src/{todo_scan.rs,db.rs}` · `crates/teamd/src/github_sync.rs`: GitHub `GET /repos/{owner}/{repo}/contents/TODO.md` 원격 체크박스 파싱·캐시(`remote_todos_json`) 및 `local_path` 없는 프로젝트 `repo_todos` 폴백 지원 + 단위/모의 HTTP 테스트
+- [x] **P5-03** `web/team.html`: 새 장치/에이전트 연결 모달 `⚡ 무설치 MCP 연결 (권장)` 기본 탭화(Claude Code / Codex·Cursor / 범용 JSON 프리셋 · 1클릭 키 발급 · 복사 · curl 검증 · SHA-256 지문) + 기존 `📦 설치형 리포터` 보조 탭(`#fragment` 공유 링크 포함) 유지 (`baseline-ui`·`fixing-accessibility` 적용)
+- [x] **P5-04** 워크스페이스 전체 `RUSTFLAGS="-D warnings" cargo test --workspace` (117/117 PASS) + 릴리즈 빌드 + 라이브 `:8787`/`:8788` 재기동 + 실전 `/mcp` E2E & Chrome UI 검수 + 이종 독립 검증(`Gemini 4 Neon` `PASS`) · 자문 관문 3(`Gemini 4 Carbon` `[advisor:pass]`) 통과 및 `main` 커밋·푸시

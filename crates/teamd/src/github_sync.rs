@@ -17,6 +17,7 @@ const FAILING_CHECK_CONCLUSIONS: &[&str] = &[
 ];
 const PASSING_CHECK_CONCLUSIONS: &[&str] = &["success", "neutral", "skipped"];
 const DRIFT_CONFLICT_STATES: &[&str] = &["dirty", "conflicting"];
+const MAX_REPO_FILE_BYTES: usize = 64 * 1024;
 
 const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -232,6 +233,81 @@ fn percent_encode_path(input: &str, keep_slash: bool) -> String {
     out
 }
 
+fn base64_value(byte: u8) -> Option<u32> {
+    match byte {
+        b'A'..=b'Z' => Some((byte - b'A') as u32),
+        b'a'..=b'z' => Some((byte - b'a' + 26) as u32),
+        b'0'..=b'9' => Some((byte - b'0' + 52) as u32),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+/// Decode RFC 4648 standard base64, ignoring the ASCII whitespace emitted by GitHub (`\n`, `\r`, and spaces).
+fn decode_base64_standard(input: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !matches!(b, b'\n' | b'\r' | b' '))
+        .collect();
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    if clean.len() % 4 != 0 {
+        return Err("base64 length is not a multiple of 4".to_string());
+    }
+
+    let chunk_count = clean.len() / 4;
+    let mut out = Vec::new();
+    for (chunk_index, chunk) in clean.chunks(4).enumerate() {
+        let padding = chunk.iter().filter(|&&b| b == b'=').count();
+        if padding > 2 {
+            return Err("base64 has too much padding".to_string());
+        }
+        if padding > 0 && chunk_index + 1 != chunk_count {
+            return Err("base64 padding appears before the final chunk".to_string());
+        }
+        if padding > 0 && !chunk.iter().skip(4 - padding).all(|&b| b == b'=') {
+            return Err("base64 padding is not contiguous at the end".to_string());
+        }
+
+        let data_len = 4 - padding;
+        if data_len < 2 {
+            return Err("base64 final chunk has too little data".to_string());
+        }
+
+        let mut values = [0u32; 4];
+        for (i, &byte) in chunk.iter().enumerate().take(data_len) {
+            values[i] = base64_value(byte)
+                .ok_or_else(|| format!("invalid base64 byte 0x{byte:02x}"))?;
+        }
+        if data_len == 2 && values[1] & 0x0f != 0 {
+            return Err("base64 pad bits are non-zero".to_string());
+        }
+        if data_len == 3 && values[2] & 0x03 != 0 {
+            return Err("base64 pad bits are non-zero".to_string());
+        }
+
+        let mut bits = 0u32;
+        for value in values {
+            bits = (bits << 6) | value;
+        }
+        let decoded = [
+            ((bits >> 16) & 0xff) as u8,
+            ((bits >> 8) & 0xff) as u8,
+            (bits & 0xff) as u8,
+        ];
+        for byte in decoded.iter().take(data_len - 1) {
+            if out.len() >= max_bytes {
+                break;
+            }
+            out.push(*byte);
+        }
+    }
+
+    Ok(out)
+}
+
 /// Minimal GitHub REST API client built on `ureq`.
 #[derive(Debug, Clone)]
 pub struct GitHubClient {
@@ -400,6 +476,44 @@ impl GitHubClient {
         };
         Ok(summarize_check_runs(&runs))
     }
+
+    /// `GET /repos/{repo}/contents/{file_path}` and decode a base64 file response.
+    ///
+    /// Returns `Ok(None)` when the path is absent or does not identify a regular file.
+    pub fn get_repo_file_text(
+        &self,
+        repo: &str,
+        file_path: &str,
+    ) -> Result<Option<String>, GitHubError> {
+        let enc_path = percent_encode_path(file_path, true);
+        let path = format!("/repos/{repo}/contents/{enc_path}");
+        let data = match self.get_json(&path, &[]) {
+            Ok(v) => v,
+            Err(e) if e.status_code == 404 => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let Some(obj) = data.as_object() else {
+            return Ok(None);
+        };
+        if obj.get("type").and_then(Value::as_str) != Some("file") {
+            return Ok(None);
+        }
+        if obj.get("encoding").and_then(Value::as_str) != Some("base64") {
+            return Ok(None);
+        }
+        let Some(content) = obj.get("content").and_then(Value::as_str) else {
+            return Ok(None);
+        };
+
+        let decoded = decode_base64_standard(content, MAX_REPO_FILE_BYTES).map_err(|err| {
+            GitHubError {
+                status_code: 0,
+                url: format!("{}{}", self.base_url, path),
+                message: format!("invalid base64 content: {err}"),
+            }
+        })?;
+        Ok(Some(String::from_utf8_lossy(&decoded).into_owned()))
+    }
 }
 
 fn select_area_pr<'a>(pulls: &'a [Value], branch: &str) -> Option<&'a Value> {
@@ -539,6 +653,52 @@ fn ensure_auto_thread(
     }
 
     Ok(Some(thread_id))
+}
+
+/// Fetch and persist the remote `TODO.md` checkbox summary for a project.
+///
+/// Returns `Ok(None)` when the project has no repository or the remote file does not exist.
+pub fn sync_project_remote_todos(
+    conn: &Connection,
+    project_id: &str,
+    client: &GitHubClient,
+    now_ms: i64,
+) -> Result<Option<Value>, String> {
+    let repo_opt: Option<String> = conn
+        .query_row(
+            "SELECT repo FROM projects WHERE project_id = ?1",
+            params![project_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("DB error loading project {project_id}: {e}"))?;
+    let Some(raw_repo) = repo_opt else {
+        return Err(format!("Project not found: {project_id}"));
+    };
+    let repo = raw_repo.trim();
+    if repo.is_empty() {
+        return Ok(None);
+    }
+
+    let Some(markdown) = client
+        .get_repo_file_text(repo, "TODO.md")
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+
+    let parsed = teamd_core::todo_scan::parse_markdown_todo_summary("github:TODO.md", &markdown);
+    let mut value = serde_json::to_value(parsed)
+        .map_err(|e| format!("failed serializing remote TODO summary: {e}"))?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("source".into(), Value::from("github"));
+    }
+    let raw_json = serde_json::to_string(&value)
+        .map_err(|e| format!("failed encoding remote TODO summary: {e}"))?;
+    teamd_core::db::save_project_remote_todos(conn, project_id, &raw_json, now_ms)
+        .map_err(|e| format!("DB error saving remote TODO summary: {e}"))?;
+
+    Ok(Some(value))
 }
 
 struct AreaRow {
@@ -954,6 +1114,11 @@ pub fn sync_project_branches(
         }
     }
 
+    let remote_todos = sync_project_remote_todos(conn, project_id, client, now_ms)
+        .ok()
+        .flatten()
+        .unwrap_or(Value::Null);
+
     Ok(json!({
         "project_id": project_id,
         "synced_areas": synced_areas,
@@ -961,6 +1126,7 @@ pub fn sync_project_branches(
         "violations": violations,
         "merged_tasks": merged_tasks,
         "errors": errors,
+        "remote_todos": remote_todos,
     }))
 }
 
@@ -988,7 +1154,9 @@ mod tests {
             drift_warn_n INTEGER NOT NULL DEFAULT 20,
             merge_strategy TEXT NOT NULL DEFAULT 'squash',
             created_at INTEGER NOT NULL,
-            updated_at INTEGER
+            updated_at INTEGER,
+            remote_todos_json TEXT NOT NULL DEFAULT '',
+            remote_todos_synced_at INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE areas (
             area_id TEXT PRIMARY KEY,
@@ -1112,6 +1280,11 @@ mod tests {
         (format!("http://{addr}"), stop, handle)
     }
 
+    const TODO_MARKDOWN: &str =
+        "# TODO\n- [x] Remote done\n- [ ] Remote open\n```md\n- [ ] Fenced ignore\n```\n";
+    const TODO_MARKDOWN_B64: &str =
+        "IyBUT0RPCi0gW3hdIFJlbW90ZSBkb25lCi0gWyBdIFJlbW90ZSBvcGVuCmBgYG1kCi0g\nWyBdIEZlbmNlZCBpZ25vcmUKYGBgCg==\r\n";
+
     #[test]
     fn scope_glob_and_check_runs_helpers() {
         assert!(match_scope_glob("crates/teamd/src/main.rs", "crates/teamd/**"));
@@ -1152,6 +1325,183 @@ mod tests {
             ]),
             "failing"
         );
+    }
+
+    #[test]
+    fn base64_decoder_and_get_repo_file_text_handles_whitespace_caps_404_and_non_file() {
+        assert_eq!(
+            decode_base64_standard("aGVsbG8=", 1024).unwrap(),
+            b"hello".to_vec()
+        );
+        assert_eq!(
+            decode_base64_standard("aG Vs\r\nbG8=", 1024).unwrap(),
+            b"hello".to_vec()
+        );
+        assert!(decode_base64_standard("aGVsbG8!", 1024).is_err());
+        assert!(decode_base64_standard("aGVsbG8", 1024).is_err());
+
+        let repeated = "QUJD".repeat(30_000);
+        let capped = decode_base64_standard(&repeated, MAX_REPO_FILE_BYTES).unwrap();
+        assert_eq!(capped.len(), MAX_REPO_FILE_BYTES);
+
+        let (base_url, stop, handle) = spawn_mock_github(|req| match req.path.as_str() {
+            "/repos/acme/demo/contents/TODO.md" => (
+                200,
+                json!({
+                    "type": "file",
+                    "encoding": "base64",
+                    "content": TODO_MARKDOWN_B64,
+                }),
+            ),
+            "/repos/acme/demo/contents/docs" => (200, json!([])),
+            _ => (404, json!({"message": "not found"})),
+        });
+        let client = GitHubClient::new("ghp_test", base_url, 5);
+
+        let text = client
+            .get_repo_file_text("acme/demo", "TODO.md")
+            .expect("get TODO.md")
+            .expect("TODO.md text");
+        assert_eq!(text, TODO_MARKDOWN);
+        assert!(client
+            .get_repo_file_text("acme/demo", "MISSING.md")
+            .expect("missing file response")
+            .is_none());
+        assert!(client
+            .get_repo_file_text("acme/demo", "docs")
+            .expect("directory response")
+            .is_none());
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn sync_project_remote_todos_persists_and_list_projects_surfaces_github() {
+        let conn = Connection::open_in_memory().unwrap();
+        teamd_core::db::init_db(&conn).unwrap();
+        teamd_core::db::create_project(
+            &conn,
+            &json!({
+                "project_id": "proj-remote",
+                "repo": "acme/demo",
+                "name": "Remote Demo"
+            }),
+        )
+        .expect("create project");
+
+        let (base_url, stop, handle) = spawn_mock_github(|req| match req.path.as_str() {
+            "/repos/acme/demo/contents/TODO.md" => (
+                200,
+                json!({
+                    "type": "file",
+                    "encoding": "base64",
+                    "content": TODO_MARKDOWN_B64,
+                }),
+            ),
+            _ => (404, json!({"message": "not found"})),
+        });
+        let client = GitHubClient::new("ghp_test", base_url, 5);
+
+        let value = sync_project_remote_todos(&conn, "proj-remote", &client, 42_000)
+            .expect("sync remote todos")
+            .expect("remote todo value");
+        assert_eq!(value["source"], "github");
+        assert_eq!(value["done"], 1);
+        assert_eq!(value["total"], 2);
+        assert_eq!(value["pct"], 50);
+        assert_eq!(value["sources"][0]["path"], "github:TODO.md");
+        assert_eq!(value["open_items"], json!(["Remote open"]));
+
+        let (stored_json, synced_at): (String, i64) = conn
+            .query_row(
+                "SELECT remote_todos_json, remote_todos_synced_at FROM projects WHERE project_id = 'proj-remote'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(synced_at, 42_000);
+        let stored_value: Value = serde_json::from_str(&stored_json).unwrap();
+        assert_eq!(stored_value["source"], "github");
+        assert_eq!(stored_value["done"], 1);
+
+        let projects = teamd_core::db::list_projects(&conn, false).expect("list projects");
+        let project = projects
+            .iter()
+            .find(|p| p["project_id"] == "proj-remote")
+            .expect("project in list");
+        assert_eq!(project["summary"]["repo_todos"]["source"], "github");
+        assert_eq!(project["summary"]["repo_todos"]["done"], 1);
+        assert_eq!(project["summary"]["repo_todos"]["total"], 2);
+        assert_eq!(
+            project["summary"]["repo_todos"]["open_items"],
+            json!(["Remote open"])
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn sync_project_branches_attaches_remote_todos_and_missing_file_is_null() {
+        let conn = Connection::open_in_memory().unwrap();
+        teamd_core::db::init_db(&conn).unwrap();
+        teamd_core::db::create_project(
+            &conn,
+            &json!({
+                "project_id": "proj-sync",
+                "repo": "acme/demo",
+                "name": "Sync Demo"
+            }),
+        )
+        .expect("create sync project");
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, base_commit, created_at)
+             VALUES ('area-docs', 'proj-sync', 'docs', '[\"docs/**\"]', 'area/docs', 'base', 1000)",
+            [],
+        )
+        .unwrap();
+        teamd_core::db::create_project(
+            &conn,
+            &json!({
+                "project_id": "proj-missing",
+                "repo": "acme/missing",
+                "name": "Missing TODO"
+            }),
+        )
+        .expect("create missing project");
+
+        let (base_url, stop, handle) = spawn_mock_github(|req| match req.path.as_str() {
+            "/repos/acme/demo/branches/area/docs" => {
+                (404, json!({"message": "branch not found"}))
+            }
+            "/repos/acme/demo/contents/TODO.md" => (
+                200,
+                json!({
+                    "type": "file",
+                    "encoding": "base64",
+                    "content": TODO_MARKDOWN_B64,
+                }),
+            ),
+            _ => (404, json!({"message": "not found"})),
+        });
+        let client = GitHubClient::new("ghp_test", base_url, 5);
+
+        let summary = sync_project_branches(&conn, "proj-sync", &client, 55_000).expect("sync");
+        assert_eq!(summary["synced_areas"], 1);
+        assert_eq!(summary["errors"].as_array().unwrap().len(), 0);
+        assert_eq!(summary["remote_todos"]["source"], "github");
+        assert_eq!(summary["remote_todos"]["done"], 1);
+        assert_eq!(summary["remote_todos"]["total"], 2);
+
+        let missing_summary =
+            sync_project_branches(&conn, "proj-missing", &client, 56_000).expect("sync missing");
+        assert_eq!(missing_summary["synced_areas"], 0);
+        assert_eq!(missing_summary["errors"].as_array().unwrap().len(), 0);
+        assert!(missing_summary["remote_todos"].is_null());
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
     }
 
     #[test]

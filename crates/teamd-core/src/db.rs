@@ -91,7 +91,9 @@ CREATE TABLE IF NOT EXISTS projects (
   merge_strategy TEXT NOT NULL DEFAULT 'squash',
   created_at     INTEGER NOT NULL,
   updated_at     INTEGER,
-  local_path     TEXT NOT NULL DEFAULT ''
+  local_path     TEXT NOT NULL DEFAULT '',
+  remote_todos_json TEXT NOT NULL DEFAULT '',
+  remote_todos_synced_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS milestones (
@@ -439,6 +441,20 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
         &proj_cols,
         "local_path",
         "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(
+        conn,
+        "projects",
+        &proj_cols,
+        "remote_todos_json",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(
+        conn,
+        "projects",
+        &proj_cols,
+        "remote_todos_synced_at",
+        "INTEGER NOT NULL DEFAULT 0",
     )?;
 
     let ms_cols = table_columns(conn, "milestones")?;
@@ -1009,6 +1025,7 @@ fn project_summary(
     conn: &Connection,
     project_id: &str,
     local_path: &str,
+    remote_todos_json: &str,
 ) -> Result<Value, DbError> {
     let milestone_count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM milestones WHERE project_id = ?",
@@ -1088,12 +1105,29 @@ fn project_summary(
     summary.insert("telemetry".into(), telemetry);
 
     let trimmed_path = local_path.trim();
+    let mut repo_todos_value: Option<Value> = None;
     if !trimmed_path.is_empty() {
-        if let Some(repo_todos) = crate::todo_scan::scan_repo_todos(Path::new(trimmed_path)) {
-            if let Ok(val) = serde_json::to_value(repo_todos) {
-                summary.insert("repo_todos".into(), val);
+        if let Some(local_todos) = crate::todo_scan::scan_repo_todos(Path::new(trimmed_path)) {
+            if let Ok(mut val) = serde_json::to_value(local_todos) {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("source".into(), Value::from("local"));
+                }
+                repo_todos_value = Some(val);
             }
         }
+    }
+
+    if repo_todos_value.is_none() && !remote_todos_json.trim().is_empty() {
+        if let Ok(mut val) = serde_json::from_str::<Value>(remote_todos_json) {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("source".into(), Value::from("github"));
+                repo_todos_value = Some(val);
+            }
+        }
+    }
+
+    if let Some(val) = repo_todos_value {
+        summary.insert("repo_todos".into(), val);
     }
 
     Ok(Value::Object(summary))
@@ -1125,6 +1159,7 @@ fn enrich_project_row(conn: &Connection, mut row: Map<String, Value>) -> Result<
         _ => "squash".to_string(),
     };
     let local_path = map_str(&row, "local_path").unwrap_or("").to_string();
+    let remote_todos_json = map_str(&row, "remote_todos_json").unwrap_or("").to_string();
 
     row.insert("name".into(), Value::from(name));
     row.insert("description".into(), Value::from(description));
@@ -1136,7 +1171,10 @@ fn enrich_project_row(conn: &Connection, mut row: Map<String, Value>) -> Result<
     row.insert("drift_warn_n".into(), Value::from(drift_warn_n));
     row.insert("merge_strategy".into(), Value::from(merge_strategy));
     row.insert("local_path".into(), Value::from(local_path.clone()));
-    row.insert("summary".into(), project_summary(conn, &pid, &local_path)?);
+    row.insert(
+        "summary".into(),
+        project_summary(conn, &pid, &local_path, &remote_todos_json)?,
+    );
     Ok(Value::Object(row))
 }
 
@@ -1163,6 +1201,60 @@ pub fn get_project(conn: &Connection, project_id: &str) -> Result<Option<Value>,
     match row {
         Some(r) => Ok(Some(enrich_project_row(conn, r)?)),
         None => Ok(None),
+    }
+}
+
+/// Persist the latest remotely synchronized repository TODO summary for a project.
+pub fn save_project_remote_todos(
+    conn: &Connection,
+    project_id: &str,
+    summary_json: &str,
+    synced_at_ms: i64,
+) -> Result<(), DbError> {
+    let project_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM projects WHERE project_id = ?1",
+        [project_id],
+        |row| row.get(0),
+    )?;
+    if project_count == 0 {
+        return Err(DbError::NotFound(format!(
+            "Project not found: {project_id}"
+        )));
+    }
+
+    conn.execute(
+        "UPDATE projects
+         SET remote_todos_json = ?1,
+             remote_todos_synced_at = ?2
+         WHERE project_id = ?3",
+        rusqlite::params![summary_json, synced_at_ms, project_id],
+    )?;
+    Ok(())
+}
+
+/// Return the parsed remote TODO summary and sync timestamp when stored JSON is non-empty and valid.
+pub fn get_project_remote_todos(
+    conn: &Connection,
+    project_id: &str,
+) -> Result<Option<(Value, i64)>, DbError> {
+    let row = conn.query_row(
+        "SELECT remote_todos_json, remote_todos_synced_at FROM projects WHERE project_id = ?1",
+        [project_id],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+    );
+
+    let (raw_json, synced_at_ms) = match row {
+        Ok(values) => values,
+        Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    if raw_json.trim().is_empty() {
+        return Ok(None);
+    }
+
+    match serde_json::from_str::<Value>(&raw_json) {
+        Ok(value) => Ok(Some((value, synced_at_ms))),
+        Err(_) => Ok(None),
     }
 }
 
@@ -4881,6 +4973,8 @@ mod onboarding_tests {
 
         let proj_cols = table_columns(&conn, "projects").unwrap();
         assert!(proj_cols.contains("local_path"));
+        assert!(proj_cols.contains("remote_todos_json"));
+        assert!(proj_cols.contains("remote_todos_synced_at"));
 
         let ev_cols = table_columns(&conn, "evidence").unwrap();
         for col in [
@@ -4893,6 +4987,164 @@ mod onboarding_tests {
         ] {
             assert!(ev_cols.contains(col), "missing evidence.{col}");
         }
+    }
+
+    #[test]
+    fn test_save_and_get_project_remote_todos() {
+        let conn = setup_db();
+        create_project(
+            &conn,
+            &json!({
+                "project_id": "proj-remote-save",
+                "repo": "acme/remote-save",
+            }),
+        )
+        .expect("create project");
+
+        assert!(get_project_remote_todos(&conn, "proj-remote-save")
+            .expect("initial remote todos")
+            .is_none());
+
+        let summary = json!({
+            "done": 3,
+            "total": 5,
+            "pct": 60,
+            "sources": [{"path": "github:TODO.md", "done": 3, "total": 5}],
+            "open_items": ["Remote open"],
+        });
+        let raw = serde_json::to_string(&summary).unwrap();
+        save_project_remote_todos(&conn, "proj-remote-save", &raw, 123_456)
+            .expect("save remote todos");
+
+        let (parsed, synced_at) = get_project_remote_todos(&conn, "proj-remote-save")
+            .expect("get remote todos")
+            .expect("stored remote todos");
+        assert_eq!(parsed, summary);
+        assert_eq!(synced_at, 123_456);
+
+        let (stored_json, stored_synced): (String, i64) = conn
+            .query_row(
+                "SELECT remote_todos_json, remote_todos_synced_at FROM projects WHERE project_id = 'proj-remote-save'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(stored_json, raw);
+        assert_eq!(stored_synced, 123_456);
+
+        let missing = save_project_remote_todos(&conn, "missing-project", &raw, 1).unwrap_err();
+        assert!(matches!(missing, DbError::NotFound(_)));
+
+        conn.execute(
+            "UPDATE projects SET remote_todos_json = '{not-json' WHERE project_id = 'proj-remote-save'",
+            [],
+        )
+        .unwrap();
+        assert!(get_project_remote_todos(&conn, "proj-remote-save")
+            .expect("invalid stored json")
+            .is_none());
+    }
+
+    #[test]
+    fn test_project_summary_remote_fallback_and_local_precedence() {
+        let conn = setup_db();
+        create_project(
+            &conn,
+            &json!({
+                "project_id": "proj-remote-fallback",
+                "repo": "acme/remote-fallback",
+            }),
+        )
+        .expect("create project");
+
+        let remote_summary = json!({
+            "done": 3,
+            "total": 5,
+            "pct": 60,
+            "sources": [{"path": "github:TODO.md", "done": 3, "total": 5}],
+            "open_items": ["Remote open"],
+            "source": "local"
+        });
+        let raw_remote = serde_json::to_string(&remote_summary).unwrap();
+        save_project_remote_todos(&conn, "proj-remote-fallback", &raw_remote, 77_777)
+            .expect("save remote");
+
+        let remote_only = get_project(&conn, "proj-remote-fallback")
+            .unwrap()
+            .expect("project");
+        assert_eq!(remote_only["summary"]["repo_todos"]["source"], "github");
+        assert_eq!(remote_only["summary"]["repo_todos"]["done"], 3);
+        assert_eq!(remote_only["summary"]["repo_todos"]["total"], 5);
+        assert_eq!(
+            remote_only["summary"]["repo_todos"]["open_items"],
+            json!(["Remote open"])
+        );
+
+        let tmp_repo = std::env::temp_dir().join(format!(
+            "teamd_remote_precedence_{}_{}",
+            std::process::id(),
+            new_id("")
+        ));
+        fs::create_dir_all(&tmp_repo).unwrap();
+        fs::write(
+            tmp_repo.join("TODO.md"),
+            "- [x] Local done\n- [ ] Local open\n",
+        )
+        .unwrap();
+        let local_path = tmp_repo.to_string_lossy().to_string();
+
+        update_project(
+            &conn,
+            "proj-remote-fallback",
+            &json!({ "local_path": local_path }),
+        )
+        .expect("set local path");
+        let local_proj = get_project(&conn, "proj-remote-fallback")
+            .unwrap()
+            .expect("project");
+        assert_eq!(local_proj["summary"]["repo_todos"]["source"], "local");
+        assert_eq!(local_proj["summary"]["repo_todos"]["done"], 1);
+        assert_eq!(local_proj["summary"]["repo_todos"]["total"], 2);
+        assert_eq!(
+            local_proj["summary"]["repo_todos"]["open_items"],
+            json!(["Local open"])
+        );
+
+        let missing_local = tmp_repo.join("missing").to_string_lossy().to_string();
+        update_project(
+            &conn,
+            "proj-remote-fallback",
+            &json!({ "local_path": missing_local }),
+        )
+        .expect("set missing local path");
+        let fallback_proj = get_project(&conn, "proj-remote-fallback")
+            .unwrap()
+            .expect("project");
+        assert_eq!(fallback_proj["summary"]["repo_todos"]["source"], "github");
+        assert_eq!(fallback_proj["summary"]["repo_todos"]["done"], 3);
+
+        update_project(
+            &conn,
+            "proj-remote-fallback",
+            &json!({ "local_path": "" }),
+        )
+        .expect("clear local path");
+        let empty_local_proj = get_project(&conn, "proj-remote-fallback")
+            .unwrap()
+            .expect("project");
+        assert_eq!(empty_local_proj["summary"]["repo_todos"]["source"], "github");
+
+        conn.execute(
+            "UPDATE projects SET remote_todos_json = 'not-json' WHERE project_id = 'proj-remote-fallback'",
+            [],
+        )
+        .unwrap();
+        let invalid_remote_proj = get_project(&conn, "proj-remote-fallback")
+            .unwrap()
+            .expect("project");
+        assert!(invalid_remote_proj["summary"].get("repo_todos").is_none());
+
+        let _ = fs::remove_dir_all(&tmp_repo);
     }
 
     #[test]

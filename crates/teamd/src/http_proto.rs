@@ -296,7 +296,8 @@ impl HttpResponse {
             "HTTP/1.1 {} {}\r\n\
              Access-Control-Allow-Origin: *\r\n\
              Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n\
-             Access-Control-Allow-Headers: Content-Type, Authorization\r\n",
+             Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, X-Device-Token\r\n\
+             Access-Control-Expose-Headers: Mcp-Session-Id\r\n",
             self.status, reason
         )?;
         if let Some(ct) = &self.content_type {
@@ -520,7 +521,10 @@ mod tests {
         assert!(opt_text.contains("Access-Control-Allow-Origin: *\r\n"));
         assert!(opt_text
             .contains("Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n"));
-        assert!(opt_text.contains("Access-Control-Allow-Headers: Content-Type, Authorization\r\n"));
+        assert!(opt_text.contains(
+            "Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, X-Device-Token\r\n"
+        ));
+        assert!(opt_text.contains("Access-Control-Expose-Headers: Mcp-Session-Id\r\n"));
         assert!(opt_text.contains("Content-Length: 0\r\n"));
 
         let mut json_buf = Vec::new();

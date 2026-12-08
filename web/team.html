@@ -22,6 +22,7 @@
   --soft:#4b555b;
   --muted:#738087;
   --charcoal:#222629;
+  --accent:#222629;
   --charcoal-text:#ffffff;
   /* 시맨틱 포인트 */
   --emerald:#10b981;
@@ -148,15 +149,61 @@ code,.mono{font-family:var(--mono);font-size:.9em}
 .btn.ghost:hover{background:var(--surface-3)}
 
 /* 장치 온보딩 & 등록 해지 */
-.os-seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.tabular-nums{font-variant-numeric:tabular-nums}
+.onb-tablist{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;
+  padding:4px;border-radius:10px;background:var(--surface-3);border:1px solid var(--border);
+}
+.onb-tab{
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  padding:7px 10px;border-radius:7px;border:1px solid transparent;
+  background:transparent;color:var(--soft);font-size:11.5px;font-weight:700;
+  text-align:center;line-height:1.25;transition:background .12s,color .12s,border-color .12s;
+}
+.onb-tab:hover{color:var(--text);background:var(--surface-2)}
+.onb-tab[aria-selected="true"]{
+  background:var(--accent);border-color:var(--accent);color:var(--charcoal-text);
+  box-shadow:var(--shadow-sm);
+}
+.onb-panel{display:flex;flex-direction:column;gap:10px}
+.onb-helper{margin:0;font-size:11.5px;line-height:1.45;color:var(--soft);text-wrap:pretty}
+.onb-status{
+  margin:0;padding:7px 10px;border-radius:8px;font-size:11px;line-height:1.4;
+  border:1px solid var(--border);background:var(--surface-2);color:var(--soft);
+}
+.onb-status.err{border-color:var(--red-bd);background:var(--red-bg);color:var(--red)}
+.onb-status.ok{border-color:var(--emerald-bd);background:var(--emerald-bg);color:var(--emerald-dark)}
+.onb-mcp-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.onb-snippet-box{
+  display:flex;align-items:flex-start;gap:8px;
+  background:var(--terminal-bg);color:var(--terminal-fg);
+  border-radius:8px;padding:9px 10px;border:1px solid var(--border);
+}
+.onb-snippet-box pre{
+  margin:0;flex:1;min-width:0;max-height:200px;overflow:auto;
+  font:11px/1.45 var(--mono);white-space:pre-wrap;word-break:break-all;user-select:all;
+}
+.onb-snippet-box .btn{flex-shrink:0}
+.onb-meta-line{
+  display:flex;flex-direction:column;gap:2px;font:10.5px/1.4 var(--mono);color:var(--soft);
+  background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:7px 9px;
+  word-break:break-all;
+}
+.onb-tools-grid{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.onb-tool-chip{
+  display:inline-flex;align-items:center;padding:2px 7px;border-radius:6px;
+  border:1px solid var(--border-2);background:var(--surface);
+  font:600 10.5px/1.4 var(--mono);color:var(--text);
+}
+.os-seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 .os-seg-btn{
   display:flex;align-items:center;justify-content:center;gap:5px;
   padding:8px 8px;border-radius:9px;border:1px solid var(--border-2);
   background:var(--surface-2);color:var(--soft);font-size:11.5px;font-weight:600;
-  transition:all .12s;
+  text-align:center;line-height:1.25;transition:all .12s;
 }
 .os-seg-btn:hover{border-color:var(--soft);color:var(--text);background:var(--surface)}
-.os-seg-btn.active{background:var(--charcoal);border-color:var(--charcoal);color:#fff;box-shadow:var(--shadow-sm)}
+.os-seg-btn.active{background:var(--accent);border-color:var(--accent);color:var(--charcoal-text);box-shadow:var(--shadow-sm)}
 .onb-result{
   border:1px solid var(--emerald-bd);background:var(--emerald-bg);
   border-radius:11px;padding:12px;display:flex;flex-direction:column;gap:9px;
@@ -639,7 +686,7 @@ tr:hover td{background:var(--surface-2)}
 .field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .f-group{display:flex;flex-direction:column;gap:3px}
 .f-group.full{grid-column:1 / -1}
-.f-group label{font:600 10px var(--mono);color:var(--muted);text-transform:uppercase}
+.f-group label,.f-group .f-label{font:600 10px var(--mono);color:var(--muted);text-transform:uppercase}
 .f-group input,.f-group select,.f-group textarea{
   width:100%;padding:6px 8px;border:1px solid var(--border-2);border-radius:7px;
   background:var(--surface);font-size:11.5px;outline:none;
@@ -1260,10 +1307,10 @@ tr:hover td{background:var(--surface-2)}
 
 <!-- 공용 모달 & 토스트 -->
 <div class="modal-backdrop" id="modalBackdrop" hidden>
-  <div class="modal-card" role="dialog" aria-modal="true">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div class="modal-head">
       <h3 id="modalTitle">모달</h3>
-      <button class="btn xs ghost" id="btnCloseModal">✕</button>
+      <button type="button" class="btn xs ghost" id="btnCloseModal" aria-label="모달 닫기">✕</button>
     </div>
     <form id="modalForm">
       <div class="modal-body" id="modalBody"></div>
@@ -2140,6 +2187,13 @@ tr:hover td{background:var(--surface-2)}
             dDayTitle = `${pMs.title || pMs.milestone_id} (${pMs.milestone_id}) · ${dTag}`;
           }
           const runCnt = s.task_running || 0;
+          const rt = s.repo_todos;
+          const rtHas = Boolean(rt && rt.total > 0);
+          const rtIsGh = Boolean(rtHas && rt.source === 'github');
+          const rtSourcesTxt = rtHas ? (rt.sources || []).map(x => `${x.path} ${x.done}/${x.total}`).join(', ') : '';
+          const rtTitle = rtHas
+            ? `${rtIsGh ? 'GitHub 원격 TODO' : '로컬 TODO'} (${rt.done}/${rt.total})${rtSourcesTxt ? ` · ${rtSourcesTxt}` : ''}`
+            : '';
 
           return `
             <article class="amos-card ${isCur || isSel ? 'active-proj' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
@@ -2171,7 +2225,7 @@ tr:hover td{background:var(--surface-2)}
               <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
                 <span class="badge indigo" title="${esc(dDayTitle)}">◆ ${esc(dDayTxt)}</span>
                 <span class="badge ${runCnt > 0 ? 'ok' : ''}"><span class="dot ${runCnt > 0 ? 'ok pulse' : ''}" style="width:6px;height:6px"></span> 에이전트 ${runCnt}명 가동</span>
-                ${(s.repo_todos && s.repo_todos.total > 0) ? `<span class="badge cyan" title="저장소 체크박스 자동 스캔 (${esc((s.repo_todos.sources || []).map(x => `${x.path} ${x.done}/${x.total}`).join(', '))})">☑ TODO ${s.repo_todos.done}/${s.repo_todos.total} (${s.repo_todos.pct}%)</span>` : ''}
+                ${rtHas ? `<span class="badge cyan tabular-nums" title="${esc(rtTitle)}">☑ TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0} (${Number(rt.pct) || 0}%)${rtIsGh ? ' · GitHub' : ''}</span>` : ''}
                 ${(s.telemetry && ((s.telemetry.total_cost_usd || 0) > 0 || (s.telemetry.total_input_tokens || 0) > 0 || (s.telemetry.total_output_tokens || 0) > 0)) ? `<span class="badge" title="dgate 워커 토큰·비용 집계">⚡ ${esc(fmtUsd(s.telemetry.total_cost_usd))} · ${esc(fmtCompactTokens((s.telemetry.total_input_tokens || 0) + (s.telemetry.total_output_tokens || 0)))} tok</span>` : ''}
                 ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ''}
                 ${(s.drift_count || 0) > 0 ? `<span class="badge warn">드리프트 ${s.drift_count}</span>` : ''}
@@ -5459,6 +5513,7 @@ tr:hover td{background:var(--surface-2)}
   }
 
   function openModal(title, bodyHtml, onSubmit, showArchiveBtn = false, onArchive = null) {
+    state._prevModalFocus = document.activeElement;
     document.getElementById('modalTitle').textContent = title;
     document.getElementById('modalBody').innerHTML = bodyHtml;
     state.modalOnSubmit = onSubmit;
@@ -5485,6 +5540,11 @@ tr:hover td{background:var(--surface-2)}
   function closeModal() {
     document.getElementById('modalBackdrop').hidden = true;
     state.modalOnSubmit = null;
+    const prev = state._prevModalFocus;
+    state._prevModalFocus = null;
+    if (prev && typeof prev.focus === 'function' && document.contains(prev)) {
+      prev.focus();
+    }
   }
 
   function openProjectModal(proj) {
@@ -5669,73 +5729,152 @@ tr:hover td{background:var(--surface-2)}
   function openAddDeviceModal() {
     const ua = (navigator.userAgent || '').toLowerCase();
     let selectedOs = ua.includes('win') ? 'windows' : (ua.includes('linux') && !ua.includes('mac') ? 'linux' : 'macos');
+    let selectedPreset = 'claude_code';
+    let mcpIssued = null;
     const defaultTeamdUrl = API_BASE || location.origin;
+    const DEFAULT_MCP_TOOLS = [
+      'team_overview', 'list_tasks', 'next_task', 'claim_task',
+      'heartbeat', 'submit_evidence', 'open_decision', 'check_decisions'
+    ];
+    const PRESET_LABELS = {
+      claude_code: 'Claude Code',
+      codex_toml: 'Codex / Cursor',
+      generic_json: '범용 JSON (Pi · Antigravity)'
+    };
 
-    openModal('새 장치 연결 (설치 파일 · 1줄 자동설치)', `
-      <div class="f-group">
-        <label>대상 운영체제 (OS)</label>
-        <div class="os-seg" id="onbOsSeg">
-          <button type="button" class="os-seg-btn ${selectedOs === 'macos' ? 'active' : ''}" data-os="macos">🍎 macOS (launchd)</button>
-          <button type="button" class="os-seg-btn ${selectedOs === 'linux' ? 'active' : ''}" data-os="linux">🐧 Linux / A1 (systemd)</button>
-          <button type="button" class="os-seg-btn ${selectedOs === 'windows' ? 'active' : ''}" data-os="windows">🪟 Windows (작업 스케줄러)</button>
-        </div>
+    openModal('새 에이전트 · 장치 연결', `
+      <div class="onb-tablist" role="tablist" aria-label="에이전트 연결 방식">
+        <button type="button" class="onb-tab" id="tabOnbMcp" role="tab" aria-selected="true" aria-controls="panelOnbMcp" tabindex="0"><span aria-hidden="true">⚡</span> 무설치 MCP 연결 (권장)</button>
+        <button type="button" class="onb-tab" id="tabOnbInstaller" role="tab" aria-selected="false" aria-controls="panelOnbInstaller" tabindex="-1"><span aria-hidden="true">📦</span> 설치형 리포터 (무인 상시·Outbox)</button>
       </div>
 
-      <div class="field-grid">
-        <div class="f-group">
-          <label>장치 표시명 (선택)</label>
-          <input id="onbDisplayName" placeholder="예: A1 코더 서버">
-        </div>
-        <div class="f-group">
-          <label>teamd 접속 URL</label>
-          <input id="onbTeamdUrl" value="${esc(defaultTeamdUrl)}" placeholder="http://127.0.0.1:18787">
-        </div>
-        <div class="f-group full">
-          <span class="muted" style="font-size:10.5px">원격 서버는 Tailscale IP 또는 SSH 터널 <code>http://127.0.0.1:18787</code> 입력 가능</span>
-        </div>
-      </div>
+      <section class="onb-panel" id="panelOnbMcp" role="tabpanel" aria-labelledby="tabOnbMcp">
+        <p class="onb-helper">원격 PC 설치 없이 MCP URL + 토큰 1줄로 Claude Code·Codex·Cursor·Pi·Antigravity를 즉시 연결합니다.</p>
 
-      <button type="button" class="btn primary" id="btnIssueEnrollToken">1회용 연결 코드 발급 &amp; 설치 파일 준비</button>
-
-      <div class="onb-result" id="onbResultBox" hidden>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <span class="badge ok">30분 유효 · 1회용 자동 등록 코드 발급됨</span>
-          <span class="mono muted" id="onbCodeLabel" style="font-size:10.5px"></span>
-        </div>
-        <a class="btn emerald" id="onbDownloadLink" href="#" download>⬇ 설치 파일 내려받기</a>
         <div class="f-group">
-          <label>1줄 실행 명령어</label>
-          <div class="onb-cmd-row">
-            <code id="onbOneLiner"></code>
-            <button type="button" class="btn xs" id="btnCopyOneLiner">복사</button>
+          <span class="f-label" id="onbMcpPresetLabel">클라이언트 프리셋</span>
+          <div class="os-seg" id="onbMcpPresetSeg" role="group" aria-labelledby="onbMcpPresetLabel">
+            <button type="button" class="os-seg-btn active" data-preset="claude_code" aria-pressed="true">Claude Code</button>
+            <button type="button" class="os-seg-btn" data-preset="codex_toml" aria-pressed="false">Codex / Cursor</button>
+            <button type="button" class="os-seg-btn" data-preset="generic_json" aria-pressed="false">범용 JSON (Pi · Antigravity)</button>
           </div>
         </div>
-        <div class="f-group">
-          <label>보안 공유 링크 (<code>#fragment</code> 전용 · 프록시/서버 로그 미기록)</label>
-          <div class="onb-cmd-row">
-            <code id="onbFragLink"></code>
-            <button type="button" class="btn xs" id="btnCopyFragLink">링크 복사</button>
-          </div>
-          <span class="mono muted" id="onbFingerprint" style="font-size:10px;margin-top:2px"></span>
-        </div>
-        <div class="onb-steps">
-          <div class="onb-step"><b>① 내려받기</b>설치 스크립트 또는 1줄 명령 준비</div>
-          <div class="onb-step"><b>② 실행</b>호스트명·OS 자동 감지 및 자동 등록 + 상시 서비스 설치</div>
-          <div class="onb-step"><b>③ 자동 출현</b>토폴로지에 실시간 자동 출현</div>
-        </div>
-      </div>
 
-      <details class="onb-adv">
-        <summary>고급: 수동 장치 등록 (직접 Host ID/토큰 발급)</summary>
-        <div class="field-grid" style="margin-top:10px">
-          <div class="f-group"><label>Host ID</label><input id="mdHost" placeholder="예: win-gpu"></div>
-          <div class="f-group"><label>표시명</label><input id="mdName" placeholder="예: Windows GPU"></div>
-          <div class="f-group full"><label>Tailscale IP</label><input id="mdIp" placeholder="100.x.x.x"></div>
+        <div class="field-grid">
+          <div class="f-group">
+            <label for="onbMcpDisplayName">에이전트 / 장치 이름 (선택)</label>
+            <input id="onbMcpDisplayName" type="text" placeholder="예: win-claude" autocomplete="off">
+          </div>
+          <div class="f-group">
+            <label for="onbMcpTeamdUrl">teamd 접속 URL</label>
+            <input id="onbMcpTeamdUrl" type="url" value="${esc(defaultTeamdUrl)}" placeholder="http://127.0.0.1:8787" autocomplete="off">
+          </div>
         </div>
-        <div style="margin-top:10px;display:flex;justify-content:flex-end">
-          <button type="button" class="btn sm" id="btnManualDeviceAdd">수동 등록 &amp; 토큰 발급</button>
+
+        <button type="button" class="btn primary" id="btnIssueMcpToken">무설치 MCP 키 발급 &amp; 1줄 설정 생성</button>
+        <p class="onb-status" id="onbMcpStatus" aria-live="polite" hidden></p>
+
+        <div class="onb-result" id="onbMcpResultBox" aria-live="polite" hidden>
+          <div class="onb-mcp-head">
+            <span class="badge ok">무설치 MCP 키 발급됨</span>
+            <span class="mono muted" id="onbMcpHostLabel" style="font-size:10.5px"></span>
+            <span class="badge cyan tabular-nums" id="onbMcpToolCount">도구 8종 활성</span>
+          </div>
+
+          <div class="f-group">
+            <span class="f-label" id="onbMcpSnippetHeading">1줄 설정 (Claude Code)</span>
+            <div class="onb-snippet-box">
+              <pre><code id="onbMcpSnippet"></code></pre>
+              <button type="button" class="btn xs" id="btnCopyMcpSnippet" aria-label="MCP 설정 스니펫 복사">복사</button>
+            </div>
+          </div>
+
+          <div class="onb-meta-line">
+            <span id="onbMcpEndpoint"></span>
+            <span id="onbMcpFingerprint"></span>
+          </div>
+
+          <details class="onb-adv">
+            <summary>1줄 연결 테스트 (curl) &amp; 노출 도구 <span class="tabular-nums" id="onbMcpSummaryTools">8</span>종</summary>
+            <div class="f-group" style="margin-top:8px">
+              <span class="f-label">1줄 연결 테스트 (curl)</span>
+              <div class="onb-cmd-row">
+                <code id="onbMcpCurlProbe"></code>
+                <button type="button" class="btn xs" id="btnCopyMcpCurl" aria-label="curl 연결 테스트 명령 복사">복사</button>
+              </div>
+            </div>
+            <div class="onb-tools-grid" id="onbMcpToolList" aria-label="활성 MCP 도구 목록"></div>
+          </details>
         </div>
-      </details>
+      </section>
+
+      <section class="onb-panel" id="panelOnbInstaller" role="tabpanel" aria-labelledby="tabOnbInstaller" hidden>
+        <div class="f-group">
+          <span class="f-label" id="onbOsSegLabel">대상 운영체제 (OS)</span>
+          <div class="os-seg" id="onbOsSeg" role="group" aria-labelledby="onbOsSegLabel">
+            <button type="button" class="os-seg-btn ${selectedOs === 'macos' ? 'active' : ''}" data-os="macos" aria-pressed="${selectedOs === 'macos' ? 'true' : 'false'}"><span aria-hidden="true">🍎</span> macOS (launchd)</button>
+            <button type="button" class="os-seg-btn ${selectedOs === 'linux' ? 'active' : ''}" data-os="linux" aria-pressed="${selectedOs === 'linux' ? 'true' : 'false'}"><span aria-hidden="true">🐧</span> Linux / A1 (systemd)</button>
+            <button type="button" class="os-seg-btn ${selectedOs === 'windows' ? 'active' : ''}" data-os="windows" aria-pressed="${selectedOs === 'windows' ? 'true' : 'false'}"><span aria-hidden="true">🪟</span> Windows (작업 스케줄러)</button>
+          </div>
+        </div>
+
+        <div class="field-grid">
+          <div class="f-group">
+            <label for="onbDisplayName">장치 표시명 (선택)</label>
+            <input id="onbDisplayName" type="text" placeholder="예: A1 코더 서버" autocomplete="off">
+          </div>
+          <div class="f-group">
+            <label for="onbTeamdUrl">teamd 접속 URL</label>
+            <input id="onbTeamdUrl" type="url" value="${esc(defaultTeamdUrl)}" placeholder="http://127.0.0.1:18787" autocomplete="off">
+          </div>
+          <div class="f-group full">
+            <span class="muted" style="font-size:10.5px">원격 서버는 Tailscale IP 또는 SSH 터널 <code>http://127.0.0.1:18787</code> 입력 가능</span>
+          </div>
+        </div>
+
+        <button type="button" class="btn primary" id="btnIssueEnrollToken">1회용 연결 코드 발급 &amp; 설치 파일 준비</button>
+        <p class="onb-status" id="onbInstallerStatus" aria-live="polite" hidden></p>
+
+        <div class="onb-result" id="onbResultBox" aria-live="polite" hidden>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <span class="badge ok">30분 유효 · 1회용 자동 등록 코드 발급됨</span>
+            <span class="mono muted" id="onbCodeLabel" style="font-size:10.5px"></span>
+          </div>
+          <a class="btn emerald" id="onbDownloadLink" href="#" download>⬇ 설치 파일 내려받기</a>
+          <div class="f-group">
+            <span class="f-label">1줄 실행 명령어</span>
+            <div class="onb-cmd-row">
+              <code id="onbOneLiner"></code>
+              <button type="button" class="btn xs" id="btnCopyOneLiner" aria-label="1줄 실행 명령어 복사">복사</button>
+            </div>
+          </div>
+          <div class="f-group">
+            <span class="f-label">보안 공유 링크 (<code>#fragment</code> 전용 · 프록시/서버 로그 미기록)</span>
+            <div class="onb-cmd-row">
+              <code id="onbFragLink"></code>
+              <button type="button" class="btn xs" id="btnCopyFragLink" aria-label="보안 공유 링크 복사">링크 복사</button>
+            </div>
+            <span class="mono muted" id="onbFingerprint" style="font-size:10px;margin-top:2px"></span>
+          </div>
+          <div class="onb-steps">
+            <div class="onb-step"><b>① 내려받기</b>설치 스크립트 또는 1줄 명령 준비</div>
+            <div class="onb-step"><b>② 실행</b>호스트명·OS 자동 감지 및 자동 등록 + 상시 서비스 설치</div>
+            <div class="onb-step"><b>③ 자동 출현</b>토폴로지에 실시간 자동 출현</div>
+          </div>
+        </div>
+
+        <details class="onb-adv">
+          <summary>고급: 수동 장치 등록 (직접 Host ID/토큰 발급)</summary>
+          <div class="field-grid" style="margin-top:10px">
+            <div class="f-group"><label for="mdHost">Host ID</label><input id="mdHost" type="text" placeholder="예: win-gpu" autocomplete="off"></div>
+            <div class="f-group"><label for="mdName">표시명</label><input id="mdName" type="text" placeholder="예: Windows GPU" autocomplete="off"></div>
+            <div class="f-group full"><label for="mdIp">Tailscale IP</label><input id="mdIp" type="text" placeholder="100.x.x.x" autocomplete="off"></div>
+          </div>
+          <div style="margin-top:10px;display:flex;justify-content:flex-end">
+            <button type="button" class="btn sm" id="btnManualDeviceAdd">수동 등록 &amp; 토큰 발급</button>
+          </div>
+        </details>
+      </section>
     `, () => { closeModal(); });
 
     const submitBtn = document.getElementById('btnSubmitModal');
@@ -5743,10 +5882,163 @@ tr:hover td{background:var(--surface-2)}
     if (submitBtn) submitBtn.hidden = true;
     if (cancelBtn) cancelBtn.textContent = '닫기';
 
+    const tabMcp = document.getElementById('tabOnbMcp');
+    const tabInstaller = document.getElementById('tabOnbInstaller');
+    const panelMcp = document.getElementById('panelOnbMcp');
+    const panelInstaller = document.getElementById('panelOnbInstaller');
+    const tabs = [tabMcp, tabInstaller].filter(Boolean);
+
+    function activateOnbTab(targetTab, moveFocus = false) {
+      const isMcp = targetTab === tabMcp;
+      if (tabMcp) {
+        tabMcp.setAttribute('aria-selected', isMcp ? 'true' : 'false');
+        tabMcp.tabIndex = isMcp ? 0 : -1;
+      }
+      if (tabInstaller) {
+        tabInstaller.setAttribute('aria-selected', isMcp ? 'false' : 'true');
+        tabInstaller.tabIndex = isMcp ? -1 : 0;
+      }
+      if (panelMcp) panelMcp.hidden = !isMcp;
+      if (panelInstaller) panelInstaller.hidden = isMcp;
+      if (moveFocus && targetTab) targetTab.focus();
+    }
+
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener('click', () => activateOnbTab(tab, false));
+      tab.addEventListener('keydown', ev => {
+        let nextIdx = null;
+        if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+        else if (ev.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (ev.key === 'Home') nextIdx = 0;
+        else if (ev.key === 'End') nextIdx = tabs.length - 1;
+        if (nextIdx !== null) {
+          ev.preventDefault();
+          activateOnbTab(tabs[nextIdx], true);
+        }
+      });
+    });
+
+    function renderMcpToolChips(rawTools) {
+      const listEl = document.getElementById('onbMcpToolList');
+      const countEl = document.getElementById('onbMcpToolCount');
+      const sumEl = document.getElementById('onbMcpSummaryTools');
+      const names = Array.isArray(rawTools) && rawTools.length > 0
+        ? rawTools.map(t => (typeof t === 'string' ? t : (t && t.name ? String(t.name) : ''))).filter(Boolean)
+        : DEFAULT_MCP_TOOLS;
+      const finalNames = names.length > 0 ? names : DEFAULT_MCP_TOOLS;
+      if (countEl) countEl.textContent = `도구 ${finalNames.length}종 활성`;
+      if (sumEl) sumEl.textContent = String(finalNames.length);
+      if (listEl) {
+        listEl.textContent = '';
+        finalNames.forEach(name => {
+          const chip = document.createElement('span');
+          chip.className = 'onb-tool-chip';
+          chip.textContent = name;
+          listEl.appendChild(chip);
+        });
+      }
+    }
+
+    function syncMcpSnippetView() {
+      const headingEl = document.getElementById('onbMcpSnippetHeading');
+      if (headingEl) headingEl.textContent = `1줄 설정 (${PRESET_LABELS[selectedPreset] || selectedPreset})`;
+      const snippetEl = document.getElementById('onbMcpSnippet');
+      if (snippetEl && mcpIssued && mcpIssued.snippets) {
+        snippetEl.textContent = mcpIssued.snippets[selectedPreset] || '';
+      }
+    }
+
+    function setInlineStatus(elId, msg, kind) {
+      const el = document.getElementById(elId);
+      if (!el) return;
+      el.className = `onb-status${kind ? ` ${kind}` : ''}`;
+      el.textContent = msg || '';
+      el.hidden = !msg;
+    }
+
+    renderMcpToolChips(DEFAULT_MCP_TOOLS);
+
+    document.querySelectorAll('#onbMcpPresetSeg .os-seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        selectedPreset = btn.dataset.preset || 'claude_code';
+        document.querySelectorAll('#onbMcpPresetSeg .os-seg-btn').forEach(b => {
+          const active = b === btn;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        syncMcpSnippetView();
+      });
+    });
+
+    document.getElementById('btnIssueMcpToken').addEventListener('click', async () => {
+      const btn = document.getElementById('btnIssueMcpToken');
+      const displayName = document.getElementById('onbMcpDisplayName').value.trim();
+      const teamdUrl = document.getElementById('onbMcpTeamdUrl').value.trim();
+      setInlineStatus('onbMcpStatus', '', '');
+      btn.disabled = true;
+      btn.setAttribute('aria-busy', 'true');
+      try {
+        const r = await api('/api/devices/mcp-token', {
+          method: 'POST',
+          body: JSON.stringify({
+            display_name: displayName || undefined,
+            teamd_url: teamdUrl || undefined
+          })
+        });
+        mcpIssued = r || {};
+        const hostEl = document.getElementById('onbMcpHostLabel');
+        if (hostEl) hostEl.textContent = r.host_id ? `Host ID: ${r.host_id}` : '';
+        renderMcpToolChips(r.tools);
+        syncMcpSnippetView();
+        const epEl = document.getElementById('onbMcpEndpoint');
+        if (epEl) epEl.textContent = r.mcp_url ? `Endpoint: ${r.mcp_url}` : '';
+        const fpEl = document.getElementById('onbMcpFingerprint');
+        if (fpEl) fpEl.textContent = await formatCodeFingerprint(r.token || '', r.mcp_url || teamdUrl || defaultTeamdUrl);
+        const curlEl = document.getElementById('onbMcpCurlProbe');
+        if (curlEl) curlEl.textContent = (r.snippets && r.snippets.curl_probe) ? r.snippets.curl_probe : '';
+        document.getElementById('onbMcpResultBox').hidden = false;
+        toast('무설치 MCP 키와 1줄 설정이 생성되었습니다.', 'ok');
+        refreshAll().catch(() => { /* background device list refresh */ });
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : 'MCP 키 발급에 실패했습니다.';
+        setInlineStatus('onbMcpStatus', msg, 'err');
+        toast(msg, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.removeAttribute('aria-busy');
+      }
+    });
+
+    document.getElementById('btnCopyMcpSnippet').addEventListener('click', async () => {
+      const txt = document.getElementById('onbMcpSnippet').textContent;
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        toast('MCP 설정 스니펫이 복사되었습니다.', 'ok');
+      } catch {
+        toast('스니펫 영역을 선택해 직접 복사하세요.', 'warn');
+      }
+    });
+
+    document.getElementById('btnCopyMcpCurl').addEventListener('click', async () => {
+      const txt = document.getElementById('onbMcpCurlProbe').textContent;
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        toast('curl 연결 테스트 명령이 복사되었습니다.', 'ok');
+      } catch {
+        toast('명령어 영역을 선택해 직접 복사하세요.', 'warn');
+      }
+    });
+
     document.querySelectorAll('#onbOsSeg .os-seg-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         selectedOs = btn.dataset.os;
-        document.querySelectorAll('#onbOsSeg .os-seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('#onbOsSeg .os-seg-btn').forEach(b => {
+          const active = b === btn;
+          b.classList.toggle('active', active);
+          b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
       });
     });
 
@@ -5754,7 +6046,9 @@ tr:hover td{background:var(--surface-2)}
       const btn = document.getElementById('btnIssueEnrollToken');
       const displayName = document.getElementById('onbDisplayName').value.trim();
       const teamdUrl = document.getElementById('onbTeamdUrl').value.trim();
+      setInlineStatus('onbInstallerStatus', '', '');
       btn.disabled = true;
+      btn.setAttribute('aria-busy', 'true');
       try {
         const r = await api('/api/devices/enroll-token', {
           method: 'POST',
@@ -5777,9 +6071,12 @@ tr:hover td{background:var(--surface-2)}
         document.getElementById('onbResultBox').hidden = false;
         toast('1회용 연결 코드가 발급되었습니다.', 'ok');
       } catch (err) {
-        toast(err.message, 'err');
+        const msg = (err && err.message) ? err.message : '연결 코드 발급에 실패했습니다.';
+        setInlineStatus('onbInstallerStatus', msg, 'err');
+        toast(msg, 'err');
       } finally {
         btn.disabled = false;
+        btn.removeAttribute('aria-busy');
       }
     });
 
@@ -5809,7 +6106,11 @@ tr:hover td{background:var(--surface-2)}
       const hostId = document.getElementById('mdHost').value.trim();
       const displayName = document.getElementById('mdName').value.trim();
       const tailscaleIp = document.getElementById('mdIp').value.trim();
-      if (!hostId || !displayName) return toast('Host ID와 표시명을 입력하세요.', 'err');
+      if (!hostId || !displayName) {
+        setInlineStatus('onbInstallerStatus', 'Host ID와 표시명을 입력하세요.', 'err');
+        return toast('Host ID와 표시명을 입력하세요.', 'err');
+      }
+      setInlineStatus('onbInstallerStatus', '', '');
       try {
         const r = await api('/api/devices', {
           method: 'POST',
@@ -5822,8 +6123,14 @@ tr:hover td{background:var(--surface-2)}
         closeModal();
         showTokenModal(r.host_id, r.token);
         await refreshAll();
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : '수동 등록에 실패했습니다.';
+        setInlineStatus('onbInstallerStatus', msg, 'err');
+        toast(msg, 'err');
+      }
     });
+
+    if (tabMcp) tabMcp.focus();
   }
 
   function showTokenModal(hostId, token) {
@@ -6121,9 +6428,17 @@ tr:hover td{background:var(--surface-2)}
     if (!pe) return;
     state.pendingEnroll = null;
     openAddDeviceModal();
-    document.querySelectorAll('#onbOsSeg .os-seg-btn').forEach(b => {
-      b.classList.toggle('active', b.dataset.os === pe.os);
-    });
+    document.getElementById('tabOnbInstaller')?.click();
+    const targetOsBtn = document.querySelector(`#onbOsSeg .os-seg-btn[data-os="${pe.os}"]`);
+    if (targetOsBtn) {
+      targetOsBtn.click();
+    } else {
+      document.querySelectorAll('#onbOsSeg .os-seg-btn').forEach(b => {
+        const active = b.dataset.os === pe.os;
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    }
     const urlInp = document.getElementById('onbTeamdUrl');
     if (urlInp) urlInp.value = pe.url;
     const baseOrigin = (API_BASE || location.origin || '').replace(/\/$/, '');
@@ -6243,6 +6558,14 @@ tr:hover td{background:var(--surface-2)}
       sInp.value = ''; state.search = ''; sClr.hidden = true; sKbd.hidden = false; renderMainView();
     });
     window.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        const mb = document.getElementById('modalBackdrop');
+        if (mb && !mb.hidden) {
+          e.preventDefault();
+          closeModal();
+          return;
+        }
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         sInp.focus();
