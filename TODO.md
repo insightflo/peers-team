@@ -108,3 +108,22 @@
 - [x] **P6-02** `crates/teamd`: `--relay-url` / `--relay-key-file` (`TEAMD_RELAY_URL`, `TEAMD_RELAY_KEY_FILE`) 아웃바운드 업링크 브리지 통합 및 `GET /health` 릴레이 상태(`host_id`, `sign_pub`, `connected`) 노출
 - [x] **P6-03** `crates/peers-reporter`: `--relay-url` / `--relay-host-id` / `--relay-host-pub` (`PEERS_RELAY_*`) E2EE 전송기 통합 (기존 `FileOutbox`·백오프·`WakeWatch` 100% 유지) + 3-자 실전 E2E (`TeamServer` ↔ `RelayServer` ↔ `ReporterClient` `POST /heartbeat`·`/evidence` 통과 + 평문 토큰/페이로드 릴레이 0B 노출 검증)
 - [x] **P6-04** 워크스페이스 전체 `RUSTFLAGS="-D warnings" cargo test --workspace` (124/124 PASS) + `clippy` 0경고 + 릴리즈 빌드 + 라이브 `:8787`/`:8788` 재기동 + 이종 독립 검증(`Gemini 4 Neon` `PASS`) & 자문 관문 3(`Gemini 4 Carbon` `[advisor:pass]`) 통과 및 `main` 커밋·푸시
+
+---
+
+## UIX (UI/UX 10-Round × 10-Item Polish Program) — DB·백엔드 무영향 UI/UX 격리 게이트 기반 100대 개선 (진행 중 🔄)
+
+> 기준선(Backend/DB Freeze): `d2ed7107c04e3083c25a697e515d42df3d315af6` · 벤치마크: `makeplane/plane`, `hcengineering/platform (Huly)`, `Linear`, `GitHub Projects/Primer`, `opf/openproject`, `plankanban/planka`, `vikunja/vikunja`, `Vercel`, `Grafana`, `ibelick/ui-skills` (`baseline-ui` · `improve-ui` · `fixing-accessibility`)
+> 하드 게이트: `./scripts/ui_ux_gate.sh` (매 라운드 필수 통과 — `crates/`·DB·API 계약·Cargo 변경 시 `exit 10..14` 물리 차단)
+
+- [x] **UIX-00** UI/UX 전용 격리 게이트 선구축 (`scripts/ui_ux_gate.sh` + `scripts/ui_ux_chrome_probe.mjs`): ① UI 파일 외 변경 시 `exit 10` 물리 차단(네거티브 테스트 검증) ② 35개 동결 API 계약 검증(`exit 11`) ③ 무CDN·무`eval`·무PII·`node --check`(`exit 12`) ④ 핵심 DOM/훅 20종 회귀 가드(`exit 13`) ⑤ 격리 임시 `teamd` + Headless Chrome 14화면(1440×900·1280×800) + SQLite 스키마/행수 무변경 스냅샷 검증(`exit 14`)
+- [ ] **UIX-R01** Round 1 — 글로벌 커맨드 팔레트(`⌘K`) & 키보드 퍼스트 내비게이션 10종 (모달 커맨드 팔레트, 퍼지 통합 검색, 최근 명령 히스토리, `↑/↓/Enter/Esc` combobox, `G+0..6` 코드 점프, `C/N/M/D` 빠른 생성, `?` 단축키 치트시트, `J/K` 리스트 커서, 고대비 포커스 링, OS별 키캡 표기)
+- [ ] **UIX-R02** Round 2 — 셸 인체공학·테마/밀도·저장 뷰·URL 상태 10종 (라이트/다크 테마 토글, Comfort/Compact 밀도 전환, URL 해시 상태 동기화(`#enroll=` 보존), 우측 인스펙터 폭 드래그 리사이즈, 좌측 사이드바 섹션 접기, 로컬 저장 필터 뷰, 클릭 가능 브레드크럼, 스택형 토스트 알림, 스크롤 탑 플로팅 버튼, `tabular-nums`·`text-balance`·`prefers-reduced-motion`)
+- [ ] **UIX-R03** Round 3 — 포트폴리오 매트릭스 & 멀티 프로젝트 임원 요약 10종 (카드/고밀도 표 전환, 다중 정렬, 상태 필터 필, 프로젝트 즐겨찾기 핀, 위험 가중 스택 진척 바, 카드 내 `TODO.md` 빠른 미리보기, 포트폴리오 KPI 요약 스트립, 빈 상태 1클릭 필터 초기화, 프로젝트 컬러 닷·GitHub 바로가기, 초기 로딩 스켈레톤)
+- [ ] **UIX-R04** Round 4 — WBS·간트 타임라인·캘린더 정밀 UX 10종 (실시간 수직 `오늘(Today)` 기준선 + `[오늘로 이동]`, 주말/비근무일 음영, 간트 줌 단축키(`+`/`-`/`0`), WBS 모두 펼치기/접기 + 트리 가이드선, 지연/초과 `D+N` 배지, 간트 바 호버 리치 툴팁, 차단·지연 크리티컬 패스 강조 토글, 캘린더 오늘 점프·`+N more` 팝오버, WBS 빠른 필터 필, `Shift+휠`/드래그 가로 패닝)
+- [ ] **UIX-R05** Round 5 — 할일 보드 칸반·스윔레인·패싯 필터·일괄 작업 10종 (조합형 패싯 필터 필 바, 칸반 열별 소프트 WIP 한도 경고, 멀티 체크박스 + 하단 플로팅 일괄 상태 전이 바, 빈 칸반 열 접기, 카드 호버 퀵액션 툴바, 카드 밀도/필드 표시 옵션, 정렬 컨트롤, 드래그앤드롭 드롭존 강조, 스윔레인 그룹화(영역/장치/마일스톤), `queued` 열 인라인 빠른 과제 추가)
+- [ ] **UIX-R06** Round 6 — 영역·Git 브랜치 그래프·권한 보드 UX 10종 (영역 상태 필터 칩, Ahead/Behind 분기 막대 + 브랜치명 1클릭 복사, 머지 순서 체인 호버 하이라이트, 스코프 글롭 컬러 칩 + 클릭 복사, 영역 위반 알림 배너 + 원클릭 점프, Baalda 3열 권한 보드 가독성 폴리싱, 미승인 영역 상단 콜아웃, 영역 카드 메트릭 정돈, 키보드 `↑/↓` 인스펙터 연동, 표 뷰 정렬 헤더)
+- [ ] **UIX-R07** Round 7 — Inflight PR 파이프라인 & Path-to-Production 관측성 10종 (파이프라인 단계 필터 스트립, 6단계 Path-to-Production 인터랙티브 스테퍼, 시맨틱 CI 상태 필(색상+아이콘), Need-You 에스컬레이션 상단 배너, PR 번호·브랜치·SHA 1클릭 복사, `one-way` 위험 배지 및 필터, 스테이지 스윔레인 모두 펼치기/접기, 예상 대비 리드타임 델타 배지, 안전한 GitHub PR 외부 링크, 마지막 동기화 시각 + 인라인 동기화 버튼)
+- [ ] **UIX-R08** Round 8 — 결정 대기함·회의실·스레드 트리아지 UX 10종 (Priority vs Other 트리아지 탭, 클라이언트 로컬 핀/스누즈 큐, 좌측 인체공학적 퀵트리아지 액션 바, 스레드 키보드 트리아지(`J/K/P/R`), XSS 안전 마크다운-라이트 렌더러, `@멘션` 자동완성 팝오버, `Cmd/Ctrl+Enter` 전송 + 자동높이 입력창, ADR 결론 배너 구분, 스레드 유형 필터 + 미확인 닷, 회의실 스티키 헤더 + 연결 과제/영역 점프)
+- [ ] **UIX-R09** Round 9 — 장치·토폴로지·인스펙터·온보딩 폴리싱 10종 (토폴로지 줌 %·Fit 리셋·온라인만 저장, 노드 호버 연결선 스포트라이트, 토폴로지 미니 범례·헬스 스트립, 하트비트 신선도 미터, 인스펙터 스티키 헤더 + `← 이전 항목` 히스토리 스택, 인스펙터 ID/딥링크 복사 버튼, 피드 유형 필터 + 로컬 지우기, 온보딩 복사 확인·URL 힌트·단계 배지, 토큰 모달 마스킹 토글, 로그인 비밀번호 표시·CapsLock 경고)
+- [ ] **UIX-R10** Round 10 — WAI-ARIA 접근성·시각 완성도·모션 성능·최종 E2E 검수 10종 (랜드마크·헤딩·폴더탭 roving tabindex, 전체 아이콘 버튼 `aria-label` & SVG `aria-hidden`, 모든 모달 포커스 트랩 & 복귀, 폼 `aria-describedby`/`aria-invalid`, 라이트/다크 WCAG AA 대비 보정, 컴포지터 전용 모션(`transform`/`opacity` ≤200ms), 1280/1440/1024 반응형 무오버플로우, 7탭 빈 상태 단일 CTA 통일, UI 설정(`pt.*`) 초기화 기능, 확장 Chrome 프로브 + UI/UX 게이트 + `Gemini 4 Neon`·`Gemini 4 Carbon` 최종 검증 + 릴리즈 재기동·푸시)
