@@ -1409,6 +1409,72 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     transition-duration:.01ms!important;scroll-behavior:auto!important;
   }
 }
+
+/* =========================================================
+   UIX-R03: 포트폴리오 매트릭스 & 임원 요약 10종
+   ========================================================= */
+.pf-filter-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  padding:8px 10px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border);
+}
+.pf-pills{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.pf-pill{
+  display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border-radius:999px;
+  border:1px solid var(--border-2);background:var(--surface);color:var(--soft);
+  font-size:11px;font-weight:600;transition:background .12s,color .12s,border-color .12s;
+}
+.pf-pill:hover{background:var(--surface-3);color:var(--text)}
+.pf-pill.active{background:var(--charcoal);color:var(--charcoal-text);border-color:var(--charcoal)}
+.pf-pill .cnt{font:700 10px var(--mono);font-variant-numeric:tabular-nums;opacity:.8}
+.pf-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pf-spark{
+  display:flex;height:6px;width:100%;border-radius:999px;overflow:hidden;
+  background:var(--surface-3);border:1px solid var(--border);gap:1px;
+}
+.pf-spark-seg.done{background:var(--emerald)}
+.pf-spark-seg.run{background:var(--cyan)}
+.pf-spark-seg.blk{background:var(--red)}
+.pf-spark-seg.q{background:var(--border-2)}
+.pf-pin-btn{
+  border:0;background:transparent;padding:2px 4px;border-radius:5px;
+  font-size:13px;line-height:1;color:var(--muted);transition:color .12s,transform .12s;
+}
+.pf-pin-btn:hover{color:var(--amber);transform:scale(1.1)}
+.pf-pin-btn.pinned{color:var(--amber)}
+.pf-gh-link{
+  display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:5px;
+  font:600 10px var(--mono);color:var(--soft);background:var(--surface-2);border:1px solid var(--border);
+}
+.pf-gh-link:hover{color:var(--text);border-color:var(--soft)}
+.pf-todo-drawer{
+  margin-top:4px;padding:8px 10px;border-radius:8px;background:var(--surface-2);
+  border:1px solid var(--border);font-size:11px;display:flex;flex-direction:column;gap:4px;
+}
+.pf-todo-line{display:flex;align-items:flex-start;gap:6px;line-height:1.35;color:var(--soft)}
+.pf-todo-line code{font-size:10px;color:var(--cyan);flex-shrink:0}
+.pf-table-wrap{overflow-x:auto;border:1px solid var(--border);border-radius:12px;background:var(--surface)}
+.pf-table{width:100%;border-collapse:collapse;font-size:11.5px}
+.pf-table th{
+  text-align:left;padding:8px 10px;font:700 10px var(--mono);color:var(--muted);
+  text-transform:uppercase;background:var(--surface-2);border-bottom:1px solid var(--border);white-space:nowrap;
+}
+.pf-table td{padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:middle}
+.pf-table tbody tr{cursor:pointer;transition:background .1s}
+.pf-table tbody tr:hover{background:var(--surface-2)}
+.pf-table tbody tr.active-row{background:var(--cyan-bg)}
+.kpi-card.clickable{cursor:pointer;transition:transform .12s ease-out,border-color .12s}
+.kpi-card.clickable:hover{transform:translateY(-1px);border-color:var(--cyan)}
+.empty-state-box{
+  grid-column:1/-1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:8px;padding:34px 20px;border:1px dashed var(--border-2);border-radius:12px;
+  background:var(--surface-2);text-align:center;color:var(--soft);
+}
+.empty-state-box b{color:var(--text);font-size:13px}
+.pf-skel{
+  height:185px;border-radius:12px;border:1px solid var(--border);
+  background:var(--surface-2);padding:14px;display:flex;flex-direction:column;gap:10px;
+}
+.pf-skel-bar{height:12px;border-radius:6px;background:var(--surface-3);opacity:.85}
 </style>
 </head>
 <body>
@@ -2546,19 +2612,97 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   }
 
   // =========================================================
-  // 뷰 0: 포트폴리오 헬스 타일 매트릭스 (AMOS v6 4열 + SVG 원형 진척링)
+  // 뷰 0: 포트폴리오 헬스 타일 매트릭스 (UIX-R03: 10종 임원 요약 & 매트릭스 강화)
   // =========================================================
+  function loadPfPrefs() {
+    try {
+      return {
+        view: localStorage.getItem('pt.pf.view') === 'table' ? 'table' : 'grid',
+        sort: localStorage.getItem('pt.pf.sort') || 'risk',
+        filter: state.pfFilter || 'all',
+        pinned: new Set(JSON.parse(localStorage.getItem('pt.proj.pinned') || '[]')),
+      };
+    } catch {
+      return { view: 'grid', sort: 'risk', filter: state.pfFilter || 'all', pinned: new Set() };
+    }
+  }
+  function toggleProjectPin(projectId) {
+    const prefs = loadPfPrefs();
+    if (prefs.pinned.has(projectId)) prefs.pinned.delete(projectId);
+    else prefs.pinned.add(projectId);
+    try { localStorage.setItem('pt.proj.pinned', JSON.stringify(Array.from(prefs.pinned))); } catch {}
+    renderSidebarTree();
+    renderMainView();
+  }
+  function isSafeGithubSlug(repo) {
+    return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repo || '').trim());
+  }
+
   function renderPortfolioView(el) {
-    const projs = state.projects.filter(p => matchSearch(p.name, p.project_id, p.repo, p.description, p.deploy_env));
-    const activeCnt = projs.filter(p => p.status === 'active').length;
-    let tTotal = 0, tDone = 0, inboxTotal = 0, driftTotal = 0, blockedTotal = 0;
-    projs.forEach(p => {
+    if (!state.projects.length && !state.overview) {
+      el.innerHTML = `
+        <div class="toolbar"><div class="toolbar-left"><h2 class="sec-title">포트폴리오 헬스 타일 매트릭스</h2></div></div>
+        <div class="grid-4" aria-busy="true" aria-label="포트폴리오 불러오는 중">
+          ${[1, 2, 3, 4].map(() => `<div class="pf-skel"><div class="pf-skel-bar" style="width:45%"></div><div class="pf-skel-bar" style="width:78%;height:16px"></div><div class="pf-skel-bar" style="width:100%;height:34px;margin-top:auto"></div></div>`).join('')}
+        </div>`;
+      return;
+    }
+
+    const prefs = loadPfPrefs();
+    state.pfExpandedTodos = state.pfExpandedTodos || new Set();
+    const baseProjs = state.projects.filter(p => matchSearch(p.name, p.project_id, p.repo, p.description, p.deploy_env));
+    const isRiskProj = p => {
+      const s = p.summary || {};
+      return (s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0 || (s.inbox_count || 0) > 0;
+    };
+    const isDoneProj = p => {
+      const s = p.summary || {};
+      return (s.task_total || 0) > 0 && (s.task_done || 0) >= (s.task_total || 0);
+    };
+    const cntAll = baseProjs.length;
+    const cntRisk = baseProjs.filter(isRiskProj).length;
+    const cntActive = baseProjs.filter(p => p.status === 'active' && !isDoneProj(p)).length;
+    const cntDone = baseProjs.filter(isDoneProj).length;
+
+    let projs = baseProjs.filter(p => {
+      if (prefs.filter === 'risk') return isRiskProj(p);
+      if (prefs.filter === 'active') return p.status === 'active' && !isDoneProj(p);
+      if (prefs.filter === 'done') return isDoneProj(p);
+      return true;
+    });
+
+    const riskScore = p => {
+      const s = p.summary || {};
+      return (s.task_blocked || 0) * 10 + (s.drift_count || 0) * 5 + (s.inbox_count || 0) * 3;
+    };
+    const pctOf = p => {
+      const s = p.summary || {};
+      return s.task_total ? Math.round(((s.task_done || 0) / s.task_total) * 100) : 0;
+    };
+    const openTodosOf = p => {
+      const rt = p.summary?.repo_todos;
+      return rt ? Math.max(0, (Number(rt.total) || 0) - (Number(rt.done) || 0)) : 0;
+    };
+    projs.sort((a, b) => {
+      const pinDiff = Number(prefs.pinned.has(b.project_id)) - Number(prefs.pinned.has(a.project_id));
+      if (pinDiff !== 0) return pinDiff;
+      if (prefs.sort === 'pct') return pctOf(b) - pctOf(a);
+      if (prefs.sort === 'todos') return openTodosOf(b) - openTodosOf(a);
+      if (prefs.sort === 'active') return (b.summary?.task_running || 0) - (a.summary?.task_running || 0);
+      if (prefs.sort === 'name') return String(a.name || '').localeCompare(String(b.name || ''));
+      return riskScore(b) - riskScore(a) || (b.summary?.task_running || 0) - (a.summary?.task_running || 0);
+    });
+
+    const activeCnt = baseProjs.filter(p => p.status === 'active').length;
+    let tTotal = 0, tDone = 0, inboxTotal = 0, driftTotal = 0, blockedTotal = 0, openTodoTotal = 0;
+    baseProjs.forEach(p => {
       const s = p.summary || {};
       tTotal += s.task_total || 0;
       tDone += s.task_done || 0;
       inboxTotal += s.inbox_count || 0;
       driftTotal += s.drift_count || 0;
       blockedTotal += s.task_blocked || 0;
+      openTodoTotal += openTodosOf(p);
     });
     const avgPct = tTotal ? Math.round((tDone / tTotal) * 100) : 0;
     const onlineDevs = state.devices.filter(d => d.status === 'active').length;
@@ -2571,31 +2715,61 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     const msAll = state.overview?.milestones || [];
     const ringR = 22, ringC = +(2 * Math.PI * ringR).toFixed(2);
 
-    el.innerHTML = `
-      <div class="toolbar">
-        <div class="toolbar-left">
-          <h2 class="sec-title">포트폴리오 헬스 타일 매트릭스</h2>
-          <label class="badge" style="cursor:pointer"><input type="checkbox" id="chkShowArchived" ${state.includeArchived ? 'checked' : ''} style="margin:0"> 보관 포함</label>
-        </div>
-        <div class="toolbar-right">
-          <button class="btn primary" id="btnAddProject">+ 새 프로젝트 등록</button>
-        </div>
-      </div>
+    const sparkBarHtml = s => {
+      const tot = Math.max(1, s.task_total || 0);
+      const d = Math.round(((s.task_done || 0) / tot) * 100);
+      const r = Math.round(((s.task_running || 0) / tot) * 100);
+      const blk = Math.round(((s.task_blocked || 0) / tot) * 100);
+      const q = Math.max(0, 100 - d - r - blk);
+      const tip = `완료 ${s.task_done || 0} · 실행 ${s.task_running || 0} · 차단 ${s.task_blocked || 0} · 대기 ${Math.max(0, (s.task_total || 0) - (s.task_done || 0) - (s.task_running || 0) - (s.task_blocked || 0))}`;
+      return `<div class="pf-spark" title="${esc(tip)}" aria-label="${esc(tip)}">${d ? `<span class="pf-spark-seg done" style="width:${d}%"></span>` : ''}${r ? `<span class="pf-spark-seg run" style="width:${r}%"></span>` : ''}${blk ? `<span class="pf-spark-seg blk" style="width:${blk}%"></span>` : ''}${q ? `<span class="pf-spark-seg q" style="width:${q}%"></span>` : ''}</div>`;
+    };
 
-      <div class="kpi-grid-4">
-        <div class="kpi-card ok"><span class="k-lbl">활성 프로젝트</span><span class="k-val">${activeCnt} / ${projs.length}</span><span class="k-sub">등록 저장소 기준</span></div>
-        <div class="kpi-card"><span class="k-lbl">전체 진행률</span><span class="k-val">${avgPct}%</span><span class="k-sub">완료 ${tDone} / 전체 ${tTotal} 과제</span></div>
-        <div class="kpi-card ok"><span class="k-lbl">가동 장치 / 슬롯</span><span class="k-val">${onlineDevs}/${totalDevs} · ${activeSlots}/${totalSlots}</span><span class="k-sub">온라인 피어 · 실행 슬롯</span></div>
-        <div class="kpi-card ${(inboxTotal + blockedTotal + driftTotal) > 0 ? 'warn' : ''}"><span class="k-lbl">즉시 결단 · 병목</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 드리프트 ${driftTotal}</span></div>
-      </div>
+    const emptyHtml = `
+      <div class="empty-state-box">
+        <b>조건에 맞는 프로젝트가 없습니다</b>
+        <span>현재 필터(${esc(prefs.filter)}) 또는 검색어(“${esc(state.search)}”)와 일치하는 프로젝트가 0건입니다.</span>
+        <button type="button" class="btn sm primary" id="btnPfClearFilters">필터 초기화</button>
+      </div>`;
 
-      <div class="grid-4">
+    const bodyHtml = prefs.view === 'table'
+      ? (projs.length ? `
+        <div class="pf-table-wrap">
+          <table class="pf-table">
+            <thead><tr><th></th><th>프로젝트</th><th>상태</th><th>진척률</th><th>과제 (완/실/차)</th><th>오픈 TODO</th><th>미결정·드리프트</th><th>동작</th></tr></thead>
+            <tbody>
+              ${projs.map(p => {
+                const s = p.summary || {};
+                const pct = pctOf(p);
+                const pinned = prefs.pinned.has(p.project_id);
+                const hasDanger = (s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0;
+                const hasWarn = (s.inbox_count || 0) > 0 || p.status !== 'active';
+                const dot = hasDanger ? 'danger' : hasWarn ? 'warn' : 'ok';
+                const lbl = hasDanger ? '병목 주의' : hasWarn ? '검토 대기' : '정상 순항';
+                const oTodo = openTodosOf(p);
+                return `
+                  <tr data-proj-row="${esc(p.project_id)}" class="${state.projectId === p.project_id ? 'active-row' : ''}">
+                    <td><button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" aria-label="즐겨찾기 토글">${pinned ? '★' : '☆'}</button></td>
+                    <td><div style="display:flex;align-items:center;gap:6px"><span style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0"></span><b>${esc(p.name)}</b><span class="mono muted" style="font-size:10.5px">${esc(p.repo)}</span></div></td>
+                    <td><span class="traffic-pill"><span class="dot ${dot}"></span>${lbl}</span></td>
+                    <td class="num" style="min-width:110px"><div style="display:flex;align-items:center;gap:6px"><b class="mono">${pct}%</b><div style="flex:1">${sparkBarHtml(s)}</div></div></td>
+                    <td class="num mono">${s.task_done || 0} / ${s.task_running || 0} / <span style="color:${(s.task_blocked || 0) > 0 ? 'var(--red)' : 'inherit'}">${s.task_blocked || 0}</span></td>
+                    <td class="num mono">${oTodo > 0 ? `<span class="badge cyan">${oTodo}건</span>` : '<span class="muted">0</span>'}</td>
+                    <td class="num mono">${s.inbox_count || 0} · ${s.drift_count || 0}</td>
+                    <td><button class="btn xs primary" data-open-ws="${esc(p.project_id)}">진입</button></td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>` : emptyHtml)
+      : `<div class="grid-4">
         ${projs.length ? projs.map(p => {
           const s = p.summary || {};
-          const pct = s.task_total ? Math.round(((s.task_done || 0) / s.task_total) * 100) : 0;
+          const pct = pctOf(p);
           const offset = +(ringC * (1 - pct / 100)).toFixed(2);
           const isCur = state.projectId === p.project_id;
           const isSel = state.selected?.type === 'project' && state.selected?.id === p.project_id;
+          const pinned = prefs.pinned.has(p.project_id);
           const hasDanger = (s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0;
           const hasWarn = (s.inbox_count || 0) > 0 || p.status !== 'active';
           const ringCls = hasDanger ? 'danger' : hasWarn ? 'warn' : '';
@@ -2616,6 +2790,8 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           const rt = s.repo_todos;
           const rtHas = Boolean(rt && rt.total > 0);
           const rtIsGh = Boolean(rtHas && rt.source === 'github');
+          const rtOpenItems = rtHas && Array.isArray(rt.open_items) ? rt.open_items : [];
+          const rtExpanded = state.pfExpandedTodos.has(p.project_id);
           const rtSourcesTxt = rtHas ? (rt.sources || []).map(x => `${x.path} ${x.done}/${x.total}`).join(', ') : '';
           const rtTitle = rtHas
             ? `${rtIsGh ? 'GitHub 원격 TODO' : '로컬 TODO'} (${rt.done}/${rt.total})${rtSourcesTxt ? ` · ${rtSourcesTxt}` : ''}`
@@ -2625,21 +2801,28 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
             <article class="amos-card ${isCur || isSel ? 'active-proj' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
               <div class="amos-head">
                 <div style="min-width:0;flex:1">
-                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;flex-wrap:wrap">
+                  <div style="display:flex;align-items:center;gap:5px;margin-bottom:3px;flex-wrap:wrap">
+                    <button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" title="${pinned ? '즐겨찾기 해제' : '상단 고정'}" aria-label="프로젝트 상단 고정 토글">${pinned ? '★' : '☆'}</button>
+                    <span style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0" aria-hidden="true"></span>
                     <span class="traffic-pill"><span class="dot ${trafficDot} ${runCnt > 0 ? 'pulse' : ''}"></span>${trafficLbl}</span>
                     ${p.deploy_env ? `<span class="badge cyan">${esc(p.deploy_env)}</span>` : `<span class="badge">${esc(p.merge_strategy || 'squash')}</span>`}
                   </div>
                   <div class="amos-title">${esc(p.name)}</div>
-                  <div class="amos-sub">${esc(p.repo)} · ${esc(p.default_branch)}</div>
+                  <div class="amos-sub" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                    <span>${esc(p.repo)} · ${esc(p.default_branch)}</span>
+                    ${isSafeGithubSlug(p.repo) ? `<a class="pf-gh-link" href="https://github.com/${encodeURI(p.repo.trim())}" target="_blank" rel="noopener noreferrer" title="GitHub 저장소 열기" onclick="event.stopPropagation()">GH ↗</a>` : ''}
+                  </div>
                 </div>
                 <div class="ring-wrap" title="진척률 ${pct}%">
-                  <svg class="ring-svg" viewBox="0 0 54 54">
+                  <svg class="ring-svg" viewBox="0 0 54 54" aria-hidden="true">
                     <circle class="ring-bg" cx="27" cy="27" r="${ringR}"/>
                     <circle class="ring-fg ${ringCls}" cx="27" cy="27" r="${ringR}" stroke-dasharray="${ringC}" stroke-dashoffset="${offset}"/>
                   </svg>
                   <span class="ring-txt">${pct}%</span>
                 </div>
               </div>
+
+              ${sparkBarHtml(s)}
 
               <div class="mini-4">
                 <div class="mini-cell"><b>${s.task_done || 0}/${s.task_total || 0}</b><span>완료</span></div>
@@ -2651,12 +2834,19 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
               <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
                 <span class="badge indigo" title="${esc(dDayTitle)}">◆ ${esc(dDayTxt)}</span>
                 <span class="badge ${runCnt > 0 ? 'ok' : ''}"><span class="dot ${runCnt > 0 ? 'ok pulse' : ''}" style="width:6px;height:6px"></span> 에이전트 ${runCnt}명 가동</span>
-                ${rtHas ? `<span class="badge cyan tabular-nums" title="${esc(rtTitle)}">☑ TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0} (${Number(rt.pct) || 0}%)${rtIsGh ? ' · GitHub' : ''}</span>` : ''}
+                ${rtHas ? `<button type="button" class="badge cyan tabular-nums" data-toggle-todo="${esc(p.project_id)}" title="${esc(rtTitle)}" style="cursor:pointer">☑ TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0} (${Number(rt.pct) || 0}%)${rtIsGh ? ' · GH' : ''} ${rtOpenItems.length ? (rtExpanded ? '▴' : '▾') : ''}</button>` : ''}
                 ${(s.telemetry && ((s.telemetry.total_cost_usd || 0) > 0 || (s.telemetry.total_input_tokens || 0) > 0 || (s.telemetry.total_output_tokens || 0) > 0)) ? `<span class="badge" title="dgate 워커 토큰·비용 집계">⚡ ${esc(fmtUsd(s.telemetry.total_cost_usd))} · ${esc(fmtCompactTokens((s.telemetry.total_input_tokens || 0) + (s.telemetry.total_output_tokens || 0)))} tok</span>` : ''}
                 ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ''}
                 ${(s.drift_count || 0) > 0 ? `<span class="badge warn">드리프트 ${s.drift_count}</span>` : ''}
                 <span class="badge ${p.ci_ready ? 'ok' : 'warn'}">${p.ci_ready ? '✓ CI' : '○ CI'}</span>
               </div>
+
+              ${rtExpanded && rtOpenItems.length ? `
+                <div class="pf-todo-drawer">
+                  <div class="mono muted" style="font-size:10px;font-weight:700">미완료 TODO 미리보기 (${rtOpenItems.length}건)</div>
+                  ${rtOpenItems.slice(0, 4).map(it => `<div class="pf-todo-line"><code>□</code><span>${esc(truncText(typeof it === 'string' ? it : (it.text || it.title || ''), 68))}</span></div>`).join('')}
+                </div>
+              ` : ''}
 
               <div class="amos-foot">
                 <button class="btn sm primary" data-open-ws="${esc(p.project_id)}">콘솔 진입</button>
@@ -2664,8 +2854,50 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
               </div>
             </article>
           `;
-        }).join('') : '<div class="muted">조건에 맞는 프로젝트가 없습니다.</div>'}
+        }).join('') : emptyHtml}
+      </div>`;
+
+    el.innerHTML = `
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <h2 class="sec-title">포트폴리오 헬스 타일 매트릭스</h2>
+          <label class="badge" style="cursor:pointer"><input type="checkbox" id="chkShowArchived" ${state.includeArchived ? 'checked' : ''} style="margin:0"> 보관 포함</label>
+        </div>
+        <div class="toolbar-right">
+          <button class="btn primary" id="btnAddProject">+ 새 프로젝트 등록</button>
+        </div>
       </div>
+
+      <div class="kpi-grid-4">
+        <div class="kpi-card ok clickable" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성 프로젝트</span><span class="k-val">${activeCnt} / ${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
+        <div class="kpi-card clickable" data-kpi-act="done" title="완료 프로젝트 필터"><span class="k-lbl">전체 진행률</span><span class="k-val">${avgPct}%</span><span class="k-sub">완료 ${tDone} / 전체 ${tTotal} 과제</span></div>
+        <div class="kpi-card ok clickable" data-kpi-act="devices" title="⑥ 팀원·장치로 이동"><span class="k-lbl">가동 장치 / 슬롯</span><span class="k-val">${onlineDevs}/${totalDevs} · ${activeSlots}/${totalSlots}</span><span class="k-sub">온라인 피어 · 실행 슬롯</span></div>
+        <div class="kpi-card clickable ${(inboxTotal + blockedTotal + driftTotal) > 0 ? 'warn' : ''}" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">즉시 결단 · 병목</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 드리프트 ${driftTotal}</span></div>
+      </div>
+
+      <div class="pf-filter-bar">
+        <div class="pf-pills" role="group" aria-label="포트폴리오 상태 필터">
+          <button type="button" class="pf-pill ${prefs.filter === 'all' ? 'active' : ''}" data-pf-filter="all">전체 <span class="cnt">${cntAll}</span></button>
+          <button type="button" class="pf-pill ${prefs.filter === 'risk' ? 'active' : ''}" data-pf-filter="risk">위험·차단 <span class="cnt">${cntRisk}</span></button>
+          <button type="button" class="pf-pill ${prefs.filter === 'active' ? 'active' : ''}" data-pf-filter="active">진행 중 <span class="cnt">${cntActive}</span></button>
+          <button type="button" class="pf-pill ${prefs.filter === 'done' ? 'active' : ''}" data-pf-filter="done">완료 <span class="cnt">${cntDone}</span></button>
+        </div>
+        <div class="pf-controls">
+          <select id="pfSortSel" class="btn sm" aria-label="포트폴리오 정렬">
+            <option value="risk" ${prefs.sort === 'risk' ? 'selected' : ''}>정렬: 위험 우선</option>
+            <option value="pct" ${prefs.sort === 'pct' ? 'selected' : ''}>정렬: 진척률순</option>
+            <option value="todos" ${prefs.sort === 'todos' ? 'selected' : ''}>정렬: 오픈 TODO순</option>
+            <option value="active" ${prefs.sort === 'active' ? 'selected' : ''}>정렬: 활성 과제순</option>
+            <option value="name" ${prefs.sort === 'name' ? 'selected' : ''}>정렬: 이름 A-Z</option>
+          </select>
+          <div class="seg-pill" id="pfViewSwitch" role="group" aria-label="포트폴리오 표시 방식">
+            <button type="button" data-pf-view="grid" class="${prefs.view === 'grid' ? 'active' : ''}">카드</button>
+            <button type="button" data-pf-view="table" class="${prefs.view === 'table' ? 'active' : ''}">임원 표</button>
+          </div>
+        </div>
+      </div>
+
+      ${bodyHtml}
     `;
 
     el.querySelector('#chkShowArchived').addEventListener('change', async e => {
@@ -2673,9 +2905,46 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       await refreshAll();
     });
     el.querySelector('#btnAddProject').addEventListener('click', () => openProjectModal(null));
-    el.querySelectorAll('[data-proj-card]').forEach(c => c.addEventListener('click', e => {
-      if (e.target.closest('button')) return;
-      const p = state.projects.find(x => x.project_id === c.dataset.projCard);
+    el.querySelector('#btnPfClearFilters')?.addEventListener('click', () => {
+      state.pfFilter = 'all';
+      state.search = '';
+      const sInp = document.getElementById('globalSearchInput');
+      if (sInp) sInp.value = '';
+      renderPortfolioView(el);
+    });
+    el.querySelectorAll('[data-pf-filter]').forEach(b => b.addEventListener('click', () => {
+      state.pfFilter = b.dataset.pfFilter;
+      renderPortfolioView(el);
+    }));
+    el.querySelectorAll('[data-kpi-act]').forEach(c => c.addEventListener('click', () => {
+      const act = c.dataset.kpiAct;
+      if (act === 'devices') { switchTab('devices'); return; }
+      state.pfFilter = act;
+      renderPortfolioView(el);
+    }));
+    el.querySelector('#pfSortSel')?.addEventListener('change', e => {
+      try { localStorage.setItem('pt.pf.sort', e.target.value); } catch {}
+      renderPortfolioView(el);
+    });
+    el.querySelectorAll('#pfViewSwitch button').forEach(b => b.addEventListener('click', () => {
+      try { localStorage.setItem('pt.pf.view', b.dataset.pfView); } catch {}
+      renderPortfolioView(el);
+    }));
+    el.querySelectorAll('[data-pin-proj]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      toggleProjectPin(b.dataset.pinProj);
+    }));
+    el.querySelectorAll('[data-toggle-todo]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      const pid = b.dataset.toggleTodo;
+      if (state.pfExpandedTodos.has(pid)) state.pfExpandedTodos.delete(pid);
+      else state.pfExpandedTodos.add(pid);
+      renderPortfolioView(el);
+    }));
+    el.querySelectorAll('[data-proj-card], [data-proj-row]').forEach(c => c.addEventListener('click', e => {
+      if (e.target.closest('button, a')) return;
+      const pid = c.dataset.projCard || c.dataset.projRow;
+      const p = state.projects.find(x => x.project_id === pid);
       if (p) { openProjectInspector(p); renderPortfolioView(el); }
     }));
     el.querySelectorAll('[data-open-ws]').forEach(b => b.addEventListener('click', async e => {
