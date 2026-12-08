@@ -1515,6 +1515,64 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   background:var(--surface);border:1px solid var(--border-2);border-radius:11px;
   box-shadow:var(--shadow-md);padding:9px 10px;display:flex;flex-direction:column;gap:5px;
 }
+
+/* =========================================================
+   UIX-R05: 할일 보드 패싯 필터·WIP 한도·일괄 작업·드래그·퀵추가 10종
+   ========================================================= */
+.task-facet-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  padding:8px 10px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border);
+}
+.task-facet-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.task-card{position:relative;transition:border-color .12s,box-shadow .12s,opacity .12s}
+.task-card.is-checked{border-color:var(--cyan);background:var(--cyan-bg)}
+.task-card.dragging{opacity:.45}
+.task-card.compact-card .lease-bar,.task-card.compact-card .tc-lease-wrap{display:none}
+.task-card.compact-card{padding:7px 9px}
+.tc-chk{
+  width:15px;height:15px;margin:0;cursor:pointer;accent-color:var(--cyan);flex-shrink:0;
+}
+.tc-hover-bar{
+  position:absolute;top:6px;right:6px;display:flex;gap:3px;
+  opacity:0;pointer-events:none;transition:opacity .12s;
+  background:var(--surface);padding:2px;border-radius:6px;border:1px solid var(--border-2);box-shadow:var(--shadow-sm);
+}
+.task-card:hover .tc-hover-bar,.task-card:focus-within .tc-hover-bar{opacity:1;pointer-events:auto}
+.tc-qbtn{
+  border:0;background:transparent;color:var(--soft);width:20px;height:20px;border-radius:4px;
+  display:grid;place-items:center;font:700 10.5px var(--mono);
+}
+.tc-qbtn:hover{background:var(--charcoal);color:var(--charcoal-text)}
+.kanban-col{transition:border-color .14s,background .14s}
+.kanban-col.drop-over{border:2px dashed var(--cyan)!important;background:var(--cyan-bg)!important}
+.kanban-col.wip-exceeded{border-color:var(--amber-bd)}
+.kanban-col.collapsed-col{
+  min-width:40px;max-width:44px;flex:0 0 42px;padding:8px 4px;align-items:center;cursor:pointer;
+}
+.kanban-col.collapsed-col .kanban-col-body{display:none}
+.kanban-col.collapsed-col .kanban-col-head{
+  flex-direction:column;gap:8px;writing-mode:vertical-rl;text-orientation:mixed;padding:4px 0;
+}
+.kanban-wip-pill{
+  border:1px solid var(--border-2);background:var(--surface);color:var(--soft);
+  border-radius:999px;padding:1px 6px;font:700 9.5px var(--mono);font-variant-numeric:tabular-nums;cursor:pointer;
+}
+.kanban-wip-pill.over{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber)}
+.kanban-quick-add{
+  margin-top:6px;display:flex;gap:4px;align-items:center;padding-top:6px;border-top:1px dashed var(--border);
+}
+.kanban-quick-add input{
+  flex:1;min-width:0;height:26px;padding:0 8px;border-radius:6px;border:1px solid var(--border-2);
+  background:var(--surface);font-size:11px;outline:none;
+}
+.kanban-quick-add input:focus{border-color:var(--cyan)}
+.bulk-float-bar{
+  position:sticky;bottom:10px;z-index:24;margin:8px auto 0;
+  display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:8px 14px;border-radius:999px;background:var(--charcoal);color:var(--charcoal-text);
+  box-shadow:var(--shadow-md);font-size:11.5px;font-weight:600;
+}
+.bulk-float-bar .btn{height:24px;font-size:10.5px}
 </style>
 </head>
 <body>
@@ -3913,19 +3971,52 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     `;
   }
 
+  function loadTaskBoardPrefs() {
+    let wip = { running: 4, verifying: 3, blocked: 2 };
+    try {
+      const saved = JSON.parse(localStorage.getItem('pt.kanban.wip') || 'null');
+      if (saved && typeof saved === 'object') wip = { ...wip, ...saved };
+    } catch {}
+    return {
+      wip,
+      compact: (() => { try { return localStorage.getItem('pt.tasks.compact') === '1'; } catch { return false; } })(),
+      sort: (() => { try { return localStorage.getItem('pt.tasks.sort') || 'priority'; } catch { return 'priority'; } })(),
+      hideEmpty: (() => { try { return localStorage.getItem('pt.kanban.hideEmpty') === '1'; } catch { return false; } })(),
+      groupBy: (() => { try { return localStorage.getItem('pt.matrix.group') || 'area'; } catch { return 'area'; } })(),
+    };
+  }
+
+  function nextQuickStatus(curStatus) {
+    if (curStatus === 'queued' || curStatus === 'requeued' || curStatus === 'assigned') return 'running';
+    if (curStatus === 'dispatched' || curStatus === 'accepted' || curStatus === 'running') return 'verifying';
+    if (curStatus === 'verifying' || curStatus === 'verified') return 'done';
+    if (curStatus === 'blocked' || curStatus === 'failed') return 'queued';
+    return null;
+  }
+
   function taskCardHtml(t) {
     const isSel = state.selected && state.selected.id === t.task_id;
+    const isChecked = Boolean(state.selectedTasks && state.selectedTasks.has(t.task_id));
+    const prefs = loadTaskBoardPrefs();
     const isOneWay = t.merge_danger_door === 'one-way' || t.priority === 'P0';
+    const nextSt = nextQuickStatus(t.status);
     return `
-      <div class="task-card ${isSel ? 'selected' : ''}" data-task-id="${esc(t.task_id)}">
+      <div class="task-card ${isSel ? 'selected' : ''} ${isChecked ? 'is-checked' : ''} ${prefs.compact ? 'compact-card' : ''}" data-task-id="${esc(t.task_id)}" draggable="true">
+        <div class="tc-hover-bar">
+          ${nextSt ? `<button type="button" class="tc-qbtn" data-tc-adv="${esc(t.task_id)}" data-tc-next="${esc(nextSt)}" title="다음 단계(${esc(nextSt)})로 전이" aria-label="다음 단계로 전이">→</button>` : ''}
+          <button type="button" class="tc-qbtn" data-tc-copy="${esc(t.task_id)}" title="과제 ID 복사" aria-label="과제 ID 복사">⧉</button>
+        </div>
         <div class="tc-top">
-          ${areaColorBadge(t.area_name || t.area_id)}
+          <div style="display:flex;align-items:center;gap:5px;min-width:0">
+            <input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${isChecked ? 'checked' : ''} aria-label="${esc(t.title)} 선택">
+            ${areaColorBadge(t.area_name || t.area_id)}
+          </div>
           <div style="display:flex;gap:3px;align-items:center">
             ${isOneWay ? `<span class="badge danger" title="one-way / P0 주의">🛡 one-way</span>` : `<span class="badge">${esc(t.priority || 'P1')}</span>`}
           </div>
         </div>
         <div class="tc-title">${esc(t.title)}</div>
-        ${leaseBarHtml(t)}
+        <div class="tc-lease-wrap">${leaseBarHtml(t)}</div>
         <div class="tc-foot">
           <span class="mono soft" style="font-size:10px">${esc(t.assignee_host || '미배정')} · <b>${esc(t.assignee_id || '미할당')}</b></span>
           ${t.pr_number ? `<span class="badge cyan">PR #${t.pr_number}</span>` : `<span class="mono muted" style="font-size:10px">${esc(t.task_id)}</span>`}
@@ -3935,18 +4026,46 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   }
 
   function renderTasksView(el) {
-    const tasks = state.tasks.filter(t => matchSearch(t.task_id, t.title, t.assignee_id, t.area_name, t.branch || t.branch_name));
+    state.selectedTasks = state.selectedTasks || new Set();
+    state.kanbanCollapsedCols = state.kanbanCollapsedCols || new Set();
+    state.taskFacets = state.taskFacets || { status: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
+    const prefs = loadTaskBoardPrefs();
+
+    const baseTasks = state.tasks.filter(t => matchSearch(t.task_id, t.title, t.assignee_id, t.area_name, t.branch || t.branch_name));
+    const f = state.taskFacets;
+    let tasks = baseTasks.filter(t => {
+      if (f.status && t.status !== f.status) return false;
+      if (f.area && (t.area_id || t.area_name || '') !== f.area) return false;
+      if (f.host && (t.assignee_host || '__unassigned__') !== f.host) return false;
+      if (f.blockedOnly && t.status !== 'blocked' && t.status !== 'failed') return false;
+      if (f.withPrOnly && !t.pr_number && !(t.evidence_count > 0)) return false;
+      return true;
+    });
+
+    const prioRank = p => ({ P0: 0, P1: 1, P2: 2, P3: 3 }[String(p || 'P1').toUpperCase()] ?? 4);
+    tasks.sort((a, b) => {
+      if (prefs.sort === 'updated') return Number(b.updated_at || 0) - Number(a.updated_at || 0);
+      if (prefs.sort === 'due') return Number(a.due_at || 9e15) - Number(b.due_at || 9e15);
+      if (prefs.sort === 'attempts') return Number(b.attempt || 0) - Number(a.attempt || 0);
+      const blkDiff = Number(b.status === 'blocked' || b.status === 'failed') - Number(a.status === 'blocked' || a.status === 'failed');
+      return blkDiff || (prioRank(a.priority) - prioRank(b.priority)) || Number(b.updated_at || 0) - Number(a.updated_at || 0);
+    });
+
     const liveTasks = tasks.filter(t => t.status === 'running' || t.status === 'verifying' || t.status === 'accepted' || t.status === 'dispatched');
+    const activeFacetCount = [f.status, f.area, f.host, f.blockedOnly ? '1' : '', f.withPrOnly ? '1' : ''].filter(Boolean).length;
+    const areaOpts = Array.from(new Map(state.areas.map(a => [a.area_id, a.name || a.area_id])).entries());
+    const hostOpts = Array.from(new Set(state.devices.map(d => d.host_id).concat(baseTasks.map(t => t.assignee_host).filter(Boolean))));
 
     let bodyHtml = '';
     if (state.taskViewMode === 'table') {
       bodyHtml = `
         <div class="tbl-wrap">
           <table>
-            <thead><tr><th>ID</th><th>장치·담당</th><th>영역/브랜치</th><th>과제 제목</th><th>우선순위</th><th>상태</th><th>PR</th><th>기한</th></tr></thead>
+            <thead><tr><th style="width:28px"><input type="checkbox" class="tc-chk" id="chkAllTasksTbl" aria-label="표 전체 선택"></th><th>ID</th><th>장치·담당</th><th>영역/브랜치</th><th>과제 제목</th><th>우선순위</th><th>상태</th><th>PR</th><th>기한</th></tr></thead>
             <tbody>
-              ${tasks.map(t => `
-                <tr data-task-id="${esc(t.task_id)}" style="cursor:pointer">
+              ${tasks.length ? tasks.map(t => `
+                <tr data-task-id="${esc(t.task_id)}" style="cursor:pointer" class="${state.selectedTasks.has(t.task_id) ? 'active-row' : ''}">
+                  <td><input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${state.selectedTasks.has(t.task_id) ? 'checked' : ''} aria-label="${esc(t.title)} 선택"></td>
                   <td class="mono">${esc(t.task_id)}</td>
                   <td>${esc(t.assignee_host || '-')} · <b>${esc(t.assignee_id || '-')}</b></td>
                   <td class="mono">${esc(t.area_name || t.area_id)}</td>
@@ -3956,50 +4075,78 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
                   <td class="mono">${t.pr_number ? `#${t.pr_number}` : '-'}</td>
                   <td class="mono">${fmtDate(t.due_at)}</td>
                 </tr>
-              `).join('')}
+              `).join('') : '<tr><td colspan="9" class="muted" style="text-align:center;padding:24px">일치하는 과제가 없습니다.</td></tr>'}
             </tbody>
           </table>
         </div>
       `;
     } else if (state.taskViewMode === 'matrix') {
-      // 영역 × 장치 스윔레인 매트릭스
-      const areaRows = state.areas.length
-        ? state.areas.map(a => ({ id: a.area_id, name: a.name || a.area_id }))
-        : Array.from(new Set(tasks.map(t => t.area_id || 'etc'))).map(id => ({ id, name: id }));
-      const devCols = [
-        ...state.devices.map(d => ({ id: d.host_id, label: `${d.host_id} (${d.display_name})` })),
-        { id: '__unassigned__', label: '미배정' }
-      ];
-      bodyHtml = `
-        <div class="swim-wrap">
-          <table class="swim-table">
-            <thead>
-              <tr>
-                <th>영역 \\ 장치</th>
-                ${devCols.map(c => `<th>${esc(c.label)}</th>`).join('')}
-              </tr>
-            </thead>
-            <tbody>
-              ${areaRows.map(ar => `
+      // 스윔레인 매트릭스 (영역×장치 | 마일스톤×상태 | 장치×상태)
+      if (prefs.groupBy === 'milestone' || prefs.groupBy === 'host') {
+        const stCols = [
+          { key: 'queued', label: '대기', match: s => s === 'queued' || s === 'requeued' || s === 'assigned' },
+          { key: 'running', label: '실행', match: s => s === 'dispatched' || s === 'accepted' || s === 'running' },
+          { key: 'verifying', label: '검증', match: s => s === 'verifying' || s === 'verified' },
+          { key: 'blocked', label: '차단', match: s => s === 'blocked' || s === 'failed' },
+          { key: 'done', label: '완료', match: s => s === 'done' || s === 'cancelled' },
+        ];
+        const rowDefs = prefs.groupBy === 'milestone'
+          ? [...(state.overview?.milestones || []).map(m => ({ id: m.milestone_id, name: m.title || m.milestone_id })), { id: '__none__', name: '미지정 마일스톤' }]
+          : [...state.devices.map(d => ({ id: d.host_id, name: d.display_name || d.host_id })), { id: '__unassigned__', name: '미배정' }];
+        bodyHtml = `
+          <div class="swim-wrap">
+            <table class="swim-table">
+              <thead><tr><th>${prefs.groupBy === 'milestone' ? '마일스톤 \\ 상태' : '장치 \\ 상태'}</th>${stCols.map(c => `<th>${c.label}</th>`).join('')}</tr></thead>
+              <tbody>
+                ${rowDefs.map(rd => {
+                  const rowItems = tasks.filter(t => prefs.groupBy === 'milestone' ? (t.milestone_id || '__none__') === rd.id : (t.assignee_host || '__unassigned__') === rd.id);
+                  return `<tr><td class="swim-area-col"><b>${esc(truncText(rd.name, 20))}</b><div class="mono muted" style="font-size:10px">${rowItems.length}건</div></td>${stCols.map(c => {
+                    const cell = rowItems.filter(t => c.match(t.status));
+                    return `<td><div class="swim-cell-stack">${cell.map(taskCardHtml).join('') || '<span class="muted" style="font-size:10px">-</span>'}</div></td>`;
+                  }).join('')}</tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>`;
+      } else {
+        const areaRows = state.areas.length
+          ? state.areas.map(a => ({ id: a.area_id, name: a.name || a.area_id }))
+          : Array.from(new Set(tasks.map(t => t.area_id || 'etc'))).map(id => ({ id, name: id }));
+        const devCols = [
+          ...state.devices.map(d => ({ id: d.host_id, label: `${d.host_id} (${d.display_name})` })),
+          { id: '__unassigned__', label: '미배정' }
+        ];
+        bodyHtml = `
+          <div class="swim-wrap">
+            <table class="swim-table">
+              <thead>
                 <tr>
-                  <td class="swim-area-col">${areaColorBadge(ar.name)}<div class="muted" style="font:500 10px var(--mono);margin-top:3px">${tasks.filter(t => (t.area_id || 'etc') === ar.id).length}건</div></td>
-                  ${devCols.map(dc => {
-                    const cellTasks = tasks.filter(t => {
-                      const tArea = t.area_id || 'etc';
-                      const tHost = t.assignee_host || '__unassigned__';
-                      return tArea === ar.id && tHost === dc.id;
-                    });
-                    const hasBlocked = cellTasks.some(t => t.status === 'blocked' || t.status === 'failed');
-                    return `<td class="${hasBlocked || cellTasks.length >= 3 ? 'swim-cell-overload' : ''}"><div class="swim-cell-stack">${cellTasks.map(taskCardHtml).join('') || '<span class="muted" style="font-size:10px">-</span>'}</div></td>`;
-                  }).join('')}
+                  <th>영역 \\ 장치</th>
+                  ${devCols.map(c => `<th>${esc(c.label)}</th>`).join('')}
                 </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        </div>
-      `;
+              </thead>
+              <tbody>
+                ${areaRows.map(ar => `
+                  <tr>
+                    <td class="swim-area-col">${areaColorBadge(ar.name)}<div class="muted" style="font:500 10px var(--mono);margin-top:3px">${tasks.filter(t => (t.area_id || 'etc') === ar.id).length}건</div></td>
+                    ${devCols.map(dc => {
+                      const cellTasks = tasks.filter(t => {
+                        const tArea = t.area_id || 'etc';
+                        const tHost = t.assignee_host || '__unassigned__';
+                        return tArea === ar.id && tHost === dc.id;
+                      });
+                      const hasBlocked = cellTasks.some(t => t.status === 'blocked' || t.status === 'failed');
+                      return `<td class="${hasBlocked || cellTasks.length >= 3 ? 'swim-cell-overload' : ''}"><div class="swim-cell-stack">${cellTasks.map(taskCardHtml).join('') || '<span class="muted" style="font-size:10px">-</span>'}</div></td>`;
+                    }).join('')}
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
     } else {
-      // 기본: 5-열 상태 흐름 칸반
+      // 기본: 5-열 상태 흐름 칸반 (WIP 한도 · 드래그앤드롭 · 열 접기 · 빠른 추가)
       const cols = [
         { key: 'queued', label: '대기 (queued)', match: s => s === 'queued' || s === 'requeued' || s === 'assigned' },
         { key: 'running', label: '실행 중 (running)', match: s => s === 'dispatched' || s === 'accepted' || s === 'running' },
@@ -4007,11 +4154,45 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         { key: 'blocked', label: '차단 (blocked)', match: s => s === 'blocked' || s === 'failed' },
         { key: 'done', label: '완료 (done)', match: s => s === 'done' || s === 'cancelled' }
       ];
-      bodyHtml = `<div class="kanban-cols-5">${cols.map(c => {
+      bodyHtml = `<div class="kanban-cols-5" style="${prefs.hideEmpty ? 'display:flex;gap:10px;align-items:stretch' : ''}">${cols.map(c => {
         const items = tasks.filter(t => c.match(t.status));
-        return `<div class="kanban-col"><div class="kanban-col-head"><span>${c.label}</span><span class="badge">${items.length}</span></div>${items.map(taskCardHtml).join('') || '<div class="muted" style="font-size:11px">없음</div>'}</div>`;
+        const limit = Number(prefs.wip[c.key] || 0);
+        const overWip = limit > 0 && items.length > limit;
+        const isCollapsed = state.kanbanCollapsedCols.has(c.key) || (prefs.hideEmpty && items.length === 0);
+        return `
+          <div class="kanban-col ${overWip ? 'wip-exceeded' : ''} ${isCollapsed ? 'collapsed-col' : ''}" data-drop-col="${c.key}" style="${prefs.hideEmpty && !isCollapsed ? 'flex:1;min-width:190px' : ''}">
+            <div class="kanban-col-head">
+              <span style="display:inline-flex;align-items:center;gap:4px">
+                <button type="button" class="btn xs ghost" data-col-collapse="${c.key}" title="열 접기/펼치기" aria-label="${c.label} 열 접기" style="width:18px;padding:0">${isCollapsed ? '▸' : '▾'}</button>
+                <span>${c.label}</span>
+              </span>
+              <button type="button" class="kanban-wip-pill ${overWip ? 'over' : ''}" data-edit-wip="${c.key}" title="클릭하여 WIP 한도 변경 (현재 ${items.length}${limit ? '/' + limit : ''})">${items.length}${limit ? `/${limit}` : ''}${overWip ? ' ⚠' : ''}</button>
+            </div>
+            <div class="kanban-col-body">
+              ${items.map(taskCardHtml).join('') || '<div class="muted" style="font-size:11px;padding:6px 2px">항목 없음</div>'}
+              ${c.key === 'queued' ? `
+                <form class="kanban-quick-add" id="kanbanQuickAddForm">
+                  <input id="kanbanQuickAddInp" type="text" placeholder="+ 빠른 과제 추가 (Enter)..." autocomplete="off">
+                  <button type="submit" class="btn xs primary" aria-label="빠른 과제 추가">+</button>
+                </form>
+              ` : ''}
+            </div>
+          </div>`;
       }).join('')}</div>`;
     }
+
+    const selCount = state.selectedTasks.size;
+    const bulkBarHtml = selCount > 0 ? `
+      <div style="display:flex;justify-content:center">
+        <div class="bulk-float-bar" role="region" aria-label="선택 과제 일괄 작업">
+          <span class="mono tabular-nums">${selCount}건 선택됨</span>
+          <button type="button" class="btn xs" data-bulk-st="queued">→ 대기</button>
+          <button type="button" class="btn xs cyan" data-bulk-st="running">→ 실행</button>
+          <button type="button" class="btn xs emerald" data-bulk-st="done">→ 완료</button>
+          <button type="button" class="btn xs danger" data-bulk-st="blocked">→ 차단</button>
+          <button type="button" class="btn xs ghost" id="btnBulkClear" style="color:inherit">선택 해제 (Esc)</button>
+        </div>
+      </div>` : '';
 
     el.innerHTML = `
       <div class="live-strip">
@@ -4027,24 +4208,214 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         <div class="toolbar-left">
           <div class="seg-pill" id="taskModeSwitch">
             <button type="button" data-tmode="kanban" class="${state.taskViewMode === 'kanban' ? 'active' : ''}">칸반 흐름</button>
-            <button type="button" data-tmode="matrix" class="${state.taskViewMode === 'matrix' ? 'active' : ''}">영역×장치 매트릭스</button>
+            <button type="button" data-tmode="matrix" class="${state.taskViewMode === 'matrix' ? 'active' : ''}">스윔레인 매트릭스</button>
             <button type="button" data-tmode="table" class="${state.taskViewMode === 'table' ? 'active' : ''}">표 보기</button>
           </div>
+          ${state.taskViewMode === 'matrix' ? `
+            <select id="selMatrixGroup" class="btn sm" aria-label="스윔레인 그룹 기준">
+              <option value="area" ${prefs.groupBy === 'area' ? 'selected' : ''}>그룹: 영역 × 장치</option>
+              <option value="milestone" ${prefs.groupBy === 'milestone' ? 'selected' : ''}>그룹: 마일스톤 × 상태</option>
+              <option value="host" ${prefs.groupBy === 'host' ? 'selected' : ''}>그룹: 장치 × 상태</option>
+            </select>
+          ` : ''}
+          <button type="button" class="btn xs ${prefs.compact ? 'primary' : ''}" id="btnTaskCompact" aria-pressed="${prefs.compact ? 'true' : 'false'}">컴팩트 카드</button>
+          ${state.taskViewMode === 'kanban' ? `<button type="button" class="btn xs ${prefs.hideEmpty ? 'primary' : ''}" id="btnHideEmptyCols" aria-pressed="${prefs.hideEmpty ? 'true' : 'false'}">빈 열 접기</button>` : ''}
         </div>
         <div class="toolbar-right">
+          <select id="selTaskSort" class="btn sm" aria-label="과제 정렬">
+            <option value="priority" ${prefs.sort === 'priority' ? 'selected' : ''}>정렬: 차단·우선순위</option>
+            <option value="updated" ${prefs.sort === 'updated' ? 'selected' : ''}>정렬: 최근 수정</option>
+            <option value="due" ${prefs.sort === 'due' ? 'selected' : ''}>정렬: 마감 임박</option>
+            <option value="attempts" ${prefs.sort === 'attempts' ? 'selected' : ''}>정렬: 시도 횟수</option>
+          </select>
           <button class="btn sm primary" id="btnAddTaskBoard">+ 과제 추가</button>
         </div>
       </div>
 
+      <div class="task-facet-bar" role="region" aria-label="과제 패싯 필터">
+        <div class="task-facet-group">
+          <select id="facetStatus" class="btn xs" aria-label="상태 필터">
+            <option value="">상태: 전체</option>
+            ${['queued', 'running', 'verifying', 'verified', 'blocked', 'done'].map(st => `<option value="${st}" ${f.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+          </select>
+          <select id="facetArea" class="btn xs" aria-label="영역 필터">
+            <option value="">영역: 전체</option>
+            ${areaOpts.map(([id, nm]) => `<option value="${esc(id)}" ${f.area === id ? 'selected' : ''}>${esc(nm)}</option>`).join('')}
+          </select>
+          <select id="facetHost" class="btn xs" aria-label="장치 필터">
+            <option value="">장치: 전체</option>
+            ${hostOpts.map(h => `<option value="${esc(h)}" ${f.host === h ? 'selected' : ''}>${esc(h)}</option>`).join('')}
+            <option value="__unassigned__" ${f.host === '__unassigned__' ? 'selected' : ''}>미배정</option>
+          </select>
+          <button type="button" class="pf-pill ${f.blockedOnly ? 'active' : ''}" id="btnFacetBlocked">차단만</button>
+          <button type="button" class="pf-pill ${f.withPrOnly ? 'active' : ''}" id="btnFacetPr">PR·증거 있음</button>
+        </div>
+        <div class="task-facet-group">
+          <span class="mono muted" style="font-size:10.5px">${tasks.length}/${baseTasks.length}건</span>
+          ${activeFacetCount > 0 ? `<button type="button" class="btn xs danger-outline" id="btnClearTaskFacets">필터 초기화 (${activeFacetCount})</button>` : ''}
+        </div>
+      </div>
+
       ${bodyHtml}
+      ${bulkBarHtml}
     `;
 
     el.querySelectorAll('#taskModeSwitch button').forEach(b => b.addEventListener('click', () => {
       state.taskViewMode = b.dataset.tmode;
       renderTasksView(el);
     }));
+    el.querySelector('#selMatrixGroup')?.addEventListener('change', e => {
+      try { localStorage.setItem('pt.matrix.group', e.target.value); } catch {}
+      renderTasksView(el);
+    });
+    el.querySelector('#selTaskSort')?.addEventListener('change', e => {
+      try { localStorage.setItem('pt.tasks.sort', e.target.value); } catch {}
+      renderTasksView(el);
+    });
+    el.querySelector('#btnTaskCompact')?.addEventListener('click', () => {
+      try { localStorage.setItem('pt.tasks.compact', prefs.compact ? '0' : '1'); } catch {}
+      renderTasksView(el);
+    });
+    el.querySelector('#btnHideEmptyCols')?.addEventListener('click', () => {
+      try { localStorage.setItem('pt.kanban.hideEmpty', prefs.hideEmpty ? '0' : '1'); } catch {}
+      renderTasksView(el);
+    });
+    el.querySelector('#facetStatus')?.addEventListener('change', e => { f.status = e.target.value; renderTasksView(el); });
+    el.querySelector('#facetArea')?.addEventListener('change', e => { f.area = e.target.value; renderTasksView(el); });
+    el.querySelector('#facetHost')?.addEventListener('change', e => { f.host = e.target.value; renderTasksView(el); });
+    el.querySelector('#btnFacetBlocked')?.addEventListener('click', () => { f.blockedOnly = !f.blockedOnly; renderTasksView(el); });
+    el.querySelector('#btnFacetPr')?.addEventListener('click', () => { f.withPrOnly = !f.withPrOnly; renderTasksView(el); });
+    el.querySelector('#btnClearTaskFacets')?.addEventListener('click', () => {
+      state.taskFacets = { status: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
+      renderTasksView(el);
+    });
     el.querySelector('#btnAddTaskBoard').addEventListener('click', () => openAddTaskModal(null));
-    el.querySelectorAll('[data-task-id]').forEach(c => c.addEventListener('click', () => {
+
+    // 열 접기 & WIP 한도 편집
+    el.querySelectorAll('[data-col-collapse]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      const k = b.dataset.colCollapse;
+      if (state.kanbanCollapsedCols.has(k)) state.kanbanCollapsedCols.delete(k);
+      else state.kanbanCollapsedCols.add(k);
+      renderTasksView(el);
+    }));
+    el.querySelectorAll('[data-edit-wip]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      const colKey = b.dataset.editWip;
+      const cur = Number(prefs.wip[colKey] || 0);
+      const body = `<div class="f-group"><label class="f-label" for="wipLimInp">${esc(colKey)} 열 소프트 WIP 한도 (0 = 무제한)</label><input id="wipLimInp" class="f-input" type="number" min="0" max="99" value="${cur}"></div>`;
+      openModal('칸반 WIP 한도 설정', body, async () => {
+        const val = Math.max(0, Math.min(99, Number(document.getElementById('wipLimInp')?.value || 0)));
+        const nextWip = { ...prefs.wip, [colKey]: val };
+        try { localStorage.setItem('pt.kanban.wip', JSON.stringify(nextWip)); } catch {}
+        closeModal();
+        renderTasksView(el);
+        toast(`${colKey} WIP 한도: ${val || '무제한'}`, 'ok');
+      });
+    }));
+
+    // 인라인 빠른 과제 추가
+    el.querySelector('#kanbanQuickAddForm')?.addEventListener('submit', async e => {
+      e.preventDefault();
+      const inp = el.querySelector('#kanbanQuickAddInp');
+      const title = (inp?.value || '').trim();
+      if (!title) return;
+      try {
+        await api('/api/tasks', {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id: activeProjectIdFallback(),
+            milestone_id: state.milestoneId || (state.overview?.milestones?.[0]?.milestone_id || ''),
+            title,
+            priority: 'P1',
+          }),
+        });
+        inp.value = '';
+        toast(`과제 "${title}" 추가됨`, 'ok');
+        await refreshAll();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    // 멀티 선택 체크박스 & 일괄 상태 전이
+    el.querySelector('#chkAllTasksTbl')?.addEventListener('change', e => {
+      if (e.target.checked) tasks.forEach(t => state.selectedTasks.add(t.task_id));
+      else state.selectedTasks.clear();
+      renderTasksView(el);
+    });
+    el.querySelectorAll('[data-tc-chk]').forEach(chk => chk.addEventListener('click', e => {
+      e.stopPropagation();
+      const id = chk.dataset.tcChk;
+      if (chk.checked) state.selectedTasks.add(id); else state.selectedTasks.delete(id);
+      renderTasksView(el);
+    }));
+    el.querySelector('#btnBulkClear')?.addEventListener('click', () => {
+      state.selectedTasks.clear();
+      renderTasksView(el);
+    });
+    el.querySelectorAll('[data-bulk-st]').forEach(b => b.addEventListener('click', async () => {
+      const targetSt = b.dataset.bulkSt;
+      const ids = Array.from(state.selectedTasks);
+      let ok = 0, fail = 0;
+      for (const id of ids) {
+        try {
+          await api(`/api/tasks/${encodeURIComponent(id)}/transition`, {
+            method: 'POST', body: JSON.stringify({ status: targetSt, actor: 'human' })
+          });
+          ok++;
+        } catch { fail++; }
+      }
+      state.selectedTasks.clear();
+      toast(`일괄 전이(${targetSt}): 성공 ${ok}건${fail ? ` · 불가 ${fail}건` : ''}`, fail ? 'info' : 'ok');
+      await refreshAll();
+    }));
+
+    // 카드 호버 퀵액션 (다음 단계 전이 · ID 복사)
+    el.querySelectorAll('[data-tc-adv]').forEach(b => b.addEventListener('click', async e => {
+      e.stopPropagation();
+      const id = b.dataset.tcAdv, st = b.dataset.tcNext;
+      try {
+        await api(`/api/tasks/${encodeURIComponent(id)}/transition`, {
+          method: 'POST', body: JSON.stringify({ status: st, actor: 'human' })
+        });
+        toast(`${id} → ${st} 전이됨`, 'ok');
+        await refreshAll();
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+    el.querySelectorAll('[data-tc-copy]').forEach(b => b.addEventListener('click', async e => {
+      e.stopPropagation();
+      try { await navigator.clipboard.writeText(b.dataset.tcCopy); toast(`${b.dataset.tcCopy} 복사됨`, 'ok'); }
+      catch { toast(b.dataset.tcCopy, 'info'); }
+    }));
+
+    // 칸반 드래그앤드롭 상태 전이
+    el.querySelectorAll('.task-card[draggable="true"]').forEach(card => {
+      card.addEventListener('dragstart', e => {
+        card.classList.add('dragging');
+        e.dataTransfer.setData('text/plain', card.dataset.taskId || '');
+      });
+      card.addEventListener('dragend', () => card.classList.remove('dragging'));
+    });
+    el.querySelectorAll('.kanban-col[data-drop-col]').forEach(col => {
+      col.addEventListener('dragover', e => { e.preventDefault(); col.classList.add('drop-over'); });
+      col.addEventListener('dragleave', () => col.classList.remove('drop-over'));
+      col.addEventListener('drop', async e => {
+        e.preventDefault();
+        col.classList.remove('drop-over');
+        const tid = e.dataTransfer.getData('text/plain');
+        const targetSt = col.dataset.dropCol;
+        if (!tid || !targetSt) return;
+        try {
+          await api(`/api/tasks/${encodeURIComponent(tid)}/transition`, {
+            method: 'POST', body: JSON.stringify({ status: targetSt, actor: 'human' })
+          });
+          toast(`${tid} → ${targetSt} 이동됨`, 'ok');
+          await refreshAll();
+        } catch (err) { toast(`전이 불가: ${err.message}`, 'err'); }
+      });
+    });
+
+    el.querySelectorAll('[data-task-id]').forEach(c => c.addEventListener('click', e => {
+      if (e.target.closest('button, input')) return;
       const t = state.tasks.find(x => x.task_id === c.dataset.taskId);
       if (t) { openTaskInspector(t); renderTasksView(el); }
     }));
@@ -7814,6 +8185,11 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         clearChord();
         if (cmdBd && !cmdBd.hidden) { e.preventDefault(); closeCommandPalette(); return; }
         if (mb && !mb.hidden) { e.preventDefault(); closeModal(); return; }
+        if (state.selectedTasks && state.selectedTasks.size > 0) {
+          state.selectedTasks.clear();
+          if (state.tab === 'tasks') renderMainView();
+          return;
+        }
         const selEl = document.querySelector('.kbd-selected');
         if (selEl) { selEl.classList.remove('kbd-selected'); kbdCursorIdx = -1; }
         return;
