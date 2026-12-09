@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23222629'/><circle cx='16' cy='16' r='7' fill='%2310b981'/></svg>">
-<title>peers-team — 울돌목 L자 관제 콘솔 (v4.1)</title>
+<title>peers-team — 멀티 에이전트 관제 콘솔</title>
 <style>
 :root{
   color-scheme:light;
-  /* 울돌목 라이트 테마: 연세이지 외곽 프레임 + 순백 면 + 짙은 차콜 액티브 필 */
+  /* peers-team 라이트 테마: 연세이지 외곽 프레임 + 순백 면 + 짙은 차콜 액티브 필 */
   --frame-bg:#eef4f1;
   --frame-bg-2:#e5ede8;
   --frame-soft:#f4f7f5;
@@ -68,7 +68,7 @@ code,.mono{font-family:var(--mono);font-size:.9em}
 ::-webkit-scrollbar-thumb:hover{background:var(--muted)}
 
 /* =========================================================
-   1. 울돌목 01 연속 L자 프레임 셸
+   1. 연속 L자 프레임 셸
    ========================================================= */
 .app{
   width:100vw;height:100dvh;
@@ -450,7 +450,7 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .kpi-card.warn .k-val{color:var(--amber)}
 .kpi-card.danger .k-val{color:var(--red)}
 
-/* AMOS v6 4열 프로젝트/영역 카드 */
+/* 4열 프로젝트/영역 카드 */
 .grid-4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 @media(max-width:1460px){.grid-4{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:1120px){.grid-4{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -675,7 +675,7 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
   padding:8px 12px;border-bottom:1px solid var(--border);background:var(--surface-2);
   display:flex;align-items:center;justify-content:space-between;
 }
-.topo-canvas{width:100%;height:365px;background:#ffffff;overflow:hidden;position:relative}
+.topo-canvas{width:100%;height:365px;background:var(--surface);overflow:hidden;position:relative}
 .topo-canvas svg{width:100%;height:100%;display:block}
 
 /* 테이블 */
@@ -815,7 +815,7 @@ tr:hover td{background:var(--surface-2)}
   padding:8px 12px;background:var(--surface-2);border-bottom:1px solid var(--border);
   display:flex;align-items:center;justify-content:space-between;gap:8px;font:700 11.5px var(--sans);
 }
-.area-map-scroll,.git-graph-scroll{overflow-x:auto;padding:10px;background:#fff}
+.area-map-scroll,.git-graph-scroll{overflow-x:auto;padding:10px;background:var(--surface)}
 .svg-node-card{cursor:pointer;transition:opacity .15s}
 .svg-node-card:hover{opacity:.9}
 
@@ -830,10 +830,10 @@ tr:hover td{background:var(--surface-2)}
 .wait-age-fill{height:100%;border-radius:999px;background:var(--amber)}
 .wait-age-fill.crit{background:var(--red)}
 .quad-box{border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface);overflow:hidden;display:flex;flex-direction:column}
-.quad-svg{width:100%;height:460px;display:block;background:#fff}
+.quad-svg{width:100%;height:460px;display:block;background:var(--surface)}
 .quad-bubble{cursor:pointer;transition:transform .12s}
 
-/* Tab ⑥: 전면 울돌목 모노라인 토폴로지 & 접힘 표 */
+/* Tab ⑥: 전면 라이브 토폴로지 & 접힘 표 */
 .topo-box.full-topo{flex:1;min-height:460px}
 .topo-canvas.full-topo-canvas{height:calc(100dvh - 255px);min-height:440px;overflow:auto}
 @keyframes topoFlow{to{stroke-dashoffset:-24}}
@@ -847,9 +847,9 @@ tr:hover td{background:var(--surface-2)}
 .collapse-bar:hover{background:var(--surface-3);color:var(--text)}
 
 /* =========================================================
-   UI v4.1: Tucano 채널 회의실 · Baalda 3열 권한 보드 · peers-bridge 시그널
+   UI v4.1: 채널 회의실 · 3열 접근 권한 보드 · peers-bridge 시그널
    ========================================================= */
-/* 공용 Tucano 스타일 에이전트 아바타 */
+/* 공용 에이전트 아바타 */
 .agent-av{
   display:inline-flex;align-items:center;justify-content:center;position:relative;flex-shrink:0;
   border-radius:8px;font:800 10.5px var(--mono);color:#fff;letter-spacing:-.3px;user-select:none;
@@ -868,7 +868,7 @@ tr:hover td{background:var(--surface-2)}
   background:var(--surface-3);border:1px solid var(--border);border-radius:999px;padding:1px 7px;
 }
 
-/* Tab ⑤: Tucano × Teams/Slack × monday.com 라이브 채널 회의실 */
+/* Tab ⑤: 라이브 채널 회의실 */
 .room-shell{
   display:grid;grid-template-columns:242px minmax(0,1fr);gap:12px;
   height:calc(100dvh - 172px);min-height:480px;
@@ -933,7 +933,7 @@ tr:hover td{background:var(--surface-2)}
 .adr-banner.draft{background:var(--surface-2);border-color:var(--border)}
 .adr-pill{
   display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;
-  font:700 10px var(--mono);background:#fff;border:1px solid var(--emerald-bd);color:var(--emerald-dark);flex-shrink:0;
+  font:700 10px var(--mono);background:var(--surface);border:1px solid var(--emerald-bd);color:var(--emerald-dark);flex-shrink:0;
 }
 .adr-banner.draft .adr-pill{border-color:var(--border-2);color:var(--soft)}
 
@@ -962,7 +962,7 @@ tr:hover td{background:var(--surface-2)}
 .mention-pill.area-infra{background:var(--amber-bg);color:var(--amber);border-color:var(--amber-bd)}
 .mention-pill.area-shared{background:var(--emerald-bg);color:var(--emerald-dark);border-color:var(--emerald-bd)}
 
-/* Tucano 접이식 작업 영수증 */
+/* 접이식 작업 영수증 */
 .tucano-receipt{
   border:1px solid var(--border);border-radius:9px;background:var(--surface-2);
   padding:5px 10px;font-size:11px;max-width:560px;
@@ -994,16 +994,16 @@ tr:hover td{background:var(--surface-2)}
 .react-chip:hover{border-color:var(--border-2);background:var(--surface-2)}
 .react-chip.on{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
 
-/* Tucano 스레드 내 인라인 Waiting for you 승인 카드 */
+/* 스레드 내 인라인 Waiting for you 승인 카드 */
 .wait-card{
   border:1.5px solid var(--amber-bd);border-left:4px solid var(--amber);border-radius:12px;
-  background:linear-gradient(180deg,#fffdf5 0%,#fffbeb 100%);padding:12px 14px;
+  background:var(--amber-bg);padding:12px 14px;
   display:flex;flex-direction:column;gap:8px;box-shadow:var(--shadow-sm);
 }
 .wait-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .wait-card-badge{
   display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;
-  background:#fff;border:1px solid var(--amber-bd);color:var(--amber);font:800 10.5px var(--mono);
+  background:var(--surface);border:1px solid var(--amber-bd);color:var(--amber);font:800 10.5px var(--mono);
 }
 .wait-card-msg{font:700 12.5px var(--sans);color:var(--text);line-height:1.4}
 .wait-card-code{
@@ -1048,7 +1048,7 @@ tr:hover td{background:var(--surface-2)}
   font-size:11.5px;resize:vertical;
 }
 
-/* Tab ③: Baalda 스타일 3열 접근권한 보드 */
+/* Tab ③: 3열 접근 권한 보드 */
 .baalda-panel{
   border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface);overflow:hidden;
 }
@@ -1112,7 +1112,7 @@ tr:hover td{background:var(--surface-2)}
 }
 
 /* =========================================================
-   UI v4.5 — 울돌목 라이트 로그인 오버레이 & 상단 인증 배지
+   UI v4.5 — 로그인 오버레이 & 상단 인증 배지
    ========================================================= */
 .app.auth-locked{filter:blur(4px);pointer-events:none;user-select:none}
 .auth-user-pill{
@@ -1155,8 +1155,8 @@ tr:hover td{background:var(--surface-2)}
 }
 .auth-field input:focus{border-color:var(--charcoal);background:var(--surface)}
 .auth-error{
-  padding:9px 11px;border-radius:9px;background:#fef2f2;border:1px solid #fecaca;
-  color:#ef4444;font-size:12px;font-weight:600;line-height:1.4;
+  padding:9px 11px;border-radius:9px;background:var(--red-bg);border:1px solid var(--red-bd);
+  color:var(--red);font-size:12px;font-weight:600;line-height:1.4;
 }
 .auth-submit{
   width:100%;height:40px;border:0;border-radius:10px;
@@ -1356,9 +1356,10 @@ tr:hover td{background:var(--surface-2)}
 :root[data-theme="dark"] .cal-cell.other-month{background:var(--surface-2)}
 :root[data-theme="dark"] .inf-rail-sec-spacer{background:rgba(255,255,255,.04)}
 :root[data-theme="dark"] .pb-msg-item.queued{background:var(--amber-bg)}
+:root[data-theme="dark"] .auth-overlay{background:rgba(11,15,17,.88)}
 :root[data-theme="dark"] .area-map-scroll,:root[data-theme="dark"] .git-graph-scroll,
 :root[data-theme="dark"] .topo-canvas,:root[data-theme="dark"] .quad-svg{
-  background:#f4f7f5;border-color:var(--border-2);
+  background:var(--surface);border-color:var(--border);
 }
 
 /* R02-02: Compact Density Mode */
@@ -2111,7 +2112,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   </div>
 </div>
 
-<!-- 울돌목 라이트 로그인 오버레이 (v4.5) -->
+<!-- 로그인 오버레이 (v4.5) -->
 <div class="auth-overlay" id="authOverlay" hidden role="dialog" aria-modal="true" aria-labelledby="authOverlayTitle">
   <div class="auth-card">
     <div class="auth-head">
@@ -2456,7 +2457,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   }
 
   // =========================================================
-  // Tucano & peers-bridge 공용 피어 색상 · 아바타 · 멘션 헬퍼
+  // 공용 피어 색상 · 아바타 · 멘션 헬퍼 (라이트/다크 자동 대응)
   // =========================================================
   const PEER_COLORS = [
     { bg: '#7c3aed', soft: '#f5f3ff', bd: '#ddd6fe' }, // purple
@@ -2468,29 +2469,40 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     { bg: '#059669', soft: '#ecfdf5', bd: '#a7f3d0' }, // emerald
     { bg: '#ea580c', soft: '#fff7ed', bd: '#fed7aa' }  // orange
   ];
+  const PEER_COLORS_DARK = [
+    { bg: '#a78bfa', soft: 'rgba(139,92,246,.18)', bd: 'rgba(167,139,250,.42)' },
+    { bg: '#2dd4bf', soft: 'rgba(20,184,166,.18)', bd: 'rgba(45,212,191,.42)' },
+    { bg: '#38bdf8', soft: 'rgba(56,189,248,.18)', bd: 'rgba(56,189,248,.42)' },
+    { bg: '#fbbf24', soft: 'rgba(245,158,11,.18)', bd: 'rgba(251,191,36,.42)' },
+    { bg: '#fb7185', soft: 'rgba(244,63,94,.18)', bd: 'rgba(251,113,133,.42)' },
+    { bg: '#818cf8', soft: 'rgba(99,102,241,.18)', bd: 'rgba(129,140,248,.42)' },
+    { bg: '#34d399', soft: 'rgba(16,185,129,.18)', bd: 'rgba(52,211,153,.42)' },
+    { bg: '#fb923c', soft: 'rgba(249,115,22,.18)', bd: 'rgba(251,146,60,.42)' }
+  ];
 
-  const FIXED_PEER_COLOR = {
-    'a1-coder': PEER_COLORS[0],
-    'mac-coder': PEER_COLORS[1],
-    'mac-verifier': PEER_COLORS[2],
-    'win-coder': PEER_COLORS[3],
-    'teamd-hub': { bg: '#0891b2', soft: '#ecfeff', bd: '#a5f3fc' },
-    'human': { bg: '#222629', soft: '#f1f5f3', bd: '#cbd6cf' },
-    '대표': { bg: '#222629', soft: '#f1f5f3', bd: '#cbd6cf' }
-  };
+  function isDarkTheme() {
+    return document.documentElement.dataset.theme === 'dark';
+  }
 
   function peerColor(peerId) {
+    const pal = isDarkTheme() ? PEER_COLORS_DARK : PEER_COLORS;
+    const hubCol = isDarkTheme()
+      ? { bg: '#22d3ee', soft: 'rgba(34,211,238,.16)', bd: 'rgba(34,211,238,.4)' }
+      : { bg: '#0891b2', soft: '#ecfeff', bd: '#a5f3fc' };
+    const humanCol = isDarkTheme()
+      ? { bg: '#94a3b8', soft: 'rgba(148,163,184,.18)', bd: 'rgba(148,163,184,.38)' }
+      : { bg: '#222629', soft: '#f1f5f3', bd: '#cbd6cf' };
     const key = String(peerId || 'agent').trim();
     const low = key.toLowerCase();
-    if (FIXED_PEER_COLOR[low]) return FIXED_PEER_COLOR[low];
-    if (low.includes('human') || low.includes('대표') || low === 'pm') return FIXED_PEER_COLOR.human;
-    if (low.includes('verif')) return PEER_COLORS[2];
-    if (low.includes('win')) return PEER_COLORS[3];
-    if (low.includes('a1')) return PEER_COLORS[0];
-    if (low.includes('mac')) return PEER_COLORS[1];
+    if (low === 'teamd-hub') return hubCol;
+    if (low === 'human' || low === '대표' || low.includes('human') || low.includes('대표') || low === 'pm') return humanCol;
+    if (low === 'a1-coder' || low.includes('a1')) return pal[0];
+    if (low === 'mac-coder' || low.includes('mac')) return pal[1];
+    if (low === 'mac-verifier' || low.includes('verif')) return pal[2];
+    if (low === 'win-coder' || low.includes('win')) return pal[3];
     let h = 0;
     for (let i = 0; i < key.length; i++) h = ((h << 5) - h + key.charCodeAt(i)) | 0;
-    return PEER_COLORS[Math.abs(h) % PEER_COLORS.length];
+    return pal[Math.abs(h) % pal.length];
   }
 
   function peerInitials(peerId) {
@@ -5494,7 +5506,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           <span class="badge ${anyViolation ? 'danger' : ''}">금지 ${denyAreas.length}</span>
           ${anyViolation ? '<span class="badge danger">⚠ 경계 침범</span>' : ''}
         </div>
-        <button type="button" class="btn xs" id="btnOpenBaaldaTab">Baalda 보드 열기 →</button>
+        <button type="button" class="btn xs" id="btnOpenBaaldaTab">권한 보드 열기 →</button>
       </div>
     `;
   }
@@ -5510,7 +5522,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       <section class="baalda-panel">
         <div class="baalda-head">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <span style="font:800 12.5px var(--sans)">Baalda 접근 권한 보드</span>
+            <span style="font:800 12.5px var(--sans)">영역 접근 권한 보드</span>
             <div class="baalda-tabs" id="baaldaAreaPills">
               ${areas.map(a => `
                 <button type="button" class="baalda-area-pill ${a.area_id === cur.area_id ? 'active' : ''}" data-baalda-area="${esc(a.area_id)}">
@@ -5656,7 +5668,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     const modeSwitchHtml = `
       <div class="seg-pill" id="areaModeSwitch">
         <button type="button" data-amode="map" class="${state.areaViewMode === 'map' ? 'active' : ''}">영역·브랜치 맵 (기본)</button>
-        <button type="button" data-amode="baalda" class="${state.areaViewMode === 'baalda' ? 'active' : ''}">Baalda 권한 보드</button>
+        <button type="button" data-amode="baalda" class="${state.areaViewMode === 'baalda' ? 'active' : ''}">영역 권한 보드</button>
         <button type="button" data-amode="table" class="${state.areaViewMode === 'table' ? 'active' : ''}">표 보기</button>
       </div>
     `;
@@ -5730,7 +5742,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       return;
     }
 
-    // 1. 상단 SVG: 영역 경계 & 머지 순서 맵 (Tucano 에이전트 아바타 필 포함)
+    // 1. 상단 SVG: 영역 경계 & 머지 순서 맵 (에이전트 아바타 필 포함)
     const cardW = 160, cardH = 122, gapX = 20, padX = 16, topY = 42;
     const mapW = Math.max(920, padX * 2 + areas.length * cardW + Math.max(0, areas.length - 1) * gapX);
     const mapH = 190;
@@ -5748,7 +5760,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       const x1 = c1.x + cardW + 2;
       const x2 = c2.x - 4;
       const y = c1.cy;
-      return `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="#0891b2" stroke-width="2" marker-end="url(#areaMergeArr)"/>`;
+      return `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="var(--cyan)" stroke-width="2" marker-end="url(#areaMergeArr)"/>`;
     }).join('');
 
     // 경계 위반(area_violation) 빨간 점선 아크 계산
@@ -5763,9 +5775,9 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         const midX = (cFrom.cx + cTo.cx) / 2;
         const arcY = topY - 30;
         violationArcs.push(`
-          <path d="M ${cFrom.cx} ${topY - 2} Q ${midX} ${arcY} ${cTo.cx} ${topY - 2}" fill="none" stroke="#dc2626" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#areaWarnArr)"/>
-          <rect x="${midX - 54}" y="${arcY - 2}" width="108" height="16" rx="8" fill="#fef2f2" stroke="#fecaca"/>
-          <text x="${midX}" y="${arcY + 9}" text-anchor="middle" font-size="9" font-weight="700" fill="#dc2626">⚠ 경계 침범 (${esc(fromKey)}→${esc(toKey)})</text>
+          <path d="M ${cFrom.cx} ${topY - 2} Q ${midX} ${arcY} ${cTo.cx} ${topY - 2}" fill="none" stroke="var(--red)" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#areaWarnArr)"/>
+          <rect x="${midX - 54}" y="${arcY - 2}" width="108" height="16" rx="8" fill="var(--red-bg)" stroke="var(--red-bd)"/>
+          <text x="${midX}" y="${arcY + 9}" text-anchor="middle" font-size="9" font-weight="700" fill="var(--red)">⚠ 경계 침범 (${esc(fromKey)}→${esc(toKey)})</text>
         `);
       }
     });
@@ -5779,7 +5791,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       const approved = Boolean(a.approved_by);
       const isSel = (state.selected?.type === 'area' && state.selected?.id === a.area_id) || state.baaldaAreaId === a.area_id;
       const hasDrift = (a.drift_count || 0) > 0;
-      const strokeCol = isSel ? '#222629' : hasDrift ? '#dc2626' : approved ? '#10b981' : '#d97706';
+      const strokeCol = isSel ? 'var(--charcoal)' : hasDrift ? 'var(--red)' : approved ? 'var(--emerald)' : 'var(--amber)';
       const agents = areaAgents(a).slice(0, 3);
       const agentPillsSvg = agents.map((pid, idx) => {
         const pCol = peerColor(pid);
@@ -5789,24 +5801,24 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           <rect x="${px}" y="${py}" width="46" height="19" rx="6" fill="${pCol.soft}" stroke="${pCol.bd}"/>
           <rect x="${px + 3}" y="${py + 3}" width="13" height="13" rx="3.5" fill="${pCol.bg}"/>
           <text x="${px + 9.5}" y="${py + 12.5}" text-anchor="middle" font-size="7" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(pid))}</text>
-          <text x="${px + 18}" y="${py + 12.5}" font-size="7.5" font-weight="700" font-family="monospace" fill="#1c2124">${esc(pid.slice(0, 4))}</text>
+          <text x="${px + 18}" y="${py + 12.5}" font-size="7.5" font-weight="700" font-family="monospace" fill="var(--text)">${esc(pid.slice(0, 4))}</text>
         `;
       }).join('');
 
       return `
         <g class="svg-node-card" data-area-card="${esc(a.area_id)}">
-          <rect x="${c.x}" y="${c.y}" width="${cardW}" height="${cardH}" rx="11" fill="#ffffff" stroke="${strokeCol}" stroke-width="${isSel ? 2.2 : 1.5}"/>
-          <rect x="${c.x + 8}" y="${c.y + 10}" width="80" height="18" rx="9" fill="#f1f5f3" stroke="#dde5e0"/>
-          <text x="${c.x + 14}" y="${c.y + 22}" font-size="9" font-weight="700" font-family="monospace" fill="#1c2124">${esc((a.branch || `area/${a.name}`).slice(0, 12))}</text>
-          <rect x="${c.x + cardW - 56}" y="${c.y + 10}" width="48" height="18" rx="9" fill="${approved ? '#ecfdf5' : '#fffbeb'}" stroke="${approved ? '#a7f3d0' : '#fde68a'}"/>
-          <text x="${c.x + cardW - 32}" y="${c.y + 22}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${approved ? '#059669' : '#d97706'}">${approved ? '승인됨' : '승인대기'}</text>
-          <text x="${c.x + 10}" y="${c.y + 46}" font-size="13" font-weight="800" fill="#1c2124">${esc(a.name)}</text>
-          <text x="${c.x + 10}" y="${c.y + 62}" font-size="9.5" font-family="monospace" fill="#4b555b">${esc(globTxt)}</text>
-          <text x="${c.x + 10}" y="${c.y + 80}" font-size="9.5" font-family="monospace" fill="#738087">활성 ${activeCnt}건 · +${a.ahead_of_main || 0}/-${a.behind_main || 0}</text>
-          <text x="${c.x + cardW - 10}" y="${c.y + 80}" text-anchor="end" font-size="9.5" font-weight="700" fill="${hasDrift ? '#dc2626' : '#059669'}">${hasDrift ? `드리프트 ${a.drift_count}` : `머지 #${a.merge_order || '-'}`}</text>
+          <rect x="${c.x}" y="${c.y}" width="${cardW}" height="${cardH}" rx="11" fill="var(--surface-2)" stroke="${strokeCol}" stroke-width="${isSel ? 2.2 : 1.5}"/>
+          <rect x="${c.x + 8}" y="${c.y + 10}" width="80" height="18" rx="9" fill="var(--surface-3)" stroke="var(--border)"/>
+          <text x="${c.x + 14}" y="${c.y + 22}" font-size="9" font-weight="700" font-family="monospace" fill="var(--text)">${esc((a.branch || `area/${a.name}`).slice(0, 12))}</text>
+          <rect x="${c.x + cardW - 56}" y="${c.y + 10}" width="48" height="18" rx="9" fill="${approved ? 'var(--emerald-bg)' : 'var(--amber-bg)'}" stroke="${approved ? 'var(--emerald-bd)' : 'var(--amber-bd)'}"/>
+          <text x="${c.x + cardW - 32}" y="${c.y + 22}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${approved ? 'var(--emerald-dark)' : 'var(--amber)'}">${approved ? '승인됨' : '승인대기'}</text>
+          <text x="${c.x + 10}" y="${c.y + 46}" font-size="13" font-weight="800" fill="var(--text)">${esc(a.name)}</text>
+          <text x="${c.x + 10}" y="${c.y + 62}" font-size="9.5" font-family="monospace" fill="var(--soft)">${esc(globTxt)}</text>
+          <text x="${c.x + 10}" y="${c.y + 80}" font-size="9.5" font-family="monospace" fill="var(--muted)">활성 ${activeCnt}건 · +${a.ahead_of_main || 0}/-${a.behind_main || 0}</text>
+          <text x="${c.x + cardW - 10}" y="${c.y + 80}" text-anchor="end" font-size="9.5" font-weight="700" fill="${hasDrift ? 'var(--red)' : 'var(--emerald-dark)'}">${hasDrift ? `드리프트 ${a.drift_count}` : `머지 #${a.merge_order || '-'}`}</text>
           ${!approved ? `
             <g data-approve-area="${esc(a.area_id)}" style="cursor:pointer">
-              <rect x="${c.x + 10}" y="${c.y + 92}" width="${cardW - 20}" height="20" rx="6" fill="#10b981"/>
+              <rect x="${c.x + 10}" y="${c.y + 92}" width="${cardW - 20}" height="20" rx="6" fill="var(--emerald)"/>
               <text x="${c.cx}" y="${c.y + 105}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#ffffff">1클릭 영역 승인</text>
             </g>
           ` : agentPillsSvg}
@@ -5814,9 +5826,11 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       `;
     }).join('');
 
-    // 2. 하단 SVG: Git 브랜치 레일 그래프 (GitKraken / git-graph 스타일)
-    const railColors = ['#0891b2', '#7c3aed', '#10b981', '#d97706', '#4f46e5'];
-    const rails = [{ kind: 'main', label: defBranch, color: '#222629', y: 34 }];
+    // 2. 하단 SVG: Git 브랜치 레일 그래프
+    const railColors = isDarkTheme()
+      ? ['#22d3ee', '#a78bfa', '#34d399', '#fbbf24', '#818cf8']
+      : ['#0891b2', '#7c3aed', '#10b981', '#d97706', '#4f46e5'];
+    const rails = [{ kind: 'main', label: defBranch, color: 'var(--charcoal)', y: 34 }];
     areas.forEach((a, idx) => {
       const col = railColors[idx % railColors.length];
       rails.push({ kind: 'area', area: a, label: a.branch || `area/${a.name}`, color: col, y: rails.length * 46 + 34 });
@@ -5834,10 +5848,10 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       if (r.kind === 'main') {
         const commits = [160, 320, 520, 740];
         return `
-          <line x1="140" y1="${r.y}" x2="${trunkEndX}" y2="${r.y}" stroke="${r.color}" stroke-width="3"/>
-          <rect x="12" y="${r.y - 11}" width="116" height="22" rx="6" fill="#222629"/>
-          <text x="70" y="${r.y + 4}" text-anchor="middle" font-size="10.5" font-weight="700" font-family="monospace" fill="#ffffff">🌳 ${esc(r.label)}</text>
-          ${commits.map(cx => `<circle cx="${cx}" cy="${r.y}" r="5" fill="#ffffff" stroke="#222629" stroke-width="2.5"/>`).join('')}
+          <line x1="140" y1="${r.y}" x2="${trunkEndX}" y2="${r.y}" stroke="var(--border-2)" stroke-width="3"/>
+          <rect x="12" y="${r.y - 11}" width="116" height="22" rx="6" fill="var(--charcoal)"/>
+          <text x="70" y="${r.y + 4}" text-anchor="middle" font-size="10.5" font-weight="700" font-family="monospace" fill="var(--charcoal-text)">🌳 ${esc(r.label)}</text>
+          ${commits.map(cx => `<circle cx="${cx}" cy="${r.y}" r="5" fill="var(--surface)" stroke="var(--text)" stroke-width="2.2"/>`).join('')}
         `;
       }
       if (r.kind === 'area') {
@@ -5850,14 +5864,14 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         return `
           <path d="M ${splitX} 34 C ${splitX + 20} 34, ${splitX} ${r.y}, ${splitX + 28} ${r.y} L ${endX} ${r.y}" fill="none" stroke="${r.color}" stroke-width="2.2"/>
           <g class="svg-node-card" data-area-card="${esc(a.area_id)}">
-            <rect x="12" y="${r.y - 10}" width="116" height="20" rx="6" fill="#f8faf9" stroke="${r.color}" stroke-width="1.2"/>
-            <text x="70" y="${r.y + 3}" text-anchor="middle" font-size="9.5" font-weight="700" font-family="monospace" fill="#1c2124">${esc(r.label)}</text>
-            <circle cx="${nodeX}" cy="${r.y}" r="5.5" fill="#ffffff" stroke="${r.color}" stroke-width="2.5"/>
-            <circle cx="${nodeX + 90}" cy="${r.y}" r="5.5" fill="${r.color}" stroke="#ffffff" stroke-width="1.5"/>
-            <rect x="${endX + 10}" y="${r.y - 10}" width="72" height="20" rx="10" fill="${behind > 0 ? '#fffbeb' : '#ecfdf5'}" stroke="${behind > 0 ? '#fde68a' : '#a7f3d0'}"/>
-            <text x="${endX + 46}" y="${r.y + 3}" text-anchor="middle" font-size="9" font-weight="700" font-family="monospace" fill="${behind > 0 ? '#d97706' : '#059669'}">${behind > 0 ? `behind ${behind}` : `+${a.ahead_of_main || 0} synced`}</text>
-            <circle cx="${endX + 96}" cy="${r.y}" r="4.5" fill="${ciOk ? '#10b981' : '#dc2626'}" title="CI: ${esc(a.ci_status || 'passing')}"/>
-            <text x="${endX + 106}" y="${r.y + 3}" font-size="9" font-family="monospace" fill="#4b555b">CI ${ciOk ? 'pass' : 'fail'}</text>
+            <rect x="12" y="${r.y - 10}" width="116" height="20" rx="6" fill="var(--surface-2)" stroke="${r.color}" stroke-width="1.2"/>
+            <text x="70" y="${r.y + 3}" text-anchor="middle" font-size="9.5" font-weight="700" font-family="monospace" fill="var(--text)">${esc(r.label)}</text>
+            <circle cx="${nodeX}" cy="${r.y}" r="5.5" fill="var(--surface)" stroke="${r.color}" stroke-width="2.5"/>
+            <circle cx="${nodeX + 90}" cy="${r.y}" r="5.5" fill="${r.color}" stroke="var(--surface)" stroke-width="1.5"/>
+            <rect x="${endX + 10}" y="${r.y - 10}" width="72" height="20" rx="10" fill="${behind > 0 ? 'var(--amber-bg)' : 'var(--emerald-bg)'}" stroke="${behind > 0 ? 'var(--amber-bd)' : 'var(--emerald-bd)'}"/>
+            <text x="${endX + 46}" y="${r.y + 3}" text-anchor="middle" font-size="9" font-weight="700" font-family="monospace" fill="${behind > 0 ? 'var(--amber)' : 'var(--emerald-dark)'}">${behind > 0 ? `behind ${behind}` : `+${a.ahead_of_main || 0} synced`}</text>
+            <circle cx="${endX + 96}" cy="${r.y}" r="4.5" fill="${ciOk ? 'var(--emerald)' : 'var(--red)'}" title="CI: ${esc(a.ci_status || 'passing')}"/>
+            <text x="${endX + 106}" y="${r.y + 3}" font-size="9" font-family="monospace" fill="var(--soft)">CI ${ciOk ? 'pass' : 'fail'}</text>
           </g>
         `;
       }
@@ -5872,16 +5886,16 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       const titleW = Math.max(60, titleTxt.length * 8.5 + 14);
       return `
         <path d="M ${splitX} ${pRail.y} C ${splitX + 18} ${pRail.y}, ${splitX + 8} ${r.y}, ${splitX + 26} ${r.y} L ${mergeX} ${r.y}" fill="none" stroke="${r.color}" stroke-width="1.6" stroke-dasharray="${isDone ? 'none' : '4 3'}"/>
-        ${isDone ? `<path d="M ${mergeX} ${r.y} C ${mergeX + 20} ${r.y}, ${mergeX + 10} 34, ${mergeX + 36} 34" fill="none" stroke="#10b981" stroke-width="1.8" marker-end="url(#gitMergeArr)"/>` : ''}
+        ${isDone ? `<path d="M ${mergeX} ${r.y} C ${mergeX + 20} ${r.y}, ${mergeX + 10} 34, ${mergeX + 36} 34" fill="none" stroke="var(--emerald)" stroke-width="1.8" marker-end="url(#gitMergeArr)"/>` : ''}
         <g class="svg-node-card" data-task-jump="${esc(t.task_id)}">
-          <rect x="26" y="${r.y - 9}" width="102" height="18" rx="5" fill="#ffffff" stroke="#dde5e0"/>
-          <text x="77" y="${r.y + 3}" text-anchor="middle" font-size="9" font-family="monospace" fill="#4b555b">${esc(t.task_id)} · ${esc(t.status)}</text>
-          <circle cx="${commitX}" cy="${r.y}" r="4.5" fill="#ffffff" stroke="${r.color}" stroke-width="2"/>
-          <rect x="${commitX + 6}" y="${r.y - 21}" width="${titleW}" height="15" rx="4" fill="#ffffff" fill-opacity="0.95" stroke="#eef2f0" stroke-width="0.8"/>
-          <text x="${commitX + 12}" y="${r.y - 10}" font-size="9.5" font-weight="600" fill="#1c2124">${esc(titleTxt)}</text>
+          <rect x="26" y="${r.y - 9}" width="102" height="18" rx="5" fill="var(--surface-2)" stroke="var(--border)"/>
+          <text x="77" y="${r.y + 3}" text-anchor="middle" font-size="9" font-family="monospace" fill="var(--soft)">${esc(t.task_id)} · ${esc(t.status)}</text>
+          <circle cx="${commitX}" cy="${r.y}" r="4.5" fill="var(--surface)" stroke="${r.color}" stroke-width="2"/>
+          <rect x="${commitX + 6}" y="${r.y - 21}" width="${titleW}" height="15" rx="4" fill="var(--surface-2)" fill-opacity="0.95" stroke="var(--border)" stroke-width="0.8"/>
+          <text x="${commitX + 12}" y="${r.y - 10}" font-size="9.5" font-weight="600" fill="var(--text)">${esc(titleTxt)}</text>
           ${t.pr_number ? `
-            <rect x="${mergeX + 6}" y="${r.y - 9}" width="54" height="18" rx="9" fill="#ecfeff" stroke="#a5f3fc"/>
-            <text x="${mergeX + 33}" y="${r.y + 3}" text-anchor="middle" font-size="9" font-weight="700" font-family="monospace" fill="#0891b2">PR #${t.pr_number}</text>
+            <rect x="${mergeX + 6}" y="${r.y - 9}" width="54" height="18" rx="9" fill="var(--cyan-bg)" stroke="var(--cyan-bd)"/>
+            <text x="${mergeX + 33}" y="${r.y + 3}" text-anchor="middle" font-size="9" font-weight="700" font-family="monospace" fill="var(--cyan)">PR #${t.pr_number}</text>
           ` : ''}
         </g>
       `;
@@ -5904,13 +5918,13 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       <div class="area-map-box">
         <div class="box-head">
           <span>상단 맵 · 영역 경계 및 머지 순서 (${areas.length}개 영역)</span>
-          <span class="muted" style="font:500 10.5px var(--mono)">클릭: Baalda 권한 &amp; 인스펙터 · 빨간 점선: 경계 침범 경고</span>
+          <span class="muted" style="font:500 10.5px var(--mono)">클릭: 영역 권한 &amp; 인스펙터 · 빨간 점선: 경계 침범 경고</span>
         </div>
         <div class="area-map-scroll">
           <svg width="100%" viewBox="0 0 ${mapW} ${mapH}" preserveAspectRatio="xMidYMid meet" style="display:block;width:100%;height:auto;max-width:100%">
             <defs>
-              <marker id="areaMergeArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#0891b2"/></marker>
-              <marker id="areaWarnArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/></marker>
+              <marker id="areaMergeArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--cyan)"/></marker>
+              <marker id="areaWarnArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="var(--red)"/></marker>
             </defs>
             ${mergeArrowsSvg}
             ${violationArcs.join('')}
@@ -6894,17 +6908,17 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         const cx = padL + ux * plotW;
         const cy = padT + (1 - uy) * plotH;
         const r = Math.min(32, 16 + it.areas.length * 4 + (it.severity === 'critical' ? 4 : 0));
-        const col = it.lane === 'immediate' ? '#dc2626' : it.lane === 'gate' ? '#d97706' : it.lane === 'resolved' ? '#10b981' : '#4f46e5';
+        const col = it.lane === 'immediate' ? 'var(--red)' : it.lane === 'gate' ? 'var(--amber)' : it.lane === 'resolved' ? 'var(--emerald)' : 'var(--indigo)';
         const isSel = state.selected?.id === it.refId || state.activeThreadId === it.refId;
         const lbl = (it.title || '').slice(0, 12);
         const pillW = Math.max(46, lbl.length * 8 + 14);
         return `
           <g class="quad-bubble" data-dec-uid="${esc(it.uid)}">
-            <circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="0.16" stroke="${col}" stroke-width="${isSel ? 3 : 1.8}"/>
-            <text x="${cx}" y="${cy + 3.5}" text-anchor="middle" font-size="10" font-weight="800" font-family="monospace" fill="#1c2124">${esc(it.refId)}</text>
+            <circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="0.18" stroke="${col}" stroke-width="${isSel ? 3 : 1.8}"/>
+            <text x="${cx}" y="${cy + 3.5}" text-anchor="middle" font-size="10" font-weight="800" font-family="monospace" fill="var(--text)">${esc(it.refId)}</text>
             ${lbl ? `
-              <rect x="${cx - pillW / 2}" y="${cy + r + 3}" width="${pillW}" height="15" rx="7.5" fill="#ffffff" fill-opacity="0.94" stroke="#dde5e0" stroke-width="0.8"/>
-              <text x="${cx}" y="${cy + r + 13}" text-anchor="middle" font-size="9" font-weight="600" fill="#4b555b">${esc(lbl)}</text>
+              <rect x="${cx - pillW / 2}" y="${cy + r + 3}" width="${pillW}" height="15" rx="7.5" fill="var(--surface-2)" fill-opacity="0.95" stroke="var(--border)" stroke-width="0.8"/>
+              <text x="${cx}" y="${cy + r + 13}" text-anchor="middle" font-size="9" font-weight="600" fill="var(--soft)">${esc(lbl)}</text>
             ` : ''}
           </g>
         `;
@@ -6917,19 +6931,19 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
             <span class="muted" style="font:500 10.5px var(--mono)">버블 크기: 영향 영역 수 · 클릭: 채널 회의실 열기</span>
           </div>
           <svg class="quad-svg" viewBox="0 0 ${W} ${H}">
-            <rect x="${padL}" y="${padT}" width="${plotW / 2}" height="${plotH / 2}" fill="#f5f3ff" fill-opacity="0.55"/>
-            <rect x="${midX}" y="${padT}" width="${plotW / 2}" height="${plotH / 2}" fill="#fef2f2" fill-opacity="0.65"/>
-            <rect x="${padL}" y="${midY}" width="${plotW / 2}" height="${plotH / 2}" fill="#ecfdf5" fill-opacity="0.55"/>
-            <rect x="${midX}" y="${midY}" width="${plotW / 2}" height="${plotH / 2}" fill="#fffbeb" fill-opacity="0.65"/>
-            <line x1="${midX}" y1="${padT}" x2="${midX}" y2="${padT + plotH}" stroke="#cbd6cf" stroke-dasharray="5 4" stroke-width="1.5"/>
-            <line x1="${padL}" y1="${midY}" x2="${padL + plotW}" y2="${midY}" stroke="#cbd6cf" stroke-dasharray="5 4" stroke-width="1.5"/>
-            <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="none" stroke="#dde5e0" stroke-width="1.5"/>
-            <text x="${padL + 12}" y="${padT + 20}" font-size="11" font-weight="700" fill="#7c3aed">신중 설계 · ADR</text>
-            <text x="${padL + plotW - 12}" y="${padT + 20}" text-anchor="end" font-size="11" font-weight="700" fill="#dc2626">🔴 즉시 결단</text>
-            <text x="${padL + 12}" y="${padT + plotH - 12}" font-size="11" font-weight="700" fill="#059669">모니터링 · 완료</text>
-            <text x="${padL + plotW - 12}" y="${padT + plotH - 12}" text-anchor="end" font-size="11" font-weight="700" fill="#d97706">🟡 빠른 처리 · 승인</text>
-            <text x="${padL + plotW / 2}" y="${H - 12}" text-anchor="middle" font-size="11" font-weight="700" fill="#4b555b">긴급도 (차단 · 대기시간 · 실패 심각도) →</text>
-            <text x="18" y="${padT + plotH / 2}" text-anchor="middle" font-size="11" font-weight="700" fill="#4b555b" transform="rotate(-90 18 ${padT + plotH / 2})">파급 범위 (one-way · 다중 영역) →</text>
+            <rect x="${padL}" y="${padT}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--violet-bg)" fill-opacity="0.7"/>
+            <rect x="${midX}" y="${padT}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--red-bg)" fill-opacity="0.75"/>
+            <rect x="${padL}" y="${midY}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--emerald-bg)" fill-opacity="0.7"/>
+            <rect x="${midX}" y="${midY}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--amber-bg)" fill-opacity="0.75"/>
+            <line x1="${midX}" y1="${padT}" x2="${midX}" y2="${padT + plotH}" stroke="var(--border-2)" stroke-dasharray="5 4" stroke-width="1.5"/>
+            <line x1="${padL}" y1="${midY}" x2="${padL + plotW}" y2="${midY}" stroke="var(--border-2)" stroke-dasharray="5 4" stroke-width="1.5"/>
+            <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="none" stroke="var(--border)" stroke-width="1.5"/>
+            <text x="${padL + 12}" y="${padT + 20}" font-size="11" font-weight="700" fill="var(--violet)">신중 설계 · ADR</text>
+            <text x="${padL + plotW - 12}" y="${padT + 20}" text-anchor="end" font-size="11" font-weight="700" fill="var(--red)">🔴 즉시 결단</text>
+            <text x="${padL + 12}" y="${padT + plotH - 12}" font-size="11" font-weight="700" fill="var(--emerald-dark)">모니터링 · 완료</text>
+            <text x="${padL + plotW - 12}" y="${padT + plotH - 12}" text-anchor="end" font-size="11" font-weight="700" fill="var(--amber)">🟡 빠른 처리 · 승인</text>
+            <text x="${padL + plotW / 2}" y="${H - 12}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--soft)">긴급도 (차단 · 대기시간 · 실패 심각도) →</text>
+            <text x="18" y="${padT + plotH / 2}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--soft)" transform="rotate(-90 18 ${padT + plotH / 2})">파급 범위 (one-way · 다중 영역) →</text>
             ${bubbles}
           </svg>
         </div>
@@ -7498,17 +7512,17 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
               <line class="flow-line" x1="${dx}" y1="${rowDevBottom}" x2="${mx}" y2="${memTop - 4}" stroke="${pCol.bg}" stroke-opacity="0.65" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>
               <g class="topo-node" data-topo-member="${esc(m.peer_id)}" style="cursor:pointer">
                 <title>${esc(m.peer_id)} (${esc(m.agent_id || '')} · ${esc(m.role || 'coder')})</title>
-                <rect x="${mx - memW / 2}" y="${memTop}" width="${memW}" height="${memH}" rx="10" fill="#fff" stroke="${isMemSel ? pCol.bg : '#cbd6cf'}" stroke-width="${isMemSel ? 2.4 : 1.4}"/>
+                <rect x="${mx - memW / 2}" y="${memTop}" width="${memW}" height="${memH}" rx="10" fill="var(--surface-2)" stroke="${isMemSel ? pCol.bg : 'var(--border-2)'}" stroke-width="${isMemSel ? 2.4 : 1.4}"/>
                 <rect x="${mx - memW / 2}" y="${memTop}" width="4" height="${memH}" rx="2" fill="${pCol.bg}"/>
-                <circle cx="${mx + memW / 2 - 10}" cy="${memTop + 12}" r="3.8" fill="${online ? '#10b981' : '#94a3b8'}"/>
+                <circle cx="${mx + memW / 2 - 10}" cy="${memTop + 12}" r="3.8" fill="${online ? 'var(--emerald)' : 'var(--muted)'}"/>
                 <rect x="${mx - memW / 2 + 10}" y="${memTop + 9}" width="20" height="20" rx="6" fill="${pCol.bg}"/>
                 <text x="${mx - memW / 2 + 20}" y="${memTop + 22.5}" text-anchor="middle" font-size="8" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(m.peer_id))}</text>
                 <text x="${mx - memW / 2 + 35}" y="${memTop + 22.5}" font-size="9.5" font-weight="800" fill="${pCol.bg}">${esc(peerDisp)}</text>
                 <rect x="${mx - 54}" y="${memTop + 38}" width="108" height="16" rx="7" fill="${pCol.soft}" stroke="${pCol.bd}"/>
                 <text x="${mx}" y="${memTop + 49}" text-anchor="middle" font-size="8.2" font-weight="700" font-family="monospace" fill="${pCol.bg}">${esc(roleDisp)}</text>
                 ${peerQueued > 0 ? `
-                  <rect x="${mx + memW / 2 - 26}" y="${memTop - 9}" width="28" height="16" rx="8" fill="#fffbeb" stroke="#fde68a"/>
-                  <text x="${mx + memW / 2 - 12}" y="${memTop + 2}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="monospace" fill="#d97706">Q${peerQueued}</text>
+                  <rect x="${mx + memW / 2 - 26}" y="${memTop - 9}" width="28" height="16" rx="8" fill="var(--amber-bg)" stroke="var(--amber-bd)"/>
+                  <text x="${mx + memW / 2 - 12}" y="${memTop + 2}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="monospace" fill="var(--amber)">Q${peerQueued}</text>
                 ` : ''}
               </g>
             `;
@@ -7527,33 +7541,33 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
             ${mi === 0 ? `<line class="flow-line" x1="${dx}" y1="${rowDevBottom}" x2="${mx}" y2="${memTop - 4}" stroke="${pCol.bg}" stroke-opacity="0.65" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>` : ''}
             <g class="topo-node" data-topo-member="${esc(m.peer_id)}" style="cursor:pointer">
               <title>${esc(m.peer_id)} (${esc(m.agent_id || '')} · ${esc(m.role || 'coder')})</title>
-              <rect x="${mx - memW / 2}" y="${memTop}" width="${memW}" height="${memH}" rx="9" fill="#fff" stroke="${isMemSel ? pCol.bg : '#cbd6cf'}" stroke-width="${isMemSel ? 2.4 : 1.4}"/>
+              <rect x="${mx - memW / 2}" y="${memTop}" width="${memW}" height="${memH}" rx="9" fill="var(--surface-2)" stroke="${isMemSel ? pCol.bg : 'var(--border-2)'}" stroke-width="${isMemSel ? 2.4 : 1.4}"/>
               <rect x="${mx - memW / 2}" y="${memTop}" width="4" height="${memH}" rx="2" fill="${pCol.bg}"/>
-              <circle cx="${mx + memW / 2 - 10}" cy="${memTop + 12}" r="3.4" fill="${online ? '#10b981' : '#94a3b8'}"/>
+              <circle cx="${mx + memW / 2 - 10}" cy="${memTop + 12}" r="3.4" fill="${online ? 'var(--emerald)' : 'var(--muted)'}"/>
               <rect x="${mx - memW / 2 + 10}" y="${memTop + 12}" width="18" height="18" rx="5" fill="${pCol.bg}"/>
               <text x="${mx - memW / 2 + 19}" y="${memTop + 24}" text-anchor="middle" font-size="7.5" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(m.peer_id))}</text>
               <text x="${mx - memW / 2 + 33}" y="${memTop + 19}" font-size="9.2" font-weight="800" fill="${pCol.bg}">${esc(peerDisp)}</text>
-              <text x="${mx - memW / 2 + 33}" y="${memTop + 34}" font-size="8" font-weight="700" font-family="monospace" fill="#5e6b73">${esc(roleDisp)}</text>
+              <text x="${mx - memW / 2 + 33}" y="${memTop + 34}" font-size="8" font-weight="700" font-family="monospace" fill="var(--soft)">${esc(roleDisp)}</text>
               ${peerQueued > 0 ? `
-                <rect x="${mx + memW / 2 - 26}" y="${memTop - 8}" width="26" height="15" rx="7" fill="#fffbeb" stroke="#fde68a"/>
-                <text x="${mx + memW / 2 - 13}" y="${memTop + 2.5}" text-anchor="middle" font-size="8" font-weight="800" font-family="monospace" fill="#d97706">Q${peerQueued}</text>
+                <rect x="${mx + memW / 2 - 26}" y="${memTop - 8}" width="26" height="15" rx="7" fill="var(--amber-bg)" stroke="var(--amber-bd)"/>
+                <text x="${mx + memW / 2 - 13}" y="${memTop + 2.5}" text-anchor="middle" font-size="8" font-weight="800" font-family="monospace" fill="var(--amber)">Q${peerQueued}</text>
               ` : ''}
             </g>
           `;
         }).join('');
 
         return `
-          <path class="flow-line" d="M ${hubX} ${busY} L ${dx} ${busY} L ${dx} ${rowDevTop - 4}" fill="none" stroke="#0891b2" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-cyan)"/>
+          <path class="flow-line" d="M ${hubX} ${busY} L ${dx} ${busY} L ${dx} ${rowDevTop - 4}" fill="none" stroke="var(--cyan)" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-cyan)"/>
           <g class="topo-node" data-topo-dev="${esc(d.host_id)}" style="cursor:pointer">
             <title>${esc(d.display_name || d.host_id)} (${esc(d.host_id)}${d.tailscale_ip ? ` · ${esc(d.tailscale_ip)}` : ''})</title>
-            <rect x="${dx - devW / 2}" y="${rowDevTop}" width="${devW}" height="${devH}" rx="12" fill="#fff" stroke="${isDevSel ? '#0891b2' : '#1c2124'}" stroke-width="${isDevSel ? 2.4 : 1.6}"/>
-            <rect x="${dx - 18}" y="${rowDevTop + 10}" width="36" height="22" rx="4" fill="#f8faf9" stroke="#1c2124" stroke-width="1.3"/>
-            <path d="M${dx - 8} ${rowDevTop + 36}h16M${dx} ${rowDevTop + 32}v4" stroke="#1c2124" stroke-width="1.3"/>
-            <circle cx="${dx + devW / 2 - 14}" cy="${rowDevTop + 14}" r="4.5" fill="${online ? '#10b981' : '#dc2626'}"/>
-            <text x="${dx - devW / 2 + 12}" y="${rowDevTop + 17}" font-size="9" font-family="monospace" fill="#738087">${esc(hbAge)}</text>
-            <text x="${dx}" y="${rowDevTop + 53}" text-anchor="middle" font-size="11.5" font-weight="800" fill="#1c2124">${esc(devNameDisp)}</text>
-            <text x="${dx}" y="${rowDevTop + 68}" text-anchor="middle" font-size="9.2" font-family="monospace" fill="#738087">${esc(devHostDisp)} · 슬롯 ${activeTasks}/${totalCap}</text>
-            <rect x="${dx - 64}" y="${rowDevTop + 78}" width="128" height="6" rx="3" fill="#f1f5f3"/>
+            <rect x="${dx - devW / 2}" y="${rowDevTop}" width="${devW}" height="${devH}" rx="12" fill="var(--surface-2)" stroke="${isDevSel ? 'var(--cyan)' : 'var(--border-2)'}" stroke-width="${isDevSel ? 2.4 : 1.6}"/>
+            <rect x="${dx - 18}" y="${rowDevTop + 10}" width="36" height="22" rx="4" fill="var(--surface-3)" stroke="var(--soft)" stroke-width="1.3"/>
+            <path d="M${dx - 8} ${rowDevTop + 36}h16M${dx} ${rowDevTop + 32}v4" stroke="var(--soft)" stroke-width="1.3"/>
+            <circle cx="${dx + devW / 2 - 14}" cy="${rowDevTop + 14}" r="4.5" fill="${online ? 'var(--emerald)' : 'var(--red)'}"/>
+            <text x="${dx - devW / 2 + 12}" y="${rowDevTop + 17}" font-size="9" font-family="monospace" fill="var(--muted)">${esc(hbAge)}</text>
+            <text x="${dx}" y="${rowDevTop + 53}" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">${esc(devNameDisp)}</text>
+            <text x="${dx}" y="${rowDevTop + 68}" text-anchor="middle" font-size="9.2" font-family="monospace" fill="var(--muted)">${esc(devHostDisp)} · 슬롯 ${activeTasks}/${totalCap}</text>
+            <rect x="${dx - 64}" y="${rowDevTop + 78}" width="128" height="6" rx="3" fill="var(--surface-3)"/>
             <rect x="${dx - 64}" y="${rowDevTop + 78}" width="${Math.max(6, Math.round(128 * (leasePct / 100)))}" height="6" rx="3" fill="${leaseCol}"/>
           </g>
           ${memberNodes}
@@ -7566,7 +7580,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     });
 
     const hubSpineSvg = rows.length
-      ? `<line class="flow-line" x1="${hubX}" y1="${hubBottom}" x2="${hubX}" y2="${lastBusY}" stroke="#0891b2" stroke-width="1.8" stroke-dasharray="5 4"/>`
+      ? `<line class="flow-line" x1="${hubX}" y1="${hubBottom}" x2="${hubX}" y2="${lastBusY}" stroke="var(--cyan)" stroke-width="1.8" stroke-dasharray="5 4"/>`
       : '';
     const svgNodes = hubSpineSvg + rowSvgParts.join('');
 
@@ -7612,8 +7626,8 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       return `
         <g data-topo-pair="${esc(p.from)}|${esc(p.to)}" style="cursor:pointer">
           <path d="M ${a.x} ${aY} Q ${midX} ${curveY} ${b.x} ${bY}" fill="none" stroke="url(#${gradId})" stroke-width="${w}" marker-end="url(#${arrId})"/>
-          <rect x="${midX - 34}" y="${curveY - 16}" width="68" height="17" rx="8" fill="${isWarn ? '#fffbeb' : '#ffffff'}" stroke="${isWarn ? '#fde68a' : '#cbd6cf'}"/>
-          <text x="${midX}" y="${curveY - 5}" text-anchor="middle" font-size="8.5" font-weight="700" font-family="monospace" fill="${isWarn ? '#d97706' : '#4b555b'}">${esc(badgeTxt)}</text>
+          <rect x="${midX - 34}" y="${curveY - 16}" width="68" height="17" rx="8" fill="${isWarn ? 'var(--amber-bg)' : 'var(--surface-2)'}" stroke="${isWarn ? 'var(--amber-bd)' : 'var(--border-2)'}"/>
+          <text x="${midX}" y="${curveY - 5}" text-anchor="middle" font-size="8.5" font-weight="700" font-family="monospace" fill="${isWarn ? 'var(--amber)' : 'var(--soft)'}">${esc(badgeTxt)}</text>
         </g>
       `;
     }).join('') : '';
@@ -7649,14 +7663,14 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       return `
         <g data-topo-member="${esc(anchorPid)}" style="cursor:pointer">
           <line x1="${anchorPos.x}" y1="${anchorY}" x2="${bx + bw / 2}" y2="${by}" stroke="${pCol}" stroke-opacity="0.32" stroke-dasharray="3 3" stroke-width="1.2"/>
-          <rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="10" fill="#ffffff" stroke="${pCol}" stroke-width="1.5"/>
+          <rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="10" fill="var(--surface-2)" stroke="${pCol}" stroke-width="1.5"/>
           <text x="${bx + 10}" y="${by + 15}" font-size="8.5" font-weight="800" font-family="monospace">
             <tspan fill="${pCol}">${esc(truncSvgText(latest.from_id, 13))}</tspan>
-            <tspan fill="#738087"> → </tspan>
+            <tspan fill="var(--muted)"> → </tspan>
             <tspan fill="${toCol}">${esc(truncSvgText(latest.to_id, 13))}</tspan>
           </text>
-          <text x="${bx + 10}" y="${by + 30}" font-size="9.5" fill="#1c2124">${esc(line1)}</text>
-          ${line2 ? `<text x="${bx + 10}" y="${by + 43}" font-size="9" fill="#4b555b">${esc(line2)}${rawTxt.length > 62 ? '…' : ''}</text>` : ''}
+          <text x="${bx + 10}" y="${by + 30}" font-size="9.5" fill="var(--text)">${esc(line1)}</text>
+          ${line2 ? `<text x="${bx + 10}" y="${by + 43}" font-size="9" fill="var(--soft)">${esc(line2)}${rawTxt.length > 62 ? '…' : ''}</text>` : ''}
         </g>
       `;
     }).join('') : '';
@@ -7665,7 +7679,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 
     el.innerHTML = `
       <div class="toolbar">
-        <div class="toolbar-left"><h2 class="sec-title">울돌목 모노라인 · peers-bridge 라이브 토폴로지</h2></div>
+        <div class="toolbar-left"><h2 class="sec-title">실시간 네트워크 · peers-bridge 라이브 토폴로지</h2></div>
         <div class="toolbar-right">
           <button class="btn sm primary" id="btnAddDevice">+ 새 장치 연결 (설치 파일)</button>
           <button class="btn sm" id="btnBrokerSync">브로커 동기화</button>
@@ -7701,14 +7715,14 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           <svg viewBox="0 0 960 ${svgH}" style="transform:scale(${state.topoZoom});transform-origin:center top;transition:transform .15s">
             <defs>
               <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0891b2"/>
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--cyan)"/>
               </marker>
               ${arcDefs.join('')}
             </defs>
             <g class="topo-node" id="topoHubNode" style="cursor:pointer">
-              <rect x="${hubX - hubW / 2}" y="${hubTop}" width="${hubW}" height="${hubH}" rx="12" fill="#fff" stroke="#1c2124" stroke-width="2"/>
-              <text x="${hubX}" y="${hubTop + 23}" text-anchor="middle" font-size="12.5" font-weight="800" fill="#1c2124">teamd 중앙 허브</text>
-              <text x="${hubX}" y="${hubTop + 40}" text-anchor="middle" font-size="10" font-family="monospace" fill="#0891b2">:8787 · ${state.sseConnected ? 'SSE LIVE' : 'HTTP'}</text>
+              <rect x="${hubX - hubW / 2}" y="${hubTop}" width="${hubW}" height="${hubH}" rx="12" fill="var(--surface-2)" stroke="var(--cyan)" stroke-width="2"/>
+              <text x="${hubX}" y="${hubTop + 23}" text-anchor="middle" font-size="12.5" font-weight="800" fill="var(--text)">teamd 중앙 허브</text>
+              <text x="${hubX}" y="${hubTop + 40}" text-anchor="middle" font-size="10" font-family="monospace" fill="var(--cyan)">:8787 · ${state.sseConnected ? 'SSE LIVE' : 'HTTP'}</text>
             </g>
             ${svgNodes}
             ${pairArcsSvg}
@@ -9966,6 +9980,9 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         btn.setAttribute('aria-pressed', t === 'dark' ? 'true' : 'false');
       }
       try { localStorage.setItem('pt.theme', t); } catch {}
+      if (state.overview || (state.projects && state.projects.length) || (state.devices && state.devices.length)) {
+        renderMainView();
+      }
     }
     function applyDensity(density) {
       const d = density === 'compact' ? 'compact' : 'comfort';
