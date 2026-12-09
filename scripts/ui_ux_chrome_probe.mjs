@@ -4,9 +4,9 @@
 // and interactive tab/modal survival across desktop (1440x900) and laptop (1280x800) viewports.
 
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const targetUrl = process.argv[2];
 if (!targetUrl) {
@@ -19,6 +19,10 @@ const chromeBin =
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const debugPort = 19222 + Math.floor(Math.random() * 10000);
 const userDataDir = mkdtempSync(join(tmpdir(), 'peers-ui-gate-chrome-'));
+const cloneDir = join(dirname(tmpdir().replace(/\/+$/, '')), 'X', 'com.google.Chrome.code_sign_clone');
+const preExistingClones = new Set(
+  existsSync(cloneDir) ? readdirSync(cloneDir).filter((n) => n.startsWith('code_sign_clone.')) : []
+);
 
 const chrome = spawn(
   chromeBin,
@@ -39,13 +43,57 @@ chrome.stderr.on('data', (d) => {
   chromeStderr += d.toString();
 });
 
-function cleanup() {
+let cleaned = false;
+
+function pruneCreatedClones() {
+  if (!existsSync(cloneDir)) return;
   try {
-    chrome.kill('SIGTERM');
+    for (const name of readdirSync(cloneDir)) {
+      if (!name.startsWith('code_sign_clone.')) continue;
+      if (preExistingClones.has(name)) continue;
+      const full = join(cloneDir, name);
+      try {
+        rmSync(full, { recursive: true, force: true });
+      } catch {}
+    }
+  } catch {}
+}
+
+function cleanup() {
+  if (cleaned) return;
+  cleaned = true;
+  try {
+    if (chrome.exitCode === null) chrome.kill('SIGTERM');
   } catch {}
   try {
     rmSync(userDataDir, { recursive: true, force: true });
   } catch {}
+  pruneCreatedClones();
+}
+
+async function shutdownGracefully(ws, send) {
+  try {
+    if (send) await Promise.race([send('Browser.close').catch(() => {}), sleep(800)]);
+  } catch {}
+  try {
+    if (ws) ws.close();
+  } catch {}
+  if (chrome.exitCode === null) {
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        try { chrome.kill('SIGTERM'); } catch {}
+        setTimeout(() => {
+          try { if (chrome.exitCode === null) chrome.kill('SIGKILL'); } catch {}
+          resolve();
+        }, 600);
+      }, 1500);
+      chrome.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+  cleanup();
 }
 process.on('exit', cleanup);
 process.on('SIGINT', () => {
@@ -252,7 +300,7 @@ async function runProbe() {
     }
   }
 
-  ws.close();
+  await shutdownGracefully(ws, send);
 
   const report = {
     ok:
@@ -271,12 +319,12 @@ async function runProbe() {
 }
 
 runProbe()
-  .then(() => {
-    cleanup();
+  .then(async () => {
+    await shutdownGracefully();
     process.exit(0);
   })
-  .catch((err) => {
+  .catch(async (err) => {
     console.error(`CHROME_PROBE_ERROR: ${err.message}`);
-    cleanup();
+    await shutdownGracefully();
     process.exit(14);
   });
