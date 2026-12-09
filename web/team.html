@@ -548,18 +548,22 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 }
 .kanban-cols{display:grid;grid-template-columns:repeat(4,minmax(220px,1fr));gap:10px;align-items:start}
 .kanban-col{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-card);padding:9px;display:flex;flex-direction:column;gap:8px}
-.kanban-col-head{display:flex;align-items:center;justify-content:space-between;font-weight:700;font-size:12px;padding:2px 4px}
+.kanban-col-head{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;font-weight:700;font-size:12px;padding:2px 4px}
+.kanban-col-head > span:first-child{min-width:0;flex:1;overflow:hidden}
+.kanban-col-head > span:first-child > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .task-card{
   background:var(--surface);border:1px solid var(--border);border-radius:10px;
   padding:9px 10px;display:flex;flex-direction:column;gap:6px;cursor:pointer;
+  overflow:hidden;min-width:0;
   transition:border-color .12s,transform .1s;box-shadow:var(--shadow-sm);
 }
 .task-card:hover{border-color:var(--border-2);transform:translateY(-1px)}
 .task-card.selected{border-color:var(--cyan);background:var(--cyan-bg)}
-.task-card .tc-top{display:flex;align-items:center;justify-content:space-between;gap:5px;font:600 10.5px var(--mono);color:var(--soft)}
+.task-card .tc-top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;font:600 10.5px var(--mono);color:var(--soft);min-width:0}
 .task-card .tc-area{font:600 10.5px var(--mono);color:var(--cyan)}
-.task-card .tc-title{font-weight:700;font-size:12px;line-height:1.35}
-.task-card .tc-foot{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap}
+.task-card .tc-title{font-weight:700;font-size:12px;line-height:1.35;overflow-wrap:anywhere}
+.task-card .tc-foot{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap;min-width:0}
+.task-card .tc-foot > *{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* =========================================================
    뷰 ③ 영역·브랜치 트리
@@ -1348,6 +1352,10 @@ tr:hover td{background:var(--surface-2)}
   background:var(--surface);color:var(--text);border-color:var(--border-2);
 }
 :root[data-theme="dark"] .baalda-col.deny.has-viol{background:var(--red-bg);border-color:var(--red-bd)}
+:root[data-theme="dark"] .wbs-row.ms-row{background:var(--surface-2)}
+:root[data-theme="dark"] .cal-cell.other-month{background:var(--surface-2)}
+:root[data-theme="dark"] .inf-rail-sec-spacer{background:rgba(255,255,255,.04)}
+:root[data-theme="dark"] .pb-msg-item.queued{background:var(--amber-bg)}
 :root[data-theme="dark"] .area-map-scroll,:root[data-theme="dark"] .git-graph-scroll,
 :root[data-theme="dark"] .topo-canvas,:root[data-theme="dark"] .quad-svg{
   background:#f4f7f5;border-color:var(--border-2);
@@ -1580,7 +1588,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   flex-direction:column;gap:8px;writing-mode:vertical-rl;text-orientation:mixed;padding:4px 0;
 }
 .kanban-wip-pill{
-  border:1px solid var(--border-2);background:var(--surface);color:var(--soft);
+  border:1px solid var(--border-2);background:var(--surface);color:var(--soft);flex-shrink:0;
   border-radius:999px;padding:1px 6px;font:700 9.5px var(--mono);font-variant-numeric:tabular-nums;cursor:pointer;
 }
 .kanban-wip-pill.over{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber)}
@@ -1816,7 +1824,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         <span class="search-ico" aria-hidden="true">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
         </span>
-        <input id="globalSearchInput" type="text" placeholder="과제·PR·영역·논의 검색 (/ 필터)..." autocomplete="off">
+        <input id="globalSearchInput" type="text" placeholder="과제·PR 검색..." autocomplete="off">
         <button type="button" class="search-kbd" id="searchKbdHint" title="글로벌 커맨드 팔레트 열기" aria-label="커맨드 팔레트 열기">Ctrl+K</button>
         <button class="search-clr" id="btnClearSearch" hidden title="검색 초기화" aria-label="검색 초기화">×</button>
       </div>
