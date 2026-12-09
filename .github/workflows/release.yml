@@ -1,0 +1,176 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional version label for manual build artifacts (e.g. v0.2.0-rc1)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            os: ubuntu-latest
+            archive_ext: tar.gz
+            exe_ext: ""
+            is_linux: true
+          - target: linux-aarch64
+            os: ubuntu-24.04-arm
+            archive_ext: tar.gz
+            exe_ext: ""
+            is_linux: true
+          - target: macos-aarch64
+            os: macos-latest
+            archive_ext: tar.gz
+            exe_ext: ""
+            is_linux: false
+          - target: windows-x86_64
+            os: windows-latest
+            archive_ext: zip
+            exe_ext: ".exe"
+            is_linux: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            tag="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            tag="${INPUT_TAG}"
+          else
+            tag="dev-${GITHUB_SHA:0:7}"
+          fi
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+
+      - name: Build release binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p teamd -p peers-relay -p peers-reporter
+
+      - name: Smoke-check built binaries
+        shell: bash
+        env:
+          EXE_EXT: ${{ matrix.exe_ext }}
+        run: |
+          set -euo pipefail
+          "./target/release/peers-relay${EXE_EXT}" --version
+          "./target/release/teamd${EXE_EXT}" --help >/dev/null
+          "./target/release/peers-reporter${EXE_EXT}" --help >/dev/null
+
+      - name: Stage release archive (Unix)
+        if: matrix.archive_ext == 'tar.gz'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+          IS_LINUX: ${{ matrix.is_linux }}
+        run: |
+          set -euo pipefail
+          pkg_name="peers-team-${RELEASE_TAG}-${TARGET}"
+          stage_dir="dist/${pkg_name}"
+          mkdir -p "${stage_dir}" artifacts
+
+          cp target/release/teamd target/release/peers-relay target/release/peers-reporter "${stage_dir}/"
+          chmod 0755 "${stage_dir}/teamd" "${stage_dir}/peers-relay" "${stage_dir}/peers-reporter"
+          cp LICENSE README.md "${stage_dir}/"
+
+          if [[ "${IS_LINUX}" == "true" ]]; then
+            mkdir -p "${stage_dir}/deploy"
+            cp deploy/install-relay-linux.sh "${stage_dir}/deploy/install-relay-linux.sh"
+            chmod 0755 "${stage_dir}/deploy/install-relay-linux.sh"
+          fi
+
+          tar -C dist -czf "artifacts/${pkg_name}.tar.gz" "${pkg_name}"
+
+      - name: Stage release archive (Windows)
+        if: matrix.archive_ext == 'zip'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkgName = "peers-team-$env:RELEASE_TAG-$env:TARGET"
+          $stageDir = Join-Path "dist" $pkgName
+          New-Item -ItemType Directory -Force -Path $stageDir, "artifacts" | Out-Null
+
+          Copy-Item "target/release/teamd.exe", "target/release/peers-relay.exe", "target/release/peers-reporter.exe" $stageDir
+          Copy-Item "LICENSE", "README.md" $stageDir
+
+          Compress-Archive -Path $stageDir -DestinationPath "artifacts/$pkgName.zip" -Force
+
+      - name: Upload target artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: peers-team-${{ matrix.target }}
+          path: artifacts/peers-team-*
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Package Checksums & Publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download built archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: peers-team-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum peers-team-* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined bundle (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: peers-team-release-bundle
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

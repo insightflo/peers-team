@@ -1,0 +1,17 @@
+# /etc/peers-team/cloudflared-relay.yml
+# Locally-managed Cloudflare Tunnel config dedicated exclusively to peers-relay.
+# Permissions:
+#   chown root:peers-relay /etc/peers-team/cloudflared-relay.yml /etc/peers-team/<TUNNEL_ID>.json
+#   chmod 0640 /etc/peers-team/cloudflared-relay.yml /etc/peers-team/<TUNNEL_ID>.json
+
+tunnel: <TUNNEL_ID>
+credentials-file: /etc/peers-team/<TUNNEL_ID>.json
+
+ingress:
+  - hostname: relay.example.com
+    service: http://127.0.0.1:7788
+    originRequest:
+      httpHostHeader: relay.example.com
+      connectTimeout: 10s
+      keepAliveTimeout: 90s
+  - service: http_status:404

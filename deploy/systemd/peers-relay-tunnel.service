@@ -1,0 +1,54 @@
+[Unit]
+Description=Cloudflare Tunnel (Dedicated & Isolated for peers-relay)
+Documentation=https://github.com/insightflo/peers-team/blob/main/docs/deploy.md
+After=network-online.target peers-relay.service
+# Use Wants= (NEVER Requires=) so restarting peers-relay does not tear down the tunnel
+# and tunnel reconnects never stop peers-relay.
+Wants=network-online.target peers-relay.service
+
+[Service]
+Type=simple
+User=peers-relay
+Group=peers-relay
+
+# Mode 1 (Recommended — Dashboard-managed token):
+#   Create /etc/peers-team/tunnel.env (chown root:peers-relay, chmod 0640):
+#     TUNNEL_TOKEN=<CF_TUNNEL_TOKEN>
+#   cloudflared reads TUNNEL_TOKEN from the environment (keeps token out of `ps` output).
+EnvironmentFile=-/etc/peers-team/tunnel.env
+ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel run
+
+# Mode 2 (Locally-managed YAML config — alternative to Mode 1):
+#   Copy cloudflared-relay.yml.example -> /etc/peers-team/cloudflared-relay.yml
+#   and place /etc/peers-team/<TUNNEL_ID>.json (chown root:peers-relay, chmod 0640),
+#   then switch ExecStart (or override via `systemctl edit peers-relay-tunnel.service`):
+# ExecStart=/usr/bin/cloudflared --no-autoupdate --config /etc/peers-team/cloudflared-relay.yml tunnel run
+
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+
+# Security hardening (completely isolated from any other host service or tunnel)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=256M
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=peers-relay-tunnel
+
+[Install]
+WantedBy=multi-user.target

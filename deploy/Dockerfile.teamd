@@ -1,0 +1,42 @@
+# syntax=docker/dockerfile:1.7
+# Multi-stage build for teamd (peers-team control plane daemon + embedded web console).
+# Build from repository root:
+#   docker build -f deploy/Dockerfile.teamd -t peers-teamd:latest .
+
+FROM rust:1-bookworm AS builder
+WORKDIR /src
+
+# Copy workspace manifests, crate sources, and web/team.html (embedded via include_str!).
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY web/team.html ./web/team.html
+
+RUN cargo build --release --locked -p teamd \
+    && strip /src/target/release/teamd
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 --system peers \
+    && useradd --uid 10001 --gid 10001 --system --no-create-home --shell /usr/sbin/nologin peers \
+    && install -d -o 10001 -g 10001 -m 0750 /data /data/evidence
+
+COPY --from=builder /src/target/release/teamd /usr/local/bin/teamd
+RUN chmod 0755 /usr/local/bin/teamd
+
+USER 10001:10001
+WORKDIR /data
+
+ENV TEAMD_PORT=8787 \
+    TEAMD_RELAY_KEY_FILE=/data/relay-host-key.json
+
+VOLUME ["/data"]
+EXPOSE 8787
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${TEAMD_PORT:-8787}/health" | grep -q '"ok":true' || exit 1
+
+ENTRYPOINT ["/usr/local/bin/teamd"]
+CMD ["--host", "0.0.0.0", "--port", "8787", "--db", "/data/teamd.db", "--evidence-dir", "/data/evidence", "--relay-key-file", "/data/relay-host-key.json"]

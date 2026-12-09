@@ -1,0 +1,42 @@
+[Unit]
+Description=peers-relay — Stateless Blind E2EE WebSocket Relay
+Documentation=https://github.com/insightflo/peers-team/blob/main/docs/deploy.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=peers-relay
+Group=peers-relay
+EnvironmentFile=/etc/peers-team/relay.env
+ExecStart=/opt/peers-team/current/peers-relay
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+LimitNOFILE=65536
+
+# Security hardening (stateless network daemon; zero filesystem write access needed)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=256M
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=peers-relay
+
+[Install]
+WantedBy=multi-user.target

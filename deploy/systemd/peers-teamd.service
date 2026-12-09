@@ -1,0 +1,56 @@
+[Unit]
+Description=teamd — peers-team Control Plane Daemon
+Documentation=https://github.com/insightflo/peers-team/blob/main/docs/deploy.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=peers-teamd
+Group=peers-teamd
+
+# Creates and owns /var/lib/peers-team automatically for SQLite DB, evidence, and relay host key.
+StateDirectory=peers-team
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/peers-team
+
+# Defaults for CLI flags; override in /etc/peers-team/teamd.env as needed.
+Environment=TEAMD_HOST=127.0.0.1
+Environment=TEAMD_PORT=8787
+Environment=TEAMD_DB=/var/lib/peers-team/teamd.db
+Environment=TEAMD_EVIDENCE_DIR=/var/lib/peers-team/evidence
+Environment=TEAMD_RELAY_KEY_FILE=/var/lib/peers-team/relay-host-key.json
+EnvironmentFile=-/etc/peers-team/teamd.env
+
+ExecStart=/opt/peers-team/current/teamd --host ${TEAMD_HOST} --port ${TEAMD_PORT} --db ${TEAMD_DB} --evidence-dir ${TEAMD_EVIDENCE_DIR}
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+LimitNOFILE=16384
+
+# Security hardening (only /var/lib/peers-team is writable)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/peers-team
+ProtectHome=true
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+UMask=0027
+MemoryMax=512M
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=peers-teamd
+
+[Install]
+WantedBy=multi-user.target

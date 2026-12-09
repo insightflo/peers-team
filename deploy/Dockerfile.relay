@@ -1,0 +1,39 @@
+# syntax=docker/dockerfile:1.7
+# Multi-stage build for peers-relay (stateless blind E2EE WebSocket relay).
+# Build from repository root:
+#   docker build -f deploy/Dockerfile.relay -t peers-relay:latest .
+
+FROM rust:1-bookworm AS builder
+WORKDIR /src
+
+# Copy workspace manifests and crate sources matching Cargo.toml workspace layout.
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+
+RUN cargo build --release --locked -p peers-relay \
+    && strip /src/target/release/peers-relay
+
+FROM debian:bookworm-slim AS runtime
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 --system peers \
+    && useradd --uid 10001 --gid 10001 --system --no-create-home --shell /usr/sbin/nologin peers
+
+COPY --from=builder /src/target/release/peers-relay /usr/local/bin/peers-relay
+RUN chmod 0755 /usr/local/bin/peers-relay
+
+USER 10001:10001
+
+# Note: binding non-loopback (0.0.0.0) requires PEERS_RELAY_PUBLIC_ORIGIN
+# (e.g. wss://relay.example.com) and/or PEERS_RELAY_TRUST_PROXY_HEADERS=1.
+ENV PEERS_RELAY_HOST=0.0.0.0 \
+    PEERS_RELAY_PORT=7788
+
+EXPOSE 7788
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+    CMD curl -fsS "http://127.0.0.1:${PEERS_RELAY_PORT:-7788}/healthz" | grep -q '"peers-relay"' || exit 1
+
+ENTRYPOINT ["/usr/local/bin/peers-relay"]
