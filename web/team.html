@@ -1669,6 +1669,57 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   border-radius:5px;padding:1px 5px;font:600 9.5px var(--mono);cursor:pointer;
 }
 .inf-copy-btn:hover{border-color:var(--cyan);color:var(--text)}
+
+/* =========================================================
+   UIX-R08: 결정 대기함·회의실·스레드 트리아지 UX 10종
+   ========================================================= */
+.room-sub-row{position:relative;display:flex;align-items:center;gap:2px}
+.room-sub-row .ch-btn{flex:1;min-width:0}
+.room-quick-tri{
+  display:flex;align-items:center;gap:2px;flex-shrink:0;opacity:0;transition:opacity .12s;
+}
+.room-sub-row:hover .room-quick-tri,.room-sub-row:focus-within .room-quick-tri{opacity:1}
+.tri-mini-btn{
+  border:0;background:var(--surface-2);color:var(--soft);width:20px;height:20px;
+  border-radius:5px;display:grid;place-items:center;font-size:10.5px;cursor:pointer;
+}
+.tri-mini-btn:hover{background:var(--charcoal);color:var(--charcoal-text)}
+.tri-mini-btn.on{color:var(--amber)}
+.unread-dot{
+  width:6px;height:6px;border-radius:50%;background:var(--cyan);flex-shrink:0;
+}
+.room-kind-strip{display:flex;gap:3px;flex-wrap:wrap;padding:0 2px 6px}
+.room-kind-pill{
+  border:1px solid var(--border);background:var(--surface);color:var(--soft);
+  border-radius:999px;padding:1px 7px;font:600 9.5px var(--mono);cursor:pointer;
+}
+.room-kind-pill.active{background:var(--charcoal);color:var(--charcoal-text);border-color:var(--charcoal)}
+.room-head{position:sticky;top:0;z-index:8;background:var(--surface)}
+.md-code{
+  font:600 11px var(--mono);padding:1px 5px;border-radius:4px;
+  background:var(--surface-3);border:1px solid var(--border);color:var(--cyan);
+}
+.md-ref-chip{
+  display:inline-flex;align-items:center;padding:0 5px;border-radius:4px;
+  background:var(--indigo-bg);border:1px solid var(--indigo-bd);color:var(--indigo);
+  font:700 10.5px var(--mono);cursor:pointer;
+}
+.mention-pop{
+  position:absolute;left:12px;bottom:calc(100% + 4px);z-index:30;min-width:190px;max-height:170px;
+  overflow-y:auto;background:var(--surface);border:1px solid var(--border-2);border-radius:9px;
+  box-shadow:var(--shadow-md);padding:4px;display:flex;flex-direction:column;gap:2px;
+}
+.mention-pop button{
+  border:0;background:transparent;color:var(--text);text-align:left;padding:5px 8px;
+  border-radius:6px;font:600 11px var(--mono);cursor:pointer;
+}
+.mention-pop button:hover,.mention-pop button.active{background:var(--cyan-bg);color:var(--cyan)}
+.room-composer{position:relative}
+.adr-confirmed-card{
+  margin-top:6px;padding:8px 10px;border-radius:9px;background:var(--emerald-bg);
+  border:1px solid var(--emerald-bd);color:var(--text);font-size:11.5px;
+  display:flex;flex-direction:column;gap:3px;
+}
 </style>
 </head>
 <body>
@@ -5583,13 +5634,55 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     return null;
   }
 
+  function loadThreadTriagePrefs() {
+    let pinned = [], snoozed = {}, read = {};
+    try { pinned = JSON.parse(localStorage.getItem('pt.threads.pinned') || '[]'); } catch {}
+    try { snoozed = JSON.parse(localStorage.getItem('pt.threads.snoozed') || '{}'); } catch {}
+    try { read = JSON.parse(localStorage.getItem('pt.threads.read') || '{}'); } catch {}
+    const now = Date.now();
+    Object.keys(snoozed).forEach(k => { if (Number(snoozed[k]) <= now) delete snoozed[k]; });
+    return { pinned: new Set(Array.isArray(pinned) ? pinned : []), snoozed, read };
+  }
+  function saveThreadPin(threadId) {
+    const p = loadThreadTriagePrefs();
+    if (p.pinned.has(threadId)) p.pinned.delete(threadId); else p.pinned.add(threadId);
+    try { localStorage.setItem('pt.threads.pinned', JSON.stringify(Array.from(p.pinned))); } catch {}
+    return p.pinned.has(threadId);
+  }
+  function saveThreadSnooze(threadId, hours = 1) {
+    const p = loadThreadTriagePrefs();
+    if (p.snoozed[threadId] && hours === 0) delete p.snoozed[threadId];
+    else p.snoozed[threadId] = Date.now() + hours * 3600000;
+    try { localStorage.setItem('pt.threads.snoozed', JSON.stringify(p.snoozed)); } catch {}
+  }
+  function markThreadRead(threadId) {
+    if (!threadId) return;
+    const p = loadThreadTriagePrefs();
+    p.read[threadId] = Date.now();
+    try { localStorage.setItem('pt.threads.read', JSON.stringify(p.read)); } catch {}
+  }
+  function renderMarkdownLite(rawText) {
+    const safe = esc(rawText || '');
+    return safe
+      .replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>')
+      .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+      .replace(/(^|\n)- ([^\n]+)/g, '$1• $2')
+      .replace(/\b(T-[A-Z0-9]{6,})\b/g, '<button type="button" class="md-ref-chip" data-md-task="$1">$1</button>')
+      .replace(/(@[a-zA-Z0-9_가-힣.-]+)/g, '<span class="mention-tok">$1</span>')
+      .replace(/\n/g, '<br>');
+  }
+
   function renderThreadsRoomHtml(items) {
+    const triage = loadThreadTriagePrefs();
+    state.roomKindFilter = state.roomKindFilter || 'all';
     const threads = state.threads.filter(t => matchSearch(t.thread_id, t.title, t.area_name, t.task_id));
     const catCounts = {
       immediate: items.filter(i => i.lane === 'immediate').length,
       gate: items.filter(i => i.lane === 'gate').length,
       cross: items.filter(i => i.lane === 'cross').length,
-      resolved: items.filter(i => i.lane === 'resolved').length
+      resolved: items.filter(i => i.lane === 'resolved').length,
+      pinned: threads.filter(t => triage.pinned.has(t.thread_id)).length,
+      snoozed: threads.filter(t => Boolean(triage.snoozed[t.thread_id])).length,
     };
 
     const laneOfThread = t => {
@@ -5598,16 +5691,25 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       return 'cross';
     };
 
-    const filteredThreads = state.roomCategory === 'all'
-      ? threads
-      : state.roomCategory === 'gate'
-        ? threads.filter(t => (state.inbox || []).some(ib => ib.ref_id === t.thread_id || (t.task_id && ib.ref_id === t.task_id) || (t.area_id && ib.area_id === t.area_id)))
-        : threads.filter(t => laneOfThread(t) === state.roomCategory);
+    let filteredThreads = state.roomCategory === 'all'
+      ? threads.filter(t => !triage.snoozed[t.thread_id])
+      : state.roomCategory === 'pinned'
+        ? threads.filter(t => triage.pinned.has(t.thread_id))
+        : state.roomCategory === 'snoozed'
+          ? threads.filter(t => Boolean(triage.snoozed[t.thread_id]))
+          : state.roomCategory === 'gate'
+            ? threads.filter(t => (state.inbox || []).some(ib => ib.ref_id === t.thread_id || (t.task_id && ib.ref_id === t.task_id) || (t.area_id && ib.area_id === t.area_id)))
+            : threads.filter(t => laneOfThread(t) === state.roomCategory);
+    if (state.roomKindFilter !== 'all') {
+      filteredThreads = filteredThreads.filter(t => String(t.kind || 'discussion') === state.roomKindFilter);
+    }
+    filteredThreads = [...filteredThreads].sort((a, b) => Number(triage.pinned.has(b.thread_id)) - Number(triage.pinned.has(a.thread_id)));
 
     let activeThr = threads.find(t => t.thread_id === state.activeThreadId) || filteredThreads[0] || threads[0] || null;
     if (activeThr && state.activeThreadId !== activeThr.thread_id) {
       state.activeThreadId = activeThr.thread_id;
     }
+    if (activeThr) markThreadRead(activeThr.thread_id);
 
     const detail = activeThr ? state.threadDetails[activeThr.thread_id] : null;
     const thrObj = detail?.thread || activeThr;
@@ -5691,22 +5793,42 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
                 <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">확정-ADR</span></span>
                 <span class="ch-cnt ${catCounts.resolved ? 'ok' : ''}">${catCounts.resolved}</span>
               </button>
+              <button type="button" class="ch-btn ${state.roomCategory === 'pinned' ? 'active' : ''}" data-room-cat="pinned">
+                <span class="ch-left"><span class="ch-hash">★</span><span class="ch-title">저장됨(핀)</span></span>
+                <span class="ch-cnt">${catCounts.pinned}</span>
+              </button>
+              <button type="button" class="ch-btn ${state.roomCategory === 'snoozed' ? 'active' : ''}" data-room-cat="snoozed">
+                <span class="ch-left"><span class="ch-hash">⏰</span><span class="ch-title">스누즈 보류</span></span>
+                <span class="ch-cnt">${catCounts.snoozed}</span>
+              </button>
             </div>
 
             <div class="room-rail-sec">
               <div class="room-rail-hdr"><span>안건 서브룸 (${filteredThreads.length})</span></div>
+              <div class="room-kind-strip" role="group" aria-label="스레드 유형 필터">
+                ${['all', 'blocker', 'risk', 'decision', 'discussion'].map(k => `<button type="button" class="room-kind-pill ${state.roomKindFilter === k ? 'active' : ''}" data-room-kind="${k}">${k === 'all' ? '전체' : k}</button>`).join('')}
+              </div>
               ${filteredThreads.map(t => {
                 const isAct = activeThr && activeThr.thread_id === t.thread_id;
                 const isCrit = t.severity === 'critical' || t.status === 'needs_human';
                 const isRes = t.status === 'resolved' || t.status === 'deferred';
+                const isPin = triage.pinned.has(t.thread_id);
+                const isSnoozed = Boolean(triage.snoozed[t.thread_id]);
+                const isUnread = !isAct && Number(t.updated_at || t.created_at || 0) > Number(triage.read[t.thread_id] || 0);
                 return `
-                  <button type="button" class="ch-btn ${isAct ? 'active' : ''}" data-room-thread="${esc(t.thread_id)}">
-                    <span class="ch-left">
-                      <span class="dot ${isRes ? 'ok' : isCrit ? 'danger' : 'warn'}" style="width:6px;height:6px"></span>
-                      <span class="ch-title">${esc(t.area_name || t.area_id || 'core')} · ${esc(t.title)}</span>
-                    </span>
-                    <span class="ch-cnt">${t.comment_count || 0}</span>
-                  </button>
+                  <div class="room-sub-row">
+                    <div class="room-quick-tri">
+                      <button type="button" class="tri-mini-btn ${isPin ? 'on' : ''}" data-tri-pin="${esc(t.thread_id)}" title="${isPin ? '핀 해제 (P)' : '핀 고정 (P)'}" aria-label="스레드 핀 토글">${isPin ? '★' : '☆'}</button>
+                      <button type="button" class="tri-mini-btn ${isSnoozed ? 'on' : ''}" data-tri-snooze="${esc(t.thread_id)}" title="${isSnoozed ? '스누즈 해제' : '1시간 스누즈'}" aria-label="스레드 스누즈">⏰</button>
+                    </div>
+                    <button type="button" class="ch-btn ${isAct ? 'active' : ''}" data-room-thread="${esc(t.thread_id)}">
+                      <span class="ch-left">
+                        ${isUnread ? '<span class="unread-dot" title="미확인 업데이트"></span>' : `<span class="dot ${isRes ? 'ok' : isCrit ? 'danger' : 'warn'}" style="width:6px;height:6px"></span>`}
+                        <span class="ch-title">${isPin ? '★ ' : ''}${esc(t.area_name || t.area_id || 'core')} · ${esc(t.title)}</span>
+                      </span>
+                      <span class="ch-cnt">${t.comment_count || 0}</span>
+                    </button>
+                  </div>
                 `;
               }).join('') || '<div class="muted" style="font-size:11px;padding:4px 8px">표시할 채널 없음</div>'}
               <button type="button" class="btn xs primary" id="btnRailNewChannel" style="margin-top:4px;width:100%">+ 새 안건 채널</button>
@@ -5746,6 +5868,8 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
               <div class="room-head-sub">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
                   ${impactAreas.length ? `<span class="badge cyan">${esc(impactAreas.join(' ↔ '))}</span>` : ''}
+                  ${linkedTask ? `<button type="button" class="md-ref-chip" data-md-task="${esc(linkedTask.task_id)}" title="연결된 과제 인스펙터 열기">과제 ${esc(linkedTask.task_id)} ↗</button>` : ''}
+                  ${linkedArea ? `<button type="button" class="md-ref-chip" data-md-area="${esc(linkedArea.area_id)}" title="연결된 영역 인스펙터 열기">영역 ${esc(linkedArea.name)} ↗</button>` : ''}
                   ${state.roomPeerFilter ? `<button type="button" class="badge warn" id="btnClearPeerFilter" style="cursor:pointer">필터: ${esc(state.roomPeerFilter)} ✕</button>` : ''}
                 </div>
                 <div class="av-stack" title="참여 에이전트">
@@ -5753,15 +5877,23 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
                   <span class="av-stack-cnt">${displayPeers.length} agents +</span>
                 </div>
               </div>
-              <div class="adr-banner ${thrObj.resolution ? '' : 'draft'}">
-                <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">
-                  <span class="adr-pill">대표(PM) + AI 에이전트 공동 합의 문서</span>
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-                    ${thrObj.resolution ? `<b>확정 ADR:</b> ${esc(thrObj.resolution)}` : `초안 논의 중 · 합의 완료 시 [ADR 요약 · 확정]으로 전 영역에 전파됩니다.`}
-                  </span>
+              ${thrObj.resolution ? `
+                <div class="adr-confirmed-card">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                    <span class="badge ok">✓ 확정 ADR</span>
+                    <span class="mono muted" style="font-size:10px">${esc(thrObj.decided_by || 'human')} · ${esc(fmtTimeAgo(thrObj.resolved_at || thrObj.updated_at))} · ${esc(thrObj.thread_id)}</span>
+                  </div>
+                  <div style="font-weight:600;line-height:1.4">${esc(thrObj.resolution)}</div>
                 </div>
-                <span class="mono muted" style="font-size:10px;flex-shrink:0">${esc(thrObj.thread_id)}</span>
-              </div>
+              ` : `
+                <div class="adr-banner draft">
+                  <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">
+                    <span class="adr-pill">대표(PM) + AI 에이전트 공동 합의 문서</span>
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">초안 논의 중 · 합의 완료 시 [ADR 요약 · 확정]으로 전 영역에 전파됩니다.</span>
+                  </div>
+                  <span class="mono muted" style="font-size:10px;flex-shrink:0">${esc(thrObj.thread_id)}</span>
+                </div>
+              `}
             </header>
 
             <div class="room-stream" id="roomStream">
@@ -5785,7 +5917,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
                           </div>
                         </details>
                       ` : ''}
-                      <div class="msg-bubble">${highlightMentions(m.body)}</div>
+                      <div class="msg-bubble">${renderMarkdownLite(m.body)}</div>
                       <div class="msg-reacts">
                         <button type="button" class="react-chip ${rx.mine.has('agree') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="agree">👍 동의 ${rx.agree}</button>
                         <button type="button" class="react-chip ${rx.mine.has('review') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="review">👀 검토중 ${rx.review}</button>
@@ -5821,15 +5953,16 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 
             <div class="room-composer-wrap">
               <div class="room-composer">
+                <div class="mention-pop" id="mentionAutoPop" hidden role="listbox" aria-label="멘션 자동완성"></div>
                 <div class="composer-mentions">
                   ${mentionAreas.map(a => `<button type="button" class="mention-chip-btn" data-insert-mention="@${esc(a)}">@${esc(a)}</button>`).join('')}
                 </div>
                 <div class="composer-row">
-                  <textarea id="roomMsgInput" rows="1" placeholder="Message #${esc(thrObj.area_name || thrObj.area_id || 'channel')}..."></textarea>
+                  <textarea id="roomMsgInput" rows="1" placeholder="Message #${esc(thrObj.area_name || thrObj.area_id || 'channel')}... (R 포커스 · @ 자동완성 · ⌘/Ctrl+Enter 전송)"></textarea>
                   <button type="button" class="btn sm primary" id="btnRoomSend">전송</button>
                 </div>
                 <div class="composer-foot">
-                  <span class="composer-hint">@ 멘션으로 에이전트·영역 호출 · Enter 전송</span>
+                  <span class="composer-hint">@ 멘션 자동완성 · Enter / ⌘+Enter 전송 · P 핀</span>
                   <button type="button" class="btn xs emerald" id="btnRoomAdrQuick">ADR 확정</button>
                 </div>
                 ${state.adrDrawerOpen ? `
@@ -6042,6 +6175,35 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         state.roomCategory = b.dataset.roomCat;
         renderThreadsView(el);
       }));
+      el.querySelectorAll('[data-room-kind]').forEach(b => b.addEventListener('click', () => {
+        state.roomKindFilter = b.dataset.roomKind;
+        renderThreadsView(el);
+      }));
+      el.querySelectorAll('[data-tri-pin]').forEach(b => b.addEventListener('click', e => {
+        e.stopPropagation();
+        const on = saveThreadPin(b.dataset.triPin);
+        toast(on ? '스레드를 핀(저장됨)에 고정했습니다.' : '스레드 핀을 해제했습니다.', 'ok');
+        renderThreadsView(el);
+      }));
+      el.querySelectorAll('[data-tri-snooze]').forEach(b => b.addEventListener('click', e => {
+        e.stopPropagation();
+        const tid = b.dataset.triSnooze;
+        const cur = loadThreadTriagePrefs().snoozed[tid];
+        if (cur) { saveThreadSnooze(tid, 0); toast('스누즈를 해제했습니다.', 'ok'); }
+        else { saveThreadSnooze(tid, 1); toast('1시간 동안 로컬 스누즈 큐로 이동했습니다.', 'ok'); }
+        renderThreadsView(el);
+      }));
+      el.querySelectorAll('[data-md-task]').forEach(b => b.addEventListener('click', async e => {
+        e.stopPropagation();
+        const t = state.tasks.find(x => x.task_id === b.dataset.mdTask);
+        if (t) await openTaskInspector(t);
+        else toast(`과제 ${b.dataset.mdTask}를 현재 프로젝트에서 찾을 수 없습니다.`, 'info');
+      }));
+      el.querySelectorAll('[data-md-area]').forEach(b => b.addEventListener('click', e => {
+        e.stopPropagation();
+        const a = state.areas.find(x => x.area_id === b.dataset.mdArea);
+        if (a) openAreaInspector(a);
+      }));
       el.querySelectorAll('[data-room-thread]').forEach(b => b.addEventListener('click', async () => {
         state.activeThreadId = b.dataset.roomThread;
         state.adrDrawerOpen = false;
@@ -6092,12 +6254,51 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       };
 
       el.querySelector('#btnRoomSend')?.addEventListener('click', sendRoomComment);
-      el.querySelector('#roomMsgInput')?.addEventListener('keydown', e => {
-        if (e.key === 'Enter' && !e.shiftKey) {
-          e.preventDefault();
-          sendRoomComment();
-        }
-      });
+      const roomInp = el.querySelector('#roomMsgInput');
+      const mentionPop = el.querySelector('#mentionAutoPop');
+      const mentionPool = [...new Set([
+        ...state.areas.map(a => a.name).filter(Boolean),
+        ...allPeerMembers().map(p => p.peer_id).filter(Boolean),
+      ])];
+      if (roomInp) {
+        roomInp.addEventListener('input', () => {
+          roomInp.style.height = 'auto';
+          roomInp.style.height = `${Math.min(120, Math.max(32, roomInp.scrollHeight))}px`;
+          if (!mentionPop) return;
+          const m = roomInp.value.slice(0, roomInp.selectionStart).match(/@([a-zA-Z0-9_가-힣.-]*)$/);
+          if (!m) { mentionPop.hidden = true; return; }
+          const q = m[1].toLowerCase();
+          const hits = mentionPool.filter(x => x.toLowerCase().includes(q)).slice(0, 6);
+          if (!hits.length) { mentionPop.hidden = true; return; }
+          mentionPop.innerHTML = hits.map((h, i) => `<button type="button" class="${i === 0 ? 'active' : ''}" data-m-pick="${esc(h)}">@${esc(h)}</button>`).join('');
+          mentionPop.hidden = false;
+          mentionPop.querySelectorAll('[data-m-pick]').forEach(btn => btn.addEventListener('click', () => {
+            const pos = roomInp.selectionStart;
+            const before = roomInp.value.slice(0, pos).replace(/@[a-zA-Z0-9_가-힣.-]*$/, `@${btn.dataset.mPick} `);
+            roomInp.value = before + roomInp.value.slice(pos);
+            mentionPop.hidden = true;
+            roomInp.focus();
+          }));
+        });
+        roomInp.addEventListener('keydown', e => {
+          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+            e.preventDefault();
+            sendRoomComment();
+            return;
+          }
+          if (e.key === 'Enter' && !e.shiftKey) {
+            if (mentionPop && !mentionPop.hidden) {
+              const act = mentionPop.querySelector('button.active');
+              if (act) { e.preventDefault(); act.click(); return; }
+            }
+            e.preventDefault();
+            sendRoomComment();
+          } else if (e.key === 'Escape' && mentionPop && !mentionPop.hidden) {
+            e.preventDefault();
+            mentionPop.hidden = true;
+          }
+        });
+      }
 
       const toggleAdr = () => { state.adrDrawerOpen = !state.adrDrawerOpen; renderThreadsView(el); };
       el.querySelector('#btnToggleAdrDrawer')?.addEventListener('click', toggleAdr);
@@ -8634,6 +8835,19 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       if (lower === 'd') { e.preventDefault(); openAddDeviceModal(); return; }
       if (lower === 'j') { e.preventDefault(); moveKbdListCursor(1); return; }
       if (lower === 'k') { e.preventDefault(); moveKbdListCursor(-1); return; }
+      if (state.tab === 'threads') {
+        if (lower === 'p' && state.activeThreadId) {
+          e.preventDefault();
+          const on = saveThreadPin(state.activeThreadId);
+          toast(on ? '현재 스레드 핀 고정됨' : '현재 스레드 핀 해제됨', 'ok');
+          renderMainView();
+          return;
+        }
+        if (lower === 'r') {
+          const ri = document.getElementById('roomMsgInput');
+          if (ri) { e.preventDefault(); ri.focus(); return; }
+        }
+      }
       if (state.tab === 'wbs' && state.wbsViewMode === 'gantt') {
         if (key === '+' || key === '=') {
           e.preventDefault();
