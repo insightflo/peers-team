@@ -1720,6 +1720,34 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   border:1px solid var(--emerald-bd);color:var(--text);font-size:11.5px;
   display:flex;flex-direction:column;gap:3px;
 }
+
+/* =========================================================
+   UIX-R09: 장치·토폴로지·인스펙터 히스토리·토큰/로그인 폴리싱 10종
+   ========================================================= */
+.topo-legend-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  padding:6px 12px;border-top:1px solid var(--border);background:var(--surface-2);
+  font:600 10.5px var(--mono);color:var(--soft);font-variant-numeric:tabular-nums;
+}
+.topo-legend-items{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.topo-node{transition:opacity .14s}
+.topo-node.topo-dim{opacity:.26}
+.insp-head-row{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:3px}
+.insp-head-acts{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.insp-back-btn{
+  border:1px solid var(--border-2);background:var(--surface-2);color:var(--soft);
+  border-radius:6px;padding:1px 7px;font:600 10px var(--mono);cursor:pointer;
+}
+.insp-back-btn:hover{background:var(--surface-3);color:var(--text)}
+.pw-wrap{position:relative;display:flex;align-items:center}
+.pw-wrap input{width:100%;padding-right:58px}
+.pw-eye-btn{
+  position:absolute;right:6px;border:1px solid var(--border);background:var(--surface-2);
+  color:var(--soft);border-radius:6px;padding:2px 7px;font:600 10px var(--mono);cursor:pointer;
+}
+.pw-eye-btn:hover{color:var(--text);border-color:var(--soft)}
+.caps-warn{font-size:10.5px;color:var(--amber);font-weight:600;margin-top:3px}
+.hb-meter{display:inline-flex;align-items:center;gap:5px;font:600 10.5px var(--mono);font-variant-numeric:tabular-nums}
 </style>
 </head>
 <body>
@@ -1827,7 +1855,16 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         <button class="btn xs ghost" id="btnClearInsp" title="기본 요약으로">✕</button>
       </div>
       <div class="insp-header">
-        <div class="insp-eyebrow" id="inspEyebrow">READY</div>
+        <div class="insp-head-row">
+          <div style="display:flex;align-items:center;gap:6px;min-width:0">
+            <button type="button" class="insp-back-btn" id="btnInspBack" hidden title="이전 인스펙터 항목으로 돌아가기" aria-label="이전 인스펙터 항목">← 이전</button>
+            <div class="insp-eyebrow" id="inspEyebrow" style="margin:0">READY</div>
+          </div>
+          <div class="insp-head-acts" id="inspHeadActs" hidden>
+            <button type="button" class="btn xs ghost" id="btnInspCopyId" title="항목 ID 복사" aria-label="항목 ID 복사">⧉ ID</button>
+            <button type="button" class="btn xs ghost" id="btnInspCopyLink" title="딥링크 복사" aria-label="딥링크 복사">🔗</button>
+          </div>
+        </div>
         <h2 class="insp-title" id="inspTitle">항목을 선택하세요</h2>
       </div>
       <div class="insp-body" id="inspBody"></div>
@@ -1920,7 +1957,11 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         </div>
         <div class="auth-field">
           <label for="authPassword">비밀번호 (Password)</label>
-          <input id="authPassword" name="password" type="password" placeholder="비밀번호 입력" autocomplete="current-password" required>
+          <div class="pw-wrap">
+            <input id="authPassword" name="password" type="password" placeholder="비밀번호 입력" autocomplete="current-password" required>
+            <button type="button" class="pw-eye-btn" id="btnToggleAuthPw" aria-pressed="false" aria-label="비밀번호 표시 전환">보기</button>
+          </div>
+          <div class="caps-warn" id="authCapsWarn" hidden role="status">⚠ Caps Lock이 켜져 있습니다.</div>
         </div>
         <div class="auth-error" id="authErrorBox" hidden></div>
         <button class="auth-submit" id="btnAuthLogin" type="submit">로그인</button>
@@ -6549,7 +6590,23 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   }
 
   function renderDevicesView(el) {
+    if (state._topoPrefsLoaded !== true) {
+      state._topoPrefsLoaded = true;
+      try { state.topoHideOffline = localStorage.getItem('pt.topo.hideOffline') === '1'; } catch {}
+    }
     const allDevs = state.devices.filter(d => matchSearch(d.host_id, d.display_name, d.tailscale_ip));
+    const nowTs = Date.now();
+    const hbClass = d => {
+      if (d.status !== 'active' || !d.last_seen_at) return { cls: 'danger', dot: '', lbl: '오프라인' };
+      const ageMs = Math.max(0, nowTs - Number(d.last_seen_at));
+      if (ageMs < 120000) return { cls: 'ok', dot: 'ok', lbl: '신선 (<2m)' };
+      if (ageMs < 600000) return { cls: 'warn', dot: 'warn', lbl: '지연 (2-10m)' };
+      return { cls: 'danger', dot: 'danger', lbl: '응답 없음 (>10m)' };
+    };
+    const freshCnt = allDevs.filter(d => hbClass(d).cls === 'ok').length;
+    const agingCnt = allDevs.filter(d => hbClass(d).cls === 'warn').length;
+    const staleCnt = allDevs.length - freshCnt - agingCnt;
+    const totalActiveTasks = allDevs.reduce((s, d) => s + (d.members || []).reduce((mAcc, m) => mAcc + Number(m.active_tasks || 0), 0), 0);
     const onlineDevs = allDevs.filter(d => d.status === 'active').length;
     const devs = state.topoHideOffline ? allDevs.filter(d => d.status === 'active') : allDevs;
     const msgs = buildBridgeMessages();
@@ -6818,9 +6875,9 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
             <button class="btn xs ${state.topoPairLinks ? 'primary' : ''}" id="btnTopoPairLinks">피어 링크 ${state.topoPairLinks ? 'ON' : 'OFF'}</button>
             <button class="btn xs ${state.topoBubbles ? 'primary' : ''}" id="btnTopoBubbles">메시지 버블 ${state.topoBubbles ? 'ON' : 'OFF'}</button>
             <button class="btn xs" id="btnTopoPause">${state.topoPaused ? '▶ 재개' : '⏸ 정지'}</button>
-            <button class="btn xs" id="btnTopoZoomOut">-</button>
-            <button class="btn xs" id="btnTopoReset">${Math.round(state.topoZoom * 100)}%</button>
-            <button class="btn xs" id="btnTopoZoomIn">+</button>
+            <button class="btn xs" id="btnTopoZoomOut" aria-label="토폴로지 축소">-</button>
+            <button class="btn xs" id="btnTopoReset" title="100% 맞춤 초기화">${Math.round(state.topoZoom * 100)}% 맞춤</button>
+            <button class="btn xs" id="btnTopoZoomIn" aria-label="토폴로지 확대">+</button>
           </div>
         </div>
         <div class="topo-canvas full-topo-canvas">
@@ -6841,32 +6898,44 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
             ${bubblesSvg}
           </svg>
         </div>
+        <div class="topo-legend-bar">
+          <div class="topo-legend-items">
+            <span><span class="dot ok"></span> 신선(&lt;2m) ${freshCnt}</span>
+            <span><span class="dot warn"></span> 지연(2-10m) ${agingCnt}</span>
+            <span><span class="dot danger"></span> 오프라인/만료 ${staleCnt}</span>
+            <span>활성 슬롯 작업 ${totalActiveTasks}건</span>
+          </div>
+          <span>노드 호버: 연결 스포트라이트 · ${state.sseConnected ? 'SSE 실시간 연결' : 'HTTP 폴링'}</span>
+        </div>
       </div>
 
       <button type="button" class="collapse-bar" id="btnToggleDevTable">
         <span>${state.deviceTableOpen ? '▾' : '▸'} 장치 상세 표 ${state.deviceTableOpen ? '접기' : '펼치기'} (${devs.length}대)</span>
-        <span class="mono muted" style="font-size:10.5px">Tailscale IP · 토큰 재발급</span>
+        <span class="mono muted" style="font-size:10.5px">하트비트 신선도 · Tailscale IP · 토큰 재발급</span>
       </button>
 
       ${state.deviceTableOpen ? `
         <div class="tbl-wrap">
           <table>
-            <thead><tr><th>Host ID</th><th>표시명</th><th>Tailscale IP</th><th>상태</th><th>소속 팀원</th><th>마지막 접속</th><th>관리</th></tr></thead>
+            <thead><tr><th>Host ID</th><th>표시명</th><th>Tailscale IP</th><th>상태</th><th>소속 팀원</th><th>하트비트 신선도</th><th>관리</th></tr></thead>
             <tbody>
-              ${devs.map(d => `
+              ${devs.map(d => {
+                const hb = hbClass(d);
+                return `
                 <tr>
                   <td class="mono"><b>${esc(d.host_id)}</b></td>
                   <td>${esc(d.display_name)}</td>
                   <td class="mono">${esc(d.tailscale_ip || '-')}</td>
                   <td><span class="badge ${d.status === 'active' ? 'ok' : 'danger'}">${d.status === 'revoked' ? '해지됨' : esc(d.status)}</span></td>
                   <td>${(d.members || []).map(m => `<span class="badge" style="border-color:${peerColor(m.peer_id).bd};color:${peerColor(m.peer_id).bg}">${esc(m.peer_id)}</span>`).join(' ') || '-'}</td>
-                  <td class="mono">${fmtTimeAgo(d.last_seen_at)}</td>
+                  <td><span class="hb-meter"><span class="dot ${hb.dot}"></span><span class="badge ${hb.cls}">${hb.lbl}</span><span class="muted">${fmtTimeAgo(d.last_seen_at)}</span></span></td>
                   <td style="white-space:nowrap">
                     <button class="btn xs" data-rotate-tok="${esc(d.host_id)}">토큰 재발급</button>
                     <button class="btn xs danger-outline" data-unreg-dev="${esc(d.host_id)}">해지</button>
                   </td>
                 </tr>
-              `).join('')}
+              `;
+              }).join('')}
             </tbody>
           </table>
         </div>
@@ -6875,7 +6944,21 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
     el.querySelector('#btnBrokerSync').addEventListener('click', syncBroker);
-    el.querySelector('#btnTopoHideOffline').addEventListener('click', () => { state.topoHideOffline = !state.topoHideOffline; renderDevicesView(el); });
+    el.querySelector('#btnTopoHideOffline').addEventListener('click', () => {
+      state.topoHideOffline = !state.topoHideOffline;
+      try { localStorage.setItem('pt.topo.hideOffline', state.topoHideOffline ? '1' : '0'); } catch {}
+      renderDevicesView(el);
+    });
+    // R09-02: 토폴로지 노드 호버 스포트라이트
+    const topoNodes = Array.from(el.querySelectorAll('.topo-node'));
+    topoNodes.forEach(node => {
+      node.addEventListener('mouseenter', () => {
+        topoNodes.forEach(other => other.classList.toggle('topo-dim', other !== node && other.id !== 'topoHubNode'));
+      });
+      node.addEventListener('mouseleave', () => {
+        topoNodes.forEach(other => other.classList.remove('topo-dim'));
+      });
+    });
     el.querySelector('#btnTopoPairLinks').addEventListener('click', () => { state.topoPairLinks = !state.topoPairLinks; renderDevicesView(el); });
     el.querySelector('#btnTopoBubbles').addEventListener('click', () => { state.topoBubbles = !state.topoBubbles; renderDevicesView(el); });
     el.querySelector('#btnTopoPause').addEventListener('click', () => { state.topoPaused = !state.topoPaused; renderDevicesView(el); });
@@ -6955,14 +7038,43 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   // =========================================================
   // 우측 고정 인스펙터 & 피드
   // =========================================================
-  function setInspector(eyebrow, title, html, selObj = null) {
+  function setInspector(eyebrow, title, html, selObj = null, fromHistory = false) {
+    state.inspHistory = state.inspHistory || [];
+    if (!fromHistory && state.selected && selObj && (state.selected.type !== selObj.type || state.selected.id !== selObj.id)) {
+      state.inspHistory.push(state.selected);
+      if (state.inspHistory.length > 12) state.inspHistory.shift();
+    }
     state.selected = selObj;
     state.inspMode = 'inspector';
     document.querySelectorAll('#inspModeSwitch button').forEach(b => b.classList.toggle('active', b.dataset.inspMode === 'inspector'));
     document.getElementById('inspEyebrow').textContent = eyebrow;
     document.getElementById('inspTitle').textContent = title;
     document.getElementById('inspBody').innerHTML = html;
+    const backBtn = document.getElementById('btnInspBack');
+    if (backBtn) backBtn.hidden = state.inspHistory.length === 0;
+    const headActs = document.getElementById('inspHeadActs');
+    if (headActs) headActs.hidden = !selObj;
     updateBreadcrumb();
+  }
+
+  async function navigateInspectorBack() {
+    state.inspHistory = state.inspHistory || [];
+    const prev = state.inspHistory.pop();
+    if (!prev) return;
+    if (prev.type === 'project' && prev.data) openProjectInspector(prev.data);
+    else if (prev.type === 'milestone' && prev.data) openMilestoneInspector(prev.data);
+    else if (prev.type === 'task' && prev.data) await openTaskInspector(prev.data);
+    else if (prev.type === 'area' && prev.data) openAreaInspector(prev.data);
+    else if (prev.type === 'thread') await openThreadInspector(prev.id);
+    else if (prev.type === 'device' && prev.data) openDeviceInspector(prev.data);
+    else if (prev.type === 'inflight' && prev.data) await openInflightInspector(prev.data);
+    else renderDefaultInspector();
+    // Avoid re-pushing the item we just popped back from
+    if (state.inspHistory.length && state.inspHistory[state.inspHistory.length - 1]?.id === state.selected?.id) {
+      state.inspHistory.pop();
+    }
+    const backBtn = document.getElementById('btnInspBack');
+    if (backBtn) backBtn.hidden = state.inspHistory.length === 0;
   }
 
   function renderDefaultInspector() {
@@ -6991,18 +7103,46 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 
   function renderFeedInspector() {
     state.inspMode = 'feed';
+    state.feedFilter = state.feedFilter || 'all';
     document.querySelectorAll('#inspModeSwitch button').forEach(b => b.classList.toggle('active', b.dataset.inspMode === 'feed'));
-    const items = buildFeedItems();
+    const allItems = buildFeedItems();
+    const items = allItems.filter(it => {
+      if (state.feedFilter === 'memo') return it.kind === 'memo';
+      if (state.feedFilter === 'thread') return it.kind && it.kind !== 'memo' && it.kind !== 'system';
+      if (state.feedFilter === 'system') return !it.kind || it.kind === 'system';
+      return true;
+    });
     document.getElementById('inspEyebrow').textContent = 'LIVE FEED';
     document.getElementById('inspTitle').textContent = `최근 활동 피드 (${items.length})`;
-    document.getElementById('inspBody').innerHTML = items.length ? items.map(it => `
-      <div class="insp-sec" style="padding:8px 10px">
-        <div style="display:flex;justify-content:space-between;font:600 10px var(--mono);color:var(--muted)">
-          <span>${esc(it.kind || 'event')}</span><span>${fmtTimeAgo(it.at)}</span>
+    const headActs = document.getElementById('inspHeadActs');
+    if (headActs) headActs.hidden = true;
+    const bodyEl = document.getElementById('inspBody');
+    bodyEl.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap">
+        <div style="display:flex;gap:3px;flex-wrap:wrap">
+          ${[['all', '전체'], ['memo', '메모'], ['thread', '논의'], ['system', '시스템']].map(([k, l]) => `<button type="button" class="room-kind-pill ${state.feedFilter === k ? 'active' : ''}" data-feed-f="${k}">${l}</button>`).join('')}
         </div>
-        <div style="font-size:11.5px">${esc(it.msg)}</div>
+        ${state.feedEvents.length ? '<button type="button" class="btn xs ghost" id="btnClearLocalFeed">로컬 지우기</button>' : ''}
       </div>
-    `).join('') : '<div class="muted">최근 이벤트가 없습니다.</div>';
+      ${items.length ? items.map(it => `
+        <div class="insp-sec" style="padding:8px 10px">
+          <div style="display:flex;justify-content:space-between;font:600 10px var(--mono);color:var(--muted)">
+            <span>${esc(it.kind || 'event')}</span><span>${fmtTimeAgo(it.at)}</span>
+          </div>
+          <div style="font-size:11.5px">${esc(it.msg)}</div>
+        </div>
+      `).join('') : '<div class="muted" style="padding:12px 0;text-align:center">표시할 피드 이벤트가 없습니다.</div>'}
+    `;
+    bodyEl.querySelectorAll('[data-feed-f]').forEach(b => b.addEventListener('click', () => {
+      state.feedFilter = b.dataset.feedF;
+      renderFeedInspector();
+    }));
+    bodyEl.querySelector('#btnClearLocalFeed')?.addEventListener('click', () => {
+      state.feedEvents = [];
+      toast('로컬 피드 메모를 비웠습니다.', 'ok');
+      renderFeedInspector();
+      updateTopChrome();
+    });
   }
 
   function openMilestoneInspector(m) {
@@ -7612,7 +7752,8 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           </div>
           <div class="f-group">
             <label for="onbMcpTeamdUrl">teamd 접속 URL</label>
-            <input id="onbMcpTeamdUrl" type="url" value="${esc(defaultTeamdUrl)}" placeholder="http://127.0.0.1:8787" autocomplete="off">
+            <input id="onbMcpTeamdUrl" type="url" value="${esc(defaultTeamdUrl)}" placeholder="http://127.0.0.1:8787" autocomplete="off" aria-describedby="onbMcpUrlHint">
+            <span id="onbMcpUrlHint" class="muted" style="font-size:10px">http:// 또는 https:// 로 시작하는 접속 주소를 입력하세요.</span>
           </div>
         </div>
 
@@ -7854,12 +7995,27 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       }
     });
 
-    document.getElementById('btnCopyMcpSnippet').addEventListener('click', async () => {
+    document.getElementById('onbMcpTeamdUrl')?.addEventListener('input', e => {
+      const inp = e.currentTarget;
+      const v = inp.value.trim();
+      const bad = Boolean(v) && !/^https?:\/\/\S+/i.test(v);
+      inp.setAttribute('aria-invalid', bad ? 'true' : 'false');
+      const hint = document.getElementById('onbMcpUrlHint');
+      if (hint) {
+        hint.textContent = bad ? '⚠ URL은 http:// 또는 https:// 로 시작해야 합니다.' : 'http:// 또는 https:// 로 시작하는 접속 주소를 입력하세요.';
+        hint.style.color = bad ? 'var(--red)' : '';
+      }
+    });
+
+    document.getElementById('btnCopyMcpSnippet').addEventListener('click', async e => {
+      const btn = e.currentTarget;
       const txt = document.getElementById('onbMcpSnippet').textContent;
       if (!txt) return;
       try {
         await navigator.clipboard.writeText(txt);
+        btn.textContent = '✓ 복사됨';
         toast('MCP 설정 스니펫이 복사되었습니다.', 'ok');
+        setTimeout(() => { btn.textContent = '복사'; }, 1600);
       } catch {
         toast('스니펫 영역을 선택해 직접 복사하세요.', 'warn');
       }
@@ -7979,10 +8135,34 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   }
 
   function showTokenModal(hostId, token) {
+    const masked = token.length > 10 ? `${token.slice(0, 6)}••••••••${token.slice(-4)}` : '••••••••••••';
     openModal(`1회성 장치 토큰 (${hostId})`, `
-      <div class="muted">이 토큰은 다시 조회할 수 없습니다. 지금 복사해 reporter 설정에 저장하세요.</div>
-      <div class="term-box" style="user-select:all">${esc(token)}</div>
+      <div class="muted" style="font-size:11.5px;text-wrap:pretty">이 토큰은 다시 조회할 수 없습니다. 지금 복사해 MCP 설정 또는 reporter 환경변수에 저장하세요. 분실 시 장치 인스펙터에서 즉시 재발급할 수 있습니다.</div>
+      <div class="term-box" id="tokRevealBox" style="user-select:all;letter-spacing:.3px">${esc(masked)}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn sm" id="btnTokReveal" aria-pressed="false">👁 원문 보기</button>
+        <button type="button" class="btn sm primary" id="btnTokCopy">⧉ 토큰 복사</button>
+      </div>
     `, () => { closeModal(); });
+    const subBtn = document.getElementById('btnSubmitModal');
+    if (subBtn) subBtn.textContent = '확인';
+    let revealed = false;
+    document.getElementById('btnTokReveal')?.addEventListener('click', e => {
+      revealed = !revealed;
+      const box = document.getElementById('tokRevealBox');
+      if (box) box.textContent = revealed ? token : masked;
+      e.currentTarget.textContent = revealed ? '🙈 숨기기' : '👁 원문 보기';
+      e.currentTarget.setAttribute('aria-pressed', revealed ? 'true' : 'false');
+    });
+    document.getElementById('btnTokCopy')?.addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      try {
+        await navigator.clipboard.writeText(token);
+        btn.textContent = '✓ 복사됨';
+        toast('장치 토큰이 클립보드에 복사되었습니다.', 'ok');
+        setTimeout(() => { btn.textContent = '⧉ 토큰 복사'; }, 1800);
+      } catch { toast('복사 권한이 없어 원문을 직접 선택해 복사하세요.', 'info'); }
+    });
   }
 
   // =========================================================
@@ -8880,6 +9060,19 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       else renderDefaultInspector();
     }));
     document.getElementById('btnClearInsp').addEventListener('click', renderDefaultInspector);
+    document.getElementById('btnInspBack')?.addEventListener('click', navigateInspectorBack);
+    document.getElementById('btnInspCopyId')?.addEventListener('click', async () => {
+      const id = state.selected?.id;
+      if (!id) return;
+      try { await navigator.clipboard.writeText(String(id)); toast(`ID 복사됨: ${id}`, 'ok'); }
+      catch { toast(String(id), 'info'); }
+    });
+    document.getElementById('btnInspCopyLink')?.addEventListener('click', async () => {
+      syncUrlHashState();
+      const href = location.href;
+      try { await navigator.clipboard.writeText(href); toast('현재 뷰 딥링크가 복사되었습니다.', 'ok'); }
+      catch { toast(href, 'info'); }
+    });
     document.getElementById('inspQuickForm').addEventListener('submit', async e => {
       e.preventDefault();
       const inp = document.getElementById('inspQuickInput');
@@ -8911,8 +9104,26 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       }
     });
 
-    // 인증 이벤트
+    // 인증 이벤트 (R09-10: 비밀번호 보기/숨기기 & CapsLock 경고)
     document.getElementById('authLoginForm')?.addEventListener('submit', submitPasswordLogin);
+    const authPwInp = document.getElementById('authPassword');
+    const authPwBtn = document.getElementById('btnToggleAuthPw');
+    const authCaps = document.getElementById('authCapsWarn');
+    if (authPwBtn && authPwInp) {
+      authPwBtn.addEventListener('click', () => {
+        const show = authPwInp.type === 'password';
+        authPwInp.type = show ? 'text' : 'password';
+        authPwBtn.textContent = show ? '숨김' : '보기';
+        authPwBtn.setAttribute('aria-pressed', show ? 'true' : 'false');
+      });
+    }
+    if (authPwInp && authCaps) {
+      const checkCaps = ev => {
+        if (typeof ev.getModifierState === 'function') authCaps.hidden = !ev.getModifierState('CapsLock');
+      };
+      authPwInp.addEventListener('keydown', checkCaps);
+      authPwInp.addEventListener('keyup', checkCaps);
+    }
     document.getElementById('btnCfRecheck')?.addEventListener('click', recheckCloudflareAuth);
     document.getElementById('btnAuthLogout')?.addEventListener('click', logoutAuth);
 
