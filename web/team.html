@@ -1636,6 +1636,39 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   display:inline-flex;align-items:center;gap:3px;padding:0;cursor:pointer;
 }
 .sort-th-btn:hover{color:var(--text)}
+
+/* =========================================================
+   UIX-R07: Inflight PR 파이프라인 & Path-to-Production 10종
+   ========================================================= */
+.p2p-stepper{
+  display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;
+  padding:9px 10px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border);
+}
+.p2p-step{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;
+  padding:7px 9px;border-radius:8px;border:1px solid var(--border);background:var(--surface);
+  color:var(--soft);font-size:11px;font-weight:600;text-align:left;cursor:pointer;
+  transition:border-color .12s,background .12s;
+}
+.p2p-step:hover{border-color:var(--cyan);color:var(--text)}
+.p2p-step.active{border-color:var(--charcoal);background:var(--charcoal);color:var(--charcoal-text)}
+.p2p-step .st-num{font:700 10px var(--mono);opacity:.75}
+.p2p-step .st-cnt{
+  font:700 10.5px var(--mono);font-variant-numeric:tabular-nums;
+  padding:1px 6px;border-radius:999px;background:var(--surface-3);color:var(--text);
+}
+.p2p-step.active .st-cnt{background:rgba(128,128,128,.25);color:var(--charcoal-text)}
+.inf-need-banner{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding:9px 12px;border-radius:10px;background:var(--red-bg);border:1px solid var(--red-bd);
+  color:var(--red);font-size:11.5px;
+}
+.inf-copy-bar{display:inline-flex;align-items:center;gap:3px;margin-left:auto}
+.inf-copy-btn{
+  border:1px solid var(--border);background:var(--surface-2);color:var(--soft);
+  border-radius:5px;padding:1px 5px;font:600 9.5px var(--mono);cursor:pointer;
+}
+.inf-copy-btn:hover{border-color:var(--cyan);color:var(--text)}
 </style>
 </head>
 <body>
@@ -5135,7 +5168,53 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     const tb = sum.time_breakdown_pct || {};
     const nowMs = sum.now_ms || Date.now();
     const range = sum.range || { min_ms: nowMs - 3600000, max_ms: nowMs + 2700000 };
-    const sections = inf.sections || [];
+    const rawSections = inf.sections || [];
+    state.infStageFilter = state.infStageFilter || 'all';
+    state.infOneWayOnly = Boolean(state.infOneWayOnly);
+    const pid = activeProjectIdFallback();
+    const proj = state.projects.find(p => p.project_id === pid);
+    const ghSlug = proj && isSafeGithubSlug(proj.repo) ? proj.repo.trim() : '';
+
+    const allItems = rawSections.flatMap(sec => (sec.items || []).map(it => ({ ...it, _secKey: sec.key })));
+    const isOneWayItem = it => it.merge_danger_door === 'one-way' || String(it.need_you_reason || '').toLowerCase().includes('one-way');
+    const isFailingItem = it => it._secKey === 'failing' || it.section === 'failing' || it.ci_status === 'failing' || it.status === 'blocked';
+    const isReviewItem = it => it._secKey === 'ready_review' || it._secKey === 'to_approve' || it.section === 'ready_review';
+    const isShippingItem = it => it._secKey === 'shipping' || it.section === 'shipping';
+    const isLandedItem = it => it._secKey === 'shipped' || it._secKey === 'landed' || it.section === 'shipped';
+
+    const matchStageFilter = it => {
+      if (state.infOneWayOnly && !isOneWayItem(it)) return false;
+      if (state.infStageFilter === 'need_you') return Boolean(it.need_you);
+      if (state.infStageFilter === 'failing') return isFailingItem(it);
+      if (state.infStageFilter === 'review') return isReviewItem(it);
+      if (state.infStageFilter === 'shipping') return isShippingItem(it);
+      if (state.infStageFilter === 'landed') return isLandedItem(it);
+      if (state.infStageFilter === 'coding') return !isFailingItem(it) && !isReviewItem(it) && !isShippingItem(it) && !isLandedItem(it);
+      return true;
+    };
+
+    const sections = rawSections.map(sec => ({
+      ...sec,
+      items: (sec.items || []).filter(it => matchSearch(it.id, it.title, it.area_name, it.pr_number, it.assignee?.display_name) && matchStageFilter({ ...it, _secKey: sec.key })),
+    }));
+
+    const cntAll = allItems.length;
+    const cntNeed = allItems.filter(it => it.need_you).length;
+    const cntFail = allItems.filter(isFailingItem).length;
+    const cntReview = allItems.filter(isReviewItem).length;
+    const cntShip = allItems.filter(isShippingItem).length;
+    const cntLanded = allItems.filter(isLandedItem).length;
+    const cntCoding = Math.max(0, cntAll - cntFail - cntReview - cntShip - cntLanded);
+    const urgentPr = allItems.find(it => it.need_you || isOneWayItem(it) || isFailingItem(it));
+
+    const p2pStages = [
+      { key: 'coding', num: '1', label: '코드 작성', cnt: cntCoding, tip: '에이전트 구현·커밋 진행' },
+      { key: 'failing', num: '2', label: 'CI 검증/실패', cnt: cntFail, tip: 'CI 검사 실패·차단 PR' },
+      { key: 'review', num: '3', label: '리뷰·승인', cnt: cntReview, tip: '대표·이종 모델 최종 검토' },
+      { key: 'need_you', num: '4', label: '결단 대기', cnt: cntNeed, tip: 'one-way·영역 위반 승인' },
+      { key: 'shipping', num: '5', label: '배포 중', cnt: cntShip, tip: '머지 큐·배포 진행' },
+      { key: 'landed', num: '6', label: '라이브 완료', cnt: cntLanded, tip: 'main 병합·배포 완료' },
+    ];
 
     // NOW 기준선을 ~72% 지점에 배치하고, 우측 28% 예측 영역(최소 now + 45분) 확보
     let maxForecastMs = Math.max(Number(range.max_ms || nowMs), nowMs + 45 * 60000);
@@ -5157,11 +5236,49 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       return Math.max(NOW_PCT, Math.min(98, NOW_PCT + ((t - nowMs) / futureSpan) * (98 - NOW_PCT)));
     };
     const nowPct = NOW_PCT;
+    const lastSyncTxt = state._lastGhSyncAt ? fmtTimeAgo(state._lastGhSyncAt) : fmtTimeAgo(nowMs);
 
     el.innerHTML = `
       <div class="toolbar">
-        <div class="toolbar-left"><h2 class="sec-title">PR · 배포 파이프라인 (Inflight)</h2></div>
-        <div class="toolbar-right"><button class="btn sm" id="btnRefreshInflight">↻ 새로고침</button></div>
+        <div class="toolbar-left">
+          <h2 class="sec-title">PR · 배포 파이프라인 (Inflight)</h2>
+          <button type="button" class="btn xs ghost" id="btnInfExpandAll">모두 펼침</button>
+          <button type="button" class="btn xs ghost" id="btnInfCollapseAll">모두 접기</button>
+          <button type="button" class="btn xs ${state.infOneWayOnly ? 'danger' : ''}" id="btnInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">🛡 one-way 위험만</button>
+        </div>
+        <div class="toolbar-right">
+          <span class="mono muted" style="font-size:10.5px">동기화: ${esc(lastSyncTxt)}</span>
+          <button class="btn sm" id="btnInfSyncGh">🔄 GitHub 동기화</button>
+          <button class="btn sm" id="btnRefreshInflight">↻ 새로고침</button>
+        </div>
+      </div>
+
+      ${urgentPr ? `
+        <div class="inf-need-banner" role="alert">
+          <span>🚨 <b>즉시 확인 필요 (Need You ${cntNeed}건)</b> — ${urgentPr.pr_number ? `PR #${urgentPr.pr_number} ` : ''}${esc(truncText(urgentPr.title, 48))} (${esc(urgentPr.need_you_reason || 'CI/위험 점검')})</span>
+          <button type="button" class="btn xs danger" data-inf-jump="${esc(urgentPr.id)}">인스펙터에서 처리</button>
+        </div>
+      ` : ''}
+
+      <div class="p2p-stepper" role="group" aria-label="6단계 Path to Production 스테퍼">
+        ${p2pStages.map(st => `
+          <button type="button" class="p2p-step ${state.infStageFilter === st.key ? 'active' : ''}" data-inf-stage="${st.key}" title="${esc(st.tip)}">
+            <span><span class="st-num">${st.num}.</span> ${st.label}</span>
+            <span class="st-cnt">${st.cnt}</span>
+          </button>
+        `).join('')}
+      </div>
+
+      <div class="pf-filter-bar">
+        <div class="pf-pills" role="group" aria-label="파이프라인 단계 필터">
+          <button type="button" class="pf-pill ${state.infStageFilter === 'all' ? 'active' : ''}" data-inf-stage="all">전체 <span class="cnt">${cntAll}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'need_you' ? 'active' : ''}" data-inf-stage="need_you">Need You <span class="cnt">${cntNeed}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'failing' ? 'active' : ''}" data-inf-stage="failing">CI 실패 <span class="cnt">${cntFail}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'review' ? 'active' : ''}" data-inf-stage="review">리뷰 대기 <span class="cnt">${cntReview}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'shipping' ? 'active' : ''}" data-inf-stage="shipping">배포 중 <span class="cnt">${cntShip}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'landed' ? 'active' : ''}" data-inf-stage="landed">완료 <span class="cnt">${cntLanded}</span></button>
+        </div>
+        <span class="mono muted" style="font-size:10.5px">표시 중: ${sections.reduce((a, s) => a + s.items.length, 0)}/${cntAll}건</span>
       </div>
 
       <div class="inflight-summary">
@@ -5197,7 +5314,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         <div class="inf-left">
           ${sections.map(sec => {
             const collapsed = state.inflightCollapsed.has(sec.key);
-            const items = (sec.items || []).filter(it => matchSearch(it.id, it.title, it.area_name, it.pr_number, it.assignee?.display_name));
+            const items = sec.items || [];
             return `
               <div class="inf-sec-head" data-inf-sec="${esc(sec.key)}">
                 <span>${collapsed ? '▸' : '▾'} ${esc(sec.label)}</span>
@@ -5205,21 +5322,38 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
               </div>
               ${collapsed ? '' : items.map(it => {
                 const isSel = state.selected && state.selected.id === `INF:${it.id}`;
+                const failCi = isFailingItem({ ...it, _secKey: sec.key });
+                const ciPill = failCi
+                  ? '<span class="badge danger">✕ CI 실패</span>'
+                  : (it.ci_status === 'pending' ? '<span class="badge warn">◌ CI 대기</span>' : '<span class="badge ok">✓ CI 통과</span>');
+                const dangerPill = isOneWayItem(it)
+                  ? '<span class="badge danger">🛡 one-way</span>'
+                  : '<span class="badge">two-way</span>';
+                const deltaPill = it.forecast_live_in_min
+                  ? `<span class="badge ${it.forecast_live_in_min > 60 ? 'warn' : 'indigo'}">예상 +${it.forecast_live_in_min}m</span>`
+                  : '';
                 const badgeHtml = it.need_you
                   ? `<span class="badge ${it.section === 'failing' ? 'danger' : 'warn'}" title="${esc(it.need_you_reason || 'Need you')}">${esc(it.need_you_reason || 'Need you')}</span>`
-                  : (it.forecast_live_in_min ? `<span class="badge indigo">live +${it.forecast_live_in_min}m</span>` : `<span class="badge ok">정상 진행</span>`);
+                  : '<span class="badge ok">정상</span>';
+                const copyRef = it.pr_number ? `#${it.pr_number}` : (it.branch || it.id);
+                const shaShort = it.head_sha ? String(it.head_sha).slice(0, 7) : '';
                 return `
                   <div class="inf-item ${isSel ? 'selected' : ''}" data-inf-item="${esc(it.id)}">
                     <div class="inf-line1">
                       <span class="inf-pr-num">${it.pr_number ? `#${it.pr_number}` : esc(it.id)}</span>
                       <span class="inf-pr-title" title="${esc(it.title)}">${esc(it.title)}</span>
+                      <span class="inf-copy-bar">
+                        <button type="button" class="inf-copy-btn" data-inf-copy="${esc(copyRef)}" title="PR/브랜치 복사" aria-label="PR 번호 또는 브랜치 복사">⧉</button>
+                        ${shaShort ? `<button type="button" class="inf-copy-btn" data-inf-copy="${esc(shaShort)}" title="커밋 SHA 복사">${esc(shaShort)}</button>` : ''}
+                        ${ghSlug && it.pr_number ? `<a class="inf-copy-btn" href="https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}" target="_blank" rel="noopener noreferrer" title="GitHub PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
+                      </span>
                     </div>
                     <div class="inf-line2">
                       <span>${esc(it.area_name || '-')}</span> ·
                       <span>${it.assignee?.active_now ? '<span class="dot ok pulse"></span> ' : ''}${esc(it.assignee?.display_name || it.assignee?.peer_id || '-')}</span>
                       ${it.stack ? `<span class="stack-pill">Stack ${it.stack.position}/${it.stack.total}${it.stack.position < it.stack.total ? ` → ${it.stack.position + 1}/${it.stack.total}` : ''}</span>` : ''}
                     </div>
-                    <div class="inf-line3">${badgeHtml}</div>
+                    <div class="inf-line3" style="display:flex;gap:4px;flex-wrap:wrap">${ciPill}${dangerPill}${deltaPill}${badgeHtml}</div>
                   </div>
                 `;
               }).join('')}
@@ -5231,7 +5365,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           <div class="gantt-now" style="left:${nowPct}%"><span class="gantt-now-lbl">NOW</span></div>
           ${sections.map(sec => {
             const collapsed = state.inflightCollapsed.has(sec.key);
-            const items = (sec.items || []).filter(it => matchSearch(it.id, it.title, it.area_name, it.pr_number, it.assignee?.display_name));
+            const items = sec.items || [];
             return `
               <div class="inf-rail-sec-spacer"></div>
               ${collapsed ? '' : items.map(it => {
@@ -5259,13 +5393,37 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     `;
 
     el.querySelector('#btnRefreshInflight').addEventListener('click', refreshAll);
+    el.querySelector('#btnInfSyncGh')?.addEventListener('click', async e => {
+      const b = e.currentTarget;
+      b.disabled = true; b.textContent = '⟳ 동기화 중...';
+      try { await syncGithub(); state._lastGhSyncAt = Date.now(); } finally { b.disabled = false; renderInflightView(el); }
+    });
+    el.querySelector('#btnInfExpandAll')?.addEventListener('click', () => { state.inflightCollapsed.clear(); renderInflightView(el); });
+    el.querySelector('#btnInfCollapseAll')?.addEventListener('click', () => { rawSections.forEach(s => state.inflightCollapsed.add(s.key)); renderInflightView(el); });
+    el.querySelector('#btnInfOneWay')?.addEventListener('click', () => { state.infOneWayOnly = !state.infOneWayOnly; renderInflightView(el); });
+    el.querySelectorAll('[data-inf-stage]').forEach(b => b.addEventListener('click', () => {
+      const st = b.dataset.infStage;
+      state.infStageFilter = state.infStageFilter === st && st !== 'all' ? 'all' : st;
+      renderInflightView(el);
+    }));
+    el.querySelectorAll('[data-inf-copy]').forEach(b => b.addEventListener('click', async e => {
+      e.stopPropagation();
+      const txt = b.dataset.infCopy || '';
+      try { await navigator.clipboard.writeText(txt); toast(`복사됨: ${txt}`, 'ok'); }
+      catch { toast(txt, 'info'); }
+    }));
+    el.querySelectorAll('[data-inf-jump]').forEach(b => b.addEventListener('click', () => {
+      const found = allItems.find(x => x.id === b.dataset.infJump);
+      if (found) { openInflightInspector(found); renderInflightView(el); }
+    }));
     el.querySelectorAll('[data-inf-sec]').forEach(h => h.addEventListener('click', () => {
       const k = h.dataset.infSec;
       if (state.inflightCollapsed.has(k)) state.inflightCollapsed.delete(k);
       else state.inflightCollapsed.add(k);
       renderInflightView(el);
     }));
-    el.querySelectorAll('[data-inf-item]').forEach(row => row.addEventListener('click', () => {
+    el.querySelectorAll('[data-inf-item]').forEach(row => row.addEventListener('click', e => {
+      if (e.target.closest('button, a')) return;
       const id = row.dataset.infItem;
       let found = null;
       for (const s of sections) {
