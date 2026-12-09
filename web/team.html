@@ -1970,7 +1970,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       <button class="btn sm" id="btnPeerMap" title="⑥ 팀원·장치 토폴로지 열기">피어 지도 ↗</button>
       <button class="btn sm" id="btnDensityToggle" type="button" title="표시 밀도 전환 (Comfort / Compact)" aria-label="표시 밀도 전환">밀도</button>
       <button class="btn sm" id="btnThemeToggle" type="button" title="라이트/다크 테마 전환" aria-label="라이트/다크 테마 전환">🌙</button>
-      <button class="btn sm" id="btnResetDemo" title="데모 시드 초기화">초기화</button>
+      <button class="btn sm" id="btnResetDemo" title="데모 시드 초기화" hidden>초기화</button>
       <div class="auth-user-pill" id="topAuthPill" hidden><span class="dot ok"></span><span id="topAuthLabel"></span></div>
       <button class="btn sm" id="btnAuthLogout" type="button" hidden>로그아웃</button>
     </div>
@@ -9026,6 +9026,11 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     if (logoutBtn) {
       logoutBtn.hidden = !(showPill && a.provider === 'password');
     }
+    const resetDemoBtn = document.getElementById('btnResetDemo');
+    if (resetDemoBtn) {
+      const isLocalDemo = (!a.auth_mode || a.auth_mode === 'none') && (location.hostname === '127.0.0.1' || location.hostname === 'localhost');
+      resetDemoBtn.hidden = !isLocalDemo;
+    }
   }
 
   function showAuthOverlay(errMsg) {
@@ -9402,6 +9407,12 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     document.getElementById('topAlertChip').addEventListener('click', () => switchTab('inflight'));
     document.getElementById('btnRefreshAll').addEventListener('click', refreshAll);
     document.getElementById('btnResetDemo').addEventListener('click', async () => {
+      const a = state.auth || {};
+      const isLocalDemo = (!a.auth_mode || a.auth_mode === 'none') && (location.hostname === '127.0.0.1' || location.hostname === 'localhost');
+      if (!isLocalDemo) {
+        toast('프로덕션 환경에서는 데모 초기화를 사용할 수 없습니다.', 'err');
+        return;
+      }
       if (!confirm('데모 시드 데이터를 초기화하시겠습니까?')) return;
       await api('/api/dev/reset-seed', { method: 'POST', body: '{}' });
       toast('시드 데이터가 초기화되었습니다.', 'ok');
