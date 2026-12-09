@@ -111,7 +111,7 @@
 
 ---
 
-## UIX (UI/UX 10-Round × 10-Item Polish Program) — DB·백엔드 무영향 UI/UX 격리 게이트 기반 100대 개선 (진행 중 🔄)
+## UIX (UI/UX 10-Round × 10-Item Polish Program) — DB·백엔드 무영향 UI/UX 격리 게이트 기반 100대 개선 (완료 ✅)
 
 > 기준선(Backend/DB Freeze): `d2ed7107c04e3083c25a697e515d42df3d315af6` · 벤치마크: `makeplane/plane`, `hcengineering/platform (Huly)`, `Linear`, `GitHub Projects/Primer`, `opf/openproject`, `plankanban/planka`, `vikunja/vikunja`, `Vercel`, `Grafana`, `ibelick/ui-skills` (`baseline-ui` · `improve-ui` · `fixing-accessibility`)
 > 하드 게이트: `./scripts/ui_ux_gate.sh` (매 라운드 필수 통과 — `crates/`·DB·API 계약·Cargo 변경 시 `exit 10..14` 물리 차단)
@@ -126,4 +126,4 @@
 - [x] **UIX-R07** Round 7 (#8) — Inflight PR 파이프라인 & Path-to-Production 관측성 10종 (파이프라인 단계 필터 스트립, 6단계 Path-to-Production 인터랙티브 스테퍼, 시맨틱 CI 상태 필(색상+아이콘), Need-You 에스컬레이션 상단 배너, PR 번호·브랜치·SHA 1클릭 복사, `one-way` 위험 배지 및 필터, 스테이지 스윔레인 모두 펼치기/접기, 예상 대비 리드타임 델타 배지, 안전한 GitHub PR 외부 링크, 마지막 동기화 시각 + 인라인 동기화 버튼)
 - [x] **UIX-R08** Round 8 (#9) — 결정 대기함·회의실·스레드 트리아지 UX 10종 (Priority vs Other 트리아지 탭, 클라이언트 로컬 핀/스누즈 큐, 좌측 인체공학적 퀵트리아지 액션 바, 스레드 키보드 트리아지(`J/K/P/R`), XSS 안전 마크다운-라이트 렌더러, `@멘션` 자동완성 팝오버, `Cmd/Ctrl+Enter` 전송 + 자동높이 입력창, ADR 결론 배너 구분, 스레드 유형 필터 + 미확인 닷, 회의실 스티키 헤더 + 연결 과제/영역 점프)
 - [x] **UIX-R09** Round 9 (#10) — 장치·토폴로지·인스펙터·온보딩 폴리싱 10종 (토폴로지 줌 %·Fit 리셋·온라인만 저장, 노드 호버 연결선 스포트라이트, 토폴로지 미니 범례·헬스 스트립, 하트비트 신선도 미터, 인스펙터 스티키 헤더 + `← 이전 항목` 히스토리 스택, 인스펙터 ID/딥링크 복사 버튼, 피드 유형 필터 + 로컬 지우기, 온보딩 복사 확인·URL 힌트·단계 배지, 토큰 모달 마스킹 토글, 로그인 비밀번호 표시·CapsLock 경고)
-- [ ] **UIX-R10** Round 10 — WAI-ARIA 접근성·시각 완성도·모션 성능·최종 E2E 검수 10종 (랜드마크·헤딩·폴더탭 roving tabindex, 전체 아이콘 버튼 `aria-label` & SVG `aria-hidden`, 모든 모달 포커스 트랩 & 복귀, 폼 `aria-describedby`/`aria-invalid`, 라이트/다크 WCAG AA 대비 보정, 컴포지터 전용 모션(`transform`/`opacity` ≤200ms), 1280/1440/1024 반응형 무오버플로우, 7탭 빈 상태 단일 CTA 통일, UI 설정(`pt.*`) 초기화 기능, 확장 Chrome 프로브 + UI/UX 게이트 + `Gemini 4 Neon`·`Gemini 4 Carbon` 최종 검증 + 릴리즈 재기동·푸시)
+- [x] **UIX-R10** Round 10 (#11) — WAI-ARIA 접근성·시각 완성도·모션 성능·최종 E2E 검수 10종 (랜드마크·헤딩·폴더탭 roving tabindex, 전체 아이콘 버튼 `aria-label` & SVG `aria-hidden`, 모든 모달 포커스 트랩 & 복귀, 폼 `aria-describedby`/`aria-invalid`, 라이트/다크 WCAG AA 대비 보정, 컴포지터 전용 모션(`transform`/`opacity` ≤200ms), 1280/1440/1024 반응형 무오버플로우, 7탭 빈 상태 단일 CTA 통일, UI 설정(`pt.*`) 초기화 기능, 확장 Chrome 21화면 프로브 + UI/UX 게이트 + `Gemini 4 Neon` `PASS` · `Gemini 4 Carbon` `[advisor:pass]` 최종 검증 + 릴리즈 재기동·푸시)

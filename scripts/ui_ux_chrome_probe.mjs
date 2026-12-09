@@ -145,6 +145,7 @@ async function runProbe() {
   const viewports = [
     { name: 'desktop-1440x900', width: 1440, height: 900 },
     { name: 'laptop-1280x800', width: 1280, height: 800 },
+    { name: 'split-1024x768', width: 1024, height: 768 },
   ];
   const tabs = ['portfolio', 'wbs', 'tasks', 'areas', 'inflight', 'threads', 'devices'];
   const overflowIssues = [];
@@ -177,7 +178,7 @@ async function runProbe() {
         if (!btn) return { ok: false, err: 'missing tab button ${tab}' };
         btn.click();
         await new Promise(r => setTimeout(r, 220));
-        const main = document.querySelector('.main-pane') || document.getElementById('mainCanvas') || document.body;
+        const main = document.getElementById('mainView') || document.body;
         const overflow = document.documentElement.scrollWidth - window.innerWidth;
         const textLen = (main.innerText || '').trim().length;
         return { ok: true, tab: '${tab}', overflow, textLen };
@@ -192,25 +193,62 @@ async function runProbe() {
       }
     }
 
-    // Exercise onboarding modal open & Escape close on desktop viewport
+    // Exercise onboarding modal + Round 1-10 interactive UI smoke tests on desktop viewport
     if (vp.name === 'desktop-1440x900') {
-      const modalOk = await evalJs(`(async () => {
-        const addBtn = document.getElementById('btnTopAddDevice') || document.querySelector('[data-action="add-device"]');
+      const smoke = await evalJs(`(async () => {
+        const errs = [];
+        // 1. Command palette Cmd/Ctrl+K open & Esc close
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+        await new Promise(r => setTimeout(r, 100));
+        const cmdBd = document.getElementById('cmdBackdrop');
+        if (!cmdBd || cmdBd.hidden) errs.push('cmd palette did not open');
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await new Promise(r => setTimeout(r, 80));
+        if (cmdBd && !cmdBd.hidden) errs.push('cmd palette did not close on Esc');
+
+        // 2. Dark theme toggle + computed contrast sanity check (brand-logo fg != bg)
+        const themeBtn = document.getElementById('btnThemeToggle');
+        if (themeBtn) {
+          themeBtn.click();
+          await new Promise(r => setTimeout(r, 100));
+          const isDark = document.documentElement.dataset.theme === 'dark';
+          const logo = document.querySelector('.brand-logo');
+          const cs = logo ? getComputedStyle(logo) : null;
+          if (isDark && cs && cs.color === cs.backgroundColor) errs.push('dark mode brand-logo fg==bg');
+          themeBtn.click(); // revert
+          await new Promise(r => setTimeout(r, 60));
+        }
+
+        // 3. Compact density toggle & revert
+        const denBtn = document.getElementById('btnDensityToggle');
+        if (denBtn) {
+          denBtn.click();
+          if (document.documentElement.dataset.density !== 'compact') errs.push('density toggle failed');
+          denBtn.click();
+        }
+
+        // 4. Shortcut cheatsheet (?) opens & Esc closes + submit button resets cleanly
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true }));
+        await new Promise(r => setTimeout(r, 100));
+        const mb = document.getElementById('modalBackdrop');
+        if (!mb || mb.hidden) errs.push('shortcut cheatsheet did not open');
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await new Promise(r => setTimeout(r, 80));
+        if (mb && !mb.hidden) errs.push('shortcut modal did not close on Esc');
+
+        // 5. Onboarding modal open & Escape close
+        const addBtn = document.getElementById('btnAddDevice') || document.getElementById('btnTopAddDevice');
         if (addBtn) {
           addBtn.click();
-          await new Promise(r => setTimeout(r, 150));
-          const mb = document.getElementById('modalBackdrop');
-          const opened = mb && !mb.hidden;
+          await new Promise(r => setTimeout(r, 120));
+          if (!mb || mb.hidden) errs.push('onboarding modal did not open');
           window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-          await new Promise(r => setTimeout(r, 100));
-          const closed = mb && mb.hidden;
-          return { opened, closed };
+          await new Promise(r => setTimeout(r, 80));
+          if (mb && !mb.hidden) errs.push('onboarding modal did not close');
         }
-        return { opened: true, closed: true, skipped: true };
+        return errs;
       })()`);
-      if (!modalOk.opened || !modalOk.closed) {
-        pageErrors.push(`Onboarding modal open/Escape check failed: ${JSON.stringify(modalOk)}`);
-      }
+      for (const e of smoke || []) pageErrors.push(`UI_SMOKE: ${e}`);
     }
   }
 

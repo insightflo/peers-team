@@ -296,5 +296,5 @@ if [[ "$DB_BEFORE" != "$DB_AFTER" ]]; then
   exit 14
 fi
 
-echo "[ui-ux-gate] Gate 5/5 PASS: Headless Chrome (1440x900 + 1280x800, 7 tabs + modal) 0 errors, 0 overflow, DB 100% untouched"
+echo "[ui-ux-gate] Gate 5/5 PASS: Headless Chrome (1440x900 + 1280x800 + 1024x768, 21 views + interactive UI smoke) 0 errors, 0 overflow, DB 100% untouched"
 echo "[ui-ux-gate] ALL 5 GATES PASSED ✅"

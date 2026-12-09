@@ -1332,6 +1332,14 @@ tr:hover td{background:var(--surface-2)}
 }
 :root[data-theme="dark"] .toast.ok{background:#065f46;color:#ecfdf5!important;border:1px solid var(--emerald-bd)}
 :root[data-theme="dark"] .toast.err{background:#991b1b;color:#fef2f2!important;border:1px solid var(--red-bd)}
+:root[data-theme="dark"] .btn.emerald{background:#047857;border-color:#10b981;color:#ecfdf5!important}
+:root[data-theme="dark"] .btn.danger{background:#b91c1c;border-color:#ef4444;color:#fef2f2!important}
+:root[data-theme="dark"] .ft-badge:not(.zero),:root[data-theme="dark"] .rail-badge{background:#b45309;color:#fffbeb!important}
+:root[data-theme="dark"] .bulk-float-bar{background:#111827;color:#f8fafc!important;border:1px solid var(--border-2)}
+:root[data-theme="dark"] .bulk-float-bar .btn{background:#1f2937;border-color:#4b5563;color:#f8fafc!important}
+:root[data-theme="dark"] .bulk-float-bar .btn.cyan{background:#0e7490;border-color:#22d3ee;color:#ecfeff!important}
+:root[data-theme="dark"] .bulk-float-bar .btn.emerald{background:#047857;border-color:#10b981;color:#ecfdf5!important}
+:root[data-theme="dark"] .bulk-float-bar .btn.danger{background:#b91c1c;border-color:#ef4444;color:#fef2f2!important}
 :root[data-theme="dark"] .wait-card,:root[data-theme="dark"] .wait-card-msg{
   background:var(--amber-bg);border-color:var(--amber-bd);color:var(--text);
 }
@@ -1342,7 +1350,7 @@ tr:hover td{background:var(--surface-2)}
 :root[data-theme="dark"] .baalda-col.deny.has-viol{background:var(--red-bg);border-color:var(--red-bd)}
 :root[data-theme="dark"] .area-map-scroll,:root[data-theme="dark"] .git-graph-scroll,
 :root[data-theme="dark"] .topo-canvas,:root[data-theme="dark"] .quad-svg{
-  background:var(--surface-2);border-color:var(--border);
+  background:#f4f7f5;border-color:var(--border-2);
 }
 
 /* R02-02: Compact Density Mode */
@@ -1640,24 +1648,24 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 /* =========================================================
    UIX-R07: Inflight PR 파이프라인 & Path-to-Production 10종
    ========================================================= */
-.p2p-stepper{
+.inf-p2p-stepper{
   display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;
   padding:9px 10px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border);
 }
-.p2p-step{
+.inf-p2p-step{
   display:flex;align-items:center;justify-content:space-between;gap:6px;
   padding:7px 9px;border-radius:8px;border:1px solid var(--border);background:var(--surface);
   color:var(--soft);font-size:11px;font-weight:600;text-align:left;cursor:pointer;
   transition:border-color .12s,background .12s;
 }
-.p2p-step:hover{border-color:var(--cyan);color:var(--text)}
-.p2p-step.active{border-color:var(--charcoal);background:var(--charcoal);color:var(--charcoal-text)}
-.p2p-step .st-num{font:700 10px var(--mono);opacity:.75}
-.p2p-step .st-cnt{
+.inf-p2p-step:hover{border-color:var(--cyan);color:var(--text)}
+.inf-p2p-step.active{border-color:var(--charcoal);background:var(--charcoal);color:var(--charcoal-text)}
+.inf-p2p-step .st-num{font:700 10px var(--mono);opacity:.75}
+.inf-p2p-step .st-cnt{
   font:700 10.5px var(--mono);font-variant-numeric:tabular-nums;
   padding:1px 6px;border-radius:999px;background:var(--surface-3);color:var(--text);
 }
-.p2p-step.active .st-cnt{background:rgba(128,128,128,.25);color:var(--charcoal-text)}
+.inf-p2p-step.active .st-cnt{background:rgba(128,128,128,.25);color:var(--charcoal-text)}
 .inf-need-banner{
   display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
   padding:9px 12px;border-radius:10px;background:var(--red-bg);border:1px solid var(--red-bd);
@@ -1748,6 +1756,35 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 .pw-eye-btn:hover{color:var(--text);border-color:var(--soft)}
 .caps-warn{font-size:10.5px;color:var(--amber);font-weight:600;margin-top:3px}
 .hb-meter{display:inline-flex;align-items:center;gap:5px;font:600 10.5px var(--mono);font-variant-numeric:tabular-nums}
+
+/* =========================================================
+   UIX-R10: WAI-ARIA 접근성·반응형 1024px·컴포지터 모션·대비 최종 보정
+   ========================================================= */
+.sr-only{
+  position:absolute!important;width:1px!important;height:1px!important;padding:0!important;
+  margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important;
+}
+:root[data-theme="dark"] .btn.primary,:root[data-theme="dark"] .pf-pill.active,
+:root[data-theme="dark"] .inf-p2p-step.active,
+:root[data-theme="dark"] .room-kind-pill.active,:root[data-theme="dark"] .chord-pill{
+  color:var(--charcoal-text)!important;
+}
+@media (max-width:1180px){
+  .sub-sidebar{width:184px}
+  .inspector{width:300px}
+  .topbar{padding:0 10px;gap:6px}
+  .brand small{display:none}
+  .search-wrap{flex:0 1 170px;min-width:110px}
+  .pill-select select{max-width:120px}
+  .inf-p2p-stepper{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .folder-tabs{padding:3px 12px 0;gap:4px;overflow-x:auto}
+  .folder-tab{padding:6px 10px 7px;font-size:11px}
+}
+@media (max-width:1040px){
+  .sub-sidebar{display:none}
+  .inspector{width:290px}
+  .top-right .btn.sm{padding:0 6px;font-size:10.5px}
+}
 </style>
 </head>
 <body>
@@ -1756,27 +1793,28 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   <header class="topbar">
     <div class="top-left">
       <div class="brand">
-        <div class="brand-logo">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.2 15.8 7.2M7.3 8.1 10.7 15.9M16.7 8.1 13.3 15.9"/></svg>
+        <div class="brand-logo" aria-hidden="true">
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.2 15.8 7.2M7.3 8.1 10.7 15.9M16.7 8.1 13.3 15.9"/></svg>
         </div>
         <div><b>peers-team</b><small>V4.1 CONSOLE</small></div>
       </div>
 
       <div class="pill-select" title="전역 프로젝트 스위처">
-        <label>PRJ</label>
-        <select id="globalProjectSel"></select>
+        <label for="globalProjectSel">PRJ</label>
+        <select id="globalProjectSel" aria-label="전역 프로젝트 선택"></select>
       </div>
       <button class="btn xs" id="btnNewProjectTop" title="새 프로젝트 등록">+ 프로젝트</button>
       <button class="btn xs" id="btnEditProjectTop" title="선택 프로젝트 기본정보 수정">⚙ 관리</button>
 
       <div class="pill-select" title="마일스톤 필터">
-        <label>MS</label>
-        <select id="globalMilestoneSel"><option value="">전체 마일스톤</option></select>
+        <label for="globalMilestoneSel">MS</label>
+        <select id="globalMilestoneSel" aria-label="전역 마일스톤 선택"><option value="">전체 마일스톤</option></select>
       </div>
 
       <div class="search-wrap">
-        <span class="search-ico">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <label for="globalSearchInput" class="sr-only">전역 검색 필터</label>
+        <span class="search-ico" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
         </span>
         <input id="globalSearchInput" type="text" placeholder="과제·PR·영역·논의 검색 (/ 필터)..." autocomplete="off">
         <button type="button" class="search-kbd" id="searchKbdHint" title="글로벌 커맨드 팔레트 열기" aria-label="커맨드 팔레트 열기">Ctrl+K</button>
@@ -1800,29 +1838,29 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   <div class="shell-body">
     <!-- 좌측 아이콘 레일 (48px) -->
     <nav class="icon-rail" id="iconRail" aria-label="주 뷰 내비게이션">
-      <button class="rail-btn" data-tab="portfolio" title="0 프로젝트 포트폴리오"><span class="r-num">0</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
-      <button class="rail-btn" data-tab="wbs" title="① 목표·WBS·간트"><span class="r-num">①</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h10M3 12h15M3 18h7"/><circle cx="17" cy="6" r="2"/><circle cx="20" cy="12" r="2"/><circle cx="14" cy="18" r="2"/></svg></button>
-      <button class="rail-btn" data-tab="tasks" title="② 할일 보드"><span class="r-num">②</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg></button>
-      <button class="rail-btn" data-tab="areas" title="③ 영역·브랜치"><span class="r-num">③</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M6 9v9h9"/></svg></button>
-      <button class="rail-btn" data-tab="inflight" title="④ PR·배포 (Inflight)"><span class="r-num">④</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg><span class="rail-badge" id="railInflightBadge" hidden>0</span></button>
-      <button class="rail-btn" data-tab="threads" title="⑤ 결정·논의"><span class="r-num">⑤</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span class="rail-badge" id="railThreadBadge" hidden>0</span></button>
-      <button class="rail-btn" data-tab="devices" title="⑥ 팀원·장치"><span class="r-num">⑥</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
+      <button class="rail-btn" data-tab="portfolio" title="0 프로젝트 포트폴리오" aria-label="0 프로젝트 포트폴리오"><span class="r-num">0</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
+      <button class="rail-btn" data-tab="wbs" title="① 목표·WBS·간트" aria-label="1 목표 WBS 간트"><span class="r-num">①</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h10M3 12h15M3 18h7"/><circle cx="17" cy="6" r="2"/><circle cx="20" cy="12" r="2"/><circle cx="14" cy="18" r="2"/></svg></button>
+      <button class="rail-btn" data-tab="tasks" title="② 할일 보드" aria-label="2 할일 보드"><span class="r-num">②</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg></button>
+      <button class="rail-btn" data-tab="areas" title="③ 영역·브랜치" aria-label="3 영역 브랜치"><span class="r-num">③</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M6 9v9h9"/></svg></button>
+      <button class="rail-btn" data-tab="inflight" title="④ PR·배포 (Inflight)" aria-label="4 PR 배포 Inflight"><span class="r-num">④</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg><span class="rail-badge" id="railInflightBadge" hidden>0</span></button>
+      <button class="rail-btn" data-tab="threads" title="⑤ 결정·논의" aria-label="5 결정 논의"><span class="r-num">⑤</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span class="rail-badge" id="railThreadBadge" hidden>0</span></button>
+      <button class="rail-btn" data-tab="devices" title="⑥ 팀원·장치" aria-label="6 팀원 장치"><span class="r-num">⑥</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
       <div class="rail-spacer"></div>
-      <button class="rail-btn" id="btnToggleSidebarRail" title="사이드바 접기/펼치기"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+      <button class="rail-btn" id="btnToggleSidebarRail" title="사이드바 접기/펼치기" aria-label="사이드바 접기 또는 펼치기"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
     </nav>
 
     <!-- 접기 가능한 서브트리 사이드바 (210px) -->
-    <aside class="sub-sidebar" id="subSidebar">
+    <aside class="sub-sidebar" id="subSidebar" aria-label="워크스페이스 트리">
       <div class="sub-head">
         <span>워크스페이스 트리</span>
-        <button class="btn xs ghost" id="btnRefreshAll" title="전체 새로고침">↻</button>
+        <button class="btn xs ghost" id="btnRefreshAll" title="전체 새로고침" aria-label="전체 데이터 새로고침">↻</button>
       </div>
       <div class="sub-scroll" id="subSidebarTree"></div>
     </aside>
 
     <!-- 중앙 메인 영역: 폴더 탭 + 둥근 순백 면 -->
-    <main class="center-col">
-      <div class="folder-tabs" id="folderTabs" role="tablist">
+    <main class="center-col" aria-label="주 워크스페이스">
+      <div class="folder-tabs" id="folderTabs" role="tablist" aria-label="워크스페이스 뷰 탭">
         <button class="folder-tab" data-tab="portfolio" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M 8.5 0 L 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5 L 0 8.5 L 8.5 8.5 Z" fill="#ffffff"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">0</span>포트폴리오<svg class="ft-ear right" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M -0.5 0 L 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5 L 8 8.5 L -0.5 8.5 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
         <button class="folder-tab" data-tab="wbs" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M 8.5 0 L 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5 L 0 8.5 L 8.5 8.5 Z" fill="#ffffff"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">①</span>목표·WBS<svg class="ft-ear right" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M -0.5 0 L 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5 L 8 8.5 L -0.5 8.5 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
         <button class="folder-tab" data-tab="tasks" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M 8.5 0 L 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5 L 0 8.5 L 8.5 8.5 Z" fill="#ffffff"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">②</span>할일 보드<svg class="ft-ear right" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M -0.5 0 L 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5 L 8 8.5 L -0.5 8.5 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
@@ -1846,13 +1884,13 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     <div class="insp-resizer" id="inspResizer" role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="560" aria-valuenow="410" aria-label="인스펙터 너비 조절 (좌우 화살표 또는 드래그, 더블클릭 초기화)" title="드래그하여 인스펙터 폭 조절 (더블클릭 초기화)"></div>
 
     <!-- 우측 고정 인스펙터 (410px, 오버레이 금지) -->
-    <aside class="inspector" id="rightInspector">
+    <aside class="inspector" id="rightInspector" aria-label="항목 상세 인스펙터">
       <div class="insp-top">
         <div class="seg-pill" id="inspModeSwitch">
           <button type="button" data-insp-mode="inspector" class="active">인스펙터</button>
           <button type="button" data-insp-mode="feed">피드 <span id="inspFeedCount">0</span></button>
         </div>
-        <button class="btn xs ghost" id="btnClearInsp" title="기본 요약으로">✕</button>
+        <button class="btn xs ghost" id="btnClearInsp" title="기본 요약으로" aria-label="인스펙터 기본 요약으로 초기화">✕</button>
       </div>
       <div class="insp-header">
         <div class="insp-head-row">
@@ -1886,6 +1924,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       <span class="mono" id="bottomSseStatus"><span class="dot ok"></span> API 연결됨</span>
       <span class="chord-pill" id="chordHintPill" hidden>G → 0~6</span>
       <button type="button" class="btn xs ghost" id="btnShortcutHelp" title="키보드 단축키 안내 (?)" aria-label="키보드 단축키 안내">? 단축키</button>
+      <button type="button" class="btn xs ghost" id="btnResetUiPrefs" title="클라이언트 UI 설정(pt.*) 초기화" aria-label="UI 로컬 설정 초기화">↺ UI 초기화</button>
     </div>
     <div class="breadcrumb" id="bottomBreadcrumb">전체 포트폴리오 &gt; 포트폴리오</div>
   </footer>
@@ -1937,7 +1976,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     <div class="auth-head">
       <div class="auth-brand">
         <div class="auth-emblem" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
             <path d="M12 3v18M3 12h18M6 6l12 12M18 6 6 12"/>
           </svg>
         </div>
@@ -1963,7 +2002,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           </div>
           <div class="caps-warn" id="authCapsWarn" hidden role="status">⚠ Caps Lock이 켜져 있습니다.</div>
         </div>
-        <div class="auth-error" id="authErrorBox" hidden></div>
+        <div class="auth-error" id="authErrorBox" role="alert" aria-live="assertive" hidden></div>
         <button class="auth-submit" id="btnAuthLogin" type="submit">로그인</button>
       </form>
     </div>
@@ -2807,9 +2846,12 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   function syncTabUi() {
     document.querySelectorAll('.rail-btn[data-tab]').forEach(b => {
       b.classList.toggle('active', b.dataset.tab === state.tab);
+      b.setAttribute('aria-current', b.dataset.tab === state.tab ? 'page' : 'false');
     });
     document.querySelectorAll('.folder-tab[data-tab]').forEach(b => {
-      b.setAttribute('aria-selected', b.dataset.tab === state.tab ? 'true' : 'false');
+      const sel = b.dataset.tab === state.tab;
+      b.setAttribute('aria-selected', sel ? 'true' : 'false');
+      b.setAttribute('tabindex', sel ? '0' : '-1');
     });
     updateBreadcrumb();
   }
@@ -3499,7 +3541,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
                   </div>
                   <div class="wbs-c-owner" title="${m.pct || 0}% (${m.done_count || 0}/${m.total_count || 0})">${m.pct || 0}% (${m.done_count || 0}/${m.total_count || 0})</div>
                   <div class="wbs-c-dates">
-                    <button type="button" class="wbs-date-pill" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (클릭해 편집)">${fmtDateRange(m.start_at, m.due_at)}</button>
+                    <button type="button" class="wbs-date-pill" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (클릭해 편집)">${fmtDateRange(m.start_at, m.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">D+${Math.max(1, Math.ceil((nowMs - Number(m.due_at)) / DAY))}</span>` : ''}
                   </div>
                   <div class="wbs-c-stat">${statusBadge(m.status)}</div>
                   <div class="wbs-c-act">
@@ -3639,7 +3681,10 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       });
     });
 
-    // R04-10: Shift+휠 및 배경 드래그 가로 패닝
+    // R04-10: Shift+휠 및 배경 드래그 가로 패닝 (AbortController로 리스너 누수 차단)
+    if (state._wbsPanAbort) { try { state._wbsPanAbort.abort(); } catch {} }
+    state._wbsPanAbort = new AbortController();
+    const panSig = state._wbsPanAbort.signal;
     const ganttScrollEl = el.querySelector('#wbsGanttScroll');
     if (ganttScrollEl) {
       ganttScrollEl.addEventListener('wheel', ev => {
@@ -3657,11 +3702,11 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       window.addEventListener('mousemove', ev => {
         if (!panActive) return;
         ganttScrollEl.scrollLeft = panLeft - (ev.clientX - panX);
-      });
+      }, { signal: panSig });
       window.addEventListener('mouseup', () => {
         if (!panActive) return;
         panActive = false; ganttScrollEl.classList.remove('panning');
-      });
+      }, { signal: panSig });
     }
     el.querySelectorAll('[data-wbs-toggle]').forEach(b => b.addEventListener('click', e => {
       e.stopPropagation();
@@ -4073,10 +4118,13 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         ${dayItems.map(t => `<button type="button" class="tree-item" data-pop-task="${esc(t.task_id)}"><span class="t-left">${statusBadge(t.status)}<span class="t-txt">${esc(t.title)}</span></span></button>`).join('')}
       `;
       document.body.appendChild(pop);
-      pop.querySelector('#btnCloseCalMore')?.addEventListener('click', () => pop.remove());
+      const closeMore = () => { pop.remove(); document.removeEventListener('click', onDocClick); };
+      const onDocClick = ev => { if (!pop.contains(ev.target)) closeMore(); };
+      setTimeout(() => document.addEventListener('click', onDocClick), 0);
+      pop.querySelector('#btnCloseCalMore')?.addEventListener('click', closeMore);
       pop.querySelectorAll('[data-pop-task]').forEach(b => b.addEventListener('click', () => {
         const t = findWbsTask(b.dataset.popTask);
-        pop.remove();
+        closeMore();
         if (t) openTaskInspector(t);
       }));
     }));
@@ -4261,7 +4309,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       bodyHtml = `
         <div class="tbl-wrap">
           <table>
-            <thead><tr><th style="width:28px"><input type="checkbox" class="tc-chk" id="chkAllTasksTbl" aria-label="표 전체 선택"></th><th>ID</th><th>장치·담당</th><th>영역/브랜치</th><th>과제 제목</th><th>우선순위</th><th>상태</th><th>PR</th><th>기한</th></tr></thead>
+            <thead><tr><th style="width:28px"><input type="checkbox" class="tc-chk" id="chkAllTasksTbl" ${tasks.length > 0 && tasks.every(t => state.selectedTasks.has(t.task_id)) ? 'checked' : ''} aria-label="표 전체 선택"></th><th>ID</th><th>장치·담당</th><th>영역/브랜치</th><th>과제 제목</th><th>우선순위</th><th>상태</th><th>PR</th><th>기한</th></tr></thead>
             <tbody>
               ${tasks.length ? tasks.map(t => `
                 <tr data-task-id="${esc(t.task_id)}" style="cursor:pointer" class="${state.selectedTasks.has(t.task_id) ? 'active-row' : ''}">
@@ -4354,11 +4402,13 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         { key: 'blocked', label: '차단 (blocked)', match: s => s === 'blocked' || s === 'failed' },
         { key: 'done', label: '완료 (done)', match: s => s === 'done' || s === 'cancelled' }
       ];
+      state.kanbanExpandedCols = state.kanbanExpandedCols || new Set();
       bodyHtml = `<div class="kanban-cols-5" style="${prefs.hideEmpty ? 'display:flex;gap:10px;align-items:stretch' : ''}">${cols.map(c => {
         const items = tasks.filter(t => c.match(t.status));
         const limit = Number(prefs.wip[c.key] || 0);
         const overWip = limit > 0 && items.length > limit;
-        const isCollapsed = state.kanbanCollapsedCols.has(c.key) || (prefs.hideEmpty && items.length === 0);
+        const autoCollapsed = prefs.hideEmpty && items.length === 0 && !state.kanbanExpandedCols.has(c.key);
+        const isCollapsed = state.kanbanCollapsedCols.has(c.key) || autoCollapsed;
         return `
           <div class="kanban-col ${overWip ? 'wip-exceeded' : ''} ${isCollapsed ? 'collapsed-col' : ''}" data-drop-col="${c.key}" style="${prefs.hideEmpty && !isCollapsed ? 'flex:1;min-width:190px' : ''}">
             <div class="kanban-col-head">
@@ -4491,12 +4541,20 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     });
     el.querySelector('#btnAddTaskBoard').addEventListener('click', () => openAddTaskModal(null));
 
-    // 열 접기 & WIP 한도 편집
+    // 열 접기 & WIP 한도 편집 (hideEmpty 활성 시에도 수동 펼치기 가능)
     el.querySelectorAll('[data-col-collapse]').forEach(b => b.addEventListener('click', e => {
       e.stopPropagation();
       const k = b.dataset.colCollapse;
-      if (state.kanbanCollapsedCols.has(k)) state.kanbanCollapsedCols.delete(k);
-      else state.kanbanCollapsedCols.add(k);
+      state.kanbanExpandedCols = state.kanbanExpandedCols || new Set();
+      const colEl = b.closest('.kanban-col');
+      const currentlyCollapsed = Boolean(colEl && colEl.classList.contains('collapsed-col'));
+      if (currentlyCollapsed) {
+        state.kanbanCollapsedCols.delete(k);
+        state.kanbanExpandedCols.add(k);
+      } else {
+        state.kanbanCollapsedCols.add(k);
+        state.kanbanExpandedCols.delete(k);
+      }
       renderTasksView(el);
     }));
     el.querySelectorAll('[data-edit-wip]').forEach(b => b.addEventListener('click', e => {
@@ -4514,18 +4572,28 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       });
     }));
 
-    // 인라인 빠른 과제 추가
+    // 인라인 빠른 과제 추가 (승인된 area_id 자동 바인딩)
     el.querySelector('#kanbanQuickAddForm')?.addEventListener('submit', async e => {
       e.preventDefault();
       const inp = el.querySelector('#kanbanQuickAddInp');
       const title = (inp?.value || '').trim();
       if (!title) return;
+      const pid = activeProjectIdFallback();
+      const projAreas = (state.areas || []).filter(a => !pid || a.project_id === pid);
+      const areaId = (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by))
+        ? f.area
+        : (projAreas.find(a => a.approved_by)?.area_id || state.areas.find(a => a.approved_by)?.area_id || '');
+      if (!areaId) {
+        toast('먼저 ③ 영역·브랜치 탭에서 승인된 영역을 1개 이상 준비하세요.', 'err');
+        return;
+      }
       try {
         await api('/api/tasks', {
           method: 'POST',
           body: JSON.stringify({
-            project_id: activeProjectIdFallback(),
+            project_id: pid,
             milestone_id: state.milestoneId || (state.overview?.milestones?.[0]?.milestone_id || ''),
+            area_id: areaId,
             title,
             priority: 'P1',
           }),
@@ -5211,14 +5279,20 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight') {
           ev.preventDefault();
           const nxt = areaCards[(idx + 1) % areaCards.length];
-          if (nxt) { nxt.focus(); nxt.click(); }
+          if (nxt) { state._refocusAreaId = nxt.dataset.areaCard; nxt.click(); }
         } else if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') {
           ev.preventDefault();
           const prv = areaCards[(idx - 1 + areaCards.length) % areaCards.length];
-          if (prv) { prv.focus(); prv.click(); }
+          if (prv) { state._refocusAreaId = prv.dataset.areaCard; prv.click(); }
         }
       });
     });
+    if (state._refocusAreaId) {
+      const targetId = state._refocusAreaId;
+      state._refocusAreaId = null;
+      const targetCard = areaCards.find(c => c.dataset.areaCard === targetId);
+      if (targetCard) requestAnimationFrame(() => targetCard.focus());
+    }
     el.querySelector('#btnOpenBaaldaTab')?.addEventListener('click', () => {
       state.areaViewMode = 'baalda';
       renderAreasView(el);
@@ -5352,9 +5426,9 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         </div>
       ` : ''}
 
-      <div class="p2p-stepper" role="group" aria-label="6단계 Path to Production 스테퍼">
+      <div class="inf-p2p-stepper" role="group" aria-label="6단계 Path to Production 스테퍼">
         ${p2pStages.map(st => `
-          <button type="button" class="p2p-step ${state.infStageFilter === st.key ? 'active' : ''}" data-inf-stage="${st.key}" title="${esc(st.tip)}">
+          <button type="button" class="inf-p2p-step ${state.infStageFilter === st.key ? 'active' : ''}" data-inf-stage="${st.key}" title="${esc(st.tip)}">
             <span><span class="st-num">${st.num}.</span> ${st.label}</span>
             <span class="st-cnt">${st.cnt}</span>
           </button>
@@ -7040,7 +7114,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   // =========================================================
   function setInspector(eyebrow, title, html, selObj = null, fromHistory = false) {
     state.inspHistory = state.inspHistory || [];
-    if (!fromHistory && state.selected && selObj && (state.selected.type !== selObj.type || state.selected.id !== selObj.id)) {
+    if (!fromHistory && !state._navigatingBack && state.selected && selObj && (state.selected.type !== selObj.type || state.selected.id !== selObj.id)) {
       state.inspHistory.push(state.selected);
       if (state.inspHistory.length > 12) state.inspHistory.shift();
     }
@@ -7061,20 +7135,21 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     state.inspHistory = state.inspHistory || [];
     const prev = state.inspHistory.pop();
     if (!prev) return;
-    if (prev.type === 'project' && prev.data) openProjectInspector(prev.data);
-    else if (prev.type === 'milestone' && prev.data) openMilestoneInspector(prev.data);
-    else if (prev.type === 'task' && prev.data) await openTaskInspector(prev.data);
-    else if (prev.type === 'area' && prev.data) openAreaInspector(prev.data);
-    else if (prev.type === 'thread') await openThreadInspector(prev.id);
-    else if (prev.type === 'device' && prev.data) openDeviceInspector(prev.data);
-    else if (prev.type === 'inflight' && prev.data) await openInflightInspector(prev.data);
-    else renderDefaultInspector();
-    // Avoid re-pushing the item we just popped back from
-    if (state.inspHistory.length && state.inspHistory[state.inspHistory.length - 1]?.id === state.selected?.id) {
-      state.inspHistory.pop();
+    state._navigatingBack = true;
+    try {
+      if (prev.type === 'project' && prev.data) openProjectInspector(prev.data);
+      else if (prev.type === 'milestone' && prev.data) openMilestoneInspector(prev.data);
+      else if (prev.type === 'task' && prev.data) await openTaskInspector(prev.data);
+      else if (prev.type === 'area' && prev.data) openAreaInspector(prev.data);
+      else if (prev.type === 'thread') await openThreadInspector(prev.id);
+      else if (prev.type === 'device' && prev.data) openDeviceInspector(prev.data);
+      else if (prev.type === 'inflight' && prev.data) await openInflightInspector(prev.data);
+      else renderDefaultInspector();
+    } finally {
+      state._navigatingBack = false;
+      const backBtn = document.getElementById('btnInspBack');
+      if (backBtn) backBtn.hidden = state.inspHistory.length === 0;
     }
-    const backBtn = document.getElementById('btnInspBack');
-    if (backBtn) backBtn.hidden = state.inspHistory.length === 0;
   }
 
   function renderDefaultInspector() {
@@ -7520,6 +7595,10 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       foot.prepend(b);
     }
     document.getElementById('modalBackdrop').hidden = false;
+    requestAnimationFrame(() => {
+      const first = document.querySelector('#modalBackdrop input:not([hidden]):not([disabled]), #modalBackdrop textarea:not([hidden]):not([disabled]), #modalBackdrop button:not([hidden]):not([disabled])');
+      if (first) try { first.focus(); } catch {}
+    });
   }
 
   function closeModal() {
@@ -8213,12 +8292,15 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         : (pwOn ? 'ID / 비밀번호' : (cfOn ? 'Cloudflare Access' : '인증 필요'));
     }
     if (errBox) {
+      const pwInp = document.getElementById('authPassword');
       if (errMsg) {
         errBox.textContent = errMsg;
         errBox.hidden = false;
+        if (pwInp) { pwInp.setAttribute('aria-invalid', 'true'); pwInp.setAttribute('aria-describedby', 'authErrorBox'); }
       } else {
         errBox.textContent = '';
         errBox.hidden = true;
+        if (pwInp) { pwInp.removeAttribute('aria-invalid'); pwInp.removeAttribute('aria-describedby'); }
       }
     }
     if (app) app.classList.add('auth-locked');
@@ -8961,6 +9043,8 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 
       if (e.key === 'Escape') {
         clearChord();
+        const calMore = document.getElementById('calMorePopover');
+        if (calMore) { e.preventDefault(); calMore.remove(); return; }
         if (cmdBd && !cmdBd.hidden) { e.preventDefault(); closeCommandPalette(); return; }
         if (mb && !mb.hidden) { e.preventDefault(); closeModal(); return; }
         if (state.selectedTasks && state.selectedTasks.size > 0) {
@@ -9170,7 +9254,10 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     const resizerEl = document.getElementById('inspResizer');
     try {
       const savedW = Number(localStorage.getItem('pt.insp.width') || '0');
-      if (savedW >= 280 && savedW <= 560 && inspEl) inspEl.style.width = `${savedW}px`;
+      if (savedW >= 280 && savedW <= 560 && inspEl) {
+        inspEl.style.width = `${savedW}px`;
+        if (resizerEl) resizerEl.setAttribute('aria-valuenow', String(savedW));
+      }
     } catch {}
     if (resizerEl && inspEl) {
       let dragging = false, startX = 0, startW = 410;
@@ -9183,6 +9270,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         if (!dragging) return;
         const w = Math.max(280, Math.min(560, Math.round(startW + (startX - e.clientX))));
         inspEl.style.width = `${w}px`;
+        resizerEl.setAttribute('aria-valuenow', String(w));
       });
       window.addEventListener('mouseup', () => {
         if (!dragging) return;
@@ -9220,17 +9308,34 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       scrollBtn.addEventListener('click', () => mvEl.scrollTo({ top: 0, behavior: 'smooth' }));
     }
 
+    function resetAllUiPrefs() {
+      Object.keys(localStorage).filter(k => k.startsWith('pt.')).forEach(k => localStorage.removeItem(k));
+      state.topoHideOffline = false;
+      state._topoPrefsLoaded = false;
+      state.topoZoom = 1;
+      state.kanbanCollapsedCols?.clear();
+      state.kanbanExpandedCols?.clear();
+      state.pfFilter = 'all';
+      state.wbsQuickFilter = 'all';
+      state.wbsCriticalOnly = false;
+      state.areaFilter = 'all';
+      state.infStageFilter = 'all';
+      state.infOneWayOnly = false;
+      state.roomKindFilter = 'all';
+      applyTheme('light');
+      applyDensity('comfort');
+      if (inspEl) inspEl.style.width = '';
+      if (resizerEl) resizerEl.setAttribute('aria-valuenow', '410');
+      renderSidebarTree();
+      renderMainView();
+      toast('UI 로컬 설정(pt.*)이 모두 초기화되었습니다.', 'ok');
+    }
+
     // 커맨드 팔레트 확장 명령 등록 (테마/밀도/UI 설정 초기화)
     window.__ptExtraCommands = () => [
       { id: 'act:theme', group: '빠른 실행', icon: '◐', title: '라이트 / 다크 테마 전환', sub: `현재: ${document.documentElement.dataset.theme || 'light'}`, kbd: '', run: () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark') },
       { id: 'act:density', group: '빠른 실행', icon: '≡', title: '표시 밀도 전환 (표준 ↔ 고밀도)', sub: `현재: ${document.documentElement.dataset.density || 'comfort'}`, kbd: '', run: () => applyDensity(document.documentElement.dataset.density === 'compact' ? 'comfort' : 'compact') },
-      { id: 'act:reset-prefs', group: '빠른 실행', icon: '↺', title: 'UI 클라이언트 설정(pt.*) 초기화', sub: '테마·밀도·저장 뷰·핀·WIP 로컬 설정 리셋', kbd: '', run: () => {
-        Object.keys(localStorage).filter(k => k.startsWith('pt.')).forEach(k => localStorage.removeItem(k));
-        applyTheme('light'); applyDensity('comfort');
-        if (inspEl) inspEl.style.width = '';
-        renderSidebarTree(); renderMainView();
-        toast('UI 로컬 설정이 모두 초기화되었습니다.', 'ok');
-      }},
+      { id: 'act:reset-prefs', group: '빠른 실행', icon: '↺', title: 'UI 클라이언트 설정(pt.*) 초기화', sub: '테마·밀도·저장 뷰·핀·WIP 로컬 설정 리셋', kbd: '', run: resetAllUiPrefs },
     ];
 
     window.addEventListener('hashchange', async () => {
@@ -9240,6 +9345,47 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       await loadActiveViewData();
       renderMainView();
     });
+
+    // UIX-R10: 폴더 탭 화살표/Home/End roving tabindex, 모달 포커스 트랩 & 하단 UI 설정 초기화
+    const folderTabs = Array.from(document.querySelectorAll('.folder-tab[data-tab]'));
+    folderTabs.forEach((tab, idx) => {
+      tab.addEventListener('keydown', e => {
+        let nextIdx = null;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % folderTabs.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + folderTabs.length) % folderTabs.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = folderTabs.length - 1;
+        if (nextIdx !== null) {
+          e.preventDefault();
+          const target = folderTabs[nextIdx];
+          target.focus();
+          switchTab(target.dataset.tab);
+        }
+      });
+    });
+
+    function installFocusTrap(containerId) {
+      const box = document.getElementById(containerId);
+      if (!box) return;
+      box.addEventListener('keydown', e => {
+        if (e.key !== 'Tab' || box.hidden) return;
+        const focusables = Array.from(box.querySelectorAll('a[href],button:not([disabled]):not([hidden]),input:not([disabled]):not([hidden]),select:not([disabled]):not([hidden]),textarea:not([disabled]):not([hidden]),[tabindex]:not([tabindex="-1"])'))
+          .filter(el => el.offsetParent !== null);
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault(); last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault(); first.focus();
+        }
+      });
+    }
+    installFocusTrap('modalBackdrop');
+    installFocusTrap('cmdBackdrop');
+    installFocusTrap('authOverlay');
+
+    document.getElementById('btnResetUiPrefs')?.addEventListener('click', resetAllUiPrefs);
 
     state.pendingEnroll = consumeEnrollFragment();
     if (!state.pendingEnroll) hydrateStateFromUrlHash();
