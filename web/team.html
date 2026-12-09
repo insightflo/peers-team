@@ -814,13 +814,57 @@ tr:hover td{background:var(--surface-2)}
 /* Tab ③: 영역 경계 머지순서 SVG 맵 & Git 브랜치 레일 그래프 */
 .area-map-box,.git-graph-box{
   border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface);
-  overflow:hidden;display:flex;flex-direction:column;
+  overflow:hidden;display:flex;flex-direction:column;flex-shrink:0;
 }
 .box-head{
-  padding:8px 12px;background:var(--surface-2);border-bottom:1px solid var(--border);
+  padding:8px 12px;background:var(--card-bg);border-bottom:1px solid var(--border);
   display:flex;align-items:center;justify-content:space-between;gap:8px;font:700 11.5px var(--sans);
 }
 .area-map-scroll,.git-graph-scroll{overflow-x:auto;padding:10px;background:var(--surface)}
+.git-graph-head{flex-wrap:wrap;gap:8px}
+.git-graph-head-left{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.git-graph-controls{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+.git-graph-legend{font:500 10.5px var(--mono);color:var(--muted);white-space:nowrap}
+.git-graph-zoom-group{
+  display:inline-flex;align-items:center;gap:2px;padding:2px;
+  border:1px solid var(--border);border-radius:8px;background:var(--card-inner);
+}
+.git-graph-zoom-group .btn.xs{
+  border-color:transparent;background:transparent;min-width:26px;height:22px;padding:0 6px;
+  justify-content:center;font-variant-numeric:tabular-nums;
+}
+.git-graph-zoom-group .btn.xs:hover:not(:disabled){background:var(--surface-2);border-color:var(--border)}
+.git-graph-zoom-group .btn.xs.active{
+  background:var(--cyan-bg);color:var(--cyan);border-color:var(--cyan-bd);font-weight:700;
+}
+.git-graph-zoom-group .btn.xs:disabled{opacity:.4;cursor:not-allowed}
+.git-graph-zoom-group .git-zoom-pct{min-width:46px;font-family:var(--mono);font-size:10.5px}
+.git-graph-viewport{
+  position:relative;overflow:hidden;padding:0;
+  height:clamp(260px, 38dvh, 420px);min-height:240px;
+  background-color:var(--card-inner);
+  background-image:radial-gradient(circle, rgba(15,23,42,.085) 1px, transparent 1px);
+  background-size:18px 18px;
+  cursor:grab;user-select:none;-webkit-user-select:none;
+  touch-action:none;outline:none;
+}
+.git-graph-viewport:focus-visible{box-shadow:inset 0 0 0 2px var(--cyan)}
+.git-graph-viewport.is-panning{cursor:grabbing}
+.git-graph-stage{position:absolute;top:0;left:0;transform-origin:0 0}
+.git-graph-viewport.is-panning .git-graph-stage,.git-graph-stage.is-animating{will-change:transform}
+.git-graph-stage.is-animating{transition:transform .16s cubic-bezier(.22,1,.36,1)}
+.git-graph-stage svg{display:block;overflow:visible}
+.git-graph-hint{
+  position:absolute;left:10px;bottom:8px;z-index:2;pointer-events:none;
+  max-width:calc(100% - 20px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  padding:3px 9px;border-radius:999px;
+  font:600 10px var(--mono);color:var(--muted);
+  background:rgba(255,255,255,.88);border:1px solid var(--border);
+  backdrop-filter:blur(4px);
+}
+@media(max-width:960px){.git-graph-legend{display:none}}
+@media(max-width:740px){.git-graph-viewport{height:clamp(230px, 42dvh, 340px)}}
+@media(prefers-reduced-motion:reduce){.git-graph-stage.is-animating{transition:none}}
 .svg-node-card{cursor:pointer;transition:opacity .15s}
 .svg-node-card:hover{opacity:.9}
 
@@ -1369,6 +1413,14 @@ tr:hover td{background:var(--surface-2)}
 :root[data-theme="dark"] .area-map-scroll,:root[data-theme="dark"] .git-graph-scroll,
 :root[data-theme="dark"] .topo-canvas,:root[data-theme="dark"] .quad-svg{
   background:var(--surface);border-color:var(--border);
+}
+:root[data-theme="dark"] .git-graph-viewport{
+  background-color:var(--card-inner);
+  background-image:radial-gradient(circle, rgba(148,163,184,.14) 1px, transparent 1px);
+  background-size:18px 18px;
+}
+:root[data-theme="dark"] .git-graph-hint{
+  background:rgba(18,24,33,.88);border-color:var(--border);color:var(--soft);
 }
 
 /* R02-02: Compact Density Mode */
@@ -2224,6 +2276,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     wbsZoom: 'all', // day | week | all (기본 전체 fit)
     wbsCollapsed: new Set(),
     inflightCollapsed: new Set(),
+    gitGraphView: { mode: 'fit', scale: 1, tx: 0, ty: 0, graphKey: '' },
     topoZoom: 1,
     topoPaused: false,
     topoPairLinks: true,
@@ -3098,6 +3151,10 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   }
 
   function renderMainView() {
+    if (typeof state._gitGraphCleanup === 'function') {
+      state._gitGraphCleanup();
+      state._gitGraphCleanup = null;
+    }
     const el = document.getElementById('mainView');
     if (state.tab === 'portfolio') renderPortfolioView(el);
     else if (state.tab === 'wbs') renderWbsView(el);
@@ -5850,9 +5907,10 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       });
     });
 
-    const graphW = 920;
+    const graphW = 820;
     const graphH = Math.max(220, rails.length * 46 + 36);
-    const trunkEndX = graphW - 40;
+    const trunkEndX = graphW - 24;
+    const gitGraphKey = `${activeProjectIdFallback() || 'all'}:${graphW}x${graphH}:${rails.length}`;
 
     const gitSvgContent = rails.map((r, rIdx) => {
       if (r.kind === 'main') {
@@ -5977,22 +6035,375 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       </div>
 
       <div class="git-graph-box">
-        <div class="box-head">
-          <span>하단 레일 · Git 브랜치 그래프 (${esc(defBranch)} 기준)</span>
-          <span class="muted" style="font:500 10.5px var(--mono)">실선: 활성/머지 · 점선: 진행 중 브랜치</span>
+        <div class="box-head git-graph-head">
+          <div class="git-graph-head-left">
+            <span>하단 레일 · Git 브랜치 그래프 (${esc(defBranch)} 기준)</span>
+            <span class="badge">${rails.length} 레일</span>
+          </div>
+          <div class="git-graph-controls" role="toolbar" aria-label="Git 브랜치 그래프 확대 및 맞춤 도구">
+            <span class="git-graph-legend">실선: 활성/머지 · 점선: 진행 중</span>
+            <div class="git-graph-zoom-group">
+              <button type="button" class="btn xs" id="btnGitGraphZoomOut" aria-label="브랜치 그래프 축소" title="축소 (-)">−</button>
+              <button type="button" class="btn xs git-zoom-pct" id="btnGitGraphActual" aria-label="100% 원본 크기로 보기" title="100% 실제 크기">100%</button>
+              <button type="button" class="btn xs" id="btnGitGraphZoomIn" aria-label="브랜치 그래프 확대" title="확대 (+)">+</button>
+              <button type="button" class="btn xs active" id="btnGitGraphFit" aria-label="화면 맞춤 (Fit)" aria-pressed="true" title="전체 그래프 화면 맞춤 (Fit / 0)">맞춤</button>
+            </div>
+          </div>
         </div>
-        <div class="git-graph-scroll">
-          <svg width="100%" viewBox="0 0 ${graphW} ${graphH}" preserveAspectRatio="xMidYMid meet" style="display:block;width:100%;height:auto;max-width:100%">
-            <defs>
-              <marker id="gitMergeArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/></marker>
-            </defs>
-            ${gitSvgContent}
-          </svg>
+        <div class="git-graph-scroll git-graph-viewport" id="gitGraphViewport" tabindex="0" role="region" aria-label="Git 브랜치 그래프 캔버스" data-graph-w="${graphW}" data-graph-h="${graphH}" data-graph-key="${esc(gitGraphKey)}">
+          <div class="git-graph-stage" id="gitGraphStage" style="width:${graphW}px;height:${graphH}px">
+            <svg width="${graphW}" height="${graphH}" viewBox="0 0 ${graphW} ${graphH}" preserveAspectRatio="xMidYMid meet">
+              <defs>
+                <marker id="gitMergeArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/></marker>
+              </defs>
+              ${gitSvgContent}
+            </svg>
+          </div>
+          <div class="git-graph-hint" aria-hidden="true">휠·두 손가락 줌 · 드래그 이동 · 더블클릭 100%/맞춤</div>
         </div>
       </div>
     `;
 
     bindAreasEvents(el);
+  }
+
+  function initGitBranchGraphViewport(el) {
+    if (typeof state._gitGraphCleanup === 'function') {
+      state._gitGraphCleanup();
+      state._gitGraphCleanup = null;
+    }
+    const viewport = el.querySelector('#gitGraphViewport');
+    const stage = el.querySelector('#gitGraphStage');
+    if (!viewport || !stage) return;
+
+    const graphW = Math.max(100, Number(viewport.dataset.graphW) || 920);
+    const graphH = Math.max(100, Number(viewport.dataset.graphH) || 220);
+    const graphKey = viewport.dataset.graphKey || `${graphW}x${graphH}`;
+
+    const btnOut = el.querySelector('#btnGitGraphZoomOut');
+    const btnIn = el.querySelector('#btnGitGraphZoomIn');
+    const btnActual = el.querySelector('#btnGitGraphActual');
+    const btnFit = el.querySelector('#btnGitGraphFit');
+
+    const PAD = 18;
+    const MAX_SCALE = 3.0;
+    const clampVal = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+    const vState = state.gitGraphView || (state.gitGraphView = { mode: 'fit', scale: 1, tx: 0, ty: 0, graphKey: '' });
+    if (vState.graphKey !== graphKey) {
+      vState.mode = 'fit';
+      vState.graphKey = graphKey;
+    }
+
+    function calcFit(vw, vh) {
+      const safeW = Math.max(120, vw - PAD * 2);
+      const safeH = Math.max(120, vh - PAD * 2);
+      const s = clampVal(Math.min(safeW / graphW, safeH / graphH, 1), 0.18, 1);
+      return {
+        scale: s,
+        tx: Math.round((vw - graphW * s) / 2),
+        ty: Math.round((vh - graphH * s) / 2)
+      };
+    }
+
+    function getBounds(vw, vh) {
+      const fit = calcFit(vw, vh);
+      const minScale = Math.max(0.15, Math.min(0.35, fit.scale * 0.55));
+      return { fit, minScale, maxScale: MAX_SCALE };
+    }
+
+    function applyTransform(animate = false) {
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      if (vw < 20 || vh < 20) return;
+      const { fit, minScale, maxScale } = getBounds(vw, vh);
+      vState.scale = clampVal(vState.scale, minScale, maxScale);
+      const sw = graphW * vState.scale;
+      const sh = graphH * vState.scale;
+      const minTx = Math.min(PAD, vw - sw - PAD);
+      const maxTx = Math.max(PAD, vw - sw - PAD);
+      const minTy = Math.min(PAD, vh - sh - PAD);
+      const maxTy = Math.max(PAD, vh - sh - PAD);
+      vState.tx = clampVal(vState.tx, minTx, maxTx);
+      vState.ty = clampVal(vState.ty, minTy, maxTy);
+
+      stage.classList.toggle('is-animating', Boolean(animate));
+      stage.style.transform = `translate3d(${vState.tx.toFixed(2)}px, ${vState.ty.toFixed(2)}px, 0) scale(${vState.scale.toFixed(4)})`;
+
+      const pct = Math.round(vState.scale * 100);
+      if (btnActual) {
+        btnActual.textContent = `${pct}%`;
+        btnActual.classList.toggle('active', vState.mode !== 'fit' && Math.abs(vState.scale - 1) < 0.015);
+      }
+      if (btnFit) {
+        const isFitNow = vState.mode === 'fit' || Math.abs(vState.scale - fit.scale) < 0.012;
+        btnFit.classList.toggle('active', isFitNow);
+        btnFit.setAttribute('aria-pressed', isFitNow ? 'true' : 'false');
+      }
+      if (btnOut) btnOut.disabled = vState.scale <= minScale + 0.005;
+      if (btnIn) btnIn.disabled = vState.scale >= maxScale - 0.005;
+      viewport.dataset.zoomScale = vState.scale.toFixed(4);
+      viewport.dataset.zoomMode = vState.mode;
+    }
+
+    function zoomAt(nextScale, fx, fy, animate = false) {
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      if (vw < 20 || vh < 20) return;
+      const { minScale, maxScale } = getBounds(vw, vh);
+      const clamped = clampVal(nextScale, minScale, maxScale);
+      const ratio = clamped / (vState.scale || 1);
+      vState.tx = fx - (fx - vState.tx) * ratio;
+      vState.ty = fy - (fy - vState.ty) * ratio;
+      vState.scale = clamped;
+      vState.mode = 'custom';
+      applyTransform(animate);
+    }
+
+    function fitToViewport(animate = false) {
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      if (vw < 20 || vh < 20) return;
+      const fit = calcFit(vw, vh);
+      vState.scale = fit.scale;
+      vState.tx = fit.tx;
+      vState.ty = fit.ty;
+      vState.mode = 'fit';
+      applyTransform(animate);
+    }
+
+    function zoomToActual(fx, fy, animate = true) {
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      if (vw < 20 || vh < 20) return;
+      if (typeof fx === 'number' && typeof fy === 'number') {
+        zoomAt(1, fx, fy, animate);
+        return;
+      }
+      vState.scale = 1;
+      vState.tx = graphW <= vw ? Math.round((vw - graphW) / 2) : PAD;
+      vState.ty = graphH <= vh ? Math.round((vh - graphH) / 2) : PAD;
+      vState.mode = 'custom';
+      applyTransform(animate);
+    }
+
+    // 1. 버튼 제어 (− / %·100% / + / 맞춤)
+    btnOut?.addEventListener('click', () => {
+      zoomAt(vState.scale / 1.25, viewport.clientWidth / 2, viewport.clientHeight / 2, true);
+    });
+    btnIn?.addEventListener('click', () => {
+      zoomAt(vState.scale * 1.25, viewport.clientWidth / 2, viewport.clientHeight / 2, true);
+    });
+    btnActual?.addEventListener('click', () => zoomToActual(null, null, true));
+    btnFit?.addEventListener('click', () => fitToViewport(true));
+
+    // 2. 마우스 스크롤 & 트랙패드 핀치 확대/축소 (커서 포컬 포인트 기준)
+    viewport.addEventListener('wheel', e => {
+      e.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      const fx = e.clientX - rect.left;
+      const fy = e.clientY - rect.top;
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) dy *= 16;
+      else if (e.deltaMode === 2) dy *= 240;
+      const clampedDy = clampVal(dy, -180, 180);
+      const intensity = e.ctrlKey ? 0.01 : 0.0022;
+      const factor = Math.exp(-clampedDy * intensity);
+      zoomAt(vState.scale * factor, fx, fy, false);
+    }, { passive: false });
+    viewport.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
+
+    // 3. 마우스/펜 드래그 패닝 (노드 클릭 방해 없음 · 리스너 자동 정리)
+    let dragPtrId = null;
+    let dragStartX = 0, dragStartY = 0, dragStartTx = 0, dragStartTy = 0;
+    let dragMoved = false;
+    let suppressClickUntil = 0;
+
+    const onWinPointerMove = e => {
+      if (dragPtrId === null || e.pointerId !== dragPtrId) return;
+      const dx = e.clientX - dragStartX;
+      const dy = e.clientY - dragStartY;
+      if (!dragMoved && Math.hypot(dx, dy) > 5) {
+        dragMoved = true;
+        viewport.classList.add('is-panning');
+      }
+      if (!dragMoved) return;
+      vState.tx = dragStartTx + dx;
+      vState.ty = dragStartTy + dy;
+      vState.mode = 'custom';
+      applyTransform(false);
+    };
+    const onWinPointerUp = e => {
+      if (dragPtrId === null || e.pointerId !== dragPtrId) return;
+      if (dragMoved) suppressClickUntil = performance.now() + 180;
+      dragPtrId = null;
+      dragMoved = false;
+      viewport.classList.remove('is-panning');
+      window.removeEventListener('pointermove', onWinPointerMove);
+      window.removeEventListener('pointerup', onWinPointerUp);
+      window.removeEventListener('pointercancel', onWinPointerUp);
+    };
+    viewport.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'touch' || e.button !== 0) return;
+      dragPtrId = e.pointerId;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      dragStartTx = vState.tx;
+      dragStartTy = vState.ty;
+      dragMoved = false;
+      window.addEventListener('pointermove', onWinPointerMove);
+      window.addEventListener('pointerup', onWinPointerUp);
+      window.addEventListener('pointercancel', onWinPointerUp);
+    });
+
+    // 4. 모바일 두 손가락 핀치 확대/축소 + 투핑거/원핑거 패닝
+    let touchMode = 'none'; // none | pan | pinch
+    let tStartX = 0, tStartY = 0, tStartTx = 0, tStartTy = 0, tMoved = false;
+    let pinchPrevDist = 0, pinchPrevMidX = 0, pinchPrevMidY = 0;
+
+    const touchMetrics = touches => {
+      const a = touches[0], b = touches[1];
+      return {
+        dist: Math.max(1, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY)),
+        midX: (a.clientX + b.clientX) / 2,
+        midY: (a.clientY + b.clientY) / 2
+      };
+    };
+
+    viewport.addEventListener('touchstart', e => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        const m = touchMetrics(e.touches);
+        touchMode = 'pinch';
+        pinchPrevDist = m.dist;
+        pinchPrevMidX = m.midX;
+        pinchPrevMidY = m.midY;
+        tMoved = true;
+        viewport.classList.add('is-panning');
+      } else if (e.touches.length === 1) {
+        const t = e.touches[0];
+        touchMode = 'pan';
+        tStartX = t.clientX;
+        tStartY = t.clientY;
+        tStartTx = vState.tx;
+        tStartTy = vState.ty;
+        tMoved = false;
+      }
+    }, { passive: false });
+
+    viewport.addEventListener('touchmove', e => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        const m = touchMetrics(e.touches);
+        if (touchMode !== 'pinch') {
+          touchMode = 'pinch';
+          pinchPrevDist = m.dist;
+          pinchPrevMidX = m.midX;
+          pinchPrevMidY = m.midY;
+          return;
+        }
+        const rect = viewport.getBoundingClientRect();
+        const fx = m.midX - rect.left;
+        const fy = m.midY - rect.top;
+        vState.tx += (m.midX - pinchPrevMidX);
+        vState.ty += (m.midY - pinchPrevMidY);
+        zoomAt(vState.scale * (m.dist / Math.max(1, pinchPrevDist)), fx, fy, false);
+        pinchPrevDist = m.dist;
+        pinchPrevMidX = m.midX;
+        pinchPrevMidY = m.midY;
+        tMoved = true;
+      } else if (e.touches.length === 1 && touchMode === 'pan') {
+        const t = e.touches[0];
+        const dx = t.clientX - tStartX;
+        const dy = t.clientY - tStartY;
+        if (!tMoved && Math.hypot(dx, dy) > 5) {
+          tMoved = true;
+          viewport.classList.add('is-panning');
+        }
+        if (tMoved) {
+          e.preventDefault();
+          vState.tx = tStartTx + dx;
+          vState.ty = tStartTy + dy;
+          vState.mode = 'custom';
+          applyTransform(false);
+        }
+      }
+    }, { passive: false });
+
+    const endTouch = e => {
+      if (e.touches.length === 2) {
+        const m = touchMetrics(e.touches);
+        touchMode = 'pinch';
+        pinchPrevDist = m.dist;
+        pinchPrevMidX = m.midX;
+        pinchPrevMidY = m.midY;
+      } else if (e.touches.length === 1) {
+        const t = e.touches[0];
+        touchMode = 'pan';
+        tStartX = t.clientX;
+        tStartY = t.clientY;
+        tStartTx = vState.tx;
+        tStartTy = vState.ty;
+      } else {
+        if (tMoved) suppressClickUntil = performance.now() + 220;
+        touchMode = 'none';
+        tMoved = false;
+        viewport.classList.remove('is-panning');
+      }
+    };
+    viewport.addEventListener('touchend', endTouch, { passive: false });
+    viewport.addEventListener('touchcancel', endTouch, { passive: false });
+
+    // 드래그·핀치 직후 의도치 않은 노드 클릭 차단
+    viewport.addEventListener('click', e => {
+      if (performance.now() < suppressClickUntil) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    }, true);
+
+    // 더블클릭: Fit ↔ 100% 토글
+    viewport.addEventListener('dblclick', e => {
+      if (e.target.closest('.svg-node-card')) return;
+      const rect = viewport.getBoundingClientRect();
+      const fx = e.clientX - rect.left;
+      const fy = e.clientY - rect.top;
+      if (vState.mode === 'fit' || Math.abs(vState.scale - 1) > 0.08) zoomToActual(fx, fy, true);
+      else fitToViewport(true);
+    });
+
+    // 키보드 접근성 (포커스 시 +/-/0/1/방향키)
+    viewport.addEventListener('keydown', e => {
+      const vw = viewport.clientWidth, vh = viewport.clientHeight;
+      if (e.key === '+' || e.key === '=') { e.preventDefault(); e.stopPropagation(); zoomAt(vState.scale * 1.25, vw / 2, vh / 2, true); }
+      else if (e.key === '-' || e.key === '_') { e.preventDefault(); e.stopPropagation(); zoomAt(vState.scale / 1.25, vw / 2, vh / 2, true); }
+      else if (e.key === '0' || e.key === 'f' || e.key === 'F') { e.preventDefault(); e.stopPropagation(); fitToViewport(true); }
+      else if (e.key === '1') { e.preventDefault(); e.stopPropagation(); zoomToActual(null, null, true); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); vState.tx += 48; vState.mode = 'custom'; applyTransform(true); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); vState.tx -= 48; vState.mode = 'custom'; applyTransform(true); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); vState.ty += 48; vState.mode = 'custom'; applyTransform(true); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); vState.ty -= 48; vState.mode = 'custom'; applyTransform(true); }
+    });
+
+    // 초기 맞춤(Fit) + 컨테이너 리사이즈 대응
+    const syncLayout = () => {
+      if (!viewport.isConnected) return;
+      if (vState.mode === 'fit') fitToViewport(false);
+      else applyTransform(false);
+    };
+    requestAnimationFrame(syncLayout);
+    let ro = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => syncLayout());
+      ro.observe(viewport);
+    }
+
+    state._gitGraphCleanup = () => {
+      if (ro) { ro.disconnect(); ro = null; }
+      window.removeEventListener('pointermove', onWinPointerMove);
+      window.removeEventListener('pointerup', onWinPointerUp);
+      window.removeEventListener('pointercancel', onWinPointerUp);
+    };
   }
 
   function bindAreasEvents(el) {
@@ -6089,6 +6500,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       const t = state.tasks.find(x => x.task_id === n.dataset.taskJump);
       if (t) openTaskInspector(t);
     }));
+    initGitBranchGraphViewport(el);
   }
 
   // =========================================================
