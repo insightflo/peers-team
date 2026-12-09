@@ -222,7 +222,7 @@ if [[ "$SKIP_CHROME" -eq 1 ]]; then
   exit 0
 fi
 
-TEAMD_BIN="$REPO_ROOT/target/release/teamd"
+TEAMD_BIN="${TEAMD_BIN:-$REPO_ROOT/target/release/teamd}"
 if [[ ! -x "$TEAMD_BIN" ]]; then
   echo "[ui-ux-gate] BLOCKED (exit 14): $TEAMD_BIN not built" >&2
   exit 14
