@@ -1793,6 +1793,139 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   .inspector{width:290px}
   .top-right .btn.sm{padding:0 6px;font-size:10.5px}
 }
+/* =========================================================
+   온보딩 홈 (Get Started: 5단계 체크리스트 · 한 줄 초안 · 6종 템플릿)
+   ========================================================= */
+.ob-strip{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  padding:9px 12px;border-radius:var(--r-card);background:var(--surface);border:1px solid var(--border);
+  box-shadow:var(--shadow-sm);
+}
+.ob-strip-left{display:flex;align-items:center;gap:10px;min-width:0;flex:1;flex-wrap:wrap}
+.ob-strip-bar{width:76px;height:6px;border-radius:999px;background:var(--surface-3);overflow:hidden;flex-shrink:0}
+.ob-strip-fill{height:100%;background:var(--emerald);border-radius:999px}
+.ob-strip-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}
+
+.ob-shell{display:flex;flex-direction:column;gap:18px;max-width:1240px;width:100%}
+.ob-hero{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ob-hero h2{margin:0;font-size:21px;font-weight:800;line-height:1.28;color:var(--text);text-wrap:balance}
+.ob-hero p{margin:4px 0 0;font-size:13px;color:var(--soft);text-wrap:pretty}
+.ob-hero-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+
+.ob-top-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.08fr);gap:14px;align-items:stretch}
+@media(max-width:1060px){.ob-top-grid{grid-template-columns:1fr}}
+
+.ob-card{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);
+  box-shadow:var(--shadow-sm);display:flex;flex-direction:column;overflow:hidden;min-width:0;
+}
+.ob-card-head{
+  padding:14px 16px 12px;display:flex;flex-direction:column;gap:10px;
+}
+.ob-card-head-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ob-card-title{font-size:13.5px;font-weight:800;color:var(--text)}
+.ob-card-count{font:700 12px var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
+.ob-progress-track{height:5px;border-radius:999px;background:var(--surface-3);overflow:hidden}
+.ob-progress-fill{height:100%;background:var(--emerald);border-radius:999px}
+
+.ob-step-list{display:flex;flex-direction:column}
+.ob-step{
+  display:flex;align-items:flex-start;gap:11px;padding:11px 16px;
+  border-top:1px solid var(--border);cursor:pointer;text-align:left;
+  background:transparent;border-left:0;border-right:0;border-bottom:0;width:100%;
+  transition:background .12s;
+}
+.ob-step:hover{background:var(--surface-2)}
+.ob-step.is-active{background:var(--indigo-bg)}
+.ob-step-ico{
+  width:22px;height:22px;border-radius:50%;flex-shrink:0;margin-top:1px;
+  display:flex;align-items:center;justify-content:center;
+  border:1.5px solid var(--border-2);color:transparent;background:var(--surface);
+}
+.ob-step.is-done .ob-step-ico{background:var(--emerald);border-color:var(--emerald);color:#fff}
+.ob-step.is-active:not(.is-done) .ob-step-ico{border:2px solid var(--indigo);background:var(--surface)}
+.ob-step-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.ob-step-title{font-size:13px;font-weight:700;color:var(--text);line-height:1.35}
+.ob-step-sub{font-size:12px;color:var(--soft);line-height:1.4;text-wrap:pretty}
+.ob-step-cta{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
+.ob-link-btn{
+  border:0;background:transparent;padding:2px 4px;font-size:12px;font-weight:600;
+  color:var(--soft);text-decoration:none;border-radius:6px;
+}
+.ob-link-btn:hover{color:var(--text);background:var(--surface-3)}
+
+.ob-composer{padding:16px;display:flex;flex-direction:column;gap:12px;height:100%}
+.ob-comp-head{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:800;color:var(--text)}
+.ob-comp-lbl{font-size:12px;font-weight:600;color:var(--soft);margin-bottom:5px;display:block}
+.ob-textarea-box{
+  border:1.5px solid var(--border-2);border-radius:10px;background:var(--surface);
+  overflow:hidden;transition:border-color .14s;
+}
+.ob-textarea-box:focus-within{border-color:var(--indigo)}
+.ob-textarea-box textarea{
+  width:100%;min-height:92px;border:0;outline:none;resize:vertical;
+  padding:11px 12px 6px;background:transparent;color:var(--text);
+  font:12.5px/1.5 var(--sans);
+}
+.ob-textarea-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:5px 12px 8px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;
+}
+.ob-chips-lbl{font-size:11.5px;font-weight:600;color:var(--muted);margin-bottom:6px}
+.ob-chips-wrap{display:flex;flex-wrap:wrap;gap:6px}
+.ob-chip{
+  display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:7px;
+  font-size:11.5px;font-weight:600;background:var(--surface-3);border:1px solid var(--border);color:var(--text);
+}
+.ob-chip.warn{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber)}
+.ob-chip.indigo{background:var(--indigo-bg);border-color:var(--indigo-bd);color:var(--indigo)}
+.ob-chip.ok{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
+.ob-comp-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:auto;padding-top:4px}
+.ob-comp-note{font-size:11.5px;color:var(--muted)}
+.ob-inline-msg{font-size:11.5px;font-weight:600;min-height:16px}
+.ob-inline-msg.err{color:var(--red)}
+.ob-inline-msg.ok{color:var(--emerald-dark)}
+
+.ob-tpl-sec{display:flex;flex-direction:column;gap:12px}
+.ob-tpl-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.ob-tpl-head h3{margin:0;font-size:14.5px;font-weight:800;color:var(--text)}
+.ob-tpl-tabs{display:flex;align-items:center;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--border)}
+.ob-tpl-tab{
+  border:0;background:transparent;padding:6px 10px;font-size:12px;font-weight:600;
+  color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px;
+}
+.ob-tpl-tab:hover{color:var(--text)}
+.ob-tpl-tab.active{color:var(--text);font-weight:800;border-bottom-color:var(--text)}
+
+.ob-tpl-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media(max-width:1120px){.ob-tpl-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:740px){.ob-tpl-grid{grid-template-columns:1fr}}
+.ob-tpl-card{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);
+  padding:14px 15px;display:flex;flex-direction:column;gap:10px;box-shadow:var(--shadow-sm);
+  min-width:0;transition:border-color .14s;
+}
+.ob-tpl-card:hover{border-color:var(--border-2)}
+.ob-tpl-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ob-tpl-ico{
+  width:32px;height:32px;border-radius:9px;display:flex;align-items:center;justify-content:center;
+  font-size:14px;flex-shrink:0;border:1px solid var(--border);background:var(--surface-2);
+}
+.ob-tpl-ico.indigo{background:var(--indigo-bg);border-color:var(--indigo-bd);color:var(--indigo)}
+.ob-tpl-ico.emerald{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
+.ob-tpl-ico.cyan{background:var(--cyan-bg);border-color:var(--cyan-bd);color:var(--cyan)}
+.ob-tpl-ico.amber{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber)}
+.ob-tpl-ico.violet{background:var(--violet-bg);border-color:var(--violet-bd);color:var(--violet)}
+.ob-tpl-ico.red{background:var(--red-bg);border-color:var(--red-bd);color:var(--red)}
+.ob-tpl-tags{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end}
+.ob-tpl-title{font-size:13.5px;font-weight:800;color:var(--text);line-height:1.3}
+.ob-tpl-desc{font-size:12px;color:var(--soft);line-height:1.48;text-wrap:pretty;margin:0}
+.ob-tpl-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  margin-top:auto;padding-top:6px;border-top:1px solid var(--border);
+}
+.ob-tpl-meta{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+@media(prefers-reduced-motion:reduce){.ob-step,.ob-tpl-card,.ob-textarea-box{transition:none}}
 </style>
 </head>
 <body>
@@ -2954,6 +3087,574 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   }
 
   // =========================================================
+  // 온보딩 홈 (Get Started: 5단계 체크리스트 · 한 줄 초안 · 6종 템플릿)
+  // =========================================================
+  const ONBOARDING_TEMPLATES = [
+    {
+      id: 'multi-agent-parallel',
+      cat: '멀티 에이전트',
+      popular: true,
+      tone: 'indigo',
+      icon: '⚡',
+      title: '멀티 에이전트 병렬 개발',
+      desc: '충돌 없이 코어·웹·테스트 3개 영역을 분리하고 병렬 스프린트 마일스톤과 초기 과제를 구성합니다.',
+      meta: '영역 3 · 과제 3',
+      areas: [
+        { name: 'core', scope_globs: ['src/core/**', 'crates/**'] },
+        { name: 'web', scope_globs: ['web/**', 'frontend/**'] },
+        { name: 'tests', scope_globs: ['tests/**', 'scripts/**'] },
+      ],
+      milestone: { title: 'S1 멀티 에이전트 병렬 스프린트', goal_criteria: '영역별 독립 작업 후 통합 테스트 100% 통과' },
+      tasks: [
+        { title: '핵심 도메인 모델 및 API 인터페이스 확정', area: 'core', priority: 'P0' },
+        { title: '관제 UI 및 상태 동기화 화면 구현', area: 'web', priority: 'P1' },
+        { title: '자동 회귀 검증 및 E2E 게이트 구성', area: 'tests', priority: 'P1' },
+      ],
+    },
+    {
+      id: 'fullstack-api-web',
+      cat: '제품 개발',
+      popular: true,
+      tone: 'emerald',
+      icon: '◫',
+      title: '풀스택 웹 · API 팀',
+      desc: '백엔드 API와 프론트엔드 화면, 문서를 명확히 분리해 스키마 변경 시 승인 흐름을 유지합니다.',
+      meta: '영역 3 · 과제 3',
+      areas: [
+        { name: 'api', scope_globs: ['server/**', 'api/**'] },
+        { name: 'frontend', scope_globs: ['app/**', 'web/**'] },
+        { name: 'docs', scope_globs: ['docs/**', 'README*.md'] },
+      ],
+      milestone: { title: 'v1.0 MVP 출시 준비', goal_criteria: '핵심 사용자 여정 E2E 검증 및 문서화 완료' },
+      tasks: [
+        { title: 'API 엔드포인트 계약 및 인증 미들웨어 검증', area: 'api', priority: 'P0' },
+        { title: '반응형 대시보드 및 다크모드 검수', area: 'frontend', priority: 'P1' },
+        { title: '설치·운영 가이드 및 API 레퍼런스 정리', area: 'docs', priority: 'P2' },
+      ],
+    },
+    {
+      id: 'pr-release-pipeline',
+      cat: '릴리즈 · QA',
+      popular: true,
+      tone: 'cyan',
+      icon: '✓',
+      title: 'PR 검증 · 릴리즈 파이프라인',
+      desc: '이종 모델 독립 검증, 회귀 테스트, 릴리즈 체크리스트를 한 흐름으로 묶어 안전한 배포를 관리합니다.',
+      meta: '영역 2 · 과제 3',
+      areas: [
+        { name: 'ci', scope_globs: ['.github/**', 'scripts/**'] },
+        { name: 'release', scope_globs: ['deploy/**', 'CHANGELOG.md'] },
+      ],
+      milestone: { title: '무중단 릴리즈 파이프라인 v1', goal_criteria: 'CI 자동 빌드 + 스모크 테스트 통과 후 배포' },
+      tasks: [
+        { title: 'PR 영역 경계 체크 및 회귀 테스트 게이트 활성화', area: 'ci', priority: 'P1' },
+        { title: '릴리즈 바이너리 패키징 및 체크섬 검증', area: 'release', priority: 'P0' },
+        { title: '배포 후 라이브 헬스체크 및 롤백 리허설', area: 'release', priority: 'P1' },
+      ],
+    },
+    {
+      id: 'infra-security-audit',
+      cat: '인프라 · 보안',
+      popular: true,
+      tone: 'amber',
+      icon: '🛡',
+      title: '인프라 · 보안 · E2EE 점검',
+      desc: '인증·권한·시크릿 노출·백업 복구처럼 one-way 승인 경계가 필요한 운영 점검 세트를 만듭니다.',
+      meta: '영역 2 · 과제 3',
+      areas: [
+        { name: 'infra', scope_globs: ['deploy/**', 'infra/**'] },
+        { name: 'security', scope_globs: ['security/**', 'auth/**'] },
+      ],
+      milestone: { title: '운영 보안 하드닝 점검', goal_criteria: '인증·권한·시크릿 감사 0건 및 백업 복구 확인' },
+      tasks: [
+        { title: '외부 노출 엔드포인트 인증 및 접근 제어(Access) 점검', area: 'security', priority: 'P0' },
+        { title: 'DB 자동 백업 및 복구 시나리오 리허설', area: 'infra', priority: 'P0' },
+        { title: '원격 리포터 E2EE 릴레이 연결 상태 모니터링', area: 'infra', priority: 'P1' },
+      ],
+    },
+    {
+      id: 'oss-triage',
+      cat: '제품 개발',
+      popular: true,
+      tone: 'violet',
+      icon: '⚑',
+      title: '오픈소스 이슈 · PR 트리아지',
+      desc: '외부 기여 이슈 분류, 재현 확인, 체인지로그 및 릴리즈 노트 초안 작성 워크플로우를 세팅합니다.',
+      meta: '영역 2 · 과제 2',
+      areas: [
+        { name: 'triage', scope_globs: ['.github/**', 'TODO.md'] },
+        { name: 'docs', scope_globs: ['docs/**', 'README*.md'] },
+      ],
+      milestone: { title: '주간 이슈 · PR 트리아지', goal_criteria: '신규 이슈 라벨 분류 및 주요 버그 우선순위 확정' },
+      tasks: [
+        { title: '신규 버그 리포트 재현 확인 및 영역 배정', area: 'triage', priority: 'P1' },
+        { title: '병합된 PR 기준 릴리즈 노트 초안 정리', area: 'docs', priority: 'P2' },
+      ],
+    },
+    {
+      id: 'solo-saas-sprint',
+      cat: '멀티 에이전트',
+      popular: true,
+      tone: 'red',
+      icon: '◆',
+      title: '1인 SaaS 주간 스프린트',
+      desc: '기획·구현·출시 검증을 1주 단위 마일스톤으로 압축해 여러 AI 코딩 에이전트에게 분배합니다.',
+      meta: '영역 2 · 과제 3',
+      areas: [
+        { name: 'product', scope_globs: ['src/**', 'web/**'] },
+        { name: 'ops', scope_globs: ['deploy/**', 'scripts/**'] },
+      ],
+      milestone: { title: '주간 핵심 기능 출시', goal_criteria: '핵심 기능 1건 배포 + 실사용 피드백 수집' },
+      tasks: [
+        { title: '이번 주 핵심 사용자 기능 스펙 확정 및 분해', area: 'product', priority: 'P1' },
+        { title: '핵심 기능 구현 및 브라우저 UI 검수', area: 'product', priority: 'P1' },
+        { title: '프로덕션 배포 및 에러 로그 0건 확인', area: 'ops', priority: 'P0' },
+      ],
+    },
+  ];
+
+  function computeOnboardingModel() {
+    const projs = state.projects || [];
+    const devs = state.devices || [];
+    const onlineDevs = devs.filter(d => d.status === 'active').length;
+    const areas = state.areas || [];
+    const approvedAreas = areas.filter(a => a.status === 'approved' || a.approved_by);
+    const totalTasks = projs.reduce((acc, p) => acc + ((p.summary && p.summary.task_total) || 0), 0) || (state.tasks || []).length;
+    const totalMs = projs.reduce((acc, p) => acc + ((p.summary && p.summary.milestone_count) || 0), 0) || (state.overview?.milestones || []).length;
+    const threads = state.threads || [];
+    let adrChecked = false;
+    try { adrChecked = localStorage.getItem('pt.onboarding.adrChecked') === '1'; } catch {}
+
+    const steps = [
+      {
+        id: 'project',
+        title: '첫 프로젝트 연결',
+        done: projs.length > 0,
+        subDone: `${projs.length}개 프로젝트 연결됨`,
+        subTodo: 'GitHub 저장소 또는 로컬 워크스페이스 프로젝트를 등록하세요',
+        cta: '프로젝트 등록',
+        secLabel: '단축키 보기',
+      },
+      {
+        id: 'device',
+        title: '에이전트 · 장치 연결 (MCP / 리포터)',
+        done: devs.length > 0,
+        subDone: `${onlineDevs}/${devs.length}대 장치 연결됨`,
+        subTodo: 'Claude Code · Codex · Cursor를 1줄 무설치 MCP 또는 리포터로 연결하세요',
+        cta: '⚡ 무설치 MCP 연결',
+        secLabel: '팀원·장치 열기',
+      },
+      {
+        id: 'area',
+        title: '작업 영역(Area) 경계 승인',
+        done: approvedAreas.length > 0,
+        subDone: `${approvedAreas.length}/${areas.length}개 영역 경계 승인됨`,
+        subTodo: '에이전트가 동시에 작업해도 충돌하지 않도록 수정 경로 경계를 승인하세요',
+        cta: '영역·브랜치 설정',
+        secLabel: '새 영역 제안',
+      },
+      {
+        id: 'task',
+        title: '첫 마일스톤 · 과제 생성',
+        done: totalTasks > 0,
+        subDone: `마일스톤 ${totalMs}개 · 과제 ${totalTasks}건 운영 중`,
+        subTodo: '우측 초안 입력창이나 템플릿으로 첫 에이전트 과제를 만들어 보세요',
+        cta: '새 과제 만들기',
+        secLabel: '할일 보드 열기',
+      },
+      {
+        id: 'approval',
+        title: '승인 · 결정 규칙(ADR) 확인',
+        done: threads.length > 0 || adrChecked,
+        subDone: threads.length > 0 ? `결정·ADR ${threads.length}건 기록됨` : '승인 규칙 확인 완료',
+        subTodo: 'DB·보안·배포 같은 one-way 변경 전 사람 승인을 거치는 회의실 흐름을 확인하세요',
+        cta: '승인·회의실 확인',
+        secLabel: '확인 처리',
+      },
+    ];
+    const doneCount = steps.filter(s => s.done).length;
+    const firstTodoIdx = steps.findIndex(s => !s.done);
+    return { steps, doneCount, total: steps.length, pct: Math.round((doneCount / steps.length) * 100), firstTodoIdx };
+  }
+
+  function analyzeQuickDraft(rawText) {
+    const text = String(rawText || '').trim();
+    const lower = text.toLowerCase();
+    const pid = activeProjectIdFallback();
+    const proj = (state.projects || []).find(p => p.project_id === pid) || (state.projects || [])[0] || null;
+    const projAreas = (state.areas || []).filter(a => !proj || !a.project_id || a.project_id === proj.project_id);
+    const msList = (state.overview?.milestones || []).filter(m => !proj || !m.project_id || m.project_id === proj.project_id);
+
+    let priority = 'P1';
+    if (/(p0|긴급|장애|보안|결제|인증|db|마이그레이션|배포|환불|권한|security|auth|billing|deploy|critical)/i.test(text)) {
+      priority = 'P0';
+    } else if (/(p2|문서|정리|리팩터|readme|docs|주석|번역)/i.test(text)) {
+      priority = 'P2';
+    }
+    const isOneWay = priority === 'P0' || /(one-way|승인|배포|결제|보안|삭제|마이그레이션|production|deploy|refund|delete)/i.test(text);
+
+    let matchedArea = projAreas[0] || (state.areas || [])[0] || null;
+    if (text && projAreas.length) {
+      const hints = [
+        { kw: /(ui|ux|화면|웹|프론트|다크|버튼|모달|css|html|frontend|web)/i, names: ['web', 'frontend', 'ui', 'product'] },
+        { kw: /(api|서버|백엔드|인증|mcp|릴레이|server|backend|relay|auth)/i, names: ['server', 'api', 'core', 'broker'] },
+        { kw: /(리포터|에이전트|워커|reporter|agent|bridge)/i, names: ['reporter', 'bridge', 'agent'] },
+        { kw: /(문서|가이드|readme|docs|노트)/i, names: ['docs', 'shared'] },
+        { kw: /(배포|도커|스크립트|ci|테스트|deploy|script|test|infra)/i, names: ['scripts', 'infra', 'ci', 'tests', 'release'] },
+      ];
+      for (const h of hints) {
+        if (h.kw.test(lower)) {
+          const found = projAreas.find(a => h.names.includes(String(a.name || '').toLowerCase()));
+          if (found) { matchedArea = found; break; }
+        }
+      }
+      const direct = projAreas.find(a => a.name && lower.includes(String(a.name).toLowerCase()));
+      if (direct) matchedArea = direct;
+    }
+
+    const activeMs = msList.find(m => m.status === 'active') || msList[0] || null;
+    return { text, proj, area: matchedArea, milestone: activeMs, priority, isOneWay };
+  }
+
+  function openOnboardingHome() {
+    state.onboardingOpen = true;
+    try { localStorage.removeItem('pt.onboarding.skipped'); } catch {}
+    if (state.tab !== 'portfolio') {
+      switchTab('portfolio');
+      return;
+    }
+    renderMainView();
+  }
+
+  async function applyOnboardingTemplate(tpl) {
+    let pid = activeProjectIdFallback();
+    if (!pid && (state.projects || []).length) pid = state.projects[0].project_id;
+    if (!pid) {
+      toast('먼저 1단계에서 프로젝트를 1개 이상 등록해 주세요.', 'warn');
+      openProjectModal(null);
+      return;
+    }
+    const proj = (state.projects || []).find(p => p.project_id === pid);
+    const projName = proj ? proj.name : pid;
+
+    openModal(`템플릿 적용 — ${tpl.title}`, `
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <p style="margin:0;font-size:12.5px;color:var(--soft)">
+          <b>${esc(projName)}</b> 프로젝트에 아래 영역·마일스톤·초기 과제 세트를 생성합니다. 이미 같은 이름의 영역이 있으면 기존 영역을 재사용합니다.
+        </p>
+        <div class="insp-box" style="display:flex;flex-direction:column;gap:8px">
+          <div class="mono muted" style="font-size:10.5px;font-weight:700">생성 예정 영역 (${tpl.areas.length}개)</div>
+          <div class="ob-chips-wrap">
+            ${tpl.areas.map(a => `<span class="ob-chip">${esc(a.name)} · <code>${esc(a.scope_globs.join(', '))}</code></span>`).join('')}
+          </div>
+          <div class="mono muted" style="font-size:10.5px;font-weight:700;margin-top:4px">생성 예정 마일스톤</div>
+          <div><b>◆ ${esc(tpl.milestone.title)}</b> <span class="soft" style="font-size:11.5px">— ${esc(tpl.milestone.goal_criteria)}</span></div>
+          <div class="mono muted" style="font-size:10.5px;font-weight:700;margin-top:4px">생성 예정 초기 과제 (${tpl.tasks.length}건)</div>
+          <div style="display:flex;flex-direction:column;gap:4px">
+            ${tpl.tasks.map(t => `<div style="font-size:12px">• <span class="badge ${t.priority === 'P0' ? 'danger' : ''}">${esc(t.priority)}</span> <b>[${esc(t.area)}]</b> ${esc(t.title)}</div>`).join('')}
+          </div>
+        </div>
+      </div>
+    `, async () => {
+      const existingAreas = (state.areas || []).filter(a => !a.project_id || a.project_id === pid);
+      const areaIdByName = {};
+      existingAreas.forEach(a => { if (a.name) areaIdByName[String(a.name).toLowerCase()] = a.area_id; });
+
+      for (const a of tpl.areas) {
+        const key = a.name.toLowerCase();
+        if (!areaIdByName[key]) {
+          const created = await api('/api/areas', {
+            method: 'POST',
+            body: JSON.stringify({ project_id: pid, name: a.name, scope_globs: a.scope_globs }),
+          });
+          if (created && created.area_id) areaIdByName[key] = created.area_id;
+        }
+      }
+
+      const now = Date.now();
+      const createdMs = await api('/api/milestones', {
+        method: 'POST',
+        body: JSON.stringify({
+          project_id: pid,
+          title: tpl.milestone.title,
+          start_at: now,
+          due_at: now + 7 * 86400000,
+          goal_criteria: tpl.milestone.goal_criteria,
+        }),
+      });
+      const msId = createdMs?.milestone_id || null;
+
+      for (const t of tpl.tasks) {
+        const aid = areaIdByName[t.area.toLowerCase()] || Object.values(areaIdByName)[0] || '';
+        await api('/api/tasks', {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id: pid,
+            area_id: aid,
+            milestone_id: msId,
+            title: t.title,
+            priority: t.priority,
+            start_at: now,
+            due_at: now + 5 * 86400000,
+          }),
+        });
+      }
+
+      closeModal();
+      toast(`"${tpl.title}" 템플릿이 적용되었습니다.`, 'ok');
+      state.onboardingOpen = false;
+      state.projectId = pid;
+      await refreshAll();
+      await switchTab('tasks');
+    });
+  }
+
+  function renderOnboardingHome(el) {
+    const model = computeOnboardingModel();
+    if (state.obExpandedStep === undefined || state.obExpandedStep === null) {
+      state.obExpandedStep = model.firstTodoIdx >= 0 ? model.steps[model.firstTodoIdx].id : model.steps[0].id;
+    }
+    state.obTplCat = state.obTplCat || '인기';
+    const draftVal = state.obDraftText || '';
+    const draft = analyzeQuickDraft(draftVal);
+    const cats = ['인기', '멀티 에이전트', '제품 개발', '릴리즈 · QA', '인프라 · 보안'];
+    const filteredTpls = state.obTplCat === '인기'
+      ? ONBOARDING_TEMPLATES.filter(t => t.popular)
+      : ONBOARDING_TEMPLATES.filter(t => t.cat === state.obTplCat);
+    const rawUser = String(state.auth?.user || '').trim();
+    const displayUser = (rawUser && rawUser !== 'local') ? rawUser.split('@')[0] : '';
+    const greetName = displayUser ? `, ${displayUser}` : '';
+
+    const checkSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
+
+    el.innerHTML = `
+      <div class="ob-shell">
+        <div class="ob-hero">
+          <div>
+            <h2>peers-team에 오신 것을 환영합니다${esc(greetName)}</h2>
+            <p>대부분의 팀은 5분 안에 첫 AI 에이전트를 연결하고 충돌 없는 병렬 작업을 시작합니다.</p>
+          </div>
+          <div class="ob-hero-actions">
+            <button type="button" class="btn sm" id="btnObShortcuts">? 단축키 · 가이드</button>
+            <button type="button" class="btn sm ghost" id="btnObSkip">${state.projects.length ? '포트폴리오로 돌아가기' : '설정 건너뛰기'}</button>
+          </div>
+        </div>
+
+        <div class="ob-top-grid">
+          <section class="ob-card" aria-label="워크스페이스 초기 설정 체크리스트">
+            <div class="ob-card-head">
+              <div class="ob-card-head-row">
+                <span class="ob-card-title">워크스페이스 설정</span>
+                <span class="ob-card-count">${model.doneCount} / ${model.total}</span>
+              </div>
+              <div class="ob-progress-track" role="progressbar" aria-valuenow="${model.doneCount}" aria-valuemin="0" aria-valuemax="${model.total}" aria-label="워크스페이스 설정 진행률">
+                <div class="ob-progress-fill" style="width:${model.pct}%"></div>
+              </div>
+            </div>
+            <div class="ob-step-list">
+              ${model.steps.map(st => {
+                const isAct = state.obExpandedStep === st.id;
+                return `
+                  <div class="ob-step ${st.done ? 'is-done' : ''} ${isAct ? 'is-active' : ''}" data-ob-step="${st.id}" role="button" tabindex="0">
+                    <span class="ob-step-ico" aria-hidden="true">${st.done ? checkSvg : ''}</span>
+                    <div class="ob-step-body">
+                      <div class="ob-step-title">${esc(st.title)}</div>
+                      <div class="ob-step-sub">${esc(st.done ? st.subDone : st.subTodo)}</div>
+                      ${isAct ? `
+                        <div class="ob-step-cta">
+                          <button type="button" class="btn sm primary" data-ob-act="${st.id}">${esc(st.cta)}</button>
+                          <button type="button" class="ob-link-btn" data-ob-sec="${st.id}">${esc(st.secLabel)}</button>
+                        </div>
+                      ` : ''}
+                    </div>
+                  </div>`;
+              }).join('')}
+            </div>
+          </section>
+
+          <section class="ob-card" aria-label="한 줄 과제 초안 작성기">
+            <div class="ob-composer">
+              <div class="ob-comp-head">
+                <span aria-hidden="true">✦</span>
+                <span>할 일을 한 줄로 적으면 초안을 바로 구성합니다</span>
+              </div>
+              <div>
+                <label class="ob-comp-lbl" for="obDraftInput">에이전트에게 어떤 작업을 맡길까요?</label>
+                <div class="ob-textarea-box">
+                  <textarea id="obDraftInput" maxlength="500" placeholder="예: 결제 API 웹훅 중복 처리를 방지하고 P0 보안 검토 후 배포해줘">${esc(draftVal)}</textarea>
+                  <div class="ob-textarea-foot">
+                    <span>키워드 자동 분석 · 영역/승인 자동 매핑</span>
+                    <span id="obDraftCount">${draftVal.length} / 500</span>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <div class="ob-chips-lbl">peers-team이 자동 설정할 항목</div>
+                <div class="ob-chips-wrap" id="obDraftChips">
+                  <span class="ob-chip">프로젝트 · ${esc(draft.proj ? draft.proj.name : '등록 필요')}</span>
+                  <span class="ob-chip">영역 · ${esc(draft.area ? draft.area.name : '기본 영역')}</span>
+                  <span class="ob-chip ${draft.isOneWay ? 'warn' : 'ok'}">승인 · ${draft.isOneWay ? 'one-way 사람 승인 필요' : 'two-way 자율 실행'}</span>
+                  <span class="ob-chip indigo">우선순위 · ${esc(draft.priority)}</span>
+                  ${draft.milestone ? `<span class="ob-chip">마일스톤 · ${esc(truncText(draft.milestone.title || draft.milestone.milestone_id, 24))}</span>` : ''}
+                </div>
+              </div>
+              <div class="ob-inline-msg" id="obDraftMsg" role="status" aria-live="polite"></div>
+              <div class="ob-comp-foot">
+                <button type="button" class="btn primary" id="btnObDraftSubmit">✦ 이 과제 바로 등록</button>
+                <span class="ob-comp-note">등록 후에도 인스펙터에서 언제든 수정할 수 있습니다</span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <section class="ob-tpl-sec" aria-label="워크스페이스 시작 템플릿">
+          <div class="ob-tpl-head">
+            <h3>템플릿으로 1분 시작</h3>
+            <div class="ob-tpl-tabs" role="tablist" aria-label="템플릿 카테고리">
+              ${cats.map(c => `<button type="button" class="ob-tpl-tab ${state.obTplCat === c ? 'active' : ''}" role="tab" aria-selected="${state.obTplCat === c ? 'true' : 'false'}" data-ob-cat="${esc(c)}">${esc(c)}</button>`).join('')}
+            </div>
+          </div>
+          <div class="ob-tpl-grid">
+            ${filteredTpls.map(t => `
+              <article class="ob-tpl-card">
+                <div class="ob-tpl-top">
+                  <span class="ob-tpl-ico ${t.tone}" aria-hidden="true">${t.icon}</span>
+                  <div class="ob-tpl-tags">
+                    <span class="badge">${esc(t.cat)}</span>
+                  </div>
+                </div>
+                <div class="ob-tpl-title">${esc(t.title)}</div>
+                <p class="ob-tpl-desc">${esc(t.desc)}</p>
+                <div class="ob-tpl-foot">
+                  <span class="ob-tpl-meta">${esc(t.meta)}</span>
+                  <button type="button" class="btn sm" data-ob-tpl="${esc(t.id)}">템플릿 적용</button>
+                </div>
+              </article>
+            `).join('')}
+          </div>
+        </section>
+      </div>
+    `;
+
+    el.querySelector('#btnObShortcuts')?.addEventListener('click', () => openShortcutCheatsheet());
+    el.querySelector('#btnObSkip')?.addEventListener('click', () => {
+      state.onboardingOpen = false;
+      try { localStorage.setItem('pt.onboarding.skipped', '1'); } catch {}
+      renderPortfolioView(el);
+    });
+
+    el.querySelectorAll('[data-ob-step]').forEach(row => {
+      const pick = e => {
+        if (e.target.closest('button')) return;
+        state.obExpandedStep = row.dataset.obStep;
+        renderOnboardingHome(el);
+      };
+      row.addEventListener('click', pick);
+      row.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(e); }
+      });
+    });
+
+    el.querySelectorAll('[data-ob-act]').forEach(btn => btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const act = btn.dataset.obAct;
+      if (act === 'project') openProjectModal(null);
+      else if (act === 'device') openAddDeviceModal();
+      else if (act === 'area') { state.onboardingOpen = false; await switchTab('areas'); }
+      else if (act === 'task') openAddTaskModal(null);
+      else if (act === 'approval') {
+        try { localStorage.setItem('pt.onboarding.adrChecked', '1'); } catch {}
+        state.onboardingOpen = false;
+        await switchTab('threads');
+      }
+    }));
+
+    el.querySelectorAll('[data-ob-sec]').forEach(btn => btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const act = btn.dataset.obSec;
+      if (act === 'project') openShortcutCheatsheet();
+      else if (act === 'device') { state.onboardingOpen = false; await switchTab('devices'); }
+      else if (act === 'area') openAddAreaModal();
+      else if (act === 'task') { state.onboardingOpen = false; await switchTab('tasks'); }
+      else if (act === 'approval') {
+        try { localStorage.setItem('pt.onboarding.adrChecked', '1'); } catch {}
+        toast('승인 규칙 확인 완료로 표시했습니다.', 'ok');
+        renderOnboardingHome(el);
+      }
+    }));
+
+    const draftInp = el.querySelector('#obDraftInput');
+    const draftCnt = el.querySelector('#obDraftCount');
+    const draftChips = el.querySelector('#obDraftChips');
+    const draftMsg = el.querySelector('#obDraftMsg');
+    if (draftInp) {
+      draftInp.addEventListener('input', () => {
+        state.obDraftText = draftInp.value;
+        if (draftCnt) draftCnt.textContent = `${draftInp.value.length} / 500`;
+        const d = analyzeQuickDraft(draftInp.value);
+        if (draftChips) {
+          draftChips.innerHTML = `
+            <span class="ob-chip">프로젝트 · ${esc(d.proj ? d.proj.name : '등록 필요')}</span>
+            <span class="ob-chip">영역 · ${esc(d.area ? d.area.name : '기본 영역')}</span>
+            <span class="ob-chip ${d.isOneWay ? 'warn' : 'ok'}">승인 · ${d.isOneWay ? 'one-way 사람 승인 필요' : 'two-way 자율 실행'}</span>
+            <span class="ob-chip indigo">우선순위 · ${esc(d.priority)}</span>
+            ${d.milestone ? `<span class="ob-chip">마일스톤 · ${esc(truncText(d.milestone.title || d.milestone.milestone_id, 24))}</span>` : ''}`;
+        }
+        if (draftMsg) { draftMsg.textContent = ''; draftMsg.className = 'ob-inline-msg'; }
+      });
+    }
+
+    el.querySelector('#btnObDraftSubmit')?.addEventListener('click', async () => {
+      const d = analyzeQuickDraft(draftInp ? draftInp.value : '');
+      if (!d.text) {
+        if (draftMsg) { draftMsg.textContent = '작업 내용을 한 줄 이상 입력해 주세요.'; draftMsg.className = 'ob-inline-msg err'; }
+        draftInp?.focus();
+        return;
+      }
+      if (!d.proj) {
+        if (draftMsg) { draftMsg.textContent = '먼저 1단계에서 프로젝트를 등록해 주세요.'; draftMsg.className = 'ob-inline-msg err'; }
+        openProjectModal(null);
+        return;
+      }
+      const btn = el.querySelector('#btnObDraftSubmit');
+      if (btn) btn.disabled = true;
+      try {
+        const title = d.text.split(/\r?\n/)[0].slice(0, 120);
+        const now = Date.now();
+        await api('/api/tasks', {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id: d.proj.project_id,
+            area_id: d.area ? d.area.area_id : '',
+            milestone_id: d.milestone ? d.milestone.milestone_id : null,
+            title,
+            priority: d.priority,
+            start_at: now,
+            due_at: now + 3 * 86400000,
+          }),
+        });
+        state.obDraftText = '';
+        toast(`과제가 등록되었습니다 (${d.priority} · ${d.area ? d.area.name : '기본'})`, 'ok');
+        await refreshAll();
+        renderOnboardingHome(el);
+      } catch (err) {
+        if (draftMsg) { draftMsg.textContent = `등록 실패: ${err.message}`; draftMsg.className = 'ob-inline-msg err'; }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    el.querySelectorAll('[data-ob-cat]').forEach(tab => tab.addEventListener('click', () => {
+      state.obTplCat = tab.dataset.obCat;
+      renderOnboardingHome(el);
+    }));
+    el.querySelectorAll('[data-ob-tpl]').forEach(btn => btn.addEventListener('click', () => {
+      const tpl = ONBOARDING_TEMPLATES.find(x => x.id === btn.dataset.obTpl);
+      if (tpl) applyOnboardingTemplate(tpl);
+    }));
+  }
+
+  // =========================================================
   // 뷰 0: 포트폴리오 헬스 타일 매트릭스 (UIX-R03: 10종 임원 요약 & 매트릭스 강화)
   // =========================================================
   function loadPfPrefs() {
@@ -2989,6 +3690,31 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         </div>`;
       return;
     }
+
+    let obSkipped = false;
+    let obBannerHidden = false;
+    try {
+      obSkipped = localStorage.getItem('pt.onboarding.skipped') === '1';
+      obBannerHidden = localStorage.getItem('pt.onboarding.bannerHidden') === '1';
+    } catch {}
+    if (state.onboardingOpen || (state.projects.length === 0 && !obSkipped)) {
+      renderOnboardingHome(el);
+      return;
+    }
+    const obModel = computeOnboardingModel();
+    const nextObStep = obModel.firstTodoIdx >= 0 ? obModel.steps[obModel.firstTodoIdx] : null;
+    const obStripHtml = (nextObStep && !obBannerHidden) ? `
+      <div class="ob-strip" role="region" aria-label="워크스페이스 초기 설정 진행">
+        <div class="ob-strip-left">
+          <span class="badge indigo">✦ 시작하기 ${obModel.doneCount}/${obModel.total}</span>
+          <div class="ob-strip-bar" aria-hidden="true"><div class="ob-strip-fill" style="width:${obModel.pct}%"></div></div>
+          <span style="font-size:12px"><b>다음 단계:</b> ${esc(nextObStep.title)}</span>
+        </div>
+        <div class="ob-strip-actions">
+          <button type="button" class="btn xs primary" id="btnPfOpenObStrip">온보딩 열기</button>
+          <button type="button" class="btn xs ghost" id="btnPfHideObStrip" title="진행 배너 숨기기" aria-label="온보딩 진행 배너 숨기기">×</button>
+        </div>
+      </div>` : '';
 
     const prefs = loadPfPrefs();
     state.pfExpandedTodos = state.pfExpandedTodos || new Set();
@@ -3206,9 +3932,12 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           <label class="badge" style="cursor:pointer"><input type="checkbox" id="chkShowArchived" ${state.includeArchived ? 'checked' : ''} style="margin:0"> 보관 포함</label>
         </div>
         <div class="toolbar-right">
+          <button class="btn sm" id="btnOpenOnboarding" title="워크스페이스 시작하기 · 온보딩 가이드 열기">✦ 시작하기${obModel.doneCount < obModel.total ? ` (${obModel.doneCount}/${obModel.total})` : ''}</button>
           <button class="btn primary" id="btnAddProject">+ 새 프로젝트 등록</button>
         </div>
       </div>
+
+      ${obStripHtml}
 
       <div class="kpi-grid-4">
         <div class="kpi-card ok clickable" role="button" tabindex="0" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성 프로젝트</span><span class="k-val">${activeCnt} / ${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
@@ -3247,6 +3976,12 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       await refreshAll();
     });
     el.querySelector('#btnAddProject').addEventListener('click', () => openProjectModal(null));
+    el.querySelector('#btnOpenOnboarding')?.addEventListener('click', () => openOnboardingHome());
+    el.querySelector('#btnPfOpenObStrip')?.addEventListener('click', () => openOnboardingHome());
+    el.querySelector('#btnPfHideObStrip')?.addEventListener('click', () => {
+      try { localStorage.setItem('pt.onboarding.bannerHidden', '1'); } catch {}
+      renderPortfolioView(el);
+    });
     el.querySelector('#btnPfClearFilters')?.addEventListener('click', () => {
       state.pfFilter = 'all';
       state.search = '';
@@ -8728,6 +9463,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       const catalog = [];
       // 1. 빠른 실행 액션
       catalog.push(
+        { id: 'act:onboarding', group: '빠른 실행', icon: '✦', title: '워크스페이스 시작하기 (온보딩)', sub: '5단계 초기 설정 · 한 줄 초안 · 6종 템플릿', kbd: '', run: () => openOnboardingHome() },
         { id: 'act:new-task', group: '빠른 실행', icon: '+', title: '새 할일 과제 만들기', sub: '할일 생성 모달 열기', kbd: 'C', run: () => openAddTaskModal(null) },
         { id: 'act:new-thread', group: '빠른 실행', icon: '💬', title: '새 결정·논의 스레드 열기', sub: '논의 스레드 생성 모달', kbd: 'N', run: () => openAddThreadModal() },
         { id: 'act:new-ms', group: '빠른 실행', icon: '◆', title: '새 마일스톤 등록', sub: '마일스톤 생성 모달', kbd: 'M', run: () => openAddMilestoneModal() },
