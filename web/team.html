@@ -728,14 +728,15 @@ tr:hover td{background:var(--surface-2)}
   display:grid;place-items:center;z-index:var(--z-modal);padding:16px;
 }
 .modal-card{
-  width:min(560px,100%);max-height:90vh;max-height:90dvh;background:var(--surface);
+  width:min(560px,100%);max-height:90vh;max-height:90dvh;min-height:0;background:var(--surface);
   border:1px solid var(--border-2);border-radius:16px;box-shadow:var(--shadow-md);
   display:flex;flex-direction:column;overflow:hidden;
 }
-.modal-head{padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
+#modalForm{display:flex;flex-direction:column;flex:1;min-height:0}
+.modal-head{padding:12px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;flex-shrink:0}
 .modal-head h3{margin:0;font-size:14px;font-weight:700}
-.modal-body{padding:14px 16px;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
-.modal-foot{padding:10px 16px;border-top:1px solid var(--border);background:var(--surface-2);display:flex;justify-content:flex-end;gap:8px}
+.modal-body{padding:14px 16px;flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+.modal-foot{padding:10px 16px;border-top:1px solid var(--border);background:var(--surface-2);display:flex;justify-content:flex-end;gap:8px;flex-shrink:0}
 
 .toast-wrap{position:fixed;bottom:44px;right:16px;display:flex;flex-direction:column;gap:6px;z-index:var(--z-toast);pointer-events:none}
 .toast{
@@ -2319,7 +2320,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 .mob-dev-cta-row,
 .mob-dev-offline-btn,
 .mob-install-chip,
-.mob-enroll-banner{display:none}
+.mob-enroll-banner,
+.mob-wbs-ms-bar,
+.mob-wbs-more-btn,
+.mob-col-qadd-btn,
+.live-mob-ticker,
+.live-mob-chev,
+.pf-mob-pct,
+.wbs-qf-clear-chip{display:none}
+.tc-chk-wrap{display:inline-flex;align-items:center}
 .dev-toolbar-sub{display:contents}
 
 .mob-code-wrap{
@@ -2367,21 +2376,27 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   background:var(--surface);text-align:center;color:var(--muted);font-size:11.5px;
 }
 
-/* R03-05: 터치 전용 기기에서 hover-only 액션 상시 노출 */
+/* R03-05: 터치 전용 기기에서 hover-only 액션 상시 노출 (모바일 과제 카드는 하단 푸터 이동 버튼 사용) */
 @media (hover: none), (pointer: coarse){
-  .tc-hover-bar{
-    opacity:1!important;pointer-events:auto!important;position:static!important;
-    margin-left:auto;background:transparent;border:0;box-shadow:none;padding:0;
-  }
   .room-quick-tri{opacity:1!important;pointer-events:auto!important}
   .cal-bar-shift{display:inline-flex!important}
   .tc-move-btn{display:inline-flex}
 }
 
-/* R01–R05 모바일 셸 & 뷰 레이아웃 (<= 820px 또는 컴팩트 가로 <= 480px; 데스크톱 >=1024×768 무영향) */
+/* R01–R05 모바일 v2 셸 & 뷰 레이아웃 (<= 820px 또는 컴팩트 가로 <= 480px; 데스크톱 >=1024×768 무영향) */
 @media (max-width: 820px), (max-height: 480px) and (orientation: landscape){
   :root{--z-toast:140}
   body.mob-scroll-lock{overflow:hidden;touch-action:none}
+  .mob-hide-kbd,.ob-kbd-hint,.kbd-cap,.search-kbd{display:none!important}
+
+  /* R01-08: 얇은 세로 스크롤바 & 가로 스트립 스크롤바 숨김 */
+  ::-webkit-scrollbar{width:3px;height:0}
+  .mob-scroll-strip,.pf-pills,.mob-kanban-pills,.kpi-grid-4,.mob-cmd-chips,.mob-insp-quickbar,.baalda-tabs,.pf-filter-bar{
+    scrollbar-width:none;-ms-overflow-style:none;
+  }
+  .mob-scroll-strip::-webkit-scrollbar,.pf-pills::-webkit-scrollbar,.mob-kanban-pills::-webkit-scrollbar,
+  .kpi-grid-4::-webkit-scrollbar,.mob-cmd-chips::-webkit-scrollbar,.mob-insp-quickbar::-webkit-scrollbar,
+  .baalda-tabs::-webkit-scrollbar,.pf-filter-bar::-webkit-scrollbar{display:none}
 
   .app{
     grid-template-rows:auto minmax(0,1fr) 0px;
@@ -2390,16 +2405,16 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     overflow:hidden;
   }
 
-  /* R01-05: 모바일 슬림 탑바 (52px + safe-area-top) */
+  /* R01-02/03: 모바일 스마트 컨텍스트 탑바 (52px + safe-area-top, 도킹된 + 포함) */
   .topbar{
     min-height:calc(52px + env(safe-area-inset-top, 0px));
-    padding:env(safe-area-inset-top, 0px) calc(8px + env(safe-area-inset-right, 0px)) 0 calc(8px + env(safe-area-inset-left, 0px));
-    gap:6px;
+    padding:env(safe-area-inset-top, 0px) calc(6px + env(safe-area-inset-right, 0px)) 0 calc(6px + env(safe-area-inset-left, 0px));
+    gap:4px;
     background:var(--surface);
     border-bottom:1px solid var(--border);
   }
-  .top-left{gap:6px;min-width:0;flex:1}
-  .top-right{gap:4px;flex-shrink:0}
+  .top-left{gap:4px;min-width:0;flex:1}
+  .top-right{gap:2px;flex-shrink:0;align-items:center}
   .topbar .brand,
   .topbar .pill-select,
   .topbar .search-wrap,
@@ -2415,26 +2430,33 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .mob-only{display:inline-flex}
   .mob-ico-btn{
     display:inline-flex;align-items:center;justify-content:center;gap:4px;
-    min-width:44px;min-height:44px;padding:0 10px;
+    min-width:44px;min-height:44px;padding:0 8px;
     border:1px solid transparent;border-radius:10px;
-    background:transparent;color:var(--text);font-size:15px;font-weight:700;
+    background:transparent;color:var(--text);font-size:16px;font-weight:700;
     position:relative;flex-shrink:0;
     transition:transform .14s ease-out,opacity .14s ease-out;
   }
-  .mob-ico-btn:active{transform:scale(.97);background:var(--surface-3)}
+  .mob-ico-btn:active{transform:scale(.96);background:var(--surface-3)}
   .mob-proj-pill{
-    display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;flex:1;
-    min-height:44px;padding:0 10px;border-radius:10px;
-    border:1px solid var(--border-2);background:var(--surface-2);color:var(--text);
-    font-size:13px;font-weight:700;text-align:left;
+    display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:100%;flex:1;
+    min-height:44px;padding:3px 10px;border-radius:10px;
+    border:1px solid transparent;background:var(--surface-2);color:var(--text);
+    text-align:left;
     transition:transform .14s ease-out,opacity .14s ease-out;
   }
-  .mob-proj-pill:active{transform:scale(.97)}
-  .mob-proj-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
-  .mob-proj-pill-badge{
-    font:700 10px var(--mono);font-variant-numeric:tabular-nums;
-    padding:2px 6px;border-radius:999px;background:var(--surface-3);color:var(--text);flex-shrink:0;
+  .mob-proj-pill:active{transform:scale(.98);background:var(--surface-3)}
+  .mob-topbar-ctx{display:flex;flex-direction:column;min-width:0;flex:1;gap:1px;line-height:1.15}
+  .mob-view-title{
+    font-size:15px;font-weight:800;color:var(--text);letter-spacing:-0.01em;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   }
+  .mob-proj-sub-row{display:flex;align-items:center;gap:4px;min-width:0;font-size:12px;font-weight:600;color:var(--soft)}
+  .mob-proj-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:100%}
+  .mob-proj-pill-badge{
+    font:700 11px var(--mono);font-variant-numeric:tabular-nums;
+    padding:0 5px;border-radius:999px;background:var(--surface-3);color:var(--text);flex-shrink:0;
+  }
+  .mob-proj-caret{font-size:11px;color:var(--soft);flex-shrink:0}
   .mob-alert-badge{
     position:absolute;top:5px;right:4px;min-width:17px;height:17px;padding:0 4px;
     border-radius:999px;background:#b45309;color:#ffffff;
@@ -2442,32 +2464,29 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
   :root[data-theme="dark"] .mob-alert-badge{background:#b45309;color:#ffffff}
 
-  /* R01-06: 아이콘 레일 & 데스크톱 사이드바/리사이저 숨김 */
-  #iconRail,#subSidebar,#inspResizer{display:none!important}
+  /* R01-01/06: 아이콘 레일 & 데스크톱 사이드바/리사이저 & 중복 #folderTabs 완전 숨김 (DOM 유지) */
+  #iconRail,#subSidebar,#inspResizer,.folder-tabs,#folderTabs{display:none!important}
   .shell-body{padding:0;gap:0;min-width:0;width:100%;max-width:100%;overflow:hidden}
   .center-col{min-width:0;width:100%;max-width:100%}
-  .folder-tabs{
-    padding:4px calc(8px + env(safe-area-inset-right, 0px)) 0 calc(8px + env(safe-area-inset-left, 0px));
-    gap:4px;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none;
-    -webkit-overflow-scrolling:touch;background:var(--frame-bg);
-  }
-  .folder-tabs::-webkit-scrollbar{display:none}
-  .folder-tab{
-    min-height:44px;padding:6px 12px;font-size:12px;flex-shrink:0;
-    border-radius:10px 10px 0 0;transition:transform .12s ease-out;
-  }
-  .folder-tab:active{transform:scale(.97)}
-  .folder-tab .ft-ear{display:none}
 
+  /* R02-04/05: 라이트/다크 3단 명암 캘리브레이션 (캔버스 < 카드 < 컨트롤) */
   .main-surface{
     border:0;border-radius:0;box-shadow:none;
     min-width:0;width:100%;max-width:100%;
+    background:#f3f5f8;
   }
+  :root[data-theme="dark"] .main-surface{background:#0b1120}
   .main-scroll{
-    padding:10px calc(12px + env(safe-area-inset-right, 0px)) calc(86px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
-    gap:10px;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;
+    padding:8px calc(12px + env(safe-area-inset-right, 0px)) calc(84px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
+    gap:8px;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;
     overflow-x:hidden;
+    background:#f3f5f8;
+    font-size:14px;
   }
+  :root[data-theme="dark"] .main-scroll{background:#0b1120}
+
+  /* R01-09: 모바일 중복 큰 섹션 제목 축소 (스마트 탑바에 현재 뷰명 표시) */
+  #mainView .sec-title{font-size:15px;font-weight:700;margin:0;text-wrap:balance}
 
   /* R01-07: 데스크톱 bottom-bar 시각 축소 (DOM 및 programmatic .click() 100% 보존) */
   footer.bottom-bar{
@@ -2476,59 +2495,165 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     padding:0!important;border:0!important;margin:0!important;
   }
 
-  /* R01-04: 모바일 5-슬롯 고정 하단 탭바 */
+  /* R01-05: 모바일 5-슬롯 고정 하단 탭바 (56px + safe-area, 필 하이라이트, AA 대비 보장) */
   .mob-bottom-nav{
     display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
     position:fixed;left:0;right:0;bottom:0;z-index:var(--z-bottom-nav);
     background:var(--surface);border-top:1px solid var(--border);
-    padding:4px env(safe-area-inset-right, 0px) calc(4px + env(safe-area-inset-bottom, 0px)) env(safe-area-inset-left, 0px);
-    box-shadow:0 -4px 16px rgba(15,23,42,.08);
+    padding:4px calc(4px + env(safe-area-inset-right, 0px)) calc(4px + env(safe-area-inset-bottom, 0px)) calc(4px + env(safe-area-inset-left, 0px));
+    box-shadow:0 -2px 12px rgba(15,23,42,.06);
   }
-  :root[data-theme="dark"] .mob-bottom-nav{box-shadow:0 -4px 18px rgba(0,0,0,.38)}
+  :root[data-theme="dark"] .mob-bottom-nav{background:#121821;border-top-color:#263449;box-shadow:0 -2px 14px rgba(0,0,0,.4)}
   .mob-nav-btn{
     display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
-    min-height:48px;min-width:44px;padding:4px 2px;border:0;border-radius:10px;
-    background:transparent;color:var(--soft);font-size:10.5px;font-weight:700;
+    min-height:48px;min-width:44px;padding:4px 2px;border:0;border-radius:12px;
+    background:transparent;color:#475569;font-size:12px;font-weight:700;line-height:1.15;
     position:relative;transition:transform .14s ease-out,opacity .14s ease-out;
   }
+  :root[data-theme="dark"] .mob-nav-btn{color:#cbd5e1}
   .mob-nav-btn:active{transform:scale(.96)}
   .mob-nav-btn svg{width:20px;height:20px;flex-shrink:0}
-  .mob-nav-btn[aria-current="page"],.mob-nav-btn.active{color:var(--cyan);font-weight:800}
+  .mob-nav-btn[aria-current="page"],.mob-nav-btn.active{
+    color:#1d5fd6;background:var(--cyan-bg);font-weight:800;
+  }
+  :root[data-theme="dark"] .mob-nav-btn[aria-current="page"],
+  :root[data-theme="dark"] .mob-nav-btn.active{
+    color:#93c5fd;background:rgba(59,130,246,.18);
+  }
   .mob-nav-badge{
-    position:absolute;top:2px;right:calc(50% - 20px);min-width:16px;height:16px;padding:0 4px;
+    position:absolute;top:2px;right:calc(50% - 21px);min-width:17px;height:17px;padding:0 4px;
     border-radius:999px;background:#b45309;color:#ffffff;
-    font:700 9.5px/16px var(--mono);font-variant-numeric:tabular-nums;
+    font:700 10px/17px var(--mono);font-variant-numeric:tabular-nums;
   }
   :root[data-theme="dark"] .mob-nav-badge{background:#b45309;color:#ffffff}
 
-  /* R03-04: 플로팅 빠른 생성 FAB + 스피드 다이얼 */
+  /* R01-03/04: 탑바 도킹형 + 빠른 생성 버튼 (카드·버튼 가림 0px!) & 드롭다운 메뉴 */
   .mob-fab{
-    display:grid;place-items:center;
-    position:fixed;right:calc(14px + env(safe-area-inset-right, 0px));
-    bottom:calc(66px + env(safe-area-inset-bottom, 0px));
-    z-index:var(--z-fab);
-    width:52px;height:52px;border-radius:999px;border:0;
-    background:var(--charcoal);color:var(--charcoal-text);
-    font-size:24px;font-weight:700;line-height:1;
-    box-shadow:0 8px 22px rgba(15,23,42,.26);
+    display:inline-grid;place-items:center;
+    position:static;
+    width:44px;height:44px;min-width:44px;min-height:44px;
+    border-radius:10px;border:0;flex-shrink:0;
+    background:#1d5fd6;color:#ffffff;
+    font-size:22px;font-weight:700;line-height:1;
+    box-shadow:none;
     transition:transform .16s ease-out,opacity .16s ease-out;
   }
+  :root[data-theme="dark"] .mob-fab{background:#60a5fa;color:#0b1120}
   .mob-fab:active{transform:scale(.95)}
-  .mob-fab.is-hidden{opacity:0;pointer-events:none;transform:scale(.85)}
+  .mob-fab.is-hidden{opacity:0;pointer-events:none;visibility:hidden;transform:scale(.85)}
   .mob-fab.is-open{transform:rotate(45deg)}
   .mob-fab-menu:not([hidden]){
-    display:flex;flex-direction:column;gap:8px;align-items:flex-end;
-    position:fixed;right:calc(14px + env(safe-area-inset-right, 0px));
-    bottom:calc(128px + env(safe-area-inset-bottom, 0px));
-    z-index:calc(var(--z-fab) + 1);
+    display:flex;flex-direction:column;gap:4px;align-items:stretch;
+    position:fixed;
+    top:calc(56px + env(safe-area-inset-top, 0px));
+    right:calc(10px + env(safe-area-inset-right, 0px));
+    bottom:auto;
+    width:min(300px, calc(100vw - 20px));
+    padding:6px;border-radius:14px;
+    border:1px solid var(--border-2);background:var(--surface);
+    box-shadow:0 12px 32px rgba(15,23,42,.22);
+    z-index:calc(var(--z-drawer) + 1);
   }
+  :root[data-theme="dark"] .mob-fab-menu:not([hidden]){background:#151e2e;border-color:#334155;box-shadow:0 14px 36px rgba(0,0,0,.52)}
   .mob-fab-item{
-    display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;
-    border-radius:999px;border:1px solid var(--border-2);
-    background:var(--surface);color:var(--text);font-size:13px;font-weight:700;
-    box-shadow:var(--shadow-md);transition:transform .12s ease-out;
+    display:flex;align-items:center;gap:10px;min-height:52px;padding:8px 12px;width:100%;
+    border-radius:10px;border:0;
+    background:transparent;color:var(--text);text-align:left;
+    box-shadow:none;transition:transform .12s ease-out,background-color .12s ease-out;
   }
-  .mob-fab-item:active{transform:scale(.97)}
+  .mob-fab-item:active{transform:scale(.98);background:var(--surface-2)}
+  .mob-fab-ico{
+    width:34px;height:34px;border-radius:9px;background:var(--surface-2);color:var(--cyan);
+    display:inline-grid;place-items:center;font-size:15px;font-weight:800;flex-shrink:0;
+  }
+  .mob-fab-txt{display:flex;flex-direction:column;min-width:0;gap:1px}
+  .mob-fab-txt b{font-size:14px;font-weight:700;color:var(--text);line-height:1.25}
+  .mob-fab-txt small{font-size:12px;font-weight:500;color:var(--soft);line-height:1.25}
+
+  /* R02-08: 공용 컴팩트 알림/상태 스트립 */
+  .mob-alert-strip{
+    min-height:44px;padding:6px 12px;border-radius:10px;
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    background:var(--cyan-bg);color:var(--text);font-size:13px;font-weight:600;
+    border:0;
+  }
+  :root[data-theme="dark"] .mob-alert-strip{background:rgba(59,130,246,.16);color:#edf2f7}
+  .mob-alert-strip .btn{min-height:36px;padding:0 10px;flex-shrink:0}
+
+  /* R02-01/02/03: 단일 레이어 플랫 카드, 최소 12px/14px/15px 타이포, 단일줄 알약 강제 */
+  .amos-card,.pf-card,.task-card,.area-card,.mob-dev-card,.inf-item,.mob-cal-agenda,.mob-swim-acc{
+    background:#ffffff;
+    border:1px solid rgba(15,23,42,.08);
+    border-radius:12px;
+    box-shadow:0 1px 2px rgba(15,23,42,.05);
+  }
+  :root[data-theme="dark"] .amos-card,
+  :root[data-theme="dark"] .pf-card,
+  :root[data-theme="dark"] .task-card,
+  :root[data-theme="dark"] .area-card,
+  :root[data-theme="dark"] .mob-dev-card,
+  :root[data-theme="dark"] .inf-item,
+  :root[data-theme="dark"] .mob-cal-agenda,
+  :root[data-theme="dark"] .mob-swim-acc{
+    background:#151e2e;
+    border:1px solid #263449;
+    box-shadow:0 1px 3px rgba(0,0,0,.3);
+  }
+  /* 내부 중첩 테두리 제거 (Box-in-Box 해소) */
+  .amos-card .badge,.pf-card .badge,.task-card .badge,.area-card .badge,.mob-dev-card .badge,
+  .inf-item .badge,.wbs-row .badge,.mob-cal-agenda .badge,.mob-sheet .badge,
+  .glob-chip,.inf-copy-btn,.traffic-pill{
+    border-color:transparent!important;
+  }
+  .badge,.glob-chip,.inf-copy-btn,.wbs-c-stat .badge,.inf-line2 .badge,.inf-line3 .badge,
+  .room-rail-hdr,.mob-dev-card-meta,.cmd-opt-sub,.ob-link-btn,.onb-live-meta,.onb-mcp-presets,
+  .traffic-pill,.pf-gh-link{
+    font-size:12px!important;
+    line-height:1.3;
+  }
+  .pf-pill,.room-kind-pill,.mob-kanban-pill,[data-inf-stage],.baalda-area-pill,.mob-cmd-chip,.traffic-pill,.badge{
+    white-space:nowrap;flex-shrink:0;
+  }
+  .pf-pill,.room-kind-pill,.mob-kanban-pill,[data-inf-stage]{
+    min-height:40px;padding:0 12px;font-size:13px;font-weight:700;
+  }
+  .pf-pill.active,.mob-kanban-pill.active{
+    background:#151c26;color:#ffffff;border-color:transparent;
+  }
+  :root[data-theme="dark"] .pf-pill.active,
+  :root[data-theme="dark"] .mob-kanban-pill.active{
+    background:#e5edf6;color:#0b1120;border-color:transparent;
+  }
+
+  /* R02-09: 통합 세그먼트 컨트롤 디자인 */
+  .mob-wbs-seg,.mob-area-seg,.mob-thread-seg,.mob-dev-seg,.mob-baalda-seg{
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;
+    padding:3px;border-radius:11px;background:var(--surface-3);border:0;
+    width:100%;min-height:44px;flex-shrink:0;
+  }
+  :root[data-theme="dark"] .mob-wbs-seg,
+  :root[data-theme="dark"] .mob-area-seg,
+  :root[data-theme="dark"] .mob-thread-seg,
+  :root[data-theme="dark"] .mob-dev-seg,
+  :root[data-theme="dark"] .mob-baalda-seg{
+    background:#1e293b;
+  }
+  .mob-wbs-seg button,.mob-area-seg button,.mob-thread-seg button,.mob-dev-seg button,.mob-baalda-seg button{
+    min-height:38px;height:38px;border:0;border-radius:8px;background:transparent;
+    color:var(--soft);font-size:13px;font-weight:700;white-space:nowrap;
+    transition:transform .14s ease-out,opacity .14s ease-out;
+  }
+  .mob-wbs-seg button:active,.mob-area-seg button:active,.mob-thread-seg button:active,.mob-dev-seg button:active,.mob-baalda-seg button:active{transform:scale(.97)}
+  .mob-wbs-seg button.active,.mob-area-seg button.active,.mob-thread-seg button.active,.mob-dev-seg button.active,.mob-baalda-seg button.active{
+    background:#ffffff;color:#151c26;box-shadow:0 1px 3px rgba(15,23,42,.14);
+  }
+  :root[data-theme="dark"] .mob-wbs-seg button.active,
+  :root[data-theme="dark"] .mob-area-seg button.active,
+  :root[data-theme="dark"] .mob-thread-seg button.active,
+  :root[data-theme="dark"] .mob-dev-seg button.active,
+  :root[data-theme="dark"] .mob-baalda-seg button.active{
+    background:#e5edf6;color:#0b1120;box-shadow:0 1px 3px rgba(0,0,0,.35);
+  }
 
   /* R02-08: 공용 백드롭 & 슬라이드 드로어 & 바텀 시트 */
   .mob-backdrop{
@@ -2544,7 +2669,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
   .mob-sheet-backdrop.open{opacity:1;pointer-events:auto}
 
-  /* R01-06: 모바일 좌측 사이드바 드로어 */
+  /* R01-10: 모바일 좌측 사이드바 드로어 */
   .mob-drawer{
     display:flex;flex-direction:column;
     position:fixed;top:0;bottom:0;left:0;z-index:var(--z-drawer);
@@ -2565,6 +2690,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
     display:flex;flex-direction:column;gap:10px;
   }
+  .mob-drawer .insp-sec,.mob-sheet .insp-sec{border:0;background:var(--surface-2);padding:10px 12px;border-radius:12px}
 
   /* 공용 모바일 바텀 시트 (더보기 / 프로젝트 스위처 / 과제 이동 / 패싯 필터) */
   .mob-sheet{
@@ -2580,49 +2706,53 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     overflow:hidden;
   }
   .mob-sheet.open{transform:translateY(0);opacity:1;pointer-events:auto}
+  /* R02-10: 슬림 시트 그래버 (26px >= 24px 프로브 기준 충족, 크롬 절감) */
   .mob-sheet-grabber{
     display:flex;align-items:center;justify-content:center;
-    height:44px;min-height:44px;width:100%;flex-shrink:0;
+    height:26px;min-height:26px;width:100%;flex-shrink:0;
     touch-action:none;cursor:grab;background:var(--surface-2);
   }
   .mob-sheet-grabber::after{
-    content:"";width:36px;height:4px;border-radius:999px;background:var(--border-2);
+    content:"";width:38px;height:4px;border-radius:999px;background:var(--border-2);
   }
   .mob-sheet-head{
     display:flex;align-items:center;justify-content:space-between;gap:8px;
-    padding:4px 14px 10px;border-bottom:1px solid var(--border);background:var(--surface-2);
+    padding:2px 14px 8px;border-bottom:1px solid var(--border);background:var(--surface-2);
     flex-shrink:0;
   }
-  .mob-sheet-head h3{margin:0;font-size:15px;font-weight:800;text-wrap:balance}
+  .mob-sheet-head h3{margin:0;font-size:15px;font-weight:800;color:var(--text);text-wrap:balance}
   .mob-sheet-body{
     flex:1;min-height:0;overflow-y:auto;padding:12px 14px;
     overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
-    display:flex;flex-direction:column;gap:10px;
+    display:flex;flex-direction:column;gap:10px;font-size:14px;
   }
   .mob-sheet-foot{
     display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--border);
     background:var(--surface-2);flex-shrink:0;
   }
-  .mob-sheet-foot .btn{flex:1;min-height:44px}
+  .mob-sheet-foot .btn{flex:1;min-height:44px;font-size:14px;font-weight:700}
   .mob-sheet-row{
     display:flex;align-items:center;justify-content:space-between;gap:10px;
-    width:100%;min-height:48px;padding:8px 12px;border-radius:10px;
-    border:1px solid var(--border);background:var(--card-bg);color:var(--text);
-    text-align:left;font-size:13.5px;font-weight:600;
+    width:100%;min-height:52px;padding:10px 12px;border-radius:11px;
+    border:1px solid transparent;background:var(--surface-2);color:var(--text);
+    text-align:left;font-size:14px;font-weight:600;
     transition:transform .14s ease-out,opacity .14s ease-out;
   }
   .mob-sheet-row:active{transform:scale(.98)}
   .mob-sheet-row.active{border-color:var(--cyan);background:var(--cyan-bg)}
+  .mob-sheet-row.recommended{border-color:var(--emerald-bd);background:var(--emerald-bg)}
+  .mob-sheet-row small{font-size:12px;font-weight:500;color:var(--soft)}
   .mob-more-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .mob-more-tile{
     display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:4px;
     min-height:58px;padding:10px 12px;border-radius:12px;
-    border:1px solid var(--border);background:var(--card-bg);color:var(--text);
-    font-size:13px;font-weight:700;text-align:left;
+    border:1px solid transparent;background:var(--surface-2);color:var(--text);
+    font-size:14px;font-weight:700;text-align:left;
     transition:transform .14s ease-out,opacity .14s ease-out;
   }
+  .mob-more-tile.active{border-color:var(--cyan);background:var(--cyan-bg);color:var(--cyan)}
   .mob-more-tile:active{transform:scale(.97)}
-  .mob-more-tile small{font-size:11px;font-weight:600;color:var(--soft)}
+  .mob-more-tile small{font-size:12px;font-weight:500;color:var(--soft)}
 
   /* R02-01..05, R02-10: 인스펙터 바텀 시트 (기본 닫힘 -> mainView 100% 확보!) */
   .app.mode-focus .inspector{display:flex}
@@ -2645,11 +2775,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .inspector#rightInspector .insp-top{
     padding:4px 10px 8px;gap:6px;touch-action:none;
   }
-  .inspector#rightInspector #inspModeSwitch button{min-height:44px;padding:0 12px;font-size:12.5px}
+  .inspector#rightInspector #inspModeSwitch button{min-height:44px;padding:0 12px;font-size:13px}
   .inspector#rightInspector #btnClearInsp{display:none}
   .inspector#rightInspector .insp-body{
     overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
-    padding:12px 14px 16px;
+    padding:12px 14px 16px;font-size:14px;
   }
   .inspector#rightInspector .mob-insp-quickbar{
     display:flex;align-items:center;gap:6px;overflow-x:auto;scrollbar-width:none;
@@ -2661,7 +2791,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     background:var(--surface-2);
   }
 
-  /* R02-06: 모달 바텀 시트 변환 */
+  /* R02-06/10: 모달 바텀 시트 변환 + #modalForm 스크롤 버그 완전 수정 */
   .modal-backdrop:not([hidden]){
     display:flex;align-items:flex-end;justify-content:center;
     padding:0!important;
@@ -2669,19 +2799,21 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .modal-card,.modal-card.modal-wide{
     width:100%!important;max-width:100%!important;
     max-height:92vh;max-height:calc(92dvh - var(--vvk-h, 0px));
+    min-height:0;
     border-radius:16px 16px 0 0;border-bottom:0;
     margin:0;
   }
-  .modal-head{position:sticky;top:0;z-index:2;background:var(--surface);padding:8px 14px 10px}
+  .modal-head{position:sticky;top:0;z-index:2;background:var(--surface);padding:6px 14px 10px}
   .modal-body{
+    flex:1;min-height:0;overflow-y:auto;
     overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
-    padding:12px 14px;
+    padding:12px 14px;font-size:14px;
   }
   .modal-foot{
     position:sticky;bottom:0;z-index:2;
     padding:10px 14px calc(10px + env(safe-area-inset-bottom, 0px) + var(--vvk-h, 0px));
   }
-  .modal-foot .btn{min-height:44px}
+  .modal-foot .btn{min-height:44px;font-size:14px}
 
   /* R02-07: 모바일 커맨드 팔레트 시트 */
   .cmd-backdrop:not([hidden]){
@@ -2705,13 +2837,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     padding:8px 12px;border-bottom:1px solid var(--border);background:var(--surface-2);
     scrollbar-width:none;-webkit-overflow-scrolling:touch;flex-shrink:0;
   }
-  .mob-cmd-chips::-webkit-scrollbar{display:none}
   .mob-cmd-chip{
-    display:inline-flex;align-items:center;min-height:44px;padding:0 12px;flex-shrink:0;
+    display:inline-flex;align-items:center;min-height:40px;padding:0 12px;flex-shrink:0;
     border-radius:999px;border:1px solid var(--border-2);background:var(--surface);
-    color:var(--text);font-size:12.5px;font-weight:600;
+    color:var(--text);font-size:13px;font-weight:600;
   }
-  .cmd-opt{min-height:48px;padding:10px 12px;font-size:13px}
+  .cmd-opt{min-height:48px;padding:10px 12px;font-size:14px}
   .cmd-foot-hints{display:none}
 
   /* R02-09: Pull-to-Refresh 컴포지터 필 */
@@ -2727,7 +2858,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
   .mob-ptr-pill.visible{opacity:1}
 
-  /* R03-01: 44px 터치 타깃 일괄 보장 */
+  /* R03-01 / R04-06: 44px 터치 타깃 일괄 보장 + .tc-chk 0px content-box 버그 수정 */
   .btn,.pf-pill,.seg-pill button,.tree-item,.tc-qbtn,.saved-view-del,.wbs-date-pill,
   .cal-more-btn,.cal-shift-btn,.pf-pin-btn,.onb-tab,.os-seg-btn,.guide-tab,.ob-role-pill,
   .room-kind-pill,.kanban-wip-pill,.inf-copy-btn,.tri-mini-btn{
@@ -2736,7 +2867,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .tc-qbtn,.saved-view-del,.pf-pin-btn,#btnCloseModal,#btnMobCloseInsp,.tri-mini-btn{
     min-width:44px;
   }
-  .tc-chk{width:22px;height:22px;padding:11px}
+  .tc-chk{width:20px;height:20px;padding:0!important;margin:0;flex-shrink:0;accent-color:var(--cyan)}
+  .tc-chk-wrap{
+    display:none;align-items:center;justify-content:center;
+    min-width:36px;min-height:36px;margin:-6px 0 -6px -6px;cursor:pointer;flex-shrink:0;
+  }
+  .mob-select-mode .tc-chk-wrap{display:inline-flex}
 
   /* R03-02: 모든 텍스트 입력/선택/텍스트에어리어 16px (iOS Safari 자동 줌 방지) */
   input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),
@@ -2746,33 +2882,28 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     min-height:44px;
   }
 
-  /* R03-03: 가로 스크롤 툴바 스트립 (마스크 페이드 포함) */
+  /* R03-03: 가로 스크롤 툴바 스트립 */
   .mob-scroll-strip{
     display:flex;flex-wrap:nowrap!important;overflow-x:auto;
     scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;
-    scrollbar-width:none;max-width:100%;gap:6px;padding:2px 14px 2px 0;
-    -webkit-mask-image:linear-gradient(90deg,#000 0%,#000 92%,transparent 100%);
-    mask-image:linear-gradient(90deg,#000 0%,#000 92%,transparent 100%);
+    scrollbar-width:none;max-width:100%;gap:6px;padding:1px 0;
   }
-  .mob-scroll-strip::-webkit-scrollbar{display:none}
   .mob-scroll-strip > *{flex-shrink:0;scroll-snap-align:start}
 
-  /* R03-06: 토스트 안전 영역 풀폭 정렬 (모바일 시트/모달 상단 z-index 140) */
+  /* R01-05: 토스트 · 스크롤탑 · 벌크바 하단 오프셋 충돌 제로 */
   .toast-wrap{
     z-index:140;
     left:calc(12px + env(safe-area-inset-left, 0px));
     right:calc(12px + env(safe-area-inset-right, 0px));
-    bottom:calc(74px + env(safe-area-inset-bottom, 0px));
+    bottom:calc(68px + env(safe-area-inset-bottom, 0px));
     max-width:none;width:auto;align-items:stretch;
   }
   .toast{
     max-width:none;width:100%;min-height:44px;
-    padding:10px 12px;font-size:13px;touch-action:pan-y;
+    padding:10px 12px;font-size:13.5px;touch-action:pan-y;
   }
   .toast .toast-x{min-width:36px;min-height:36px;font-size:16px}
 
-  /* R03-07: 타이포그래피 & 긴 토큰 줄바꿈 */
-  .sec-title{font-size:clamp(14.5px, 4vw, 17px);text-wrap:balance}
   .mono,code,.amos-sub,.glob-chip,.inf-pr-title{overflow-wrap:anywhere}
 
   /* R03-08: 폼 단일 열 스택 & safe-area 인증 오버레이 */
@@ -2784,131 +2915,296 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   /* R03-10: 활성 필터 복구 배너 */
   .mob-active-filter-bar{
     display:flex;align-items:center;justify-content:space-between;gap:8px;
-    padding:6px 10px;border-radius:10px;
-    background:var(--cyan-bg);border:1px solid var(--cyan-bd);color:var(--text);
-    font-size:12px;font-weight:600;
+    min-height:44px;padding:6px 10px;border-radius:10px;
+    background:var(--cyan-bg);border:0;color:var(--text);
+    font-size:13px;font-weight:600;
   }
-  .mob-active-filter-bar .btn{min-height:44px;flex-shrink:0}
+  .mob-active-filter-bar .btn{min-height:36px;padding:0 10px;flex-shrink:0}
 
   .scroll-top-btn{
+    position:fixed!important;
     right:calc(14px + env(safe-area-inset-right, 0px));
-    bottom:calc(128px + env(safe-area-inset-bottom, 0px));
-    width:44px;height:44px;
+    bottom:calc(70px + env(safe-area-inset-bottom, 0px));
+    width:44px;height:44px;z-index:42;
   }
 
   /* =========================================================
-     Round 4: 포트폴리오 (0) & WBS/간트/캘린더 (1) 모바일 뷰
+     Round 3: 포트폴리오 (0) 임원 카드 & 컴팩트 KPI 스트립
      ========================================================= */
-  /* R04-01: 포트폴리오 KPI 2×2 컴팩트 그리드 */
-  .kpi-grid-4{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-  .kpi-card{padding:10px 11px;min-height:76px}
-  .kpi-card .k-val{font-size:18px;font-variant-numeric:tabular-nums}
+  .pf-toolbar-desktop{display:none!important}
+  .ob-strip{
+    flex-direction:row;align-items:center;justify-content:space-between;gap:8px;
+    padding:6px 10px;min-height:40px;border-radius:10px;border:0;
+    background:var(--indigo-bg);flex-shrink:0;
+  }
+  .ob-strip-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden}
+  .ob-strip-bar{display:none}
+  .ob-strip-next{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .ob-strip-actions{display:flex;align-items:center;gap:4px;flex-shrink:0;width:auto}
+  .ob-strip-actions .btn{min-height:34px;padding:0 10px;font-size:12px;width:auto}
+  #btnPfHideObStrip{display:none}
 
-  /* R04-02: 포트폴리오 프로젝트 카드 1열 스택 */
+  /* R03-01: 단일 행 가로 스냅 KPI 메트릭 스트립 (~54px) */
+  .kpi-grid-4{
+    display:flex!important;flex-wrap:nowrap!important;overflow-x:auto;
+    scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;
+    gap:6px;padding:1px 0;margin:0;flex-shrink:0;
+  }
+  .kpi-card{
+    flex:1 0 82px;min-width:82px;min-height:52px;height:54px;
+    padding:6px 10px;border-radius:11px;gap:1px;
+    justify-content:center;scroll-snap-align:start;
+    background:#ffffff;border:1px solid rgba(15,23,42,.08);
+    box-shadow:0 1px 2px rgba(15,23,42,.04);
+  }
+  :root[data-theme="dark"] .kpi-card{background:#151e2e;border-color:#263449}
+  .kpi-card .k-lbl{font-size:12px;font-weight:600;color:var(--soft);white-space:nowrap}
+  .kpi-card .k-val{font-size:15px;font-weight:800;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .kpi-card .k-sub{display:none}
+
+  /* R03-03/09: 필터 + 보관 포함 + 정렬 + 카드/표 1줄 통합 (<= 44px) */
+  .pf-filter-bar{
+    display:flex;flex-wrap:nowrap!important;align-items:center;gap:6px;
+    overflow-x:auto;-webkit-overflow-scrolling:touch;
+    padding:0;margin:0;min-height:44px;flex-shrink:0;
+    background:transparent;border:0;box-shadow:none;
+  }
+  .pf-pills{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;overflow:visible;flex-shrink:0}
+  .pf-controls{display:flex;align-items:center;gap:6px;width:auto;flex-shrink:0;justify-content:flex-start}
+  #pfSortSel{display:none}
+  .pf-filter-bar #pfViewSwitch{min-height:40px;padding:2px;flex-shrink:0}
+  .pf-filter-bar #pfViewSwitch button{min-height:36px;padding:0 10px;font-size:12.5px}
+
+  /* R03-05/06/07: 모바일 프로젝트 임원 카드 리디자인 */
   .grid-4{grid-template-columns:1fr!important;gap:10px}
-  .pf-spark{height:9px}
-  .amos-foot{gap:8px}
-  .amos-foot .btn{min-height:44px}
-  .pf-filter-bar{padding:8px;gap:8px}
-  .pf-pills{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;max-width:100%}
-  .pf-pills::-webkit-scrollbar{display:none}
-  .pf-controls{width:100%;justify-content:space-between}
+  .amos-card,.pf-card{padding:14px 16px;gap:10px}
+  .amos-card .ring-wrap{display:none}
+  .amos-head{gap:6px;align-items:flex-start}
+  .pf-card-head-col{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;width:100%;min-width:0}
+  .pf-card-top-row{display:contents!important}
+  .pf-card-dot{display:none}
+  .pf-pin-btn{order:1;min-width:34px;min-height:34px;padding:0;margin:-4px 0 -4px -6px;font-size:16px;flex-shrink:0}
+  .amos-title,.pf-title{
+    order:2;font-size:17px!important;font-weight:800;line-height:1.35;color:var(--text);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 110px;min-width:0;
+  }
+  .pf-card-head-col .traffic-pill{order:3;flex-shrink:0}
+  .pf-mob-pct{
+    order:4;display:inline-flex;align-items:center;
+    font:800 12.5px var(--mono);font-variant-numeric:tabular-nums;
+    padding:2px 8px;border-radius:999px;background:var(--cyan-bg);color:var(--cyan);flex-shrink:0;
+  }
+  .pf-card-head-col .pf-badge-extra{display:none!important}
+  .amos-sub{order:5;flex:1 1 100%;font-size:12.5px;color:var(--soft);margin-top:0}
+  .pf-spark{height:6px;border-radius:999px}
+  .amos-card .mini-4{
+    display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;
+    padding:6px 0 2px;border-top:1px solid var(--border);
+  }
+  .amos-card .mini-cell{
+    background:transparent!important;border:0!important;padding:2px!important;
+    align-items:center;text-align:center;box-shadow:none!important;
+  }
+  .amos-card .mini-cell b{font-size:14px;font-weight:800;font-variant-numeric:tabular-nums;color:var(--text)}
+  .amos-card .mini-cell span{font-size:12px;color:var(--soft)}
+  .pf-card-badges{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+  .pf-card-badges .pf-badge-extra{display:none}
+  .pf-todo-drawer{
+    border:0;border-radius:10px;background:var(--surface-2);padding:10px 12px;
+    display:flex;flex-direction:column;gap:6px;
+  }
+  .pf-todo-hdr{font:700 12px var(--mono);color:var(--soft)}
+  .pf-todo-line{
+    display:flex;align-items:center;gap:6px;font-size:13.5px;line-height:1.35;color:var(--text);
+    min-width:0;
+  }
+  .pf-todo-line span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+  .amos-foot{display:flex;align-items:center;gap:8px;padding-top:2px}
+  .amos-foot [data-open-ws]{flex:1;min-height:44px;font-size:14px;font-weight:700}
+  .amos-foot [data-edit-proj],.amos-foot [data-toggle-todo-foot]{
+    flex:0 0 auto;min-width:44px;min-height:44px;padding:0 12px;font-size:13px;font-weight:700;
+  }
 
-  /* R04-03: 포트폴리오 임원 표 -> 모바일 스택 카드 변환 */
+  /* R03-08: 포트폴리오 임원 표 -> 3줄 스택 카드 변환 */
   .pf-table-wrap{border:0;background:transparent;overflow:visible}
   .pf-table thead{display:none}
   .pf-table,.pf-table tbody,.pf-table tr,.pf-table td{display:block;width:100%}
   .pf-table tbody{display:flex;flex-direction:column;gap:10px}
   .pf-table tr{
-    background:var(--card-bg);border:1px solid var(--border);border-radius:12px;
-    padding:10px 12px;box-shadow:var(--shadow-sm);
+    background:#ffffff;border:1px solid rgba(15,23,42,.08);border-radius:12px;
+    padding:12px 14px;box-shadow:0 1px 2px rgba(15,23,42,.05);
+    display:grid;grid-template-columns:auto 1fr auto;gap:6px 8px;align-items:center;
   }
-  .pf-table td{
-    border:0;padding:5px 0;display:flex;align-items:center;justify-content:space-between;gap:8px;
-    min-width:0;
-  }
-  .pf-table td[data-label]::before{
-    content:attr(data-label);font:700 10.5px var(--mono);color:var(--muted);flex-shrink:0;
-  }
-  .pf-table td:last-child .btn{width:100%;min-height:44px}
+  :root[data-theme="dark"] .pf-table tr{background:#151e2e;border-color:#263449}
+  .pf-table td{border:0;padding:0;display:flex;align-items:center;min-width:0;font-size:13px}
+  .pf-table td[data-label]::before{display:none}
+  .pf-table td:nth-child(1){grid-column:1;grid-row:1}
+  .pf-table td:nth-child(2){grid-column:2;grid-row:1;font-size:15px}
+  .pf-table td:nth-child(3){grid-column:3;grid-row:1;justify-content:flex-end}
+  .pf-table td:nth-child(4){grid-column:1 / 3;grid-row:2}
+  .pf-table td:nth-child(5){grid-column:3;grid-row:2;justify-content:flex-end;font-size:12.5px}
+  .pf-table td:nth-child(6){grid-column:1 / 2;grid-row:3;font-size:12px}
+  .pf-table td:nth-child(7){grid-column:2 / 3;grid-row:3;font-size:12px;color:var(--soft)}
+  .pf-table td:nth-child(8){grid-column:3;grid-row:3;justify-content:flex-end}
+  .pf-table td:last-child .btn{width:auto;min-width:68px;min-height:40px;font-size:13px}
 
-  /* R04-04: 온보딩 스트립 & 빈 상태 세로 스택 */
-  .ob-strip{flex-direction:column;align-items:stretch;gap:8px}
-  .ob-strip-actions{width:100%;display:grid;grid-template-columns:1fr 1fr;gap:8px}
-  .ob-strip-actions .btn{width:100%;min-height:44px}
   .empty-state-box{padding:22px 14px}
   .empty-state-box .btn{width:100%;min-height:44px}
 
-  /* R04-05..07: WBS 3-세그먼트 전환 & 트리 카드 & 간트 1핑거 스크롤 */
-  .mob-wbs-seg{
-    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;
-    padding:3px;border-radius:10px;background:var(--surface-3);border:1px solid var(--border);
-    width:100%;
-  }
-  .mob-wbs-seg button{
-    min-height:44px;border:0;border-radius:8px;background:transparent;
-    color:var(--soft);font-size:12.5px;font-weight:700;
-  }
-  .mob-wbs-seg button.active{background:var(--charcoal);color:var(--charcoal-text)}
+  /* =========================================================
+     Round 5: 목표·WBS·간트·캘린더 (1) 모바일 뷰 & 아젠다
+     ========================================================= */
   #wbsModeSwitch{display:none}
+  /* R05-01/02: 트리/캘린더에서 데스크톱 툴바 버튼 숨김 -> 첫 마일스톤 y <= 215px */
+  .wbs-toolbar{
+    padding:0;margin:0;gap:6px;background:transparent;border:0;flex-shrink:0;
+  }
+  .wbs-toolbar .wbs-toolbar-actions{display:none!important}
+  .wbs-toolbar .toolbar-right{
+    width:100%;padding:0;gap:6px;align-items:center;
+  }
+  .wbs-toolbar .wbs-bcast-summary{display:none}
+  .wbs-qf-clear-chip{
+    min-height:36px!important;padding:0 10px!important;font-size:12px!important;
+    border-radius:999px!important;flex-shrink:0;
+  }
 
   .wbs-wrap{
     display:flex!important;flex-direction:column;grid-template-columns:1fr!important;
-    min-height:0;overflow:hidden;
+    min-height:0;overflow:hidden;border:0;background:transparent;box-shadow:none;gap:8px;
   }
   .wbs-wrap[data-mob-pane="tree"] .wbs-right{display:none!important}
   .wbs-wrap[data-mob-pane="timeline"] .wbs-left{display:none!important}
-  .wbs-left{border-right:0;overflow-x:hidden;width:100%}
-  .wbs-thead{display:none}
-  .wbs-row{
-    height:auto;min-height:56px;flex-wrap:wrap;padding:8px 10px;gap:6px;align-items:center;
+  .wbs-left{
+    border-right:0;overflow-x:hidden;width:100%;
+    display:flex;flex-direction:column;gap:8px;background:transparent;
   }
-  .wbs-c-name{flex:1 1 100%;min-width:0;padding:0!important;padding-left:calc(var(--wbs-depth, 0) * 14px)!important}
-  .wbs-c-name .wbs-title-txt{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-  .wbs-c-name [data-wbs-toggle]{min-width:44px!important;width:44px!important;min-height:44px!important}
-  .wbs-c-owner,.wbs-c-dates,.wbs-c-stat,.wbs-c-act{width:auto;flex-shrink:0}
-  .wbs-c-act{margin-left:auto;gap:4px}
-  .wbs-c-act .btn.xs{min-height:44px;min-width:44px;padding:0 10px;font-size:12px}
+  .wbs-thead{display:none}
 
+  /* R05-03/04/05: 마일스톤 카드 & 2줄 작업 행 & ⋯ 액션 시트 */
+  .wbs-row{
+    height:auto;min-height:56px;display:flex;flex-wrap:wrap;
+    padding:10px 12px;gap:6px 8px;align-items:center;
+    border:1px solid rgba(15,23,42,.08);border-radius:12px;background:#ffffff;
+    box-shadow:0 1px 2px rgba(15,23,42,.04);
+  }
+  :root[data-theme="dark"] .wbs-row{background:#151e2e;border-color:#263449}
+  .wbs-row.ms-row{
+    background:#ffffff;border-left:3px solid var(--cyan);padding:12px 14px;gap:8px;
+  }
+  :root[data-theme="dark"] .wbs-row.ms-row{background:#192436;border-left-color:var(--cyan)}
+  .wbs-c-name{
+    flex:1 1 100%;min-width:0;display:flex;align-items:center;gap:6px;
+    padding:0!important;padding-left:calc(var(--wbs-depth, 0) * 12px)!important;
+  }
+  .wbs-row.ms-row .wbs-title-txt{
+    font-size:16px;font-weight:800;line-height:1.35;color:var(--text);
+    white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;flex:1;
+  }
+  .wbs-row:not(.ms-row) .wbs-title-txt{
+    font-size:15px;font-weight:600;line-height:1.38;color:var(--text);
+    white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;flex:1;
+  }
+  .wbs-task-id-lbl{font:700 12px var(--mono);color:var(--soft);flex-shrink:0}
+  .wbs-ms-pct-pill{
+    font:800 13px var(--mono);font-variant-numeric:tabular-nums;
+    padding:2px 8px;border-radius:999px;background:var(--cyan-bg);color:var(--cyan);flex-shrink:0;
+  }
+  .mob-wbs-ms-bar{
+    display:block!important;width:100%;height:4px;border-radius:999px;
+    background:var(--surface-3);overflow:hidden;flex:1 1 100%;
+  }
+  .mob-wbs-ms-bar > span{display:block;height:100%;border-radius:999px;background:var(--cyan)}
+  .wbs-c-name [data-wbs-toggle]{
+    min-width:44px!important;width:44px!important;min-height:44px!important;
+    margin:-8px 0 -8px -10px;font-size:15px;flex-shrink:0;
+  }
+  .wbs-row.ms-row .wbs-c-owner{display:none}
+  .wbs-c-owner,.wbs-c-dates,.wbs-c-stat,.wbs-c-act{width:auto;flex-shrink:0;font-size:12.5px}
+  .wbs-c-dates .wbs-date-pill{
+    min-height:36px;padding:0 8px;font-size:12px;border-radius:8px;
+    border-color:transparent;background:var(--surface-2);
+  }
+  .wbs-c-act{margin-left:auto;gap:4px}
+  .wbs-c-act .wbs-act-desktop{display:none!important}
+  .wbs-c-act .mob-wbs-more-btn{
+    display:inline-flex!important;align-items:center;justify-content:center;
+    min-width:44px;min-height:40px;padding:0 10px;border-radius:8px;
+    border:0;background:var(--surface-2);color:var(--text);font-size:16px;font-weight:800;
+  }
+  .wbs-c-act [data-wbs-bcast]{min-height:38px;min-width:52px;padding:0 12px;font-size:12.5px}
+
+  /* R05-06/07: 모바일 간트 타임라인 (고정 110px 좌측 라벨 + 1핑거 패닝 + 단일 줌/오늘 바) */
   .wbs-right{
     width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;
     touch-action:pan-x pan-y;cursor:auto;
+    border:1px solid var(--border);border-radius:12px;background:#ffffff;
   }
+  :root[data-theme="dark"] .wbs-right{background:#151e2e;border-color:#263449}
   .mob-gantt-bar{
-    display:flex;align-items:center;gap:6px;padding:8px 10px;
+    display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;
     border-bottom:1px solid var(--border);background:var(--surface-2);
+    position:sticky;left:0;z-index:6;
   }
-  .mob-gantt-bar .btn{min-height:44px;min-width:44px}
+  .mob-gantt-zoom-seg{
+    display:inline-grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;
+    padding:2px;border-radius:9px;background:var(--surface-3);
+  }
+  .mob-gantt-zoom-seg button{
+    min-height:36px;padding:0 10px;border:0;border-radius:7px;background:transparent;
+    color:var(--soft);font-size:12.5px;font-weight:700;white-space:nowrap;
+  }
+  .mob-gantt-zoom-seg button.active{background:var(--surface);color:var(--text);box-shadow:var(--shadow-sm)}
+  :root[data-theme="dark"] .mob-gantt-zoom-seg button.active{background:#e5edf6;color:#0b1120}
+  .mob-gantt-bar #btnMobGanttToday{min-height:36px;padding:0 12px;font-size:12.5px}
+  .wbs-right .gantt-canvas{padding-left:110px;box-sizing:content-box}
+  .wbs-right .gantt-row{height:44px}
+  .wbs-right .gantt-bar{height:28px;top:8px;border-radius:7px;font-size:12px}
   .mob-gantt-row-lbl{
-    display:inline-block;position:sticky;left:6px;z-index:2;
-    font:600 10px var(--mono);color:var(--soft);background:var(--surface-2);
-    padding:1px 5px;border-radius:4px;opacity:.92;pointer-events:none;
-    margin-top:2px;max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    display:flex;align-items:center;
+    position:sticky;left:0;z-index:4;
+    width:110px;margin-left:-110px;height:100%;
+    font:600 12px var(--sans);color:var(--text);
+    background:var(--surface);border-right:1px solid var(--border);
+    padding:0 8px;pointer-events:none;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   }
+  :root[data-theme="dark"] .mob-gantt-row-lbl{background:#151e2e}
 
-  /* R04-08..09: 모바일 캘린더 컴팩트 7열 + 선택일 아젠다 리스트 + 바텀 시트 팝오버 */
+  /* R05-08/09: 모바일 캘린더 컴팩트 헤더 + 7열 도트 그리드 + 선택일 아젠다 카드 */
+  .cal-toolbar-mob .toolbar-left{
+    width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;
+    overflow:visible;padding:0;
+  }
+  .cal-toolbar-mob #calModeSwitch,.cal-toolbar-mob .toolbar-right{display:none!important}
+  .cal-toolbar-mob .cal-nav-group{display:flex;align-items:center;gap:4px;flex:1;min-width:0}
+  .cal-toolbar-mob #btnCalPrev,.cal-toolbar-mob #btnCalNext{min-width:44px;min-height:44px;padding:0 10px;font-size:15px}
+  .cal-toolbar-mob #btnCalToday{min-width:56px;min-height:44px;padding:0 12px;font-size:13px;font-weight:700}
+  .cal-toolbar-mob .cal-month-lbl{font-size:16px!important;font-weight:800;margin:0 4px!important;white-space:nowrap}
+  .cal-wrap{border-radius:12px;overflow:hidden;background:#ffffff;border:1px solid rgba(15,23,42,.08)}
+  :root[data-theme="dark"] .cal-wrap{background:#151e2e;border-color:#263449}
   .cal-grid{min-height:0}
-  .cal-cell{min-height:52px;padding:4px 3px;align-items:center;gap:3px}
+  .cal-cell{min-height:48px;padding:4px 2px;align-items:center;gap:3px}
   .cal-cell.mob-cal-selected{outline:2px solid var(--cyan);outline-offset:-2px;background:var(--cyan-bg)}
   .cal-day-head{justify-content:center;width:100%;margin-bottom:0}
+  .cal-day-num{font-size:13px;font-weight:700}
   .cal-cell .cal-day-cnt,.cal-cell .cal-bar,.cal-cell .cal-ms-flag,.cal-cell .cal-more-btn{display:none!important}
   .cal-mob-dots{display:flex;align-items:center;justify-content:center;gap:3px;flex-wrap:wrap;min-height:10px}
   .cal-mob-dot{width:6px;height:6px;border-radius:50%;background:var(--indigo)}
   .cal-mob-dot.ms{background:var(--amber)}
   .cal-mob-dot.done{background:var(--emerald)}
   .cal-mob-dot.blocked{background:var(--red)}
-  .cal-mob-cnt{font:700 9.5px var(--mono);font-variant-numeric:tabular-nums;color:var(--cyan)}
+  .cal-mob-cnt{font:700 11px var(--mono);font-variant-numeric:tabular-nums;color:var(--cyan)}
 
   .mob-cal-agenda{
     display:flex;flex-direction:column;gap:8px;
-    padding:12px;border:1px solid var(--border);border-radius:var(--r-card);
-    background:var(--surface);
+    padding:12px 14px;
   }
-  .mob-cal-agenda-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .mob-cal-agenda-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:14px}
   .mob-cal-agenda-item{
     display:flex;align-items:center;justify-content:space-between;gap:8px;
-    min-height:48px;padding:8px 10px;border-radius:10px;
-    border:1px solid var(--border);background:var(--card-bg);
+    min-height:52px;padding:10px 12px;border-radius:10px;
+    border:0;background:var(--surface-2);font-size:14px;
   }
   .cal-more-pop,.cal-popover{
     left:0!important;right:0!important;top:auto!important;bottom:0!important;
@@ -2919,79 +3215,157 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
 
   /* =========================================================
-     Round 5: 할일 보드 (2) 모바일 칸반, 스와이프, 스윔레인, 표, 필터
+     Round 4: 할일 보드 (2) Linear/Planka 모바일 칸반 & 카드 리디자인
      ========================================================= */
-  /* R05-01: 칸반 86% 피크 가로 스냅 (문서 overflow 0px!) */
+  /* R04-01: 36px 단일 행 LIVE 티커 필 (세로 스크롤바 제거, 탭 시 활성 에이전트 시트) */
+  .live-strip.tasks-live-strip{
+    height:36px!important;min-height:36px!important;max-height:36px!important;
+    padding:0 12px!important;margin:0;border-radius:10px;border:0;flex-shrink:0;
+    background:var(--emerald-bg);color:var(--emerald-on-bg);
+    display:flex;align-items:center;gap:8px;
+    overflow:hidden!important;white-space:nowrap;flex-wrap:nowrap!important;
+    cursor:pointer;
+  }
+  :root[data-theme="dark"] .live-strip.tasks-live-strip{
+    background:rgba(16,185,129,.16);color:#6ee7b7;
+  }
+  .live-strip.tasks-live-strip .live-desk-badges{display:none!important}
+  .live-strip.tasks-live-strip .live-mob-ticker{
+    display:flex!important;align-items:center;gap:6px;min-width:0;flex:1;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:700;
+  }
+  .live-strip.tasks-live-strip .live-mob-chev{display:inline-flex!important;margin-left:auto;font-size:16px;font-weight:800;flex-shrink:0}
+
+  /* R04-02: 1줄 통합 할일 툴바 ([칸반|스윔레인|표] + [필터] + [선택]) */
+  .tasks-toolbar{
+    display:flex;flex-wrap:nowrap!important;align-items:center;gap:6px;
+    padding:0;margin:0;min-height:44px;flex-shrink:0;
+  }
+  .tasks-toolbar .toolbar-left{
+    display:flex;flex-wrap:nowrap!important;align-items:center;gap:6px;
+    width:100%;overflow:visible;padding:0;
+  }
+  .tasks-toolbar .toolbar-right,
+  .tasks-toolbar #btnTaskCompact,
+  .tasks-toolbar #btnHideEmptyCols,
+  .tasks-toolbar #selMatrixGroup{display:none!important}
+  .tasks-toolbar #taskModeSwitch{
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;
+    padding:3px;border-radius:11px;background:var(--surface-3);border:0;
+    flex:1;min-width:0;min-height:44px;
+  }
+  :root[data-theme="dark"] .tasks-toolbar #taskModeSwitch{background:#1e293b}
+  .tasks-toolbar #taskModeSwitch button{
+    min-height:38px;height:38px;padding:0 6px;border:0;border-radius:8px;
+    font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .tasks-toolbar #taskModeSwitch button.active{
+    background:#ffffff;color:#151c26;box-shadow:0 1px 3px rgba(15,23,42,.14);
+  }
+  :root[data-theme="dark"] .tasks-toolbar #taskModeSwitch button.active{
+    background:#e5edf6;color:#0b1120;
+  }
+  .tasks-toolbar #btnMobTaskFilter,.tasks-toolbar #btnMobTaskSelect{
+    min-height:44px;min-width:44px;padding:0 10px;border-radius:10px;
+    font-size:13px;font-weight:700;flex-shrink:0;white-space:nowrap;
+  }
+
+  /* R04-03: 40px 단일 행 칸반 상태 점프 필 바 */
+  .mob-kanban-pills{
+    display:flex;align-items:center;gap:6px;overflow-x:auto;flex-wrap:nowrap;
+    padding:0;margin:0;min-height:40px;max-width:100%;-webkit-overflow-scrolling:touch;flex-shrink:0;
+  }
+  .mob-kanban-pill{
+    display:inline-flex;align-items:center;gap:5px;min-height:38px;height:38px;padding:0 12px;
+    border-radius:999px;border:1px solid transparent;background:#ffffff;
+    color:var(--soft);font-size:13px;font-weight:700;flex-shrink:0;white-space:nowrap;
+    box-shadow:0 1px 2px rgba(15,23,42,.05);
+  }
+  :root[data-theme="dark"] .mob-kanban-pill{background:#151e2e;color:#cbd5e1}
+  .mob-kanban-pill.active{background:#151c26;color:#ffffff}
+  :root[data-theme="dark"] .mob-kanban-pill.active{background:#e5edf6;color:#0b1120}
+
+  /* R04-04/07: 칸반 86% 피크 가로 스냅 + 컴팩트 열 헤더(38px) */
   .kanban-cols,.kanban-cols-5{
     display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;
     scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;
-    gap:12px!important;padding:4px 6% 12px!important;
+    gap:10px!important;padding:0 5% 12px 0!important;
     max-width:100%;width:100%;scrollbar-width:none;
     grid-template-columns:none!important;
   }
   .kanban-cols::-webkit-scrollbar,.kanban-cols-5::-webkit-scrollbar{display:none}
   .kanban-cols .kanban-col,.kanban-cols-5 .kanban-col{
-    flex:0 0 86%!important;width:86%!important;max-width:86%!important;min-width:0!important;
+    flex:0 0 88%!important;width:88%!important;max-width:88%!important;min-width:0!important;
     scroll-snap-align:center;
+    background:transparent;border:0;padding:0;gap:8px;
+  }
+  .kanban-col-head{
+    min-height:38px;height:38px;padding:0 4px;border:0;background:transparent;
+    font-size:14px;font-weight:800;color:var(--text);
+  }
+  .kanban-col-head [data-col-collapse]{display:none}
+  .kanban-col-head .kanban-wip-pill{
+    min-height:30px;padding:0 8px;font-size:12px;border-radius:999px;border:0;background:var(--surface-3);
+  }
+  .mob-col-qadd-btn{
+    display:inline-flex!important;align-items:center;justify-content:center;
+    min-width:36px;min-height:36px;padding:0;border-radius:8px;border:0;
+    background:var(--surface-2);color:var(--text);font-size:18px;font-weight:700;
   }
   .kanban-col.collapsed-col{
-    flex:0 0 86%!important;max-width:86%!important;min-width:0!important;
-    align-items:stretch;padding:9px;
+    flex:0 0 88%!important;max-width:88%!important;min-width:0!important;
+    align-items:stretch;padding:0;
   }
   .kanban-col.collapsed-col .kanban-col-body{display:flex;flex-direction:column;gap:8px}
   .kanban-col.collapsed-col .kanban-col-head{flex-direction:row;writing-mode:horizontal-tb}
+  .kanban-quick-add.mob-qadd-hidden{display:none!important}
 
-  /* R05-02: 칸반 상태 점프 필 바 */
-  .mob-kanban-pills{
-    display:flex;align-items:center;gap:6px;overflow-x:auto;flex-wrap:nowrap;
-    padding:2px 0;scrollbar-width:none;-webkit-overflow-scrolling:touch;max-width:100%;
+  /* R04-05: 과제 카드 3단 클린 레이아웃 (tc-hover-bar 상단 차단, 풀폭 15px 제목, 하단 이동 버튼) */
+  .task-card{
+    display:flex;flex-direction:column;gap:8px;
+    padding:12px 14px;touch-action:pan-y;will-change:transform;
   }
-  .mob-kanban-pills::-webkit-scrollbar{display:none}
-  .mob-kanban-pill{
-    display:inline-flex;align-items:center;gap:5px;min-height:44px;padding:0 12px;
-    border-radius:999px;border:1px solid var(--border-2);background:var(--surface);
-    color:var(--soft);font-size:12.5px;font-weight:700;flex-shrink:0;
-  }
-  .mob-kanban-pill.active{background:var(--charcoal);color:var(--charcoal-text);border-color:var(--charcoal)}
-
-  /* R05-03/04/09: 과제 카드 터치 이동 버튼, 스와이프, 2줄 클램프, tabular-nums */
-  .task-card{touch-action:pan-y;will-change:transform}
-  .task-card .tc-title{
+  .task-card .tc-hover-bar{display:none!important}
+  .task-card .tc-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+  .task-card .tc-title,.task-card .task-title{
     display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
-    font-size:13.5px;
+    font-size:15px!important;font-weight:700;line-height:1.4;color:var(--text);
+    width:100%;
   }
-  .task-card .tc-id{font-variant-numeric:tabular-nums}
+  .task-card .tc-id{font-size:12px!important;font-variant-numeric:tabular-nums;color:var(--soft);flex-shrink:0}
+  .task-card .tc-lease-wrap:empty{display:none}
+  .task-card .tc-foot{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    padding-top:4px;border-top:1px solid var(--border);margin-top:0;
+  }
+  .task-card .tc-assignee{
+    font-size:12.5px!important;color:var(--soft);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;
+  }
   .tc-move-btn{
-    display:inline-flex;align-items:center;justify-content:center;gap:4px;
-    min-height:44px;padding:0 10px;border-radius:8px;
-    border:1px solid var(--border-2);background:var(--surface-2);color:var(--text);
-    font-size:12px;font-weight:700;flex-shrink:0;
+    display:inline-flex!important;align-items:center;justify-content:center;gap:4px;
+    min-height:38px;padding:0 12px;border-radius:8px;
+    border:0;background:var(--surface-2);color:var(--text);
+    font-size:13px;font-weight:700;flex-shrink:0;white-space:nowrap;
   }
-  .tc-hover-bar{
-    opacity:1!important;pointer-events:auto!important;position:static!important;
-    background:transparent;border:0;box-shadow:none;padding:0;
-    display:flex;align-items:center;gap:6px;margin-top:2px;
-  }
+  :root[data-theme="dark"] .tc-move-btn{background:#1e293b;color:#edf2f7}
+  .tc-move-btn:active{transform:scale(.97)}
 
-  /* R05-05: 스윔레인 모바일 아코디언 그룹 */
+  /* R04-09: 스윔레인 모바일 아코디언 & 표 스택 카드 */
   .swim-wrap{display:none!important}
   .mob-swim-list{display:flex;flex-direction:column;gap:8px;width:100%}
-  .mob-swim-acc{
-    border:1px solid var(--border);border-radius:12px;background:var(--card-bg);overflow:hidden;
-  }
+  .mob-swim-acc{overflow:hidden}
   .mob-swim-acc summary{
     list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;
-    min-height:48px;padding:8px 12px;cursor:pointer;font-weight:700;font-size:13px;
+    min-height:48px;padding:10px 14px;cursor:pointer;font-weight:700;font-size:14px;
     background:var(--surface-2);
   }
   .mob-swim-acc summary::-webkit-details-marker{display:none}
   .mob-swim-acc-body{padding:10px;display:flex;flex-direction:column;gap:8px}
 
-  /* R05-06: 할일 표 보기 -> 모바일 스택 카드 리스트 */
   .tasks-tbl-desktop{display:none!important}
   .mob-task-cards{display:flex;flex-direction:column;gap:8px;width:100%}
 
-  /* R05-07: 모바일 패싯 필터 버튼 & 바텀 시트 */
   .task-facet-bar{display:none!important}
   .mob-task-filter-btn{display:inline-flex}
 
@@ -3005,7 +3379,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     margin:0;border-radius:14px;padding:8px 10px;
     justify-content:space-between;
   }
-  .bulk-float-bar .btn{min-height:44px;font-size:12px}
+  .bulk-float-bar .btn{min-height:44px;font-size:12.5px}
 
   /* =========================================================
      MOB Wave 2 (Rounds 6–10): Areas, Inflight, Threads, Devices,
@@ -3413,7 +3787,6 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   /* R10-03: WCAG AA Contrast Guarantees (Light & Dark >= 4.5:1) */
   .mob-cal-agenda .muted,.mob-sheet .muted,.mob-drawer .muted,.mob-dev-card .muted{color:var(--soft)}
   .cal-mob-cnt{color:var(--cyan);font-weight:800}
-  .mob-fab{background:var(--charcoal);color:var(--charcoal-text)}
   .tbl-wrap,.live-strip{max-width:100%}
 }
 
@@ -3422,12 +3795,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .topbar{
     min-height:calc(44px + env(safe-area-inset-top, 0px));
   }
-  .mob-ico-btn,.mob-proj-pill{min-height:44px}
+  .mob-ico-btn,.mob-proj-pill,.mob-fab{min-height:44px}
+  .mob-topbar-ctx{flex-direction:row;align-items:center;gap:6px}
+  .mob-view-title{font-size:14px;flex-shrink:0}
+  .mob-proj-sub-row{font-size:12px}
   .mob-bottom-nav{min-height:44px;padding-top:0;padding-bottom:env(safe-area-inset-bottom, 0px)}
-  .mob-nav-btn{min-height:44px;flex-direction:row;gap:4px;font-size:11px;padding:2px 4px}
+  .mob-nav-btn{min-height:44px;flex-direction:row;gap:4px;font-size:12px;padding:2px 4px}
   .mob-nav-btn svg{width:16px;height:16px}
-  .mob-fab{width:46px;height:46px;bottom:calc(54px + env(safe-area-inset-bottom, 0px))}
-  .main-scroll{padding:8px calc(10px + env(safe-area-inset-right, 0px)) calc(62px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));gap:8px}
+  .mob-fab-menu:not([hidden]){top:calc(48px + env(safe-area-inset-top, 0px))}
+  .main-scroll{padding:6px calc(10px + env(safe-area-inset-right, 0px)) calc(62px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));gap:6px}
   .inspector#rightInspector,.mob-sheet,.modal-card,.cmd-dialog{
     max-height:88vh;max-height:88dvh;
   }
@@ -3462,9 +3838,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     <div class="top-left">
       <button type="button" class="mob-only mob-ico-btn" id="btnMobDrawer" aria-label="워크스페이스 메뉴 열기" aria-controls="mobSidebarDrawer" aria-expanded="false">☰</button>
       <button type="button" class="mob-only mob-proj-pill" id="btnMobProjSwitch" aria-label="프로젝트 전환 열기" aria-controls="mobProjSheet" aria-expanded="false">
-        <span class="mob-proj-pill-txt" id="mobProjTitle">전체 포트폴리오</span>
-        <span class="mob-proj-pill-badge" id="mobProjBadge">0</span>
-        <span aria-hidden="true" style="font-size:11px;color:var(--muted)">▾</span>
+        <span class="mob-topbar-ctx">
+          <span class="mob-view-title" id="mobViewTitle">포트폴리오</span>
+          <span class="mob-proj-sub-row">
+            <span class="mob-proj-pill-txt" id="mobProjTitle">전체</span>
+            <span class="mob-proj-pill-badge" id="mobProjBadge">0</span>
+            <span class="mob-proj-caret" aria-hidden="true">▾</span>
+          </span>
+        </span>
       </button>
       <div class="brand">
         <div class="brand-logo" aria-hidden="true">
@@ -3497,6 +3878,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     </div>
 
     <div class="top-right">
+      <button type="button" id="mobFab" class="mob-fab" aria-label="빠른 생성" aria-expanded="false" aria-controls="mobFabMenu">+</button>
       <button type="button" class="mob-only mob-ico-btn" id="btnMobSearch" aria-label="검색 및 명령 팔레트 열기">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
       </button>
@@ -3648,12 +4030,23 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   </button>
 </nav>
 
-<button type="button" id="mobFab" class="mob-fab" aria-label="빠른 생성" aria-expanded="false" aria-controls="mobFabMenu">+</button>
 <div id="mobFabMenu" class="mob-fab-menu" hidden role="menu" aria-label="빠른 생성 메뉴">
-  <button type="button" class="mob-fab-item" data-mob-fab-act="task" role="menuitem">+ 새 할일</button>
-  <button type="button" class="mob-fab-item" data-mob-fab-act="thread" role="menuitem">+ 새 논의·승인</button>
-  <button type="button" class="mob-fab-item" data-mob-fab-act="device" role="menuitem">+ 새 장치 연결</button>
-  <button type="button" class="mob-fab-item" data-mob-fab-act="project" role="menuitem">+ 새 프로젝트</button>
+  <button type="button" class="mob-fab-item" data-mob-fab-act="task" role="menuitem">
+    <span class="mob-fab-ico" aria-hidden="true">✓</span>
+    <span class="mob-fab-txt"><b>새 할일</b><small>에이전트가 수임할 과제 등록</small></span>
+  </button>
+  <button type="button" class="mob-fab-item" data-mob-fab-act="thread" role="menuitem">
+    <span class="mob-fab-ico" aria-hidden="true">💬</span>
+    <span class="mob-fab-txt"><b>새 논의·승인</b><small>ADR 결단·블로커 스레드 열기</small></span>
+  </button>
+  <button type="button" class="mob-fab-item" data-mob-fab-act="device" role="menuitem">
+    <span class="mob-fab-ico" aria-hidden="true">🔌</span>
+    <span class="mob-fab-txt"><b>새 장치 연결</b><small>MCP 1줄 설정 또는 설치 스크립트</small></span>
+  </button>
+  <button type="button" class="mob-fab-item" data-mob-fab-act="project" role="menuitem">
+    <span class="mob-fab-ico" aria-hidden="true">📁</span>
+    <span class="mob-fab-txt"><b>새 프로젝트</b><small>저장소·브랜치 워크스페이스 추가</small></span>
+  </button>
 </div>
 
 <div id="mobBackdrop" class="mob-backdrop" aria-hidden="true"></div>
@@ -3699,6 +4092,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     </div>
     <div class="insp-sec" style="gap:8px">
       <h4>연결 상태 &amp; 환경 설정</h4>
+      <button type="button" class="mob-sheet-row" id="btnMobMoreProjSwitch">
+        <span>📁 프로젝트 전환</span>
+        <span class="badge" id="mobMoreProjVal">전체</span>
+      </button>
       <div class="mob-sheet-row" id="mobMoreSseStatus" style="cursor:default">
         <span><span class="dot ok"></span> <span id="mobMoreSseTxt">API 연결됨</span></span>
         <button type="button" class="btn sm" id="btnMobMoreSync">↻ 동기화</button>
@@ -3939,7 +4336,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     selectedTasks: new Set(),
     kanbanCollapsedCols: new Set(),
     kanbanExpandedCols: new Set(),
-    mobWbsPane: 'tree', // tree | timeline
+    mobWbsPane: 'tree', // tree | timeline | calendar
     mobCalSelectedDate: '',
     mobInspSnap: 'half', // peek | half | full
     mobAreaPane: 'cards', // cards | git | baalda
@@ -3948,6 +4345,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     mobInfExpandedStage: '',
     mobRoomPane: 'list', // list | detail
     mobQuadTab: 'immediate', // immediate | gate | cross | resolved
+    mobTaskSelectMode: false,
+    mobQuickAddOpen: false,
+    _lastScrollTab: '',
+    _lastMainScrollAt: 0,
+    _scrollFlushTimer: null,
     mobHaptics: (() => { try { return localStorage.getItem('pt.mob.haptics') === '1'; } catch { return false; } })(),
     mobInstallDismissed: (() => { try { return localStorage.getItem('pt.mob.installDismissed') === '1'; } catch { return false; } })(),
     _mobFocusReturn: new Map(),
@@ -4031,6 +4433,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
 
   function userHoldsUi() {
+    if (state._lastMainScrollAt && (Date.now() - state._lastMainScrollAt) < 1500) {
+      if (!state._scrollFlushTimer) {
+        state._scrollFlushTimer = setTimeout(() => {
+          state._scrollFlushTimer = null;
+          flushPendingSseRefresh();
+        }, 1600);
+      }
+      return true;
+    }
     const ae = document.activeElement;
     if (ae && ae !== document.body && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) {
       return true;
@@ -4262,7 +4673,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   const MobLayerStack = (() => {
     const stack = [];
     function syncChrome() {
-      const hasDrawer = stack.some(x => x.id === 'drawer');
+      const hasDrawer = stack.some(x => x.id === 'drawer' || x.id === 'fab');
       const hasSheet = stack.some(x => x.id === 'inspector' || x.id === 'more' || x.id === 'proj' || x.id === 'action' || x.id === 'calpop');
       const mb = document.getElementById('modalBackdrop');
       const cb = document.getElementById('cmdBackdrop');
@@ -4519,15 +4930,19 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         </div>
       </div>
       <div class="insp-sec" style="padding:10px">
-        <h4>프로젝트 (${projs.length})</h4>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <h4 style="margin:0">프로젝트 (${projs.length})</h4>
+          <button type="button" class="btn xs ghost" id="btnMobDrProjSheet" style="min-height:36px">전체 전환 ›</button>
+        </div>
         <button type="button" class="mob-sheet-row ${!state.projectId ? 'active' : ''}" data-mob-dr-proj="">
-          <span>전체 포트폴리오</span><span class="badge">${projs.length}</span>
+          <span>${!state.projectId ? '✓ ' : ''}전체 포트폴리오</span><span class="badge">${projs.length}</span>
         </button>
         ${projs.map(p => {
           const s = p.summary || {};
           const pct = s.task_total ? Math.round(((s.task_done || 0) / s.task_total) * 100) : 0;
-          return `<button type="button" class="mob-sheet-row ${state.projectId === p.project_id ? 'active' : ''}" data-mob-dr-proj="${esc(p.project_id)}">
-            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span>
+          const isCur = state.projectId === p.project_id;
+          return `<button type="button" class="mob-sheet-row ${isCur ? 'active' : ''}" data-mob-dr-proj="${esc(p.project_id)}">
+            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${isCur ? '✓ ' : ''}${esc(p.name)}</span>
             <span class="badge tabular-nums">${pct}%</span>
           </button>`;
         }).join('')}
@@ -4568,6 +4983,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       await switchTab(v.tab || 'portfolio');
       await refreshAll();
     }));
+    body.querySelector('#btnMobDrProjSheet')?.addEventListener('click', () => { closeMobDrawer(); openMobProjSheet(); });
     body.querySelector('#btnMobDrOnb')?.addEventListener('click', () => { closeMobDrawer(); openOnboardingHome(); });
     body.querySelector('#btnMobDrGuide')?.addEventListener('click', () => { closeMobDrawer(); openGuideModal('quickstart'); });
     body.querySelector('#btnMobDrNewProj')?.addEventListener('click', () => { closeMobDrawer(); openProjectModal(null); });
@@ -4595,7 +5011,18 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     syncMobHapticsUi();
     syncMobInstallUi();
     const s = document.getElementById('mobMoreSheet');
-    if (s) { s.classList.add('open'); s.setAttribute('aria-hidden', 'false'); }
+    if (s) {
+      s.querySelectorAll('[data-mob-more-tab]').forEach(b => {
+        const on = b.dataset.mobMoreTab === state.tab;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-current', on ? 'page' : 'false');
+      });
+      const projVal = document.getElementById('mobMoreProjVal');
+      const curProj = state.projects.find(p => p.project_id === state.projectId);
+      if (projVal) projVal.textContent = curProj ? curProj.name : `전체 (${state.projects.length})`;
+      s.classList.add('open');
+      s.setAttribute('aria-hidden', 'false');
+    }
     document.getElementById('btnMobMore')?.setAttribute('aria-expanded', 'true');
     MobLayerStack.pushLayer('more', closeMobMoreSheet);
     captureMobFocus('more', s);
@@ -4620,7 +5047,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       .sort((a, b) => Number(prefs.pinned.has(b.project_id)) - Number(prefs.pinned.has(a.project_id)));
     listEl.innerHTML = `
       <button type="button" class="mob-sheet-row ${!state.projectId ? 'active' : ''}" data-mob-pick-proj="">
-        <span><b>전체 포트폴리오</b></span>
+        <span style="display:flex;align-items:center;gap:8px;min-width:0">
+          ${!state.projectId ? '<span style="color:var(--cyan);font-weight:800" aria-hidden="true">✓</span>' : ''}
+          <b>전체 포트폴리오</b>
+        </span>
         <span class="badge tabular-nums">${(state.projects || []).length}개</span>
       </button>
       ${projs.map(p => {
@@ -4628,10 +5058,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         const pct = s.task_total ? Math.round(((s.task_done || 0) / s.task_total) * 100) : 0;
         const pinned = prefs.pinned.has(p.project_id);
         const hasRisk = (s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0;
-        return `<button type="button" class="mob-sheet-row ${state.projectId === p.project_id ? 'active' : ''}" data-mob-pick-proj="${esc(p.project_id)}">
-          <span style="display:flex;flex-direction:column;min-width:0;flex:1">
-            <span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${pinned ? '★ ' : ''}${esc(p.name)}</span>
-            <span class="mono muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.repo || p.project_id)}</span>
+        const isActive = state.projectId === p.project_id;
+        return `<button type="button" class="mob-sheet-row ${isActive ? 'active' : ''}" data-mob-pick-proj="${esc(p.project_id)}">
+          <span style="display:flex;flex-direction:column;min-width:0;flex:1;gap:4px">
+            <span style="display:flex;align-items:center;gap:6px;min-width:0">
+              ${isActive ? '<span style="color:var(--cyan);font-weight:800;flex-shrink:0" aria-hidden="true">✓</span>' : ''}
+              <span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${pinned ? '★ ' : ''}${esc(p.name)}</span>
+            </span>
+            <span class="mono muted" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.repo || p.project_id)} · ${s.task_done || 0}/${s.task_total || 0} 완료</span>
+            <span style="display:block;width:100%;height:4px;border-radius:999px;background:var(--surface-3);overflow:hidden"><span style="display:block;height:100%;width:${pct}%;border-radius:999px;background:${hasRisk ? 'var(--red)' : 'var(--cyan)'}"></span></span>
           </span>
           <span class="badge ${hasRisk ? 'danger' : 'ok'} tabular-nums">${pct}%</span>
         </button>`;
@@ -4705,10 +5140,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     MobLayerStack.pushLayer('fab', closeMobFabMenu);
   }
 
-  // R05-03: 모바일 터치 상태 전이 액션 시트
+  // R04-08: 모바일 터치 상태 전이 액션 시트 (현재 상태 배지, 추천 다음 단계 강조, ID 복사 & 인스펙터)
   function openMobTaskMoveSheet(taskId) {
     const t = state.tasks.find(x => x.task_id === taskId) || findWbsTask(taskId);
     if (!t) return;
+    const recSt = nextQuickStatus(t.status);
     const states = [
       { key: 'queued', label: '대기 (queued)', desc: '작업 대기열로 이동' },
       { key: 'running', label: '실행 중 (running)', desc: '에이전트 실행 상태로 전환' },
@@ -4717,13 +5153,29 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       { key: 'blocked', label: '차단 (blocked)', desc: '이슈·의존성 차단으로 표시' }
     ];
     const bodyHtml = `
-      <div class="muted" style="font-size:12px"><b class="mono">${esc(t.task_id)}</b> · ${esc(t.title)}</div>
-      ${states.map(st => `
-        <button type="button" class="mob-sheet-row ${t.status === st.key ? 'active' : ''}" data-mob-move-st="${st.key}">
-          <span><b>${st.label}</b><br><small class="muted">${st.desc}</small></span>
-          ${t.status === st.key ? '<span class="badge cyan">현재</span>' : '<span>→</span>'}
-        </button>
-      `).join('')}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 2px 6px;border-bottom:1px solid var(--border)">
+        <div style="min-width:0;flex:1">
+          <div style="display:flex;align-items:center;gap:6px;margin-bottom:2px">
+            <span class="mono" style="font-size:12px;font-weight:700;color:var(--soft)">${esc(t.task_id)}</span>
+            ${statusBadge(t.status)}
+          </div>
+          <div style="font-size:14px;font-weight:700;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title)}</div>
+        </div>
+      </div>
+      ${states.map(st => {
+        const isCur = t.status === st.key;
+        const isRec = !isCur && recSt === st.key;
+        return `
+          <button type="button" class="mob-sheet-row ${isCur ? 'active' : (isRec ? 'recommended' : '')}" data-mob-move-st="${st.key}">
+            <span><b>${st.label}</b><br><small>${st.desc}</small></span>
+            ${isCur ? '<span class="badge cyan">현재</span>' : (isRec ? '<span class="badge ok">추천 →</span>' : '<span style="color:var(--soft)">→</span>')}
+          </button>
+        `;
+      }).join('')}
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-top:4px">
+        <button type="button" class="btn sm" id="btnMobMoveCopyId" style="min-height:44px">⧉ ID 복사</button>
+        <button type="button" class="btn sm primary" id="btnMobMoveOpenInsp" style="min-height:44px">상세 인스펙터</button>
+      </div>
     `;
     openMobActionSheet('과제 상태 이동', bodyHtml, '', body => {
       body.querySelectorAll('[data-mob-move-st]').forEach(b => b.addEventListener('click', async () => {
@@ -4738,6 +5190,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           await refreshAll();
         } catch (err) { toast(`전이 불가: ${err.message}`, 'err'); }
       }));
+      body.querySelector('#btnMobMoveCopyId')?.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(t.task_id); toast(`${t.task_id} 복사됨`, 'ok'); }
+        catch { toast(t.task_id, 'info'); }
+        closeMobActionSheet();
+      });
+      body.querySelector('#btnMobMoveOpenInsp')?.addEventListener('click', () => {
+        closeMobActionSheet();
+        openTaskInspector(t);
+      });
     });
   }
 
@@ -4755,6 +5216,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     if (state.tab === 'tasks' && state.taskFacets) {
       const f = state.taskFacets;
       if (f.status) parts.push(`상태: ${f.status}`);
+      if (f.priority) parts.push(`우선순위: ${f.priority}`);
       if (f.area) parts.push(`영역: ${f.area}`);
       if (f.host) parts.push(`장치: ${f.host}`);
       if (f.blockedOnly) parts.push('차단만');
@@ -4775,7 +5237,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       state.pfFilter = 'all';
       state.wbsQuickFilter = 'all';
       state.wbsCriticalOnly = false;
-      state.taskFacets = { status: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
+      state.taskFacets = { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
       state.areaFilter = 'all';
       state.infStageFilter = 'all';
       state.infOneWayOnly = false;
@@ -5169,10 +5631,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const feedItems = buildFeedItems();
     document.getElementById('inspFeedCount').textContent = feedItems.length;
 
-    // MOB-R01: 모바일 탑바 프로젝트 필, 배지, 하단 탭바 배지, 더보기 SSE 상태 동기화
+    // MOB-R01: 모바일 스마트 탑바 (뷰 제목 + 프로젝트 서브라벨), 배지, 하단 탭바 배지, 더보기 SSE 상태 동기화
     const curProj = state.projects.find(p => p.project_id === state.projectId);
+    const mobViewTitle = document.getElementById('mobViewTitle');
+    if (mobViewTitle) mobViewTitle.textContent = (TAB_META[state.tab] && TAB_META[state.tab].label) || state.tab;
     const mobProjTitle = document.getElementById('mobProjTitle');
-    if (mobProjTitle) mobProjTitle.textContent = curProj ? curProj.name : '전체 포트폴리오';
+    if (mobProjTitle) mobProjTitle.textContent = curProj ? curProj.name : '전체';
     const mobProjBadge = document.getElementById('mobProjBadge');
     if (mobProjBadge) mobProjBadge.textContent = curProj ? `${curProj.summary?.task_done || 0}/${curProj.summary?.task_total || 0}` : `${state.projects.length}`;
     const mobAlertBadge = document.getElementById('mobAlertBadge');
@@ -5488,6 +5952,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const moreBtn = document.getElementById('btnMobMore');
     if (moreBtn) {
       moreBtn.classList.toggle('active', !mobPrimary.has(state.tab));
+    }
+    const mobViewTitle = document.getElementById('mobViewTitle');
+    if (mobViewTitle) {
+      mobViewTitle.textContent = (TAB_META[state.tab] && TAB_META[state.tab].label) || state.tab;
     }
     updateBreadcrumb();
   }
@@ -5942,14 +6410,21 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     closeCalMorePopover();
     flushPanZoomCleanups();
     const el = document.getElementById('mainView');
-    if (state.tab === 'portfolio') renderPortfolioView(el);
-    else if (state.tab === 'wbs') renderWbsView(el);
-    else if (state.tab === 'tasks') renderTasksView(el);
-    else if (state.tab === 'areas') renderAreasView(el);
-    else if (state.tab === 'inflight') renderInflightView(el);
-    else if (state.tab === 'threads') renderThreadsView(el);
-    else if (state.tab === 'devices') renderDevicesView(el);
+    const prevY = el ? el.scrollTop : 0;
+    const curTab = state.tab;
+    if (curTab === 'portfolio') renderPortfolioView(el);
+    else if (curTab === 'wbs') renderWbsView(el);
+    else if (curTab === 'tasks') renderTasksView(el);
+    else if (curTab === 'areas') renderAreasView(el);
+    else if (curTab === 'inflight') renderInflightView(el);
+    else if (curTab === 'threads') renderThreadsView(el);
+    else if (curTab === 'devices') renderDevicesView(el);
     renderMobActiveFilterBanner(el);
+    if (el) {
+      if (state._lastScrollTab === curTab) el.scrollTop = prevY;
+      else el.scrollTop = 0;
+    }
+    state._lastScrollTab = curTab;
   }
 
   // =========================================================
@@ -6757,9 +7232,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const obStripHtml = (nextObStep && !obBannerHidden) ? `
       <div class="ob-strip" role="region" aria-label="워크스페이스 초기 설정 진행">
         <div class="ob-strip-left">
-          <span class="badge indigo tabular-nums">✦ 시작 설정 ${obModel.doneCount}/${obModel.total}</span>
+          <span class="badge indigo tabular-nums">✦ 시작 ${obModel.doneCount}/${obModel.total}</span>
           <div class="ob-strip-bar" role="progressbar" aria-valuenow="${obModel.doneCount}" aria-valuemin="0" aria-valuemax="${obModel.total}" aria-label="시작 설정 진행률"><div class="ob-strip-fill" style="width:${obModel.pct}%"></div></div>
-          <span style="font-size:12px"><b>다음 단계:</b> ${esc(nextObStep.title)}</span>
+          <span class="ob-strip-next" style="font-size:12px"><b>다음 단계:</b> ${esc(nextObStep.title)}</span>
         </div>
         <div class="ob-strip-actions">
           <button type="button" class="btn xs primary" id="btnPfOpenObStrip">이어서 설정</button>
@@ -6926,16 +7401,17 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             : '';
 
           return `
-            <article class="amos-card ${isCur || isSel ? 'active-proj' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
+            <article class="amos-card pf-card ${isCur || isSel ? 'active-proj' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
               <div class="amos-head">
-                <div style="min-width:0;flex:1">
-                  <div style="display:flex;align-items:center;gap:5px;margin-bottom:3px;flex-wrap:wrap">
+                <div class="pf-card-head-col" style="min-width:0;flex:1">
+                  <div class="pf-card-top-row" style="display:flex;align-items:center;gap:5px;margin-bottom:3px;flex-wrap:wrap">
                     <button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" title="${pinned ? '즐겨찾기 해제' : '상단 고정'}" aria-label="프로젝트 상단 고정 토글">${pinned ? '★' : '☆'}</button>
-                    <span style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0" aria-hidden="true"></span>
+                    <span class="pf-card-dot" style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0" aria-hidden="true"></span>
                     <span class="traffic-pill"><span class="dot ${trafficDot} ${runCnt > 0 ? 'pulse' : ''}"></span>${trafficLbl}</span>
-                    ${p.deploy_env ? `<span class="badge cyan">${esc(p.deploy_env)}</span>` : `<span class="badge">${esc(p.merge_strategy || 'squash')}</span>`}
+                    ${p.deploy_env ? `<span class="badge cyan pf-badge-extra">${esc(p.deploy_env)}</span>` : `<span class="badge pf-badge-extra">${esc(p.merge_strategy || 'squash')}</span>`}
+                    <span class="pf-mob-pct">${pct}%</span>
                   </div>
-                  <div class="amos-title">${esc(p.name)}</div>
+                  <div class="amos-title pf-title">${esc(p.name)}</div>
                   <div class="amos-sub" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
                     <span>${esc(p.repo)} · ${esc(p.default_branch)}</span>
                     ${isSafeGithubSlug(p.repo) ? `<a class="pf-gh-link" href="https://github.com/${encodeURI(p.repo.trim())}" target="_blank" rel="noopener noreferrer" title="GitHub 저장소 열기" onclick="event.stopPropagation()">GH ↗</a>` : ''}
@@ -6959,25 +7435,26 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 <div class="mini-cell"><b>${s.inbox_count || 0}</b><span>미결정</span></div>
               </div>
 
-              <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+              <div class="pf-card-badges" style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
                 <span class="badge indigo" title="${esc(dDayTitle)}">◆ ${esc(dDayTxt)}</span>
-                <span class="badge ${runCnt > 0 ? 'ok' : ''}"><span class="dot ${runCnt > 0 ? 'ok pulse' : ''}" style="width:6px;height:6px"></span> 에이전트 ${runCnt}명 가동</span>
+                <span class="badge pf-badge-extra ${runCnt > 0 ? 'ok' : ''}"><span class="dot ${runCnt > 0 ? 'ok pulse' : ''}" style="width:6px;height:6px"></span> 에이전트 ${runCnt}명 가동</span>
                 ${rtHas ? (rtOpenItems.length ? `<button type="button" class="badge cyan tabular-nums" data-toggle-todo="${esc(p.project_id)}" aria-expanded="${rtExpanded ? 'true' : 'false'}" title="${esc(rtTitle)}" style="cursor:pointer">☑ TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0} (${Number(rt.pct) || 0}%)${rtIsGh ? ' · GH' : ''} ${rtExpanded ? '▴' : '▾'}</button>` : `<span class="badge cyan tabular-nums" title="${esc(rtTitle)}">☑ TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0} (${Number(rt.pct) || 0}%)${rtIsGh ? ' · GH' : ''}</span>`) : ''}
-                ${(s.telemetry && ((s.telemetry.total_cost_usd || 0) > 0 || (s.telemetry.total_input_tokens || 0) > 0 || (s.telemetry.total_output_tokens || 0) > 0)) ? `<span class="badge" title="dgate 워커 토큰·비용 집계">⚡ ${esc(fmtUsd(s.telemetry.total_cost_usd))} · ${esc(fmtCompactTokens((s.telemetry.total_input_tokens || 0) + (s.telemetry.total_output_tokens || 0)))} tok</span>` : ''}
+                ${(s.telemetry && ((s.telemetry.total_cost_usd || 0) > 0 || (s.telemetry.total_input_tokens || 0) > 0 || (s.telemetry.total_output_tokens || 0) > 0)) ? `<span class="badge pf-badge-extra" title="dgate 워커 토큰·비용 집계">⚡ ${esc(fmtUsd(s.telemetry.total_cost_usd))} · ${esc(fmtCompactTokens((s.telemetry.total_input_tokens || 0) + (s.telemetry.total_output_tokens || 0)))} tok</span>` : ''}
                 ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ''}
                 ${(s.drift_count || 0) > 0 ? `<span class="badge warn">드리프트 ${s.drift_count}</span>` : ''}
-                <span class="badge ${p.ci_ready ? 'ok' : 'warn'}">${p.ci_ready ? '✓ CI' : '○ CI'}</span>
+                <span class="badge ${(s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0 ? 'pf-badge-extra ' : ''}${p.ci_ready ? 'ok' : 'warn'}">${p.ci_ready ? '✓ CI' : '○ CI'}</span>
               </div>
 
               ${rtExpanded && rtOpenItems.length ? `
                 <div class="pf-todo-drawer">
-                  <div class="mono muted" style="font-size:10px;font-weight:700">미완료 TODO 미리보기 (${rtOpenItems.length}건)</div>
-                  ${rtOpenItems.slice(0, 4).map(it => `<div class="pf-todo-line"><code>□</code><span>${esc(truncText(typeof it === 'string' ? it : (it.text || it.title || ''), 68))}</span></div>`).join('')}
+                  <div class="pf-todo-hdr">미완료 TODO 미리보기 (${rtOpenItems.length}건)</div>
+                  ${rtOpenItems.slice(0, 5).map(it => `<div class="pf-todo-line"><code>□</code><span>${esc(typeof it === 'string' ? it : (it.text || it.title || ''))}</span></div>`).join('')}
                 </div>
               ` : ''}
 
               <div class="amos-foot">
                 <button class="btn sm primary" data-open-ws="${esc(p.project_id)}">콘솔 진입</button>
+                ${rtHas && rtOpenItems.length ? `<button type="button" class="btn sm mob-only" data-toggle-todo-foot="${esc(p.project_id)}" aria-expanded="${rtExpanded ? 'true' : 'false'}" aria-label="TODO 미리보기">TODO</button>` : ''}
                 <button class="btn sm" data-edit-proj="${esc(p.project_id)}">관리</button>
               </div>
             </article>
@@ -6985,8 +7462,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         }).join('') : emptyHtml}
       </div>`;
 
+    const pfSortLabels = { risk: '위험순', pct: '진척순', todos: 'TODO순', active: '활성순', name: '이름순' };
     el.innerHTML = `
-      <div class="toolbar">
+      <div class="toolbar pf-toolbar-desktop">
         <div class="toolbar-left">
           <h2 class="sec-title">포트폴리오 헬스 타일 매트릭스</h2>
           <label class="badge" style="cursor:pointer"><input type="checkbox" id="chkShowArchived" ${state.includeArchived ? 'checked' : ''} style="margin:0"> 보관 포함</label>
@@ -7000,10 +7478,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       ${obStripHtml}
 
       <div class="kpi-grid-4">
-        <div class="kpi-card ok clickable ${prefs.filter === 'all' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성 프로젝트</span><span class="k-val">${activeCnt} / ${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
-        <div class="kpi-card clickable ${prefs.filter === 'done' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="done" title="완료 프로젝트 필터"><span class="k-lbl">전체 진행률</span><span class="k-val">${avgPct}%</span><span class="k-sub">완료 ${tDone} / 전체 ${tTotal} 과제</span></div>
-        <div class="kpi-card ok clickable" role="button" tabindex="0" data-kpi-act="devices" title="⑥ 팀원·장치로 이동"><span class="k-lbl">가동 장치 / 슬롯</span><span class="k-val">${onlineDevs}/${totalDevs} · ${activeSlots}/${totalSlots}</span><span class="k-sub">온라인 피어 · 실행 슬롯</span></div>
-        <div class="kpi-card clickable ${(inboxTotal + blockedTotal + driftTotal) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">즉시 결단 · 병목</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 드리프트 ${driftTotal}</span></div>
+        <div class="kpi-card ok clickable ${prefs.filter === 'all' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성</span><span class="k-val">${activeCnt}/${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
+        <div class="kpi-card clickable ${prefs.filter === 'done' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="done" title="완료 프로젝트 필터"><span class="k-lbl">진척</span><span class="k-val">${avgPct}%</span><span class="k-sub">완료 ${tDone} / 전체 ${tTotal} 과제</span></div>
+        <div class="kpi-card ok clickable" role="button" tabindex="0" data-kpi-act="devices" title="⑥ 팀원·장치로 이동"><span class="k-lbl">장치</span><span class="k-val">${onlineDevs}/${totalDevs}</span><span class="k-sub">온라인 피어 · 슬롯 ${activeSlots}/${totalSlots}</span></div>
+        <div class="kpi-card clickable ${(inboxTotal + blockedTotal + driftTotal) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 드리프트 ${driftTotal}</span></div>
       </div>
 
       <div class="pf-filter-bar">
@@ -7012,8 +7490,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           <button type="button" class="pf-pill ${prefs.filter === 'risk' ? 'active' : ''}" data-pf-filter="risk">위험·차단 <span class="cnt">${cntRisk}</span></button>
           <button type="button" class="pf-pill ${prefs.filter === 'active' ? 'active' : ''}" data-pf-filter="active">진행 중 <span class="cnt">${cntActive}</span></button>
           <button type="button" class="pf-pill ${prefs.filter === 'done' ? 'active' : ''}" data-pf-filter="done">완료 <span class="cnt">${cntDone}</span></button>
+          <button type="button" class="pf-pill mob-only ${state.includeArchived ? 'active' : ''}" id="btnMobPfArchived" aria-pressed="${state.includeArchived ? 'true' : 'false'}">보관 포함</button>
         </div>
         <div class="pf-controls">
+          <button type="button" class="pf-pill mob-only" id="btnMobPfSort" aria-label="포트폴리오 정렬 선택">${pfSortLabels[prefs.sort] || '정렬'} ▾</button>
           <select id="pfSortSel" class="btn sm" aria-label="포트폴리오 정렬">
             <option value="risk" ${prefs.sort === 'risk' ? 'selected' : ''}>정렬: 위험 우선</option>
             <option value="pct" ${prefs.sort === 'pct' ? 'selected' : ''}>정렬: 진척률순</option>
@@ -7023,7 +7503,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           </select>
           <div class="seg-pill" id="pfViewSwitch" role="group" aria-label="포트폴리오 표시 방식">
             <button type="button" data-pf-view="grid" class="${prefs.view === 'grid' ? 'active' : ''}">카드</button>
-            <button type="button" data-pf-view="table" class="${prefs.view === 'table' ? 'active' : ''}">임원 표</button>
+            <button type="button" data-pf-view="table" class="${prefs.view === 'table' ? 'active' : ''}">표</button>
           </div>
         </div>
       </div>
@@ -7034,6 +7514,32 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     el.querySelector('#chkShowArchived').addEventListener('change', async e => {
       state.includeArchived = e.target.checked;
       await refreshAll();
+    });
+    el.querySelector('#btnMobPfArchived')?.addEventListener('click', async () => {
+      state.includeArchived = !state.includeArchived;
+      await refreshAll();
+    });
+    el.querySelector('#btnMobPfSort')?.addEventListener('click', () => {
+      const sortOpts = [
+        ['risk', '위험·병목 우선', '차단·드리프트·미결정이 많은 프로젝트 먼저'],
+        ['pct', '진척률순', '완료율이 높은 프로젝트 먼저'],
+        ['todos', '오픈 TODO순', '미완료 TODO 항목이 많은 순'],
+        ['active', '활성 과제순', '현재 실행 중인 에이전트가 많은 순'],
+        ['name', '이름 A-Z', '프로젝트 이름 알파벳/가나다순']
+      ];
+      const html = sortOpts.map(([k, lbl, desc]) => `
+        <button type="button" class="mob-sheet-row ${prefs.sort === k ? 'active' : ''}" data-mob-pf-sort="${k}">
+          <span><b>${lbl}</b><br><small>${desc}</small></span>
+          ${prefs.sort === k ? '<span class="badge cyan">선택됨</span>' : ''}
+        </button>
+      `).join('');
+      openMobActionSheet('포트폴리오 정렬', html, '', body => {
+        body.querySelectorAll('[data-mob-pf-sort]').forEach(b => b.addEventListener('click', () => {
+          try { localStorage.setItem('pt.pf.sort', b.dataset.mobPfSort); } catch {}
+          closeMobActionSheet();
+          renderPortfolioView(el);
+        }));
+      });
     });
     el.querySelector('#btnAddProject').addEventListener('click', () => openProjectModal(null));
     el.querySelector('#btnOpenOnboarding')?.addEventListener('click', () => openOnboardingHome());
@@ -7085,9 +7591,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       e.stopPropagation();
       toggleProjectPin(b.dataset.pinProj);
     }));
-    el.querySelectorAll('[data-toggle-todo]').forEach(b => b.addEventListener('click', e => {
+    el.querySelectorAll('[data-toggle-todo], [data-toggle-todo-foot]').forEach(b => b.addEventListener('click', e => {
       e.stopPropagation();
-      const pid = b.dataset.toggleTodo;
+      const pid = b.dataset.toggleTodo || b.dataset.toggleTodoFoot;
       if (state.pfExpandedTodos.has(pid)) state.pfExpandedTodos.delete(pid);
       else state.pfExpandedTodos.add(pid);
       renderPortfolioView(el);
@@ -7209,7 +7715,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
 
   function renderWbsView(el) {
-    if (state.wbsViewMode === 'calendar') {
+    if (state.wbsViewMode === 'calendar' || state.mobWbsPane === 'calendar') {
+      state.wbsViewMode = 'calendar';
+      state.mobWbsPane = 'calendar';
       renderWbsCalendarView(el);
       return;
     }
@@ -7299,14 +7807,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     }).join('');
 
     const mobPane = state.mobWbsPane === 'timeline' ? 'timeline' : 'tree';
+    const wbsQfActive = state.wbsQuickFilter && state.wbsQuickFilter !== 'all';
     el.innerHTML = `
       <div class="mob-wbs-seg" id="mobWbsSegSwitch" role="group" aria-label="모바일 WBS 보기 전환">
-        <button type="button" data-mob-wbs-seg="tree" class="${mobPane === 'tree' ? 'active' : ''}" aria-pressed="${mobPane === 'tree' ? 'true' : 'false'}">트리 목록</button>
+        <button type="button" data-mob-wbs-seg="tree" class="${mobPane === 'tree' ? 'active' : ''}" aria-pressed="${mobPane === 'tree' ? 'true' : 'false'}">트리</button>
         <button type="button" data-mob-wbs-seg="timeline" class="${mobPane === 'timeline' ? 'active' : ''}" aria-pressed="${mobPane === 'timeline' ? 'true' : 'false'}">타임라인</button>
         <button type="button" data-mob-wbs-seg="calendar" aria-pressed="false">캘린더</button>
       </div>
-      <div class="toolbar">
-        <div class="toolbar-left mob-scroll-strip">
+      <div class="toolbar wbs-toolbar">
+        <div class="toolbar-left mob-scroll-strip wbs-toolbar-actions">
           <div class="seg-pill" id="wbsModeSwitch">
             <button type="button" data-wbsmode="gantt" class="${state.wbsViewMode === 'gantt' ? 'active' : ''}">WBS 간트</button>
             <button type="button" data-wbsmode="calendar" class="${state.wbsViewMode === 'calendar' ? 'active' : ''}">캘린더</button>
@@ -7329,8 +7838,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             <button type="button" class="pf-pill ${state.wbsQuickFilter === 'overdue' ? 'active' : ''}" data-wbs-qf="overdue">지연 <span class="cnt">${cntOverdue}</span></button>
             <button type="button" class="pf-pill ${state.wbsQuickFilter === 'blocked' ? 'active' : ''}" data-wbs-qf="blocked">차단 <span class="cnt">${cntBlocked}</span></button>
             <button type="button" class="pf-pill ${state.wbsQuickFilter === 'running' ? 'active' : ''}" data-wbs-qf="running">진행 <span class="cnt">${cntRunning}</span></button>
+            ${wbsQfActive ? `<button type="button" class="btn xs danger-outline wbs-qf-clear-chip mob-only" id="btnWbsQfClear">필터 1 해제 ×</button>` : ''}
           </div>
-          <span class="badge ${broadcastedCnt === msList.length && msList.length > 0 ? 'ok' : 'warn'}">📢 전파 ${broadcastedCnt}/${msList.length}</span>
+          <span class="badge wbs-bcast-summary ${broadcastedCnt === msList.length && msList.length > 0 ? 'ok' : 'warn'}">📢 전파 ${broadcastedCnt}/${msList.length}</span>
         </div>
       </div>
 
@@ -7349,13 +7859,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             if (r.kind === 'milestone') {
               const m = r.data;
               return `
-                <div class="wbs-row ms-row ${isSel ? 'selected' : ''}" data-wbs-row="ms" data-id="${esc(m.milestone_id)}">
+                <div class="wbs-row wbs-ms-row ms-row ${isSel ? 'selected' : ''}" data-wbs-row="ms" data-id="${esc(m.milestone_id)}">
                   <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
                     <button class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}" style="width:18px;padding:0" aria-label="마일스톤 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>
                     <span class="badge dark">${esc(m.milestone_id)}</span>
                     <span class="wbs-title-txt" data-wbs-edit="ms:${esc(m.milestone_id)}" title="더블클릭으로 제목 수정">${esc(m.title)}</span>
                     ${m.last_broadcast_at ? `<span class="badge ok">📢 ${m.notified_count || 0}</span>` : ''}
+                    <span class="wbs-ms-pct-pill mob-only">${m.pct || 0}%</span>
                   </div>
+                  <div class="mob-wbs-ms-bar" aria-hidden="true"><span style="width:${m.pct || 0}%"></span></div>
                   <div class="wbs-c-owner" title="${m.pct || 0}% (${m.done_count || 0}/${m.total_count || 0})">${m.pct || 0}% (${m.done_count || 0}/${m.total_count || 0})</div>
                   <div class="wbs-c-dates">
                     <button type="button" class="wbs-date-pill" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (클릭해 편집)">${fmtDateRange(m.start_at, m.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">D+${Math.max(1, Math.ceil((nowMs - Number(m.due_at)) / DAY))}</span>` : ''}
@@ -7373,7 +7885,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
                   ${r.depth >= 2 ? '<span class="wbs-indent-guide" aria-hidden="true"></span>' : ''}
                   ${r.hasKids ? `<button class="btn xs ghost" data-wbs-toggle="T:${esc(t.task_id)}" style="width:18px;padding:0" aria-label="하위 작업 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>` : (r.depth >= 2 ? '' : '<span style="width:14px;display:inline-block;flex-shrink:0"></span>')}
-                  <span class="mono muted" style="font-size:9.5px;flex-shrink:0">${esc(t.task_id)}</span>
+                  <span class="mono muted wbs-task-id-lbl" style="font-size:9.5px;flex-shrink:0">${esc(t.task_id)}</span>
                   <span class="wbs-title-txt" data-wbs-edit="task:${esc(t.task_id)}" title="더블클릭으로 제목 수정: ${esc(t.title)}">${esc(t.title)}</span>
                 </div>
                 <div class="wbs-c-owner" title="${esc(t.assignee_id || t.area_name || '-')}">${esc(t.assignee_id || t.area_name || '-')}</div>
@@ -7382,9 +7894,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 </div>
                 <div class="wbs-c-stat">${statusBadge(t.status)}</div>
                 <div class="wbs-c-act">
-                  <button class="btn xs ghost" data-wbs-move="up:${esc(t.task_id)}" title="위로">↑</button>
-                  <button class="btn xs ghost" data-wbs-move="dn:${esc(t.task_id)}" title="아래로">↓</button>
-                  <button class="btn xs ghost" data-wbs-sub="${esc(t.task_id)}" title="하위 작업 추가">+</button>
+                  <span class="wbs-act-desktop" style="display:inline-flex;gap:3px">
+                    <button class="btn xs ghost" data-wbs-move="up:${esc(t.task_id)}" title="위로">↑</button>
+                    <button class="btn xs ghost" data-wbs-move="dn:${esc(t.task_id)}" title="아래로">↓</button>
+                    <button class="btn xs ghost" data-wbs-sub="${esc(t.task_id)}" title="하위 작업 추가">+</button>
+                  </span>
+                  <button type="button" class="mob-wbs-more-btn" data-wbs-row-menu="${esc(t.task_id)}" aria-label="${esc(t.title)} 작업 조작">⋯</button>
                 </div>
               </div>
             `;
@@ -7399,10 +7914,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
         <div class="wbs-right" id="wbsGanttScroll">
           <div class="mob-gantt-bar">
-            <button type="button" class="btn sm" id="btnMobGanttZoomOut" aria-label="타임라인 축소">−</button>
-            <button type="button" class="btn sm" id="btnMobGanttZoomIn" aria-label="타임라인 확대">+</button>
+            <div class="mob-gantt-zoom-seg" role="group" aria-label="타임라인 줌">
+              <button type="button" data-mob-gzoom="day" class="${state.wbsZoom === 'day' ? 'active' : ''}">일간</button>
+              <button type="button" data-mob-gzoom="week" class="${state.wbsZoom === 'week' ? 'active' : ''}">주간</button>
+              <button type="button" data-mob-gzoom="all" class="${state.wbsZoom === 'all' ? 'active' : ''}">전체</button>
+            </div>
             <button type="button" class="btn sm primary" id="btnMobGanttToday">오늘</button>
-            <span class="mono muted" style="font-size:11px;margin-left:auto">${state.wbsZoom === 'day' ? '일간' : state.wbsZoom === 'week' ? '주간' : '전체'}</span>
           </div>
           <div class="gantt-canvas" style="width:${canvasWidth}px">
             <div class="gantt-ticks">
@@ -7457,6 +7974,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       const seg = b.dataset.mobWbsSeg;
       if (seg === 'calendar') {
         state.wbsViewMode = 'calendar';
+        state.mobWbsPane = 'calendar';
         renderWbsView(el);
         return;
       }
@@ -7471,20 +7989,51 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         });
       }
     }));
-    el.querySelector('#btnMobGanttZoomOut')?.addEventListener('click', () => {
-      state.wbsZoom = state.wbsZoom === 'day' ? 'week' : 'all';
+    el.querySelectorAll('[data-mob-gzoom]').forEach(b => b.addEventListener('click', () => {
+      state.wbsZoom = b.dataset.mobGzoom;
       renderWbsView(el);
-    });
-    el.querySelector('#btnMobGanttZoomIn')?.addEventListener('click', () => {
-      state.wbsZoom = state.wbsZoom === 'all' ? 'week' : 'day';
-      renderWbsView(el);
-    });
+    }));
     el.querySelector('#btnMobGanttToday')?.addEventListener('click', () => {
       const sc = el.querySelector('#wbsGanttScroll');
       if (sc) sc.scrollTo({ left: Math.max(0, nowX - sc.clientWidth / 2), behavior: 'smooth' });
     });
+    el.querySelector('#btnWbsQfClear')?.addEventListener('click', () => {
+      state.wbsQuickFilter = 'all';
+      renderWbsView(el);
+    });
+    el.querySelectorAll('[data-wbs-row-menu]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      const tid = b.dataset.wbsRowMenu;
+      const t = findWbsTask(tid);
+      if (!t) return;
+      const menuHtml = `
+        <div style="font-size:13px;color:var(--soft);padding-bottom:4px"><b class="mono">${esc(t.task_id)}</b> · ${esc(t.title)}</div>
+        <button type="button" class="mob-sheet-row" data-wbs-act="up"><span><b>↑ 위로 이동</b><br><small>WBS 표시 순서를 한 칸 위로 올립니다</small></span></button>
+        <button type="button" class="mob-sheet-row" data-wbs-act="dn"><span><b>↓ 아래로 이동</b><br><small>WBS 표시 순서를 한 칸 아래로 내립니다</small></span></button>
+        <button type="button" class="mob-sheet-row" data-wbs-act="sub"><span><b>+ 하위 작업 추가</b><br><small>이 과제 아래에 새 하위 과제를 생성합니다</small></span></button>
+        <button type="button" class="mob-sheet-row" data-wbs-act="insp"><span><b>상세 인스펙터 열기</b><br><small>일정·담당·상태를 자세히 편집합니다</small></span></button>
+      `;
+      openMobActionSheet('WBS 작업 조작', menuHtml, '', sheetBody => {
+        sheetBody.querySelectorAll('[data-wbs-act]').forEach(btn => btn.addEventListener('click', async () => {
+          const act = btn.dataset.wbsAct;
+          closeMobActionSheet();
+          if (act === 'up' || act === 'dn') {
+            const nextSort = Math.max(0, Number(t.sort_order || 10) + (act === 'up' ? -10 : 10));
+            try {
+              await api(`/api/tasks/${encodeURIComponent(tid)}`, { method: 'PATCH', body: JSON.stringify({ sort_order: nextSort }) });
+              await refreshAll();
+            } catch (err) { toast(err.message, 'err'); }
+          } else if (act === 'sub') {
+            openAddTaskModal(tid);
+          } else if (act === 'insp') {
+            openTaskInspector(t);
+          }
+        }));
+      });
+    }));
     el.querySelectorAll('#wbsModeSwitch button').forEach(b => b.addEventListener('click', () => {
       state.wbsViewMode = b.dataset.wbsmode;
+      state.mobWbsPane = b.dataset.wbsmode === 'calendar' ? 'calendar' : (state.mobWbsPane === 'timeline' ? 'timeline' : 'tree');
       renderWbsView(el);
     }));
     el.querySelector('#btnWbsAddMs').addEventListener('click', openAddMilestoneModal);
@@ -7862,11 +8411,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
     el.innerHTML = `
       <div class="mob-wbs-seg" id="mobWbsSegSwitch" role="group" aria-label="모바일 WBS 보기 전환">
-        <button type="button" data-mob-wbs-seg="tree" aria-pressed="false">트리 목록</button>
+        <button type="button" data-mob-wbs-seg="tree" aria-pressed="false">트리</button>
         <button type="button" data-mob-wbs-seg="timeline" aria-pressed="false">타임라인</button>
         <button type="button" data-mob-wbs-seg="calendar" class="active" aria-pressed="true">캘린더</button>
       </div>
-      <div class="toolbar">
+      <div class="toolbar cal-toolbar-mob">
         <div class="toolbar-left mob-scroll-strip">
           <div class="seg-pill" id="wbsModeSwitch">
             <button type="button" data-wbsmode="gantt">WBS 간트</button>
@@ -7876,12 +8425,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             <button type="button" data-calmode="month" class="${state.calMode === 'month' ? 'active' : ''}">월간</button>
             <button type="button" data-calmode="week" class="${state.calMode === 'week' ? 'active' : ''}">주간</button>
           </div>
-          <button class="btn sm" id="btnCalPrev">&lt; 이전</button>
+          <div class="cal-nav-group" style="display:inline-flex;align-items:center;gap:4px">
+            <button class="btn sm" id="btnCalPrev" aria-label="이전 기간">&lt;</button>
+            <b class="cal-month-lbl" style="font-size:13px;margin:0 4px">${esc(headerLabel)}</b>
+            <button class="btn sm" id="btnCalNext" aria-label="다음 기간">&gt;</button>
+          </div>
           <button class="btn sm" id="btnCalToday">오늘</button>
-          <button class="btn sm" id="btnCalNext">다음 &gt;</button>
-          <b style="font-size:13px;margin-left:4px">${esc(headerLabel)}</b>
         </div>
-        <div class="toolbar-right">
+        <div class="toolbar-right mob-hide-kbd">
           <span class="muted" style="font-size:11px">빈 날짜 클릭: 빠른 추가 · 드래그/◀▶: 일정 이동</span>
         </div>
       </div>
@@ -7953,6 +8504,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     }));
     el.querySelectorAll('#wbsModeSwitch button').forEach(b => b.addEventListener('click', () => {
       state.wbsViewMode = b.dataset.wbsmode;
+      state.mobWbsPane = b.dataset.wbsmode === 'calendar' ? 'calendar' : 'tree';
       renderWbsView(el);
     }));
     el.querySelectorAll('#calModeSwitch button').forEach(b => b.addEventListener('click', () => {
@@ -7975,6 +8527,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     });
     el.querySelector('#btnCalToday').addEventListener('click', () => {
       state.calCursorMs = Date.now();
+      state.mobCalSelectedDate = fmtIsoInput(Date.now());
       renderWbsCalendarView(el);
     });
 
@@ -8227,24 +8780,24 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     return `
       <div class="task-card ${isSel ? 'selected' : ''} ${isChecked ? 'is-checked' : ''} ${prefs.compact ? 'compact-card' : ''}" data-task-id="${esc(t.task_id)}" draggable="true">
         <div class="tc-hover-bar">
-          <button type="button" class="tc-move-btn" data-tc-move="${esc(t.task_id)}" aria-label="${esc(t.title)} 상태 이동">이동 ⇄</button>
           ${nextSt ? `<button type="button" class="tc-qbtn" data-tc-adv="${esc(t.task_id)}" data-tc-next="${esc(nextSt)}" title="다음 단계(${esc(nextSt)})로 전이" aria-label="다음 단계로 전이">→</button>` : ''}
           <button type="button" class="tc-qbtn" data-tc-copy="${esc(t.task_id)}" title="과제 ID 복사" aria-label="과제 ID 복사">⧉</button>
         </div>
         <div class="tc-top">
-          <div style="display:flex;align-items:center;gap:5px;min-width:0">
-            <input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${isChecked ? 'checked' : ''} aria-label="${esc(t.title)} 선택">
+          <div style="display:flex;align-items:center;gap:5px;min-width:0;flex-wrap:nowrap;overflow:hidden">
+            <label class="tc-chk-wrap" onclick="event.stopPropagation()">
+              <input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${isChecked ? 'checked' : ''} aria-label="${esc(t.title)} 선택">
+            </label>
             ${areaColorBadge(t.area_name || t.area_id)}
-          </div>
-          <div style="display:flex;gap:3px;align-items:center">
             ${isOneWay ? `<span class="badge danger" title="one-way / P0 주의">🛡 one-way</span>` : `<span class="badge">${esc(t.priority || 'P1')}</span>`}
           </div>
+          ${t.pr_number ? `<span class="badge cyan tc-id">PR #${t.pr_number}</span>` : `<span class="mono muted tc-id">${esc(t.task_id)}</span>`}
         </div>
-        <div class="tc-title">${esc(t.title)}</div>
+        <div class="tc-title task-title">${esc(t.title)}</div>
         <div class="tc-lease-wrap">${leaseBarHtml(t)}</div>
         <div class="tc-foot">
-          <span class="mono soft" style="font-size:10px">${esc(t.assignee_host || '미배정')} · <b>${esc(t.assignee_id || '미할당')}</b></span>
-          ${t.pr_number ? `<span class="badge cyan tc-id">PR #${t.pr_number}</span>` : `<span class="mono muted tc-id" style="font-size:10px">${esc(t.task_id)}</span>`}
+          <span class="mono soft tc-assignee">${esc(t.assignee_host || '미배정')} · <b>${esc(t.assignee_id || '미할당')}</b></span>
+          <button type="button" class="tc-move-btn" data-tc-move="${esc(t.task_id)}" aria-label="${esc(t.title)} 상태 이동">이동 ⇄</button>
         </div>
       </div>
     `;
@@ -8253,13 +8806,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   function renderTasksView(el) {
     state.selectedTasks = state.selectedTasks || new Set();
     state.kanbanCollapsedCols = state.kanbanCollapsedCols || new Set();
-    state.taskFacets = state.taskFacets || { status: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
+    state.taskFacets = state.taskFacets || { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
     const prefs = loadTaskBoardPrefs();
 
     const baseTasks = state.tasks.filter(t => matchSearch(t.task_id, t.title, t.assignee_id, t.area_name, t.branch || t.branch_name));
     const f = state.taskFacets;
     let tasks = baseTasks.filter(t => {
       if (f.status && t.status !== f.status) return false;
+      if (f.priority && String(t.priority || 'P1').toUpperCase() !== f.priority) return false;
       if (f.area && (t.area_id || t.area_name || '') !== f.area) return false;
       if (f.host && (t.assignee_host || '__unassigned__') !== f.host) return false;
       if (f.blockedOnly && t.status !== 'blocked' && t.status !== 'failed') return false;
@@ -8277,7 +8831,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     });
 
     const liveTasks = tasks.filter(t => t.status === 'running' || t.status === 'verifying' || t.status === 'accepted' || t.status === 'dispatched');
-    const activeFacetCount = [f.status, f.area, f.host, f.blockedOnly ? '1' : '', f.withPrOnly ? '1' : ''].filter(Boolean).length;
+    const activeFacetCount = [f.status, f.priority, f.area, f.host, f.blockedOnly ? '1' : '', f.withPrOnly ? '1' : ''].filter(Boolean).length;
     const areaOpts = Array.from(new Map(state.areas.map(a => [a.area_id, a.name || a.area_id])).entries());
     const hostOpts = Array.from(new Set(state.devices.map(d => d.host_id).concat(baseTasks.map(t => t.assignee_host).filter(Boolean))));
 
@@ -8305,24 +8859,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           </table>
         </div>
         <div class="mob-task-cards">
-          ${tasks.length ? tasks.map(t => `
-            <div class="task-card ${state.selectedTasks.has(t.task_id) ? 'is-checked' : ''}" data-task-id="${esc(t.task_id)}">
-              <div class="tc-top">
-                <div style="display:flex;align-items:center;gap:6px;min-width:0">
-                  <input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${state.selectedTasks.has(t.task_id) ? 'checked' : ''} aria-label="${esc(t.title)} 선택">
-                  <span class="badge">${esc(t.priority || 'P1')}</span>
-                  ${statusBadge(t.status)}
-                </div>
-                <button type="button" class="tc-move-btn" data-tc-move="${esc(t.task_id)}">이동 ⇄</button>
-              </div>
-              <div class="tc-title">${esc(t.title)}</div>
-              <div class="tc-foot">
-                <span class="mono soft" style="font-size:11px">${esc(t.assignee_host || '미배정')} · <b>${esc(t.assignee_id || '-')}</b></span>
-                ${areaColorBadge(t.area_name || t.area_id)}
-                <span class="mono muted tc-id" style="font-size:11px">${esc(t.task_id)}${t.branch ? ` · ${esc(t.branch)}` : ''}</span>
-              </div>
-            </div>
-          `).join('') : '<div class="muted" style="text-align:center;padding:20px">일치하는 과제가 없습니다.</div>'}
+          ${tasks.length ? tasks.map(t => taskCardHtml(t)).join('') : '<div class="muted" style="text-align:center;padding:20px">일치하는 과제가 없습니다.</div>'}
         </div>
       `;
     } else if (state.taskViewMode === 'matrix') {
@@ -8438,6 +8975,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           return `<button type="button" class="mob-kanban-pill ${idx === 0 ? 'active' : ''}" data-mob-kcol="${c.key}" role="tab" aria-selected="${idx === 0 ? 'true' : 'false'}">${c.short} <span class="mono tabular-nums">${cnt}</span></button>`;
         }).join('')}
       </div>`;
+      const colDot = { queued: '', running: 'ok pulse', verifying: 'cyan', blocked: 'danger', done: 'ok' };
       bodyHtml = `${mobPillsHtml}<div class="kanban-cols-5" id="kanbanColsWrap" style="${prefs.hideEmpty ? 'display:flex;gap:10px;align-items:stretch' : ''}">${cols.map(c => {
         const items = tasks.filter(t => c.match(t.status));
         const limit = Number(prefs.wip[c.key] || 0);
@@ -8447,11 +8985,17 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         return `
           <div class="kanban-col ${overWip ? 'wip-exceeded' : ''} ${isCollapsed ? 'collapsed-col' : ''}" data-drop-col="${c.key}" style="${prefs.hideEmpty && !isCollapsed ? 'flex:1;min-width:190px' : ''}">
             <div class="kanban-col-head">
-              <span style="display:inline-flex;align-items:center;gap:4px">
+              <span style="display:inline-flex;align-items:center;gap:6px;min-width:0">
                 <button type="button" class="btn xs ghost" data-col-collapse="${c.key}" title="열 접기/펼치기" aria-label="${c.label} 열 접기" style="width:18px;padding:0">${isCollapsed ? '▸' : '▾'}</button>
+                <span class="dot ${colDot[c.key] || ''}" aria-hidden="true"></span>
                 <span>${c.label}</span>
               </span>
-              <button type="button" class="kanban-wip-pill ${overWip ? 'over' : ''}" data-edit-wip="${c.key}" title="클릭하여 WIP 한도 변경 (현재 ${items.length}${limit ? '/' + limit : ''})">${items.length}${limit ? `/${limit}` : ''}${overWip ? ' ⚠' : ''}</button>
+              <span style="display:inline-flex;align-items:center;gap:4px">
+                <button type="button" class="kanban-wip-pill ${overWip ? 'over' : ''}" data-edit-wip="${c.key}" title="클릭하여 WIP 한도 변경 (현재 ${items.length}${limit ? '/' + limit : ''})">${items.length}${limit ? `/${limit}` : ''}${overWip ? ' ⚠' : ''}</button>
+                ${c.key === 'queued'
+                  ? `<button type="button" class="mob-col-qadd-btn" id="btnMobQuickAddToggle" aria-expanded="${state.mobQuickAddOpen ? 'true' : 'false'}" aria-label="빠른 과제 추가 토글">+</button>`
+                  : `<button type="button" class="mob-col-qadd-btn" data-col-add-task="${c.key}" aria-label="${c.short} 과제 추가">+</button>`}
+              </span>
             </div>
             <div class="kanban-col-body">
               ${items.length ? items.map(taskCardHtml).join('') : `
@@ -8460,7 +9004,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                   <button type="button" class="btn sm" data-col-add-task="${c.key}" style="width:100%">+ 이 상태에 할일 추가</button>
                 </div>`}
               ${c.key === 'queued' ? `
-                <form class="kanban-quick-add" id="kanbanQuickAddForm">
+                <form class="kanban-quick-add ${state.mobQuickAddOpen ? '' : 'mob-qadd-hidden'}" id="kanbanQuickAddForm">
                   <input id="kanbanQuickAddInp" type="text" placeholder="+ 빠른 과제 추가 (Enter)..." autocomplete="off">
                   <button type="submit" class="btn xs primary" aria-label="빠른 과제 추가">+</button>
                 </form>
@@ -8483,24 +9027,35 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         </div>
       </div>` : '';
 
+    const firstLive = liveTasks[0];
+    const liveTickerText = liveTasks.length
+      ? `LIVE ${liveTasks.length}명 가동 · ${firstLive.assignee_id || firstLive.assignee_host || '에이전트'} ${firstLive.task_id}${liveTasks.length > 1 ? ` 외 ${liveTasks.length - 1}` : ''}`
+      : 'LIVE 0명 가동 · 실행 중인 에이전트 없음';
+
     el.innerHTML = `
-      <div class="live-strip">
-        <span class="dot ok pulse"></span>
-        <b>LIVE 맥박 (${liveTasks.length})</b>
-        ${liveTasks.length ? liveTasks.map(t => {
-          const age = t.last_heartbeat ? fmtTimeAgo(t.last_heartbeat) : '진행중';
-          return `<span class="badge ok" style="cursor:pointer" data-task-id="${esc(t.task_id)}"><span class="dot ok pulse" style="width:6px;height:6px"></span> ${esc(t.assignee_id || '-')} · ${esc(t.task_id)} · ${esc(t.status)} (${esc(age)})</span>`;
-        }).join('') : '<span class="muted">현재 실행·검증 중인 에이전트가 없습니다.</span>'}
+      <div class="tasks-view-root ${state.mobTaskSelectMode ? 'mob-select-mode' : ''}" style="display:flex;flex-direction:column;gap:8px;min-width:0">
+      <div class="live-strip tasks-live-strip" id="tasksLiveStrip" role="button" tabindex="0" aria-label="실시간 가동 에이전트 보기">
+        <span class="dot ok pulse" aria-hidden="true"></span>
+        <span class="live-mob-ticker">${esc(liveTickerText)}</span>
+        <span class="live-mob-chev" aria-hidden="true">›</span>
+        <span class="live-desk-badges" style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <b>LIVE 맥박 (${liveTasks.length})</b>
+          ${liveTasks.length ? liveTasks.map(t => {
+            const age = t.last_heartbeat ? fmtTimeAgo(t.last_heartbeat) : '진행중';
+            return `<span class="badge ok" style="cursor:pointer" data-task-id="${esc(t.task_id)}"><span class="dot ok pulse" style="width:6px;height:6px"></span> ${esc(t.assignee_id || '-')} · ${esc(t.task_id)} · ${esc(t.status)} (${esc(age)})</span>`;
+          }).join('') : '<span class="muted">현재 실행·검증 중인 에이전트가 없습니다.</span>'}
+        </span>
       </div>
 
-      <div class="toolbar">
+      <div class="toolbar tasks-toolbar">
         <div class="toolbar-left mob-scroll-strip">
           <div class="seg-pill" id="taskModeSwitch">
-            <button type="button" data-tmode="kanban" class="${state.taskViewMode === 'kanban' ? 'active' : ''}">칸반 흐름</button>
-            <button type="button" data-tmode="matrix" class="${state.taskViewMode === 'matrix' ? 'active' : ''}">스윔레인 매트릭스</button>
-            <button type="button" data-tmode="table" class="${state.taskViewMode === 'table' ? 'active' : ''}">표 보기</button>
+            <button type="button" data-tmode="kanban" class="${state.taskViewMode === 'kanban' ? 'active' : ''}">칸반</button>
+            <button type="button" data-tmode="matrix" class="${state.taskViewMode === 'matrix' ? 'active' : ''}">스윔레인</button>
+            <button type="button" data-tmode="table" class="${state.taskViewMode === 'table' ? 'active' : ''}">표</button>
           </div>
           <button type="button" class="btn sm mob-task-filter-btn ${activeFacetCount > 0 ? 'primary' : ''}" id="btnMobTaskFilter">필터${activeFacetCount > 0 ? ` (${activeFacetCount})` : ''}</button>
+          <button type="button" class="btn sm mob-only ${state.mobTaskSelectMode ? 'primary' : ''}" id="btnMobTaskSelect" aria-pressed="${state.mobTaskSelectMode ? 'true' : 'false'}">선택</button>
           ${state.taskViewMode === 'matrix' ? `
             <select id="selMatrixGroup" class="btn sm" aria-label="스윔레인 그룹 기준">
               <option value="area" ${prefs.groupBy === 'area' ? 'selected' : ''}>그룹: 영역 × 장치</option>
@@ -8558,7 +9113,50 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
       ${bodyHtml}
       ${bulkBarHtml}
+      </div>
     `;
+
+    // R04-01: 모바일 LIVE 티커 탭 -> 활성 에이전트 미니 시트
+    el.querySelector('#tasksLiveStrip')?.addEventListener('click', e => {
+      if (!isMobileViewport()) return;
+      if (e.target.closest('[data-task-id]')) return;
+      const body = liveTasks.length
+        ? liveTasks.map(t => {
+            const age = t.last_heartbeat ? fmtTimeAgo(t.last_heartbeat) : '진행중';
+            return `<button type="button" class="mob-sheet-row" data-mob-live-tid="${esc(t.task_id)}">
+              <span style="min-width:0;flex:1">
+                <b>${esc(t.assignee_id || t.assignee_host || '에이전트')} · ${esc(t.task_id)}</b><br>
+                <small style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title)}</small>
+              </span>
+              <span class="badge ok">${esc(age)}</span>
+            </button>`;
+          }).join('')
+        : '<div class="muted" style="padding:12px 4px;font-size:14px">현재 실행·검증 중인 에이전트가 없습니다.</div>';
+      openMobActionSheet(`가동 에이전트 (${liveTasks.length})`, body, '', sheetBody => {
+        sheetBody.querySelectorAll('[data-mob-live-tid]').forEach(b => b.addEventListener('click', () => {
+          const t = state.tasks.find(x => x.task_id === b.dataset.mobLiveTid);
+          closeMobActionSheet();
+          if (t) openTaskInspector(t);
+        }));
+      });
+    });
+
+    // R04-06: 모바일 선택 모드 토글
+    el.querySelector('#btnMobTaskSelect')?.addEventListener('click', () => {
+      state.mobTaskSelectMode = !state.mobTaskSelectMode;
+      if (!state.mobTaskSelectMode) state.selectedTasks.clear();
+      renderTasksView(el);
+    });
+
+    // R04-07: 모바일 빠른 과제 추가 토글
+    el.querySelector('#btnMobQuickAddToggle')?.addEventListener('click', e => {
+      e.stopPropagation();
+      state.mobQuickAddOpen = !state.mobQuickAddOpen;
+      renderTasksView(el);
+      if (state.mobQuickAddOpen) {
+        requestAnimationFrame(() => el.querySelector('#kanbanQuickAddInp')?.focus());
+      }
+    });
 
     el.querySelector('[data-empty-act="clear-task-facets"]')?.addEventListener('click', () => {
       document.getElementById('btnClearTaskFacets')?.click();
@@ -8589,15 +9187,16 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     el.querySelector('#btnFacetBlocked')?.addEventListener('click', () => { f.blockedOnly = !f.blockedOnly; renderTasksView(el); });
     el.querySelector('#btnFacetPr')?.addEventListener('click', () => { f.withPrOnly = !f.withPrOnly; renderTasksView(el); });
     el.querySelector('#btnClearTaskFacets')?.addEventListener('click', () => {
-      state.taskFacets = { status: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
+      state.taskFacets = { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
       renderTasksView(el);
     });
     el.querySelector('#btnAddTaskBoard').addEventListener('click', () => openAddTaskModal(null));
 
-    // R05-07: 모바일 패싯 필터 바텀 시트
+    // R04-10: 모바일 패싯 필터 & 표시 옵션 바텀 시트 (상태, 우선순위, 영역, 장치, 정렬, 컴팩트/빈열접기)
     el.querySelector('#btnMobTaskFilter')?.addEventListener('click', () => {
-      const draft = { ...f, sort: prefs.sort };
+      const draft = { ...f, sort: prefs.sort, compact: prefs.compact, hideEmpty: prefs.hideEmpty, groupBy: prefs.groupBy };
       const stList = ['', 'queued', 'running', 'verifying', 'verified', 'blocked', 'done'];
+      const prioList = ['', 'P0', 'P1', 'P2', 'P3'];
       const sortList = [
         ['priority', '차단·우선순위'],
         ['updated', '최근 수정'],
@@ -8609,6 +9208,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           <h4>상태</h4>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             ${stList.map(st => `<button type="button" class="pf-pill ${draft.status === st ? 'active' : ''}" data-mf-st="${st}">${st || '전체'}</button>`).join('')}
+          </div>
+        </div>
+        <div class="insp-sec">
+          <h4>우선순위</h4>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${prioList.map(pr => `<button type="button" class="pf-pill ${draft.priority === pr ? 'active' : ''}" data-mf-prio="${pr}">${pr || '전체'}</button>`).join('')}
           </div>
         </div>
         <div class="insp-sec">
@@ -8627,13 +9232,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           </div>
         </div>
         <div class="insp-sec">
-          <h4>빠른 조건 &amp; 정렬</h4>
+          <h4>정렬 &amp; 표시 설정</h4>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${sortList.map(([k, lbl]) => `<button type="button" class="pf-pill ${draft.sort === k ? 'active' : ''}" data-mf-sort="${k}">${lbl}</button>`).join('')}
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
             <button type="button" class="pf-pill ${draft.blockedOnly ? 'active' : ''}" id="mfBlocked">차단만</button>
             <button type="button" class="pf-pill ${draft.withPrOnly ? 'active' : ''}" id="mfPr">PR·증거 있음</button>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
-            ${sortList.map(([k, lbl]) => `<button type="button" class="pf-pill ${draft.sort === k ? 'active' : ''}" data-mf-sort="${k}">${lbl}</button>`).join('')}
+            <button type="button" class="pf-pill ${draft.compact ? 'active' : ''}" id="mfCompact">컴팩트 카드</button>
+            <button type="button" class="pf-pill ${draft.hideEmpty ? 'active' : ''}" id="mfHideEmpty">빈 열 접기</button>
           </div>
         </div>
       `;
@@ -8642,27 +9249,38 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         const refreshBody = () => { body.innerHTML = renderChips(); wireBody(); };
         const wireBody = () => {
           body.querySelectorAll('[data-mf-st]').forEach(b => b.addEventListener('click', () => { draft.status = b.dataset.mfSt; refreshBody(); }));
+          body.querySelectorAll('[data-mf-prio]').forEach(b => b.addEventListener('click', () => { draft.priority = b.dataset.mfPrio; refreshBody(); }));
           body.querySelectorAll('[data-mf-area]').forEach(b => b.addEventListener('click', () => { draft.area = b.dataset.mfArea; refreshBody(); }));
           body.querySelectorAll('[data-mf-host]').forEach(b => b.addEventListener('click', () => { draft.host = b.dataset.mfHost; refreshBody(); }));
           body.querySelectorAll('[data-mf-sort]').forEach(b => b.addEventListener('click', () => { draft.sort = b.dataset.mfSort; refreshBody(); }));
           body.querySelector('#mfBlocked')?.addEventListener('click', () => { draft.blockedOnly = !draft.blockedOnly; refreshBody(); });
           body.querySelector('#mfPr')?.addEventListener('click', () => { draft.withPrOnly = !draft.withPrOnly; refreshBody(); });
+          body.querySelector('#mfCompact')?.addEventListener('click', () => { draft.compact = !draft.compact; refreshBody(); });
+          body.querySelector('#mfHideEmpty')?.addEventListener('click', () => { draft.hideEmpty = !draft.hideEmpty; refreshBody(); });
         };
         wireBody();
         foot.querySelector('#btnMobFacetReset')?.addEventListener('click', () => {
-          state.taskFacets = { status: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
-          try { localStorage.setItem('pt.tasks.sort', 'priority'); } catch {}
+          state.taskFacets = { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
+          try {
+            localStorage.setItem('pt.tasks.sort', 'priority');
+            localStorage.setItem('pt.tasks.compact', '0');
+            localStorage.setItem('pt.kanban.hideEmpty', '0');
+          } catch {}
           closeMobActionSheet();
           renderTasksView(el);
         });
         foot.querySelector('#btnMobFacetApply')?.addEventListener('click', () => {
-          state.taskFacets = { status: draft.status, area: draft.area, host: draft.host, blockedOnly: draft.blockedOnly, withPrOnly: draft.withPrOnly };
-          try { localStorage.setItem('pt.tasks.sort', draft.sort); } catch {}
+          state.taskFacets = { status: draft.status, priority: draft.priority, area: draft.area, host: draft.host, blockedOnly: draft.blockedOnly, withPrOnly: draft.withPrOnly };
+          try {
+            localStorage.setItem('pt.tasks.sort', draft.sort);
+            localStorage.setItem('pt.tasks.compact', draft.compact ? '1' : '0');
+            localStorage.setItem('pt.kanban.hideEmpty', draft.hideEmpty ? '1' : '0');
+          } catch {}
           closeMobActionSheet();
           renderTasksView(el);
         });
       };
-      openMobActionSheet('할일 필터 · 정렬', renderChips(), footHtml, bindSheet);
+      openMobActionSheet('할일 필터 · 정렬 · 표시', renderChips(), footHtml, bindSheet);
     });
 
     // R05-02: 칸반 모바일 상태 점프 필 & 스크롤 동기화
@@ -9126,7 +9744,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           <button type="button" class="pf-pill ${state.areaFilter === 'drift' ? 'active' : ''}" data-area-filter="drift">드리프트·뒤처짐 <span class="cnt">${cntDrift}</span></button>
           <button type="button" class="pf-pill ${state.areaFilter === 'approved' ? 'active' : ''}" data-area-filter="approved">승인 완료 <span class="cnt">${cntApproved}</span></button>
         </div>
-        <span class="mono muted" style="font-size:10.5px">카드 호버: 머지 체인 강조 · ↑/↓ 키보드 탐색</span>
+        <span class="mono muted mob-hide-kbd" style="font-size:10.5px">카드 호버: 머지 체인 강조 · ↑/↓ 키보드 탐색</span>
       </div>
     `;
 
@@ -11538,7 +12156,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             <span><span class="dot danger"></span> 오프라인/만료 ${staleCnt}</span>
             <span>활성 슬롯 작업 ${totalActiveTasks}건</span>
           </div>
-          <span>노드 호버: 연결 스포트라이트 · ${state.sseConnected ? 'SSE 실시간 연결' : 'HTTP 폴링'}</span>
+          <span class="mob-hide-kbd">노드 호버: 연결 스포트라이트 · ${state.sseConnected ? 'SSE 실시간 연결' : 'HTTP 폴링'}</span>
         </div>
       </div>
 
@@ -14948,7 +15566,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const mvEl = document.getElementById('mainView');
     const scrollBtn = document.getElementById('btnScrollTop');
     if (mvEl && scrollBtn) {
-      mvEl.addEventListener('scroll', () => { scrollBtn.hidden = mvEl.scrollTop < 360; }, { passive: true });
+      mvEl.addEventListener('scroll', () => {
+        state._lastMainScrollAt = Date.now();
+        scrollBtn.hidden = mvEl.scrollTop < 360;
+      }, { passive: true });
       scrollBtn.addEventListener('click', () => mvEl.scrollTo({ top: 0, behavior: 'smooth' }));
     }
 
@@ -14981,7 +15602,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       state.infOneWayOnly = false;
       state.roomCategory = 'all';
       state.roomKindFilter = 'all';
+      state.wbsViewMode = 'gantt';
       state.mobWbsPane = 'tree';
+      state.mobTaskSelectMode = false;
+      state.mobQuickAddOpen = false;
       state.mobInspSnap = 'half';
       if (typeof setMobInspSnap === 'function') setMobInspSnap('half');
       state.mobAreaPane = 'cards';
@@ -15129,7 +15753,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     document.getElementById('btnMobMoreOnboarding')?.addEventListener('click', () => { closeMobMoreSheet(); openOnboardingHome(); });
     document.getElementById('btnMobMoreGuide')?.addEventListener('click', () => { closeMobMoreSheet(); openGuideModal('quickstart'); });
     document.getElementById('btnMobMoreFeed')?.addEventListener('click', () => { closeMobMoreSheet(); renderFeedInspector(); openMobInspectorSheet('half'); });
-    document.getElementById('btnMobMoreSync')?.addEventListener('click', () => refreshAll());
+    document.getElementById('btnMobMoreProjSwitch')?.addEventListener('click', () => { closeMobMoreSheet(); openMobProjSheet(); });
+    document.getElementById('btnMobMoreSync')?.addEventListener('click', () => { closeMobMoreSheet(); refreshAll(); });
     document.getElementById('btnMobMoreTheme')?.addEventListener('click', () => { triggerMobHaptic(); applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); });
     document.getElementById('btnMobMoreDensity')?.addEventListener('click', () => { triggerMobHaptic(); applyDensity(document.documentElement.dataset.density === 'compact' ? 'comfort' : 'compact'); });
     document.getElementById('btnMobMoreHaptics')?.addEventListener('click', () => {
