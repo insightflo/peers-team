@@ -166,7 +166,7 @@ async function run() {
       const mb = document.getElementById('modalBackdrop');
       let modalOv = 0;
       if (mb && !mb.hidden) {
-        const m = mb.querySelector('.modal');
+        const m = mb.querySelector('.modal-card, .modal');
         if (m) modalOv = m.scrollWidth - m.clientWidth;
       }
       return { page: diff, modal: modalOv };
@@ -177,54 +177,137 @@ async function run() {
     checksPassed.push(label);
   }
 
+  const assertions = [];
+  function assert(cond, msg) {
+    if (!cond) throw new Error(`ASSERTION_FAILED: ${msg}`);
+    assertions.push(msg);
+  }
+
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url: targetUrl });
   await sleep(1100);
 
-  // 1. Get Started Onboarding Home (Light & Dark)
-  await evalJs(`document.getElementById('btnOpenOnboarding')?.click()`);
-  await sleep(300);
-  const onbOk = await evalJs(`Boolean(document.getElementById('obDraftInput'))`);
-  if (!onbOk) throw new Error('Onboarding home did not mount (#obDraftInput missing)');
-
-  // Test role selector pills if present (ONB-R07)
-  await evalJs(`(() => {
-    const roles = document.querySelectorAll('[data-ob-role]');
-    roles.forEach(b => b.click());
-    if (roles[0]) roles[0].click();
-    const ex = document.querySelectorAll('[data-ob-example]');
-    if (ex[0]) ex[0].click();
-    const ta = document.getElementById('obDraftInput');
-    if (ta && !ta.value) {
-      ta.value = 'API 보안 검토 후 PR 검증 파이프라인 실행';
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-    }
+  // 0. Baseline WAI-ARIA shell checks (ONB-R10)
+  const shellAria = await evalJs(`(() => {
+    const footer = document.querySelector('footer.bottom-bar');
+    const layoutBtns = Array.from(document.querySelectorAll('#layoutModeSwitch button'));
+    return {
+      footerRole: footer?.getAttribute('role') || '',
+      footerLabel: footer?.getAttribute('aria-label') || '',
+      layoutPressedCount: layoutBtns.filter(b => b.hasAttribute('aria-pressed')).length,
+      layoutBtnTotal: layoutBtns.length,
+      hasGuideBtn: Boolean(document.getElementById('btnOpenGuideModal')),
+      hasOnbFooterBtn: Boolean(document.getElementById('btnOpenOnboardingFooter')),
+    };
   })()`);
-  await sleep(220);
+  assert(shellAria.footerRole === 'contentinfo', 'footer.bottom-bar has role=contentinfo');
+  assert(shellAria.layoutPressedCount === shellAria.layoutBtnTotal && shellAria.layoutBtnTotal === 3, 'layoutModeSwitch buttons expose aria-pressed');
+  assert(shellAria.hasGuideBtn && shellAria.hasOnbFooterBtn, 'bottom bar has Onboarding & Guide/Doctor buttons');
+
+  // 1. Get Started Onboarding Home (ONB-R07: Roles, Readiness, Est Time, Inline Why-Guide, Examples, Template Copy, Keyboard)
+  await evalJs(`document.getElementById('btnOpenOnboarding')?.click()`);
+  await sleep(320);
+  const r07 = await evalJs(`(async () => {
+    const hasDraft = Boolean(document.getElementById('obDraftInput'));
+    const hasReady = Boolean(document.getElementById('obReadinessStrip'));
+    const roles = Array.from(document.querySelectorAll('[data-ob-role]'));
+    const roleKeys = roles.map(b => b.dataset.obRole);
+    for (const k of ['team', 'ops', 'solo']) {
+      document.querySelector('[data-ob-role="' + k + '"]')?.click();
+    }
+    const bannerTxt = document.getElementById('obRoleBanner')?.textContent || '';
+
+    // Inline 30s why-guide toggle
+    const whyBtn = document.querySelector('[data-ob-why="device"]');
+    whyBtn?.click();
+    const whyExpanded = whyBtn?.getAttribute('aria-expanded') === 'true';
+    const whyPanelVisible = !document.getElementById('obWhyPanel_device')?.hidden;
+    whyBtn?.click(); // close cleanly
+
+    // Quick example prompt pills
+    const exBtns = Array.from(document.querySelectorAll('[data-ob-example]'));
+    exBtns[2]?.click(); // 보안 검토
+    const draftAfterEx = document.getElementById('obDraftInput')?.value || '';
+    const chipsTxt = document.getElementById('obDraftChips')?.textContent || '';
+
+    // Blur textarea and test keyboard 1..5 step selection
+    document.getElementById('obDraftInput')?.blur();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
+    const step2Active = document.querySelector('[data-ob-step="device"]')?.classList.contains('is-active');
+
+    // Template secondary copy button present
+    const copyTplCount = document.querySelectorAll('[data-ob-copy-tpl]').length;
+    const estBadgeCount = document.querySelectorAll('.ob-est-badge').length;
+
+    return {
+      hasDraft, hasReady, roleCount: roles.length, roleKeys,
+      bannerLen: bannerTxt.trim().length,
+      whyExpanded, whyPanelVisible,
+      exCount: exBtns.length, draftLen: draftAfterEx.length,
+      chipsHasP0: chipsTxt.includes('P0'),
+      step2Active, copyTplCount, estBadgeCount,
+    };
+  })()`);
+  assert(r07.hasDraft && r07.hasReady, 'Get Started home mounted with readiness strip');
+  assert(r07.roleCount === 3 && r07.bannerLen > 10, 'Get Started role pills (solo/team/ops) update banner');
+  assert(r07.whyExpanded && r07.whyPanelVisible, 'Inline 30s why-guide toggles cleanly');
+  assert(r07.exCount === 4 && r07.draftLen > 10 && r07.chipsHasP0, 'Quick example pills fill draft and update live chips');
+  assert(r07.step2Active, 'Keyboard 1-5 navigation activates checklist step');
+  assert(r07.copyTplCount >= 4 && r07.estBadgeCount === 5, 'Template prompt copy buttons & 5 est-time badges present');
+  await sleep(200);
   await checkOverflow('1440-light-onboarding-home');
 
   await evalJs(`document.documentElement.setAttribute('data-theme', 'dark')`);
   await sleep(160);
   await checkOverflow('1440-dark-onboarding-home');
 
-  // 2. Connect / Add Device Modal (MCP Presets + Installer OS Tabs — read-only, no DB writes)
-  await evalJs(`(() => {
-    document.querySelector('[data-tab="devices"]')?.click();
-  })()`);
+  // 2. Connect / Add Device Modal 2.0 (ONB-R08: 5 MCP Presets, Live /health Check, 4-step Progress, 3 OS Tabs, E2EE Relay Toggle — strictly read-only!)
+  await evalJs(`document.querySelector('[data-tab="devices"]')?.click()`);
   await sleep(320);
   await evalJs(`document.getElementById('btnAddDevice')?.click()`);
   await sleep(280);
-  const modalOk = await evalJs(`Boolean(document.getElementById('tabOnbMcp') && document.getElementById('tabOnbInstaller'))`);
-  if (!modalOk) throw new Error('Connect modal missing MCP/Installer tabs');
+  const r08 = await evalJs(`(async () => {
+    const hasTabs = Boolean(document.getElementById('tabOnbMcp') && document.getElementById('tabOnbInstaller'));
+    const stepCount = document.querySelectorAll('#onbStepper [data-onb-st]').length;
+    const mcpBtns = Array.from(document.querySelectorAll('[data-mcp-client]'));
+    const paths = [];
+    for (const b of mcpBtns) {
+      b.click();
+      paths.push(document.getElementById('onbMcpConfigPathVal')?.textContent || '');
+    }
+    mcpBtns[0]?.click();
 
-  // Cycle MCP client presets & Installer tab (strictly read-only UI switching, zero POSTs)
-  await evalJs(`(() => {
-    document.querySelectorAll('[data-mcp-client]').forEach(b => b.click());
+    // Live read-only /health check
+    document.getElementById('btnOnbLiveCheck')?.click();
+    await new Promise(r => setTimeout(r, 260));
+    const liveTxt = document.getElementById('onbLiveCheckResult')?.textContent || '';
+
+    // Installer tab: 3 OS buttons + Blind E2EE Relay toggle
     document.getElementById('tabOnbInstaller')?.click();
-    document.querySelectorAll('[data-inst-os]').forEach(b => b.click());
+    const osBtns = Array.from(document.querySelectorAll('[data-inst-os]'));
+    osBtns.forEach(b => b.click());
+    const relayChk = document.getElementById('chkOnbRelayAutoFill');
+    if (relayChk && !relayChk.checked) relayChk.click();
+    await new Promise(r => setTimeout(r, 150));
+    const relayVisible = !document.getElementById('onbRelayFlagsWrap')?.hidden;
+    const relayCode = document.getElementById('onbRelayFlagsCode')?.textContent || '';
+
     document.getElementById('tabOnbMcp')?.click();
+    return {
+      hasTabs, stepCount,
+      mcpPresetCount: mcpBtns.length,
+      uniquePaths: new Set(paths.filter(Boolean)).size,
+      liveHasMs: liveTxt.includes('ms'),
+      osCount: osBtns.length,
+      relayVisible,
+      relayHasVar: relayCode.includes('PEERS_RELAY_URL'),
+    };
   })()`);
-  await sleep(220);
+  assert(r08.hasTabs && r08.stepCount === 4, 'Connect Modal 2.0 has MCP/Installer tabs & 4-step progress');
+  assert(r08.mcpPresetCount === 5 && r08.uniquePaths === 5, 'Connect Modal 2.0 has 5 MCP presets with distinct config paths');
+  assert(r08.liveHasMs, 'Live /health self-check reports latency in ms');
+  assert(r08.osCount === 3 && r08.relayVisible && r08.relayHasVar, 'Installer tab has 3 OS buttons & Blind E2EE Relay auto-fill');
+  await sleep(160);
   await checkOverflow('1440-dark-connect-modal');
   await evalJs(`document.documentElement.setAttribute('data-theme', 'light')`);
   await sleep(150);
@@ -232,25 +315,53 @@ async function run() {
   await evalJs(`document.getElementById('btnCloseModal')?.click()`);
   await sleep(180);
 
-  // 3. In-App Manual & Self-Diagnosis Modal if present (ONB-R09)
-  const hasGuideBtn = await evalJs(`Boolean(document.getElementById('btnOpenGuideModal'))`);
-  if (hasGuideBtn) {
-    await evalJs(`document.getElementById('btnOpenGuideModal').click()`);
-    await sleep(260);
-    await evalJs(`document.querySelectorAll('[data-guide-tab]').forEach(b => b.click())`);
-    await sleep(220);
-    await checkOverflow('1440-light-guide-modal');
-    await evalJs(`document.documentElement.setAttribute('data-theme', 'dark')`);
-    await sleep(150);
-    await checkOverflow('1440-dark-guide-modal');
-    await evalJs(`document.getElementById('btnCloseModal')?.click()`);
-    await sleep(180);
-  }
+  // 3. In-App Manual & Self-Diagnosis Doctor Modal (ONB-R09: 4 tabs, Doctor checks, 5 accordions, read-only recheck)
+  await evalJs(`document.getElementById('btnOpenGuideModal')?.click()`);
+  await sleep(260);
+  const r09Guide = await evalJs(`(async () => {
+    const tabs = Array.from(document.querySelectorAll('[data-guide-tab]'));
+    const tabKeys = tabs.map(t => t.dataset.guideTab);
+    for (const t of tabs) t.click();
+    await new Promise(r => setTimeout(r, 220));
+    document.getElementById('btnDoctorRecheck')?.click();
+    await new Promise(r => setTimeout(r, 220));
+    const checkRows = document.querySelectorAll('.doc-check-row').length;
+    const accList = Array.from(document.querySelectorAll('details.doc-acc'));
+    if (accList[0]) accList[0].open = true;
+    const hasCopyReport = Boolean(document.getElementById('btnDoctorCopyReport'));
+    return { tabCount: tabs.length, tabKeys, checkRows, accCount: accList.length, hasCopyReport };
+  })()`);
+  assert(r09Guide.tabCount === 4, 'Guide/Doctor modal has 4 accessible tabs');
+  assert(r09Guide.checkRows >= 7 && r09Guide.accCount === 5 && r09Guide.hasCopyReport, 'Doctor has 7 checks, 5 troubleshooting accordions, and redacted report copy');
+  await checkOverflow('1440-light-guide-modal');
+  await evalJs(`document.documentElement.setAttribute('data-theme', 'dark')`);
+  await sleep(150);
+  await checkOverflow('1440-dark-guide-modal');
+  await evalJs(`document.getElementById('btnCloseModal')?.click()`);
+  await sleep(180);
 
-  // 4. Laptop (1280x800) & Tablet (1024x768) Onboarding Check
+  // 4. + 프로젝트 Modal Quick Starter Presets (ONB-R09: open -> click preset -> verify filled -> close without submitting!)
+  await evalJs(`document.getElementById('btnNewProjectTop')?.click()`);
+  await sleep(220);
+  const r09Proj = await evalJs(`(() => {
+    const presets = Array.from(document.querySelectorAll('[data-proj-preset]'));
+    presets[1]?.click(); // 웹 + API 서비스
+    return {
+      presetCount: presets.length,
+      branch: document.getElementById('mpBranch')?.value || '',
+      env: document.getElementById('mpEnv')?.value || '',
+      descLen: (document.getElementById('mpDesc')?.value || '').trim().length,
+    };
+  })()`);
+  assert(r09Proj.presetCount === 3 && r09Proj.branch === 'main' && r09Proj.descLen > 10, 'Project modal 3 quick starter presets fill branch/env/description');
+  await checkOverflow('1440-dark-project-modal');
+  await evalJs(`document.getElementById('btnCloseModal')?.click()`);
+  await sleep(160);
+
+  // 5. Laptop (1280x800) & Tablet (1024x768) Onboarding, Connect & Guide Check
   for (const vp of [{ w: 1280, h: 800, tag: '1280' }, { w: 1024, h: 768, tag: '1024' }]) {
     await send('Emulation.setDeviceMetricsOverride', { width: vp.w, height: vp.h, deviceScaleFactor: 1, mobile: false });
-    await evalJs(`document.getElementById('btnOpenOnboarding')?.click()`);
+    await evalJs(`document.getElementById('btnOpenOnboardingFooter')?.click()`);
     await sleep(240);
     await checkOverflow(`${vp.tag}-dark-onboarding`);
     await evalJs(`document.querySelector('[data-tab="devices"]')?.click()`);
@@ -260,12 +371,17 @@ async function run() {
     await checkOverflow(`${vp.tag}-dark-connect-modal`);
     await evalJs(`document.getElementById('btnCloseModal')?.click()`);
     await sleep(140);
+    await evalJs(`document.getElementById('btnOpenGuideModal')?.click()`);
+    await sleep(200);
+    await checkOverflow(`${vp.tag}-dark-guide-modal`);
+    await evalJs(`document.getElementById('btnCloseModal')?.click()`);
+    await sleep(140);
   }
 
-  // 5. Mobile (390x844, focus layout) Onboarding & Connect Modal Check
+  // 6. Mobile (390x844, focus layout) Onboarding, Connect & Guide Modal Check
   await evalJs(`document.querySelector('[data-layout="focus"]')?.click()`);
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  await evalJs(`document.getElementById('btnOpenOnboarding')?.click()`);
+  await evalJs(`document.getElementById('btnOpenOnboardingFooter')?.click()`);
   await sleep(280);
   await checkOverflow('390-mobile-onboarding');
   await evalJs(`document.querySelector('[data-tab="devices"]')?.click()`);
@@ -274,6 +390,13 @@ async function run() {
   await sleep(240);
   await checkOverflow('390-mobile-connect-modal');
   await evalJs(`document.getElementById('btnCloseModal')?.click()`);
+  await sleep(160);
+  await evalJs(`document.getElementById('btnOpenGuideModal')?.click()`);
+  await sleep(240);
+  await evalJs(`document.querySelector('[data-guide-tab="doctor"]')?.click()`);
+  await sleep(200);
+  await checkOverflow('390-mobile-guide-modal');
+  await evalJs(`document.getElementById('btnCloseModal')?.click()`);
 
   const summary = {
     ok: consoleErrors.length === 0 && pageErrors.length === 0 && failedRequests.length === 0 && overflowIssues.length === 0,
@@ -281,6 +404,7 @@ async function run() {
     page_errors: pageErrors,
     failed_requests: failedRequests,
     overflow_issues: overflowIssues,
+    assertions_count: assertions.length,
     checks_count: checksPassed.length,
     checks: checksPassed,
   };
