@@ -360,8 +360,8 @@ python3 -m unittest discover -s tests
 
 ## License & Contributing
 
-`peers-team` is **dual-licensed**:
+`peers-team` is **dual-licensed** by **InsightFlo** (`Copyright 2026 InsightFlo`):
 
-- **Open Source**: Licensed under the **[GNU Affero General Public License v3.0](./LICENSE)** (`AGPL-3.0-only`, <https://www.gnu.org/licenses/agpl-3.0.html>).
-- **Commercial License**: A separate commercial license is available for closed-source, proprietary, SaaS, or OEM deployments without AGPL-3.0 source-disclosure obligations. See **[LICENSE-COMMERCIAL.md](./LICENSE-COMMERCIAL.md)** for details.
-- **Contributing & CLA**: External pull requests require signing our **[Contributor License Agreement (CLA.md)](./CLA.md)**. See **[CONTRIBUTING.md](./CONTRIBUTING.md)** for guidelines.
+- **Open Source**: Licensed under the **[GNU Affero General Public License v3.0](./LICENSE)** (`AGPL-3.0-only`, <https://www.gnu.org/licenses/agpl-3.0.html>) — free to use, modify, and self-host, including commercially, provided you comply with AGPL-3.0 (if you run a modified version as a network service, you must offer its complete corresponding source to users).
+- **Commercial License**: A separate commercial license is available for closed-source, proprietary, SaaS, or OEM deployments without AGPL-3.0 source-disclosure obligations. See **[LICENSE-COMMERCIAL.md](./LICENSE-COMMERCIAL.md)** or contact **[inflo@insightflo.si](mailto:inflo@insightflo.si)**.
+- **Contributing & CLA**: External pull requests require signing our **[Contributor License Agreement (`CLA.md`, v1.0)](./CLA.md)** via PR comment. See **[CONTRIBUTING.md](./CONTRIBUTING.md)** for guidelines and private security reporting (`inflo@insightflo.si`).

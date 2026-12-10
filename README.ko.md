@@ -360,8 +360,8 @@ python3 -m unittest discover -s tests
 
 ## 라이선스 및 기여 (CLA)
 
-`peers-team`은 **듀얼 라이선스(Dual Licensing)**로 배포됩니다.
+`peers-team`은 **InsightFlo**가 제공하는 **듀얼 라이선스(Dual Licensing)**를 따릅니다 (`Copyright 2026 InsightFlo`).
 
-- **오픈소스**: **[GNU Affero General Public License v3.0](./LICENSE)** (`AGPL-3.0-only`, <https://www.gnu.org/licenses/agpl-3.0.html>)
-- **상용 라이선스 (별도)**: AGPL-3.0 소스 공개 의무 없이 사내 비공개 통합·상용 SaaS·OEM 재배포가 필요한 경우 별도 상용 라이선스를 제공합니다. 자세한 내용은 **[LICENSE-COMMERCIAL.md](./LICENSE-COMMERCIAL.md)**를 참고하세요.
-- **기여 및 CLA**: 외부 Pull Request 기여 시 **[기여자 라이선스 동의서 (CLA.md)](./CLA.md)** 동의가 필요합니다. 기여 절차는 **[CONTRIBUTING.md](./CONTRIBUTING.md)**를 참고하세요.
+- **오픈소스**: **[GNU Affero General Public License v3.0](./LICENSE)** (`AGPL-3.0-only`, <https://www.gnu.org/licenses/agpl-3.0.html>) — AGPL-3.0 조건 준수 시 상업적 사용을 포함해 자유롭게 사용·수정·셀프 호스팅할 수 있습니다(수정본을 네트워크 서비스로 제공하는 경우 이용자에게 전체 대응 소스를 공개해야 합니다).
+- **상용 라이선스 (별도)**: AGPL-3.0 소스 공개 의무 없이 사내 비공개 통합·상용 SaaS·OEM 재배포가 필요한 경우 별도 상용 라이선스를 제공합니다. 자세한 내용은 **[LICENSE-COMMERCIAL.md](./LICENSE-COMMERCIAL.md)**를 참고하거나 **[inflo@insightflo.si](mailto:inflo@insightflo.si)**로 문의하세요.
+- **기여 및 CLA**: 외부 Pull Request 기여 시 **[기여자 라이선스 동의서 (`CLA.md`, v1.0)](./CLA.md)**에 PR 댓글로 직접 서명해야 합니다. 기여 절차 및 보안 비공개 제보(`inflo@insightflo.si`)는 **[CONTRIBUTING.md](./CONTRIBUTING.md)**를 참고하세요.

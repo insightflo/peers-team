@@ -1,20 +1,24 @@
 # Contributing to peers-team
 
-Thank you for contributing to `peers-team`!
+Thank you for contributing to `peers-team`! This project is dual-licensed by **InsightFlo** under the [GNU AGPL-3.0 (`AGPL-3.0-only`)](./LICENSE) and a separate [Commercial License](./LICENSE-COMMERCIAL.md).
 
-## 1. Contributor License Agreement (CLA)
+## 1. Contributor License Agreement (Required)
 
-Because `peers-team` is dual-licensed under [GNU AGPL-3.0](./LICENSE) and a separate [Commercial License](./LICENSE-COMMERCIAL.md), all external contributors must agree to our [Contributor License Agreement (`CLA.md`)](./CLA.md) before a pull request can be merged.
+Before any external pull request can be merged, you must agree to our **[Contributor License Agreement (`CLA.md`, v1.0)](./CLA.md)**.
 
-Add the following line to your first PR description or comment:
+After opening your first pull request, post a **PR comment** with the exact line below:
 
 ```text
-I have read the CLA Document (CLA.md) and I hereby sign the CLA.
+I have read the CLA Document and I hereby sign the CLA.
 ```
+
+- Do **not** rely on pre-filled template text — please explicitly post the sign-off line yourself in a PR comment.
+- Your signature covers that pull request and all subsequent pull requests to `insightflo/peers-team`.
+- For corporate contributions requiring a Corporate CLA (CCLA), contact **[inflo@insightflo.si](mailto:inflo@insightflo.si)** before merge.
 
 ## 2. Development & Verification Gates
 
-Before opening a PR, run the appropriate verification checks:
+Run the relevant checks locally before opening a pull request:
 
 - **Rust workspace changes (`crates/`)**:
   ```bash
@@ -30,8 +34,13 @@ Before opening a PR, run the appropriate verification checks:
   ./scripts/onboarding_gate.sh --baseline HEAD
   ```
 
-## 3. Area Boundaries & Pull Requests
+## 3. Area Boundaries, Licensing Hygiene & Pull Requests
 
 - Respect the area scope definitions in `.peers-team/areas.json` (`teamd-area-check` CI runs on every PR).
+- Third-party code or assets must be compatible with `AGPL-3.0-only` and include proper upstream license notices.
 - Never commit personal paths, private IPs, tokens, `.env` files, or SQLite `.db` files.
-- Keep commits concise and follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`).
+- Keep commits focused and follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`).
+
+## 4. Security Vulnerability Reporting
+
+Please **do not** open public GitHub issues for suspected security vulnerabilities. Report them privately to **[inflo@insightflo.si](mailto:inflo@insightflo.si)** with reproduction steps and affected components.
