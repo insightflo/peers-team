@@ -1,10 +1,23 @@
-# Automatic Let's Encrypt HTTPS/WSS reverse proxy for peers-relay.
+# =============================================================================
+# Caddy v2 Reverse Proxy for peers-team (Automatic Let's Encrypt HTTPS / WSS)
+# =============================================================================
+# Active site block below fronts `peers-relay` (`--profile relay-caddy`).
 # Set RELAY_DOMAIN in deploy/.env (defaults to relay.example.com).
 #
-# Optional: set an ACME contact email by uncommenting the global block below:
+# Optional: set an ACME contact email for certificate expiry notices:
 # {
 #     email ops@example.com
 # }
+#
+# Notes on streaming & real-time protocols in Caddy v2:
+#   - WebSockets (`/v1/host/*`, `/v1/client/*`, `/ws`): Caddy v2 upgrades HTTP/1.1
+#     `Upgrade` / `Connection` headers automatically. `flush_interval -1` disables
+#     response buffering so small frames are forwarded immediately.
+#   - Server-Sent Events (`/api/team/stream`): requires `flush_interval -1` and
+#     zero compression so live console updates stream without stalling.
+#   - Streamable HTTP MCP (`/mcp`): forward POST/DELETE/OPTIONS untouched with
+#     `Authorization: Bearer <token>` preserved (see optional `teamd` block below).
+# =============================================================================
 
 {$RELAY_DOMAIN:relay.example.com} {
     # Skip response compression: relay payloads are tiny JSON or E2EE ciphertext.
@@ -35,3 +48,73 @@
         }
     }
 }
+
+# =============================================================================
+# Optional: Front self-hosted `teamd` Console + SSE + MCP behind the same Caddy
+# =============================================================================
+# Uncomment when running `--profile relay-caddy --profile full` and set
+# TEAM_DOMAIN=team.example.com in deploy/.env (remember to enable TEAMD_AUTH_MODE=password).
+#
+# {$TEAM_DOMAIN:team.example.com} {
+#     header {
+#         X-Content-Type-Options "nosniff"
+#         Referrer-Policy "no-referrer"
+#         X-Frame-Options "SAMEORIGIN"
+#         Strict-Transport-Security "max-age=31536000; includeSubDomains"
+#         -Server
+#     }
+#
+#     # SSE live event stream & WebSocket upgrades: never buffer responses.
+#     @realtime {
+#         path /api/team/stream /ws /ws/*
+#     }
+#     handle @realtime {
+#         reverse_proxy teamd:{$TEAMD_PORT:8787} {
+#             flush_interval -1
+#             header_up Host {host}
+#             header_up X-Forwarded-Proto {scheme}
+#             header_up X-Forwarded-For {remote_host}
+#         }
+#     }
+#
+#     # Streamable HTTP MCP pass-through (Authorization: Bearer preserved intact).
+#     handle /mcp {
+#         reverse_proxy teamd:{$TEAMD_PORT:8787} {
+#             flush_interval -1
+#             header_up Host {host}
+#             header_up X-Forwarded-Proto {scheme}
+#             header_up X-Forwarded-For {remote_host}
+#         }
+#     }
+#
+#     # Console HTML & REST API
+#     handle {
+#         reverse_proxy teamd:{$TEAMD_PORT:8787} {
+#             header_up Host {host}
+#             header_up X-Forwarded-Proto {scheme}
+#             header_up X-Forwarded-For {remote_host}
+#         }
+#     }
+# }
+
+# =============================================================================
+# Optional: LAN / Localhost Testing Fallback (No Public Domain / No ACME TLS)
+# =============================================================================
+# For private LAN or localhost evaluation without Let's Encrypt, use an explicit
+# `http://` address (or `tls internal` for a local self-signed CA):
+#
+# http://localhost:8080 {
+#     handle /api/team/stream {
+#         reverse_proxy teamd:8787 {
+#             flush_interval -1
+#         }
+#     }
+#     handle /mcp {
+#         reverse_proxy teamd:8787 {
+#             flush_interval -1
+#         }
+#     }
+#     handle {
+#         reverse_proxy teamd:8787
+#     }
+# }

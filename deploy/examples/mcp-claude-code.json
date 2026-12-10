@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "peers-team": {
+      "type": "http",
+      "url": "<TEAM_URL>/mcp",
+      "headers": {
+        "Authorization": "Bearer <DEVICE_TOKEN>"
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "project": "my-project",
+  "areas": {
+    "backend": {
+      "branch": "area/backend",
+      "scope_globs": ["src/api/**", "src/server/**"]
+    },
+    "frontend": {
+      "branch": "area/frontend",
+      "scope_globs": ["web/**", "src/ui/**"]
+    },
+    "infra": {
+      "branch": "area/infra",
+      "scope_globs": ["deploy/**", "scripts/**", ".github/**"]
+    }
+  }
+}

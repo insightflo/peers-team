@@ -1,0 +1,7 @@
+# Codex CLI (~/.codex/config.toml) starter config for peers-team Streamable HTTP MCP.
+# Replace <TEAM_URL> (e.g. https://team.example.com or http://127.0.0.1:8787)
+# and <DEVICE_TOKEN> (issued from Console -> Connect -> MCP tab).
+
+[mcp_servers.peers-team]
+url = "<TEAM_URL>/mcp"
+http_headers = { Authorization = "Bearer <DEVICE_TOKEN>" }

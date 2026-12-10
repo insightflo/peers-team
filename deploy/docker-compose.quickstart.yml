@@ -1,0 +1,58 @@
+# =============================================================================
+# 30-Second Zero-Domain Local Evaluation Stack for peers-team
+# =============================================================================
+# Starts `teamd` + embedded web console on http://127.0.0.1:8787 with no domain,
+# no TLS certificates, and no external relay required.
+#
+# Usage:
+#   # Clean empty workspace:
+#   docker compose -f deploy/docker-compose.quickstart.yml up -d --build
+#
+#   # Pre-seeded interactive demo workspace:
+#   TEAMD_SEED=1 docker compose -f deploy/docker-compose.quickstart.yml up -d --build
+#
+#   # Verify health & endpoints:
+#   bash deploy/quickstart-check.sh --url http://127.0.0.1:8787
+#
+#   # Stop (preserves local data volume) or reset completely (`-v`):
+#   docker compose -f deploy/docker-compose.quickstart.yml down
+#   docker compose -f deploy/docker-compose.quickstart.yml down -v
+# =============================================================================
+
+services:
+  teamd:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.teamd
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Optional demo seeding via TEAMD_SEED=1 (defaults to clean empty DB).
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -- /usr/local/bin/teamd --host 0.0.0.0 --port "${TEAMD_PORT:-8787}" --db /data/teamd.db --evidence-dir /data/evidence
+        if [ "${TEAMD_SEED:-0}" = "1" ] || [ "${TEAMD_SEED:-0}" = "true" ]; then
+          set -- "$@" --seed
+        fi
+        exec "$@"
+    # Bound strictly to 127.0.0.1 so local evaluation stays off your LAN.
+    ports:
+      - "127.0.0.1:${TEAMD_PORT:-8787}:${TEAMD_PORT:-8787}"
+    environment:
+      TEAMD_PORT: "${TEAMD_PORT:-8787}"
+      TEAMD_SEED: "${TEAMD_SEED:-0}"
+      TEAMD_AUTH_MODE: "${TEAMD_AUTH_MODE:-none}"
+    volumes:
+      - teamd-quickstart-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:${TEAMD_PORT:-8787}/health | grep -q '\"ok\":true'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+volumes:
+  teamd-quickstart-data:

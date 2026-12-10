@@ -25,6 +25,8 @@ RELAY_PORT="7788"
 TRUST_PROXY_HEADERS="0"
 FORCE_ENV="0"
 KEEP_RELEASES="5"
+DRY_RUN="0"
+CHECK_ONLY="0"
 
 STAGE_DIR=""
 ENV_BACKUP=""
@@ -60,9 +62,11 @@ usage() {
   cat <<'EOF'
 Usage:
   sudo deploy/install-relay-linux.sh --binary <PATH> [OPTIONS]
+  deploy/install-relay-linux.sh --dry-run --binary <PATH> [OPTIONS]
+  deploy/install-relay-linux.sh --check-only [OPTIONS]
 
 Options:
-  --binary <PATH>          Path to compiled peers-relay Linux binary (required)
+  --binary <PATH>          Path to compiled peers-relay Linux binary (required for install)
   --version <TAG>          Release tag under /opt/peers-team/releases/<TAG>
                            (default: auto-detected from binary --version + UTC timestamp)
   --origin <WSS_URL>       Public relay origin for PEERS_RELAY_PUBLIC_ORIGIN
@@ -72,11 +76,14 @@ Options:
   --trust-proxy-headers    Set PEERS_RELAY_TRUST_PROXY_HEADERS=1 in relay.env
   --force-env              Overwrite existing /etc/peers-team/relay.env
   --keep <N>               Number of immutable releases to retain (default: 5)
+  --dry-run                Print the exact install plan; no root, network, or writes required
+  --check-only             Read-only inspection of current release, service, env, and health
   -h, --help               Show this help message
 
 Examples:
-  # Fresh install behind Caddy or a dedicated Cloudflare Tunnel:
-  sudo ./deploy/install-relay-linux.sh \
+  # Preview a fresh install behind Caddy or a dedicated Cloudflare Tunnel:
+  ./deploy/install-relay-linux.sh \
+    --dry-run \
     --binary ./peers-relay \
     --version v0.2.0 \
     --origin wss://relay.example.com \
@@ -84,10 +91,20 @@ Examples:
     --port 7788 \
     --trust-proxy-headers
 
+  # Fresh install:
+  sudo ./deploy/install-relay-linux.sh \
+    --binary ./peers-relay \
+    --version v0.2.0 \
+    --origin wss://relay.example.com \
+    --trust-proxy-headers
+
   # Zero-downtime upgrade (preserves existing /etc/peers-team/relay.env):
   sudo ./deploy/install-relay-linux.sh \
     --binary ./peers-relay \
     --version v0.2.1
+
+  # Read-only post-install inspection:
+  ./deploy/install-relay-linux.sh --check-only
 EOF
 }
 
@@ -104,6 +121,12 @@ parse_args() {
       -h|--help)
         usage
         exit 0
+        ;;
+      --dry-run)
+        DRY_RUN="1"
+        ;;
+      --check-only)
+        CHECK_ONLY="1"
         ;;
       --binary)
         if [[ -z "${val}" ]]; then
@@ -171,17 +194,7 @@ parse_args() {
   done
 }
 
-validate_inputs() {
-  [[ "$(id -u)" -eq 0 ]] || die "This script must be run as root (use sudo)."
-
-  local cmd
-  for cmd in systemctl curl install ln mv readlink groupadd useradd; do
-    command -v "${cmd}" >/dev/null 2>&1 || die "Required command not found: ${cmd}"
-  done
-
-  [[ -n "${BINARY_PATH}" ]] || die "Missing required --binary <PATH> (run with --help)."
-  [[ -f "${BINARY_PATH}" ]] || die "Binary not found or not a regular file: ${BINARY_PATH}"
-
+validate_common_inputs() {
   if ! [[ "${RELAY_PORT}" =~ ^[0-9]+$ ]] || (( RELAY_PORT < 1 || RELAY_PORT > 65535 )); then
     die "Invalid --port: ${RELAY_PORT} (expected 1..65535)"
   fi
@@ -196,11 +209,160 @@ validate_inputs() {
     fi
   fi
 
+  if [[ "${CHECK_ONLY}" != "1" ]]; then
+    [[ -n "${BINARY_PATH}" ]] || die "Missing required --binary <PATH> (run with --help)."
+    if [[ ! -f "${BINARY_PATH}" ]]; then
+      if [[ "${DRY_RUN}" == "1" ]]; then
+        warn "Binary path is not present on this host (${BINARY_PATH}); accepted as a dry-run placeholder only."
+      else
+        die "Binary not found or not a regular file: ${BINARY_PATH}"
+      fi
+    fi
+  elif [[ -n "${BINARY_PATH}" && ! -f "${BINARY_PATH}" ]]; then
+    die "Binary not found or not a regular file: ${BINARY_PATH}"
+  fi
+
   if [[ "${RELAY_HOST}" != "127.0.0.1" && "${RELAY_HOST}" != "::1" && "${RELAY_HOST}" != "localhost" ]]; then
     if [[ -z "${PUBLIC_ORIGIN}" && "${TRUST_PROXY_HEADERS}" != "1" ]]; then
       warn "Non-loopback --host (${RELAY_HOST}) without --origin or --trust-proxy-headers will be rejected by peers-relay."
     fi
   fi
+}
+
+print_dry_run_plan() {
+  local shown_version="${VERSION:-<auto-detected during install>}"
+  local release_dir="${RELEASES_DIR}/${shown_version}"
+  printf '\n[install-relay] DRY-RUN — zero writes, zero service changes, zero network calls.\n'
+  printf '  Binary:             %s\n' "${BINARY_PATH}"
+  printf '  Version:            %s\n' "${shown_version}"
+  printf '  Release dir:        %s\n' "${release_dir}"
+  printf '  Current symlink:    %s -> %s\n' "${CURRENT_LINK}" "${release_dir}"
+  printf '  Env file:           %s (mode 0640, root:%s)\n' "${ENV_FILE}" "${SERVICE_GROUP}"
+  printf '  systemd unit:       %s\n' "${UNIT_FILE}"
+  printf '  Listen:             %s:%s\n' "${RELAY_HOST}" "${RELAY_PORT}"
+  printf '  Public origin:      %s\n' "${PUBLIC_ORIGIN:-<unset>}"
+  printf '  Proxy headers:      %s\n' "${TRUST_PROXY_HEADERS}"
+  printf '  Retain releases:    %s\n' "${KEEP_RELEASES}"
+  printf '\nPlanned commands (not executed):\n'
+  printf '  groupadd --system %s (if missing)\n' "${SERVICE_GROUP}"
+  printf '  useradd --system --gid %s %s (if missing)\n' "${SERVICE_GROUP}" "${SERVICE_USER}"
+  printf '  install -d %s %s %s\n' "${BASE_DIR}" "${RELEASES_DIR}" "${CONFIG_DIR}"
+  printf '  install -m 0755 %s %s/peers-relay\n' "${BINARY_PATH}" "${release_dir}"
+  printf '  systemctl daemon-reload && systemctl enable %s && systemctl restart %s\n' "${SERVICE_NAME}" "${SERVICE_NAME}"
+  printf '  curl -fsS http://127.0.0.1:%s/healthz\n' "${RELAY_PORT}"
+  printf '\nNo root privileges are required for --dry-run.\n'
+}
+
+read_env_value() {
+  local file="$1"
+  local key="$2"
+  local val=""
+  val="$(awk -F= -v k="${key}" '
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    $1 == k {
+      sub(/^[^=]*=/, "", $0)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", $0)
+      gsub(/^["'\'']|["'\'']$/, "", $0)
+      val = $0
+    }
+    END { print val }
+  ' "${file}" 2>/dev/null || true)"
+  printf '%s' "${val}"
+}
+
+resolve_health_url() {
+  local env_path="$1"
+  local active_host active_port health_host
+  if [[ -f "${env_path}" ]]; then
+    active_host="$(read_env_value "${env_path}" "PEERS_RELAY_HOST")"
+    active_port="$(read_env_value "${env_path}" "PEERS_RELAY_PORT")"
+  else
+    active_host="${RELAY_HOST}"
+    active_port="${RELAY_PORT}"
+  fi
+  active_host="${active_host:-127.0.0.1}"
+  active_port="${active_port:-7788}"
+  case "${active_host}" in
+    0.0.0.0|"::"|"[::]"|"")
+      health_host="127.0.0.1"
+      ;;
+    *)
+      health_host="${active_host}"
+      ;;
+  esac
+  printf 'http://%s:%s/healthz' "${health_host}" "${active_port}"
+}
+
+run_check_only() {
+  local issues=0
+  printf '[install-relay] CHECK-ONLY — read-only inspection; no writes.\n'
+
+  if [[ -L "${CURRENT_LINK}" ]]; then
+    printf '  PASS current symlink: %s -> %s\n' "${CURRENT_LINK}" "$(readlink -f "${CURRENT_LINK}" 2>/dev/null || echo '<unresolved>')"
+  else
+    printf '  WARN current symlink missing: %s\n' "${CURRENT_LINK}"
+    issues=$((issues + 1))
+  fi
+
+  if [[ -f "${ENV_FILE}" ]]; then
+    local mode
+    mode="$(stat -c '%a' "${ENV_FILE}" 2>/dev/null || stat -f '%Lp' "${ENV_FILE}" 2>/dev/null || echo unknown)"
+    if [[ "${mode}" == "640" || "${mode}" == "600" ]]; then
+      printf '  PASS env file: %s (mode %s)\n' "${ENV_FILE}" "${mode}"
+    else
+      printf '  WARN env file: %s has mode %s (expected 0640 or 0600)\n' "${ENV_FILE}" "${mode}"
+      issues=$((issues + 1))
+    fi
+  else
+    printf '  WARN env file missing: %s\n' "${ENV_FILE}"
+    issues=$((issues + 1))
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet "${SERVICE_NAME}"; then
+      printf '  PASS systemd service active: %s\n' "${SERVICE_NAME}"
+    else
+      printf '  WARN systemd service not active: %s\n' "${SERVICE_NAME}"
+      printf '       restart hint: sudo systemctl restart %s\n' "${SERVICE_NAME}"
+      issues=$((issues + 1))
+    fi
+  else
+    printf '  WARN systemctl not found; cannot inspect %s\n' "${SERVICE_NAME}"
+    issues=$((issues + 1))
+  fi
+
+  local health_url
+  health_url="$(resolve_health_url "${ENV_FILE}")"
+  if command -v curl >/dev/null 2>&1; then
+    local body
+    body="$(curl -fsS --max-time 3 "${health_url}" 2>/dev/null || true)"
+    if [[ "${body}" == *'"peers-relay"'* ]]; then
+      printf '  PASS health: %s\n' "${health_url}"
+    else
+      printf '  WARN health check failed: %s\n' "${health_url}"
+      printf '       restart hint: sudo systemctl restart %s\n' "${SERVICE_NAME}"
+      issues=$((issues + 1))
+    fi
+  else
+    printf '  WARN curl not found; cannot probe %s\n' "${health_url}"
+    issues=$((issues + 1))
+  fi
+
+  if (( issues > 0 )); then
+    printf '[install-relay] CHECK-ONLY result: %d warning(s).\n' "${issues}"
+    return 1
+  fi
+  printf '[install-relay] CHECK-ONLY result: healthy.\n'
+  return 0
+}
+
+validate_runtime_inputs() {
+  [[ "$(id -u)" -eq 0 ]] || die "This script must be run as root (use sudo). --help, --dry-run, and --check-only do not require root."
+
+  local cmd
+  for cmd in systemctl curl install ln mv readlink groupadd useradd; do
+    command -v "${cmd}" >/dev/null 2>&1 || die "Required command not found: ${cmd}"
+  done
 }
 
 ensure_system_user() {
@@ -228,23 +390,6 @@ ensure_system_user() {
       --shell "${nologin_shell}" \
       "${SERVICE_USER}"
   fi
-}
-
-read_env_value() {
-  local file="$1"
-  local key="$2"
-  local val=""
-  val="$(awk -F= -v k="${key}" '
-    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-    $1 == k {
-      sub(/^[^=]*=/, "", $0)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", $0)
-      gsub(/^["'\'']|["'\'']$/, "", $0)
-      val = $0
-    }
-    END { print val }
-  ' "${file}")"
-  printf '%s' "${val}"
 }
 
 write_env_file() {
@@ -320,24 +465,6 @@ EOF
   mv -f "${tmp_unit}" "${UNIT_FILE}"
 }
 
-resolve_health_url() {
-  local env_path="$1"
-  local active_host active_port health_host
-  active_host="$(read_env_value "${env_path}" "PEERS_RELAY_HOST")"
-  active_port="$(read_env_value "${env_path}" "PEERS_RELAY_PORT")"
-  active_host="${active_host:-127.0.0.1}"
-  active_port="${active_port:-7788}"
-  case "${active_host}" in
-    0.0.0.0|"::"|"[::]"|"")
-      health_host="127.0.0.1"
-      ;;
-    *)
-      health_host="${active_host}"
-      ;;
-  esac
-  printf 'http://%s:%s/healthz' "${health_host}" "${active_port}"
-}
-
 atomic_switch_current() {
   local target_dir="$1"
   local tmp_link="${BASE_DIR}/.current.next.$$"
@@ -378,7 +505,6 @@ prune_old_releases() {
     if [[ -n "${active_target}" && "${resolved}" == "${active_target}" ]]; then
       continue
     fi
-    # Safety guard: only prune direct children of RELEASES_DIR.
     if [[ "${entry}" == "${RELEASES_DIR}/"* ]]; then
       log "Pruning old release: ${entry}"
       rm -rf "${entry}"
@@ -386,15 +512,49 @@ prune_old_releases() {
   done < <(ls -1dt "${RELEASES_DIR}"/*/ 2>/dev/null | sed 's:/$::' || true)
 }
 
+rollback_command() {
+  local previous="$1"
+  if [[ -n "${previous}" && -d "${previous}" ]]; then
+    printf "sudo sh -c 'ln -sfn %s /opt/peers-team/.current.next && mv -Tf /opt/peers-team/.current.next /opt/peers-team/current' && sudo systemctl restart %s" "${previous}" "${SERVICE_NAME}"
+  else
+    printf '# no previous release recorded; reinstall a known-good release tag with this script'
+  fi
+}
+
+print_success_summary() {
+  local active_now="$1"
+  local health_url="$2"
+  local previous="$3"
+  printf '\n============================================================\n'
+  printf ' peers-relay deployment complete\n'
+  printf ' Active release:  %s\n' "${active_now}"
+  printf ' Health URL:      %s\n' "${health_url}"
+  printf ' Service status:  sudo systemctl status %s\n' "${SERVICE_NAME}"
+  printf ' Logs:            sudo journalctl -u %s -f\n' "${SERVICE_NAME}"
+  printf ' Rollback:        %s\n' "$(rollback_command "${previous}")"
+  printf '============================================================\n'
+}
+
 main() {
   parse_args "$@"
-  validate_inputs
+  validate_common_inputs
+
+  if [[ "${DRY_RUN}" == "1" ]]; then
+    print_dry_run_plan
+    exit 0
+  fi
+
+  if [[ "${CHECK_ONLY}" == "1" ]]; then
+    run_check_only
+    exit $?
+  fi
+
+  validate_runtime_inputs
   ensure_system_user
 
   install -d -o root -g root -m 0755 "${BASE_DIR}" "${RELEASES_DIR}"
   install -d -o root -g "${SERVICE_GROUP}" -m 0750 "${CONFIG_DIR}"
 
-  # Stage and smoke-test binary before modifying any live state.
   STAGE_DIR="$(mktemp -d "${RELEASES_DIR}/.staging.XXXXXX")"
   install -o root -g root -m 0755 "${BINARY_PATH}" "${STAGE_DIR}/peers-relay"
 
@@ -444,7 +604,6 @@ main() {
   chown -R root:root "${release_dir}"
   chmod 0755 "${release_dir}" "${release_dir}/peers-relay"
 
-  # Write /etc/peers-team/relay.env only if missing or --force-env was requested.
   if [[ ! -f "${ENV_FILE}" || "${FORCE_ENV}" == "1" ]]; then
     if [[ -f "${ENV_FILE}" ]]; then
       ENV_BACKUP="$(mktemp "${CONFIG_DIR}/.relay.env.bak.XXXXXX")"
@@ -458,11 +617,9 @@ main() {
     log "Preserving existing ${ENV_FILE} (pass --force-env to overwrite)"
   fi
 
-  # Determine effective healthcheck endpoint from the live env file.
   local health_url
   health_url="$(resolve_health_url "${ENV_FILE}")"
 
-  # Install hardened systemd unit (back up previous unit for rollback if present).
   if [[ -f "${UNIT_FILE}" ]]; then
     UNIT_BACKUP="$(mktemp "/tmp/.peers-relay.service.bak.XXXXXX")"
     cp -p "${UNIT_FILE}" "${UNIT_BACKUP}"
@@ -470,7 +627,6 @@ main() {
   write_systemd_unit
   log "Installed hardened unit ${UNIT_FILE}"
 
-  # Atomically switch /opt/peers-team/current -> release_dir and restart.
   atomic_switch_current "${release_dir}"
   log "Switched ${CURRENT_LINK} -> ${release_dir}"
 
@@ -482,7 +638,7 @@ main() {
     local active_now
     active_now="$(readlink -f "${CURRENT_LINK}")"
     prune_old_releases "${active_now}"
-    log "Deployment complete: ${SERVICE_NAME} active on ${health_url} (release: $(basename "${active_now}"))"
+    print_success_summary "${active_now}" "${health_url}" "${prev_target}"
     exit 0
   fi
 
