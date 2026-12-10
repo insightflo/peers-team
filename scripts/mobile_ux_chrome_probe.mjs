@@ -329,6 +329,24 @@ async function run() {
     screenshotsSaved.push(filename);
   }
 
+  async function assertClosedModals(label) {
+    const st = await evalJs(`(() => {
+      const mb = document.getElementById('modalBackdrop');
+      const cb = document.getElementById('cmdBackdrop');
+      return {
+        modalHidden: Boolean(mb && mb.hidden),
+        modalDisplay: mb ? getComputedStyle(mb).display : 'missing',
+        cmdHidden: Boolean(cb && cb.hidden),
+        cmdDisplay: cb ? getComputedStyle(cb).display : 'missing',
+      };
+    })()`);
+    assert(
+      st.modalHidden && st.modalDisplay === 'none' && st.cmdHidden && st.cmdDisplay === 'none',
+      `${label}: closed #modalBackdrop/#cmdBackdrop have display:none (modal=${st.modalDisplay}, cmd=${st.cmdDisplay})`
+    );
+    return st;
+  }
+
   async function sampleContrast(themeLabel) {
     const samples = await evalJs(`(() => {
       const fallbackBg = ${JSON.stringify(themeLabel)} === 'dark' ? [11, 17, 32] : [255, 255, 255];
@@ -504,6 +522,9 @@ async function run() {
       await switchTab(t);
       await checkOverflow(`768-light-${t}`, strictMobile);
       if (t === 'portfolio') {
+        if (strictMobile) {
+          await assertClosedModals('Tablet 768x1024');
+        }
         await saveScreenshot('mob-768-tablet.png');
       }
     }
@@ -517,6 +538,9 @@ async function run() {
     // 3a. All 7 tabs + sub-modes in Light mode
     await switchTab('portfolio');
     await checkOverflow('390-light-portfolio', strictMobile);
+    if (strictMobile) {
+      await assertClosedModals('Mobile 390x844');
+    }
     await saveScreenshot('mob-390-light-portfolio.png');
 
     // WBS: tree / timeline / calendar
@@ -687,6 +711,7 @@ async function run() {
         assert(openedInsp.closeBtnMin >= 44, `Inspector close button >=44px (got ${openedInsp.closeBtnMin}px)`);
       }
       await checkOverflow('390-dark-inspector-open', true);
+      await assertClosedModals('Mobile 390x844 inspector-open');
       await saveScreenshot('mob-390-dark-inspector.png');
 
       // Close inspector via #btnMobCloseInsp or Escape
@@ -951,8 +976,28 @@ async function run() {
     await switchTab('tasks');
     await checkOverflow('844x390-light-tasks', strictMobile);
     if (strictMobile) {
-      const mainH = await evalJs(`Math.round(document.getElementById('mainView')?.getBoundingClientRect().height || 0)`);
-      assert(mainH >= 220, `Landscape 844x390 #mainView visible height >=220px (got ${mainH}px)`);
+      await assertClosedModals('Landscape 844x390');
+      const landShell = await evalJs(`(() => {
+        const nav = document.getElementById('mobBottomNav');
+        const navCs = nav ? getComputedStyle(nav) : null;
+        const navRect = nav ? nav.getBoundingClientRect() : null;
+        const insp = document.getElementById('rightInspector');
+        const inspCs = insp ? getComputedStyle(insp) : null;
+        const inspClosed = !insp || (!insp.classList.contains('mob-open') && (inspCs.visibility === 'hidden' || parseFloat(inspCs.opacity) <= 0.05 || inspCs.pointerEvents === 'none'));
+        const main = document.getElementById('mainView');
+        const mainRect = main ? main.getBoundingClientRect() : null;
+        return {
+          navVisible: Boolean(nav && navCs && navCs.display !== 'none' && navRect && navRect.height >= 44),
+          navHeight: navRect ? Math.round(navRect.height) : 0,
+          inspClosed,
+          mainWidth: mainRect ? Math.round(mainRect.width) : 0,
+          mainHeight: mainRect ? Math.round(mainRect.height) : 0,
+        };
+      })()`);
+      assert(landShell.navVisible, `Landscape 844x390 #mobBottomNav visible >=44px (got ${landShell.navHeight}px)`);
+      assert(landShell.inspClosed, 'Landscape 844x390 #rightInspector closed by default');
+      assert(landShell.mainWidth >= 780, `Landscape 844x390 #mainView width >=780px (got ${landShell.mainWidth}px)`);
+      assert(landShell.mainHeight >= 220, `Landscape 844x390 #mainView visible height >=220px (got ${landShell.mainHeight}px)`);
     }
 
     const ok =
