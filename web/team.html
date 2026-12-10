@@ -1992,7 +1992,287 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   margin-top:auto;padding-top:6px;border-top:1px solid var(--border);
 }
 .ob-tpl-meta{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
-@media(prefers-reduced-motion:reduce){.ob-step,.ob-tpl-card,.ob-textarea-box{transition:none}}
+
+/* =========================================================
+   ONB-R07~R10: Get Started Role Wizard · Connect Modal 2.0 · Guide/Doctor · A11y
+   ========================================================= */
+.ob-role-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding:10px 12px;border-radius:var(--r-card);background:var(--card-bg);border:1px solid var(--border);
+  box-shadow:var(--shadow-sm);
+}
+.ob-role-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ob-role-pill{
+  display:inline-flex;align-items:center;gap:5px;min-height:30px;padding:0 11px;
+  border-radius:999px;border:1px solid var(--border-2);background:var(--card-inner);
+  color:var(--soft);font-size:11.5px;font-weight:700;
+  transition:transform .14s ease-out,opacity .14s ease-out;
+}
+.ob-role-pill:hover{border-color:var(--cyan);color:var(--text)}
+.ob-role-pill[aria-pressed="true"]{
+  background:var(--charcoal);border-color:var(--charcoal);color:var(--charcoal-text);
+}
+.ob-role-banner{
+  font-size:12px;color:var(--soft);display:flex;align-items:center;gap:6px;flex:1;min-width:220px;
+  text-wrap:pretty;
+}
+.ob-role-banner b{color:var(--text)}
+
+.ob-readiness-strip{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  padding:8px 12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border);
+}
+.ob-ready-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.ob-ready-pill{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;
+  border:1px solid var(--border);background:var(--card-inner);color:var(--soft);
+  font:600 10.5px var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap;
+}
+.ob-ready-pill.ok{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
+.ob-ready-pill.warn{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber)}
+.ob-ready-pill.danger{background:var(--red-bg);border-color:var(--red-bd);color:var(--red)}
+.ob-ready-pill.info{background:var(--cyan-bg);border-color:var(--cyan-bd);color:var(--cyan)}
+
+.ob-card-meta-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ob-est-total{font:600 10.5px var(--mono);color:var(--soft);font-variant-numeric:tabular-nums}
+.ob-celebrate{
+  margin:0 16px 12px;padding:12px 14px;border-radius:10px;
+  background:var(--emerald-bg);border:1px solid var(--emerald-bd);color:var(--text);
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+}
+.ob-celebrate-txt{display:flex;flex-direction:column;gap:2px;font-size:12px}
+.ob-celebrate-txt b{color:var(--emerald-dark);font-size:13px}
+
+.ob-step-title-row{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.ob-step-badges{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.ob-est-badge{
+  font:600 10px var(--mono);font-variant-numeric:tabular-nums;padding:1px 6px;border-radius:999px;
+  background:var(--surface-3);color:var(--soft);border:1px solid var(--border);
+}
+.ob-rec-badge{
+  font:700 9.5px var(--mono);padding:1px 6px;border-radius:999px;
+  background:var(--cyan-bg);color:var(--cyan);border:1px solid var(--cyan-bd);
+}
+.ob-step.is-rec:not(.is-done){box-shadow:inset 3px 0 0 var(--cyan)}
+.ob-step-num{font:700 10px var(--mono);color:var(--muted);margin-right:4px}
+.ob-why-row{margin-top:4px;display:flex;flex-direction:column;gap:5px}
+.ob-why-btn{
+  align-self:flex-start;border:0;background:transparent;padding:2px 4px;border-radius:5px;
+  font-size:11px;font-weight:600;color:var(--cyan);display:inline-flex;align-items:center;gap:4px;
+}
+.ob-why-btn:hover{background:var(--cyan-bg)}
+.ob-why-panel{
+  padding:8px 10px;border-radius:8px;background:var(--card-inner);border:1px solid var(--border);
+  font-size:11.5px;line-height:1.48;color:var(--soft);text-wrap:pretty;
+}
+.ob-why-panel b{color:var(--text)}
+
+.ob-ex-bar{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:6px}
+.ob-ex-pill{
+  display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 9px;border-radius:999px;
+  border:1px solid var(--border-2);background:var(--card-inner);color:var(--soft);
+  font-size:11px;font-weight:600;
+  transition:transform .14s ease-out,opacity .14s ease-out;
+}
+.ob-ex-pill:hover{border-color:var(--cyan);color:var(--text)}
+.ob-ex-pill[aria-pressed="true"]{background:var(--cyan-bg);border-color:var(--cyan-bd);color:var(--cyan);font-weight:700}
+
+.ob-tpl-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ob-kbd-hint{font:600 10.5px var(--mono);color:var(--muted);display:inline-flex;align-items:center;gap:5px}
+
+/* Connect Modal 2.0 (ONB-R08) */
+.modal-card.modal-wide{width:min(680px,calc(100vw - 24px))}
+.onb-stepper{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;
+}
+.onb-step-pill{
+  display:flex;align-items:center;gap:5px;padding:6px 8px;border-radius:8px;
+  border:1px solid var(--border);background:var(--surface-2);color:var(--muted);
+  font-size:10.5px;font-weight:700;min-width:0;
+}
+.onb-step-pill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.onb-step-pill.is-active{border-color:var(--cyan-bd);background:var(--cyan-bg);color:var(--cyan)}
+.onb-step-pill.is-done{border-color:var(--emerald-bd);background:var(--emerald-bg);color:var(--emerald-dark)}
+
+.onb-mcp-presets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+.onb-mcp-presets .os-seg-btn{padding:6px 5px;font-size:11px;min-height:34px}
+.onb-config-hint{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  font:600 10.5px var(--mono);color:var(--soft);background:var(--surface-2);
+  border:1px solid var(--border);border-radius:7px;padding:5px 8px;word-break:break-all;
+}
+.onb-live-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  padding:7px 9px;border-radius:8px;border:1px solid var(--border);background:var(--surface-2);
+  font-size:11px;
+}
+.onb-live-result{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1;font-size:11px;color:var(--soft)}
+.onb-hb-banner{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  padding:8px 10px;border-radius:9px;border:1px solid var(--cyan-bd);background:var(--cyan-bg);
+  color:var(--cyan);font-size:11.5px;font-weight:700;
+}
+.onb-hb-banner.connected{border-color:var(--emerald-bd);background:var(--emerald-bg);color:var(--emerald-dark)}
+.onb-prompt-card{
+  border:1px solid var(--border);background:var(--card-inner);border-radius:9px;padding:8px 10px;
+  display:flex;flex-direction:column;gap:6px;
+}
+.onb-prompt-card pre{
+  margin:0;white-space:pre-wrap;word-break:break-word;font:11px/1.45 var(--mono);
+  color:var(--text);background:var(--surface-2);padding:7px 9px;border-radius:7px;border:1px solid var(--border);
+  max-width:100%;overflow-x:auto;
+}
+.onb-relay-box{
+  border:1px solid var(--border);background:var(--surface-2);border-radius:9px;padding:8px 10px;
+  display:flex;flex-direction:column;gap:6px;
+}
+.onb-relay-toggle{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;font-weight:600;color:var(--text)}
+.onb-relay-toggle label{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.onb-sec-note{
+  font-size:11px;line-height:1.45;color:var(--soft);padding:7px 9px;border-radius:8px;
+  border:1px dashed var(--border-2);background:var(--surface-2);text-wrap:pretty;
+}
+.onb-guard-bar{
+  padding:9px 11px;border-radius:9px;border:1px solid var(--amber-bd);background:var(--amber-bg);
+  color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  font-size:11.5px;
+}
+.onb-guard-bar b{color:var(--amber)}
+
+/* In-App Manual & Self-Diagnosis Doctor Modal (ONB-R09) */
+.guide-tablist{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;
+  padding:4px;border-radius:10px;background:var(--surface-3);border:1px solid var(--border);
+}
+.guide-tab{
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:32px;
+  padding:6px 8px;border-radius:7px;border:1px solid transparent;
+  background:transparent;color:var(--soft);font-size:11px;font-weight:700;text-align:center;
+}
+.guide-tab:hover{color:var(--text);background:var(--surface-2)}
+.guide-tab[aria-selected="true"]{
+  background:var(--charcoal);border-color:var(--charcoal);color:var(--charcoal-text);box-shadow:var(--shadow-sm);
+}
+.guide-panel{display:flex;flex-direction:column;gap:10px;min-width:0}
+.guide-grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.guide-card{
+  background:var(--card-bg);border:1px solid var(--border);border-radius:10px;
+  padding:10px 12px;display:flex;flex-direction:column;gap:6px;min-width:0;
+}
+.guide-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.guide-card-head b{font-size:12.5px;color:var(--text)}
+.guide-card p{margin:0;font-size:11.5px;color:var(--soft);line-height:1.45;text-wrap:pretty}
+.guide-tbl-wrap{max-width:100%;overflow-x:auto;border:1px solid var(--border);border-radius:9px;background:var(--card-inner)}
+.guide-tbl-wrap table{width:100%;border-collapse:collapse;font-size:11px;min-width:440px}
+.guide-tbl-wrap th,.guide-tbl-wrap td{padding:7px 9px;border-bottom:1px solid var(--border);text-align:left}
+.guide-tbl-wrap th{background:var(--surface-2);font:700 10px var(--mono);color:var(--soft)}
+.guide-tools-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.guide-tool-item{
+  padding:6px 8px;border-radius:8px;border:1px solid var(--border);background:var(--card-inner);
+  display:flex;flex-direction:column;gap:2px;min-width:0;
+}
+.guide-tool-item code{font-weight:700;color:var(--cyan);font-size:11px}
+.guide-tool-item span{font-size:11px;color:var(--soft);line-height:1.35}
+
+.doc-head-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.doc-checks{display:flex;flex-direction:column;gap:6px}
+.doc-check-row{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  padding:8px 10px;border-radius:9px;border:1px solid var(--border);background:var(--card-bg);
+  font-size:11.5px;
+}
+.doc-check-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.doc-check-main b{color:var(--text);font-size:12px}
+.doc-check-main span{color:var(--soft);font-size:11px;word-break:break-word}
+.doc-acc-list{display:flex;flex-direction:column;gap:6px}
+details.doc-acc{
+  border:1px solid var(--border);border-radius:9px;background:var(--card-bg);padding:8px 10px;
+}
+details.doc-acc summary{
+  cursor:pointer;font-size:12px;font-weight:700;color:var(--text);list-style:none;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+}
+details.doc-acc summary::-webkit-details-marker{display:none}
+details.doc-acc summary::after{content:"▸";font-size:11px;color:var(--muted)}
+details.doc-acc[open] summary::after{content:"▾"}
+.doc-acc-body{margin-top:8px;padding-top:8px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:6px;font-size:11.5px;color:var(--soft);line-height:1.48}
+.doc-code-row{
+  display:flex;align-items:center;gap:6px;background:var(--terminal-bg);color:var(--terminal-fg);
+  border-radius:7px;padding:7px 9px;font:10.5px/1.4 var(--mono);max-width:100%;min-width:0;
+}
+.doc-code-row code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;user-select:all}
+
+/* Project Modal Quick Presets (ONB-R09) */
+.proj-presets{
+  display:flex;flex-direction:column;gap:6px;margin-bottom:10px;padding:9px 10px;
+  border-radius:10px;background:var(--surface-2);border:1px solid var(--border);
+}
+.proj-presets-lbl{font:700 10.5px var(--mono);color:var(--soft)}
+.proj-presets-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.proj-preset-btn{
+  display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:7px 9px;
+  border-radius:8px;border:1px solid var(--border-2);background:var(--card-inner);
+  text-align:left;color:var(--text);font-size:11.5px;font-weight:700;
+}
+.proj-preset-btn small{font-size:10px;font-weight:500;color:var(--soft);line-height:1.3}
+.proj-preset-btn:hover{border-color:var(--cyan)}
+.proj-preset-btn[aria-pressed="true"]{border-color:var(--cyan);background:var(--cyan-bg)}
+
+/* Auth help collapsible & Toast Undo action */
+details.auth-help-details{
+  margin-top:10px;padding:8px 10px;border-radius:9px;border:1px solid var(--border);
+  background:var(--surface-2);font-size:11px;color:var(--soft);
+}
+details.auth-help-details summary{cursor:pointer;font-weight:600;color:var(--soft)}
+details.auth-help-details p{margin:6px 0 0;line-height:1.45}
+.toast-act{
+  border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.16);color:inherit;
+  border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700;white-space:nowrap;
+}
+.toast-act:hover{background:rgba(255,255,255,.28)}
+.empty-state-acts{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;margin-top:4px}
+
+/* Dark theme contrast overrides for ONB-R07~R10 */
+:root[data-theme="dark"] .ob-role-pill[aria-pressed="true"],
+:root[data-theme="dark"] .guide-tab[aria-selected="true"]{
+  color:var(--charcoal-text)!important;
+}
+:root[data-theme="dark"] .ob-celebrate-txt b{color:var(--emerald-dark)}
+
+/* Responsive Mobile (390px) & Tablet (1024px) Ergonomics (ONB-R08/R10) */
+.onb-snippet-box,.onb-cmd-row,.onb-meta-line{max-width:100%;min-width:0}
+.onb-cmd-row code{min-width:0}
+@media(max-width:720px){
+  .onb-mcp-presets{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .onb-stepper{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .guide-tablist{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .guide-grid-2,.guide-tools-list,.proj-presets-row{grid-template-columns:1fr}
+  .onb-steps{grid-template-columns:1fr}
+}
+@media(max-width:640px){
+  .topbar{padding:0 8px;gap:4px;overflow:hidden}
+  .top-left{gap:4px;overflow:hidden}
+  .top-right{gap:4px;overflow:hidden}
+  .pill-select,.search-wrap,#btnNewProjectTop,#btnEditProjectTop,#btnPeerMap,#topAlertChip{display:none}
+  .icon-rail{width:40px}
+  .shell-body{padding:6px 6px 0 0;gap:6px}
+  .folder-tabs{padding:3px 8px 0;gap:3px;overflow-x:auto}
+  .main-scroll{padding:10px 10px 20px}
+  .bottom-bar{padding:0 8px;gap:6px;overflow:hidden}
+  .bottom-left{gap:5px;min-width:0;overflow:hidden}
+  .breadcrumb,#btnResetUiPrefs,#btnShortcutHelp{display:none}
+  .field-grid{grid-template-columns:1fr}
+  .os-seg{grid-template-columns:1fr}
+  .modal-backdrop{padding:8px}
+  .modal-card,.modal-card.modal-wide{width:100%;max-width:calc(100vw - 16px);max-height:92dvh}
+  .modal-head,.modal-body,.modal-foot{padding-left:12px;padding-right:12px}
+  .onb-tab,.os-seg-btn,.guide-tab,.ob-role-pill,.modal-body .btn{min-height:36px}
+  .ob-hero h2{font-size:18px}
+  .ob-role-banner{min-width:0}
+}
+@media(prefers-reduced-motion:reduce){
+  .ob-step,.ob-tpl-card,.ob-textarea-box,.ob-role-pill,.ob-ex-pill,.guide-tab,.onb-tab{transition:none!important}
+}
 </style>
 </head>
 <body>
@@ -2032,7 +2312,8 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 
     <div class="top-right">
       <div class="status-chip" id="topApiChip"><span class="dot" id="topApiDot"></span><span id="topApiTxt">연결 확인 중</span></div>
-      <div class="status-chip warn" id="topAlertChip" title="주의 필요 항목 보기">주의 필요 <b id="topAlertCount">0</b>건</div>
+      <div class="status-chip warn" id="topAlertChip" title="주의 필요: 사람 결단(ADR), 차단된 과제, 영역 드리프트 합계 — 클릭해 확인" aria-describedby="hintAlertDesc">주의 필요 <b id="topAlertCount">0</b>건</div>
+      <span id="hintAlertDesc" class="sr-only">사람 승인이 필요한 one-way 결단, 차단된 과제, 영역 드리프트 건수를 표시합니다.</span>
       <button class="btn sm" id="btnPeerMap" title="⑥ 팀원·장치 토폴로지 열기">피어 지도 ↗</button>
       <button class="btn sm" id="btnDensityToggle" type="button" title="표시 밀도 전환 (Comfort / Compact)" aria-label="표시 밀도 전환">밀도</button>
       <button class="btn sm" id="btnThemeToggle" type="button" title="라이트/다크 테마 전환" aria-label="라이트/다크 테마 전환">🌙</button>
@@ -2093,10 +2374,10 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 
     <!-- 우측 고정 인스펙터 (410px, 오버레이 금지) -->
     <aside class="inspector" id="rightInspector" aria-label="항목 상세 인스펙터">
-      <div class="insp-top">
-        <div class="seg-pill" id="inspModeSwitch">
-          <button type="button" data-insp-mode="inspector" class="active">인스펙터</button>
-          <button type="button" data-insp-mode="feed">피드 <span id="inspFeedCount">0</span></button>
+      <div class="insp-top" title="인스펙터: 선택한 프로젝트·과제·PR·스레드·장치의 상세 정보와 빠른 조치를 확인합니다">
+        <div class="seg-pill" id="inspModeSwitch" role="group" aria-label="인스펙터 모드 전환">
+          <button type="button" data-insp-mode="inspector" class="active" aria-pressed="true" title="선택 항목 상세 인스펙터">인스펙터</button>
+          <button type="button" data-insp-mode="feed" aria-pressed="false" title="실시간 이벤트 피드">피드 <span id="inspFeedCount">0</span></button>
         </div>
         <button class="btn xs ghost" id="btnClearInsp" title="기본 요약으로" aria-label="인스펙터 기본 요약으로 초기화">✕</button>
       </div>
@@ -2122,15 +2403,17 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   </div>
 
   <!-- 하단 연속 L자 상태 바 -->
-  <footer class="bottom-bar">
+  <footer class="bottom-bar" role="contentinfo" aria-label="상태 및 레이아웃 바">
     <div class="bottom-left">
-      <div class="seg-pill" id="layoutModeSwitch" title="3단 레이아웃 모드 전환">
-        <button type="button" data-layout="full" class="active">전체</button>
-        <button type="button" data-layout="rail">레일</button>
-        <button type="button" data-layout="focus">본문만</button>
+      <div class="seg-pill" id="layoutModeSwitch" role="group" aria-label="레이아웃 모드 전환" title="3단 레이아웃 모드 전환">
+        <button type="button" data-layout="full" class="active" aria-pressed="true">전체</button>
+        <button type="button" data-layout="rail" aria-pressed="false">레일</button>
+        <button type="button" data-layout="focus" aria-pressed="false">본문만</button>
       </div>
       <span class="mono" id="bottomSseStatus"><span class="dot ok"></span> API 연결됨</span>
       <span class="chord-pill" id="chordHintPill" hidden>G → 0~6</span>
+      <button type="button" class="btn xs ghost" id="btnOpenOnboardingFooter" title="워크스페이스 시작하기 · 온보딩 홈 열기" aria-label="시작하기 온보딩 홈 열기">✦ 시작하기</button>
+      <button type="button" class="btn xs ghost" id="btnOpenGuideModal" title="인앱 빠른 매뉴얼 · 자가 진단 Doctor 열기" aria-label="인앱 가이드 및 자가 진단 열기">📖 가이드 · 진단</button>
       <button type="button" class="btn xs ghost" id="btnShortcutHelp" title="키보드 단축키 안내 (?)" aria-label="키보드 단축키 안내">? 단축키</button>
       <button type="button" class="btn xs ghost" id="btnResetUiPrefs" title="클라이언트 UI 설정(pt.*) 초기화" aria-label="UI 로컬 설정 초기화">↺ UI 초기화</button>
     </div>
@@ -2213,6 +2496,10 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         <div class="auth-error" id="authErrorBox" role="alert" aria-live="assertive" hidden></div>
         <button class="auth-submit" id="btnAuthLogin" type="submit">로그인</button>
       </form>
+      <details class="auth-help-details">
+        <summary>처음 로그인하거나 비밀번호를 잊으셨나요?</summary>
+        <p>호스트 터미널에서 <code>./scripts/set-auth.sh</code>를 실행해 관리자 계정과 비밀번호를 안전하게 설정하거나 재설정할 수 있습니다.</p>
+      </details>
     </div>
 
     <div class="auth-divider" id="authDivider" hidden>또는</div>
@@ -2296,6 +2583,24 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     // 선택 상태
     selected: null, // { type, id, title, data }
     modalOnSubmit: null,
+    _prevModalFocus: null,
+    _modalCleanup: null,
+    _modalBeforeClose: null,
+    _onDevicesUpdated: null,
+    // 온보딩 & 헬스 상태 (ONB-R07~R10)
+    onboardingOpen: false,
+    obRole: (() => { try { return localStorage.getItem('pt.onboarding.role') || 'solo'; } catch { return 'solo'; } })(),
+    obExpandedStep: null,
+    obStepGuideOpen: null,
+    obTplCat: '인기',
+    obDraftText: '',
+    healthSnap: null,
+    pendingEnroll: null,
+    _lastGhSyncAt: 0,
+    pfExpandedTodos: new Set(),
+    selectedTasks: new Set(),
+    kanbanCollapsedCols: new Set(),
+    kanbanExpandedCols: new Set(),
     sseConnected: false,
     sseSource: null,
     auth: {
@@ -2454,7 +2759,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     return fields.some(f => f !== null && f !== undefined && String(f).toLowerCase().includes(q));
   }
 
-  function toast(msg, kind = 'info') {
+  function toast(msg, kind = 'info', action = null) {
     const wrap = document.getElementById('toastWrap');
     if (!wrap) return;
     while (wrap.children.length >= 4) {
@@ -2464,7 +2769,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     el.className = `toast ${kind}`;
     el.setAttribute('role', kind === 'err' ? 'alert' : 'status');
     const icon = kind === 'ok' ? '✓' : kind === 'err' ? '⚠' : 'ℹ';
-    el.innerHTML = `<span aria-hidden="true">${icon}</span><span class="toast-msg">${esc(msg)}</span><button type="button" class="toast-x" aria-label="알림 닫기">×</button>`;
+    el.innerHTML = `<span aria-hidden="true">${icon}</span><span class="toast-msg">${esc(msg)}</span>${action && action.label ? `<button type="button" class="toast-act">${esc(action.label)}</button>` : ''}<button type="button" class="toast-x" aria-label="알림 닫기">×</button>`;
     let timer = null;
     const dismiss = () => {
       if (timer) clearTimeout(timer);
@@ -2472,11 +2777,85 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       el.style.transform = 'translateY(4px)';
       setTimeout(() => el.remove(), 150);
     };
+    if (action && typeof action.onClick === 'function') {
+      el.querySelector('.toast-act')?.addEventListener('click', () => {
+        try { action.onClick(); } catch {}
+        dismiss();
+      });
+    }
     el.querySelector('.toast-x')?.addEventListener('click', dismiss);
     el.addEventListener('mouseenter', () => { if (timer) { clearTimeout(timer); timer = null; } });
     el.addEventListener('mouseleave', () => { timer = setTimeout(dismiss, 1800); });
     wrap.appendChild(el);
-    timer = setTimeout(dismiss, kind === 'err' ? 4600 : 3200);
+    timer = setTimeout(dismiss, action ? 6000 : (kind === 'err' ? 4600 : 3200));
+  }
+
+  async function fetchHealthSnap(force = false) {
+    if (!force && state.healthSnap && (Date.now() - (state.healthSnap.checkedAt || 0)) < 15000) {
+      return state.healthSnap;
+    }
+    const t0 = performance.now();
+    try {
+      const res = await fetch(`${API_BASE}/health`, { cache: 'no-store' });
+      const latencyMs = Math.max(1, Math.round(performance.now() - t0));
+      const data = await res.json().catch(() => ({}));
+      state.healthSnap = {
+        ok: Boolean(res.ok && data && data.ok !== false),
+        status: res.status,
+        engine: data.engine || 'rust',
+        version: data.version || '',
+        relay: data.relay || null,
+        latencyMs,
+        checkedAt: Date.now(),
+        error: res.ok ? null : `HTTP ${res.status}`
+      };
+    } catch (err) {
+      state.healthSnap = {
+        ok: false,
+        status: 0,
+        engine: '',
+        version: '',
+        relay: null,
+        latencyMs: Math.max(1, Math.round(performance.now() - t0)),
+        checkedAt: Date.now(),
+        error: (err && err.message) ? err.message : '네트워크 오류'
+      };
+    }
+    return state.healthSnap;
+  }
+
+  function renderEmptyCoachingBox({ title, hint, ctaId = '', ctaLabel = '', ctaAttr = '', guideTab = 'quickstart' }) {
+    return `
+      <div class="empty-state-box">
+        <b>${esc(title)}</b>
+        <span>${esc(hint)}</span>
+        <div class="empty-state-acts">
+          ${ctaLabel ? `<button type="button" class="btn sm primary" ${ctaId ? `id="${esc(ctaId)}"` : ''} ${ctaAttr}>${esc(ctaLabel)}</button>` : ''}
+          <button type="button" class="btn sm ghost" data-open-guide="${esc(guideTab)}">📖 가이드 보기</button>
+        </div>
+      </div>`;
+  }
+
+  async function copyWithFeedback(text, btn, liveEl, toastMsg) {
+    const val = String(text || '').trim();
+    if (!val) return false;
+    try {
+      await navigator.clipboard.writeText(val);
+      if (btn) {
+        const orig = btn.dataset.origLabel || btn.textContent;
+        btn.dataset.origLabel = orig;
+        btn.textContent = '✓ 복사됨';
+        clearTimeout(btn._copyTimer);
+        btn._copyTimer = setTimeout(() => { btn.textContent = orig; }, 1800);
+      }
+      if (liveEl) liveEl.textContent = toastMsg || '클립보드에 복사되었습니다.';
+      if (toastMsg) toast(toastMsg, 'ok');
+      return true;
+    } catch {
+      if (liveEl) liveEl.textContent = '자동 복사를 사용할 수 없습니다. 영역을 선택해 직접 복사하세요.';
+      toast('영역을 선택해 직접 복사하세요.', 'warn');
+      return false;
+    }
   }
 
   async function api(url, opts = {}) {
@@ -2643,6 +3022,10 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       state.devices = devRes.devices || [];
       state.tasks = taskRes.tasks || [];
       state.inbox = inboxRes.items || [];
+      if (!state.healthSnap) fetchHealthSnap(false).catch(() => {});
+      if (typeof state._onDevicesUpdated === 'function') {
+        try { state._onDevicesUpdated(state.devices); } catch {}
+      }
 
       updateTopChrome();
       renderSidebarTree();
@@ -2893,14 +3276,14 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     const pinnedSet = new Set((() => { try { return JSON.parse(localStorage.getItem('pt.proj.pinned') || '[]'); } catch { return []; } })());
     const orderedProjs = [...state.projects].sort((a, b) => Number(pinnedSet.has(b.project_id)) - Number(pinnedSet.has(a.project_id)));
 
-    const secHdr = (key, label, rightHtml = '') => {
+    const secHdr = (key, label, rightHtml = '', tip = '') => {
       const isCol = collapsed.has(key);
-      return `<div class="tree-sec-title"><button type="button" class="tree-sec-toggle" data-side-collapse="${key}" aria-expanded="${isCol ? 'false' : 'true'}"><span class="chev" aria-hidden="true">▾</span><span>${label}</span></button>${rightHtml}</div>`;
+      return `<div class="tree-sec-title"><button type="button" class="tree-sec-toggle" data-side-collapse="${key}" aria-expanded="${isCol ? 'false' : 'true'}"${tip ? ` title="${esc(tip)}"` : ''}><span class="chev" aria-hidden="true">▾</span><span>${label}</span></button>${rightHtml}</div>`;
     };
 
     el.innerHTML = `
       <div class="tree-sec ${collapsed.has('need') ? 'collapsed' : ''}">
-        ${secHdr('need', `지금 결단 필요 (${needCount})`, needCount > 0 ? '<span class="dot warn pulse"></span>' : '')}
+        ${secHdr('need', `지금 결단 필요 (${needCount})`, needCount > 0 ? '<span class="dot warn pulse"></span>' : '', '사람의 승인이 필요한 차단·위험·one-way 결정(ADR) 대기 항목입니다')}
         <div class="tree-sec-body">
         ${needCount > 0 ? `
           ${needThreads.slice(0, 4).map(th => `
@@ -2975,7 +3358,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         </div>
       </div>
       <div class="tree-sec ${collapsed.has('areas') ? 'collapsed' : ''}">
-        ${secHdr('areas', `영역 경계 (${arList.length})`)}
+        ${secHdr('areas', `영역 경계 (${arList.length})`, '', '멀티 에이전트가 충돌 없이 병렬 수정하도록 나눈 파일 경로(glob) 소유 경계입니다')}
         <div class="tree-sec-body">
         ${arList.length ? arList.map(a => `
           <button class="tree-item" data-side-area="${esc(a.area_id)}">
@@ -3153,7 +3536,9 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     if (mode === 'rail') root.classList.add('mode-rail');
     if (mode === 'focus') root.classList.add('mode-focus');
     document.querySelectorAll('#layoutModeSwitch button').forEach(b => {
-      b.classList.toggle('active', b.dataset.layout === mode);
+      const active = b.dataset.layout === mode;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
   }
 
@@ -3518,8 +3903,36 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   }
 
   // =========================================================
-  // 온보딩 홈 (Get Started: 5단계 체크리스트 · 한 줄 초안 · 6종 템플릿)
+  // 온보딩 홈 (Get Started: 역할 위저드 · 준비 상태 · 5단계 체크리스트 · 한 줄 초안 · 6종 템플릿)
   // =========================================================
+  const ONBOARDING_ROLES = {
+    solo: {
+      label: '혼자 시작 (1대)',
+      icon: '💻',
+      recommended: ['project', 'device', 'task'],
+      banner: '1인 워크스페이스 추천: 프로젝트 1개 연결 → 무설치 MCP 1줄 등록 → 첫 과제 1건으로 바로 시작하세요.'
+    },
+    team: {
+      label: '멀티 머신 팀 (2~3대)',
+      icon: '🕸',
+      recommended: ['project', 'device', 'area', 'task'],
+      banner: '멀티 머신 팀 추천: Mac·Linux·Windows 에이전트를 연결한 뒤 영역(Area) 경계를 승인해 충돌 없는 병렬 개발을 여세요.'
+    },
+    ops: {
+      label: '운영 서버 배포',
+      icon: '🛡',
+      recommended: ['project', 'device', 'area', 'approval'],
+      banner: '운영 배포 추천: 인증·Blind E2EE 릴레이 상태를 점검하고 DB·보안·배포 one-way 승인 규칙(ADR)을 먼저 확인하세요.'
+    }
+  };
+
+  const ONBOARDING_EXAMPLES = [
+    { id: 'bug', label: '버그 수정', text: '로그인 세션 만료 후 401 반복 버그를 재현 테스트와 함께 수정해줘' },
+    { id: 'feat', label: '신규 기능', text: '웹 대시보드에 주간 진척률 요약 카드와 단위 테스트를 추가해줘' },
+    { id: 'sec', label: '보안 검토', text: '결제 API 웹훅 서명 검증 및 P0 보안 감사를 수행하고 승인 스레드를 열어줘' },
+    { id: 'deploy', label: '배포 자동화', text: '릴리즈 파이프라인 자동 빌드 및 배포 전 헬스체크 스크립트를 점검해줘' }
+  ];
+
   const ONBOARDING_TEMPLATES = [
     {
       id: 'multi-agent-parallel',
@@ -3530,6 +3943,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       title: '멀티 에이전트 병렬 개발',
       desc: '충돌 없이 코어·웹·테스트 3개 영역을 분리하고 병렬 스프린트 마일스톤과 초기 과제를 구성합니다.',
       meta: '영역 3 · 과제 3',
+      prompt: 'peers-team MCP로 team_overview와 next_task를 조회하고, core·web·tests 영역 경계 안에서 충돌 없이 과제를 claim_task 후 진행해줘.',
       areas: [
         { name: 'core', scope_globs: ['src/core/**', 'crates/**'] },
         { name: 'web', scope_globs: ['web/**', 'frontend/**'] },
@@ -3551,6 +3965,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       title: '풀스택 웹 · API 팀',
       desc: '백엔드 API와 프론트엔드 화면, 문서를 명확히 분리해 스키마 변경 시 승인 흐름을 유지합니다.',
       meta: '영역 3 · 과제 3',
+      prompt: 'peers-team에서 api·frontend·docs 영역을 확인하고, API 계약 변경이 필요하면 open_decision으로 ADR을 먼저 연 뒤 구현해줘.',
       areas: [
         { name: 'api', scope_globs: ['server/**', 'api/**'] },
         { name: 'frontend', scope_globs: ['app/**', 'web/**'] },
@@ -3572,6 +3987,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       title: 'PR 검증 · 릴리즈 파이프라인',
       desc: '이종 모델 독립 검증, 회귀 테스트, 릴리즈 체크리스트를 한 흐름으로 묶어 안전한 배포를 관리합니다.',
       meta: '영역 2 · 과제 3',
+      prompt: 'peers-team의 ci·release 영역 과제를 받아 테스트 실행 결과를 submit_evidence로 첨부하고 배포 전 체크리스트를 검증해줘.',
       areas: [
         { name: 'ci', scope_globs: ['.github/**', 'scripts/**'] },
         { name: 'release', scope_globs: ['deploy/**', 'CHANGELOG.md'] },
@@ -3592,6 +4008,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       title: '인프라 · 보안 · E2EE 점검',
       desc: '인증·권한·시크릿 노출·백업 복구처럼 one-way 승인 경계가 필요한 운영 점검 세트를 만듭니다.',
       meta: '영역 2 · 과제 3',
+      prompt: 'peers-team에서 security·infra 영역의 P0 보안 점검을 수행하고, one-way 변경 전 반드시 open_decision으로 사람 승인을 요청해줘.',
       areas: [
         { name: 'infra', scope_globs: ['deploy/**', 'infra/**'] },
         { name: 'security', scope_globs: ['security/**', 'auth/**'] },
@@ -3612,6 +4029,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       title: '오픈소스 이슈 · PR 트리아지',
       desc: '외부 기여 이슈 분류, 재현 확인, 체인지로그 및 릴리즈 노트 초안 작성 워크플로우를 세팅합니다.',
       meta: '영역 2 · 과제 2',
+      prompt: 'peers-team에서 triage·docs 영역 과제를 확인하고, 재현 가능한 이슈 우선순위와 릴리즈 노트 초안을 정리해 submit_evidence로 보고해줘.',
       areas: [
         { name: 'triage', scope_globs: ['.github/**', 'TODO.md'] },
         { name: 'docs', scope_globs: ['docs/**', 'README*.md'] },
@@ -3631,6 +4049,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       title: '1인 SaaS 주간 스프린트',
       desc: '기획·구현·출시 검증을 1주 단위 마일스톤으로 압축해 여러 AI 코딩 에이전트에게 분배합니다.',
       meta: '영역 2 · 과제 3',
+      prompt: 'peers-team에서 product·ops 영역 주간 스프린트 과제를 순서대로 claim_task하고, 완료마다 heartbeat와 증빙을 기록해줘.',
       areas: [
         { name: 'product', scope_globs: ['src/**', 'web/**'] },
         { name: 'ops', scope_globs: ['deploy/**', 'scripts/**'] },
@@ -3659,53 +4078,64 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     const steps = [
       {
         id: 'project',
+        estMin: 1,
         title: '첫 프로젝트 연결',
         done: projs.length > 0,
         subDone: `${projs.length}개 프로젝트 연결됨`,
         subTodo: 'GitHub 저장소 또는 로컬 워크스페이스 프로젝트를 등록하세요',
+        whyGuide: '프로젝트를 등록하면 저장소 브랜치·TODO·마일스톤이 하나의 관제 기준선으로 묶여 모든 에이전트가 같은 목표를 바라봅니다.',
         cta: '프로젝트 등록',
         secLabel: '단축키 보기',
       },
       {
         id: 'device',
+        estMin: 2,
         title: '에이전트 · 장치 연결 (MCP / 리포터)',
         done: devs.length > 0,
         subDone: `${onlineDevs}/${devs.length}대 장치 연결됨`,
-        subTodo: 'Claude Code · Codex · Cursor를 1줄 무설치 MCP 또는 리포터로 연결하세요',
+        subTodo: 'Claude Code · Codex · Cursor · Windsurf를 1줄 무설치 MCP 또는 리포터로 연결하세요',
+        whyGuide: '무설치 MCP URL + 토큰 1줄만 붙여넣으면 별도 데몬 없이도 에이전트가 과제를 조회·수임하고 하트비트와 증빙을 자동 보고합니다.',
         cta: '⚡ 무설치 MCP 연결',
         secLabel: '팀원·장치 열기',
       },
       {
         id: 'area',
+        estMin: 1,
         title: '작업 영역(Area) 경계 승인',
         done: approvedAreas.length > 0,
         subDone: `${approvedAreas.length}/${areas.length}개 영역 경계 승인됨`,
         subTodo: '에이전트가 동시에 작업해도 충돌하지 않도록 수정 경로 경계를 승인하세요',
+        whyGuide: '각 에이전트에게 허용된 디렉터리(glob) 경계를 승인해 두면 병렬 PR 충돌과 의도치 않은 타 모듈 수정을 사전에 차단할 수 있습니다.',
         cta: '영역·브랜치 설정',
         secLabel: '새 영역 제안',
       },
       {
         id: 'task',
+        estMin: 1,
         title: '첫 마일스톤 · 과제 생성',
         done: totalTasks > 0,
         subDone: `마일스톤 ${totalMs}개 · 과제 ${totalTasks}건 운영 중`,
         subTodo: '우측 초안 입력창이나 템플릿으로 첫 에이전트 과제를 만들어 보세요',
+        whyGuide: '과제를 등록하면 에이전트가 next_task로 즉시 수임하고 Lease(작업 임대)와 증빙(Evidence)으로 진행 상태를 투명하게 남깁니다.',
         cta: '새 과제 만들기',
         secLabel: '할일 보드 열기',
       },
       {
         id: 'approval',
+        estMin: 1,
         title: '승인 · 결정 규칙(ADR) 확인',
         done: threads.length > 0 || adrChecked,
         subDone: threads.length > 0 ? `결정·ADR ${threads.length}건 기록됨` : '승인 규칙 확인 완료',
         subTodo: 'DB·보안·배포 같은 one-way 변경 전 사람 승인을 거치는 회의실 흐름을 확인하세요',
+        whyGuide: '되돌리기 쉬운 작업(two-way)은 에이전트가 자율 진행하고, DB·보안·배포 같은 one-way 변경만 사람 승인(ADR)을 받도록 경계를 나눕니다.',
         cta: '승인·회의실 확인',
         secLabel: '확인 처리',
       },
     ];
     const doneCount = steps.filter(s => s.done).length;
     const firstTodoIdx = steps.findIndex(s => !s.done);
-    return { steps, doneCount, total: steps.length, pct: Math.round((doneCount / steps.length) * 100), firstTodoIdx };
+    const remainingMin = steps.reduce((acc, s) => acc + (s.done ? 0 : s.estMin), 0);
+    return { steps, doneCount, total: steps.length, pct: Math.round((doneCount / steps.length) * 100), firstTodoIdx, remainingMin };
   }
 
   function analyzeQuickDraft(rawText) {
@@ -3840,8 +4270,34 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     });
   }
 
+  function buildReadinessPillsHtml() {
+    const hs = state.healthSnap;
+    const engTxt = hs ? (hs.ok ? `엔진 ${hs.engine || 'rust'}${hs.version ? ` v${hs.version}` : ''} (${hs.latencyMs}ms)` : `API 확인 필요`) : '엔진 확인 중...';
+    const engCls = hs ? (hs.ok ? 'ok' : 'danger') : 'info';
+    const authMode = state.auth?.auth_mode || 'none';
+    const authTxt = authMode === 'none' ? '인증: 로컬 무인증' : (authMode === 'both' ? '인증: ID/PW + CF' : (authMode === 'password' ? '인증: ID/PW' : '인증: CF Access'));
+    const authCls = authMode === 'none' ? 'warn' : 'ok';
+    const rel = hs && hs.relay ? hs.relay : null;
+    const relTxt = rel ? (rel.connected ? 'E2EE 릴레이: 연결됨' : 'E2EE 릴레이: 대기 중') : 'E2EE 릴레이: 미사용';
+    const relCls = rel ? (rel.connected ? 'ok' : 'warn') : '';
+    const sseTxt = state.sseConnected ? 'SSE: LIVE' : 'SSE: HTTP 폴링';
+    const sseCls = state.sseConnected ? 'ok' : 'warn';
+    const devs = state.devices || [];
+    const onlineDevs = devs.filter(d => d.status === 'active').length;
+    const devTxt = `장치: ${onlineDevs}/${devs.length} 온라인`;
+    const devCls = onlineDevs > 0 ? 'ok' : (devs.length > 0 ? 'warn' : 'info');
+    return `
+      <span class="ob-ready-pill ${engCls}"><span class="dot ${engCls === 'ok' ? 'ok' : engCls === 'danger' ? 'danger' : ''}" aria-hidden="true"></span>${esc(engTxt)}</span>
+      <span class="ob-ready-pill ${authCls}">${esc(authTxt)}</span>
+      <span class="ob-ready-pill ${relCls}">${esc(relTxt)}</span>
+      <span class="ob-ready-pill ${sseCls}">${esc(sseTxt)}</span>
+      <span class="ob-ready-pill ${devCls}">${esc(devTxt)}</span>`;
+  }
+
   function renderOnboardingHome(el) {
     const model = computeOnboardingModel();
+    if (!ONBOARDING_ROLES[state.obRole]) state.obRole = 'solo';
+    const activeRole = ONBOARDING_ROLES[state.obRole];
     if (state.obExpandedStep === undefined || state.obExpandedStep === null) {
       state.obExpandedStep = model.firstTodoIdx >= 0 ? model.steps[model.firstTodoIdx].id : model.steps[0].id;
     }
@@ -3855,6 +4311,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     const rawUser = String(state.auth?.user || '').trim();
     const displayUser = (rawUser && rawUser !== 'local') ? rawUser.split('@')[0] : '';
     const greetName = displayUser ? `, ${displayUser}` : '';
+    const allDone = model.doneCount === model.total;
 
     const checkSvg = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
 
@@ -3866,9 +4323,29 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
             <p>대부분의 팀은 5분 안에 첫 AI 에이전트를 연결하고 충돌 없는 병렬 작업을 시작합니다.</p>
           </div>
           <div class="ob-hero-actions">
-            <button type="button" class="btn sm" id="btnObShortcuts">? 단축키 · 가이드</button>
+            <span class="ob-kbd-hint" aria-hidden="true"><span class="kbd-cap">1-5</span> 단계 선택 · <span class="kbd-cap">Esc</span> 포트폴리오</span>
+            <button type="button" class="btn sm" id="btnObOpenGuide">📖 매뉴얼 · 자가 진단</button>
+            <button type="button" class="btn sm" id="btnObShortcuts">? 단축키</button>
             <button type="button" class="btn sm ghost" id="btnObSkip">${state.projects.length ? '포트폴리오로 돌아가기' : '설정 건너뛰기'}</button>
           </div>
+        </div>
+
+        <div class="ob-role-bar" role="region" aria-label="시작 역할 및 목적 선택">
+          <div class="ob-role-pills" role="group" aria-label="시작 목적 선택">
+            ${Object.entries(ONBOARDING_ROLES).map(([key, r]) => `
+              <button type="button" class="ob-role-pill" data-ob-role="${key}" aria-pressed="${state.obRole === key ? 'true' : 'false'}">
+                <span aria-hidden="true">${r.icon}</span><span>${esc(r.label)}</span>
+              </button>
+            `).join('')}
+          </div>
+          <div class="ob-role-banner" id="obRoleBanner" aria-live="polite">
+            <b>추천 경로:</b> <span>${esc(activeRole.banner)}</span>
+          </div>
+        </div>
+
+        <div class="ob-readiness-strip" id="obReadinessStrip" role="region" aria-label="환경 준비 상태">
+          <div class="ob-ready-pills" id="obReadyPills">${buildReadinessPillsHtml()}</div>
+          <button type="button" class="btn xs" id="btnObDoctorQuick">🩺 자가 진단</button>
         </div>
 
         <div class="ob-top-grid">
@@ -3876,21 +4353,49 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
             <div class="ob-card-head">
               <div class="ob-card-head-row">
                 <span class="ob-card-title">워크스페이스 설정</span>
-                <span class="ob-card-count">${model.doneCount} / ${model.total}</span>
+                <div class="ob-card-meta-right">
+                  <span class="ob-est-total">${allDone ? '🎉 모두 완료!' : `남은 예상 약 ${model.remainingMin}분`}</span>
+                  <span class="ob-card-count">${model.doneCount} / ${model.total}</span>
+                </div>
               </div>
               <div class="ob-progress-track" role="progressbar" aria-valuenow="${model.doneCount}" aria-valuemin="0" aria-valuemax="${model.total}" aria-label="워크스페이스 설정 진행률">
                 <div class="ob-progress-fill" style="width:${model.pct}%"></div>
               </div>
             </div>
+            ${allDone ? `
+              <div class="ob-celebrate" role="status" aria-live="polite">
+                <div class="ob-celebrate-txt">
+                  <b>🎉 5/5 워크스페이스 초기 설정 완료!</b>
+                  <span>이제 포트폴리오와 할일 보드에서 멀티 에이전트 병렬 작업을 지휘할 수 있습니다.</span>
+                </div>
+                <button type="button" class="btn sm emerald" id="btnObGoDashboard">대시보드로 바로가기 →</button>
+              </div>
+            ` : ''}
             <div class="ob-step-list">
-              ${model.steps.map(st => {
+              ${model.steps.map((st, idx) => {
                 const isAct = state.obExpandedStep === st.id;
+                const isRec = activeRole.recommended.includes(st.id);
+                const whyOpen = state.obStepGuideOpen === st.id;
                 return `
-                  <div class="ob-step ${st.done ? 'is-done' : ''} ${isAct ? 'is-active' : ''}" data-ob-step="${st.id}" role="button" tabindex="0">
+                  <div class="ob-step ${st.done ? 'is-done' : ''} ${isAct ? 'is-active' : ''} ${isRec ? 'is-rec' : ''}" data-ob-step="${st.id}" data-ob-step-num="${idx + 1}" role="button" tabindex="0" aria-expanded="${isAct ? 'true' : 'false'}">
                     <span class="ob-step-ico" aria-hidden="true">${st.done ? checkSvg : ''}</span>
                     <div class="ob-step-body">
-                      <div class="ob-step-title">${esc(st.title)}</div>
+                      <div class="ob-step-title-row">
+                        <div class="ob-step-title"><span class="ob-step-num">${idx + 1}.</span>${esc(st.title)}</div>
+                        <div class="ob-step-badges">
+                          ${isRec && !st.done ? '<span class="ob-rec-badge">추천</span>' : ''}
+                          <span class="ob-est-badge">~${st.estMin}분</span>
+                        </div>
+                      </div>
                       <div class="ob-step-sub">${esc(st.done ? st.subDone : st.subTodo)}</div>
+                      <div class="ob-why-row">
+                        <button type="button" class="ob-why-btn" data-ob-why="${st.id}" aria-expanded="${whyOpen ? 'true' : 'false'}" aria-controls="obWhyPanel_${st.id}">
+                          <span aria-hidden="true">${whyOpen ? '▾' : '▸'}</span> 왜 필요한가요? · 30초 가이드
+                        </button>
+                        <div class="ob-why-panel" id="obWhyPanel_${st.id}" ${whyOpen ? '' : 'hidden'}>
+                          <b>30초 요약:</b> ${esc(st.whyGuide)}
+                        </div>
+                      </div>
                       ${isAct ? `
                         <div class="ob-step-cta">
                           <button type="button" class="btn sm primary" data-ob-act="${st.id}">${esc(st.cta)}</button>
@@ -3911,6 +4416,11 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
               </div>
               <div>
                 <label class="ob-comp-lbl" for="obDraftInput">에이전트에게 어떤 작업을 맡길까요?</label>
+                <div class="ob-ex-bar" role="group" aria-label="빠른 예시 프롬프트">
+                  ${ONBOARDING_EXAMPLES.map(ex => `
+                    <button type="button" class="ob-ex-pill" data-ob-example="${ex.id}" aria-pressed="${draftVal === ex.text ? 'true' : 'false'}">${esc(ex.label)}</button>
+                  `).join('')}
+                </div>
                 <div class="ob-textarea-box">
                   <textarea id="obDraftInput" maxlength="500" placeholder="예: 결제 API 웹훅 중복 처리를 방지하고 P0 보안 검토 후 배포해줘">${esc(draftVal)}</textarea>
                   <div class="ob-textarea-foot">
@@ -3942,10 +4452,10 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           <div class="ob-tpl-head">
             <h3>템플릿으로 1분 시작</h3>
             <div class="ob-tpl-tabs" role="tablist" aria-label="템플릿 카테고리">
-              ${cats.map(c => `<button type="button" class="ob-tpl-tab ${state.obTplCat === c ? 'active' : ''}" role="tab" aria-selected="${state.obTplCat === c ? 'true' : 'false'}" data-ob-cat="${esc(c)}">${esc(c)}</button>`).join('')}
+              ${cats.map(c => `<button type="button" class="ob-tpl-tab ${state.obTplCat === c ? 'active' : ''}" role="tab" aria-selected="${state.obTplCat === c ? 'true' : 'false'}" aria-controls="obTplPanel" data-ob-cat="${esc(c)}">${esc(c)}</button>`).join('')}
             </div>
           </div>
-          <div class="ob-tpl-grid">
+          <div class="ob-tpl-grid" id="obTplPanel" role="tabpanel">
             ${filteredTpls.map(t => `
               <article class="ob-tpl-card">
                 <div class="ob-tpl-top">
@@ -3958,21 +4468,62 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
                 <p class="ob-tpl-desc">${esc(t.desc)}</p>
                 <div class="ob-tpl-foot">
                   <span class="ob-tpl-meta">${esc(t.meta)}</span>
-                  <button type="button" class="btn sm" data-ob-tpl="${esc(t.id)}">템플릿 적용</button>
+                  <div class="ob-tpl-actions">
+                    <button type="button" class="btn xs ghost" data-ob-copy-tpl="${esc(t.id)}" aria-label="${esc(t.title)} 에이전트 프롬프트 복사">프롬프트 복사</button>
+                    <button type="button" class="btn sm" data-ob-tpl="${esc(t.id)}">템플릿 사용</button>
+                  </div>
                 </div>
               </article>
             `).join('')}
           </div>
+          <span class="sr-only" id="obLiveRegion" aria-live="polite"></span>
         </section>
       </div>
     `;
 
+    // 비동기 /health 조회 후 준비 상태 스트립만 부분 갱신 (입력 포커스 유지)
+    fetchHealthSnap(false).then(() => {
+      const pillsEl = el.querySelector('#obReadyPills');
+      if (pillsEl && pillsEl.isConnected) pillsEl.innerHTML = buildReadinessPillsHtml();
+    }).catch(() => {});
+
+    el.querySelector('#btnObOpenGuide')?.addEventListener('click', () => openGuideModal('quickstart'));
+    el.querySelector('#btnObDoctorQuick')?.addEventListener('click', () => openGuideModal('doctor'));
     el.querySelector('#btnObShortcuts')?.addEventListener('click', () => openShortcutCheatsheet());
+    el.querySelector('#btnObGoDashboard')?.addEventListener('click', () => {
+      state.onboardingOpen = false;
+      try { localStorage.setItem('pt.onboarding.skipped', '1'); } catch {}
+      renderPortfolioView(el);
+    });
     el.querySelector('#btnObSkip')?.addEventListener('click', () => {
       state.onboardingOpen = false;
       try { localStorage.setItem('pt.onboarding.skipped', '1'); } catch {}
       renderPortfolioView(el);
     });
+
+    el.querySelectorAll('[data-ob-role]').forEach(btn => btn.addEventListener('click', () => {
+      const roleKey = btn.dataset.obRole;
+      if (!ONBOARDING_ROLES[roleKey]) return;
+      state.obRole = roleKey;
+      try { localStorage.setItem('pt.onboarding.role', roleKey); } catch {}
+      renderOnboardingHome(el);
+    }));
+
+    el.querySelectorAll('[data-ob-why]').forEach(btn => btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const stepId = btn.dataset.obWhy;
+      const opening = state.obStepGuideOpen !== stepId;
+      state.obStepGuideOpen = opening ? stepId : null;
+      el.querySelectorAll('[data-ob-why]').forEach(other => {
+        const sid = other.dataset.obWhy;
+        const isOpen = state.obStepGuideOpen === sid;
+        other.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        const ico = other.querySelector('span[aria-hidden="true"]');
+        if (ico) ico.textContent = isOpen ? '▾' : '▸';
+        const panel = el.querySelector(`#obWhyPanel_${sid}`);
+        if (panel) panel.hidden = !isOpen;
+      });
+    }));
 
     el.querySelectorAll('[data-ob-step]').forEach(row => {
       const pick = e => {
@@ -3982,6 +4533,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       };
       row.addEventListener('click', pick);
       row.addEventListener('keydown', e => {
+        if (e.target.closest('button')) return;
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(e); }
       });
     });
@@ -4031,9 +4583,21 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
             <span class="ob-chip indigo">우선순위 · ${esc(d.priority)}</span>
             ${d.milestone ? `<span class="ob-chip">마일스톤 · ${esc(truncText(d.milestone.title || d.milestone.milestone_id, 24))}</span>` : ''}`;
         }
+        el.querySelectorAll('[data-ob-example]').forEach(b => {
+          const ex = ONBOARDING_EXAMPLES.find(x => x.id === b.dataset.obExample);
+          b.setAttribute('aria-pressed', ex && draftInp.value === ex.text ? 'true' : 'false');
+        });
         if (draftMsg) { draftMsg.textContent = ''; draftMsg.className = 'ob-inline-msg'; }
       });
     }
+
+    el.querySelectorAll('[data-ob-example]').forEach(btn => btn.addEventListener('click', () => {
+      const ex = ONBOARDING_EXAMPLES.find(x => x.id === btn.dataset.obExample);
+      if (!ex || !draftInp) return;
+      draftInp.value = ex.text;
+      draftInp.dispatchEvent(new Event('input', { bubbles: true }));
+      draftInp.focus();
+    }));
 
     el.querySelector('#btnObDraftSubmit')?.addEventListener('click', async () => {
       const d = analyzeQuickDraft(draftInp ? draftInp.value : '');
@@ -4082,6 +4646,12 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     el.querySelectorAll('[data-ob-tpl]').forEach(btn => btn.addEventListener('click', () => {
       const tpl = ONBOARDING_TEMPLATES.find(x => x.id === btn.dataset.obTpl);
       if (tpl) applyOnboardingTemplate(tpl);
+    }));
+    const liveEl = el.querySelector('#obLiveRegion');
+    el.querySelectorAll('[data-ob-copy-tpl]').forEach(btn => btn.addEventListener('click', () => {
+      const tpl = ONBOARDING_TEMPLATES.find(x => x.id === btn.dataset.obCopyTpl);
+      if (!tpl) return;
+      copyWithFeedback(tpl.prompt, btn, liveEl, `"${tpl.title}" 에이전트 프롬프트가 복사되었습니다.`);
     }));
   }
 
@@ -4137,13 +4707,13 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     const obStripHtml = (nextObStep && !obBannerHidden) ? `
       <div class="ob-strip" role="region" aria-label="워크스페이스 초기 설정 진행">
         <div class="ob-strip-left">
-          <span class="badge indigo">✦ 시작하기 ${obModel.doneCount}/${obModel.total}</span>
-          <div class="ob-strip-bar" aria-hidden="true"><div class="ob-strip-fill" style="width:${obModel.pct}%"></div></div>
+          <span class="badge indigo tabular-nums">✦ 시작 설정 ${obModel.doneCount}/${obModel.total}</span>
+          <div class="ob-strip-bar" role="progressbar" aria-valuenow="${obModel.doneCount}" aria-valuemin="0" aria-valuemax="${obModel.total}" aria-label="시작 설정 진행률"><div class="ob-strip-fill" style="width:${obModel.pct}%"></div></div>
           <span style="font-size:12px"><b>다음 단계:</b> ${esc(nextObStep.title)}</span>
         </div>
         <div class="ob-strip-actions">
-          <button type="button" class="btn xs primary" id="btnPfOpenObStrip">온보딩 열기</button>
-          <button type="button" class="btn xs ghost" id="btnPfHideObStrip" title="진행 배너 숨기기" aria-label="온보딩 진행 배너 숨기기">×</button>
+          <button type="button" class="btn xs primary" id="btnPfOpenObStrip">이어서 설정</button>
+          <button type="button" class="btn xs ghost" id="btnPfHideObStrip" title="진행 배너 숨기기" aria-label="온보딩 진행 배너 숨기기">숨기기</button>
         </div>
       </div>` : '';
 
@@ -4224,12 +4794,21 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       return `<div class="pf-spark" title="${esc(tip)}" aria-label="${esc(tip)}">${d ? `<span class="pf-spark-seg done" style="width:${d}%"></span>` : ''}${r ? `<span class="pf-spark-seg run" style="width:${r}%"></span>` : ''}${blk ? `<span class="pf-spark-seg blk" style="width:${blk}%"></span>` : ''}${q ? `<span class="pf-spark-seg q" style="width:${q}%"></span>` : ''}</div>`;
     };
 
-    const emptyHtml = `
-      <div class="empty-state-box">
-        <b>조건에 맞는 프로젝트가 없습니다</b>
-        <span>현재 필터(${esc(prefs.filter)}) 또는 검색어(“${esc(state.search)}”)와 일치하는 프로젝트가 0건입니다.</span>
-        <button type="button" class="btn sm primary" id="btnPfClearFilters">필터 초기화</button>
-      </div>`;
+    const emptyHtml = state.projects.length === 0
+      ? renderEmptyCoachingBox({
+          title: '아직 등록된 프로젝트가 없습니다',
+          hint: '첫 GitHub 저장소나 로컬 워크스페이스를 연결하면 에이전트 과제와 영역 관제를 바로 시작할 수 있습니다.',
+          ctaId: 'btnPfEmptyNewProj',
+          ctaLabel: '+ 새 프로젝트 등록',
+          guideTab: 'quickstart'
+        })
+      : renderEmptyCoachingBox({
+          title: '조건에 맞는 프로젝트가 없습니다',
+          hint: `현재 필터(${prefs.filter})${state.search ? ` 또는 검색어(“${state.search}”)` : ''}와 일치하는 프로젝트가 0건입니다.`,
+          ctaId: 'btnPfClearFilters',
+          ctaLabel: '필터 초기화',
+          guideTab: 'quickstart'
+        });
 
     const bodyHtml = prefs.view === 'table'
       ? (projs.length ? `
@@ -4412,7 +4991,15 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     el.querySelector('#btnPfHideObStrip')?.addEventListener('click', () => {
       try { localStorage.setItem('pt.onboarding.bannerHidden', '1'); } catch {}
       renderPortfolioView(el);
+      toast('시작 설정 배너를 숨겼습니다. 하단 "시작하기"에서 언제든 열 수 있습니다.', 'info', {
+        label: '되돌리기',
+        onClick: () => {
+          try { localStorage.removeItem('pt.onboarding.bannerHidden'); } catch {}
+          renderPortfolioView(el);
+        }
+      });
     });
+    el.querySelector('#btnPfEmptyNewProj')?.addEventListener('click', () => openProjectModal(null));
     el.querySelector('#btnPfClearFilters')?.addEventListener('click', () => {
       state.pfFilter = 'all';
       state.search = '';
@@ -4745,7 +5332,13 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
                 </div>
               </div>
             `;
-          }).join('') : '<div class="muted" style="padding:20px">WBS 데이터가 없습니다.</div>'}
+          }).join('') : renderEmptyCoachingBox({
+            title: 'WBS 마일스톤과 과제가 아직 없습니다',
+            hint: '첫 마일스톤을 등록하면 에이전트 일정과 의존성이 간트 타임라인에 자동으로 표시됩니다.',
+            ctaAttr: 'data-empty-act="new-ms"',
+            ctaLabel: '+ 새 마일스톤 추가',
+            guideTab: 'quickstart'
+          })}
         </div>
 
         <div class="wbs-right" id="wbsGanttScroll">
@@ -5159,6 +5752,14 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           <span class="muted" style="font-size:11px">빈 날짜 클릭: 빠른 추가 · 드래그/◀▶: 일정 이동</span>
         </div>
       </div>
+
+      ${(msList.length === 0 && filteredTasks.length === 0) ? renderEmptyCoachingBox({
+        title: '캘린더에 표시할 일정이 없습니다',
+        hint: '마일스톤을 등록하거나 빈 날짜 칸을 클릭해 첫 일정을 빠르게 추가해 보세요.',
+        ctaAttr: 'data-empty-act="new-ms"',
+        ctaLabel: '+ 새 마일스톤 추가',
+        guideTab: 'quickstart'
+      }) : ''}
 
       <div class="cal-wrap">
         <div class="cal-dow-row">
@@ -5680,10 +6281,23 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         </div>
       </div>
 
+      ${tasks.length === 0 ? renderEmptyCoachingBox({
+        title: baseTasks.length === 0 ? '등록된 과제가 아직 없습니다' : '조건에 맞는 과제가 없습니다',
+        hint: baseTasks.length === 0
+          ? '첫 과제를 만들면 연결된 MCP 에이전트가 next_task로 즉시 수임해 작업을 시작합니다.'
+          : '적용 중인 패싯 필터나 검색어를 초기화하면 전체 과제를 다시 볼 수 있습니다.',
+        ctaAttr: baseTasks.length === 0 ? 'data-empty-act="new-task"' : 'data-empty-act="clear-task-facets"',
+        ctaLabel: baseTasks.length === 0 ? '+ 새 과제 만들기' : '필터 초기화',
+        guideTab: 'quickstart'
+      }) : ''}
+
       ${bodyHtml}
       ${bulkBarHtml}
     `;
 
+    el.querySelector('[data-empty-act="clear-task-facets"]')?.addEventListener('click', () => {
+      document.getElementById('btnClearTaskFacets')?.click();
+    });
     el.querySelectorAll('#taskModeSwitch button').forEach(b => b.addEventListener('click', () => {
       state.taskViewMode = b.dataset.tmode;
       renderTasksView(el);
@@ -5932,7 +6546,13 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 
   function renderBaaldaAccessBoardHtml(areas) {
     const info = computeBaaldaAccess(areas);
-    if (!info) return '<div class="muted" style="padding:16px">표시할 영역이 없습니다.</div>';
+    if (!info) return renderEmptyCoachingBox({
+      title: '등록된 작업 영역(Area)이 없습니다',
+      hint: '에이전트별 수정 가능한 경로(glob) 경계를 제안·승인하면 병렬 개발 충돌을 방지할 수 있습니다.',
+      ctaAttr: 'data-empty-act="new-area"',
+      ctaLabel: '+ 새 영역 제안',
+      guideTab: 'glossary'
+    });
     const { cur, agents, editItems, viewAreas, denyAreas, violatedTargets, anyViolation } = info;
 
     const globIcon = g => (String(g).includes('**') || String(g).endsWith('/')) ? '📁' : '📄';
@@ -6136,7 +6756,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
               <th>조작</th>
             </tr></thead>
             <tbody>
-              ${areas.map(a => {
+              ${areas.length ? areas.map(a => {
                 const globs = parseList(a.scope_globs);
                 const approved = Boolean(a.approved_by);
                 return `
@@ -6152,7 +6772,13 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
                     <td>${!approved ? `<button class="btn xs emerald" data-approve-area="${esc(a.area_id)}">승인</button>` : ''}</td>
                   </tr>
                 `;
-              }).join('')}
+              }).join('') : `<tr><td colspan="9">${renderEmptyCoachingBox({
+                title: '표시할 작업 영역(Area)이 없습니다',
+                hint: '새 영역 경계를 제안하거나 상태 필터를 전체로 전환하세요.',
+                ctaAttr: 'data-empty-act="new-area"',
+                ctaLabel: '+ 새 영역 제안',
+                guideTab: 'glossary'
+              })}</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -6371,7 +6997,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       ${renderBaaldaSummaryBarHtml(areas)}
 
       <div class="area-cards-grid">
-        ${areas.map((a, idx) => {
+        ${areas.length ? areas.map((a, idx) => {
           const globs = parseList(a.scope_globs);
           const approved = Boolean(a.approved_by);
           const aTasks = state.tasks.filter(t => t.area_id === a.area_id);
@@ -6398,7 +7024,13 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
                 <span>${a.updated_at ? fmtTimeAgo(a.updated_at) : '-'}</span>
               </div>
             </article>`;
-        }).join('')}
+        }).join('') : renderEmptyCoachingBox({
+          title: '등록된 작업 영역(Area)이 없습니다',
+          hint: '에이전트가 동시에 작업할 파일 경로 경계를 제안하고 승인하면 병렬 개발이 안전해집니다.',
+          ctaAttr: 'data-empty-act="new-area"',
+          ctaLabel: '+ 새 영역 제안',
+          guideTab: 'glossary'
+        })}
       </div>
 
       <div class="git-graph-box">
@@ -6720,6 +7352,16 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           <div class="muted" style="font:500 10px var(--mono);margin-top:4px">작업 ${tb.agent_work || 0}% · 대기 ${tb.ready_wait || 0}% · 실패 ${tb.failing || 0}%</div>
         </div>
       </div>
+
+      ${sections.reduce((a, s) => a + s.items.length, 0) === 0 ? renderEmptyCoachingBox({
+        title: cntAll === 0 ? '진행 중인 PR·배포 파이프라인이 없습니다' : '선택한 단계에 해당하는 PR이 없습니다',
+        hint: cntAll === 0
+          ? '에이전트가 과제를 수임해 브랜치와 PR을 열면 CI·리뷰·배포 예측 타임라인이 자동 표시됩니다.'
+          : '단계 필터를 전체로 전환하면 모든 파이프라인 항목을 볼 수 있습니다.',
+        ctaAttr: cntAll === 0 ? 'data-empty-act="go-tasks"' : 'data-inf-stage="all"',
+        ctaLabel: cntAll === 0 ? '② 할일 보드 열기' : '전체 단계 보기',
+        guideTab: 'quickstart'
+      }) : ''}
 
       <div class="inflight-board">
         <div class="inf-left">
@@ -7342,11 +7984,13 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
             </div>
           ` : `
             <div style="display:grid;place-items:center;height:100%;padding:24px;text-align:center">
-              <div>
-                <div style="font-weight:800;font-size:14px;margin-bottom:6px">열린 논의 채널이 없습니다</div>
-                <div class="muted" style="font-size:12px;margin-bottom:12px">새 안건 채널을 열어 에이전트들과 실시간으로 협업하세요.</div>
-                <button type="button" class="btn sm primary" id="btnEmptyNewChannel">+ 새 안건 채널 열기</button>
-              </div>
+              ${renderEmptyCoachingBox({
+                title: '열린 논의 채널이 없습니다',
+                hint: 'DB·보안·배포 같은 one-way 변경이나 설계 합의가 필요할 때 새 안건 채널을 열어 ADR로 확정하세요.',
+                ctaId: 'btnEmptyNewChannel',
+                ctaLabel: '+ 새 안건 채널 열기',
+                guideTab: 'glossary'
+              })}
             </div>
           `}
         </section>
@@ -7490,6 +8134,13 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         </div>
         <div class="toolbar-right"><button class="btn sm primary" id="btnAddThread">+ 새 논의 열기</button></div>
       </div>
+      ${items.length === 0 && state.threadViewMode !== 'room' ? renderEmptyCoachingBox({
+        title: '등록된 결정·논의 항목이 없습니다',
+        hint: '새 논의를 열거나 에이전트가 open_decision을 호출하면 이 보드에 자동으로 모입니다.',
+        ctaAttr: 'data-empty-act="new-thread"',
+        ctaLabel: '+ 새 논의 열기',
+        guideTab: 'glossary'
+      }) : ''}
       ${bodyHtml}
     `;
 
@@ -8234,6 +8885,14 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         </div>
       </div>
 
+      ${allDevs.length === 0 ? renderEmptyCoachingBox({
+        title: '연결된 에이전트 · 장치가 아직 없습니다',
+        hint: '무설치 MCP URL + 토큰 1줄로 Claude Code · Codex · Cursor · Windsurf를 1분 안에 연결할 수 있습니다.',
+        ctaAttr: 'data-empty-act="add-device"',
+        ctaLabel: '⚡ 첫 에이전트 연결 (MCP)',
+        guideTab: 'mcp'
+      }) : ''}
+
       <button type="button" class="collapse-bar" id="btnToggleDevTable">
         <span>${state.deviceTableOpen ? '▾' : '▸'} 장치 상세 표 ${state.deviceTableOpen ? '접기' : '펼치기'} (${devs.length}대)</span>
         <span class="mono muted" style="font-size:10.5px">하트비트 신선도 · Tailscale IP · 토큰 재발급</span>
@@ -8839,8 +9498,15 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     }
   }
 
-  function openModal(title, bodyHtml, onSubmit, showArchiveBtn = false, onArchive = null) {
+  function openModal(title, bodyHtml, onSubmit, showArchiveBtn = false, onArchive = null, opts = {}) {
+    if (typeof state._modalCleanup === 'function') {
+      try { state._modalCleanup(); } catch {}
+    }
+    state._modalCleanup = null;
+    state._modalBeforeClose = null;
     state._prevModalFocus = document.activeElement;
+    const card = document.querySelector('#modalBackdrop .modal-card');
+    if (card) card.classList.toggle('modal-wide', Boolean(opts && opts.wide));
     document.getElementById('modalTitle').textContent = title;
     document.getElementById('modalBody').innerHTML = bodyHtml;
     state.modalOnSubmit = onSubmit;
@@ -8868,7 +9534,19 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     });
   }
 
-  function closeModal() {
+  function closeModal(force = false) {
+    if (!force && typeof state._modalBeforeClose === 'function') {
+      let allow = true;
+      try { allow = state._modalBeforeClose() !== false; } catch { allow = true; }
+      if (!allow) return;
+    }
+    if (typeof state._modalCleanup === 'function') {
+      try { state._modalCleanup(); } catch {}
+    }
+    state._modalCleanup = null;
+    state._modalBeforeClose = null;
+    const card = document.querySelector('#modalBackdrop .modal-card');
+    if (card) card.classList.remove('modal-wide');
     document.getElementById('modalBackdrop').hidden = true;
     state.modalOnSubmit = null;
     const prev = state._prevModalFocus;
@@ -8880,23 +9558,66 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 
   function openProjectModal(proj) {
     const isEdit = Boolean(proj);
+    const PROJ_PRESETS = {
+      monorepo: {
+        label: '모노레포 팀 프로젝트',
+        sub: '멀티 패키지 · Squash · 드리프트 20',
+        branch: 'main',
+        env: 'staging',
+        merge: 'squash',
+        drift: 20,
+        desc: '멀티 에이전트가 영역(Area) 경계별로 병렬 개발·검증하는 모노레포 팀 워크스페이스'
+      },
+      webapp: {
+        label: '웹 + API 서비스',
+        sub: '프론트/백엔드 분리 · Production',
+        branch: 'main',
+        env: 'production',
+        merge: 'squash',
+        drift: 15,
+        desc: '웹 UI와 API 서버를 분리해 스키마·보안 변경 시 ADR 승인 흐름을 유지하는 서비스 프로젝트'
+      },
+      'solo-auto': {
+        label: '1인 자동화 스크립트',
+        sub: '로컬 우선 · Rebase · 경량 운영',
+        branch: 'main',
+        env: 'local',
+        merge: 'rebase',
+        drift: 30,
+        desc: '1인 개발 환경에서 AI 에이전트로 자동화·스크립트 작업을 빠르게 반복하는 프로젝트'
+      }
+    };
     openModal(isEdit ? `프로젝트 기본정보 수정 (${proj.project_id})` : '새 프로젝트 등록', `
+      ${!isEdit ? `
+        <div class="proj-presets" role="region" aria-label="빠른 시작 프리셋">
+          <div class="proj-presets-lbl">✦ 빠른 시작 프리셋 (선택 시 기본 브랜치·머지 전략·설명 자동 입력)</div>
+          <div class="proj-presets-row" role="group" aria-label="프로젝트 스타터 프리셋">
+            ${Object.entries(PROJ_PRESETS).map(([k, p]) => `
+              <button type="button" class="proj-preset-btn" data-proj-preset="${k}" aria-pressed="false">
+                <span>${esc(p.label)}</span>
+                <small>${esc(p.sub)}</small>
+              </button>
+            `).join('')}
+          </div>
+          <span class="sr-only" id="projPresetLive" aria-live="polite"></span>
+        </div>
+      ` : ''}
       <div class="field-grid">
-        <div class="f-group"><label>프로젝트명</label><input id="mpName" required value="${esc(proj?.name || '')}"></div>
-        <div class="f-group"><label>Project ID</label><input id="mpId" ${isEdit ? 'disabled' : ''} value="${esc(proj?.project_id || '')}" placeholder="자동 생성 가능"></div>
-        <div class="f-group full"><label>GitHub Repo (owner/repo)</label><input id="mpRepo" required value="${esc(proj?.repo || '')}" placeholder="insightflo/my-repo"></div>
-        <div class="f-group"><label>기본 브랜치</label><input id="mpBranch" value="${esc(proj?.default_branch || 'main')}"></div>
-        <div class="f-group"><label>상태</label>
+        <div class="f-group"><label for="mpName">프로젝트명</label><input id="mpName" required value="${esc(proj?.name || '')}" placeholder="예: peers-team"></div>
+        <div class="f-group"><label for="mpId">Project ID</label><input id="mpId" ${isEdit ? 'disabled' : ''} value="${esc(proj?.project_id || '')}" placeholder="자동 생성 가능"></div>
+        <div class="f-group full"><label for="mpRepo">GitHub Repo (owner/repo)</label><input id="mpRepo" required value="${esc(proj?.repo || '')}" placeholder="insightflo/my-repo"></div>
+        <div class="f-group"><label for="mpBranch">기본 브랜치</label><input id="mpBranch" value="${esc(proj?.default_branch || 'main')}"></div>
+        <div class="f-group"><label for="mpStatus">상태</label>
           <select id="mpStatus">${['active', 'paused', 'archived'].map(s => `<option value="${s}" ${proj?.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
         </div>
-        <div class="f-group"><label>배포 환경</label><input id="mpEnv" value="${esc(proj?.deploy_env || '')}" placeholder="production"></div>
-        <div class="f-group"><label>배포 URL</label><input id="mpUrl" value="${esc(proj?.deploy_url || '')}" placeholder="https://..."></div>
-        <div class="f-group full"><label>로컬 저장소 경로 (TODO·.sdd·.todo-flow 자동 스캔, 선택)</label><input id="mpLocalPath" value="${esc(proj?.local_path || '')}" placeholder="/path/to/local/repo"></div>
-        <div class="f-group"><label>드리프트 경고 임계(N)</label><input id="mpDrift" type="number" value="${proj?.drift_warn_n ?? 20}"></div>
-        <div class="f-group"><label>머지 전략</label>
+        <div class="f-group"><label for="mpEnv">배포 환경</label><input id="mpEnv" value="${esc(proj?.deploy_env || '')}" placeholder="production"></div>
+        <div class="f-group"><label for="mpUrl">배포 URL</label><input id="mpUrl" value="${esc(proj?.deploy_url || '')}" placeholder="https://team.example.com"></div>
+        <div class="f-group full"><label for="mpLocalPath">로컬 저장소 경로 (TODO·.sdd·.todo-flow 자동 스캔, 선택)</label><input id="mpLocalPath" value="${esc(proj?.local_path || '')}" placeholder="/path/to/local/repo"></div>
+        <div class="f-group"><label for="mpDrift">드리프트 경고 임계(N)</label><input id="mpDrift" type="number" value="${proj?.drift_warn_n ?? 20}"></div>
+        <div class="f-group"><label for="mpMerge">머지 전략</label>
           <select id="mpMerge">${['squash', 'merge', 'rebase'].map(s => `<option value="${s}" ${proj?.merge_strategy === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
         </div>
-        <div class="f-group full"><label>설명</label><textarea id="mpDesc" rows="2">${esc(proj?.description || '')}</textarea></div>
+        <div class="f-group full"><label for="mpDesc">설명</label><textarea id="mpDesc" rows="2">${esc(proj?.description || '')}</textarea></div>
         <div class="f-group"><label><input type="checkbox" id="mpCi" ${proj?.ci_ready ? 'checked' : ''}> CI 준비 완료</label></div>
         <div class="f-group"><label><input type="checkbox" id="mpRule" ${proj?.ruleset_ready ? 'checked' : ''}> Ruleset 준비 완료</label></div>
       </div>
@@ -8924,16 +9645,38 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         await api(`/api/projects/${encodeURIComponent(proj.project_id)}`, { method: 'PATCH', body: JSON.stringify(payload) });
         toast('프로젝트 정보가 수정되었습니다.', 'ok');
       }
-      closeModal();
+      closeModal(true);
       await refreshAll();
     }, isEdit, async () => {
       if (!confirm(`${proj.project_id} 프로젝트를 보관하시겠습니까?`)) return;
       await api(`/api/projects/${encodeURIComponent(proj.project_id)}`, { method: 'DELETE' });
       toast('프로젝트가 보관되었습니다.', 'ok');
       if (state.projectId === proj.project_id) state.projectId = '';
-      closeModal();
+      closeModal(true);
       await refreshAll();
     });
+
+    if (!isEdit) {
+      document.querySelectorAll('[data-proj-preset]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const p = PROJ_PRESETS[btn.dataset.projPreset];
+          if (!p) return;
+          document.querySelectorAll('[data-proj-preset]').forEach(b => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'));
+          const brEl = document.getElementById('mpBranch');
+          const envEl = document.getElementById('mpEnv');
+          const mgEl = document.getElementById('mpMerge');
+          const drEl = document.getElementById('mpDrift');
+          const descEl = document.getElementById('mpDesc');
+          if (brEl) brEl.value = p.branch;
+          if (envEl) envEl.value = p.env;
+          if (mgEl) mgEl.value = p.merge;
+          if (drEl) drEl.value = String(p.drift);
+          if (descEl) descEl.value = p.desc;
+          const live = document.getElementById('projPresetLive');
+          if (live) live.textContent = `${p.label} 프리셋이 적용되었습니다.`;
+        });
+      });
+    }
   }
 
   function openAddMilestoneModal() {
@@ -9057,37 +9800,157 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     });
   }
 
+  function detectUserOsKey() {
+    const plat = String((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || '').toLowerCase();
+    if (plat.includes('win')) return 'windows';
+    if (plat.includes('linux') && !plat.includes('mac')) return 'linux';
+    return 'macos';
+  }
+
   function openAddDeviceModal() {
-    const ua = (navigator.userAgent || '').toLowerCase();
-    let selectedOs = ua.includes('win') ? 'windows' : (ua.includes('linux') && !ua.includes('mac') ? 'linux' : 'macos');
-    let selectedPreset = 'claude_code';
+    let selectedOs = detectUserOsKey();
+    let selectedClient = 'claude';
     let mcpIssued = null;
+    let tokenIssuedUncopied = false;
+    let stepState = { named: false, issued: false, copied: false, connected: false };
+    let watchPollTimer = null;
+    let watchBaseline = new Map();
+    let watchedHostId = '';
     const defaultTeamdUrl = API_BASE || location.origin;
     const DEFAULT_MCP_TOOLS = [
       'team_overview', 'list_tasks', 'next_task', 'claim_task',
       'heartbeat', 'submit_evidence', 'open_decision', 'check_decisions'
     ];
-    const PRESET_LABELS = {
-      claude_code: 'Claude Code',
-      codex_toml: 'Codex / Cursor',
-      generic_json: '범용 JSON (Pi · Antigravity)'
+    const MCP_CLIENTS = {
+      claude: {
+        label: 'Claude Code',
+        configPath: '~/.claude.json (또는 claude mcp add CLI)',
+        snippetKey: 'claude_code'
+      },
+      codex: {
+        label: 'Codex CLI',
+        configPath: '~/.codex/config.toml',
+        snippetKey: 'codex_toml'
+      },
+      cursor: {
+        label: 'Cursor',
+        configPath: '.cursor/mcp.json',
+        snippetKey: 'cursor_json'
+      },
+      windsurf: {
+        label: 'Windsurf',
+        configPath: '~/.codeium/windsurf/mcp_config.json',
+        snippetKey: 'windsurf_json'
+      },
+      generic: {
+        label: 'Antigravity / 범용 JSON',
+        configPath: 'mcp_config.json (Streamable HTTP MCP)',
+        snippetKey: 'generic_json'
+      }
     };
+    const FIRST_AGENT_PROMPT = 'peers-team MCP 도구(team_overview, next_task)를 호출해 현재 프로젝트와 할당 가능한 과제를 확인하고, 작업 시작 전 claim_task와 heartbeat를 보고해줘.';
+
+    function buildClientSnippet(clientKey, issued) {
+      if (!issued) return '';
+      const sn = issued.snippets || {};
+      const ep = issued.mcp_url || `${(document.getElementById('onbMcpTeamdUrl')?.value || defaultTeamdUrl).replace(/\/$/, '')}/mcp`;
+      const tok = issued.token || '<TOKEN>';
+      if (clientKey === 'claude') {
+        return sn.claude_code || `claude mcp add --transport http peers-team "${ep}" --header "Authorization: Bearer ${tok}"`;
+      }
+      if (clientKey === 'codex') {
+        return sn.codex_toml || `[mcp_servers.peers-team]\nurl = "${ep}"\nhttp_headers = { Authorization = "Bearer ${tok}" }`;
+      }
+      if (clientKey === 'cursor') {
+        return JSON.stringify({
+          mcpServers: {
+            'peers-team': {
+              url: ep,
+              headers: { Authorization: `Bearer ${tok}` }
+            }
+          }
+        }, null, 2);
+      }
+      if (clientKey === 'windsurf') {
+        return JSON.stringify({
+          mcpServers: {
+            'peers-team': {
+              serverUrl: ep,
+              headers: { Authorization: `Bearer ${tok}` }
+            }
+          }
+        }, null, 2);
+      }
+      return sn.generic_json || JSON.stringify({
+        mcpServers: {
+          'peers-team': {
+            type: 'http',
+            url: ep,
+            headers: { Authorization: `Bearer ${tok}` }
+          }
+        }
+      }, null, 2);
+    }
+
+    function buildRelayFlagsText() {
+      const rel = state.healthSnap && state.healthSnap.relay ? state.healthSnap.relay : null;
+      const rUrl = (rel && rel.relay_url) || 'wss://relay.example.com';
+      const rHost = (rel && rel.host_id) || '<TEAM_HOST_ID>';
+      const rPub = (rel && rel.sign_pub) || '<HOST_ED25519_SIGN_PUB_B64>';
+      if (selectedOs === 'windows') {
+        return `$env:PEERS_RELAY_URL="${rUrl}"\n$env:PEERS_RELAY_HOST_ID="${rHost}"\n$env:PEERS_RELAY_SIGN_PUB="${rPub}"`;
+      }
+      return `export PEERS_RELAY_URL="${rUrl}"\nexport PEERS_RELAY_HOST_ID="${rHost}"\nexport PEERS_RELAY_SIGN_PUB="${rPub}"`;
+    }
 
     openModal('새 에이전트 · 장치 연결', `
+      <div class="onb-stepper" id="onbStepper" aria-label="연결 진행 단계">
+        <div class="onb-step-pill is-active" data-onb-st="1"><span aria-hidden="true">①</span><span>이름 지정</span></div>
+        <div class="onb-step-pill" data-onb-st="2"><span aria-hidden="true">②</span><span>키 발급</span></div>
+        <div class="onb-step-pill" data-onb-st="3"><span aria-hidden="true">③</span><span>복사·실행</span></div>
+        <div class="onb-step-pill" data-onb-st="4"><span aria-hidden="true">④</span><span>하트비트 감지</span></div>
+      </div>
+
+      <div class="onb-guard-bar" id="onbUncopiedGuard" role="alert" hidden>
+        <div><b>⚠ 미복사 토큰 확인:</b> 방금 발급된 토큰을 아직 복사하거나 내려받지 않았습니다. 창을 닫으면 원문을 다시 볼 수 없습니다.</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn xs primary" id="btnOnbGuardStay">돌아가서 복사</button>
+          <button type="button" class="btn xs danger-outline" id="btnOnbGuardClose">그래도 닫기</button>
+        </div>
+      </div>
+
+      <div class="onb-hb-banner" id="onbHbBanner" role="status" aria-live="polite" hidden>
+        <span id="onbHbBannerTxt">📡 첫 하트비트 수신 대기 중...</span>
+        <span class="badge cyan" id="onbHbBannerState">대기 중</span>
+      </div>
+
       <div class="onb-tablist" role="tablist" aria-label="에이전트 연결 방식">
         <button type="button" class="onb-tab" id="tabOnbMcp" role="tab" aria-selected="true" aria-controls="panelOnbMcp" tabindex="0"><span aria-hidden="true">⚡</span> 무설치 MCP 연결 (권장)</button>
         <button type="button" class="onb-tab" id="tabOnbInstaller" role="tab" aria-selected="false" aria-controls="panelOnbInstaller" tabindex="-1"><span aria-hidden="true">📦</span> 설치형 리포터 (무인 상시·Outbox)</button>
       </div>
 
+      <div class="onb-live-bar" role="region" aria-label="실시간 연결 도달성 점검">
+        <div class="onb-live-result" id="onbLiveCheckResult" aria-live="polite">
+          <span>발급 전 <code>/health</code> 연결 상태와 지연(ms)을 읽기 전용으로 점검할 수 있습니다.</span>
+        </div>
+        <button type="button" class="btn xs" id="btnOnbLiveCheck">🩺 실시간 연결 점검</button>
+      </div>
+
       <section class="onb-panel" id="panelOnbMcp" role="tabpanel" aria-labelledby="tabOnbMcp">
-        <p class="onb-helper">원격 PC 설치 없이 MCP URL + 토큰 1줄로 Claude Code·Codex·Cursor·Pi·Antigravity를 즉시 연결합니다.</p>
+        <p class="onb-helper">원격 PC 설치 없이 MCP URL + 토큰 1줄로 Claude Code · Codex CLI · Cursor · Windsurf · Antigravity를 즉시 연결합니다.</p>
 
         <div class="f-group">
-          <span class="f-label" id="onbMcpPresetLabel">클라이언트 프리셋</span>
-          <div class="os-seg" id="onbMcpPresetSeg" role="group" aria-labelledby="onbMcpPresetLabel">
-            <button type="button" class="os-seg-btn active" data-preset="claude_code" aria-pressed="true">Claude Code</button>
-            <button type="button" class="os-seg-btn" data-preset="codex_toml" aria-pressed="false">Codex / Cursor</button>
-            <button type="button" class="os-seg-btn" data-preset="generic_json" aria-pressed="false">범용 JSON (Pi · Antigravity)</button>
+          <span class="f-label" id="onbMcpPresetLabel">클라이언트 프리셋 (5종)</span>
+          <div class="onb-mcp-presets" id="onbMcpPresetSeg" role="group" aria-labelledby="onbMcpPresetLabel">
+            <button type="button" class="os-seg-btn active" data-mcp-client="claude" data-preset="claude_code" aria-pressed="true">Claude Code</button>
+            <button type="button" class="os-seg-btn" data-mcp-client="codex" data-preset="codex_toml" aria-pressed="false">Codex CLI</button>
+            <button type="button" class="os-seg-btn" data-mcp-client="cursor" data-preset="cursor_json" aria-pressed="false">Cursor</button>
+            <button type="button" class="os-seg-btn" data-mcp-client="windsurf" data-preset="windsurf_json" aria-pressed="false">Windsurf</button>
+            <button type="button" class="os-seg-btn" data-mcp-client="generic" data-preset="generic_json" aria-pressed="false">Antigravity / JSON</button>
+          </div>
+          <div class="onb-config-hint" id="onbMcpConfigPathHint">
+            <span>설정 파일 경로: <code id="onbMcpConfigPathVal">${esc(MCP_CLIENTS.claude.configPath)}</code></span>
+            <span class="badge cyan">Streamable HTTP</span>
           </div>
         </div>
 
@@ -9098,7 +9961,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           </div>
           <div class="f-group">
             <label for="onbMcpTeamdUrl">teamd 접속 URL</label>
-            <input id="onbMcpTeamdUrl" type="url" value="${esc(defaultTeamdUrl)}" placeholder="http://127.0.0.1:8787" autocomplete="off" aria-describedby="onbMcpUrlHint">
+            <input id="onbMcpTeamdUrl" type="url" value="${esc(defaultTeamdUrl)}" placeholder="https://team.example.com" autocomplete="off" aria-describedby="onbMcpUrlHint">
             <span id="onbMcpUrlHint" class="muted" style="font-size:10px">http:// 또는 https:// 로 시작하는 접속 주소를 입력하세요.</span>
           </div>
         </div>
@@ -9114,16 +9977,30 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           </div>
 
           <div class="f-group">
-            <span class="f-label" id="onbMcpSnippetHeading">1줄 설정 (Claude Code)</span>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+              <span class="f-label" id="onbMcpSnippetHeading">1줄 설정 (Claude Code)</span>
+              <button type="button" class="btn xs" id="btnDownloadMcpJson" aria-label="MCP 설정 JSON 파일 다운로드">⬇ 설정 JSON 다운로드</button>
+            </div>
             <div class="onb-snippet-box">
               <pre><code id="onbMcpSnippet"></code></pre>
               <button type="button" class="btn xs" id="btnCopyMcpSnippet" aria-label="MCP 설정 스니펫 복사">복사</button>
             </div>
           </div>
 
+          <div class="onb-prompt-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+              <span class="f-label" style="margin:0">✦ 연결 직후 에이전트에 붙여넣을 첫 지시 프롬프트</span>
+              <button type="button" class="btn xs" id="btnCopyMcpFirstPrompt" aria-label="첫 지시 프롬프트 복사">복사</button>
+            </div>
+            <pre><code id="onbMcpFirstPrompt">${esc(FIRST_AGENT_PROMPT)}</code></pre>
+          </div>
+
           <div class="onb-meta-line">
             <span id="onbMcpEndpoint"></span>
-            <span id="onbMcpFingerprint"></span>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+              <span id="onbMcpFingerprint"></span>
+              <button type="button" class="btn xs ghost" id="btnCopyMcpFp" aria-label="SHA-256 지문 복사">지문 복사</button>
+            </div>
           </div>
 
           <details class="onb-adv">
@@ -9142,25 +10019,46 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 
       <section class="onb-panel" id="panelOnbInstaller" role="tabpanel" aria-labelledby="tabOnbInstaller" hidden>
         <div class="f-group">
-          <span class="f-label" id="onbOsSegLabel">대상 운영체제 (OS)</span>
+          <span class="f-label" id="onbOsSegLabel">대상 운영체제 (OS 자동 감지됨)</span>
           <div class="os-seg" id="onbOsSeg" role="group" aria-labelledby="onbOsSegLabel">
-            <button type="button" class="os-seg-btn ${selectedOs === 'macos' ? 'active' : ''}" data-os="macos" aria-pressed="${selectedOs === 'macos' ? 'true' : 'false'}"><span aria-hidden="true">🍎</span> macOS (launchd)</button>
-            <button type="button" class="os-seg-btn ${selectedOs === 'linux' ? 'active' : ''}" data-os="linux" aria-pressed="${selectedOs === 'linux' ? 'true' : 'false'}"><span aria-hidden="true">🐧</span> Linux / A1 (systemd)</button>
-            <button type="button" class="os-seg-btn ${selectedOs === 'windows' ? 'active' : ''}" data-os="windows" aria-pressed="${selectedOs === 'windows' ? 'true' : 'false'}"><span aria-hidden="true">🪟</span> Windows (작업 스케줄러)</button>
+            <button type="button" class="os-seg-btn ${selectedOs === 'macos' ? 'active' : ''}" data-os="macos" data-inst-os="macos" aria-pressed="${selectedOs === 'macos' ? 'true' : 'false'}"><span aria-hidden="true">🍎</span> macOS (launchd)</button>
+            <button type="button" class="os-seg-btn ${selectedOs === 'linux' ? 'active' : ''}" data-os="linux" data-inst-os="linux" aria-pressed="${selectedOs === 'linux' ? 'true' : 'false'}"><span aria-hidden="true">🐧</span> Linux (systemd)</button>
+            <button type="button" class="os-seg-btn ${selectedOs === 'windows' ? 'active' : ''}" data-os="windows" data-inst-os="windows" aria-pressed="${selectedOs === 'windows' ? 'true' : 'false'}"><span aria-hidden="true">🪟</span> Windows (작업 스케줄러)</button>
           </div>
         </div>
 
         <div class="field-grid">
           <div class="f-group">
             <label for="onbDisplayName">장치 표시명 (선택)</label>
-            <input id="onbDisplayName" type="text" placeholder="예: A1 코더 서버" autocomplete="off">
+            <input id="onbDisplayName" type="text" placeholder="예: linux-worker" autocomplete="off">
           </div>
           <div class="f-group">
             <label for="onbTeamdUrl">teamd 접속 URL</label>
-            <input id="onbTeamdUrl" type="url" value="${esc(defaultTeamdUrl)}" placeholder="http://127.0.0.1:18787" autocomplete="off">
+            <input id="onbTeamdUrl" type="url" value="${esc(defaultTeamdUrl)}" placeholder="https://team.example.com" autocomplete="off">
           </div>
           <div class="f-group full">
-            <span class="muted" style="font-size:10.5px">원격 서버는 Tailscale IP 또는 SSH 터널 <code>http://127.0.0.1:18787</code> 입력 가능</span>
+            <span class="muted" style="font-size:10.5px">원격 서버는 Tailscale, HTTPS 도메인, 또는 SSH 터널(<code>http://127.0.0.1:18787</code>)을 입력할 수 있습니다.</span>
+          </div>
+        </div>
+
+        <div class="onb-relay-box">
+          <div class="onb-relay-toggle">
+            <label for="chkOnbRelayAutoFill">
+              <input type="checkbox" id="chkOnbRelayAutoFill">
+              <span>🔒 Blind E2EE Relay 자동 채움 (<code>PEERS_RELAY_*</code>)</span>
+            </label>
+            <span class="badge ${state.healthSnap?.relay?.connected ? 'ok' : ''}" id="onbRelayStatePill">
+              ${state.healthSnap?.relay ? (state.healthSnap.relay.connected ? '릴레이 활성' : '릴레이 대기') : '미사용 (로컬/직접)'}
+            </span>
+          </div>
+          <div id="onbRelayFlagsWrap" hidden style="display:flex;flex-direction:column;gap:6px">
+            <span class="muted" style="font-size:10.5px" id="onbRelayHintTxt">
+              ${state.healthSnap?.relay ? '현재 teamd /health에서 감지한 E2EE 릴레이 파라미터가 자동 채워졌습니다.' : '현재 teamd에 릴레이가 연결되지 않아 예시 값을 표시합니다. 호스트에서 --relay-url 활성화 후 재확인하세요.'}
+            </span>
+            <div class="onb-snippet-box">
+              <pre><code id="onbRelayFlagsCode">${esc(buildRelayFlagsText())}</code></pre>
+              <button type="button" class="btn xs" id="btnCopyRelayFlags" aria-label="PEERS_RELAY 환경변수 복사">복사</button>
+            </div>
           </div>
         </div>
 
@@ -9186,7 +10084,10 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
               <code id="onbFragLink"></code>
               <button type="button" class="btn xs" id="btnCopyFragLink" aria-label="보안 공유 링크 복사">링크 복사</button>
             </div>
-            <span class="mono muted" id="onbFingerprint" style="font-size:10px;margin-top:2px"></span>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px">
+              <span class="mono muted" id="onbFingerprint" style="font-size:10px"></span>
+              <button type="button" class="btn xs ghost" id="btnCopyInstFp" aria-label="연결 코드 SHA-256 지문 복사">지문 복사</button>
+            </div>
           </div>
           <div class="onb-steps">
             <div class="onb-step"><b>① 내려받기</b>설치 스크립트 또는 1줄 명령 준비</div>
@@ -9207,12 +10108,126 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           </div>
         </details>
       </section>
-    `, () => { closeModal(); });
+
+      <div class="onb-sec-note">
+        🔒 <b>보안 안내:</b> 공유 링크의 연결 코드는 URL <code>#fragment</code>에만 남아 리버스 프록시·서버 로그에 기록되지 않으며, SHA-256 지문으로 대역 외 검증이 가능합니다.
+      </div>
+      <span class="sr-only" id="onbCopyLive" aria-live="polite"></span>
+    `, () => { closeModal(); }, false, null, { wide: true });
 
     const submitBtn = document.getElementById('btnSubmitModal');
     const cancelBtn = document.getElementById('btnCancelModal');
     if (submitBtn) submitBtn.hidden = true;
     if (cancelBtn) cancelBtn.textContent = '닫기';
+
+    const copyLive = document.getElementById('onbCopyLive');
+
+    function syncStepper() {
+      const doneFlags = [
+        stepState.named || stepState.issued,
+        stepState.issued,
+        stepState.copied,
+        stepState.connected
+      ];
+      const activeIdx = doneFlags.findIndex(v => !v);
+      document.querySelectorAll('#onbStepper [data-onb-st]').forEach((el, idx) => {
+        const isDone = doneFlags[idx];
+        const isAct = idx === activeIdx;
+        el.classList.toggle('is-done', isDone);
+        el.classList.toggle('is-active', !isDone && isAct);
+        const ico = el.querySelector('span[aria-hidden="true"]');
+        if (ico) ico.textContent = isDone ? '✓' : ['①', '②', '③', '④'][idx];
+      });
+    }
+
+    function markTokenCopied() {
+      tokenIssuedUncopied = false;
+      stepState.copied = true;
+      const g = document.getElementById('onbUncopiedGuard');
+      if (g) g.hidden = true;
+      syncStepper();
+    }
+
+    function checkHeartbeatMatch(devs) {
+      if (!stepState.issued || stepState.connected || !Array.isArray(devs)) return;
+      let matched = null;
+      if (watchedHostId) {
+        const d = devs.find(x => x.host_id === watchedHostId);
+        if (d && (d.status === 'active' || (d.last_seen_at && d.last_seen_at > (watchBaseline.get(d.host_id) || 0)))) {
+          matched = d;
+        }
+      } else {
+        matched = devs.find(d => {
+          const prevSeen = watchBaseline.get(d.host_id);
+          if (prevSeen === undefined) return true;
+          return d.last_seen_at && d.last_seen_at > prevSeen;
+        }) || null;
+      }
+      if (matched) {
+        stepState.connected = true;
+        stepState.copied = true;
+        syncStepper();
+        const banner = document.getElementById('onbHbBanner');
+        const txt = document.getElementById('onbHbBannerTxt');
+        const stBadge = document.getElementById('onbHbBannerState');
+        if (banner) { banner.hidden = false; banner.classList.add('connected'); }
+        if (txt) txt.textContent = `🎉 ${matched.display_name || matched.host_id} 첫 하트비트 감지 완료!`;
+        if (stBadge) { stBadge.className = 'badge ok'; stBadge.textContent = '연결 완료'; }
+        if (watchPollTimer) { clearInterval(watchPollTimer); watchPollTimer = null; }
+        toast(`${matched.display_name || matched.host_id} 첫 하트비트가 감지되었습니다!`, 'ok');
+      }
+    }
+
+    function startFirstConnectionWatch(hostId) {
+      watchedHostId = hostId || '';
+      watchBaseline = new Map((state.devices || []).map(d => [d.host_id, Number(d.last_seen_at || 0)]));
+      const banner = document.getElementById('onbHbBanner');
+      const txt = document.getElementById('onbHbBannerTxt');
+      const stBadge = document.getElementById('onbHbBannerState');
+      if (banner) { banner.hidden = false; banner.classList.remove('connected'); }
+      if (txt) txt.textContent = `📡 ${watchedHostId ? `${watchedHostId} ` : ''}첫 하트비트 감지 대기 중... (복사 후 에이전트를 실행하세요)`;
+      if (stBadge) { stBadge.className = 'badge cyan'; stBadge.textContent = '실시간 감시'; }
+      state._onDevicesUpdated = checkHeartbeatMatch;
+      if (watchPollTimer) clearInterval(watchPollTimer);
+      watchPollTimer = setInterval(async () => {
+        if (stepState.connected) { clearInterval(watchPollTimer); watchPollTimer = null; return; }
+        try {
+          const r = await api('/api/devices');
+          if (r && Array.isArray(r.devices)) {
+            state.devices = r.devices;
+            checkHeartbeatMatch(r.devices);
+          }
+        } catch {}
+      }, 4000);
+    }
+
+    state._modalCleanup = () => {
+      if (watchPollTimer) { clearInterval(watchPollTimer); watchPollTimer = null; }
+      if (state._onDevicesUpdated === checkHeartbeatMatch) state._onDevicesUpdated = null;
+    };
+
+    state._modalBeforeClose = () => {
+      if (tokenIssuedUncopied) {
+        const g = document.getElementById('onbUncopiedGuard');
+        if (g) {
+          g.hidden = false;
+          g.scrollIntoView({ block: 'nearest' });
+          document.getElementById('btnOnbGuardStay')?.focus();
+        }
+        return false;
+      }
+      return true;
+    };
+
+    document.getElementById('btnOnbGuardStay')?.addEventListener('click', () => {
+      const g = document.getElementById('onbUncopiedGuard');
+      if (g) g.hidden = true;
+      document.getElementById('btnCopyMcpSnippet')?.focus();
+    });
+    document.getElementById('btnOnbGuardClose')?.addEventListener('click', () => {
+      tokenIssuedUncopied = false;
+      closeModal(true);
+    });
 
     const tabMcp = document.getElementById('tabOnbMcp');
     const tabInstaller = document.getElementById('tabOnbInstaller');
@@ -9250,6 +10265,50 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       });
     });
 
+    // Live Read-Only Reachability Self-Check (/health — ZERO DB writes)
+    document.getElementById('btnOnbLiveCheck')?.addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      const out = document.getElementById('onbLiveCheckResult');
+      const isInst = panelInstaller && !panelInstaller.hidden;
+      const rawUrl = ((isInst ? document.getElementById('onbTeamdUrl')?.value : document.getElementById('onbMcpTeamdUrl')?.value) || defaultTeamdUrl).trim();
+      btn.disabled = true;
+      btn.textContent = '점검 중...';
+      try {
+        const hs = await fetchHealthSnap(true);
+        const isMixed = location.protocol === 'https:' && /^http:\/\//i.test(rawUrl);
+        const isLoopback = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(rawUrl);
+        let badgeCls = hs.ok ? 'ok' : 'danger';
+        let badgeTxt = hs.ok ? `정상 ${hs.latencyMs}ms` : '연결 실패';
+        let hint = hs.ok
+          ? `teamd ${hs.engine || 'rust'}${hs.version ? ` v${hs.version}` : ''} 응답 완료`
+          : `teamd /health 응답 실패 (${hs.error || '오프라인'})`;
+        if (hs.ok && isMixed) {
+          badgeCls = 'danger';
+          badgeTxt = `혼합 콘텐츠 주의 (${hs.latencyMs}ms)`;
+          hint = 'HTTPS 콘솔에서 HTTP URL을 사용하면 브라우저/클라이언트에서 차단될 수 있습니다. https:// 주소로 변경하세요.';
+        } else if (hs.ok && isLoopback) {
+          badgeCls = 'warn';
+          badgeTxt = `로컬 전용 (${hs.latencyMs}ms)`;
+          hint = '같은 PC에서는 정상 동작합니다. 다른 PC에서 연결하려면 Tailscale IP, HTTPS 도메인, 또는 Blind E2EE 릴레이를 사용하세요.';
+        } else if (hs.ok && hs.relay) {
+          hint += hs.relay.connected ? ' · E2EE 릴레이 연결됨' : ' · E2EE 릴레이 대기 중';
+        }
+        if (out) {
+          out.innerHTML = `<span class="badge ${badgeCls}">${esc(badgeTxt)}</span><span>${esc(hint)}</span>`;
+        }
+        const rPill = document.getElementById('onbRelayStatePill');
+        if (rPill) {
+          rPill.className = `badge ${hs.relay?.connected ? 'ok' : ''}`;
+          rPill.textContent = hs.relay ? (hs.relay.connected ? '릴레이 활성' : '릴레이 대기') : '미사용 (로컬/직접)';
+        }
+        const rCode = document.getElementById('onbRelayFlagsCode');
+        if (rCode) rCode.textContent = buildRelayFlagsText();
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🩺 실시간 연결 점검';
+      }
+    });
+
     function renderMcpToolChips(rawTools) {
       const listEl = document.getElementById('onbMcpToolList');
       const countEl = document.getElementById('onbMcpToolCount');
@@ -9272,11 +10331,14 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     }
 
     function syncMcpSnippetView() {
+      const meta = MCP_CLIENTS[selectedClient] || MCP_CLIENTS.claude;
       const headingEl = document.getElementById('onbMcpSnippetHeading');
-      if (headingEl) headingEl.textContent = `1줄 설정 (${PRESET_LABELS[selectedPreset] || selectedPreset})`;
+      if (headingEl) headingEl.textContent = `1줄 설정 (${meta.label})`;
+      const pathValEl = document.getElementById('onbMcpConfigPathVal');
+      if (pathValEl) pathValEl.textContent = meta.configPath;
       const snippetEl = document.getElementById('onbMcpSnippet');
-      if (snippetEl && mcpIssued && mcpIssued.snippets) {
-        snippetEl.textContent = mcpIssued.snippets[selectedPreset] || '';
+      if (snippetEl && mcpIssued) {
+        snippetEl.textContent = buildClientSnippet(selectedClient, mcpIssued);
       }
     }
 
@@ -9289,11 +10351,21 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     }
 
     renderMcpToolChips(DEFAULT_MCP_TOOLS);
+    syncStepper();
 
-    document.querySelectorAll('#onbMcpPresetSeg .os-seg-btn').forEach(btn => {
+    document.getElementById('onbMcpDisplayName')?.addEventListener('input', e => {
+      stepState.named = Boolean(e.currentTarget.value.trim());
+      syncStepper();
+    });
+    document.getElementById('onbDisplayName')?.addEventListener('input', e => {
+      stepState.named = Boolean(e.currentTarget.value.trim());
+      syncStepper();
+    });
+
+    document.querySelectorAll('#onbMcpPresetSeg [data-mcp-client]').forEach(btn => {
       btn.addEventListener('click', () => {
-        selectedPreset = btn.dataset.preset || 'claude_code';
-        document.querySelectorAll('#onbMcpPresetSeg .os-seg-btn').forEach(b => {
+        selectedClient = btn.dataset.mcpClient || 'claude';
+        document.querySelectorAll('#onbMcpPresetSeg [data-mcp-client]').forEach(b => {
           const active = b === btn;
           b.classList.toggle('active', active);
           b.setAttribute('aria-pressed', active ? 'true' : 'false');
@@ -9318,6 +10390,12 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           })
         });
         mcpIssued = r || {};
+        tokenIssuedUncopied = true;
+        stepState.named = true;
+        stepState.issued = true;
+        stepState.copied = false;
+        stepState.connected = false;
+        syncStepper();
         const hostEl = document.getElementById('onbMcpHostLabel');
         if (hostEl) hostEl.textContent = r.host_id ? `Host ID: ${r.host_id}` : '';
         renderMcpToolChips(r.tools);
@@ -9329,8 +10407,9 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         const curlEl = document.getElementById('onbMcpCurlProbe');
         if (curlEl) curlEl.textContent = (r.snippets && r.snippets.curl_probe) ? r.snippets.curl_probe : '';
         document.getElementById('onbMcpResultBox').hidden = false;
+        startFirstConnectionWatch(r.host_id || '');
         toast('무설치 MCP 키와 1줄 설정이 생성되었습니다.', 'ok');
-        refreshAll().catch(() => { /* background device list refresh */ });
+        refreshAll().catch(() => {});
       } catch (err) {
         const msg = (err && err.message) ? err.message : 'MCP 키 발급에 실패했습니다.';
         setInlineStatus('onbMcpStatus', msg, 'err');
@@ -9354,39 +10433,74 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     });
 
     document.getElementById('btnCopyMcpSnippet').addEventListener('click', async e => {
-      const btn = e.currentTarget;
-      const txt = document.getElementById('onbMcpSnippet').textContent;
-      if (!txt) return;
-      try {
-        await navigator.clipboard.writeText(txt);
-        btn.textContent = '✓ 복사됨';
-        toast('MCP 설정 스니펫이 복사되었습니다.', 'ok');
-        setTimeout(() => { btn.textContent = '복사'; }, 1600);
-      } catch {
-        toast('스니펫 영역을 선택해 직접 복사하세요.', 'warn');
-      }
+      const ok = await copyWithFeedback(document.getElementById('onbMcpSnippet').textContent, e.currentTarget, copyLive, 'MCP 설정 스니펫이 복사되었습니다.');
+      if (ok) markTokenCopied();
     });
 
-    document.getElementById('btnCopyMcpCurl').addEventListener('click', async () => {
-      const txt = document.getElementById('onbMcpCurlProbe').textContent;
-      if (!txt) return;
-      try {
-        await navigator.clipboard.writeText(txt);
-        toast('curl 연결 테스트 명령이 복사되었습니다.', 'ok');
-      } catch {
-        toast('명령어 영역을 선택해 직접 복사하세요.', 'warn');
-      }
+    document.getElementById('btnDownloadMcpJson')?.addEventListener('click', () => {
+      if (!mcpIssued) return;
+      const ep = mcpIssued.mcp_url || `${(document.getElementById('onbMcpTeamdUrl')?.value || defaultTeamdUrl).replace(/\/$/, '')}/mcp`;
+      const tok = mcpIssued.token || '';
+      const cfg = selectedClient === 'windsurf'
+        ? { mcpServers: { 'peers-team': { serverUrl: ep, headers: { Authorization: `Bearer ${tok}` } } } }
+        : { mcpServers: { 'peers-team': { type: 'http', url: ep, headers: { Authorization: `Bearer ${tok}` } } } };
+      const blob = new Blob([JSON.stringify(cfg, null, 2) + '\n'], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'peers-team-mcp.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      markTokenCopied();
+      if (copyLive) copyLive.textContent = 'peers-team-mcp.json 설정 파일이 다운로드되었습니다.';
+      toast('peers-team-mcp.json 다운로드가 시작되었습니다.', 'ok');
+    });
+
+    document.getElementById('btnCopyMcpFirstPrompt')?.addEventListener('click', e => {
+      copyWithFeedback(FIRST_AGENT_PROMPT, e.currentTarget, copyLive, '첫 에이전트 지시 프롬프트가 복사되었습니다.');
+    });
+
+    document.getElementById('btnCopyMcpFp')?.addEventListener('click', e => {
+      copyWithFeedback(document.getElementById('onbMcpFingerprint')?.textContent, e.currentTarget, copyLive, 'SHA-256 지문이 복사되었습니다.');
+    });
+
+    document.getElementById('btnCopyMcpCurl').addEventListener('click', e => {
+      copyWithFeedback(document.getElementById('onbMcpCurlProbe').textContent, e.currentTarget, copyLive, 'curl 연결 테스트 명령이 복사되었습니다.');
     });
 
     document.querySelectorAll('#onbOsSeg .os-seg-btn').forEach(btn => {
       btn.addEventListener('click', () => {
-        selectedOs = btn.dataset.os;
+        selectedOs = btn.dataset.instOs || btn.dataset.os || 'macos';
         document.querySelectorAll('#onbOsSeg .os-seg-btn').forEach(b => {
           const active = b === btn;
           b.classList.toggle('active', active);
           b.setAttribute('aria-pressed', active ? 'true' : 'false');
         });
+        const rCode = document.getElementById('onbRelayFlagsCode');
+        if (rCode) rCode.textContent = buildRelayFlagsText();
       });
+    });
+
+    document.getElementById('chkOnbRelayAutoFill')?.addEventListener('change', async e => {
+      const checked = e.currentTarget.checked;
+      const wrap = document.getElementById('onbRelayFlagsWrap');
+      if (wrap) wrap.hidden = !checked;
+      if (checked) {
+        await fetchHealthSnap(false);
+        const rCode = document.getElementById('onbRelayFlagsCode');
+        if (rCode) rCode.textContent = buildRelayFlagsText();
+        const rPill = document.getElementById('onbRelayStatePill');
+        if (rPill) {
+          rPill.className = `badge ${state.healthSnap?.relay?.connected ? 'ok' : ''}`;
+          rPill.textContent = state.healthSnap?.relay ? (state.healthSnap.relay.connected ? '릴레이 활성' : '릴레이 대기') : '미사용 (로컬/직접)';
+        }
+      }
+    });
+
+    document.getElementById('btnCopyRelayFlags')?.addEventListener('click', e => {
+      copyWithFeedback(document.getElementById('onbRelayFlagsCode')?.textContent, e.currentTarget, copyLive, 'Blind E2EE Relay 환경변수가 복사되었습니다.');
     });
 
     document.getElementById('btnIssueEnrollToken').addEventListener('click', async () => {
@@ -9405,6 +10519,12 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
             teamd_url: teamdUrl || undefined
           })
         });
+        tokenIssuedUncopied = true;
+        stepState.named = true;
+        stepState.issued = true;
+        stepState.copied = false;
+        stepState.connected = false;
+        syncStepper();
         document.getElementById('onbCodeLabel').textContent = r.code ? `코드: ${r.code}` : '';
         const dl = document.getElementById('onbDownloadLink');
         dl.href = `${API_BASE}${r.installer_url}`;
@@ -9416,6 +10536,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         const fpEl = document.getElementById('onbFingerprint');
         if (fpEl) fpEl.textContent = await formatCodeFingerprint(r.code || '', teamdUrl || defaultTeamdUrl);
         document.getElementById('onbResultBox').hidden = false;
+        startFirstConnectionWatch('');
         toast('1회용 연결 코드가 발급되었습니다.', 'ok');
       } catch (err) {
         const msg = (err && err.message) ? err.message : '연결 코드 발급에 실패했습니다.';
@@ -9427,26 +10548,20 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       }
     });
 
-    document.getElementById('btnCopyOneLiner').addEventListener('click', async () => {
-      const txt = document.getElementById('onbOneLiner').textContent;
-      if (!txt) return;
-      try {
-        await navigator.clipboard.writeText(txt);
-        toast('1줄 설치 명령어가 복사되었습니다.', 'ok');
-      } catch {
-        toast('명령어 영역을 선택해 직접 복사하세요.', 'warn');
-      }
+    document.getElementById('onbDownloadLink')?.addEventListener('click', () => markTokenCopied());
+
+    document.getElementById('btnCopyOneLiner').addEventListener('click', async e => {
+      const ok = await copyWithFeedback(document.getElementById('onbOneLiner').textContent, e.currentTarget, copyLive, '1줄 설치 명령어가 복사되었습니다.');
+      if (ok) markTokenCopied();
     });
 
-    document.getElementById('btnCopyFragLink')?.addEventListener('click', async () => {
-      const txt = document.getElementById('onbFragLink')?.textContent;
-      if (!txt) return;
-      try {
-        await navigator.clipboard.writeText(txt);
-        toast('#fragment 보안 공유 링크가 복사되었습니다.', 'ok');
-      } catch {
-        toast('링크 영역을 선택해 직접 복사하세요.', 'warn');
-      }
+    document.getElementById('btnCopyFragLink')?.addEventListener('click', async e => {
+      const ok = await copyWithFeedback(document.getElementById('onbFragLink')?.textContent, e.currentTarget, copyLive, '#fragment 보안 공유 링크가 복사되었습니다.');
+      if (ok) markTokenCopied();
+    });
+
+    document.getElementById('btnCopyInstFp')?.addEventListener('click', e => {
+      copyWithFeedback(document.getElementById('onbFingerprint')?.textContent, e.currentTarget, copyLive, '연결 코드 SHA-256 지문이 복사되었습니다.');
     });
 
     document.getElementById('btnManualDeviceAdd').addEventListener('click', async () => {
@@ -9467,7 +10582,8 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
             tailscale_ip: tailscaleIp || undefined
           })
         });
-        closeModal();
+        tokenIssuedUncopied = false;
+        closeModal(true);
         showTokenModal(r.host_id, r.token);
         await refreshAll();
       } catch (err) {
@@ -9478,6 +10594,337 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     });
 
     if (tabMcp) tabMcp.focus();
+  }
+
+  // =========================================================
+  // ONB-R09: 인앱 빠른 매뉴얼 · 자가 진단 Doctor 모달
+  // =========================================================
+  function openGuideModal(initialTab = 'quickstart') {
+    const validTabs = ['quickstart', 'mcp', 'glossary', 'doctor'];
+    let activeTab = validTabs.includes(initialTab) ? initialTab : 'quickstart';
+    const obModel = computeOnboardingModel();
+    const MCP_TOOLS_DOC = [
+      { name: 'team_overview', desc: '현재 프로젝트·마일스톤·활성 과제 요약 조회' },
+      { name: 'list_tasks', desc: '영역·상태별 과제 목록 필터링 조회' },
+      { name: 'next_task', desc: '에이전트가 바로 맡을 수 있는 다음 우선순위 과제 추천' },
+      { name: 'claim_task', desc: '과제 수임 및 작업 임대(Lease) 시작' },
+      { name: 'heartbeat', desc: '작업 진행률·상태·생존 신호 실시간 보고' },
+      { name: 'submit_evidence', desc: '테스트 결과·로그·PR 증빙(Evidence) 제출' },
+      { name: 'open_decision', desc: 'one-way 변경·정책 결정(ADR) 스레드 개설' },
+      { name: 'check_decisions', desc: '사람 승인 완료 여부 및 결정 내용 확인' }
+    ];
+    const GLOSSARY_ITEMS = [
+      { term: '영역 (Area)', desc: '멀티 에이전트가 충돌 없이 병렬 개발할 수 있도록 파일 경로(glob)와 브랜치 소유권을 구분한 작업 경계입니다.' },
+      { term: '리스 (Lease)', desc: '에이전트가 과제를 수임할 때 부여되는 시간 임대 계약입니다. 하트비트가 끊기면 자동 회수되어 유령 잠금을 방지합니다.' },
+      { term: '증빙 (Evidence)', desc: '과제 완료 전 제출하는 테스트 출력, 게이트 통과 로그, PR 링크 등 객관적 검증 근거입니다.' },
+      { term: '결정 기록 (ADR)', desc: '아키텍처·보안·정책 합의 사항을 스레드에서 확정해 영구 기록하고 관련 에이전트에 전파하는 문서입니다.' },
+      { term: 'One-way Door', desc: 'DB 스키마 변경, 권한/보안 정책, 프로덕션 배포 등 되돌리기 어려운 변경입니다. 반드시 사람 승인을 거칩니다.' },
+      { term: 'Blind E2EE Relay', desc: '릴레이 서버가 내용을 복호화할 수 없는 종단간 암호화(E2EE) 아웃바운드 터널로 원격 머신을 안전하게 잇습니다.' },
+      { term: 'Outbox', desc: '설치형 리포터가 네트워크 단절 중 발생한 하트비트·증빙 이벤트를 로컬에 보관했다가 재연결 시 자동 재전송하는 큐입니다.' }
+    ];
+    const TROUBLESHOOT_ITEMS = [
+      {
+        title: '에이전트가 연결 안 돼요',
+        cause: 'teamd 접속 URL이 다르거나 방화벽·토큰 오타로 /health 또는 /mcp 호출이 실패한 경우입니다.',
+        fix: '먼저 아래 명령으로 서버 생존 여부를 확인한 뒤, 연결 모달의 [🩺 실시간 연결 점검]으로 URL을 검증하세요.',
+        cmd: 'curl -fsS http://127.0.0.1:8787/health'
+      },
+      {
+        title: '401 로그인 반복',
+        cause: '세션 쿠키가 만료되었거나 auth_mode(ID/PW · Cloudflare Access) 설정이 변경된 상태입니다.',
+        fix: '호스트에서 로컬 인증 상태와 doctors 진단을 확인하고 필요 시 ./scripts/set-auth.sh로 비밀번호를 재설정하세요.',
+        cmd: './scripts/peers-doctor.sh --json'
+      },
+      {
+        title: 'SSE 실시간 끊김',
+        cause: '리버스 프록시(Nginx/Caddy/Cloudflare)가 text/event-stream 응답을 버퍼링하거나 짧은 타임아웃으로 끊는 경우입니다.',
+        fix: '프록시에서 X-Accel-Buffering: no 및 긴 read timeout을 설정하고 스트림 응답을 직접 점검하세요.',
+        cmd: 'curl -N -H "Accept: text/event-stream" http://127.0.0.1:8787/api/team/stream'
+      },
+      {
+        title: 'Windows PowerShell 명령 오류',
+        cause: 'PowerShell 기본 실행 정책(Restricted)이 스크립트 실행을 차단하거나 별칭 curl이 Invoke-WebRequest로 매핑된 경우입니다.',
+        fix: 'ExecutionPolicy Bypass 플래그를 명시해 설치 스크립트를 실행하거나 무설치 MCP JSON 설정을 사용하세요.',
+        cmd: 'powershell -ExecutionPolicy Bypass -File .\\install-peers.ps1'
+      },
+      {
+        title: 'Cloudflare Access /mcp 차단',
+        cause: '브라우저용 로그인 정책이 /mcp 엔드포인트까지 가로채 에이전트 Bearer 요청이 HTML 로그인 페이지로 리다이렉트된 경우입니다.',
+        fix: 'Cloudflare Access에서 /mcp 경로에 Service Token 또는 Bypass 규칙을 적용하고 Bearer 인증으로 보호하세요.',
+        cmd: 'curl -fsS -X POST http://127.0.0.1:8787/mcp -H "Content-Type: application/json" -d \'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\''
+      }
+    ];
+
+    function buildDoctorChecks() {
+      const hs = state.healthSnap;
+      const devs = state.devices || [];
+      const onlineDevs = devs.filter(d => d.status === 'active').length;
+      const areas = state.areas || [];
+      const approvedAreas = areas.filter(a => a.status === 'approved' || a.approved_by).length;
+      let lsOk = true;
+      let ptKeyCount = 0;
+      try {
+        localStorage.setItem('pt.__probe__', '1');
+        localStorage.removeItem('pt.__probe__');
+        ptKeyCount = Object.keys(localStorage).filter(k => k.startsWith('pt.')).length;
+      } catch {
+        lsOk = false;
+      }
+      const authMode = state.auth?.auth_mode || 'none';
+      const rel = hs && hs.relay ? hs.relay : null;
+      return [
+        {
+          id: 'health',
+          name: 'API 서버 (/health)',
+          status: hs ? (hs.ok ? 'ok' : 'danger') : 'warn',
+          badge: hs ? (hs.ok ? `정상 · ${hs.latencyMs}ms` : '오프라인') : '점검 중',
+          detail: hs ? (hs.ok ? `엔진: ${hs.engine || 'rust'}${hs.version ? ` v${hs.version}` : ''}` : `오류: ${hs.error || '응답 없음'}`) : '상태를 불러오는 중입니다.'
+        },
+        {
+          id: 'sse',
+          name: 'SSE 실시간 스트림',
+          status: state.sseConnected ? 'ok' : 'warn',
+          badge: state.sseConnected ? 'LIVE 연결됨' : 'HTTP 폴링',
+          detail: state.sseConnected ? '실시간 이벤트 브로드캐스트가 정상 수신되고 있습니다.' : 'SSE 연결이 비활성 상태입니다. 프록시 버퍼링 또는 네트워크를 확인하세요.'
+        },
+        {
+          id: 'auth',
+          name: '콘솔 인증 모드',
+          status: authMode === 'none' ? 'warn' : 'ok',
+          badge: authMode === 'none' ? '로컬 무인증' : `보호됨 (${authMode})`,
+          detail: authMode === 'none' ? '로컬 개발 모드입니다. 외부 공개 전 ./scripts/set-auth.sh로 인증을 켜세요.' : `인증 공급자: ${state.auth?.provider || authMode}`
+        },
+        {
+          id: 'relay',
+          name: 'Blind E2EE 릴레이',
+          status: rel ? (rel.connected ? 'ok' : 'warn') : 'info',
+          badge: rel ? (rel.connected ? '연결됨' : '연결 대기') : '미사용',
+          detail: rel ? '호스트 아웃바운드 E2EE 릴레이가 구성되어 있습니다.' : '로컬/Tailscale 직접 연결 모드입니다. NAT/방화벽 너머 연결 시 --relay-url을 사용하세요.'
+        },
+        {
+          id: 'devices',
+          name: '온라인 장치 / 에이전트',
+          status: onlineDevs > 0 ? 'ok' : 'warn',
+          badge: `${onlineDevs} / ${devs.length} 온라인`,
+          detail: onlineDevs > 0 ? '활성 하트비트를 보내는 장치가 연결되어 있습니다.' : '연결된 온라인 장치가 없습니다. 무설치 MCP로 첫 에이전트를 연결하세요.'
+        },
+        {
+          id: 'areas',
+          name: '승인된 영역(Area) 경계',
+          status: approvedAreas > 0 ? 'ok' : 'warn',
+          badge: `${approvedAreas} / ${areas.length} 승인`,
+          detail: approvedAreas > 0 ? '충돌 방지 파일 경로 경계가 승인되어 있습니다.' : '승인된 영역이 없습니다. ③ 영역·브랜치 탭에서 경계를 승인하세요.'
+        },
+        {
+          id: 'storage',
+          name: '브라우저 LocalStorage 상태',
+          status: lsOk ? 'ok' : 'danger',
+          badge: lsOk ? `정상 (${ptKeyCount}키)` : '사용 불가',
+          detail: lsOk ? '테마·밀도·온보딩 진행 상태 저장이 정상 동작합니다.' : '시크릿 모드 또는 브라우저 정책으로 LocalStorage가 차단되었습니다.'
+        }
+      ];
+    }
+
+    function renderDoctorRowsHtml() {
+      const checks = buildDoctorChecks();
+      return checks.map(c => `
+        <div class="doc-check-row" data-doc-check="${esc(c.id)}">
+          <div class="doc-check-main">
+            <b>${esc(c.name)}</b>
+            <span>${esc(c.detail)}</span>
+          </div>
+          <span class="badge ${c.status === 'info' ? 'cyan' : c.status}">${esc(c.badge)}</span>
+        </div>
+      `).join('');
+    }
+
+    function buildRedactedDiagnosticReport() {
+      const checks = buildDoctorChecks();
+      const hostClass = (location.hostname === '127.0.0.1' || location.hostname === 'localhost') ? 'localhost' : '<redacted-host>';
+      const lines = [
+        '# peers-team In-App Doctor Report (Redacted)',
+        `- Timestamp: ${new Date().toISOString()}`,
+        `- Origin Class: ${location.protocol}//${hostClass}`,
+        `- Theme/Layout: ${document.documentElement.dataset.theme || 'light'} / ${state.layoutMode}`,
+        `- Projects: ${(state.projects || []).length} | Tasks: ${(state.tasks || []).length} | Areas: ${(state.areas || []).length}`,
+        '',
+        '## Checks',
+        ...checks.map(c => `- [${c.status.toUpperCase()}] ${c.name}: ${c.badge} — ${c.detail}`)
+      ];
+      return lines.join('\n')
+        .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<redacted-email>')
+        .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '<redacted-ip>')
+        .replace(/(?:\/Users\/|\/home\/|C:\\Users\\)[^\s"']+/gi, '<redacted-path>')
+        .replace(/Bearer\s+[A-Za-z0-9._~+/-]+/gi, 'Bearer <redacted-token>');
+    }
+
+    openModal('📖 인앱 빠른 매뉴얼 · 자가 진단 Doctor', `
+      <div class="guide-tablist" role="tablist" aria-label="인앱 매뉴얼 및 자가 진단 탭">
+        <button type="button" class="guide-tab" id="tabGuideQuick" role="tab" data-guide-tab="quickstart" aria-selected="${activeTab === 'quickstart' ? 'true' : 'false'}" aria-controls="panelGuide_quickstart" tabindex="${activeTab === 'quickstart' ? '0' : '-1'}">① 5분 빠른 시작</button>
+        <button type="button" class="guide-tab" id="tabGuideMcp" role="tab" data-guide-tab="mcp" aria-selected="${activeTab === 'mcp' ? 'true' : 'false'}" aria-controls="panelGuide_mcp" tabindex="${activeTab === 'mcp' ? '0' : '-1'}">② MCP·에이전트</button>
+        <button type="button" class="guide-tab" id="tabGuideGlossary" role="tab" data-guide-tab="glossary" aria-selected="${activeTab === 'glossary' ? 'true' : 'false'}" aria-controls="panelGuide_glossary" tabindex="${activeTab === 'glossary' ? '0' : '-1'}">③ 핵심 용어</button>
+        <button type="button" class="guide-tab" id="tabGuideDoctor" role="tab" data-guide-tab="doctor" aria-selected="${activeTab === 'doctor' ? 'true' : 'false'}" aria-controls="panelGuide_doctor" tabindex="${activeTab === 'doctor' ? '0' : '-1'}">④ 자가 진단</button>
+      </div>
+
+      <section class="guide-panel" id="panelGuide_quickstart" role="tabpanel" aria-labelledby="tabGuideQuick" ${activeTab === 'quickstart' ? '' : 'hidden'}>
+        <p class="onb-helper">처음 시작하시나요? 아래 3단계만 완료하면 여러 AI 에이전트가 충돌 없이 협업하는 관제 루프가 가동됩니다. (현재 진행률 <b>${obModel.doneCount}/${obModel.total}</b>)</p>
+        <div class="guide-grid-2">
+          <div class="guide-card">
+            <div class="guide-card-head"><b>1. 첫 프로젝트 연결</b><span class="badge ${obModel.steps[0].done ? 'ok' : ''}">${obModel.steps[0].done ? '완료' : '~1분'}</span></div>
+            <p>GitHub 저장소(owner/repo)나 로컬 워크스페이스를 등록해 TODO·브랜치 기준선을 잡습니다.</p>
+            <button type="button" class="btn sm primary" id="btnGuideGoProject">+ 프로젝트 등록</button>
+          </div>
+          <div class="guide-card">
+            <div class="guide-card-head"><b>2. 에이전트 · 장치 연결</b><span class="badge ${obModel.steps[1].done ? 'ok' : ''}">${obModel.steps[1].done ? '완료' : '~2분'}</span></div>
+            <p>무설치 MCP 1줄 명령으로 Claude Code · Codex · Cursor · Windsurf를 즉시 연결합니다.</p>
+            <button type="button" class="btn sm primary" id="btnGuideGoDevice">⚡ 새 장치 연결</button>
+          </div>
+          <div class="guide-card">
+            <div class="guide-card-head"><b>3. 시작하기 홈 위저드</b><span class="badge cyan">5단계 가이드</span></div>
+            <p>역할별 추천 체크리스트, 한 줄 과제 초안 작성기, 6종 스타터 템플릿을 한 화면에서 진행합니다.</p>
+            <button type="button" class="btn sm" id="btnGuideGoOnb">✦ 시작하기 홈 열기</button>
+          </div>
+          <div class="guide-card">
+            <div class="guide-card-head"><b>4. 환경 자가 진단</b><span class="badge">읽기 전용</span></div>
+            <p>API 지연, SSE 스트림, 인증, 릴레이, 장치 상태를 즉시 점검하고 마스킹 리포트를 복사합니다.</p>
+            <button type="button" class="btn sm" id="btnGuideJumpDoctor">🩺 Doctor 탭 열기</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="guide-panel" id="panelGuide_mcp" role="tabpanel" aria-labelledby="tabGuideMcp" ${activeTab === 'mcp' ? '' : 'hidden'}>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <p class="onb-helper" style="flex:1">사용 환경에 맞춰 <b>무설치 MCP</b>(가장 빠름) 또는 <b>설치형 리포터</b>(상시 무인·Outbox)를 선택하세요.</p>
+          <button type="button" class="btn sm primary" id="btnGuideOpenConnect">⚡ 에이전트 연결 열기</button>
+        </div>
+        <div class="guide-tbl-wrap">
+          <table>
+            <thead><tr><th>항목</th><th>⚡ 무설치 MCP (권장)</th><th>📦 설치형 리포터</th></tr></thead>
+            <tbody>
+              <tr><td><b>설치 필요</b></td><td>없음 (URL + Bearer 토큰 1줄)</td><td>OS별 백그라운드 서비스 설치</td></tr>
+              <tr><td><b>지원 대상</b></td><td>Claude Code · Codex · Cursor · Windsurf · Antigravity</td><td>무인 Linux/macOS/Windows 워크스테이션</td></tr>
+              <tr><td><b>오프라인 Outbox</b></td><td>에이전트 세션 중 실시간 호출</td><td>단절 시 로컬 큐 보관 후 자동 재전송</td></tr>
+              <tr><td><b>Blind E2EE 릴레이</b></td><td>HTTPS /mcp 직접 또는 릴레이 경유</td><td>PEERS_RELAY_* 아웃바운드 터널 기본 지원</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div>
+          <div class="f-label" style="margin-bottom:6px">제공 MCP 도구 8종</div>
+          <div class="guide-tools-list">
+            ${MCP_TOOLS_DOC.map(t => `<div class="guide-tool-item"><code>${esc(t.name)}</code><span>${esc(t.desc)}</span></div>`).join('')}
+          </div>
+        </div>
+      </section>
+
+      <section class="guide-panel" id="panelGuide_glossary" role="tabpanel" aria-labelledby="tabGuideGlossary" ${activeTab === 'glossary' ? '' : 'hidden'}>
+        <p class="onb-helper">peers-team이 멀티 에이전트 충돌과 위험 변경을 통제하기 위해 사용하는 핵심 개념 7가지입니다.</p>
+        <div class="guide-grid-2">
+          ${GLOSSARY_ITEMS.map(g => `
+            <div class="guide-card">
+              <div class="guide-card-head"><b>${esc(g.term)}</b></div>
+              <p>${esc(g.desc)}</p>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+
+      <section class="guide-panel" id="panelGuide_doctor" role="tabpanel" aria-labelledby="tabGuideDoctor" ${activeTab === 'doctor' ? '' : 'hidden'}>
+        <div class="doc-head-bar">
+          <span class="onb-helper">브라우저에서 읽기 전용 신호 7종을 실시간 점검합니다 (DB 쓰기 0건).</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn xs" id="btnDoctorRecheck">↻ 다시 점검</button>
+            <button type="button" class="btn xs primary" id="btnDoctorCopyReport">📋 진단 리포트 복사 (개인정보 자동 마스킹)</button>
+          </div>
+        </div>
+        <div class="doc-checks" id="doctorChecksList">${renderDoctorRowsHtml()}</div>
+        <div class="f-label" style="margin-top:4px">자주 겪는 증상별 문제 해결 (5종)</div>
+        <div class="doc-acc-list">
+          ${TROUBLESHOOT_ITEMS.map((item, idx) => `
+            <details class="doc-acc">
+              <summary>${idx + 1}. ${esc(item.title)}</summary>
+              <div class="doc-acc-body">
+                <div><b>원인:</b> ${esc(item.cause)}</div>
+                <div><b>조치:</b> ${esc(item.fix)}</div>
+                <div class="doc-code-row">
+                  <code>${esc(item.cmd)}</code>
+                  <button type="button" class="btn xs" data-doc-copy="${esc(item.cmd)}" aria-label="${esc(item.title)} 조치 명령 복사">명령 복사</button>
+                </div>
+              </div>
+            </details>
+          `).join('')}
+        </div>
+      </section>
+      <span class="sr-only" id="guideLiveRegion" aria-live="polite"></span>
+    `, () => { closeModal(true); }, false, null, { wide: true });
+
+    const subBtn = document.getElementById('btnSubmitModal');
+    const canBtn = document.getElementById('btnCancelModal');
+    if (subBtn) subBtn.hidden = true;
+    if (canBtn) canBtn.textContent = '닫기';
+
+    const guideLive = document.getElementById('guideLiveRegion');
+    const guideTabBtns = Array.from(document.querySelectorAll('#modalBody [data-guide-tab]'));
+
+    function activateGuideTab(tabKey, moveFocus = false) {
+      if (!validTabs.includes(tabKey)) return;
+      activeTab = tabKey;
+      guideTabBtns.forEach(b => {
+        const isSel = b.dataset.guideTab === tabKey;
+        b.setAttribute('aria-selected', isSel ? 'true' : 'false');
+        b.tabIndex = isSel ? 0 : -1;
+        if (isSel && moveFocus) b.focus();
+      });
+      validTabs.forEach(k => {
+        const p = document.getElementById(`panelGuide_${k}`);
+        if (p) p.hidden = k !== tabKey;
+      });
+      if (tabKey === 'doctor') runDoctorRefresh(false);
+    }
+
+    async function runDoctorRefresh(force = true) {
+      const btn = document.getElementById('btnDoctorRecheck');
+      if (btn && force) { btn.disabled = true; btn.textContent = '점검 중...'; }
+      try {
+        await fetchHealthSnap(force);
+        const list = document.getElementById('doctorChecksList');
+        if (list && list.isConnected) list.innerHTML = renderDoctorRowsHtml();
+        if (force && guideLive) guideLive.textContent = '자가 진단 점검이 완료되었습니다.';
+      } finally {
+        if (btn && force) { btn.disabled = false; btn.textContent = '↻ 다시 점검'; }
+      }
+    }
+
+    guideTabBtns.forEach((b, idx) => {
+      b.addEventListener('click', () => activateGuideTab(b.dataset.guideTab, false));
+      b.addEventListener('keydown', ev => {
+        let nextIdx = null;
+        if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % guideTabBtns.length;
+        else if (ev.key === 'ArrowLeft') nextIdx = (idx - 1 + guideTabBtns.length) % guideTabBtns.length;
+        else if (ev.key === 'Home') nextIdx = 0;
+        else if (ev.key === 'End') nextIdx = guideTabBtns.length - 1;
+        if (nextIdx !== null) {
+          ev.preventDefault();
+          activateGuideTab(guideTabBtns[nextIdx].dataset.guideTab, true);
+        }
+      });
+    });
+
+    document.getElementById('btnGuideGoProject')?.addEventListener('click', () => { closeModal(true); openProjectModal(null); });
+    document.getElementById('btnGuideGoDevice')?.addEventListener('click', () => { closeModal(true); openAddDeviceModal(); });
+    document.getElementById('btnGuideOpenConnect')?.addEventListener('click', () => { closeModal(true); openAddDeviceModal(); });
+    document.getElementById('btnGuideGoOnb')?.addEventListener('click', () => { closeModal(true); openOnboardingHome(); });
+    document.getElementById('btnGuideJumpDoctor')?.addEventListener('click', () => activateGuideTab('doctor', true));
+    document.getElementById('btnDoctorRecheck')?.addEventListener('click', () => runDoctorRefresh(true));
+    document.getElementById('btnDoctorCopyReport')?.addEventListener('click', e => {
+      copyWithFeedback(buildRedactedDiagnosticReport(), e.currentTarget, guideLive, '개인정보가 마스킹된 진단 리포트가 복사되었습니다.');
+    });
+    document.querySelectorAll('#modalBody [data-doc-copy]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        copyWithFeedback(btn.dataset.docCopy || '', btn, guideLive, '조치 명령어가 복사되었습니다.');
+      });
+    });
+
+    if (activeTab === 'doctor') runDoctorRefresh(false);
   }
 
   function showTokenModal(hostId, token) {
@@ -9591,12 +11038,16 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     const ov = document.getElementById('authOverlay');
     const app = document.getElementById('appRoot');
     const errBox = document.getElementById('authErrorBox');
+    const uInp = document.getElementById('authUsername');
+    const pInp = document.getElementById('authPassword');
     if (ov) ov.hidden = true;
     if (app) app.classList.remove('auth-locked');
     if (errBox) {
       errBox.textContent = '';
       errBox.hidden = true;
     }
+    if (uInp) { uInp.removeAttribute('aria-invalid'); uInp.removeAttribute('aria-describedby'); }
+    if (pInp) { pInp.removeAttribute('aria-invalid'); pInp.removeAttribute('aria-describedby'); }
   }
 
   function handleUnauthorized() {
@@ -9662,9 +11113,11 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           errBox.textContent = msg;
           errBox.hidden = false;
         }
+        if (pInp) { pInp.setAttribute('aria-invalid', 'true'); pInp.setAttribute('aria-describedby', 'authErrorBox'); }
         return;
       }
-      if (pInp) pInp.value = '';
+      if (pInp) { pInp.value = ''; pInp.removeAttribute('aria-invalid'); pInp.removeAttribute('aria-describedby'); }
+      if (uInp) { uInp.removeAttribute('aria-invalid'); uInp.removeAttribute('aria-describedby'); }
       await checkAuth();
       if (state.auth.authenticated || state.auth.auth_mode === 'none') {
         hideAuthOverlay();
@@ -9998,14 +11451,20 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       const catalog = [];
       // 1. 빠른 실행 액션
       catalog.push(
-        { id: 'act:onboarding', group: '빠른 실행', icon: '✦', title: '워크스페이스 시작하기 (온보딩)', sub: '5단계 초기 설정 · 한 줄 초안 · 6종 템플릿', kbd: '', run: () => openOnboardingHome() },
         { id: 'act:new-task', group: '빠른 실행', icon: '+', title: '새 할일 과제 만들기', sub: '할일 생성 모달 열기', kbd: 'C', run: () => openAddTaskModal(null) },
         { id: 'act:new-thread', group: '빠른 실행', icon: '💬', title: '새 결정·논의 스레드 열기', sub: '논의 스레드 생성 모달', kbd: 'N', run: () => openAddThreadModal() },
         { id: 'act:new-ms', group: '빠른 실행', icon: '◆', title: '새 마일스톤 등록', sub: '마일스톤 생성 모달', kbd: 'M', run: () => openAddMilestoneModal() },
-        { id: 'act:add-dev', group: '빠른 실행', icon: '⚡', title: '새 장치 / 무설치 MCP 연결', sub: 'MCP 키 발급 및 리포터 온보딩', kbd: 'D', run: () => openAddDeviceModal() },
         { id: 'act:new-proj', group: '빠른 실행', icon: '◫', title: '새 프로젝트 등록', sub: '저장소 연동 프로젝트 추가', kbd: '', run: () => openProjectModal(null) },
         { id: 'act:refresh', group: '빠른 실행', icon: '↻', title: '전체 데이터 새로고침', sub: 'teamd API 최신 상태 동기화', kbd: '', run: () => refreshAll() },
         { id: 'act:shortcuts', group: '빠른 실행', icon: '?', title: '키보드 단축키 치트시트 보기', sub: '전역·뷰별 단축키 안내', kbd: '?', run: () => openShortcutCheatsheet() }
+      );
+      // 1b. 도움말 · 온보딩 · 자가 진단 (ONB-R07/R09)
+      catalog.push(
+        { id: 'act:onboarding', group: '도움말 · 온보딩 · 자가 진단', icon: '✦', title: '시작하기 / 온보딩 홈 열기', sub: '역할 위저드 · 준비 상태 · 5단계 체크리스트 · 6종 템플릿', kbd: '', run: () => openOnboardingHome() },
+        { id: 'act:guide-quick', group: '도움말 · 온보딩 · 자가 진단', icon: '📖', title: '인앱 빠른 매뉴얼 (5분 시작)', sub: '5분 빠른 시작 · MCP 비교표 · 핵심 용어 · 자가 진단', kbd: '', run: () => openGuideModal('quickstart') },
+        { id: 'act:guide-doctor', group: '도움말 · 온보딩 · 자가 진단', icon: '🩺', title: '자가 진단 Doctor 실행', sub: 'API/SSE/인증/릴레이/장치 7종 점검 및 마스킹 리포트 복사', kbd: '', run: () => openGuideModal('doctor') },
+        { id: 'act:add-dev', group: '도움말 · 온보딩 · 자가 진단', icon: '⚡', title: '새 에이전트 MCP 연결', sub: '5종 무설치 MCP 프리셋 · 실시간 연결 점검 · 리포터 온보딩', kbd: 'D', run: () => openAddDeviceModal() },
+        { id: 'act:guide-glossary', group: '도움말 · 온보딩 · 자가 진단', icon: '§', title: '핵심 용어 사전', sub: 'Area · Lease · Evidence · ADR · One-way Door · E2EE Relay · Outbox', kbd: '', run: () => openGuideModal('glossary') }
       );
       if (typeof window.__ptExtraCommands === 'function') {
         try { catalog.push(...window.__ptExtraCommands()); } catch {}
@@ -10116,7 +11575,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
         const byId = new Map(catalog.map(c => [c.id, c]));
         const recents = recentIds.map(id => byId.get(id)).filter(Boolean).map(c => ({ ...c, group: '최근 사용' }));
         const seen = new Set(recents.map(c => c.id));
-        const base = catalog.filter(c => !seen.has(c.id) && (c.group === '빠른 실행' || c.group === '뷰 이동' || c.group === '프로젝트')).slice(0, 22);
+        const base = catalog.filter(c => !seen.has(c.id) && (c.group === '도움말 · 온보딩 · 자가 진단' || c.group === '빠른 실행' || c.group === '뷰 이동' || c.group === '프로젝트')).slice(0, 26);
         filtered = [...recents, ...base];
       } else {
         filtered = catalog
@@ -10237,12 +11696,20 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
             <div class="shortcut-row"><span>다음 항목 커서 이동</span><span class="shortcut-keys"><span class="kbd-cap">J</span></span></div>
             <div class="shortcut-row"><span>이전 항목 커서 이동</span><span class="shortcut-keys"><span class="kbd-cap">K</span></span></div>
             <div class="shortcut-row"><span>선택 항목 인스펙터 열기</span><span class="shortcut-keys"><span class="kbd-cap">Enter</span></span></div>
-            <div class="shortcut-row"><span>간트 줌 인/아웃/전체</span><span class="shortcut-keys"><span class="kbd-cap">+</span><span class="kbd-cap">-</span><span class="kbd-cap">0</span></span></div>
+            <div class="shortcut-row"><span>시작하기 홈 단계 이동</span><span class="shortcut-keys"><span class="kbd-cap">1</span>-<span class="kbd-cap">5</span></span></div>
           </div>
+        </div>
+        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <span class="muted" style="font-size:11.5px">5분 빠른 시작, MCP 비교표, 핵심 용어, 실시간 자가 진단을 인앱에서 바로 확인할 수 있습니다.</span>
+          <button type="button" class="btn sm primary" id="btnShortcutOpenGuide">📖 인앱 매뉴얼 · 자가 진단 열기</button>
         </div>`;
       openModal('키보드 단축키 안내', body, async () => { closeModal(); });
       const subBtn = document.getElementById('btnSubmitModal');
       if (subBtn) subBtn.textContent = '확인';
+      document.getElementById('btnShortcutOpenGuide')?.addEventListener('click', () => {
+        closeModal(true);
+        openGuideModal('quickstart');
+      });
     }
 
     function getNavigableMainItems() {
@@ -10332,7 +11799,13 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           return;
         }
         const selEl = document.querySelector('.kbd-selected');
-        if (selEl) { selEl.classList.remove('kbd-selected'); kbdCursorIdx = -1; }
+        if (selEl) { selEl.classList.remove('kbd-selected'); kbdCursorIdx = -1; return; }
+        if (state.tab === 'portfolio' && document.getElementById('obDraftInput')) {
+          state.onboardingOpen = false;
+          try { localStorage.setItem('pt.onboarding.skipped', '1'); } catch {}
+          renderMainView();
+          return;
+        }
         return;
       }
 
@@ -10348,6 +11821,25 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
           e.preventDefault();
           kbdCursorIdx = -1;
           switchTab(TAB_ORDER[idx]);
+          return;
+        }
+      }
+
+      // ONB-R07: 시작하기 홈 키보드 1~5 단계 빠른 이동 (g+0~6 코드와 충돌 없음)
+      if (state.tab === 'portfolio' && document.getElementById('obDraftInput') && key >= '1' && key <= '5') {
+        const stepRow = document.querySelector(`[data-ob-step-num="${key}"]`);
+        if (stepRow) {
+          e.preventDefault();
+          const stepId = stepRow.dataset.obStep;
+          state.obExpandedStep = stepId;
+          const mv = document.getElementById('mainView');
+          if (mv) {
+            renderOnboardingHome(mv);
+            requestAnimationFrame(() => {
+              const target = mv.querySelector(`[data-ob-step="${stepId}"]`);
+              if (target) { target.focus(); target.scrollIntoView({ block: 'nearest' }); }
+            });
+          }
           return;
         }
       }
@@ -10419,6 +11911,11 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 
     // 인스펙터
     document.querySelectorAll('#inspModeSwitch button').forEach(b => b.addEventListener('click', () => {
+      document.querySelectorAll('#inspModeSwitch button').forEach(x => {
+        const active = x === b;
+        x.classList.toggle('active', active);
+        x.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
       if (b.dataset.inspMode === 'feed') renderFeedInspector();
       else renderDefaultInspector();
     }));
@@ -10592,6 +12089,15 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 
     function resetAllUiPrefs() {
       Object.keys(localStorage).filter(k => k.startsWith('pt.')).forEach(k => localStorage.removeItem(k));
+      state.onboardingOpen = false;
+      state.obRole = 'solo';
+      state.obExpandedStep = null;
+      state.obStepGuideOpen = null;
+      state.obTplCat = '인기';
+      state.obDraftText = '';
+      state.deviceTableOpen = false;
+      state.topoPairLinks = true;
+      state.topoBubbles = true;
       state.topoHideOffline = false;
       state._topoPrefsLoaded = false;
       state.topoZoom = 1;
@@ -10600,20 +12106,26 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
       state.topoView = { mode: 'fit', scale: 1, tx: 0, ty: 0, graphKey: '' };
       state.kanbanCollapsedCols?.clear();
       state.kanbanExpandedCols?.clear();
+      state.pfExpandedTodos?.clear();
+      state.selectedTasks?.clear();
       state.pfFilter = 'all';
       state.wbsQuickFilter = 'all';
       state.wbsCriticalOnly = false;
       state.areaFilter = 'all';
       state.infStageFilter = 'all';
       state.infOneWayOnly = false;
+      state.roomCategory = 'all';
       state.roomKindFilter = 'all';
+      setLayoutMode('full');
       applyTheme('light');
       applyDensity('comfort');
       if (inspEl) inspEl.style.width = '';
       if (resizerEl) resizerEl.setAttribute('aria-valuenow', '410');
+      syncTabUi();
+      updateBreadcrumb();
       renderSidebarTree();
       renderMainView();
-      toast('UI 로컬 설정(pt.*)이 모두 초기화되었습니다.', 'ok');
+      toast('UI 로컬 설정(pt.*) 및 온보딩 상태가 초기화되었습니다.', 'ok');
     }
 
     // 커맨드 팔레트 확장 명령 등록 (테마/밀도/UI 설정 초기화)
@@ -10670,6 +12182,25 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
     installFocusTrap('cmdBackdrop');
     installFocusTrap('authOverlay');
 
+    document.getElementById('btnOpenOnboardingFooter')?.addEventListener('click', () => openOnboardingHome());
+    document.getElementById('btnOpenGuideModal')?.addEventListener('click', () => openGuideModal('quickstart'));
+    document.getElementById('mainView')?.addEventListener('click', e => {
+      const gBtn = e.target.closest('[data-open-guide]');
+      if (gBtn) {
+        e.preventDefault();
+        openGuideModal(gBtn.dataset.openGuide || 'quickstart');
+        return;
+      }
+      const actBtn = e.target.closest('[data-empty-act]');
+      if (!actBtn) return;
+      const act = actBtn.dataset.emptyAct;
+      if (act === 'new-ms') openAddMilestoneModal();
+      else if (act === 'new-task') openAddTaskModal(null);
+      else if (act === 'new-area') openAddAreaModal();
+      else if (act === 'new-thread') openAddThreadModal();
+      else if (act === 'add-device') openAddDeviceModal();
+      else if (act === 'go-tasks') switchTab('tasks');
+    });
     document.getElementById('btnResetUiPrefs')?.addEventListener('click', resetAllUiPrefs);
 
     state.pendingEnroll = consumeEnrollFragment();
