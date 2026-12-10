@@ -1,63 +1,75 @@
-# Commercial License — peers-team
+# peers-team Commercial License
 
-**Maintainer:** InsightFlo  
-**Copyright:** Copyright 2026 InsightFlo  
-**Contact:** [inflo@insightflo.si](mailto:inflo@insightflo.si)
+**English** | **[한국어 안내](#상용-라이선스-안내)**
 
-**English** | **[한국어](#상용-라이선스-안내)**
+`peers-team` is dual-licensed by InsightFlo:
 
----
+1. **GNU AGPL-3.0 (`AGPL-3.0-only`)** — the open-source license in [`LICENSE`](./LICENSE); or
+2. **Commercial License** — a separate negotiated license available from InsightFlo.
 
-## Dual Licensing Overview
+A commercial license is intended for organizations that need rights not available under the AGPL, including closed-source redistribution, embedding `teamd`, `peers-relay`, `peers-reporter`, the `pt` CLI, or the web console in proprietary/OEM/SaaS products without AGPL source disclosure, and enterprise SLA or compliance arrangements.
 
-`peers-team` is available from **InsightFlo** under a **dual-licensing model**:
+This document explains the licensing model and how to request a commercial license. **It does not itself grant commercial rights.** Commercial rights are granted only by a written agreement executed by InsightFlo.
 
-1. **Open Source License — [GNU Affero General Public License v3.0 (`AGPL-3.0-only`)](./LICENSE)**
-   - Free for personal, academic, open-source, and commercial use **provided you comply with all terms of the GNU AGPL-3.0**.
-   - In particular, if you modify `peers-team` and make it available over a network (including hosted SaaS, managed platforms offered to external users, or bundled products), you must disclose the complete corresponding source code of your modifications under AGPL-3.0.
+## Prior Releases & Third-Party Boundaries
 
-2. **Commercial License (Separate Agreement)**
-   - Required if you wish to:
-     - Use, modify, or integrate `peers-team` into a proprietary or closed-source product/service without disclosing source code under AGPL-3.0;
-     - Embed or redistribute `teamd`, `peers-relay`, `peers-reporter`, or the web console as part of a commercial OEM, managed hosting, or SaaS offering;
-     - Obtain enterprise SLA, custom security/compliance terms, or dedicated deployment support.
-
-## Prior Releases
-
-Commits and release tags published prior to the dual-license switch remain governed by the license distributed with those specific releases. This dual-licensing structure (`AGPL-3.0-only` + separate Commercial License) applies to all commits and releases from this point forward.
+- Releases and commits published prior to the `AGPL-3.0-only` transition (`62eb82a`, 2026-12-10, including `v0.2.0`) remain governed by the license distributed with those specific releases. There is no retroactive relicensing of prior releases.
+- Any external contributions merged prior to adoption of the Contributor License Agreement (if applicable) are excluded from commercial relicensing unless their respective authors execute the CLA.
+- Upstream and third-party dependencies remain subject to their respective open-source licenses and notices. A commercial license for `peers-team` does not replace or narrow those third-party terms.
 
 ## How to Request a Commercial License
 
-To inquire about commercial licensing, volume pricing, or OEM terms, please contact InsightFlo:
+Email [inflo@insightflo.si](mailto:inflo@insightflo.si) with the subject:
 
-- **Email:** [inflo@insightflo.si](mailto:inflo@insightflo.si)
-- **Repository:** <https://github.com/insightflo/peers-team>
-- Please include your organization name, intended deployment model (internal closed-source, SaaS, or OEM redistribution), and approximate team/host scale.
+```text
+[Commercial License] peers-team
+```
+
+Repository: <https://github.com/insightflo/peers-team>
+
+Please include:
+
+- Your organization name and primary contact.
+- Your intended deployment model (for example proprietary redistribution, OEM embedding, hosted SaaS, internal enterprise deployment, or bundled distribution).
+- Expected scale, including approximate users, seats, devices, or deployed instances.
+- Any required enterprise terms, such as SLA, support, compliance review, indemnity, or audit requirements.
+
+Copyright 2026 InsightFlo. All rights reserved for commercial licensing arrangements; open-source rights remain available under [`LICENSE`](./LICENSE).
 
 ---
 
 ## 상용 라이선스 안내
 
-`peers-team`은 **InsightFlo**가 제공하는 **듀얼 라이선스(Dual Licensing)** 정책을 따릅니다.
+`peers-team`은 InsightFlo가 다음 두 가지 방식으로 이중 라이선스합니다.
 
-1. **오픈소스 라이선스 — [GNU AGPL-3.0 (`AGPL-3.0-only`)](./LICENSE)**
-   - GNU AGPL-3.0의 모든 조건을 준수하는 범위에서 개인·학술·오픈소스·기업 환경 모두 무료로 사용할 수 있습니다.
-   - 단, `peers-team`을 수정하여 네트워크(SaaS, 외부 제공 호스팅, 상용 서비스 통합 등)를 통해 제공하는 경우 수정된 전체 대응 소스코드를 AGPL-3.0으로 공개해야 합니다.
+1. **GNU AGPL-3.0 (`AGPL-3.0-only`)** — [`LICENSE`](./LICENSE)에 있는 오픈소스 라이선스
+2. **상용 라이선스(Commercial License)** — InsightFlo와 별도로 체결하는 상용 계약
 
-2. **별도 상용 라이선스 (Commercial License)**
-   - 아래 목적의 경우 AGPL-3.0 소스 공개 의무가 면제되는 별도 상용 라이선스를 체결해야 합니다.
-     - 소스코드를 비공개로 유지한 채 사내 독점 시스템·상용 제품·SaaS 서비스에 통합 또는 수정 배포하는 경우
-     - `teamd`, `peers-relay`, `peers-reporter` 또는 웹 콘솔을 OEM·매니지드 호스팅 형태로 재배포하는 경우
-     - 기업용 SLA, 보안/컴플라이언스 특약, 전담 구축 지원이 필요한 경우
+상용 라이선스는 AGPL 조건으로는 충족하기 어려운 사용 방식을 위한 것입니다. 예를 들어 폐쇄소스 재배포, `teamd`·`peers-relay`·`peers-reporter`·`pt` CLI·웹 콘솔을 독점/OEM/SaaS 제품에 내장하면서 AGPL 소스 공개 의무를 적용받지 않으려는 경우, 또는 기업용 SLA·컴플라이언스 조건이 필요한 경우에 해당합니다.
 
-### 이전 릴리즈 적용 범위
+이 문서는 라이선스 모델과 문의 방법을 설명하는 안내입니다. **이 문서 자체가 상용 권리를 부여하지는 않습니다.** 상용 권리는 InsightFlo가 서면 계약을 통해 부여할 때만 발생합니다.
 
-듀얼 라이선스 전환 이전에 공개된 커밋 및 릴리즈 태그는 해당 배포 시점에 포함된 기존 라이선스 조건을 따르며, 본 `AGPL-3.0-only` + 별도 상용 라이선스 정책은 전환 시점 이후의 모든 커밋과 릴리즈에 적용됩니다.
+### 이전 릴리스 및 제3자 코드 경계
 
-### 상용 라이선스 문의
+- `AGPL-3.0-only` 전환(`62eb82a`, 2026-12-10 · `v0.2.0` 포함) 이전에 공개된 릴리스와 커밋에는 해당 릴리스와 함께 배포된 라이선스가 계속 적용됩니다. 이전 릴리스를 소급해 다시 라이선스하지 않습니다.
+- CLA 도입 이전에 병합된 외부 기여물이 있다면, 해당 저작자가 CLA를 체결하지 않는 한 상용 재라이선스 범위에서 제외됩니다.
+- 업스트림 및 제3자 의존 구성 요소에는 각각의 오픈소스 라이선스와 고지가 계속 적용됩니다. `peers-team`의 상용 라이선스는 이러한 제3자 조건을 대체하거나 축소하지 않습니다.
 
-- **공식 이메일:** [inflo@insightflo.si](mailto:inflo@insightflo.si)
-- **공식 저장소:** <https://github.com/insightflo/peers-team>
-- 문의 시 회사/조직명, 활용 형태(사내 비공개 통합 / SaaS / OEM 재배포), 예상 규모(팀원·호스트 수)를 함께 알려 주세요.
+### 상용 라이선스 문의 방법
 
-> **Disclaimer / 안내**: This document summarizes commercial licensing availability and does not itself grant a commercial license. Commercial rights are granted solely by a separate written agreement executed by **InsightFlo** (`Copyright 2026 InsightFlo`).
+다음 제목으로 [inflo@insightflo.si](mailto:inflo@insightflo.si)에 메일을 보내 주세요.
+
+```text
+[Commercial License] peers-team
+```
+
+저장소: <https://github.com/insightflo/peers-team>
+
+메일에는 다음 내용을 포함해 주세요.
+
+- 조직 이름과 주요 연락 담당자
+- 원하는 배포 형태(독점 제품 재배포, OEM 내장, 호스팅 SaaS, 사내 엔터프라이즈 배포, 번들 배포 등)
+- 예상 규모(대략적인 사용자·좌석·기기·배포 인스턴스 수)
+- SLA, 지원, 컴플라이언스 검토, 면책, 감사 등 필요한 기업용 조건
+
+Copyright 2026 InsightFlo. 상용 라이선스 계약을 위한 권리는 유보되며, 오픈소스 권리는 [`LICENSE`](./LICENSE)의 AGPL-3.0-only 조건으로 계속 이용할 수 있습니다.

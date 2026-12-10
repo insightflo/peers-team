@@ -13,8 +13,9 @@ I have read the CLA Document and I hereby sign the CLA.
 ```
 
 - Do **not** rely on pre-filled template text — please explicitly post the sign-off line yourself in a PR comment.
+- Automated verification runs via `.github/workflows/cla.yml` and reports the commit status `CLA / signature` (recording signed GitHub numeric user IDs on the `cla-signatures` branch). Comment `recheck` if you fixed unlinked commit emails.
 - Your signature covers that pull request and all subsequent pull requests to `insightflo/peers-team`.
-- For corporate contributions requiring a Corporate CLA (CCLA), contact **[inflo@insightflo.si](mailto:inflo@insightflo.si)** before merge.
+- For corporate contributions requiring a Corporate CLA (CCLA), email **[inflo@insightflo.si](mailto:inflo@insightflo.si)** with `[CCLA]` in the subject line before merge.
 
 ## 2. Development & Verification Gates
 

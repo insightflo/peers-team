@@ -16,10 +16,6 @@
 
 This project is dual-licensed by **InsightFlo** under [GNU AGPL-3.0](https://github.com/insightflo/peers-team/blob/main/LICENSE) and a separate [Commercial License](https://github.com/insightflo/peers-team/blob/main/LICENSE-COMMERCIAL.md).
 
-- [ ] I have read [CLA.md](https://github.com/insightflo/peers-team/blob/main/CLA.md) and will post the CLA sign-off comment on this pull request (first-time contributors only)
+- [ ] I have read [CLA.md](https://github.com/insightflo/peers-team/blob/main/CLA.md) and will sign by posting `` `I have read the CLA Document and I hereby sign the CLA.` `` as a **comment** on this pull request (first-time external contributors only).
 
-<!--
-  First-time external contributors: after opening this PR, please review CLA.md
-  and post the required sign-off line directly as a comment on this pull request.
-  For Corporate CLA (CCLA) or licensing inquiries: inflo@insightflo.si
--->
+> **Note:** Do not paste the sign-off line into this PR description; the automated `CLA / signature` check verifies direct PR comments. For Corporate CLA (`[CCLA]`) or commercial licensing inquiries, contact [inflo@insightflo.si](mailto:inflo@insightflo.si).
