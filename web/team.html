@@ -9,6 +9,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23222629'/><circle cx='16' cy='16' r='7' fill='%2310b981'/></svg>">
+<link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'><rect width='180' height='180' rx='40' fill='%23151c26'/><circle cx='56' cy='58' r='16' fill='%2310b981'/><circle cx='124' cy='58' r='16' fill='%2360a5fa'/><circle cx='90' cy='124' r='18' fill='%2310b981'/><path d='M72 58h36M64 72l18 38M116 72l-18 38' stroke='%23ffffff' stroke-width='8' stroke-linecap='round'/></svg>">
+<link rel="manifest" href="data:application/manifest+json;charset=utf-8,%7B%22name%22%3A%22peers-team%20%E2%80%94%20%EB%A9%80%ED%8B%B0%20%EC%97%90%EC%9D%B4%EC%A0%84%ED%8A%B8%20%EA%B4%80%EC%A0%9C%20%EC%BD%98%EC%86%94%22%2C%22short_name%22%3A%22peers-team%22%2C%22display%22%3A%22standalone%22%2C%22start_url%22%3A%22.%22%2C%22theme_color%22%3A%22%23151c26%22%2C%22background_color%22%3A%22%23f8fafc%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22data%3Aimage%2Fsvg%2Bxml%2C%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%20192%20192%27%3E%3Crect%20width%3D%27192%27%20height%3D%27192%27%20rx%3D%2744%27%20fill%3D%27%2523151c26%27%2F%3E%3Ccircle%20cx%3D%2760%27%20cy%3D%2762%27%20r%3D%2717%27%20fill%3D%27%252310b981%27%2F%3E%3Ccircle%20cx%3D%27132%27%20cy%3D%2762%27%20r%3D%2717%27%20fill%3D%27%252360a5fa%27%2F%3E%3Ccircle%20cx%3D%2796%27%20cy%3D%27134%27%20r%3D%2719%27%20fill%3D%27%252310b981%27%2F%3E%3Cpath%20d%3D%27M77%2062h38M68%2077l20%2041M124%2077l-20%2041%27%20stroke%3D%27%2523ffffff%27%20stroke-width%3D%279%27%20stroke-linecap%3D%27round%27%2F%3E%3C%2Fsvg%3E%22%2C%22sizes%22%3A%22192x192%22%2C%22type%22%3A%22image%2Fsvg%2Bxml%22%2C%22purpose%22%3A%22any%22%7D%5D%7D">
 <title>peers-team — 멀티 에이전트 관제 콘솔</title>
 <style>
 :root{
@@ -2301,7 +2303,53 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 .mob-task-filter-btn,
 .mob-insp-quickbar,
 .mob-gantt-row-lbl,
-.tc-move-btn{display:none}
+.tc-move-btn,
+.mob-area-seg,
+.mob-baalda-seg,
+.mob-svg-fab-bar,
+.mob-fs-topbar,
+.mob-p2p-inline-detail,
+.mob-thread-seg,
+.mob-room-detail-bar,
+.mob-adr-action-bar,
+.mob-lane-pills,
+.mob-quad-view,
+.mob-topo-bar,
+.mob-dev-cards,
+.mob-dev-cta-row,
+.mob-install-chip,
+.mob-enroll-banner{display:none}
+
+.mob-code-wrap{
+  position:relative;max-width:100%;margin:6px 0;
+  border:1px solid var(--border);border-radius:8px;background:var(--terminal-bg);color:var(--terminal-fg);
+  overflow:hidden;
+}
+.mob-code-wrap pre{
+  margin:0;padding:10px 54px 10px 10px;max-width:100%;
+  overflow-x:auto;-webkit-overflow-scrolling:touch;
+  font:500 11.5px/1.5 var(--mono);color:inherit;white-space:pre;
+}
+.mob-code-copy-btn{
+  position:absolute;top:4px;right:4px;
+  min-width:44px;min-height:32px;padding:0 8px;
+  border-radius:6px;border:1px solid rgba(255,255,255,.22);
+  background:rgba(15,23,42,.82);color:#f8fafc;font:700 11px var(--sans);
+  cursor:pointer;
+}
+.mob-code-copy-btn:hover{background:rgba(30,41,59,.95)}
+.mob-starter-presets{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  margin-bottom:10px;padding:8px 10px;border-radius:10px;
+  background:var(--surface-2);border:1px solid var(--border);
+}
+.mob-starter-presets-lbl{width:100%;font:700 10.5px var(--mono);color:var(--soft)}
+.mob-starter-chip{
+  display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 10px;
+  border-radius:999px;border:1px solid var(--border-2);background:var(--card-inner);
+  color:var(--text);font-size:11.5px;font-weight:700;cursor:pointer;
+}
+.mob-starter-chip:hover{border-color:var(--cyan);color:var(--cyan)}
 
 .mob-scroll-strip{
   display:flex;align-items:center;gap:6px;flex-wrap:wrap;
@@ -2368,28 +2416,28 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     border:1px solid transparent;border-radius:10px;
     background:transparent;color:var(--text);font-size:15px;font-weight:700;
     position:relative;flex-shrink:0;
-    transition:transform .12s ease-out,background .12s ease-out;
+    transition:transform .14s ease-out,opacity .14s ease-out;
   }
   .mob-ico-btn:active{transform:scale(.97);background:var(--surface-3)}
   .mob-proj-pill{
     display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:100%;flex:1;
     min-height:44px;padding:0 10px;border-radius:10px;
-    border:1px solid var(--border);background:var(--surface-2);color:var(--text);
+    border:1px solid var(--border-2);background:var(--surface-2);color:var(--text);
     font-size:13px;font-weight:700;text-align:left;
-    transition:transform .12s ease-out;
+    transition:transform .14s ease-out,opacity .14s ease-out;
   }
   .mob-proj-pill:active{transform:scale(.97)}
   .mob-proj-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
   .mob-proj-pill-badge{
     font:700 10px var(--mono);font-variant-numeric:tabular-nums;
-    padding:2px 6px;border-radius:999px;background:var(--surface-3);color:var(--soft);flex-shrink:0;
+    padding:2px 6px;border-radius:999px;background:var(--surface-3);color:var(--text);flex-shrink:0;
   }
   .mob-alert-badge{
     position:absolute;top:5px;right:4px;min-width:17px;height:17px;padding:0 4px;
-    border-radius:999px;background:var(--amber);color:#fff;
+    border-radius:999px;background:#b45309;color:#ffffff;
     font:700 10px/17px var(--mono);font-variant-numeric:tabular-nums;text-align:center;
   }
-  :root[data-theme="dark"] .mob-alert-badge{background:#b45309;color:#fffbeb}
+  :root[data-theme="dark"] .mob-alert-badge{background:#b45309;color:#ffffff}
 
   /* R01-06: 아이콘 레일 & 데스크톱 사이드바/리사이저 숨김 */
   #iconRail,#subSidebar,#inspResizer{display:none!important}
@@ -2437,18 +2485,18 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .mob-nav-btn{
     display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
     min-height:48px;min-width:44px;padding:4px 2px;border:0;border-radius:10px;
-    background:transparent;color:var(--muted);font-size:10.5px;font-weight:600;
-    position:relative;transition:transform .12s ease-out,color .12s ease-out;
+    background:transparent;color:var(--soft);font-size:10.5px;font-weight:700;
+    position:relative;transition:transform .14s ease-out,opacity .14s ease-out;
   }
   .mob-nav-btn:active{transform:scale(.96)}
   .mob-nav-btn svg{width:20px;height:20px;flex-shrink:0}
-  .mob-nav-btn[aria-current="page"],.mob-nav-btn.active{color:var(--cyan);font-weight:700}
+  .mob-nav-btn[aria-current="page"],.mob-nav-btn.active{color:var(--cyan);font-weight:800}
   .mob-nav-badge{
     position:absolute;top:2px;right:calc(50% - 20px);min-width:16px;height:16px;padding:0 4px;
-    border-radius:999px;background:var(--amber);color:#fff;
+    border-radius:999px;background:#b45309;color:#ffffff;
     font:700 9.5px/16px var(--mono);font-variant-numeric:tabular-nums;
   }
-  :root[data-theme="dark"] .mob-nav-badge{background:#b45309;color:#fffbeb}
+  :root[data-theme="dark"] .mob-nav-badge{background:#b45309;color:#ffffff}
 
   /* R03-04: 플로팅 빠른 생성 FAB + 스피드 다이얼 */
   .mob-fab{
@@ -2558,7 +2606,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     width:100%;min-height:48px;padding:8px 12px;border-radius:10px;
     border:1px solid var(--border);background:var(--card-bg);color:var(--text);
     text-align:left;font-size:13.5px;font-weight:600;
-    transition:transform .12s ease-out,border-color .12s;
+    transition:transform .14s ease-out,opacity .14s ease-out;
   }
   .mob-sheet-row:active{transform:scale(.98)}
   .mob-sheet-row.active{border-color:var(--cyan);background:var(--cyan-bg)}
@@ -2568,10 +2616,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     min-height:58px;padding:10px 12px;border-radius:12px;
     border:1px solid var(--border);background:var(--card-bg);color:var(--text);
     font-size:13px;font-weight:700;text-align:left;
-    transition:transform .12s ease-out;
+    transition:transform .14s ease-out,opacity .14s ease-out;
   }
   .mob-more-tile:active{transform:scale(.97)}
-  .mob-more-tile small{font-size:11px;font-weight:500;color:var(--muted)}
+  .mob-more-tile small{font-size:11px;font-weight:600;color:var(--soft)}
 
   /* R02-01..05, R02-10: 인스펙터 바텀 시트 (기본 닫힘 -> mainView 100% 확보!) */
   .app.mode-focus .inspector{display:flex}
@@ -2955,15 +3003,410 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
   .bulk-float-bar .btn{min-height:44px;font-size:12px}
 
-  /* Wave 1 타 탭 0px 오버플로 안전장치 (Areas/Inflight/Threads/Devices) */
-  .inflight-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .inflight-board{grid-template-columns:1fr!important}
-  .inf-left{border-right:0;border-bottom:1px solid var(--border)}
-  .inf-p2p-stepper{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .area-cards-grid{grid-template-columns:1fr!important}
-  .topo-canvas.full-topo-canvas{height:320px;min-height:280px}
-  .room-shell{height:auto;min-height:360px}
-  .tbl-wrap,.decision-lanes,.live-strip{max-width:100%}
+  /* =========================================================
+     MOB Wave 2 (Rounds 6–10): Areas, Inflight, Threads, Devices,
+     Onboarding, Connect/Doctor, Auth, PWA/Perf & WAI-ARIA/AA
+     ========================================================= */
+
+  /* R06-01..06: Areas & Git Branch Graph Mobile UX */
+  #areaModeSwitch{display:none!important}
+  .mob-area-seg{
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;
+    width:100%;padding:3px;border-radius:10px;
+    background:var(--surface-3);border:1px solid var(--border);
+  }
+  .mob-area-seg button{
+    min-height:44px;border:0;border-radius:8px;background:transparent;
+    color:var(--soft);font-size:12px;font-weight:700;padding:0 6px;
+    transition:transform .14s ease-out,opacity .14s ease-out;
+  }
+  .mob-area-seg button:active{transform:scale(.97)}
+  .mob-area-seg button.active{background:var(--charcoal);color:var(--charcoal-text)}
+
+  .area-cards-grid{grid-template-columns:1fr!important;gap:10px}
+  .area-card{
+    padding:12px;gap:8px;min-width:0;max-width:100%;
+    content-visibility:auto;contain:layout style;contain-intrinsic-size:180px;
+  }
+  .area-card .mob-area-globs{
+    display:flex;flex-wrap:nowrap!important;overflow-x:auto;
+    gap:6px;padding:2px 12px 2px 0;max-width:100%;
+    scrollbar-width:none;-webkit-overflow-scrolling:touch;
+  }
+  .area-card .mob-area-globs::-webkit-scrollbar{display:none}
+  .area-card .glob-chip{min-height:36px;padding:0 10px;font-size:11.5px;flex-shrink:0}
+  .area-card .mob-area-approve-btn{width:100%;min-height:44px;font-size:13px;font-weight:700}
+
+  .area-callout{
+    flex-direction:column;align-items:stretch;gap:8px;padding:10px 12px;
+  }
+  .area-callout > div{display:flex;flex-direction:column;gap:6px;width:100%}
+  .area-callout .btn{width:100%;min-height:44px;justify-content:center}
+
+  .area-map-box,.git-graph-box{max-width:100%;min-width:0}
+  .area-map-box[data-mob-hidden="1"],
+  .area-cards-grid[data-mob-hidden="1"],
+  .baalda-summary-bar[data-mob-hidden="1"],
+  .git-graph-box[data-mob-hidden="1"]{display:none!important}
+
+  .git-graph-viewport,#gitGraphViewport{
+    height:clamp(260px, 46dvh, 400px);min-height:260px;
+    contain:layout style;
+  }
+  .svg-pz-viewport{contain:layout style}
+  .git-graph-box .svg-pz-head .svg-pz-controls{display:none}
+  .mob-svg-fab-bar{
+    display:flex;align-items:center;justify-content:center;gap:6px;
+    padding:8px 10px;border-top:1px solid var(--border);background:var(--surface-2);
+  }
+  .mob-svg-fab-bar .btn{min-width:44px;min-height:44px;flex:1;font-size:13px;font-weight:700}
+
+  /* R06-04: Git Graph Fullscreen Overlay */
+  .git-graph-box.mob-fullscreen{
+    position:fixed;inset:0;z-index:calc(var(--z-modal) + 10);
+    width:100%;height:100vh;height:100dvh;max-width:100%;
+    margin:0;border:0;border-radius:0;background:var(--surface);
+    display:flex!important;flex-direction:column;overflow:hidden;
+  }
+  .git-graph-box.mob-fullscreen .box-head{display:none}
+  .git-graph-box.mob-fullscreen .mob-fs-topbar{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    padding:calc(8px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 8px calc(12px + env(safe-area-inset-left, 0px));
+    background:var(--surface-2);border-bottom:1px solid var(--border);flex-shrink:0;
+  }
+  .git-graph-box.mob-fullscreen #gitGraphViewport{
+    flex:1;min-height:0;height:auto!important;
+  }
+  .git-graph-box.mob-fullscreen .mob-svg-fab-bar{
+    padding-bottom:calc(8px + env(safe-area-inset-bottom, 0px));
+    flex-shrink:0;
+  }
+
+  /* R06-05: Baalda 3-col permission board -> mobile segment tabs */
+  .baalda-head{flex-direction:column;align-items:stretch;gap:8px}
+  .baalda-tabs{
+    flex-wrap:nowrap!important;overflow-x:auto;scrollbar-width:none;
+    -webkit-overflow-scrolling:touch;max-width:100%;padding-bottom:2px;
+  }
+  .baalda-tabs::-webkit-scrollbar{display:none}
+  .baalda-area-pill{min-height:44px;padding:0 12px;flex-shrink:0}
+  .mob-baalda-seg{
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;
+    padding:3px;border-radius:10px;background:var(--surface-3);border:1px solid var(--border);
+    margin:0 10px 8px;
+  }
+  .mob-baalda-seg button{
+    min-height:44px;border:0;border-radius:8px;background:transparent;
+    color:var(--soft);font-size:11.5px;font-weight:700;padding:0 4px;
+    transition:transform .14s ease-out,opacity .14s ease-out;
+  }
+  .mob-baalda-seg button.active{background:var(--charcoal);color:var(--charcoal-text)}
+  .baalda-cols{grid-template-columns:1fr!important;padding:0 10px 10px}
+  .baalda-cols[data-mob-baalda="edit"] .baalda-col:not(.edit),
+  .baalda-cols[data-mob-baalda="view"] .baalda-col:not(.view),
+  .baalda-cols[data-mob-baalda="deny"] .baalda-col:not(.deny){display:none}
+
+  /* R06-07..10: Inflight PR Rail Mobile UX */
+  .inflight-summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .inflight-board{grid-template-columns:1fr!important;border:0;background:transparent}
+  .inf-right{display:none!important}
+  .inf-left{border:0;display:flex;flex-direction:column;gap:8px;min-width:0;max-width:100%}
+  .inf-sec-head{border-radius:10px;min-height:44px;padding:8px 12px;border:1px solid var(--border)}
+  .inf-item{
+    border:1px solid var(--border);border-radius:12px;background:var(--card-bg);
+    padding:11px 12px;gap:6px;min-width:0;max-width:100%;
+    content-visibility:auto;contain:layout style;contain-intrinsic-size:120px;
+  }
+  .inf-line1{flex-wrap:wrap;gap:6px}
+  .inf-pr-title{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .inf-p2p-stepper{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-width:100%}
+  .inf-p2p-step{min-height:44px;padding:6px 8px;min-width:0;overflow:hidden}
+  .mob-p2p-inline-detail{
+    display:flex;flex-direction:column;gap:6px;
+    padding:10px 12px;border-radius:10px;border:1px solid var(--cyan-bd);
+    background:var(--cyan-bg);color:var(--text);font-size:12px;max-width:100%;
+  }
+  .inf-need-banner{
+    position:sticky;top:0;z-index:12;
+    flex-direction:column;align-items:stretch;gap:8px;
+    padding:10px 12px;border-radius:12px;box-shadow:var(--shadow-md);
+  }
+  .inf-need-banner .btn{width:100%;min-height:44px;justify-content:center}
+  .inspector#rightInspector .p2p-stepper{
+    display:flex!important;flex-direction:column!important;gap:0;
+    padding-left:2px;max-width:100%;min-width:0;
+  }
+  .inspector#rightInspector .p2p-step{
+    display:flex;align-items:flex-start;gap:10px;min-width:0;max-width:100%;
+  }
+  .inspector#rightInspector .p2p-step > div:last-child{min-width:0;flex:1;overflow-wrap:anywhere}
+
+  /* R07-01..06: Threads / Decisions Mobile UX */
+  #threadModeSwitch{display:none!important}
+  .mob-thread-seg{
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;
+    width:100%;padding:3px;border-radius:10px;
+    background:var(--surface-3);border:1px solid var(--border);
+  }
+  .mob-thread-seg button{
+    display:inline-flex;align-items:center;justify-content:center;gap:4px;
+    min-height:44px;border:0;border-radius:8px;background:transparent;
+    color:var(--soft);font-size:12px;font-weight:700;padding:0 6px;
+    transition:transform .14s ease-out,opacity .14s ease-out;
+  }
+  .mob-thread-seg button.active{background:var(--charcoal);color:var(--charcoal-text)}
+  .mob-seg-cnt{
+    font:700 10px var(--mono);font-variant-numeric:tabular-nums;
+    padding:1px 5px;border-radius:999px;background:#b45309;color:#ffffff;
+  }
+
+  /* R07-02..04: Meeting Room Master-Detail + Sticky Composer + ADR Action Bar */
+  .room-shell{
+    display:flex!important;flex-direction:column;height:auto!important;min-height:0!important;
+    border-radius:12px;overflow:visible;background:var(--surface);
+  }
+  .room-shell[data-mob-room="list"] .room-main{display:none!important}
+  .room-shell[data-mob-room="list"] .room-rail{
+    width:100%!important;border-right:0;max-height:none;overflow:visible;
+  }
+  .room-shell[data-mob-room="detail"] .room-rail{display:none!important}
+  .room-shell[data-mob-room="detail"] .room-main{
+    display:flex!important;flex-direction:column;min-height:62dvh;
+  }
+  .room-rail-scroll{overflow:visible;max-height:none;padding:8px}
+  .room-sub-row{display:flex;align-items:center;gap:4px}
+  .room-sub-row .ch-btn{flex:1;min-height:48px;padding:8px 10px}
+  .room-quick-tri{
+    position:static!important;opacity:1!important;pointer-events:auto!important;
+    display:flex!important;gap:4px;flex-shrink:0;
+  }
+  .mob-room-detail-bar{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    position:sticky;top:0;z-index:10;padding:6px 10px;
+    background:var(--surface-2);border-bottom:1px solid var(--border);
+  }
+  .mob-room-detail-bar .btn{min-height:44px;flex-shrink:0}
+  .mob-room-detail-title{
+    font-size:13px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;
+  }
+  .room-head{padding:10px}
+  .room-head-top{flex-direction:column;align-items:stretch;gap:6px}
+  .room-stream{overflow-y:visible;padding:10px}
+  .room-composer-wrap{
+    position:sticky;bottom:0;z-index:8;background:var(--surface);
+    padding:8px 10px calc(8px + env(safe-area-inset-bottom, 0px) + var(--vvk-h, 0px));
+    border-top:1px solid var(--border);
+  }
+  .composer-row{align-items:flex-end;gap:6px}
+  .composer-row textarea{min-height:44px;max-height:132px;font-size:16px!important}
+  .composer-row #btnRoomSend{min-width:44px;min-height:44px;padding:0 14px;flex-shrink:0}
+  .composer-mentions{
+    flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;padding-bottom:2px;
+  }
+  .composer-mentions::-webkit-scrollbar{display:none}
+  .mention-chip-btn{min-height:36px;padding:0 10px;flex-shrink:0}
+  .mob-adr-action-bar{
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
+    padding:8px 10px;border-top:1px solid var(--border);background:var(--surface-2);
+  }
+  .mob-adr-action-bar .btn{min-height:44px;font-size:12.5px;font-weight:700;justify-content:center}
+
+  /* R07-05: 4-Lane Horizontal Scroll-Snap + Lane Jump Pills */
+  .mob-lane-pills{
+    display:flex;align-items:center;gap:6px;overflow-x:auto;flex-wrap:nowrap;
+    padding:2px 0;scrollbar-width:none;-webkit-overflow-scrolling:touch;max-width:100%;
+  }
+  .mob-lane-pills::-webkit-scrollbar{display:none}
+  .mob-lane-pill{
+    display:inline-flex;align-items:center;gap:5px;min-height:44px;padding:0 12px;
+    border-radius:999px;border:1px solid var(--border-2);background:var(--surface);
+    color:var(--soft);font-size:12px;font-weight:700;flex-shrink:0;
+  }
+  .mob-lane-pill.active{background:var(--charcoal);color:var(--charcoal-text);border-color:var(--charcoal)}
+  .decision-lanes{
+    display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;
+    scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;
+    gap:12px!important;padding:4px 6% 12px!important;
+    max-width:100%;width:100%;scrollbar-width:none;
+    grid-template-columns:none!important;
+  }
+  .decision-lanes::-webkit-scrollbar{display:none}
+  .decision-lane{
+    flex:0 0 86%!important;width:86%!important;max-width:86%!important;min-width:0!important;
+    scroll-snap-align:center;
+  }
+  .thread-card{content-visibility:auto;contain:layout style;contain-intrinsic-size:120px}
+
+  /* R07-06: 2x2 Quadrant Mobile 4-Tab Stacked Cards (Desktop SVG intact) */
+  .quad-box .quad-svg{display:none!important}
+  .mob-quad-view{display:flex;flex-direction:column;gap:8px;padding:10px;max-width:100%}
+  .mob-quad-tabs{
+    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;
+  }
+  .mob-quad-tab{
+    display:flex;align-items:center;justify-content:space-between;gap:6px;
+    min-height:44px;padding:6px 10px;border-radius:10px;
+    border:1px solid var(--border-2);background:var(--surface-2);color:var(--text);
+    font-size:12px;font-weight:700;
+  }
+  .mob-quad-tab.active{background:var(--charcoal);color:var(--charcoal-text);border-color:var(--charcoal)}
+
+  /* R07-07..09: Devices Topology + Mobile Cards + CTA */
+  .mob-dev-cta-row{display:flex;flex-direction:column;gap:8px;width:100%}
+  .mob-dev-cta-row .btn{width:100%;min-height:44px;justify-content:center}
+  .topo-box .pb-metrics{gap:6px;padding:8px 10px}
+  .topo-box .pb-toggles{
+    width:100%;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;
+    -webkit-overflow-scrolling:touch;padding-bottom:2px;
+  }
+  .topo-box .pb-toggles::-webkit-scrollbar{display:none}
+  .topo-box .pb-toggles .svg-pz-zoom-group{display:none}
+  .topo-canvas.full-topo-canvas,#topoViewport{
+    height:clamp(260px, 46dvh, 380px)!important;min-height:260px!important;
+    contain:layout style;
+  }
+  .mob-topo-bar{
+    display:flex;align-items:center;justify-content:center;gap:6px;
+    padding:8px 10px;border-top:1px solid var(--border);background:var(--surface-2);
+  }
+  .mob-topo-bar .btn{min-width:44px;min-height:44px;flex:1;font-size:13px;font-weight:700}
+  .topo-legend-bar{flex-direction:column;align-items:flex-start;gap:4px}
+  .dev-tbl-desktop{display:none!important}
+  .mob-dev-cards{display:flex;flex-direction:column;gap:8px;width:100%}
+  .mob-dev-card{
+    display:flex;flex-direction:column;gap:8px;padding:12px;
+    border:1px solid var(--border);border-radius:12px;background:var(--card-bg);
+    content-visibility:auto;contain:layout style;contain-intrinsic-size:150px;
+  }
+  .mob-dev-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .mob-dev-card-meta{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+    font:600 11.5px var(--mono);font-variant-numeric:tabular-nums;color:var(--soft);
+  }
+  .mob-dev-card-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .mob-dev-card-acts .btn{min-height:44px;justify-content:center}
+
+  /* R07-10: Strict Code / Markdown Containment */
+  .msg-bubble,.wait-card-code,.term-box,.insp-sec pre,.onb-snippet-box pre,.onb-cmd-row code,.doc-code-row code{
+    max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;
+  }
+  .mob-code-copy-btn{min-height:44px;min-width:44px}
+
+  /* R08-01..03: Mobile Onboarding Home */
+  .ob-shell{gap:10px;max-width:100%}
+  .ob-hero{flex-direction:column;align-items:stretch;gap:8px}
+  .ob-hero-actions{width:100%;display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .ob-hero-actions .ob-kbd-hint{display:none}
+  .ob-hero-actions .btn{min-height:44px;width:100%;justify-content:center}
+  .ob-hero-actions #btnObSkip{grid-column:1 / -1}
+  .ob-role-bar{flex-direction:column;align-items:stretch;gap:8px}
+  .ob-role-pills{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:100%}
+  .ob-role-pill{min-height:44px;justify-content:center;padding:6px 4px;font-size:12px}
+  .ob-readiness-strip{flex-direction:column;align-items:stretch;gap:8px}
+  .ob-ready-pills{display:flex;flex-wrap:wrap;gap:6px;max-width:100%}
+  .ob-readiness-strip .btn{width:100%;min-height:44px;justify-content:center}
+  .ob-top-grid{grid-template-columns:1fr!important}
+  .ob-step{min-height:56px;padding:12px 10px}
+  .ob-why-btn{min-height:44px;display:inline-flex;align-items:center}
+  .ob-step-cta{flex-direction:column;align-items:stretch;gap:6px}
+  .ob-step-cta .btn,.ob-step-cta .ob-link-btn{width:100%;min-height:44px;justify-content:center}
+  .ob-ex-bar{
+    display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;
+    scrollbar-width:none;-webkit-overflow-scrolling:touch;max-width:100%;gap:6px;padding:2px 0;
+  }
+  .ob-ex-bar::-webkit-scrollbar{display:none}
+  .ob-ex-pill{min-height:44px;padding:0 12px;flex-shrink:0}
+  .ob-comp-foot{flex-direction:column;align-items:stretch;gap:6px}
+  #btnObDraftSubmit{width:100%;min-height:44px;justify-content:center}
+  .ob-tpl-card{content-visibility:auto;contain:layout style;contain-intrinsic-size:180px}
+  .ob-tpl-tabs{
+    flex-wrap:nowrap!important;overflow-x:auto!important;scrollbar-width:none;
+    -webkit-overflow-scrolling:touch;max-width:100%;
+  }
+  .ob-tpl-tabs::-webkit-scrollbar{display:none}
+  .ob-tpl-tab{min-height:44px;flex-shrink:0}
+
+  /* R08-04..05, R08-07, R08-10: Connect Modal 2.0, Doctor Modal, Enroll Banner */
+  .onb-stepper{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:4px}
+  .onb-step-pill{flex-direction:column;gap:2px;padding:5px 4px;font-size:10px;text-align:center}
+  .onb-tablist{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+  .onb-tab{min-height:44px;font-size:12px;padding:6px}
+  .onb-mcp-presets{
+    display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;
+    scrollbar-width:none;-webkit-overflow-scrolling:touch;max-width:100%;gap:6px;padding:2px 0;
+  }
+  .onb-mcp-presets::-webkit-scrollbar{display:none}
+  .onb-mcp-presets .os-seg-btn{min-height:44px;padding:0 12px;flex-shrink:0;white-space:nowrap}
+  .onb-snippet-box,.onb-cmd-row,.doc-code-row{flex-direction:column;align-items:stretch;gap:6px}
+  .onb-snippet-box .btn,.onb-cmd-row .btn,.doc-code-row .btn,
+  #btnIssueMcpToken,#btnIssueEnrollToken,#btnDownloadMcpJson,#btnOnbLiveCheck,
+  #btnDoctorRecheck,#btnDoctorCopyReport,#onbDownloadLink{
+    width:100%;min-height:44px;justify-content:center;
+  }
+  .onb-live-bar{flex-direction:column;align-items:stretch;gap:8px}
+  .guide-tablist{
+    display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;
+    scrollbar-width:none;-webkit-overflow-scrolling:touch;max-width:100%;gap:4px;
+  }
+  .guide-tablist::-webkit-scrollbar{display:none}
+  .guide-tab{min-height:44px;padding:0 12px;flex-shrink:0;white-space:nowrap}
+  .guide-grid-2,.guide-tools-list,.proj-presets-row{grid-template-columns:1fr!important}
+  .doc-check-row{
+    flex-direction:column;align-items:flex-start;gap:6px;
+    content-visibility:auto;contain:layout style;contain-intrinsic-size:84px;
+  }
+  details.doc-acc summary{min-height:44px;padding:4px 0}
+  .mob-enroll-banner{
+    display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:10px;
+    background:var(--emerald-bg);border:1px solid var(--emerald-bd);color:var(--text);
+    font-size:12px;max-width:100%;
+  }
+  .mob-enroll-banner b{color:var(--emerald-on-bg)}
+
+  /* R08-08: Auth Overlay Mobile (100dvh scrollable, 44x44 pw toggle, full-width submit) */
+  .auth-overlay{
+    height:100vh;height:100dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;
+    display:flex;align-items:safe center;justify-content:center;
+    padding:calc(16px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px) + var(--vvk-h, 0px)) calc(14px + env(safe-area-inset-left, 0px));
+  }
+  .auth-card{margin:auto 0;padding:20px 18px}
+  .auth-field input{font-size:16px!important;min-height:44px}
+  .pw-wrap{position:relative;display:flex;align-items:center}
+  .pw-wrap input{padding-right:52px}
+  .pw-eye-btn{min-width:44px!important;min-height:44px!important;padding:0 10px}
+  .auth-submit{width:100%;min-height:44px;font-size:14px}
+
+  /* R08-09: Creation Modals Sticky Thumb Bar & Presets */
+  .mob-starter-chip{min-height:44px;padding:0 12px}
+  .modal-foot{display:flex;gap:8px}
+  .modal-foot .btn{flex:1;min-height:44px;justify-content:center}
+
+  /* R09-02: Mobile Network Status Banner (WCAG AA >= 4.5:1) */
+  .offline-banner{
+    flex-direction:column;align-items:stretch;gap:8px;padding:10px 12px;
+    font-size:12.5px;background:#991b1b;color:#ffffff;border-bottom:1px solid #7f1d1d;
+  }
+  .offline-banner .btn{
+    width:100%;min-height:44px;background:#ffffff;color:#991b1b;border-color:#fecaca;font-weight:800;
+  }
+  :root[data-theme="dark"] .offline-banner{background:#7f1d1d;color:#fef2f2;border-bottom-color:#ef4444}
+  :root[data-theme="dark"] .offline-banner .btn{background:#fef2f2;color:#7f1d1d}
+
+  /* R09-04: PWA Install Guide Chip */
+  .mob-install-chip{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    padding:10px 12px;border-radius:10px;border:1px solid var(--cyan-bd);
+    background:var(--cyan-bg);color:var(--text);font-size:12px;
+  }
+  .mob-install-chip[hidden]{display:none!important}
+  .mob-install-chip-acts{display:flex;align-items:center;gap:6px;flex-shrink:0}
+  .mob-install-chip .btn{min-height:44px}
+
+  /* R10-03: WCAG AA Contrast Guarantees (Light & Dark >= 4.5:1) */
+  .mob-cal-agenda .muted,.mob-sheet .muted,.mob-drawer .muted,.mob-dev-card .muted{color:var(--soft)}
+  .cal-mob-cnt{color:var(--cyan);font-weight:800}
+  .mob-fab{background:var(--charcoal);color:var(--charcoal-text)}
+  .tbl-wrap,.live-strip{max-width:100%}
 }
 
 /* R03-09: 가로(Landscape) 모바일 최적화 (844×390 포함) */
@@ -2983,8 +3426,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 }
 
 @media(prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto!important}
   .ob-step,.ob-tpl-card,.ob-textarea-box,.ob-role-pill,.ob-ex-pill,.guide-tab,.onb-tab,
-  .mob-drawer,.mob-sheet,.inspector#rightInspector,.mob-fab,.mob-ptr-pill,.mob-backdrop,.mob-sheet-backdrop{transition:none!important}
+  .mob-drawer,.mob-sheet,.inspector#rightInspector,.mob-fab,.mob-ptr-pill,.mob-backdrop,.mob-sheet-backdrop,
+  .mob-ico-btn,.mob-proj-pill,.mob-nav-btn,.mob-sheet-row,.mob-more-tile,.mob-fab-item,.folder-tab,
+  .mob-area-seg button,.mob-baalda-seg button,.mob-thread-seg button,.task-card,.toast{
+    transition:none!important;animation:none!important;
+  }
+  .pulse,.flow-line{animation:none!important}
 }
 </style>
 </head>
@@ -3087,9 +3536,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
       <section class="main-surface">
         <div class="mob-ptr-pill" id="mobPtrPill" aria-live="polite">↓ 당겨서 새로고침</div>
-        <div class="offline-banner" id="offlineBanner" hidden>
-          <span>⚠ <b>teamd 서버(:8787)</b>에 연결할 수 없습니다. <span class="mono" id="offlineErrMsg"></span></span>
-          <button class="btn xs danger" id="btnRetryApi" type="button">↻ 재연결</button>
+        <div class="offline-banner" id="offlineBanner" role="status" aria-live="polite" hidden>
+          <span>⚠ <b id="offlineTitle">teamd 서버(:8787)</b>에 연결할 수 없습니다. <span class="mono" id="offlineErrMsg"></span></span>
+          <button class="btn xs danger" id="btnRetryApi" type="button" aria-label="지금 다시 연결">↻ 지금 다시 연결</button>
         </div>
         <div class="main-scroll" id="mainView"></div>
         <button type="button" class="scroll-top-btn" id="btnScrollTop" hidden title="맨 위로 이동" aria-label="맨 위로 이동">↑</button>
@@ -3175,7 +3624,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     <span>논의</span>
     <span class="mob-nav-badge" id="mobThreadBadge" hidden>0</span>
   </button>
-  <button type="button" class="mob-nav-btn" id="btnMobMore" aria-controls="mobMoreSheet" aria-expanded="false">
+  <button type="button" class="mob-nav-btn" id="btnMobMore" aria-label="더보기 메뉴 열기" aria-controls="mobMoreSheet" aria-expanded="false">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
     <span>더보기</span>
   </button>
@@ -3192,11 +3641,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 <div id="mobBackdrop" class="mob-backdrop" aria-hidden="true"></div>
 <div id="mobSheetBackdrop" class="mob-sheet-backdrop" aria-hidden="true"></div>
 
-<aside id="mobSidebarDrawer" class="mob-drawer" aria-label="모바일 워크스페이스 메뉴" aria-hidden="true">
+<aside id="mobSidebarDrawer" class="mob-drawer" role="dialog" aria-modal="true" aria-label="모바일 워크스페이스 메뉴" aria-hidden="true">
   <div class="mob-drawer-head">
     <div style="display:flex;align-items:center;gap:8px;min-width:0">
       <div class="brand-logo" aria-hidden="true">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.2 15.8 7.2M7.3 8.1 10.7 15.9M16.7 8.1 13.3 15.9"/></svg>
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.2 15.8 7.2M7.3 8.1 10.7 15.9M16.7 8.1 13.3 15.9"/></svg>
       </div>
       <b>peers-team</b>
     </div>
@@ -3215,6 +3664,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     <button type="button" class="mob-ico-btn" data-close-sheet="mobMoreSheet" aria-label="더보기 닫기">×</button>
   </div>
   <div class="mob-sheet-body" id="mobMoreSheetBody">
+    <div class="mob-install-chip" id="mobInstallBanner" hidden>
+      <span id="mobInstallText">📲 홈 화면에 추가해 앱처럼 빠르게 실행할 수 있습니다.</span>
+      <div class="mob-install-chip-acts">
+        <button type="button" class="btn xs primary" id="btnMobInstallApp" hidden>설치</button>
+        <button type="button" class="btn xs ghost" id="btnMobInstallDismiss" aria-label="홈 화면 설치 안내 닫기">닫기</button>
+      </div>
+    </div>
     <div class="mob-more-grid">
       <button type="button" class="mob-more-tile" data-mob-more-tab="wbs"><span>① 목표·WBS</span><small>트리 · 간트 · 캘린더</small></button>
       <button type="button" class="mob-more-tile" data-mob-more-tab="areas"><span>③ 영역·브랜치</span><small>권한 보드 · Git 레일</small></button>
@@ -3236,6 +3692,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       <button type="button" class="mob-sheet-row" id="btnMobMoreDensity">
         <span>표시 밀도</span>
         <span class="badge" id="mobMoreDensityVal">표준</span>
+      </button>
+      <button type="button" class="mob-sheet-row" id="btnMobMoreHaptics" aria-pressed="false">
+        <span>터치 햅틱 피드백</span>
+        <span class="badge" id="mobMoreHapticsVal">꺼짐</span>
       </button>
       <button type="button" class="mob-sheet-row" id="btnMobMoreReset">
         <span>↺ UI 설정 초기화</span>
@@ -3464,6 +3924,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     mobWbsPane: 'tree', // tree | timeline
     mobCalSelectedDate: '',
     mobInspSnap: 'half', // peek | half | full
+    mobAreaPane: 'cards', // cards | git | baalda
+    mobBaaldaTab: 'edit', // edit | view | deny
+    mobGitFullscreen: false,
+    mobInfExpandedStage: '',
+    mobRoomPane: 'list', // list | detail
+    mobQuadTab: 'immediate', // immediate | gate | cross | resolved
+    mobHaptics: (() => { try { return localStorage.getItem('pt.mob.haptics') === '1'; } catch { return false; } })(),
+    mobInstallDismissed: (() => { try { return localStorage.getItem('pt.mob.installDismissed') === '1'; } catch { return false; } })(),
+    _mobFocusReturn: new Map(),
     _autoSelecting: false,
     sseConnected: false,
     sseSource: null,
@@ -3650,8 +4119,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     el.querySelector('.toast-x')?.addEventListener('click', dismiss);
     el.addEventListener('mouseenter', () => { if (timer) { clearTimeout(timer); timer = null; } });
     el.addEventListener('mouseleave', () => { timer = setTimeout(dismiss, 1800); });
-    // R03-06: 모바일 토스트 가로 스와이프 닫기
-    let tStartX = 0, tStartY = 0, tDx = 0, tTracking = false;
+    // R03-06 / R09-07: 모바일 토스트 가로 스와이프 닫기 (rAF 스로틀)
+    let tStartX = 0, tStartY = 0, tDx = 0, tTracking = false, tRaf = 0;
     el.addEventListener('touchstart', ev => {
       if (!ev.touches || ev.touches.length !== 1) return;
       tStartX = ev.touches[0].clientX;
@@ -3665,13 +4134,19 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       const dy = ev.touches[0].clientY - tStartY;
       if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
         tDx = dx;
-        el.style.transform = `translateX(${dx}px)`;
-        el.style.opacity = String(Math.max(0.2, 1 - Math.abs(dx) / 180));
+        if (!tRaf) {
+          tRaf = requestAnimationFrame(() => {
+            tRaf = 0;
+            el.style.transform = `translateX(${tDx}px)`;
+            el.style.opacity = String(Math.max(0.2, 1 - Math.abs(tDx) / 180));
+          });
+        }
       }
     }, { passive: true });
     el.addEventListener('touchend', () => {
       if (!tTracking) return;
       tTracking = false;
+      if (tRaf) { cancelAnimationFrame(tRaf); tRaf = 0; }
       if (Math.abs(tDx) > 64) dismiss();
       else { el.style.transform = ''; el.style.opacity = ''; }
     }, { passive: true });
@@ -3684,6 +4159,77 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   // =========================================================
   function isMobileViewport() {
     return Boolean(window.matchMedia && window.matchMedia('(max-width: 820px)').matches);
+  }
+
+  // R09-09: 선택적 터치 햅틱 피드백 (pt.mob.haptics 동의 + 지원 기기 한정)
+  function triggerMobHaptic() {
+    if (!state.mobHaptics || !isMobileViewport()) return;
+    try { if (navigator && typeof navigator.vibrate === 'function') navigator.vibrate(8); } catch {}
+  }
+
+  function syncMobHapticsUi() {
+    const btn = document.getElementById('btnMobMoreHaptics');
+    const val = document.getElementById('mobMoreHapticsVal');
+    if (btn) btn.setAttribute('aria-pressed', state.mobHaptics ? 'true' : 'false');
+    if (val) {
+      val.textContent = state.mobHaptics ? '켜짐' : '꺼짐';
+      val.className = `badge ${state.mobHaptics ? 'ok' : ''}`;
+    }
+  }
+
+  // R09-04: PWA 설치 / iOS 홈 화면 추가 안내 상태 동기화
+  function isIosSafariLike() {
+    const ua = String(navigator.userAgent || '');
+    return /iPhone|iPad|iPod/i.test(ua) && !window.navigator.standalone;
+  }
+  function isStandaloneDisplay() {
+    try {
+      return Boolean(window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone);
+    } catch { return false; }
+  }
+  function syncMobInstallUi() {
+    const banner = document.getElementById('mobInstallBanner');
+    const txt = document.getElementById('mobInstallText');
+    const btn = document.getElementById('btnMobInstallApp');
+    if (!banner) return;
+    if (state.mobInstallDismissed || isStandaloneDisplay()) {
+      banner.hidden = true;
+      return;
+    }
+    const promptEv = window.__ptInstallPrompt || null;
+    if (promptEv) {
+      if (txt) txt.textContent = '📲 홈 화면에 peers-team 앱을 설치해 전체 화면으로 실행하세요.';
+      if (btn) btn.hidden = false;
+      banner.hidden = false;
+    } else if (isIosSafariLike()) {
+      if (txt) txt.textContent = '📲 iOS Safari 공유(□↑) → "홈 화면에 추가"로 앱처럼 실행할 수 있습니다.';
+      if (btn) btn.hidden = true;
+      banner.hidden = false;
+    } else {
+      if (txt) txt.textContent = '📲 브라우저 메뉴 → "홈 화면에 추가"로 앱처럼 빠르게 열 수 있습니다.';
+      if (btn) btn.hidden = true;
+      banner.hidden = false;
+    }
+  }
+
+  // R10-01: 모바일 오버레이 포커스 저장/복원 헬퍼
+  function captureMobFocus(layerId, containerEl) {
+    if (document.activeElement && document.activeElement !== document.body) {
+      state._mobFocusReturn.set(layerId, document.activeElement);
+    }
+    if (containerEl) {
+      requestAnimationFrame(() => {
+        const first = containerEl.querySelector('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), a[href], [tabindex]:not([tabindex="-1"])');
+        if (first && typeof first.focus === 'function') { try { first.focus(); } catch {} }
+      });
+    }
+  }
+  function restoreMobFocus(layerId) {
+    const prev = state._mobFocusReturn.get(layerId);
+    state._mobFocusReturn.delete(layerId);
+    if (prev && typeof prev.focus === 'function' && document.contains(prev)) {
+      try { prev.focus(); } catch {}
+    }
   }
 
   const MobLayerStack = (() => {
@@ -3729,9 +4275,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         if (!stack.length) return false;
         const top = stack[stack.length - 1];
         if (top && typeof top.closeFn === 'function') {
-          top.closeFn();
+          const res = top.closeFn();
           syncChrome();
-          return true;
+          return res !== false;
         }
         stack.pop();
         syncChrome();
@@ -3765,17 +4311,23 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     if (!insp) return;
     setMobInspSnap(snap || state.mobInspSnap || 'half');
     insp.style.transform = '';
+    insp.setAttribute('role', 'dialog');
+    insp.setAttribute('aria-modal', 'true');
     insp.classList.add('mob-open');
     MobLayerStack.pushLayer('inspector', closeMobInspectorSheet);
+    captureMobFocus('inspector', insp);
   }
 
   function closeMobInspectorSheet() {
     const insp = document.getElementById('rightInspector');
     if (insp) {
       insp.classList.remove('mob-open', 'mob-dragging');
+      insp.removeAttribute('role');
+      insp.removeAttribute('aria-modal');
       insp.style.transform = '';
     }
     MobLayerStack.popLayer('inspector');
+    restoreMobFocus('inspector');
   }
 
   function updateMobInspQuickBar(selObj) {
@@ -3818,8 +4370,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
   function installMobSheetDrag(sheetEl, handleEl, opts = {}) {
     if (!sheetEl || !handleEl) return;
-    let active = false, startY = 0, lastY = 0, lastT = 0, vy = 0, curDy = 0;
+    let active = false, startY = 0, lastY = 0, lastT = 0, vy = 0, curDy = 0, rafId = 0, pendingY = 0;
 
+    const flushTransform = () => {
+      rafId = 0;
+      if (!active) return;
+      sheetEl.style.transform = `translateY(${pendingY}px)`;
+    };
     const begin = (clientY) => {
       active = true;
       startY = lastY = clientY;
@@ -3837,12 +4394,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       lastT = now;
       const dy = clientY - startY;
       curDy = dy;
-      const clamped = opts.isInspector ? Math.max(-140, dy) : Math.max(0, dy);
-      sheetEl.style.transform = `translateY(${clamped}px)`;
+      pendingY = opts.isInspector ? Math.max(-140, dy) : Math.max(0, dy);
+      if (!rafId) rafId = requestAnimationFrame(flushTransform);
     };
     const end = () => {
       if (!active) return;
       active = false;
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
       sheetEl.classList.remove('mob-dragging');
       const rectH = Math.max(200, sheetEl.getBoundingClientRect().height || 400);
       if (curDy > rectH * 0.25 || vy > 0.5) {
@@ -3899,9 +4457,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
   function closeMobDrawer() {
     const d = document.getElementById('mobSidebarDrawer');
-    if (d) { d.classList.remove('open'); d.setAttribute('aria-hidden', 'true'); }
+    if (d) { d.classList.remove('open'); d.style.transform = ''; d.setAttribute('aria-hidden', 'true'); }
     document.getElementById('btnMobDrawer')?.setAttribute('aria-expanded', 'false');
     MobLayerStack.popLayer('drawer');
+    restoreMobFocus('drawer');
   }
 
   function renderMobSidebarDrawer() {
@@ -3980,27 +4539,35 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     if (d) { d.classList.add('open'); d.setAttribute('aria-hidden', 'false'); }
     document.getElementById('btnMobDrawer')?.setAttribute('aria-expanded', 'true');
     MobLayerStack.pushLayer('drawer', closeMobDrawer);
+    captureMobFocus('drawer', d);
+    triggerMobHaptic();
   }
 
   function closeMobMoreSheet() {
     const s = document.getElementById('mobMoreSheet');
-    if (s) { s.classList.remove('open'); s.setAttribute('aria-hidden', 'true'); }
+    if (s) { s.classList.remove('open'); s.style.transform = ''; s.setAttribute('aria-hidden', 'true'); }
     document.getElementById('btnMobMore')?.setAttribute('aria-expanded', 'false');
     MobLayerStack.popLayer('more');
+    restoreMobFocus('more');
   }
 
   function openMobMoreSheet() {
+    syncMobHapticsUi();
+    syncMobInstallUi();
     const s = document.getElementById('mobMoreSheet');
     if (s) { s.classList.add('open'); s.setAttribute('aria-hidden', 'false'); }
     document.getElementById('btnMobMore')?.setAttribute('aria-expanded', 'true');
     MobLayerStack.pushLayer('more', closeMobMoreSheet);
+    captureMobFocus('more', s);
+    triggerMobHaptic();
   }
 
   function closeMobProjSheet() {
     const s = document.getElementById('mobProjSheet');
-    if (s) { s.classList.remove('open'); s.setAttribute('aria-hidden', 'true'); }
+    if (s) { s.classList.remove('open'); s.style.transform = ''; s.setAttribute('aria-hidden', 'true'); }
     document.getElementById('btnMobProjSwitch')?.setAttribute('aria-expanded', 'false');
     MobLayerStack.popLayer('proj');
+    restoreMobFocus('proj');
   }
 
   function renderMobProjSheetList(q = '') {
@@ -4046,12 +4613,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     if (s) { s.classList.add('open'); s.setAttribute('aria-hidden', 'false'); }
     document.getElementById('btnMobProjSwitch')?.setAttribute('aria-expanded', 'true');
     MobLayerStack.pushLayer('proj', closeMobProjSheet);
+    captureMobFocus('proj', s);
+    triggerMobHaptic();
   }
 
   function closeMobActionSheet() {
     const s = document.getElementById('mobActionSheet');
-    if (s) { s.classList.remove('open'); s.setAttribute('aria-hidden', 'true'); }
+    if (s) { s.classList.remove('open'); s.style.transform = ''; s.setAttribute('aria-hidden', 'true'); }
     MobLayerStack.popLayer('action');
+    restoreMobFocus('action');
   }
 
   function openMobActionSheet(title, bodyHtml, footHtml = '', onBind = null) {
@@ -4072,6 +4642,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     s.setAttribute('aria-hidden', 'false');
     MobLayerStack.pushLayer('action', closeMobActionSheet);
     if (typeof onBind === 'function') onBind(body, foot);
+    captureMobFocus('action', s);
+    triggerMobHaptic();
   }
 
   function closeMobFabMenu() {
@@ -4496,9 +5068,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     document.getElementById('topApiDot').className = 'dot danger';
     document.getElementById('topApiTxt').textContent = 'API 오프라인';
     document.getElementById('bottomSseStatus').innerHTML = `<span class="dot danger"></span> 연결 끊김 (${esc(msg)})`;
+    const mobTxt = document.getElementById('mobMoreSseTxt');
+    if (mobTxt) mobTxt.textContent = '연결 끊김 · 오프라인';
     const ob = document.getElementById('offlineBanner');
     if (ob) {
       ob.hidden = false;
+      const ot = document.getElementById('offlineTitle');
+      if (ot) ot.textContent = navigator.onLine === false ? '네트워크 오프라인' : 'teamd 서버(:8787)';
       const em = document.getElementById('offlineErrMsg');
       if (em) em.textContent = msg ? `(${msg})` : '';
     }
@@ -8324,6 +8900,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
     const globIcon = g => (String(g).includes('**') || String(g).endsWith('/')) ? '📁' : '📄';
 
+    const mobBaaldaTab = state.mobBaaldaTab || 'edit';
     return `
       <section class="baalda-panel">
         <div class="baalda-head">
@@ -8345,7 +8922,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             </div>
           </div>
         </div>
-        <div class="baalda-cols">
+        <div class="mob-baalda-seg" role="tablist" aria-label="권한 수준 전환">
+          <button type="button" role="tab" aria-selected="${mobBaaldaTab === 'edit' ? 'true' : 'false'}" class="${mobBaaldaTab === 'edit' ? 'active' : ''}" data-mob-baalda-tab="edit">✏️ 쓰기 (${editItems.length})</button>
+          <button type="button" role="tab" aria-selected="${mobBaaldaTab === 'view' ? 'true' : 'false'}" class="${mobBaaldaTab === 'view' ? 'active' : ''}" data-mob-baalda-tab="view">👁️ 읽기 (${viewAreas.length})</button>
+          <button type="button" role="tab" aria-selected="${mobBaaldaTab === 'deny' ? 'true' : 'false'}" class="${mobBaaldaTab === 'deny' ? 'active' : ''}" data-mob-baalda-tab="deny">🚫 금지 (${denyAreas.length})</button>
+        </div>
+        <div class="baalda-cols" data-mob-baalda="${esc(mobBaaldaTab)}">
           <div class="baalda-col edit">
             <div class="baalda-col-head">
               <span>✏️ 쓰기 허용 (Can edit)</span>
@@ -8456,7 +9038,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         <div class="area-callout danger" role="alert">
           <span>⚠ <b>경계 위반·드리프트 감지</b> (위반 스레드 ${violationThreads.length}건 · 드리프트 영역 ${driftAreas.length}곳)</span>
           <div style="display:flex;gap:5px">
-            ${violationThreads[0] ? `<button type="button" class="btn xs danger" data-jump-thread="${esc(violationThreads[0].thread_id)}">위반 스레드 열기</button>` : ''}
+            ${violationThreads[0] ? `<button type="button" class="btn xs danger" data-jump-thread="${esc(violationThreads[0].thread_id)}">위반 항목으로 이동</button>` : ''}
             ${driftAreas[0] ? `<button type="button" class="btn xs danger-outline" data-rebase-area="${esc(driftAreas[0].area_id)}" data-rebase-name="${esc(driftAreas[0].name)}">리베이스 과제 생성</button>` : ''}
           </div>
         </div>` : ''}
@@ -8471,11 +9053,17 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       </div>
     `;
 
+    const mobPane = state.areaViewMode === 'baalda' ? 'baalda' : (state.mobAreaPane || 'cards');
     const modeSwitchHtml = `
       <div class="seg-pill" id="areaModeSwitch">
         <button type="button" data-amode="map" class="${state.areaViewMode === 'map' ? 'active' : ''}">영역·브랜치 맵 (기본)</button>
         <button type="button" data-amode="baalda" class="${state.areaViewMode === 'baalda' ? 'active' : ''}">영역 권한 보드</button>
         <button type="button" data-amode="table" class="${state.areaViewMode === 'table' ? 'active' : ''}">표 보기</button>
+      </div>
+      <div class="mob-area-seg" role="tablist" aria-label="모바일 영역 보기 전환">
+        <button type="button" role="tab" aria-selected="${mobPane === 'cards' ? 'true' : 'false'}" class="${mobPane === 'cards' ? 'active' : ''}" data-mob-area-pane="cards">영역 카드</button>
+        <button type="button" role="tab" aria-selected="${mobPane === 'git' ? 'true' : 'false'}" class="${mobPane === 'git' ? 'active' : ''}" data-mob-area-pane="git">Git 그래프</button>
+        <button type="button" role="tab" aria-selected="${mobPane === 'baalda' ? 'true' : 'false'}" class="${mobPane === 'baalda' ? 'active' : ''}" data-mob-area-pane="baalda">권한 매트릭스</button>
       </div>
     `;
 
@@ -8729,7 +9317,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
       ${calloutsHtml}
 
-      <div class="area-map-box">
+      <div class="area-map-box" data-mob-hidden="${mobPane !== 'git' ? '1' : '0'}">
         <div class="box-head svg-pz-head">
           <div class="svg-pz-head-left">
             <span>상단 맵 · 영역 경계 및 머지 순서</span>
@@ -8763,7 +9351,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
       ${renderBaaldaSummaryBarHtml(areas)}
 
-      <div class="area-cards-grid">
+      <div class="area-cards-grid" data-mob-hidden="${mobPane !== 'cards' ? '1' : '0'}">
         ${areas.length ? areas.map((a, idx) => {
           const globs = parseList(a.scope_globs);
           const approved = Boolean(a.approved_by);
@@ -8785,11 +9373,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 <button type="button" class="btn xs ghost" data-copy-text="${esc(a.branch || `area/${a.name}`)}" title="브랜치명 복사" aria-label="브랜치명 복사">⧉</button>
               </div>
               ${divergeBarHtml(a)}
-              <div style="display:flex;gap:4px;flex-wrap:wrap">${(globs.length ? globs : ['*']).slice(0, 4).map(globChipHtml).join('')}</div>
+              <div class="mob-area-globs mob-scroll-strip">${(globs.length ? globs : ['*']).slice(0, 6).map(globChipHtml).join('')}</div>
               <div style="display:flex;align-items:center;justify-content:space-between;font:600 10px var(--mono);color:var(--muted);font-variant-numeric:tabular-nums">
                 <span>활성 ${actCnt} · PR ${prCnt} · 드리프트 ${a.drift_count || 0}</span>
                 <span>${a.updated_at ? fmtTimeAgo(a.updated_at) : '-'}</span>
               </div>
+              ${!approved ? `<button type="button" class="btn sm emerald mob-area-approve-btn" data-approve-area="${esc(a.area_id)}">✓ 영역 경계 승인</button>` : ''}
             </article>`;
         }).join('') : renderEmptyCoachingBox({
           title: '등록된 작업 영역(Area)이 없습니다',
@@ -8800,7 +9389,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         })}
       </div>
 
-      <div class="git-graph-box">
+      <div class="git-graph-box ${state.mobGitFullscreen ? 'mob-fullscreen' : ''}" id="gitGraphBox" data-mob-hidden="${mobPane !== 'git' && !state.mobGitFullscreen ? '1' : '0'}">
+        <div class="mob-fs-topbar">
+          <b>Git 브랜치 그래프 (${esc(defBranch)})</b>
+          <button type="button" class="mob-ico-btn" id="btnMobGitFsClose" aria-label="Git 그래프 전체화면 닫기">×</button>
+        </div>
         <div class="box-head svg-pz-head">
           <div class="svg-pz-head-left">
             <span>하단 레일 · Git 브랜치 그래프 (${esc(defBranch)} 기준)</span>
@@ -8826,6 +9419,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             </svg>
           </div>
           <div class="svg-pz-hint" aria-hidden="true">휠·두 손가락 줌 · 드래그 이동 · 더블클릭 100%/맞춤</div>
+        </div>
+        <div class="mob-svg-fab-bar" role="toolbar" aria-label="모바일 Git 그래프 제어">
+          <button type="button" class="btn sm" id="btnMobGitOut" aria-label="Git 그래프 축소">−</button>
+          <button type="button" class="btn sm" id="btnMobGitFit" aria-label="Git 그래프 화면 맞춤">Fit</button>
+          <button type="button" class="btn sm" id="btnMobGitIn" aria-label="Git 그래프 확대">+</button>
+          <button type="button" class="btn sm primary" id="btnMobGitFull" aria-label="Git 그래프 전체화면 전환" aria-pressed="${state.mobGitFullscreen ? 'true' : 'false'}">${state.mobGitFullscreen ? '축소' : '전체화면'}</button>
         </div>
       </div>
     `;
@@ -8874,8 +9473,46 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   function bindAreasEvents(el) {
     el.querySelectorAll('#areaModeSwitch button').forEach(b => b.addEventListener('click', () => {
       state.areaViewMode = b.dataset.amode;
+      if (state.areaViewMode === 'baalda') state.mobAreaPane = 'baalda';
+      else if (state.mobAreaPane === 'baalda') state.mobAreaPane = 'cards';
       renderAreasView(el);
     }));
+    el.querySelectorAll('[data-mob-area-pane]').forEach(b => b.addEventListener('click', () => {
+      const p = b.dataset.mobAreaPane;
+      state.mobAreaPane = p;
+      state.areaViewMode = p === 'baalda' ? 'baalda' : 'map';
+      triggerMobHaptic();
+      renderAreasView(el);
+      if (p === 'git') requestAnimationFrame(() => el.querySelector('#btnGitGraphFit')?.click());
+    }));
+    el.querySelectorAll('[data-mob-baalda-tab]').forEach(b => b.addEventListener('click', () => {
+      state.mobBaaldaTab = b.dataset.mobBaaldaTab;
+      triggerMobHaptic();
+      renderAreasView(el);
+    }));
+    const setGitFullscreen = (open) => {
+      state.mobGitFullscreen = Boolean(open);
+      const box = el.querySelector('#gitGraphBox');
+      if (box) box.classList.toggle('mob-fullscreen', state.mobGitFullscreen);
+      const fullBtn = el.querySelector('#btnMobGitFull');
+      if (fullBtn) {
+        fullBtn.setAttribute('aria-pressed', state.mobGitFullscreen ? 'true' : 'false');
+        fullBtn.textContent = state.mobGitFullscreen ? '축소' : '전체화면';
+      }
+      if (state.mobGitFullscreen) {
+        MobLayerStack.pushLayer('gitfs', () => setGitFullscreen(false));
+      } else {
+        MobLayerStack.popLayer('gitfs');
+      }
+      requestAnimationFrame(() => {
+        el.querySelector('#btnGitGraphFit')?.click();
+      });
+    };
+    el.querySelector('#btnMobGitOut')?.addEventListener('click', () => el.querySelector('#btnGitGraphZoomOut')?.click());
+    el.querySelector('#btnMobGitIn')?.addEventListener('click', () => el.querySelector('#btnGitGraphZoomIn')?.click());
+    el.querySelector('#btnMobGitFit')?.addEventListener('click', () => el.querySelector('#btnGitGraphFit')?.click());
+    el.querySelector('#btnMobGitFull')?.addEventListener('click', () => setGitFullscreen(!state.mobGitFullscreen));
+    el.querySelector('#btnMobGitFsClose')?.addEventListener('click', () => setGitFullscreen(false));
     el.querySelectorAll('[data-area-filter]').forEach(b => b.addEventListener('click', () => {
       state.areaFilter = b.dataset.areaFilter;
       renderAreasView(el);
@@ -9065,19 +9702,38 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
       ${urgentPr ? `
         <div class="inf-need-banner" role="alert">
-          <span>🚨 <b>즉시 확인 필요 (Need You ${cntNeed}건)</b> — ${urgentPr.pr_number ? `PR #${urgentPr.pr_number} ` : ''}${esc(truncText(urgentPr.title, 48))} (${esc(urgentPr.need_you_reason || 'CI/위험 점검')})</span>
-          <button type="button" class="btn xs danger" data-inf-jump="${esc(urgentPr.id)}">인스펙터에서 처리</button>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <span>🚨 <b>대표 확인 필요 (Need You)</b></span>
+            <span class="badge danger tabular-nums">${cntNeed}건</span>
+          </div>
+          <span style="font-size:12px">${urgentPr.pr_number ? `PR #${urgentPr.pr_number} ` : ''}${esc(truncText(urgentPr.title, 48))} (${esc(urgentPr.need_you_reason || 'CI/위험 점검')})</span>
+          <button type="button" class="btn xs danger" data-inf-jump="${esc(urgentPr.id)}">즉시 확인 · 승인 처리</button>
         </div>
       ` : ''}
 
       <div class="inf-p2p-stepper" role="group" aria-label="6단계 Path to Production 스테퍼">
         ${p2pStages.map(st => `
-          <button type="button" class="inf-p2p-step ${state.infStageFilter === st.key ? 'active' : ''}" data-inf-stage="${st.key}" title="${esc(st.tip)}">
+          <button type="button" class="inf-p2p-step ${state.infStageFilter === st.key ? 'active' : ''}" data-inf-stage="${st.key}" aria-pressed="${state.infStageFilter === st.key ? 'true' : 'false'}" title="${esc(st.tip)}">
             <span><span class="st-num">${st.num}.</span> ${st.label}</span>
-            <span class="st-cnt">${st.cnt}</span>
+            <span class="st-cnt tabular-nums">${st.cnt}</span>
           </button>
         `).join('')}
       </div>
+      ${state.infStageFilter !== 'all' ? (() => {
+        const curStage = p2pStages.find(s => s.key === state.infStageFilter);
+        if (!curStage) return '';
+        const stageItems = sections.flatMap(s => s.items || []).slice(0, 3);
+        return `
+          <div class="mob-p2p-inline-detail" role="region" aria-label="선택한 파이프라인 단계 체크">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <b>${curStage.num}. ${esc(curStage.label)} · ${curStage.cnt}건</b>
+              <button type="button" class="btn xs ghost" data-inf-stage="all">전체 보기</button>
+            </div>
+            <div style="color:var(--soft)">${esc(curStage.tip)}</div>
+            ${stageItems.length ? stageItems.map(it => `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 0;border-top:1px dashed var(--cyan-bd)"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${it.pr_number ? `#${it.pr_number} ` : ''}${esc(it.title)}</span><button type="button" class="btn xs" data-inf-jump="${esc(it.id)}">열기</button></div>`).join('') : '<div class="muted">해당 단계 항목 없음</div>'}
+          </div>
+        `;
+      })() : ''}
 
       <div class="pf-filter-bar">
         <div class="pf-pills" role="group" aria-label="파이프라인 단계 필터">
@@ -9155,6 +9811,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 const badgeHtml = it.need_you
                   ? `<span class="badge ${it.section === 'failing' ? 'danger' : 'warn'}" title="${esc(it.need_you_reason || 'Need you')}">${esc(it.need_you_reason || 'Need you')}</span>`
                   : '<span class="badge ok">정상</span>';
+                const verifierLabel = it.verifier_model || it.verifier_id || (it.assignee?.display_name ? `검증: ${it.assignee.display_name}` : '이종 모델 검증');
+                const verifierPill = `<span class="badge cyan">${esc(verifierLabel)}</span>`;
                 const copyRef = it.pr_number ? `#${it.pr_number}` : (it.branch || it.id);
                 const shaShort = it.head_sha ? String(it.head_sha).slice(0, 7) : '';
                 return `
@@ -9164,8 +9822,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                       <span class="inf-pr-title" title="${esc(it.title)}">${esc(it.title)}</span>
                       <span class="inf-copy-bar">
                         <button type="button" class="inf-copy-btn" data-inf-copy="${esc(copyRef)}" title="PR/브랜치 복사" aria-label="PR 번호 또는 브랜치 복사">⧉</button>
-                        ${shaShort ? `<button type="button" class="inf-copy-btn" data-inf-copy="${esc(shaShort)}" title="커밋 SHA 복사">${esc(shaShort)}</button>` : ''}
-                        ${ghSlug && it.pr_number ? `<a class="inf-copy-btn" href="https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}" target="_blank" rel="noopener noreferrer" title="GitHub PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
+                        ${shaShort ? `<button type="button" class="inf-copy-btn" data-inf-copy="${esc(shaShort)}" title="커밋 SHA 복사" aria-label="커밋 SHA 복사">${esc(shaShort)}</button>` : ''}
+                        ${ghSlug && it.pr_number ? `<a class="inf-copy-btn" href="https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}" target="_blank" rel="noopener noreferrer" title="GitHub PR 열기" aria-label="GitHub PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
                       </span>
                     </div>
                     <div class="inf-line2">
@@ -9173,7 +9831,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                       <span>${it.assignee?.active_now ? '<span class="dot ok pulse"></span> ' : ''}${esc(it.assignee?.display_name || it.assignee?.peer_id || '-')}</span>
                       ${it.stack ? `<span class="stack-pill">Stack ${it.stack.position}/${it.stack.total}${it.stack.position < it.stack.total ? ` → ${it.stack.position + 1}/${it.stack.total}` : ''}</span>` : ''}
                     </div>
-                    <div class="inf-line3" style="display:flex;gap:4px;flex-wrap:wrap">${ciPill}${dangerPill}${deltaPill}${badgeHtml}</div>
+                    <div class="inf-line3" style="display:flex;gap:4px;flex-wrap:wrap">${ciPill}${verifierPill}${dangerPill}${deltaPill}${badgeHtml}</div>
                   </div>
                 `;
               }).join('')}
@@ -9431,14 +10089,25 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     try { localStorage.setItem('pt.threads.read', JSON.stringify(p.read)); } catch {}
   }
   function renderMarkdownLite(rawText) {
-    const safe = esc(rawText || '');
-    return safe
+    const raw = String(rawText || '');
+    const blocks = [];
+    const withPlaceholders = raw.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+      const idx = blocks.length;
+      const trimmed = String(code || '').replace(/\n$/, '');
+      blocks.push(`<div class="mob-code-wrap"><pre><code>${esc(trimmed)}</code></pre><button type="button" class="mob-code-copy-btn" data-mob-copy-code="${esc(trimmed)}" aria-label="코드 블록 복사">복사</button></div>`);
+      return `\u0000CODEBLOCK_${idx}\u0000`;
+    });
+    let html = esc(withPlaceholders)
       .replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>')
       .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
       .replace(/(^|\n)- ([^\n]+)/g, '$1• $2')
       .replace(/\b(T-[A-Z0-9]{6,})\b/g, '<button type="button" class="md-ref-chip" data-md-task="$1">$1</button>')
       .replace(/(@[a-zA-Z0-9_가-힣.-]+)/g, '<span class="mention-tok">$1</span>')
       .replace(/\n/g, '<br>');
+    blocks.forEach((b, idx) => {
+      html = html.replace(`\u0000CODEBLOCK_${idx}\u0000`, b);
+    });
+    return html;
   }
 
   function renderThreadsRoomHtml(items) {
@@ -9536,8 +10205,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const approvalGate = findInlineApprovalGate(thrObj, linkedTask, linkedArea);
     const mentionAreas = [...new Set([...state.areas.map(a => a.name).filter(Boolean), 'api', 'web', 'shared', 'docs', 'infra'])].slice(0, 7);
 
+    const mobRoomPane = thrObj && state.mobRoomPane === 'detail' ? 'detail' : 'list';
+    const isActPin = thrObj ? triage.pinned.has(thrObj.thread_id) : false;
+    const isActSnoozed = thrObj ? Boolean(triage.snoozed[thrObj.thread_id]) : false;
+
     return `
-      <div class="room-shell">
+      <div class="room-shell" data-mob-room="${mobRoomPane}">
         <aside class="room-rail">
           <div class="room-rail-scroll">
             <div class="room-rail-sec">
@@ -9624,6 +10297,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
         <section class="room-main">
           ${thrObj ? `
+            <div class="mob-room-detail-bar">
+              <button type="button" class="btn sm" id="btnMobRoomBack" aria-label="스레드 목록으로 돌아가기">← 목록으로</button>
+              <span class="mob-room-detail-title">${esc(thrObj.title)}</span>
+              <div style="display:flex;gap:4px;flex-shrink:0">
+                <button type="button" class="mob-ico-btn" data-tri-pin="${esc(thrObj.thread_id)}" aria-label="${isActPin ? '핀 해제' : '핀 고정'}" aria-pressed="${isActPin ? 'true' : 'false'}">${isActPin ? '★' : '☆'}</button>
+                <button type="button" class="mob-ico-btn" data-tri-snooze="${esc(thrObj.thread_id)}" aria-label="${isActSnoozed ? '스누즈 해제' : '1시간 스누즈'}" aria-pressed="${isActSnoozed ? 'true' : 'false'}">⏰</button>
+              </div>
+            </div>
             <header class="room-head">
               <div class="room-head-top">
                 <div class="room-title-grp">
@@ -9701,7 +10382,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 <div class="wait-card" id="inlineWaitCard">
                   <div class="wait-card-head">
                     <span class="wait-card-badge">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                      <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                       Waiting for you
                     </span>
                     <span class="mono muted" style="font-size:10px">${esc(approvalGate.kind)} · ${esc(approvalGate.targetId)}</span>
@@ -9720,6 +10401,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
               ` : ''}
             </div>
 
+            ${thrObj.status !== 'resolved' ? `
+              <div class="mob-adr-action-bar" role="group" aria-label="빠른 ADR 결정 액션">
+                <button type="button" class="btn sm emerald" id="btnMobAdrApprove" data-mob-adr-tid="${esc(thrObj.thread_id)}">✓ 승인</button>
+                <button type="button" class="btn sm" id="btnMobAdrHold" data-mob-adr-tid="${esc(thrObj.thread_id)}">⏰ 보류</button>
+                <button type="button" class="btn sm primary" id="btnMobAdrResolve" data-mob-adr-tid="${esc(thrObj.thread_id)}">ADR 해결</button>
+              </div>
+            ` : ''}
             <div class="room-composer-wrap">
               <div class="room-composer">
                 <div class="mention-pop" id="mentionAutoPop" hidden role="listbox" aria-label="멘션 자동완성"></div>
@@ -9823,11 +10511,45 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         `;
       }).join('');
 
+      const quadBuckets = [
+        { key: 'immediate', label: '🔴 즉시 결단', items: items.filter(it => it.lane === 'immediate') },
+        { key: 'gate', label: '🟡 빠른 승인', items: items.filter(it => it.lane === 'gate') },
+        { key: 'cross', label: '🟣 신중 ADR', items: items.filter(it => it.lane === 'cross') },
+        { key: 'resolved', label: '🟢 모니터링', items: items.filter(it => it.lane === 'resolved') },
+      ];
+      const activeQuadKey = quadBuckets.some(q => q.key === state.mobQuadTab) ? state.mobQuadTab : 'immediate';
+      const activeQuad = quadBuckets.find(q => q.key === activeQuadKey) || quadBuckets[0];
+
       bodyHtml = `
         <div class="quad-box">
           <div class="box-head">
             <span>2×2 파급 범위 × 긴급도 결정 사분면</span>
             <span class="muted" style="font:500 10.5px var(--mono)">버블 크기: 영향 영역 수 · 클릭: 채널 회의실 열기</span>
+          </div>
+          <div class="mob-quad-view">
+            <div class="mob-quad-tabs" role="tablist" aria-label="모바일 4사분면 선택">
+              ${quadBuckets.map(q => `
+                <button type="button" role="tab" aria-selected="${q.key === activeQuadKey ? 'true' : 'false'}" class="mob-quad-tab ${q.key === activeQuadKey ? 'active' : ''}" data-mob-quad-tab="${q.key}">
+                  <span>${q.label}</span>
+                  <span class="badge tabular-nums">${q.items.length}</span>
+                </button>
+              `).join('')}
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px">
+              ${activeQuad.items.length ? activeQuad.items.map(it => `
+                <article class="thread-card" data-dec-uid="${esc(it.uid)}">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+                    <span class="badge ${it.severity === 'critical' ? 'danger' : it.lane === 'resolved' ? 'ok' : 'warn'}">${esc(it.kind)}</span>
+                    <span class="mono muted" style="font-size:10.5px">${esc(it.refId)} · ${it.ageHrs}h</span>
+                  </div>
+                  <div style="font-weight:700;font-size:13px;line-height:1.35">${esc(it.title)}</div>
+                  <div style="display:flex;gap:4px;flex-wrap:wrap">
+                    ${it.areas.map(a => areaColorBadge(a)).join('')}
+                    ${it.commentCount ? `<span class="badge">💬 ${it.commentCount}</span>` : ''}
+                  </div>
+                </article>
+              `).join('') : '<div class="muted" style="padding:14px;text-align:center;font-size:12px">이 사분면에 해당하는 항목이 없습니다.</div>'}
+            </div>
           </div>
           <svg class="quad-svg" viewBox="0 0 ${W} ${H}">
             <rect x="${padL}" y="${padT}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--violet-bg)" fill-opacity="0.7"/>
@@ -9856,11 +10578,17 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         { key: 'resolved', label: '🟢 확정 ADR', hint: '합의 완료 · 전파됨' }
       ];
       bodyHtml = `
-        <div class="decision-lanes">
+        <div class="mob-lane-pills" role="tablist" aria-label="결정 레일 빠른 이동">
+          ${lanes.map((l, idx) => {
+            const cnt = items.filter(it => it.lane === l.key).length;
+            return `<button type="button" class="mob-lane-pill ${idx === 0 ? 'active' : ''}" data-mob-lane-jump="${l.key}"><span>${l.label}</span><span class="badge tabular-nums">${cnt}</span></button>`;
+          }).join('')}
+        </div>
+        <div class="decision-lanes" id="decisionLanesScroll">
           ${lanes.map(l => {
             const laneItems = items.filter(it => it.lane === l.key);
             return `
-              <div class="decision-lane">
+              <div class="decision-lane" data-lane-col="${l.key}">
                 <div class="lane-head"><span>${l.label}</span><span class="badge">${laneItems.length}</span></div>
                 <div class="muted" style="font-size:10px;padding:0 4px">${l.hint}</div>
                 ${laneItems.map(it => {
@@ -9889,14 +10617,23 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       `;
     }
 
+    const triageAll = loadThreadTriagePrefs();
+    const unreadCnt = state.threads.filter(t => Number(t.updated_at || t.created_at || 0) > Number(triageAll.read[t.thread_id] || 0)).length;
+    const pendingAprCnt = items.filter(i => i.lane === 'immediate' || i.lane === 'gate').length;
+
     el.innerHTML = `
       <div class="toolbar">
-        <div class="toolbar-left">
+        <div class="toolbar-left" style="width:100%">
           <div class="seg-pill" id="threadModeSwitch">
             <button type="button" data-thmode="room" class="${state.threadViewMode === 'room' ? 'active' : ''}">회의실 · 채널</button>
             <button type="button" data-thmode="lanes" class="${state.threadViewMode === 'lanes' ? 'active' : ''}">4-레인 결정 보드</button>
             <button type="button" data-thmode="quadrant" class="${state.threadViewMode === 'quadrant' ? 'active' : ''}">2×2 사분면 맵</button>
             <button type="button" data-thmode="table" class="${state.threadViewMode === 'table' ? 'active' : ''}">표 보기</button>
+          </div>
+          <div class="mob-thread-seg" role="tablist" aria-label="모바일 논의 보기 전환">
+            <button type="button" role="tab" aria-selected="${state.threadViewMode === 'room' ? 'true' : 'false'}" class="${state.threadViewMode === 'room' ? 'active' : ''}" data-thmode="room">회의실${unreadCnt ? `<span class="mob-seg-cnt">${unreadCnt}</span>` : ''}</button>
+            <button type="button" role="tab" aria-selected="${state.threadViewMode === 'lanes' ? 'true' : 'false'}" class="${state.threadViewMode === 'lanes' ? 'active' : ''}" data-thmode="lanes">4-레인${pendingAprCnt ? `<span class="mob-seg-cnt">${pendingAprCnt}</span>` : ''}</button>
+            <button type="button" role="tab" aria-selected="${state.threadViewMode === 'quadrant' ? 'true' : 'false'}" class="${state.threadViewMode === 'quadrant' ? 'active' : ''}" data-thmode="quadrant">사분면</button>
           </div>
         </div>
         <div class="toolbar-right"><button class="btn sm primary" id="btnAddThread">+ 새 논의 열기</button></div>
@@ -9911,12 +10648,25 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       ${bodyHtml}
     `;
 
-    el.querySelectorAll('#threadModeSwitch button').forEach(b => b.addEventListener('click', async () => {
+    el.querySelectorAll('#threadModeSwitch button, .mob-thread-seg button').forEach(b => b.addEventListener('click', async () => {
       state.threadViewMode = b.dataset.thmode;
+      triggerMobHaptic();
       if (state.threadViewMode === 'room' && state.activeThreadId) {
         await ensureThreadDetail(state.activeThreadId);
       }
       renderThreadsView(el);
+    }));
+    el.querySelectorAll('[data-mob-quad-tab]').forEach(b => b.addEventListener('click', () => {
+      state.mobQuadTab = b.dataset.mobQuadTab;
+      triggerMobHaptic();
+      renderThreadsView(el);
+    }));
+    el.querySelectorAll('[data-mob-lane-jump]').forEach(b => b.addEventListener('click', () => {
+      const k = b.dataset.mobLaneJump;
+      el.querySelectorAll('[data-mob-lane-jump]').forEach(x => x.classList.toggle('active', x === b));
+      const col = el.querySelector(`.decision-lane[data-lane-col="${k}"]`);
+      if (col) col.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      triggerMobHaptic();
     }));
     el.querySelector('#btnAddThread')?.addEventListener('click', openAddThreadModal);
     el.querySelector('#btnRailNewChannel')?.addEventListener('click', openAddThreadModal);
@@ -9930,7 +10680,16 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         state.activeThreadId = it.refId;
         state.threadViewMode = 'room';
         await ensureThreadDetail(it.refId);
-        await openThreadInspector(it.refId);
+        if (isMobileViewport()) {
+          state.mobRoomPane = 'detail';
+          MobLayerStack.pushLayer('room-detail', () => {
+            state.mobRoomPane = 'list';
+            MobLayerStack.popLayer('room-detail');
+            if (state.tab === 'threads') renderThreadsView(document.getElementById('mainView'));
+          });
+        } else {
+          await openThreadInspector(it.refId);
+        }
       } else if (it.kind === 'blocked_task' || it.kind === 'merge_pr') {
         const t = state.tasks.find(x => x.task_id === it.refId);
         if (t) await openTaskInspector(t);
@@ -9986,9 +10745,54 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         state.activeThreadId = b.dataset.roomThread;
         state.adrDrawerOpen = false;
         await ensureThreadDetail(state.activeThreadId);
-        await openThreadInspector(state.activeThreadId);
+        if (isMobileViewport()) {
+          state.mobRoomPane = 'detail';
+          MobLayerStack.pushLayer('room-detail', () => {
+            state.mobRoomPane = 'list';
+            MobLayerStack.popLayer('room-detail');
+            if (state.tab === 'threads') renderThreadsView(document.getElementById('mainView'));
+          });
+          triggerMobHaptic();
+        } else {
+          await openThreadInspector(state.activeThreadId);
+        }
         renderThreadsView(el);
       }));
+      el.querySelector('#btnMobRoomBack')?.addEventListener('click', () => {
+        state.mobRoomPane = 'list';
+        MobLayerStack.popLayer('room-detail');
+        triggerMobHaptic();
+        renderThreadsView(el);
+      });
+      el.querySelector('#btnMobAdrApprove')?.addEventListener('click', async e => {
+        const inlineBtn = el.querySelector('#btnInlineApprove');
+        if (inlineBtn) { inlineBtn.click(); return; }
+        const tid = e.currentTarget.dataset.mobAdrTid;
+        if (!tid) return;
+        try {
+          await api(`/api/threads/${encodeURIComponent(tid)}/resolve`, {
+            method: 'POST',
+            body: JSON.stringify({ resolution: '모바일 대표(PM) 승인 확정', decided_by: 'human' })
+          });
+          await ensureThreadDetail(tid, true);
+          toast('승인 및 ADR 확정되었습니다.', 'ok');
+          await refreshAll();
+        } catch (err) { toast(err.message, 'err'); }
+      });
+      el.querySelector('#btnMobAdrHold')?.addEventListener('click', e => {
+        const tid = e.currentTarget.dataset.mobAdrTid;
+        if (!tid) return;
+        saveThreadSnooze(tid, 1);
+        toast('1시간 보류(스누즈) 처리되었습니다.', 'ok');
+        state.mobRoomPane = 'list';
+        MobLayerStack.popLayer('room-detail');
+        renderThreadsView(el);
+      });
+      el.querySelector('#btnMobAdrResolve')?.addEventListener('click', () => {
+        state.adrDrawerOpen = true;
+        renderThreadsView(el);
+        requestAnimationFrame(() => el.querySelector('#roomAdrInput')?.focus());
+      });
       el.querySelectorAll('[data-room-peer]').forEach(b => b.addEventListener('click', () => {
         const pid = b.dataset.roomPeer;
         state.roomPeerFilter = state.roomPeerFilter === pid ? '' : pid;
@@ -10592,6 +11396,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         </div>
       </div>
 
+      <div class="mob-dev-cta-row">
+        <button type="button" class="btn primary" id="btnMobAddDeviceCta">+ 새 장치 연결</button>
+        <button type="button" class="btn ${state.topoHideOffline ? 'primary' : ''}" id="btnMobHideOfflineToggle" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}">오프라인 장치 ${state.topoHideOffline ? '숨김 중 (전환)' : '표시 중 (필터)'}</button>
+      </div>
+
       <div class="topo-box full-topo ${state.topoPaused ? 'topo-paused' : ''}">
         <div class="pb-metrics">
           <div class="pb-delivery">
@@ -10641,6 +11450,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           </div>
           <div class="svg-pz-hint" aria-hidden="true">휠·두 손가락 줌 · 드래그 이동 · 더블클릭 100%/맞춤</div>
         </div>
+        <div class="mob-topo-bar" role="toolbar" aria-label="모바일 토폴로지 줌 및 목록 이동">
+          <button type="button" class="btn sm" id="btnMobTopoOut" aria-label="토폴로지 축소">−</button>
+          <button type="button" class="btn sm" id="btnMobTopoFit" aria-label="토폴로지 화면 맞춤">Fit</button>
+          <button type="button" class="btn sm" id="btnMobTopoIn" aria-label="토폴로지 확대">+</button>
+          <button type="button" class="btn sm primary" id="btnMobTopoList" aria-label="장치 목록으로 이동">목록</button>
+        </div>
         <div class="topo-legend-bar">
           <div class="topo-legend-items">
             <span><span class="dot ok"></span> 신선(&lt;2m) ${freshCnt}</span>
@@ -10665,8 +11480,40 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         <span class="mono muted" style="font-size:10.5px">하트비트 신선도 · Tailscale IP · 토큰 재발급</span>
       </button>
 
+      <div class="mob-dev-cards" id="mobDevCardsSec" aria-label="모바일 장치 카드 목록">
+        ${devs.map(d => {
+          const hb = hbClass(d);
+          const dMembers = d.members || [];
+          const outboxCnt = msgs.filter(m => !m.delivered && dMembers.some(mm => mm.peer_id === m.to_id || mm.peer_id === m.from_id)).length;
+          return `
+            <article class="mob-dev-card" data-mob-dev-card="${esc(d.host_id)}">
+              <div class="mob-dev-card-head">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                  <span class="dot ${hb.dot || (d.status === 'active' ? 'ok' : 'danger')}"></span>
+                  <div style="min-width:0">
+                    <b style="font-size:13.5px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.display_name || d.host_id)}</b>
+                    <span class="mono muted" style="font-size:11px">${esc(d.host_id)}${d.tailscale_ip ? ` · ${esc(d.tailscale_ip)}` : ''}</span>
+                  </div>
+                </div>
+                <span class="badge ${hb.cls}">${esc(hb.lbl)}</span>
+              </div>
+              <div class="mob-dev-card-meta">
+                <span>하트비트: ${esc(fmtTimeAgo(d.last_seen_at))}</span>
+                <span class="tabular-nums">Outbox 큐: ${outboxCnt}건</span>
+                <span class="tabular-nums">피어 ${dMembers.length}명</span>
+              </div>
+              ${dMembers.length ? `<div style="display:flex;gap:4px;flex-wrap:wrap">${dMembers.map(m => `<span class="badge" style="border-color:${peerColor(m.peer_id).bd};color:${peerColor(m.peer_id).bg}">${esc(m.peer_id)}</span>`).join('')}</div>` : ''}
+              <div class="mob-dev-card-acts">
+                <button type="button" class="btn sm" data-rotate-tok="${esc(d.host_id)}">토큰 재발급</button>
+                <button type="button" class="btn sm danger-outline" data-unreg-dev="${esc(d.host_id)}">등록 해지</button>
+              </div>
+            </article>
+          `;
+        }).join('') || '<div class="muted" style="text-align:center;padding:12px;font-size:12px">표시할 장치가 없습니다.</div>'}
+      </div>
+
       ${state.deviceTableOpen ? `
-        <div class="tbl-wrap">
+        <div class="tbl-wrap dev-tbl-desktop">
           <table>
             <thead><tr><th>Host ID</th><th>표시명</th><th>Tailscale IP</th><th>상태</th><th>소속 팀원</th><th>하트비트 신선도</th><th>관리</th></tr></thead>
             <tbody>
@@ -10694,6 +11541,24 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     `;
 
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
+    el.querySelector('#btnMobAddDeviceCta')?.addEventListener('click', openAddDeviceModal);
+    el.querySelector('#btnMobHideOfflineToggle')?.addEventListener('click', () => {
+      state.topoHideOffline = !state.topoHideOffline;
+      try { localStorage.setItem('pt.topo.hideOffline', state.topoHideOffline ? '1' : '0'); } catch {}
+      triggerMobHaptic();
+      renderDevicesView(el);
+    });
+    el.querySelector('#btnMobTopoOut')?.addEventListener('click', () => el.querySelector('#btnTopoZoomOut')?.click());
+    el.querySelector('#btnMobTopoIn')?.addEventListener('click', () => el.querySelector('#btnTopoZoomIn')?.click());
+    el.querySelector('#btnMobTopoFit')?.addEventListener('click', () => el.querySelector('#btnTopoReset')?.click());
+    el.querySelector('#btnMobTopoList')?.addEventListener('click', () => {
+      el.querySelector('#mobDevCardsSec')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    el.querySelectorAll('[data-mob-dev-card]').forEach(card => card.addEventListener('click', e => {
+      if (e.target.closest('button')) return;
+      const d = state.devices.find(x => x.host_id === card.dataset.mobDevCard);
+      if (d) openDeviceInspector(d);
+    }));
     el.querySelector('#btnBrokerSync').addEventListener('click', syncBroker);
     el.querySelector('#btnTopoHideOffline').addEventListener('click', () => {
       state.topoHideOffline = !state.topoHideOffline;
@@ -11331,7 +12196,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     if (!force && typeof state._modalBeforeClose === 'function') {
       let allow = true;
       try { allow = state._modalBeforeClose() !== false; } catch { allow = true; }
-      if (!allow) return;
+      if (!allow) return false;
     }
     if (typeof state._modalCleanup === 'function') {
       try { state._modalCleanup(); } catch {}
@@ -11348,6 +12213,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     if (prev && typeof prev.focus === 'function' && document.contains(prev)) {
       prev.focus();
     }
+    return true;
   }
 
   function openProjectModal(proj) {
@@ -11505,21 +12371,31 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const pid = activeProjectIdFallback();
     const arList = state.areas || [];
     const msList = state.overview?.milestones || [];
+    const TASK_PRESETS = [
+      { label: '⚡ 기능 구현', title: '핵심 기능 구현 및 단위 테스트 작성', prio: 'P1' },
+      { label: '🛡 보안·검증', title: '보안·권한 경계 점검 및 회귀 검증 (P0)', prio: 'P0' },
+      { label: '🐞 버그 수정', title: '재현 케이스 추가 및 원인 수정', prio: 'P1' },
+      { label: '📖 문서·정리', title: '운영 가이드·릴리즈 노트 갱신', prio: 'P2' }
+    ];
     openModal(parentTaskId ? `하위 과제 추가 (상위: ${parentTaskId})` : '새 과제 추가', `
+      <div class="mob-starter-presets" role="group" aria-label="빠른 과제 프리셋">
+        <span class="mob-starter-presets-lbl">✦ 빠른 스타터 프리셋</span>
+        ${TASK_PRESETS.map((p, i) => `<button type="button" class="mob-starter-chip" data-task-preset="${i}">${esc(p.label)}</button>`).join('')}
+      </div>
       <div class="field-grid">
-        <div class="f-group full"><label>과제 제목</label><input id="mtTitle" required></div>
-        <div class="f-group"><label>영역</label>
+        <div class="f-group full"><label for="mtTitle">과제 제목</label><input id="mtTitle" required placeholder="예: API 인증 미들웨어 검증"></div>
+        <div class="f-group"><label for="mtArea">영역</label>
           <select id="mtArea">${arList.map(a => `<option value="${esc(a.area_id)}">${esc(a.name)}</option>`).join('')}</select>
         </div>
-        <div class="f-group"><label>마일스톤</label>
+        <div class="f-group"><label for="mtMs">마일스톤</label>
           <select id="mtMs"><option value="">없음</option>${msList.map(m => `<option value="${esc(m.milestone_id)}">${esc(m.milestone_id)} · ${esc(m.title)}</option>`).join('')}</select>
         </div>
-        <div class="f-group"><label>우선순위</label>
+        <div class="f-group"><label for="mtPrio">우선순위</label>
           <select id="mtPrio"><option value="P0">P0</option><option value="P1" selected>P1</option><option value="P2">P2</option></select>
         </div>
-        <div class="f-group"><label>상위 작업 ID</label><input id="mtParent" value="${esc(parentTaskId || '')}"></div>
-        <div class="f-group"><label>시작일</label><input id="mtStart" type="date"></div>
-        <div class="f-group"><label>마감일</label><input id="mtDue" type="date"></div>
+        <div class="f-group"><label for="mtParent">상위 작업 ID</label><input id="mtParent" value="${esc(parentTaskId || '')}"></div>
+        <div class="f-group"><label for="mtStart">시작일</label><input id="mtStart" type="date"></div>
+        <div class="f-group"><label for="mtDue">마감일</label><input id="mtDue" type="date"></div>
       </div>
     `, async () => {
       await api('/api/tasks', {
@@ -11539,6 +12415,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       closeModal();
       await refreshAll();
     });
+    document.querySelectorAll('[data-task-preset]').forEach(btn => btn.addEventListener('click', () => {
+      const p = TASK_PRESETS[Number(btn.dataset.taskPreset)];
+      if (!p) return;
+      const tEl = document.getElementById('mtTitle');
+      const pEl = document.getElementById('mtPrio');
+      if (tEl) tEl.value = p.title;
+      if (pEl) pEl.value = p.prio;
+      triggerMobHaptic();
+    }));
   }
 
   function openAddAreaModal() {
@@ -11569,12 +12454,21 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   function openAddThreadModal() {
     const pid = activeProjectIdFallback();
     const arList = state.areas || [];
+    const THR_PRESETS = [
+      { label: '🔴 one-way 승인', title: 'DB·보안 one-way 변경 승인 요청', kind: 'decision', sev: 'critical' },
+      { label: '🚧 차단 이슈', title: '의존성/테스트 차단 원인 해결 협의', kind: 'blocker', sev: 'critical' },
+      { label: '🤝 영역 합의', title: '교차 영역 API 계약 변경 합의', kind: 'agreement', sev: 'warn' }
+    ];
     openModal('새 결정·논의 열기', `
+      <div class="mob-starter-presets" role="group" aria-label="빠른 논의 프리셋">
+        <span class="mob-starter-presets-lbl">✦ 빠른 안건 프리셋</span>
+        ${THR_PRESETS.map((p, i) => `<button type="button" class="mob-starter-chip" data-thr-preset="${i}">${esc(p.label)}</button>`).join('')}
+      </div>
       <div class="field-grid">
-        <div class="f-group full"><label>제목</label><input id="mthTitle" required></div>
-        <div class="f-group"><label>유형</label><select id="mthKind"><option value="decision">decision</option><option value="risk">risk</option><option value="agreement">agreement</option><option value="blocker">blocker</option></select></div>
-        <div class="f-group"><label>심각도</label><select id="mthSev"><option value="info">info</option><option value="warn" selected>warn</option><option value="critical">critical</option></select></div>
-        <div class="f-group full"><label>영역</label><select id="mthArea"><option value="">없음</option>${arList.map(a => `<option value="${esc(a.area_id)}">${esc(a.name)}</option>`).join('')}</select></div>
+        <div class="f-group full"><label for="mthTitle">제목</label><input id="mthTitle" required placeholder="예: API 스키마 변경 ADR"></div>
+        <div class="f-group"><label for="mthKind">유형</label><select id="mthKind"><option value="decision">decision</option><option value="risk">risk</option><option value="agreement">agreement</option><option value="blocker">blocker</option></select></div>
+        <div class="f-group"><label for="mthSev">심각도</label><select id="mthSev"><option value="info">info</option><option value="warn" selected>warn</option><option value="critical">critical</option></select></div>
+        <div class="f-group full"><label for="mthArea">영역</label><select id="mthArea"><option value="">없음</option>${arList.map(a => `<option value="${esc(a.area_id)}">${esc(a.name)}</option>`).join('')}</select></div>
       </div>
     `, async () => {
       await api('/api/threads', {
@@ -11592,6 +12486,17 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       closeModal();
       await refreshAll();
     });
+    document.querySelectorAll('[data-thr-preset]').forEach(btn => btn.addEventListener('click', () => {
+      const p = THR_PRESETS[Number(btn.dataset.thrPreset)];
+      if (!p) return;
+      const tEl = document.getElementById('mthTitle');
+      const kEl = document.getElementById('mthKind');
+      const sEl = document.getElementById('mthSev');
+      if (tEl) tEl.value = p.title;
+      if (kEl) kEl.value = p.kind;
+      if (sEl) sEl.value = p.sev;
+      triggerMobHaptic();
+    }));
   }
 
   function detectUserOsKey() {
@@ -11713,6 +12618,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         </div>
       </div>
 
+      <div class="mob-enroll-banner" id="mobEnrollBanner" role="status" aria-live="polite" hidden>
+        <b>✓ 보안 공유 링크(#enroll) 연결 코드 불러옴</b>
+        <span id="mobEnrollBannerSub">URL 해시에서 즉시 제거되어 안전합니다. 아래 1줄 실행 명령어 또는 설치 파일을 사용하세요.</span>
+      </div>
+
       <div class="onb-hb-banner" id="onbHbBanner" role="status" aria-live="polite" hidden>
         <span id="onbHbBannerTxt">📡 첫 하트비트 수신 대기 중...</span>
         <span class="badge cyan" id="onbHbBannerState">대기 중</span>
@@ -11727,7 +12637,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         <div class="onb-live-result" id="onbLiveCheckResult" aria-live="polite">
           <span>발급 전 <code>/health</code> 연결 상태와 지연(ms)을 읽기 전용으로 점검할 수 있습니다.</span>
         </div>
-        <button type="button" class="btn xs" id="btnOnbLiveCheck">🩺 실시간 연결 점검</button>
+        <button type="button" class="btn xs" id="btnOnbLiveCheck">🩺 연결 테스트</button>
       </div>
 
       <section class="onb-panel" id="panelOnbMcp" role="tabpanel" aria-labelledby="tabOnbMcp">
@@ -11773,11 +12683,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           <div class="f-group">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
               <span class="f-label" id="onbMcpSnippetHeading">1줄 설정 (Claude Code)</span>
-              <button type="button" class="btn xs" id="btnDownloadMcpJson" aria-label="MCP 설정 JSON 파일 다운로드">⬇ 설정 JSON 다운로드</button>
+              <button type="button" class="btn xs" id="btnDownloadMcpJson" aria-label="MCP 설정 JSON 파일 저장">⬇ JSON 저장</button>
             </div>
             <div class="onb-snippet-box">
               <pre><code id="onbMcpSnippet"></code></pre>
-              <button type="button" class="btn xs" id="btnCopyMcpSnippet" aria-label="MCP 설정 스니펫 복사">복사</button>
+              <button type="button" class="btn xs" id="btnCopyMcpSnippet" aria-label="MCP 설정 스니펫 복사">스니펫 복사</button>
             </div>
           </div>
 
@@ -12099,7 +13009,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         if (rCode) rCode.textContent = buildRelayFlagsText();
       } finally {
         btn.disabled = false;
-        btn.textContent = '🩺 실시간 연결 점검';
+        btn.textContent = '🩺 연결 테스트';
       }
     });
 
@@ -12584,6 +13494,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             <button type="button" class="btn sm" id="btnGuideJumpDoctor">🩺 Doctor 탭 열기</button>
           </div>
         </div>
+        ${!state.mobInstallDismissed && !isStandaloneDisplay() ? `
+          <div class="mob-install-chip" id="guideInstallTip" style="display:flex">
+            <span>📲 <b>홈 화면에 추가:</b> ${window.__ptInstallPrompt ? '지금 설치해 전체 화면 앱처럼 실행할 수 있습니다.' : '브라우저 공유(□↑) 또는 메뉴에서 "홈 화면에 추가"를 선택하세요.'}</span>
+            <div class="mob-install-chip-acts">
+              ${window.__ptInstallPrompt ? '<button type="button" class="btn xs primary" id="btnGuideInstallApp">설치</button>' : ''}
+              <button type="button" class="btn xs ghost" id="btnGuideInstallDismiss" aria-label="홈 화면 설치 안내 숨기기">닫기</button>
+            </div>
+          </div>
+        ` : ''}
       </section>
 
       <section class="guide-panel" id="panelGuide_mcp" role="tabpanel" aria-labelledby="tabGuideMcp" ${activeTab === 'mcp' ? '' : 'hidden'}>
@@ -12708,6 +13627,20 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     document.getElementById('btnGuideOpenConnect')?.addEventListener('click', () => { closeModal(true); openAddDeviceModal(); });
     document.getElementById('btnGuideGoOnb')?.addEventListener('click', () => { closeModal(true); openOnboardingHome(); });
     document.getElementById('btnGuideJumpDoctor')?.addEventListener('click', () => activateGuideTab('doctor', true));
+    document.getElementById('btnGuideInstallApp')?.addEventListener('click', async () => {
+      const p = window.__ptInstallPrompt;
+      if (!p) return;
+      try { await p.prompt(); await p.userChoice; } catch {}
+      window.__ptInstallPrompt = null;
+      document.getElementById('guideInstallTip')?.remove();
+      syncMobInstallUi();
+    });
+    document.getElementById('btnGuideInstallDismiss')?.addEventListener('click', () => {
+      state.mobInstallDismissed = true;
+      try { localStorage.setItem('pt.mob.installDismissed', '1'); } catch {}
+      document.getElementById('guideInstallTip')?.remove();
+      syncMobInstallUi();
+    });
     document.getElementById('btnDoctorRecheck')?.addEventListener('click', () => runDoctorRefresh(true));
     document.getElementById('btnDoctorCopyReport')?.addEventListener('click', e => {
       copyWithFeedback(buildRedactedDiagnosticReport(), e.currentTarget, guideLive, '개인정보가 마스킹된 진단 리포트가 복사되었습니다.');
@@ -12974,8 +13907,19 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     try {
       const es = new EventSource(`${API_BASE}/api/team/stream`, { withCredentials: true });
       state.sseSource = es;
-      es.onopen = () => { state.sseConnected = true; updateTopChrome(); };
-      es.onerror = () => { state.sseConnected = false; updateTopChrome(); };
+      es.onopen = () => {
+        state.sseConnected = true;
+        state._sseErrCount = 0;
+        updateTopChrome();
+      };
+      es.onerror = () => {
+        state.sseConnected = false;
+        state._sseErrCount = (state._sseErrCount || 0) + 1;
+        updateTopChrome();
+        if (navigator.onLine === false || state._sseErrCount >= 2) {
+          setApiOffline(navigator.onLine === false ? '네트워크 연결 없음' : '실시간 SSE 재연결 대기');
+        }
+      };
       es.onmessage = async ev => {
         try {
           const msg = JSON.parse(ev.data || '{}');
@@ -13086,6 +14030,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     if (fpEl) fpEl.textContent = await formatCodeFingerprint(pe.code, pe.url);
     const rb = document.getElementById('onbResultBox');
     if (rb) rb.hidden = false;
+    const eb = document.getElementById('mobEnrollBanner');
+    if (eb) {
+      eb.hidden = false;
+      const sub = document.getElementById('mobEnrollBannerSub');
+      if (sub) sub.textContent = `OS: ${pe.os} · 대상: ${pe.url} (URL #fragment 즉시 제거 완료)`;
+    }
     toast('#fragment 연결 코드를 불러왔습니다 (URL에서 즉시 제거됨).', 'ok');
   }
 
@@ -13116,8 +14066,23 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') handleWakeReconnect('visible');
     });
-    window.addEventListener('pageshow', () => handleWakeReconnect('pageshow'));
-    window.addEventListener('online', () => handleWakeReconnect('online'));
+    window.addEventListener('pageshow', e => {
+      if (e && e.persisted) {
+        closeSse();
+        handleWakeReconnect('pageshow-bfcache');
+      } else {
+        handleWakeReconnect('pageshow');
+      }
+    });
+    window.addEventListener('online', () => {
+      const ob = document.getElementById('offlineBanner');
+      if (ob) ob.hidden = true;
+      handleWakeReconnect('online');
+    });
+    window.addEventListener('offline', () => {
+      closeSse();
+      setApiOffline('네트워크 연결이 끊어졌습니다');
+    });
     setInterval(() => {
       const now = Date.now();
       const delta = now - _lastWakeTick;
@@ -13160,7 +14125,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       if (p) openProjectModal(p);
     });
     document.getElementById('btnPeerMap').addEventListener('click', () => switchTab('devices'));
-    document.getElementById('btnRetryApi')?.addEventListener('click', refreshAll);
+    document.getElementById('btnRetryApi')?.addEventListener('click', async () => {
+      connectSse();
+      await refreshAll();
+    });
     document.getElementById('topAlertChip').addEventListener('click', () => switchTab('inflight'));
     document.getElementById('btnRefreshAll').addEventListener('click', refreshAll);
     document.getElementById('btnResetDemo').addEventListener('click', async () => {
@@ -13936,6 +14904,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       state.infOneWayOnly = false;
       state.roomCategory = 'all';
       state.roomKindFilter = 'all';
+      state.mobAreaPane = 'cards';
+      state.mobBaaldaTab = 'edit';
+      state.mobGitFullscreen = false;
+      state.mobRoomPane = 'list';
+      state.mobQuadTab = 'immediate';
+      state.mobHaptics = false;
+      state.mobInstallDismissed = false;
+      syncMobHapticsUi();
+      syncMobInstallUi();
       setLayoutMode('full');
       applyTheme('light');
       applyDensity('comfort');
@@ -13985,7 +14962,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       const box = document.getElementById(containerId);
       if (!box) return;
       box.addEventListener('keydown', e => {
-        if (e.key !== 'Tab' || box.hidden) return;
+        if (e.key !== 'Tab') return;
+        const isClosed = box.hidden
+          || box.getAttribute('aria-hidden') === 'true'
+          || (box.id === 'rightInspector' && (!isMobileViewport() || !box.classList.contains('mob-open')))
+          || ((box.classList.contains('mob-drawer') || box.classList.contains('mob-sheet')) && !box.classList.contains('open'));
+        if (isClosed) return;
         const focusables = Array.from(box.querySelectorAll('a[href],button:not([disabled]):not([hidden]),input:not([disabled]):not([hidden]),select:not([disabled]):not([hidden]),textarea:not([disabled]):not([hidden]),[tabindex]:not([tabindex="-1"])'))
           .filter(el => el.offsetParent !== null);
         if (!focusables.length) return;
@@ -14001,6 +14983,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     installFocusTrap('modalBackdrop');
     installFocusTrap('cmdBackdrop');
     installFocusTrap('authOverlay');
+    installFocusTrap('mobSidebarDrawer');
+    installFocusTrap('mobMoreSheet');
+    installFocusTrap('mobProjSheet');
+    installFocusTrap('mobActionSheet');
+    installFocusTrap('rightInspector');
 
     document.getElementById('btnOpenOnboardingFooter')?.addEventListener('click', () => openOnboardingHome());
     document.getElementById('btnOpenGuideModal')?.addEventListener('click', () => openGuideModal('quickstart'));
@@ -14063,9 +15050,57 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     document.getElementById('btnMobMoreGuide')?.addEventListener('click', () => { closeMobMoreSheet(); openGuideModal('quickstart'); });
     document.getElementById('btnMobMoreFeed')?.addEventListener('click', () => { closeMobMoreSheet(); renderFeedInspector(); openMobInspectorSheet('half'); });
     document.getElementById('btnMobMoreSync')?.addEventListener('click', () => refreshAll());
-    document.getElementById('btnMobMoreTheme')?.addEventListener('click', () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'));
-    document.getElementById('btnMobMoreDensity')?.addEventListener('click', () => applyDensity(document.documentElement.dataset.density === 'compact' ? 'comfort' : 'compact'));
+    document.getElementById('btnMobMoreTheme')?.addEventListener('click', () => { triggerMobHaptic(); applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); });
+    document.getElementById('btnMobMoreDensity')?.addEventListener('click', () => { triggerMobHaptic(); applyDensity(document.documentElement.dataset.density === 'compact' ? 'comfort' : 'compact'); });
+    document.getElementById('btnMobMoreHaptics')?.addEventListener('click', () => {
+      state.mobHaptics = !state.mobHaptics;
+      try { localStorage.setItem('pt.mob.haptics', state.mobHaptics ? '1' : '0'); } catch {}
+      syncMobHapticsUi();
+      if (state.mobHaptics) triggerMobHaptic();
+      toast(state.mobHaptics ? '터치 햅틱 피드백이 켜졌습니다.' : '터치 햅틱 피드백이 꺼졌습니다.', 'ok');
+    });
+    document.getElementById('btnMobInstallApp')?.addEventListener('click', async () => {
+      const p = window.__ptInstallPrompt;
+      if (!p) return;
+      try { await p.prompt(); await p.userChoice; } catch {}
+      window.__ptInstallPrompt = null;
+      syncMobInstallUi();
+    });
+    document.getElementById('btnMobInstallDismiss')?.addEventListener('click', () => {
+      state.mobInstallDismissed = true;
+      try { localStorage.setItem('pt.mob.installDismissed', '1'); } catch {}
+      syncMobInstallUi();
+    });
+    window.addEventListener('beforeinstallprompt', e => {
+      e.preventDefault();
+      window.__ptInstallPrompt = e;
+      syncMobInstallUi();
+    });
+    window.addEventListener('appinstalled', () => {
+      window.__ptInstallPrompt = null;
+      syncMobInstallUi();
+    });
+    syncMobHapticsUi();
+    syncMobInstallUi();
     document.getElementById('btnMobMoreReset')?.addEventListener('click', () => { closeMobMoreSheet(); resetAllUiPrefs(); });
+
+    // R07-10: 코드 블록 원탭 복사 글로벌 위임 (스레드·증빙·인스펙터 공용)
+    document.addEventListener('click', async e => {
+      const btn = e.target.closest('[data-mob-copy-code]');
+      if (!btn) return;
+      e.stopPropagation();
+      const txt = btn.dataset.mobCopyCode || '';
+      try {
+        await navigator.clipboard.writeText(txt);
+        const orig = btn.textContent;
+        btn.textContent = '✓ 복사됨';
+        triggerMobHaptic();
+        toast('코드가 클립보드에 복사되었습니다.', 'ok');
+        setTimeout(() => { btn.textContent = orig; }, 1600);
+      } catch {
+        toast('복사 권한이 없어 직접 선택해 복사하세요.', 'info');
+      }
+    });
 
     document.querySelectorAll('[data-close-sheet]').forEach(b => b.addEventListener('click', () => {
       const id = b.dataset.closeSheet;
@@ -14115,10 +15150,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     installMobSheetDrag(document.querySelector('#modalBackdrop .modal-card'), document.getElementById('mobModalGrabber'), { onDismiss: () => closeModal(false) });
     installMobSheetDrag(document.querySelector('#cmdBackdrop .cmd-dialog'), document.getElementById('mobCmdGrabber'), { onDismiss: () => closeCommandPalette(true) });
 
-    // R01-06: 좌측 드로어 왼쪽 스와이프 닫기
+    // R01-06 / R09-07: 좌측 드로어 왼쪽 스와이프 닫기 (rAF 스로틀)
     const mobDrawerEl = document.getElementById('mobSidebarDrawer');
     if (mobDrawerEl) {
-      let drX = 0, drY = 0, drDx = 0, drActive = false;
+      let drX = 0, drY = 0, drDx = 0, drActive = false, drRaf = 0;
       mobDrawerEl.addEventListener('touchstart', ev => {
         if (!ev.touches || ev.touches.length !== 1) return;
         drX = ev.touches[0].clientX; drY = ev.touches[0].clientY; drDx = 0; drActive = true;
@@ -14129,12 +15164,18 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         const dy = ev.touches[0].clientY - drY;
         if (dx < -10 && Math.abs(dx) > Math.abs(dy)) {
           drDx = dx;
-          mobDrawerEl.style.transform = `translateX(${Math.max(-320, dx)}px)`;
+          if (!drRaf) {
+            drRaf = requestAnimationFrame(() => {
+              drRaf = 0;
+              mobDrawerEl.style.transform = `translateX(${Math.max(-320, drDx)}px)`;
+            });
+          }
         }
       }, { passive: true });
       mobDrawerEl.addEventListener('touchend', () => {
         if (!drActive) return;
         drActive = false;
+        if (drRaf) { cancelAnimationFrame(drRaf); drRaf = 0; }
         mobDrawerEl.style.transform = '';
         if (drDx < -64) closeMobDrawer();
       }, { passive: true });
@@ -14158,10 +15199,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       }
     });
 
-    // R02-09: 메인 뷰 Pull-to-Refresh (SVG Pan-Zoom / 열린 시트 / 칸반 가로 스와이프 간섭 차단)
+    // R02-09 / R09-07: 메인 뷰 Pull-to-Refresh (rAF 스로틀 + SVG/시트/칸반 간섭 차단)
     const ptrPill = document.getElementById('mobPtrPill');
     if (mvEl && ptrPill) {
-      let ptrActive = false, ptrStartY = 0, ptrStartX = 0, ptrPull = 0, ptrBusy = false;
+      let ptrActive = false, ptrStartY = 0, ptrStartX = 0, ptrPull = 0, ptrBusy = false, ptrRaf = 0;
       mvEl.addEventListener('touchstart', ev => {
         if (!isMobileViewport() || ptrBusy || MobLayerStack.hasOpenLayer()) return;
         if (mvEl.scrollTop > 0 || !ev.touches || ev.touches.length !== 1) return;
@@ -14177,18 +15218,29 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         const dx = ev.touches[0].clientX - ptrStartX;
         if (dy <= 0 || Math.abs(dx) > dy) {
           ptrPull = 0;
-          ptrPill.classList.remove('visible');
-          ptrPill.style.transform = 'translate(-50%,-160%)';
+          if (!ptrRaf) {
+            ptrRaf = requestAnimationFrame(() => {
+              ptrRaf = 0;
+              ptrPill.classList.remove('visible');
+              ptrPill.style.transform = 'translate(-50%,-160%)';
+            });
+          }
           return;
         }
         ptrPull = Math.min(96, dy * 0.55);
-        ptrPill.classList.add('visible');
-        ptrPill.style.transform = `translate(-50%, ${Math.round(ptrPull - 24)}px)`;
-        ptrPill.textContent = ptrPull >= 64 ? '↻ 놓으면 새로고침' : '↓ 당겨서 새로고침';
+        if (!ptrRaf) {
+          ptrRaf = requestAnimationFrame(() => {
+            ptrRaf = 0;
+            ptrPill.classList.add('visible');
+            ptrPill.style.transform = `translate(-50%, ${Math.round(ptrPull - 24)}px)`;
+            ptrPill.textContent = ptrPull >= 64 ? '↻ 놓으면 새로고침' : '↓ 당겨서 새로고침';
+          });
+        }
       }, { passive: true });
       mvEl.addEventListener('touchend', async () => {
         if (!ptrActive) return;
         ptrActive = false;
+        if (ptrRaf) { cancelAnimationFrame(ptrRaf); ptrRaf = 0; }
         if (ptrPull >= 64) {
           ptrBusy = true;
           ptrPill.textContent = '↻ 새로고침 중...';
@@ -14205,15 +15257,41 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       }, { passive: true });
     }
 
-    // 뷰포트 데스크톱 전환 시 모바일 시트 상태 정리
+    // R09-10: 반응형 브레이크포인트(820px) 전환 시 모바일 시트·드로어·스크롤락·inline transform 자동 정리
+    const cleanupMobileOverlaysForDesktop = () => {
+      if (isMobileViewport()) return;
+      if (state.mobGitFullscreen) {
+        state.mobGitFullscreen = false;
+        document.getElementById('gitGraphBox')?.classList.remove('mob-fullscreen');
+        MobLayerStack.popLayer('gitfs');
+      }
+      closeMobDrawer();
+      closeMobMoreSheet();
+      closeMobProjSheet();
+      closeMobActionSheet();
+      closeMobFabMenu();
+      closeMobInspectorSheet();
+      document.body.classList.remove('mob-scroll-lock');
+      ['mobSidebarDrawer', 'mobMoreSheet', 'mobProjSheet', 'mobActionSheet', 'rightInspector'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.transform = '';
+      });
+      const mCard = document.querySelector('#modalBackdrop .modal-card');
+      if (mCard) mCard.style.transform = '';
+      const cDlg = document.querySelector('#cmdBackdrop .cmd-dialog');
+      if (cDlg) cDlg.style.transform = '';
+    };
+    const mobMq = window.matchMedia ? window.matchMedia('(max-width: 820px)') : null;
+    if (mobMq) {
+      if (typeof mobMq.addEventListener === 'function') {
+        mobMq.addEventListener('change', e => { if (!e.matches) cleanupMobileOverlaysForDesktop(); });
+      } else if (typeof mobMq.addListener === 'function') {
+        mobMq.addListener(e => { if (!e.matches) cleanupMobileOverlaysForDesktop(); });
+      }
+    }
     window.addEventListener('resize', () => {
-      if (!isMobileViewport() && MobLayerStack.hasOpenLayer()) {
-        closeMobDrawer();
-        closeMobMoreSheet();
-        closeMobProjSheet();
-        closeMobActionSheet();
-        closeMobFabMenu();
-        closeMobInspectorSheet();
+      if (!isMobileViewport() && (MobLayerStack.hasOpenLayer() || document.body.classList.contains('mob-scroll-lock'))) {
+        cleanupMobileOverlaysForDesktop();
       }
     }, { passive: true });
 
