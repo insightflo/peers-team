@@ -166,8 +166,12 @@ try:
 finally:
     os.unlink(js_path)
 
-# 3b. PII / private domain / private path scan across ALL public onboarding/install/doc/UI files
-pii_pat = re.compile(r"desktop-9b64e77|gmail\.com|kwakui|100\.90\.53\.115|100\.77\.212\.11|t4kw|uoo2sp7p|/Users/kwak|insightflo\.si", re.I)
+# 3b. PII / private local path scan across ALL public onboarding/install/doc/UI files
+extra_deny = os.environ.get("ONB_GATE_EXTRA_DENY", "").strip()
+pii_terms = [r"/Users/[A-Za-z0-9._-]+", r"@gmail\.com"]
+if extra_deny:
+    pii_terms.append(extra_deny)
+pii_pat = re.compile("|".join(pii_terms), re.I)
 scan_files = [
     "web/team.html", "README.md", "README.ko.md",
     *glob.glob("docs/*.md"),
