@@ -1,15 +1,13 @@
 #!/usr/bin/env node
 // Real-Phone Ergonomics & Visual Readability CDP Probe for peers-team Mobile UX v2 (MOB2-00).
-// Measures & enforces (in --strict-v2 mode):
-//   1. Zero redundant double-nav (#folderTabs hidden on <=820px mobile)
-//   2. Zero floating FAB overlapping visible cards/buttons inside #mainView
-//   3. Above-the-fold primary content starts at y <= 310px across ALL 7 tabs on 390x844
-//   4. Full-width readable titles (threads >= 220px, kanban cards >= 240px), min title font >= 14px
-//   5. Readable Device Cards default on mobile Devices tab (not microscopic SVG)
-//   6. Working Threads Master-Detail conversation view on tap + Back button
-//   7. Zero squished wrapped stage pills on Inflight (pill height <= 46px)
-//   8. 14-screen screenshot capture (--screenshots-dir <external-dir>)
-//   9. 0 console/page/network errors, 0px overflow, SQLite DB read-only, macOS code_sign_clone leak == 0
+// Two modes:
+//   - Default mode: passes exit 0 against baseline fa444d6 while reporting all ergonomics metrics.
+//   - --strict-v2 mode: enforces ALL real-phone ergonomics, readability, above-the-fold Y-bounds,
+//     zero double-nav, zero FAB overlap, working WBS Calendar & Threads Master-Detail transitions,
+//     Devices card-first default, dark-mode active channel contrast (>=4.5:1), modal scrollability,
+//     scroll-position retention across refreshAll(), and 14-screen capture (--screenshots-dir).
+// Zero external dependencies (Node.js stdlib only); strict read-only DB safety & macOS
+// com.google.Chrome.code_sign_clone leak guard (NEW_LEAKS == 0).
 
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -117,6 +115,7 @@ async function run() {
   const failedRequests = [];
   const overflowIssues = [];
   const assertions = [];
+  const assertionFailures = [];
   const metrics = {};
   const screenshotsSaved = [];
 
@@ -148,13 +147,44 @@ async function run() {
 
   const evalJs = async (expression) => {
     const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (r.exceptionDetails) throw new Error(`Eval error: ${r.exceptionDetails.text} ${r.exceptionDetails.exception?.description || ''}`);
+    if (r.exceptionDetails) {
+      throw new Error(`Eval error: ${r.exceptionDetails.text} ${r.exceptionDetails.exception?.description || ''}`);
+    }
     return r.result?.value;
   };
 
   function assert(cond, msg) {
-    if (!cond) throw new Error(`ASSERTION_FAILED: ${msg}`);
-    assertions.push(msg);
+    if (cond) {
+      assertions.push(msg);
+    } else {
+      assertionFailures.push(msg);
+    }
+  }
+
+  async function setViewport({ width, height, deviceScaleFactor, mobile }) {
+    const screenOrientation = mobile
+      ? (width > height
+          ? { type: 'landscapePrimary', angle: 90 }
+          : { type: 'portraitPrimary', angle: 0 })
+      : { type: 'landscapePrimary', angle: 0 };
+    await send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor,
+      mobile,
+      screenOrientation,
+    });
+    await send('Emulation.setTouchEmulationEnabled', {
+      enabled: Boolean(mobile),
+      maxTouchPoints: mobile ? 5 : 1,
+    });
+    await evalJs(`window.dispatchEvent(new Event('resize'))`);
+    await sleep(240);
+  }
+
+  async function setTheme(theme) {
+    await evalJs(`document.documentElement.setAttribute('data-theme', ${JSON.stringify(theme)})`);
+    await sleep(140);
   }
 
   async function saveShot(name) {
@@ -166,12 +196,12 @@ async function run() {
 
   async function checkOverflow(label) {
     const ov = await evalJs(`(() => {
-      const page = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+      const page = Math.round(document.documentElement.scrollWidth - document.documentElement.clientWidth);
       const mb = document.getElementById('modalBackdrop');
       let modal = 0;
-      if (mb && getComputedStyle(mb).display !== 'none') {
+      if (mb && !mb.hidden && getComputedStyle(mb).display !== 'none') {
         const c = mb.querySelector('.modal-card, .modal');
-        if (c) modal = c.scrollWidth - c.clientWidth;
+        if (c) modal = Math.round(c.scrollWidth - c.clientWidth);
       }
       return { page, modal };
     })()`);
@@ -180,18 +210,78 @@ async function run() {
 
   async function goTab(tab) {
     await evalJs(`(() => {
-      const el = document.querySelector('#mobBottomNav [data-mob-tab="${tab}"]') || document.querySelector('[data-tab="${tab}"]');
+      const el =
+        document.querySelector('#mobBottomNav [data-mob-tab="${tab}"]') ||
+        document.querySelector('.folder-tab[data-tab="${tab}"]') ||
+        document.querySelector('[data-tab="${tab}"]');
       if (el) el.click();
     })()`);
-    await sleep(260);
+    await sleep(280);
+  }
+
+  async function maybeCheckScrollRetention(tabName) {
+    if (metrics.scrollRetention && metrics.scrollRetention.scrollable) return;
+    const probe = await evalJs(`(() => {
+      const el = document.getElementById('mainView');
+      if (!el) return { scrollable: false, before: 0, scrollHeight: 0, clientHeight: 0 };
+      const scrollable = el.scrollHeight > el.clientHeight + 120;
+      if (scrollable) {
+        el.scrollTop = 120;
+        el.dispatchEvent(new Event('scroll'));
+      }
+      return {
+        scrollable,
+        before: Math.round(el.scrollTop),
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      };
+    })()`);
+    if (!probe.scrollable) {
+      if (!metrics.scrollRetention) {
+        metrics.scrollRetention = {
+          tab: tabName,
+          scrollable: false,
+          beforeRefresh: 0,
+          afterRefresh: 0,
+          retained: false,
+        };
+      }
+      return;
+    }
+    await sleep(120);
+    await evalJs(`(() => {
+      if (typeof window.refreshAll === 'function') {
+        window.refreshAll();
+      } else if (document.getElementById('btnRefreshAll')) {
+        document.getElementById('btnRefreshAll').click();
+      } else if (typeof window.renderMainView === 'function') {
+        window.renderMainView();
+      }
+    })()`);
+    await sleep(600);
+    const after = await evalJs(`(() => {
+      const el = document.getElementById('mainView');
+      const v = el ? Math.round(el.scrollTop) : 0;
+      if (el) el.scrollTop = 0;
+      return v;
+    })()`);
+    metrics.scrollRetention = {
+      tab: tabName,
+      scrollable: true,
+      beforeRefresh: probe.before,
+      afterRefresh: after,
+      retained: after >= 100,
+    };
   }
 
   await send('Page.enable');
   await send('Runtime.enable');
   await send('Network.enable');
 
+  // -------------------------------------------------------------------------
   // 1. Desktop 1440x900 non-regression
-  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  // -------------------------------------------------------------------------
+  await setViewport({ width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url: targetUrl });
   await sleep(1000);
   await checkOverflow('1440-desktop-portfolio');
@@ -204,203 +294,542 @@ async function run() {
       navHidden: nav ? getComputedStyle(nav).display === 'none' : true,
     };
   })()`);
+  metrics.desktop = desktopOk;
   assert(desktopOk.tabsVisible && desktopOk.navHidden, 'Desktop 1440x900 keeps #folderTabs visible and #mobBottomNav hidden');
 
+  // -------------------------------------------------------------------------
   // 2. Mobile 390x844 Light & Dark Real Ergonomics Audit
-  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
-  await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-  await sleep(320);
+  // -------------------------------------------------------------------------
+  await setViewport({ width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await sleep(140);
 
-  // Measure double-nav elimination + FAB non-overlap
+  // Measure double-nav elimination + FAB visibility & non-overlap with #mainView
   const shellMetrics = await evalJs(`(() => {
     const ft = document.getElementById('folderTabs');
     const nav = document.getElementById('mobBottomNav');
     const fab = document.getElementById('mobFab');
     const main = document.getElementById('mainView');
     const ftDisplay = ft ? getComputedStyle(ft).display : 'none';
+    const fabStyle = fab ? getComputedStyle(fab) : null;
     const fabRect = fab ? fab.getBoundingClientRect() : null;
     const mainRect = main ? main.getBoundingClientRect() : null;
+    const fabVisible = Boolean(
+      fab && !fab.hidden && fabStyle && fabStyle.display !== 'none' && fabStyle.visibility !== 'hidden' &&
+      fabRect && fabRect.width >= 44 && fabRect.height >= 44
+    );
     const fabOverlapsMain = Boolean(
-      fabRect && mainRect && fabRect.width > 0 && fabRect.height > 0 &&
+      fabVisible && mainRect &&
       fabRect.bottom > mainRect.top + 4 && fabRect.top < mainRect.bottom - 4 &&
-      getComputedStyle(fab).position === 'fixed'
+      fabRect.right > mainRect.left + 4 && fabRect.left < mainRect.right - 4
     );
     return {
       folderTabsHidden: ftDisplay === 'none',
       mobNavVisible: nav ? getComputedStyle(nav).display !== 'none' && nav.getBoundingClientRect().height >= 48 : false,
-      fabPresent: Boolean(fab && fabRect && fabRect.width >= 44 && fabRect.height >= 44),
+      fabPresent: fabVisible,
+      fabWidth: fabRect ? Math.round(fabRect.width) : 0,
+      fabHeight: fabRect ? Math.round(fabRect.height) : 0,
+      fabPosition: fabStyle ? fabStyle.position : '',
       fabOverlapsMain,
     };
   })()`);
   metrics.shell = shellMetrics;
 
+  // -------------------------------------------------------------------------
   // Tab 0: Portfolio (Light)
+  // -------------------------------------------------------------------------
+  await setTheme('light');
   await goTab('portfolio');
   await checkOverflow('390-light-portfolio');
   await saveShot('v2-01-390-light-portfolio.png');
-  metrics.portfolioFirstCardTop = await evalJs(`(() => {
-    const c = document.querySelector('#mainView .pf-card, #mainView .proj-card, #mainView [data-proj-card]');
-    return c ? Math.round(c.getBoundingClientRect().top) : 9999;
+  metrics.portfolio = await evalJs(`(() => {
+    const isVis = (el) => {
+      if (!el || el.offsetParent === null) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.top > 0;
+    };
+    const cards = Array.from(document.querySelectorAll('#mainView .pf-card, #mainView .amos-card, #mainView .proj-card, #mainView [data-proj-card]')).filter(isVis);
+    const first = cards[0] || null;
+    return {
+      visibleCount: cards.length,
+      firstCardTop: first ? Math.round(first.getBoundingClientRect().top) : 9999,
+    };
   })()`);
+  metrics.portfolioFirstCardTop = metrics.portfolio.firstCardTop;
+  await maybeCheckScrollRetention('portfolio');
 
+  // -------------------------------------------------------------------------
   // Tab 1: WBS Tree + Calendar (Dark)
-  await evalJs(`document.documentElement.setAttribute('data-theme', 'dark')`);
-  await sleep(140);
+  // -------------------------------------------------------------------------
+  await setTheme('dark');
   await goTab('wbs');
   await checkOverflow('390-dark-wbs-tree');
   await saveShot('v2-02-390-dark-wbs-tree.png');
-  metrics.wbsFirstRowTop = await evalJs(`(() => {
-    const r = document.querySelector('#mainView .wbs-ms-row, #mainView .wbs-row, #mainView .wbs-card, #mainView [data-wbs-row]');
-    return r ? Math.round(r.getBoundingClientRect().top) : 9999;
+  metrics.wbs = await evalJs(`(() => {
+    const isVis = (el) => {
+      if (!el || el.offsetParent === null) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.top > 0;
+    };
+    const rows = Array.from(document.querySelectorAll('#mainView .wbs-ms-row, #mainView .wbs-ms-card, #mainView .wbs-row, #mainView [data-wbs-row]')).filter(isVis);
+    const first = rows[0] || null;
+    return {
+      visibleCount: rows.length,
+      firstRowTop: first ? Math.round(first.getBoundingClientRect().top) : 9999,
+    };
   })()`);
+  metrics.wbsFirstRowTop = metrics.wbs.firstRowTop;
+
+  // Click [캘린더] segment and verify calendar grid cells + agenda container actually mount
   await evalJs(`(() => {
-    const b = Array.from(document.querySelectorAll('#mainView button')).find(x => x.textContent.trim().includes('캘린더'));
+    const btns = Array.from(document.querySelectorAll('#mainView .mob-wbs-seg button, #mainView button'));
+    const b = btns.find((x) => x.offsetParent !== null && x.textContent.trim().includes('캘린더'));
     if (b) b.click();
   })()`);
-  await sleep(300);
+  await sleep(320);
   await checkOverflow('390-dark-wbs-calendar');
   await saveShot('v2-03-390-dark-wbs-calendar.png');
+  metrics.wbsCalendar = await evalJs(`(() => {
+    const isVis = (el) => {
+      if (!el || el.offsetParent === null) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const grid = document.querySelector('#mainView .cal-grid, #mainView .wbs-cal-grid, #mainView [data-cal-grid]');
+    const cells = Array.from(document.querySelectorAll('#mainView .cal-grid .cal-cell, #mainView .cal-cell, #mainView [data-cal-date]')).filter(isVis);
+    const agenda = document.querySelector('#mainView .mob-cal-agenda, #mainView .cal-agenda, #mainView [data-cal-agenda]');
+    const treeRowsVis = Array.from(document.querySelectorAll('#mainView .wbs-row, #mainView .wbs-ms-row')).filter(isVis).length;
+    return {
+      hasGrid: isVis(grid),
+      cellCount: cells.length,
+      hasAgenda: isVis(agenda),
+      treeRowsVisible: treeRowsVis,
+    };
+  })()`);
 
-  // Tab 2: Tasks Kanban + Inspector Bottom Sheet (Dark)
+  // -------------------------------------------------------------------------
+  // Tab 2: Tasks Kanban + Scroll Retention + Inspector Bottom Sheet (Dark)
+  // -------------------------------------------------------------------------
   await goTab('tasks');
   await checkOverflow('390-dark-tasks');
   await saveShot('v2-04-390-dark-tasks.png');
   metrics.tasks = await evalJs(`(() => {
-    const card = document.querySelector('#mainView .task-card, #mainView .tcard');
+    const isVis = (el) => {
+      if (!el || el.offsetParent === null) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.top > 0;
+    };
+    const cards = Array.from(document.querySelectorAll('#mainView .task-card, #mainView .tcard')).filter(isVis);
+    const card = cards[0] || null;
     const title = card ? card.querySelector('.tc-title, .task-title, h4, .title') : null;
-    const pulse = document.querySelector('#mainView .live-pulse-bar, #mainView .pulse-strip, #mainView .tasks-live-strip');
+    const pulse = Array.from(document.querySelectorAll('#mainView .live-strip, #mainView .live-pulse-bar, #mainView .pulse-strip, #mainView .tasks-live-strip')).find(isVis) || null;
+    const pulseRect = pulse ? pulse.getBoundingClientRect() : null;
+    const pulseHasVScroll = pulse ? (pulse.scrollHeight > pulse.clientHeight + 2) : false;
     return {
+      visibleCount: cards.length,
       firstCardTop: card ? Math.round(card.getBoundingClientRect().top) : 9999,
       titleWidth: title ? Math.round(title.getBoundingClientRect().width) : 0,
       titleFont: title ? parseFloat(getComputedStyle(title).fontSize) : 0,
-      pulseHeight: pulse ? Math.round(pulse.getBoundingClientRect().height) : 0,
+      pulsePresent: Boolean(pulse),
+      pulseHeight: pulseRect ? Math.round(pulseRect.height) : 0,
+      pulseHasVScroll,
     };
   })()`);
-  await evalJs(`document.querySelector('#mainView .task-card, #mainView .tcard')?.click()`);
+
+  // Scroll retention check (runs here if Tasks is scrollable; otherwise on Areas/Inflight)
+  await maybeCheckScrollRetention('tasks');
+
+  // Open task inspector bottom sheet, capture, then close cleanly
+  await evalJs(`(() => {
+    const c = Array.from(document.querySelectorAll('#mainView .task-card, #mainView .tcard')).find((el) => el.offsetParent !== null);
+    if (c) c.click();
+  })()`);
   await sleep(300);
   await saveShot('v2-05-390-dark-inspector.png');
   await evalJs(`document.getElementById('btnMobCloseInsp')?.click() || window.MobLayerStack?.closeTopLayer?.()`);
   await sleep(220);
 
+  // -------------------------------------------------------------------------
   // Tab 3: Areas Cards + Git Graph (Dark)
+  // -------------------------------------------------------------------------
   await goTab('areas');
   await checkOverflow('390-dark-areas');
   await saveShot('v2-06-390-dark-areas.png');
-  metrics.areasFirstCardTop = await evalJs(`(() => {
-    const c = document.querySelector('#mainView .area-card, #mainView [data-area-card]');
-    return c ? Math.round(c.getBoundingClientRect().top) : 9999;
+  metrics.areas = await evalJs(`(() => {
+    const isVis = (el) => {
+      if (!el || el.offsetParent === null) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.top > 0;
+    };
+    const cards = Array.from(document.querySelectorAll('#mainView .area-card, #mainView [data-area-card]')).filter(isVis);
+    const first = cards[0] || null;
+    return {
+      visibleCount: cards.length,
+      firstCardTop: first ? Math.round(first.getBoundingClientRect().top) : 9999,
+    };
   })()`);
+  metrics.areasFirstCardTop = metrics.areas.firstCardTop;
+  await maybeCheckScrollRetention('areas');
+
   await evalJs(`(() => {
-    const b = Array.from(document.querySelectorAll('#mainView button')).find(x => x.textContent.trim().includes('Git 그래프'));
+    const b = Array.from(document.querySelectorAll('#mainView button')).find((x) => x.offsetParent !== null && x.textContent.trim().includes('Git 그래프'));
     if (b) b.click();
   })()`);
   await sleep(300);
   await checkOverflow('390-dark-git-graph');
   await saveShot('v2-07-390-dark-git-graph.png');
 
+  // -------------------------------------------------------------------------
   // Tab 4: Inflight PR Rail (Dark)
+  // -------------------------------------------------------------------------
   await goTab('inflight');
   await checkOverflow('390-dark-inflight');
   await saveShot('v2-08-390-dark-inflight.png');
   metrics.inflight = await evalJs(`(() => {
-    const row = document.querySelector('#mainView .inf-rail-row, #mainView .inf-card, #mainView .inf-pr-card, #mainView [data-pr-card]');
-    const pills = Array.from(document.querySelectorAll('#mainView .inf-filter-pill, #mainView [data-inf-filter], #mainView [data-inf-stage]'))
-      .filter(el => el.offsetParent !== null);
-    const maxPillH = pills.length ? Math.max(...pills.map(p => Math.round(p.getBoundingClientRect().height))) : 0;
+    const isVis = (el) => {
+      if (!el || el.offsetParent === null) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.top > 0;
+    };
+    const rows = Array.from(document.querySelectorAll('#mainView .inf-item, #mainView .inf-rail-row, #mainView .inf-pr-card, #mainView .inf-card, #mainView [data-pr-card], #mainView [data-inf-item]')).filter(isVis);
+    const first = rows[0] || null;
+    const pills = Array.from(document.querySelectorAll('#mainView .inf-filter-pill, #mainView [data-inf-filter], #mainView [data-inf-stage], #mainView .inf-p2p-step')).filter((el) => {
+      if (!el || el.offsetParent === null) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    const maxPillH = pills.length ? Math.max(...pills.map((p) => Math.round(p.getBoundingClientRect().height))) : 0;
     return {
-      firstPrTop: row ? Math.round(row.getBoundingClientRect().top) : 9999,
+      visibleCount: rows.length,
+      firstPrTop: first ? Math.round(first.getBoundingClientRect().top) : 9999,
       maxPillH,
       pillCount: pills.length,
     };
   })()`);
+  await maybeCheckScrollRetention('inflight');
 
-  // Tab 5: Threads List + Master-Detail Conversation (Light)
-  await evalJs(`document.documentElement.setAttribute('data-theme', 'light')`);
-  await sleep(140);
+  // -------------------------------------------------------------------------
+  // Tab 5: Threads Dark-Mode Active Channel Contrast + Light List & Master-Detail
+  // -------------------------------------------------------------------------
   await goTab('threads');
+  metrics.threadsDarkContrast = await evalJs(`(() => {
+    const parseRgba = (str) => {
+      const m = String(str || '').match(/rgba?\\((\\d+\\.?\\d*),\\s*(\\d+\\.?\\d*),\\s*(\\d+\\.?\\d*)(?:,\\s*(\\d*\\.?\\d+))?\\)/);
+      if (!m) return { r: 0, g: 0, b: 0, a: 0 };
+      return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) };
+    };
+    const composite = (fg, bg) => {
+      const a = fg.a + bg.a * (1 - fg.a);
+      if (a <= 0) return { r: 0, g: 0, b: 0, a: 0 };
+      return {
+        r: (fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / a,
+        g: (fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / a,
+        b: (fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / a,
+        a,
+      };
+    };
+    const effectiveBg = (el) => {
+      const layers = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1) {
+        const bg = parseRgba(getComputedStyle(cur).backgroundColor);
+        if (bg.a > 0) layers.push(bg);
+        if (bg.a >= 0.999) break;
+        cur = cur.parentElement;
+      }
+      let out = { r: 15, g: 23, b: 42, a: 1 };
+      for (let i = layers.length - 1; i >= 0; i--) out = composite(layers[i], out);
+      return out;
+    };
+    const relLum = ({ r, g, b }) => {
+      const ch = [r, g, b].map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+    };
+    const contrast = (c1, c2) => {
+      const l1 = relLum(c1);
+      const l2 = relLum(c2);
+      const hi = Math.max(l1, l2);
+      const lo = Math.min(l1, l2);
+      return Math.round(((hi + 0.05) / (lo + 0.05)) * 100) / 100;
+    };
+    const isVis = (el) => {
+      if (!el || el.offsetParent === null) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const candidates = Array.from(document.querySelectorAll(
+      '#mainView [data-room-cat].active, #mainView .mob-ch-chip.active, #mainView .ch-chip.active, #mainView .room-ch-chip.active, #mainView .ch-btn.active[data-room-cat], #mainView .ch-btn.active'
+    )).filter(isVis);
+    const chip = candidates[0] || null;
+    if (!chip) return { found: false, ratio: 0, hashRatio: 0, minRatio: 0, text: '' };
+    const bg = effectiveBg(chip);
+    const fg = composite(parseRgba(getComputedStyle(chip).color), bg);
+    const ratio = contrast(fg, bg);
+    const hashEl =
+      chip.querySelector('.ch-hash, .hash') ||
+      Array.from(chip.querySelectorAll('span, b, strong')).find((s) => s.children.length === 0 && s.textContent.trim().startsWith('#')) ||
+      null;
+    let hashRatio = ratio;
+    if (hashEl) {
+      const hBg = effectiveBg(hashEl);
+      const hFg = composite(parseRgba(getComputedStyle(hashEl).color), hBg);
+      hashRatio = contrast(hFg, hBg);
+    }
+    return {
+      found: true,
+      text: chip.textContent.trim().slice(0, 40),
+      ratio,
+      hashRatio,
+      minRatio: Math.min(ratio, hashRatio),
+      fg: getComputedStyle(chip).color,
+      bg: getComputedStyle(chip).backgroundColor,
+    };
+  })()`);
+
+  // Switch to Light mode for Threads List + Master-Detail capture & verification
+  await setTheme('light');
   await checkOverflow('390-light-threads-list');
   await saveShot('v2-09-390-light-threads-list.png');
   metrics.threadsList = await evalJs(`(() => {
-    const item = document.querySelector('#mainView [data-thread-id], #mainView .room-thread-btn, #mainView .mob-thread-row');
-    const title = item ? (item.querySelector('.rt-title, .mob-thread-title, .room-thread-title') || item) : null;
+    const isVis = (el) => {
+      if (!el || el.offsetParent === null) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.top > 0;
+    };
+    const rows = Array.from(document.querySelectorAll(
+      '#mainView .room-sub-row [data-room-thread], #mainView [data-room-thread], #mainView [data-thread-id], #mainView .room-thread-btn, #mainView .mob-thread-row'
+    )).filter(isVis);
+    const item = rows[0] || null;
+    const title = item ? (item.querySelector('.ch-title, .rt-title, .mob-thread-title, .room-thread-title') || item) : null;
     return {
+      visibleCount: rows.length,
       firstThreadTop: item ? Math.round(item.getBoundingClientRect().top) : 9999,
       titleWidth: title ? Math.round(title.getBoundingClientRect().width) : 0,
-    };
-  })()`);
-  await evalJs(`(() => {
-    const item = document.querySelector('#mainView [data-thread-id], #mainView .room-thread-btn, #mainView .mob-thread-row');
-    if (item) item.click();
-  })()`);
-  await sleep(320);
-  await checkOverflow('390-light-thread-detail');
-  await saveShot('v2-10-390-light-thread-detail.png');
-  metrics.threadDetail = await evalJs(`(() => {
-    const back = Array.from(document.querySelectorAll('#mainView button')).find(b => b.offsetParent !== null && (b.textContent.includes('목록') || b.id === 'btnMobRoomBack'));
-    const composer = document.querySelector('#mainView textarea');
-    return {
-      hasBackBtn: Boolean(back),
-      hasComposer: Boolean(composer && composer.offsetParent !== null),
+      titleFont: title ? parseFloat(getComputedStyle(title).fontSize) : 0,
     };
   })()`);
 
-  // Tab 6: Devices Cards Default + Connect Modal (Dark)
-  await evalJs(`document.documentElement.setAttribute('data-theme', 'dark')`);
-  await sleep(140);
+  await evalJs(`(() => {
+    const isVis = (el) => {
+      if (!el || el.offsetParent === null) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.top > 0;
+    };
+    const item = Array.from(document.querySelectorAll(
+      '#mainView .room-sub-row [data-room-thread], #mainView [data-room-thread], #mainView [data-thread-id], #mainView .room-thread-btn, #mainView .mob-thread-row'
+    )).find(isVis);
+    if (item) item.click();
+  })()`);
+  await sleep(340);
+  await checkOverflow('390-light-thread-detail');
+  await saveShot('v2-10-390-light-thread-detail.png');
+  metrics.threadDetail = await evalJs(`(() => {
+    const isVis = (el) => {
+      if (!el || el.offsetParent === null) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const back = Array.from(document.querySelectorAll('#mainView button')).find(
+      (b) => isVis(b) && (b.id === 'btnMobRoomBack' || b.textContent.includes('목록'))
+    );
+    const composer = Array.from(document.querySelectorAll('#mainView textarea')).find(isVis) || null;
+    return {
+      hasBackBtn: Boolean(back),
+      hasComposer: Boolean(composer),
+      composerFont: composer ? parseFloat(getComputedStyle(composer).fontSize) : 0,
+    };
+  })()`);
+
+  // -------------------------------------------------------------------------
+  // Tab 6: Devices Cards Default + Connect Modal Scrollability (Dark)
+  // -------------------------------------------------------------------------
+  await setTheme('dark');
   await goTab('devices');
   await checkOverflow('390-dark-devices');
   await saveShot('v2-11-390-dark-devices.png');
   metrics.devices = await evalJs(`(() => {
-    const card = document.querySelector('#mainView .mob-dev-card, #mainView .dev-card, #mainView [data-dev-card]');
-    const offlineBtns = Array.from(document.querySelectorAll('#mainView button'))
-      .filter(b => b.offsetParent !== null && b.textContent.includes('오프라인'));
+    const isVis = (el) => {
+      if (!el || el.offsetParent === null) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.top > 0;
+    };
+    const cards = Array.from(document.querySelectorAll('#mainView .mob-dev-card, #mainView .dev-card, #mainView [data-dev-card], #mainView [data-mob-dev-card]')).filter(isVis);
+    const card = cards[0] || null;
+    const title = card ? card.querySelector('.mob-dev-card-title, .mob-dev-card-name, .dev-card-title, .mob-dev-card-head b, h3, h4, strong, b') : null;
+    const offlineBtns = Array.from(document.querySelectorAll('#mainView button')).filter((b) => {
+      if (!b || b.offsetParent === null) return false;
+      const st = getComputedStyle(b);
+      if (st.display === 'none' || st.visibility === 'hidden') return false;
+      const r = b.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && b.textContent.includes('오프라인');
+    });
     return {
-      hasReadableCard: Boolean(card && card.offsetParent !== null),
+      hasReadableCard: Boolean(card),
+      visibleCount: cards.length,
       firstCardTop: card ? Math.round(card.getBoundingClientRect().top) : 9999,
+      titleFont: title ? parseFloat(getComputedStyle(title).fontSize) : 0,
       offlineToggleCount: offlineBtns.length,
     };
   })()`);
+
+  // Open Connect Modal (#btnAddDevice), verify #modalForm flex + .modal-body scrollable, close cleanly
   await evalJs(`document.getElementById('btnAddDevice')?.click()`);
-  await sleep(280);
+  await sleep(300);
   await checkOverflow('390-dark-connect-modal');
   await saveShot('v2-12-390-dark-connect.png');
-  await evalJs(`document.getElementById('btnCloseModal')?.click()`);
-  await sleep(180);
+  metrics.modalScroll = await evalJs(`(() => {
+    const backdrop = document.getElementById('modalBackdrop');
+    const form = document.getElementById('modalForm');
+    const body = backdrop ? backdrop.querySelector('.modal-body') : null;
+    const modalOpen = Boolean(backdrop && !backdrop.hidden && getComputedStyle(backdrop).display !== 'none');
+    const formDisplay = form ? getComputedStyle(form).display : '';
+    const formMinH = form ? getComputedStyle(form).minHeight : '';
+    const bodyOverflowY = body ? getComputedStyle(body).overflowY : '';
+    return {
+      modalOpen,
+      formDisplay,
+      formMinH,
+      bodyOverflowY,
+      bodyScrollable: bodyOverflowY === 'auto' || bodyOverflowY === 'scroll',
+    };
+  })()`);
+  await evalJs(`document.getElementById('btnCloseModal')?.click() || window.MobLayerStack?.closeTopLayer?.()`);
+  await sleep(200);
 
-  // Landscape 844x390 + Tablet 768x1024
+  // -------------------------------------------------------------------------
+  // 3. Landscape 844x390 + Tablet 768x1024
+  // -------------------------------------------------------------------------
   await goTab('portfolio');
-  await send('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 2, mobile: true });
-  await sleep(280);
+  await setViewport({ width: 844, height: 390, deviceScaleFactor: 2, mobile: true });
+  await sleep(160);
   await checkOverflow('844x390-landscape');
   await saveShot('v2-13-844x390-landscape.png');
 
-  await send('Emulation.setDeviceMetricsOverride', { width: 768, height: 1024, deviceScaleFactor: 2, mobile: true });
-  await sleep(260);
+  await setViewport({ width: 768, height: 1024, deviceScaleFactor: 2, mobile: true });
+  await sleep(160);
   await checkOverflow('768x1024-tablet');
 
+  // -------------------------------------------------------------------------
+  // 4. --strict-v2 Real-Phone Ergonomics Assertions
+  // -------------------------------------------------------------------------
   if (strictV2) {
-    assert(shellMetrics.folderTabsHidden, 'No double-nav: #folderTabs hidden on mobile 390x844');
+    assert(shellMetrics.folderTabsHidden, 'No double-nav: #folderTabs display === "none" on mobile 390x844');
     assert(shellMetrics.mobNavVisible, '#mobBottomNav visible >=48px on mobile');
-    assert(shellMetrics.fabPresent && !shellMetrics.fabOverlapsMain, '#mobFab >=44px and NEVER overlaps #mainView content');
-    assert(metrics.portfolioFirstCardTop <= 310, `Portfolio first project card above fold <=310px (got ${metrics.portfolioFirstCardTop}px)`);
-    assert(metrics.wbsFirstRowTop <= 300, `WBS first milestone row above fold <=300px (got ${metrics.wbsFirstRowTop}px)`);
-    assert(metrics.tasks.firstCardTop <= 320, `Tasks first Kanban card above fold <=320px (got ${metrics.tasks.firstCardTop}px)`);
-    assert(metrics.tasks.titleWidth >= 230, `Kanban card title readable width >=230px (got ${metrics.tasks.titleWidth}px)`);
-    assert(metrics.tasks.titleFont >= 14, `Kanban card title font >=14px (got ${metrics.tasks.titleFont}px)`);
-    assert(metrics.areasFirstCardTop <= 320, `Areas first card above fold <=320px (got ${metrics.areasFirstCardTop}px)`);
-    assert(metrics.inflight.firstPrTop <= 340, `Inflight first PR card above fold <=340px (got ${metrics.inflight.firstPrTop}px)`);
-    assert(metrics.inflight.maxPillH <= 48, `Inflight stage pills single-line <=48px (got ${metrics.inflight.maxPillH}px)`);
-    assert(metrics.threadsList.firstThreadTop <= 300, `Threads first thread above fold <=300px (got ${metrics.threadsList.firstThreadTop}px)`);
-    assert(metrics.threadsList.titleWidth >= 220, `Thread row readable width >=220px (got ${metrics.threadsList.titleWidth}px)`);
-    assert(metrics.threadDetail.hasBackBtn && metrics.threadDetail.hasComposer, 'Threads tap enters Master-Detail conversation with Back button & composer');
-    assert(metrics.devices.hasReadableCard && metrics.devices.firstCardTop <= 320, `Devices defaults to readable mobile cards <=320px (got ${metrics.devices.firstCardTop}px)`);
-    assert(metrics.devices.offlineToggleCount <= 1, `Devices has at most 1 visible offline toggle (got ${metrics.devices.offlineToggleCount})`);
+    assert(shellMetrics.fabPresent && !shellMetrics.fabOverlapsMain, `#mobFab >=44x44 and NEVER overlaps #mainView (present=${shellMetrics.fabPresent}, overlaps=${shellMetrics.fabOverlapsMain})`);
+
+    assert(
+      metrics.portfolio.firstCardTop > 50 && metrics.portfolio.firstCardTop <= 310,
+      `Portfolio visible first project card 50<top<=310px (got ${metrics.portfolio.firstCardTop}px)`
+    );
+    assert(
+      metrics.wbs.firstRowTop > 50 && metrics.wbs.firstRowTop <= 300,
+      `WBS visible first milestone row 50<top<=300px (got ${metrics.wbs.firstRowTop}px)`
+    );
+    assert(
+      metrics.wbsCalendar.hasGrid && metrics.wbsCalendar.cellCount >= 7 && metrics.wbsCalendar.hasAgenda,
+      `WBS Calendar mounts grid (>=7 cells) & agenda on tap (grid=${metrics.wbsCalendar.hasGrid}, cells=${metrics.wbsCalendar.cellCount}, agenda=${metrics.wbsCalendar.hasAgenda})`
+    );
+    assert(
+      metrics.tasks.firstCardTop > 50 && metrics.tasks.firstCardTop <= 320,
+      `Tasks visible first Kanban card 50<top<=320px (got ${metrics.tasks.firstCardTop}px)`
+    );
+    assert(
+      metrics.tasks.titleWidth >= 230,
+      `Kanban card title readable width >=230px (got ${metrics.tasks.titleWidth}px)`
+    );
+    assert(
+      metrics.tasks.titleFont >= 14,
+      `Kanban card title computed font-size >=14px (got ${metrics.tasks.titleFont}px)`
+    );
+    assert(
+      metrics.tasks.pulseHeight <= 48 && !metrics.tasks.pulseHasVScroll,
+      `Tasks .live-strip height <=48px with zero vertical scrollbar (h=${metrics.tasks.pulseHeight}px, vScroll=${metrics.tasks.pulseHasVScroll})`
+    );
+    assert(
+      metrics.scrollRetention.scrollable && metrics.scrollRetention.afterRefresh >= 100,
+      `Scroll retention keeps #mainView.scrollTop >=100 after refreshAll() (scrollable=${metrics.scrollRetention.scrollable}, before=${metrics.scrollRetention.beforeRefresh}, after=${metrics.scrollRetention.afterRefresh})`
+    );
+    assert(
+      metrics.areas.firstCardTop > 50 && metrics.areas.firstCardTop <= 320,
+      `Areas visible first card 50<top<=320px (got ${metrics.areas.firstCardTop}px)`
+    );
+    assert(
+      metrics.inflight.firstPrTop > 50 && metrics.inflight.firstPrTop <= 340,
+      `Inflight visible first PR card 50<top<=340px (got ${metrics.inflight.firstPrTop}px)`
+    );
+    assert(
+      metrics.inflight.pillCount > 0 && metrics.inflight.maxPillH > 0 && metrics.inflight.maxPillH <= 48,
+      `Inflight stage pills single-line <=48px (count=${metrics.inflight.pillCount}, maxH=${metrics.inflight.maxPillH}px)`
+    );
+    assert(
+      metrics.threadsDarkContrast.found && metrics.threadsDarkContrast.minRatio >= 4.5,
+      `Dark-mode active channel chip contrast >=4.5:1 (found=${metrics.threadsDarkContrast.found}, ratio=${metrics.threadsDarkContrast.minRatio}:1)`
+    );
+    assert(
+      metrics.threadsList.firstThreadTop > 50 && metrics.threadsList.firstThreadTop <= 300,
+      `Threads visible first row 50<top<=300px (got ${metrics.threadsList.firstThreadTop}px)`
+    );
+    assert(
+      metrics.threadsList.titleWidth >= 220,
+      `Thread row readable title width >=220px (got ${metrics.threadsList.titleWidth}px)`
+    );
+    assert(
+      metrics.threadDetail.hasBackBtn && metrics.threadDetail.hasComposer && metrics.threadDetail.composerFont >= 16,
+      `Threads tap opens Master-Detail with Back button & >=16px composer (back=${metrics.threadDetail.hasBackBtn}, composer=${metrics.threadDetail.hasComposer}, font=${metrics.threadDetail.composerFont}px)`
+    );
+    assert(
+      metrics.devices.hasReadableCard && metrics.devices.firstCardTop > 50 && metrics.devices.firstCardTop <= 320 && metrics.devices.titleFont >= 14,
+      `Devices defaults to readable mobile cards 50<top<=320px & title>=14px (card=${metrics.devices.hasReadableCard}, top=${metrics.devices.firstCardTop}px, font=${metrics.devices.titleFont}px)`
+    );
+    assert(
+      metrics.devices.offlineToggleCount <= 1,
+      `Devices has at most 1 visible offline toggle (got ${metrics.devices.offlineToggleCount})`
+    );
+    assert(
+      metrics.modalScroll.modalOpen && metrics.modalScroll.formDisplay === 'flex' && metrics.modalScroll.bodyScrollable,
+      `Connect modal #modalForm display==="flex" & .modal-body scrollable (open=${metrics.modalScroll.modalOpen}, display=${metrics.modalScroll.formDisplay}, overflowY=${metrics.modalScroll.bodyOverflowY})`
+    );
+    if (shotsDir) {
+      assert(screenshotsSaved.length === 14, `Captured all 14 screenshots (got ${screenshotsSaved.length})`);
+    }
   }
 
+  const ok =
+    consoleErrors.length === 0 &&
+    pageErrors.length === 0 &&
+    failedRequests.length === 0 &&
+    overflowIssues.length === 0 &&
+    assertionFailures.length === 0;
+
   const summary = {
-    ok: consoleErrors.length === 0 && pageErrors.length === 0 && failedRequests.length === 0 && overflowIssues.length === 0,
+    ok,
     strict_v2: strictV2,
     assertions_count: assertions.length,
+    assertion_failures: assertionFailures,
     console_errors: consoleErrors,
     page_errors: pageErrors,
     failed_requests: failedRequests,
