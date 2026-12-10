@@ -962,7 +962,10 @@ tr:hover td{background:var(--surface-2)}
 }
 .ch-btn:hover{background:var(--surface-3);color:var(--text)}
 .ch-btn.active{background:var(--charcoal);color:var(--charcoal-text);font-weight:700}
-.ch-btn.active .ch-hash,.ch-btn.active .ch-sub{color:rgba(255,255,255,.72)}
+.ch-btn.active .ch-hash,.ch-btn.active .ch-sub{color:rgba(255,255,255,.82)}
+:root[data-theme="dark"] .ch-btn.active .ch-hash,
+:root[data-theme="dark"] .ch-btn.active .ch-sub{color:#0f141c}
+:root[data-theme="dark"] input,:root[data-theme="dark"] select,:root[data-theme="dark"] textarea{color-scheme:dark}
 .ch-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1}
 .ch-hash{font:700 12px var(--mono);color:var(--muted);flex-shrink:0}
 .ch-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -2317,8 +2320,20 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 .mob-quad-view,
 .mob-topo-bar,
 .mob-dev-cards,
+.mob-dev-seg,
+.mob-dev-summary-strip,
 .mob-dev-cta-row,
 .mob-dev-offline-btn,
+.mob-area-alert,
+.mob-baalda-area-sel,
+.mob-area-inspect-btn,
+.mob-inf-telemetry,
+.inf-mob-progress,
+.inf-mob-cta,
+.inf-need-pr-inline,
+.mob-thr-area-pill,
+.mob-thr-pin-ico,
+.mob-thr-meta,
 .mob-install-chip,
 .mob-enroll-banner,
 .mob-wbs-ms-bar,
@@ -2330,6 +2345,24 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 .wbs-qf-clear-chip{display:none}
 .tc-chk-wrap{display:inline-flex;align-items:center}
 .dev-toolbar-sub{display:contents}
+.area-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.area-card-name{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.area-branch-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.area-branch-chip{
+  display:inline-flex;align-items:center;justify-content:space-between;gap:6px;
+  max-width:100%;padding:2px 6px;border-radius:6px;border:1px solid transparent;
+  background:transparent;color:var(--soft);font-size:10.5px;cursor:pointer;
+}
+.area-branch-chip:hover{background:var(--surface-2);color:var(--text)}
+.area-branch-chip span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.area-card-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:6px;
+  font:600 10px var(--mono);color:var(--muted);font-variant-numeric:tabular-nums;
+}
+.room-ch-list{display:flex;flex-direction:column;gap:2px}
+.room-thr-row-top{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;min-width:0}
+.thread-card-title{font-weight:700;font-size:12.5px;line-height:1.35}
+.btn.is-copied{background:var(--emerald)!important;color:#ffffff!important;border-color:transparent!important}
 
 .mob-code-wrap{
   position:relative;max-width:100%;margin:6px 0;
@@ -2376,11 +2409,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   background:var(--surface);text-align:center;color:var(--muted);font-size:11.5px;
 }
 
-/* R03-05: 터치 전용 기기에서 hover-only 액션 상시 노출 (모바일 과제 카드는 하단 푸터 이동 버튼 사용) */
+/* R03-05: 터치 전용 기기에서 hover-only 액션 상시 노출 (데스크톱 터치 전용; 모바일은 헤더 핀/스누즈 사용) */
 @media (hover: none), (pointer: coarse){
-  .room-quick-tri{opacity:1!important;pointer-events:auto!important}
   .cal-bar-shift{display:inline-flex!important}
   .tc-move-btn{display:inline-flex}
+}
+@media (min-width: 821px) and (hover: none), (min-width: 821px) and (pointer: coarse){
+  .room-quick-tri{opacity:1!important;pointer-events:auto!important}
 }
 
 /* R01–R05 모바일 v2 셸 & 뷰 레이아웃 (<= 820px 또는 컴팩트 가로 <= 480px; 데스크톱 >=1024×768 무영향) */
@@ -2776,14 +2811,29 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     padding:4px 10px 8px;gap:6px;touch-action:none;
   }
   .inspector#rightInspector #inspModeSwitch button{min-height:44px;padding:0 12px;font-size:13px}
-  .inspector#rightInspector #btnClearInsp{display:none}
+  .inspector#rightInspector #btnClearInsp,.inspector#rightInspector #btnInspBack{display:none!important}
+  .inspector#rightInspector .insp-header{padding:8px 14px 10px;border-bottom:1px solid var(--border)}
+  .inspector#rightInspector .insp-title{font-size:16px;font-weight:800;line-height:1.3;margin-top:2px}
   .inspector#rightInspector .insp-body{
     overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
     padding:12px 14px 16px;font-size:14px;
   }
+  .inspector#rightInspector .insp-sec label,.inspector#rightInspector .f-label{
+    display:block;margin-bottom:6px;font-size:12.5px;font-weight:700;color:var(--soft);
+  }
+  .inspector#rightInspector .field{margin-bottom:10px;gap:6px}
   .inspector#rightInspector .mob-insp-quickbar{
     display:flex;align-items:center;gap:6px;overflow-x:auto;scrollbar-width:none;
-    padding:6px 12px;border-top:1px solid var(--border);background:var(--surface);flex-shrink:0;
+    padding:8px 12px;border-top:1px solid var(--border);background:var(--surface);flex-shrink:0;
+  }
+  .inspector#rightInspector .mob-insp-quickbar .btn{
+    min-height:40px;padding:0 12px;border-radius:999px;font-size:13px;font-weight:700;
+    white-space:nowrap;flex-shrink:0;border-color:transparent;background:var(--surface-2);
+    transition:transform .12s ease-out;
+  }
+  .inspector#rightInspector .mob-insp-quickbar .btn:active{transform:scale(.96)}
+  .inspector#rightInspector .mob-insp-quickbar .btn.primary{
+    background:var(--charcoal);color:var(--charcoal-text);
   }
   .inspector#rightInspector .mob-insp-quickbar:empty{display:none}
   .inspector#rightInspector .insp-quick{
@@ -2842,7 +2892,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     border-radius:999px;border:1px solid var(--border-2);background:var(--surface);
     color:var(--text);font-size:13px;font-weight:600;
   }
-  .cmd-opt{min-height:48px;padding:10px 12px;font-size:14px}
+  .cmd-opt{min-height:52px;padding:10px 14px;font-size:14px;gap:10px}
+  .cmd-opt-ico{
+    width:32px;height:32px;border-radius:8px;background:var(--surface-2);
+    display:inline-grid;place-items:center;font-size:14px;flex-shrink:0;
+  }
+  .cmd-opt-title{font-size:14px;font-weight:700;line-height:1.25}
   .cmd-foot-hints{display:none}
 
   /* R02-09: Pull-to-Refresh 컴포지터 필 */
@@ -3382,62 +3437,80 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .bulk-float-bar .btn{min-height:44px;font-size:12.5px}
 
   /* =========================================================
-     MOB Wave 2 (Rounds 6–10): Areas, Inflight, Threads, Devices,
-     Onboarding, Connect/Doctor, Auth, PWA/Perf & WAI-ARIA/AA
+     MOB v2 Wave 2 (Rounds 6–10): Areas, Inflight, Threads, Devices,
+     Inspector/Modals/Onboarding/Auth Polish & Landscape/Tablet
      ========================================================= */
 
-  /* R06-01..06: Areas & Git Branch Graph Mobile UX */
+  /* R06-01..05: Areas & Git Branch Graph Mobile UX (firstCardTop <= 270px) */
   #areaModeSwitch{display:none!important}
-  .mob-area-seg{
-    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;
-    width:100%;padding:3px;border-radius:10px;
-    background:var(--surface-3);border:1px solid var(--border);
+  .area-toolbar{padding:0!important;margin:0!important;gap:0!important}
+  .area-toolbar .toolbar-left{width:100%;gap:0}
+  .area-toolbar .sec-title,.area-toolbar .toolbar-right{display:none!important}
+  .area-callout{display:none!important}
+  .mob-area-alert{
+    display:flex!important;min-height:44px;padding:6px 10px;
+    border-radius:10px;gap:8px;flex-shrink:0;
   }
-  .mob-area-seg button{
-    min-height:44px;border:0;border-radius:8px;background:transparent;
-    color:var(--soft);font-size:12px;font-weight:700;padding:0 6px;
-    transition:transform .14s ease-out,opacity .14s ease-out;
+  .mob-area-alert.is-warn{background:var(--amber-bg);color:var(--text)}
+  .mob-area-alert.is-danger{background:var(--red-bg);color:var(--text)}
+  .mob-area-alert-txt{font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  .mob-area-alert .btn{min-height:36px;padding:0 12px;font-size:13px;font-weight:700;flex-shrink:0}
+  .area-filter-bar{padding:0!important;margin:0!important;gap:0!important;min-height:40px}
+  .area-filter-bar .pf-pills{
+    display:flex!important;flex-wrap:nowrap!important;overflow-x:auto;
+    gap:6px;padding:1px 0;width:100%;
   }
-  .mob-area-seg button:active{transform:scale(.97)}
-  .mob-area-seg button.active{background:var(--charcoal);color:var(--charcoal-text)}
+  .area-filter-bar .pf-pill{
+    min-height:38px;height:38px;padding:0 11px;font-size:13px;font-weight:700;
+    white-space:nowrap;flex-shrink:0;
+  }
 
   .area-cards-grid{grid-template-columns:1fr!important;gap:10px}
   .area-card{
-    padding:12px;gap:8px;min-width:0;max-width:100%;
-    content-visibility:auto;contain:layout style;contain-intrinsic-size:180px;
+    padding:12px 14px;gap:8px;min-width:0;max-width:100%;
+    content-visibility:auto;contain:layout style;contain-intrinsic-size:190px;
+  }
+  .area-card-name{font-size:16px;font-weight:800;line-height:1.25;color:var(--text)}
+  .area-branch-chip{
+    display:inline-flex;align-items:center;gap:6px;min-height:36px;max-width:100%;
+    padding:0 10px;border-radius:8px;border:0;background:var(--surface-2);color:var(--text);
+    font-size:12.5px;font-weight:600;
   }
   .area-card .mob-area-globs{
     display:flex;flex-wrap:nowrap!important;overflow-x:auto;
-    gap:6px;padding:2px 12px 2px 0;max-width:100%;
+    gap:6px;padding:2px 8px 2px 0;max-width:100%;
     scrollbar-width:none;-webkit-overflow-scrolling:touch;
   }
   .area-card .mob-area-globs::-webkit-scrollbar{display:none}
-  .area-card .glob-chip{min-height:36px;padding:0 10px;font-size:11.5px;flex-shrink:0}
-  .area-card .mob-area-approve-btn{width:100%;min-height:44px;font-size:13px;font-weight:700}
-
-  .area-callout{
-    flex-direction:column;align-items:stretch;gap:8px;padding:10px 12px;
+  .area-card .glob-chip{min-height:34px;padding:0 10px;font-size:12px!important;flex-shrink:0;background:var(--surface-2)}
+  .area-card-foot{font-size:12px;font-weight:600;color:var(--soft);flex-wrap:wrap}
+  .area-card .mob-area-approve-btn,
+  .area-card .mob-area-inspect-btn{
+    display:inline-flex!important;width:100%;min-height:44px;justify-content:center;
+    font-size:13.5px;font-weight:700;
   }
-  .area-callout > div{display:flex;flex-direction:column;gap:6px;width:100%}
-  .area-callout .btn{width:100%;min-height:44px;justify-content:center}
+  .area-card .mob-area-inspect-btn{background:var(--surface-2);border-color:transparent;color:var(--text)}
 
-  .area-map-box,.git-graph-box{max-width:100%;min-width:0}
+  .area-map-box,.git-graph-box{max-width:100%;min-width:0;position:relative;overflow:hidden;border-radius:12px}
   .area-map-box[data-mob-hidden="1"],
   .area-cards-grid[data-mob-hidden="1"],
   .baalda-summary-bar[data-mob-hidden="1"],
   .git-graph-box[data-mob-hidden="1"]{display:none!important}
 
   .git-graph-viewport,#gitGraphViewport{
-    height:clamp(260px, 46dvh, 400px);min-height:260px;
+    height:clamp(300px, 54dvh, 460px);min-height:300px;
     contain:layout style;
   }
   .svg-pz-viewport{contain:layout style}
   .git-graph-box .svg-pz-head .svg-pz-controls{display:none}
   .mob-svg-fab-bar{
     display:flex;align-items:center;justify-content:center;gap:6px;
-    padding:8px 10px;border-top:1px solid var(--border);background:var(--surface-2);
+    position:absolute;left:10px;right:10px;bottom:10px;z-index:6;
+    padding:5px;border-radius:12px;border:1px solid var(--border-2);
+    background:rgba(255,255,255,.92);backdrop-filter:blur(8px);box-shadow:var(--shadow-md);
   }
-  .mob-svg-fab-bar .btn{min-width:44px;min-height:44px;flex:1;font-size:13px;font-weight:700}
+  :root[data-theme="dark"] .mob-svg-fab-bar{background:rgba(15,23,42,.92);border-color:#334155}
+  .mob-svg-fab-bar .btn{min-width:44px;min-height:40px;flex:1;font-size:13px;font-weight:700}
 
   /* R06-04: Git Graph Fullscreen Overlay */
   .git-graph-box.mob-fullscreen{
@@ -3456,60 +3529,106 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     flex:1;min-height:0;height:auto!important;
   }
   .git-graph-box.mob-fullscreen .mob-svg-fab-bar{
-    padding-bottom:calc(8px + env(safe-area-inset-bottom, 0px));
+    position:static;border-radius:0;border-left:0;border-right:0;border-bottom:0;box-shadow:none;
+    padding:8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
     flex-shrink:0;
   }
 
-  /* R06-05: Baalda 3-col permission board -> mobile segment tabs */
-  .baalda-head{flex-direction:column;align-items:stretch;gap:8px}
-  .baalda-tabs{
-    flex-wrap:nowrap!important;overflow-x:auto;scrollbar-width:none;
-    -webkit-overflow-scrolling:touch;max-width:100%;padding-bottom:2px;
+  /* R06-05: Baalda 3-col permission board -> mobile dropdown + 3-segment tabs */
+  .baalda-head{flex-direction:column;align-items:stretch;gap:8px;padding:10px 12px}
+  .baalda-head .baalda-tabs{display:none!important}
+  .mob-baalda-area-sel{
+    display:block!important;width:100%;min-height:44px;
+    font-size:16px!important;font-weight:700;padding:0 12px;
+    border-radius:10px;border:1px solid var(--border-2);background:var(--surface);color:var(--text);
   }
-  .baalda-tabs::-webkit-scrollbar{display:none}
-  .baalda-area-pill{min-height:44px;padding:0 12px;flex-shrink:0}
-  .mob-baalda-seg{
-    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;
-    padding:3px;border-radius:10px;background:var(--surface-3);border:1px solid var(--border);
-    margin:0 10px 8px;
+  .mob-baalda-seg{margin:0 10px 8px}
+  .baalda-cols{grid-template-columns:1fr!important;padding:0 10px 10px;gap:8px}
+  .baalda-col{border:0;background:transparent;padding:0}
+  .baalda-item{
+    border:1px solid rgba(15,23,42,.08);border-radius:11px;padding:10px 12px;
+    background:var(--card-bg);margin-bottom:6px;
   }
-  .mob-baalda-seg button{
-    min-height:44px;border:0;border-radius:8px;background:transparent;
-    color:var(--soft);font-size:11.5px;font-weight:700;padding:0 4px;
-    transition:transform .14s ease-out,opacity .14s ease-out;
-  }
-  .mob-baalda-seg button.active{background:var(--charcoal);color:var(--charcoal-text)}
-  .baalda-cols{grid-template-columns:1fr!important;padding:0 10px 10px}
+  :root[data-theme="dark"] .baalda-item{border-color:#263449;background:#151e2e}
   .baalda-cols[data-mob-baalda="edit"] .baalda-col:not(.edit),
   .baalda-cols[data-mob-baalda="view"] .baalda-col:not(.view),
   .baalda-cols[data-mob-baalda="deny"] .baalda-col:not(.deny){display:none}
 
-  /* R06-07..10: Inflight PR Rail Mobile UX */
-  .inflight-summary{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  /* R06-06..10: Inflight PR Pipeline Radical Declutter (firstPrTop <= 290px) */
+  .inf-toolbar-desktop,.inf-p2p-stepper,.inflight-summary,.inf-stage-count-desktop{display:none!important}
+  .inf-need-banner{
+    position:static;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;
+    min-height:44px;padding:4px 10px;border-radius:10px;box-shadow:none;flex-shrink:0;
+  }
+  .inf-need-main{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+  .inf-need-headline{font-size:13px}
+  .inf-need-pr-inline{display:inline!important;font-weight:600}
+  .inf-need-desc-desktop{display:none!important}
+  .inf-need-banner .inf-need-cta{
+    width:auto!important;min-height:36px;min-width:56px;padding:0 12px;
+    font-size:13px;font-weight:700;flex-shrink:0;
+  }
+  .inf-stage-bar{padding:0!important;margin:0!important;min-height:36px}
+  .inf-stage-bar .pf-pills{
+    display:flex!important;flex-wrap:nowrap!important;overflow-x:auto;
+    gap:6px;padding:1px 0;width:100%;
+  }
+  .inf-stage-bar .pf-pill{
+    min-height:36px;height:36px;max-height:42px;padding:0 11px;
+    font-size:13px;font-weight:700;white-space:nowrap;flex-shrink:0;
+  }
+  .mob-inf-telemetry{
+    display:flex!important;align-items:center;justify-content:space-between;gap:8px;
+    min-height:36px;padding:2px 10px;border-radius:10px;
+    background:var(--surface);border:1px solid var(--border);
+    font-size:12.5px;color:var(--soft);flex-shrink:0;
+  }
+  :root[data-theme="dark"] .mob-inf-telemetry{background:#151e2e;border-color:#263449}
+  .mob-inf-stat{white-space:nowrap;flex-shrink:0;font-variant-numeric:tabular-nums}
+  .mob-inf-stat b{color:var(--text)}
+  .mob-inf-chips{display:flex;align-items:center;gap:6px;flex-shrink:0}
+  .mob-inf-chip{
+    display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 9px;
+    border-radius:999px;border:0;background:var(--surface-2);color:var(--text);
+    font-size:12px;font-weight:700;white-space:nowrap;flex-shrink:0;
+  }
+  .mob-inf-chip.active-danger{background:var(--red-bg);color:var(--red)}
   .inflight-board{grid-template-columns:1fr!important;border:0;background:transparent}
   .inf-right{display:none!important}
   .inf-left{border:0;display:flex;flex-direction:column;gap:8px;min-width:0;max-width:100%}
-  .inf-sec-head{border-radius:10px;min-height:44px;padding:8px 12px;border:1px solid var(--border)}
+  .inf-sec-head{
+    border-radius:8px;min-height:28px;padding:2px 6px;border:0;
+    background:transparent;font-size:13px;font-weight:800;color:var(--soft);
+  }
   .inf-item{
-    border:1px solid var(--border);border-radius:12px;background:var(--card-bg);
-    padding:11px 12px;gap:6px;min-width:0;max-width:100%;
-    content-visibility:auto;contain:layout style;contain-intrinsic-size:120px;
+    padding:12px 14px;gap:8px;min-width:0;max-width:100%;
+    content-visibility:auto;contain:layout style;contain-intrinsic-size:145px;
   }
-  .inf-line1{flex-wrap:wrap;gap:6px}
-  .inf-pr-title{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-  .inf-p2p-stepper{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;max-width:100%}
-  .inf-p2p-step{min-height:44px;padding:6px 8px;min-width:0;overflow:hidden}
-  .mob-p2p-inline-detail{
-    display:flex;flex-direction:column;gap:6px;
-    padding:10px 12px;border-radius:10px;border:1px solid var(--cyan-bd);
-    background:var(--cyan-bg);color:var(--text);font-size:12px;max-width:100%;
+  .inf-line1{flex-wrap:wrap;gap:6px;align-items:flex-start}
+  .inf-pr-num{font-size:13px;font-weight:800;flex-shrink:0}
+  .inf-pr-title{
+    font-size:15px;font-weight:700;line-height:1.35;color:var(--text);
+    white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
   }
-  .inf-need-banner{
-    position:sticky;top:0;z-index:12;
-    flex-direction:column;align-items:stretch;gap:8px;
-    padding:10px 12px;border-radius:12px;box-shadow:var(--shadow-md);
+  .inf-copy-btn{
+    min-height:32px!important;min-width:34px;padding:0 8px;
+    font-size:12px!important;border-radius:7px;background:var(--surface-2);
   }
-  .inf-need-banner .btn{width:100%;min-height:44px;justify-content:center}
+  .inf-mob-progress{display:flex!important;align-items:center;gap:8px;font-size:12px}
+  .inf-mob-dots{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+  .inf-dot{width:8px;height:8px;border-radius:999px;background:var(--surface-3)}
+  .inf-dot.done{background:var(--emerald)}
+  .inf-dot.cur{width:16px;background:var(--cyan)}
+  .inf-dot.cur.tone-danger{background:var(--red)}
+  .inf-dot.cur.tone-warn{background:var(--amber)}
+  .inf-dot.cur.tone-ok{background:var(--emerald)}
+  .inf-mob-stage-lbl{font-weight:700;color:var(--text)}
+  .inf-mob-eta{margin-left:auto;font:700 12px var(--mono);color:var(--cyan);font-variant-numeric:tabular-nums}
+  .inf-line2{font-size:12.5px;color:var(--soft)}
+  .inf-mob-cta{
+    display:inline-flex!important;margin-left:auto;min-height:40px;padding:0 12px;
+    font-size:13px;font-weight:700;flex-shrink:0;
+  }
   .inspector#rightInspector .p2p-stepper{
     display:flex!important;flex-direction:column!important;gap:0;
     padding-left:2px;max-width:100%;min-width:0;
@@ -3519,57 +3638,120 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
   .inspector#rightInspector .p2p-step > div:last-child{min-width:0;flex:1;overflow-wrap:anywhere}
 
-  /* R07-01..06: Threads / Decisions Mobile UX */
-  #threadModeSwitch{display:none!important}
-  .mob-thread-seg{
-    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;
-    width:100%;padding:3px;border-radius:10px;
-    background:var(--surface-3);border:1px solid var(--border);
-  }
-  .mob-thread-seg button{
-    display:inline-flex;align-items:center;justify-content:center;gap:4px;
-    min-height:44px;border:0;border-radius:8px;background:transparent;
-    color:var(--soft);font-size:12px;font-weight:700;padding:0 6px;
-    transition:transform .14s ease-out,opacity .14s ease-out;
-  }
-  .mob-thread-seg button.active{background:var(--charcoal);color:var(--charcoal-text)}
+  /* R07-01..10: Threads / Decisions Slack/Linear Master-Detail (firstThreadTop <= 240px) */
+  #threadModeSwitch,.threads-toolbar .toolbar-right{display:none!important}
+  .threads-toolbar{padding:0!important;margin:0!important;gap:0!important}
   .mob-seg-cnt{
-    font:700 10px var(--mono);font-variant-numeric:tabular-nums;
-    padding:1px 5px;border-radius:999px;background:#b45309;color:#ffffff;
+    font:700 11px var(--mono);font-variant-numeric:tabular-nums;
+    padding:1px 6px;border-radius:999px;background:#b45309;color:#ffffff;margin-left:4px;
   }
 
-  /* R07-02..04: Meeting Room Master-Detail + Sticky Composer + ADR Action Bar */
   .room-shell{
     display:flex!important;flex-direction:column;height:auto!important;min-height:0!important;
-    border-radius:12px;overflow:visible;background:var(--surface);
+    border:0;border-radius:0;overflow:visible;background:transparent;box-shadow:none;
   }
   .room-shell[data-mob-room="list"] .room-main{display:none!important}
   .room-shell[data-mob-room="list"] .room-rail{
-    width:100%!important;border-right:0;max-height:none;overflow:visible;
+    width:100%!important;border-right:0;max-height:none;overflow:visible;background:transparent;
   }
   .room-shell[data-mob-room="detail"] .room-rail{display:none!important}
   .room-shell[data-mob-room="detail"] .room-main{
-    display:flex!important;flex-direction:column;min-height:62dvh;
+    display:flex!important;flex-direction:column;min-height:66dvh;
+    background:var(--surface);border-radius:12px;border:1px solid var(--border);overflow:hidden;
   }
-  .room-rail-scroll{overflow:visible;max-height:none;padding:8px}
-  .room-sub-row{display:flex;align-items:center;gap:4px}
-  .room-sub-row .ch-btn{flex:1;min-height:48px;padding:8px 10px}
-  .room-quick-tri{
-    position:static!important;opacity:1!important;pointer-events:auto!important;
-    display:flex!important;gap:4px;flex-shrink:0;
+  .room-rail-scroll{overflow:visible;max-height:none;padding:0;display:flex;flex-direction:column;gap:6px}
+  .room-ch-sec .room-rail-hdr,.room-sub-sec .room-rail-hdr{display:none!important}
+  .room-ch-sec,.room-sub-sec{padding:0;margin:0}
+  .room-ch-list{
+    display:flex!important;flex-direction:row!important;flex-wrap:nowrap!important;
+    overflow-x:auto;gap:6px;padding:1px 0;scrollbar-width:none;
   }
+  .room-ch-list::-webkit-scrollbar{display:none}
+  .room-ch-list .ch-btn{
+    flex:0 0 auto;width:auto;min-height:38px;height:38px;padding:0 12px;
+    border-radius:999px;background:var(--surface);border:1px solid var(--border);
+    gap:5px;font-size:13px;font-weight:700;white-space:nowrap;color:var(--text);
+  }
+  :root[data-theme="dark"] .room-ch-list .ch-btn{background:#151e2e;border-color:#263449;color:#e2e8f0}
+  .room-ch-list .ch-btn .ch-title{font-size:13px;font-weight:700;white-space:nowrap}
+  .room-ch-list .ch-btn .ch-hash{font-size:13px;color:var(--soft)}
+  .room-ch-list .ch-btn.active{background:#151c26;color:#ffffff;border-color:transparent}
+  .room-ch-list .ch-btn.active .ch-hash,
+  .room-ch-list .ch-btn.active .ch-title,
+  .room-ch-list .ch-btn.active .ch-cnt{color:#ffffff!important}
+  :root[data-theme="dark"] .room-ch-list .ch-btn.active{background:#e5edf6;color:#0f141c;border-color:transparent}
+  :root[data-theme="dark"] .room-ch-list .ch-btn.active .ch-hash,
+  :root[data-theme="dark"] .room-ch-list .ch-btn.active .ch-title,
+  :root[data-theme="dark"] .room-ch-list .ch-btn.active .ch-cnt{color:#0f141c!important;background:rgba(15,20,28,.12)}
+
+  .room-kind-strip{
+    display:flex!important;flex-wrap:nowrap!important;overflow-x:auto;
+    gap:6px;padding:0 0 2px;scrollbar-width:none;
+  }
+  .room-kind-strip::-webkit-scrollbar{display:none}
+  .room-kind-pill{
+    min-height:34px!important;height:34px;padding:0 11px;font-size:12.5px;font-weight:700;
+    border-radius:999px;white-space:nowrap;flex-shrink:0;
+  }
+
+  /* R07-03: Remove 96px left star/snooze column from mobile thread rows -> full-width >=250px titles */
+  .room-sub-sec{display:flex;flex-direction:column;gap:8px}
+  .room-sub-row{display:block;width:100%}
+  .room-sub-row .room-quick-tri{display:none!important}
+  .room-sub-row .ch-btn{
+    display:flex;flex-direction:column;align-items:stretch;gap:6px;
+    width:100%;min-height:66px;padding:12px 14px;border-radius:12px;
+    background:#ffffff;border:1px solid rgba(15,23,42,.08);
+    box-shadow:0 1px 2px rgba(15,23,42,.04);text-align:left;color:var(--text);
+  }
+  :root[data-theme="dark"] .room-sub-row .ch-btn{background:#151e2e;border-color:#263449;color:#edf2f7}
+  .room-sub-row .ch-btn.active{background:#ffffff;color:var(--text);border-color:var(--cyan)}
+  :root[data-theme="dark"] .room-sub-row .ch-btn.active{background:#1a2538;color:#edf2f7;border-color:#60a5fa}
+  .room-thr-row-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%}
+  .room-sub-row .ch-left{display:flex;align-items:flex-start;gap:8px;flex:1;min-width:0}
+  .room-sub-row .ch-left .dot,.room-sub-row .ch-left .unread-dot{margin-top:7px;flex-shrink:0}
+  .desk-thr-area-txt{display:none!important}
+  .mob-thr-area-pill{
+    display:inline-block!important;padding:1px 6px;margin-right:6px;border-radius:5px;
+    background:var(--surface-3);color:var(--soft);font:700 11.5px var(--mono);vertical-align:1px;
+  }
+  .mob-thr-pin-ico{display:inline!important;color:var(--amber)}
+  .room-sub-row .ch-title{
+    display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+    white-space:normal;font-size:15px;font-weight:700;line-height:1.38;color:var(--text);
+    flex:1;min-width:0;width:100%;
+  }
+  .room-sub-row .ch-cnt{
+    flex-shrink:0;min-width:24px;height:22px;line-height:22px;text-align:center;
+    font-size:12px;border-radius:999px;background:var(--surface-2);color:var(--soft);
+  }
+  .mob-thr-meta{
+    display:flex!important;align-items:center;gap:6px;padding-left:15px;
+    font-size:12px;color:var(--soft);min-width:0;
+  }
+  .mob-thr-snip{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mob-thr-time{flex-shrink:0;font:600 12px var(--mono);color:var(--muted);margin-left:auto}
+
+  /* R07-05..08: Conversation Detail Header, ADR Action Bar, Readable Bubbles, Sticky Composer */
   .mob-room-detail-bar{
     display:flex;align-items:center;justify-content:space-between;gap:8px;
-    position:sticky;top:0;z-index:10;padding:6px 10px;
+    position:sticky;top:0;z-index:10;padding:6px 10px;min-height:52px;
     background:var(--surface-2);border-bottom:1px solid var(--border);
   }
-  .mob-room-detail-bar .btn{min-height:44px;flex-shrink:0}
+  .mob-room-detail-bar #btnMobRoomBack{min-height:44px;min-width:44px;padding:0 12px;font-size:13.5px;font-weight:700;flex-shrink:0}
   .mob-room-detail-title{
-    font-size:13px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;
+    font-size:15px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;
   }
-  .room-head{padding:10px}
+  .room-head{padding:10px 12px;gap:8px}
   .room-head-top{flex-direction:column;align-items:stretch;gap:6px}
-  .room-stream{overflow-y:visible;padding:10px}
+  .mob-adr-action-bar{
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
+    padding:8px 0 0;border-top:0;background:transparent;
+  }
+  .mob-adr-action-bar .btn{min-height:44px;font-size:13px;font-weight:700;justify-content:center}
+  .room-stream{overflow-y:visible;padding:12px}
+  .msg-meta{font-size:12.5px}
+  .msg-bubble{font-size:14px;line-height:1.55;padding:10px 12px}
   .room-composer-wrap{
     position:sticky;bottom:0;z-index:8;background:var(--surface);
     padding:8px 10px calc(8px + env(safe-area-inset-bottom, 0px) + var(--vvk-h, 0px));
@@ -3583,22 +3765,17 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
   .composer-mentions::-webkit-scrollbar{display:none}
   .mention-chip-btn{min-height:36px;padding:0 10px;flex-shrink:0}
-  .mob-adr-action-bar{
-    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
-    padding:8px 10px;border-top:1px solid var(--border);background:var(--surface-2);
-  }
-  .mob-adr-action-bar .btn{min-height:44px;font-size:12.5px;font-weight:700;justify-content:center}
 
-  /* R07-05: 4-Lane Horizontal Scroll-Snap + Lane Jump Pills */
+  /* R07-09: 4-Lane Horizontal Scroll-Snap + Lane Jump Pills */
   .mob-lane-pills{
     display:flex;align-items:center;gap:6px;overflow-x:auto;flex-wrap:nowrap;
     padding:2px 0;scrollbar-width:none;-webkit-overflow-scrolling:touch;max-width:100%;
   }
   .mob-lane-pills::-webkit-scrollbar{display:none}
   .mob-lane-pill{
-    display:inline-flex;align-items:center;gap:5px;min-height:44px;padding:0 12px;
+    display:inline-flex;align-items:center;gap:5px;min-height:40px;padding:0 12px;
     border-radius:999px;border:1px solid var(--border-2);background:var(--surface);
-    color:var(--soft);font-size:12px;font-weight:700;flex-shrink:0;
+    color:var(--soft);font-size:13px;font-weight:700;flex-shrink:0;white-space:nowrap;
   }
   .mob-lane-pill.active{background:var(--charcoal);color:var(--charcoal-text);border-color:var(--charcoal)}
   .decision-lanes{
@@ -3614,28 +3791,55 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     scroll-snap-align:center;
   }
   .thread-card{content-visibility:auto;contain:layout style;contain-intrinsic-size:120px}
+  .thread-card-title{font-size:14.5px;font-weight:700;line-height:1.38}
 
-  /* R07-06: 2x2 Quadrant Mobile 4-Tab Stacked Cards (Desktop SVG intact) */
+  /* R07-10: 2x2 Quadrant Mobile 4-Segment Switcher + Full-Width Tappable Cards */
   .quad-box .quad-svg{display:none!important}
   .mob-quad-view{display:flex;flex-direction:column;gap:8px;padding:10px;max-width:100%}
   .mob-quad-tabs{
-    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;
+    display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;
+    padding:3px;border-radius:10px;background:var(--surface-3);
   }
+  :root[data-theme="dark"] .mob-quad-tabs{background:#1e293b}
   .mob-quad-tab{
-    display:flex;align-items:center;justify-content:space-between;gap:6px;
-    min-height:44px;padding:6px 10px;border-radius:10px;
-    border:1px solid var(--border-2);background:var(--surface-2);color:var(--text);
-    font-size:12px;font-weight:700;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    min-height:44px;padding:4px 2px;border-radius:8px;
+    border:0;background:transparent;color:var(--soft);
+    font-size:12px;font-weight:700;white-space:nowrap;
   }
-  .mob-quad-tab.active{background:var(--charcoal);color:var(--charcoal-text);border-color:var(--charcoal)}
+  .mob-quad-tab.active{background:#ffffff;color:#151c26;box-shadow:0 1px 3px rgba(15,23,42,.14)}
+  :root[data-theme="dark"] .mob-quad-tab.active{background:#e5edf6;color:#0b1120}
 
-  /* R07-07..09: Devices Topology + Mobile Cards + Single Primary CTA */
-  .dev-toolbar{flex-direction:column;align-items:stretch;gap:8px}
-  .dev-toolbar-acts{display:flex;flex-direction:column;align-items:stretch;gap:8px;width:100%}
-  .dev-toolbar-acts #btnAddDevice{width:100%;min-height:44px;justify-content:center}
-  .dev-toolbar-sub{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
-  .dev-toolbar-sub .btn{width:100%;min-height:44px;justify-content:center}
-  .mob-dev-offline-btn{display:inline-flex}
+  /* R08-01..10: Devices Cards-First Default & Clean Topology (firstCardTop <= 260px) */
+  .mob-dev-seg{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  .mob-dev-summary-strip{
+    display:flex!important;align-items:center;justify-content:space-between;gap:8px;
+    min-height:40px;padding:4px 10px;border-radius:10px;
+    background:var(--surface);border:1px solid var(--border);
+    font-size:12.5px;color:var(--soft);flex-shrink:0;
+  }
+  :root[data-theme="dark"] .mob-dev-summary-strip{background:#151e2e;border-color:#263449}
+  .mob-dev-sum-txt{white-space:nowrap;flex-shrink:0;font-variant-numeric:tabular-nums}
+  .mob-dev-sum-txt b{color:var(--text)}
+  .mob-dev-sum-acts{display:flex;align-items:center;gap:6px;flex-shrink:0}
+  .mob-dev-sum-chip{
+    display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:0 9px;
+    border-radius:999px;border:0;background:var(--surface-2);color:var(--text);
+    font-size:12px;font-weight:700;white-space:nowrap;flex-shrink:0;
+  }
+  .mob-dev-sum-chip.has-stale{background:var(--amber-bg);color:var(--amber)}
+  .mob-dev-sum-chip.active{background:var(--charcoal);color:var(--charcoal-text)}
+
+  .dev-toolbar{padding:0!important;margin:0!important;gap:0!important}
+  .dev-toolbar .toolbar-left,.dev-sync-desktop,.dev-collapse-desktop{display:none!important}
+  .dev-toolbar-acts{display:flex;width:100%}
+  .dev-toolbar-acts #btnAddDevice{width:100%;min-height:44px;justify-content:center;font-size:14px;font-weight:700;border-radius:11px}
+
+  .mob-dev-summary-strip[data-mob-hidden="1"],
+  .topo-box[data-mob-hidden="1"],
+  .mob-dev-cards[data-mob-hidden="1"]{display:none!important}
+
+  .topo-box{position:relative;overflow:hidden;border-radius:12px}
   .topo-box .pb-metrics{gap:6px;padding:8px 10px}
   .topo-box .pb-toggles{
     width:100%;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;
@@ -3644,7 +3848,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .topo-box .pb-toggles::-webkit-scrollbar{display:none}
   .topo-box .pb-toggles .svg-pz-zoom-group{display:none}
   .topo-canvas.full-topo-canvas,#topoViewport{
-    height:clamp(260px, 46dvh, 380px)!important;min-height:260px!important;
+    height:clamp(320px, 54dvh, 480px)!important;min-height:320px!important;
     contain:layout style;
   }
   .mob-topo-bar{
@@ -3652,38 +3856,79 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     padding:8px 10px;border-top:1px solid var(--border);background:var(--surface-2);
   }
   .mob-topo-bar .btn{min-width:44px;min-height:44px;flex:1;font-size:13px;font-weight:700}
-  .topo-legend-bar{flex-direction:column;align-items:flex-start;gap:4px}
+  .topo-box.mob-fullscreen{
+    position:fixed;inset:0;z-index:calc(var(--z-modal) + 10);
+    width:100%;height:100vh;height:100dvh;max-width:100%;
+    margin:0;border:0;border-radius:0;background:var(--surface);
+    display:flex!important;flex-direction:column;overflow:hidden;
+  }
+  .topo-box.mob-fullscreen .mob-fs-topbar{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    padding:calc(8px + env(safe-area-inset-top, 0px)) calc(12px + env(safe-area-inset-right, 0px)) 8px calc(12px + env(safe-area-inset-left, 0px));
+    background:var(--surface-2);border-bottom:1px solid var(--border);flex-shrink:0;
+  }
+  .topo-box.mob-fullscreen #topoViewport{flex:1;min-height:0;height:auto!important}
+  .topo-box.mob-fullscreen .mob-topo-bar{
+    padding-bottom:calc(8px + env(safe-area-inset-bottom, 0px));flex-shrink:0;
+  }
+  .topo-legend-bar{
+    flex-direction:row;align-items:center;flex-wrap:nowrap;overflow-x:auto;
+    white-space:nowrap;gap:10px;padding:6px 10px;scrollbar-width:none;
+  }
+  .topo-legend-bar::-webkit-scrollbar{display:none}
+  .topo-legend-items{display:inline-flex;flex-wrap:nowrap;align-items:center;gap:10px;font-size:12px}
+
   .dev-tbl-desktop{display:none!important}
-  .mob-dev-cards{display:flex;flex-direction:column;gap:8px;width:100%}
+  .mob-dev-cards{display:flex;flex-direction:column;gap:10px;width:100%}
   .mob-dev-card{
-    display:flex;flex-direction:column;gap:8px;padding:12px;
-    border:1px solid var(--border);border-radius:12px;background:var(--card-bg);
+    display:flex;flex-direction:column;gap:10px;padding:12px 14px;cursor:pointer;
     content-visibility:auto;contain:layout style;contain-intrinsic-size:150px;
   }
   .mob-dev-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .mob-dev-card-title-row{display:flex;align-items:center;gap:7px;min-width:0;flex:1}
+  .mob-dev-card-title{
+    font-size:16px;font-weight:800;line-height:1.25;color:var(--text);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .mob-dev-os-pill{background:var(--surface-2);color:var(--soft);font-size:11.5px!important}
+  .mob-dev-hb-time{font:600 12px var(--mono);color:var(--muted);flex-shrink:0}
+  .mob-dev-card-mid{display:flex;flex-direction:column;gap:6px}
+  .mob-dev-agents{display:flex;gap:6px;flex-wrap:wrap}
+  .mob-agent-chip{border:0!important;font-size:12px!important;padding:2px 8px}
   .mob-dev-card-meta{
     display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
-    font:600 11.5px var(--mono);font-variant-numeric:tabular-nums;color:var(--soft);
+    font:600 12px var(--mono);font-variant-numeric:tabular-nums;color:var(--soft);
   }
   .mob-dev-card-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-  .mob-dev-card-acts .btn{min-height:44px;justify-content:center}
+  .mob-dev-card-acts .btn{
+    min-height:42px;justify-content:center;font-size:13px;font-weight:700;
+    border-color:transparent;background:var(--surface-2);color:var(--text);
+  }
 
-  /* R07-10: Strict Code / Markdown Containment */
+  /* Strict Code / Markdown Containment */
   .msg-bubble,.wait-card-code,.term-box,.insp-sec pre,.onb-snippet-box pre,.onb-cmd-row code,.doc-code-row code{
     max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;
   }
-  .mob-code-copy-btn{min-height:44px;min-width:44px}
+  .mob-code-copy-btn{min-height:40px;min-width:44px}
 
-  /* R08-01..03: Mobile Onboarding Home */
+  /* R09-05: Mobile Onboarding Home (compact 1-line utility bar -> Role + 5-Step above fold) */
   .ob-shell{gap:10px;max-width:100%}
-  .ob-hero{flex-direction:column;align-items:stretch;gap:8px}
-  .ob-hero-actions{width:100%;display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .ob-hero{flex-direction:column;align-items:stretch;gap:8px;padding:10px 12px}
+  .ob-hero h2{font-size:17px;line-height:1.25;margin-bottom:2px}
+  .ob-hero p{font-size:12.5px;line-height:1.35}
+  .ob-hero-actions{
+    width:100%;display:flex!important;flex-wrap:nowrap!important;overflow-x:auto;
+    gap:6px;scrollbar-width:none;-webkit-overflow-scrolling:touch;
+  }
+  .ob-hero-actions::-webkit-scrollbar{display:none}
   .ob-hero-actions .ob-kbd-hint{display:none}
-  .ob-hero-actions .btn{min-height:44px;width:100%;justify-content:center}
-  .ob-hero-actions #btnObSkip{grid-column:1 / -1}
+  .ob-hero-actions .btn{
+    min-height:36px;height:36px;width:auto!important;flex:0 0 auto;
+    padding:0 10px;font-size:12.5px;font-weight:700;white-space:nowrap;
+  }
   .ob-role-bar{flex-direction:column;align-items:stretch;gap:8px}
   .ob-role-pills{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:100%}
-  .ob-role-pill{min-height:44px;justify-content:center;padding:6px 4px;font-size:12px}
+  .ob-role-pill{min-height:44px;justify-content:center;padding:6px 4px;font-size:12.5px}
   .ob-readiness-strip{flex-direction:column;align-items:stretch;gap:8px}
   .ob-ready-pills{display:flex;flex-wrap:wrap;gap:6px;max-width:100%}
   .ob-readiness-strip .btn{width:100%;min-height:44px;justify-content:center}
@@ -3708,11 +3953,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .ob-tpl-tabs::-webkit-scrollbar{display:none}
   .ob-tpl-tab{min-height:44px;flex-shrink:0}
 
-  /* R08-04..05, R08-07, R08-10: Connect Modal 2.0, Doctor Modal, Enroll Banner */
-  .onb-stepper{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:4px}
-  .onb-step-pill{flex-direction:column;gap:2px;padding:5px 4px;font-size:10px;text-align:center}
+  /* R09-04/06: Connect Modal 2.0 & Manual/Doctor Modal Mobile Polish */
+  .onb-stepper{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:4px;padding:6px}
+  .onb-step-pill{flex-direction:column;gap:2px;padding:5px 4px;font-size:11px;text-align:center}
   .onb-tablist{display:grid;grid-template-columns:1fr 1fr;gap:4px}
-  .onb-tab{min-height:44px;font-size:12px;padding:6px}
+  .onb-tab{min-height:44px;font-size:12.5px;padding:6px}
   .onb-mcp-presets{
     display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;
     scrollbar-width:none;-webkit-overflow-scrolling:touch;max-width:100%;gap:6px;padding:2px 0;
@@ -3728,42 +3973,58 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .onb-live-bar{flex-direction:column;align-items:stretch;gap:8px}
   .guide-tablist{
     display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;
-    scrollbar-width:none;-webkit-overflow-scrolling:touch;max-width:100%;gap:4px;
+    scrollbar-width:none;-webkit-overflow-scrolling:touch;max-width:100%;gap:2px;
+    border-bottom:1px solid var(--border);padding-bottom:0;background:transparent;
   }
   .guide-tablist::-webkit-scrollbar{display:none}
-  .guide-tab{min-height:44px;padding:0 12px;flex-shrink:0;white-space:nowrap}
+  .guide-tab{
+    min-height:44px;padding:0 12px;flex-shrink:0;white-space:nowrap;
+    border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;
+    font-size:13px;font-weight:700;
+  }
+  .guide-tab[aria-selected="true"]{border-bottom-color:var(--cyan);color:var(--cyan);font-weight:800;background:transparent}
   .guide-grid-2,.guide-tools-list,.proj-presets-row{grid-template-columns:1fr!important}
   .doc-check-row{
     flex-direction:column;align-items:flex-start;gap:6px;
+    border-left:3px solid var(--border-2);padding-left:12px;
     content-visibility:auto;contain:layout style;contain-intrinsic-size:84px;
   }
+  .doc-check-row[data-doc-status="ok"]{border-left-color:var(--emerald)}
+  .doc-check-row[data-doc-status="warn"]{border-left-color:var(--amber)}
+  .doc-check-row[data-doc-status="danger"]{border-left-color:var(--red)}
+  .doc-check-row[data-doc-status="info"]{border-left-color:var(--cyan)}
   details.doc-acc summary{min-height:44px;padding:4px 0}
   .mob-enroll-banner{
     display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:10px;
     background:var(--emerald-bg);border:1px solid var(--emerald-bd);color:var(--text);
-    font-size:12px;max-width:100%;
+    font-size:12.5px;max-width:100%;
   }
   .mob-enroll-banner b{color:var(--emerald-on-bg)}
 
-  /* R08-08: Auth Overlay Mobile (100dvh scrollable, 44x44 pw toggle, full-width submit) */
+  /* R09-10: Auth Overlay Mobile Branding, Contrast & OSK Clearance */
   .auth-overlay:not([hidden]){
     height:100vh;height:100dvh;overflow-y:auto;-webkit-overflow-scrolling:touch;
     display:flex;align-items:safe center;justify-content:center;
-    padding:calc(16px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px) + var(--vvk-h, 0px)) calc(14px + env(safe-area-inset-left, 0px));
+    padding:calc(20px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px) + var(--vvk-h, 0px)) calc(14px + env(safe-area-inset-left, 0px));
   }
-  .auth-card{margin:auto 0;padding:20px 18px}
+  .auth-card{
+    margin:auto 0;padding:22px 18px;border-radius:16px;
+    box-shadow:0 16px 40px rgba(15,23,42,.22);
+  }
+  :root[data-theme="dark"] .auth-card{background:#151e2e;border-color:#334155}
+  .auth-brand-txt b{font-size:18px;letter-spacing:-0.02em}
   .auth-field input{font-size:16px!important;min-height:44px}
   .pw-wrap{position:relative;display:flex;align-items:center}
   .pw-wrap input{padding-right:52px}
   .pw-eye-btn{min-width:44px!important;min-height:44px!important;padding:0 10px}
-  .auth-submit{width:100%;min-height:44px;font-size:14px}
+  .auth-submit{width:100%;min-height:46px;font-size:15px;font-weight:800;border-radius:11px}
 
-  /* R08-09: Creation Modals Sticky Thumb Bar & Presets */
+  /* Creation Modals Sticky Thumb Bar & Presets */
   .mob-starter-chip{min-height:44px;padding:0 12px}
   .modal-foot{display:flex;gap:8px}
   .modal-foot .btn{flex:1;min-height:44px;justify-content:center}
 
-  /* R09-02: Mobile Network Status Banner (WCAG AA >= 4.5:1) */
+  /* Mobile Network Status Banner (WCAG AA >= 4.5:1) */
   .offline-banner{
     flex-direction:column;align-items:stretch;gap:8px;padding:10px 12px;
     font-size:12.5px;background:#991b1b;color:#ffffff;border-bottom:1px solid #7f1d1d;
@@ -3774,23 +4035,32 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   :root[data-theme="dark"] .offline-banner{background:#7f1d1d;color:#fef2f2;border-bottom-color:#ef4444}
   :root[data-theme="dark"] .offline-banner .btn{background:#fef2f2;color:#7f1d1d}
 
-  /* R09-04: PWA Install Guide Chip */
+  /* PWA Install Guide Chip */
   .mob-install-chip{
     display:flex;align-items:center;justify-content:space-between;gap:8px;
     padding:10px 12px;border-radius:10px;border:1px solid var(--cyan-bd);
-    background:var(--cyan-bg);color:var(--text);font-size:12px;
+    background:var(--cyan-bg);color:var(--text);font-size:12.5px;
   }
   .mob-install-chip[hidden]{display:none!important}
   .mob-install-chip-acts{display:flex;align-items:center;gap:6px;flex-shrink:0}
   .mob-install-chip .btn{min-height:44px}
 
-  /* R10-03: WCAG AA Contrast Guarantees (Light & Dark >= 4.5:1) */
+  /* WCAG AA Contrast Guarantees (Light & Dark >= 4.5:1) */
   .mob-cal-agenda .muted,.mob-sheet .muted,.mob-drawer .muted,.mob-dev-card .muted{color:var(--soft)}
   .cal-mob-cnt{color:var(--cyan);font-weight:800}
   .tbl-wrap,.live-strip{max-width:100%}
 }
 
-/* R03-09: 가로(Landscape) 모바일 최적화 (844×390 포함) */
+/* R09-09: 태블릿(768×1024 포함 640–820px) 균형 2열 카드 그리드 */
+@media (min-width: 640px) and (max-width: 820px){
+  .pf-grid,.area-cards-grid,.mob-dev-cards{
+    display:grid!important;
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;
+    gap:10px!important;
+  }
+}
+
+/* R09-08: 가로(Landscape) 모바일 최적화 (844×390 포함) */
 @media (max-height: 480px) and (orientation: landscape){
   .topbar{
     min-height:calc(44px + env(safe-area-inset-top, 0px));
@@ -3804,6 +4074,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .mob-nav-btn svg{width:16px;height:16px}
   .mob-fab-menu:not([hidden]){top:calc(48px + env(safe-area-inset-top, 0px))}
   .main-scroll{padding:6px calc(10px + env(safe-area-inset-right, 0px)) calc(62px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));gap:6px}
+  .pf-grid,.mob-dev-cards,.area-cards-grid{
+    display:grid!important;
+    grid-template-columns:repeat(2,minmax(0,1fr))!important;
+    gap:8px!important;
+  }
   .inspector#rightInspector,.mob-sheet,.modal-card,.cmd-dialog{
     max-height:88vh;max-height:88dvh;
   }
@@ -4344,6 +4619,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     mobGitFullscreen: false,
     mobInfExpandedStage: '',
     mobRoomPane: 'list', // list | detail
+    mobDevPane: 'cards', // cards | topo
+    mobTopoFullscreen: false,
     mobQuadTab: 'immediate', // immediate | gate | cross | resolved
     mobTaskSelectMode: false,
     mobQuickAddOpen: false,
@@ -5304,8 +5581,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         const orig = btn.dataset.origLabel || btn.textContent;
         btn.dataset.origLabel = orig;
         btn.textContent = '✓ 복사됨';
+        btn.classList.add('is-copied');
         clearTimeout(btn._copyTimer);
-        btn._copyTimer = setTimeout(() => { btn.textContent = orig; }, 1800);
+        btn._copyTimer = setTimeout(() => { btn.textContent = orig; btn.classList.remove('is-copied'); }, 1800);
       }
       if (liveEl) liveEl.textContent = toastMsg || '클립보드에 복사되었습니다.';
       if (toastMsg) toast(toastMsg, 'ok');
@@ -9564,12 +9842,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     return { cur, agents, editItems, viewAreas, denyAreas, violatedTargets, anyViolation };
   }
 
-  function renderBaaldaSummaryBarHtml(areas) {
+  function renderBaaldaSummaryBarHtml(areas, mobPane = 'cards') {
     const info = computeBaaldaAccess(areas);
     if (!info) return '';
     const { cur, editItems, viewAreas, denyAreas, anyViolation } = info;
     return `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface-2)">
+      <div class="baalda-summary-bar" data-mob-hidden="${mobPane !== 'baalda' ? '1' : '0'}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface-2)">
         <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:11.5px">
           <span style="font-weight:700;color:var(--text)">선택 영역 권한 (${esc(cur.name)}):</span>
           <span class="badge ok">쓰기 ${editItems.length}</span>
@@ -9601,6 +9879,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         <div class="baalda-head">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             <span style="font:800 12.5px var(--sans)">영역 접근 권한 보드</span>
+            <select class="mob-baalda-area-sel" id="mobBaaldaAreaSel" aria-label="권한 보드 대상 영역 선택">
+              ${areas.map(a => `<option value="${esc(a.area_id)}" ${a.area_id === cur.area_id ? 'selected' : ''}>#${a.merge_order || '-'} ${esc(a.name)}</option>`).join('')}
+            </select>
             <div class="baalda-tabs" id="baaldaAreaPills">
               ${areas.map(a => `
                 <button type="button" class="baalda-area-pill ${a.area_id === cur.area_id ? 'active' : ''}" data-baalda-area="${esc(a.area_id)}">
@@ -9723,7 +10004,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       return `<div class="diverge-bar"><span style="color:var(--emerald)">+${ah}</span><div class="diverge-track">${ahPct ? `<span class="diverge-ahead" style="width:${ahPct}%"></span>` : ''}${bhPct ? `<span class="diverge-behind" style="width:${bhPct}%"></span>` : ''}</div><span style="color:${bh > 0 ? 'var(--amber)' : 'var(--muted)'}">-${bh}</span></div>`;
     };
 
+    const mobAlertCnt = violationThreads.length + driftAreas.length;
     const calloutsHtml = `
+      ${(cntPending > 0 || mobAlertCnt > 0) ? `
+        <div class="mob-alert-strip mob-area-alert ${mobAlertCnt > 0 ? 'is-danger' : 'is-warn'}" role="status">
+          <span class="mob-area-alert-txt">${cntPending > 0 ? `⏳ 미승인 ${cntPending}` : ''}${cntPending > 0 && mobAlertCnt > 0 ? ' · ' : ''}${mobAlertCnt > 0 ? `⚠ 위반 ${mobAlertCnt}` : ''}</span>
+          ${cntPending > 0
+            ? `<button type="button" class="btn xs ${state.areaFilter === 'pending' ? 'primary' : 'amber'}" data-area-filter="${state.areaFilter === 'pending' ? 'all' : 'pending'}">${state.areaFilter === 'pending' ? '전체' : '보기'}</button>`
+            : (violationThreads[0] ? `<button type="button" class="btn xs danger" data-jump-thread="${esc(violationThreads[0].thread_id)}">보기</button>` : `<button type="button" class="btn xs danger" data-area-filter="drift">보기</button>`)}
+        </div>` : ''}
       ${cntPending > 0 ? `
         <div class="area-callout warn" role="status">
           <span>⏳ <b>승인 대기 영역 ${cntPending}건</b> — 에이전트 작업을 시작하기 전에 영역 경계를 검토·승인하세요.</span>
@@ -9737,12 +10026,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             ${driftAreas[0] ? `<button type="button" class="btn xs danger-outline" data-rebase-area="${esc(driftAreas[0].area_id)}" data-rebase-name="${esc(driftAreas[0].name)}">리베이스 과제 생성</button>` : ''}
           </div>
         </div>` : ''}
-      <div class="pf-filter-bar">
-        <div class="pf-pills" role="group" aria-label="영역 상태 필터">
+      <div class="pf-filter-bar area-filter-bar">
+        <div class="pf-pills mob-scroll-strip" role="group" aria-label="영역 상태 필터">
           <button type="button" class="pf-pill ${state.areaFilter === 'all' ? 'active' : ''}" data-area-filter="all">전체 <span class="cnt">${cntAll}</span></button>
           <button type="button" class="pf-pill ${state.areaFilter === 'pending' ? 'active' : ''}" data-area-filter="pending">미승인 <span class="cnt">${cntPending}</span></button>
-          <button type="button" class="pf-pill ${state.areaFilter === 'drift' ? 'active' : ''}" data-area-filter="drift">드리프트·뒤처짐 <span class="cnt">${cntDrift}</span></button>
-          <button type="button" class="pf-pill ${state.areaFilter === 'approved' ? 'active' : ''}" data-area-filter="approved">승인 완료 <span class="cnt">${cntApproved}</span></button>
+          <button type="button" class="pf-pill ${state.areaFilter === 'drift' ? 'active' : ''}" data-area-filter="drift">드리프트 <span class="cnt">${cntDrift}</span></button>
+          <button type="button" class="pf-pill ${state.areaFilter === 'approved' ? 'active' : ''}" data-area-filter="approved">승인 <span class="cnt">${cntApproved}</span></button>
         </div>
         <span class="mono muted mob-hide-kbd" style="font-size:10.5px">카드 호버: 머지 체인 강조 · ↑/↓ 키보드 탐색</span>
       </div>
@@ -9764,7 +10053,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
     if (state.areaViewMode === 'baalda') {
       el.innerHTML = `
-        <div class="toolbar">
+        <div class="toolbar area-toolbar">
           <div class="toolbar-left">
             ${modeSwitchHtml}
             <h2 class="sec-title">영역 접근 경계 보드 (${areas.length})</h2>
@@ -9999,7 +10288,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     }).join('');
 
     el.innerHTML = `
-      <div class="toolbar">
+      <div class="toolbar area-toolbar">
         <div class="toolbar-left">
           ${modeSwitchHtml}
           <h2 class="sec-title">영역 경계 · 머지 순서 &amp; Git 브랜치 그래프</h2>
@@ -10044,7 +10333,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         </div>
       </div>
 
-      ${renderBaaldaSummaryBarHtml(areas)}
+      ${renderBaaldaSummaryBarHtml(areas, mobPane)}
 
       <div class="area-cards-grid" data-mob-hidden="${mobPane !== 'cards' ? '1' : '0'}">
         ${areas.length ? areas.map((a, idx) => {
@@ -10054,26 +10343,35 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           const actCnt = aTasks.filter(t => t.status !== 'done' && t.status !== 'cancelled').length;
           const prCnt = aTasks.filter(t => t.pr_number).length;
           const isSel = state.selected?.type === 'area' && state.selected?.id === a.area_id;
+          const curOrder = Number(a.merge_order || idx + 1);
+          const editCnt = Math.max(1, globs.length);
+          const viewCnt = allAreas.filter(o => o.area_id !== a.area_id && (Number(o.merge_order || 99) < curOrder || String(o.name).toLowerCase().includes('shared'))).length;
+          const denyCnt = Math.max(0, allAreas.length - 1 - viewCnt);
+          const branchTxt = a.branch || `area/${a.name}`;
           return `
             <article class="area-card ${isSel ? 'selected' : ''}" data-area-card="${esc(a.area_id)}" data-chain-idx="${idx}" tabindex="0">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <div class="area-card-head">
                 <div style="display:flex;align-items:center;gap:6px;min-width:0">
                   <span class="badge dark">#${a.merge_order || idx + 1}</span>
-                  <b style="font-size:13px">${esc(a.name)}</b>
+                  <b class="area-card-name">${esc(a.name)}</b>
                 </div>
                 <span class="badge ${approved ? 'ok' : 'warn'}">${approved ? '✓ 승인' : '승인 대기'}</span>
               </div>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-                <span class="mono soft" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.branch || `area/${a.name}`)}</span>
-                <button type="button" class="btn xs ghost" data-copy-text="${esc(a.branch || `area/${a.name}`)}" title="브랜치명 복사" aria-label="브랜치명 복사">⧉</button>
+              <div class="area-branch-row">
+                <button type="button" class="area-branch-chip" data-copy-text="${esc(branchTxt)}" title="브랜치명 복사" aria-label="브랜치명 복사">
+                  <span class="mono">${esc(branchTxt)}</span>
+                  <span aria-hidden="true">⧉</span>
+                </button>
               </div>
               ${divergeBarHtml(a)}
               <div class="mob-area-globs mob-scroll-strip">${(globs.length ? globs : ['*']).slice(0, 6).map(globChipHtml).join('')}</div>
-              <div style="display:flex;align-items:center;justify-content:space-between;font:600 10px var(--mono);color:var(--muted);font-variant-numeric:tabular-nums">
-                <span>활성 ${actCnt} · PR ${prCnt} · 드리프트 ${a.drift_count || 0}</span>
+              <div class="area-card-foot">
+                <span class="area-perm-counts">쓰기 ${editCnt} · 참조 ${viewCnt} · 금지 ${denyCnt}<span class="area-stat-sep"> · 활성 ${actCnt} · PR ${prCnt}</span></span>
                 <span>${a.updated_at ? fmtTimeAgo(a.updated_at) : '-'}</span>
               </div>
-              ${!approved ? `<button type="button" class="btn sm emerald mob-area-approve-btn" data-approve-area="${esc(a.area_id)}">✓ 영역 경계 승인</button>` : ''}
+              ${!approved
+                ? `<button type="button" class="btn sm emerald mob-area-approve-btn" data-approve-area="${esc(a.area_id)}">✓ 영역 경계 승인</button>`
+                : `<button type="button" class="btn sm ghost mob-area-inspect-btn" data-inspect-area="${esc(a.area_id)}">영역 상세 · 권한 보기 →</button>`}
             </article>`;
         }).join('') : renderEmptyCoachingBox({
           title: '등록된 작업 영역(Area)이 없습니다',
@@ -10278,6 +10576,16 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       if (a) openAreaInspector(a);
       renderAreasView(el);
     }));
+    el.querySelector('#mobBaaldaAreaSel')?.addEventListener('change', e => {
+      state.baaldaAreaId = e.target.value;
+      triggerMobHaptic();
+      renderAreasView(el);
+    });
+    el.querySelectorAll('[data-inspect-area]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      const a = state.areas.find(x => x.area_id === b.dataset.inspectArea);
+      if (a) { state.baaldaAreaId = a.area_id; openAreaInspector(a); }
+    }));
     el.querySelector('#btnSyncGh')?.addEventListener('click', () => syncGithub());
     el.querySelector('#btnAddArea')?.addEventListener('click', openAddAreaModal);
     el.querySelectorAll('[data-approve-area]').forEach(b => b.addEventListener('click', async e => {
@@ -10380,8 +10688,18 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const nowPct = NOW_PCT;
     const lastSyncTxt = state._lastGhSyncAt ? fmtTimeAgo(state._lastGhSyncAt) : fmtTimeAgo(nowMs);
 
+    const stageIndexOf = (it, secKey) => {
+      const obj = { ...it, _secKey: secKey };
+      if (isLandedItem(obj)) return { idx: 6, label: '라이브 완료', tone: 'ok' };
+      if (isShippingItem(obj)) return { idx: 5, label: '배포 중', tone: 'cyan' };
+      if (it.need_you) return { idx: 4, label: '결단 대기', tone: 'warn' };
+      if (isReviewItem(obj)) return { idx: 3, label: '리뷰·승인', tone: 'indigo' };
+      if (isFailingItem(obj)) return { idx: 2, label: 'CI 실패', tone: 'danger' };
+      return { idx: 1, label: '코드 작성', tone: 'soft' };
+    };
+
     el.innerHTML = `
-      <div class="toolbar">
+      <div class="toolbar inf-toolbar-desktop">
         <div class="toolbar-left">
           <h2 class="sec-title">PR · 배포 파이프라인 (Inflight)</h2>
           <button type="button" class="btn xs ghost" id="btnInfExpandAll">모두 펼침</button>
@@ -10397,12 +10715,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
       ${urgentPr ? `
         <div class="inf-need-banner" role="alert">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <span>🚨 <b>대표 확인 필요 (Need You)</b></span>
-            <span class="badge danger tabular-nums">${cntNeed}건</span>
+          <div class="inf-need-main">
+            <span class="inf-need-headline">🚨 <b>대표 확인 ${cntNeed}건</b><span class="inf-need-pr-inline"> · ${urgentPr.pr_number ? `PR #${urgentPr.pr_number}` : esc(truncText(urgentPr.title, 20))}</span></span>
+            <span class="inf-need-desc-desktop">${urgentPr.pr_number ? `PR #${urgentPr.pr_number} ` : ''}${esc(truncText(urgentPr.title, 48))} (${esc(urgentPr.need_you_reason || 'CI/위험 점검')})</span>
           </div>
-          <span style="font-size:12px">${urgentPr.pr_number ? `PR #${urgentPr.pr_number} ` : ''}${esc(truncText(urgentPr.title, 48))} (${esc(urgentPr.need_you_reason || 'CI/위험 점검')})</span>
-          <button type="button" class="btn xs danger" data-inf-jump="${esc(urgentPr.id)}">즉시 확인 · 승인 처리</button>
+          <button type="button" class="btn xs danger inf-need-cta" data-inf-jump="${esc(urgentPr.id)}">확인</button>
         </div>
       ` : ''}
 
@@ -10414,32 +10731,25 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           </button>
         `).join('')}
       </div>
-      ${state.infStageFilter !== 'all' ? (() => {
-        const curStage = p2pStages.find(s => s.key === state.infStageFilter);
-        if (!curStage) return '';
-        const stageItems = sections.flatMap(s => s.items || []).slice(0, 3);
-        return `
-          <div class="mob-p2p-inline-detail" role="region" aria-label="선택한 파이프라인 단계 체크">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-              <b>${curStage.num}. ${esc(curStage.label)} · ${curStage.cnt}건</b>
-              <button type="button" class="btn xs ghost" data-inf-stage="all">전체 보기</button>
-            </div>
-            <div style="color:var(--soft)">${esc(curStage.tip)}</div>
-            ${stageItems.length ? stageItems.map(it => `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 0;border-top:1px dashed var(--cyan-bd)"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${it.pr_number ? `#${it.pr_number} ` : ''}${esc(it.title)}</span><button type="button" class="btn xs" data-inf-jump="${esc(it.id)}">열기</button></div>`).join('') : '<div class="muted">해당 단계 항목 없음</div>'}
-          </div>
-        `;
-      })() : ''}
 
-      <div class="pf-filter-bar">
-        <div class="pf-pills" role="group" aria-label="파이프라인 단계 필터">
+      <div class="pf-filter-bar inf-stage-bar">
+        <div class="pf-pills mob-scroll-strip" role="group" aria-label="파이프라인 단계 필터">
           <button type="button" class="pf-pill ${state.infStageFilter === 'all' ? 'active' : ''}" data-inf-stage="all">전체 <span class="cnt">${cntAll}</span></button>
-          <button type="button" class="pf-pill ${state.infStageFilter === 'need_you' ? 'active' : ''}" data-inf-stage="need_you">Need You <span class="cnt">${cntNeed}</span></button>
-          <button type="button" class="pf-pill ${state.infStageFilter === 'failing' ? 'active' : ''}" data-inf-stage="failing">CI 실패 <span class="cnt">${cntFail}</span></button>
-          <button type="button" class="pf-pill ${state.infStageFilter === 'review' ? 'active' : ''}" data-inf-stage="review">리뷰 대기 <span class="cnt">${cntReview}</span></button>
-          <button type="button" class="pf-pill ${state.infStageFilter === 'shipping' ? 'active' : ''}" data-inf-stage="shipping">배포 중 <span class="cnt">${cntShip}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'need_you' ? 'active' : ''}" data-inf-stage="need_you">결단 <span class="cnt">${cntNeed}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'failing' ? 'active' : ''}" data-inf-stage="failing">CI실패 <span class="cnt">${cntFail}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'review' ? 'active' : ''}" data-inf-stage="review">리뷰 <span class="cnt">${cntReview}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'coding' ? 'active' : ''}" data-inf-stage="coding">작성 <span class="cnt">${cntCoding}</span></button>
           <button type="button" class="pf-pill ${state.infStageFilter === 'landed' ? 'active' : ''}" data-inf-stage="landed">완료 <span class="cnt">${cntLanded}</span></button>
         </div>
-        <span class="mono muted" style="font-size:10.5px">표시 중: ${sections.reduce((a, s) => a + s.items.length, 0)}/${cntAll}건</span>
+        <span class="mono muted inf-stage-count-desktop" style="font-size:10.5px">표시 중: ${sections.reduce((a, s) => a + s.items.length, 0)}/${cntAll}건</span>
+      </div>
+
+      <div class="mob-inf-telemetry mob-scroll-strip" role="region" aria-label="파이프라인 요약 및 빠른 필터">
+        <span class="mob-inf-stat">예상 <b>${sum.next_live ? esc(fmtMin(sum.next_live.live_in_min)) : '-'}</b> · 완료 <b>${sum.landed_count || 0}건</b> · ${esc(lastSyncTxt)}</span>
+        <div class="mob-inf-chips">
+          <button type="button" class="mob-inf-chip ${state.infOneWayOnly ? 'active-danger' : ''}" id="btnMobInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">🛡 one-way</button>
+          <button type="button" class="mob-inf-chip" id="btnMobInfSync" aria-label="GitHub 동기화">↻ 동기화</button>
+        </div>
       </div>
 
       <div class="inflight-summary">
@@ -10510,6 +10820,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 const verifierPill = `<span class="badge cyan">${esc(verifierLabel)}</span>`;
                 const copyRef = it.pr_number ? `#${it.pr_number}` : (it.branch || it.id);
                 const shaShort = it.head_sha ? String(it.head_sha).slice(0, 7) : '';
+                const stMeta = stageIndexOf(it, sec.key);
+                const dotsHtml = [1, 2, 3, 4, 5, 6].map(n => `<span class="inf-dot ${n < stMeta.idx ? 'done' : n === stMeta.idx ? `cur tone-${stMeta.tone}` : ''}"></span>`).join('');
                 return `
                   <div class="inf-item ${isSel ? 'selected' : ''}" data-inf-item="${esc(it.id)}">
                     <div class="inf-line1">
@@ -10521,12 +10833,17 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                         ${ghSlug && it.pr_number ? `<a class="inf-copy-btn" href="https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}" target="_blank" rel="noopener noreferrer" title="GitHub PR 열기" aria-label="GitHub PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
                       </span>
                     </div>
+                    <div class="inf-mob-progress" aria-label="단계 ${stMeta.idx}/6 ${esc(stMeta.label)}">
+                      <span class="inf-mob-dots">${dotsHtml}</span>
+                      <span class="inf-mob-stage-lbl tone-${stMeta.tone}">${esc(stMeta.label)}</span>
+                      ${it.forecast_live_in_min ? `<span class="inf-mob-eta">+${it.forecast_live_in_min}m</span>` : ''}
+                    </div>
                     <div class="inf-line2">
                       <span>${esc(it.area_name || '-')}</span> ·
                       <span>${it.assignee?.active_now ? '<span class="dot ok pulse"></span> ' : ''}${esc(it.assignee?.display_name || it.assignee?.peer_id || '-')}</span>
                       ${it.stack ? `<span class="stack-pill">Stack ${it.stack.position}/${it.stack.total}${it.stack.position < it.stack.total ? ` → ${it.stack.position + 1}/${it.stack.total}` : ''}</span>` : ''}
                     </div>
-                    <div class="inf-line3" style="display:flex;gap:4px;flex-wrap:wrap">${ciPill}${verifierPill}${dangerPill}${deltaPill}${badgeHtml}</div>
+                    <div class="inf-line3" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">${ciPill}${verifierPill}${dangerPill}${deltaPill}${badgeHtml}<button type="button" class="btn xs ${it.need_you || failCi ? 'danger' : 'primary'} inf-mob-cta" data-inf-jump="${esc(it.id)}">${it.need_you ? '검토·승인' : '상세 보기'}</button></div>
                   </div>
                 `;
               }).join('')}
@@ -10574,6 +10891,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     el.querySelector('#btnInfExpandAll')?.addEventListener('click', () => { state.inflightCollapsed.clear(); renderInflightView(el); });
     el.querySelector('#btnInfCollapseAll')?.addEventListener('click', () => { rawSections.forEach(s => state.inflightCollapsed.add(s.key)); renderInflightView(el); });
     el.querySelector('#btnInfOneWay')?.addEventListener('click', () => { state.infOneWayOnly = !state.infOneWayOnly; renderInflightView(el); });
+    el.querySelector('#btnMobInfOneWay')?.addEventListener('click', () => { state.infOneWayOnly = !state.infOneWayOnly; triggerMobHaptic(); renderInflightView(el); });
+    el.querySelector('#btnMobInfSync')?.addEventListener('click', async e => {
+      const b = e.currentTarget;
+      b.disabled = true; b.textContent = '⟳ 동기화...';
+      try { await syncGithub(); state._lastGhSyncAt = Date.now(); } finally { b.disabled = false; renderInflightView(el); }
+    });
     el.querySelectorAll('[data-inf-stage]').forEach(b => b.addEventListener('click', () => {
       const st = b.dataset.infStage;
       state.infStageFilter = state.infStageFilter === st && st !== 'all' ? 'all' : st;
@@ -10908,41 +11231,43 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       <div class="room-shell" data-mob-room="${mobRoomPane}">
         <aside class="room-rail">
           <div class="room-rail-scroll">
-            <div class="room-rail-sec">
+            <div class="room-rail-sec room-ch-sec">
               <div class="room-rail-hdr"><span>CHANNELS</span><span class="mono">${threads.length}</span></div>
-              <button type="button" class="ch-btn ${state.roomCategory === 'all' ? 'active' : ''}" data-room-cat="all">
-                <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">전체-회의실</span></span>
-                <span class="ch-cnt">${threads.length}</span>
-              </button>
-              <button type="button" class="ch-btn ${state.roomCategory === 'immediate' ? 'active' : ''}" data-room-cat="immediate">
-                <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">긴급-결단</span></span>
-                <span class="ch-cnt ${catCounts.immediate ? 'crit' : ''}">${catCounts.immediate}</span>
-              </button>
-              <button type="button" class="ch-btn ${state.roomCategory === 'gate' ? 'active' : ''}" data-room-cat="gate">
-                <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">승인-관문</span></span>
-                <span class="ch-cnt ${catCounts.gate ? 'warn' : ''}">${catCounts.gate}</span>
-              </button>
-              <button type="button" class="ch-btn ${state.roomCategory === 'cross' ? 'active' : ''}" data-room-cat="cross">
-                <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">영역-협의</span></span>
-                <span class="ch-cnt">${catCounts.cross}</span>
-              </button>
-              <button type="button" class="ch-btn ${state.roomCategory === 'resolved' ? 'active' : ''}" data-room-cat="resolved">
-                <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">확정-ADR</span></span>
-                <span class="ch-cnt ${catCounts.resolved ? 'ok' : ''}">${catCounts.resolved}</span>
-              </button>
-              <button type="button" class="ch-btn ${state.roomCategory === 'pinned' ? 'active' : ''}" data-room-cat="pinned">
-                <span class="ch-left"><span class="ch-hash">★</span><span class="ch-title">저장됨(핀)</span></span>
-                <span class="ch-cnt">${catCounts.pinned}</span>
-              </button>
-              <button type="button" class="ch-btn ${state.roomCategory === 'snoozed' ? 'active' : ''}" data-room-cat="snoozed">
-                <span class="ch-left"><span class="ch-hash">⏰</span><span class="ch-title">스누즈 보류</span></span>
-                <span class="ch-cnt">${catCounts.snoozed}</span>
-              </button>
+              <div class="room-ch-list mob-scroll-strip" role="tablist" aria-label="논의 채널 필터">
+                <button type="button" class="ch-btn ${state.roomCategory === 'all' ? 'active' : ''}" data-room-cat="all">
+                  <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">전체</span></span>
+                  <span class="ch-cnt">${threads.length}</span>
+                </button>
+                <button type="button" class="ch-btn ${state.roomCategory === 'immediate' ? 'active' : ''}" data-room-cat="immediate">
+                  <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">긴급</span></span>
+                  <span class="ch-cnt ${catCounts.immediate ? 'crit' : ''}">${catCounts.immediate}</span>
+                </button>
+                <button type="button" class="ch-btn ${state.roomCategory === 'gate' ? 'active' : ''}" data-room-cat="gate">
+                  <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">승인</span></span>
+                  <span class="ch-cnt ${catCounts.gate ? 'warn' : ''}">${catCounts.gate}</span>
+                </button>
+                <button type="button" class="ch-btn ${state.roomCategory === 'cross' ? 'active' : ''}" data-room-cat="cross">
+                  <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">영역</span></span>
+                  <span class="ch-cnt">${catCounts.cross}</span>
+                </button>
+                <button type="button" class="ch-btn ${state.roomCategory === 'resolved' ? 'active' : ''}" data-room-cat="resolved">
+                  <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">ADR</span></span>
+                  <span class="ch-cnt ${catCounts.resolved ? 'ok' : ''}">${catCounts.resolved}</span>
+                </button>
+                <button type="button" class="ch-btn ${state.roomCategory === 'pinned' ? 'active' : ''}" data-room-cat="pinned">
+                  <span class="ch-left"><span class="ch-hash">★</span><span class="ch-title">핀</span></span>
+                  <span class="ch-cnt">${catCounts.pinned}</span>
+                </button>
+                <button type="button" class="ch-btn ${state.roomCategory === 'snoozed' ? 'active' : ''}" data-room-cat="snoozed">
+                  <span class="ch-left"><span class="ch-hash">⏰</span><span class="ch-title">스누즈</span></span>
+                  <span class="ch-cnt">${catCounts.snoozed}</span>
+                </button>
+              </div>
             </div>
 
-            <div class="room-rail-sec">
+            <div class="room-rail-sec room-sub-sec">
               <div class="room-rail-hdr"><span>안건 서브룸 (${filteredThreads.length})</span></div>
-              <div class="room-kind-strip" role="group" aria-label="스레드 유형 필터">
+              <div class="room-kind-strip mob-scroll-strip" role="group" aria-label="스레드 유형 필터">
                 ${['all', 'blocker', 'risk', 'decision', 'discussion'].map(k => `<button type="button" class="room-kind-pill ${state.roomKindFilter === k ? 'active' : ''}" data-room-kind="${k}">${k === 'all' ? '전체' : k}</button>`).join('')}
               </div>
               ${filteredThreads.map(t => {
@@ -10952,23 +11277,34 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 const isPin = triage.pinned.has(t.thread_id);
                 const isSnoozed = Boolean(triage.snoozed[t.thread_id]);
                 const isUnread = !isAct && Number(t.updated_at || t.created_at || 0) > Number(triage.read[t.thread_id] || 0);
+                const areaLbl = t.area_name || t.area_id || 'core';
+                const kindLbl = t.kind || 'discussion';
+                const snippet = String(t.resolution || t.description || t.body || '').replace(/\s+/g, ' ').trim();
+                const timeLbl = fmtTimeAgo(t.updated_at || t.created_at);
                 return `
                   <div class="room-sub-row">
                     <div class="room-quick-tri">
                       <button type="button" class="tri-mini-btn ${isPin ? 'on' : ''}" data-tri-pin="${esc(t.thread_id)}" title="${isPin ? '핀 해제 (P)' : '핀 고정 (P)'}" aria-label="스레드 핀 토글">${isPin ? '★' : '☆'}</button>
                       <button type="button" class="tri-mini-btn ${isSnoozed ? 'on' : ''}" data-tri-snooze="${esc(t.thread_id)}" title="${isSnoozed ? '스누즈 해제' : '1시간 스누즈'}" aria-label="스레드 스누즈">⏰</button>
                     </div>
-                    <button type="button" class="ch-btn ${isAct ? 'active' : ''}" data-room-thread="${esc(t.thread_id)}">
-                      <span class="ch-left">
-                        ${isUnread ? '<span class="unread-dot" title="미확인 업데이트"></span>' : `<span class="dot ${isRes ? 'ok' : isCrit ? 'danger' : 'warn'}" style="width:6px;height:6px"></span>`}
-                        <span class="ch-title">${isPin ? '★ ' : ''}${esc(t.area_name || t.area_id || 'core')} · ${esc(t.title)}</span>
+                    <button type="button" class="ch-btn ${isAct ? 'active' : ''}" data-room-thread="${esc(t.thread_id)}" data-thread-id="${esc(t.thread_id)}">
+                      <span class="room-thr-row-top">
+                        <span class="ch-left">
+                          ${isUnread ? '<span class="unread-dot" title="미확인 업데이트"></span>' : `<span class="dot ${isRes ? 'ok' : isCrit ? 'danger' : 'warn'}" style="width:7px;height:7px;flex-shrink:0"></span>`}
+                          <span class="ch-title"><span class="mob-thr-area-pill">${esc(areaLbl)}</span><span class="desk-thr-area-txt">${isPin ? '★ ' : ''}${esc(areaLbl)} · </span>${isPin ? '<span class="mob-thr-pin-ico">★ </span>' : ''}${esc(t.title)}</span>
+                        </span>
+                        <span class="ch-cnt">${t.comment_count || 0}</span>
                       </span>
-                      <span class="ch-cnt">${t.comment_count || 0}</span>
+                      <span class="mob-thr-meta">
+                        <span class="badge ${isCrit ? 'danger' : isRes ? 'ok' : 'indigo'}">${esc(kindLbl)}</span>
+                        ${snippet ? `<span class="mob-thr-snip">${esc(truncText(snippet, 42))}</span>` : ''}
+                        <span class="mob-thr-time">${esc(timeLbl)}</span>
+                      </span>
                     </button>
                   </div>
                 `;
-              }).join('') || '<div class="muted" style="font-size:11px;padding:4px 8px">표시할 채널 없음</div>'}
-              <button type="button" class="btn xs primary" id="btnRailNewChannel" style="margin-top:4px;width:100%">+ 새 안건 채널</button>
+              }).join('') || '<div class="muted" style="font-size:12px;padding:12px;text-align:center">표시할 논의 스레드가 없습니다</div>'}
+              <button type="button" class="btn xs primary" id="btnRailNewChannel" style="margin-top:6px;width:100%">+ 새 안건 채널</button>
             </div>
 
             <div class="room-rail-sec">
@@ -10993,7 +11329,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         <section class="room-main">
           ${thrObj ? `
             <div class="mob-room-detail-bar">
-              <button type="button" class="btn sm" id="btnMobRoomBack" aria-label="스레드 목록으로 돌아가기">← 목록으로</button>
+              <button type="button" class="btn sm" id="btnMobRoomBack" aria-label="스레드 목록으로 돌아가기">← 목록</button>
               <span class="mob-room-detail-title">${esc(thrObj.title)}</span>
               <div style="display:flex;gap:4px;flex-shrink:0">
                 <button type="button" class="mob-ico-btn" data-tri-pin="${esc(thrObj.thread_id)}" aria-label="${isActPin ? '핀 해제' : '핀 고정'}" aria-pressed="${isActPin ? 'true' : 'false'}">${isActPin ? '★' : '☆'}</button>
@@ -11039,6 +11375,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                   <span class="mono muted" style="font-size:10px;flex-shrink:0">${esc(thrObj.thread_id)}</span>
                 </div>
               `}
+              ${thrObj.status !== 'resolved' ? `
+                <div class="mob-adr-action-bar" role="group" aria-label="빠른 ADR 결정 액션">
+                  <button type="button" class="btn sm emerald" id="btnMobAdrApprove" data-mob-adr-tid="${esc(thrObj.thread_id)}">✓ 승인</button>
+                  <button type="button" class="btn sm amber" id="btnMobAdrHold" data-mob-adr-tid="${esc(thrObj.thread_id)}">⏰ 보류</button>
+                  <button type="button" class="btn sm primary" id="btnMobAdrResolve" data-mob-adr-tid="${esc(thrObj.thread_id)}">해결</button>
+                </div>
+              ` : ''}
             </header>
 
             <div class="room-stream" id="roomStream">
@@ -11096,13 +11439,6 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
               ` : ''}
             </div>
 
-            ${thrObj.status !== 'resolved' ? `
-              <div class="mob-adr-action-bar" role="group" aria-label="빠른 ADR 결정 액션">
-                <button type="button" class="btn sm emerald" id="btnMobAdrApprove" data-mob-adr-tid="${esc(thrObj.thread_id)}">✓ 승인</button>
-                <button type="button" class="btn sm" id="btnMobAdrHold" data-mob-adr-tid="${esc(thrObj.thread_id)}">⏰ 보류</button>
-                <button type="button" class="btn sm primary" id="btnMobAdrResolve" data-mob-adr-tid="${esc(thrObj.thread_id)}">ADR 해결</button>
-              </div>
-            ` : ''}
             <div class="room-composer-wrap">
               <div class="room-composer">
                 <div class="mention-pop" id="mentionAutoPop" hidden role="listbox" aria-label="멘션 자동완성"></div>
@@ -11207,10 +11543,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       }).join('');
 
       const quadBuckets = [
-        { key: 'immediate', label: '🔴 즉시 결단', items: items.filter(it => it.lane === 'immediate') },
-        { key: 'gate', label: '🟡 빠른 승인', items: items.filter(it => it.lane === 'gate') },
-        { key: 'cross', label: '🟣 신중 ADR', items: items.filter(it => it.lane === 'cross') },
-        { key: 'resolved', label: '🟢 모니터링', items: items.filter(it => it.lane === 'resolved') },
+        { key: 'immediate', label: '긴급·중요', items: items.filter(it => it.lane === 'immediate') },
+        { key: 'cross', label: '중요', items: items.filter(it => it.lane === 'cross') },
+        { key: 'gate', label: '긴급', items: items.filter(it => it.lane === 'gate') },
+        { key: 'resolved', label: '일반', items: items.filter(it => it.lane === 'resolved') },
       ];
       const activeQuadKey = quadBuckets.some(q => q.key === state.mobQuadTab) ? state.mobQuadTab : 'immediate';
       const activeQuad = quadBuckets.find(q => q.key === activeQuadKey) || quadBuckets[0];
@@ -11235,15 +11571,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 <article class="thread-card" data-dec-uid="${esc(it.uid)}">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
                     <span class="badge ${it.severity === 'critical' ? 'danger' : it.lane === 'resolved' ? 'ok' : 'warn'}">${esc(it.kind)}</span>
-                    <span class="mono muted" style="font-size:10.5px">${esc(it.refId)} · ${it.ageHrs}h</span>
+                    <span class="mono muted" style="font-size:12px">${esc(it.refId)} · ${it.ageHrs}h</span>
                   </div>
-                  <div style="font-weight:700;font-size:13px;line-height:1.35">${esc(it.title)}</div>
+                  <div class="thread-card-title">${esc(it.title)}</div>
                   <div style="display:flex;gap:4px;flex-wrap:wrap">
                     ${it.areas.map(a => areaColorBadge(a)).join('')}
                     ${it.commentCount ? `<span class="badge">💬 ${it.commentCount}</span>` : ''}
                   </div>
                 </article>
-              `).join('') : '<div class="muted" style="padding:14px;text-align:center;font-size:12px">이 사분면에 해당하는 항목이 없습니다.</div>'}
+              `).join('') : '<div class="muted" style="padding:14px;text-align:center;font-size:13px">이 사분면에 해당하는 항목이 없습니다.</div>'}
             </div>
           </div>
           <svg class="quad-svg" viewBox="0 0 ${W} ${H}">
@@ -11295,7 +11631,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                         <span class="badge ${it.severity === 'critical' ? 'danger' : it.lane === 'resolved' ? 'ok' : 'warn'}">${esc(it.kind)}</span>
                         <span class="mono muted" style="font-size:10px">${esc(it.refId)} · ${it.ageHrs}h</span>
                       </div>
-                      <div style="font-weight:700;font-size:12px;line-height:1.35">${esc(it.title)}</div>
+                      <div class="thread-card-title">${esc(it.title)}</div>
                       <div style="display:flex;gap:4px;flex-wrap:wrap">
                         ${it.areas.map(a => areaColorBadge(a)).join('')}
                         ${it.commentCount ? `<span class="badge">💬 ${it.commentCount}</span>` : ''}
@@ -11317,7 +11653,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const pendingAprCnt = items.filter(i => i.lane === 'immediate' || i.lane === 'gate').length;
 
     el.innerHTML = `
-      <div class="toolbar">
+      <div class="toolbar threads-toolbar">
         <div class="toolbar-left" style="width:100%">
           <div class="seg-pill" id="threadModeSwitch">
             <button type="button" data-thmode="room" class="${state.threadViewMode === 'room' ? 'active' : ''}">회의실 · 채널</button>
@@ -11436,10 +11772,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         const a = state.areas.find(x => x.area_id === b.dataset.mdArea);
         if (a) openAreaInspector(a);
       }));
-      el.querySelectorAll('[data-room-thread]').forEach(b => b.addEventListener('click', async () => {
-        state.activeThreadId = b.dataset.roomThread;
+      const openRoomThread = async (tid) => {
+        if (!tid) return;
+        state.activeThreadId = tid;
         state.adrDrawerOpen = false;
-        await ensureThreadDetail(state.activeThreadId);
         if (isMobileViewport()) {
           state.mobRoomPane = 'detail';
           MobLayerStack.pushLayer('room-detail', () => {
@@ -11448,10 +11784,31 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             if (state.tab === 'threads') renderThreadsView(document.getElementById('mainView'));
           });
           triggerMobHaptic();
+          renderThreadsView(el);
+          await ensureThreadDetail(tid);
+          if (state.tab === 'threads' && state.activeThreadId === tid) renderThreadsView(el);
         } else {
-          await openThreadInspector(state.activeThreadId);
+          await ensureThreadDetail(tid);
+          await openThreadInspector(tid);
+          renderThreadsView(el);
         }
-        renderThreadsView(el);
+      };
+      el.querySelectorAll('.room-sub-row').forEach(row => row.addEventListener('click', e => {
+        if (e.target.closest('[data-tri-pin], [data-tri-snooze]')) return;
+        const btn = row.querySelector('[data-room-thread]');
+        if (btn && !e.target.closest('[data-room-thread]')) openRoomThread(btn.dataset.roomThread);
+      }));
+      el.querySelectorAll('[data-room-thread]').forEach(b => b.addEventListener('click', () => openRoomThread(b.dataset.roomThread)));
+      el.querySelectorAll('[data-mob-copy-code]').forEach(b => b.addEventListener('click', async e => {
+        e.stopPropagation();
+        const txt = b.dataset.mobCopyCode || '';
+        try {
+          await navigator.clipboard.writeText(txt);
+          const orig = b.textContent;
+          b.textContent = '✓ 복사됨';
+          setTimeout(() => { if (b.isConnected) b.textContent = orig; }, 1400);
+          toast('코드 블록이 복사되었습니다.', 'ok');
+        } catch { toast('복사할 수 없습니다.', 'info'); }
       }));
       el.querySelector('#btnMobRoomBack')?.addEventListener('click', () => {
         state.mobRoomPane = 'list';
@@ -12081,20 +12438,42 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     }).join('') : '';
 
     const svgH = Math.max(420, state.topoBubbles && uniqueBubbleMsgs.length ? bubbleY + 52 + 22 : contentBottom + 32);
+    const mobDevPane = state.mobDevPane || 'cards';
+    const inferDevOs = (d) => {
+      const raw = `${d.os || ''} ${d.platform || ''} ${d.host_id || ''} ${d.display_name || ''}`.toLowerCase();
+      if (raw.includes('mac') || raw.includes('darwin')) return 'macOS';
+      if (raw.includes('win')) return 'Windows';
+      if (raw.includes('linux') || raw.includes('ubuntu') || raw.includes('a1')) return 'Linux';
+      return d.os || 'Host';
+    };
 
     el.innerHTML = `
-      <div class="toolbar dev-toolbar">
-        <div class="toolbar-left"><h2 class="sec-title">실시간 네트워크 · peers-bridge 라이브 토폴로지</h2></div>
-        <div class="toolbar-right dev-toolbar-acts">
-          <button class="btn sm primary" id="btnAddDevice">+ 새 장치 연결 (설치 파일)</button>
-          <div class="dev-toolbar-sub">
-            <button class="btn sm" id="btnBrokerSync">브로커 동기화</button>
-            <button type="button" class="btn sm mob-dev-offline-btn ${state.topoHideOffline ? 'primary' : ''}" id="btnMobHideOfflineToggle" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}">오프라인 ${state.topoHideOffline ? '숨김 중' : '표시 중'}</button>
-          </div>
+      <div class="mob-dev-seg" role="tablist" aria-label="모바일 장치 보기 전환">
+        <button type="button" role="tab" aria-selected="${mobDevPane === 'cards' ? 'true' : 'false'}" class="${mobDevPane === 'cards' ? 'active' : ''}" data-mob-dev-pane="cards">장치 목록 (${devs.length})</button>
+        <button type="button" role="tab" aria-selected="${mobDevPane === 'topo' ? 'true' : 'false'}" class="${mobDevPane === 'topo' ? 'active' : ''}" data-mob-dev-pane="topo">토폴로지 맵</button>
+      </div>
+
+      <div class="mob-dev-summary-strip mob-scroll-strip" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" role="region" aria-label="네트워크 요약">
+        <span class="mob-dev-sum-txt">온라인 <b>${onlineDevs}/${allDevs.length}</b> · 전달률 <b>${deliveryPct}%</b> · 대기열 <b>${queuedCnt}건</b></span>
+        <div class="mob-dev-sum-acts">
+          <button type="button" class="mob-dev-sum-chip ${staleCnt > 0 ? 'has-stale' : ''} ${state.topoHideOffline ? 'active' : ''}" id="btnMobDevOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}">오프라인 ${staleCnt}${state.topoHideOffline ? ' 숨김' : ''}</button>
+          <button type="button" class="mob-dev-sum-chip" id="btnMobBrokerSync" aria-label="브로커 동기화">↻</button>
         </div>
       </div>
 
-      <div class="topo-box full-topo ${state.topoPaused ? 'topo-paused' : ''}">
+      <div class="toolbar dev-toolbar">
+        <div class="toolbar-left"><h2 class="sec-title">실시간 네트워크 · peers-bridge 라이브 토폴로지</h2></div>
+        <div class="toolbar-right dev-toolbar-acts">
+          <button class="btn sm primary" id="btnAddDevice">+ 새 장치 연결</button>
+          <button class="btn sm dev-sync-desktop" id="btnBrokerSync">브로커 동기화</button>
+        </div>
+      </div>
+
+      <div class="topo-box full-topo ${state.topoPaused ? 'topo-paused' : ''} ${state.mobTopoFullscreen ? 'mob-fullscreen' : ''}" id="topoBox" data-mob-hidden="${mobDevPane !== 'topo' && !state.mobTopoFullscreen ? '1' : '0'}">
+        <div class="mob-fs-topbar">
+          <b>라이브 토폴로지 (${onlineDevs}/${allDevs.length} 온라인)</b>
+          <button type="button" class="mob-ico-btn" id="btnMobTopoFsClose" aria-label="토폴로지 전체화면 닫기">×</button>
+        </div>
         <div class="pb-metrics">
           <div class="pb-delivery">
             <div class="pb-delivery-top">
@@ -12143,18 +12522,18 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           </div>
           <div class="svg-pz-hint" aria-hidden="true">휠·두 손가락 줌 · 드래그 이동 · 더블클릭 100%/맞춤</div>
         </div>
-        <div class="mob-topo-bar" role="toolbar" aria-label="모바일 토폴로지 줌 및 목록 이동">
+        <div class="mob-topo-bar" role="toolbar" aria-label="모바일 토폴로지 줌 및 전체화면">
           <button type="button" class="btn sm" id="btnMobTopoOut" aria-label="토폴로지 축소">−</button>
           <button type="button" class="btn sm" id="btnMobTopoFit" aria-label="토폴로지 화면 맞춤">Fit</button>
           <button type="button" class="btn sm" id="btnMobTopoIn" aria-label="토폴로지 확대">+</button>
-          <button type="button" class="btn sm primary" id="btnMobTopoList" aria-label="장치 목록으로 이동">목록</button>
+          <button type="button" class="btn sm primary" id="btnMobTopoFull" aria-label="토폴로지 전체화면 전환" aria-pressed="${state.mobTopoFullscreen ? 'true' : 'false'}">${state.mobTopoFullscreen ? '축소' : '전체화면'}</button>
         </div>
         <div class="topo-legend-bar">
           <div class="topo-legend-items">
-            <span><span class="dot ok"></span> 신선(&lt;2m) ${freshCnt}</span>
-            <span><span class="dot warn"></span> 지연(2-10m) ${agingCnt}</span>
-            <span><span class="dot danger"></span> 오프라인/만료 ${staleCnt}</span>
-            <span>활성 슬롯 작업 ${totalActiveTasks}건</span>
+            <span><span class="dot ok"></span> 신선 &lt;2m (${freshCnt})</span>
+            <span><span class="dot warn"></span> 지연 2~10m (${agingCnt})</span>
+            <span><span class="dot danger"></span> 오프라인 (${staleCnt})</span>
+            <span class="mob-hide-kbd">활성 슬롯 작업 ${totalActiveTasks}건</span>
           </div>
           <span class="mob-hide-kbd">노드 호버: 연결 스포트라이트 · ${state.sseConnected ? 'SSE 실시간 연결' : 'HTTP 폴링'}</span>
         </div>
@@ -12168,41 +12547,44 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         guideTab: 'mcp'
       }) : ''}
 
-      <button type="button" class="collapse-bar" id="btnToggleDevTable">
+      <button type="button" class="collapse-bar dev-collapse-desktop" id="btnToggleDevTable">
         <span>${state.deviceTableOpen ? '▾' : '▸'} 장치 상세 표 ${state.deviceTableOpen ? '접기' : '펼치기'} (${devs.length}대)</span>
         <span class="mono muted" style="font-size:10.5px">하트비트 신선도 · Tailscale IP · 토큰 재발급</span>
       </button>
 
-      <div class="mob-dev-cards" id="mobDevCardsSec" aria-label="모바일 장치 카드 목록">
+      <div class="mob-dev-cards" id="mobDevCardsSec" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" aria-label="모바일 장치 카드 목록">
         ${devs.map(d => {
           const hb = hbClass(d);
           const dMembers = d.members || [];
           const outboxCnt = msgs.filter(m => !m.delivered && dMembers.some(mm => mm.peer_id === m.to_id || mm.peer_id === m.from_id)).length;
+          const totalCap = dMembers.reduce((s, m) => s + Number(m.capacity || 1), 0) || Math.max(1, dMembers.length);
+          const activeTasks = dMembers.reduce((s, m) => s + Number(m.active_tasks || 0), 0);
+          const osLbl = inferDevOs(d);
+          const isOnline = d.status === 'active';
           return `
             <article class="mob-dev-card" data-mob-dev-card="${esc(d.host_id)}">
               <div class="mob-dev-card-head">
-                <div style="display:flex;align-items:center;gap:8px;min-width:0">
-                  <span class="dot ${hb.dot || (d.status === 'active' ? 'ok' : 'danger')}"></span>
-                  <div style="min-width:0">
-                    <b style="font-size:13.5px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.display_name || d.host_id)}</b>
-                    <span class="mono muted" style="font-size:11px">${esc(d.host_id)}${d.tailscale_ip ? ` · ${esc(d.tailscale_ip)}` : ''}</span>
-                  </div>
+                <div class="mob-dev-card-title-row">
+                  <span class="dot ${hb.dot || (isOnline ? 'ok' : 'danger')} ${isOnline ? 'pulse' : ''}"></span>
+                  <b class="mob-dev-card-title">${esc(d.display_name || d.host_id)}</b>
+                  <span class="badge mob-dev-os-pill">${esc(osLbl)}</span>
                 </div>
-                <span class="badge ${hb.cls}">${esc(hb.lbl)}</span>
+                <span class="mob-dev-hb-time">${esc(fmtTimeAgo(d.last_seen_at))}</span>
               </div>
-              <div class="mob-dev-card-meta">
-                <span>하트비트: ${esc(fmtTimeAgo(d.last_seen_at))}</span>
-                <span class="tabular-nums">Outbox 큐: ${outboxCnt}건</span>
-                <span class="tabular-nums">피어 ${dMembers.length}명</span>
+              <div class="mob-dev-card-mid">
+                ${dMembers.length ? `<div class="mob-dev-agents">${dMembers.map(m => `<span class="badge mob-agent-chip" style="background:${peerColor(m.peer_id).soft};color:${peerColor(m.peer_id).bg}">${esc(m.peer_id)}</span>`).join('')}</div>` : ''}
+                <div class="mob-dev-card-meta">
+                  <span class="tabular-nums">슬롯 ${activeTasks}/${totalCap} · Outbox ${outboxCnt}</span>
+                  <span class="badge ${hb.cls}">${esc(hb.lbl)}</span>
+                </div>
               </div>
-              ${dMembers.length ? `<div style="display:flex;gap:4px;flex-wrap:wrap">${dMembers.map(m => `<span class="badge" style="border-color:${peerColor(m.peer_id).bd};color:${peerColor(m.peer_id).bg}">${esc(m.peer_id)}</span>`).join('')}</div>` : ''}
               <div class="mob-dev-card-acts">
-                <button type="button" class="btn sm" data-rotate-tok="${esc(d.host_id)}">토큰 재발급</button>
-                <button type="button" class="btn sm danger-outline" data-unreg-dev="${esc(d.host_id)}">등록 해지</button>
+                <button type="button" class="btn sm" data-mob-dev-inspect="${esc(d.host_id)}">상세 보기</button>
+                <button type="button" class="btn sm ghost" data-mob-dev-manage="${esc(d.host_id)}">관리 ⋯</button>
               </div>
             </article>
           `;
-        }).join('') || '<div class="muted" style="text-align:center;padding:12px;font-size:12px">표시할 장치가 없습니다.</div>'}
+        }).join('') || '<div class="muted" style="text-align:center;padding:16px;font-size:13px">표시할 장치가 없습니다.</div>'}
       </div>
 
       ${state.deviceTableOpen ? `
@@ -12234,29 +12616,60 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     `;
 
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
-    el.querySelector('#btnMobHideOfflineToggle')?.addEventListener('click', () => {
+    el.querySelectorAll('[data-mob-dev-pane]').forEach(b => b.addEventListener('click', () => {
+      state.mobDevPane = b.dataset.mobDevPane;
+      triggerMobHaptic();
+      renderDevicesView(el);
+      if (state.mobDevPane === 'topo') requestAnimationFrame(() => el.querySelector('#btnTopoReset')?.click());
+    }));
+    const toggleOfflineDevices = () => {
       state.topoHideOffline = !state.topoHideOffline;
       try { localStorage.setItem('pt.topo.hideOffline', state.topoHideOffline ? '1' : '0'); } catch {}
       triggerMobHaptic();
       renderDevicesView(el);
-    });
+    };
+    el.querySelector('#btnMobDevOffline')?.addEventListener('click', toggleOfflineDevices);
+    el.querySelector('#btnMobBrokerSync')?.addEventListener('click', syncBroker);
+    const setTopoFullscreen = (open) => {
+      state.mobTopoFullscreen = Boolean(open);
+      const box = el.querySelector('#topoBox');
+      if (box) box.classList.toggle('mob-fullscreen', state.mobTopoFullscreen);
+      const fullBtn = el.querySelector('#btnMobTopoFull');
+      if (fullBtn) {
+        fullBtn.setAttribute('aria-pressed', state.mobTopoFullscreen ? 'true' : 'false');
+        fullBtn.textContent = state.mobTopoFullscreen ? '축소' : '전체화면';
+      }
+      if (state.mobTopoFullscreen) {
+        MobLayerStack.pushLayer('topofs', () => setTopoFullscreen(false));
+      } else {
+        MobLayerStack.popLayer('topofs');
+      }
+      requestAnimationFrame(() => {
+        el.querySelector('#btnTopoReset')?.click();
+      });
+    };
     el.querySelector('#btnMobTopoOut')?.addEventListener('click', () => el.querySelector('#btnTopoZoomOut')?.click());
     el.querySelector('#btnMobTopoIn')?.addEventListener('click', () => el.querySelector('#btnTopoZoomIn')?.click());
     el.querySelector('#btnMobTopoFit')?.addEventListener('click', () => el.querySelector('#btnTopoReset')?.click());
-    el.querySelector('#btnMobTopoList')?.addEventListener('click', () => {
-      el.querySelector('#mobDevCardsSec')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
+    el.querySelector('#btnMobTopoFull')?.addEventListener('click', () => setTopoFullscreen(!state.mobTopoFullscreen));
+    el.querySelector('#btnMobTopoFsClose')?.addEventListener('click', () => setTopoFullscreen(false));
     el.querySelectorAll('[data-mob-dev-card]').forEach(card => card.addEventListener('click', e => {
       if (e.target.closest('button')) return;
       const d = state.devices.find(x => x.host_id === card.dataset.mobDevCard);
       if (d) openDeviceInspector(d);
     }));
-    el.querySelector('#btnBrokerSync').addEventListener('click', syncBroker);
-    el.querySelector('#btnTopoHideOffline').addEventListener('click', () => {
-      state.topoHideOffline = !state.topoHideOffline;
-      try { localStorage.setItem('pt.topo.hideOffline', state.topoHideOffline ? '1' : '0'); } catch {}
-      renderDevicesView(el);
-    });
+    el.querySelectorAll('[data-mob-dev-inspect]').forEach(btn => btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const d = state.devices.find(x => x.host_id === btn.dataset.mobDevInspect);
+      if (d) openDeviceInspector(d);
+    }));
+    el.querySelectorAll('[data-mob-dev-manage]').forEach(btn => btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const d = state.devices.find(x => x.host_id === btn.dataset.mobDevManage);
+      if (d) openDeviceInspector(d, { openUnreg: false });
+    }));
+    el.querySelector('#btnBrokerSync')?.addEventListener('click', syncBroker);
+    el.querySelector('#btnTopoHideOffline')?.addEventListener('click', toggleOfflineDevices);
     // R09-02: 토폴로지 노드 호버 스포트라이트
     const topoNodes = Array.from(el.querySelectorAll('.topo-node'));
     topoNodes.forEach(node => {
@@ -14124,7 +14537,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     function renderDoctorRowsHtml() {
       const checks = buildDoctorChecks();
       return checks.map(c => `
-        <div class="doc-check-row" data-doc-check="${esc(c.id)}">
+        <div class="doc-check-row" data-doc-check="${esc(c.id)}" data-doc-status="${esc(c.status)}">
           <div class="doc-check-main">
             <b>${esc(c.name)}</b>
             <span>${esc(c.detail)}</span>
@@ -15108,6 +15521,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       cmdActiveIdx = 0;
       renderCommandPaletteList('');
       MobLayerStack.pushLayer('cmd', () => closeCommandPalette(true));
+      try { inp.focus(); } catch {}
       requestAnimationFrame(() => inp.focus());
     }
 
