@@ -51,7 +51,7 @@
 4. Verify:
    ```bash
    curl -fsS https://relay.example.com/healthz
-   # Expected: {"ok":true,"version":"0.2.0","relay":"peers-relay","contract":13,"passes":"off"}
+   # Expected: {"ok":true,"version":"0.2.0","relay":"peers-relay","contract":"1.13","passes":"off"}
    ```
 
 ---
@@ -112,11 +112,19 @@ What `install-relay-linux.sh` does automatically:
 - **Automatic rollback**: If `/healthz` fails after restart, `/opt/peers-team/current` is atomically reverted to the previous release and restarted.
 - Keeps the last 5 releases and prunes older directories safely.
 
-### 4.2 Zero-Downtime Upgrade
+<a id="zero-downtime-upgrade-and-atomic-rollback"></a>
+
+### 4.2 Zero-Downtime Upgrade & Atomic Rollback
 ```bash
 sudo ./deploy/install-relay-linux.sh \
   --binary ./peers-relay \
   --version v0.2.1
+```
+If the post-restart `/healthz` probe fails, `install-relay-linux.sh` automatically reverts `/opt/peers-team/current` to the previous release and restores the prior service/env state. For manual rollback at any time:
+```bash
+sudo ln -sfn /opt/peers-team/releases/<prev-version> /opt/peers-team/current
+sudo systemctl restart peers-relay
+curl -fsS http://127.0.0.1:7788/healthz
 ```
 
 ### 4.3 Attach Isolated Dedicated Cloudflare Tunnel (Optional, Bare Metal)
@@ -159,7 +167,8 @@ sudo useradd --system --gid peers-teamd --home-dir /nonexistent --no-create-home
 sudo install -d -o root -g peers-teamd -m 0750 /etc/peers-team
 sudo install -o root -g root -m 0755 ./teamd /opt/peers-team/current/teamd
 sudo install -o root -g peers-teamd -m 0640 deploy/systemd/peers-teamd.env.example /etc/peers-team/teamd.env
-# Edit /etc/peers-team/teamd.env (set TEAMD_RELAY_URL, TEAMD_AUTH_MODE, TEAMD_ADMIN_PASSWORD_HASH, TEAMD_SESSION_SECRET)
+# Edit /etc/peers-team/teamd.env (set TEAMD_RELAY_URL, TEAMD_RELAY_KEY_FILE, TEAMD_AUTH_MODE, TEAMD_ADMIN_PASSWORD_HASH, TEAMD_SESSION_SECRET)
+# Note: peers-teamd.service and Docker Compose teamd configure relay key paths via the TEAMD_RELAY_KEY_FILE environment variable.
 sudo install -o root -g root -m 0644 deploy/systemd/peers-teamd.service /etc/systemd/system/peers-teamd.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now peers-teamd.service
@@ -220,3 +229,20 @@ peers-reporter \
 - **Host auth fails after switching domains or ports**: `PEERS_RELAY_PUBLIC_ORIGIN` on `peers-relay` must match `TEAMD_RELAY_URL` (`--relay-url`) on `teamd` verbatim (scheme + host + non-default port, no trailing slash).
 - **`peers-relay` refuses to bind `0.0.0.0`**: By design, non-loopback binds require `PEERS_RELAY_PUBLIC_ORIGIN` and/or `PEERS_RELAY_TRUST_PROXY_HEADERS=1` to prevent Host-header spoofing.
 - **Docker `full` profile without external TLS**: If testing locally without Caddy or Cloudflare Tunnel, leave `PEERS_RELAY_PUBLIC_ORIGIN` unset, keep `PEERS_RELAY_TRUST_PROXY_HEADERS=1`, and set `TEAMD_RELAY_URL=ws://peers-relay:7788`.
+
+---
+
+## 8. Universal Installers, Quick Evaluation & Post-Deploy Verification / 원라인 설치 · 빠른 평가 · 사후 검증
+
+When working from a full checkout or release bundle that includes the companion installer and quickstart scripts:
+
+- **Universal 1-line installers**: Use `scripts/install.sh` (macOS / Linux; supports `--dry-run`, `--version`, `--prefix`, `--uninstall`) or `scripts/install.ps1` (Windows PowerShell) to install prebuilt binaries from `https://github.com/insightflo/peers-team` releases with checksum verification.
+- **Quick local Docker evaluation**: Use `deploy/docker-compose.quickstart.yml` to spin up an evaluation stack quickly before customizing `deploy/docker-compose.yml` and `deploy/.env` for production.
+- **Post-deploy verification**: Run `scripts/peers-doctor.sh` (`--json`, `--url https://team.example.com`, `--relay-url https://relay.example.com`) for structured end-to-end health, auth, and outbox diagnostics, and `deploy/quickstart-check.sh` to validate the quickstart compose stack.
+- **Safe Linux uninstaller**: Use `deploy/uninstall-linux.sh` (supports `--dry-run`) to cleanly stop and remove bare-metal `systemd` units and release symlinks without deleting your database or backups unless explicitly requested.
+
+---
+
+## Documentation Hub
+
+[README](../README.md) · [Quickstart](quickstart.md) · [MCP Guide](mcp-guide.md) · [Onboarding Playbook](onboarding.md) · [Troubleshooting](troubleshooting.md) · [Korean README](../README.ko.md)
