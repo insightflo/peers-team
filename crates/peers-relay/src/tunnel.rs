@@ -13,8 +13,13 @@
 use crate::wire::{
     base64url_encode, build_host_auth_message, decode_mux_frame, encode_close, encode_data,
     host_id_of, is_valid_host_id, AUTH_CHALLENGE_LEN, CLOSE_NORMAL, CLOSE_PROTOCOL_ERROR,
-    CLOSE_TIMEOUT, CLOSE_UNAUTHORIZED, CREDIT_STEP_BYTES, MAX_DATA_PAYLOAD_BYTES,
-    MAX_MESSAGE_BYTES, MSG_CLOSE, MSG_DATA, MSG_OPEN,
+    CLOSE_TIMEOUT, CLOSE_UNAUTHORIZED, CREDIT_STEP_BYTES, MAX_MESSAGE_BYTES, MSG_CLOSE, MSG_DATA,
+    MSG_OPEN,
+};
+use peers_relay_invariants::{
+    is_valid_tunnel_frame, next_aead_nonce, sealed_tunnel_frame_len, KIND_CLIENT_HELLO,
+    KIND_ENC_REQUEST, KIND_ENC_RESPONSE, KIND_HOST_HELLO, STAGE_CLIENT_HELLO, STAGE_ENC_REQUEST,
+    STAGE_ENC_RESPONSE, STAGE_HOST_HELLO,
 };
 use futures_util::{SinkExt, StreamExt};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
@@ -39,11 +44,6 @@ use tokio_tungstenite::connect_async_with_config;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 
-const KIND_CLIENT_HELLO: u8 = 0x11;
-const KIND_HOST_HELLO: u8 = 0x12;
-const KIND_ENC_REQUEST: u8 = 0x13;
-const KIND_ENC_RESPONSE: u8 = 0x14;
-
 const E2EE_HOST_SIG_DOMAIN: &[u8] = b"peers-e2ee-v1-host";
 const E2EE_SALT_DOMAIN: &[u8] = b"peers-e2ee-v1-salt";
 const E2EE_INFO_C2H: &[u8] = b"peers-e2ee-v1-c2h";
@@ -51,7 +51,6 @@ const E2EE_INFO_H2C: &[u8] = b"peers-e2ee-v1-h2c";
 const E2EE_AAD_REQ: &[u8] = b"peers-e2ee-v1-req";
 const E2EE_AAD_RES: &[u8] = b"peers-e2ee-v1-res";
 
-const MAX_TUNNEL_PLAINTEXT_BYTES: usize = MAX_DATA_PAYLOAD_BYTES - 64;
 const MAX_LOCAL_RESPONSE_BYTES: usize = 900 * 1024;
 const MAX_WS_FRAME_BYTES: usize = MAX_MESSAGE_BYTES + 4096;
 const MAX_CONCURRENT_SESSIONS: usize = 64;
@@ -336,6 +335,15 @@ fn derive_session_keys(
     Ok((k_c2h, k_h2c))
 }
 
+fn checked_next_nonce_counter(counter: u64) -> Result<u64, String> {
+    let next = next_aead_nonce(counter);
+    if next == counter {
+        Err("AEAD nonce counter exhausted; rekey required".to_string())
+    } else {
+        Ok(next)
+    }
+}
+
 fn make_nonce(counter: u64) -> Nonce {
     let mut bytes = [0u8; 12];
     bytes[4..12].copy_from_slice(&counter.to_be_bytes());
@@ -348,7 +356,8 @@ fn aead_seal(
     aad: &[u8],
     plaintext: &[u8],
 ) -> Result<Vec<u8>, String> {
-    if plaintext.len() > MAX_TUNNEL_PLAINTEXT_BYTES {
+    let _ = checked_next_nonce_counter(counter)?;
+    if sealed_tunnel_frame_len(plaintext.len() as u64) == 0 {
         return Err(format!(
             "tunnel payload too large: {} bytes",
             plaintext.len()
@@ -366,6 +375,7 @@ fn aead_open(
     aad: &[u8],
     ciphertext: &[u8],
 ) -> Result<Vec<u8>, String> {
+    let _ = checked_next_nonce_counter(counter)?;
     let mut buf = ciphertext.to_vec();
     let plain = key
         .open_in_place(make_nonce(counter), Aad::from(aad), &mut buf)
@@ -799,7 +809,13 @@ fn handle_uplink_binary_frame(
             };
             match tracked.state {
                 HostSessionState::AwaitingHello => {
-                    if payload.len() != 33 || payload[0] != KIND_CLIENT_HELLO {
+                    if payload.is_empty()
+                        || !is_valid_tunnel_frame(
+                            STAGE_CLIENT_HELLO,
+                            payload[0],
+                            payload.len() as u64,
+                        )
+                    {
                         immediate_out.push(encode_close(sid, CLOSE_UNAUTHORIZED));
                         return true;
                     }
@@ -857,7 +873,13 @@ fn handle_uplink_binary_frame(
                         client_pub,
                         host_pub,
                     } = *est;
-                    if payload.is_empty() || payload[0] != KIND_ENC_REQUEST {
+                    if payload.is_empty()
+                        || !is_valid_tunnel_frame(
+                            STAGE_ENC_REQUEST,
+                            payload[0],
+                            payload.len() as u64,
+                        )
+                    {
                         immediate_out.push(encode_close(sid, CLOSE_PROTOCOL_ERROR));
                         return true;
                     }
@@ -1198,7 +1220,9 @@ async fn relay_http_request_inner(
 
     // 2. Receive HostHello (`0x12 || e_host_pub(32) || ed25519_sig(64)`) and verify Ed25519 pin!
     let msg2_raw = next_binary_from_relay(&mut ws).await?;
-    if msg2_raw.len() != 97 || msg2_raw[0] != KIND_HOST_HELLO {
+    if msg2_raw.is_empty()
+        || !is_valid_tunnel_frame(STAGE_HOST_HELLO, msg2_raw[0], msg2_raw.len() as u64)
+    {
         return Err("invalid host hello frame from relay".to_string());
     }
     let mut host_pub = [0u8; 32];
@@ -1232,7 +1256,9 @@ async fn relay_http_request_inner(
     // 5. Receive & decrypt HTTP response envelope.
     let msg4_raw = next_binary_from_relay(&mut ws).await?;
     let _ = ws.close(None).await;
-    if msg4_raw.is_empty() || msg4_raw[0] != KIND_ENC_RESPONSE {
+    if msg4_raw.is_empty()
+        || !is_valid_tunnel_frame(STAGE_ENC_RESPONSE, msg4_raw[0], msg4_raw.len() as u64)
+    {
         return Err("invalid encrypted response frame".to_string());
     }
     let res_aad = build_aad(E2EE_AAD_RES, &cfg.host_id, &client_pub, &host_pub);
@@ -1756,5 +1782,28 @@ mod tests {
         let _ = stop_tx.send(());
         let _ = relay_task.await;
         teamd_task.abort();
+    }
+
+    #[test]
+    fn relay_invariants_lockstep_guards_nonce_exhaustion_and_oversize() {
+        let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &[0x42u8; 32]).unwrap());
+        // Exhausted u64::MAX nonce sentinel MUST fail closed before AEAD seal/open.
+        assert!(checked_next_nonce_counter(0).is_ok());
+        assert_eq!(checked_next_nonce_counter(0).unwrap(), 1);
+        assert!(checked_next_nonce_counter(u64::MAX).is_err());
+        assert!(aead_seal(&key, u64::MAX, b"aad", b"hi").is_err());
+        assert!(aead_open(&key, u64::MAX, b"aad", &[0u8; 32]).is_err());
+
+        // Plaintext at MAX_TUNNEL_PLAINTEXT_BYTES succeeds; +1 fails closed.
+        let max_plain = vec![0x11u8; peers_relay_invariants::MAX_TUNNEL_PLAINTEXT_BYTES_U64 as usize];
+        let ct = aead_seal(&key, 0, b"aad", &max_plain).unwrap();
+        assert_eq!(
+            ct.len() + 1 + crate::wire::MUX_HEADER_LEN,
+            peers_relay_invariants::sealed_tunnel_frame_len(max_plain.len() as u64) as usize
+        );
+        assert!(ct.len() + 1 + crate::wire::MUX_HEADER_LEN <= MAX_MESSAGE_BYTES);
+
+        let too_big = vec![0x11u8; peers_relay_invariants::MAX_TUNNEL_PLAINTEXT_BYTES_U64 as usize + 1];
+        assert!(aead_seal(&key, 0, b"aad", &too_big).is_err());
     }
 }

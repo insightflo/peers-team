@@ -18,17 +18,17 @@ pub const AUTH_CHALLENGE_LEN: usize = 32;
 pub const AUTH_REPLY_LEN: usize = 96;
 
 /// Binary mux frame header length: `[type: u8][sessionId: u32 LE]`.
-pub const MUX_HEADER_LEN: usize = 5;
+pub const MUX_HEADER_LEN: usize = peers_relay_invariants::MUX_HEADER_LEN_U64 as usize;
 /// Maximum WebSocket binary message size (1 MiB).
-pub const MAX_MESSAGE_BYTES: usize = 1_048_576;
+pub const MAX_MESSAGE_BYTES: usize = peers_relay_invariants::MAX_MESSAGE_BYTES_U64 as usize;
 /// Maximum `DATA` payload size so `[header(5) || payload] <= 1 MiB`.
-pub const MAX_DATA_PAYLOAD_BYTES: usize = MAX_MESSAGE_BYTES - MUX_HEADER_LEN;
+pub const MAX_DATA_PAYLOAD_BYTES: usize = peers_relay_invariants::MAX_DATA_PAYLOAD_BYTES_U64 as usize;
 /// Maximum unacked bytes in flight before closing a socket with `4408`.
 pub const MAX_UNACKED_BYTES: u64 = 4 * 1024 * 1024;
 /// Minimum coalescing step for `6 CREDIT` and `c:<bytes>` emissions (64 KiB).
 pub const CREDIT_STEP_BYTES: u64 = 64 * 1024;
 /// Maximum IEEE-754 safe integer (`2^53 - 1`), upper bound for v1.9 `expiresAt`.
-pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+pub const MAX_SAFE_INTEGER: u64 = peers_relay_invariants::MAX_SAFE_INTEGER_U64;
 
 // Binary mux frame types.
 pub const MSG_OPEN: u8 = 1;
@@ -132,10 +132,7 @@ pub fn is_valid_host_id(s: &str) -> bool {
 
 /// Check if a single byte is an uppercase Crockford Base32 character (`[0-9A-HJKMNP-TV-Z]`).
 pub fn is_crockford_char(b: u8) -> bool {
-    matches!(
-        b,
-        b'0'..=b'9' | b'A'..=b'H' | b'J'..=b'K' | b'M'..=b'N' | b'P'..=b'T' | b'V'..=b'Z'
-    )
+    peers_relay_invariants::is_crockford_char(b)
 }
 
 /// Check if 3 bytes form a strict uppercase Crockford Base32 slot.
@@ -233,18 +230,19 @@ pub struct MuxFrame<'a> {
 
 /// Decode a single binary mux frame `[type u8][sessionId u32 LE][payload]`.
 pub fn decode_mux_frame(raw: &[u8]) -> Result<MuxFrame<'_>, WireError> {
-    if raw.len() < MUX_HEADER_LEN {
-        return Err(WireError::FrameTooShort);
+    let raw_len = raw.len() as u64;
+    match peers_relay_invariants::classify_mux_frame_len(raw_len) {
+        peers_relay_invariants::MUX_FRAME_TOO_SHORT => return Err(WireError::FrameTooShort),
+        peers_relay_invariants::MUX_FRAME_TOO_LARGE => return Err(WireError::FrameTooLarge),
+        _ => {}
     }
-    if raw.len() > MAX_MESSAGE_BYTES {
-        return Err(WireError::FrameTooLarge);
-    }
+    let payload_len = peers_relay_invariants::mux_payload_len(raw_len) as usize;
     let msg_type = raw[0];
     let sid = u32::from_le_bytes([raw[1], raw[2], raw[3], raw[4]]);
     Ok(MuxFrame {
         msg_type,
         sid,
-        payload: &raw[MUX_HEADER_LEN..],
+        payload: &raw[MUX_HEADER_LEN..MUX_HEADER_LEN + payload_len],
     })
 }
 
@@ -342,15 +340,26 @@ pub enum PairSlotAction {
 /// Returns `Err(WireError::InvalidSlot)` if non-empty payload does not begin with
 /// 3 strict uppercase Crockford Base32 bytes (caller must close uplink with `4402`).
 pub fn decode_pair_slot(payload: &[u8]) -> Result<PairSlotAction, WireError> {
-    if payload.is_empty() {
+    let payload_len = payload.len() as u64;
+    let initial_class = peers_relay_invariants::classify_pair_slot_header(payload_len, 0);
+    if initial_class == peers_relay_invariants::PAIR_SLOT_CLEAR {
         return Ok(PairSlotAction::Clear);
     }
-    if payload.len() < 3 || !is_crockford_slot_bytes(&payload[..3]) {
+    if initial_class == peers_relay_invariants::PAIR_SLOT_TOO_SHORT
+        || !is_crockford_slot_bytes(&payload[..3])
+    {
         return Err(WireError::InvalidSlot);
     }
     let slot = [payload[0], payload[1], payload[2]];
-    match payload.len() {
-        35 => {
+    let expires_at = if payload.len() == peers_relay_invariants::PAIR_SLOT_SIGNED_LEN_U64 as usize {
+        let mut exp_bytes = [0u8; 8];
+        exp_bytes.copy_from_slice(&payload[35..43]);
+        u64::from_be_bytes(exp_bytes)
+    } else {
+        0
+    };
+    match peers_relay_invariants::classify_pair_slot_header(payload_len, expires_at) {
+        peers_relay_invariants::PAIR_SLOT_REGISTER_UNSIGNED => {
             let mut noise_static_pub = [0u8; 32];
             noise_static_pub.copy_from_slice(&payload[3..35]);
             Ok(PairSlotAction::Register {
@@ -359,15 +368,9 @@ pub fn decode_pair_slot(payload: &[u8]) -> Result<PairSlotAction, WireError> {
                 signed: None,
             })
         }
-        107 => {
+        peers_relay_invariants::PAIR_SLOT_REGISTER_SIGNED => {
             let mut noise_static_pub = [0u8; 32];
             noise_static_pub.copy_from_slice(&payload[3..35]);
-            let mut exp_bytes = [0u8; 8];
-            exp_bytes.copy_from_slice(&payload[35..43]);
-            let expires_at = u64::from_be_bytes(exp_bytes);
-            if expires_at > MAX_SAFE_INTEGER {
-                return Ok(PairSlotAction::Malformed { slot });
-            }
             let mut slot_sig = [0u8; 64];
             slot_sig.copy_from_slice(&payload[43..107]);
             Ok(PairSlotAction::Register {
@@ -403,15 +406,19 @@ pub fn decode_batch(payload: &[u8]) -> Result<Vec<MuxFrame<'_>>, WireError> {
             payload[offset + 3],
         ]) as usize;
         offset += 4;
-        if !(MUX_HEADER_LEN..=MAX_MESSAGE_BYTES).contains(&len) {
+        if peers_relay_invariants::classify_mux_frame_len(len as u64)
+            != peers_relay_invariants::MUX_FRAME_OK
+        {
             return Err(WireError::InvalidBatch);
         }
         if payload.len() - offset < len {
             return Err(WireError::InvalidBatch);
         }
         let inner = decode_mux_frame(&payload[offset..offset + len])?;
-        if inner.msg_type == MSG_BATCH {
-            return Err(WireError::NestedBatch);
+        match peers_relay_invariants::classify_batch_inner(inner.msg_type, len as u64) {
+            peers_relay_invariants::BATCH_INNER_OK => {}
+            peers_relay_invariants::BATCH_INNER_NESTED => return Err(WireError::NestedBatch),
+            _ => return Err(WireError::InvalidBatch),
         }
         frames.push(inner);
         offset += len;

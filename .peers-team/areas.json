@@ -14,6 +14,10 @@
       "branch": "area/reporter",
       "scope_globs": ["crates/peers-reporter/**"]
     },
+    "relay": {
+      "branch": "area/relay",
+      "scope_globs": ["crates/peers-relay/**", "crates/peers-relay-invariants/**"]
+    },
     "web": {
       "branch": "area/web",
       "scope_globs": ["web/**"]

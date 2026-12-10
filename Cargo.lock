@@ -483,6 +483,7 @@ name = "peers-relay"
 version = "0.2.0"
 dependencies = [
  "futures-util",
+ "peers-relay-invariants",
  "rand",
  "ring",
  "serde",
@@ -490,6 +491,10 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
 ]
+
+[[package]]
+name = "peers-relay-invariants"
+version = "0.2.0"
 
 [[package]]
 name = "peers-reporter"

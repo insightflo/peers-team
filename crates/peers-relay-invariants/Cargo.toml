@@ -1,0 +1,8 @@
+[package]
+name = "peers-relay-invariants"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency formally verified scalar wire, framing, nonce, and E2EE handshake invariants for peers-relay (Google Anneal Profile v1)"
+
+[dependencies]

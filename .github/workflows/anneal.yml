@@ -2,14 +2,9 @@ name: anneal-verify
 
 on:
   pull_request:
-    paths:
-      - "crates/teamd-invariants/**"
-      - ".github/workflows/anneal.yml"
+    types: [opened, synchronize, reopened]
   push:
     branches: [main, "feat/anneal-*"]
-    paths:
-      - "crates/teamd-invariants/**"
-      - ".github/workflows/anneal.yml"
   workflow_dispatch:
 
 permissions:
@@ -24,9 +19,76 @@ env:
   XDG_CACHE_HOME: "/home/runner/.cache"
 
 jobs:
-  anneal-verify:
-    name: anneal-verify
+  detect-scope:
+    name: anneal-scope
     runs-on: ubuntu-24.04
+    outputs:
+      any: ${{ steps.scope.outputs.any }}
+      matrix: ${{ steps.scope.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect invariant crates to verify
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          run_teamd=false
+          run_relay=false
+
+          if [[ "${EVENT_NAME}" == "push" || "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            run_teamd=true
+            run_relay=true
+          else
+            changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" || git diff --name-only "${BASE_SHA}" "${HEAD_SHA}")"
+            echo "Changed files in PR:"
+            echo "${changed:-<none>}"
+
+            if printf '%s\n' "${changed}" | grep -qE '^\.github/workflows/anneal\.yml$'; then
+              run_teamd=true
+              run_relay=true
+            fi
+            if printf '%s\n' "${changed}" | grep -qE '^(crates/teamd-invariants/|crates/teamd-core/src/state_machine\.rs$)'; then
+              run_teamd=true
+            fi
+            if printf '%s\n' "${changed}" | grep -qE '^(crates/peers-relay-invariants/|crates/peers-relay/src/(wire|tunnel)\.rs$)'; then
+              run_relay=true
+            fi
+          fi
+
+          crates=()
+          if [[ "${run_teamd}" == "true" ]]; then
+            crates+=("\"teamd-invariants\"")
+          fi
+          if [[ "${run_relay}" == "true" ]]; then
+            crates+=("\"peers-relay-invariants\"")
+          fi
+
+          if [[ ${#crates[@]} -eq 0 ]]; then
+            echo "any=false" >> "${GITHUB_OUTPUT}"
+            echo "matrix=[]" >> "${GITHUB_OUTPUT}"
+            echo "No invariant crate or Anneal workflow changes in this PR; skipping Lean verification."
+          else
+            joined="$(IFS=,; echo "${crates[*]}")"
+            echo "any=true" >> "${GITHUB_OUTPUT}"
+            echo "matrix=[${joined}]" >> "${GITHUB_OUTPUT}"
+            echo "Crates to verify in parallel: [${joined}]"
+          fi
+
+  verify-crate:
+    name: anneal (${{ matrix.crate }})
+    needs: detect-scope
+    if: needs.detect-scope.outputs.any == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: ${{ fromJson(needs.detect-scope.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -63,51 +125,85 @@ jobs:
             ~/.cache/anneal
           key: anneal-${{ runner.os }}-${{ runner.arch }}-${{ env.ANNEAL_VERSION }}-v1
 
-      - name: Verify teamd-invariants with Google Anneal
-        id: verify
+      - name: Verify ${{ matrix.crate }} with Google Anneal
+        env:
+          CRATE: ${{ matrix.crate }}
         run: |
           set -euo pipefail
           cargo anneal --version
-          rm -rf /tmp/anneal-out
-          mkdir -p /tmp/anneal-out
+          rm -rf "/tmp/anneal-out/${CRATE}"
+          mkdir -p "/tmp/anneal-out/${CRATE}"
           cargo anneal verify \
-            --manifest-path crates/teamd-invariants/Cargo.toml \
-            --proof-dir crates/teamd-invariants/proof \
-            --receipt-out /tmp/anneal-out/receipt.json \
-            --artifacts /tmp/anneal-out/artifacts \
+            --manifest-path "crates/${CRATE}/Cargo.toml" \
+            --proof-dir "crates/${CRATE}/proof" \
+            --receipt-out "/tmp/anneal-out/${CRATE}/receipt.json" \
+            --artifacts "/tmp/anneal-out/${CRATE}/artifacts" \
             --overwrite-artifacts \
             --child-timeout-secs 900 \
             -v
 
       - name: Validate Receipt Schema v3 (untainted whole-crate proof)
+        env:
+          CRATE: ${{ matrix.crate }}
         run: |
           python3 - <<'PY'
           import json
+          import os
           from pathlib import Path
 
-          receipt = json.loads(Path("/tmp/anneal-out/receipt.json").read_text(encoding="utf-8"))
+          crate = os.environ["CRATE"]
+          receipt_path = Path(f"/tmp/anneal-out/{crate}/receipt.json")
+          receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+          print(f"=== {crate} ===")
           print(json.dumps({
               "schema_version": receipt.get("schema_version"),
               "status": receipt.get("status"),
               "scope": receipt.get("scope"),
               "taint_reasons": receipt.get("taint_reasons"),
+              "spec_warnings": receipt.get("spec_warnings"),
               "elaboration_sandbox": receipt.get("elaboration_sandbox"),
               "excluded_items": receipt.get("excluded_items"),
           }, indent=2))
-          assert receipt.get("schema_version") == 3, f"expected schema_version 3, got {receipt.get('schema_version')}"
-          assert receipt.get("status") == "crate_verified", f"expected crate_verified, got {receipt.get('status')}"
-          assert not receipt.get("taint_reasons"), f"unexpected taint_reasons: {receipt.get('taint_reasons')}"
+          assert receipt.get("schema_version") == 3, f"{crate}: expected schema_version 3, got {receipt.get('schema_version')}"
+          assert receipt.get("status") == "crate_verified", f"{crate}: expected crate_verified, got {receipt.get('status')}"
+          assert not receipt.get("taint_reasons"), f"{crate}: unexpected taint_reasons: {receipt.get('taint_reasons')}"
+          assert not receipt.get("spec_warnings"), f"{crate}: unexpected spec_warnings: {receipt.get('spec_warnings')}"
+          assert not receipt.get("excluded_items"), f"{crate}: unexpected excluded_items: {receipt.get('excluded_items')}"
           assert receipt.get("elaboration_sandbox") not in (None, "", "none"), (
-              f"expected active sandbox, got {receipt.get('elaboration_sandbox')}"
+              f"{crate}: expected active sandbox, got {receipt.get('elaboration_sandbox')}"
           )
-          print("OK: Receipt Schema v3 untainted whole-crate proof verified")
+          print(f"OK: {crate} Receipt Schema v3 untainted whole-crate proof verified")
           PY
 
       - name: Upload Anneal receipt and artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: anneal-teamd-invariants-${{ github.run_id }}
-          path: /tmp/anneal-out
+          name: anneal-${{ matrix.crate }}-${{ github.run_id }}
+          path: /tmp/anneal-out/${{ matrix.crate }}
           if-no-files-found: ignore
           retention-days: 14
+
+  anneal-verify:
+    name: anneal-verify
+    needs: [detect-scope, verify-crate]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Enforce Anneal verification gate
+        env:
+          SCOPE_RESULT: ${{ needs.detect-scope.result }}
+          SCOPE_ANY: ${{ needs.detect-scope.outputs.any }}
+          VERIFY_RESULT: ${{ needs.verify-crate.result }}
+        run: |
+          set -euo pipefail
+          echo "detect-scope=${SCOPE_RESULT} any=${SCOPE_ANY} verify-crate=${VERIFY_RESULT}"
+          if [[ "${SCOPE_RESULT}" != "success" ]]; then
+            echo "::error::anneal-scope failed"
+            exit 1
+          fi
+          if [[ "${SCOPE_ANY}" == "true" && "${VERIFY_RESULT}" != "success" ]]; then
+            echo "::error::One or more Anneal formal verification proofs failed"
+            exit 1
+          fi
+          echo "OK: anneal-verify gate passed"

@@ -10,6 +10,7 @@ name = "peers-relay"
 path = "src/main.rs"
 
 [dependencies]
+peers-relay-invariants = { path = "../peers-relay-invariants" }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
