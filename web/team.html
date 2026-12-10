@@ -2330,6 +2330,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 .mob-inf-telemetry,
 .inf-mob-progress,
 .inf-mob-cta,
+.inf-mob-risk,
+.inf-mob-verifier,
+.inf-mob-ci,
 .inf-need-pr-inline,
 .mob-thr-area-pill,
 .mob-thr-pin-ico,
@@ -2416,6 +2419,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 }
 @media (min-width: 821px) and (hover: none), (min-width: 821px) and (pointer: coarse){
   .room-quick-tri{opacity:1!important;pointer-events:auto!important}
+  .task-card .tc-hover-bar{opacity:1;pointer-events:auto}
 }
 
 /* R01–R05 모바일 v2 셸 & 뷰 레이아웃 (<= 820px 또는 컴팩트 가로 <= 480px; 데스크톱 >=1024×768 무영향) */
@@ -2650,7 +2654,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     white-space:nowrap;flex-shrink:0;
   }
   .pf-pill,.room-kind-pill,.mob-kanban-pill,[data-inf-stage]{
-    min-height:40px;padding:0 12px;font-size:13px;font-weight:700;
+    min-height:44px;height:44px;max-height:46px;padding:0 12px;font-size:13px;font-weight:700;
   }
   .pf-pill.active,.mob-kanban-pill.active{
     background:#151c26;color:#ffffff;border-color:transparent;
@@ -3325,13 +3329,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     font-size:13px;font-weight:700;flex-shrink:0;white-space:nowrap;
   }
 
-  /* R04-03: 40px 단일 행 칸반 상태 점프 필 바 */
+  /* R04-03: 44px 단일 행 칸반 상태 점프 필 바 */
   .mob-kanban-pills{
     display:flex;align-items:center;gap:6px;overflow-x:auto;flex-wrap:nowrap;
-    padding:0;margin:0;min-height:40px;max-width:100%;-webkit-overflow-scrolling:touch;flex-shrink:0;
+    padding:0;margin:0;min-height:44px;max-width:100%;-webkit-overflow-scrolling:touch;flex-shrink:0;
   }
   .mob-kanban-pill{
-    display:inline-flex;align-items:center;gap:5px;min-height:38px;height:38px;padding:0 12px;
+    display:inline-flex;align-items:center;gap:5px;min-height:44px;height:44px;max-height:46px;padding:0 12px;
     border-radius:999px;border:1px solid transparent;background:#ffffff;
     color:var(--soft);font-size:13px;font-weight:700;flex-shrink:0;white-space:nowrap;
     box-shadow:0 1px 2px rgba(15,23,42,.05);
@@ -3455,13 +3459,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .mob-area-alert.is-danger{background:var(--red-bg);color:var(--text)}
   .mob-area-alert-txt{font-size:13px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
   .mob-area-alert .btn{min-height:36px;padding:0 12px;font-size:13px;font-weight:700;flex-shrink:0}
-  .area-filter-bar{padding:0!important;margin:0!important;gap:0!important;min-height:40px}
+  .area-filter-bar{padding:0!important;margin:0!important;gap:0!important;min-height:44px}
   .area-filter-bar .pf-pills{
     display:flex!important;flex-wrap:nowrap!important;overflow-x:auto;
     gap:6px;padding:1px 0;width:100%;
   }
   .area-filter-bar .pf-pill{
-    min-height:38px;height:38px;padding:0 11px;font-size:13px;font-weight:700;
+    min-height:44px;height:44px;max-height:46px;padding:0 11px;font-size:13px;font-weight:700;
     white-space:nowrap;flex-shrink:0;
   }
 
@@ -3568,13 +3572,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     width:auto!important;min-height:36px;min-width:56px;padding:0 12px;
     font-size:13px;font-weight:700;flex-shrink:0;
   }
-  .inf-stage-bar{padding:0!important;margin:0!important;min-height:36px}
+  .inf-stage-bar{padding:0!important;margin:0!important;min-height:44px}
   .inf-stage-bar .pf-pills{
     display:flex!important;flex-wrap:nowrap!important;overflow-x:auto;
     gap:6px;padding:1px 0;width:100%;
   }
   .inf-stage-bar .pf-pill{
-    min-height:36px;height:36px;max-height:42px;padding:0 11px;
+    min-height:44px;height:44px;max-height:46px;padding:0 11px;
     font-size:13px;font-weight:700;white-space:nowrap;flex-shrink:0;
   }
   .mob-inf-telemetry{
@@ -3593,28 +3597,46 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     font-size:12px;font-weight:700;white-space:nowrap;flex-shrink:0;
   }
   .mob-inf-chip.active-danger{background:var(--red-bg);color:var(--red)}
-  .inflight-board{grid-template-columns:1fr!important;border:0;background:transparent}
+  .inflight-board{grid-template-columns:1fr!important;border:0;background:transparent;overflow:visible!important;flex:0 0 auto!important}
   .inf-right{display:none!important}
-  .inf-left{border:0;display:flex;flex-direction:column;gap:8px;min-width:0;max-width:100%}
+  .inf-left{border:0;display:flex;flex-direction:column;gap:8px;min-width:0;max-width:100%;overflow:visible!important}
   .inf-sec-head{
-    border-radius:8px;min-height:28px;padding:2px 6px;border:0;
+    border-radius:8px;min-height:28px;height:auto;padding:2px 6px;border:0;flex-shrink:0;
     background:transparent;font-size:13px;font-weight:800;color:var(--soft);
   }
   .inf-item{
+    height:auto!important;min-height:0;flex-shrink:0;justify-content:flex-start;overflow:visible;
     padding:12px 14px;gap:8px;min-width:0;max-width:100%;
-    content-visibility:auto;contain:layout style;contain-intrinsic-size:145px;
   }
-  .inf-line1{flex-wrap:wrap;gap:6px;align-items:flex-start}
-  .inf-pr-num{font-size:13px;font-weight:800;flex-shrink:0}
-  .inf-pr-title{
-    font-size:15px;font-weight:700;line-height:1.35;color:var(--text);
+  .inf-line1{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0;width:100%;flex-shrink:0}
+  .inf-line1 .inf-pr-num{
+    order:1;font:800 12.5px/1.3 var(--mono);color:var(--cyan);
+    padding:2px 7px;border-radius:6px;background:var(--cyan-bg);flex-shrink:0;
+  }
+  .inf-line1 .inf-mob-risk{order:2;display:inline-flex!important;align-items:center;flex-shrink:0}
+  .inf-line1 .inf-copy-bar{order:3;margin-left:auto;display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+  .inf-line1 .inf-pr-title{
+    order:4;flex:1 1 100%;width:100%;min-width:0;
+    font-size:15px;font-weight:700;line-height:1.38;color:var(--text);
     white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+    overflow-wrap:anywhere;word-break:break-word;
   }
   .inf-copy-btn{
-    min-height:32px!important;min-width:34px;padding:0 8px;
-    font-size:12px!important;border-radius:7px;background:var(--surface-2);
+    display:inline-flex;align-items:center;justify-content:center;gap:3px;
+    min-height:32px!important;height:32px;min-width:34px;padding:0 8px;
+    font-size:12px!important;line-height:1;border-radius:7px;background:var(--surface-2);
+    text-decoration:none;white-space:nowrap;
   }
-  .inf-mob-progress{display:flex!important;align-items:center;gap:8px;font-size:12px}
+  .inf-line2{
+    display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;
+    font-size:12.5px;line-height:1.35;color:var(--soft);white-space:normal;overflow:visible;
+  }
+  .inf-mob-verifier{display:inline!important;color:var(--soft)}
+  .inf-mob-ci{display:inline-flex!important;align-items:center;flex-shrink:0}
+  .inf-mob-progress{
+    display:flex!important;flex-wrap:wrap;align-items:center;gap:6px 8px;
+    padding-top:6px;border-top:1px solid var(--border);font-size:12px;
+  }
   .inf-mob-dots{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
   .inf-dot{width:8px;height:8px;border-radius:999px;background:var(--surface-3)}
   .inf-dot.done{background:var(--emerald)}
@@ -3622,13 +3644,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .inf-dot.cur.tone-danger{background:var(--red)}
   .inf-dot.cur.tone-warn{background:var(--amber)}
   .inf-dot.cur.tone-ok{background:var(--emerald)}
-  .inf-mob-stage-lbl{font-weight:700;color:var(--text)}
-  .inf-mob-eta{margin-left:auto;font:700 12px var(--mono);color:var(--cyan);font-variant-numeric:tabular-nums}
-  .inf-line2{font-size:12.5px;color:var(--soft)}
+  .inf-mob-stage-lbl{font-weight:700;color:var(--text);white-space:nowrap}
+  .inf-mob-eta{font:700 12px var(--mono);color:var(--cyan);font-variant-numeric:tabular-nums;white-space:nowrap}
   .inf-mob-cta{
     display:inline-flex!important;margin-left:auto;min-height:40px;padding:0 12px;
-    font-size:13px;font-weight:700;flex-shrink:0;
+    font-size:13px;font-weight:700;flex-shrink:0;white-space:nowrap;
   }
+  .inf-line3{display:none!important}
   .inspector#rightInspector .p2p-stepper{
     display:flex!important;flex-direction:column!important;gap:0;
     padding-left:2px;max-width:100%;min-width:0;
@@ -3690,7 +3712,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
   .room-kind-strip::-webkit-scrollbar{display:none}
   .room-kind-pill{
-    min-height:34px!important;height:34px;padding:0 11px;font-size:12.5px;font-weight:700;
+    min-height:44px!important;height:44px;max-height:46px;padding:0 12px;font-size:13px;font-weight:700;
     border-radius:999px;white-space:nowrap;flex-shrink:0;
   }
 
@@ -3742,8 +3764,16 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .mob-room-detail-title{
     font-size:15px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;
   }
-  .room-head{padding:10px 12px;gap:8px}
-  .room-head-top{flex-direction:column;align-items:stretch;gap:6px}
+  .room-head{padding:10px 12px;gap:8px;min-width:0;max-width:100%}
+  .room-head-top{flex-direction:column;align-items:stretch;gap:6px;min-width:0}
+  .room-title-grp{flex-wrap:wrap;align-items:flex-start;gap:6px;min-width:0;max-width:100%}
+  .room-title{
+    min-width:0;max-width:100%;flex:1 1 100%;
+    white-space:normal;overflow:visible;text-overflow:clip;
+    overflow-wrap:anywhere;word-break:break-word;
+    font-size:15px;line-height:1.38;
+  }
+  .composer-foot{justify-content:flex-end}
   .mob-adr-action-bar{
     display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
     padding:8px 0 0;border-top:0;background:transparent;
@@ -5398,12 +5428,16 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     triggerMobHaptic();
   }
 
-  function closeMobFabMenu() {
+  function closeMobFabMenu(opts = {}) {
     const menu = document.getElementById('mobFabMenu');
     const fab = document.getElementById('mobFab');
+    const wasOpen = Boolean(menu && !menu.hidden);
     if (menu) menu.hidden = true;
     if (fab) { fab.classList.remove('is-open'); fab.setAttribute('aria-expanded', 'false'); }
     MobLayerStack.popLayer('fab');
+    if (wasOpen && opts.restoreFocus !== false && fab && document.contains(fab)) {
+      try { fab.focus(); } catch {}
+    }
   }
 
   function toggleMobFabMenu() {
@@ -5414,7 +5448,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     menu.hidden = false;
     fab.classList.add('is-open');
     fab.setAttribute('aria-expanded', 'true');
-    MobLayerStack.pushLayer('fab', closeMobFabMenu);
+    MobLayerStack.pushLayer('fab', () => closeMobFabMenu());
+    requestAnimationFrame(() => {
+      const firstItem = menu.querySelector('.mob-fab-item');
+      if (firstItem && !menu.hidden) {
+        try { firstItem.focus(); } catch {}
+      }
+    });
   }
 
   // R04-08: 모바일 터치 상태 전이 액션 시트 (현재 상태 배지, 추천 다음 단계 강조, ID 복사 & 인스펙터)
@@ -6316,6 +6356,27 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   async function switchTab(tabName) {
     if (!TAB_META[tabName]) return;
     closeCalMorePopover();
+    if (tabName !== 'devices') {
+      if (state.mobTopoFullscreen) {
+        state.mobTopoFullscreen = false;
+        document.getElementById('topoBox')?.classList.remove('mob-fullscreen');
+      }
+      MobLayerStack.popLayer('topofs');
+    }
+    if (tabName !== 'areas') {
+      if (state.mobGitFullscreen) {
+        state.mobGitFullscreen = false;
+        document.getElementById('gitGraphBox')?.classList.remove('mob-fullscreen');
+      }
+      MobLayerStack.popLayer('gitfs');
+    }
+    if (tabName !== 'threads') {
+      if (state.mobRoomPane === 'detail') state.mobRoomPane = 'list';
+      state._lastMobRoomPane = 'list';
+      state._mobRoomListScrollY = 0;
+      MobLayerStack.popLayer('room-detail');
+    }
+    MobLayerStack.syncChrome();
     state.tab = tabName;
     syncTabUi();
     await loadActiveViewData();
@@ -6682,6 +6743,19 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       window.removeEventListener('pointerup', onWinPointerUp);
       window.removeEventListener('pointercancel', onWinPointerUp);
     });
+  }
+
+  function renderPreservingScroll(el, renderFn, opts = {}) {
+    if (!el || typeof renderFn !== 'function') return;
+    const prevY = el.scrollTop;
+    renderFn();
+    if (opts.resetTop) {
+      el.scrollTop = 0;
+    } else if (typeof opts.restoreY === 'number') {
+      el.scrollTop = opts.restoreY;
+    } else {
+      el.scrollTop = prevY;
+    }
   }
 
   function renderMainView() {
@@ -7993,7 +8067,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
 
   function renderWbsView(el) {
-    if (state.wbsViewMode === 'calendar' || state.mobWbsPane === 'calendar') {
+    const prevPane = state._lastWbsPane || state.mobWbsPane || 'tree';
+    const curPane = (state.wbsViewMode === 'calendar' || state.mobWbsPane === 'calendar') ? 'calendar' : (state.mobWbsPane || 'tree');
+    const changedPane = prevPane !== curPane;
+    state._lastWbsPane = curPane;
+    renderPreservingScroll(el, () => {
+    if (curPane === 'calendar') {
       state.wbsViewMode = 'calendar';
       state.mobWbsPane = 'calendar';
       renderWbsCalendarView(el);
@@ -8549,6 +8628,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         bar.addEventListener('pointercancel', onCancel);
       });
     });
+    }, { resetTop: changedPane });
   }
 
   function findWbsTask(taskId) {
@@ -8571,6 +8651,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
 
   function renderWbsCalendarView(el) {
+    renderPreservingScroll(el, () => {
     const wbs = state.wbs || { milestones: [], unscheduled_tasks: [] };
     const msList = wbs.milestones || [];
     const allTasks = [];
@@ -8932,6 +9013,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         if (t) openTaskInspector(t);
       }));
     }));
+    });
   }
 
   function openCalQuickAddPopover(isoDate, clientX, clientY) {
@@ -9082,6 +9164,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
 
   function renderTasksView(el) {
+    const prevMode = state._lastTaskMode || state.taskViewMode || 'kanban';
+    const curMode = state.taskViewMode || 'kanban';
+    const changedMode = prevMode !== curMode;
+    state._lastTaskMode = curMode;
+    renderPreservingScroll(el, () => {
     state.selectedTasks = state.selectedTasks || new Set();
     state.kanbanCollapsedCols = state.kanbanCollapsedCols || new Set();
     state.taskFacets = state.taskFacets || { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
@@ -9791,6 +9878,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       const t = state.tasks.find(x => x.task_id === c.dataset.taskId);
       if (t) { openTaskInspector(t); renderTasksView(el); }
     }));
+    }, { resetTop: changedMode });
   }
 
   // =========================================================
@@ -10827,23 +10915,27 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                     <div class="inf-line1">
                       <span class="inf-pr-num">${it.pr_number ? `#${it.pr_number}` : esc(it.id)}</span>
                       <span class="inf-pr-title" title="${esc(it.title)}">${esc(it.title)}</span>
+                      <span class="inf-mob-risk">${dangerPill}</span>
                       <span class="inf-copy-bar">
                         <button type="button" class="inf-copy-btn" data-inf-copy="${esc(copyRef)}" title="PR/브랜치 복사" aria-label="PR 번호 또는 브랜치 복사">⧉</button>
                         ${shaShort ? `<button type="button" class="inf-copy-btn" data-inf-copy="${esc(shaShort)}" title="커밋 SHA 복사" aria-label="커밋 SHA 복사">${esc(shaShort)}</button>` : ''}
                         ${ghSlug && it.pr_number ? `<a class="inf-copy-btn" href="https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}" target="_blank" rel="noopener noreferrer" title="GitHub PR 열기" aria-label="GitHub PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
                       </span>
                     </div>
+                    <div class="inf-line2">
+                      <span>${esc(it.area_name || '-')}</span> ·
+                      <span>${it.assignee?.active_now ? '<span class="dot ok pulse"></span> ' : ''}${esc(it.assignee?.display_name || it.assignee?.peer_id || '-')}</span>
+                      <span class="inf-mob-verifier">· ${esc(verifierLabel)}</span>
+                      <span class="inf-mob-ci">${ciPill}</span>
+                      ${it.stack ? `<span class="stack-pill">Stack ${it.stack.position}/${it.stack.total}${it.stack.position < it.stack.total ? ` → ${it.stack.position + 1}/${it.stack.total}` : ''}</span>` : ''}
+                    </div>
                     <div class="inf-mob-progress" aria-label="단계 ${stMeta.idx}/6 ${esc(stMeta.label)}">
                       <span class="inf-mob-dots">${dotsHtml}</span>
                       <span class="inf-mob-stage-lbl tone-${stMeta.tone}">${esc(stMeta.label)}</span>
                       ${it.forecast_live_in_min ? `<span class="inf-mob-eta">+${it.forecast_live_in_min}m</span>` : ''}
+                      <button type="button" class="btn xs ${it.need_you || failCi ? 'danger' : 'primary'} inf-mob-cta" data-inf-jump="${esc(it.id)}">${it.need_you ? '검토·승인' : (failCi ? '실패 확인' : '상세')}</button>
                     </div>
-                    <div class="inf-line2">
-                      <span>${esc(it.area_name || '-')}</span> ·
-                      <span>${it.assignee?.active_now ? '<span class="dot ok pulse"></span> ' : ''}${esc(it.assignee?.display_name || it.assignee?.peer_id || '-')}</span>
-                      ${it.stack ? `<span class="stack-pill">Stack ${it.stack.position}/${it.stack.total}${it.stack.position < it.stack.total ? ` → ${it.stack.position + 1}/${it.stack.total}` : ''}</span>` : ''}
-                    </div>
-                    <div class="inf-line3" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">${ciPill}${verifierPill}${dangerPill}${deltaPill}${badgeHtml}<button type="button" class="btn xs ${it.need_you || failCi ? 'danger' : 'primary'} inf-mob-cta" data-inf-jump="${esc(it.id)}">${it.need_you ? '검토·승인' : '상세 보기'}</button></div>
+                    <div class="inf-line3" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">${ciPill}${verifierPill}${dangerPill}${deltaPill}${badgeHtml}</div>
                   </div>
                 `;
               }).join('')}
@@ -11446,11 +11538,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                   ${mentionAreas.map(a => `<button type="button" class="mention-chip-btn" data-insert-mention="@${esc(a)}">@${esc(a)}</button>`).join('')}
                 </div>
                 <div class="composer-row">
-                  <textarea id="roomMsgInput" rows="1" placeholder="Message #${esc(thrObj.area_name || thrObj.area_id || 'channel')}... (R 포커스 · @ 자동완성 · ⌘/Ctrl+Enter 전송)"></textarea>
+                  <textarea id="roomMsgInput" rows="1" placeholder="${isMobileViewport() ? '메시지 입력... (@로 멘션)' : `Message #${esc(thrObj.area_name || thrObj.area_id || 'channel')}... (R 포커스 · @ 자동완성 · ⌘/Ctrl+Enter 전송)`}"></textarea>
                   <button type="button" class="btn sm primary" id="btnRoomSend">전송</button>
                 </div>
                 <div class="composer-foot">
-                  <span class="composer-hint">@ 멘션 자동완성 · Enter / ⌘+Enter 전송 · P 핀</span>
+                  <span class="composer-hint mob-hide-kbd">@ 멘션 자동완성 · Enter / ⌘+Enter 전송 · P 핀</span>
                   <button type="button" class="btn xs emerald" id="btnRoomAdrQuick">ADR 확정</button>
                 </div>
                 ${state.adrDrawerOpen ? `
@@ -11485,6 +11577,20 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
 
   function renderThreadsView(el) {
+    const prevPane = state._lastMobRoomPane || 'list';
+    const curPane = (isMobileViewport() && state.threadViewMode === 'room') ? (state.mobRoomPane || 'list') : 'list';
+    const enteringDetail = curPane === 'detail' && prevPane !== 'detail';
+    const leavingDetail = curPane === 'list' && prevPane === 'detail';
+    if (enteringDetail && el) {
+      state._mobRoomListScrollY = el.scrollTop;
+    }
+    state._lastMobRoomPane = curPane;
+    const scrollOpts = enteringDetail
+      ? { resetTop: true }
+      : (leavingDetail && typeof state._mobRoomListScrollY === 'number'
+        ? { restoreY: state._mobRoomListScrollY }
+        : {});
+    renderPreservingScroll(el, () => {
     const items = buildDecisionItems();
 
     let bodyHtml = '';
@@ -12019,6 +12125,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         requestAnimationFrame(() => { streamEl.scrollTop = streamEl.scrollHeight; });
       }
     }
+    }, scrollOpts);
   }
 
   function buildBridgeMessages() {
@@ -16024,8 +16131,17 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       if (typeof setMobInspSnap === 'function') setMobInspSnap('half');
       state.mobAreaPane = 'cards';
       state.mobBaaldaTab = 'edit';
+      state.mobTopoFullscreen = false;
+      document.getElementById('topoBox')?.classList.remove('mob-fullscreen');
+      MobLayerStack.popLayer('topofs');
       state.mobGitFullscreen = false;
+      document.getElementById('gitGraphBox')?.classList.remove('mob-fullscreen');
+      MobLayerStack.popLayer('gitfs');
       state.mobRoomPane = 'list';
+      state._lastMobRoomPane = 'list';
+      state._mobRoomListScrollY = 0;
+      MobLayerStack.popLayer('room-detail');
+      MobLayerStack.syncChrome();
       state.mobQuadTab = 'immediate';
       state.mobHaptics = false;
       state.mobInstallDismissed = false;
@@ -16234,11 +16350,34 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       if (e.target.id === 'modalBackdrop') closeModal(false);
     });
 
-    // R03-04: 모바일 FAB & 스피드 다이얼
+    // R03-04: 모바일 FAB & 스피드 다이얼 (키보드 화살표 탐색 + 포커스 복구)
     document.getElementById('mobFab')?.addEventListener('click', toggleMobFabMenu);
+    document.getElementById('mobFabMenu')?.addEventListener('keydown', e => {
+      const menu = e.currentTarget;
+      const items = Array.from(menu.querySelectorAll('.mob-fab-item')).filter(el => !el.disabled && el.offsetParent !== null);
+      if (!items.length) return;
+      const idx = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        items[(idx + 1 + items.length) % items.length].focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        items[(idx - 1 + items.length) % items.length].focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        items[0].focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        items[items.length - 1].focus();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMobFabMenu({ restoreFocus: true });
+      }
+    });
     document.querySelectorAll('[data-mob-fab-act]').forEach(b => b.addEventListener('click', () => {
       const act = b.dataset.mobFabAct;
-      closeMobFabMenu();
+      closeMobFabMenu({ restoreFocus: false });
       if (act === 'task') openAddTaskModal(null);
       else if (act === 'thread') openAddThreadModal();
       else if (act === 'device') openAddDeviceModal();
@@ -16394,17 +16533,29 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     // R09-10: 반응형 브레이크포인트(820px) 전환 시 모바일 시트·드로어·스크롤락·inline transform 자동 정리
     const cleanupMobileOverlaysForDesktop = () => {
       if (isMobileViewport()) return;
+      if (state.mobTopoFullscreen) {
+        state.mobTopoFullscreen = false;
+        document.getElementById('topoBox')?.classList.remove('mob-fullscreen');
+      }
+      MobLayerStack.popLayer('topofs');
       if (state.mobGitFullscreen) {
         state.mobGitFullscreen = false;
         document.getElementById('gitGraphBox')?.classList.remove('mob-fullscreen');
-        MobLayerStack.popLayer('gitfs');
       }
+      MobLayerStack.popLayer('gitfs');
+      if (state.mobRoomPane === 'detail') {
+        state.mobRoomPane = 'list';
+      }
+      state._lastMobRoomPane = 'list';
+      state._mobRoomListScrollY = 0;
+      MobLayerStack.popLayer('room-detail');
       closeMobDrawer();
       closeMobMoreSheet();
       closeMobProjSheet();
       closeMobActionSheet();
-      closeMobFabMenu();
+      closeMobFabMenu({ restoreFocus: false });
       closeMobInspectorSheet();
+      MobLayerStack.syncChrome();
       document.body.classList.remove('mob-scroll-lock');
       ['mobSidebarDrawer', 'mobMoreSheet', 'mobProjSheet', 'mobActionSheet', 'rightInspector'].forEach(id => {
         const el = document.getElementById(id);

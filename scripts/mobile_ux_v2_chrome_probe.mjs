@@ -504,6 +504,16 @@ async function run() {
     };
     const rows = Array.from(document.querySelectorAll('#mainView .inf-item, #mainView .inf-rail-row, #mainView .inf-pr-card, #mainView .inf-card, #mainView [data-pr-card], #mainView [data-inf-item]')).filter(isVis);
     const first = rows[0] || null;
+    const titleEl = first ? first.querySelector('.inf-pr-title, .pr-title, h4, h3') : null;
+    const titleRect = titleEl ? titleEl.getBoundingClientRect() : null;
+    const cardRect = first ? first.getBoundingClientRect() : null;
+    const titleVisible = Boolean(
+      titleEl && isVis(titleEl) && titleRect && cardRect &&
+      titleRect.bottom > cardRect.top && titleRect.top < cardRect.bottom &&
+      titleRect.height >= 14 && titleRect.width >= 80
+    );
+    const titleTextLen = titleEl ? titleEl.textContent.trim().length : 0;
+    const titleFontSize = titleEl ? parseFloat(getComputedStyle(titleEl).fontSize) : 0;
     const pills = Array.from(document.querySelectorAll('#mainView .inf-filter-pill, #mainView [data-inf-filter], #mainView [data-inf-stage], #mainView .inf-p2p-step')).filter((el) => {
       if (!el || el.offsetParent === null) return false;
       const st = getComputedStyle(el);
@@ -517,6 +527,9 @@ async function run() {
       firstPrTop: first ? Math.round(first.getBoundingClientRect().top) : 9999,
       maxPillH,
       pillCount: pills.length,
+      titleVisible,
+      titleTextLen,
+      titleFontSize,
     };
   })()`);
   await maybeCheckScrollRetention('inflight');
@@ -655,10 +668,17 @@ async function run() {
       (b) => isVis(b) && (b.id === 'btnMobRoomBack' || b.textContent.includes('목록'))
     );
     const composer = Array.from(document.querySelectorAll('#mainView textarea')).find(isVis) || null;
+    const heading = document.querySelector('#mainView .room-head .room-title, #mainView .room-title');
+    const headingScrollW = heading ? Math.round(heading.scrollWidth) : 0;
+    const headingClientW = heading ? Math.round(heading.clientWidth) : 0;
+    const headingNotClipped = Boolean(heading && headingClientW > 0 && headingScrollW <= headingClientW + 2);
     return {
       hasBackBtn: Boolean(back),
       hasComposer: Boolean(composer),
       composerFont: composer ? parseFloat(getComputedStyle(composer).fontSize) : 0,
+      headingScrollW,
+      headingClientW,
+      headingNotClipped,
     };
   })()`);
 
@@ -687,12 +707,26 @@ async function run() {
       const r = b.getBoundingClientRect();
       return r.width > 0 && r.height > 0 && b.textContent.includes('오프라인');
     });
+    const fab = document.getElementById('mobFab');
+    const fabSt = fab ? getComputedStyle(fab) : null;
+    const fabRect = fab ? fab.getBoundingClientRect() : null;
+    const fabVisibleAfterUnwind = Boolean(
+      fab && !fab.hidden && !fab.classList.contains('is-hidden') &&
+      fabSt && fabSt.display !== 'none' && fabSt.visibility !== 'hidden' &&
+      fabRect && fabRect.width >= 44 && fabRect.height >= 44
+    );
+    const bodyScrollLocked = document.body.classList.contains('mob-scroll-lock');
     return {
       hasReadableCard: Boolean(card),
       visibleCount: cards.length,
       firstCardTop: card ? Math.round(card.getBoundingClientRect().top) : 9999,
       titleFont: title ? parseFloat(getComputedStyle(title).fontSize) : 0,
       offlineToggleCount: offlineBtns.length,
+      fabVisibleAfterUnwind,
+      fabWidth: fabRect ? Math.round(fabRect.width) : 0,
+      fabHeight: fabRect ? Math.round(fabRect.height) : 0,
+      fabHasHiddenClass: Boolean(fab && fab.classList.contains('is-hidden')),
+      bodyScrollLocked,
     };
   })()`);
 
@@ -782,6 +816,10 @@ async function run() {
       `Inflight visible first PR card 50<top<=340px (got ${metrics.inflight.firstPrTop}px)`
     );
     assert(
+      metrics.inflight.titleVisible && metrics.inflight.titleTextLen >= 8 && metrics.inflight.titleFontSize >= 14,
+      `Inflight first PR card renders visible title (len>=8, font>=14px; vis=${metrics.inflight.titleVisible}, len=${metrics.inflight.titleTextLen}, font=${metrics.inflight.titleFontSize}px)`
+    );
+    assert(
       metrics.inflight.pillCount > 0 && metrics.inflight.maxPillH > 0 && metrics.inflight.maxPillH <= 48,
       `Inflight stage pills single-line <=48px (count=${metrics.inflight.pillCount}, maxH=${metrics.inflight.maxPillH}px)`
     );
@@ -802,8 +840,16 @@ async function run() {
       `Threads tap opens Master-Detail with Back button & >=16px composer (back=${metrics.threadDetail.hasBackBtn}, composer=${metrics.threadDetail.hasComposer}, font=${metrics.threadDetail.composerFont}px)`
     );
     assert(
+      metrics.threadDetail.headingNotClipped,
+      `Thread detail conversation heading wraps with zero horizontal clipping (scrollW=${metrics.threadDetail.headingScrollW}px, clientW=${metrics.threadDetail.headingClientW}px)`
+    );
+    assert(
       metrics.devices.hasReadableCard && metrics.devices.firstCardTop > 50 && metrics.devices.firstCardTop <= 320 && metrics.devices.titleFont >= 14,
       `Devices defaults to readable mobile cards 50<top<=320px & title>=14px (card=${metrics.devices.hasReadableCard}, top=${metrics.devices.firstCardTop}px, font=${metrics.devices.titleFont}px)`
+    );
+    assert(
+      metrics.devices.fabVisibleAfterUnwind && !metrics.devices.fabHasHiddenClass && !metrics.devices.bodyScrollLocked,
+      `Navigating from Thread Detail to Devices unwinds room-detail layer: #mobFab visible >=44x44 & body unlocked (vis=${metrics.devices.fabVisibleAfterUnwind}, ${metrics.devices.fabWidth}x${metrics.devices.fabHeight}, hiddenCls=${metrics.devices.fabHasHiddenClass}, locked=${metrics.devices.bodyScrollLocked})`
     );
     assert(
       metrics.devices.offlineToggleCount <= 1,
