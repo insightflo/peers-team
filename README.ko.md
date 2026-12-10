@@ -52,14 +52,19 @@ cd peers-team
 기대 출력 체크포인트:
 
 ```text
-Demo playground ready at http://127.0.0.1:8788/ (DB: <your-home>/.local/state/peers-team/demo-playground.db)
+============================================================
+ peers-team demo playground is ready
+ Console:   http://127.0.0.1:8788/
+ Health:    http://127.0.0.1:8788/health
+ Temp DB:   <TMPDIR>/peers-team-demo-<uid>/demo-playground.db (deleted automatically on exit)
+============================================================
 ```
 
-`http://127.0.0.1:8788/`를 열고 **⑥ 팀원·장치 → + 새 장치 연결**에서 실제 장치별 명령을 생성하세요.
+`http://127.0.0.1:8788/`를 열고 **⑥ 팀원·장치 → + 새 장치 연결 (설치 파일)**에서 실제 장치별 명령을 생성하세요.
 
 ### macOS / Linux — 콘솔이 생성한 설치형 리포터
 
-**⑥ 팀원·장치 → + 새 장치 연결 → 설치 파일** 탭에서 실제 1줄 명령을 복사합니다. 형식은 다음과 같습니다.
+**⑥ 팀원·장치 → + 새 장치 연결 (설치 파일) → 설치형 리포터 (무인 상시·Outbox)** 탭에서 실제 1줄 명령을 복사합니다. 형식은 다음과 같습니다.
 
 ```bash
 curl -fsSL "<TEAM_URL>/api/devices/installer?os=macos&code=<ONE_TIME_CODE>&teamd_url=<TEAM_URL>" | bash
@@ -113,7 +118,7 @@ curl -fsS http://127.0.0.1:8787/health
 # {"ok":true,"engine":"rust","version":"0.2.0"}
 ```
 
-> 편의 설치 스크립트 `scripts/install.sh`, `scripts/install.ps1`, `scripts/peers-doctor.sh`와 Docker 퀵스타트 파일 `deploy/docker-compose.quickstart.yml`은 병행 설치기 트랙에서 제공됩니다. 같은 병합 트리에 파일이 생기기 전까지는 클릭 링크가 아니라 인라인 코드로만 참조합니다.
+> **편의 설치 및 자가 진단:** [scripts/install.sh](scripts/install.sh)(macOS/Linux), [scripts/install.ps1](scripts/install.ps1)(Windows), [scripts/peers-doctor.sh](scripts/peers-doctor.sh)(자가 진단), [deploy/docker-compose.quickstart.yml](deploy/docker-compose.quickstart.yml)(단일 Docker 퀵스타트)를 바로 사용할 수 있습니다.
 
 ---
 
@@ -143,7 +148,7 @@ pt status                 # 프로젝트·마일스톤·과제·장치·인박�
 pt projects               # 등록된 프로젝트 목록
 pt areas                  # 추론/선택된 프로젝트의 영역 목록
 pt task add "제목" --area docs --priority P1
-scripts/peers-doctor.sh --json   # 설치기 트랙의 진단 도구. 파일이 있으면 실행
+scripts/peers-doctor.sh --json   # 연결·인증·릴레이·아웃박스 자가 진단 (JSON)
 ```
 
 유용한 전역 옵션: `pt --url <TEAMD_URL>`, `pt --json`, `TEAMD_PROJECT`, `TEAMD_ACTOR`, `TEAMD_USER`, `TEAMD_PASSWORD`.
@@ -252,8 +257,8 @@ cargo build --release --workspace
 
 ### 2. 워커 장치 연결 (3-OS 자동 설치 · 등록 해지)
 
-1. **`⑥ 팀원·장치`** 탭에서 **`+ 새 장치 연결`** 버튼을 클릭합니다.
-2. 대화형 에이전트는 **무설치 MCP**, 상시 리포터는 **설치 파일**을 선택합니다.
+1. **`⑥ 팀원·장치`** 탭에서 **`+ 새 장치 연결 (설치 파일)`** 버튼을 클릭합니다.
+2. 대화형 에이전트는 **`무설치 MCP 연결 (권장)`**, 상시 리포터는 **`설치형 리포터 (무인 상시·Outbox)`**을 선택합니다.
 3. 설치 파일이라면 대상 OS(**macOS / Linux / Windows**)와 장치 이름을 입력합니다.
 4. 내려받은 설치 파일 또는 1줄 명령을 대상 서버에서 실행하면:
    - `POST /api/devices/enroll` 로 1회용 코드를 교환해 장치 토큰을 자동 발급받고

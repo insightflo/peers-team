@@ -4,7 +4,7 @@ This walkthrough takes a first-time operator from **empty terminal → running c
 
 > **Timebox:** about 5 minutes after Git, Rust, and `curl` are installed. The first Rust build can take longer on a cold machine.
 >
-> **Safety:** the demo runs on loopback (`127.0.0.1:8788`) and uses a separate database under your home directory. Do not use `--seed` for production.
+> **Safety:** the demo runs on loopback (`127.0.0.1:8788`) and uses a temporary per-user database that is deleted automatically on exit. Do not use `--seed` for production.
 
 ## What you will have at the end
 
@@ -64,7 +64,12 @@ Expected output checkpoint: `git clone` ends with `done.` or prints no error, an
 Expected output checkpoint:
 
 ```text
-Demo playground ready at http://127.0.0.1:8788/ (DB: <your-home>/.local/state/peers-team/demo-playground.db)
+============================================================
+ peers-team demo playground is ready
+ Console:   http://127.0.0.1:8788/
+ Health:    http://127.0.0.1:8788/health
+ Temp DB:   <TMPDIR>/peers-team-demo-<uid>/demo-playground.db (deleted automatically on exit)
+============================================================
 ```
 
 Keep this terminal open. The script builds missing release binaries on first run, prepares a separate demo database, and starts `teamd` on port `8788`.
@@ -319,7 +324,7 @@ pt status                 # overall project/task/device/inbox summary
 pt projects               # registered repositories
 pt areas                  # branch ownership areas for the selected project
 pt task add "Title" --area docs --priority P1
-scripts/peers-doctor.sh --json   # installer-track diagnostic helper; run when present
+scripts/peers-doctor.sh --json   # JSON self-diagnostics for health, auth, relay, and outbox
 ```
 
 Useful `pt` environment variables:

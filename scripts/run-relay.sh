@@ -142,9 +142,9 @@ echo "========================================"
 
 if [[ "${DRY_RUN}" == "1" ]]; then
   printf '[run-relay] DRY-RUN command:'
-  printf ' %q' "${PEERS_RELAY_BIN}" "${ARGS[@]}" "${PASS_ARGS[@]}"
+  printf ' %q' "${PEERS_RELAY_BIN}" ${ARGS[@]+"${ARGS[@]}"} ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
   printf '\n[run-relay] Zero build/start actions performed.\n'
   exit 0
 fi
 
-exec "${PEERS_RELAY_BIN}" "${ARGS[@]}" "${PASS_ARGS[@]}"
+exec "${PEERS_RELAY_BIN}" ${ARGS[@]+"${ARGS[@]}"} ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}

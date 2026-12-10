@@ -70,9 +70,11 @@ done
 has_flag() {
   local wanted="$1"
   local arg
-  for arg in "${PASS_ARGS[@]}"; do
-    [[ "${arg}" == "${wanted}" || "${arg}" == "${wanted}="* ]] && return 0
-  done
+  if (( ${#PASS_ARGS[@]} )); then
+    for arg in "${PASS_ARGS[@]}"; do
+      [[ "${arg}" == "${wanted}" || "${arg}" == "${wanted}="* ]] && return 0
+    done
+  fi
   return 1
 }
 
@@ -196,7 +198,7 @@ echo "========================================"
 if [[ "${DRY_RUN}" == "1" ]]; then
   DISPLAY_ARGS=()
   hide_next=0
-  for arg in "${ARGS[@]}" "${PASS_ARGS[@]}"; do
+  for arg in ${ARGS[@]+"${ARGS[@]}"} ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}; do
     if [[ "${hide_next}" == "1" ]]; then
       DISPLAY_ARGS+=("<hidden>")
       hide_next=0
@@ -216,9 +218,9 @@ if [[ "${DRY_RUN}" == "1" ]]; then
     esac
   done
   printf '[run-reporter] DRY-RUN command:'
-  printf ' %q' "${REPORTER_BIN}" "${DISPLAY_ARGS[@]}"
+  printf ' %q' "${REPORTER_BIN}" ${DISPLAY_ARGS[@]+"${DISPLAY_ARGS[@]}"}
   printf '\n[run-reporter] Zero build/start actions performed; secrets are redacted.\n'
   exit 0
 fi
 
-exec "${REPORTER_BIN}" "${ARGS[@]}" "${PASS_ARGS[@]}"
+exec "${REPORTER_BIN}" ${ARGS[@]+"${ARGS[@]}"} ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}

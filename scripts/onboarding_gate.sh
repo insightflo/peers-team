@@ -192,6 +192,28 @@ if pii_hits:
         print(f"  - {f}: matched '{hit}'", file=sys.stderr)
     sys.exit(12)
 
+# 3b2. Disallowed legacy/wrong relay env var name across UI, docs, README, scripts, deploy
+bad_relay_env = "PEERS_RELAY_" + "SIGN_PUB"
+relay_scan_files = [
+    "web/team.html",
+    *glob.glob("README*.md"),
+    *glob.glob("docs/**/*", recursive=True),
+    *glob.glob("scripts/**/*", recursive=True),
+    *glob.glob("deploy/**/*", recursive=True),
+]
+bad_relay_hits = []
+for f in sorted(set(relay_scan_files)):
+    if not os.path.isfile(f) or f == "scripts/onboarding_gate.sh":
+        continue
+    txt = open(f, encoding="utf-8", errors="ignore").read()
+    if bad_relay_env in txt:
+        bad_relay_hits.append(f)
+if bad_relay_hits:
+    print(f"[onboarding-gate] BLOCKED (exit 12 — WRONG_RELAY_ENV_VAR): '{bad_relay_env}' found (use PEERS_RELAY_HOST_PUB):", file=sys.stderr)
+    for f in bad_relay_hits:
+        print(f"  - {f}", file=sys.stderr)
+    sys.exit(12)
+
 # 3c. bash -n syntax check on every shell script in scripts/ & deploy/
 sh_files = sorted(set(glob.glob("scripts/*.sh") + glob.glob("deploy/**/*.sh", recursive=True)))
 for sh in sh_files:
@@ -307,6 +329,14 @@ if [[ -x "$REPO_ROOT/deploy/uninstall-linux.sh" ]]; then
   bash "$REPO_ROOT/deploy/uninstall-linux.sh" --dry-run >/dev/null || { echo "[onboarding-gate] BLOCKED (exit 14): deploy/uninstall-linux.sh --dry-run failed" >&2; exit 14; }
   SMOKE_RAN=$((SMOKE_RAN + 1))
 fi
+SMOKE_BASH="/bin/bash"
+[[ -x "$SMOKE_BASH" ]] || SMOKE_BASH="bash"
+for wrapper in run-teamd.sh run-relay.sh run-reporter.sh run-demo.sh; do
+  if [[ -f "$REPO_ROOT/scripts/$wrapper" ]]; then
+    "$SMOKE_BASH" "$REPO_ROOT/scripts/$wrapper" --dry-run >/dev/null 2>&1 || { echo "[onboarding-gate] BLOCKED (exit 14): $SMOKE_BASH scripts/$wrapper --dry-run failed" >&2; exit 14; }
+    SMOKE_RAN=$((SMOKE_RAN + 1))
+  fi
+done
 echo "[onboarding-gate] Gate 5/6 PASS: CLI dry-run smoke ($SMOKE_RAN scripts verified, 0 side-effects)"
 
 # ---------------------------------------------------------------------------

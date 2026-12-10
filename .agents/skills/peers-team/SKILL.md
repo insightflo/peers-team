@@ -101,7 +101,7 @@ team_overview/next_task
 
 ## 3. `scripts/peers-doctor.sh` 트리거
 
-설치기 트랙의 진단 스크립트가 존재하는 환경에서는 다음 상황에 먼저 실행합니다.
+다음 상황에서는 저장소의 `scripts/peers-doctor.sh`를 먼저 실행해 진단합니다.
 
 ```bash
 scripts/peers-doctor.sh --json --url "<TEAM_URL>"
@@ -114,7 +114,7 @@ scripts/peers-doctor.sh --json --url "<TEAM_URL>"
 - 장치 서비스는 뜨지만 콘솔에 나타나지 않을 때
 - 릴레이 `/healthz`, 토큰 파일 권한, outbox 적체, `areas.json` 검증이 필요할 때
 
-이 파일은 병행 설치기 트랙 산출물이므로 현재 체크아웃에 없으면 링크/실행을 가정하지 말고 `docs/troubleshooting.md`의 수동 진단 레시피를 사용합니다.
+진단 결과를 확인한 뒤 추가 조치가 필요하면 `docs/troubleshooting.md`의 증상별 수동 진단 레시피를 이어서 적용합니다.
 
 ## 4. 첫 실행 트러블슈팅 요약
 

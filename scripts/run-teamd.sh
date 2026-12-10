@@ -154,9 +154,9 @@ echo "========================================"
 
 if [[ "${DRY_RUN}" == "1" ]]; then
   printf '[run-teamd] DRY-RUN command:'
-  printf ' %q' "${TEAMD_BIN}" "${ARGS[@]}" "${PASS_ARGS[@]}"
+  printf ' %q' "${TEAMD_BIN}" ${ARGS[@]+"${ARGS[@]}"} ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
   printf '\n[run-teamd] Zero build/start actions performed.\n'
   exit 0
 fi
 
-exec "${TEAMD_BIN}" "${ARGS[@]}" "${PASS_ARGS[@]}"
+exec "${TEAMD_BIN}" ${ARGS[@]+"${ARGS[@]}"} ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}

@@ -30,12 +30,14 @@
   /* 시맨틱 포인트 */
   --emerald:#10b981;
   --emerald-dark:#059669;
+  --emerald-on-bg:#047857;
   --emerald-bg:#ecfdf5;
   --emerald-bd:#a7f3d0;
   --cyan:#1d5fd6;
   --cyan-bg:#e8f1fd;
   --cyan-bd:#cfe0fa;
   --amber:#d97706;
+  --amber-on-bg:#92400e;
   --amber-bg:#fffbeb;
   --amber-bd:#fde68a;
   --red:#dc2626;
@@ -1353,12 +1355,14 @@ tr:hover td{background:var(--surface-2)}
   --charcoal-text:#0f141c;
   --emerald:#34d399;
   --emerald-dark:#6ee7b7;
+  --emerald-on-bg:#6ee7b7;
   --emerald-bg:rgba(16,185,129,.14);
   --emerald-bd:rgba(52,211,153,.35);
   --cyan:#60a5fa;
   --cyan-bg:rgba(59,130,246,.16);
   --cyan-bd:rgba(96,165,250,.34);
   --amber:#fbbf24;
+  --amber-on-bg:#fbbf24;
   --amber-bg:rgba(245,158,11,.14);
   --amber-bd:rgba(251,191,36,.35);
   --red:#f87171;
@@ -1997,7 +2001,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
    ONB-R07~R10: Get Started Role Wizard · Connect Modal 2.0 · Guide/Doctor · A11y
    ========================================================= */
 .ob-role-bar{
-  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  display:flex;flex-direction:column;align-items:stretch;gap:8px;
   padding:10px 12px;border-radius:var(--r-card);background:var(--card-bg);border:1px solid var(--border);
   box-shadow:var(--shadow-sm);
 }
@@ -2013,10 +2017,11 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   background:var(--charcoal);border-color:var(--charcoal);color:var(--charcoal-text);
 }
 .ob-role-banner{
-  font-size:12px;color:var(--soft);display:flex;align-items:center;gap:6px;flex:1;min-width:220px;
+  font-size:12px;color:var(--soft);display:flex;align-items:baseline;gap:6px;flex:1 1 100%;min-width:0;
   text-wrap:pretty;
 }
-.ob-role-banner b{color:var(--text)}
+.ob-role-banner b{color:var(--text);white-space:nowrap;flex-shrink:0}
+.ob-role-banner span{min-width:0;flex:1}
 
 .ob-readiness-strip{
   display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
@@ -2112,7 +2117,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   padding:8px 10px;border-radius:9px;border:1px solid var(--cyan-bd);background:var(--cyan-bg);
   color:var(--cyan);font-size:11.5px;font-weight:700;
 }
-.onb-hb-banner.connected{border-color:var(--emerald-bd);background:var(--emerald-bg);color:var(--emerald-dark)}
+.onb-hb-banner.connected{border-color:var(--emerald-bd);background:var(--emerald-bg);color:var(--emerald-on-bg)}
 .onb-prompt-card{
   border:1px solid var(--border);background:var(--card-inner);border-radius:9px;padding:8px 10px;
   display:flex;flex-direction:column;gap:6px;
@@ -2137,7 +2142,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   color:var(--text);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
   font-size:11.5px;
 }
-.onb-guard-bar b{color:var(--amber)}
+.onb-guard-bar b{color:var(--amber-on-bg)}
 
 /* In-App Manual & Self-Diagnosis Doctor Modal (ONB-R09) */
 .guide-tablist{
@@ -9499,6 +9504,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
 
   function openModal(title, bodyHtml, onSubmit, showArchiveBtn = false, onArchive = null, opts = {}) {
+    if (typeof state._modalBeforeClose === 'function') {
+      let allow = true;
+      try { allow = state._modalBeforeClose() !== false; } catch { allow = true; }
+      if (!allow) return;
+    }
     if (typeof state._modalCleanup === 'function') {
       try { state._modalCleanup(); } catch {}
     }
@@ -9898,9 +9908,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       const rHost = (rel && rel.host_id) || '<TEAM_HOST_ID>';
       const rPub = (rel && rel.sign_pub) || '<HOST_ED25519_SIGN_PUB_B64>';
       if (selectedOs === 'windows') {
-        return `$env:PEERS_RELAY_URL="${rUrl}"\n$env:PEERS_RELAY_HOST_ID="${rHost}"\n$env:PEERS_RELAY_SIGN_PUB="${rPub}"`;
+        return `$env:PEERS_RELAY_URL="${rUrl}"\n$env:PEERS_RELAY_HOST_ID="${rHost}"\n$env:PEERS_RELAY_HOST_PUB="${rPub}"`;
       }
-      return `export PEERS_RELAY_URL="${rUrl}"\nexport PEERS_RELAY_HOST_ID="${rHost}"\nexport PEERS_RELAY_SIGN_PUB="${rPub}"`;
+      return `export PEERS_RELAY_URL="${rUrl}"\nexport PEERS_RELAY_HOST_ID="${rHost}"\nexport PEERS_RELAY_HOST_PUB="${rPub}"`;
     }
 
     openModal('새 에이전트 · 장치 연결', `
@@ -10645,7 +10655,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         title: 'Windows PowerShell 명령 오류',
         cause: 'PowerShell 기본 실행 정책(Restricted)이 스크립트 실행을 차단하거나 별칭 curl이 Invoke-WebRequest로 매핑된 경우입니다.',
         fix: 'ExecutionPolicy Bypass 플래그를 명시해 설치 스크립트를 실행하거나 무설치 MCP JSON 설정을 사용하세요.',
-        cmd: 'powershell -ExecutionPolicy Bypass -File .\\install-peers.ps1'
+        cmd: 'powershell -ExecutionPolicy Bypass -File .\\scripts\\install.ps1 -DryRun'
       },
       {
         title: 'Cloudflare Access /mcp 차단',
@@ -11639,6 +11649,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     }
 
     function openCommandPalette() {
+      const mb = document.getElementById('modalBackdrop');
+      if (mb && !mb.hidden && typeof state._modalBeforeClose === 'function') {
+        let allow = true;
+        try { allow = state._modalBeforeClose() !== false; } catch { allow = true; }
+        if (!allow) return;
+      }
       const bd = document.getElementById('cmdBackdrop');
       const inp = document.getElementById('cmdInput');
       if (!bd || !inp) return;
@@ -11782,8 +11798,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        if (cmdBd && !cmdBd.hidden) closeCommandPalette();
-        else openCommandPalette();
+        if (cmdBd && !cmdBd.hidden) {
+          closeCommandPalette();
+        } else if (mb && !mb.hidden && typeof state._modalBeforeClose === 'function') {
+          let allow = true;
+          try { allow = state._modalBeforeClose() !== false; } catch { allow = true; }
+          if (allow) openCommandPalette();
+        } else {
+          openCommandPalette();
+        }
         return;
       }
 

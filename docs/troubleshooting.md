@@ -42,13 +42,13 @@ Healthy checkpoint:
 
 The contract value is the string `"1.13"`, not the number `13`.
 
-### 1.3 installer-track doctor, when present
+### 1.3 Self-diagnosis with `scripts/peers-doctor.sh`
 
 ```bash
 scripts/peers-doctor.sh --json --url "<TEAM_URL>" --relay-url "https://relay.example.com"
 ```
 
-`peers-doctor.sh` is supplied by the parallel installer track. If it does not exist in your checkout, do not assume it is installed; use the manual recipes in this document.
+Run [scripts/peers-doctor.sh](../scripts/peers-doctor.sh) first to collect structured JSON checks for `/health`, `/mcp`, relay `/healthz`, auth/token permissions, outbox backlog, and `areas.json`; then use the manual recipes below for deeper inspection.
 
 ### 1.4 Linux teamd service logs
 
