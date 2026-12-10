@@ -11,7 +11,7 @@
   <code>단일 바이너리 + SQLite WAL + 실시간 SSE</code> &nbsp;·&nbsp;
   <code>macOS · Linux · Windows</code> &nbsp;·&nbsp;
   <code>Rust 75 + Oracle 72 테스트</code> &nbsp;·&nbsp;
-  <a href="./LICENSE"><code>PolyForm-Noncommercial-1.0.0</code></a>
+  <a href="./LICENSE"><code>AGPL-3.0-only</code></a> + <a href="./LICENSE-COMMERCIAL.md"><code>상용 별도</code></a>
 </p>
 
 <p align="center">
@@ -358,6 +358,10 @@ python3 -m unittest discover -s tests
 
 ---
 
-## 라이선스
+## 라이선스 및 기여 (CLA)
 
-본 프로젝트는 **[PolyForm Noncommercial License 1.0.0](./LICENSE)** (`PolyForm-Noncommercial-1.0.0`, <https://polyformproject.org/licenses/noncommercial/1.0.0>) 라이선스를 따릅니다.
+`peers-team`은 **듀얼 라이선스(Dual Licensing)**로 배포됩니다.
+
+- **오픈소스**: **[GNU Affero General Public License v3.0](./LICENSE)** (`AGPL-3.0-only`, <https://www.gnu.org/licenses/agpl-3.0.html>)
+- **상용 라이선스 (별도)**: AGPL-3.0 소스 공개 의무 없이 사내 비공개 통합·상용 SaaS·OEM 재배포가 필요한 경우 별도 상용 라이선스를 제공합니다. 자세한 내용은 **[LICENSE-COMMERCIAL.md](./LICENSE-COMMERCIAL.md)**를 참고하세요.
+- **기여 및 CLA**: 외부 Pull Request 기여 시 **[기여자 라이선스 동의서 (CLA.md)](./CLA.md)** 동의가 필요합니다. 기여 절차는 **[CONTRIBUTING.md](./CONTRIBUTING.md)**를 참고하세요.

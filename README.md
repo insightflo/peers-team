@@ -11,7 +11,7 @@
   <code>Single Binary + SQLite WAL + SSE</code> &nbsp;·&nbsp;
   <code>macOS · Linux · Windows</code> &nbsp;·&nbsp;
   <code>75 Rust + 72 Oracle Tests</code> &nbsp;·&nbsp;
-  <a href="./LICENSE"><code>PolyForm-Noncommercial-1.0.0</code></a>
+  <a href="./LICENSE"><code>AGPL-3.0-only</code></a> + <a href="./LICENSE-COMMERCIAL.md"><code>Commercial</code></a>
 </p>
 
 <p align="center">
@@ -358,6 +358,10 @@ python3 -m unittest discover -s tests
 
 ---
 
-## License
+## License & Contributing
 
-Licensed under the **[PolyForm Noncommercial License 1.0.0](./LICENSE)** (`PolyForm-Noncommercial-1.0.0`, <https://polyformproject.org/licenses/noncommercial/1.0.0>).
+`peers-team` is **dual-licensed**:
+
+- **Open Source**: Licensed under the **[GNU Affero General Public License v3.0](./LICENSE)** (`AGPL-3.0-only`, <https://www.gnu.org/licenses/agpl-3.0.html>).
+- **Commercial License**: A separate commercial license is available for closed-source, proprietary, SaaS, or OEM deployments without AGPL-3.0 source-disclosure obligations. See **[LICENSE-COMMERCIAL.md](./LICENSE-COMMERCIAL.md)** for details.
+- **Contributing & CLA**: External pull requests require signing our **[Contributor License Agreement (CLA.md)](./CLA.md)**. See **[CONTRIBUTING.md](./CONTRIBUTING.md)** for guidelines.
