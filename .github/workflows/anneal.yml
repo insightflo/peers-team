@@ -1,0 +1,113 @@
+name: anneal-verify
+
+on:
+  pull_request:
+    paths:
+      - "crates/teamd-invariants/**"
+      - ".github/workflows/anneal.yml"
+  push:
+    branches: [main, "feat/anneal-*"]
+    paths:
+      - "crates/teamd-invariants/**"
+      - ".github/workflows/anneal.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: anneal-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ANNEAL_VERSION: "0.2.0-alpha.17"
+  XDG_CACHE_HOME: "/home/runner/.cache"
+
+jobs:
+  anneal-verify:
+    name: anneal-verify
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux sandbox dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap zstd
+
+      - name: Restore cargo-anneal binary and omnibus toolchain cache
+        id: anneal-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-anneal
+            ~/.cache/anneal
+          key: anneal-${{ runner.os }}-${{ runner.arch }}-${{ env.ANNEAL_VERSION }}-v1
+
+      - name: Install cargo-anneal and toolchain (if cache miss)
+        if: steps.anneal-cache.outputs.cache-hit != 'true'
+        run: |
+          if ! command -v cargo-anneal >/dev/null 2>&1; then
+            cargo install --locked "cargo-anneal@${ANNEAL_VERSION}"
+          fi
+          cargo anneal setup </dev/null
+
+      - name: Save cargo-anneal cache
+        if: steps.anneal-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-anneal
+            ~/.cache/anneal
+          key: anneal-${{ runner.os }}-${{ runner.arch }}-${{ env.ANNEAL_VERSION }}-v1
+
+      - name: Verify teamd-invariants with Google Anneal
+        id: verify
+        run: |
+          set -euo pipefail
+          cargo anneal --version
+          rm -rf /tmp/anneal-out
+          mkdir -p /tmp/anneal-out
+          cargo anneal verify \
+            --manifest-path crates/teamd-invariants/Cargo.toml \
+            --proof-dir crates/teamd-invariants/proof \
+            --receipt-out /tmp/anneal-out/receipt.json \
+            --artifacts /tmp/anneal-out/artifacts \
+            --overwrite-artifacts \
+            --child-timeout-secs 900 \
+            -v
+
+      - name: Validate Receipt Schema v3 (untainted whole-crate proof)
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          receipt = json.loads(Path("/tmp/anneal-out/receipt.json").read_text(encoding="utf-8"))
+          print(json.dumps({
+              "schema_version": receipt.get("schema_version"),
+              "status": receipt.get("status"),
+              "scope": receipt.get("scope"),
+              "taint_reasons": receipt.get("taint_reasons"),
+              "elaboration_sandbox": receipt.get("elaboration_sandbox"),
+              "excluded_items": receipt.get("excluded_items"),
+          }, indent=2))
+          assert receipt.get("schema_version") == 3, f"expected schema_version 3, got {receipt.get('schema_version')}"
+          assert receipt.get("status") == "crate_verified", f"expected crate_verified, got {receipt.get('status')}"
+          assert not receipt.get("taint_reasons"), f"unexpected taint_reasons: {receipt.get('taint_reasons')}"
+          assert receipt.get("elaboration_sandbox") not in (None, "", "none"), (
+              f"expected active sandbox, got {receipt.get('elaboration_sandbox')}"
+          )
+          print("OK: Receipt Schema v3 untainted whole-crate proof verified")
+          PY
+
+      - name: Upload Anneal receipt and artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: anneal-teamd-invariants-${{ github.run_id }}
+          path: /tmp/anneal-out
+          if-no-files-found: ignore
+          retention-days: 14

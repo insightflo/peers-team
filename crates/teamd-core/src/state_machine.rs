@@ -21,14 +21,31 @@ use crate::db::{
 
 pub const TERMINAL_STATES: &[&str] = &["done", "cancelled", "human_closed"];
 
-pub const TTL_DISPATCHED_MS: i64 = 10 * 60 * 1000;
-pub const TTL_ACCEPTED_MS: i64 = 10 * 60 * 1000;
-pub const TTL_RUNNING_EXPLORE_MS: i64 = 10 * 60 * 1000;
-pub const TTL_RUNNING_CODING_MS: i64 = 60 * 60 * 1000;
-pub const TTL_VERIFYING_MS: i64 = 30 * 60 * 1000;
+pub use teamd_invariants::{
+    TTL_ACCEPTED_MS, TTL_DISPATCHED_MS, TTL_RUNNING_CODING_MS, TTL_RUNNING_EXPLORE_MS,
+    TTL_VERIFYING_MS,
+};
 
 pub const MAX_ATTEMPTS: i64 = 3;
 pub const MAX_REWORKS: i64 = 2;
+
+/// Map a string task status into the formally verified `teamd_invariants` status code.
+pub fn status_to_code(status: &str) -> u8 {
+    match status {
+        "queued" => teamd_invariants::STATUS_QUEUED,
+        "dispatched" => teamd_invariants::STATUS_DISPATCHED,
+        "accepted" => teamd_invariants::STATUS_ACCEPTED,
+        "running" => teamd_invariants::STATUS_RUNNING,
+        "verifying" => teamd_invariants::STATUS_VERIFYING,
+        "verified" => teamd_invariants::STATUS_VERIFIED,
+        "requeued" => teamd_invariants::STATUS_REQUEUED,
+        "blocked" => teamd_invariants::STATUS_BLOCKED,
+        "done" => teamd_invariants::STATUS_DONE,
+        "cancelled" => teamd_invariants::STATUS_CANCELLED,
+        "human_closed" => teamd_invariants::STATUS_HUMAN_CLOSED,
+        _ => teamd_invariants::STATUS_UNKNOWN,
+    }
+}
 
 pub type SweepEventCallback = Arc<dyn Fn(&[Value]) + Send + Sync>;
 pub type NowFn = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -70,11 +87,10 @@ pub fn allowed_transitions(src: &str) -> &'static [&'static str] {
 }
 
 /// Return `true` if transitioning from `src` to `dst` is allowed.
+///
+/// Delegates to the Google Anneal-verified `teamd_invariants::can_transition_code` kernel.
 pub fn can_transition(src: &str, dst: &str) -> bool {
-    if TERMINAL_STATES.contains(&src) {
-        return false;
-    }
-    allowed_transitions(src).contains(&dst)
+    teamd_invariants::can_transition_code(status_to_code(src), status_to_code(dst))
 }
 
 /// Validate a transition, returning `DbError::Conflict` if disallowed.
@@ -98,20 +114,14 @@ pub fn db_error_status_code(err: &DbError) -> u16 {
 }
 
 /// Compute the lease expiration timestamp (epoch ms) for a given status.
+///
+/// Delegates TTL lookup to the Google Anneal-verified `teamd_invariants::lease_ttl_ms` kernel.
 pub fn compute_lease_until(status: &str, now: i64, task_kind: &str) -> Option<i64> {
-    match status {
-        "dispatched" => Some(now + TTL_DISPATCHED_MS),
-        "accepted" => Some(now + TTL_ACCEPTED_MS),
-        "running" => {
-            let ttl = if task_kind == "explore" {
-                TTL_RUNNING_EXPLORE_MS
-            } else {
-                TTL_RUNNING_CODING_MS
-            };
-            Some(now + ttl)
-        }
-        "verifying" => Some(now + TTL_VERIFYING_MS),
-        _ => None,
+    let ttl = teamd_invariants::lease_ttl_ms(status_to_code(status), task_kind == "explore");
+    if ttl > 0 {
+        now.checked_add(ttl)
+    } else {
+        None
     }
 }
 
@@ -978,6 +988,28 @@ mod tests {
             assert!(!can_transition(src, dst), "Expected {src} -> {dst} disallowed");
             let err = assert_transition(src, dst).unwrap_err();
             assert_eq!(db_error_status_code(&err), 409);
+        }
+    }
+
+    #[test]
+    fn test_invariants_kernel_lockstep_with_string_table() {
+        let mut all_statuses: Vec<&str> = VALID_TASK_STATUSES.to_vec();
+        all_statuses.push("unknown_status");
+        for &src in &all_statuses {
+            assert_eq!(
+                teamd_invariants::is_terminal_code(status_to_code(src)),
+                TERMINAL_STATES.contains(&src),
+                "terminal lockstep mismatch for {src}"
+            );
+            for &dst in &all_statuses {
+                let expected = !TERMINAL_STATES.contains(&src)
+                    && allowed_transitions(src).contains(&dst);
+                assert_eq!(
+                    can_transition(src, dst),
+                    expected,
+                    "transition lockstep mismatch for {src} -> {dst}"
+                );
+            }
         }
     }
 

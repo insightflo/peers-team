@@ -843,7 +843,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "teamd-invariants",
 ]
+
+[[package]]
+name = "teamd-invariants"
+version = "0.2.0"
 
 [[package]]
 name = "thiserror"

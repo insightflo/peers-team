@@ -4,7 +4,7 @@
   "areas": {
     "core": {
       "branch": "area/core",
-      "scope_globs": ["crates/teamd-core/**"]
+      "scope_globs": ["crates/teamd-core/**", "crates/teamd-invariants/**"]
     },
     "server": {
       "branch": "area/server",

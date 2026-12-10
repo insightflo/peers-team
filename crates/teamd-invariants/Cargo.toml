@@ -1,0 +1,8 @@
+[package]
+name = "teamd-invariants"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency scalar invariant kernel for peers-team (formally verified with Google Anneal)"
+
+[dependencies]
