@@ -839,6 +839,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "teamd-access-invariants"
+version = "0.2.0"
+
+[[package]]
 name = "teamd-core"
 version = "0.2.0"
 dependencies = [

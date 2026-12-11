@@ -1,0 +1,8 @@
+[package]
+name = "teamd-access-invariants"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-dependency scalar access-control invariant kernel for peers-team (formally verified with Google Anneal)"
+
+[dependencies]

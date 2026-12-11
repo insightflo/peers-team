@@ -40,10 +40,12 @@ jobs:
           set -euo pipefail
           run_teamd=false
           run_relay=false
+          run_access=false
 
           if [[ "${EVENT_NAME}" == "push" || "${EVENT_NAME}" == "workflow_dispatch" ]]; then
             run_teamd=true
             run_relay=true
+            run_access=true
           else
             changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" || git diff --name-only "${BASE_SHA}" "${HEAD_SHA}")"
             echo "Changed files in PR:"
@@ -52,12 +54,16 @@ jobs:
             if printf '%s\n' "${changed}" | grep -qE '^\.github/workflows/anneal\.yml$'; then
               run_teamd=true
               run_relay=true
+              run_access=true
             fi
             if printf '%s\n' "${changed}" | grep -qE '^(crates/teamd-invariants/|crates/teamd-core/src/state_machine\.rs$)'; then
               run_teamd=true
             fi
             if printf '%s\n' "${changed}" | grep -qE '^(crates/peers-relay-invariants/|crates/peers-relay/src/(wire|tunnel)\.rs$)'; then
               run_relay=true
+            fi
+            if printf '%s\n' "${changed}" | grep -qE '^(crates/teamd-access-invariants/|crates/teamd/src/auth\.rs$)'; then
+              run_access=true
             fi
           fi
 
@@ -67,6 +73,9 @@ jobs:
           fi
           if [[ "${run_relay}" == "true" ]]; then
             crates+=("\"peers-relay-invariants\"")
+          fi
+          if [[ "${run_access}" == "true" ]]; then
+            crates+=("\"teamd-access-invariants\"")
           fi
 
           if [[ ${#crates[@]} -eq 0 ]]; then
