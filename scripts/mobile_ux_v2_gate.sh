@@ -102,6 +102,8 @@ html = open("web/team.html", encoding="utf-8").read()
 raw_paths = set(re.findall(r"""['"`](/api/[^'"`\s]+|/health|/mcp|/heartbeat|/evidence)['"`]""", html))
 
 ALLOWED_PATTERNS = [
+    r"^/api/interactions/[^/?]+/(answer|dismiss)$",
+    r"^/api/threads/bulk-reply$",
     r"^/health$",
     r"^/mcp$",
     r"^/heartbeat$",
