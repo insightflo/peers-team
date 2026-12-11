@@ -118,6 +118,7 @@ async function run() {
   const assertionFailures = [];
   const metrics = {};
   const screenshotsSaved = [];
+  const tinyFontViolations = [];
 
   ws.addEventListener('message', (ev) => {
     const msg = JSON.parse(ev.data.toString());
@@ -217,6 +218,65 @@ async function run() {
       if (el) el.click();
     })()`);
     await sleep(280);
+  }
+
+  async function touchSwipe(x, startY, endY, steps = 10) {
+    const px = Math.round(x);
+    await send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: px, y: Math.round(startY), radiusX: 8, radiusY: 8, force: 1, id: 1 }],
+    });
+    for (let i = 1; i <= steps; i++) {
+      const y = Math.round(startY + ((endY - startY) * i) / steps);
+      await send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: px, y, radiusX: 8, radiusY: 8, force: 1, id: 1 }],
+      });
+      await sleep(16);
+    }
+    await send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    });
+    await sleep(220);
+  }
+
+  async function auditMinHtmlFont(label, rootSelector = '#mainView') {
+    const res = await evalJs(`(() => {
+      const root = document.querySelector(${JSON.stringify(rootSelector)});
+      if (!root) return { checked: 0, tiny: [] };
+      const tiny = [];
+      let checked = 0;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+      const seen = new Set();
+      let node;
+      while ((node = walker.nextNode())) {
+        if (!node.nodeValue || !node.nodeValue.trim()) continue;
+        const el = node.parentElement;
+        if (!el || seen.has(el)) continue;
+        seen.add(el);
+        if (el.closest('svg, .sr-only, [hidden], style, script')) continue;
+        const st = getComputedStyle(el);
+        if (el.offsetParent === null && st.position !== 'fixed') continue;
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        checked++;
+        const fs = parseFloat(st.fontSize);
+        if (fs < 11.5) {
+          tiny.push({
+            tag: el.tagName.toLowerCase(),
+            cls: String(el.className || '').slice(0, 80),
+            fontSize: Math.round(fs * 100) / 100,
+            text: el.textContent.trim().slice(0, 40),
+          });
+        }
+      }
+      return { checked, tiny };
+    })()`);
+    metrics.minHtmlFonts = metrics.minHtmlFonts || {};
+    metrics.minHtmlFonts[label] = { checked: res.checked, tinyCount: res.tiny.length, sample: res.tiny.slice(0, 5) };
+    for (const item of res.tiny) tinyFontViolations.push({ view: label, ...item });
   }
 
   async function maybeCheckScrollRetention(tabName) {
@@ -382,6 +442,51 @@ async function run() {
     };
   })()`);
   metrics.wbsFirstRowTop = metrics.wbs.firstRowTop;
+  await auditMinHtmlFont('wbs-tree');
+  const wbsClipBefore = await evalJs(`(() => {
+    const main = document.getElementById('mainView');
+    const wrap = document.querySelector('#mainView .wbs-wrap');
+    const left = document.querySelector('#mainView .wbs-left');
+    const check = (el) => {
+      if (!el) return { found: false, notClipped: true, overflowY: '', scrollH: 0, clientH: 0 };
+      const ov = getComputedStyle(el).overflowY;
+      return {
+        found: true,
+        notClipped: ov !== 'hidden' || el.scrollHeight <= el.clientHeight + 8,
+        overflowY: ov,
+        scrollH: el.scrollHeight,
+        clientH: el.clientHeight,
+      };
+    };
+    if (main) main.scrollTop = 0;
+    return {
+      wrap: check(wrap),
+      left: check(left),
+      scrollable: Boolean(main && main.scrollHeight > main.clientHeight + 40),
+      scrollBefore: main ? Math.round(main.scrollTop) : 0,
+      mainScrollH: main ? main.scrollHeight : 0,
+      mainClientH: main ? main.clientHeight : 0,
+    };
+  })()`);
+  await touchSwipe(195, 620, 220, 10);
+  const wbsSwipeAfter = await evalJs(`(() => {
+    const main = document.getElementById('mainView');
+    const after = main ? Math.round(main.scrollTop) : 0;
+    if (main) main.scrollTop = 0;
+    return after;
+  })()`);
+  metrics.wbsScroll = {
+    wrapNotClipped: wbsClipBefore.wrap.notClipped,
+    leftNotClipped: wbsClipBefore.left.notClipped,
+    wrapOverflowY: wbsClipBefore.wrap.overflowY,
+    leftOverflowY: wbsClipBefore.left.overflowY,
+    scrollable: wbsClipBefore.scrollable,
+    scrollBefore: wbsClipBefore.scrollBefore,
+    scrollAfter: wbsSwipeAfter,
+    delta: wbsSwipeAfter - wbsClipBefore.scrollBefore,
+    mainScrollH: wbsClipBefore.mainScrollH,
+    mainClientH: wbsClipBefore.mainClientH,
+  };
 
   // Click [캘린더] segment and verify calendar grid cells + agenda container actually mount
   await evalJs(`(() => {
@@ -400,6 +505,9 @@ async function run() {
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
     };
+    const wrap = document.querySelector('#mainView .cal-wrap');
+    const wrapOv = wrap ? getComputedStyle(wrap).overflowY : '';
+    const calWrapNotClipped = !wrap || wrapOv !== 'hidden' || wrap.scrollHeight <= wrap.clientHeight + 8;
     const grid = document.querySelector('#mainView .cal-grid, #mainView .wbs-cal-grid, #mainView [data-cal-grid]');
     const cells = Array.from(document.querySelectorAll('#mainView .cal-grid .cal-cell, #mainView .cal-cell, #mainView [data-cal-date]')).filter(isVis);
     const agenda = document.querySelector('#mainView .mob-cal-agenda, #mainView .cal-agenda, #mainView [data-cal-agenda]');
@@ -409,6 +517,10 @@ async function run() {
       cellCount: cells.length,
       hasAgenda: isVis(agenda),
       treeRowsVisible: treeRowsVis,
+      calWrapNotClipped,
+      calWrapOverflowY: wrapOv,
+      calWrapScrollH: wrap ? wrap.scrollHeight : 0,
+      calWrapClientH: wrap ? wrap.clientHeight : 0,
     };
   })()`);
 
@@ -444,15 +556,48 @@ async function run() {
   })()`);
 
   // Scroll retention check (runs here if Tasks is scrollable; otherwise on Areas/Inflight)
+  await auditMinHtmlFont('tasks');
   await maybeCheckScrollRetention('tasks');
 
-  // Open task inspector bottom sheet, capture, then close cleanly
+  // Open task inspector bottom sheet, capture, audit height/swipe/font, then close cleanly
   await evalJs(`(() => {
     const c = Array.from(document.querySelectorAll('#mainView .task-card, #mainView .tcard')).find((el) => el.offsetParent !== null);
     if (c) c.click();
   })()`);
   await sleep(300);
   await saveShot('v2-05-390-dark-inspector.png');
+  await auditMinHtmlFont('inspector', '#rightInspector');
+  const inspBefore = await evalJs(`(() => {
+    const body = document.getElementById('inspBody');
+    if (!body) return { found: false, height: 0, scrollHeight: 0, clientHeight: 0, scrollBefore: 0, rect: null };
+    const r = body.getBoundingClientRect();
+    return {
+      found: true,
+      height: Math.round(r.height),
+      scrollHeight: body.scrollHeight,
+      clientHeight: body.clientHeight,
+      scrollBefore: Math.round(body.scrollTop),
+      scrollable: body.scrollHeight > body.clientHeight + 40,
+      cx: Math.round(r.left + r.width / 2),
+      startY: Math.round(r.bottom - Math.min(40, r.height * 0.15)),
+      endY: Math.round(r.top + Math.min(40, r.height * 0.15)),
+    };
+  })()`);
+  let inspScrollAfter = inspBefore.scrollBefore;
+  if (inspBefore.found && inspBefore.scrollable) {
+    await touchSwipe(inspBefore.cx, inspBefore.startY, inspBefore.endY, 10);
+    inspScrollAfter = await evalJs(`Math.round(document.getElementById('inspBody')?.scrollTop || 0)`);
+  }
+  metrics.inspectorSheet = {
+    found: inspBefore.found,
+    bodyHeight: inspBefore.height,
+    scrollHeight: inspBefore.scrollHeight,
+    clientHeight: inspBefore.clientHeight,
+    scrollable: inspBefore.scrollable,
+    scrollBefore: inspBefore.scrollBefore,
+    scrollAfter: inspScrollAfter,
+    delta: inspScrollAfter - inspBefore.scrollBefore,
+  };
   await evalJs(`document.getElementById('btnMobCloseInsp')?.click() || window.MobLayerStack?.closeTopLayer?.()`);
   await sleep(220);
 
@@ -478,15 +623,59 @@ async function run() {
     };
   })()`);
   metrics.areasFirstCardTop = metrics.areas.firstCardTop;
+  await auditMinHtmlFont('areas');
   await maybeCheckScrollRetention('areas');
 
+  // Pre-scroll Areas Cards slightly before switching to Git Graph to verify sub-pane scrollTop resets to 0
   await evalJs(`(() => {
+    const main = document.getElementById('mainView');
+    if (main && main.scrollHeight > main.clientHeight + 80) main.scrollTop = 80;
     const b = Array.from(document.querySelectorAll('#mainView button')).find((x) => x.offsetParent !== null && x.textContent.trim().includes('Git 그래프'));
     if (b) b.click();
   })()`);
-  await sleep(300);
+  await sleep(320);
   await checkOverflow('390-dark-git-graph');
   await saveShot('v2-07-390-dark-git-graph.png');
+  const gitBefore = await evalJs(`(() => {
+    const main = document.getElementById('mainView');
+    const gitVp = document.getElementById('gitGraphViewport');
+    const areaVp = document.getElementById('areaMapViewport');
+    const pick = [gitVp, areaVp].find((el) => {
+      if (!el || el.offsetParent === null) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 40 && r.height > 60 && r.top < 740 && r.bottom > 100;
+    }) || null;
+    const r = pick ? pick.getBoundingClientRect() : null;
+    const visTop = r ? Math.max(80, r.top + 20) : 200;
+    const visBot = r ? Math.min(720, r.bottom - 55) : 600;
+    return {
+      scrollTopOnEnter: main ? Math.round(main.scrollTop) : -1,
+      scrollable: Boolean(main && main.scrollHeight > main.clientHeight + 40),
+      targetId: pick ? pick.id : '',
+      targetTouchAction: pick ? getComputedStyle(pick).touchAction : '',
+      cx: r ? Math.round(r.left + r.width / 2) : 195,
+      startY: Math.round(Math.max(visTop + 40, visBot)),
+      endY: Math.round(Math.max(80, Math.max(visTop + 40, visBot) - 260)),
+      hasActualBtn: Boolean(document.getElementById('btnMobGitActual')),
+    };
+  })()`);
+  await touchSwipe(gitBefore.cx, gitBefore.startY, gitBefore.endY, 10);
+  const gitScrollAfter = await evalJs(`(() => {
+    const main = document.getElementById('mainView');
+    const after = main ? Math.round(main.scrollTop) : 0;
+    if (main) main.scrollTop = 0;
+    return after;
+  })()`);
+  metrics.areasGitSwipe = {
+    scrollTopOnEnter: gitBefore.scrollTopOnEnter,
+    targetId: gitBefore.targetId,
+    targetTouchAction: gitBefore.targetTouchAction,
+    hasActualBtn: gitBefore.hasActualBtn,
+    scrollable: gitBefore.scrollable,
+    scrollBefore: gitBefore.scrollTopOnEnter,
+    scrollAfter: gitScrollAfter,
+    delta: gitScrollAfter - gitBefore.scrollTopOnEnter,
+  };
 
   // -------------------------------------------------------------------------
   // Tab 4: Inflight PR Rail (Dark)
@@ -532,6 +721,7 @@ async function run() {
       titleFontSize,
     };
   })()`);
+  await auditMinHtmlFont('inflight');
   await maybeCheckScrollRetention('inflight');
 
   // -------------------------------------------------------------------------
@@ -621,6 +811,7 @@ async function run() {
   await setTheme('light');
   await checkOverflow('390-light-threads-list');
   await saveShot('v2-09-390-light-threads-list.png');
+  await auditMinHtmlFont('threads-list');
   metrics.threadsList = await evalJs(`(() => {
     const isVis = (el) => {
       if (!el || el.offsetParent === null) return false;
@@ -656,7 +847,8 @@ async function run() {
   await sleep(340);
   await checkOverflow('390-light-thread-detail');
   await saveShot('v2-10-390-light-thread-detail.png');
-  metrics.threadDetail = await evalJs(`(() => {
+  await auditMinHtmlFont('thread-detail');
+  const threadDetailBase = await evalJs(`(() => {
     const isVis = (el) => {
       if (!el || el.offsetParent === null) return false;
       const st = getComputedStyle(el);
@@ -664,14 +856,23 @@ async function run() {
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0;
     };
+    const main = document.getElementById('mainView');
+    const roomMain = document.querySelector('#mainView .room-shell[data-mob-room="detail"] .room-main, #mainView .room-main');
+    const roomMainOv = roomMain ? getComputedStyle(roomMain).overflowY : '';
+    const roomMainNotClipped = Boolean(roomMain && (roomMainOv !== 'hidden' || roomMain.scrollHeight <= roomMain.clientHeight + 8));
     const back = Array.from(document.querySelectorAll('#mainView button')).find(
       (b) => isVis(b) && (b.id === 'btnMobRoomBack' || b.textContent.includes('목록'))
     );
     const composer = Array.from(document.querySelectorAll('#mainView textarea')).find(isVis) || null;
+    const composerWrap = document.querySelector('#mainView .room-composer-wrap');
+    const nav = document.getElementById('mobBottomNav');
+    const compRect = composerWrap ? composerWrap.getBoundingClientRect() : null;
+    const navRect = nav ? nav.getBoundingClientRect() : null;
     const heading = document.querySelector('#mainView .room-head .room-title, #mainView .room-title');
     const headingScrollW = heading ? Math.round(heading.scrollWidth) : 0;
     const headingClientW = heading ? Math.round(heading.clientWidth) : 0;
     const headingNotClipped = Boolean(heading && headingClientW > 0 && headingScrollW <= headingClientW + 2);
+    const scrollable = Boolean(main && main.scrollHeight > main.clientHeight + 40);
     return {
       hasBackBtn: Boolean(back),
       hasComposer: Boolean(composer),
@@ -679,8 +880,34 @@ async function run() {
       headingScrollW,
       headingClientW,
       headingNotClipped,
+      bodyScrollLocked: document.body.classList.contains('mob-scroll-lock'),
+      roomMainNotClipped,
+      roomMainOverflowY: roomMainOv,
+      roomMainScrollH: roomMain ? roomMain.scrollHeight : 0,
+      roomMainClientH: roomMain ? roomMain.clientHeight : 0,
+      composerBottom: compRect ? Math.round(compRect.bottom) : 9999,
+      navTop: navRect ? Math.round(navRect.top) : 0,
+      composerClearsNav: Boolean(compRect && navRect && compRect.bottom <= navRect.top + 4),
+      scrollable,
+      scrollBefore: main ? Math.round(main.scrollTop) : 0,
+      swipeStartY: compRect ? Math.max(240, Math.min(540, Math.round(compRect.top - 40))) : 520,
     };
   })()`);
+  let threadScrollAfter = threadDetailBase.scrollBefore;
+  if (threadDetailBase.scrollable) {
+    await touchSwipe(195, threadDetailBase.swipeStartY, 160, 10);
+    threadScrollAfter = await evalJs(`(() => {
+      const main = document.getElementById('mainView');
+      const v = main ? Math.round(main.scrollTop) : 0;
+      if (main) main.scrollTop = 0;
+      return v;
+    })()`);
+  }
+  metrics.threadDetail = {
+    ...threadDetailBase,
+    scrollAfter: threadScrollAfter,
+    scrollDelta: threadScrollAfter - threadDetailBase.scrollBefore,
+  };
 
   // -------------------------------------------------------------------------
   // Tab 6: Devices Cards Default + Connect Modal Scrollability (Dark)
@@ -689,6 +916,7 @@ async function run() {
   await goTab('devices');
   await checkOverflow('390-dark-devices');
   await saveShot('v2-11-390-dark-devices.png');
+  await auditMinHtmlFont('devices');
   metrics.devices = await evalJs(`(() => {
     const isVis = (el) => {
       if (!el || el.offsetParent === null) return false;
@@ -753,6 +981,25 @@ async function run() {
   })()`);
   await evalJs(`document.getElementById('btnCloseModal')?.click() || window.MobLayerStack?.closeTopLayer?.()`);
   await sleep(200);
+
+  // Switch Devices to Topology pane and verify #topoViewport touch-action is pan-y (not none)
+  await evalJs(`document.querySelector('#mainView [data-mob-dev-pane="topo"]')?.click()`);
+  await sleep(320);
+  await checkOverflow('390-dark-devices-topo');
+  metrics.devicesTopo = await evalJs(`(() => {
+    const vp = document.getElementById('topoViewport');
+    const box = document.getElementById('topoBox');
+    const ta = vp ? getComputedStyle(vp).touchAction : '';
+    return {
+      found: Boolean(vp && vp.offsetParent !== null),
+      fullscreen: Boolean(box && box.classList.contains('mob-fullscreen')),
+      touchAction: ta,
+      isPanY: ta.includes('pan-y') && ta !== 'none',
+      hasActualBtn: Boolean(document.getElementById('btnMobTopoActual')),
+    };
+  })()`);
+  await evalJs(`document.querySelector('#mainView [data-mob-dev-pane="cards"]')?.click()`);
+  await sleep(220);
 
   // -------------------------------------------------------------------------
   // 3. Landscape 844x390 + Tablet 768x1024
@@ -859,10 +1106,42 @@ async function run() {
       metrics.modalScroll.modalOpen && metrics.modalScroll.formDisplay === 'flex' && metrics.modalScroll.bodyScrollable,
       `Connect modal #modalForm display==="flex" & .modal-body scrollable (open=${metrics.modalScroll.modalOpen}, display=${metrics.modalScroll.formDisplay}, overflowY=${metrics.modalScroll.bodyOverflowY})`
     );
+    // Fix 7: Real CDP touch-swipe scroll, zero-clipping, inspector height, topology touch-action, & min-font guards
+    assert(
+      metrics.wbsScroll.wrapNotClipped && metrics.wbsScroll.leftNotClipped && (!metrics.wbsScroll.scrollable || metrics.wbsScroll.delta > 30),
+      `WBS Tree unclipped & finger-swipe scrolls #mainView (wrapOk=${metrics.wbsScroll.wrapNotClipped}, leftOk=${metrics.wbsScroll.leftNotClipped}, scrollable=${metrics.wbsScroll.scrollable}, delta=${metrics.wbsScroll.delta}px)`
+    );
+    assert(
+      metrics.wbsCalendar.calWrapNotClipped,
+      `WBS Calendar .cal-wrap is not vertically clipped (overflowY=${metrics.wbsCalendar.calWrapOverflowY}, scrollH=${metrics.wbsCalendar.calWrapScrollH}, clientH=${metrics.wbsCalendar.calWrapClientH})`
+    );
+    assert(
+      metrics.areasGitSwipe.scrollTopOnEnter === 0 && (!metrics.areasGitSwipe.scrollable || metrics.areasGitSwipe.delta > 30),
+      `Areas Git Graph starts at scrollTop=0 & 1-finger swipe inside ${metrics.areasGitSwipe.targetId || 'svg-vp'} scrolls #mainView (enter=${metrics.areasGitSwipe.scrollTopOnEnter}, scrollable=${metrics.areasGitSwipe.scrollable}, delta=${metrics.areasGitSwipe.delta}px)`
+    );
+    assert(
+      !metrics.threadDetail.bodyScrollLocked && metrics.threadDetail.roomMainNotClipped && metrics.threadDetail.composerClearsNav && (!metrics.threadDetail.scrollable || metrics.threadDetail.scrollDelta > 20),
+      `Thread Detail unlocks body, unclips .room-main, clears #mobBottomNav & finger-swipes (locked=${metrics.threadDetail.bodyScrollLocked}, unclipped=${metrics.threadDetail.roomMainNotClipped}, compBot=${metrics.threadDetail.composerBottom}<=navTop=${metrics.threadDetail.navTop}, delta=${metrics.threadDetail.scrollDelta}px)`
+    );
+    assert(
+      metrics.inspectorSheet.found && metrics.inspectorSheet.bodyHeight >= 380 && (!metrics.inspectorSheet.scrollable || metrics.inspectorSheet.delta > 20),
+      `Inspector #inspBody visible height >=380px & finger-swipe scrolls when tall (h=${metrics.inspectorSheet.bodyHeight}px, scrollable=${metrics.inspectorSheet.scrollable}, delta=${metrics.inspectorSheet.delta}px)`
+    );
+    assert(
+      metrics.devicesTopo.found && !metrics.devicesTopo.fullscreen && metrics.devicesTopo.isPanY,
+      `Devices Topology non-fullscreen #topoViewport touch-action allows pan-y (found=${metrics.devicesTopo.found}, touchAction=${metrics.devicesTopo.touchAction})`
+    );
+    assert(
+      tinyFontViolations.length === 0,
+      `Zero visible mobile HTML text nodes <11.5px across all 8 views (found=${tinyFontViolations.length}${tinyFontViolations.length ? ': ' + JSON.stringify(tinyFontViolations.slice(0, 4)) : ''})`
+    );
     if (shotsDir) {
       assert(screenshotsSaved.length === 14, `Captured all 14 screenshots (got ${screenshotsSaved.length})`);
     }
   }
+
+  metrics.tinyFontViolationsCount = tinyFontViolations.length;
+  metrics.tinyFontViolationsSample = tinyFontViolations.slice(0, 10);
 
   const ok =
     consoleErrors.length === 0 &&

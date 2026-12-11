@@ -2425,7 +2425,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 /* R01–R05 모바일 v2 셸 & 뷰 레이아웃 (<= 820px 또는 컴팩트 가로 <= 480px; 데스크톱 >=1024×768 무영향) */
 @media (max-width: 820px), (max-height: 480px) and (orientation: landscape){
   :root{--z-toast:140}
-  body.mob-scroll-lock{overflow:hidden;touch-action:none}
+  body.mob-scroll-lock{overflow:hidden;overscroll-behavior:none}
+  .main-scroll,.inspector#rightInspector .insp-body,.mob-sheet-body,.mob-drawer-body,.modal-body,.cmd-list{
+    touch-action:pan-y;-webkit-overflow-scrolling:touch;
+  }
+  .btn,.btn.sm,.btn.xs{font-size:12px}
   .mob-hide-kbd,.ob-kbd-hint,.kbd-cap,.search-kbd{display:none!important}
 
   /* R01-08: 얇은 세로 스크롤바 & 가로 스트립 스크롤바 숨김 */
@@ -2492,14 +2496,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .mob-proj-sub-row{display:flex;align-items:center;gap:4px;min-width:0;font-size:12px;font-weight:600;color:var(--soft)}
   .mob-proj-pill-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:100%}
   .mob-proj-pill-badge{
-    font:700 11px var(--mono);font-variant-numeric:tabular-nums;
+    font:700 12px var(--mono);font-variant-numeric:tabular-nums;
     padding:0 5px;border-radius:999px;background:var(--surface-3);color:var(--text);flex-shrink:0;
   }
-  .mob-proj-caret{font-size:11px;color:var(--soft);flex-shrink:0}
+  .mob-proj-caret{font-size:12px;color:var(--soft);flex-shrink:0}
   .mob-alert-badge{
-    position:absolute;top:5px;right:4px;min-width:17px;height:17px;padding:0 4px;
+    position:absolute;top:4px;right:3px;min-width:18px;height:18px;padding:0 4px;
     border-radius:999px;background:#b45309;color:#ffffff;
-    font:700 10px/17px var(--mono);font-variant-numeric:tabular-nums;text-align:center;
+    font:700 12px/18px var(--mono);font-variant-numeric:tabular-nums;text-align:center;
   }
   :root[data-theme="dark"] .mob-alert-badge{background:#b45309;color:#ffffff}
 
@@ -2516,12 +2520,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
   :root[data-theme="dark"] .main-surface{background:#0b1120}
   .main-scroll{
-    padding:8px calc(12px + env(safe-area-inset-right, 0px)) calc(84px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
+    padding:8px calc(12px + env(safe-area-inset-right, 0px)) calc(96px + env(safe-area-inset-bottom, 0px)) calc(12px + env(safe-area-inset-left, 0px));
     gap:8px;overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;
-    overflow-x:hidden;
+    overflow-x:hidden;touch-action:pan-y;
     background:#f3f5f8;
     font-size:14px;
   }
+  #mainView > *{flex-shrink:0}
+  .topo-box.full-topo,.quad-box,.kanban-cols,.kanban-cols-5,.decision-lanes,.ob-shell,.pf-table-wrap{flex:0 0 auto!important}
   :root[data-theme="dark"] .main-scroll{background:#0b1120}
 
   /* R01-09: 모바일 중복 큰 섹션 제목 축소 (스마트 탑바에 현재 뷰명 표시) */
@@ -2560,9 +2566,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     color:#93c5fd;background:rgba(59,130,246,.18);
   }
   .mob-nav-badge{
-    position:absolute;top:2px;right:calc(50% - 21px);min-width:17px;height:17px;padding:0 4px;
+    position:absolute;top:2px;right:calc(50% - 22px);min-width:18px;height:18px;padding:0 4px;
     border-radius:999px;background:#b45309;color:#ffffff;
-    font:700 10px/17px var(--mono);font-variant-numeric:tabular-nums;
+    font:700 12px/18px var(--mono);font-variant-numeric:tabular-nums;
   }
   :root[data-theme="dark"] .mob-nav-badge{background:#b45309;color:#ffffff}
 
@@ -2798,8 +2804,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .inspector#rightInspector{
     position:fixed;left:0;right:0;bottom:0;z-index:var(--z-sheet);
     width:100%!important;max-width:100%;margin:0;
-    height:68vh;height:var(--mob-sheet-h, 68dvh);
-    max-height:92vh;max-height:92dvh;
+    height:82vh;height:var(--mob-sheet-h, 82dvh);
+    max-height:94vh;max-height:94dvh;
     border-radius:16px 16px 0 0;border:1px solid var(--border-2);border-bottom:0;
     box-shadow:0 -12px 32px rgba(15,23,42,.24);
     transform:translateY(105%);opacity:0;visibility:hidden;pointer-events:none;
@@ -2811,16 +2817,18 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     transition:transform .18s ease-out,opacity .18s ease-out,visibility 0s;
   }
   .inspector#rightInspector.mob-dragging{transition:none!important}
+  .inspector#rightInspector .mob-sheet-grabber{height:24px;min-height:24px}
   .inspector#rightInspector .insp-top{
-    padding:4px 10px 8px;gap:6px;touch-action:none;
+    padding:2px 10px 4px;gap:6px;touch-action:none;
   }
   .inspector#rightInspector #inspModeSwitch button{min-height:44px;padding:0 12px;font-size:13px}
   .inspector#rightInspector #btnClearInsp,.inspector#rightInspector #btnInspBack{display:none!important}
-  .inspector#rightInspector .insp-header{padding:8px 14px 10px;border-bottom:1px solid var(--border)}
-  .inspector#rightInspector .insp-title{font-size:16px;font-weight:800;line-height:1.3;margin-top:2px}
+  .inspector#rightInspector .insp-header{padding:6px 14px 7px;border-bottom:1px solid var(--border)}
+  .inspector#rightInspector .insp-title{font-size:16px;font-weight:800;line-height:1.28;margin-top:2px}
   .inspector#rightInspector .insp-body{
-    overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
-    padding:12px 14px 16px;font-size:14px;
+    flex:1 1 auto;min-height:0;overflow-y:auto;
+    touch-action:pan-y;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
+    padding:10px 14px 14px;font-size:14px;
   }
   .inspector#rightInspector .insp-sec label,.inspector#rightInspector .f-label{
     display:block;margin-bottom:6px;font-size:12.5px;font-weight:700;color:var(--soft);
@@ -2828,7 +2836,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .inspector#rightInspector .field{margin-bottom:10px;gap:6px}
   .inspector#rightInspector .mob-insp-quickbar{
     display:flex;align-items:center;gap:6px;overflow-x:auto;scrollbar-width:none;
-    padding:8px 12px;border-top:1px solid var(--border);background:var(--surface);flex-shrink:0;
+    padding:5px 12px;border-top:1px solid var(--border);background:var(--surface);flex-shrink:0;
   }
   .inspector#rightInspector .mob-insp-quickbar .btn{
     min-height:40px;padding:0 12px;border-radius:999px;font-size:13px;font-weight:700;
@@ -2841,7 +2849,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
   .inspector#rightInspector .mob-insp-quickbar:empty{display:none}
   .inspector#rightInspector .insp-quick{
-    padding:8px 12px calc(10px + env(safe-area-inset-bottom, 0px) + var(--vvk-h, 0px));
+    padding:6px 12px calc(6px + env(safe-area-inset-bottom, 0px) + var(--vvk-h, 0px));
     background:var(--surface-2);
   }
 
@@ -3130,12 +3138,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
   .wbs-wrap{
     display:flex!important;flex-direction:column;grid-template-columns:1fr!important;
-    min-height:0;overflow:hidden;border:0;background:transparent;box-shadow:none;gap:8px;
+    flex:0 0 auto!important;height:auto!important;min-height:0!important;overflow:visible!important;
+    border:0;background:transparent;box-shadow:none;gap:8px;
   }
   .wbs-wrap[data-mob-pane="tree"] .wbs-right{display:none!important}
   .wbs-wrap[data-mob-pane="timeline"] .wbs-left{display:none!important}
   .wbs-left{
-    border-right:0;overflow-x:hidden;width:100%;
+    border-right:0;flex:0 0 auto!important;height:auto!important;overflow:visible!important;width:100%;
     display:flex;flex-direction:column;gap:8px;background:transparent;
   }
   .wbs-thead{display:none}
@@ -3195,7 +3204,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
   /* R05-06/07: 모바일 간트 타임라인 (고정 110px 좌측 라벨 + 1핑거 패닝 + 단일 줌/오늘 바) */
   .wbs-right{
-    width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;
+    flex:0 0 auto!important;height:auto!important;width:100%;
+    overflow-x:auto!important;overflow-y:visible!important;-webkit-overflow-scrolling:touch;
     touch-action:pan-x pan-y;cursor:auto;
     border:1px solid var(--border);border-radius:12px;background:#ffffff;
   }
@@ -3240,9 +3250,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .cal-toolbar-mob #btnCalPrev,.cal-toolbar-mob #btnCalNext{min-width:44px;min-height:44px;padding:0 10px;font-size:15px}
   .cal-toolbar-mob #btnCalToday{min-width:56px;min-height:44px;padding:0 12px;font-size:13px;font-weight:700}
   .cal-toolbar-mob .cal-month-lbl{font-size:16px!important;font-weight:800;margin:0 4px!important;white-space:nowrap}
-  .cal-wrap{border-radius:12px;overflow:hidden;background:#ffffff;border:1px solid rgba(15,23,42,.08)}
+  .cal-wrap{flex:0 0 auto!important;height:auto!important;min-height:0!important;overflow:visible!important;border-radius:12px;background:#ffffff;border:1px solid rgba(15,23,42,.08)}
   :root[data-theme="dark"] .cal-wrap{background:#151e2e;border-color:#263449}
-  .cal-grid{min-height:0}
+  .cal-grid{flex:0 0 auto!important;height:auto!important;min-height:0!important}
   .cal-cell{min-height:48px;padding:4px 2px;align-items:center;gap:3px}
   .cal-cell.mob-cal-selected{outline:2px solid var(--cyan);outline-offset:-2px;background:var(--cyan-bg)}
   .cal-day-head{justify-content:center;width:100%;margin-bottom:0}
@@ -3253,9 +3263,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .cal-mob-dot.ms{background:var(--amber)}
   .cal-mob-dot.done{background:var(--emerald)}
   .cal-mob-dot.blocked{background:var(--red)}
-  .cal-mob-cnt{font:700 11px var(--mono);font-variant-numeric:tabular-nums;color:var(--cyan)}
+  .cal-mob-cnt{font:700 12px var(--mono);font-variant-numeric:tabular-nums;color:var(--cyan)}
 
   .mob-cal-agenda{
+    flex:0 0 auto!important;overflow:visible!important;
     display:flex;flex-direction:column;gap:8px;
     padding:12px 14px;
   }
@@ -3382,8 +3393,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   /* R04-05: 과제 카드 3단 클린 레이아웃 (tc-hover-bar 상단 차단, 풀폭 15px 제목, 하단 이동 버튼) */
   .task-card{
     display:flex;flex-direction:column;gap:8px;
-    padding:12px 14px;touch-action:pan-y;will-change:transform;
+    padding:12px 14px;touch-action:pan-y;
   }
+  .kanban-cols .task-card,.kanban-cols-5 .task-card{touch-action:pan-x pan-y!important}
   .task-card .tc-hover-bar{display:none!important}
   .task-card .tc-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
   .task-card .tc-title,.task-card .task-title{
@@ -3505,16 +3517,19 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     height:clamp(300px, 54dvh, 460px);min-height:300px;
     contain:layout style;
   }
-  .svg-pz-viewport{contain:layout style}
+  .svg-pz-viewport{contain:layout style;touch-action:pan-y!important}
+  .mob-fullscreen .svg-pz-viewport,.svg-pz-viewport.mob-pz-interactive{touch-action:none!important}
+  .git-graph-box .svg-pz-hint{display:none!important}
+  .svg-pz-hint{font-size:12px!important}
   .git-graph-box .svg-pz-head .svg-pz-controls{display:none}
   .mob-svg-fab-bar{
-    display:flex;align-items:center;justify-content:center;gap:6px;
+    display:flex;align-items:center;justify-content:center;gap:4px;
     position:absolute;left:10px;right:10px;bottom:10px;z-index:6;
     padding:5px;border-radius:12px;border:1px solid var(--border-2);
     background:rgba(255,255,255,.92);backdrop-filter:blur(8px);box-shadow:var(--shadow-md);
   }
   :root[data-theme="dark"] .mob-svg-fab-bar{background:rgba(15,23,42,.92);border-color:#334155}
-  .mob-svg-fab-bar .btn{min-width:44px;min-height:40px;flex:1;font-size:13px;font-weight:700}
+  .mob-svg-fab-bar .btn{min-width:44px;min-height:44px;padding:0 6px;flex:1 1 auto;font-size:12.5px;font-weight:700;white-space:nowrap}
 
   /* R06-04: Git Graph Fullscreen Overlay */
   .git-graph-box.mob-fullscreen{
@@ -3664,13 +3679,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   #threadModeSwitch,.threads-toolbar .toolbar-right{display:none!important}
   .threads-toolbar{padding:0!important;margin:0!important;gap:0!important}
   .mob-seg-cnt{
-    font:700 11px var(--mono);font-variant-numeric:tabular-nums;
+    font:700 12px var(--mono);font-variant-numeric:tabular-nums;
     padding:1px 6px;border-radius:999px;background:#b45309;color:#ffffff;margin-left:4px;
   }
 
   .room-shell{
-    display:flex!important;flex-direction:column;height:auto!important;min-height:0!important;
-    border:0;border-radius:0;overflow:visible;background:transparent;box-shadow:none;
+    display:flex!important;flex-direction:column;flex:0 0 auto!important;height:auto!important;min-height:0!important;
+    border:0;border-radius:0;overflow:visible!important;background:transparent;box-shadow:none;
   }
   .room-shell[data-mob-room="list"] .room-main{display:none!important}
   .room-shell[data-mob-room="list"] .room-rail{
@@ -3678,8 +3693,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
   .room-shell[data-mob-room="detail"] .room-rail{display:none!important}
   .room-shell[data-mob-room="detail"] .room-main{
-    display:flex!important;flex-direction:column;min-height:66dvh;
-    background:var(--surface);border-radius:12px;border:1px solid var(--border);overflow:hidden;
+    display:flex!important;flex-direction:column;flex:0 0 auto!important;height:auto!important;min-height:0!important;
+    background:var(--surface);border-radius:12px;border:1px solid var(--border);overflow:visible!important;
   }
   .room-rail-scroll{overflow:visible;max-height:none;padding:0;display:flex;flex-direction:column;gap:6px}
   .room-ch-sec .room-rail-hdr,.room-sub-sec .room-rail-hdr{display:none!important}
@@ -3735,7 +3750,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .desk-thr-area-txt{display:none!important}
   .mob-thr-area-pill{
     display:inline-block!important;padding:1px 6px;margin-right:6px;border-radius:5px;
-    background:var(--surface-3);color:var(--soft);font:700 11.5px var(--mono);vertical-align:1px;
+    background:var(--surface-3);color:var(--soft);font:700 12px var(--mono);vertical-align:1px;
   }
   .mob-thr-pin-ico{display:inline!important;color:var(--amber)}
   .room-sub-row .ch-title{
@@ -3779,13 +3794,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     padding:8px 0 0;border-top:0;background:transparent;
   }
   .mob-adr-action-bar .btn{min-height:44px;font-size:13px;font-weight:700;justify-content:center}
-  .room-stream{overflow-y:visible;padding:12px}
+  .room-shell[data-mob-room="detail"] .room-stream,
+  .room-stream{flex:0 0 auto!important;height:auto!important;overflow:visible!important;padding:12px}
   .msg-meta{font-size:12.5px}
   .msg-bubble{font-size:14px;line-height:1.55;padding:10px 12px}
   .room-composer-wrap{
-    position:sticky;bottom:0;z-index:8;background:var(--surface);
-    padding:8px 10px calc(8px + env(safe-area-inset-bottom, 0px) + var(--vvk-h, 0px));
-    border-top:1px solid var(--border);
+    position:sticky;bottom:calc(58px + env(safe-area-inset-bottom, 0px));z-index:8;background:var(--surface);
+    padding:8px 10px calc(8px + var(--vvk-h, 0px));
+    border-top:1px solid var(--border);border-radius:0 0 12px 12px;
   }
   .composer-row{align-items:flex-end;gap:6px}
   .composer-row textarea{min-height:44px;max-height:132px;font-size:16px!important}
@@ -3882,10 +3898,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     contain:layout style;
   }
   .mob-topo-bar{
-    display:flex;align-items:center;justify-content:center;gap:6px;
+    display:flex;align-items:center;justify-content:center;gap:4px;
     padding:8px 10px;border-top:1px solid var(--border);background:var(--surface-2);
   }
-  .mob-topo-bar .btn{min-width:44px;min-height:44px;flex:1;font-size:13px;font-weight:700}
+  .mob-topo-bar .btn{min-width:44px;min-height:44px;padding:0 6px;flex:1 1 auto;font-size:12.5px;font-weight:700;white-space:nowrap}
   .topo-box.mob-fullscreen{
     position:fixed;inset:0;z-index:calc(var(--z-modal) + 10);
     width:100%;height:100vh;height:100dvh;max-width:100%;
@@ -3920,7 +3936,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     font-size:16px;font-weight:800;line-height:1.25;color:var(--text);
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   }
-  .mob-dev-os-pill{background:var(--surface-2);color:var(--soft);font-size:11.5px!important}
+  .mob-dev-os-pill{background:var(--surface-2);color:var(--soft);font-size:12px!important}
   .mob-dev-hb-time{font:600 12px var(--mono);color:var(--muted);flex-shrink:0}
   .mob-dev-card-mid{display:flex;flex-direction:column;gap:6px}
   .mob-dev-agents{display:flex;gap:6px;flex-wrap:wrap}
@@ -3985,7 +4001,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
   /* R09-04/06: Connect Modal 2.0 & Manual/Doctor Modal Mobile Polish */
   .onb-stepper{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:4px;padding:6px}
-  .onb-step-pill{flex-direction:column;gap:2px;padding:5px 4px;font-size:11px;text-align:center}
+  .onb-step-pill{flex-direction:column;gap:2px;padding:5px 4px;font-size:12px;text-align:center}
   .onb-tablist{display:grid;grid-template-columns:1fr 1fr;gap:4px}
   .onb-tab{min-height:44px;font-size:12.5px;padding:6px}
   .onb-mcp-presets{
@@ -4079,6 +4095,61 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .mob-cal-agenda .muted,.mob-sheet .muted,.mob-drawer .muted,.mob-dev-card .muted{color:var(--soft)}
   .cal-mob-cnt{color:var(--cyan);font-weight:800}
   .tbl-wrap,.live-strip{max-width:100%}
+
+  /* Fix 6: Eliminate ALL sub-12px mobile HTML typography across badges, labels, pills, ticks & inline styles */
+  .insp-eyebrow,.insp-sec h4,.insp-back-btn,.f-group label,.f-group .f-label,
+  .stack-pill,.gantt-tick,.gantt-now-lbl,.gantt-bar,.gantt-rich-tip,.gantt-rich-tip .gt-meta,
+  .wbs-overdue-tag,.wbs-c-owner,.wbs-c-dates,.wbs-date-pill,.wbs-c-act .btn.xs,
+  .cal-dow,.cal-day-head,.cal-more-btn,.cal-shift-btn,
+  .task-card .tc-top,.task-card .tc-area,.tc-qbtn,.kanban-wip-pill,.kanban-cols-5 .kanban-col-head,
+  .tc-lease-wrap,.tc-lease-wrap div,.tc-lease-wrap span,.branch-tree,.diverge-bar,
+  .rail-forecast-lbl,.rail-seg,.p2p-dot,.term-box,
+  .baalda-area-pill,.baalda-col-head,.baalda-path,.baalda-sub,
+  .box-head,.svg-pz-legend,.svg-pz-zoom-group .svg-pz-pct,
+  .lane-head,.agent-av,.av-stack-cnt,.ch-cnt,.peer-dm-name,.peer-dm-sub,
+  .adr-banner,.adr-pill,.msg-role,.msg-time,.mention-pill,
+  .tucano-receipt,.tucano-receipt summary,.tucano-step,.tucano-step-ok,
+  .react-chip,.wait-card-badge,.wait-card-code,.mention-chip-btn,.composer-hint,
+  .md-code,.md-ref-chip,.mention-pop button,.adr-confirmed-card,
+  .pb-delivery-top,.pb-stat-pill,.pb-msg-route,.pb-msg-body,.pb-msg-foot,
+  .topo-legend-bar,.hb-meter,.collapse-bar,
+  .pf-pill .cnt,.pf-todo-line code,.pf-table,.pf-table th,table,th,
+  .tree-sec-title,.tree-item,.tree-item .t-cnt,.tree-sec-toggle .chev,.saved-view-del,.bc-cnt,
+  .cmd-group-lbl,.cmd-foot,.chord-pill,.shortcut-sec h4,.shortcut-row,
+  .auth-brand-txt small,.auth-mode-pill,.auth-field label,.auth-divider,.auth-cf-desc,.pw-eye-btn,.caps-warn,
+  .ob-ready-pill,.ob-est-total,.ob-est-badge,.ob-rec-badge,.ob-step-num,.ob-why-btn,.ob-why-panel,
+  .ob-ex-pill,.ob-chips-lbl,.ob-chip,.ob-comp-note,.ob-inline-msg,.ob-textarea-foot,.ob-tpl-meta,
+  .onb-helper,.onb-status,.onb-snippet-box pre,.onb-meta-line,.onb-tool-chip,.os-seg-btn,
+  .onb-cmd-row,.onb-steps,.onb-step b,details.onb-adv summary,.onb-config-hint,.onb-live-bar,
+  .onb-live-result,.onb-hb-banner,.onb-prompt-card pre,.onb-relay-toggle,.onb-sec-note,
+  .onb-guard-bar,.onb-mcp-presets .os-seg-btn,.unreg-link,
+  .guide-card p,.guide-tbl-wrap table,.guide-tbl-wrap th,.guide-tool-item code,.guide-tool-item span,
+  .doc-check-row,.doc-check-main span,.doc-acc-body,.doc-code-row,
+  .proj-presets-lbl,.proj-preset-btn,.proj-preset-btn small,details.auth-help-details,
+  .toast-act,.mob-code-wrap pre,.mob-code-copy-btn,.mob-starter-presets-lbl,.mob-starter-chip,.kanban-empty-col,
+  :root[data-density="compact"] .tree-item,:root[data-density="compact"] table td,:root[data-density="compact"] table th{
+    font-size:12px!important;
+  }
+  .btn.xs{font-size:12px!important}
+  code,.mono{font-size:max(12px, .92em)}
+  #mainView [style*="font-size:8"],#mainView [style*="font-size:9"],#mainView [style*="font-size:10"],#mainView [style*="font-size:11"],
+  #mainView [style*="font-size: 8"],#mainView [style*="font-size: 9"],#mainView [style*="font-size: 10"],#mainView [style*="font-size: 11"],
+  #mainView [style*="font:500 9"],#mainView [style*="font:600 9"],#mainView [style*="font:700 9"],
+  #mainView [style*="font:500 10"],#mainView [style*="font:600 10"],#mainView [style*="font:700 10"],
+  #mainView [style*="font:500 11"],#mainView [style*="font:600 11"],#mainView [style*="font:700 11"],
+  #rightInspector [style*="font-size:8"],#rightInspector [style*="font-size:9"],#rightInspector [style*="font-size:10"],#rightInspector [style*="font-size:11"],
+  #rightInspector [style*="font-size: 8"],#rightInspector [style*="font-size: 9"],#rightInspector [style*="font-size: 10"],#rightInspector [style*="font-size: 11"],
+  #rightInspector [style*="font:500 9"],#rightInspector [style*="font:600 9"],#rightInspector [style*="font:700 9"],
+  #rightInspector [style*="font:500 10"],#rightInspector [style*="font:600 10"],#rightInspector [style*="font:700 10"],
+  #rightInspector [style*="font:500 11"],#rightInspector [style*="font:600 11"],#rightInspector [style*="font:700 11"],
+  .mob-sheet [style*="font-size:8"],.mob-sheet [style*="font-size:9"],.mob-sheet [style*="font-size:10"],.mob-sheet [style*="font-size:11"],
+  .mob-sheet [style*="font-size: 8"],.mob-sheet [style*="font-size: 9"],.mob-sheet [style*="font-size: 10"],.mob-sheet [style*="font-size: 11"],
+  .mob-drawer [style*="font-size:8"],.mob-drawer [style*="font-size:9"],.mob-drawer [style*="font-size:10"],.mob-drawer [style*="font-size:11"],
+  .mob-drawer [style*="font-size: 8"],.mob-drawer [style*="font-size: 9"],.mob-drawer [style*="font-size: 10"],.mob-drawer [style*="font-size: 11"],
+  .modal-card [style*="font-size:8"],.modal-card [style*="font-size:9"],.modal-card [style*="font-size:10"],.modal-card [style*="font-size:11"],
+  .modal-card [style*="font-size: 8"],.modal-card [style*="font-size: 9"],.modal-card [style*="font-size: 10"],.modal-card [style*="font-size: 11"]{
+    font-size:12px!important;
+  }
 }
 
 /* R09-09: 태블릿(768×1024 포함 640–820px) 균형 2열 카드 그리드 */
@@ -4103,7 +4174,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .mob-nav-btn{min-height:44px;flex-direction:row;gap:4px;font-size:12px;padding:2px 4px}
   .mob-nav-btn svg{width:16px;height:16px}
   .mob-fab-menu:not([hidden]){top:calc(48px + env(safe-area-inset-top, 0px))}
-  .main-scroll{padding:6px calc(10px + env(safe-area-inset-right, 0px)) calc(62px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));gap:6px}
+  .main-scroll{padding:6px calc(10px + env(safe-area-inset-right, 0px)) calc(68px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));gap:6px}
+  .room-composer-wrap{bottom:calc(46px + env(safe-area-inset-bottom, 0px))}
   .pf-grid,.mob-dev-cards,.area-cards-grid{
     display:grid!important;
     grid-template-columns:repeat(2,minmax(0,1fr))!important;
@@ -4990,9 +5062,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       const authOpen = Boolean(ao && !ao.hidden);
       const anyOpen = stack.length > 0 || modalOpen || cmdOpen || authOpen;
 
+      const hasModalLayer = stack.some(x => x.id !== 'room-detail');
+      const locksBody = hasModalLayer || modalOpen || cmdOpen || authOpen;
       document.getElementById('mobBackdrop')?.classList.toggle('open', hasDrawer);
       document.getElementById('mobSheetBackdrop')?.classList.toggle('open', hasSheet);
-      document.body.classList.toggle('mob-scroll-lock', isMobileViewport() && anyOpen);
+      document.body.classList.toggle('mob-scroll-lock', isMobileViewport() && locksBody);
 
       const fab = document.getElementById('mobFab');
       if (fab) {
@@ -5035,7 +5109,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     };
   })();
 
-  const MOB_SNAP_MAP = { peek: '42dvh', half: '68dvh', full: '92dvh' };
+  const MOB_SNAP_MAP = { peek: '48dvh', half: '82dvh', full: '94dvh' };
   const MOB_SNAP_ORDER = ['peek', 'half', 'full'];
 
   function setMobInspSnap(detent) {
@@ -6482,6 +6556,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       if (btnIn) btnIn.disabled = viewState.scale >= hi - 0.005;
       viewport.dataset.zoomScale = viewState.scale.toFixed(4);
       viewport.dataset.zoomMode = viewState.mode;
+      const isMobInteractive = isMobileViewport() && (Boolean(viewport.closest('.mob-fullscreen')) || viewState.scale > fit.scale * 1.05);
+      viewport.classList.toggle('mob-pz-interactive', isMobInteractive);
       if (typeof onTransform === 'function') onTransform(viewState);
     }
 
@@ -6595,10 +6671,19 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       window.addEventListener('pointercancel', onWinPointerUp);
     });
 
-    // 4. 모바일 두 손가락 핀치 확대/축소 + 투핑거/원핑거 패닝
+    // 4. 모바일 두 손가락 핀치 확대/축소 + 투핑거/원핑거 패닝 (모바일 맞춤 줌에서는 세로 1핑거 페이지 스크롤 통과)
     let touchMode = 'none';
+    let touchAxis = null; // null | 'scroll' | 'pan'
     let tStartX = 0, tStartY = 0, tStartTx = 0, tStartTy = 0, tMoved = false;
     let pinchPrevDist = 0, pinchPrevMidX = 0, pinchPrevMidY = 0;
+
+    const isFitScrollPassthrough = () => {
+      if (!isMobileViewport() || viewport.closest('.mob-fullscreen')) return false;
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      if (vw < 20 || vh < 20) return false;
+      return viewState.scale <= getBounds(vw, vh).fit.scale * 1.05;
+    };
 
     const touchMetrics = touches => {
       const a = touches[0], b = touches[1];
@@ -6611,9 +6696,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
     viewport.addEventListener('touchstart', e => {
       if (e.touches.length === 2) {
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         const m = touchMetrics(e.touches);
         touchMode = 'pinch';
+        touchAxis = null;
         pinchPrevDist = m.dist;
         pinchPrevMidX = m.midX;
         pinchPrevMidY = m.midY;
@@ -6622,6 +6708,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       } else if (e.touches.length === 1) {
         const t = e.touches[0];
         touchMode = 'pan';
+        touchAxis = null;
         tStartX = t.clientX;
         tStartY = t.clientY;
         tStartTx = viewState.tx;
@@ -6632,10 +6719,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
     viewport.addEventListener('touchmove', e => {
       if (e.touches.length === 2) {
-        e.preventDefault();
+        if (e.cancelable) e.preventDefault();
         const m = touchMetrics(e.touches);
         if (touchMode !== 'pinch') {
           touchMode = 'pinch';
+          touchAxis = null;
           pinchPrevDist = m.dist;
           pinchPrevMidX = m.midX;
           pinchPrevMidY = m.midY;
@@ -6655,16 +6743,43 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         const t = e.touches[0];
         const dx = t.clientX - tStartX;
         const dy = t.clientY - tStartY;
-        if (!tMoved && Math.hypot(dx, dy) > 5) {
-          tMoved = true;
-          viewport.classList.add('is-panning');
-        }
-        if (tMoved) {
-          e.preventDefault();
-          viewState.tx = tStartTx + dx;
-          viewState.ty = tStartTy + dy;
-          viewState.mode = 'custom';
-          applyTransform(false);
+        if (isFitScrollPassthrough()) {
+          if (touchAxis === 'scroll') return;
+          if (!touchAxis) {
+            if (Math.hypot(dx, dy) <= 6) return;
+            if (Math.abs(dy) >= Math.abs(dx) * 0.85) {
+              touchAxis = 'scroll';
+              return;
+            }
+            if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+              touchAxis = 'pan';
+            } else {
+              touchAxis = 'scroll';
+              return;
+            }
+          }
+          if (touchAxis === 'pan') {
+            if (!tMoved) {
+              tMoved = true;
+              viewport.classList.add('is-panning');
+            }
+            if (e.cancelable) e.preventDefault();
+            viewState.tx = tStartTx + dx;
+            viewState.mode = 'custom';
+            applyTransform(false);
+          }
+        } else {
+          if (!tMoved && Math.hypot(dx, dy) > 5) {
+            tMoved = true;
+            viewport.classList.add('is-panning');
+          }
+          if (tMoved) {
+            if (e.cancelable) e.preventDefault();
+            viewState.tx = tStartTx + dx;
+            viewState.ty = tStartTy + dy;
+            viewState.mode = 'custom';
+            applyTransform(false);
+          }
         }
       }
     }, { passive: false });
@@ -6673,12 +6788,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       if (e.touches.length === 2) {
         const m = touchMetrics(e.touches);
         touchMode = 'pinch';
+        touchAxis = null;
         pinchPrevDist = m.dist;
         pinchPrevMidX = m.midX;
         pinchPrevMidY = m.midY;
       } else if (e.touches.length === 1) {
         const t = e.touches[0];
         touchMode = 'pan';
+        touchAxis = null;
         tStartX = t.clientX;
         tStartY = t.clientY;
         tStartTx = viewState.tx;
@@ -6686,6 +6803,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       } else {
         if (tMoved) suppressClickUntil = performance.now() + 220;
         touchMode = 'none';
+        touchAxis = null;
         tMoved = false;
         viewport.classList.remove('is-panning');
       }
@@ -8329,16 +8447,19 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     // 이벤트 바인딩
     el.querySelectorAll('#mobWbsSegSwitch button').forEach(b => b.addEventListener('click', () => {
       const seg = b.dataset.mobWbsSeg;
+      const changed = state.mobWbsPane !== seg || (seg === 'calendar' && state.wbsViewMode !== 'calendar') || (seg !== 'calendar' && state.wbsViewMode === 'calendar');
       if (seg === 'calendar') {
         state.wbsViewMode = 'calendar';
         state.mobWbsPane = 'calendar';
         renderWbsView(el);
+        if (changed) el.scrollTop = 0;
         return;
       }
       state.wbsViewMode = 'gantt';
       state.mobWbsPane = seg;
       if (seg === 'timeline' && state.wbsZoom === 'all') state.wbsZoom = 'week';
       renderWbsView(el);
+      if (changed) el.scrollTop = 0;
       if (seg === 'timeline') {
         requestAnimationFrame(() => {
           const sc = el.querySelector('#wbsGanttScroll');
@@ -8848,6 +8969,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       state.mobWbsPane = seg;
       if (seg === 'timeline' && state.wbsZoom === 'all') state.wbsZoom = 'week';
       renderWbsView(el);
+      el.scrollTop = 0;
     }));
     el.querySelector('#btnMobCalAgendaAdd')?.addEventListener('click', () => {
       openCalQuickAddPopover(selIso, window.innerWidth / 2, window.innerHeight / 2);
@@ -9693,8 +9815,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       openMobTaskMoveSheet(b.dataset.tcMove);
     }));
 
-    // R05-04: 모바일 과제 카드 가로 스와이프 (오른쪽 -> 이동 시트 / 왼쪽 -> 인스펙터 시트)
+    // R05-04: 모바일 과제 카드 가로 스와이프 (오른쪽 -> 이동 시트 / 왼쪽 -> 인스펙터 시트; 칸반 열 가로 스크롤과 공존)
     el.querySelectorAll('.task-card[data-task-id]').forEach(card => {
+      if (card.closest('.kanban-cols, .kanban-cols-5')) return;
       let sx = 0, sy = 0, dx = 0, locked = null;
       card.addEventListener('touchstart', ev => {
         if (!isMobileViewport() || !ev.touches || ev.touches.length !== 1) return;
@@ -10503,6 +10626,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         </div>
         <div class="mob-svg-fab-bar" role="toolbar" aria-label="모바일 Git 그래프 제어">
           <button type="button" class="btn sm" id="btnMobGitOut" aria-label="Git 그래프 축소">−</button>
+          <button type="button" class="btn sm" id="btnMobGitActual" aria-label="Git 그래프 100% 실제 크기">100%</button>
           <button type="button" class="btn sm" id="btnMobGitFit" aria-label="Git 그래프 화면 맞춤">Fit</button>
           <button type="button" class="btn sm" id="btnMobGitIn" aria-label="Git 그래프 확대">+</button>
           <button type="button" class="btn sm primary" id="btnMobGitFull" aria-label="Git 그래프 전체화면 전환" aria-pressed="${state.mobGitFullscreen ? 'true' : 'false'}">${state.mobGitFullscreen ? '축소' : '전체화면'}</button>
@@ -10560,10 +10684,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     }));
     el.querySelectorAll('[data-mob-area-pane]').forEach(b => b.addEventListener('click', () => {
       const p = b.dataset.mobAreaPane;
+      const changed = state.mobAreaPane !== p;
       state.mobAreaPane = p;
       state.areaViewMode = p === 'baalda' ? 'baalda' : 'map';
       triggerMobHaptic();
       renderAreasView(el);
+      if (changed) el.scrollTop = 0;
       if (p === 'git') requestAnimationFrame(() => el.querySelector('#btnGitGraphFit')?.click());
     }));
     el.querySelectorAll('[data-mob-baalda-tab]').forEach(b => b.addEventListener('click', () => {
@@ -10590,6 +10716,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       });
     };
     el.querySelector('#btnMobGitOut')?.addEventListener('click', () => el.querySelector('#btnGitGraphZoomOut')?.click());
+    el.querySelector('#btnMobGitActual')?.addEventListener('click', () => el.querySelector('#btnGitGraphActual')?.click());
     el.querySelector('#btnMobGitIn')?.addEventListener('click', () => el.querySelector('#btnGitGraphZoomIn')?.click());
     el.querySelector('#btnMobGitFit')?.addEventListener('click', () => el.querySelector('#btnGitGraphFit')?.click());
     el.querySelector('#btnMobGitFull')?.addEventListener('click', () => setGitFullscreen(!state.mobGitFullscreen));
@@ -11786,12 +11913,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     `;
 
     el.querySelectorAll('#threadModeSwitch button, .mob-thread-seg button').forEach(b => b.addEventListener('click', async () => {
-      state.threadViewMode = b.dataset.thmode;
+      const nextMode = b.dataset.thmode;
+      const changed = state.threadViewMode !== nextMode;
+      state.threadViewMode = nextMode;
       triggerMobHaptic();
       if (state.threadViewMode === 'room' && state.activeThreadId) {
         await ensureThreadDetail(state.activeThreadId);
       }
       renderThreadsView(el);
+      if (changed) el.scrollTop = 0;
     }));
     el.querySelectorAll('[data-mob-quad-tab]').forEach(b => b.addEventListener('click', () => {
       state.mobQuadTab = b.dataset.mobQuadTab;
@@ -12631,6 +12761,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         </div>
         <div class="mob-topo-bar" role="toolbar" aria-label="모바일 토폴로지 줌 및 전체화면">
           <button type="button" class="btn sm" id="btnMobTopoOut" aria-label="토폴로지 축소">−</button>
+          <button type="button" class="btn sm" id="btnMobTopoActual" aria-label="토폴로지 100% 실제 크기">100%</button>
           <button type="button" class="btn sm" id="btnMobTopoFit" aria-label="토폴로지 화면 맞춤">Fit</button>
           <button type="button" class="btn sm" id="btnMobTopoIn" aria-label="토폴로지 확대">+</button>
           <button type="button" class="btn sm primary" id="btnMobTopoFull" aria-label="토폴로지 전체화면 전환" aria-pressed="${state.mobTopoFullscreen ? 'true' : 'false'}">${state.mobTopoFullscreen ? '축소' : '전체화면'}</button>
@@ -12724,9 +12855,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
     el.querySelectorAll('[data-mob-dev-pane]').forEach(b => b.addEventListener('click', () => {
-      state.mobDevPane = b.dataset.mobDevPane;
+      const p = b.dataset.mobDevPane;
+      const changed = state.mobDevPane !== p;
+      state.mobDevPane = p;
       triggerMobHaptic();
       renderDevicesView(el);
+      if (changed) el.scrollTop = 0;
       if (state.mobDevPane === 'topo') requestAnimationFrame(() => el.querySelector('#btnTopoReset')?.click());
     }));
     const toggleOfflineDevices = () => {
@@ -12756,6 +12890,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       });
     };
     el.querySelector('#btnMobTopoOut')?.addEventListener('click', () => el.querySelector('#btnTopoZoomOut')?.click());
+    el.querySelector('#btnMobTopoActual')?.addEventListener('click', () => el.querySelector('#btnTopoActual')?.click());
     el.querySelector('#btnMobTopoIn')?.addEventListener('click', () => el.querySelector('#btnTopoZoomIn')?.click());
     el.querySelector('#btnMobTopoFit')?.addEventListener('click', () => el.querySelector('#btnTopoReset')?.click());
     el.querySelector('#btnMobTopoFull')?.addEventListener('click', () => setTopoFullscreen(!state.mobTopoFullscreen));
