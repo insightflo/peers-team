@@ -107,6 +107,8 @@ ALLOWED_PATTERNS = [
     r"^/heartbeat$",
     r"^/evidence$",
     r"^/api/auth/(me|login|logout)$",
+    r"^/api/access/(session|pair|exchange|credentials|require-sign-in)(\?.*|\$\{.*\})?$",
+    r"^/api/access/credentials/[^/?]+(\?.*|\$\{.*\})?$",
     r"^/api/team/(overview|stream)(\?.*|\$\{.*\})?$",
     r"^/api/projects(\?.*|\$\{.*\})?$",
     r"^/api/projects/[^/?]+(/(sync-github|repo-todos|archive))?(\?.*|\$\{.*\})?$",

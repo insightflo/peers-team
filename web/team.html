@@ -1260,6 +1260,67 @@ tr:hover td{background:var(--surface-2)}
 .auth-cf-btn:disabled{opacity:.5;cursor:not-allowed}
 
 /* =========================================================
+   BB-04: 기기 로그인 · QR 페어링 (오버레이 코드 입력 + 모달)
+   ========================================================= */
+.auth-pair-sec{display:flex;flex-direction:column;gap:12px;border-top:1px solid var(--border);padding-top:14px}
+.auth-pair-title{margin:0;font-size:13px;font-weight:800;color:var(--text)}
+.auth-pair-desc{margin:0;font-size:12px;color:var(--soft);line-height:1.5}
+.auth-pair-sec .auth-field input{height:44px;font-size:16px}
+.auth-pair-sec .auth-field label{font-size:12px}
+#authPairCodeInput{font-family:var(--mono);letter-spacing:.14em;text-transform:uppercase;font-variant-numeric:tabular-nums}
+.auth-pair-sec .auth-submit{min-height:44px}
+.auth-pair-sec .auth-field input:focus-visible,.acc-sec .auth-field input:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.acc-sec{display:flex;flex-direction:column;gap:10px;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2)}
+.acc-sec h4{margin:0;font-size:13px;font-weight:800;color:var(--text)}
+.acc-sec .auth-field label{font-size:12px}
+.acc-sec .auth-field input{height:44px;font-size:16px}
+.acc-note{margin:0;font-size:12px;line-height:1.5;color:var(--soft)}
+.acc-note.err{color:var(--red)}
+.acc-banner{padding:9px 11px;border-radius:9px;background:var(--cyan-bg);border:1px solid var(--cyan-bd);color:var(--text);font-size:12px;line-height:1.5}
+.acc-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.acc-row-center{justify-content:center}
+.acc-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:0 14px;
+  border-radius:10px;border:1px solid var(--border-2);background:var(--surface);color:var(--text);
+  font-size:13px;font-weight:700;cursor:pointer;
+}
+.acc-btn:hover{background:var(--surface-3)}
+.acc-btn:focus-visible,.acc-switch input:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.acc-btn.primary{background:var(--charcoal);border-color:var(--charcoal);color:var(--charcoal-text)}
+.acc-btn.primary:hover{opacity:.92;background:var(--charcoal)}
+.acc-btn.danger{color:var(--red);border-color:var(--red-bd);background:var(--red-bg)}
+.acc-btn:disabled{opacity:.55;cursor:not-allowed}
+.acc-switch{display:flex;align-items:center;gap:10px;min-height:44px;font-size:13px;font-weight:700;color:var(--text);cursor:pointer}
+.acc-switch input{width:24px;height:24px;margin:0;flex-shrink:0;accent-color:var(--charcoal)}
+.acc-qr-box{display:flex;flex-direction:column;align-items:center;gap:10px;padding-top:4px}
+.acc-qr-frame{width:min(232px,100%);background:#ffffff;border:1px solid var(--border-2);border-radius:12px;overflow:hidden;line-height:0}
+.acc-qr-frame svg{display:block;width:100%;height:auto}
+.acc-qr-frame.expired{opacity:.35}
+.acc-code{font:800 28px/1.1 var(--mono);letter-spacing:.12em;color:var(--text);font-variant-numeric:tabular-nums;text-align:center}
+.acc-countdown{font-size:14px;font-weight:700;color:var(--soft);font-variant-numeric:tabular-nums}
+.acc-countdown.expired{color:var(--red)}
+.acc-cred{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface)}
+.acc-cred+.acc-cred{margin-top:8px}
+.acc-cred-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.acc-cred-label{font-size:13px;font-weight:700;color:var(--text);overflow-wrap:anywhere;min-width:0}
+.acc-cred-meta{font-size:12px;color:var(--soft)}
+.acc-badges{display:flex;flex-wrap:wrap;gap:4px}
+.acc-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;border:1px solid var(--border-2);background:var(--surface-2);color:var(--soft);font-size:12px;font-weight:700;line-height:1.4;white-space:nowrap}
+.acc-badge.ok{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-on-bg)}
+.acc-badge.cyan{background:var(--cyan-bg);border-color:var(--cyan-bd);color:var(--cyan)}
+.acc-badge.indigo{background:var(--indigo-bg);border-color:var(--indigo-bd);color:var(--indigo)}
+.acc-badge.violet{background:var(--violet-bg);border-color:var(--violet-bd);color:var(--violet)}
+.acc-badge.danger{background:var(--red-bg);border-color:var(--red-bd);color:var(--red)}
+@media (max-width:820px),(max-height:480px) and (orientation:landscape){
+  .auth-pair-sec .auth-field input,.acc-sec .auth-field input{font-size:16px!important;min-height:44px}
+  .acc-btn{min-height:44px}
+  .acc-row .acc-btn{flex:1 1 140px}
+  .acc-cred-top .acc-btn{min-width:64px;flex-shrink:0}
+  .dev-toolbar-acts{flex-direction:column;gap:8px}
+  .dev-toolbar-acts #btnOpenDeviceAccess{width:100%;min-height:44px;justify-content:center;font-size:14px;font-weight:700;border-radius:11px}
+}
+
+/* =========================================================
    UIX-R01: 글로벌 커맨드 팔레트(⌘K) & 키보드 퍼스트 내비게이션
    ========================================================= */
 .kbd-cap{
@@ -4481,6 +4542,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         <span>테마 전환</span>
         <span class="badge" id="mobMoreThemeVal">라이트</span>
       </button>
+      <button type="button" class="mob-sheet-row" id="btnMobMoreAccess">
+        <span><span aria-hidden="true">🔐</span> 기기 로그인 · QR 페어링</span>
+      </button>
       <button type="button" class="mob-sheet-row" id="btnMobMoreDensity">
         <span>표시 밀도</span>
         <span class="badge" id="mobMoreDensityVal">표준</span>
@@ -4622,6 +4686,23 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         <p class="auth-cf-desc">Cloudflare Access 도메인으로 접속하면 Google 계정 등으로 자동 인증됩니다.</p>
         <button class="auth-cf-btn" id="btnCfRecheck" type="button">Cloudflare Access 인증 다시 확인</button>
       </div>
+    </div>
+
+    <div class="auth-pair-sec" id="authPairSec" role="group" aria-labelledby="authPairTitle">
+      <h3 class="auth-pair-title" id="authPairTitle">1회용 페어링 코드로 로그인</h3>
+      <p class="auth-pair-desc">로그인된 기기의 “🔐 기기 로그인 · QR”에서 발급한 QR 또는 XXXX-XXXX 코드를 입력하세요. 코드는 10분 동안 한 번만 사용할 수 있습니다.</p>
+      <form class="auth-form" id="authPairForm" novalidate>
+        <div class="auth-field">
+          <label for="authPairCodeInput">1회용 페어링 코드</label>
+          <input id="authPairCodeInput" name="pair-code" type="text" inputmode="text" placeholder="XXXX-XXXX" maxlength="9" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false">
+        </div>
+        <div class="auth-field">
+          <label for="authPairLabelInput">기기 이름 (선택)</label>
+          <input id="authPairLabelInput" name="pair-label" type="text" maxlength="40" placeholder="예: 내 휴대폰" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
+        <div class="auth-error" id="authPairError" role="alert" aria-live="assertive" hidden></div>
+        <button class="auth-submit" id="btnAuthPairSubmit" type="submit">코드로 로그인</button>
+      </form>
     </div>
   </div>
 </div>
@@ -12702,6 +12783,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         <div class="toolbar-left"><h2 class="sec-title">실시간 네트워크 · peers-bridge 라이브 토폴로지</h2></div>
         <div class="toolbar-right dev-toolbar-acts">
           <button class="btn sm primary" id="btnAddDevice">+ 새 장치 연결</button>
+          <button type="button" class="btn sm" id="btnOpenDeviceAccess"><span aria-hidden="true">🔐</span> 로그인 기기 · QR</button>
           <button class="btn sm dev-sync-desktop" id="btnBrokerSync">브로커 동기화</button>
         </div>
       </div>
@@ -12854,6 +12936,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     `;
 
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
+    el.querySelector('#btnOpenDeviceAccess')?.addEventListener('click', openDeviceAccessModal);
     el.querySelectorAll('[data-mob-dev-pane]').forEach(b => b.addEventListener('click', () => {
       const p = b.dataset.mobDevPane;
       const changed = state.mobDevPane !== p;
@@ -15105,6 +15188,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         if (uInp && !uInp.value) uInp.focus();
         else if (pInp) pInp.focus();
       }, 30);
+    } else {
+      const pairInp = document.getElementById('authPairCodeInput');
+      if (pairInp) setTimeout(() => pairInp.focus(), 30);
     }
   }
 
@@ -15122,6 +15208,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     }
     if (uInp) { uInp.removeAttribute('aria-invalid'); uInp.removeAttribute('aria-describedby'); }
     if (pInp) { pInp.removeAttribute('aria-invalid'); pInp.removeAttribute('aria-describedby'); }
+    showPairError('');
   }
 
   function handleUnauthorized() {
@@ -15319,6 +15406,681 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     } catch {
       return null;
     }
+  }
+
+  // =========================================================
+  // BB-04: 순수 Vanilla JS QR 코드 (ISO/IEC 18004 · Byte 모드 · ECC-L · Version 1..8)
+  // 외부 CDN/라이브러리 없음. 결과는 흰 여백(quiet zone) + 짙은 모듈 SVG 문자열.
+  // =========================================================
+  const QR_ECC_PER_BLOCK = [7, 10, 15, 20, 26, 18, 20, 24];
+  const QR_NUM_BLOCKS = [1, 1, 1, 1, 1, 2, 2, 2];
+
+  function qrRawModules(v) {
+    let r = (16 * v + 128) * v + 64;
+    if (v >= 2) {
+      const na = Math.floor(v / 7) + 2;
+      r -= (25 * na - 10) * na - 55;
+      if (v >= 7) r -= 36;
+    }
+    return r;
+  }
+
+  function qrGfMul(x, y) {
+    let z = 0;
+    for (let i = 7; i >= 0; i--) {
+      z = (z << 1) ^ ((z >>> 7) * 0x11D);
+      z ^= ((y >>> i) & 1) * x;
+    }
+    return z & 0xFF;
+  }
+
+  function qrRsDivisor(deg) {
+    const r = new Array(deg).fill(0);
+    r[deg - 1] = 1;
+    let root = 1;
+    for (let i = 0; i < deg; i++) {
+      for (let j = 0; j < deg; j++) {
+        r[j] = qrGfMul(r[j], root);
+        if (j + 1 < deg) r[j] ^= r[j + 1];
+      }
+      root = qrGfMul(root, 2);
+    }
+    return r;
+  }
+
+  function qrRsRemainder(data, div) {
+    const res = new Array(div.length).fill(0);
+    for (const b of data) {
+      const f = b ^ res.shift();
+      res.push(0);
+      div.forEach((c, i) => { res[i] ^= qrGfMul(c, f); });
+    }
+    return res;
+  }
+
+  function qrAlignPositions(v) {
+    if (v === 1) return [];
+    const n = Math.floor(v / 7) + 2;
+    const size = v * 4 + 17;
+    const step = Math.ceil((v * 4 + 4) / (n * 2 - 2)) * 2;
+    const r = [6];
+    for (let pos = size - 7; r.length < n; pos -= step) r.splice(1, 0, pos);
+    return r;
+  }
+
+  function qrPenalty(m, size) {
+    let score = 0;
+    let dark = 0;
+    for (let dir = 0; dir < 2; dir++) {
+      for (let a = 0; a < size; a++) {
+        const line = [];
+        let run = 0;
+        let prev = null;
+        for (let b = 0; b < size; b++) {
+          const c = dir ? m[b][a] : m[a][b];
+          line.push(c);
+          if (c === prev) { run++; if (run === 5) score += 3; else if (run > 5) score++; } else { prev = c; run = 1; }
+        }
+        for (let i = 0; i + 6 < size; i++) {
+          if (line[i] && !line[i + 1] && line[i + 2] && line[i + 3] && line[i + 4] && !line[i + 5] && line[i + 6]) {
+            const before = i >= 4 && !line[i - 1] && !line[i - 2] && !line[i - 3] && !line[i - 4];
+            const after = i + 10 < size && !line[i + 7] && !line[i + 8] && !line[i + 9] && !line[i + 10];
+            if (before || after) score += 40;
+          }
+        }
+      }
+    }
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        if (m[y][x]) dark++;
+        if (x + 1 < size && y + 1 < size && m[y][x] === m[y][x + 1] && m[y][x] === m[y + 1][x] && m[y][x] === m[y + 1][x + 1]) score += 3;
+      }
+    }
+    const total = size * size;
+    score += (Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1) * 10;
+    return score;
+  }
+
+  function buildQrMatrix(text, forceMask) {
+    const bytes = Array.from(new TextEncoder().encode(String(text)));
+    let ver = 0;
+    let dataCap = 0;
+    for (let v = 1; v <= 8; v++) {
+      const cap = Math.floor(qrRawModules(v) / 8) - QR_ECC_PER_BLOCK[v - 1] * QR_NUM_BLOCKS[v - 1];
+      if (12 + bytes.length * 8 <= cap * 8) { ver = v; dataCap = cap; break; }
+    }
+    if (!ver) return null;
+    const size = ver * 4 + 17;
+
+    // 1. 비트스트림 (Byte 모드 0100 + 8비트 길이 + 데이터 + 종결자 + 패딩)
+    const bits = [];
+    const put = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+    put(4, 4);
+    put(bytes.length, 8);
+    bytes.forEach(b => put(b, 8));
+    put(0, Math.min(4, dataCap * 8 - bits.length));
+    while (bits.length % 8) bits.push(0);
+    const data = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      let b = 0;
+      for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+      data.push(b);
+    }
+    for (let pad = 0xEC; data.length < dataCap; pad ^= 0xEC ^ 0x11) data.push(pad);
+
+    // 2. Reed-Solomon (GF(256)) 블록 분할 + 인터리브
+    const numBlocks = QR_NUM_BLOCKS[ver - 1];
+    const eccLen = QR_ECC_PER_BLOCK[ver - 1];
+    const rawCw = Math.floor(qrRawModules(ver) / 8);
+    const numShort = numBlocks - (rawCw % numBlocks);
+    const shortLen = Math.floor(rawCw / numBlocks);
+    const div = qrRsDivisor(eccLen);
+    const blocks = [];
+    for (let i = 0, k = 0; i < numBlocks; i++) {
+      const dat = data.slice(k, k + shortLen - eccLen + (i < numShort ? 0 : 1));
+      k += dat.length;
+      const ecc = qrRsRemainder(dat, div);
+      if (i < numShort) dat.push(0);
+      blocks.push(dat.concat(ecc));
+    }
+    const codewords = [];
+    for (let i = 0; i < blocks[0].length; i++) {
+      blocks.forEach((blk, j) => {
+        if (i !== shortLen - eccLen || j >= numShort) codewords.push(blk[i]);
+      });
+    }
+
+    // 3. 매트릭스: 기능 패턴(파인더·타이밍·정렬·포맷·버전)
+    const modules = Array.from({ length: size }, () => new Array(size).fill(false));
+    const isFn = Array.from({ length: size }, () => new Array(size).fill(false));
+    const setFn = (x, y, dark) => { modules[y][x] = dark; isFn[y][x] = true; };
+    for (let i = 0; i < size; i++) { setFn(6, i, i % 2 === 0); setFn(i, 6, i % 2 === 0); }
+    const finder = (cx, cy) => {
+      for (let dy = -4; dy <= 4; dy++) {
+        for (let dx = -4; dx <= 4; dx++) {
+          const d = Math.max(Math.abs(dx), Math.abs(dy));
+          const xx = cx + dx;
+          const yy = cy + dy;
+          if (xx >= 0 && xx < size && yy >= 0 && yy < size) setFn(xx, yy, d !== 2 && d !== 4);
+        }
+      }
+    };
+    finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+    const ap = qrAlignPositions(ver);
+    ap.forEach((ax, i) => {
+      ap.forEach((ay, j) => {
+        if ((i === 0 && j === 0) || (i === 0 && j === ap.length - 1) || (i === ap.length - 1 && j === 0)) return;
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) setFn(ax + dx, ay + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+        }
+      });
+    });
+    const drawFormat = mask => {
+      const d = (1 << 3) | mask; // ECC-L = 01
+      let rem = d;
+      for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+      const fb = ((d << 10) | rem) ^ 0x5412;
+      const bit = i => ((fb >>> i) & 1) !== 0;
+      for (let i = 0; i <= 5; i++) setFn(8, i, bit(i));
+      setFn(8, 7, bit(6)); setFn(8, 8, bit(7)); setFn(7, 8, bit(8));
+      for (let i = 9; i < 15; i++) setFn(14 - i, 8, bit(i));
+      for (let i = 0; i < 8; i++) setFn(size - 1 - i, 8, bit(i));
+      for (let i = 8; i < 15; i++) setFn(8, size - 15 + i, bit(i));
+      setFn(8, size - 8, true);
+    };
+    drawFormat(0);
+    if (ver >= 7) {
+      let rem = ver;
+      for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1F25);
+      const vb = (ver << 12) | rem;
+      for (let i = 0; i < 18; i++) {
+        const c = ((vb >>> i) & 1) !== 0;
+        const a = size - 11 + (i % 3);
+        const b = Math.floor(i / 3);
+        setFn(a, b, c); setFn(b, a, c);
+      }
+    }
+
+    // 4. 코드워드 배치 (지그재그)
+    let bi = 0;
+    for (let right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let vert = 0; vert < size; vert++) {
+        for (let j = 0; j < 2; j++) {
+          const x = right - j;
+          const y = ((right + 1) & 2) === 0 ? size - 1 - vert : vert;
+          if (!isFn[y][x] && bi < codewords.length * 8) {
+            modules[y][x] = ((codewords[bi >>> 3] >>> (7 - (bi & 7))) & 1) !== 0;
+            bi++;
+          }
+        }
+      }
+    }
+
+    // 5. 마스크 선택(최소 페널티) 및 포맷 비트 확정
+    const applyMask = mask => {
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          let inv;
+          switch (mask) {
+            case 0: inv = (x + y) % 2 === 0; break;
+            case 1: inv = y % 2 === 0; break;
+            case 2: inv = x % 3 === 0; break;
+            case 3: inv = (x + y) % 3 === 0; break;
+            case 4: inv = (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0; break;
+            case 5: inv = ((x * y) % 2) + ((x * y) % 3) === 0; break;
+            case 6: inv = (((x * y) % 2) + ((x * y) % 3)) % 2 === 0; break;
+            default: inv = (((x + y) % 2) + ((x * y) % 3)) % 2 === 0; break;
+          }
+          if (!isFn[y][x] && inv) modules[y][x] = !modules[y][x];
+        }
+      }
+    };
+    let best = 0;
+    if (typeof forceMask === 'number') {
+      best = forceMask;
+    } else {
+      let bestPen = Infinity;
+      for (let m = 0; m < 8; m++) {
+        applyMask(m); drawFormat(m);
+        const p = qrPenalty(modules, size);
+        if (p < bestPen) { bestPen = p; best = m; }
+        applyMask(m); // XOR 이므로 다시 적용하면 원복
+      }
+    }
+    applyMask(best);
+    drawFormat(best);
+    return { size, version: ver, mask: best, modules };
+  }
+
+  function renderQrCodeSvg(text, opts) {
+    const o = opts || {};
+    const qr = buildQrMatrix(text);
+    if (!qr) return '';
+    const border = Number.isInteger(o.border) ? o.border : 4;
+    const n = qr.size + border * 2;
+    let d = '';
+    for (let y = 0; y < qr.size; y++) {
+      for (let x = 0; x < qr.size; x++) {
+        if (qr.modules[y][x]) d += `M${x + border} ${y + border}h1v1h-1z`;
+      }
+    }
+    const label = esc(o.label || 'QR 코드');
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}" role="img" aria-label="${label}" shape-rendering="crispEdges" preserveAspectRatio="xMidYMid meet"><rect width="${n}" height="${n}" fill="#ffffff"/><path d="${d}" fill="#0f172a"/></svg>`;
+  }
+
+  // =========================================================
+  // BB-04: 기기 로그인 · 1회용 페어링 (QR) · 로그인 기기 관리
+  // - /api/access/* 는 #pair= 처리, 모달 열기, 로그인 폼 제출 시에만 지연 호출한다 (구버전 teamd 404 방지).
+  // =========================================================
+  state.pendingPairCode = null;
+  state.access = { creds: [], requireSignIn: null, supported: null, pair: null, timer: null, busy: false };
+
+  function normalizePairCode(v) {
+    const c = String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    return c.length > 4 ? `${c.slice(0, 4)}-${c.slice(4)}` : c;
+  }
+
+  function detectBrowserDeviceLabel() {
+    const ua = String(navigator.userAgent || '');
+    const os = /iPhone|iPad|iPod/.test(ua) ? 'iOS'
+      : /Android/.test(ua) ? 'Android'
+      : /Windows/.test(ua) ? 'Windows'
+      : /Mac OS X|Macintosh/.test(ua) ? 'macOS'
+      : /Linux|X11/.test(ua) ? 'Linux' : '기기';
+    const br = /Edg\//.test(ua) ? 'Edge'
+      : /OPR\/|Opera/.test(ua) ? 'Opera'
+      : /Firefox\//.test(ua) ? 'Firefox'
+      : /Chrome\/|CriOS\//.test(ua) ? 'Chrome'
+      : /Safari\//.test(ua) ? 'Safari' : '브라우저';
+    return `${br} · ${os}`;
+  }
+
+  // location.hash 의 #pair=XXXX-XXXX 를 네트워크 호출 전에 즉시 제거(히스토리/Referer 유출 방지)
+  function consumePairFragment() {
+    const hash = location.hash || '';
+    if (!/^#pair=/i.test(hash)) return null;
+    try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ }
+    const raw = hash.slice('#pair='.length);
+    if (!/^[A-Za-z0-9-]{4,16}$/.test(raw)) return null;
+    const code = normalizePairCode(raw);
+    return /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code) ? code : null;
+  }
+
+  async function accessCall(method, url, body) {
+    try {
+      const res = await fetch(`${API_BASE}${url}`, {
+        method,
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+      const text = await res.text();
+      let data = {};
+      try { data = text ? JSON.parse(text) : {}; } catch { data = {}; }
+      return { ok: res.ok, status: res.status, data: data && typeof data === 'object' ? data : {} };
+    } catch {
+      return { ok: false, status: 0, data: {} };
+    }
+  }
+
+  function accessErrorMessage(r, fallback) {
+    if (r.status === 0) return '서버에 연결할 수 없습니다. 네트워크를 확인하세요.';
+    if (r.status === 404) return '이 teamd 버전은 기기 로그인(페어링) API를 아직 지원하지 않습니다.';
+    if (r.status === 429) return '시도가 너무 많습니다. 잠시 후 다시 시도하세요.';
+    if (r.status === 401 || r.status === 400 || r.status === 410) return '코드가 올바르지 않거나 만료되었습니다. 새 코드를 발급받으세요.';
+    if (r.data && r.data.code === 'machine_access_management_forbidden') return '머신 토큰으로는 접근 설정을 변경할 수 없습니다. 브라우저에서 로그인한 뒤 시도하세요.';
+    return (r.data && r.data.error) || fallback || `요청 실패 (HTTP ${r.status})`;
+  }
+
+  async function accessExchange(code, label) {
+    return accessCall('POST', '/api/access/exchange', {
+      code: normalizePairCode(code),
+      label: String(label || '').trim() || detectBrowserDeviceLabel(),
+      mode: 'browser'
+    });
+  }
+
+  function showPairError(msg, code) {
+    const box = document.getElementById('authPairError');
+    const inp = document.getElementById('authPairCodeInput');
+    if (box) { box.textContent = msg || ''; box.hidden = !msg; }
+    if (inp) {
+      if (msg) { inp.setAttribute('aria-invalid', 'true'); inp.setAttribute('aria-describedby', 'authPairError'); }
+      else { inp.removeAttribute('aria-invalid'); inp.removeAttribute('aria-describedby'); }
+      if (code) inp.value = code;
+    }
+  }
+
+  async function submitAuthPairForm(e) {
+    if (e) e.preventDefault();
+    const inp = document.getElementById('authPairCodeInput');
+    const lab = document.getElementById('authPairLabelInput');
+    const btn = document.getElementById('btnAuthPairSubmit');
+    const code = normalizePairCode(inp ? inp.value : '');
+    if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) {
+      showPairError('XXXX-XXXX 형식의 8자리 코드를 입력하세요.');
+      if (inp) inp.focus();
+      return;
+    }
+    showPairError('');
+    if (btn) { btn.disabled = true; btn.textContent = '확인 중...'; }
+    try {
+      const r = await accessExchange(code, lab ? lab.value : '');
+      if (!r.ok) {
+        showPairError(accessErrorMessage(r, '페어링 로그인에 실패했습니다.'));
+        return;
+      }
+      if (inp) inp.value = '';
+      await checkAuth();
+      if (state.auth.authenticated || state.auth.auth_mode === 'none') {
+        hideAuthOverlay();
+        updateAuthUi();
+        toast('기기가 안전하게 로그인되었습니다.', 'ok');
+        await refreshAll();
+        connectSse();
+      } else {
+        showPairError('로그인 세션을 확인하지 못했습니다. 다시 시도하세요.');
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '코드로 로그인'; }
+    }
+  }
+
+  // 부팅 시 #pair= 코드가 있을 때만 교환 호출 (없으면 /api/access/* 는 절대 호출하지 않음)
+  async function exchangePendingPairCode() {
+    const code = state.pendingPairCode;
+    if (!code) return null;
+    const r = await accessExchange(code, detectBrowserDeviceLabel());
+    if (r.ok) state.pendingPairCode = null;
+    return { ok: r.ok, code, message: r.ok ? '' : accessErrorMessage(r, '페어링 코드를 확인하지 못했습니다.') };
+  }
+
+  function accTimeMs(v) {
+    if (v === null || v === undefined || v === '') return 0;
+    if (typeof v === 'number') return v < 1e12 ? v * 1000 : v;
+    const n = Number(v);
+    if (Number.isFinite(n) && String(v).trim() !== '') return n < 1e12 ? n * 1000 : n;
+    const t = Date.parse(String(v));
+    return Number.isNaN(t) ? 0 : t;
+  }
+
+  function accKindMeta(kind) {
+    const k = String(kind || '').toLowerCase();
+    if (k.includes('dpop')) return ['indigo', 'DPoP CLI'];
+    if (k.includes('browser') || k.includes('session')) return ['cyan', '브라우저 세션'];
+    if (k.includes('local') || k.includes('token') || k.includes('machine')) return ['neutral', '로컬 토큰'];
+    return ['neutral', kind ? String(kind) : '기타'];
+  }
+
+  function formatMmSs(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  function stopAccessCountdown() {
+    if (state.access.timer) { clearInterval(state.access.timer); state.access.timer = null; }
+  }
+
+  function accessLive(msg) {
+    const el = document.getElementById('accLive');
+    if (el) el.textContent = msg;
+  }
+
+  function tickAccessCountdown() {
+    const p = state.access.pair;
+    const el = document.getElementById('accCountdown');
+    if (!p || !el) { stopAccessCountdown(); return; }
+    const left = Math.max(0, Math.ceil((p.expiresMs - Date.now()) / 1000));
+    if (left <= 0) {
+      stopAccessCountdown();
+      el.textContent = '만료됨 · 새 코드를 발급하세요';
+      el.classList.add('expired');
+      const qr = document.getElementById('accQrFrame');
+      if (qr) qr.classList.add('expired');
+      accessLive('1회용 코드가 만료되었습니다.');
+      return;
+    }
+    el.textContent = `남은 시간 ${formatMmSs(left)}`;
+  }
+
+  function renderAccessPair() {
+    const wrap = document.getElementById('accPairResult');
+    const p = state.access.pair;
+    if (!wrap) return;
+    if (!p) { wrap.hidden = true; wrap.innerHTML = ''; return; }
+    const svg = renderQrCodeSvg(p.url, { label: `기기 로그인 페어링 QR 코드 (${p.code})` });
+    wrap.innerHTML = `
+      <div class="acc-qr-box">
+        <div class="acc-qr-frame" id="accQrFrame">${svg || '<p class="acc-note" style="padding:12px">QR 코드를 만들 수 없습니다. 아래 코드를 직접 입력하세요.</p>'}</div>
+        <div class="acc-code" id="accPairCode" aria-label="1회용 페어링 코드">${esc(p.code)}</div>
+        <div class="acc-countdown" id="accCountdown" role="timer" aria-live="off"></div>
+        <div class="acc-row acc-row-center">
+          <button type="button" class="acc-btn" id="btnCopyPairCode">코드 복사</button>
+          <button type="button" class="acc-btn" id="btnCopyPairLink">페어링 링크 복사</button>
+        </div>
+        <p class="acc-note">다른 기기 카메라로 QR을 스캔하거나, 로그인 화면의 “1회용 페어링 코드”에 입력하세요. 코드는 한 번만 사용할 수 있습니다.</p>
+      </div>`;
+    wrap.hidden = false;
+    document.getElementById('btnCopyPairCode')?.addEventListener('click', e => copyWithFeedback(p.code, e.currentTarget, document.getElementById('accLive'), '페어링 코드가 복사되었습니다.'));
+    document.getElementById('btnCopyPairLink')?.addEventListener('click', e => copyWithFeedback(p.url, e.currentTarget, document.getElementById('accLive'), '페어링 링크가 복사되었습니다.'));
+    stopAccessCountdown();
+    tickAccessCountdown();
+    state.access.timer = setInterval(tickAccessCountdown, 1000);
+  }
+
+  async function issuePairCode() {
+    const btn = document.getElementById('btnIssuePairCode');
+    const lab = document.getElementById('accPairLabelInput');
+    const err = document.getElementById('accPairError');
+    if (err) { err.hidden = true; err.textContent = ''; }
+    if (btn) btn.disabled = true;
+    try {
+      const label = lab ? lab.value.trim() : '';
+      const r = await accessCall('POST', '/api/access/pair', label ? { label } : {});
+      if (!r.ok || !r.data.code) {
+        const msg = accessErrorMessage(r, '페어링 코드를 발급하지 못했습니다.');
+        if (err) { err.textContent = msg; err.hidden = false; }
+        accessLive(msg);
+        return;
+      }
+      const ttl = Number(r.data.ttl_sec) > 0 ? Number(r.data.ttl_sec) : 600;
+      const expMs = accTimeMs(r.data.expires_at) || (Date.now() + ttl * 1000);
+      const code = normalizePairCode(r.data.code);
+      const frag = typeof r.data.pair_fragment === 'string' && /^#pair=[A-Za-z0-9-]{4,16}$/i.test(r.data.pair_fragment) ? r.data.pair_fragment : `#pair=${code}`;
+      state.access.pair = {
+        code,
+        expiresMs: expMs,
+        url: `${location.origin === 'null' ? '' : location.origin}${location.pathname}${frag}`
+      };
+      renderAccessPair();
+      accessLive('1회용 QR과 코드가 발급되었습니다. 10분 안에 사용하세요.');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function renderAccessCreds() {
+    const list = document.getElementById('accessCredsList');
+    const banner = document.getElementById('accCredsBanner');
+    const chk = document.getElementById('chkAccessRequireSignIn');
+    const lbl = document.getElementById('accRequireLabel');
+    const a = state.access;
+    if (banner) {
+      banner.hidden = a.supported !== false;
+      banner.textContent = a.supported === false ? '이 teamd 버전은 기기 로그인 관리 API를 아직 지원하지 않습니다. teamd를 업데이트하면 이 화면에서 로그인된 기기를 확인하고 폐기할 수 있습니다.' : '';
+    }
+    if (chk) {
+      chk.disabled = a.supported !== true || a.busy;
+      chk.checked = a.requireSignIn === true;
+    }
+    if (lbl) lbl.textContent = a.supported === false ? '로그인 필수: 사용할 수 없음' : (a.requireSignIn === null ? '로그인 필수: 확인 중…' : `로그인 필수: ${a.requireSignIn ? '켜짐' : '꺼짐'}`);
+    if (!list) return;
+    if (a.supported !== true) { list.innerHTML = ''; return; }
+    if (!a.creds.length) {
+      list.innerHTML = '<p class="acc-note">로그인된 기기가 없습니다. 위에서 1회용 QR · 코드를 발급해 기기를 추가하세요.</p>';
+      return;
+    }
+    list.innerHTML = a.creds.map(c => {
+      const [kcls, klabel] = accKindMeta(c.kind);
+      const last = accTimeMs(c.last_used_at);
+      const created = accTimeMs(c.created_at);
+      const exp = accTimeMs(c.expires_at);
+      const revoked = Boolean(c.revoked_at);
+      const meta = [
+        last ? `마지막 사용 ${fmtTimeAgo(last)}` : (created ? `생성 ${fmtTimeAgo(created)}` : ''),
+        exp && !revoked ? `만료 ${new Date(exp).toLocaleDateString('ko-KR')}` : ''
+      ].filter(Boolean).join(' · ');
+      const name = c.label || c.cred_id || '이름 없는 기기';
+      return `
+        <div class="acc-cred" role="listitem" data-cred-id="${esc(c.cred_id)}">
+          <div class="acc-cred-top">
+            <span class="acc-cred-label">${esc(name)}</span>
+            ${revoked || !c.cred_id ? '' : `<button type="button" class="acc-btn danger" data-revoke-cred="${esc(c.cred_id)}" data-revoke-current="${c.current ? '1' : '0'}" aria-label="${esc(name)} 기기 폐기">폐기</button>`}
+          </div>
+          <div class="acc-badges">
+            <span class="acc-badge ${kcls}">${esc(klabel)}</span>
+            ${c.current ? '<span class="acc-badge ok">현재 기기</span>' : ''}
+            ${c.device_bound ? '<span class="acc-badge violet">DPoP 키 결속</span>' : ''}
+            ${revoked ? '<span class="acc-badge danger">폐기됨</span>' : ''}
+          </div>
+          ${meta ? `<div class="acc-cred-meta">${esc(meta)}</div>` : ''}
+        </div>`;
+    }).join('');
+    list.querySelectorAll('[data-revoke-cred]').forEach(b => b.addEventListener('click', () => revokeAccessCred(b.dataset.revokeCred, b.dataset.revokeCurrent === '1')));
+  }
+
+  async function loadAccessCreds() {
+    const r = await accessCall('GET', '/api/access/credentials');
+    if (!document.getElementById('accessCredsList')) return;
+    if (r.status === 404 || r.status === 405) {
+      state.access.supported = false;
+      state.access.creds = [];
+    } else if (r.ok) {
+      state.access.supported = true;
+      state.access.creds = Array.isArray(r.data.credentials) ? r.data.credentials : [];
+      state.access.requireSignIn = typeof r.data.require_sign_in === 'boolean' ? r.data.require_sign_in : state.access.requireSignIn;
+    } else {
+      state.access.supported = r.status === 0 ? null : true;
+      const list = document.getElementById('accessCredsList');
+      if (list) list.innerHTML = `<div class="auth-error" role="alert">${esc(accessErrorMessage(r, '기기 목록을 불러오지 못했습니다.'))}</div>`;
+      renderAccessCredsChrome();
+      return;
+    }
+    renderAccessCreds();
+  }
+
+  function renderAccessCredsChrome() {
+    const chk = document.getElementById('chkAccessRequireSignIn');
+    const lbl = document.getElementById('accRequireLabel');
+    if (chk) chk.disabled = state.access.supported !== true;
+    if (lbl && state.access.supported !== true) lbl.textContent = '로그인 필수: 확인할 수 없음';
+  }
+
+  async function revokeAccessCred(id, isCurrent) {
+    if (!id) return;
+    const msg = isCurrent
+      ? '현재 사용 중인 이 기기를 폐기하면 즉시 로그아웃됩니다. 계속하시겠습니까?'
+      : '이 기기의 로그인을 폐기하시겠습니까? 해당 기기는 다시 로그인해야 합니다.';
+    if (!confirm(msg)) return;
+    const r = await accessCall('DELETE', `/api/access/credentials/${encodeURIComponent(id)}`);
+    if (!r.ok) {
+      toast(accessErrorMessage(r, '기기 폐기에 실패했습니다.'), 'err');
+      return;
+    }
+    toast('기기 로그인을 폐기했습니다.', 'ok');
+    accessLive('기기 로그인을 폐기했습니다.');
+    await loadAccessCreds();
+    if (isCurrent) { await checkAuth(); updateAuthUi(); if (state.auth.auth_mode !== 'none' && !state.auth.authenticated) { closeModal(true); handleUnauthorized(); } }
+  }
+
+  // 자기 잠금 방지: 현재 브라우저를 먼저 페어링 로그인(pair → exchange)한다
+  async function signInThisDevice() {
+    const pr = await accessCall('POST', '/api/access/pair', { label: detectBrowserDeviceLabel() });
+    if (!pr.ok || !pr.data.code) return { ok: false, message: accessErrorMessage(pr, '현재 기기 로그인용 코드를 발급하지 못했습니다.') };
+    const ex = await accessExchange(pr.data.code, detectBrowserDeviceLabel());
+    if (!ex.ok) return { ok: false, message: accessErrorMessage(ex, '현재 기기 로그인에 실패했습니다.') };
+    return { ok: true };
+  }
+
+  async function setRequireSignIn(enabled) {
+    const a = state.access;
+    const note = document.getElementById('accRequireNote');
+    const chk = document.getElementById('chkAccessRequireSignIn');
+    const say = (m, isErr) => {
+      if (note) { note.textContent = m; note.classList.toggle('err', Boolean(isErr)); }
+      accessLive(m);
+    };
+    a.busy = true;
+    if (chk) chk.disabled = true;
+    try {
+      let r = await accessCall('PUT', '/api/access/require-sign-in', { enabled });
+      let selfSigned = false;
+      if (enabled && r.status === 409 && r.data && r.data.code === 'sign_in_this_device_first') {
+        say('현재 기기를 먼저 로그인하는 중입니다…');
+        const login = await signInThisDevice();
+        if (!login.ok) { say(login.message, true); toast(login.message, 'err'); return; }
+        selfSigned = true;
+        r = await accessCall('PUT', '/api/access/require-sign-in', { enabled: true });
+      }
+      if (!r.ok) {
+        const m = accessErrorMessage(r, '로그인 필수 설정을 변경하지 못했습니다.');
+        say(m, true);
+        toast(m, 'err');
+        return;
+      }
+      a.requireSignIn = typeof r.data.require_sign_in === 'boolean' ? r.data.require_sign_in : enabled;
+      say(selfSigned ? '현재 기기 로그인 후 인증 강제를 활성화했습니다.' : (a.requireSignIn ? '로그인 필수를 켰습니다.' : '로그인 필수를 껐습니다.'));
+      toast(selfSigned ? '현재 기기 로그인 후 인증 강제를 활성화했습니다.' : (a.requireSignIn ? '로그인 필수를 켰습니다.' : '로그인 필수를 껐습니다.'), 'ok');
+      if (selfSigned) { await checkAuth(); updateAuthUi(); }
+    } finally {
+      a.busy = false;
+      await loadAccessCreds();
+      const chk2 = document.getElementById('chkAccessRequireSignIn');
+      if (chk2) chk2.checked = a.requireSignIn === true;
+    }
+  }
+
+  function openDeviceAccessModal() {
+    stopAccessCountdown();
+    state.access.pair = null;
+    state.access.supported = null;
+    state.access.requireSignIn = null;
+    state.access.creds = [];
+    openModal('🔐 기기 로그인 · 페어링', `
+      <section class="acc-sec" aria-labelledby="accGuardTitle">
+        <h4 id="accGuardTitle">로그인 필수 (Require Sign-In)</h4>
+        <label class="acc-switch" for="chkAccessRequireSignIn">
+          <input type="checkbox" id="chkAccessRequireSignIn" disabled>
+          <span id="accRequireLabel">로그인 필수: 확인 중…</span>
+        </label>
+        <p class="acc-note" id="accRequireNote" role="status">켜면 로그인하지 않은 기기는 콘솔에 접근할 수 없습니다. 이 기기가 아직 로그인되어 있지 않으면 자동으로 먼저 로그인한 뒤 적용되어 스스로 잠기지 않습니다.</p>
+      </section>
+      <section class="acc-sec" aria-labelledby="accPairTitle">
+        <h4 id="accPairTitle">다른 기기 로그인 (QR · 1회용 페어링 코드)</h4>
+        <div class="auth-field">
+          <label for="accPairLabelInput">기기 이름 (선택)</label>
+          <input id="accPairLabelInput" type="text" maxlength="40" placeholder="예: 내 휴대폰" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
+        <button type="button" class="acc-btn primary" id="btnIssuePairCode"><span aria-hidden="true">📲</span> 1회용 QR · 코드 발급 (10분)</button>
+        <div class="auth-error" id="accPairError" role="alert" hidden></div>
+        <div id="accPairResult" hidden></div>
+      </section>
+      <section class="acc-sec" aria-labelledby="accCredsTitle">
+        <h4 id="accCredsTitle">로그인된 기기</h4>
+        <div class="acc-banner" id="accCredsBanner" role="status" hidden></div>
+        <div id="accessCredsList" role="list"><p class="acc-note">불러오는 중…</p></div>
+      </section>
+      <span class="sr-only" id="accLive" aria-live="polite"></span>
+    `, () => { issuePairCode(); }, false, null, { wide: true });
+    state._modalCleanup = () => { stopAccessCountdown(); state.access.pair = null; };
+    const submitBtn = document.getElementById('btnSubmitModal');
+    const cancelBtn = document.getElementById('btnCancelModal');
+    if (submitBtn) submitBtn.hidden = true;
+    if (cancelBtn) cancelBtn.textContent = '닫기';
+    document.getElementById('btnIssuePairCode')?.addEventListener('click', issuePairCode);
+    document.getElementById('chkAccessRequireSignIn')?.addEventListener('change', e => setRequireSignIn(Boolean(e.target.checked)));
+    loadAccessCreds();
   }
 
   function consumeEnrollFragment() {
@@ -15573,6 +16335,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         { id: 'act:guide-quick', group: '도움말 · 온보딩 · 자가 진단', icon: '📖', title: '인앱 빠른 매뉴얼 (5분 시작)', sub: '5분 빠른 시작 · MCP 비교표 · 핵심 용어 · 자가 진단', kbd: '', run: () => openGuideModal('quickstart') },
         { id: 'act:guide-doctor', group: '도움말 · 온보딩 · 자가 진단', icon: '🩺', title: '자가 진단 Doctor 실행', sub: 'API/SSE/인증/릴레이/장치 7종 점검 및 마스킹 리포트 복사', kbd: '', run: () => openGuideModal('doctor') },
         { id: 'act:add-dev', group: '도움말 · 온보딩 · 자가 진단', icon: '⚡', title: '새 에이전트 MCP 연결', sub: '5종 무설치 MCP 프리셋 · 실시간 연결 점검 · 리포터 온보딩', kbd: 'D', run: () => openAddDeviceModal() },
+        { id: 'act:device-access', group: '도움말 · 온보딩 · 자가 진단', icon: '🔐', title: '기기 로그인 · QR 페어링', sub: '1회용 QR·코드 발급 · 로그인된 기기 관리 · 로그인 필수 설정', kbd: '', run: () => openDeviceAccessModal() },
         { id: 'act:guide-glossary', group: '도움말 · 온보딩 · 자가 진단', icon: '§', title: '핵심 용어 사전', sub: 'Area · Lease · Evidence · ADR · One-way Door · E2EE Relay · Outbox', kbd: '', run: () => openGuideModal('glossary') }
       );
       if (typeof window.__ptExtraCommands === 'function') {
@@ -16099,6 +16862,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
     // 인증 이벤트 (R09-10: 비밀번호 보기/숨기기 & CapsLock 경고)
     document.getElementById('authLoginForm')?.addEventListener('submit', submitPasswordLogin);
+    document.getElementById('authPairForm')?.addEventListener('submit', submitAuthPairForm);
+    document.getElementById('authPairCodeInput')?.addEventListener('input', e => {
+      const v = normalizePairCode(e.target.value);
+      if (e.target.value !== v) e.target.value = v;
+      if (v) showPairError('');
+    });
     const authPwInp = document.getElementById('authPassword');
     const authPwBtn = document.getElementById('btnToggleAuthPw');
     const authCaps = document.getElementById('authCapsWarn');
@@ -16417,6 +17186,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     }));
     document.getElementById('btnMobMoreOnboarding')?.addEventListener('click', () => { closeMobMoreSheet(); openOnboardingHome(); });
     document.getElementById('btnMobMoreGuide')?.addEventListener('click', () => { closeMobMoreSheet(); openGuideModal('quickstart'); });
+    document.getElementById('btnMobMoreAccess')?.addEventListener('click', () => { closeMobMoreSheet(); openDeviceAccessModal(); });
     document.getElementById('btnMobMoreFeed')?.addEventListener('click', () => { closeMobMoreSheet(); renderFeedInspector(); openMobInspectorSheet('half'); });
     document.getElementById('btnMobMoreProjSwitch')?.addEventListener('click', () => { closeMobMoreSheet(); openMobProjSheet(); });
     document.getElementById('btnMobMoreSync')?.addEventListener('click', () => { closeMobMoreSheet(); refreshAll(); });
@@ -16716,20 +17486,28 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     }, { passive: true });
 
     state.pendingEnroll = consumeEnrollFragment();
-    if (!state.pendingEnroll) hydrateStateFromUrlHash();
+    state.pendingPairCode = state.pendingEnroll ? null : consumePairFragment();
+    if (!state.pendingEnroll && !state.pendingPairCode) hydrateStateFromUrlHash();
     startWakeWatch();
     syncTabUi();
-    checkAuth().then(async ok => {
+    // #pair= 가 있을 때만 /api/access/exchange 를 호출한다 (없으면 /api/access/* 부팅 호출 0건)
+    Promise.resolve(state.pendingPairCode ? exchangePendingPairCode() : null).then(pairRes => checkAuth().then(async ok => {
       updateAuthUi();
       if (ok) {
         hideAuthOverlay();
+        if (pairRes) toast(pairRes.ok ? '기기가 안전하게 로그인되었습니다.' : pairRes.message, pairRes.ok ? 'ok' : 'err');
         await refreshAll();
         connectSse();
         await applyPendingEnroll();
       } else {
         showAuthOverlay();
+        if (pairRes && !pairRes.ok) {
+          showPairError(pairRes.message, pairRes.code);
+          document.getElementById('authPairSec')?.scrollIntoView({ block: 'nearest' });
+          document.getElementById('authPairCodeInput')?.focus();
+        }
       }
-    });
+    }));
   }
 
   init();
