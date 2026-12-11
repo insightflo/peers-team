@@ -16366,8 +16366,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const showPill = a.auth_mode && a.auth_mode !== 'none' && a.authenticated;
     if (pill) pill.hidden = !showPill;
     if (showPill && lbl) {
-      const provLabel = a.provider === 'password' ? 'ID/PW' : 'CF Access';
-      lbl.textContent = `${a.user || 'admin'} · ${provLabel}`;
+      const provLabel = a.provider === 'password' ? 'ID/PW'
+        : a.provider === 'browser_session' ? '기기 페어링'
+        : a.provider === 'dpop' ? 'DPoP'
+        : a.provider === 'local_token' ? '로컬'
+        : 'CF Access';
+      const who = a.user || (a.provider === 'browser_session' ? '페어링 기기' : 'admin');
+      lbl.textContent = `${who} · ${provLabel}`;
     }
     if (logoutBtn) {
       logoutBtn.hidden = !(showPill && a.provider === 'password');
@@ -18725,6 +18730,27 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         cleanupMobileOverlaysForDesktop();
       }
     }, { passive: true });
+
+    window.addEventListener('hashchange', async () => {
+      const code = consumePairFragment();
+      if (!code) return;
+      state.pendingPairCode = code;
+      const pairRes = await exchangePendingPairCode();
+      const ok = await checkAuth();
+      updateAuthUi();
+      if (ok) {
+        hideAuthOverlay();
+        toast(pairRes && pairRes.ok ? '기기가 안전하게 로그인되었습니다.' : (pairRes?.message || '로그인 완료'), pairRes?.ok ? 'ok' : 'err');
+        await refreshAll();
+        connectSse();
+      } else {
+        showAuthOverlay();
+        if (pairRes && !pairRes.ok) {
+          showPairError(pairRes.message, pairRes.code);
+          document.getElementById('authPairSec')?.scrollIntoView({ block: 'nearest' });
+        }
+      }
+    });
 
     state.pendingEnroll = consumeEnrollFragment();
     state.pendingPairCode = state.pendingEnroll ? null : consumePairFragment();
