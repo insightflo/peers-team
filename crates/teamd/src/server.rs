@@ -17,6 +17,7 @@ use crate::http_proto::{
 };
 use crate::installer::{self, TargetOs};
 use crate::mcp;
+use crate::mcp_gateway;
 use peers_relay::tunnel::{default_relay_key_path, HostUplinkHandle, HostUplinkStatus};
 use rusqlite::{Connection, ErrorCode};
 use serde_json::{json, Map, Value};
@@ -93,6 +94,8 @@ pub(crate) struct ServerState {
     pub(crate) relay_status: Option<HostUplinkStatus>,
     pub(crate) dpop_replay: DpopReplayCache,
     pub(crate) local_token: LocalAccessToken,
+    /// Central MCP gateway master key (ChaCha20-Poly1305, BB-10).
+    pub(crate) gateway_key: mcp_gateway::GatewayKey,
 }
 
 impl ServerState {
@@ -218,6 +221,8 @@ impl TeamServer {
         let auth = config.auth.normalized();
         let local_token = LocalAccessToken::load_or_create(&config.db_path)
             .map_err(|e| format!("failed to provision local access token: {e}"))?;
+        let gateway_key = mcp_gateway::GatewayKey::load_or_create(&config.db_path)
+            .map_err(|e| format!("failed to provision MCP gateway master key: {e}"))?;
         if auth.mode.cloudflare_enabled() && auth.cf_team_domain.is_some() {
             let auth_warm = auth.clone();
             thread::spawn(move || {
@@ -260,6 +265,7 @@ impl TeamServer {
             relay_status,
             dpop_replay: DpopReplayCache::new(),
             local_token,
+            gateway_key,
         });
 
         Ok(Self {
@@ -1118,6 +1124,248 @@ fn handle_access_require_sign_in(
     HttpResponse::json(200, json!({"require_sign_in": enabled}))
 }
 
+// ---------------------------------------------------------------------------
+// Central MCP Gateway registry routes (BB-10) — owner-only management
+// ---------------------------------------------------------------------------
+
+/// Route dispatcher for `/api/mcp-gateway/*`.
+///
+/// Owner-only: machine device tokens are strictly rejected with
+/// `403 machine_access_management_forbidden` (Anneal-verified kernel), and
+/// when sign-in is effectively required the caller must be a human owner.
+/// Returns `None` when the path is not an MCP gateway route.
+fn handle_mcp_gateway_route(
+    req: &HttpRequest,
+    state: &ServerState,
+    access: &RequestAccess,
+    effective_required: bool,
+) -> Option<HttpResponse> {
+    let parts = path_segments(&req.path);
+    if parts.first() != Some(&"api") || parts.get(1) != Some(&"mcp-gateway") {
+        return None;
+    }
+    // Kernel: machines can never manage the gateway registry (secrets live here).
+    if matches!(access, RequestAccess::Machine { .. }) {
+        return Some(machine_forbidden_response(
+            "manage MCP gateway connections or ACL rules",
+        ));
+    }
+    if effective_required && !inv::can_manage_access(access.caller_kind()) {
+        return Some(HttpResponse::json(
+            401,
+            json!({"error": "Sign in or pair this device before managing MCP gateway connections."}),
+        ));
+    }
+    let sub = parts.get(2).copied();
+    match (req.method.as_str(), sub) {
+        ("GET", Some("connections")) if parts.len() == 3 => {
+            Some(handle_mcp_gateway_list(state))
+        }
+        ("POST", Some("connections")) if parts.len() == 3 => {
+            Some(handle_mcp_gateway_upsert_connection(req, state))
+        }
+        ("DELETE", Some("connections")) if parts.len() == 4 => {
+            Some(handle_mcp_gateway_delete_connection(state, parts[3]))
+        }
+        ("POST", Some("acl")) if parts.len() == 3 => {
+            Some(handle_mcp_gateway_upsert_acl(req, state))
+        }
+        ("DELETE", Some("acl")) if parts.len() == 4 => {
+            Some(handle_mcp_gateway_delete_acl(state, parts[3]))
+        }
+        _ => Some(HttpResponse::json(
+            404,
+            json!({"error": format!("Not found: {}", req.path)}),
+        )),
+    }
+}
+
+/// `GET /api/mcp-gateway/connections` — full registry snapshot WITHOUT secrets.
+fn handle_mcp_gateway_list(state: &ServerState) -> HttpResponse {
+    let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    let connections = db::list_mcp_connections(&conn);
+    let acl_rules = db::list_mcp_acl_rules(&conn, None);
+    match (connections, acl_rules) {
+        (Ok(conns), Ok(rules)) => {
+            HttpResponse::json(200, json!({"connections": conns, "acl_rules": rules}))
+        }
+        (Err(e), _) | (_, Err(e)) => db_err_response(e),
+    }
+}
+
+/// `POST /api/mcp-gateway/connections` — upsert a connection, encrypting the
+/// optional `secret` with the gateway master key (AAD = resolved conn_id).
+fn handle_mcp_gateway_upsert_connection(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+    let body = match parse_json_object(req) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let name = body
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if name.is_empty() {
+        return HttpResponse::json(400, json!({"error": "name is required."}));
+    }
+    let raw_url = body
+        .get("endpoint_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let endpoint_url = match mcp_gateway::validate_upstream_mcp_url(&raw_url) {
+        Ok(url) => url,
+        Err(e) => return HttpResponse::json(400, json!({"error": e})),
+    };
+    let secret = body
+        .get("secret")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let auth_kind = match body
+        .get("auth_kind")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(k) => k.to_string(),
+        // Providing a secret without auth_kind implies bearer auth.
+        None if secret.is_some() => "bearer".to_string(),
+        None => "none".to_string(),
+    };
+    let conn_id_in = body
+        .get("conn_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    // Resolve the target row FIRST so the encryption AAD always matches the
+    // stored conn_id (prevents cross-row ciphertext confusion on renames).
+    let existing_id = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        match db::find_mcp_connection_id(&conn, conn_id_in, &name) {
+            Ok(v) => v,
+            Err(e) => return db_err_response(e),
+        }
+    };
+    let conn_id = existing_id.unwrap_or_else(|| db::new_id("MCPC-"));
+
+    let mut data = json!({
+        "conn_id": conn_id,
+        "name": name,
+        "endpoint_url": endpoint_url,
+        "auth_kind": auth_kind,
+    });
+    if let Some(v) = body.get("transport") {
+        data["transport"] = v.clone();
+    }
+    if let Some(v) = body.get("enabled") {
+        data["enabled"] = v.clone();
+    }
+    if let Some(secret) = secret {
+        let (ciphertext, nonce) =
+            match state.gateway_key.encrypt_secret(&secret, &conn_id) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    return HttpResponse::json(
+                        500,
+                        json!({"error": format!("failed to encrypt gateway secret: {e}")}),
+                    )
+                }
+            };
+        data["secret_ciphertext"] = json!(ciphertext);
+        data["secret_nonce"] = json!(nonce);
+    } else if matches!(body.get("clear_secret"), Some(Value::Bool(true))) {
+        data["clear_secret"] = json!(true);
+    }
+
+    let created = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        db::upsert_mcp_connection(&conn, &data)
+    };
+    match created {
+        Ok(connection) => {
+            state.publish(
+                "mcp_connection_upserted",
+                Some(json!({
+                    "conn_id": connection.get("conn_id").cloned().unwrap_or(Value::Null),
+                    "name": connection.get("name").cloned().unwrap_or(Value::Null),
+                })),
+            );
+            HttpResponse::json(201, json!({"connection": connection}))
+        }
+        Err(e) => db_err_response(e),
+    }
+}
+
+/// `DELETE /api/mcp-gateway/connections/{conn_id}` — removes the connection
+/// and all of its ACL rules.
+fn handle_mcp_gateway_delete_connection(state: &ServerState, conn_id: &str) -> HttpResponse {
+    let conn_id = conn_id.trim();
+    if conn_id.is_empty() {
+        return HttpResponse::json(400, json!({"error": "conn_id is required."}));
+    }
+    let result = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        db::delete_mcp_connection(&conn, conn_id)
+    };
+    match result {
+        Ok(payload) => {
+            state.publish(
+                "mcp_connection_deleted",
+                Some(json!({"conn_id": conn_id})),
+            );
+            HttpResponse::json(200, payload)
+        }
+        Err(e) => db_err_response(e),
+    }
+}
+
+/// `POST /api/mcp-gateway/acl` — creates or updates a 3-tier ACL rule.
+fn handle_mcp_gateway_upsert_acl(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+    let body = match parse_json_object(req) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let created = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        db::upsert_mcp_acl_rule(&conn, &body)
+    };
+    match created {
+        Ok(rule) => {
+            state.publish(
+                "mcp_acl_rule_upserted",
+                Some(json!({
+                    "rule_id": rule.get("rule_id").cloned().unwrap_or(Value::Null),
+                    "conn_id": rule.get("conn_id").cloned().unwrap_or(Value::Null),
+                })),
+            );
+            HttpResponse::json(201, json!({"rule": rule}))
+        }
+        Err(e) => db_err_response(e),
+    }
+}
+
+/// `DELETE /api/mcp-gateway/acl/{rule_id}` — removes one ACL rule.
+fn handle_mcp_gateway_delete_acl(state: &ServerState, rule_id: &str) -> HttpResponse {
+    let rule_id = rule_id.trim();
+    if rule_id.is_empty() {
+        return HttpResponse::json(400, json!({"error": "rule_id is required."}));
+    }
+    let result = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        db::delete_mcp_acl_rule(&conn, rule_id)
+    };
+    match result {
+        Ok(payload) => {
+            state.publish("mcp_acl_rule_deleted", Some(json!({"rule_id": rule_id})));
+            HttpResponse::json(200, payload)
+        }
+        Err(e) => db_err_response(e),
+    }
+}
+
 fn handle_connection(mut stream: TcpStream, state: &ServerState) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
@@ -1156,9 +1404,11 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
     let access = resolve_access(&req, state, &peer_ip);
 
     if effective_required && !is_auth_exempt(&req.method, &req.path) {
-        // Machine callers reaching `/api/access/*` get an explicit 403 from the handler.
-        let machine_on_access_route =
-            matches!(access, RequestAccess::Machine { .. }) && req.path.starts_with("/api/access/");
+        // Machine callers reaching `/api/access/*` or the MCP gateway registry
+        // get an explicit 403 from the handler instead of the generic 401.
+        let machine_on_access_route = matches!(access, RequestAccess::Machine { .. })
+            && (req.path.starts_with("/api/access/")
+                || req.path.starts_with("/api/mcp-gateway/"));
         if !access.is_owner() && !machine_on_access_route {
             let _ = unauthorized_response(&state.auth).write_to(&mut stream);
             return;
@@ -1308,6 +1558,9 @@ fn dispatch_request(
         return HttpResponse::empty(204);
     }
     if let Some(resp) = handle_access_route(req, state, peer_ip, access, effective_required) {
+        return resp;
+    }
+    if let Some(resp) = handle_mcp_gateway_route(req, state, access, effective_required) {
         return resp;
     }
     if req.path == "/mcp" {
@@ -4278,7 +4531,7 @@ mod tests {
             .as_str()
             .unwrap()
             .contains(&token));
-        assert_eq!(issued["tools"].as_array().unwrap().len(), 9);
+        assert_eq!(issued["tools"].as_array().unwrap().len(), 11);
 
         let auth_hdr = format!("Bearer {token}");
 
@@ -4337,7 +4590,7 @@ mod tests {
             &[("Authorization", &auth_hdr), ("Mcp-Session-Id", &sid)],
         );
         assert_eq!(s, 200);
-        assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 9);
+        assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 11);
 
         // Verify implicit live heartbeat updated device last_seen_at!
         let (s, _, devs) = http_json_with_headers("GET", &format!("{base}/api/devices"), None, &[]);
@@ -5708,7 +5961,7 @@ mod tests {
             .find(|t| t["name"] == "ask_user_question")
             .expect("ask_user_question must be discoverable");
         assert!(found["inputSchema"]["properties"]["questions"].is_object());
-        assert_eq!(search["result"]["structuredContent"]["total_tools"], 9);
+        assert_eq!(search["result"]["structuredContent"]["total_tools"], 11);
 
         // ask_user_question with no thread_id auto-creates a needs_human thread.
         let questions = json!([
@@ -5817,6 +6070,399 @@ mod tests {
         assert!(open_after
             .iter()
             .all(|i| i["interaction_id"].as_str().unwrap() != iid));
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_gateway_machine_403_encrypted_secret_storage_e2e() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        // 0. Machine device tokens are strictly forbidden from the registry.
+        let device_token = enroll_test_device(&base, "mcp-gw-machine");
+        let machine_hdr = format!("Bearer {device_token}");
+        let (s, _, blocked) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/mcp-gateway/connections"),
+            None,
+            &[("Authorization", machine_hdr.as_str())],
+        );
+        assert_eq!(s, 403, "{blocked:?}");
+        assert_eq!(blocked["code"], "machine_access_management_forbidden");
+        let (s, _, blocked_post) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/mcp-gateway/connections"),
+            Some(json!({"name": "x", "endpoint_url": "https://mcp.example.com/mcp"})),
+            &[("Authorization", machine_hdr.as_str())],
+        );
+        assert_eq!(s, 403, "{blocked_post:?}");
+        assert_eq!(blocked_post["code"], "machine_access_management_forbidden");
+        let (s, _, blocked_acl) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/mcp-gateway/acl"),
+            Some(json!({"conn_id": "MCPC-404"})),
+            &[("Authorization", machine_hdr.as_str())],
+        );
+        assert_eq!(s, 403, "{blocked_acl:?}");
+        assert_eq!(blocked_acl["code"], "machine_access_management_forbidden");
+
+        // 1. Owner (open-mode local caller) creates a bearer connection with a
+        //    plaintext secret; the daemon encrypts it before storage.
+        let secret_val = "super-secret-bearer-token-42";
+        let (s, created) = http_json(
+            "POST",
+            &format!("{base}/api/mcp-gateway/connections"),
+            Some(json!({
+                "name": "ctx-server",
+                "endpoint_url": "https://mcp.example.com/mcp",
+                "auth_kind": "bearer",
+                "secret": secret_val,
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "{created:?}");
+        assert_eq!(created["connection"]["name"], "ctx-server");
+        assert_eq!(created["connection"]["has_secret"], true);
+        assert!(created["connection"]["secret"].is_null());
+        let conn_id = created["connection"]["conn_id"].as_str().unwrap().to_string();
+        assert!(conn_id.starts_with("MCPC-"));
+        let created_serialized = serde_json::to_string(&created).unwrap();
+        assert!(!created_serialized.contains(secret_val));
+
+        // 2. GET listing: has_secret only, zero secret material of any kind.
+        let (s, listed) = http_json("GET", &format!("{base}/api/mcp-gateway/connections"), None, None);
+        assert_eq!(s, 200, "{listed:?}");
+        let conns = listed["connections"].as_array().unwrap();
+        assert_eq!(conns.len(), 1);
+        assert_eq!(conns[0]["has_secret"], true);
+        assert_eq!(conns[0]["auth_kind"], "bearer");
+        let listed_serialized = serde_json::to_string(&listed).unwrap();
+        assert!(!listed_serialized.contains(secret_val));
+        assert!(!listed_serialized.contains("secret_ciphertext"));
+        assert!(!listed_serialized.contains("secret_nonce"));
+
+        // 3. SQLite at rest: ciphertext + nonce present, plaintext ABSENT.
+        {
+            let disk = rusqlite::Connection::open(dir.join("teamd.db")).unwrap();
+            let (ct, nonce): (String, String) = disk
+                .query_row(
+                    "SELECT secret_ciphertext, secret_nonce FROM mcp_connections WHERE conn_id = ?1",
+                    [&conn_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert!(!ct.is_empty(), "ciphertext must be stored");
+            assert!(!nonce.is_empty(), "nonce must be stored");
+            assert_ne!(ct, secret_val);
+            let all_rows: String = disk
+                .query_row(
+                    "SELECT group_concat(conn_id || name || endpoint_url || ifnull(secret_ciphertext,'') || ifnull(secret_nonce,'')) FROM mcp_connections",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(!all_rows.contains(secret_val), "plaintext leaked to SQLite");
+        }
+
+        // 3b. Master key file is provisioned with 0600 permissions.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let key_path = dir.join("mcp-gateway.key");
+            assert!(key_path.is_file(), "gateway master key must exist");
+            let mode = std::fs::metadata(&key_path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            let raw = std::fs::read_to_string(&key_path).unwrap();
+            assert_eq!(raw.trim().len(), 64);
+        }
+
+        // 4. SSRF defense: metadata / non-http / userinfo endpoints rejected 400.
+        for bad in [
+            "http://169.254.169.254/latest/meta-data",
+            "https://169.254.170.2/v2/credentials",
+            "http://metadata.google.internal/computeMetadata/v1",
+            "http://[fd00:ec2::254]/",
+            "file:///etc/passwd",
+            "ftp://mcp.example.com",
+            "http://user:pass@mcp.example.com/mcp",
+            "http://evil.com/$(whoami)",
+        ] {
+            let (s, err) = http_json(
+                "POST",
+                &format!("{base}/api/mcp-gateway/connections"),
+                Some(json!({"name": "bad-ctx", "endpoint_url": bad})),
+                None,
+            );
+            assert_eq!(s, 400, "endpoint {bad} must be rejected: {err:?}");
+        }
+
+        // 5. Upsert by name keeps the same conn_id + stored secret; the
+        //    response still never leaks material.
+        let (s, updated) = http_json(
+            "POST",
+            &format!("{base}/api/mcp-gateway/connections"),
+            Some(json!({"name": "ctx-server", "endpoint_url": "https://mcp.example.com/mcp"})),
+            None,
+        );
+        assert_eq!(s, 201, "{updated:?}");
+        assert_eq!(updated["connection"]["conn_id"], conn_id);
+        assert_eq!(updated["connection"]["has_secret"], true);
+        assert!(serde_json::to_string(&updated).unwrap().find(secret_val).is_none());
+
+        // 6. ACL rule CRUD through the owner API.
+        let (s, rule) = http_json(
+            "POST",
+            &format!("{base}/api/mcp-gateway/acl"),
+            Some(json!({
+                "conn_id": conn_id,
+                "project_id": "peers-bridge",
+                "scope_id": "*",
+                "allow_tools": ["*"],
+                "deny_tools": ["read_secret_key"],
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "{rule:?}");
+        let rule_id = rule["rule"]["rule_id"].as_str().unwrap().to_string();
+        assert!(rule_id.starts_with("MCPA-"));
+        assert_eq!(rule["rule"]["deny_tools"], json!(["read_secret_key"]));
+
+        let (s, listed2) = http_json("GET", &format!("{base}/api/mcp-gateway/connections"), None, None);
+        assert_eq!(s, 200);
+        let rules = listed2["acl_rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["rule_id"], rule_id);
+
+        // Unknown conn_id rule -> 400; unknown rule delete -> 404.
+        let (s, _) = http_json(
+            "POST",
+            &format!("{base}/api/mcp-gateway/acl"),
+            Some(json!({"conn_id": "MCPC-404"})),
+            None,
+        );
+        assert_eq!(s, 400);
+        let (s, _) = http_json("DELETE", &format!("{base}/api/mcp-gateway/acl/MCPA-404"), None, None);
+        assert_eq!(s, 404);
+
+        // 7. Deleting the connection cascades its ACL rules away.
+        let (s, deleted_rule) = http_json(
+            "DELETE",
+            &format!("{base}/api/mcp-gateway/acl/{rule_id}"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{deleted_rule:?}");
+        assert_eq!(deleted_rule["deleted"], true);
+        assert_eq!(deleted_rule["rule_id"], rule_id);
+
+        let (s, deleted) = http_json(
+            "DELETE",
+            &format!("{base}/api/mcp-gateway/connections/{conn_id}"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{deleted:?}");
+        assert_eq!(deleted["deleted"], true);
+        assert_eq!(deleted["conn_id"], conn_id);
+        let (s, empty) = http_json("GET", &format!("{base}/api/mcp-gateway/connections"), None, None);
+        assert_eq!(s, 200);
+        assert_eq!(empty["connections"].as_array().unwrap().len(), 0);
+        assert_eq!(empty["acl_rules"].as_array().unwrap().len(), 0);
+        let (s, _) = http_json(
+            "DELETE",
+            &format!("{base}/api/mcp-gateway/connections/{conn_id}"),
+            None,
+            None,
+        );
+        assert_eq!(s, 404);
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_gateway_call_tool_acl_and_proposal_e2e() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        // A connection whose upstream is a dead local port: if the gateway ever
+        // (incorrectly) forwarded the destructive call, ureq would return a
+        // connection-refused error instead of a proposal card.
+        let (s, created) = http_json(
+            "POST",
+            &format!("{base}/api/mcp-gateway/connections"),
+            Some(json!({
+                "name": "dead-upstream",
+                "endpoint_url": "http://127.0.0.1:1/mcp",
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "{created:?}");
+        let conn_id = created["connection"]["conn_id"].as_str().unwrap().to_string();
+
+        // Allow "*" for the seeded project.
+        let (s, rule) = http_json(
+            "POST",
+            &format!("{base}/api/mcp-gateway/acl"),
+            Some(json!({
+                "conn_id": conn_id,
+                "project_id": "peers-bridge",
+                "scope_id": "*",
+                "allow_tools": ["*"],
+                "deny_tools": ["read_secret_key"],
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "{rule:?}");
+
+        // Issue an MCP device token for JSON-RPC calls.
+        let (s, _, issued) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/devices/mcp-token"),
+            Some(json!({"display_name": "GatewayAgent", "teamd_url": base})),
+            &[],
+        );
+        assert_eq!(s, 201, "{issued:?}");
+        let auth_hdr = format!("Bearer {}", issued["token"].as_str().unwrap());
+
+        let call_mcp = |id: i64, name: &str, arguments: Value| {
+            http_json_with_headers(
+                "POST",
+                &format!("{base}/mcp"),
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}
+                })),
+                &[("Authorization", &auth_hdr)],
+            )
+        };
+
+        // 1. gateway_list_connections: enabled connections + ACL summary,
+        //    zero secret material.
+        let (s, _, listing) = call_mcp(1, "gateway_list_connections", json!({}));
+        assert_eq!(s, 200, "{listing:?}");
+        let content = &listing["result"]["structuredContent"];
+        let conns = content["connections"].as_array().unwrap();
+        assert_eq!(conns.len(), 1);
+        assert_eq!(conns[0]["name"], "dead-upstream");
+        assert_eq!(conns[0]["has_secret"], false);
+        assert_eq!(content["policy"]["default"], "deny");
+        assert!(content["policy"]["require_approval_patterns"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("delete_")));
+        assert!(serde_json::to_string(content).unwrap().find("ciphertext").is_none());
+        assert!(serde_json::to_string(content).unwrap().find("nonce").is_none());
+
+        // 2. Deny: denied tool -> tool error carrying the denial reason.
+        let (s, _, denied) = call_mcp(
+            2,
+            "gateway_call_tool",
+            json!({
+                "connection": conn_id,
+                "tool_name": "read_secret_key",
+                "project_id": "peers-bridge",
+            }),
+        );
+        assert_eq!(s, 200, "{denied:?}");
+        assert_eq!(denied["result"]["isError"], true);
+        let deny_text = denied["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(deny_text.contains("denied"), "{deny_text}");
+
+        // 3. RequireApproval: destructive one-way tool never hits the dead
+        //    upstream; a proposal card is created instead.
+        let (s, _, proposal) = call_mcp(
+            3,
+            "gateway_call_tool",
+            json!({
+                "connection": conn_id,
+                "tool_name": "delete_stale_cache",
+                "arguments": {"path": "/tmp/stale"},
+                "project_id": "peers-bridge",
+            }),
+        );
+        assert_eq!(s, 200, "{proposal:?}");
+        assert_eq!(proposal["result"]["isError"], false);
+        let content = &proposal["result"]["structuredContent"];
+        assert_eq!(content["status"], "proposal_required");
+        let iid = content["interaction_id"].as_str().unwrap().to_string();
+        let tid = content["thread_id"].as_str().unwrap().to_string();
+        assert!(iid.starts_with("int-"), "{iid}");
+        assert!(tid.starts_with("THR-"), "{tid}");
+        assert!(content["reason"].as_str().unwrap().contains("destructive"));
+
+        // The auto-created thread is needs_human and carries the approval_gate card.
+        let (s, detail) = http_json("GET", &format!("{base}/api/threads/{tid}"), None, None);
+        assert_eq!(s, 200, "{detail:?}");
+        assert_eq!(detail["thread"]["status"], "needs_human");
+        assert_eq!(detail["thread"]["kind"], "decision");
+        let interactions = detail["interactions"].as_array().unwrap();
+        let card = interactions
+            .iter()
+            .find(|i| i["interaction_id"].as_str().unwrap() == iid)
+            .expect("approval_gate interaction must exist on the thread");
+        assert_eq!(card["kind"], "approval_gate");
+        assert_eq!(card["status"], "open");
+        assert_eq!(
+            card["payload"]["approval"]["tool_name"],
+            "delete_stale_cache"
+        );
+        assert_eq!(
+            card["payload"]["approval"]["connection"],
+            conn_id
+        );
+        assert_eq!(
+            card["questions"][0]["options"][0]["value"],
+            "approve"
+        );
+
+        // 4. Allowed non-destructive tool -> the forward path runs and
+        //    surfaces a clean upstream error (dead port, 15s timeout guard).
+        let (s, _, forwarded) = call_mcp(
+            4,
+            "gateway_call_tool",
+            json!({
+                "connection": conn_id,
+                "tool_name": "list_files",
+                "project_id": "peers-bridge",
+            }),
+        );
+        assert_eq!(s, 200, "{forwarded:?}");
+        assert_eq!(forwarded["result"]["isError"], true);
+        let fwd_text = forwarded["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(fwd_text.contains("upstream"), "{fwd_text}");
+
+        // 5. Unknown connection -> clean tool error.
+        let (s, _, unknown) = call_mcp(
+            5,
+            "gateway_call_tool",
+            json!({"connection": "no-such-connection", "tool_name": "x"}),
+        );
+        assert_eq!(s, 200, "{unknown:?}");
+        assert_eq!(unknown["result"]["isError"], true);
+        assert!(unknown["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Unknown MCP gateway connection"));
+
+        // 6. Default-deny: a scope with no covering rule is denied.
+        let (s, _, no_rule) = call_mcp(
+            6,
+            "gateway_call_tool",
+            json!({
+                "connection": conn_id,
+                "tool_name": "list_files",
+                "project_id": "other-project",
+            }),
+        );
+        assert_eq!(s, 200, "{no_rule:?}");
+        assert_eq!(no_rule["result"]["isError"], true);
+        let text = no_rule["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("default deny") || text.contains("denied"), "{text}");
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

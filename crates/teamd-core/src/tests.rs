@@ -18,6 +18,11 @@ use crate::db::{
     lookup_access_credential_by_secret_hash, revoke_access_credential,
     revoke_pending_pairing_codes, set_require_sign_in, touch_access_credential,
 };
+use crate::db::{
+    delete_mcp_acl_rule, delete_mcp_connection, find_mcp_connection_id,
+    get_mcp_connection, get_mcp_connection_raw, list_mcp_acl_rules, list_mcp_connections,
+    upsert_mcp_acl_rule, upsert_mcp_connection,
+};
 use crate::seed::seed_demo_data;
 
 fn setup_seeded() -> Connection {
@@ -43,7 +48,7 @@ fn test_schema_10_tables_wal_and_safe_migrations() {
         .expect("foreign_keys");
     assert_eq!(fk, 1);
 
-    // Verify exact 10 domain tables + 3 access-control tables
+    // Verify exact 10 domain tables + 3 access-control tables + 2 MCP gateway tables
     let mut stmt = conn
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
         .expect("prepare");
@@ -53,7 +58,7 @@ fn test_schema_10_tables_wal_and_safe_migrations() {
         .collect::<Result<_, _>>()
         .expect("collect");
 
-    let expected: HashSet<String> = [
+    let mut expected: HashSet<String> = [
         "projects",
         "milestones",
         "devices",
@@ -74,6 +79,8 @@ fn test_schema_10_tables_wal_and_safe_migrations() {
     .into_iter()
     .map(String::from)
     .collect();
+    expected.insert("mcp_connections".to_string());
+    expected.insert("mcp_acl_rules".to_string());
     assert_eq!(tables, expected);
 
     // Verify members table does NOT have denormalized active_tasks column
@@ -1284,4 +1291,219 @@ fn test_find_last_agent_peer_for_thread_and_task() {
         find_last_agent_peer_for_task(&conn, "T-05").unwrap(),
         Some("mac-coder".to_string())
     );
+}
+
+// ---------------------------------------------------------------------------
+// BB-10: MCP gateway registry (mcp_connections / mcp_acl_rules)
+// ---------------------------------------------------------------------------
+
+fn setup_mcp_db() -> Connection {
+    let conn = connect(Path::new(":memory:")).expect("connect in-memory");
+    init_db(&conn).expect("init_db");
+    conn
+}
+
+fn make_mcp_conn_data(conn_id: &str, secret: Option<(&str, &str)>) -> serde_json::Value {
+    let mut data = json!({
+        "conn_id": conn_id,
+        "name": format!("ctx-{conn_id}"),
+        "endpoint_url": "https://mcp.example.com/mcp",
+        "transport": "streamable_http",
+        "auth_kind": "none",
+        "enabled": true,
+    });
+    if let Some((ct, nonce)) = secret {
+        data["secret_ciphertext"] = json!(ct);
+        data["secret_nonce"] = json!(nonce);
+        data["auth_kind"] = json!("bearer");
+    }
+    data
+}
+
+#[test]
+fn test_mcp_connection_crud_and_secret_isolation() {
+    let conn = setup_mcp_db();
+
+    // 1. Create with encrypted secret material.
+    let created = upsert_mcp_connection(
+        &conn,
+        &make_mcp_conn_data("MCPC-1", Some(("ct-blob-xyz", "nonce-abc"))),
+    )
+    .expect("upsert connection");
+    assert_eq!(created["conn_id"], "MCPC-1");
+    assert_eq!(created["has_secret"], true);
+    // Public shape NEVER includes the encrypted secret material.
+    assert!(created.get("secret_ciphertext").is_none());
+    assert!(created.get("secret_nonce").is_none());
+
+    // 2. list_mcp_connections: has_secret only, zero ciphertext/nonce leak.
+    let listed = list_mcp_connections(&conn).expect("list connections");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["has_secret"], true);
+    let serialized = serde_json::to_string(&listed).unwrap();
+    assert!(!serialized.contains("ct-blob-xyz"));
+    assert!(!serialized.contains("nonce-abc"));
+    assert!(!serialized.contains("secret_ciphertext"));
+    assert!(!serialized.contains("secret_nonce"));
+
+    // 3. get_mcp_connection (public) vs get_mcp_connection_raw (internal).
+    let public = get_mcp_connection(&conn, "MCPC-1").unwrap().unwrap();
+    assert!(public.get("secret_ciphertext").is_none());
+    let raw = get_mcp_connection_raw(&conn, "MCPC-1").unwrap().unwrap();
+    assert_eq!(raw["secret_ciphertext"], "ct-blob-xyz");
+    assert_eq!(raw["secret_nonce"], "nonce-abc");
+
+    // 4. find_mcp_connection_id: by conn_id first, then by name.
+    assert_eq!(
+        find_mcp_connection_id(&conn, Some("MCPC-1"), "whatever").unwrap(),
+        Some("MCPC-1".to_string())
+    );
+    assert_eq!(
+        find_mcp_connection_id(&conn, None, "ctx-MCPC-1").unwrap(),
+        Some("MCPC-1".to_string())
+    );
+    assert_eq!(
+        find_mcp_connection_id(&conn, Some("MCPC-404"), "unknown").unwrap(),
+        None
+    );
+
+    // 5. Upsert without secret fields keeps the stored secret; other fields update.
+    let mut update = make_mcp_conn_data("MCPC-1", None);
+    update["enabled"] = json!(false);
+    let updated = upsert_mcp_connection(&conn, &update).expect("update connection");
+    assert_eq!(updated["has_secret"], true);
+    assert_eq!(updated["enabled"], false);
+    assert_eq!(updated["name"], "ctx-MCPC-1");
+    assert_eq!(
+        get_mcp_connection_raw(&conn, "MCPC-1").unwrap().unwrap()["secret_ciphertext"],
+        "ct-blob-xyz"
+    );
+
+    // 6. clear_secret removes it and allows auth_kind none.
+    let mut cleared = make_mcp_conn_data("MCPC-1", None);
+    cleared["clear_secret"] = json!(true);
+    cleared["auth_kind"] = json!("none");
+    let cleared = upsert_mcp_connection(&conn, &cleared).expect("clear secret");
+    assert_eq!(cleared["has_secret"], false);
+
+    // 7. bearer without any secret -> validation error.
+    let mut bearer_no_secret = make_mcp_conn_data("MCPC-2", None);
+    bearer_no_secret["auth_kind"] = json!("bearer");
+    let err = upsert_mcp_connection(&conn, &bearer_no_secret).unwrap_err();
+    assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+
+    // 8. Validation guards: bad conn_id, name dup, bad transport, bad endpoint.
+    let bad = make_mcp_conn_data("../evil", None);
+    assert!(matches!(
+        upsert_mcp_connection(&conn, &bad),
+        Err(DbError::Validation(_))
+    ));
+    let mut dup = make_mcp_conn_data("MCPC-9", None);
+    dup["name"] = json!("ctx-MCPC-1");
+    assert!(matches!(
+        upsert_mcp_connection(&conn, &dup),
+        Err(DbError::Conflict(_))
+    ));
+    let mut bad_transport = make_mcp_conn_data("MCPC-3", None);
+    bad_transport["transport"] = json!("raw_tcp");
+    assert!(upsert_mcp_connection(&conn, &bad_transport).is_err());
+    let mut bad_url = make_mcp_conn_data("MCPC-4", None);
+    bad_url["endpoint_url"] = json!("file:///etc/passwd");
+    assert!(upsert_mcp_connection(&conn, &bad_url).is_err());
+
+    // 9. delete_mcp_connection removes the row (and its rules, checked below).
+    let deleted = delete_mcp_connection(&conn, "MCPC-1").expect("delete connection");
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["conn_id"], "MCPC-1");
+    assert!(list_mcp_connections(&conn).unwrap().is_empty());
+    assert!(matches!(
+        delete_mcp_connection(&conn, "MCPC-1"),
+        Err(DbError::NotFound(_))
+    ));
+}
+
+#[test]
+fn test_mcp_acl_rules_crud_and_cascade_delete() {
+    let conn = setup_mcp_db();
+    upsert_mcp_connection(&conn, &make_mcp_conn_data("MCPC-1", None))
+        .expect("create connection");
+
+    // 1. Default rule: project '*', scope '*', allow ['*'].
+    let rule = upsert_mcp_acl_rule(&conn, &json!({"conn_id": "MCPC-1"})).expect("default rule");
+    let rule_id = rule["rule_id"].as_str().unwrap().to_string();
+    assert!(rule_id.starts_with("MCPA-"));
+    assert_eq!(rule["conn_id"], "MCPC-1");
+    assert_eq!(rule["project_id"], "*");
+    assert_eq!(rule["scope_id"], "*");
+    assert_eq!(rule["allow_tools"], json!(["*"]));
+    assert_eq!(rule["deny_tools"], json!([]));
+    assert_eq!(rule["require_approval_tools"], json!([]));
+
+    // 2. Explicit 3-tier rule with tool lists; upsert by same rule_id updates.
+    let updated = upsert_mcp_acl_rule(
+        &conn,
+        &json!({
+            "rule_id": rule_id,
+            "conn_id": "MCPC-1",
+            "project_id": "peers-bridge",
+            "scope_id": "THR-123",
+            "allow_tools": ["read_*", "list_files"],
+            "deny_tools": ["drop_*"],
+            "require_approval_tools": ["deploy_prod"],
+        }),
+    )
+    .expect("update rule");
+    assert_eq!(updated["rule_id"], rule_id);
+    assert_eq!(updated["project_id"], "peers-bridge");
+    assert_eq!(updated["scope_id"], "THR-123");
+    assert_eq!(updated["allow_tools"], json!(["read_*", "list_files"]));
+    assert_eq!(updated["deny_tools"], json!(["drop_*"]));
+    assert_eq!(updated["require_approval_tools"], json!(["deploy_prod"]));
+
+    // 3. list_mcp_acl_rules: global + per-connection filtering.
+    upsert_mcp_acl_rule(
+        &conn,
+        &json!({"conn_id": "MCPC-1", "project_id": "other"}),
+    )
+    .expect("second rule");
+    upsert_mcp_connection(&conn, &make_mcp_conn_data("MCPC-2", None)).expect("second conn");
+    upsert_mcp_acl_rule(&conn, &json!({"conn_id": "MCPC-2"})).expect("rule on conn 2");
+    let all = list_mcp_acl_rules(&conn, None).unwrap();
+    assert_eq!(all.len(), 3);
+    let only1 = list_mcp_acl_rules(&conn, Some("MCPC-1")).unwrap();
+    assert_eq!(only1.len(), 2);
+    assert!(only1.iter().all(|r| r["conn_id"] == "MCPC-1"));
+
+    // 4. Validation guards: unknown conn_id, bad scope, non-string tool list.
+    assert!(matches!(
+        upsert_mcp_acl_rule(&conn, &json!({"conn_id": "MCPC-404"})),
+        Err(DbError::Validation(_))
+    ));
+    assert!(matches!(
+        upsert_mcp_acl_rule(&conn, &json!({"conn_id": "MCPC-1", "project_id": "../evil"})),
+        Err(DbError::Validation(_))
+    ));
+    assert!(matches!(
+        upsert_mcp_acl_rule(&conn, &json!({"conn_id": "MCPC-1", "allow_tools": ["ok", 42]})),
+        Err(DbError::Validation(_))
+    ));
+    assert!(matches!(
+        upsert_mcp_acl_rule(&conn, &json!({"conn_id": "MCPC-1", "deny_tools": "read_all"})),
+        Err(DbError::Validation(_))
+    ));
+
+    // 5. delete rule; second delete -> NotFound.
+    let deleted = delete_mcp_acl_rule(&conn, &rule_id).expect("delete rule");
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["rule_id"], rule_id);
+    assert!(matches!(
+        delete_mcp_acl_rule(&conn, &rule_id),
+        Err(DbError::NotFound(_))
+    ));
+
+    // 6. Deleting a connection cascades its ACL rules away.
+    delete_mcp_connection(&conn, "MCPC-1").expect("delete conn 1");
+    let remaining = list_mcp_acl_rules(&conn, None).unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["conn_id"], "MCPC-2");
 }

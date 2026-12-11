@@ -7,6 +7,7 @@ pub mod github_sync;
 pub mod http_proto;
 pub mod installer;
 pub mod mcp;
+pub mod mcp_gateway;
 pub mod server;
 
 use crate::auth::{parse_allowed_emails, AuthConfig, AuthMode};
