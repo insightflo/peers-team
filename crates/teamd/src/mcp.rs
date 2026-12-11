@@ -3,6 +3,7 @@
 
 use crate::broker_client;
 use crate::http_proto::{HttpRequest, HttpResponse};
+use crate::mcp_gateway::{self, AclDecision};
 use crate::server::ServerState;
 use rand::RngCore;
 use rusqlite::params;
@@ -23,6 +24,8 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
     "open_decision",
     "check_decisions",
     "ask_user_question",
+    "gateway_list_connections",
+    "gateway_call_tool",
 ];
 
 struct McpCaller {
@@ -1121,6 +1124,274 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                     .unwrap_or(Value::Array(Vec::new())),
             }))
         }
+        "gateway_list_connections" => {
+            // Public shapes only: list_mcp_connections NEVER carries secret
+            // material (just `has_secret`), so this response is zero-secret.
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let connections = match db::list_mcp_connections(&conn) {
+                Ok(v) => v,
+                Err(e) => return tool_result_err(e.to_string()),
+            };
+            let enabled: Vec<Value> = connections
+                .into_iter()
+                .filter(|c| c.get("enabled").and_then(Value::as_bool).unwrap_or(false))
+                .collect();
+            let acl_rules = match db::list_mcp_acl_rules(&conn, None) {
+                Ok(v) => v,
+                Err(e) => return tool_result_err(e.to_string()),
+            };
+            tool_result_ok(json!({
+                "connections": enabled,
+                "acl_rules": acl_rules,
+                "policy": {
+                    "default": "deny",
+                    "deny_wins_over_allow": true,
+                    "tier_precedence": ["(project_id, scope_id)", "(project_id, \"*\")", "(\"*\", \"*\")"],
+                    "require_approval_patterns": mcp_gateway::DESTRUCTIVE_TOOL_PREFIXES,
+                    "secrets": "encrypted_at_rest_never_exposed",
+                },
+            }))
+        }
+        "gateway_call_tool" => {
+            let Some(connection) = opt_nonempty(args, "connection") else {
+                return tool_result_err("connection is required (conn_id or name).");
+            };
+            let Some(tool_name) = opt_nonempty(args, "tool_name") else {
+                return tool_result_err("tool_name is required.");
+            };
+            let arguments = match args.get("arguments") {
+                None | Some(Value::Null) => json!({}),
+                Some(v @ Value::Object(_)) => v.clone(),
+                Some(_) => {
+                    return tool_result_err("arguments must be a JSON object.");
+                }
+            };
+            let project_id = opt_nonempty(args, "project_id").unwrap_or("*");
+            // 3-tier scope: an explicit thread_id (or area_id) scopes the ACL;
+            // otherwise the wildcard "*" tier applies.
+            let scope_id = opt_nonempty(args, "thread_id")
+                .or_else(|| opt_nonempty(args, "area_id"))
+                .unwrap_or("*");
+
+            // Resolve connection + evaluate ACL under the DB lock.
+            let (raw_conn, decision) = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                let conn_id = match db::find_mcp_connection_id(&conn, Some(connection), connection)
+                {
+                    Ok(Some(cid)) => cid,
+                    Ok(None) => {
+                        return tool_result_err(format!(
+                            "Unknown MCP gateway connection: {connection}"
+                        ))
+                    }
+                    Err(e) => return tool_result_err(e.to_string()),
+                };
+                let raw = match db::get_mcp_connection_raw(&conn, &conn_id) {
+                    Ok(Some(v)) => v,
+                    Ok(None) => {
+                        return tool_result_err(format!(
+                            "Unknown MCP gateway connection: {connection}"
+                        ))
+                    }
+                    Err(e) => return tool_result_err(e.to_string()),
+                };
+                if !raw
+                    .get("enabled")
+                    .and_then(Value::as_i64)
+                    .map(|v| v != 0)
+                    .unwrap_or(false)
+                {
+                    return tool_result_err(format!(
+                        "MCP gateway connection is disabled: {connection}"
+                    ));
+                }
+                let rules = match db::list_mcp_acl_rules(&conn, Some(&conn_id)) {
+                    Ok(v) => v,
+                    Err(e) => return tool_result_err(e.to_string()),
+                };
+                let decision =
+                    mcp_gateway::evaluate_acl(&rules, project_id, scope_id, tool_name);
+                (raw, decision)
+            };
+
+            let conn_id = raw_conn
+                .get("conn_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let endpoint_url = raw_conn
+                .get("endpoint_url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let auth_kind = raw_conn
+                .get("auth_kind")
+                .and_then(Value::as_str)
+                .unwrap_or("none")
+                .to_string();
+
+            match decision {
+                AclDecision::Deny { reason } => {
+                    tool_result_err(format!(
+                        "MCP gateway denied tool '{tool_name}' on '{conn_id}': {reason}"
+                    ))
+                }
+                AclDecision::RequireApproval { reason } => {
+                    // One-way tools never execute directly: open an approval
+                    // gate proposal card on a thread instead.
+                    let thread_id = match opt_nonempty(args, "thread_id") {
+                        Some(existing) => existing.to_string(),
+                        None => {
+                            let mut create_obj = json!({
+                                "title": format!("MCP 게이트웨이 승인: {tool_name}"),
+                                "body": format!(
+                                    "{reason}. 연결: {conn_id}, 도구: {tool_name}"
+                                ),
+                                "kind": "decision",
+                                "severity": "warn",
+                                "status": "needs_human",
+                                "created_by": caller.actor_label,
+                            });
+                            if project_id != "*" {
+                                create_obj["project_id"] = json!(project_id);
+                            }
+                            if let Some(area) = opt_nonempty(args, "area_id") {
+                                create_obj["area_id"] = json!(area);
+                            }
+                            let created = {
+                                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                                match db::create_thread(&conn, &create_obj) {
+                                    Ok(c) => c,
+                                    Err(e) => return tool_result_err(e.to_string()),
+                                }
+                            };
+                            let tid = created
+                                .get("thread_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            state.publish(
+                                "thread_created",
+                                Some(json!({
+                                    "thread_id": tid,
+                                    "via": "mcp",
+                                    "reason": "mcp_gateway_approval",
+                                })),
+                            );
+                            tid
+                        }
+                    };
+
+                    let payload = json!({
+                        "questions": [{
+                            "id": "approval",
+                            "header": "MCP 승인",
+                            "prompt": format!(
+                                "'{tool_name}' 도구를 '{conn_id}' 연결로 실행할까요? 사유: {reason}"
+                            ),
+                            "multi_select": false,
+                            "options": [
+                                {"value": "approve", "label": "승인"},
+                                {"value": "deny", "label": "거부"},
+                            ],
+                        }],
+                        "approval": {
+                            "kind": "mcp_tool_call",
+                            "connection": conn_id,
+                            "tool_name": tool_name,
+                            "arguments": arguments,
+                            "reason": reason,
+                            "requested_by": caller.actor_label,
+                        },
+                    });
+                    let payload_json = serde_json::to_string(&payload)
+                        .unwrap_or_else(|_| "{\"questions\":[]}\"".to_string());
+                    let interaction = {
+                        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                        match db::create_thread_interaction(
+                            &conn,
+                            &thread_id,
+                            None,
+                            Some("approval_gate"),
+                            &payload_json,
+                            Some(&caller.actor_label),
+                            db::INTERACTION_TIMEOUT_DEFAULT_SEC,
+                        ) {
+                            Ok(c) => c,
+                            Err(e) => return tool_result_err(e.to_string()),
+                        }
+                    };
+                    state.publish(
+                        "interaction_created",
+                        Some(json!({
+                            "interaction_id": interaction
+                                .get("interaction_id")
+                                .cloned()
+                                .unwrap_or(Value::Null),
+                            "thread_id": thread_id,
+                            "via": "mcp",
+                            "reason": "mcp_gateway_approval",
+                        })),
+                    );
+                    tool_result_ok(json!({
+                        "status": "proposal_required",
+                        "interaction_id": interaction
+                            .get("interaction_id")
+                            .cloned()
+                            .unwrap_or(Value::Null),
+                        "thread_id": thread_id,
+                        "connection": conn_id,
+                        "tool_name": tool_name,
+                        "reason": reason,
+                    }))
+                }
+                AclDecision::Allow => {
+                    // Decrypt the secret with the conn_id AAD (never stored or
+                    // logged in plaintext) and forward upstream.
+                    let bearer = if auth_kind == "bearer" {
+                        let ct = raw_conn
+                            .get("secret_ciphertext")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let nonce = raw_conn
+                            .get("secret_nonce")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if ct.is_empty() || nonce.is_empty() {
+                            return tool_result_err(format!(
+                                "MCP gateway connection '{conn_id}' has no stored secret to decrypt."
+                            ));
+                        }
+                        match state.gateway_key.decrypt_secret(ct, nonce, &conn_id) {
+                            Ok(secret) => Some(secret),
+                            Err(e) => {
+                                return tool_result_err(format!(
+                                    "MCP gateway secret decryption failed for '{conn_id}': {e}"
+                                ))
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    match mcp_gateway::forward_upstream_tool_call(
+                        &endpoint_url,
+                        tool_name,
+                        &arguments,
+                        bearer.as_deref(),
+                    ) {
+                        Ok(upstream) => tool_result_ok(json!({
+                            "status": "forwarded",
+                            "connection": conn_id,
+                            "tool_name": tool_name,
+                            "upstream": upstream,
+                        })),
+                        Err(e) => tool_result_err(format!(
+                            "MCP gateway upstream call failed for '{conn_id}': {e}"
+                        )),
+                    }
+                }
+            }
+        }
         other => tool_result_err(format!("Unknown tool: {other}")),
     }
 }
@@ -1403,6 +1674,30 @@ fn mcp_tool_definitions() -> Value {
                     "thread_id": { "type": "string", "description": "Scope interactions to a single thread." },
                     "task_id": { "type": "string", "description": "Scope interactions to a task." },
                     "status": { "type": "string", "enum": ["open", "needs_human", "resolved", "all"] }
+                }
+            }
+        },
+        {
+            "name": "gateway_list_connections",
+            "description": "List enabled central MCP gateway upstream connections and the effective 3-tier ACL rule summary (default-deny, deny-wins). Secrets are encrypted at rest and never exposed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "gateway_call_tool",
+            "description": "Invoke a tool on a registered upstream MCP connection through the central gateway: the 3-tier ACL (project -> thread/area -> tool) is evaluated first; denied tools fail, one-way/destructive tools are demoted to a human approval_gate proposal card, and only pre-approved tools are forwarded upstream with the decrypted bearer secret.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["connection", "tool_name"],
+                "properties": {
+                    "connection": { "type": "string", "description": "Registered connection conn_id or name." },
+                    "tool_name": { "type": "string", "description": "Upstream tool to call." },
+                    "arguments": { "type": "object", "description": "JSON arguments forwarded to the upstream tool." },
+                    "project_id": { "type": "string", "description": "Project scope for the ACL tier match." },
+                    "thread_id": { "type": "string", "description": "Thread scope for the ACL tier match and the approval proposal target." },
+                    "area_id": { "type": "string", "description": "Area scope used when thread_id is absent." }
                 }
             }
         }
