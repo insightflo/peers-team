@@ -660,6 +660,7 @@ async function run() {
     };
   })()`);
   await touchSwipe(gitBefore.cx, gitBefore.startY, gitBefore.endY, 10);
+  await sleep(220);
   const gitScrollAfter = await evalJs(`(() => {
     const main = document.getElementById('mainView');
     const after = main ? Math.round(main.scrollTop) : 0;
@@ -890,21 +891,35 @@ async function run() {
       composerClearsNav: Boolean(compRect && navRect && compRect.bottom <= navRect.top + 4),
       scrollable,
       scrollBefore: main ? Math.round(main.scrollTop) : 0,
-      swipeStartY: compRect ? Math.max(240, Math.min(540, Math.round(compRect.top - 40))) : 520,
+      swipeStartY: 560,
     };
   })()`);
   let threadScrollAfter = threadDetailBase.scrollBefore;
   if (threadDetailBase.scrollable) {
     await touchSwipe(195, threadDetailBase.swipeStartY, 160, 10);
+    await sleep(220);
     threadScrollAfter = await evalJs(`(() => {
       const main = document.getElementById('mainView');
-      const v = main ? Math.round(main.scrollTop) : 0;
-      if (main) main.scrollTop = 0;
-      return v;
+      return main ? Math.round(main.scrollTop) : 0;
     })()`);
   }
+  const threadComposerAtBottom = await evalJs(`(() => {
+    const main = document.getElementById('mainView');
+    if (main) main.scrollTop = main.scrollHeight;
+    const composerWrap = document.querySelector('#mainView .room-composer-wrap');
+    const nav = document.getElementById('mobBottomNav');
+    const compRect = composerWrap ? composerWrap.getBoundingClientRect() : null;
+    const navRect = nav ? nav.getBoundingClientRect() : null;
+    if (main) main.scrollTop = 0;
+    return {
+      composerBottom: compRect ? Math.round(compRect.bottom) : 9999,
+      navTop: navRect ? Math.round(navRect.top) : 0,
+      composerClearsNav: Boolean(compRect && navRect && compRect.bottom <= navRect.top + 4),
+    };
+  })()`);
   metrics.threadDetail = {
     ...threadDetailBase,
+    ...threadComposerAtBottom,
     scrollAfter: threadScrollAfter,
     scrollDelta: threadScrollAfter - threadDetailBase.scrollBefore,
   };

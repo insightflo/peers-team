@@ -3799,7 +3799,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .msg-meta{font-size:12.5px}
   .msg-bubble{font-size:14px;line-height:1.55;padding:10px 12px}
   .room-composer-wrap{
-    position:sticky;bottom:calc(58px + env(safe-area-inset-bottom, 0px));z-index:8;background:var(--surface);
+    position:static;bottom:auto;z-index:auto;background:var(--surface);
     padding:8px 10px calc(8px + var(--vvk-h, 0px));
     border-top:1px solid var(--border);border-radius:0 0 12px 12px;
   }
@@ -4175,7 +4175,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .mob-nav-btn svg{width:16px;height:16px}
   .mob-fab-menu:not([hidden]){top:calc(48px + env(safe-area-inset-top, 0px))}
   .main-scroll{padding:6px calc(10px + env(safe-area-inset-right, 0px)) calc(68px + env(safe-area-inset-bottom, 0px)) calc(10px + env(safe-area-inset-left, 0px));gap:6px}
-  .room-composer-wrap{bottom:calc(46px + env(safe-area-inset-bottom, 0px))}
+  .room-composer-wrap{position:static;bottom:auto}
   .pf-grid,.mob-dev-cards,.area-cards-grid{
     display:grid!important;
     grid-template-columns:repeat(2,minmax(0,1fr))!important;
