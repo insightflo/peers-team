@@ -1092,6 +1092,182 @@ tr:hover td{background:var(--surface-2)}
   background:#fff;font-size:11.5px;outline:none;
 }
 
+/* =========================================================
+   BB-07: 구조화 질문 카드(qcard) · 다중 스레드 일괄 지시 · 인라인 과제 카드
+   (라이트/다크 테마 CSS 변수 기반 — WCAG AA 4.5:1 이상 대비 유지)
+   ========================================================= */
+.inline-task-card{
+  display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;max-width:100%;
+  padding:2px 8px;border-radius:8px;border:1px solid var(--border-2);background:var(--surface);
+  cursor:pointer;text-align:left;vertical-align:middle;line-height:1.35;
+}
+.inline-task-card:hover{border-color:var(--cyan);background:var(--cyan-bg)}
+.inline-task-card .itc-status{
+  flex-shrink:0;padding:0 5px;border-radius:999px;border:1px solid transparent;
+  font:800 9.5px var(--mono);white-space:nowrap;
+}
+.inline-task-card .itc-status.s-done,.inline-task-card .itc-status.s-verified{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
+.inline-task-card .itc-status.s-blocked,.inline-task-card .itc-status.s-failed{background:var(--red-bg);border-color:var(--red-bd);color:var(--red)}
+.inline-task-card .itc-status.s-running,.inline-task-card .itc-status.s-in_progress,.inline-task-card .itc-status.s-active{background:var(--indigo-bg);border-color:var(--indigo-bd);color:var(--indigo)}
+.inline-task-card .itc-status.s-verifying,.inline-task-card .itc-status.s-review,.inline-task-card .itc-status.s-at_risk{background:var(--violet-bg);border-color:var(--violet-bd);color:var(--violet)}
+.inline-task-card .itc-id{font:700 10.5px var(--mono);color:var(--cyan);flex-shrink:0}
+.inline-task-card .itc-title{
+  min-width:0;max-width:320px;font:600 11px var(--sans);color:var(--text);
+  overflow-wrap:anywhere;word-break:break-word;
+}
+.inline-task-card .itc-assignee{
+  flex-shrink:0;font:700 10px var(--mono);color:var(--soft);
+  background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:0 6px;
+}
+.inline-task-card.is-orphan .itc-title{color:var(--soft)}
+.inline-task-card.is-orphan .itc-status{background:var(--cyan-bg);border-color:var(--cyan-bd);color:var(--cyan)}
+
+.qcard-stack{display:flex;flex-direction:column;gap:10px;margin:8px 0;min-width:0;max-width:100%}
+.qcard{
+  border:1.5px solid var(--cyan-bd);border-left:4px solid var(--cyan);border-radius:12px;
+  background:var(--surface);padding:12px 14px;display:flex;flex-direction:column;gap:9px;
+  box-shadow:var(--shadow-sm);max-width:100%;min-width:0;
+}
+.qcard-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.qcard-badge{
+  display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;flex-shrink:0;
+  background:var(--cyan-bg);border:1px solid var(--cyan-bd);color:var(--cyan);font:800 10.5px var(--mono);
+}
+.qcard-badge.ok{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
+.qcard-badge.dim{background:var(--surface-2);border-color:var(--border-2);color:var(--soft)}
+.qcard-expiry{flex-shrink:0;font:700 10.5px var(--mono);color:var(--amber);white-space:nowrap}
+.qcard-dismiss{
+  margin-left:auto;flex-shrink:0;width:26px;height:26px;border-radius:8px;
+  border:1px solid var(--border-2);background:var(--surface-2);color:var(--soft);
+  font:700 14px/1 var(--sans);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
+}
+.qcard-dismiss:hover{border-color:var(--red-bd);background:var(--red-bg);color:var(--red)}
+.qcard-q{
+  border:1px solid var(--border);border-radius:10px;background:var(--surface-2);
+  padding:9px 10px;display:flex;flex-direction:column;gap:7px;min-width:0;max-width:100%;
+}
+.qcard-q-hdr{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.qcard-chip{
+  flex-shrink:0;padding:1px 7px;border-radius:6px;background:var(--charcoal);color:var(--charcoal-text);
+  font:800 10px var(--mono);white-space:nowrap;
+}
+.qcard-q-header{font:700 12px var(--sans);color:var(--text);min-width:0;overflow-wrap:anywhere}
+.qcard-multi{
+  flex-shrink:0;padding:1px 7px;border-radius:999px;background:var(--violet-bg);border:1px solid var(--violet-bd);
+  color:var(--violet);font:700 10px var(--sans);white-space:nowrap;
+}
+.qcard-prompt{font:500 12px var(--sans);color:var(--soft);line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap}
+.qcard-opts{display:flex;flex-direction:column;gap:6px;min-width:0;max-width:100%}
+.qcard-opt-wrap{display:flex;flex-direction:column;gap:4px;min-width:0;max-width:100%}
+.qcard-opt{
+  display:flex;align-items:flex-start;gap:8px;width:100%;min-height:48px;text-align:left;
+  padding:8px 10px;border-radius:10px;border:1.5px solid var(--border-2);background:var(--surface);
+  cursor:pointer;min-width:0;max-width:100%;
+}
+.qcard-opt:hover{border-color:var(--cyan);background:var(--cyan-bg)}
+.qcard-opt.on{border-color:var(--emerald);background:var(--emerald-bg)}
+.qcard-opt-radio{
+  flex-shrink:0;width:16px;height:16px;margin-top:2px;border-radius:50%;
+  border:2px solid var(--border-2);background:var(--surface);position:relative;
+}
+.qcard-opt[aria-checked="true"] .qcard-opt-radio{border-color:var(--emerald)}
+.qcard-opt[aria-checked="true"] .qcard-opt-radio::after{
+  content:"";position:absolute;inset:2px;border-radius:50%;background:var(--emerald);
+}
+.qcard-opt-body{display:flex;flex-direction:column;gap:3px;min-width:0;max-width:100%;flex:1}
+.qcard-opt-label{font:700 12px var(--sans);color:var(--text);line-height:1.4;overflow-wrap:anywhere}
+.qcard-opt-desc{font:500 11px var(--sans);color:var(--soft);line-height:1.45;overflow-wrap:anywhere}
+.qcard-preview{border:1px solid var(--border);border-radius:8px;background:var(--surface-2);min-width:0;max-width:100%}
+.qcard-preview summary{
+  cursor:pointer;padding:5px 9px;font:700 10.5px var(--sans);color:var(--cyan);
+  list-style:none;display:flex;align-items:center;gap:5px;min-height:30px;
+}
+.qcard-preview summary::-webkit-details-marker{display:none}
+.qcard-preview summary::before{content:"▸";font-size:9px;transition:transform .15s ease}
+.qcard-preview[open] summary::before{transform:rotate(90deg)}
+.qcard-preview pre{
+  margin:0;padding:8px 10px;border-top:1px solid var(--border);
+  font:500 10.5px var(--mono);color:var(--terminal-fg);background:var(--terminal-bg);
+  overflow-x:auto;max-width:100%;min-width:0;white-space:pre;
+}
+.qcard-preview code{font:inherit}
+.qcard-free{display:flex;flex-direction:column;gap:4px;min-width:0;max-width:100%}
+.qcard-free-input{
+  width:100%;min-height:32px;padding:6px 9px;border-radius:8px;
+  border:1.5px solid var(--border-2);background:var(--surface);color:var(--text);
+  font:500 12px var(--sans);outline:none;min-width:0;
+}
+.qcard-free-input:focus{border-color:var(--cyan)}
+.qcard-submit{align-self:stretch}
+.qcard.qcard-done{border:1.5px solid var(--border-2);border-left:4px solid var(--border-2);background:var(--surface-2)}
+.qcard-done-time{margin-left:auto;font:600 10px var(--mono);color:var(--muted);white-space:nowrap}
+.qcard-receipt{display:flex;flex-direction:column;gap:5px;min-width:0}
+.qcard-receipt-row{display:flex;align-items:flex-start;gap:7px;min-width:0;flex-wrap:wrap}
+.qcard-receipt-row .qcard-chip{background:var(--surface-3);color:var(--soft);border:1px solid var(--border-2)}
+.qcard-receipt-txt{font:600 11.5px var(--sans);color:var(--text);line-height:1.45;overflow-wrap:anywhere;min-width:0}
+.qcard-receipt-meta{font:600 10px var(--mono);color:var(--muted);padding-top:2px}
+
+.bulk-hdr{gap:6px}
+.bulk-thr-check{
+  display:flex;align-items:center;justify-content:center;flex-shrink:0;
+  width:26px;height:26px;cursor:pointer;
+}
+.bulk-thr-check input{width:17px;height:17px;cursor:pointer;accent-color:var(--cyan)}
+.room-sub-row.bulk-on{display:flex;align-items:center;gap:6px}
+.bulk-rail-bar{
+  position:sticky;bottom:0;z-index:5;margin-top:6px;padding:7px 8px;
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  background:var(--surface);border:1px solid var(--border-2);border-radius:10px;
+  box-shadow:var(--shadow-md);
+}
+.bulk-rail-cnt{font:800 11.5px var(--sans);color:var(--text);white-space:nowrap;flex:1;min-width:0}
+.wake-chk{
+  display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;
+  border:1px solid var(--border-2);background:var(--surface);cursor:pointer;
+  font:700 11px var(--sans);color:var(--soft);white-space:nowrap;flex-shrink:0;user-select:none;
+}
+.wake-chk:hover{border-color:var(--emerald-bd);background:var(--emerald-bg);color:var(--emerald-dark)}
+.wake-chk input{width:15px;height:15px;cursor:pointer;accent-color:var(--emerald)}
+
+.bulk-pills{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+.bulk-pill{
+  display:inline-flex;align-items:center;gap:5px;max-width:100%;padding:2px 4px 2px 9px;
+  border-radius:999px;border:1px solid var(--indigo-bd);background:var(--indigo-bg);
+  font:700 11px var(--sans);color:var(--indigo);min-width:0;
+}
+.bulk-pill-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:220px}
+.bulk-pill-x{
+  flex-shrink:0;width:20px;height:20px;border-radius:50%;border:0;cursor:pointer;
+  background:transparent;color:var(--indigo);font:700 12px/1 var(--sans);
+  display:inline-flex;align-items:center;justify-content:center;
+}
+.bulk-pill-x:hover{background:var(--red-bg);color:var(--red)}
+.bulk-modes{display:flex;gap:6px;flex-wrap:wrap}
+.bulk-mode-pill{
+  flex:1;min-width:120px;min-height:38px;padding:0 12px;border-radius:10px;
+  border:1.5px solid var(--border-2);background:var(--surface);color:var(--soft);
+  font:700 11.5px var(--sans);cursor:pointer;text-align:center;
+}
+.bulk-mode-pill .bm-sub{display:block;font:600 10px var(--mono);color:var(--muted);margin-top:2px}
+.bulk-mode-pill:hover{border-color:var(--cyan)}
+.bulk-mode-pill.active{border-color:var(--cyan);background:var(--cyan-bg);color:var(--cyan)}
+.bulk-mode-pill.active .bm-sub{color:var(--cyan)}
+.bulk-msg-input{
+  width:100%;min-height:84px;padding:8px 10px;border-radius:9px;resize:vertical;
+  border:1.5px solid var(--border-2);background:var(--surface);color:var(--text);
+  font:500 12px var(--sans);line-height:1.5;outline:none;min-width:0;
+}
+.bulk-msg-input:focus{border-color:var(--cyan)}
+.bulk-fail-list{
+  border:1.5px solid var(--red-bd);border-left:4px solid var(--red);border-radius:10px;
+  background:var(--red-bg);padding:8px 10px;display:flex;flex-direction:column;gap:5px;min-width:0;
+}
+.bulk-fail-hdr{font:800 11.5px var(--sans);color:var(--red)}
+.bulk-fail-row{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;min-width:0;font:600 11px var(--sans);color:var(--text)}
+.bulk-fail-row .mono{color:var(--cyan);flex-shrink:0}
+.bulk-fail-why{color:var(--red);overflow-wrap:anywhere;min-width:0}
+.bulk-fail-title{overflow-wrap:anywhere;min-width:0}
+
 /* 하단 플로팅 라운드 컴포저 */
 .room-composer-wrap{
   padding:10px 14px 12px;background:var(--surface-2);border-top:1px solid var(--border);flex-shrink:0;
@@ -3758,7 +3934,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     background:var(--surface);border-radius:12px;border:1px solid var(--border);overflow:visible!important;
   }
   .room-rail-scroll{overflow:visible;max-height:none;padding:0;display:flex;flex-direction:column;gap:6px}
-  .room-ch-sec .room-rail-hdr,.room-sub-sec .room-rail-hdr{display:none!important}
+  .room-ch-sec .room-rail-hdr,.room-sub-sec .room-rail-hdr:not(.bulk-hdr){display:none!important}
+  /* BB-07: 다중 선택 토글은 모바일에서도 노출 (헤더 텍스트 숨김, 버튼만 44px 타겟) */
+  .room-sub-sec .room-rail-hdr.bulk-hdr{
+    display:flex;align-items:center;justify-content:flex-end;gap:6px;min-height:44px;padding:0 2px;
+  }
+  .room-sub-sec .room-rail-hdr.bulk-hdr > span{display:none}
+  .room-sub-sec .room-rail-hdr.bulk-hdr #btnToggleBulkThreads{
+    min-height:44px;min-width:44px;padding:0 12px;font-size:12.5px;font-weight:700;border-radius:10px;
+  }
   .room-ch-sec,.room-sub-sec{padding:0;margin:0}
   .room-ch-list{
     display:flex!important;flex-direction:row!important;flex-wrap:nowrap!important;
@@ -3867,6 +4051,37 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .composer-row{align-items:flex-end;gap:6px}
   .composer-row textarea{min-height:44px;max-height:132px;font-size:16px!important}
   .composer-row #btnRoomSend{min-width:44px;min-height:44px;padding:0 14px;flex-shrink:0}
+
+  /* BB-07: 구조화 질문 카드 · 다중 선택 · 깨우기 토글 모바일 에르고노믹스 */
+  .inline-task-card{padding:4px 9px}
+  .inline-task-card .itc-title{max-width:100%;font-size:12.5px}
+  .inline-task-card .itc-id{font-size:11.5px}
+  .inline-task-card .itc-status{font-size:11px}
+  .inline-task-card .itc-assignee{font-size:11px}
+  .qcard{padding:11px 11px}
+  .qcard-q{padding:8px 9px}
+  .qcard-opt{min-height:48px}
+  .qcard-opt-label{font-size:13.5px}
+  .qcard-opt-desc{font-size:12.5px}
+  .qcard-prompt{font-size:13px}
+  .qcard-q-header{font-size:13px}
+  .qcard-dismiss{width:44px;min-width:44px;height:44px;min-height:44px;font-size:18px}
+  .qcard-free-input{font-size:16px!important;min-height:44px}
+  .qcard-submit{min-height:44px;font-size:14px;font-weight:800;width:100%}
+  .qcard-receipt-txt{font-size:12.5px}
+  .qcard-preview pre{font-size:12px}
+  .bulk-thr-check{width:44px;min-width:44px;height:44px;min-height:44px}
+  .bulk-thr-check input{width:20px;height:20px}
+  .bulk-rail-bar{padding:8px 9px}
+  .bulk-rail-bar .btn{min-height:44px;font-size:13px;font-weight:700}
+  .bulk-rail-cnt{font-size:13px}
+  .wake-chk{min-height:44px;padding:0 12px;font-size:12.5px}
+  .wake-chk input{width:18px;height:18px}
+  .bulk-msg-input{font-size:16px!important;min-height:96px}
+  .bulk-mode-pill{min-height:44px;font-size:13px}
+  .bulk-pill{min-height:40px;font-size:12.5px}
+  .bulk-pill-x{width:28px;height:28px}
+  .bulk-fail-row,.bulk-fail-hdr{font-size:12.5px}
   .composer-mentions{
     flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;padding-bottom:2px;
   }
@@ -4171,6 +4386,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .adr-banner,.adr-pill,.msg-role,.msg-time,.mention-pill,
   .tucano-receipt,.tucano-receipt summary,.tucano-step,.tucano-step-ok,
   .react-chip,.wait-card-badge,.wait-card-code,.mention-chip-btn,.composer-hint,
+  .qcard-badge,.qcard-expiry,.qcard-chip,.qcard-multi,.qcard-receipt-meta,.qcard-done-time,
+  .inline-task-card,.itc-status,.itc-id,.itc-title,.itc-assignee,
+  .bulk-rail-cnt,.bulk-pill,.bulk-mode-pill,.bm-sub,.bulk-fail-hdr,.bulk-fail-row,.wake-chk,
   .md-code,.md-ref-chip,.mention-pop button,.adr-confirmed-card,
   .pb-delivery-top,.pb-stat-pill,.pb-msg-route,.pb-msg-body,.pb-msg-foot,
   .topo-legend-bar,.hb-meter,.collapse-bar,
@@ -4752,6 +4970,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     activeThreadId: '',
     roomCategory: 'all', // all | immediate | gate | cross | resolved
     roomPeerFilter: '',
+    roomKindFilter: 'all',
+    roomNotifyWake: (() => { try { return localStorage.getItem('pt.threads.wake') !== '0'; } catch { return true; } })(), // BB-07: 마지막 응답 에이전트 깨우기 (기본 ON, 로컬 저장)
+    bulkThreadMode: false, // BB-07: 다중 스레드 선택 모드
+    bulkThreadIds: new Set(), // BB-07: 선택된 thread_id 집합
+    qcardSel: {}, // BB-07: qcard 임시 선택 상태 { `${interaction_id}::${qIdx}`: { opts:Set, free:string } }
     threadDetails: {}, // { [thread_id]: { thread, comments } }
     taskAudits: {}, // { [task_id]: audit[] }
     reactions: {}, // { [msgKey]: { agree, review, risk, mine: Set } }
@@ -11406,27 +11629,294 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     p.read[threadId] = Date.now();
     try { localStorage.setItem('pt.threads.read', JSON.stringify(p.read)); } catch {}
   }
+  // BB-07: ::task{id="..."} → 인라인 과제 상태 카드 HTML (esc로 모든 필드 이스케이프, 과제 캐시 미스 시 컴팩트 필)
+  function renderInlineTaskCardHtml(taskId) {
+    const id = String(taskId || '').trim();
+    const t = (state.tasks || []).find(x => x.task_id === id);
+    if (!t) {
+      return `<button type="button" class="inline-task-card is-orphan" data-md-task="${esc(id)}" title="과제 ${esc(id)} 인스펙터 열기"><span class="itc-status" aria-hidden="true">과제</span><span class="itc-id">${esc(id)}</span><span class="itc-title">과제 상세 보기</span></button>`;
+    }
+    const st = String(t.status || 'planned');
+    const ST_LBL = {
+      planned: '예정', queued: '대기', assigned: '할당', running: '실행중', in_progress: '진행중',
+      verifying: '검증중', verified: '검증됨', review: '리뷰중', done: '완료', blocked: '차단',
+      failed: '실패', at_risk: '위험', cancelled: '취소', paused: '일시중지', active: '진행중'
+    };
+    const stLbl = ST_LBL[st] || st;
+    return `<button type="button" class="inline-task-card" data-md-task="${esc(id)}" title="${esc(truncText(t.title || id, 90))} — 과제 인스펙터 열기"><span class="itc-status s-${esc(st)}">${esc(stLbl)}</span><span class="itc-id">${esc(id)}</span><span class="itc-title">${esc(truncText(t.title || '', 48))}</span>${t.assignee_id ? `<span class="itc-assignee">@${esc(truncText(t.assignee_id, 16))}</span>` : ''}</button>`;
+  }
+
   function renderMarkdownLite(rawText) {
     const raw = String(rawText || '');
     const blocks = [];
+    // BB-07: ::task{id="T-XXXXXX"} / ::task{id=T-XXXXXX} 지시자를 esc() 이전에 플레이스홀더로 치환한다.
+    // (1) esc()가 "를 &quot;로 바꿔 매칭이 깨지는 것 방지, (2) 이후 T-[A-Z0-9]{6,} 칩 정규식이
+    // 렌더된 .inline-task-card HTML을 이중 치환해 파손하는 것 방지. 모든 삽입 필드는 esc() 처리.
+    const taskCards = [];
     const withPlaceholders = raw.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
       const idx = blocks.length;
       const trimmed = String(code || '').replace(/\n$/, '');
       blocks.push(`<div class="mob-code-wrap"><pre><code>${esc(trimmed)}</code></pre><button type="button" class="mob-code-copy-btn" data-mob-copy-code="${esc(trimmed)}" aria-label="코드 블록 복사">복사</button></div>`);
       return `\u0000CODEBLOCK_${idx}\u0000`;
+    }).replace(/::task\{\s*id\s*=\s*"?(T-[A-Z0-9]{6,})"?\s*\}/g, (_, id) => {
+      const idx = taskCards.length;
+      taskCards.push(renderInlineTaskCardHtml(id));
+      return `\u0000TASKCARD_${idx}\u0000`;
     });
     let html = esc(withPlaceholders)
       .replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>')
       .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
       .replace(/(^|\n)- ([^\n]+)/g, '$1• $2')
-      .replace(/::task\{id="?(T-[A-Z0-9]{6,})"?\}/g, (_, id) => { const t = state.tasks.find(x => x.task_id === id); return `<button type="button" class="inline-task-card" data-md-task="${esc(id)}"><span>${esc(t?.status || 'task')}</span> <code>${esc(id)}</code> ${esc(t?.title || '')} ${esc(t?.assignee_id || '')}</button>`; })
       .replace(/\b(T-[A-Z0-9]{6,})\b/g, '<button type="button" class="md-ref-chip" data-md-task="$1">$1</button>')
       .replace(/(@[a-zA-Z0-9_가-힣.-]+)/g, '<span class="mention-tok">$1</span>')
       .replace(/\n/g, '<br>');
     blocks.forEach((b, idx) => {
       html = html.replace(`\u0000CODEBLOCK_${idx}\u0000`, b);
     });
+    taskCards.forEach((b, idx) => {
+      html = html.replace(`\u0000TASKCARD_${idx}\u0000`, b);
+    });
     return html;
+  }
+
+  // =========================================================
+  // BB-07: 구조화 질문 카드 (thread_interactions) 렌더 헬퍼
+  // detail.interactions || [] — 서버(BB-05) 없는 구버전에서는 빈 []로 우아하게 무동작.
+  // POST /api/interactions/{id}/answer · /dismiss는 오직 사용자 명시적 클릭 시에만 호출.
+  // =========================================================
+  function qcardBadgeLabel(kind, status) {
+    const isGate = String(kind || '') === 'approval_gate';
+    if (status === 'answered') return isGate ? '승인 게이트 · 응답 완료' : '질문 카드 · 응답 완료';
+    if (status === 'dismissed') return isGate ? '승인 게이트 · 무시됨' : '질문 카드 · 무시됨';
+    return isGate ? '승인 게이트 · 응답 대기' : '질문 카드 · 응답 대기';
+  }
+
+  function qcardExpiryLabel(inter) {
+    const exp = Number(inter && (inter.expires_at || inter.expire_at) || 0);
+    if (!exp) return '';
+    const diff = exp - Date.now();
+    if (diff <= 0) return '⏱ 만료됨';
+    if (diff < 3600000) return `⏱ ${Math.max(1, Math.ceil(diff / 60000))}분 남음`;
+    if (diff < 86400000) return `⏱ ${Math.ceil(diff / 3600000)}시간 남음`;
+    return `⏱ ${Math.ceil(diff / 86400000)}일 남음`;
+  }
+
+  function qcardSelKey(interactionId, qIdx) {
+    return `${interactionId}::${qIdx}`;
+  }
+
+  function qcardQuestionHtml(inter, q, qi) {
+    const multi = Boolean(q && q.multi_select);
+    const opts = (Array.isArray(q && q.options) ? q.options : []).filter(o => o && (o.label || o.description));
+    const allowFree = q ? q.allow_free_text !== false : false;
+    const sel = (state.qcardSel[qcardSelKey(inter.interaction_id, qi)] || { opts: new Set(), free: '' });
+    const role = multi ? 'checkbox' : 'radio';
+    const groupRole = multi ? 'group' : 'radiogroup';
+    const prompt = String((q && q.prompt) || '');
+    const ariaLbl = `질문 ${qi + 1}: ${String((q && q.header) || '')} ${prompt}`.trim();
+    const optHtml = opts.map((opt, oi) => {
+      const on = sel.opts.has(oi);
+      const label = String(opt.label || '');
+      const desc = opt.description ? String(opt.description) : '';
+      const preview = opt.preview ? String(opt.preview) : '';
+      return `
+        <div class="qcard-opt-wrap">
+          <button type="button" class="qcard-opt ${on ? 'on' : ''}" role="${role}" aria-checked="${on ? 'true' : 'false'}" data-q-inter="${esc(inter.interaction_id)}" data-q-idx="${qi}" data-q-opt="${oi}" aria-label="${esc(label)}">
+            <span class="qcard-opt-radio" aria-hidden="true"></span>
+            <span class="qcard-opt-body">
+              <span class="qcard-opt-label">${esc(label)}</span>
+              ${desc ? `<span class="qcard-opt-desc">${esc(desc)}</span>` : ''}
+            </span>
+          </button>
+          ${preview ? `<details class="qcard-preview"><summary>미리보기 보기</summary><pre><code>${esc(preview)}</code></pre></details>` : ''}
+        </div>`;
+    }).join('');
+    const freeOn = allowFree && (sel.opts.has('free') || String(sel.free || '').trim() !== '');
+    return `
+      <div class="qcard-q" data-qcard-q="${qi}">
+        <div class="qcard-q-hdr">
+          <span class="qcard-chip">Q${qi + 1}</span>
+          ${q && q.header ? `<span class="qcard-q-header">${esc(String(q.header))}</span>` : ''}
+          <span class="qcard-multi">${multi ? '복수 선택 가능' : '단일 선택'}</span>
+        </div>
+        ${prompt ? `<div class="qcard-prompt">${esc(prompt)}</div>` : ''}
+        <div class="qcard-opts" role="${groupRole}" aria-label="${esc(ariaLbl)}">
+          ${optHtml}
+          ${allowFree ? `
+            <div class="qcard-free">
+              <button type="button" class="qcard-opt qcard-opt-free ${freeOn ? 'on' : ''}" role="${role}" aria-checked="${freeOn ? 'true' : 'false'}" data-q-inter="${esc(inter.interaction_id)}" data-q-idx="${qi}" data-q-opt="free" aria-label="기타 (직접 입력)">
+                <span class="qcard-opt-radio" aria-hidden="true"></span>
+                <span class="qcard-opt-body"><span class="qcard-opt-label">기타 (직접 입력)</span></span>
+              </button>
+              <input type="text" class="qcard-free-input" data-q-inter="${esc(inter.interaction_id)}" data-q-idx="${qi}" value="${esc(String(sel.free || ''))}" placeholder="직접 입력 내용을 적어주세요" aria-label="질문 ${qi + 1} 기타 직접 입력 답변">
+            </div>` : ''}
+        </div>
+      </div>`;
+  }
+
+  function qcardOpenHtml(inter) {
+    const questions = (Array.isArray(inter && inter.payload && inter.payload.questions) ? inter.payload.questions : []).slice(0, 10).filter(Boolean);
+    const expiry = qcardExpiryLabel(inter);
+    return `
+      <div class="qcard" data-qcard="${esc(inter.interaction_id)}">
+        <div class="qcard-head">
+          <span class="qcard-badge">${esc(qcardBadgeLabel(inter.kind, 'open'))}</span>
+          ${expiry ? `<span class="qcard-expiry">${esc(expiry)}</span>` : ''}
+          <button type="button" class="qcard-dismiss" data-qcard-dismiss="${esc(inter.interaction_id)}" aria-label="질문 카드 무시하기" title="질문 카드 무시">×</button>
+        </div>
+        ${questions.length ? questions.map((q, qi) => qcardQuestionHtml(inter, q, qi)).join('') : `<div class="qcard-prompt">에이전트가 구조화된 질문을 요청했습니다. 아래에서 응답을 제출하거나 카드를 무시할 수 있습니다.</div>`}
+        <button type="button" class="btn sm primary qcard-submit" data-qcard-submit="${esc(inter.interaction_id)}">응답 제출</button>
+      </div>`;
+  }
+
+  function qcardReceiptHtml(inter) {
+    const answered = String(inter.status || '') === 'answered';
+    const rawAnswers = Array.isArray(inter.answers) ? inter.answers
+      : (inter.answer && Array.isArray(inter.answer.answers) ? inter.answer.answers : []);
+    const rows = rawAnswers.slice(0, 10).map((a, i) => {
+      const labels = Array.isArray(a && a.selected_labels) ? a.selected_labels.filter(Boolean) : [];
+      const free = a && typeof a.free_text === 'string' ? a.free_text.trim() : '';
+      const txt = [labels.join(', '), free].filter(Boolean).join(labels.length && free ? ' · ' : '') || '-';
+      const hdr = (a && a.header) || `Q${(typeof a && a.question_index === 'number' ? a.question_index : i) + 1}`;
+      return `<div class="qcard-receipt-row"><span class="qcard-chip">${esc(String(hdr))}</span><span class="qcard-receipt-txt">${esc(txt)}</span></div>`;
+    }).join('');
+    const doneAt = inter.answered_at || (inter.answer && inter.answer.answered_at) || inter.dismissed_at || inter.updated_at || inter.created_at;
+    return `
+      <div class="qcard qcard-done ${answered ? 'is-answered' : 'is-dismissed'}" data-qcard="${esc(inter.interaction_id)}">
+        <div class="qcard-head">
+          <span class="qcard-badge ${answered ? 'ok' : 'dim'}">${esc(qcardBadgeLabel(inter.kind, inter.status))}</span>
+          <span class="qcard-done-time">${esc(fmtTimeAgo(doneAt))}</span>
+        </div>
+        ${answered ? `
+          <div class="qcard-receipt">
+            ${rows || '<div class="qcard-receipt-txt">응답 요약 없음</div>'}
+            <div class="qcard-receipt-meta">${esc(String(inter.answered_by || (inter.answer && inter.answer.answered_by) || 'human'))} 응답 · ${esc(fmtTimeAgo(doneAt))}</div>
+          </div>` : ''}
+      </div>`;
+  }
+
+  function renderThreadInteractionsHtml(detail) {
+    const interactions = (Array.isArray(detail && detail.interactions) ? detail.interactions : []).filter(x => x && x.interaction_id);
+    if (!interactions.length) return '';
+    const open = interactions.filter(x => !x.status || x.status === 'open');
+    const done = interactions.filter(x => x.status === 'answered' || x.status === 'dismissed');
+    const html = [
+      ...open.map(qcardOpenHtml),
+      ...done.map(qcardReceiptHtml)
+    ].join('');
+    return html ? `<div class="qcard-stack">${html}</div>` : '';
+  }
+
+  // =========================================================
+  // BB-07: 다중 스레드 일괄 지시 모달 (openModal 재사용 — 모바일 시트/포커스 트랩 자동)
+  // 부분 실패 복구: res.failed.length > 0이면 모달·지시 초안을 유지하고 delivered만 대상에서 제거.
+  // =========================================================
+  function bulkReplyFailedIds(res) {
+    const failed = Array.isArray(res && res.failed) ? res.failed : [];
+    return failed.map(f => {
+      if (f && typeof f === 'object') return String(f.thread_id ?? f.id ?? '');
+      return String(f);
+    }).filter(Boolean);
+  }
+
+  function openBulkReplyModal(targetThreadIds) {
+    let targets = (Array.isArray(targetThreadIds) ? targetThreadIds : []).filter(Boolean);
+    const mode = { value: 'queue' };
+    const pillHtml = () => targets.map(tid => {
+      const thr = (state.threads || []).find(t => t.thread_id === tid);
+      return `<span class="bulk-pill"><span class="bulk-pill-title">${esc(truncText(thr ? (thr.title || tid) : tid, 26))}</span><button type="button" class="bulk-pill-x" data-bulk-pill="${esc(tid)}" aria-label="${esc(truncText(thr ? (thr.title || tid) : tid, 30))} 대상에서 제거">✕</button></span>`;
+    }).join('');
+    const bodyHtml = `
+      <div class="f-group full">
+        <label class="f-label">대상 스레드 (<span id="bulkTargetCnt">${targets.length}</span>)</label>
+        <div class="bulk-pills" id="bulkPillWrap">${pillHtml()}</div>
+      </div>
+      <div class="f-group full">
+        <label class="f-label">전송 모드</label>
+        <div class="bulk-modes" role="radiogroup" aria-label="일괄 지시 전송 모드">
+          <button type="button" class="bulk-mode-pill active" data-bulk-mode="queue" role="radio" aria-checked="true">다음 턴 대기열<span class="bm-sub">queue · 에이전트 다음 턴에 반영</span></button>
+          <button type="button" class="bulk-mode-pill" data-bulk-mode="steer" role="radio" aria-checked="false">즉시 방향 전환<span class="bm-sub">steer · 진행 중 작업 즉시 조정</span></button>
+        </div>
+      </div>
+      <div class="f-group full">
+        <label class="f-label" for="bulkMsgInput">지시 내용</label>
+        <textarea id="bulkMsgInput" class="bulk-msg-input" rows="4" placeholder="선택한 스레드 에이전트에게 일괄 전송할 지시를 입력하세요... (예: 지금까지 논의를 요약하고 각 안건의 리스크를 정리해 올려줘)"></textarea>
+      </div>
+      <label class="wake-chk" for="chkBulkWake" title="각 스레드의 마지막 응답 에이전트를 깨워 즉시 반응을 유도합니다"><input type="checkbox" id="chkBulkWake" checked><span>마지막 응답 에이전트 깨우기</span></label>
+      <div class="bulk-fail-list" id="bulkFailList" hidden></div>
+    `;
+    const syncPills = () => {
+      const wrap = document.getElementById('bulkPillWrap');
+      if (wrap) wrap.innerHTML = pillHtml();
+      const cnt = document.getElementById('bulkTargetCnt');
+      if (cnt) cnt.textContent = String(targets.length);
+      wrap?.querySelectorAll('[data-bulk-pill]').forEach(xbtn => xbtn.addEventListener('click', () => {
+        targets = targets.filter(t => t !== xbtn.dataset.bulkPill);
+        state.bulkThreadIds = new Set(targets); // 레일 체크박스와 동기화
+        syncPills();
+      }));
+    };
+    openModal(`일괄 지시 작성 · ${targets.length}개 스레드`, bodyHtml, async () => {
+      const body = (document.getElementById('bulkMsgInput')?.value || '').trim();
+      if (!body) return toast('지시 내용을 입력하세요.', 'err');
+      if (!targets.length) return toast('대상 스레드가 없습니다. 최소 1개 이상 선택하세요.', 'err');
+      const notify = Boolean(document.getElementById('chkBulkWake')?.checked);
+      const submitBtn = document.getElementById('btnSubmitModal');
+      const origTxt = submitBtn ? submitBtn.textContent : '';
+      if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = '전송 중...'; }
+      try {
+        const res = await api('/api/threads/bulk-reply', {
+          method: 'POST',
+          body: JSON.stringify({ thread_ids: targets, body, mode: mode.value, notify_last_agent: notify })
+        });
+        const failedIds = bulkReplyFailedIds(res);
+        const deliveredRaw = Array.isArray(res && res.delivered) ? res.delivered : [];
+        const deliveredIds = new Set(deliveredRaw.map(d => {
+          if (d && typeof d === 'object') return String(d.thread_id ?? d.id ?? '');
+          return String(d);
+        }).filter(Boolean));
+        if (failedIds.length > 0) {
+          // 부분 실패 복구: 모달·지시 초안 유지, delivered만 대상 제거 → 실패 스레드만 남아 재전송 대기
+          targets = targets.filter(tid => !deliveredIds.has(tid));
+          state.bulkThreadIds = new Set(targets);
+          syncPills();
+          const failList = document.getElementById('bulkFailList');
+          if (failList) {
+            failList.hidden = false;
+            failList.innerHTML = `<div class="bulk-fail-hdr">⚠ ${failedIds.length}건 전송 실패 — 실패 스레드만 대상에 남았습니다 (재전송 대기)</div>` + failedIds.map(fid => {
+              const fObj = (Array.isArray(res.failed) ? res.failed : []).find(f => f && typeof f === 'object' && String(f.thread_id ?? f.id ?? '') === fid);
+              const reason = fObj ? String(fObj.reason || fObj.error || '전송 실패') : '전송 실패';
+              const thr = (state.threads || []).find(t => t.thread_id === fid);
+              return `<div class="bulk-fail-row"><span class="mono">${esc(fid)}</span><span class="bulk-fail-title">${esc(truncText(thr ? (thr.title || '') : '', 24))}</span><span class="bulk-fail-why">${esc(reason)}</span></div>`;
+            }).join('');
+          }
+          toast(`${deliveredIds.size}건 전송 완료 · ${failedIds.length}건 실패(재전송 대기)`, 'err');
+          refreshAll().catch(() => {});
+          return; // 모달 유지 — DO NOT close
+        }
+        state.bulkThreadMode = false;
+        state.bulkThreadIds.clear();
+        closeModal(true);
+        toast(`${targets.length}개 스레드에 일괄 지시 전송 완료`, 'ok');
+        await refreshAll();
+      } finally {
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = origTxt || '저장'; }
+      }
+    });
+    const submitBtn2 = document.getElementById('btnSubmitModal');
+    if (submitBtn2) submitBtn2.textContent = '일괄 전송';
+    state._modalCleanup = () => { // 모달 닫힘(취소/완료) 시 레일 체크박스를 state.bulkThreadIds와 재동기화
+      try { if (state.tab === 'threads') renderThreadsView(document.getElementById('mainView')); } catch {}
+    };
+    document.querySelectorAll('#modalBody [data-bulk-mode]').forEach(btn => btn.addEventListener('click', () => {
+      mode.value = btn.dataset.bulkMode || 'queue';
+      document.querySelectorAll('#modalBody [data-bulk-mode]').forEach(b => {
+        const on = b === btn;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+    }));
+    syncPills();
   }
 
   function renderThreadsRoomHtml(items) {
@@ -11567,7 +12057,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             </div>
 
             <div class="room-rail-sec room-sub-sec">
-              <div class="room-rail-hdr"><span>안건 서브룸 (${filteredThreads.length})</span><button type="button" class="btn xs" id="btnToggleBulkThreads">다중 선택</button></div>
+              <div class="room-rail-hdr bulk-hdr"><span>안건 서브룸 (${filteredThreads.length})</span><button type="button" class="btn xs ${state.bulkThreadMode ? 'active' : ''}" id="btnToggleBulkThreads" aria-pressed="${state.bulkThreadMode ? 'true' : 'false'}" title="여러 스레드를 한 번에 선택해 일괄 지시를 보냅니다">${state.bulkThreadMode ? '선택 취소' : '다중 선택'}</button></div>
               <div class="room-kind-strip mob-scroll-strip" role="group" aria-label="스레드 유형 필터">
                 ${['all', 'blocker', 'risk', 'decision', 'discussion'].map(k => `<button type="button" class="room-kind-pill ${state.roomKindFilter === k ? 'active' : ''}" data-room-kind="${k}">${k === 'all' ? '전체' : k}</button>`).join('')}
               </div>
@@ -11582,8 +12072,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 const kindLbl = t.kind || 'discussion';
                 const snippet = String(t.resolution || t.description || t.body || '').replace(/\s+/g, ' ').trim();
                 const timeLbl = fmtTimeAgo(t.updated_at || t.created_at);
+                const isBulkChecked = state.bulkThreadIds.has(t.thread_id);
                 return `
-                  <div class="room-sub-row">
+                  <div class="room-sub-row ${state.bulkThreadMode ? 'bulk-on' : ''}">
+                    ${state.bulkThreadMode ? `<label class="bulk-thr-check" title="${esc(t.title)} 일괄 선택"><input type="checkbox" data-bulk-thread="${esc(t.thread_id)}" ${isBulkChecked ? 'checked' : ''} aria-label="${esc(truncText(t.title, 30))} 스레드 일괄 선택에 포함"></label>` : ''}
                     <div class="room-quick-tri">
                       <button type="button" class="tri-mini-btn ${isPin ? 'on' : ''}" data-tri-pin="${esc(t.thread_id)}" title="${isPin ? '핀 해제 (P)' : '핀 고정 (P)'}" aria-label="스레드 핀 토글">${isPin ? '★' : '☆'}</button>
                       <button type="button" class="tri-mini-btn ${isSnoozed ? 'on' : ''}" data-tri-snooze="${esc(t.thread_id)}" title="${isSnoozed ? '스누즈 해제' : '1시간 스누즈'}" aria-label="스레드 스누즈">⏰</button>
@@ -11605,7 +12097,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                   </div>
                 `;
               }).join('') || '<div class="muted" style="font-size:12px;padding:12px;text-align:center">표시할 논의 스레드가 없습니다</div>'}
-              <button type="button" class="btn xs primary" id="btnRailNewChannel" style="margin-top:6px;width:100%">+ 새 안건 채널</button>
+              ${state.bulkThreadMode ? `
+                <div class="bulk-rail-bar" role="group" aria-label="스레드 일괄 선택 액션">
+                  <span class="bulk-rail-cnt" id="bulkRailCnt">${state.bulkThreadIds.size}개 선택</span>
+                  <button type="button" class="btn sm primary" id="btnBulkCompose" ${state.bulkThreadIds.size ? '' : 'disabled'}>일괄 지시 작성</button>
+                  <button type="button" class="btn sm" id="btnBulkCancel">취소</button>
+                </div>
+              ` : ''}
+              ${state.bulkThreadMode ? '' : '<button type="button" class="btn xs primary" id="btnRailNewChannel" style="margin-top:6px;width:100%">+ 새 안건 채널</button>'}
             </div>
 
             <div class="room-rail-sec">
@@ -11717,6 +12216,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 `;
               }).join('') || '<div class="muted" style="padding:20px;text-align:center">선택한 필터에 해당하는 메시지가 없습니다.</div>'}
 
+              ${renderThreadInteractionsHtml(detail)}
+
               ${approvalGate ? `
                 <div class="wait-card" id="inlineWaitCard">
                   <div class="wait-card-head">
@@ -11752,7 +12253,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 </div>
                 <div class="composer-foot">
                   <span class="composer-hint mob-hide-kbd">@ 멘션 자동완성 · Enter / ⌘+Enter 전송 · P 핀</span>
-                  <label class="btn xs"><input type="checkbox" id="chkRoomWakeAgent" ${state.roomNotifyWake !== false ? 'checked' : ''}> 에이전트 깨우기</label><button type="button" class="btn xs emerald" id="btnRoomAdrQuick">ADR 확정</button>
+                  <label class="wake-chk" for="chkRoomWakeAgent" title="유휴 중인 마지막 응답 에이전트를 깨워 즉시 반응을 받습니다"><input type="checkbox" id="chkRoomWakeAgent" ${state.roomNotifyWake !== false ? 'checked' : ''}><span>에이전트 깨우기</span></label><button type="button" class="btn xs emerald" id="btnRoomAdrQuick">ADR 확정</button>
                 </div>
                 ${state.adrDrawerOpen ? `
                   <div class="adr-inline-panel" id="adrInlinePanel">
@@ -12112,11 +12613,166 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         }
       };
       el.querySelectorAll('.room-sub-row').forEach(row => row.addEventListener('click', e => {
-        if (e.target.closest('[data-tri-pin], [data-tri-snooze]')) return;
+        if (e.target.closest('[data-tri-pin], [data-tri-snooze], .bulk-thr-check')) return;
         const btn = row.querySelector('[data-room-thread]');
         if (btn && !e.target.closest('[data-room-thread]')) openRoomThread(btn.dataset.roomThread);
       }));
       el.querySelectorAll('[data-room-thread]').forEach(b => b.addEventListener('click', () => openRoomThread(b.dataset.roomThread)));
+
+      // ---- BB-07: 다중 스레드 선택 & 일괄 지시 ----
+      const updateBulkRailBar = () => {
+        const cnt = el.querySelector('#bulkRailCnt');
+        if (cnt) cnt.textContent = `${state.bulkThreadIds.size}개 선택`;
+        const composeBtn = el.querySelector('#btnBulkCompose');
+        if (composeBtn) composeBtn.disabled = state.bulkThreadIds.size === 0;
+      };
+      el.querySelector('#btnToggleBulkThreads')?.addEventListener('click', e => {
+        e.stopPropagation();
+        state.bulkThreadMode = !state.bulkThreadMode;
+        if (!state.bulkThreadMode) state.bulkThreadIds.clear();
+        triggerMobHaptic();
+        renderThreadsView(el);
+      });
+      el.querySelectorAll('[data-bulk-thread]').forEach(inp => inp.addEventListener('change', e => {
+        e.stopPropagation();
+        const tid = inp.dataset.bulkThread;
+        if (inp.checked) state.bulkThreadIds.add(tid);
+        else state.bulkThreadIds.delete(tid);
+        updateBulkRailBar();
+      }));
+      el.querySelector('#btnBulkCancel')?.addEventListener('click', () => {
+        state.bulkThreadMode = false;
+        state.bulkThreadIds.clear();
+        triggerMobHaptic();
+        renderThreadsView(el);
+      });
+      el.querySelector('#btnBulkCompose')?.addEventListener('click', () => {
+        if (!state.bulkThreadIds.size) return;
+        triggerMobHaptic();
+        openBulkReplyModal([...state.bulkThreadIds]);
+      });
+
+      // ---- BB-07: 마지막 응답 에이전트 깨우기 토글 (기본 ON, pt.threads.wake 저장) ----
+      el.querySelector('#chkRoomWakeAgent')?.addEventListener('change', e => {
+        state.roomNotifyWake = e.currentTarget.checked;
+        try { localStorage.setItem('pt.threads.wake', state.roomNotifyWake ? '1' : '0'); } catch {}
+        toast(state.roomNotifyWake ? '에이전트 깨우기 켜짐 — 전송 시 마지막 응답 에이전트를 깨웁니다.' : '에이전트 깨우기 꺼짐 — 유휴 에이전트는 다음 정기 턴까지 대기합니다.', 'info');
+      });
+
+      // ---- BB-07: 구조화 질문 카드 (qcard) 선택/자유입력/제출/무시 ----
+      const syncQcardGroupVisual = (group, cur) => {
+        if (!group) return;
+        group.querySelectorAll('.qcard-opt').forEach(ob => {
+          const ok = ob.dataset.qOpt;
+          const on = cur.opts.has(ok === 'free' ? 'free' : Number(ok));
+          ob.classList.toggle('on', on);
+          ob.setAttribute('aria-checked', on ? 'true' : 'false');
+        });
+      };
+      el.querySelectorAll('[data-q-opt]').forEach(btn => btn.addEventListener('click', e => {
+        if (e.target.closest('.qcard-preview')) return; // 미리보기 토글은 선택 상태 변경 없음
+        e.stopPropagation();
+        const interId = btn.dataset.qInter;
+        const qi = Number(btn.dataset.qIdx);
+        const key = qcardSelKey(interId, qi);
+        const freeInp = el.querySelector(`.qcard-free-input[data-q-inter="${CSS.escape(interId)}"][data-q-idx="${qi}"]`);
+        const cur = state.qcardSel[key] || { opts: new Set(), free: (freeInp?.value) || '' };
+        const optKey = btn.dataset.qOpt;
+        const multi = Boolean(btn.getAttribute('role') === 'checkbox');
+        if (optKey === 'free') {
+          if (multi) {
+            if (cur.opts.has('free')) cur.opts.delete('free');
+            else cur.opts.add('free');
+          } else {
+            // 라디오: 이미 선택된 항목 재클릭 시에도 유지(라디오 시맨틱), 다른 선택 해제
+            cur.opts.clear();
+            cur.opts.add('free');
+            if (freeInp) setTimeout(() => freeInp.focus(), 0);
+          }
+        } else {
+          const oi = Number(optKey);
+          if (multi) { if (cur.opts.has(oi)) cur.opts.delete(oi); else cur.opts.add(oi); }
+          else { cur.opts.clear(); cur.opts.add(oi); }
+        }
+        state.qcardSel[key] = cur;
+        // 같은 질문 그룹 내 시각 상태만 DOM 갱신 (전체 재렌더 없이)
+        syncQcardGroupVisual(btn.closest('.qcard-opts'), cur);
+      }));
+      el.querySelectorAll('.qcard-free-input').forEach(inp => inp.addEventListener('input', e => {
+        e.stopPropagation();
+        const interId = inp.dataset.qInter;
+        const qi = Number(inp.dataset.qIdx);
+        const key = qcardSelKey(interId, qi);
+        const cur = state.qcardSel[key] || { opts: new Set(), free: '' };
+        cur.free = inp.value;
+        if (inp.value.trim() !== '' && !cur.opts.has('free')) {
+          const freeBtn = el.querySelector(`.qcard-opt-free[data-q-inter="${CSS.escape(interId)}"][data-q-idx="${qi}"]`);
+          if (freeBtn && freeBtn.getAttribute('role') !== 'checkbox') cur.opts.clear(); // 단일 선택: 입력 시작 시 다른 선택 해제
+          cur.opts.add('free');
+        }
+        state.qcardSel[key] = cur;
+        syncQcardGroupVisual(inp.closest('.qcard-opts'), cur);
+      }));
+      el.querySelectorAll('[data-qcard-submit]').forEach(btn => btn.addEventListener('click', async e => {
+        e.stopPropagation();
+        const interId = btn.dataset.qcardSubmit;
+        const card = el.querySelector(`.qcard[data-qcard="${CSS.escape(interId)}"]`);
+        if (!card || !state.activeThreadId) return;
+        const inter = ((state.threadDetails[state.activeThreadId] || {}).interactions || []).find(x => x && x.interaction_id === interId);
+        const questions = (inter && Array.isArray(inter.payload && inter.payload.questions) ? inter.payload.questions : []).slice(0, 10).filter(Boolean);
+        const answers = [];
+        for (let qi = 0; qi < questions.length; qi++) {
+          const q = questions[qi];
+          const cur = state.qcardSel[qcardSelKey(interId, qi)] || { opts: new Set(), free: '' };
+          const freeVal = (el.querySelector(`.qcard-free-input[data-q-inter="${CSS.escape(interId)}"][data-q-idx="${qi}"]`)?.value || cur.free || '').trim();
+          const optEls = [...(card.querySelectorAll(`.qcard-q[data-qcard-q="${qi}"] .qcard-opt:not(.qcard-opt-free)[data-q-inter="${CSS.escape(interId)}"][data-q-idx="${qi}"]`) || [])];
+          const selectedLabels = optEls.filter(ob => ob.getAttribute('aria-checked') === 'true').map(ob => String(ob.querySelector('.qcard-opt-label')?.textContent || '').trim()).filter(Boolean);
+          if (!selectedLabels.length && !freeVal) {
+            toast(`Q${qi + 1}: 항목을 선택하거나 직접 입력해주세요. (공백만 입력은 제출되지 않습니다)`, 'err');
+            return;
+          }
+          answers.push({
+            question_index: qi,
+            header: String((q && q.header) || ''),
+            selected_labels: selectedLabels,
+            free_text: freeVal
+          });
+        }
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '제출 중...';
+        try {
+          await api(`/api/interactions/${encodeURIComponent(interId)}/answer`, {
+            method: 'POST',
+            body: JSON.stringify({ answered_by: 'human', answers, notify_last_agent: state.roomNotifyWake !== false })
+          });
+          Object.keys(state.qcardSel).forEach(k => { if (k.startsWith(`${interId}::`)) delete state.qcardSel[k]; });
+          await ensureThreadDetail(state.activeThreadId, true);
+          toast('질문 카드 응답이 제출되었습니다.', 'ok');
+          await refreshAll();
+        } catch (err) {
+          toast(err.message, 'err');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      }));
+      el.querySelectorAll('[data-qcard-dismiss]').forEach(btn => btn.addEventListener('click', async e => {
+        e.stopPropagation();
+        const interId = btn.dataset.qcardDismiss;
+        if (!interId || !state.activeThreadId) return;
+        btn.disabled = true;
+        try {
+          await api(`/api/interactions/${encodeURIComponent(interId)}/dismiss`, { method: 'POST', body: JSON.stringify({}) });
+          Object.keys(state.qcardSel).forEach(k => { if (k.startsWith(`${interId}::`)) delete state.qcardSel[k]; });
+          await ensureThreadDetail(state.activeThreadId, true);
+          toast('질문 카드를 무시했습니다.', 'info');
+          await refreshAll();
+        } catch (err) {
+          toast(err.message, 'err');
+          btn.disabled = false;
+        }
+      }));
       el.querySelectorAll('[data-mob-copy-code]').forEach(b => b.addEventListener('click', async e => {
         e.stopPropagation();
         const txt = b.dataset.mobCopyCode || '';
@@ -12194,13 +12850,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         if (!body || !state.activeThreadId) return;
         const mentions = [...new Set((body.match(/@([a-zA-Z0-9가-힣_-]+)/g) || []).map(s => s.slice(1)))];
         try {
-          await api(`/api/threads/${encodeURIComponent(state.activeThreadId)}/comments`, {
+          // BB-07: 마지막 응답 에이전트 깨우기(#chkRoomWakeAgent) — 기본 ON
+          const res = await api(`/api/threads/${encodeURIComponent(state.activeThreadId)}/comments`, {
             method: 'POST',
-            body: JSON.stringify({ author: 'human', body, mentions })
+            body: JSON.stringify({ author: 'human', body, mentions, notify_last_agent: state.roomNotifyWake !== false })
           });
           inp.value = '';
           await ensureThreadDetail(state.activeThreadId, true);
-          toast('메시지가 채널에 전송되었습니다.', 'ok');
+          if (res && res.woken_peer) toast(`메시지 전송 · @${res.woken_peer} 깨움`, 'ok');
+          else toast('메시지가 채널에 전송되었습니다.', 'ok');
           await refreshAll();
         } catch (err) { toast(err.message, 'err'); }
       };
@@ -15355,18 +16013,27 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           setApiOffline(navigator.onLine === false ? '네트워크 연결 없음' : '실시간 SSE 재연결 대기');
         }
       };
-      es.onmessage = async ev => {
+      // BB-07: 구조화 질문 카드/일괄 지시/에이전트 깨우기 이벤트는 활성 스레드 detail 캐시를
+      // 무효화해 interactions를 즉시 재수집한 뒤 전체 갱신 (다른 이유 이벤트는 기존대로 refreshAll).
+      const onSseFrame = async ev => {
+        let msg = null;
         try {
-          const msg = JSON.parse(ev.data || '{}');
-          state.feedEvents.unshift({ at: Date.now(), kind: msg.event || 'stream', msg: JSON.stringify(msg.data || msg) });
+          msg = JSON.parse(ev.data || '{}');
+          state.feedEvents.unshift({ at: Date.now(), kind: msg.reason || msg.event || 'stream', msg: JSON.stringify(msg.data || msg) });
           if (state.feedEvents.length > 30) state.feedEvents.pop();
         } catch { /* ignore */ }
+        const reason = String((msg && (msg.reason || msg.event)) || '');
+        if (['interaction_created', 'interaction_answered', 'interaction_dismissed', 'threads_bulk_reply', 'agent_wake'].includes(reason) && state.activeThreadId) {
+          try { await ensureThreadDetail(state.activeThreadId, true); } catch { /* ignore */ }
+        }
         if (userHoldsUi()) {
           state.pendingSseRefresh = true;
           return;
         }
         await refreshAll();
       };
+      es.onmessage = onSseFrame;
+      try { es.addEventListener('update', onSseFrame); } catch { /* older browsers */ }
     } catch { /* ignore */ }
   }
 
