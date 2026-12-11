@@ -1162,6 +1162,556 @@ fn b64_val(b: u8) -> Option<u8> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// RFC 9449 DPoP, RFC 7638 JWK thumbprints, local access token, pairing codes
+// ---------------------------------------------------------------------------
+
+/// Maximum accepted DPoP proof byte length.
+pub const MAX_DPOP_PROOF_BYTES: usize = 8192;
+
+/// Allowed `iat` skew (seconds) for DPoP proofs.
+pub const DPOP_IAT_SKEW_SEC: u64 = 60;
+
+/// Replay-cache retention (seconds) for seen DPoP `jti` values.
+pub const DPOP_REPLAY_TTL_SEC: u64 = 120;
+
+/// Maximum number of remembered DPoP `jti` values.
+pub const DPOP_REPLAY_MAX_ENTRIES: usize = 4096;
+
+/// Maximum accepted DPoP `jti` length.
+pub const DPOP_MAX_JTI_LEN: usize = 128;
+
+/// Prefix of raw credential secrets handed to paired clients (`cred.<hex>`).
+pub const CREDENTIAL_PREFIX: &str = "cred.";
+
+/// File name (inside the DB directory) of the loopback local access token.
+pub const LOCAL_ACCESS_TOKEN_FILE: &str = "local-access-token";
+
+const CROCKFORD_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+fn jwk_str<'a>(jwk: &'a Value, key: &str) -> Option<&'a str> {
+    jwk.get(key).and_then(Value::as_str)
+}
+
+/// Decode a strictly canonical (unpadded, URL-safe) base64url coordinate of `len` bytes.
+fn decode_jwk_coord(raw: &str, len: usize) -> Result<Vec<u8>, String> {
+    let bytes = base64url_decode(raw).ok_or_else(|| "invalid base64url coordinate".to_string())?;
+    if bytes.len() != len || base64url_encode(&bytes) != raw {
+        return Err("non-canonical or wrong-length JWK coordinate".to_string());
+    }
+    Ok(bytes)
+}
+
+/// RFC 7638 JWK SHA-256 thumbprint (`base64url`) for `OKP/Ed25519` and `EC/P-256` public keys.
+pub fn compute_jwk_thumbprint(jwk: &Value) -> Result<String, String> {
+    if !jwk.is_object() {
+        return Err("jwk must be a JSON object".to_string());
+    }
+    if jwk.get("d").is_some() {
+        return Err("jwk must not contain private key material".to_string());
+    }
+    let canonical = match (jwk_str(jwk, "kty"), jwk_str(jwk, "crv")) {
+        (Some("OKP"), Some("Ed25519")) => {
+            let x = jwk_str(jwk, "x").ok_or_else(|| "jwk missing x".to_string())?;
+            decode_jwk_coord(x, 32)?;
+            format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#)
+        }
+        (Some("EC"), Some("P-256")) => {
+            let x = jwk_str(jwk, "x").ok_or_else(|| "jwk missing x".to_string())?;
+            let y = jwk_str(jwk, "y").ok_or_else(|| "jwk missing y".to_string())?;
+            decode_jwk_coord(x, 32)?;
+            decode_jwk_coord(y, 32)?;
+            format!(r#"{{"crv":"P-256","kty":"EC","x":"{x}","y":"{y}"}}"#)
+        }
+        _ => return Err("unsupported jwk (expected OKP/Ed25519 or EC/P-256)".to_string()),
+    };
+    Ok(base64url_encode(&Sha256::digest(canonical.as_bytes())))
+}
+
+/// Thread-safe replay cache for DPoP `jti` values (120s TTL, bounded size).
+pub struct DpopReplayCache {
+    seen: Mutex<HashMap<String, u64>>,
+    ttl_sec: u64,
+    max_entries: usize,
+}
+
+impl Default for DpopReplayCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DpopReplayCache {
+    pub fn new() -> Self {
+        Self::with_limits(DPOP_REPLAY_TTL_SEC, DPOP_REPLAY_MAX_ENTRIES)
+    }
+
+    pub fn with_limits(ttl_sec: u64, max_entries: usize) -> Self {
+        Self {
+            seen: Mutex::new(HashMap::new()),
+            ttl_sec,
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    /// Record `key`; returns `false` if it was already seen within the TTL (replay).
+    pub fn check_and_insert(&self, key: &str, now_sec: u64) -> bool {
+        let mut guard = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, exp| *exp > now_sec);
+        if guard.contains_key(key) {
+            return false;
+        }
+        while guard.len() >= self.max_entries {
+            let Some(oldest) = guard
+                .iter()
+                .min_by_key(|(_, exp)| **exp)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            guard.remove(&oldest);
+        }
+        guard.insert(key.to_string(), now_sec.saturating_add(self.ttl_sec));
+        true
+    }
+
+    pub fn len(&self) -> usize {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Result of a successful DPoP proof verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedDpop {
+    pub jkt: String,
+    pub jti: String,
+    pub alg: String,
+}
+
+/// Normalize an `htu` value: lowercase scheme/host, drop query/fragment and default ports.
+pub fn normalize_htu(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let (scheme, rest) = raw.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let rest = rest.split('#').next().unwrap_or("");
+    let rest = rest.split('?').next().unwrap_or("");
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let mut host = authority.to_ascii_lowercase();
+    let default_port = if scheme == "https" { ":443" } else { ":80" };
+    if let Some(stripped) = host.strip_suffix(default_port) {
+        host = stripped.to_string();
+    }
+    Some(format!("{scheme}://{host}{path}"))
+}
+
+/// `base64url(SHA-256(access_token))` — the DPoP `ath` claim value.
+pub fn dpop_ath(access_token: &str) -> String {
+    base64url_encode(&Sha256::digest(access_token.as_bytes()))
+}
+
+/// Verify an RFC 9449 DPoP proof JWT (`EdDSA` or `ES256`).
+pub fn verify_dpop_proof(
+    proof_jwt: &str,
+    expected_htm: &str,
+    expected_htu: &str,
+    expected_ath: Option<&str>,
+    now_sec: u64,
+    replay_cache: &DpopReplayCache,
+) -> Result<VerifiedDpop, String> {
+    verify_dpop_proof_for_jkt(
+        proof_jwt,
+        expected_htm,
+        expected_htu,
+        expected_ath,
+        None,
+        now_sec,
+        replay_cache,
+    )
+}
+
+/// Like [`verify_dpop_proof`], but when `expected_jkt` is `Some` the proof's key must match it
+/// *before* the `jti` is recorded (so foreign keys cannot pollute the replay cache).
+pub fn verify_dpop_proof_for_jkt(
+    proof_jwt: &str,
+    expected_htm: &str,
+    expected_htu: &str,
+    expected_ath: Option<&str>,
+    expected_jkt: Option<&str>,
+    now_sec: u64,
+    replay_cache: &DpopReplayCache,
+) -> Result<VerifiedDpop, String> {
+    let proof = proof_jwt.trim();
+    if proof.is_empty() || proof.len() > MAX_DPOP_PROOF_BYTES {
+        return Err("invalid DPoP proof size".to_string());
+    }
+    let mut parts = proof.split('.');
+    let (Some(h_b64), Some(p_b64), Some(s_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err("DPoP proof must be a 3-part JWS".to_string());
+    };
+    let header: Value = base64url_decode(h_b64)
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or_else(|| "invalid DPoP header".to_string())?;
+    let payload: Value = base64url_decode(p_b64)
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or_else(|| "invalid DPoP payload".to_string())?;
+    let sig = base64url_decode(s_b64).ok_or_else(|| "invalid DPoP signature".to_string())?;
+
+    if header.get("typ").and_then(Value::as_str) != Some("dpop+jwt") {
+        return Err("DPoP typ must be dpop+jwt".to_string());
+    }
+    let alg = header
+        .get("alg")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "DPoP alg missing".to_string())?;
+    let jwk = header
+        .get("jwk")
+        .ok_or_else(|| "DPoP jwk missing".to_string())?;
+    let jkt = compute_jwk_thumbprint(jwk)?;
+
+    // Public key bytes + signature algorithm, bound to the header `alg`.
+    let signing_input = format!("{h_b64}.{p_b64}");
+    match alg {
+        "EdDSA" => {
+            if jwk_str(jwk, "kty") != Some("OKP") || jwk_str(jwk, "crv") != Some("Ed25519") {
+                return Err("EdDSA requires an OKP/Ed25519 jwk".to_string());
+            }
+            let x = decode_jwk_coord(jwk_str(jwk, "x").unwrap_or(""), 32)?;
+            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, x)
+                .verify(signing_input.as_bytes(), &sig)
+                .map_err(|_| "invalid DPoP signature".to_string())?;
+        }
+        "ES256" => {
+            if jwk_str(jwk, "kty") != Some("EC") || jwk_str(jwk, "crv") != Some("P-256") {
+                return Err("ES256 requires an EC/P-256 jwk".to_string());
+            }
+            let x = decode_jwk_coord(jwk_str(jwk, "x").unwrap_or(""), 32)?;
+            let y = decode_jwk_coord(jwk_str(jwk, "y").unwrap_or(""), 32)?;
+            let mut point = Vec::with_capacity(65);
+            point.push(0x04);
+            point.extend_from_slice(&x);
+            point.extend_from_slice(&y);
+            ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, point)
+                .verify(signing_input.as_bytes(), &sig)
+                .map_err(|_| "invalid DPoP signature".to_string())?;
+        }
+        _ => return Err("unsupported DPoP alg (expected EdDSA or ES256)".to_string()),
+    }
+
+    if let Some(want) = expected_jkt {
+        if !ct_eq(want.as_bytes(), jkt.as_bytes()) {
+            return Err("DPoP key does not match credential binding".to_string());
+        }
+    }
+
+    // Claims.
+    let htm = payload
+        .get("htm")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "DPoP htm missing".to_string())?;
+    if !htm.eq_ignore_ascii_case(expected_htm.trim()) {
+        return Err("DPoP htm mismatch".to_string());
+    }
+    let htu = payload
+        .get("htu")
+        .and_then(Value::as_str)
+        .and_then(normalize_htu)
+        .ok_or_else(|| "DPoP htu missing or invalid".to_string())?;
+    let want_htu =
+        normalize_htu(expected_htu).ok_or_else(|| "expected htu is invalid".to_string())?;
+    if htu != want_htu {
+        return Err("DPoP htu mismatch".to_string());
+    }
+    let iat = payload
+        .get("iat")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| "DPoP iat missing".to_string())?;
+    let now = i64::try_from(now_sec).unwrap_or(i64::MAX);
+    if now.saturating_sub(iat).unsigned_abs() > DPOP_IAT_SKEW_SEC {
+        return Err("DPoP iat outside allowed window".to_string());
+    }
+    if let Some(want_ath) = expected_ath {
+        let ath = payload
+            .get("ath")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "DPoP ath missing".to_string())?;
+        if !ct_eq(ath.as_bytes(), want_ath.as_bytes()) {
+            return Err("DPoP ath mismatch".to_string());
+        }
+    }
+    let jti = payload
+        .get("jti")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= DPOP_MAX_JTI_LEN)
+        .ok_or_else(|| "DPoP jti missing or too long".to_string())?;
+    if !replay_cache.check_and_insert(&format!("{jkt}|{jti}"), now_sec) {
+        return Err("DPoP jti replay".to_string());
+    }
+
+    Ok(VerifiedDpop {
+        jkt,
+        jti: jti.to_string(),
+        alg: alg.to_string(),
+    })
+}
+
+/// Loopback-only local access token (`<db_dir>/local-access-token`, mode `0600` on Unix).
+#[derive(Debug, Clone)]
+pub struct LocalAccessToken {
+    token: String,
+    path: Option<std::path::PathBuf>,
+}
+
+impl LocalAccessToken {
+    /// In-memory token that is never written to disk (used for `:memory:` databases).
+    pub fn ephemeral() -> Self {
+        Self {
+            token: generate_random_hex(32),
+            path: None,
+        }
+    }
+
+    /// Load or create the token next to a file-backed DB (ephemeral for `:memory:`).
+    pub fn load_or_create(db_path: &std::path::Path) -> Result<Self, String> {
+        if db_path.to_string_lossy() == ":memory:" {
+            return Ok(Self::ephemeral());
+        }
+        let dir = match db_path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => std::path::PathBuf::from("."),
+        };
+        Self::load_or_create_at(&dir.join(LOCAL_ACCESS_TOKEN_FILE))
+    }
+
+    pub fn load_or_create_at(path: &std::path::Path) -> Result<Self, String> {
+        if let Ok(existing) = std::fs::read_to_string(path) {
+            let tok = existing.trim();
+            if tok.len() >= 32 && tok.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                restrict_permissions(path)?;
+                return Ok(Self {
+                    token: tok.to_string(),
+                    path: Some(path.to_path_buf()),
+                });
+            }
+        }
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("create {}: {e}", parent.display()))?;
+            }
+        }
+        let token = generate_random_hex(32);
+        write_secret_file(path, &token)?;
+        Ok(Self {
+            token,
+            path: Some(path.to_path_buf()),
+        })
+    }
+
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// Constant-time comparison against a presented bearer token.
+    pub fn matches(&self, presented: &str) -> bool {
+        ct_eq(self.token.as_bytes(), presented.trim().as_bytes())
+    }
+}
+
+#[cfg(unix)]
+fn restrict_permissions(path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("chmod 0600 {}: {e}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn restrict_permissions(_path: &std::path::Path) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_secret_file(path: &std::path::Path, contents: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
+    f.write_all(contents.as_bytes())
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
+    restrict_permissions(path)
+}
+
+#[cfg(not(unix))]
+fn write_secret_file(path: &std::path::Path, contents: &str) -> Result<(), String> {
+    std::fs::write(path, contents).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+/// Generate a human-friendly `XXXX-XXXX` Crockford Base32 pairing code (40 bits of entropy).
+pub fn generate_pairing_code() -> String {
+    let mut raw = [0u8; 5];
+    rand::thread_rng().fill_bytes(&mut raw);
+    let mut bits: u64 = 0;
+    for b in raw {
+        bits = (bits << 8) | u64::from(b);
+    }
+    let mut out = String::with_capacity(9);
+    for i in 0..8 {
+        if i == 4 {
+            out.push('-');
+        }
+        let idx = ((bits >> (35 - 5 * i)) & 31) as usize;
+        out.push(CROCKFORD_ALPHABET[idx] as char);
+    }
+    out
+}
+
+/// Normalize user-entered pairing codes: strip hyphens/whitespace, uppercase, Crockford aliases.
+pub fn normalize_pairing_code(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| match c.to_ascii_uppercase() {
+            'O' => '0',
+            'I' | 'L' => '1',
+            other => other,
+        })
+        .collect()
+}
+
+/// SHA-256 hex digest of the normalized pairing code (what gets persisted).
+pub fn hash_pairing_code(raw: &str) -> String {
+    hex::encode(Sha256::digest(normalize_pairing_code(raw).as_bytes()))
+}
+
+/// Whether a normalized pairing code has the expected shape (8 Crockford chars).
+pub fn is_well_formed_pairing_code(raw: &str) -> bool {
+    let n = normalize_pairing_code(raw);
+    n.len() == 8 && n.bytes().all(|b| CROCKFORD_ALPHABET.contains(&b))
+}
+
+/// Test-only DPoP signing helpers (zero committed private keys: keys are generated per test).
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use ring::rand::SystemRandom;
+    use ring::signature::{
+        EcdsaKeyPair, Ed25519KeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING,
+    };
+
+    #[allow(dead_code)]
+    pub enum TestKey {
+        Ed(Ed25519KeyPair),
+        Es(EcdsaKeyPair),
+    }
+
+    #[allow(dead_code)]
+    impl TestKey {
+        pub fn ed25519() -> Self {
+            let rng = SystemRandom::new();
+            let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+            TestKey::Ed(Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap())
+        }
+
+        pub fn p256() -> Self {
+            let rng = SystemRandom::new();
+            let pkcs8 =
+                EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+            TestKey::Es(
+                EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+                    .unwrap(),
+            )
+        }
+
+        pub fn alg(&self) -> &'static str {
+            match self {
+                TestKey::Ed(_) => "EdDSA",
+                TestKey::Es(_) => "ES256",
+            }
+        }
+
+        pub fn jwk(&self) -> Value {
+            match self {
+                TestKey::Ed(k) => json!({
+                    "kty": "OKP", "crv": "Ed25519",
+                    "x": base64url_encode(k.public_key().as_ref()),
+                }),
+                TestKey::Es(k) => {
+                    let pt = k.public_key().as_ref();
+                    json!({
+                        "kty": "EC", "crv": "P-256",
+                        "x": base64url_encode(&pt[1..33]),
+                        "y": base64url_encode(&pt[33..65]),
+                    })
+                }
+            }
+        }
+
+        pub fn jkt(&self) -> String {
+            compute_jwk_thumbprint(&self.jwk()).unwrap()
+        }
+
+        /// Sign an arbitrary header/payload pair (tests tamper with claims through this).
+        pub fn sign_raw(&self, header: &Value, payload: &Value) -> String {
+            let h = base64url_encode(&serde_json::to_vec(header).unwrap());
+            let p = base64url_encode(&serde_json::to_vec(payload).unwrap());
+            let input = format!("{h}.{p}");
+            let sig = match self {
+                TestKey::Ed(k) => k.sign(input.as_bytes()).as_ref().to_vec(),
+                TestKey::Es(k) => k
+                    .sign(&SystemRandom::new(), input.as_bytes())
+                    .unwrap()
+                    .as_ref()
+                    .to_vec(),
+            };
+            format!("{input}.{}", base64url_encode(&sig))
+        }
+
+        /// Build a standard well-formed proof for `htm`/`htu` at `iat` with a fresh `jti`.
+        pub fn proof(&self, htm: &str, htu: &str, ath: Option<&str>, iat: u64) -> String {
+            self.proof_with_jti(htm, htu, ath, iat, &generate_random_hex(12))
+        }
+
+        pub fn proof_with_jti(
+            &self,
+            htm: &str,
+            htu: &str,
+            ath: Option<&str>,
+            iat: u64,
+            jti: &str,
+        ) -> String {
+            let header = json!({"typ": "dpop+jwt", "alg": self.alg(), "jwk": self.jwk()});
+            let mut payload = json!({"htm": htm, "htu": htu, "iat": iat, "jti": jti});
+            if let Some(a) = ath {
+                payload["ath"] = json!(a);
+            }
+            self.sign_raw(&header, &payload)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1591,5 +2141,340 @@ mod tests {
         assert_eq!(AuthMode::parse("Cloudflare").unwrap(), AuthMode::Cloudflare);
         assert_eq!(AuthMode::parse("both").unwrap(), AuthMode::Both);
         assert!(AuthMode::parse("invalid").is_err());
+    }
+
+    // ------------------------------------------------------------------
+    // RFC 9449 DPoP, RFC 7638 thumbprints, pairing codes (BB-02/BB-03)
+    // ------------------------------------------------------------------
+
+    use test_support::TestKey;
+
+    #[test]
+    fn jwk_thumbprint_matches_rfc7638_canonical_hash() {
+        // RFC 8037 Appendix A example Ed25519 public JWK thumbprint,
+        // verified against the canonical {"crv","kty","x"} SHA-256 form.
+        let jwk = json!({
+            "kty": "OKP", "crv": "Ed25519",
+            "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+        });
+        assert_eq!(
+            compute_jwk_thumbprint(&jwk).unwrap(),
+            "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+        );
+        // Key-member order in the input JSON must not matter.
+        let shuffled = json!({
+            "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+            "crv": "Ed25519",
+            "kty": "OKP",
+        });
+        assert_eq!(compute_jwk_thumbprint(&jwk), compute_jwk_thumbprint(&shuffled));
+
+        // EC P-256 independent recomputation.
+        let ec = json!({"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"});
+        let canonical = r#"{"crv":"P-256","kty":"EC","x":"abc","y":"def"}"#;
+        assert_eq!(
+            compute_jwk_thumbprint(&ec).unwrap(),
+            base64url_encode(&Sha256::digest(canonical.as_bytes()))
+        );
+
+        // Private material and unsupported curves fail closed.
+        assert!(compute_jwk_thumbprint(&json!({
+            "kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", "d": "AAA"
+        })).is_err());
+        assert!(compute_jwk_thumbprint(&json!({
+            "kty": "EC", "crv": "P-384", "x": "abc", "y": "def"
+        })).is_err());
+    }
+
+    #[test]
+    fn dpop_ed25519_and_p256_proofs_verify() {
+        for key in [TestKey::ed25519(), TestKey::p256()] {
+            let cache = DpopReplayCache::new();
+            let htu = "http://127.0.0.1:8787/api/tasks";
+            let ath = dpop_ath("cred.example-access-token");
+            let proof = key.proof("GET", htu, Some(&ath), TEST_NOW);
+            let verified =
+                verify_dpop_proof(&proof, "GET", htu, Some(&ath), TEST_NOW, &cache).unwrap();
+            assert_eq!(verified.jkt, key.jkt());
+            assert_eq!(verified.alg, key.alg());
+            assert!(!verified.jti.is_empty());
+
+            // htm matching is case-insensitive (fresh jti avoids replay rejection).
+            let lower = key.proof("get", htu, Some(&ath), TEST_NOW);
+            verify_dpop_proof(&lower, "GET", htu, Some(&ath), TEST_NOW, &cache)
+                .expect("case-insensitive htm should verify");
+
+            // htu normalization: query/fragment stripped, default ports dropped.
+            let ported = key.proof(
+                "GET",
+                "http://127.0.0.1:8787/api/tasks?x=1#frag",
+                Some(&ath),
+                TEST_NOW,
+            );
+            verify_dpop_proof(&ported, "GET", htu, Some(&ath), TEST_NOW, &cache)
+                .expect("normalized htu should verify");
+
+            // No expected ath -> ath claim is simply not required.
+            let no_ath = key.proof("POST", htu, None, TEST_NOW);
+            verify_dpop_proof(&no_ath, "POST", htu, None, TEST_NOW, &cache).unwrap();
+        }
+    }
+
+    #[test]
+    fn dpop_rejects_replayed_jti() {
+        let key = TestKey::ed25519();
+        let cache = DpopReplayCache::new();
+        let htu = "http://localhost:8787/api/access/exchange";
+        let jti = "fixed-jti-for-replay-test";
+        let proof = key.proof_with_jti("POST", htu, None, TEST_NOW, jti);
+        verify_dpop_proof(&proof, "POST", htu, None, TEST_NOW, &cache).unwrap();
+        let err =
+            verify_dpop_proof(&proof, "POST", htu, None, TEST_NOW, &cache).unwrap_err();
+        assert!(err.contains("replay"), "unexpected error: {err}");
+
+        // Different key, same jti: the cache key is `jkt|jti`, so it is NOT a replay,
+        // but the proof still verifies only with its own key embedded.
+        let other = TestKey::p256();
+        let proof2 = other.proof_with_jti("POST", htu, None, TEST_NOW, jti);
+        verify_dpop_proof(&proof2, "POST", htu, None, TEST_NOW, &cache)
+            .expect("same jti under a different key is not a replay");
+    }
+
+    #[test]
+    fn dpop_rejects_htm_htu_ath_mismatch_and_stale_iat() {
+        let key = TestKey::p256();
+        let cache = DpopReplayCache::new();
+        let htu = "http://127.0.0.1:8787/api/projects";
+        let ath = dpop_ath("cred.token-a");
+        let proof = key.proof("GET", htu, Some(&ath), TEST_NOW);
+
+        assert!(verify_dpop_proof(&proof, "POST", htu, Some(&ath), TEST_NOW, &cache)
+            .unwrap_err()
+            .contains("htm"));
+        assert!(verify_dpop_proof(
+            &proof,
+            "GET",
+            "http://127.0.0.1:8787/api/tasks",
+            Some(&ath),
+            TEST_NOW,
+            &cache
+        )
+        .unwrap_err()
+        .contains("htu"));
+        assert!(verify_dpop_proof(
+            &proof,
+            "GET",
+            htu,
+            Some(&dpop_ath("cred.token-b")),
+            TEST_NOW,
+            &cache
+        )
+        .unwrap_err()
+        .contains("ath"));
+        // ath required but missing in the proof.
+        let no_ath_proof = key.proof("GET", htu, None, TEST_NOW);
+        assert!(verify_dpop_proof(&no_ath_proof, "GET", htu, Some(&ath), TEST_NOW, &cache)
+            .unwrap_err()
+            .contains("ath"));
+        // Stale iat (outside the ±60s window).
+        let stale = key.proof("GET", htu, Some(&ath), TEST_NOW - 61);
+        assert!(verify_dpop_proof(&stale, "GET", htu, Some(&ath), TEST_NOW, &cache)
+            .unwrap_err()
+            .contains("iat"));
+        let future = key.proof("GET", htu, Some(&ath), TEST_NOW + 120);
+        assert!(verify_dpop_proof(&future, "GET", htu, Some(&ath), TEST_NOW, &cache)
+            .unwrap_err()
+            .contains("iat"));
+    }
+
+    #[test]
+    fn dpop_rejects_wrong_key_binding_and_tampering() {
+        let key = TestKey::ed25519();
+        let impostor = TestKey::ed25519();
+        let cache = DpopReplayCache::new();
+        let htu = "http://127.0.0.1:8787/api/tasks";
+        let ath = dpop_ath("cred.tok");
+
+        // Foreign key must fail the jkt binding BEFORE the jti pollutes the cache.
+        let proof = key.proof("GET", htu, Some(&ath), TEST_NOW);
+        assert!(
+            verify_dpop_proof_for_jkt(
+                &proof,
+                "GET",
+                htu,
+                Some(&ath),
+                Some(&impostor.jkt()),
+                TEST_NOW,
+                &cache
+            )
+            .unwrap_err()
+            .contains("binding")
+        );
+        assert_eq!(cache.len(), 0, "rejected proofs must not consume jti slots");
+        // The same proof then verifies fine against its real key.
+        verify_dpop_proof_for_jkt(&proof, "GET", htu, Some(&ath), Some(&key.jkt()), TEST_NOW, &cache)
+            .expect("legitimate binding should verify");
+
+        // Tampered payload (claims swapped after signing) fails signature verification.
+        let tampered = {
+            let mut parts = proof.split('.');
+            let h = parts.next().unwrap();
+            let p = parts.next().unwrap();
+            let sig = parts.next().unwrap();
+            let claims: Value =
+                serde_json::from_slice(&base64url_decode(p).unwrap()).unwrap();
+            let evil = json!({"htm": "GET", "htu": "http://evil.example/api/tasks", "iat": TEST_NOW, "jti": "evil"});
+            let _ = claims;
+            let ep = base64url_encode(&serde_json::to_vec(&evil).unwrap());
+            format!("{h}.{ep}.{sig}")
+        };
+        assert!(verify_dpop_proof(&tampered, "GET", htu, None, TEST_NOW, &cache).is_err());
+
+        // Garbage inputs fail closed without panicking.
+        for bad in [
+            "",
+            "not-a-jwt",
+            "a.b",
+            "a.b.c.d",
+            "....",
+            &"x".repeat(9000),
+        ] {
+            assert!(verify_dpop_proof(bad, "GET", htu, None, TEST_NOW, &cache).is_err());
+        }
+    }
+
+    #[test]
+    fn dpop_rejects_private_jwk_and_bad_typ_alg() {
+        let key = TestKey::p256();
+        let cache = DpopReplayCache::new();
+        let htu = "http://127.0.0.1:8787/api/tasks";
+
+        // Public JWK with an injected private member must be rejected.
+        let mut jwk = key.jwk();
+        jwk["d"] = json!("private-key-material");
+        let header = json!({"typ": "dpop+jwt", "alg": key.alg(), "jwk": jwk});
+        let payload = json!({"htm": "GET", "htu": htu, "iat": TEST_NOW, "jti": "x1"});
+        let proof = key.sign_raw(&header, &payload);
+        assert!(verify_dpop_proof(&proof, "GET", htu, None, TEST_NOW, &cache)
+            .unwrap_err()
+            .contains("private"));
+
+        // typ != dpop+jwt.
+        let header = json!({"typ": "JWT", "alg": key.alg(), "jwk": key.jwk()});
+        let proof = key.sign_raw(&header, &payload);
+        assert!(verify_dpop_proof(&proof, "GET", htu, None, TEST_NOW, &cache)
+            .unwrap_err()
+            .contains("typ"));
+
+        // Unsupported alg (HS256) even with a valid EC signature.
+        let header = json!({"typ": "dpop+jwt", "alg": "HS256", "jwk": key.jwk()});
+        let proof = key.sign_raw(&header, &payload);
+        assert!(verify_dpop_proof(&proof, "GET", htu, None, TEST_NOW, &cache)
+            .unwrap_err()
+            .contains("alg"));
+
+        // EdDSA proof carrying an EC jwk (cross-algorithm confusion).
+        let ed = TestKey::ed25519();
+        let header = json!({"typ": "dpop+jwt", "alg": "EdDSA", "jwk": key.jwk()});
+        let payload = json!({"htm": "GET", "htu": htu, "iat": TEST_NOW, "jti": "x2"});
+        let proof = ed.sign_raw(&header, &payload);
+        assert!(verify_dpop_proof(&proof, "GET", htu, None, TEST_NOW, &cache).is_err());
+
+        // Oversized jti.
+        let header = json!({"typ": "dpop+jwt", "alg": key.alg(), "jwk": key.jwk()});
+        let payload = json!({
+            "htm": "GET", "htu": htu, "iat": TEST_NOW,
+            "jti": "j".repeat(200),
+        });
+        let proof = key.sign_raw(&header, &payload);
+        assert!(verify_dpop_proof(&proof, "GET", htu, None, TEST_NOW, &cache)
+            .unwrap_err()
+            .contains("jti"));
+    }
+
+    #[test]
+    fn dpop_replay_cache_ttl_and_eviction() {
+        let cache = DpopReplayCache::with_limits(120, 2);
+        assert!(cache.check_and_insert("a", 1_000));
+        assert!(!cache.check_and_insert("a", 1_000), "duplicate within TTL");
+        assert!(cache.check_and_insert("b", 1_000));
+        // Max 2 entries: the oldest (a, expires 1120) is evicted for c (expires 2100).
+        assert!(cache.check_and_insert("c", 2_000));
+        assert_eq!(cache.len(), 2);
+        // TTL expiry frees slots again.
+        assert!(cache.check_and_insert("a", 1_200));
+        assert!(!cache.check_and_insert("b", 1_000));
+    }
+
+    #[test]
+    fn pairing_code_format_normalize_and_hash() {
+        for _ in 0..64 {
+            let code = generate_pairing_code();
+            assert_eq!(code.len(), 9, "XXXX-XXXX shape");
+            assert_eq!(&code[4..5], "-");
+            assert!(is_well_formed_pairing_code(&code), "generated code {code}");
+        }
+        // Crockford-style user input normalization: hyphens/spaces/O/I/L aliases.
+        assert_eq!(normalize_pairing_code("abcd-wxyz"), "ABCDWXYZ");
+        assert_eq!(normalize_pairing_code(" abcd wxyz "), "ABCDWXYZ");
+        assert_eq!(normalize_pairing_code("AB0D-WXYZ"), "AB0DWXYZ");
+        assert_eq!(normalize_pairing_code("abcd0wxy"), "ABCD0WXY");
+        assert_eq!(normalize_pairing_code("oOIlLwxyz"), "00111WXYZ"[..8]);
+        // Normalized forms hash identically to the canonical code.
+        assert_eq!(
+            hash_pairing_code("ABCD-WXYZ"),
+            hash_pairing_code("abcd wxyz")
+        );
+        assert_ne!(hash_pairing_code("ABCD-WXYZ"), hash_pairing_code("ABCD-WXYA"));
+        // Malformed shapes are rejected before hitting the DB.
+        assert!(!is_well_formed_pairing_code("ABC-WXYZ"));
+        assert!(!is_well_formed_pairing_code("ABCDWXYZA"));
+        assert!(!is_well_formed_pairing_code(""));
+    }
+
+    #[test]
+    fn local_access_token_ephemeral_and_file_backed() {
+        // Ephemeral tokens are never written to disk and stay constant per instance.
+        let a = LocalAccessToken::ephemeral();
+        let b = LocalAccessToken::ephemeral();
+        assert_ne!(a.token(), b.token());
+        assert!(a.path().is_none());
+        assert!(a.matches(a.token()));
+        assert!(!a.matches(b.token()));
+        assert!(!a.matches("  "));
+
+        // File-backed token round-trips and re-loads to the same value with 0600 perms.
+        let dir = std::env::temp_dir().join(format!("teamd_lat_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("teamd.db");
+        std::fs::write(&db_path, b"sqlite").unwrap();
+
+        let first = LocalAccessToken::load_or_create(&db_path).unwrap();
+        let token = first.token().to_string();
+        assert!(token.len() >= 32);
+        assert!(token.bytes().all(|b| b.is_ascii_alphanumeric()));
+        assert_eq!(first.path(), Some(dir.join(LOCAL_ACCESS_TOKEN_FILE).as_path()));
+
+        let reloaded = LocalAccessToken::load_or_create(&db_path).unwrap();
+        assert_eq!(reloaded.token(), token, "token must persist across restarts");
+        assert!(reloaded.matches(&token));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(LOCAL_ACCESS_TOKEN_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600, "token file must be chmod 0600");
+        }
+
+        // :memory: databases never touch the disk.
+        let mem = LocalAccessToken::load_or_create(std::path::Path::new(":memory:")).unwrap();
+        assert!(mem.path().is_none());
+        assert!(!mem.matches(&token));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -4,7 +4,10 @@
 //! with the Python reference server (`teamd/server.py`).
 
 use crate::auth::{
-    client_rate_key, is_https_request, AuthConfig, AuthMode, LoginRateLimiter,
+    client_rate_key, dpop_ath, extract_cookie, generate_pairing_code, generate_random_hex,
+    hash_pairing_code, is_https_request, is_well_formed_pairing_code, now_unix_sec,
+    verify_dpop_proof, verify_dpop_proof_for_jkt, AuthConfig, DpopReplayCache, LocalAccessToken,
+    LoginRateLimiter, CREDENTIAL_PREFIX, SESSION_COOKIE_NAME,
 };
 use crate::broker_client::{self, BrokerClient, BrokerError};
 use crate::github_sync::{self, GitHubClient};
@@ -23,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+use teamd_access_invariants as inv;
 use teamd_core::db::{self, DbError};
 use teamd_core::evidence::{self, EvidenceError};
 use teamd_core::inflight;
@@ -86,6 +90,8 @@ pub(crate) struct ServerState {
     pub(crate) auth: AuthConfig,
     pub(crate) rate_limiter: Arc<LoginRateLimiter>,
     pub(crate) relay_status: Option<HostUplinkStatus>,
+    pub(crate) dpop_replay: DpopReplayCache,
+    pub(crate) local_token: LocalAccessToken,
 }
 
 impl ServerState {
@@ -209,6 +215,8 @@ impl TeamServer {
         };
 
         let auth = config.auth.normalized();
+        let local_token = LocalAccessToken::load_or_create(&config.db_path)
+            .map_err(|e| format!("failed to provision local access token: {e}"))?;
         if auth.mode.cloudflare_enabled() && auth.cf_team_domain.is_some() {
             let auth_warm = auth.clone();
             thread::spawn(move || {
@@ -249,6 +257,8 @@ impl TeamServer {
             auth,
             rate_limiter: Arc::new(LoginRateLimiter::default()),
             relay_status,
+            dpop_replay: DpopReplayCache::new(),
+            local_token,
         });
 
         Ok(Self {
@@ -356,6 +366,8 @@ fn is_auth_exempt(method: &str, path: &str) -> bool {
     match (method, path) {
         ("GET", "/health" | "/" | "/team.html" | "/web/team.html") => true,
         ("GET", "/api/auth/me") => true,
+        ("GET", "/api/access/session") => true,
+        ("POST", "/api/access/exchange") => true,
         ("POST", "/api/auth/login" | "/api/auth/logout") => true,
         ("POST", "/heartbeat" | "/evidence") => true,
         ("POST" | "GET" | "DELETE", "/mcp") => true,
@@ -375,6 +387,734 @@ fn unauthorized_response(auth: &AuthConfig) -> HttpResponse {
             "cloudflare_enabled": auth.mode.cloudflare_enabled(),
         }),
     )
+}
+
+// ---------------------------------------------------------------------------
+// QR one-time pairing, RFC 9449 DPoP credentials & access policy (BB-02/BB-03)
+// ---------------------------------------------------------------------------
+
+/// Credential id reported for loopback local-token callers (not a DB row).
+const LOCAL_TOKEN_CRED_ID: &str = "local-access-token";
+
+/// Resolved caller identity for a single incoming HTTP request.
+#[derive(Debug, Clone)]
+enum RequestAccess {
+    /// No verifiable owner or machine identity.
+    Anonymous,
+    /// Paired owner credential: browser session cookie, DPoP-bound CLI token,
+    /// or the loopback `local-access-token`.
+    OwnerCredential {
+        cred_id: String,
+        kind: &'static str,
+        via: &'static str,
+    },
+    /// Verified human owner session (password login or Cloudflare Access JWT).
+    OwnerSession {
+        user: String,
+        provider: String,
+    },
+    /// Machine caller holding an active `devices.token_hash` Bearer token.
+    Machine {
+        host_id: String,
+    },
+}
+
+impl RequestAccess {
+    /// Whether the caller is an authenticated human owner.
+    fn is_owner(&self) -> bool {
+        matches!(
+            self,
+            RequestAccess::OwnerCredential { .. } | RequestAccess::OwnerSession { .. }
+        )
+    }
+
+    /// `teamd_access_invariants` caller kind, used at every authorization decision.
+    fn caller_kind(&self) -> u8 {
+        match self {
+            RequestAccess::Anonymous => inv::CALLER_ANONYMOUS,
+            RequestAccess::OwnerCredential { .. } => inv::CALLER_OWNER_CREDENTIAL,
+            RequestAccess::OwnerSession { .. } => inv::CALLER_OWNER_SESSION,
+            RequestAccess::Machine { .. } => inv::CALLER_MACHINE,
+        }
+    }
+
+    fn credential_id(&self) -> Option<&str> {
+        match self {
+            RequestAccess::OwnerCredential { cred_id, .. } => Some(cred_id),
+            _ => None,
+        }
+    }
+
+    fn via(&self) -> &str {
+        match self {
+            RequestAccess::Anonymous => "anonymous",
+            RequestAccess::OwnerCredential { via, .. } => via,
+            RequestAccess::OwnerSession { provider, .. } => provider,
+            RequestAccess::Machine { .. } => "machine",
+        }
+    }
+
+    fn user(&self) -> Option<&str> {
+        match self {
+            RequestAccess::OwnerSession { user, .. } => Some(user),
+            _ => None,
+        }
+    }
+
+    /// Whether this caller is bound to a device or a DPoP key.
+    fn device_bound(&self) -> bool {
+        match self {
+            RequestAccess::Machine { .. } => true,
+            RequestAccess::OwnerCredential { kind, .. } => *kind == "cli_dpop",
+            _ => false,
+        }
+    }
+}
+
+/// Whether the request carries a machine device token (Bearer or `X-Device-Token`).
+fn has_device_token_header(req: &HttpRequest) -> bool {
+    req.bearer_token().is_some()
+        || req
+            .header("x-device-token")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some()
+}
+
+/// Resolve a presented credential secret (`cred.<hex>` cookie or Bearer) to an owner identity.
+///
+/// Every decision runs through the Anneal-verified kernel (`can_use_credential`):
+/// revoked/expired credentials are rejected monotonic; DPoP-bound credentials
+/// additionally require a valid per-request proof bound to `htm`/`htu`/`ath`/`jkt`.
+fn resolve_credential_token(
+    req: &HttpRequest,
+    state: &ServerState,
+    raw_secret: &str,
+) -> Option<RequestAccess> {
+    let raw_secret = raw_secret.trim();
+    if raw_secret.len() > 160 {
+        return None;
+    }
+    let secret_hash = db::hash_token(raw_secret);
+    let row = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        db::lookup_access_credential_by_secret_hash(&conn, &secret_hash)
+            .ok()
+            .flatten()
+    }?;
+    let cred_state = if row.get("revoked_at").map(Value::is_null).unwrap_or(false) {
+        inv::CRED_ACTIVE
+    } else {
+        inv::CRED_REVOKED
+    };
+    let now_ms = db::now_ms();
+    let is_expired = row
+        .get("expires_at")
+        .and_then(Value::as_i64)
+        .map(|exp| exp <= now_ms)
+        .unwrap_or(false);
+    let jkt = row
+        .get("dpop_jkt")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let requires_dpop = jkt.is_some();
+    let dpop_verified = if requires_dpop {
+        let htu = format!("{}{}", derive_teamd_url(req, None), req.path);
+        let expected_ath = dpop_ath(raw_secret);
+        verify_dpop_proof_for_jkt(
+            req.header("dpop").unwrap_or(""),
+            &req.method,
+            &htu,
+            Some(&expected_ath),
+            jkt.as_deref(),
+            now_unix_sec(),
+            &state.dpop_replay,
+        )
+        .is_ok()
+    } else {
+        false
+    };
+    if !inv::can_use_credential(cred_state, is_expired, requires_dpop, dpop_verified) {
+        return None;
+    }
+    let cred_id = row.get("cred_id").and_then(Value::as_str)?.to_string();
+    let kind: &'static str = match row.get("kind").and_then(Value::as_str) {
+        Some("cli_dpop") => "cli_dpop",
+        _ => "browser_session",
+    };
+    let via: &'static str = if kind == "cli_dpop" { "dpop" } else { "browser_session" };
+    // Best-effort `last_used_at` touch (never blocks the request).
+    {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = db::touch_access_credential(&conn, &cred_id, now_ms);
+    }
+    Some(RequestAccess::OwnerCredential {
+        cred_id,
+        kind,
+        via,
+    })
+}
+
+/// Resolve the effective caller identity of a request, strongest signal first.
+fn resolve_access(req: &HttpRequest, state: &ServerState, _peer_ip: &str) -> RequestAccess {
+    // 1. Owner credential presented as a Bearer token (`cred.<hex>`).
+    if let Some(token) = req.bearer_token() {
+        if token.starts_with(CREDENTIAL_PREFIX) {
+            if let Some(access) = resolve_credential_token(req, state, token) {
+                return access;
+            }
+        } else if state.local_token.matches(token) {
+            return RequestAccess::OwnerCredential {
+                cred_id: LOCAL_TOKEN_CRED_ID.to_string(),
+                kind: "local_token",
+                via: "local_token",
+            };
+        }
+    }
+    // 2. Owner credential carried by the `teamd_session` cookie (`cred.<hex>`).
+    if let Some(cookie_val) = req
+        .header("cookie")
+        .and_then(|c| extract_cookie(Some(c), SESSION_COOKIE_NAME))
+        .filter(|v| v.starts_with(CREDENTIAL_PREFIX))
+    {
+        if let Some(access) = resolve_credential_token(req, state, cookie_val) {
+            return access;
+        }
+    }
+    // 3. Human owner session (password cookie / Cloudflare Access JWT). Skipped in
+    //    open (`none`) mode, where `authenticate_human` would authenticate everyone.
+    if state.auth.mode.is_enabled() {
+        if let Some(id) = state.auth.authenticate_human(req) {
+            return RequestAccess::OwnerSession {
+                user: id.user,
+                provider: id.provider.to_string(),
+            };
+        }
+    }
+    // 4. Machine device token (`devices.token_hash`, Bearer or `X-Device-Token`).
+    if let Some(raw_tok) = req
+        .bearer_token()
+        .or_else(|| req.header("x-device-token").map(str::trim).filter(|s| !s.is_empty()))
+    {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(Some(dev)) = evidence::authenticate_device_token(&conn, raw_tok) {
+            if let Some(host_id) = dev.get("host_id").and_then(Value::as_str) {
+                return RequestAccess::Machine {
+                    host_id: host_id.to_string(),
+                };
+            }
+        }
+    }
+    RequestAccess::Anonymous
+}
+
+fn machine_forbidden_response(action: &str) -> HttpResponse {
+    HttpResponse::json(
+        403,
+        json!({
+            "code": "machine_access_management_forbidden",
+            "error": format!("Machine device tokens cannot {action}."),
+        }),
+    )
+}
+
+fn require_sign_in_response(conn: &Connection) -> bool {
+    db::get_require_sign_in(conn).unwrap_or(false)
+}
+
+fn current_require_sign_in(state: &ServerState) -> bool {
+    let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+    require_sign_in_response(&conn)
+}
+
+/// Route dispatcher for `/api/access/*` and `/api/auth/me` (BB-02/BB-03).
+/// Returns `None` when the path is not an access route (falls through to 404/405).
+fn handle_access_route(
+    req: &HttpRequest,
+    state: &ServerState,
+    peer_ip: &str,
+    access: &RequestAccess,
+    effective_required: bool,
+) -> Option<HttpResponse> {
+    let parts = path_segments(&req.path);
+    if parts.first() != Some(&"api") || parts.get(1) != Some(&"access") {
+        if req.method == "GET" && req.path == "/api/auth/me" {
+            return Some(handle_auth_me(state, access));
+        }
+        return None;
+    }
+    let sub = parts.get(2).copied();
+    match (req.method.as_str(), sub) {
+        ("GET", Some("session")) => Some(handle_access_session(state, access)),
+        ("POST", Some("pair")) => Some(handle_access_pair(
+            req,
+            state,
+            access,
+            effective_required,
+        )),
+        ("POST", Some("exchange")) => Some(handle_access_exchange(req, state, peer_ip)),
+        ("GET", Some("credentials")) if parts.len() == 3 => {
+            Some(handle_access_list_credentials(state, access))
+        }
+        ("DELETE", Some("credentials")) if parts.len() == 4 => {
+            Some(handle_access_revoke(req, state, access, parts[3]))
+        }
+        ("PUT", Some("require-sign-in")) => Some(handle_access_require_sign_in(
+            req,
+            state,
+            access,
+            effective_required,
+        )),
+        _ => None,
+    }
+}
+
+/// `GET /api/auth/me` — legacy shape plus `require_sign_in` and `credential_id`,
+/// now honoring paired browser/DPoP/local-token credentials.
+fn handle_auth_me(state: &ServerState, access: &RequestAccess) -> HttpResponse {
+    let require_sign_in = current_require_sign_in(state);
+    let auth_mode = state.auth.mode.as_str();
+    let mut payload = json!({
+        "auth_mode": auth_mode,
+        "password_enabled": state.auth.mode.password_enabled(),
+        "cloudflare_enabled": state.auth.mode.cloudflare_enabled(),
+        "require_sign_in": require_sign_in,
+        "credential_id": access.credential_id(),
+        "via": access.via(),
+    });
+    match access {
+        RequestAccess::OwnerCredential { .. } => {
+            payload["authenticated"] = json!(true);
+            payload["user"] = Value::Null;
+            payload["provider"] = Value::Null;
+        }
+        RequestAccess::OwnerSession { user, provider } => {
+            payload["authenticated"] = json!(true);
+            payload["user"] = json!(user);
+            payload["provider"] = json!(provider);
+        }
+        RequestAccess::Machine { host_id } => {
+            payload["authenticated"] = json!(false);
+            payload["user"] = json!(host_id);
+            payload["provider"] = json!("machine");
+        }
+        RequestAccess::Anonymous => {
+            // Open (`none`) mode without `require_sign_in` keeps the legacy
+            // "authenticated local user" semantics for backward compatibility.
+            let open_local = !state.auth.mode.is_enabled() && !require_sign_in;
+            payload["authenticated"] = json!(open_local);
+            payload["user"] = if open_local { json!("local") } else { Value::Null };
+            payload["provider"] = if open_local { json!("none") } else { Value::Null };
+        }
+    }
+    HttpResponse::json(200, payload)
+}
+
+/// `GET /api/access/session`
+fn handle_access_session(state: &ServerState, access: &RequestAccess) -> HttpResponse {
+    let require_sign_in = current_require_sign_in(state);
+    HttpResponse::json(
+        200,
+        json!({
+            "authenticated": access.is_owner(),
+            "via": if access.is_owner() { json!(access.via()) } else { Value::Null },
+            "credential_id": access.credential_id(),
+            "user": access.user(),
+            "require_sign_in": require_sign_in,
+            "auth_mode": state.auth.mode.as_str(),
+            "password_enabled": state.auth.mode.password_enabled(),
+            "cloudflare_enabled": state.auth.mode.cloudflare_enabled(),
+            "device_bound": access.device_bound(),
+        }),
+    )
+}
+
+/// `POST /api/access/pair` — issue a single-use, 10-minute pairing code.
+fn handle_access_pair(
+    req: &HttpRequest,
+    state: &ServerState,
+    access: &RequestAccess,
+    effective_required: bool,
+) -> HttpResponse {
+    // Kernel: machines can never manage access.
+    if matches!(access, RequestAccess::Machine { .. }) {
+        return machine_forbidden_response("issue pairing codes");
+    }
+    if effective_required && !inv::can_manage_access(access.caller_kind()) {
+        return HttpResponse::json(
+            401,
+            json!({"error": "Sign in or pair this device before issuing pairing codes."}),
+        );
+    }
+    let body = match parse_json_object(req) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let label = body
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let ttl_sec = body.get("ttl_sec").and_then(Value::as_i64).unwrap_or(600);
+    let code = generate_pairing_code();
+    let code_hash = hash_pairing_code(&code);
+    let created_by = access.credential_id().map(str::to_string);
+    let created = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        match db::create_pairing_code(
+            &conn,
+            &code_hash,
+            created_by.as_deref(),
+            label,
+            ttl_sec,
+        ) {
+            Ok(v) => v,
+            Err(e) => return db_err_response(e),
+        }
+    };
+    HttpResponse::json(
+        201,
+        json!({
+            "code": code,
+            "expires_at": created.get("expires_at").cloned().unwrap_or(Value::Null),
+            "ttl_sec": created.get("ttl_sec").cloned().unwrap_or(json!(600)),
+            "pair_fragment": format!("#pair={code}"),
+        }),
+    )
+}
+
+/// `POST /api/access/exchange` — consume a pairing code into a credential.
+///
+/// Rate-limited (5 failures / 60s per client key), atomically single-use, and
+/// `mode: "dpop"` requires a valid RFC 9449 proof for THIS request.
+fn handle_access_exchange(
+    req: &HttpRequest,
+    state: &ServerState,
+    peer_ip: &str,
+) -> HttpResponse {
+    let body = match parse_json_object(req) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let rate_key = client_rate_key(req, peer_ip);
+    if state.rate_limiter.is_limited(&rate_key) {
+        return HttpResponse::json(
+            429,
+            json!({"error": "Too many failed pairing attempts. Try again later."}),
+        );
+    }
+    let invalid_code = || {
+        state.rate_limiter.record_failure(&rate_key);
+        HttpResponse::json(
+            401,
+            json!({
+                "code": "invalid_or_expired_code",
+                "error": "Invalid or expired pairing code.",
+            }),
+        )
+    };
+    let code = body
+        .get("code")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !is_well_formed_pairing_code(code) {
+        return invalid_code();
+    }
+    let label = body
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let mode = body
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "browser".to_string());
+    if mode != "browser" && mode != "dpop" {
+        return HttpResponse::json(
+            400,
+            json!({"error": "mode must be \"browser\" or \"dpop\"."}),
+        );
+    }
+    // DPoP mode: verify the proof BEFORE consuming the code so an unproven
+    // caller can never burn a valid pairing code.
+    let verified = if mode == "dpop" {
+        let Some(proof) = req.header("dpop").filter(|s| !s.trim().is_empty()) else {
+            state.rate_limiter.record_failure(&rate_key);
+            return HttpResponse::json(
+                401,
+                json!({
+                    "code": "invalid_dpop_proof",
+                    "error": "mode \"dpop\" requires a DPoP proof header.",
+                }),
+            );
+        };
+        let htu = format!("{}{}", derive_teamd_url(req, None), req.path);
+        match verify_dpop_proof(
+            proof,
+            "POST",
+            &htu,
+            None,
+            now_unix_sec(),
+            &state.dpop_replay,
+        ) {
+            Ok(v) => Some(v),
+            Err(err) => {
+                state.rate_limiter.record_failure(&rate_key);
+                return HttpResponse::json(
+                    401,
+                    json!({"code": "invalid_dpop_proof", "error": err}),
+                );
+            }
+        }
+    } else {
+        None
+    };
+
+    // Kernel-gated atomic single-use consumption.
+    let code_hash = hash_pairing_code(code);
+    let now_ms = db::now_ms();
+    let consumed = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        match db::get_pairing_code(&conn, &code_hash) {
+            Ok(Some(row)) => {
+                let pair_state = if !row.get("revoked_at").map(Value::is_null).unwrap_or(false) {
+                    inv::PAIR_REVOKED
+                } else if !row.get("consumed_at").map(Value::is_null).unwrap_or(false) {
+                    inv::PAIR_CONSUMED
+                } else {
+                    inv::PAIR_ISSUED
+                };
+                let expired = row
+                    .get("expires_at")
+                    .and_then(Value::as_i64)
+                    .map(|exp| exp <= now_ms)
+                    .unwrap_or(true);
+                if !inv::can_consume_pairing_code(pair_state, expired) {
+                    None
+                } else {
+                    db::consume_pairing_code(&conn, &code_hash, now_ms)
+                        .ok()
+                        .flatten()
+                }
+            }
+            _ => None,
+        }
+    };
+    let Some(pair_row) = consumed else {
+        return invalid_code();
+    };
+    let label_final = if label.is_empty() {
+        pair_row
+            .get("label_hint")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    } else {
+        label.to_string()
+    };
+
+    // Issue the credential (only the SHA-256 hash of the secret is persisted).
+    let cred_id = format!("cred-{}", generate_random_hex(8));
+    let kind = if mode == "dpop" { "cli_dpop" } else { "browser_session" };
+    let secret = format!("{CREDENTIAL_PREFIX}{}", generate_random_hex(32));
+    let secret_hash = db::hash_token(&secret);
+    let dpop_jkt = verified.as_ref().map(|v| v.jkt.clone());
+    let secure_only = is_https_request(req);
+    let inserted = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        db::insert_access_credential(
+            &conn,
+            &cred_id,
+            kind,
+            &label_final,
+            peer_ip,
+            &secret_hash,
+            dpop_jkt.as_deref(),
+            secure_only,
+            None,
+        )
+    };
+    if let Err(e) = inserted {
+        return db_err_response(e);
+    }
+    state.publish(
+        "access_credential_created",
+        Some(json!({"credential_id": cred_id, "kind": kind})),
+    );
+    if mode == "browser" {
+        let cookie = format!(
+            "{SESSION_COOKIE_NAME}={secret}; Path=/; HttpOnly; SameSite=Lax{}",
+            if secure_only { "; Secure" } else { "" }
+        );
+        return HttpResponse::json(
+            200,
+            json!({
+                "authenticated": true,
+                "credential_id": cred_id,
+                "kind": kind,
+                "label": label_final,
+            }),
+        )
+        .with_header("Set-Cookie", cookie);
+    }
+    HttpResponse::json(
+        200,
+        json!({
+            "authenticated": true,
+            "credential_id": cred_id,
+            "kind": kind,
+            "label": label_final,
+            "token_type": "DPoP",
+            "access_token": secret,
+            "jkt": dpop_jkt,
+        }),
+    )
+}
+
+/// `GET /api/access/credentials`
+fn handle_access_list_credentials(state: &ServerState, access: &RequestAccess) -> HttpResponse {
+    if matches!(access, RequestAccess::Machine { .. }) {
+        return machine_forbidden_response("list access credentials");
+    }
+    let require_sign_in = current_require_sign_in(state);
+    let creds = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        db::list_access_credentials(&conn)
+    };
+    let creds = match creds {
+        Ok(rows) => rows,
+        Err(e) => return db_err_response(e),
+    };
+    let current_cred = access.credential_id();
+    let credentials: Vec<Value> = creds
+        .into_iter()
+        .map(|c| {
+            let mut item = c;
+            let dpop_bound = !item.get("dpop_jkt").map(Value::is_null).unwrap_or(true);
+            let cred_id = item
+                .get("cred_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let is_current = current_cred == Some(cred_id.as_str());
+            item.as_object_mut().map(|obj| {
+                obj.insert("device_bound".into(), json!(dpop_bound));
+                obj.insert("current".into(), json!(is_current));
+                // Never expose secret material (already absent from the row).
+                obj.remove("secret_hash");
+            });
+            item
+        })
+        .collect();
+    HttpResponse::json(
+        200,
+        json!({"credentials": credentials, "require_sign_in": require_sign_in}),
+    )
+}
+
+/// `DELETE /api/access/credentials/{id}`
+fn handle_access_revoke(
+    req: &HttpRequest,
+    state: &ServerState,
+    access: &RequestAccess,
+    cred_id: &str,
+) -> HttpResponse {
+    if matches!(access, RequestAccess::Machine { .. }) {
+        return machine_forbidden_response("revoke access credentials");
+    }
+    // Kernel: only authenticated human owners may manage access credentials.
+    if !inv::can_manage_access(access.caller_kind()) {
+        return HttpResponse::json(
+            401,
+            json!({"error": "Sign in or pair this device before revoking credentials."}),
+        );
+    }
+    let now_ms = db::now_ms();
+    let revoked = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        db::revoke_access_credential(&conn, cred_id, now_ms)
+    };
+    match revoked {
+        Ok(true) => {
+            state.publish(
+                "access_credential_revoked",
+                Some(json!({"credential_id": cred_id})),
+            );
+            let mut resp =
+                HttpResponse::json(200, json!({"revoked": true, "cred_id": cred_id}));
+            // Revoking the caller's own browser session also clears its cookie.
+            if let RequestAccess::OwnerCredential {
+                cred_id: current,
+                via,
+                ..
+            } = access
+            {
+                if *via == "browser_session" && current == &cred_id {
+                    resp = resp.with_header(
+                        "Set-Cookie",
+                        AuthConfig::clear_session_cookie(is_https_request(req)),
+                    );
+                }
+            }
+            resp
+        }
+        Ok(false) => HttpResponse::json(
+            404,
+            json!({"error": format!("Credential not found or already revoked: {cred_id}")}),
+        ),
+        Err(e) => db_err_response(e),
+    }
+}
+
+/// `PUT /api/access/require-sign-in` — self-lockout-guarded access policy toggle.
+fn handle_access_require_sign_in(
+    req: &HttpRequest,
+    state: &ServerState,
+    access: &RequestAccess,
+    effective_required: bool,
+) -> HttpResponse {
+    let body = match parse_json_object(req) {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+        return HttpResponse::json(
+            400,
+            json!({"error": "Body must include boolean `enabled`."}),
+        );
+    };
+    // Kernel: machines can never manage the access policy.
+    if matches!(access, RequestAccess::Machine { .. }) {
+        return machine_forbidden_response("change the require-sign-in policy");
+    }
+    // Kernel (self-lockout guard): only authenticated human owners may ENABLE
+    // require_sign_in — an anonymous or machine caller must sign in first.
+    if enabled && !inv::can_enable_require_sign_in(access.caller_kind()) {
+        return HttpResponse::json(
+            409,
+            json!({
+                "code": "sign_in_this_device_first",
+                "error": "Sign in this device before requiring sign-in.",
+            }),
+        );
+    }
+    if !enabled && effective_required && !inv::can_manage_access(access.caller_kind()) {
+        return unauthorized_response(&state.auth);
+    }
+    let persisted = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        db::set_require_sign_in(&conn, enabled)
+    };
+    if let Err(e) = persisted {
+        return db_err_response(e);
+    }
+    state.publish(
+        "access_require_sign_in",
+        Some(json!({"require_sign_in": enabled})),
+    );
+    HttpResponse::json(200, json!({"require_sign_in": enabled}))
 }
 
 fn handle_connection(mut stream: TcpStream, state: &ServerState) {
@@ -407,9 +1147,29 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
         }
     };
 
-    if state.auth.mode.is_enabled()
-        && !is_auth_exempt(&req.method, &req.path)
-        && state.auth.authenticate_human(&req).is_none()
+    let require_sign_in = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        db::get_require_sign_in(&conn).unwrap_or(false)
+    };
+    let effective_required = state.auth.mode.is_enabled() || require_sign_in;
+    let access = resolve_access(&req, state, &peer_ip);
+
+    if effective_required && !is_auth_exempt(&req.method, &req.path) {
+        // Machine callers reaching `/api/access/*` get an explicit 403 from the handler.
+        let machine_on_access_route =
+            matches!(access, RequestAccess::Machine { .. }) && req.path.starts_with("/api/access/");
+        if !access.is_owner() && !machine_on_access_route {
+            let _ = unauthorized_response(&state.auth).write_to(&mut stream);
+            return;
+        }
+    }
+    // `/mcp` is exempt from the human gate (device tokens) but must not become an anonymous
+    // backdoor once `require_sign_in` is on without a configured auth mode.
+    if require_sign_in
+        && !state.auth.mode.is_enabled()
+        && req.path == "/mcp"
+        && matches!(access, RequestAccess::Anonymous)
+        && !has_device_token_header(&req)
     {
         let _ = unauthorized_response(&state.auth).write_to(&mut stream);
         return;
@@ -423,7 +1183,7 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
         return;
     }
 
-    let resp = dispatch_request(&req, state, &peer_ip);
+    let resp = dispatch_request(&req, state, &peer_ip, &access, effective_required);
     let _ = resp.write_to(&mut stream);
 }
 
@@ -536,9 +1296,18 @@ fn path_segments(path: &str) -> Vec<&str> {
         .collect()
 }
 
-fn dispatch_request(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpResponse {
+fn dispatch_request(
+    req: &HttpRequest,
+    state: &ServerState,
+    peer_ip: &str,
+    access: &RequestAccess,
+    effective_required: bool,
+) -> HttpResponse {
     if req.method == "OPTIONS" {
         return HttpResponse::empty(204);
+    }
+    if let Some(resp) = handle_access_route(req, state, peer_ip, access, effective_required) {
+        return resp;
     }
     if req.path == "/mcp" {
         return mcp::handle_mcp_request(req, state);
@@ -582,49 +1351,6 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
             payload["relay"] = rs.as_json();
         }
         return HttpResponse::json(200, payload);
-    }
-
-    if path == "/api/auth/me" {
-        let auth_mode = state.auth.mode.as_str();
-        let password_enabled = state.auth.mode.password_enabled();
-        let cloudflare_enabled = state.auth.mode.cloudflare_enabled();
-        if state.auth.mode == AuthMode::None {
-            return HttpResponse::json(
-                200,
-                json!({
-                    "authenticated": true,
-                    "auth_mode": auth_mode,
-                    "password_enabled": password_enabled,
-                    "cloudflare_enabled": cloudflare_enabled,
-                    "user": "local",
-                    "provider": "none",
-                }),
-            );
-        }
-        return match state.auth.authenticate_human(req) {
-            Some(id) => HttpResponse::json(
-                200,
-                json!({
-                    "authenticated": true,
-                    "auth_mode": auth_mode,
-                    "password_enabled": password_enabled,
-                    "cloudflare_enabled": cloudflare_enabled,
-                    "user": id.user,
-                    "provider": id.provider,
-                }),
-            ),
-            None => HttpResponse::json(
-                200,
-                json!({
-                    "authenticated": false,
-                    "auth_mode": auth_mode,
-                    "password_enabled": password_enabled,
-                    "cloudflare_enabled": cloudflare_enabled,
-                    "user": Value::Null,
-                    "provider": Value::Null,
-                }),
-            ),
-        };
     }
 
     if path == "/api/team/overview" {
@@ -1853,6 +2579,7 @@ fn handle_delete(req: &HttpRequest, state: &ServerState) -> HttpResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::AuthMode;
     use std::io::{BufRead, BufReader, Write};
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 

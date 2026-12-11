@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 teamd-core = { path = "../teamd-core" }
+teamd-access-invariants = { path = "../teamd-access-invariants" }
 peers-relay = { path = "../peers-relay" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }

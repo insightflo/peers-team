@@ -17,7 +17,7 @@ pub const DEFAULT_SSE_KEEPALIVE_SEC: u64 = 15;
 const SSE_CHANNEL_CAPACITY: usize = 128;
 
 /// Supported HTTP methods for teamd.
-const ALLOWED_METHODS: &[&str] = &["GET", "POST", "PATCH", "DELETE", "OPTIONS"];
+const ALLOWED_METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 
 /// Errors returned while parsing an HTTP/1.1 request.
 #[derive(Debug, Clone, PartialEq, Eq)]

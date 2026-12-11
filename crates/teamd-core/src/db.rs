@@ -265,6 +265,36 @@ CREATE TABLE IF NOT EXISTS enrollment_codes (
   created_at   INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS app_settings (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pairing_codes (
+  code_hash          TEXT PRIMARY KEY,
+  created_by_cred_id TEXT,
+  label_hint         TEXT NOT NULL DEFAULT '',
+  created_at         INTEGER NOT NULL,
+  expires_at         INTEGER NOT NULL,
+  consumed_at        INTEGER,
+  revoked_at         INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS access_credentials (
+  cred_id      TEXT PRIMARY KEY,
+  kind         TEXT NOT NULL,
+  label        TEXT NOT NULL DEFAULT '',
+  origin       TEXT NOT NULL DEFAULT '',
+  secret_hash  TEXT NOT NULL UNIQUE,
+  dpop_jkt     TEXT,
+  secure_only  INTEGER NOT NULL DEFAULT 0,
+  created_at   INTEGER NOT NULL,
+  last_used_at INTEGER,
+  expires_at   INTEGER,
+  revoked_at   INTEGER
+);
+
 CREATE INDEX IF NOT EXISTS idx_milestones_project ON milestones(project_id);
 CREATE INDEX IF NOT EXISTS idx_members_host ON members(host_id);
 CREATE INDEX IF NOT EXISTS idx_areas_project ON areas(project_id);
@@ -279,6 +309,7 @@ CREATE INDEX IF NOT EXISTS idx_threads_area ON threads(area_id);
 CREATE INDEX IF NOT EXISTS idx_threads_status ON threads(status);
 CREATE INDEX IF NOT EXISTS idx_thread_comments_thread ON thread_comments(thread_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_enrollment_codes_expires ON enrollment_codes(expires_at);
+CREATE INDEX IF NOT EXISTS idx_pairing_codes_expires ON pairing_codes(expires_at);
 "#;
 
 /// Return current UTC epoch timestamp in milliseconds.
@@ -4534,6 +4565,264 @@ pub fn get_overview(
         "projects": projects,
         "milestones": ms_summary,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Access control: app settings, one-time pairing codes, paired credentials
+// ---------------------------------------------------------------------------
+
+/// Default pairing-code lifetime (10 minutes).
+pub const PAIRING_CODE_DEFAULT_TTL_SEC: i64 = 600;
+/// Minimum pairing-code lifetime.
+pub const PAIRING_CODE_MIN_TTL_SEC: i64 = 60;
+/// Maximum pairing-code lifetime.
+pub const PAIRING_CODE_MAX_TTL_SEC: i64 = 3600;
+
+const SETTING_REQUIRE_SIGN_IN: &str = "require_sign_in";
+
+/// Read the persisted `require_sign_in` policy flag (defaults to `false`).
+pub fn get_require_sign_in(conn: &Connection) -> Result<bool, DbError> {
+    use rusqlite::OptionalExtension;
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = ?1",
+            rusqlite::params![SETTING_REQUIRE_SIGN_IN],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(matches!(raw.as_deref(), Some("1" | "true")))
+}
+
+/// Persist the `require_sign_in` policy flag.
+pub fn set_require_sign_in(conn: &Connection, enabled: bool) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        rusqlite::params![
+            SETTING_REQUIRE_SIGN_IN,
+            if enabled { "1" } else { "0" },
+            now_ms()
+        ],
+    )?;
+    Ok(())
+}
+
+/// Clamp a requested pairing TTL: non-positive -> 600s default, otherwise `60..=3600`.
+pub fn clamp_pairing_ttl_sec(ttl_sec: i64) -> i64 {
+    if ttl_sec <= 0 {
+        PAIRING_CODE_DEFAULT_TTL_SEC
+    } else {
+        ttl_sec.clamp(PAIRING_CODE_MIN_TTL_SEC, PAIRING_CODE_MAX_TTL_SEC)
+    }
+}
+
+/// Store a one-time pairing code (SHA-256 `code_hash` only; never the plaintext code).
+pub fn create_pairing_code(
+    conn: &Connection,
+    code_hash: &str,
+    created_by_cred_id: Option<&str>,
+    label_hint: &str,
+    ttl_sec: i64,
+) -> Result<Value, DbError> {
+    let code_hash = code_hash.trim();
+    if code_hash.is_empty() {
+        return Err(DbError::Validation("code_hash is required.".to_string()));
+    }
+    let ttl = clamp_pairing_ttl_sec(ttl_sec);
+    let created_at = now_ms();
+    let expires_at = created_at + ttl * 1000;
+    let label: String = label_hint.trim().chars().take(80).collect();
+    conn.execute(
+        "INSERT INTO pairing_codes (
+            code_hash, created_by_cred_id, label_hint, created_at, expires_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![code_hash, created_by_cred_id, label, created_at, expires_at],
+    )?;
+    Ok(json!({
+        "code_hash": code_hash,
+        "created_by_cred_id": created_by_cred_id,
+        "label_hint": label,
+        "created_at": created_at,
+        "expires_at": expires_at,
+        "ttl_sec": ttl,
+    }))
+}
+
+/// Read-only view of a pairing code row (used to evaluate the access-invariant kernel).
+pub fn get_pairing_code(conn: &Connection, code_hash: &str) -> Result<Option<Value>, DbError> {
+    use rusqlite::OptionalExtension;
+    let row = conn
+        .query_row(
+            "SELECT created_by_cred_id, label_hint, created_at, expires_at, consumed_at, revoked_at
+             FROM pairing_codes WHERE code_hash = ?1",
+            rusqlite::params![code_hash],
+            |r| {
+                Ok(json!({
+                    "created_by_cred_id": r.get::<_, Option<String>>(0)?,
+                    "label_hint": r.get::<_, String>(1)?,
+                    "created_at": r.get::<_, i64>(2)?,
+                    "expires_at": r.get::<_, i64>(3)?,
+                    "consumed_at": r.get::<_, Option<i64>>(4)?,
+                    "revoked_at": r.get::<_, Option<i64>>(5)?,
+                }))
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
+/// Atomically consume a pairing code (single `UPDATE ... WHERE` guard).
+///
+/// Returns `None` if the code is unknown, already consumed, revoked, or expired.
+pub fn consume_pairing_code(
+    conn: &Connection,
+    code_hash: &str,
+    now_ms: i64,
+) -> Result<Option<Value>, DbError> {
+    let changed = conn.execute(
+        "UPDATE pairing_codes SET consumed_at = ?2
+         WHERE code_hash = ?1 AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > ?2",
+        rusqlite::params![code_hash, now_ms],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    Ok(get_pairing_code(conn, code_hash)?)
+}
+
+/// Revoke all outstanding (unconsumed) pairing codes; returns the number revoked.
+pub fn revoke_pending_pairing_codes(conn: &Connection, now_ms: i64) -> Result<usize, DbError> {
+    Ok(conn.execute(
+        "UPDATE pairing_codes SET revoked_at = ?1
+         WHERE consumed_at IS NULL AND revoked_at IS NULL",
+        rusqlite::params![now_ms],
+    )?)
+}
+
+fn access_credential_row(r: &Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "cred_id": r.get::<_, String>(0)?,
+        "kind": r.get::<_, String>(1)?,
+        "label": r.get::<_, String>(2)?,
+        "origin": r.get::<_, String>(3)?,
+        "dpop_jkt": r.get::<_, Option<String>>(4)?,
+        "secure_only": r.get::<_, i64>(5)? != 0,
+        "created_at": r.get::<_, i64>(6)?,
+        "last_used_at": r.get::<_, Option<i64>>(7)?,
+        "expires_at": r.get::<_, Option<i64>>(8)?,
+        "revoked_at": r.get::<_, Option<i64>>(9)?,
+    }))
+}
+
+const ACCESS_CREDENTIAL_COLS: &str = "cred_id, kind, label, origin, dpop_jkt, secure_only, \
+     created_at, last_used_at, expires_at, revoked_at";
+
+/// Insert a paired credential (only the SHA-256 `secret_hash` is stored).
+#[allow(clippy::too_many_arguments)]
+pub fn insert_access_credential(
+    conn: &Connection,
+    cred_id: &str,
+    kind: &str,
+    label: &str,
+    origin: &str,
+    secret_hash: &str,
+    dpop_jkt: Option<&str>,
+    secure_only: bool,
+    expires_at: Option<i64>,
+) -> Result<Value, DbError> {
+    if cred_id.trim().is_empty() || secret_hash.trim().is_empty() {
+        return Err(DbError::Validation(
+            "cred_id and secret_hash are required.".to_string(),
+        ));
+    }
+    if kind.trim().is_empty() {
+        return Err(DbError::Validation("kind is required.".to_string()));
+    }
+    let label: String = label.trim().chars().take(80).collect();
+    let origin: String = origin.trim().chars().take(200).collect();
+    let created_at = now_ms();
+    conn.execute(
+        "INSERT INTO access_credentials (
+            cred_id, kind, label, origin, secret_hash, dpop_jkt, secure_only,
+            created_at, expires_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        rusqlite::params![
+            cred_id,
+            kind,
+            label,
+            origin,
+            secret_hash,
+            dpop_jkt,
+            i64::from(secure_only),
+            created_at,
+            expires_at
+        ],
+    )?;
+    Ok(json!({
+        "cred_id": cred_id,
+        "kind": kind,
+        "label": label,
+        "origin": origin,
+        "dpop_jkt": dpop_jkt,
+        "secure_only": secure_only,
+        "created_at": created_at,
+        "last_used_at": Value::Null,
+        "expires_at": expires_at,
+        "revoked_at": Value::Null,
+    }))
+}
+
+/// Look up a credential (including revoked/expired rows) by `secret_hash`.
+pub fn lookup_access_credential_by_secret_hash(
+    conn: &Connection,
+    secret_hash: &str,
+) -> Result<Option<Value>, DbError> {
+    use rusqlite::OptionalExtension;
+    let sql = format!(
+        "SELECT {ACCESS_CREDENTIAL_COLS} FROM access_credentials WHERE secret_hash = ?1"
+    );
+    Ok(conn
+        .query_row(&sql, rusqlite::params![secret_hash], access_credential_row)
+        .optional()?)
+}
+
+/// Record `last_used_at` for a credential.
+pub fn touch_access_credential(
+    conn: &Connection,
+    cred_id: &str,
+    now_ms: i64,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE access_credentials SET last_used_at = ?2 WHERE cred_id = ?1",
+        rusqlite::params![cred_id, now_ms],
+    )?;
+    Ok(())
+}
+
+/// List all credentials (newest first), never exposing `secret_hash`.
+pub fn list_access_credentials(conn: &Connection) -> Result<Vec<Value>, DbError> {
+    let sql = format!(
+        "SELECT {ACCESS_CREDENTIAL_COLS} FROM access_credentials ORDER BY created_at DESC, cred_id DESC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map([], access_credential_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Revoke a credential immediately. Returns `true` iff an active credential was revoked.
+pub fn revoke_access_credential(
+    conn: &Connection,
+    cred_id: &str,
+    now_ms: i64,
+) -> Result<bool, DbError> {
+    let changed = conn.execute(
+        "UPDATE access_credentials SET revoked_at = ?2
+         WHERE cred_id = ?1 AND revoked_at IS NULL",
+        rusqlite::params![cred_id, now_ms],
+    )?;
+    Ok(changed > 0)
 }
 
 #[cfg(test)]

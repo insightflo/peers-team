@@ -12,6 +12,12 @@ use crate::db::{
     list_threads, new_id, record_milestone_broadcast, resolve_thread, rotate_device_token,
     transition_task, update_milestone, update_project, update_task, DbError,
 };
+use crate::db::{
+    clamp_pairing_ttl_sec, consume_pairing_code, create_pairing_code, get_pairing_code,
+    get_require_sign_in, insert_access_credential, list_access_credentials,
+    lookup_access_credential_by_secret_hash, revoke_access_credential,
+    revoke_pending_pairing_codes, set_require_sign_in, touch_access_credential,
+};
 use crate::seed::seed_demo_data;
 
 fn setup_seeded() -> Connection {
@@ -37,7 +43,7 @@ fn test_schema_10_tables_wal_and_safe_migrations() {
         .expect("foreign_keys");
     assert_eq!(fk, 1);
 
-    // Verify exact 10 domain tables
+    // Verify exact 10 domain tables + 3 access-control tables
     let mut stmt = conn
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
         .expect("prepare");
@@ -59,6 +65,9 @@ fn test_schema_10_tables_wal_and_safe_migrations() {
         "threads",
         "thread_comments",
         "enrollment_codes",
+        "app_settings",
+        "pairing_codes",
+        "access_credentials",
     ]
     .into_iter()
     .map(String::from)
@@ -509,4 +518,193 @@ fn test_devices_live_active_tasks_and_overview_kpi_keys() {
     for k in ["area_approval", "thread", "blocked_task", "merge_pr"] {
         assert!(kinds.contains(k), "missing inbox kind: {k}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// BB-02: access-control persistence (app_settings / pairing_codes / credentials)
+// ---------------------------------------------------------------------------
+
+fn setup_empty() -> Connection {
+    let conn = connect(Path::new(":memory:")).expect("connect in-memory");
+    init_db(&conn).expect("init_db");
+    conn
+}
+
+#[test]
+fn test_require_sign_in_defaults_false_and_round_trips() {
+    let conn = setup_empty();
+    assert!(!get_require_sign_in(&conn).unwrap());
+    set_require_sign_in(&conn, true).unwrap();
+    assert!(get_require_sign_in(&conn).unwrap());
+    set_require_sign_in(&conn, true).unwrap(); // idempotent upsert
+    assert!(get_require_sign_in(&conn).unwrap());
+    set_require_sign_in(&conn, false).unwrap();
+    assert!(!get_require_sign_in(&conn).unwrap());
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM app_settings", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1);
+}
+
+#[test]
+fn test_pairing_ttl_is_clamped() {
+    assert_eq!(clamp_pairing_ttl_sec(0), 600);
+    assert_eq!(clamp_pairing_ttl_sec(-5), 600);
+    assert_eq!(clamp_pairing_ttl_sec(1), 60);
+    assert_eq!(clamp_pairing_ttl_sec(60), 60);
+    assert_eq!(clamp_pairing_ttl_sec(900), 900);
+    assert_eq!(clamp_pairing_ttl_sec(3600), 3600);
+    assert_eq!(clamp_pairing_ttl_sec(999_999), 3600);
+
+    let conn = setup_empty();
+    let a = create_pairing_code(&conn, &hash_token("AAAA"), None, "x", 5).unwrap();
+    assert_eq!(a["ttl_sec"], 60);
+    let b = create_pairing_code(&conn, &hash_token("BBBB"), None, "x", 0).unwrap();
+    assert_eq!(b["ttl_sec"], 600);
+    assert_eq!(
+        b["expires_at"].as_i64().unwrap() - b["created_at"].as_i64().unwrap(),
+        600_000
+    );
+    let c = create_pairing_code(&conn, &hash_token("CCCC"), None, "x", 86_400).unwrap();
+    assert_eq!(c["ttl_sec"], 3600);
+}
+
+#[test]
+fn test_pairing_code_stores_only_hash_and_rejects_duplicates() {
+    let conn = setup_empty();
+    let h = hash_token("ABCD-EFGH");
+    create_pairing_code(&conn, &h, Some("cred-1"), "laptop", 600).unwrap();
+    let stored: String = conn
+        .query_row("SELECT code_hash FROM pairing_codes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, h);
+    assert_eq!(stored.len(), 64);
+    assert!(!stored.contains("ABCD"));
+    assert!(create_pairing_code(&conn, &h, None, "", 600).is_err());
+    assert!(matches!(
+        create_pairing_code(&conn, "  ", None, "", 600),
+        Err(DbError::Validation(_))
+    ));
+    let row = get_pairing_code(&conn, &h).unwrap().unwrap();
+    assert_eq!(row["created_by_cred_id"], "cred-1");
+    assert_eq!(row["label_hint"], "laptop");
+    assert!(row["consumed_at"].is_null());
+    assert!(get_pairing_code(&conn, "nope").unwrap().is_none());
+}
+
+#[test]
+fn test_pairing_code_single_use_atomic_consume() {
+    let conn = setup_empty();
+    let h = hash_token("ONCE-ONLY");
+    let created = create_pairing_code(&conn, &h, None, "phone", 600).unwrap();
+    let t = created["created_at"].as_i64().unwrap() + 1;
+    let first = consume_pairing_code(&conn, &h, t).unwrap().expect("first consume");
+    assert_eq!(first["label_hint"], "phone");
+    assert_eq!(first["consumed_at"], t);
+    assert!(consume_pairing_code(&conn, &h, t).unwrap().is_none());
+    assert!(consume_pairing_code(&conn, &h, t + 5).unwrap().is_none());
+    assert!(consume_pairing_code(&conn, "unknown-hash", t).unwrap().is_none());
+}
+
+#[test]
+fn test_pairing_code_expiry_boundary_and_revoke() {
+    let conn = setup_empty();
+    let h = hash_token("EXPIRES");
+    let created = create_pairing_code(&conn, &h, None, "", 600).unwrap();
+    let exp = created["expires_at"].as_i64().unwrap();
+    // exactly at expiry -> rejected (strict `expires_at > now`)
+    assert!(consume_pairing_code(&conn, &h, exp).unwrap().is_none());
+    assert!(consume_pairing_code(&conn, &h, exp + 1).unwrap().is_none());
+    // one ms before expiry -> accepted
+    assert!(consume_pairing_code(&conn, &h, exp - 1).unwrap().is_some());
+
+    let h2 = hash_token("REVOKED");
+    let c2 = create_pairing_code(&conn, &h2, None, "", 600).unwrap();
+    assert_eq!(
+        revoke_pending_pairing_codes(&conn, c2["created_at"].as_i64().unwrap()).unwrap(),
+        1
+    );
+    assert!(consume_pairing_code(&conn, &h2, c2["created_at"].as_i64().unwrap() + 1)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn test_access_credential_lifecycle_and_immediate_revoke() {
+    let conn = setup_empty();
+    let secret_hash = hash_token("raw-secret-1");
+    let inserted = insert_access_credential(
+        &conn,
+        "cred-A",
+        "browser_session",
+        "Mac Safari",
+        "http://localhost",
+        &secret_hash,
+        None,
+        false,
+        Some(4_102_444_800_000),
+    )
+    .unwrap();
+    assert_eq!(inserted["cred_id"], "cred-A");
+    assert!(inserted.get("secret_hash").is_none());
+
+    let dpop = insert_access_credential(
+        &conn,
+        "cred-B",
+        "cli_dpop",
+        "pt",
+        "",
+        &hash_token("raw-secret-2"),
+        Some("jkt-123"),
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(dpop["dpop_jkt"], "jkt-123");
+    assert_eq!(dpop["secure_only"], true);
+
+    // secret_hash is UNIQUE
+    assert!(insert_access_credential(
+        &conn, "cred-C", "browser_session", "", "", &secret_hash, None, false, None
+    )
+    .is_err());
+
+    let found = lookup_access_credential_by_secret_hash(&conn, &secret_hash)
+        .unwrap()
+        .expect("found");
+    assert_eq!(found["cred_id"], "cred-A");
+    assert!(found["revoked_at"].is_null());
+    assert!(found["last_used_at"].is_null());
+    assert!(lookup_access_credential_by_secret_hash(&conn, "zzz").unwrap().is_none());
+
+    touch_access_credential(&conn, "cred-A", 1234).unwrap();
+    let touched = lookup_access_credential_by_secret_hash(&conn, &secret_hash)
+        .unwrap()
+        .unwrap();
+    assert_eq!(touched["last_used_at"], 1234);
+
+    let listed = list_access_credentials(&conn).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|c| c.get("secret_hash").is_none()));
+
+    assert!(revoke_access_credential(&conn, "cred-A", 5555).unwrap());
+    assert!(!revoke_access_credential(&conn, "cred-A", 6666).unwrap()); // already revoked
+    assert!(!revoke_access_credential(&conn, "missing", 6666).unwrap());
+    let revoked = lookup_access_credential_by_secret_hash(&conn, &secret_hash)
+        .unwrap()
+        .unwrap();
+    assert_eq!(revoked["revoked_at"], 5555); // first revocation timestamp is preserved
+}
+
+#[test]
+fn test_access_credential_validation_errors() {
+    let conn = setup_empty();
+    assert!(matches!(
+        insert_access_credential(&conn, "", "k", "", "", "h", None, false, None),
+        Err(DbError::Validation(_))
+    ));
+    assert!(matches!(
+        insert_access_credential(&conn, "c", "  ", "", "", "h", None, false, None),
+        Err(DbError::Validation(_))
+    ));
 }
