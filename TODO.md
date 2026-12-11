@@ -193,9 +193,9 @@
 - [x] **BB-04** `web/team.html`: 설정→기기(Devices) 관리 UI, 무CDN 순수 JS QR SVG + 10분 카운트다운 + `#pair=` 무로그 프래그먼트 자동 수신 + `Require sign-in` 셀프 잠금 방지 자동 페어링 플로우 + 4중 게이트 API 허용 목록 동기화 (4중 격리 게이트 전수 PASS)
 
 ### Phase BB-B — 구조화 선택 카드 & 일괄 지시 · 유휴 에이전트 깨우기 (`door: two-way`)
-- [ ] **BB-05** `crates/teamd-core/src/db.rs` · `crates/teamd/src/mcp.rs`: `thread_interactions` 테이블, `ask_user_question` MCP 도구(1~10문항 · 2~4옵션 · `preview` · 자동 `Other` · 30m~7d 만료) 및 `check_decisions` 응답 반환
-- [ ] **BB-06** `crates/teamd/src/server.rs` · `broker_client.rs`: `POST /api/threads/bulk-reply`(순차 전송 · 부분 실패 정확 보고 · `queue`/`steer`) + 태스크/스레드 댓글 `notify_last_agent` 유휴 에이전트 깨우기 브리지 연동
-- [ ] **BB-07** `web/team.html`: 스레드 인라인 구조화 선택 카드(모바일 `>=48px` · 접이식 `preview` · `Other`), 멀티 스레드 체크 + 일괄 지시 컴포저(부분 실패 시 미전송 수신자/초안 보존), `::task{id}` 인라인 카드 및 에이전트 깨우기 토글
+- [x] **BB-05** `crates/teamd-core/src/db.rs` · `crates/teamd/src/mcp.rs`: `thread_interactions` 테이블, `ask_user_question` MCP 도구(1~10문항 · 2~4옵션 · `preview` · 자동 `Other` · 30m~7d 만료) 및 `check_decisions` 응답 반환
+- [x] **BB-06** `crates/teamd/src/server.rs` · `broker_client.rs`: `POST /api/threads/bulk-reply`(순차 전송 · 부분 실패 정확 보고 · `queue`/`steer`) + 태스크/스레드 댓글 `notify_last_agent` 유휴 에이전트 깨우기 브리지 연동 (170 Rust tests PASS)
+- [x] **BB-07** `web/team.html`: 스레드 인라인 구조화 선택 카드(모바일 `>=48px` · 접이식 `preview` · `Other`), 멀티 스레드 체크 + 일괄 지시 컴포저(부분 실패 시 미전송 수신자/초안 보존), `::task{id}` 인라인 카드 및 에이전트 깨우기 토글 (4중 격리 게이트 전수 PASS)
 
 ### Phase BB-C — 워크트리 프로비저닝 표준 & 중앙 MCP 게이트웨이 (`door: two-way` → `one-way`)
 - [x] **BB-08** `dgate` + `peers-team`: `.worktreeinclude` 안전 복사기(심볼릭 링크 차단 · 추적 파일 우선 · 프로비저닝 로그) 및 `.peers-env-setup.sh`/`.peers-env-teardown.sh` 훅 규격화 + 테스트 (`tests/test_worktree_provision.py` 8/8 PASS)
