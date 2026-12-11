@@ -1239,7 +1239,6 @@ mod tests {
         let make_req = |query: Vec<(&str, &str)>, headers: Vec<(&str, &str)>| HttpRequest {
             method: "POST".to_string(),
             path: "/mcp".to_string(),
-            raw_target: "/mcp".to_string(),
             query: query
                 .into_iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
