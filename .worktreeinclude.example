@@ -1,0 +1,32 @@
+# .worktreeinclude — provisioning list for agent-owned worktrees.
+#
+# Copy this file to the repository root as `.worktreeinclude` and edit it.
+# `scripts/worktree-provision.sh --source <MAIN_REPO> --target <WORKTREE_DIR>`
+# copies matching UNTRACKED files from the main checkout into a git worktree
+# as independent copies. See docs/worktree-hooks.md for the full contract.
+#
+# Grammar (gitignore-style):
+#   - blank lines and lines starting with '#' are ignored
+#   - '!pattern' negates an earlier match (last match wins)
+#   - a trailing '/' matches directories recursively
+#   - a pattern containing '/' is anchored to the repository root;
+#     a pattern without '/' matches the basename at any depth
+#   - globs: '*' and '?' never cross '/', '**' spans path segments,
+#     '[abc]' character classes
+#   - paths that are git-tracked in the target worktree are NEVER overwritten
+#   - symlinks in the source are skipped, never dereferenced
+#
+# Local environment files (typically gitignored) that agents need:
+.env
+.env.local
+.env.*.local
+# ...but never copy the tracked template:
+!.env.example
+# Developer certificates, whole directory recursively:
+certs/
+# A single nested file (anchored, because it contains '/'):
+config/agent-local.yaml
+# Anything named 'tools-local' at any depth (file or directory contents):
+tools-local
+# Multi-segment glob example — any 'state.json' two levels under '.agents':
+.agents/**/state.json
