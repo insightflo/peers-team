@@ -20,6 +20,7 @@ use crate::mcp;
 use peers_relay::tunnel::{default_relay_key_path, HostUplinkHandle, HostUplinkStatus};
 use rusqlite::{Connection, ErrorCode};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1597,6 +1598,35 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
         };
     }
 
+    // GET /api/threads/<id>/interactions
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "threads" && parts[3] == "interactions" {
+        let thread_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_thread_interactions(
+            &conn,
+            Some(thread_id),
+            req.query_param("status"),
+            db::now_ms(),
+        ) {
+            Ok(items) => HttpResponse::json(200, json!({"interactions": items})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/interactions?thread_id=<id>&status=<open|answered|dismissed|expired>
+    if path == "/api/interactions" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_thread_interactions(
+            &conn,
+            req.query_param("thread_id"),
+            req.query_param("status"),
+            db::now_ms(),
+        ) {
+            Ok(items) => HttpResponse::json(200, json!({"interactions": items})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
     if path == "/api/devices" {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
         return match db::list_devices(&conn) {
@@ -1968,6 +1998,71 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
         return HttpResponse::json(201, created);
     }
 
+    // POST /api/tasks/<id>/comments
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "comments" {
+        let task_id = parts[2];
+        let author = body
+            .get("author")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("human");
+        let comment_body = body.get("body").and_then(Value::as_str).unwrap_or("");
+        let mentions: Option<Vec<String>> = body
+            .get("mentions")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            });
+        let evidence_ref = body.get("evidence_ref").and_then(Value::as_str);
+        let notify_last_agent = match body_bool_field(&body, "notify_last_agent") {
+            Ok(opt) => opt.unwrap_or(false),
+            Err(resp) => return resp,
+        };
+        let mode = match body_mode_field(&body) {
+            Ok(m) => m,
+            Err(resp) => return resp,
+        };
+
+        let (comment, wake_peer) = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let c = match db::add_task_comment(
+                &conn,
+                task_id,
+                author,
+                comment_body,
+                mentions.as_deref(),
+                evidence_ref,
+            ) {
+                Ok(c) => c,
+                Err(e) => return db_err_response(e),
+            };
+            let peer = if notify_last_agent {
+                db::find_last_agent_peer_for_task(&conn, task_id).ok().flatten()
+            } else {
+                None
+            };
+            (c, peer)
+        };
+        state.publish("task_comment", Some(json!({"task_id": task_id})));
+        let mut payload = comment;
+        if notify_last_agent {
+            // Best-effort idle-agent wake; the comment write already succeeded.
+            let woken_peer = attempt_agent_wake(
+                state,
+                "task",
+                task_id,
+                wake_peer,
+                &mode,
+                comment_body,
+                author,
+            );
+            payload["woken_peer"] = woken_peer.into();
+        }
+        return HttpResponse::json(201, payload);
+    }
+
     // POST /api/tasks/<id>/assign
     if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "assign" {
         let task_id = parts[2];
@@ -2136,6 +2231,11 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
         return HttpResponse::json(200, updated);
     }
 
+    // POST /api/threads/bulk-reply
+    if path == "/api/threads/bulk-reply" {
+        return handle_threads_bulk_reply(state, &body);
+    }
+
     // POST /api/threads
     if path == "/api/threads" {
         let created = {
@@ -2178,6 +2278,25 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
         return HttpResponse::json(201, created);
     }
 
+    // POST /api/threads/<id>/interactions
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "threads" && parts[3] == "interactions" {
+        return handle_interaction_create(state, parts[2], &body);
+    }
+
+    // POST /api/interactions/<id>/answer
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "interactions" && parts[3] == "answer" {
+        return handle_interaction_answer(state, parts[2], &body);
+    }
+
+    // POST /api/interactions/<id>/dismiss
+    if parts.len() == 4
+        && parts[0] == "api"
+        && parts[1] == "interactions"
+        && parts[3] == "dismiss"
+    {
+        return handle_interaction_dismiss(state, parts[2], &body);
+    }
+
     // POST /api/threads/<id>/comments
     if parts.len() == 4 && parts[0] == "api" && parts[1] == "threads" && parts[3] == "comments" {
         let thread_id = parts[2];
@@ -2196,8 +2315,16 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
                     .collect()
             });
         let evidence_ref = body.get("evidence_ref").and_then(Value::as_str);
+        let notify_last_agent = match body_bool_field(&body, "notify_last_agent") {
+            Ok(opt) => opt.unwrap_or(false),
+            Err(resp) => return resp,
+        };
+        let mode = match body_mode_field(&body) {
+            Ok(m) => m,
+            Err(resp) => return resp,
+        };
 
-        let comment = {
+        let (comment, wake_peer) = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             let c = match db::add_thread_comment(
                 &conn,
@@ -2213,10 +2340,30 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
             if let Some(client) = &state.broker_client {
                 let _ = client.notify_thread_mentions(&conn, thread_id, &c);
             }
-            c
+            let peer = if notify_last_agent {
+                db::find_last_agent_peer_for_thread(&conn, thread_id).ok().flatten()
+            } else {
+                None
+            };
+            (c, peer)
         };
         state.publish("thread_comment", Some(json!({"thread_id": thread_id})));
-        return HttpResponse::json(201, comment);
+        let mut payload = comment;
+        if notify_last_agent {
+            // Best-effort idle-agent wake; the comment write above already
+            // succeeded and must never fail because the broker is offline.
+            let woken_peer = attempt_agent_wake(
+                state,
+                "thread",
+                thread_id,
+                wake_peer,
+                &mode,
+                comment_body,
+                author,
+            );
+            payload["woken_peer"] = woken_peer.into();
+        }
+        return HttpResponse::json(201, payload);
     }
 
     // POST /api/threads/<id>/resolve
@@ -2464,6 +2611,460 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
     }
 
     HttpResponse::json(404, json!({"error": format!("Not found: {path}")}))
+}
+
+// ---------------------------------------------------------------------------
+// BB-05/BB-06 interaction, bulk-reply, and idle-agent wake handlers
+// ---------------------------------------------------------------------------
+
+/// Read an optional boolean body field (rejecting non-boolean values).
+fn body_bool_field(body: &Value, key: &str) -> Result<Option<bool>, HttpResponse> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(HttpResponse::json(
+            400,
+            json!({"error": format!("{key} must be a boolean.")}),
+        )),
+    }
+}
+
+/// Read the optional `mode` body field, defaulting to `"queue"`.
+fn body_mode_field(body: &Value) -> Result<String, HttpResponse> {
+    match body.get("mode") {
+        None | Some(Value::Null) => Ok("queue".to_string()),
+        Some(Value::String(s)) => {
+            let m = s.trim();
+            if matches!(m, "queue" | "steer") {
+                Ok(m.to_string())
+            } else {
+                Err(HttpResponse::json(
+                    400,
+                    json!({"error": "mode must be 'queue' or 'steer'."}),
+                ))
+            }
+        }
+        Some(_) => Err(HttpResponse::json(
+            400,
+            json!({"error": "mode must be 'queue' or 'steer'."}),
+        )),
+    }
+}
+
+/// Best-effort idle-agent wake through the broker, publishing an `agent_wake`
+/// SSE event with `{target_kind, target_id, peer_id, mode, delivered}`.
+/// Returns the woken peer id only when the broker push was actually delivered;
+/// broker-outage failures are swallowed (never fail an already-written comment).
+fn attempt_agent_wake(
+    state: &ServerState,
+    target_kind: &str,
+    target_id: &str,
+    peer_id: Option<String>,
+    mode: &str,
+    body: &str,
+    by: &str,
+) -> Option<String> {
+    let Some(peer) = peer_id else {
+        state.publish(
+            "agent_wake",
+            Some(json!({
+                "target_kind": target_kind,
+                "target_id": target_id,
+                "peer_id": Value::Null,
+                "mode": mode,
+                "delivered": false,
+            })),
+        );
+        return None;
+    };
+    let delivered = match state.broker_client.as_ref() {
+        Some(client) => client
+            .wake_idle_agent(target_kind, target_id, &peer, mode, body, by)
+            .is_ok(),
+        None => false,
+    };
+    state.publish(
+        "agent_wake",
+        Some(json!({
+            "target_kind": target_kind,
+            "target_id": target_id,
+            "peer_id": peer.clone(),
+            "mode": mode,
+            "delivered": delivered,
+        })),
+    );
+    if delivered {
+        Some(peer)
+    } else {
+        None
+    }
+}
+
+/// Build a readable human summary comment for an answered interaction.
+fn format_interaction_answer_comment(interaction: &Value, answered_by: &str) -> String {
+    let questions: Vec<Value> = interaction
+        .get("questions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let answers: Vec<Value> = interaction
+        .get("answers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut lines = vec![format!(
+        "[질문 카드 응답] {answered_by}이(가) 질문 {}건에 응답했습니다.",
+        questions.len()
+    )];
+    for q in &questions {
+        let qid = q.get("id").and_then(Value::as_str).unwrap_or("");
+        let header = q
+            .get("header")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(qid);
+        let options = q.get("options").and_then(Value::as_array).cloned().unwrap_or_default();
+        let answer = answers
+            .iter()
+            .find(|a| a.get("question_id").and_then(Value::as_str) == Some(qid));
+
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(a) = answer {
+            if let Some(selected) = a.get("selected").and_then(Value::as_array) {
+                for v in selected {
+                    if let Some(vs) = v.as_str() {
+                        let label = options
+                            .iter()
+                            .find(|o| {
+                                o.get("value")
+                                    .and_then(Value::as_str)
+                                    .map(|s| s.trim() == vs.trim())
+                                    .unwrap_or(false)
+                            })
+                            .and_then(|o| o.get("label").and_then(Value::as_str))
+                            .unwrap_or(vs);
+                        parts.push(label.to_string());
+                    }
+                }
+            }
+            if let Some(other) = a
+                .get("other_text")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                parts.push(format!("기타: {other}"));
+            }
+        }
+        if parts.is_empty() {
+            parts.push("(응답 없음)".to_string());
+        }
+        lines.push(format!("- {header}: {}", parts.join(", ")));
+    }
+    lines.join("\n")
+}
+
+/// `POST /api/threads/<id>/interactions`
+fn handle_interaction_create(state: &ServerState, thread_id: &str, body: &Value) -> HttpResponse {
+    let questions = body.get("questions").cloned().unwrap_or(Value::Null);
+    if let Err(e) = db::validate_interaction_questions(&questions) {
+        return db_err_response(e);
+    }
+    let timeout_sec = match body.get("timeout_sec") {
+        None | Some(Value::Null) => db::INTERACTION_TIMEOUT_DEFAULT_SEC,
+        Some(v) => match v.as_i64() {
+            Some(n) => n,
+            None => {
+                return HttpResponse::json(
+                    400,
+                    json!({"error": "timeout_sec must be an integer."}),
+                );
+            }
+        },
+    };
+    let kind = body
+        .get("kind")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let task_id = body
+        .get("task_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let created_by = body
+        .get("created_by")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let payload_json = serde_json::to_string(&json!({"questions": questions}))
+        .unwrap_or_else(|_| "{}".to_string());
+
+    let created = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        match db::create_thread_interaction(
+            &conn,
+            thread_id,
+            task_id.as_deref(),
+            kind.as_deref(),
+            &payload_json,
+            created_by.as_deref(),
+            timeout_sec,
+        ) {
+            Ok(c) => c,
+            Err(e) => return db_err_response(e),
+        }
+    };
+    state.publish(
+        "interaction_created",
+        Some(json!({
+            "interaction_id": created.get("interaction_id").cloned().unwrap_or(Value::Null),
+            "thread_id": thread_id,
+        })),
+    );
+    HttpResponse::json(201, json!({"interaction": created}))
+}
+
+/// `POST /api/interactions/<id>/answer`
+fn handle_interaction_answer(
+    state: &ServerState,
+    interaction_id: &str,
+    body: &Value,
+) -> HttpResponse {
+    let answered_by = body
+        .get("answered_by")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("human")
+        .to_string();
+    let mode = match body_mode_field(body) {
+        Ok(m) => m,
+        Err(resp) => return resp,
+    };
+    let notify = match body_bool_field(body, "notify_last_agent") {
+        Ok(opt) => opt.unwrap_or(true),
+        Err(resp) => return resp,
+    };
+    let answers = match body.get("answers") {
+        Some(v @ Value::Array(_)) => v.clone(),
+        _ => {
+            return HttpResponse::json(
+                400,
+                json!({"error": "answers must be an array of {question_id, selected, other_text?} objects."}),
+            );
+        }
+    };
+    let answers_json = serde_json::to_string(&answers).unwrap_or_else(|_| "[]".to_string());
+
+    let (interaction, thread_id, comment, summary, peer) = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let interaction =
+            match db::answer_thread_interaction(&conn, interaction_id, &answers_json, &answered_by, db::now_ms()) {
+                Ok(v) => v,
+                Err(e) => return db_err_response(e),
+            };
+        let thread_id = interaction
+            .get("thread_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let summary = format_interaction_answer_comment(&interaction, &answered_by);
+        let comment = match db::add_thread_comment(&conn, &thread_id, &answered_by, &summary, None, None) {
+            Ok(c) => c,
+            Err(e) => return db_err_response(e),
+        };
+        let peer = if notify {
+            db::find_last_agent_peer_for_thread(&conn, &thread_id).ok().flatten()
+        } else {
+            None
+        };
+        (interaction, thread_id, comment, summary, peer)
+    };
+
+    state.publish(
+        "thread_comment",
+        Some(json!({"thread_id": thread_id})),
+    );
+    let woken_peer = if notify {
+        attempt_agent_wake(
+            state,
+            "thread",
+            &thread_id,
+            peer,
+            &mode,
+            &summary,
+            &answered_by,
+        )
+    } else {
+        None
+    };
+    state.publish(
+        "interaction_answered",
+        Some(json!({
+            "interaction_id": interaction_id,
+            "thread_id": thread_id,
+            "comment_id": comment.get("comment_id").cloned().unwrap_or(Value::Null),
+            "woken_peer": woken_peer,
+        })),
+    );
+    HttpResponse::json(
+        200,
+        json!({"interaction": interaction, "woken_peer": woken_peer}),
+    )
+}
+
+/// `POST /api/interactions/<id>/dismiss`
+fn handle_interaction_dismiss(
+    state: &ServerState,
+    interaction_id: &str,
+    body: &Value,
+) -> HttpResponse {
+    let dismissed_by = body
+        .get("dismissed_by")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("human")
+        .to_string();
+    let updated = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        match db::dismiss_thread_interaction(&conn, interaction_id, &dismissed_by, db::now_ms()) {
+            Ok(v) => v,
+            Err(e) => return db_err_response(e),
+        }
+    };
+    state.publish(
+        "interaction_dismissed",
+        Some(json!({
+            "interaction_id": interaction_id,
+            "thread_id": updated.get("thread_id").cloned().unwrap_or(Value::Null),
+        })),
+    );
+    HttpResponse::json(200, json!({"interaction": updated}))
+}
+
+/// `POST /api/threads/bulk-reply`
+fn handle_threads_bulk_reply(state: &ServerState, body: &Value) -> HttpResponse {
+    let Some(raw_ids) = body.get("thread_ids").and_then(Value::as_array) else {
+        return HttpResponse::json(
+            400,
+            json!({"error": "thread_ids must be a non-empty array of thread ids."}),
+        );
+    };
+    if raw_ids.is_empty() {
+        return HttpResponse::json(
+            400,
+            json!({"error": "thread_ids must contain at least one thread id."}),
+        );
+    }
+    if raw_ids.len() > 50 {
+        return HttpResponse::json(
+            400,
+            json!({"error": "thread_ids is capped at 50 threads per call."}),
+        );
+    }
+    let mut ordered_ids: Vec<String> = Vec::with_capacity(raw_ids.len());
+    for v in raw_ids {
+        match v.as_str() {
+            Some(s) if !s.trim().is_empty() => ordered_ids.push(s.trim().to_string()),
+            _ => {
+                return HttpResponse::json(
+                    400,
+                    json!({"error": "thread_ids must contain non-empty string ids."}),
+                );
+            }
+        }
+    }
+    let reply_body = body.get("body").and_then(Value::as_str).unwrap_or("");
+    if reply_body.trim().is_empty() {
+        return HttpResponse::json(400, json!({"error": "body is required."}));
+    }
+    if reply_body.len() > 16_384 {
+        return HttpResponse::json(400, json!({"error": "body must be <= 16384 bytes."}));
+    }
+    let author = body
+        .get("author")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("human")
+        .to_string();
+    let mode = match body_mode_field(body) {
+        Ok(m) => m,
+        Err(resp) => return resp,
+    };
+    let notify = match body_bool_field(body, "notify_last_agent") {
+        Ok(opt) => opt.unwrap_or(true),
+        Err(resp) => return resp,
+    };
+
+    // Deduplicate thread ids while preserving first-seen order.
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut unique_ids: Vec<String> = Vec::with_capacity(ordered_ids.len());
+    for tid in ordered_ids {
+        if seen.insert(tid.clone()) {
+            unique_ids.push(tid);
+        }
+    }
+
+    let mut delivered: Vec<Value> = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
+    for tid in &unique_ids {
+        // Comment write + peer resolution happen under the DB lock; the
+        // broker wake runs outside it so one slow peer never blocks writes.
+        let outcome = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::add_thread_comment(&conn, tid, &author, reply_body, None, None) {
+                Ok(comment) => {
+                    let peer = if notify {
+                        db::find_last_agent_peer_for_thread(&conn, tid).ok().flatten()
+                    } else {
+                        None
+                    };
+                    Ok((comment, peer))
+                }
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        match outcome {
+            Ok((comment, peer)) => {
+                let woken_peer = if notify {
+                    attempt_agent_wake(state, "thread", tid, peer, &mode, reply_body, &author)
+                } else {
+                    None
+                };
+                delivered.push(json!({
+                    "thread_id": tid,
+                    "comment_id": comment.get("comment_id").cloned().unwrap_or(Value::Null),
+                    "woken_peer": woken_peer,
+                }));
+            }
+            Err(error) => {
+                failed.push(json!({"thread_id": tid, "error": error}));
+            }
+        }
+    }
+
+    let total = delivered.len() + failed.len();
+    state.publish(
+        "threads_bulk_reply",
+        Some(json!({
+            "delivered": delivered.len(),
+            "failed": failed.len(),
+            "mode": mode.clone(),
+            "total": total,
+        })),
+    );
+    HttpResponse::json(
+        200,
+        json!({
+            "delivered": delivered,
+            "failed": failed,
+            "mode": mode,
+            "total": total,
+        }),
+    )
 }
 
 fn seed_summary(conn: &Connection) -> Value {
@@ -3677,7 +4278,7 @@ mod tests {
             .as_str()
             .unwrap()
             .contains(&token));
-        assert_eq!(issued["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(issued["tools"].as_array().unwrap().len(), 9);
 
         let auth_hdr = format!("Bearer {token}");
 
@@ -3736,7 +4337,7 @@ mod tests {
             &[("Authorization", &auth_hdr), ("Mcp-Session-Id", &sid)],
         );
         assert_eq!(s, 200);
-        assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 9);
 
         // Verify implicit live heartbeat updated device last_seen_at!
         let (s, _, devs) = http_json_with_headers("GET", &format!("{base}/api/devices"), None, &[]);
@@ -4762,6 +5363,460 @@ mod tests {
             &[("Cookie", &pw_cookie)],
         );
         assert_eq!(s, 200, "password session must survive require_sign_in");
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thread_interactions_answer_dismiss_and_bulk_reply_e2e() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        let questions = json!([
+            {
+                "id": "deploy",
+                "header": "배포",
+                "prompt": "금주 배포에 포함할까요?",
+                "multi_select": false,
+                "options": [
+                    {"value": "yes", "label": "포함"},
+                    {"value": "no", "label": "보류"}
+                ]
+            },
+            {
+                "id": "risk",
+                "header": "리스크",
+                "prompt": "감수 리스크를 고르세요.",
+                "multi_select": true,
+                "options": [
+                    {"value": "perf", "label": "성능"},
+                    {"value": "compat", "label": "호환"}
+                ]
+            }
+        ]);
+
+        // 1. POST /api/threads/THR-03/interactions -> 201 (task_id inherited T-05)
+        let (s, created) = http_json(
+            "POST",
+            &format!("{base}/api/threads/THR-03/interactions"),
+            Some(json!({"kind": "question_card", "timeout_sec": 600, "questions": questions})),
+            None,
+        );
+        assert_eq!(s, 201, "create interaction: {created:?}");
+        let iid = created["interaction"]["interaction_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(iid.starts_with("int-"));
+        assert_eq!(created["interaction"]["status"], "open");
+        assert_eq!(created["interaction"]["thread_id"], "THR-03");
+        assert_eq!(created["interaction"]["task_id"], "T-05");
+        assert_eq!(created["interaction"]["questions"].as_array().unwrap().len(), 2);
+
+        // Second interaction for the dismiss flow.
+        let (s, second) = http_json(
+            "POST",
+            &format!("{base}/api/threads/THR-03/interactions"),
+            Some(json!({"timeout_sec": 1800, "questions": questions})),
+            None,
+        );
+        assert_eq!(s, 201, "{second:?}");
+        let iid2 = second["interaction"]["interaction_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Validation errors -> 400 / 404.
+        let (s, bad_q) = http_json(
+            "POST",
+            &format!("{base}/api/threads/THR-03/interactions"),
+            Some(json!({"questions": []})),
+            None,
+        );
+        assert_eq!(s, 400, "empty questions must 400: {bad_q:?}");
+        let (s, one_opt) = http_json(
+            "POST",
+            &format!("{base}/api/threads/THR-03/interactions"),
+            Some(json!({"questions": [
+                {"id": "q", "header": "h", "prompt": "p", "options": [{"value": "a", "label": "A"}]}
+            ]})),
+            None,
+        );
+        assert_eq!(s, 400, "single option must 400: {one_opt:?}");
+        let (s, bad_timeout) = http_json(
+            "POST",
+            &format!("{base}/api/threads/THR-03/interactions"),
+            Some(json!({"timeout_sec": "soon", "questions": questions})),
+            None,
+        );
+        assert_eq!(s, 400, "non-integer timeout must 400: {bad_timeout:?}");
+        let (s, no_thread) = http_json(
+            "POST",
+            &format!("{base}/api/threads/THR-404/interactions"),
+            Some(json!({"questions": questions})),
+            None,
+        );
+        assert_eq!(s, 404, "missing thread must 404: {no_thread:?}");
+
+        // 2. GET /api/threads/THR-03 carries the additive interactions field.
+        let (s, detail) = http_json("GET", &format!("{base}/api/threads/THR-03"), None, None);
+        assert_eq!(s, 200);
+        let detail_items = detail["interactions"].as_array().unwrap();
+        assert!(detail_items
+            .iter()
+            .any(|i| i["interaction_id"].as_str().unwrap() == iid));
+
+        // 3. Interaction list endpoints.
+        let (s, list) = http_json(
+            "GET",
+            &format!("{base}/api/threads/THR-03/interactions?status=open"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200);
+        assert!(list["interactions"].as_array().unwrap().len() >= 2);
+        let (s, all_list) = http_json(
+            "GET",
+            &format!("{base}/api/interactions?thread_id=THR-03&status=open"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200);
+        assert!(all_list["interactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["interaction_id"].as_str().unwrap() == iid2));
+
+        // 4. Answer the first interaction. The broker is unconfigured in tests,
+        // so the wake is best-effort: woken_peer is null but the write succeeds.
+        let (s, answered) = http_json(
+            "POST",
+            &format!("{base}/api/interactions/{iid}/answer"),
+            Some(json!({
+                "answered_by": "human",
+                "answers": [
+                    {"question_id": "deploy", "selected": ["yes"]},
+                    {"question_id": "risk", "selected": ["perf", "compat"]}
+                ]
+            })),
+            None,
+        );
+        assert_eq!(s, 200, "answer: {answered:?}");
+        assert_eq!(answered["interaction"]["status"], "answered");
+        assert_eq!(answered["interaction"]["answered_by"], "human");
+        assert!(answered["woken_peer"].is_null());
+        assert_eq!(
+            answered["interaction"]["answers"].as_array().unwrap().len(),
+            2
+        );
+
+        // A readable human summary comment landed on the thread.
+        let (s, after) = http_json("GET", &format!("{base}/api/threads/THR-03"), None, None);
+        assert_eq!(s, 200);
+        let bodies: Vec<&str> = after["comments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["body"].as_str())
+            .collect();
+        assert!(
+            bodies.iter().any(|b| b.contains("[질문 카드 응답]") && b.contains("포함")),
+            "summary comment missing: {bodies:?}"
+        );
+
+        // 5. Double answer -> 409; invalid answers -> 400; unknown id -> 404.
+        let (s, dup) = http_json(
+            "POST",
+            &format!("{base}/api/interactions/{iid}/answer"),
+            Some(json!({"answers": []})),
+            None,
+        );
+        assert_eq!(s, 409, "double answer must 409: {dup:?}");
+        let (s, bad_sel) = http_json(
+            "POST",
+            &format!("{base}/api/interactions/{iid2}/answer"),
+            Some(json!({"answers": [{"question_id": "deploy", "selected": ["maybe"]}]})),
+            None,
+        );
+        assert_eq!(s, 400, "unknown option must 400: {bad_sel:?}");
+        let (s, missing_q) = http_json(
+            "POST",
+            &format!("{base}/api/interactions/{iid2}/answer"),
+            Some(json!({"answers": [{"question_id": "deploy", "selected": ["no"]}]})),
+            None,
+        );
+        assert_eq!(s, 400, "unanswered required question must 400: {missing_q:?}");
+        let (s, gone) = http_json(
+            "POST",
+            &format!("{base}/api/interactions/int-none/answer"),
+            Some(json!({"answers": []})),
+            None,
+        );
+        assert_eq!(s, 404, "missing interaction must 404: {gone:?}");
+
+        // 6. Dismiss the second interaction; terminal transitions -> 409.
+        let (s, dismissed) = http_json(
+            "POST",
+            &format!("{base}/api/interactions/{iid2}/dismiss"),
+            Some(json!({"dismissed_by": "human"})),
+            None,
+        );
+        assert_eq!(s, 200, "dismiss: {dismissed:?}");
+        assert_eq!(dismissed["interaction"]["status"], "dismissed");
+        let (s, again) = http_json(
+            "POST",
+            &format!("{base}/api/interactions/{iid2}/dismiss"),
+            Some(json!({})),
+            None,
+        );
+        assert_eq!(s, 409, "double dismiss must 409: {again:?}");
+        let (s, ans_dismissed) = http_json(
+            "POST",
+            &format!("{base}/api/interactions/{iid2}/answer"),
+            Some(json!({"answers": []})),
+            None,
+        );
+        assert_eq!(s, 409, "answering dismissed must 409: {ans_dismissed:?}");
+
+        // 7. notify_last_agent comment wake: broker offline must never fail the write.
+        let (s, comment) = http_json(
+            "POST",
+            &format!("{base}/api/threads/THR-03/comments"),
+            Some(json!({
+                "body": "사람 답장: 확인했습니다",
+                "author": "human",
+                "notify_last_agent": true,
+                "mode": "steer"
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "comment write must survive broker outage: {comment:?}");
+        assert!(comment["woken_peer"].is_null());
+        let (s, task_comment) = http_json(
+            "POST",
+            &format!("{base}/api/tasks/T-05/comments"),
+            Some(json!({"body": "과제 답장 도착", "notify_last_agent": true})),
+            None,
+        );
+        assert_eq!(s, 201, "task comment write must survive: {task_comment:?}");
+        assert!(task_comment["woken_peer"].is_null());
+
+        // 8. Bulk-reply: 1 valid + 1 missing + duplicate -> 200 with exact
+        // delivered/failed arrays and order-preserving dedup.
+        let (s, bulk) = http_json(
+            "POST",
+            &format!("{base}/api/threads/bulk-reply"),
+            Some(json!({
+                "thread_ids": ["THR-03", "THR-404", "THR-03"],
+                "body": "일괄 답장: 모두 확인했습니다",
+                "mode": "queue",
+                "notify_last_agent": true
+            })),
+            None,
+        );
+        assert_eq!(s, 200, "bulk-reply: {bulk:?}");
+        let delivered = bulk["delivered"].as_array().unwrap();
+        let failed = bulk["failed"].as_array().unwrap();
+        assert_eq!(delivered.len(), 1, "dedup must keep one delivery: {bulk:?}");
+        assert_eq!(delivered[0]["thread_id"], "THR-03");
+        assert!(delivered[0]["comment_id"].as_str().map(|s| s.starts_with("CMT-")).unwrap_or(false));
+        assert!(delivered[0]["woken_peer"].is_null());
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0]["thread_id"], "THR-404");
+        assert!(failed[0]["error"].as_str().unwrap().contains("not found"));
+        assert_eq!(bulk["mode"], "queue");
+        assert_eq!(bulk["total"], 2);
+
+        // Bulk-reply validation: empty ids, empty body, >50 threads, bad mode.
+        let (s, no_ids) = http_json(
+            "POST",
+            &format!("{base}/api/threads/bulk-reply"),
+            Some(json!({"thread_ids": [], "body": "x"})),
+            None,
+        );
+        assert_eq!(s, 400, "{no_ids:?}");
+        let (s, no_body) = http_json(
+            "POST",
+            &format!("{base}/api/threads/bulk-reply"),
+            Some(json!({"thread_ids": ["THR-03"], "body": "   "})),
+            None,
+        );
+        assert_eq!(s, 400, "{no_body:?}");
+        let too_many_ids: Vec<String> = (0..51).map(|i| format!("T-{i}")).collect();
+        let (s, cap) = http_json(
+            "POST",
+            &format!("{base}/api/threads/bulk-reply"),
+            Some(json!({"thread_ids": too_many_ids, "body": "x"})),
+            None,
+        );
+        assert_eq!(s, 400, "{cap:?}");
+        let (s, bad_mode) = http_json(
+            "POST",
+            &format!("{base}/api/threads/bulk-reply"),
+            Some(json!({"thread_ids": ["THR-03"], "body": "x", "mode": "urgent"})),
+            None,
+        );
+        assert_eq!(s, 400, "{bad_mode:?}");
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_ask_user_question_check_decisions_and_search_tools_e2e() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        // Issue an MCP device token for JSON-RPC calls.
+        let (s, _, issued) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/devices/mcp-token"),
+            Some(json!({"display_name": "AskAgent", "teamd_url": base})),
+            &[],
+        );
+        assert_eq!(s, 201, "{issued:?}");
+        let auth_hdr = format!("Bearer {}", issued["token"].as_str().unwrap());
+
+        let call_mcp = |id: i64, name: &str, arguments: Value| {
+            http_json_with_headers(
+                "POST",
+                &format!("{base}/mcp"),
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}
+                })),
+                &[("Authorization", &auth_hdr)],
+            )
+        };
+
+        // team_search_tools must discover ask_user_question with its schema.
+        let (s, _, search) = call_mcp(
+            1,
+            "team_search_tools",
+            json!({"query": "ask_user_question", "include_schemas": true}),
+        );
+        assert_eq!(s, 200, "{search:?}");
+        let tools = search["result"]["structuredContent"]["tools"]
+            .as_array()
+            .unwrap();
+        let found = tools
+            .iter()
+            .find(|t| t["name"] == "ask_user_question")
+            .expect("ask_user_question must be discoverable");
+        assert!(found["inputSchema"]["properties"]["questions"].is_object());
+        assert_eq!(search["result"]["structuredContent"]["total_tools"], 9);
+
+        // ask_user_question with no thread_id auto-creates a needs_human thread.
+        let questions = json!([
+            {
+                "id": "branch",
+                "header": "브랜치",
+                "prompt": "릴리스 브랜치 이름은?",
+                "multi_select": false,
+                "options": [
+                    {"value": "release/v2", "label": "release/v2"},
+                    {"value": "release/next", "label": "release/next"}
+                ]
+            }
+        ]);
+        let (s, _, asked) = call_mcp(
+            2,
+            "ask_user_question",
+            json!({"title": "릴리스 브랜치 확인", "questions": questions, "timeout_sec": 600}),
+        );
+        assert_eq!(s, 200, "{asked:?}");
+        assert_eq!(asked["result"]["isError"], false, "{asked:?}");
+        let content = &asked["result"]["structuredContent"];
+        let iid = content["interaction_id"].as_str().unwrap().to_string();
+        let tid = content["thread_id"].as_str().unwrap().to_string();
+        assert!(iid.starts_with("int-"));
+        assert_eq!(content["status"], "open");
+        assert!(content["expires_at"].as_i64().unwrap() > 0);
+
+        // The auto-created thread is needs_human and carries the interaction.
+        let (s, detail) = http_json("GET", &format!("{base}/api/threads/{tid}"), None, None);
+        assert_eq!(s, 200, "{detail:?}");
+        assert_eq!(detail["thread"]["status"], "needs_human");
+        assert_eq!(detail["thread"]["title"], "릴리스 브랜치 확인");
+        assert!(detail["interactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["interaction_id"].as_str().unwrap() == iid));
+
+        // check_decisions reports the open interaction before answering.
+        let (s, _, before) = call_mcp(
+            3,
+            "check_decisions",
+            json!({"thread_id": tid, "status": "needs_human"}),
+        );
+        assert_eq!(s, 200, "{before:?}");
+        let open = before["result"]["structuredContent"]["open_interactions"]
+            .as_array()
+            .unwrap();
+        assert!(open
+            .iter()
+            .any(|i| i["interaction_id"].as_str().unwrap() == iid));
+        assert!(before["result"]["structuredContent"]["answered_interactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["interaction_id"].as_str().unwrap() != iid));
+
+        // Invalid questions payload -> tool error, not a crash.
+        let (s, _, bad) = call_mcp(4, "ask_user_question", json!({"questions": []}));
+        assert_eq!(s, 200, "{bad:?}");
+        assert_eq!(bad["result"]["isError"], true);
+        assert!(bad["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("questions"));
+
+        // Unknown thread_id -> tool error.
+        let (s, _, no_thr) = call_mcp(
+            5,
+            "ask_user_question",
+            json!({"thread_id": "THR-404", "questions": questions}),
+        );
+        assert_eq!(s, 200, "{no_thr:?}");
+        assert_eq!(no_thr["result"]["isError"], true);
+
+        // The human answers via HTTP; check_decisions then flips it to answered.
+        let (s, answered) = http_json(
+            "POST",
+            &format!("{base}/api/interactions/{iid}/answer"),
+            Some(json!({
+                "answers": [{"question_id": "branch", "selected": ["release/v2"]}]
+            })),
+            None,
+        );
+        assert_eq!(s, 200, "{answered:?}");
+        assert_eq!(answered["interaction"]["status"], "answered");
+
+        let (s, _, after) = call_mcp(
+            6,
+            "check_decisions",
+            json!({"thread_id": tid, "status": "needs_human"}),
+        );
+        assert_eq!(s, 200, "{after:?}");
+        let answered_list = after["result"]["structuredContent"]["answered_interactions"]
+            .as_array()
+            .unwrap();
+        let picked = answered_list
+            .iter()
+            .find(|i| i["interaction_id"].as_str().unwrap() == iid)
+            .expect("answered interaction must be visible to agents");
+        assert_eq!(picked["answers"][0]["selected"][0], "release/v2");
+        let open_after = after["result"]["structuredContent"]["open_interactions"]
+            .as_array()
+            .unwrap();
+        assert!(open_after
+            .iter()
+            .all(|i| i["interaction_id"].as_str().unwrap() != iid));
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

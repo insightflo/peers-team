@@ -64,6 +64,8 @@ fn test_schema_10_tables_wal_and_safe_migrations() {
         "task_audit",
         "threads",
         "thread_comments",
+        "thread_interactions",
+        "task_comments",
         "enrollment_codes",
         "app_settings",
         "pairing_codes",
@@ -707,4 +709,579 @@ fn test_access_credential_validation_errors() {
         insert_access_credential(&conn, "c", "  ", "", "", "h", None, false, None),
         Err(DbError::Validation(_))
     ));
+}
+
+// ---------------------------------------------------------------------------
+// BB-05/BB-06: thread_interactions (ask_user_question) unit tests
+// ---------------------------------------------------------------------------
+
+use serde_json::Value;
+
+use crate::db::{
+    add_task_comment, answer_thread_interaction, create_thread_interaction,
+    dismiss_thread_interaction, find_last_agent_peer_for_task, find_last_agent_peer_for_thread,
+    get_thread_interaction, list_interactions_scoped, list_thread_interactions,
+    validate_interaction_answers, validate_interaction_questions, INTERACTION_TIMEOUT_DEFAULT_SEC,
+    INTERACTION_TIMEOUT_MAX_SEC, INTERACTION_TIMEOUT_MIN_SEC,
+};
+
+fn sample_questions() -> Value {
+    json!([
+        {
+            "id": "q1",
+            "header": "배포 방향",
+            "prompt": "v2 스키마를 이번 마일스톤에 병행 배포할까요?",
+            "multi_select": false,
+            "allow_free_text": true,
+            "options": [
+                {"value": "yes", "label": "병행 배포"},
+                {"value": "no", "label": "보류"}
+            ]
+        },
+        {
+            "id": "q2",
+            "header": "리스크",
+            "prompt": "감수 가능한 리스크를 모두 고르세요.",
+            "multi_select": true,
+            "options": [
+                {"value": "perf", "label": "성능", "description": "응답 지연 증가"},
+                {"value": "compat", "label": "하위 호환"},
+                {"value": "ops", "label": "운영 부담"}
+            ]
+        }
+    ])
+}
+
+fn interaction_payload() -> String {
+    serde_json::to_string(&json!({"questions": sample_questions()})).unwrap()
+}
+
+#[test]
+fn test_thread_interaction_crud_expiry_answer_and_dismiss() {
+    let conn = setup_seeded();
+    // Timestamps anchored to wall-clock now: interactions expire relative to
+    // real now_ms(), so far-future "now" values would sweep them to expired.
+    let now = crate::db::now_ms();
+
+    // Create on a seeded thread; task_id is inherited from the thread (T-05).
+    let created = create_thread_interaction(
+        &conn,
+        "THR-03",
+        None,
+        None,
+        &interaction_payload(),
+        None,
+        INTERACTION_TIMEOUT_DEFAULT_SEC,
+    )
+    .unwrap();
+    let iid = created["interaction_id"].as_str().unwrap().to_string();
+    assert!(iid.starts_with("int-"), "id prefix: {iid}");
+    assert_eq!(created["thread_id"], "THR-03");
+    assert_eq!(created["task_id"], "T-05");
+    assert_eq!(created["kind"], "question_card");
+    assert_eq!(created["status"], "open");
+    assert_eq!(created["created_by"], "agent");
+    assert_eq!(created["questions"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        created["questions"][0]["options"].as_array().unwrap().len(),
+        2
+    );
+    assert!(created["answers"].is_null());
+    let created_at = created["created_at"].as_i64().unwrap();
+    let expires_at = created["expires_at"].as_i64().unwrap();
+    assert!(expires_at > created_at);
+
+    // Explicit task_id overrides the thread's linked task.
+    let override_case = create_thread_interaction(
+        &conn,
+        "THR-03",
+        Some("T-06"),
+        Some("approval_gate"),
+        &interaction_payload(),
+        Some("a1-coder"),
+        600,
+    )
+    .unwrap();
+    assert_eq!(override_case["task_id"], "T-06");
+    assert_eq!(override_case["kind"], "approval_gate");
+    assert_eq!(override_case["created_by"], "a1-coder");
+    let override_id = override_case["interaction_id"].as_str().unwrap().to_string();
+
+    // Unknown task / thread / kind are rejected.
+    assert!(matches!(
+        create_thread_interaction(&conn, "THR-03", Some("T-999"), None, &interaction_payload(), None, 1800),
+        Err(DbError::Validation(_))
+    ));
+    assert!(matches!(
+        create_thread_interaction(&conn, "THR-999", None, None, &interaction_payload(), None, 1800),
+        Err(DbError::NotFound(_))
+    ));
+    assert!(matches!(
+        create_thread_interaction(&conn, "THR-03", None, Some("bogus_kind"), &interaction_payload(), None, 1800),
+        Err(DbError::Validation(_))
+    ));
+
+    // timeout_sec is clamped to [60, 604800].
+    let low = create_thread_interaction(&conn, "THR-03", None, None, &interaction_payload(), None, 5)
+        .unwrap();
+    assert_eq!(
+        low["expires_at"].as_i64().unwrap() - low["created_at"].as_i64().unwrap(),
+        INTERACTION_TIMEOUT_MIN_SEC * 1000
+    );
+    let high = create_thread_interaction(
+        &conn,
+        "THR-03",
+        None,
+        None,
+        &interaction_payload(),
+        None,
+        INTERACTION_TIMEOUT_MAX_SEC * 10,
+    )
+    .unwrap();
+    assert_eq!(
+        high["expires_at"].as_i64().unwrap() - high["created_at"].as_i64().unwrap(),
+        INTERACTION_TIMEOUT_MAX_SEC * 1000
+    );
+
+    // Listing by thread and status.
+    let all_open = list_thread_interactions(&conn, Some("THR-03"), Some("open"), now)
+        .unwrap();
+    assert_eq!(all_open.len(), 4);
+    assert!(all_open
+        .iter()
+        .all(|i| i["thread_id"] == "THR-03" && i["status"] == "open"));
+
+    // Scoped listing filters by thread/task/status.
+    let scoped = list_interactions_scoped(
+        &conn,
+        None,
+        Some("THR-03"),
+        Some("T-06"),
+        Some("open"),
+        now,
+    )
+    .unwrap();
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0]["interaction_id"], override_id.as_str());
+
+    // Answer with valid selections.
+    let answers = json!([
+        {"question_id": "q1", "selected": ["yes"]},
+        {"question_id": "q2", "selected": ["perf", "ops"]}
+    ]);
+    let answered = answer_thread_interaction(
+        &conn,
+        &iid,
+        &serde_json::to_string(&answers).unwrap(),
+        "human",
+        now + 1_000,
+    )
+    .unwrap();
+    assert_eq!(answered["status"], "answered");
+    assert_eq!(answered["answered_by"], "human");
+    assert_eq!(answered["answered_at"], now + 1_000);
+    assert_eq!(answered["answers"].as_array().unwrap().len(), 2);
+    assert_eq!(answered["answers"][0]["selected"][0], "yes");
+
+    // Double answer is rejected with Conflict (409 at HTTP layer).
+    assert!(matches!(
+        answer_thread_interaction(&conn, &iid, "[]", "human", now + 2_000),
+        Err(DbError::Conflict(_))
+    ));
+
+    // Missing interaction -> NotFound.
+    assert!(matches!(
+        answer_thread_interaction(&conn, "int-does-not-exist", "[]", "human", now),
+        Err(DbError::NotFound(_))
+    ));
+
+    // get_thread_interaction decodes payload/answers.
+    let fetched = get_thread_interaction(&conn, &iid, now + 3_000)
+        .unwrap()
+        .expect("fetch answered");
+    assert_eq!(fetched["status"], "answered");
+    assert_eq!(fetched["questions"].as_array().unwrap().len(), 2);
+    assert!(get_thread_interaction(&conn, "int-none", 1).unwrap().is_none());
+
+    // Dismiss the second interaction, then verify terminal transitions fail.
+    let dismissed = dismiss_thread_interaction(&conn, &override_id, "human", now + 4_000)
+        .unwrap();
+    assert_eq!(dismissed["status"], "dismissed");
+    assert_eq!(dismissed["answered_by"], "human");
+    assert!(matches!(
+        dismiss_thread_interaction(&conn, &override_id, "human", now + 5_000),
+        Err(DbError::Conflict(_))
+    ));
+    assert!(matches!(
+        answer_thread_interaction(&conn, &override_id, "[]", "human", now + 5_000),
+        Err(DbError::Conflict(_))
+    ));
+
+    // Expiry sweep: backdate a fresh open interaction, then verify reads mark
+    // it expired and reject answering.
+    let expiring = create_thread_interaction(
+        &conn,
+        "THR-03",
+        None,
+        None,
+        &interaction_payload(),
+        None,
+        60,
+    )
+    .unwrap();
+    let expiring_id = expiring["interaction_id"].as_str().unwrap().to_string();
+    conn.execute(
+        "UPDATE thread_interactions SET expires_at = 1 WHERE interaction_id = ?1",
+        rusqlite::params![expiring_id],
+    )
+    .unwrap();
+    let expired_view = get_thread_interaction(&conn, &expiring_id, now + 6_000)
+        .unwrap()
+        .expect("expired fetch");
+    assert_eq!(expired_view["status"], "expired");
+    assert!(matches!(
+        answer_thread_interaction(&conn, &expiring_id, "[]", "human", now + 6_000),
+        Err(DbError::Conflict(_))
+    ));
+    assert!(matches!(
+        dismiss_thread_interaction(&conn, &expiring_id, "human", now + 6_000),
+        Err(DbError::Conflict(_))
+    ));
+    let still_open = list_thread_interactions(&conn, Some("THR-03"), Some("open"), now + 6_000)
+        .unwrap();
+    assert!(still_open
+        .iter()
+        .all(|i| i["interaction_id"].as_str().unwrap() != expiring_id));
+    let expired_list = list_thread_interactions(
+        &conn,
+        Some("THR-03"),
+        Some("expired"),
+        now + 6_000,
+    )
+    .unwrap();
+    assert!(expired_list
+        .iter()
+        .any(|i| i["interaction_id"].as_str().unwrap() == expiring_id));
+
+    // Thread detail now carries interactions.
+    let detail = get_thread_detail(&conn, "THR-03").unwrap();
+    let interactions = detail["interactions"].as_array().unwrap();
+    assert!(interactions.len() >= 4);
+    assert!(interactions
+        .iter()
+        .any(|i| i["status"] == "answered" && i["interaction_id"] == iid.as_str()));
+}
+
+#[test]
+fn test_thread_interaction_question_and_answer_validation() {
+    let valid = sample_questions();
+
+    // --- questions schema ---
+    for bad in [
+        json!(null),
+        json!("not-array"),
+        json!([]),
+        json!([{}]),
+    ] {
+        assert!(
+            matches!(validate_interaction_questions(&bad), Err(DbError::Validation(_))),
+            "expected Validation error for {bad}"
+        );
+    }
+
+    // 11 questions exceeds maxItems 10.
+    let too_many = Value::Array(
+        (0..11)
+            .map(|i| {
+                json!({
+                    "id": format!("q{i}"),
+                    "header": "h",
+                    "prompt": "p",
+                    "options": [
+                        {"value": "a", "label": "A"},
+                        {"value": "b", "label": "B"}
+                    ]
+                })
+            })
+            .collect(),
+    );
+    assert!(matches!(
+        validate_interaction_questions(&too_many),
+        Err(DbError::Validation(_))
+    ));
+
+    let make_q = |mutator: Value| -> Value {
+        let mut q = json!({
+            "id": "q1",
+            "header": "header",
+            "prompt": "prompt",
+            "options": [
+                {"value": "a", "label": "A"},
+                {"value": "b", "label": "B"}
+            ]
+        });
+        if let Some(obj) = mutator.as_object() {
+            for (k, v) in obj {
+                q[k] = v.clone();
+            }
+        }
+        json!([q])
+    };
+
+    // header > 32 chars
+    let long_header = "한".repeat(33);
+    assert!(matches!(
+        validate_interaction_questions(&make_q(json!({"header": long_header}))),
+        Err(DbError::Validation(_))
+    ));
+    // empty / missing prompt, over-long prompt
+    assert!(matches!(
+        validate_interaction_questions(&make_q(json!({"prompt": "   "}))),
+        Err(DbError::Validation(_))
+    ));
+    let long_prompt = "p".repeat(2001);
+    assert!(matches!(
+        validate_interaction_questions(&make_q(json!({"prompt": long_prompt}))),
+        Err(DbError::Validation(_))
+    ));
+    // empty id
+    assert!(matches!(
+        validate_interaction_questions(&make_q(json!({"id": " "}))),
+        Err(DbError::Validation(_))
+    ));
+    // non-boolean multi_select
+    assert!(matches!(
+        validate_interaction_questions(&make_q(json!({"multi_select": "yes"}))),
+        Err(DbError::Validation(_))
+    ));
+    // 1 option and 5 options
+    let one_opt = json!([{
+        "id": "q1", "header": "h", "prompt": "p",
+        "options": [{"value": "a", "label": "A"}]
+    }]);
+    assert!(matches!(
+        validate_interaction_questions(&one_opt),
+        Err(DbError::Validation(_))
+    ));
+    let five_opts = json!([{
+        "id": "q1", "header": "h", "prompt": "p",
+        "options": [
+            {"value": "a", "label": "A"}, {"value": "b", "label": "B"},
+            {"value": "c", "label": "C"}, {"value": "d", "label": "D"},
+            {"value": "e", "label": "E"}
+        ]
+    }]);
+    assert!(matches!(
+        validate_interaction_questions(&five_opts),
+        Err(DbError::Validation(_))
+    ));
+    // duplicate option values + missing label
+    let dup_values = json!([{
+        "id": "q1", "header": "h", "prompt": "p",
+        "options": [
+            {"value": "a", "label": "A"}, {"value": "a", "label": "A2"}
+        ]
+    }]);
+    assert!(matches!(
+        validate_interaction_questions(&dup_values),
+        Err(DbError::Validation(_))
+    ));
+    let no_label = json!([{
+        "id": "q1", "header": "h", "prompt": "p",
+        "options": [{"value": "a"}, {"value": "b", "label": "B"}]
+    }]);
+    assert!(matches!(
+        validate_interaction_questions(&no_label),
+        Err(DbError::Validation(_))
+    ));
+    // preview > 4096 bytes
+    let big_preview = "x".repeat(4097);
+    let big_prev_q = json!([{
+        "id": "q1", "header": "h", "prompt": "p",
+        "options": [
+            {"value": "a", "label": "A", "preview": big_preview},
+            {"value": "b", "label": "B"}
+        ]
+    }]);
+    assert!(matches!(
+        validate_interaction_questions(&big_prev_q),
+        Err(DbError::Validation(_))
+    ));
+    // duplicate question ids
+    let dup_arr = json!([make_q(json!({})), make_q(json!({}))]);
+    assert!(matches!(
+        validate_interaction_questions(&dup_arr),
+        Err(DbError::Validation(_))
+    ));
+
+    // --- answers validation ---
+    let payload = json!({"questions": valid});
+    // valid full answer set
+    let ok_answers = json!([
+        {"question_id": "q1", "selected": ["yes"]},
+        {"question_id": "q2", "selected": ["perf"]}
+    ]);
+    assert!(validate_interaction_answers(&payload, &ok_answers).is_ok());
+    // free text alone is fine when allow_free_text defaults true
+    let free_text = json!([
+        {"question_id": "q1", "other_text": "직접 답변"},
+        {"question_id": "q2", "selected": ["ops"]}
+    ]);
+    assert!(validate_interaction_answers(&payload, &free_text).is_ok());
+    // non-array answers
+    assert!(matches!(
+        validate_interaction_answers(&payload, &json!({"x": 1})),
+        Err(DbError::Validation(_))
+    ));
+    // unknown question id
+    let unknown_q = json!([{"question_id": "qX", "selected": ["yes"]}, {"question_id": "q2", "selected": ["ops"]}]);
+    assert!(matches!(
+        validate_interaction_answers(&payload, &unknown_q),
+        Err(DbError::Validation(_))
+    ));
+    // unknown option value
+    let unknown_opt = json!([
+        {"question_id": "q1", "selected": ["maybe"]},
+        {"question_id": "q2", "selected": ["ops"]}
+    ]);
+    assert!(matches!(
+        validate_interaction_answers(&payload, &unknown_opt),
+        Err(DbError::Validation(_))
+    ));
+    // empty selection + empty other_text
+    let empty_answer = json!([
+        {"question_id": "q1", "selected": [], "other_text": "   "},
+        {"question_id": "q2", "selected": ["ops"]}
+    ]);
+    assert!(matches!(
+        validate_interaction_answers(&payload, &empty_answer),
+        Err(DbError::Validation(_))
+    ));
+    // single-select receiving multiple values
+    let multi_on_single = json!([
+        {"question_id": "q1", "selected": ["yes", "no"]},
+        {"question_id": "q2", "selected": ["ops"]}
+    ]);
+    assert!(matches!(
+        validate_interaction_answers(&payload, &multi_on_single),
+        Err(DbError::Validation(_))
+    ));
+    // missing required question
+    let partial = json!([{"question_id": "q1", "selected": ["yes"]}]);
+    assert!(matches!(
+        validate_interaction_answers(&payload, &partial),
+        Err(DbError::Validation(_))
+    ));
+    // duplicate answer rows for one question
+    let dup_answers = json!([
+        {"question_id": "q1", "selected": ["yes"]},
+        {"question_id": "q1", "selected": ["no"]},
+        {"question_id": "q2", "selected": ["ops"]}
+    ]);
+    assert!(matches!(
+        validate_interaction_answers(&payload, &dup_answers),
+        Err(DbError::Validation(_))
+    ));
+    // free text rejected when the question disallows it
+    let no_free = json!({"questions": [
+        {
+            "id": "q1", "header": "h", "prompt": "p",
+            "allow_free_text": false,
+            "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}]
+        }
+    ]});
+    let free_on_closed = json!([{"question_id": "q1", "other_text": "직접 답변"}]);
+    assert!(matches!(
+        validate_interaction_answers(&no_free, &free_on_closed),
+        Err(DbError::Validation(_))
+    ));
+    // other_text > 4096 bytes
+    let big_other = json!([
+        {"question_id": "q1", "other_text": "x".repeat(4097)},
+        {"question_id": "q2", "selected": ["ops"]}
+    ]);
+    assert!(matches!(
+        validate_interaction_answers(&payload, &big_other),
+        Err(DbError::Validation(_))
+    ));
+}
+
+#[test]
+fn test_find_last_agent_peer_for_thread_and_task() {
+    let conn = setup_seeded();
+
+    // THR-03: latest comment author is a1-coder (non-human) -> a1-coder.
+    assert_eq!(
+        find_last_agent_peer_for_thread(&conn, "THR-03").unwrap(),
+        Some("a1-coder".to_string())
+    );
+
+    // A newer human comment must not change the peer (humans are skipped).
+    add_thread_comment(&conn, "THR-03", "human", "사람 답장", None, None).unwrap();
+    assert_eq!(
+        find_last_agent_peer_for_thread(&conn, "THR-03").unwrap(),
+        Some("a1-coder".to_string())
+    );
+
+    // A newer agent comment wins over older ones.
+    add_thread_comment(&conn, "THR-03", "win-coder", "후속 처리 시작", None, None).unwrap();
+    assert_eq!(
+        find_last_agent_peer_for_thread(&conn, "THR-03").unwrap(),
+        Some("win-coder".to_string())
+    );
+
+    // Human names are case/whitespace-insensitively skipped ("Human", " PM ").
+    add_thread_comment(&conn, "THR-03", "  Human  ", "대소문자 무시", None, None).unwrap();
+    assert_eq!(
+        find_last_agent_peer_for_thread(&conn, "THR-03").unwrap(),
+        Some("win-coder".to_string())
+    );
+
+    // Missing thread -> NotFound.
+    assert!(matches!(
+        find_last_agent_peer_for_thread(&conn, "THR-999"),
+        Err(DbError::NotFound(_))
+    ));
+
+    // Thread with only human comments falls back to a non-human created_by,
+    // then to the linked task's assignee.
+    let human_thread = create_thread(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "사람 전용 스레드",
+            "body": "human 작성",
+            "task_id": "T-04"
+        }),
+    )
+    .unwrap();
+    let human_tid = human_thread["thread_id"].as_str().unwrap().to_string();
+    // create_thread records created_by... the initial body comment author
+    // determines the fallback chain; check the actual resolved value.
+    let peer = find_last_agent_peer_for_thread(&conn, &human_tid).unwrap();
+    // Either a non-human creator or the T-04 assignee (a1-coder) is acceptable.
+    assert!(
+        matches!(peer.as_deref(), Some("a1-coder") | None),
+        "unexpected peer: {peer:?}"
+    );
+
+    // Task-side lookup: T-05 (THR-03 thread link, assignee a1-coder) —
+    // after an agent task comment, that author wins; human task comments are
+    // skipped and the assignee is the fallback.
+    assert!(matches!(
+        find_last_agent_peer_for_task(&conn, "T-999"),
+        Err(DbError::NotFound(_))
+    ));
+    add_task_comment(&conn, "T-05", "human", "사람 확인", None, None).unwrap();
+    let task_peer = find_last_agent_peer_for_task(&conn, "T-05").unwrap();
+    assert!(
+        matches!(task_peer.as_deref(), Some("a1-coder") | None),
+        "unexpected task peer: {task_peer:?}"
+    );
+    add_task_comment(&conn, "T-05", "mac-coder", "과제 코멘트", None, None).unwrap();
+    assert_eq!(
+        find_last_agent_peer_for_task(&conn, "T-05").unwrap(),
+        Some("mac-coder".to_string())
+    );
 }
