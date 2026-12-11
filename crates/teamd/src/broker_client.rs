@@ -273,6 +273,45 @@ pub fn format_message_with_choices(text: &str, choices: &[&str]) -> String {
     out
 }
 
+/// Build an idle-agent wake notification carrying the machine-readable
+/// `[wake:thread:<id>]` / `[wake:task:<id>]` tag plus mode and reply summary.
+pub fn format_agent_wake_message(
+    target_kind: &str,
+    target_id: &str,
+    mode: &str,
+    body: &str,
+    by: &str,
+) -> String {
+    let kind_norm = target_kind.trim().to_ascii_lowercase();
+    let id_clean = target_id.trim();
+    let tag = format!("[wake:{kind_norm}:{id_clean}]");
+    let mode_clean = {
+        let m = mode.trim();
+        if m.is_empty() { "queue" } else { m }
+    };
+    let by_clean = by.trim();
+
+    let mut lines = vec![format!("[peers-team · 에이전트 깨우기] {tag}")];
+    lines.push(format!(
+        "대상: {kind_norm} {id_clean} · 모드: {mode_clean} · 작성자: {by_clean}"
+    ));
+    let body_clean = body.trim();
+    if !body_clean.is_empty() {
+        let mut chars = body_clean.chars();
+        let taken: String = chars.by_ref().take(240).collect();
+        let summary = if chars.next().is_some() {
+            format!("{taken}…")
+        } else {
+            taken
+        };
+        lines.push(format!("요약: {summary}"));
+    }
+    lines.push(
+        "유휴 에이전트는 위 태그를 확인해 해당 스레드/과제를 재개하세요.".to_string(),
+    );
+    lines.join("\n")
+}
+
 /// Build a concise mobile/web push summary and contextual `[선택지]` quick-reply options
 /// for a human-decision ("Need You") thread.
 pub fn format_need_you_push_message(
@@ -648,6 +687,21 @@ impl BrokerClient {
             }
             Err(primary_err) => Err(primary_err),
         }
+    }
+
+    /// Best-effort idle-agent wake: deliver a `[wake:thread:<id>]` /
+    /// `[wake:task:<id>]` notification to `peer_id` through the broker.
+    pub fn wake_idle_agent(
+        &self,
+        target_kind: &str,
+        target_id: &str,
+        peer_id: &str,
+        mode: &str,
+        body: &str,
+        by: &str,
+    ) -> Result<Value, BrokerError> {
+        let text = format_agent_wake_message(target_kind, target_id, mode, body, by);
+        self.send_message(peer_id, &text)
     }
 
     /// Proactively notify the human operator via peers-bridge (`proactive: true`) with optional
@@ -1749,6 +1803,70 @@ mod tests {
         assert!(msg.contains("완료 기준: Zero warnings"));
         assert!(msg.contains("확정 합의(ADR):"));
         assert!(msg.contains("[THR-1] No tokio -> std net"));
+    }
+
+    #[test]
+    fn agent_wake_message_format_and_delivery() {
+        let msg = format_agent_wake_message("thread", "THR-9", "steer", "인간 답장 도착", "human");
+        assert!(msg.contains("[wake:thread:THR-9]"), "wake tag missing: {msg}");
+        assert!(msg.contains("모드: steer"));
+        assert!(msg.contains("작성자: human"));
+        assert!(msg.contains("인간 답장 도착"));
+        assert!(msg.contains("에이전트 깨우기"));
+
+        let task_msg = format_agent_wake_message("task", "T-2", "", "", "");
+        assert!(task_msg.contains("[wake:task:T-2]"));
+        assert!(task_msg.contains("모드: queue")); // empty mode falls back to queue
+        assert!(!task_msg.contains("요약")); // empty body omits summary
+
+        let long_body = "x".repeat(300);
+        let truncated = format_agent_wake_message("task", "T-3", "queue", &long_body, "human");
+        let summary_line = truncated
+            .lines()
+            .find(|l| l.starts_with("요약: "))
+            .expect("summary line");
+        assert_eq!(summary_line, &format!("요약: {}…", "x".repeat(240)));
+
+        // Live delivery through the mock broker.
+        let received: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let rec = received.clone();
+        let next_id = Arc::new(AtomicI64::new(4000));
+        let next_id_bg = next_id.clone();
+        let (base_url, stop, handle) = spawn_mock_broker(move |req| {
+            if req.method == "POST" && req.path == "/api/messages" {
+                let body: Value = serde_json::from_slice(&req.body).unwrap_or(json!({}));
+                let to = body
+                    .get("to_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let text = body
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                rec.lock().unwrap().push((to, text));
+                let id = next_id_bg.fetch_add(1, Ordering::SeqCst);
+                (200, json!({"id": id, "ok": true}))
+            } else {
+                (404, json!({"error": "not found"}))
+            }
+        });
+        let client = BrokerClient::new(&base_url, "test-token", 5);
+        let resp = client
+            .wake_idle_agent("thread", "THR-1", "peer-be", "queue", "사람이 답장했습니다", "human")
+            .expect("wake delivery");
+        assert_eq!(resp["id"], 4000);
+
+        let msgs = received.lock().unwrap();
+        assert_eq!(msgs.len(), 1, "exactly one wake message: {msgs:?}");
+        assert_eq!(msgs[0].0, "peer-be");
+        assert!(msgs[0].1.contains("[wake:thread:THR-1]"), "wake text: {}", msgs[0].1);
+        assert!(msgs[0].1.contains("사람이 답장했습니다"));
+        drop(msgs);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
     }
 
     #[test]

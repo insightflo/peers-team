@@ -22,6 +22,7 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
     "submit_evidence",
     "open_decision",
     "check_decisions",
+    "ask_user_question",
 ];
 
 struct McpCaller {
@@ -939,9 +940,185 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                 Ok(v) => v,
                 Err(e) => return tool_result_err(e.to_string()),
             };
+            let scope_thread = opt_nonempty(args, "thread_id");
+            let scope_task = opt_nonempty(args, "task_id");
+            let now = db::now_ms();
+            let open_interactions = match db::list_interactions_scoped(
+                &conn,
+                pid,
+                scope_thread,
+                scope_task,
+                Some("open"),
+                now,
+            ) {
+                Ok(v) => v,
+                Err(e) => return tool_result_err(e.to_string()),
+            };
+            let answered_interactions = match db::list_interactions_scoped(
+                &conn,
+                pid,
+                scope_thread,
+                scope_task,
+                Some("answered"),
+                now,
+            ) {
+                Ok(v) => v,
+                Err(e) => return tool_result_err(e.to_string()),
+            };
             tool_result_ok(json!({
                 "inbox": inbox,
                 "threads": threads,
+                "open_interactions": open_interactions,
+                "answered_interactions": answered_interactions,
+            }))
+        }
+        "ask_user_question" => {
+            let questions = args.get("questions").cloned().unwrap_or(Value::Null);
+            if let Err(e) = db::validate_interaction_questions(&questions) {
+                return tool_result_err(e.to_string());
+            }
+            let questions = match questions {
+                Value::Array(items) if !items.is_empty() => items,
+                _ => return tool_result_err("questions must be a non-empty array."),
+            };
+            let timeout_sec = match args.get("timeout_sec") {
+                None | Some(Value::Null) => db::INTERACTION_TIMEOUT_DEFAULT_SEC,
+                Some(v) => match v.as_i64() {
+                    Some(n) => n,
+                    None => {
+                        return tool_result_err("timeout_sec must be an integer.");
+                    }
+                },
+            };
+            let task_id = opt_nonempty(args, "task_id");
+            let title_arg = opt_nonempty(args, "title");
+            let project_id = opt_nonempty(args, "project_id");
+
+            // Resolve the target thread, auto-creating a needs_human decision
+            // thread when thread_id is omitted.
+            let (thread_id, created_thread) = match opt_nonempty(args, "thread_id") {
+                Some(existing) => (existing.to_string(), None),
+                None => {
+                    let fallback_title = questions
+                        .first()
+                        .and_then(|q| q.get("header").and_then(Value::as_str))
+                        .unwrap_or("에이전트 질문");
+                    let title = title_arg.unwrap_or(fallback_title);
+                    let body_summary = questions
+                        .iter()
+                        .filter_map(|q| q.get("prompt").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let mut create_obj = json!({
+                        "title": title,
+                        "body": body_summary,
+                        "kind": "decision",
+                        "severity": "warn",
+                        "status": "needs_human",
+                        "created_by": caller.actor_label,
+                    });
+                    if let Some(pid) = project_id {
+                        create_obj["project_id"] = json!(pid);
+                    }
+                    if let Some(tkid) = task_id {
+                        create_obj["task_id"] = json!(tkid);
+                    }
+                    let created = {
+                        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                        match db::create_thread(&conn, &create_obj) {
+                            Ok(c) => c,
+                            Err(e) => return tool_result_err(e.to_string()),
+                        }
+                    };
+                    let tid = created
+                        .get("thread_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    state.publish(
+                        "thread_created",
+                        Some(json!({
+                            "thread_id": tid,
+                            "via": "mcp",
+                            "reason": "ask_user_question",
+                        })),
+                    );
+                    (tid, Some(created))
+                }
+            };
+
+            let payload_json =
+                serde_json::to_string(&json!({ "questions": questions }))
+                    .unwrap_or_else(|_| "{\"questions\":[]}".to_string());
+            let created_by = opt_nonempty(args, "created_by").unwrap_or(&caller.actor_label);
+            let interaction = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                match db::create_thread_interaction(
+                    &conn,
+                    &thread_id,
+                    task_id,
+                    None,
+                    &payload_json,
+                    Some(created_by),
+                    timeout_sec,
+                ) {
+                    Ok(c) => c,
+                    Err(e) => return tool_result_err(e.to_string()),
+                }
+            };
+
+            // Proactive broker push so the human sees the question card quickly.
+            if let Some(client) = state.broker_client.as_ref() {
+                let first_prompt = questions
+                    .first()
+                    .and_then(|q| q.get("prompt").and_then(Value::as_str))
+                    .unwrap_or("");
+                let push_title = title_arg
+                    .or(created_thread.as_ref().and_then(|t| {
+                        t.get("title").and_then(Value::as_str)
+                    }))
+                    .unwrap_or("에이전트 질문");
+                let (push_text, choices) = broker_client::format_need_you_push_message(
+                    push_title,
+                    "decision",
+                    "warn",
+                    None,
+                    first_prompt,
+                    &thread_id,
+                    None,
+                );
+                let client_clone = client.clone();
+                thread::spawn(move || {
+                    let _ = client_clone.notify_human(&push_text, &choices);
+                });
+            }
+
+            state.publish(
+                "interaction_created",
+                Some(json!({
+                    "interaction_id": interaction
+                        .get("interaction_id")
+                        .cloned()
+                        .unwrap_or(Value::Null),
+                    "thread_id": thread_id,
+                    "via": "mcp",
+                })),
+            );
+            tool_result_ok(json!({
+                "interaction_id": interaction
+                    .get("interaction_id")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                "thread_id": thread_id,
+                "status": "open",
+                "expires_at": interaction
+                    .get("expires_at")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                "questions": interaction
+                    .get("questions")
+                    .cloned()
+                    .unwrap_or(Value::Array(Vec::new())),
             }))
         }
         other => tool_result_err(format!("Unknown tool: {other}")),
@@ -1048,8 +1225,57 @@ fn meta_tool_definitions() -> Value {
     ])
 }
 
+/// `ask_user_question` tool definition parsed from a JSON literal (the nested
+/// questions/options schema is too deep for the `json!` macro's recursion limit).
+const ASK_USER_QUESTION_TOOL_JSON: &str = r#"{
+    "name": "ask_user_question",
+    "description": "Ask the human operator a structured question card (multiple-choice questions with optional free text) on a decision thread; auto-creates a needs_human thread when thread_id is omitted, pushes a proactive broker notification, and returns the interaction id for later answer pickup via check_decisions.",
+    "inputSchema": {
+        "type": "object",
+        "required": ["questions"],
+        "properties": {
+            "thread_id": { "type": "string", "description": "Existing thread to attach the question card to." },
+            "project_id": { "type": "string", "description": "Target project when auto-creating a thread." },
+            "task_id": { "type": "string", "description": "Optional linked task." },
+            "title": { "type": "string", "description": "Title for the auto-created thread." },
+            "timeout_sec": { "type": "integer", "description": "Answer deadline in seconds (60..=604800, default 1800)." },
+            "questions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 10,
+                "items": {
+                    "type": "object",
+                    "required": ["id", "header", "prompt", "options"],
+                    "properties": {
+                        "id": { "type": "string" },
+                        "header": { "type": "string", "description": "Short header (<= 32 chars, recommended <= 12)." },
+                        "prompt": { "type": "string", "description": "Question text (<= 2000 chars)." },
+                        "multi_select": { "type": "boolean" },
+                        "allow_free_text": { "type": "boolean" },
+                        "options": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 4,
+                            "items": {
+                                "type": "object",
+                                "required": ["value", "label"],
+                                "properties": {
+                                    "value": { "type": "string" },
+                                    "label": { "type": "string" },
+                                    "description": { "type": "string" },
+                                    "preview": { "type": "string", "description": "Optional preview content (<= 4096 bytes)." }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}"#;
+
 fn mcp_tool_definitions() -> Value {
-    json!([
+    let mut defs = json!([
         {
             "name": "team_overview",
             "description": "Fetch project/milestone KPI summary, repo TODO progress, and pending decision counts.",
@@ -1169,16 +1395,27 @@ fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "check_decisions",
-            "description": "Inspect open inbox items and threads/ADR resolutions so agents stay aligned with human rulings.",
+            "description": "Inspect open inbox items, threads/ADR resolutions, and structured thread interactions (open + answered question cards) so agents stay aligned with human rulings.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project_id": { "type": "string" },
+                    "thread_id": { "type": "string", "description": "Scope interactions to a single thread." },
+                    "task_id": { "type": "string", "description": "Scope interactions to a task." },
                     "status": { "type": "string", "enum": ["open", "needs_human", "resolved", "all"] }
                 }
             }
         }
-    ])
+    ]);
+    // `ask_user_question`'s nested questions/options schema is too deep for the
+    // `json!` macro's recursion limit, so append it from a parsed JSON literal.
+    if let Some(defs) = defs.as_array_mut() {
+        defs.push(
+            serde_json::from_str(ASK_USER_QUESTION_TOOL_JSON)
+                .expect("ASK_USER_QUESTION_TOOL_JSON is valid JSON"),
+        );
+    }
+    defs
 }
 
 #[cfg(test)]

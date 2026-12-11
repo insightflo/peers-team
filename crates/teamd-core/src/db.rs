@@ -40,6 +40,12 @@ pub const VALID_THREAD_STATUSES: &[&str] = &["open", "needs_human", "resolved", 
 pub const VALID_BRANCH_MODES: &[&str] = &["two_tier", "direct"];
 pub const VALID_PROJECT_STATUSES: &[&str] = &["active", "paused", "archived"];
 pub const VALID_MERGE_STRATEGIES: &[&str] = &["squash", "merge", "rebase"];
+pub const VALID_INTERACTION_KINDS: &[&str] = &["question_card", "approval_gate"];
+pub const INTERACTION_TIMEOUT_MIN_SEC: i64 = 60;
+pub const INTERACTION_TIMEOUT_MAX_SEC: i64 = 604_800;
+pub const INTERACTION_TIMEOUT_DEFAULT_SEC: i64 = 1_800;
+/// Author names identifying human-side actors (never eligible agent wake targets).
+pub const HUMAN_THREAD_AUTHOR_NAMES: &[&str] = &["human", "user", "pm", "owner", "system"];
 
 #[derive(Debug)]
 pub enum DbError {
@@ -254,6 +260,31 @@ CREATE TABLE IF NOT EXISTS thread_comments (
   created_at     INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS thread_interactions (
+  interaction_id TEXT PRIMARY KEY,
+  thread_id      TEXT NOT NULL,
+  task_id        TEXT,
+  kind           TEXT NOT NULL DEFAULT 'question_card',
+  payload_json   TEXT NOT NULL,
+  answers_json   TEXT,
+  status         TEXT NOT NULL DEFAULT 'open',
+  created_by     TEXT NOT NULL DEFAULT 'agent',
+  created_at     INTEGER NOT NULL,
+  expires_at     INTEGER NOT NULL,
+  answered_by    TEXT,
+  answered_at    INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS task_comments (
+  comment_id     TEXT PRIMARY KEY,
+  task_id        TEXT NOT NULL,
+  author         TEXT NOT NULL,
+  body           TEXT NOT NULL,
+  mentions       TEXT NOT NULL DEFAULT '[]',
+  evidence_ref   TEXT,
+  created_at     INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS enrollment_codes (
   code_hash    TEXT PRIMARY KEY,
   os           TEXT NOT NULL DEFAULT 'macos',
@@ -308,6 +339,9 @@ CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id);
 CREATE INDEX IF NOT EXISTS idx_threads_area ON threads(area_id);
 CREATE INDEX IF NOT EXISTS idx_threads_status ON threads(status);
 CREATE INDEX IF NOT EXISTS idx_thread_comments_thread ON thread_comments(thread_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_thread_interactions_thread
+  ON thread_interactions(thread_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_enrollment_codes_expires ON enrollment_codes(expires_at);
 CREATE INDEX IF NOT EXISTS idx_pairing_codes_expires ON pairing_codes(expires_at);
 "#;
@@ -3418,10 +3452,12 @@ pub fn get_thread_detail(conn: &Connection, thread_id: &str) -> Result<Value, Db
             Value::Object(cr)
         })
         .collect();
+    let interactions = list_thread_interactions(conn, Some(thread_id), None, now_ms())?;
 
     Ok(json!({
         "thread": Value::Object(thread),
         "comments": comments,
+        "interactions": interactions,
     }))
 }
 
@@ -3710,6 +3746,818 @@ pub fn resolve_thread(
     Ok(json!({
         "thread": detail.get("thread").cloned().unwrap_or(Value::Null),
         "followup_task": followup_task,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Thread Interactions (BB-05) & Task Comments
+// ---------------------------------------------------------------------------
+
+/// Return true when `author` names a human-side actor rather than an agent peer.
+fn is_human_author(author: &str) -> bool {
+    matches!(
+        author.trim().to_ascii_lowercase().as_str(),
+        "human" | "user" | "pm" | "owner" | "system"
+    )
+}
+
+/// Generate an opaque `int-<hex>` interaction identifier.
+fn new_interaction_id() -> String {
+    let mut bytes = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    format!("int-{}", hex::encode(bytes))
+}
+
+/// Decode a raw `thread_interactions` row into its public JSON shape:
+/// `payload_json`/`answers_json` are replaced by decoded `payload`/`answers`
+/// objects plus a convenience `questions` array from the payload.
+fn decode_interaction_row(mut row: Map<String, Value>) -> Value {
+    let payload_raw = row
+        .remove("payload_json")
+        .and_then(|v| v.as_str().map(String::from))
+        .unwrap_or_default();
+    let answers_raw = row
+        .remove("answers_json")
+        .and_then(|v| v.as_str().map(String::from));
+    let payload: Value = serde_json::from_str(&payload_raw).unwrap_or(Value::Null);
+    let questions = payload
+        .get("questions")
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    let answers = match answers_raw {
+        None => Value::Null,
+        Some(s) => serde_json::from_str(&s).unwrap_or(Value::Null),
+    };
+    row.insert("payload".into(), payload);
+    row.insert("questions".into(), questions);
+    row.insert("answers".into(), answers);
+    Value::Object(row)
+}
+
+/// Validate the `questions` array of a thread interaction payload.
+///
+/// Strict BB-05 rules:
+/// - `questions`: 1..=10 items; each question must be an object with
+///   `id` (non-empty, unique), `header` (trimmed, <= 32 chars), `prompt`
+///   (trimmed non-empty, <= 2000 chars), optional booleans `multi_select`
+///   (default false) / `allow_free_text` (default true), and `options`
+///   with 2..=4 items each carrying non-empty unique `value`, non-empty
+///   `label`, optional `description` string and optional `preview` string
+///   (<= 4096 bytes).
+pub fn validate_interaction_questions(questions: &Value) -> Result<(), DbError> {
+    let Some(items) = questions.as_array() else {
+        return Err(DbError::Validation(
+            "questions must be a JSON array.".to_string(),
+        ));
+    };
+    if items.is_empty() || items.len() > 10 {
+        return Err(DbError::Validation(
+            "questions must contain 1..=10 items.".to_string(),
+        ));
+    }
+
+    let mut seen_question_ids: HashSet<String> = HashSet::new();
+    for (qi, item) in items.iter().enumerate() {
+        let Some(q) = item.as_object() else {
+            return Err(DbError::Validation(format!(
+                "questions[{qi}] must be a JSON object."
+            )));
+        };
+        let qid = map_str(q, "id").map(str::trim).unwrap_or_default().to_string();
+        if qid.is_empty() {
+            return Err(DbError::Validation(format!(
+                "questions[{qi}].id must be a non-empty string."
+            )));
+        }
+        if !seen_question_ids.insert(qid.clone()) {
+            return Err(DbError::Validation(format!(
+                "questions[{qi}].id is duplicated: {qid}"
+            )));
+        }
+        let header = map_str(q, "header").map(str::trim).unwrap_or_default().to_string();
+        if header.is_empty() {
+            return Err(DbError::Validation(format!(
+                "questions[{qi}].header must be a non-empty string."
+            )));
+        }
+        if header.chars().count() > 32 {
+            return Err(DbError::Validation(format!(
+                "questions[{qi}].header must be <= 32 characters (recommended <= 12)."
+            )));
+        }
+        let prompt = map_str(q, "prompt").map(str::trim).unwrap_or_default().to_string();
+        if prompt.is_empty() {
+            return Err(DbError::Validation(format!(
+                "questions[{qi}].prompt must be a non-empty string."
+            )));
+        }
+        if prompt.chars().count() > 2000 {
+            return Err(DbError::Validation(format!(
+                "questions[{qi}].prompt must be <= 2000 characters."
+            )));
+        }
+        for bool_key in ["multi_select", "allow_free_text"] {
+            if let Some(v) = q.get(bool_key) {
+                if !v.is_boolean() {
+                    return Err(DbError::Validation(format!(
+                        "questions[{qi}].{bool_key} must be a boolean."
+                    )));
+                }
+            }
+        }
+        let Some(options) = q.get("options").and_then(Value::as_array) else {
+            return Err(DbError::Validation(format!(
+                "questions[{qi}].options must be a JSON array."
+            )));
+        };
+        if options.len() < 2 || options.len() > 4 {
+            return Err(DbError::Validation(format!(
+                "questions[{qi}].options must contain 2..=4 items."
+            )));
+        }
+        let mut seen_values: HashSet<String> = HashSet::new();
+        for (oi, opt) in options.iter().enumerate() {
+            let Some(o) = opt.as_object() else {
+                return Err(DbError::Validation(format!(
+                    "questions[{qi}].options[{oi}] must be a JSON object."
+                )));
+            };
+            let value = map_str(o, "value").map(str::trim).unwrap_or_default().to_string();
+            if value.is_empty() {
+                return Err(DbError::Validation(format!(
+                    "questions[{qi}].options[{oi}].value must be a non-empty string."
+                )));
+            }
+            if !seen_values.insert(value.clone()) {
+                return Err(DbError::Validation(format!(
+                    "questions[{qi}].options[{oi}].value is duplicated: {value}"
+                )));
+            }
+            let label = map_str(o, "label").map(str::trim).unwrap_or_default().to_string();
+            if label.is_empty() {
+                return Err(DbError::Validation(format!(
+                    "questions[{qi}].options[{oi}].label must be a non-empty string."
+                )));
+            }
+            for text_key in ["description", "preview"] {
+                if let Some(v) = o.get(text_key) {
+                    let Some(s) = v.as_str() else {
+                        return Err(DbError::Validation(format!(
+                            "questions[{qi}].options[{oi}].{text_key} must be a string."
+                        )));
+                    };
+                    if text_key == "preview" && s.len() > 4096 {
+                        return Err(DbError::Validation(format!(
+                            "questions[{qi}].options[{oi}].preview must be <= 4096 bytes."
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate human `answers` against an interaction payload's `questions`.
+///
+/// Rules: every required question must be answered (non-empty `selected`
+/// with valid option values, or trimmed non-empty `other_text` <= 4096
+/// bytes); unknown question ids, unknown option values, duplicate answers,
+/// non-array `selected`, and free-text on `allow_free_text: false` questions
+/// are all rejected.
+pub fn validate_interaction_answers(payload: &Value, answers: &Value) -> Result<(), DbError> {
+    let questions: Vec<Value> = payload
+        .get("questions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let Some(answer_items) = answers.as_array() else {
+        return Err(DbError::Validation(
+            "answers must be a JSON array.".to_string(),
+        ));
+    };
+
+    let mut answered_ids: HashSet<String> = HashSet::new();
+    for (ai, item) in answer_items.iter().enumerate() {
+        let Some(a) = item.as_object() else {
+            return Err(DbError::Validation(format!(
+                "answers[{ai}] must be a JSON object."
+            )));
+        };
+        let qid = map_str(a, "question_id")
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        if qid.is_empty() {
+            return Err(DbError::Validation(format!(
+                "answers[{ai}].question_id must be a non-empty string."
+            )));
+        }
+        let Some(question) = questions.iter().find(|q| {
+            q.get("id")
+                .and_then(Value::as_str)
+                .map(|s| s.trim() == qid)
+                .unwrap_or(false)
+        }) else {
+            return Err(DbError::Validation(format!(
+                "answers[{ai}] references unknown question_id: {qid}"
+            )));
+        };
+        if !answered_ids.insert(qid.clone()) {
+            return Err(DbError::Validation(format!(
+                "duplicate answer for question_id: {qid}"
+            )));
+        }
+
+        let mut selected: Vec<String> = Vec::new();
+        match a.get("selected") {
+            None | Some(Value::Null) => {}
+            Some(Value::Array(arr)) => {
+                for v in arr {
+                    let Some(s) = v.as_str() else {
+                        return Err(DbError::Validation(format!(
+                            "answers[{ai}].selected must be an array of strings."
+                        )));
+                    };
+                    selected.push(s.trim().to_string());
+                }
+            }
+            Some(_) => {
+                return Err(DbError::Validation(format!(
+                    "answers[{ai}].selected must be an array of strings."
+                )));
+            }
+        }
+
+        let allowed_values: Vec<String> = question
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|o| o.get("value").and_then(Value::as_str))
+                    .map(str::trim)
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for sel in &selected {
+            if !allowed_values.contains(sel) {
+                return Err(DbError::Validation(format!(
+                    "answers[{ai}] selects unknown option value '{sel}' for question '{qid}'."
+                )));
+            }
+        }
+
+        let other_text = match a.get("other_text") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(s)) => s.clone(),
+            Some(_) => {
+                return Err(DbError::Validation(format!(
+                    "answers[{ai}].other_text must be a string."
+                )));
+            }
+        };
+        if other_text.len() > 4096 {
+            return Err(DbError::Validation(format!(
+                "answers[{ai}].other_text must be <= 4096 bytes."
+            )));
+        }
+
+        let has_selection = selected.iter().any(|s| !s.is_empty());
+        let has_free_text = !other_text.trim().is_empty();
+        if !has_selection && !has_free_text {
+            return Err(DbError::Validation(format!(
+                "question '{qid}' requires a non-empty selection or other_text."
+            )));
+        }
+        let allow_free_text = question
+            .get("allow_free_text")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if !has_selection && !allow_free_text {
+            return Err(DbError::Validation(format!(
+                "question '{qid}' does not allow free-text answers."
+            )));
+        }
+        let multi_select = question
+            .get("multi_select")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let distinct: HashSet<&String> = selected.iter().collect();
+        if !multi_select && distinct.len() > 1 {
+            return Err(DbError::Validation(format!(
+                "question '{qid}' is single-select but received multiple values."
+            )));
+        }
+    }
+
+    for q in &questions {
+        let qid = q
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default();
+        if !qid.is_empty() && !answered_ids.contains(qid) {
+            return Err(DbError::Validation(format!(
+                "question '{qid}' is required but not answered."
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Create a `thread_interactions` row on `thread_id`.
+///
+/// Validates the thread exists, the payload's `questions` schema, the kind,
+/// and (when provided) the task; generates an `int-<hex>` id, clamps
+/// `timeout_sec` into `60..=604800`, and returns the decoded row JSON.
+pub fn create_thread_interaction(
+    conn: &Connection,
+    thread_id: &str,
+    task_id: Option<&str>,
+    kind: Option<&str>,
+    payload_json: &str,
+    created_by: Option<&str>,
+    timeout_sec: i64,
+) -> Result<Value, DbError> {
+    let thread_row = query_one_map(
+        conn,
+        "SELECT thread_id, task_id FROM threads WHERE thread_id = ?1",
+        &[SqlValue::Text(thread_id.to_string())],
+    )?
+    .ok_or_else(|| DbError::NotFound(format!("Thread not found: {thread_id}")))?;
+
+    let payload: Value = serde_json::from_str(payload_json)
+        .map_err(|e| DbError::Validation(format!("payload_json is not valid JSON: {e}")))?;
+    if !payload.is_object() {
+        return Err(DbError::Validation(
+            "payload_json must be a JSON object.".to_string(),
+        ));
+    }
+    validate_interaction_questions(payload.get("questions").unwrap_or(&Value::Null))?;
+
+    let kind_clean = kind
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("question_card");
+    if !VALID_INTERACTION_KINDS.contains(&kind_clean) {
+        return Err(DbError::Validation(format!(
+            "Invalid interaction kind: {kind_clean}"
+        )));
+    }
+
+    // Explicit task_id wins; otherwise inherit the thread's linked task.
+    let effective_task_id: Option<String> =
+        match task_id.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit) => {
+                let exists = query_one_map(
+                    conn,
+                    "SELECT 1 AS x FROM tasks WHERE task_id = ?1",
+                    &[SqlValue::Text(explicit.to_string())],
+                )?;
+                if exists.is_none() {
+                    return Err(DbError::Validation(format!(
+                        "Unknown task_id: {explicit}"
+                    )));
+                }
+                Some(explicit.to_string())
+            }
+            None => map_str(&thread_row, "task_id")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        };
+
+    let timeout_clamped =
+        timeout_sec.clamp(INTERACTION_TIMEOUT_MIN_SEC, INTERACTION_TIMEOUT_MAX_SEC);
+    let interaction_id = new_interaction_id();
+    let creator = created_by
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("agent");
+    let ts = now_ms();
+    let expires_at = ts + timeout_clamped.saturating_mul(1000);
+    let canonical_payload = serde_json::to_string(&payload)
+        .map_err(|e| DbError::Validation(format!("payload encode failed: {e}")))?;
+
+    with_transaction(conn, |c| {
+        c.execute(
+            "INSERT INTO thread_interactions (
+                interaction_id, thread_id, task_id, kind, payload_json,
+                answers_json, status, created_by, created_at, expires_at,
+                answered_by, answered_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'open', ?6, ?7, ?8, NULL, NULL)",
+            rusqlite::params![
+                interaction_id,
+                thread_id,
+                effective_task_id,
+                kind_clean,
+                canonical_payload,
+                creator,
+                ts,
+                expires_at,
+            ],
+        )?;
+        // Surface question cards as recent thread activity.
+        c.execute(
+            "UPDATE threads SET updated_at = ?1 WHERE thread_id = ?2",
+            rusqlite::params![ts, thread_id],
+        )?;
+        Ok(())
+    })?;
+
+    get_thread_interaction(conn, &interaction_id, ts)?
+        .ok_or_else(|| DbError::Conflict(format!("Interaction disappeared: {interaction_id}")))
+}
+
+/// List interactions filtered by project/thread/task and status, auto-marking
+/// open rows whose `expires_at` deadline has passed as `expired` first.
+pub fn list_interactions_scoped(
+    conn: &Connection,
+    project_id: Option<&str>,
+    thread_id: Option<&str>,
+    task_id: Option<&str>,
+    status: Option<&str>,
+    now_ms: i64,
+) -> Result<Vec<Value>, DbError> {
+    conn.execute(
+        "UPDATE thread_interactions SET status = 'expired'
+         WHERE status = 'open' AND expires_at <= ?1",
+        rusqlite::params![now_ms],
+    )?;
+
+    let mut clauses: Vec<String> = Vec::new();
+    let mut params: Vec<SqlValue> = Vec::new();
+    if let Some(pid) = project_id.map(str::trim).filter(|s| !s.is_empty()) {
+        clauses.push("th.project_id = ?".to_string());
+        params.push(SqlValue::Text(pid.to_string()));
+    }
+    if let Some(tid) = thread_id.map(str::trim).filter(|s| !s.is_empty()) {
+        clauses.push("ti.thread_id = ?".to_string());
+        params.push(SqlValue::Text(tid.to_string()));
+    }
+    if let Some(tkid) = task_id.map(str::trim).filter(|s| !s.is_empty()) {
+        clauses.push("(ti.task_id = ? OR th.task_id = ?)".to_string());
+        params.push(SqlValue::Text(tkid.to_string()));
+        params.push(SqlValue::Text(tkid.to_string()));
+    }
+    if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty()) {
+        clauses.push("ti.status = ?".to_string());
+        params.push(SqlValue::Text(st.to_string()));
+    }
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", clauses.join(" AND "))
+    };
+
+    let rows = query_maps(
+        conn,
+        &format!(
+            "SELECT ti.* FROM thread_interactions ti
+             LEFT JOIN threads th ON th.thread_id = ti.thread_id
+             {where_sql}
+             ORDER BY ti.created_at DESC, ti.interaction_id DESC"
+        ),
+        &params,
+    )?;
+    Ok(rows.into_iter().map(decode_interaction_row).collect())
+}
+
+/// List interactions for a thread (or all threads) with optional status filter.
+pub fn list_thread_interactions(
+    conn: &Connection,
+    thread_id: Option<&str>,
+    status: Option<&str>,
+    now_ms: i64,
+) -> Result<Vec<Value>, DbError> {
+    list_interactions_scoped(conn, None, thread_id, None, status, now_ms)
+}
+
+/// Fetch a single interaction, auto-expiring it when its deadline has passed.
+pub fn get_thread_interaction(
+    conn: &Connection,
+    interaction_id: &str,
+    now_ms: i64,
+) -> Result<Option<Value>, DbError> {
+    conn.execute(
+        "UPDATE thread_interactions SET status = 'expired'
+         WHERE interaction_id = ?1 AND status = 'open' AND expires_at <= ?2",
+        rusqlite::params![interaction_id, now_ms],
+    )?;
+    let row = query_one_map(
+        conn,
+        "SELECT * FROM thread_interactions WHERE interaction_id = ?1",
+        &[SqlValue::Text(interaction_id.to_string())],
+    )?;
+    Ok(row.map(decode_interaction_row))
+}
+
+fn load_interaction_row(
+    conn: &Connection,
+    interaction_id: &str,
+) -> Result<Option<Map<String, Value>>, DbError> {
+    query_one_map(
+        conn,
+        "SELECT * FROM thread_interactions WHERE interaction_id = ?1",
+        &[SqlValue::Text(interaction_id.to_string())],
+    )
+}
+
+/// Reject transitions on missing / already-terminal / expired interactions.
+fn ensure_interaction_open(
+    conn: &Connection,
+    row: &Map<String, Value>,
+    interaction_id: &str,
+    now_ms: i64,
+) -> Result<(), DbError> {
+    let status = map_str(row, "status").unwrap_or("");
+    if status == "open" {
+        let expires_at = map_i64(row, "expires_at").unwrap_or(0);
+        if expires_at <= now_ms {
+            let _ = conn.execute(
+                "UPDATE thread_interactions SET status = 'expired' WHERE interaction_id = ?1",
+                rusqlite::params![interaction_id],
+            );
+            return Err(DbError::Conflict(format!(
+                "Interaction {interaction_id} expired at {expires_at}."
+            )));
+        }
+        return Ok(());
+    }
+    Err(DbError::Conflict(format!(
+        "Interaction {interaction_id} is already {status} (only open interactions can transition)."
+    )))
+}
+
+/// Transition `open -> answered`, storing validated human answers.
+/// Returns `NotFound` for missing ids and `Conflict` for terminal/expired rows.
+pub fn answer_thread_interaction(
+    conn: &Connection,
+    interaction_id: &str,
+    answers_json: &str,
+    answered_by: &str,
+    now_ms: i64,
+) -> Result<Value, DbError> {
+    let answers: Value = serde_json::from_str(answers_json)
+        .map_err(|e| DbError::Validation(format!("answers_json is not valid JSON: {e}")))?;
+
+    let row = load_interaction_row(conn, interaction_id)?
+        .ok_or_else(|| DbError::NotFound(format!("Interaction not found: {interaction_id}")))?;
+    ensure_interaction_open(conn, &row, interaction_id, now_ms)?;
+
+    let payload: Value =
+        serde_json::from_str(map_str(&row, "payload_json").unwrap_or("")).unwrap_or(Value::Null);
+    validate_interaction_answers(&payload, &answers)?;
+
+    let who = {
+        let s = answered_by.trim();
+        if s.is_empty() { "human" } else { s }
+    };
+    let thread_id = map_str(&row, "thread_id").unwrap_or("").to_string();
+    let ts = now_ms;
+    let canonical_answers = serde_json::to_string(&answers)
+        .map_err(|e| DbError::Validation(format!("answers encode failed: {e}")))?;
+
+    let changed = with_transaction(conn, |c| {
+        let n = c.execute(
+            "UPDATE thread_interactions
+             SET status = 'answered', answers_json = ?1, answered_by = ?2, answered_at = ?3
+             WHERE interaction_id = ?4 AND status = 'open'",
+            rusqlite::params![canonical_answers, who, ts, interaction_id],
+        )?;
+        let _ = c.execute(
+            "UPDATE threads SET updated_at = ?1 WHERE thread_id = ?2",
+            rusqlite::params![ts, thread_id],
+        );
+        Ok(n)
+    })?;
+    if changed == 0 {
+        return Err(DbError::Conflict(format!(
+            "Interaction {interaction_id} is no longer open."
+        )));
+    }
+
+    get_thread_interaction(conn, interaction_id, ts)?
+        .ok_or_else(|| DbError::NotFound(format!("Interaction not found: {interaction_id}")))
+}
+
+/// Transition `open -> dismissed` (dismiss actor is recorded in the terminal
+/// `answered_by`/`answered_at` columns).
+pub fn dismiss_thread_interaction(
+    conn: &Connection,
+    interaction_id: &str,
+    dismissed_by: &str,
+    now_ms: i64,
+) -> Result<Value, DbError> {
+    let row = load_interaction_row(conn, interaction_id)?
+        .ok_or_else(|| DbError::NotFound(format!("Interaction not found: {interaction_id}")))?;
+    ensure_interaction_open(conn, &row, interaction_id, now_ms)?;
+
+    let who = {
+        let s = dismissed_by.trim();
+        if s.is_empty() { "human" } else { s }
+    };
+    let thread_id = map_str(&row, "thread_id").unwrap_or("").to_string();
+    let ts = now_ms;
+
+    let changed = with_transaction(conn, |c| {
+        let n = c.execute(
+            "UPDATE thread_interactions
+             SET status = 'dismissed', answered_by = ?1, answered_at = ?2
+             WHERE interaction_id = ?3 AND status = 'open'",
+            rusqlite::params![who, ts, interaction_id],
+        )?;
+        let _ = c.execute(
+            "UPDATE threads SET updated_at = ?1 WHERE thread_id = ?2",
+            rusqlite::params![ts, thread_id],
+        );
+        Ok(n)
+    })?;
+    if changed == 0 {
+        return Err(DbError::Conflict(format!(
+            "Interaction {interaction_id} is no longer open."
+        )));
+    }
+
+    get_thread_interaction(conn, interaction_id, ts)?
+        .ok_or_else(|| DbError::NotFound(format!("Interaction not found: {interaction_id}")))
+}
+
+fn task_assignee_peer(conn: &Connection, task_id: &str) -> Result<Option<String>, DbError> {
+    let row = query_one_map(
+        conn,
+        "SELECT assignee_id FROM tasks WHERE task_id = ?1",
+        &[SqlValue::Text(task_id.to_string())],
+    )?;
+    Ok(row
+        .and_then(|r| map_str(&r, "assignee_id").map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty()))
+}
+
+/// Resolve the most recent non-human peer on a thread for idle-agent wake:
+/// latest non-human comment author, else non-human thread `created_by`,
+/// else the linked task's assignee.
+pub fn find_last_agent_peer_for_thread(
+    conn: &Connection,
+    thread_id: &str,
+) -> Result<Option<String>, DbError> {
+    let placeholders = HUMAN_THREAD_AUTHOR_NAMES
+        .iter()
+        .map(|_| "?")
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut comment_params: Vec<SqlValue> = vec![SqlValue::Text(thread_id.to_string())];
+    for name in HUMAN_THREAD_AUTHOR_NAMES {
+        comment_params.push(SqlValue::Text(name.to_string()));
+    }
+    let last_agent_comment = query_one_map(
+        conn,
+        &format!(
+            "SELECT author FROM thread_comments
+             WHERE thread_id = ? AND lower(trim(author)) NOT IN ({placeholders})
+             ORDER BY created_at DESC, comment_id DESC
+             LIMIT 1"
+        ),
+        &comment_params,
+    )?;
+    if let Some(row) = last_agent_comment {
+        if let Some(author) = map_str(&row, "author")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(Some(author));
+        }
+    }
+
+    let thread = query_one_map(
+        conn,
+        "SELECT created_by, task_id FROM threads WHERE thread_id = ?1",
+        &[SqlValue::Text(thread_id.to_string())],
+    )?
+    .ok_or_else(|| DbError::NotFound(format!("Thread not found: {thread_id}")))?;
+
+    if let Some(creator) = map_str(&thread, "created_by")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        if !is_human_author(&creator) {
+            return Ok(Some(creator));
+        }
+    }
+
+    if let Some(task_id) = map_str(&thread, "task_id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(assignee) = task_assignee_peer(conn, &task_id)? {
+            return Ok(Some(assignee));
+        }
+    }
+    Ok(None)
+}
+
+/// Resolve the most recent non-human peer on a task for idle-agent wake:
+/// latest non-human task comment author, else the task's assignee.
+pub fn find_last_agent_peer_for_task(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<Option<String>, DbError> {
+    let task_row = query_one_map(
+        conn,
+        "SELECT task_id FROM tasks WHERE task_id = ?1",
+        &[SqlValue::Text(task_id.to_string())],
+    )?
+    .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))?;
+    let _ = task_row;
+
+    let placeholders = HUMAN_THREAD_AUTHOR_NAMES
+        .iter()
+        .map(|_| "?")
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut comment_params: Vec<SqlValue> = vec![SqlValue::Text(task_id.to_string())];
+    for name in HUMAN_THREAD_AUTHOR_NAMES {
+        comment_params.push(SqlValue::Text(name.to_string()));
+    }
+    let last_task_comment = query_one_map(
+        conn,
+        &format!(
+            "SELECT author FROM task_comments
+             WHERE task_id = ? AND lower(trim(author)) NOT IN ({placeholders})
+             ORDER BY created_at DESC, comment_id DESC
+             LIMIT 1"
+        ),
+        &comment_params,
+    )?;
+    if let Some(row) = last_task_comment {
+        if let Some(author) = map_str(&row, "author")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(Some(author));
+        }
+    }
+
+    task_assignee_peer(conn, task_id)
+}
+
+/// Insert a comment on a task (BB-06 task-comment surface).
+pub fn add_task_comment(
+    conn: &Connection,
+    task_id: &str,
+    author: &str,
+    body: &str,
+    mentions: Option<&[String]>,
+    evidence_ref: Option<&str>,
+) -> Result<Value, DbError> {
+    let body_clean = body.trim();
+    if body_clean.is_empty() {
+        return Err(DbError::Validation("Comment body is required.".to_string()));
+    }
+    let task_exists = query_one_map(
+        conn,
+        "SELECT 1 AS x FROM tasks WHERE task_id = ?1",
+        &[SqlValue::Text(task_id.to_string())],
+    )?;
+    if task_exists.is_none() {
+        return Err(DbError::NotFound(format!("Task not found: {task_id}")));
+    }
+
+    let comment_id = new_id("CMT-");
+    let mentions_list: Vec<String> = mentions.map(|s| s.to_vec()).unwrap_or_default();
+    let mentions_json = serde_json::to_string(&mentions_list).unwrap_or_else(|_| "[]".to_string());
+    let author_clean = {
+        let s = author.trim();
+        if s.is_empty() { "human" } else { s }
+    };
+    let ts = now_ms();
+
+    with_transaction(conn, |c| {
+        c.execute(
+            "INSERT INTO task_comments (
+                comment_id, task_id, author, body, mentions, evidence_ref, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                comment_id,
+                task_id,
+                author_clean,
+                body_clean,
+                mentions_json,
+                evidence_ref,
+                ts,
+            ],
+        )?;
+        Ok(())
+    })?;
+
+    Ok(json!({
+        "comment_id": comment_id,
+        "task_id": task_id,
+        "author": author_clean,
+        "body": body_clean,
+        "mentions": mentions_list,
+        "evidence_ref": evidence_ref,
+        "created_at": ts,
     }))
 }
 
