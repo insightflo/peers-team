@@ -36,6 +36,33 @@ class TeamdClient:
         self.opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
         self._logged_in = False
 
+    def _load_access_token(self) -> str | None:
+        token = (os.environ.get("TEAMD_ACCESS_TOKEN") or os.environ.get("TEAMD_LOCAL_TOKEN") or "").strip()
+        if token:
+            return token
+        if self._is_loopback_target():
+            paths = []
+            db_path = os.environ.get("TEAMD_DB_PATH", "")
+            if db_path:
+                paths.append(os.path.join(os.path.dirname(db_path), "local-access-token"))
+            paths.extend(["./data/local-access-token", "~/.local/share/peers-team/local-access-token", "/opt/peers-team/data/local-access-token"])
+            for path in paths:
+                try:
+                    with open(os.path.expanduser(path), encoding="utf-8") as f:
+                        token = next((line.strip() for line in f if line.strip()), "")
+                    if token:
+                        return token
+                except OSError:
+                    pass
+        return None
+
+    def _saved_access(self) -> dict[str, str]:
+        try:
+            with open(os.path.expanduser("~/.config/peers-team/access.json"), encoding="utf-8") as f:
+                return json.load(f).get("by_url", {}).get(self.base_url, {})
+        except (OSError, ValueError, AttributeError):
+            return {}
+
     def _is_loopback_target(self) -> bool:
         try:
             host = (urllib.parse.urlparse(self.base_url).hostname or "").strip().lower()
@@ -99,12 +126,19 @@ class TeamdClient:
         url = f"{self.base_url}{path}"
         data = None
         headers = {"Accept": "application/json"}
+        token = self._load_access_token() or self._saved_access().get("access_token")
+        cookie = self._saved_access().get("cookie")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        if cookie:
+            headers["Cookie"] = cookie
         if payload is not None:
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with self.opener.open(req, timeout=15) as resp:
+                self._last_set_cookie = resp.headers.get("Set-Cookie", "")
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as exc:
@@ -551,6 +585,91 @@ def cmd_sync(client: TeamdClient, args: argparse.Namespace) -> None:
     print(f"Sync ({pid}): broker={b.get('synced_peers', out.get('broker_error', 'ok'))} | github_areas={g.get('synced_areas', out.get('github_error', 'ok'))}")
 
 
+def cmd_access(client: TeamdClient, args: argparse.Namespace) -> None:
+    if args.access_cmd == "session":
+        result = client.request("GET", "/api/access/session")
+        if args.json:
+            print_json(result)
+            return
+        print(
+            f"authenticated={result.get('authenticated')} via={result.get('via')} "
+            f"credential_id={result.get('credential_id')} require_sign_in={result.get('require_sign_in')} "
+            f"auth_mode={result.get('auth_mode')}"
+        )
+    elif args.access_cmd == "pair":
+        payload: dict[str, Any] = {"ttl_sec": args.ttl}
+        if args.label:
+            payload["label"] = args.label
+        result = client.request("POST", "/api/access/pair", payload)
+        if args.json:
+            print_json(result)
+            return
+        code = result.get("code", "")
+        fragment = result.get("pair_fragment", f"#pair={code}")
+        print(f"Code    : {code}")
+        print(f"URL     : {client.base_url}{fragment}")
+        print(f"Expires : {result.get('expires_at', 'unknown')} (ttl={result.get('ttl_sec', args.ttl)}s)")
+    elif args.access_cmd == "login":
+        payload = {"code": args.code, "mode": "browser"}
+        if args.label:
+            payload["label"] = args.label
+        result = client.request("POST", "/api/access/exchange", payload)
+        store_path = os.path.expanduser("~/.config/peers-team/access.json")
+        try:
+            with open(store_path, encoding="utf-8") as f:
+                store = json.load(f)
+        except (OSError, ValueError):
+            store = {}
+        raw_cookie = getattr(client, "_last_set_cookie", "") or ""
+        cookie_pair = raw_cookie.split(";", 1)[0].strip() if raw_cookie else ""
+        store.setdefault("by_url", {})[client.base_url] = {
+            "access_token": result.get("access_token", ""),
+            "cookie": cookie_pair,
+            "credential_id": result.get("credential_id", ""),
+        }
+        os.makedirs(os.path.dirname(store_path), mode=0o700, exist_ok=True)
+        fd = os.open(store_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(store, f, indent=2)
+        os.chmod(store_path, 0o600)
+        if args.json:
+            print_json(result)
+            return
+        print(f"credential_id: {result.get('credential_id', '')}")
+        print(f"label        : {result.get('label', args.label or '')}")
+    elif args.access_cmd == "devices":
+        data = client.request("GET", "/api/access/credentials")
+        if args.json:
+            print_json(data)
+            return
+        rows = data if isinstance(data, list) else data.get("credentials", [])
+        cols = ("cred_id", "kind", "label", "device_bound", "current", "last_used_at", "revoked_at")
+        print("\t".join(cols))
+        for row in rows:
+            print("\t".join(str(row.get(c, "")) for c in cols))
+    elif args.access_cmd == "revoke":
+        result = client.request(
+            "DELETE", "/api/access/credentials/" + urllib.parse.quote(args.cred_id, safe="")
+        )
+        if args.json:
+            print_json(result)
+            return
+        print(f"Revoked {args.cred_id}")
+    else:
+        try:
+            result = client.request("PUT", "/api/access/require-sign-in", {"enabled": args.on})
+        except RuntimeError as exc:
+            if "HTTP 409" in str(exc):
+                raise RuntimeError(
+                    "Cannot enable sign-in: run `pt access login --code XXXX-XXXX` or pass local-access-token first"
+                ) from exc
+            raise
+        if args.json:
+            print_json(result)
+            return
+        print("Sign-in required" if args.on else "Sign-in not required")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="pt", description="CLI helper for peers-team control tower")
     p.add_argument("--url", default=DEFAULT_URL, help=f"teamd base URL (default: {DEFAULT_URL})")
@@ -662,6 +781,14 @@ def build_parser() -> argparse.ArgumentParser:
     sy = sub.add_parser("sync", help="Sync peers-bridge devices and GitHub branches/PRs")
     sy.add_argument("-p", "--project")
 
+    ac = sub.add_parser("access", help="Manage access credentials and pairing")
+    acs = ac.add_subparsers(dest="access_cmd", required=True)
+    acs.add_parser("session")
+    pair = acs.add_parser("pair"); pair.add_argument("--label"); pair.add_argument("--ttl", type=int, default=600)
+    login = acs.add_parser("login"); login.add_argument("--code", required=True); login.add_argument("--label")
+    acs.add_parser("devices")
+    revoke = acs.add_parser("revoke"); revoke.add_argument("cred_id")
+    req = acs.add_parser("require-sign-in"); group = req.add_mutually_exclusive_group(required=True); group.add_argument("--on", dest="on", action="store_true"); group.add_argument("--off", dest="on", action="store_false")
     sub.add_parser("url", help="Show live and demo console URLs")
     return p
 
@@ -676,7 +803,9 @@ def main() -> int:
 
     client = TeamdClient(args.url)
     try:
-        if args.cmd == "status":
+        if args.cmd == "access":
+            cmd_access(client, args)
+        elif args.cmd == "status":
             cmd_status(client, args)
         elif args.cmd == "projects":
             cmd_projects(client, args)
