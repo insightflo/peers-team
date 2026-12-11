@@ -187,10 +187,10 @@
 > 원칙: `get-bb/bb`(MIT)의 검증된 UX·프로토콜·보안 계약만 Clean-room으로 `peers-team` Rust 단일 바이너리 + 무빌드 `web/team.html` + `dgate`에 이식 (AGPL-3.0 + 상용 듀얼 라이선스 정합성 유지). 권장 순서: **Phase BB-A → BB-B → BB-C**.
 
 ### Phase BB-A — 모바일 QR · 1회용 페어링 & DPoP 기기 인증 (`door: one-way` · Anneal 검증 포함)
-- [ ] **BB-01** `crates/teamd-access-invariants`: `can_manage_access`, `can_enable_require_sign_in`(셀프 잠금 방지 `409`), `can_consume_pairing_code`(1회성·만료), `can_use_credential`(폐기 단조성·DPoP 결속) 순수 `#![no_std]` 불변식 & Google Anneal Lean 4 증명 추가 + `.github/workflows/anneal.yml` CI 연동
-- [ ] **BB-02** `crates/teamd-core/src/db.rs` · `crates/teamd/src/auth.rs`: `app_settings` + `pairing_codes` + `access_credentials` 테이블, 10분 1회용 페어링 코드 원자적 소비, `ring` 기반 RFC 9449 DPoP(`EdDSA`/`ES256` · `jkt` 결속 · `jti` 리플레이 캐시), `local-access-token`(`0600`) 및 `409 sign_in_this_device_first` 가드 구현
-- [ ] **BB-03** `crates/teamd/src/server.rs` · `scripts/pt`: `/api/access/{session,pair,exchange,credentials,require-sign-in}` 라우트 및 `pt access session|pair|login|devices|revoke|require-sign-in` CLI 연동 + 단위/E2E 보안 테스트
-- [ ] **BB-04** `web/team.html`: 설정→기기(Devices) 관리 UI, 무CDN 순수 JS QR SVG + 10분 카운트다운 + `#pair=` 무로그 프래그먼트 자동 수신 + `Require sign-in` 셀프 잠금 방지 자동 페어링 플로우 + 4중 게이트 API 허용 목록 동기화
+- [x] **BB-01** `crates/teamd-access-invariants`: `can_manage_access`, `can_enable_require_sign_in`(셀프 잠금 방지 `409`), `can_consume_pairing_code`(1회성·만료), `can_use_credential`(폐기 단조성·DPoP 결속) 순수 `#![no_std]` 불변식 & Google Anneal Lean 4 증명 추가 + `.github/workflows/anneal.yml` CI 연동 (GitHub Actions `anneal-verify` 3/3 `crate_verified` PASS)
+- [x] **BB-02** `crates/teamd-core/src/db.rs` · `crates/teamd/src/auth.rs`: `app_settings` + `pairing_codes` + `access_credentials` 테이블, 10분 1회용 페어링 코드 원자적 소비, `ring` 기반 RFC 9449 DPoP(`EdDSA`/`ES256` · `jkt` 결속 · `jti` 리플레이 캐시), `local-access-token`(`0600`) 및 `409 sign_in_this_device_first` 가드 구현
+- [x] **BB-03** `crates/teamd/src/server.rs` · `scripts/pt`: `/api/access/{session,pair,exchange,credentials,require-sign-in}` 라우트 및 `pt access session|pair|login|devices|revoke|require-sign-in` CLI 연동 + 단위/E2E 보안 테스트 (164 Rust tests + 실기 `pt access`/`409` E2E PASS)
+- [x] **BB-04** `web/team.html`: 설정→기기(Devices) 관리 UI, 무CDN 순수 JS QR SVG + 10분 카운트다운 + `#pair=` 무로그 프래그먼트 자동 수신 + `Require sign-in` 셀프 잠금 방지 자동 페어링 플로우 + 4중 게이트 API 허용 목록 동기화 (4중 격리 게이트 전수 PASS)
 
 ### Phase BB-B — 구조화 선택 카드 & 일괄 지시 · 유휴 에이전트 깨우기 (`door: two-way`)
 - [ ] **BB-05** `crates/teamd-core/src/db.rs` · `crates/teamd/src/mcp.rs`: `thread_interactions` 테이블, `ask_user_question` MCP 도구(1~10문항 · 2~4옵션 · `preview` · 자동 `Other` · 30m~7d 만료) 및 `check_decisions` 응답 반환
@@ -198,8 +198,8 @@
 - [ ] **BB-07** `web/team.html`: 스레드 인라인 구조화 선택 카드(모바일 `>=48px` · 접이식 `preview` · `Other`), 멀티 스레드 체크 + 일괄 지시 컴포저(부분 실패 시 미전송 수신자/초안 보존), `::task{id}` 인라인 카드 및 에이전트 깨우기 토글
 
 ### Phase BB-C — 워크트리 프로비저닝 표준 & 중앙 MCP 게이트웨이 (`door: two-way` → `one-way`)
-- [ ] **BB-08** `dgate` + `peers-team`: `.worktreeinclude` 안전 복사기(심볼릭 링크 차단 · 추적 파일 우선 · 프로비저닝 로그) 및 `.peers-env-setup.sh`/`.peers-env-teardown.sh` 훅 규격화 + 테스트
-- [ ] **BB-09** `crates/teamd/src/mcp.rs`: `team_search_tools` + `team_call_tool` 메타 도구 모드(`?compact_tools=1`) 추가 (AGY 등 도구 상한 클라이언트 대응)
+- [x] **BB-08** `dgate` + `peers-team`: `.worktreeinclude` 안전 복사기(심볼릭 링크 차단 · 추적 파일 우선 · 프로비저닝 로그) 및 `.peers-env-setup.sh`/`.peers-env-teardown.sh` 훅 규격화 + 테스트 (`tests/test_worktree_provision.py` 8/8 PASS)
+- [x] **BB-09** `crates/teamd/src/mcp.rs`: `team_search_tools` + `team_call_tool` 메타 도구 모드(`?compact_tools=1`, `X-MCP-Compact-Tools: 1`) 추가 (AGY 등 도구 상한 클라이언트 대응)
 - [ ] **BB-10** `crates/teamd/src/mcp_gateway.rs`: 중앙 MCP 연결 레지스트리(`ChaCha20-Poly1305` 암호화 저장 · 프로젝트/스레드/도구 3계층 ACL · 에이전트 제안 승인 카드)
 - [ ] **BB-11** `web/team.html`: 워크스페이스 통합 뷰(Conductor 스타일 프로젝트›워크스페이스 행 · 실행 글리프 · PR 상태 · `+added -removed` diff 카운트 · 실패 턴 원클릭 Resend/Continue)
 - [ ] **BB-12** 전 구간 `RUSTFLAGS="-D warnings" cargo test --workspace` + Anneal CI(`anneal-verify`) + 4중 UI/모바일 격리 게이트 + 이종 교차검증 `PASS` 및 A1 무중단 배포
