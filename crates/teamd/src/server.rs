@@ -4121,4 +4121,649 @@ mod tests {
         relay.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    // ------------------------------------------------------------------
+    // QR pairing, DPoP credentials, self-lockout guard (BB-02/BB-03 E2E)
+    // ------------------------------------------------------------------
+
+    use crate::auth::test_support::TestKey;
+
+    fn enroll_test_device(base: &str, host_id: &str) -> String {
+        let (s, code_res) = http_json(
+            "POST",
+            &format!("{base}/api/devices/enroll-token"),
+            Some(json!({"os": "macos", "display_name": host_id})),
+            None,
+        );
+        assert_eq!(s, 201, "enroll-token failed: {code_res:?}");
+        let code = code_res["code"].as_str().unwrap().to_string();
+        let (s, dev) = http_json(
+            "POST",
+            &format!("{base}/api/devices/enroll"),
+            Some(json!({"code": code, "host_id": host_id})),
+            None,
+        );
+        assert_eq!(s, 201, "enroll failed: {dev:?}");
+        dev["token"].as_str().unwrap().to_string()
+    }
+
+    fn read_local_token(dir: &std::path::Path) -> String {
+        std::fs::read_to_string(dir.join("local-access-token"))
+            .expect("server must provision local-access-token")
+            .trim()
+            .to_string()
+    }
+
+    fn issue_pairing_code(base: &str, headers: &[(&str, &str)]) -> (String, Value) {
+        let (s, set_cookie, res) =
+            http_json_with_headers("POST", &format!("{base}/api/access/pair"), Some(json!({})), headers);
+        assert_eq!(s, 201, "pair failed: {res:?} (cookie {set_cookie:?})");
+        (res["code"].as_str().unwrap().to_string(), res)
+    }
+
+    #[test]
+    fn access_pairing_exchange_single_use_and_rate_limit_e2e() {
+        let (handle, dir) = start_test_server(false);
+        let base = format!("http://{}", handle.addr());
+
+        // 1. Anonymous session probe (open mode): authenticated=false, shape pinned.
+        let (s, _, session) = http_json_with_headers("GET", &format!("{base}/api/access/session"), None, &[]);
+        assert_eq!(s, 200);
+        assert_eq!(session["authenticated"], false);
+        assert_eq!(session["via"], Value::Null);
+        assert_eq!(session["credential_id"], Value::Null);
+        assert_eq!(session["require_sign_in"], false);
+        assert_eq!(session["auth_mode"], "none");
+        assert_eq!(session["password_enabled"], false);
+        assert_eq!(session["cloudflare_enabled"], false);
+        assert_eq!(session["device_bound"], false);
+
+        // 2. Anonymous pair in open mode (bootstrap): 10-minute XXXX-XXXX code.
+        let (code, pair_res) = issue_pairing_code(&base, &[]);
+        assert_eq!(code.len(), 9);
+        assert_eq!(&code[4..5], "-");
+        let expires_at = pair_res["expires_at"].as_i64().unwrap();
+        let ttl = pair_res["ttl_sec"].as_i64().unwrap();
+        assert_eq!(ttl, 600);
+        let now = db::now_ms();
+        assert!(expires_at > now && expires_at <= now + 600_000);
+        assert_eq!(pair_res["pair_fragment"], format!("#pair={code}"));
+
+        // 3. Exchange (browser mode) -> HttpOnly cookie + credential.
+        let (s, set_cookie, ex) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/exchange"),
+            Some(json!({"code": code, "label": "test-browser", "mode": "browser"})),
+            &[],
+        );
+        assert_eq!(s, 200, "exchange failed: {ex:?}");
+        assert_eq!(ex["authenticated"], true);
+        assert_eq!(ex["kind"], "browser_session");
+        assert_eq!(ex["label"], "test-browser");
+        let cred_id = ex["credential_id"].as_str().unwrap().to_string();
+        assert!(cred_id.starts_with("cred-"));
+        let cookie = set_cookie.expect("exchange must set teamd_session cookie");
+        assert!(cookie.starts_with("teamd_session=cred."));
+        assert!(cookie.contains("HttpOnly"));
+        assert!(cookie.contains("SameSite=Lax"));
+        assert!(cookie.contains("Path=/"));
+        assert!(!cookie.contains("Secure"), "plain HTTP must not set Secure");
+        let cookie_hdr = cookie.split(';').next().unwrap().to_string();
+
+        // 4. Single-use: a second exchange of the SAME code fails 401.
+        let (s, _, replay) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/exchange"),
+            Some(json!({"code": code})),
+            &[],
+        );
+        assert_eq!(s, 401, "single-use violation: {replay:?}");
+        assert_eq!(replay["code"], "invalid_or_expired_code");
+
+        // 5. The paired cookie authenticates /api/access/session and /api/auth/me.
+        let (s, _, me) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/access/session"),
+            None,
+            &[("Cookie", &cookie_hdr)],
+        );
+        assert_eq!(s, 200);
+        assert_eq!(me["authenticated"], true);
+        assert_eq!(me["via"], "browser_session");
+        assert_eq!(me["credential_id"], cred_id.as_str());
+        assert_eq!(me["device_bound"], false);
+
+        let (s, _, auth_me) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/auth/me"),
+            None,
+            &[("Cookie", &cookie_hdr)],
+        );
+        assert_eq!(s, 200);
+        assert_eq!(auth_me["authenticated"], true);
+        assert_eq!(auth_me["credential_id"], cred_id.as_str());
+        assert_eq!(auth_me["require_sign_in"], false);
+        assert_eq!(auth_me["auth_mode"], "none");
+
+        // 6. Credentials list marks the caller's credential as current.
+        let (s, _, creds) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/access/credentials"),
+            None,
+            &[("Cookie", &cookie_hdr)],
+        );
+        assert_eq!(s, 200);
+        assert_eq!(creds["require_sign_in"], false);
+        let list = creds["credentials"].as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["cred_id"], cred_id.as_str());
+        assert_eq!(list[0]["current"], true);
+        assert_eq!(list[0]["device_bound"], false);
+        assert_eq!(list[0]["kind"], "browser_session");
+        assert!(list[0].get("secret_hash").is_none(), "secrets must never be listed");
+
+        // 7. Expired code: force expiry directly in SQLite, then try to exchange.
+        let (expired_code, _) = issue_pairing_code(&base, &[]);
+        {
+            let conn = Connection::open(dir.join("teamd.db")).unwrap();
+            let changed = conn
+                .execute(
+                    "UPDATE pairing_codes SET expires_at = ?1 WHERE code_hash = ?2",
+                    rusqlite::params![db::now_ms() - 1, crate::auth::hash_pairing_code(&expired_code)],
+                )
+                .unwrap();
+            assert_eq!(changed, 1);
+        }
+        let (s, _, exp_res) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/exchange"),
+            Some(json!({"code": expired_code})),
+            &[],
+        );
+        assert_eq!(s, 401, "expired code must be rejected: {exp_res:?}");
+        assert_eq!(exp_res["code"], "invalid_or_expired_code");
+
+        // 8. Brute force: 5 failed exchanges from one client key -> 429.
+        for _ in 0..5 {
+            let (s, _, body) = http_json_with_headers(
+                "POST",
+                &format!("{base}/api/access/exchange"),
+                Some(json!({"code": "AAAA-AAAA"})),
+                &[("X-Forwarded-For", "198.51.100.77")],
+            );
+            assert_eq!(s, 401, "bad code should 401: {body:?}");
+        }
+        let (s, _, limited) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/exchange"),
+            Some(json!({"code": "BBBB-BBBB"})),
+            &[("X-Forwarded-For", "198.51.100.77")],
+        );
+        assert_eq!(s, 429, "6th attempt must be rate limited: {limited:?}");
+        assert!(limited["error"].as_str().unwrap().contains("Too many"));
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn require_sign_in_self_lockout_guard_and_gating_e2e() {
+        let (handle, dir) = start_test_server(false);
+        let base = format!("http://{}", handle.addr());
+
+        // 1. Anonymous enabling require_sign_in -> 409 self-lockout guard.
+        let (s, _, guard) = http_json_with_headers(
+            "PUT",
+            &format!("{base}/api/access/require-sign-in"),
+            Some(json!({"enabled": true})),
+            &[],
+        );
+        assert_eq!(s, 409, "anonymous must hit self-lockout guard: {guard:?}");
+        assert_eq!(guard["code"], "sign_in_this_device_first");
+        assert!(guard["error"].as_str().unwrap().contains("Sign in"));
+
+        // 2. Machine device token -> 403 machine_access_management_forbidden.
+        let device_token = enroll_test_device(&base, "lockout-host");
+        let (s, _, machine) = http_json_with_headers(
+            "PUT",
+            &format!("{base}/api/access/require-sign-in"),
+            Some(json!({"enabled": true})),
+            &[("Authorization", &format!("Bearer {device_token}"))],
+        );
+        assert_eq!(s, 403, "machine must be forbidden: {machine:?}");
+        assert_eq!(machine["code"], "machine_access_management_forbidden");
+
+        // Machine tokens are equally forbidden from pair + credentials listing.
+        let (s, _, pair_machine) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/pair"),
+            Some(json!({})),
+            &[("Authorization", &format!("Bearer {device_token}"))],
+        );
+        assert_eq!(s, 403);
+        assert_eq!(pair_machine["code"], "machine_access_management_forbidden");
+        let (s, _, creds_machine) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/access/credentials"),
+            None,
+            &[("Authorization", &format!("Bearer {device_token}"))],
+        );
+        assert_eq!(s, 403);
+        assert_eq!(creds_machine["code"], "machine_access_management_forbidden");
+
+        // 3. Paired browser credential may enable require_sign_in (200).
+        let (code, _) = issue_pairing_code(&base, &[]);
+        let (s, set_cookie, ex) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/exchange"),
+            Some(json!({"code": code, "label": "owner-browser", "mode": "browser"})),
+            &[],
+        );
+        assert_eq!(s, 200, "{ex:?}");
+        let cookie_hdr = set_cookie.unwrap().split(';').next().unwrap().to_string();
+        let (s, _, enabled) = http_json_with_headers(
+            "PUT",
+            &format!("{base}/api/access/require-sign-in"),
+            Some(json!({"enabled": true})),
+            &[("Cookie", &cookie_hdr)],
+        );
+        assert_eq!(s, 200, "owner browser must enable: {enabled:?}");
+        assert_eq!(enabled["require_sign_in"], true);
+
+        // 4. require_sign_in now gates every non-exempt route.
+        let (s, unauth) = http_json("GET", &format!("{base}/api/projects"), None, None);
+        assert_eq!(s, 401, "anonymous must be gated: {unauth:?}");
+        let (s, _, ok) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/projects"),
+            None,
+            &[("Cookie", &cookie_hdr)],
+        );
+        assert_eq!(s, 200, "paired cookie must pass the gate");
+        assert!(ok["projects"].as_array().is_some());
+
+        // 5. /api/auth/me reflects the new policy for anonymous callers.
+        let (s, _, me) = http_json_with_headers("GET", &format!("{base}/api/auth/me"), None, &[]);
+        assert_eq!(s, 200);
+        assert_eq!(me["authenticated"], false);
+        assert_eq!(me["require_sign_in"], true);
+
+        // 6. Loopback local token authenticates (auto-provisioned, 0600).
+        let local_token = read_local_token(&dir);
+        let (s, _, lat_session) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/access/session"),
+            None,
+            &[("Authorization", &format!("Bearer {local_token}"))],
+        );
+        assert_eq!(s, 200);
+        assert_eq!(lat_session["authenticated"], true);
+        assert_eq!(lat_session["via"], "local_token");
+        assert_eq!(lat_session["device_bound"], false);
+        let (s, _) = http_json(
+            "GET",
+            &format!("{base}/api/projects"),
+            None,
+            Some(&local_token),
+        );
+        assert_eq!(s, 200, "local token must pass the require_sign_in gate");
+
+        // 7. A wrong local token is rejected.
+        let (s, bad) = http_json(
+            "GET",
+            &format!("{base}/api/projects"),
+            None,
+            Some("definitely-not-the-local-token"),
+        );
+        assert_eq!(s, 401, "forged local token must fail: {bad:?}");
+
+        // 8. Anonymous may disable again (open mode fallback is a no-op -> but
+        //    require_sign_in is on, so the kernel rejects anonymous 401).
+        let (s, _, anon_off) = http_json_with_headers(
+            "PUT",
+            &format!("{base}/api/access/require-sign-in"),
+            Some(json!({"enabled": false})),
+            &[],
+        );
+        assert_eq!(s, 401, "anonymous cannot disable while gated: {anon_off:?}");
+
+        // 9. Owner (local token) disables -> 200 and the gate reopens.
+        let (s, _, off) = http_json_with_headers(
+            "PUT",
+            &format!("{base}/api/access/require-sign-in"),
+            Some(json!({"enabled": false})),
+            &[("Authorization", &format!("Bearer {local_token}"))],
+        );
+        assert_eq!(s, 200, "local token must disable: {off:?}");
+        assert_eq!(off["require_sign_in"], false);
+        let (s, _) = http_json("GET", &format!("{base}/api/projects"), None, None);
+        assert_eq!(s, 200, "gate must reopen after disable");
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dpop_credential_pairing_proof_and_revocation_e2e() {
+        let (handle, dir) = start_test_server(false);
+        let base = format!("http://{}", handle.addr());
+        let now = crate::auth::now_unix_sec();
+
+        // Bootstrap a browser owner, then enable require_sign_in for hard gating.
+        let (code, _) = issue_pairing_code(&base, &[]);
+        let (s, set_cookie, ex) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/exchange"),
+            Some(json!({"code": code, "label": "owner", "mode": "browser"})),
+            &[],
+        );
+        assert_eq!(s, 200, "{ex:?}");
+        let cookie_hdr = set_cookie.unwrap().split(';').next().unwrap().to_string();
+        let local_token = read_local_token(&dir);
+        let (s, _, _) = http_json_with_headers(
+            "PUT",
+            &format!("{base}/api/access/require-sign-in"),
+            Some(json!({"enabled": true})),
+            &[("Authorization", &format!("Bearer {local_token}"))],
+        );
+        assert_eq!(s, 200);
+
+        // Pair a CLI device and exchange in DPoP mode with a valid ES256 proof.
+        let key = TestKey::p256();
+        let (cli_code, _) = issue_pairing_code(&base, &[("Cookie", &cookie_hdr)]);
+        let exchange_htu = format!("{base}/api/access/exchange");
+        let proof = key.proof("POST", &exchange_htu, None, now);
+        let (s, _, dpop_ex) = http_json_with_headers(
+            "POST",
+            &exchange_htu,
+            Some(json!({"code": cli_code, "label": "cli-agent", "mode": "dpop"})),
+            &[("DPoP", &proof)],
+        );
+        assert_eq!(s, 200, "DPoP exchange failed: {dpop_ex:?}");
+        assert_eq!(dpop_ex["kind"], "cli_dpop");
+        assert_eq!(dpop_ex["token_type"], "DPoP");
+        assert_eq!(dpop_ex["jkt"], key.jkt());
+        let access_token = dpop_ex["access_token"].as_str().unwrap().to_string();
+        let dpop_cred = dpop_ex["credential_id"].as_str().unwrap().to_string();
+        assert!(access_token.starts_with("cred."));
+
+        // DPoP credential + valid proof (GET, htu, ath) passes the gate.
+        let htu = format!("{base}/api/projects");
+        let ath = crate::auth::dpop_ath(&access_token);
+        let proof = key.proof("GET", &htu, Some(&ath), now);
+        let (s, _, ok) = http_json_with_headers(
+            "GET",
+            &htu,
+            None,
+            &[
+                ("Authorization", &format!("Bearer {access_token}")),
+                ("DPoP", &proof),
+            ],
+        );
+        assert_eq!(s, 200, "DPoP token + proof must pass: {ok:?}");
+
+        // Same token WITHOUT a proof -> 401.
+        let (s, _, noproof) = http_json_with_headers(
+            "GET",
+            &htu,
+            None,
+            &[("Authorization", &format!("Bearer {access_token}"))],
+        );
+        assert_eq!(s, 401, "DPoP token without proof must fail: {noproof:?}");
+
+        // Proof signed by a DIFFERENT key -> 401 (jkt binding).
+        let impostor = TestKey::ed25519();
+        let forged = impostor.proof("GET", &htu, Some(&ath), now);
+        let (s, _, wrong_key) = http_json_with_headers(
+            "GET",
+            &htu,
+            None,
+            &[
+                ("Authorization", &format!("Bearer {access_token}")),
+                ("DPoP", &forged),
+            ],
+        );
+        assert_eq!(s, 401, "foreign key must fail: {wrong_key:?}");
+
+        // Replayed proof (same jti) -> 401.
+        let (s, _, replayed) = http_json_with_headers(
+            "GET",
+            &htu,
+            None,
+            &[
+                ("Authorization", &format!("Bearer {access_token}")),
+                ("DPoP", &proof),
+            ],
+        );
+        assert_eq!(s, 401, "replayed jti must fail: {replayed:?}");
+
+        // Ed25519 (EdDSA) keys are equally supported for a second CLI credential.
+        let ed_key = TestKey::ed25519();
+        let (code2, _) = issue_pairing_code(&base, &[("Cookie", &cookie_hdr)]);
+        let proof2 = ed_key.proof("POST", &exchange_htu, None, now);
+        let (s, _, ex2) = http_json_with_headers(
+            "POST",
+            &exchange_htu,
+            Some(json!({"code": code2, "label": "ed-cli", "mode": "dpop"})),
+            &[("DPoP", &proof2)],
+        );
+        assert_eq!(s, 200, "EdDSA exchange failed: {ex2:?}");
+        let ed_token = ex2["access_token"].as_str().unwrap().to_string();
+        let ed_cred = ex2["credential_id"].as_str().unwrap().to_string();
+        let ed_proof = ed_key.proof("GET", &htu, Some(&crate::auth::dpop_ath(&ed_token)), now);
+        let (s, _, _) = http_json_with_headers(
+            "GET",
+            &htu,
+            None,
+            &[
+                ("Authorization", &format!("Bearer {ed_token}")),
+                ("DPoP", &ed_proof),
+            ],
+        );
+        assert_eq!(s, 200, "Ed25519 DPoP credential must pass");
+
+        // Credentials listing: both CLI credentials are device_bound.
+        let (s, _, creds) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/access/credentials"),
+            None,
+            &[("Cookie", &cookie_hdr)],
+        );
+        assert_eq!(s, 200);
+        let list = creds["credentials"].as_array().unwrap();
+        assert_eq!(list.len(), 3);
+        let dpop_row = list.iter().find(|c| c["cred_id"] == dpop_cred.as_str()).unwrap();
+        assert_eq!(dpop_row["device_bound"], true);
+        assert_eq!(dpop_row["current"], false);
+        let browser_row = list
+            .iter()
+            .find(|c| c["kind"] == "browser_session")
+            .unwrap();
+        assert_eq!(browser_row["current"], true);
+
+        // Revoking the DPoP credential immediately locks it out (monotonic).
+        let (s, _, revoked) = http_json_with_headers(
+            "DELETE",
+            &format!("{base}/api/access/credentials/{dpop_cred}"),
+            None,
+            &[("Cookie", &cookie_hdr)],
+        );
+        assert_eq!(s, 200, "revoke failed: {revoked:?}");
+        assert_eq!(revoked["revoked"], true);
+        assert_eq!(revoked["cred_id"], dpop_cred.as_str());
+
+        let fresh_proof = key.proof("GET", &htu, Some(&ath), now);
+        let (s, _, dead) = http_json_with_headers(
+            "GET",
+            &htu,
+            None,
+            &[
+                ("Authorization", &format!("Bearer {access_token}")),
+                ("DPoP", &fresh_proof),
+            ],
+        );
+        assert_eq!(s, 401, "revoked credential must fail instantly: {dead:?}");
+
+        // Revoking again -> 404.
+        let (s, _, gone) = http_json_with_headers(
+            "DELETE",
+            &format!("{base}/api/access/credentials/{dpop_cred}"),
+            None,
+            &[("Cookie", &cookie_hdr)],
+        );
+        assert_eq!(s, 404, "double revoke must 404: {gone:?}");
+
+        // Anonymous cannot revoke (kernel: can_manage_access).
+        let (s, _, anon_revoke) = http_json_with_headers(
+            "DELETE",
+            &format!("{base}/api/access/credentials/{ed_cred}"),
+            None,
+            &[],
+        );
+        assert_eq!(s, 401, "anonymous revoke must 401: {anon_revoke:?}");
+
+        // Revoking the caller's own browser session clears the cookie and locks it out.
+        let browser_cred = browser_row["cred_id"].as_str().unwrap().to_string();
+        let (s, clear_cookie, self_revoke) = http_json_with_headers(
+            "DELETE",
+            &format!("{base}/api/access/credentials/{browser_cred}"),
+            None,
+            &[("Cookie", &cookie_hdr)],
+        );
+        assert_eq!(s, 200, "self revoke failed: {self_revoke:?}");
+        assert_eq!(self_revoke["revoked"], true);
+        let clear = clear_cookie.expect("self revoke must clear the session cookie");
+        assert!(clear.contains("teamd_session="));
+        assert!(clear.contains("Max-Age=0"));
+        let (s, _, locked_out) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/projects"),
+            None,
+            &[("Cookie", &cookie_hdr)],
+        );
+        assert_eq!(s, 401, "revoked browser cookie must fail instantly: {locked_out:?}");
+
+        // /api/auth/me stays exempt and reports unauthenticated (not crashed).
+        let (s, _, me) = http_json_with_headers("GET", &format!("{base}/api/auth/me"), None, &[]);
+        assert_eq!(s, 200);
+        assert_eq!(me["authenticated"], false);
+        assert_eq!(me["require_sign_in"], true);
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn password_mode_access_routes_and_local_token_e2e() {
+        // In password mode the existing login flow stays 100% backward compatible
+        // while /api/access/* routes remain usable by session + local token owners.
+        let pw_hash = crate::auth::hash_password_with_iterations("correct-horse-battery", 1_000);
+        let auth = AuthConfig {
+            mode: AuthMode::Password,
+            admin_user: "admin".to_string(),
+            admin_password_hash: Some(pw_hash),
+            session_secret: "test-session-secret-0123456789abcdef".to_string(),
+            session_ttl_sec: 3600,
+            ..AuthConfig::default()
+        };
+        let (handle, dir) = start_test_server_with_auth(false, auth);
+        let base = format!("http://{}", handle.addr());
+
+        // Anonymous is gated on regular routes but session probe is exempt.
+        let (s, gated) = http_json("GET", &format!("{base}/api/projects"), None, None);
+        assert_eq!(s, 401, "{gated:?}");
+        let (s, _, session) = http_json_with_headers("GET", &format!("{base}/api/access/session"), None, &[]);
+        assert_eq!(s, 200);
+        assert_eq!(session["authenticated"], false);
+        assert_eq!(session["auth_mode"], "password");
+        assert_eq!(session["password_enabled"], true);
+
+        // Password login still works and /api/auth/me reports the session.
+        let (s, set_cookie, login) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/auth/login"),
+            Some(json!({"username": "admin", "password": "correct-horse-battery"})),
+            &[],
+        );
+        assert_eq!(s, 200, "login failed: {login:?}");
+        let pw_cookie = set_cookie.unwrap().split(';').next().unwrap().to_string();
+        let (s, _, me) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/auth/me"),
+            None,
+            &[("Cookie", &pw_cookie)],
+        );
+        assert_eq!(s, 200);
+        assert_eq!(me["authenticated"], true);
+        assert_eq!(me["user"], "admin");
+        assert_eq!(me["provider"], "password");
+        assert_eq!(me["credential_id"], Value::Null);
+
+        // Password session may issue pairing codes (can_manage_access -> owner session).
+        let (s, _, pair) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/pair"),
+            Some(json!({})),
+            &[("Cookie", &pw_cookie)],
+        );
+        assert_eq!(s, 201, "password session must manage pairing: {pair:?}");
+        let code = pair["code"].as_str().unwrap().to_string();
+
+        // Exchange works even under password mode (exempt + code is the proof).
+        let (s, set_cookie, ex) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/exchange"),
+            Some(json!({"code": code, "label": "pw-browser", "mode": "browser"})),
+            &[],
+        );
+        assert_eq!(s, 200, "{ex:?}");
+        let cred_cookie = set_cookie.unwrap().split(';').next().unwrap().to_string();
+        let (s, _, me2) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/auth/me"),
+            None,
+            &[("Cookie", &cred_cookie)],
+        );
+        assert_eq!(s, 200);
+        assert_eq!(me2["authenticated"], true);
+        assert!(me2["credential_id"].as_str().is_some());
+
+        // Anonymous cannot pair while password mode is on.
+        let (s, _, anon_pair) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/pair"),
+            Some(json!({})),
+            &[],
+        );
+        assert_eq!(s, 401, "anonymous pair must be gated in password mode: {anon_pair:?}");
+
+        // Local token (loopback) also authenticates as an owner under password mode.
+        let local_token = read_local_token(&dir);
+        let (s, _, lat) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/access/credentials"),
+            None,
+            &[("Authorization", &format!("Bearer {local_token}"))],
+        );
+        assert_eq!(s, 200, "local token must list credentials: {lat:?}");
+
+        // require_sign_in stacks on top of password mode (both gates apply).
+        let (s, _, on) = http_json_with_headers(
+            "PUT",
+            &format!("{base}/api/access/require-sign-in"),
+            Some(json!({"enabled": true})),
+            &[("Authorization", &format!("Bearer {local_token}"))],
+        );
+        assert_eq!(s, 200, "{on:?}");
+        let (s, _, _) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/projects"),
+            None,
+            &[("Cookie", &pw_cookie)],
+        );
+        assert_eq!(s, 200, "password session must survive require_sign_in");
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

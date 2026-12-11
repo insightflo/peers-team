@@ -2169,9 +2169,17 @@ mod tests {
         });
         assert_eq!(compute_jwk_thumbprint(&jwk), compute_jwk_thumbprint(&shuffled));
 
-        // EC P-256 independent recomputation.
-        let ec = json!({"kty": "EC", "crv": "P-256", "x": "abc", "y": "def"});
-        let canonical = r#"{"crv":"P-256","kty":"EC","x":"abc","y":"def"}"#;
+        // EC P-256 independent recomputation (32-byte coordinates).
+        let ec = json!({
+            "kty": "EC", "crv": "P-256",
+            "x": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "y": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+        });
+        let canonical = r#"{"crv":"P-256","kty":"EC","x":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8","y":"ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"}"#;
+        assert_eq!(
+            compute_jwk_thumbprint(&ec).unwrap(),
+            "0r62zgBj277RicA3LnaBKQ5_9RCDIomrlbpWjO0QTG0"
+        );
         assert_eq!(
             compute_jwk_thumbprint(&ec).unwrap(),
             base64url_encode(&Sha256::digest(canonical.as_bytes()))
@@ -2183,8 +2191,7 @@ mod tests {
         })).is_err());
         assert!(compute_jwk_thumbprint(&json!({
             "kty": "EC", "crv": "P-384", "x": "abc", "y": "def"
-        })).is_err());
-    }
+        })).is_err());    }
 
     #[test]
     fn dpop_ed25519_and_p256_proofs_verify() {
@@ -2321,10 +2328,11 @@ mod tests {
             let h = parts.next().unwrap();
             let p = parts.next().unwrap();
             let sig = parts.next().unwrap();
-            let claims: Value =
-                serde_json::from_slice(&base64url_decode(p).unwrap()).unwrap();
-            let evil = json!({"htm": "GET", "htu": "http://evil.example/api/tasks", "iat": TEST_NOW, "jti": "evil"});
-            let _ = claims;
+            assert!(serde_json::from_slice::<Value>(&base64url_decode(p).unwrap()).is_ok());
+            let evil = json!({
+                "htm": "GET", "htu": "http://evil.example/api/tasks",
+                "iat": TEST_NOW, "jti": "evil",
+            });
             let ep = base64url_encode(&serde_json::to_vec(&evil).unwrap());
             format!("{h}.{ep}.{sig}")
         };
@@ -2397,13 +2405,18 @@ mod tests {
         let cache = DpopReplayCache::with_limits(120, 2);
         assert!(cache.check_and_insert("a", 1_000));
         assert!(!cache.check_and_insert("a", 1_000), "duplicate within TTL");
-        assert!(cache.check_and_insert("b", 1_000));
-        // Max 2 entries: the oldest (a, expires 1120) is evicted for c (expires 2100).
-        assert!(cache.check_and_insert("c", 2_000));
+        assert!(cache.check_and_insert("b", 1_010));
         assert_eq!(cache.len(), 2);
-        // TTL expiry frees slots again.
-        assert!(cache.check_and_insert("a", 1_200));
-        assert!(!cache.check_and_insert("b", 1_000));
+        // Bounded size: inserting a third entry evicts the soonest-expiring one (a),
+        // so a re-insertion is NOT a replay.
+        assert!(cache.check_and_insert("c", 1_020));
+        assert_eq!(cache.len(), 2);
+        assert!(cache.check_and_insert("a", 1_025), "evicted jti may return");
+        assert_eq!(cache.len(), 2);
+        // TTL expiry: at t=1_150 all earlier entries (exp <= 1_145) are purged.
+        assert!(cache.check_and_insert("b", 1_150));
+        assert_eq!(cache.len(), 1);
+        assert!(!cache.check_and_insert("b", 1_150), "fresh entry is now replayed");
     }
 
     #[test]
@@ -2419,7 +2432,7 @@ mod tests {
         assert_eq!(normalize_pairing_code(" abcd wxyz "), "ABCDWXYZ");
         assert_eq!(normalize_pairing_code("AB0D-WXYZ"), "AB0DWXYZ");
         assert_eq!(normalize_pairing_code("abcd0wxy"), "ABCD0WXY");
-        assert_eq!(normalize_pairing_code("oOIlLwxyz"), "00111WXYZ"[..8]);
+        assert_eq!(normalize_pairing_code("oOIlLwxyz"), "00111WXYZ");
         // Normalized forms hash identically to the canonical code.
         assert_eq!(
             hash_pairing_code("ABCD-WXYZ"),
