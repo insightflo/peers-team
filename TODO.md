@@ -200,6 +200,6 @@
 ### Phase BB-C — 워크트리 프로비저닝 표준 & 중앙 MCP 게이트웨이 (`door: two-way` → `one-way`)
 - [x] **BB-08** `dgate` + `peers-team`: `.worktreeinclude` 안전 복사기(심볼릭 링크 차단 · 추적 파일 우선 · 프로비저닝 로그) 및 `.peers-env-setup.sh`/`.peers-env-teardown.sh` 훅 규격화 + 테스트 (`tests/test_worktree_provision.py` 8/8 PASS)
 - [x] **BB-09** `crates/teamd/src/mcp.rs`: `team_search_tools` + `team_call_tool` 메타 도구 모드(`?compact_tools=1`, `X-MCP-Compact-Tools: 1`) 추가 (AGY 등 도구 상한 클라이언트 대응)
-- [ ] **BB-10** `crates/teamd/src/mcp_gateway.rs`: 중앙 MCP 연결 레지스트리(`ChaCha20-Poly1305` 암호화 저장 · 프로젝트/스레드/도구 3계층 ACL · 에이전트 제안 승인 카드)
+- [x] **BB-10** `crates/teamd/src/mcp_gateway.rs`: 중앙 MCP 연결 레지스트리(`ChaCha20-Poly1305` 암호화 저장 · `conn_id` AAD · SSRF 방어 · 프로젝트/스레드/도구 3계층 ACL · 에이전트 제안 승인 카드 `approval_gate` · 머신 `403` 격리)
 - [x] **BB-11** `web/team.html`: 워크스페이스 통합 뷰(Conductor 스타일 프로젝트›워크스페이스 행 · 실행 글리프 · PR 상태 · `+added -removed` diff 카운트 · 실패 턴 원클릭 Resend/Continue, 4중 격리 게이트 전수 PASS)
-- [ ] **BB-12** 전 구간 `RUSTFLAGS="-D warnings" cargo test --workspace` + Anneal CI(`anneal-verify`) + 4중 UI/모바일 격리 게이트 + 이종 교차검증 `PASS` 및 A1 무중단 배포
+- [x] **BB-12** 전 구간 `RUSTFLAGS="-D warnings" cargo test --workspace` (178/178 PASS) + Python 90/90 + Rust/Python Parity 35/35 + Google Anneal CI(`anneal-verify` 3/3 `crate_verified`) + 4중 UI/모바일 격리 게이트 + 이종 교차검증(Claude Sonnet 5.5 `PASS`, 0 High/0 Medium) 및 A1 무중단 배포

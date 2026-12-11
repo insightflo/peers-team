@@ -629,9 +629,9 @@ def cmd_access(client: TeamdClient, args: argparse.Namespace) -> None:
         }
         os.makedirs(os.path.dirname(store_path), mode=0o700, exist_ok=True)
         fd = os.open(store_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(store, f, indent=2)
-        os.chmod(store_path, 0o600)
         if args.json:
             print_json(result)
             return
