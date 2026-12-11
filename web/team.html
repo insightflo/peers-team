@@ -6024,7 +6024,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     if (!force && state.threadDetails[threadId]) return state.threadDetails[threadId];
     try {
       const d = await api(`/api/threads/${encodeURIComponent(threadId)}`);
-      const detail = { thread: d.thread || d, comments: d.comments || [] };
+      const detail = { thread: d.thread || d, comments: d.comments || [], interactions: d.interactions || [] };
       state.threadDetails[threadId] = detail;
       const tid = detail.thread?.task_id;
       if (tid && (force || !state.taskAudits[tid])) {
@@ -11419,6 +11419,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       .replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>')
       .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
       .replace(/(^|\n)- ([^\n]+)/g, '$1• $2')
+      .replace(/::task\{id="?(T-[A-Z0-9]{6,})"?\}/g, (_, id) => { const t = state.tasks.find(x => x.task_id === id); return `<button type="button" class="inline-task-card" data-md-task="${esc(id)}"><span>${esc(t?.status || 'task')}</span> <code>${esc(id)}</code> ${esc(t?.title || '')} ${esc(t?.assignee_id || '')}</button>`; })
       .replace(/\b(T-[A-Z0-9]{6,})\b/g, '<button type="button" class="md-ref-chip" data-md-task="$1">$1</button>')
       .replace(/(@[a-zA-Z0-9_가-힣.-]+)/g, '<span class="mention-tok">$1</span>')
       .replace(/\n/g, '<br>');
@@ -11566,7 +11567,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             </div>
 
             <div class="room-rail-sec room-sub-sec">
-              <div class="room-rail-hdr"><span>안건 서브룸 (${filteredThreads.length})</span></div>
+              <div class="room-rail-hdr"><span>안건 서브룸 (${filteredThreads.length})</span><button type="button" class="btn xs" id="btnToggleBulkThreads">다중 선택</button></div>
               <div class="room-kind-strip mob-scroll-strip" role="group" aria-label="스레드 유형 필터">
                 ${['all', 'blocker', 'risk', 'decision', 'discussion'].map(k => `<button type="button" class="room-kind-pill ${state.roomKindFilter === k ? 'active' : ''}" data-room-kind="${k}">${k === 'all' ? '전체' : k}</button>`).join('')}
               </div>
@@ -11751,7 +11752,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 </div>
                 <div class="composer-foot">
                   <span class="composer-hint mob-hide-kbd">@ 멘션 자동완성 · Enter / ⌘+Enter 전송 · P 핀</span>
-                  <button type="button" class="btn xs emerald" id="btnRoomAdrQuick">ADR 확정</button>
+                  <label class="btn xs"><input type="checkbox" id="chkRoomWakeAgent" ${state.roomNotifyWake !== false ? 'checked' : ''}> 에이전트 깨우기</label><button type="button" class="btn xs emerald" id="btnRoomAdrQuick">ADR 확정</button>
                 </div>
                 ${state.adrDrawerOpen ? `
                   <div class="adr-inline-panel" id="adrInlinePanel">
