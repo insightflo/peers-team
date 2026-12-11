@@ -320,7 +320,11 @@ pub(crate) fn handle_issue_mcp_token(
     )
 }
 
-fn authenticate_mcp_caller(req: &HttpRequest, state: &ServerState) -> Result<McpCaller, HttpResponse> {
+fn authenticate_mcp_caller(
+    req: &HttpRequest,
+    state: &ServerState,
+    owner_actor: Option<&str>,
+) -> Result<McpCaller, HttpResponse> {
     if let Some(raw_tok) = extract_device_token(req) {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
         match evidence::authenticate_device_token(&conn, raw_tok) {
@@ -343,6 +347,14 @@ fn authenticate_mcp_caller(req: &HttpRequest, state: &ServerState) -> Result<Mcp
                 });
             }
             Ok(None) => {
+                if let Some(owner) = owner_actor {
+                    return Ok(McpCaller {
+                        device_host_id: None,
+                        raw_device_token: None,
+                        actor_label: owner.to_string(),
+                        is_human: true,
+                    });
+                }
                 return Err(jsonrpc_error(
                     401,
                     Value::Null,
@@ -361,6 +373,15 @@ fn authenticate_mcp_caller(req: &HttpRequest, state: &ServerState) -> Result<Mcp
                 ));
             }
         }
+    }
+
+    if let Some(owner) = owner_actor {
+        return Ok(McpCaller {
+            device_host_id: None,
+            raw_device_token: None,
+            actor_label: owner.to_string(),
+            is_human: true,
+        });
     }
 
     if state.auth.mode.is_enabled() {
@@ -390,7 +411,11 @@ fn authenticate_mcp_caller(req: &HttpRequest, state: &ServerState) -> Result<Mcp
 }
 
 /// Handle `GET /mcp`, `DELETE /mcp`, and `POST /mcp` (Streamable HTTP MCP).
-pub(crate) fn handle_mcp_request(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+pub(crate) fn handle_mcp_request(
+    req: &HttpRequest,
+    state: &ServerState,
+    owner_actor: Option<&str>,
+) -> HttpResponse {
     match req.method.as_str() {
         "GET" => HttpResponse::json(
             405,
@@ -400,19 +425,23 @@ pub(crate) fn handle_mcp_request(req: &HttpRequest, state: &ServerState) -> Http
         )
         .with_header("Allow", "POST, DELETE, OPTIONS"),
         "DELETE" => {
-            if let Err(resp) = authenticate_mcp_caller(req, state) {
+            if let Err(resp) = authenticate_mcp_caller(req, state, owner_actor) {
                 return resp;
             }
             HttpResponse::empty(204)
         }
-        "POST" => handle_mcp_post(req, state),
+        "POST" => handle_mcp_post(req, state, owner_actor),
         _ => HttpResponse::json(405, json!({"error": "Method not allowed"}))
             .with_header("Allow", "POST, DELETE, OPTIONS"),
     }
 }
 
-fn handle_mcp_post(req: &HttpRequest, state: &ServerState) -> HttpResponse {
-    let caller = match authenticate_mcp_caller(req, state) {
+fn handle_mcp_post(
+    req: &HttpRequest,
+    state: &ServerState,
+    owner_actor: Option<&str>,
+) -> HttpResponse {
+    let caller = match authenticate_mcp_caller(req, state, owner_actor) {
         Ok(c) => c,
         Err(resp) => return resp,
     };

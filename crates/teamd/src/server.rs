@@ -1564,7 +1564,12 @@ fn dispatch_request(
         return resp;
     }
     if req.path == "/mcp" {
-        return mcp::handle_mcp_request(req, state);
+        let owner_actor = if access.is_owner() {
+            Some(access.user().unwrap_or(access.via()))
+        } else {
+            None
+        };
+        return mcp::handle_mcp_request(req, state, owner_actor);
     }
     match req.method.as_str() {
         "GET" => handle_get(req, state),
