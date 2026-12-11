@@ -481,13 +481,13 @@ fn handle_mcp_post(req: &HttpRequest, state: &ServerState) -> HttpResponse {
                         "name": "peers-team",
                         "version": teamd_core::VERSION,
                     },
-                    "instructions": "peers-team zero-install MCP server. Call next_task to pick up actionable work & ADR rulings, claim_task to start/complete tasks, heartbeat to refresh leases, submit_evidence for 6-stage verification, and open_decision when human approval is required.",
+                    "instructions": if compact_tools_enabled(req) { "peers-team MCP server. compact_tools=1 enables team_search_tools and team_call_tool meta-tools." } else { "peers-team zero-install MCP server. Call next_task to pick up actionable work & ADR rulings, claim_task to start/complete tasks, heartbeat to refresh leases, submit_evidence for 6-stage verification, and open_decision when human approval is required." },
                 }),
                 &session_id,
             )
         }
         "ping" => jsonrpc_ok(id, json!({}), &session_id),
-        "tools/list" => jsonrpc_ok(id, json!({ "tools": mcp_tool_definitions() }), &session_id),
+        "tools/list" => jsonrpc_ok(id, json!({ "tools": if compact_tools_enabled(req) { meta_tool_definitions() } else { mcp_tool_definitions() } }), &session_id),
         "tools/call" => {
             let tool_name = params
                 .get("name")
@@ -502,6 +502,74 @@ fn handle_mcp_post(req: &HttpRequest, state: &ServerState) -> HttpResponse {
                     "Invalid params: tools/call requires non-empty 'name'.",
                     Some(&session_id),
                 );
+            }
+            if tool_name == "team_search_tools" {
+                let args = params.get("arguments");
+                let query = args
+                    .and_then(|a| a.get("query"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let include = args
+                    .and_then(|a| a.get("include_schemas"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                return jsonrpc_ok(
+                    id,
+                    tool_result_ok(search_mcp_tools(query, include)),
+                    &session_id,
+                );
+            }
+            if tool_name == "team_call_tool" {
+                let args = match params.get("arguments") {
+                    None | Some(Value::Null) => json!({}),
+                    Some(v @ Value::Object(_)) => v.clone(),
+                    Some(_) => {
+                        return jsonrpc_ok(
+                            id,
+                            tool_result_err("Invalid params: 'arguments' must be an object."),
+                            &session_id,
+                        );
+                    }
+                };
+                let target = args.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                if target.is_empty() {
+                    return jsonrpc_ok(
+                        id,
+                        tool_result_err("team_call_tool requires non-empty 'name'."),
+                        &session_id,
+                    );
+                }
+                if target == "team_call_tool" || target == "team_search_tools" {
+                    return jsonrpc_ok(
+                        id,
+                        tool_result_err("Recursive meta-tool invocation is not allowed"),
+                        &session_id,
+                    );
+                }
+                if !MCP_TOOL_NAMES.contains(&target) {
+                    return jsonrpc_ok(
+                        id,
+                        tool_result_err(format!(
+                            "Unknown tool: {target}. Available tools: {}",
+                            MCP_TOOL_NAMES.join(", ")
+                        )),
+                        &session_id,
+                    );
+                }
+                let inner = match args.get("arguments") {
+                    None | Some(Value::Null) => json!({}),
+                    Some(v @ Value::Object(_)) => v.clone(),
+                    Some(_) => {
+                        return jsonrpc_ok(
+                            id,
+                            tool_result_err(
+                                "Invalid params: team_call_tool 'arguments' must be an object.",
+                            ),
+                            &session_id,
+                        );
+                    }
+                };
+                return jsonrpc_ok(id, execute_tool(target, &inner, &caller, state), &session_id);
             }
             if !MCP_TOOL_NAMES.contains(&tool_name) {
                 return jsonrpc_error(
@@ -880,6 +948,106 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
     }
 }
 
+fn compact_tools_enabled(req: &HttpRequest) -> bool {
+    [
+        req.query.get("compact_tools").map(String::as_str),
+        req.header("x-mcp-compact-tools"),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|v| {
+        let trimmed = v.trim();
+        trimmed.eq_ignore_ascii_case("1") || trimmed.eq_ignore_ascii_case("true")
+    })
+}
+
+fn search_mcp_tools(query: &str, include_schemas: bool) -> Value {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let tools = mcp_tool_definitions()
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let matched: Vec<Value> = tools
+        .into_iter()
+        .filter(|t| {
+            if tokens.is_empty() {
+                return true;
+            }
+            let props = t["inputSchema"]["properties"]
+                .as_object()
+                .map(|p| p.keys().cloned().collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            let haystack = format!(
+                "{} {} {}",
+                t["name"].as_str().unwrap_or(""),
+                t["description"].as_str().unwrap_or(""),
+                props
+            )
+            .to_ascii_lowercase();
+            tokens.iter().all(|tok| haystack.contains(tok))
+        })
+        .map(|mut t| {
+            if !include_schemas {
+                if let Some(obj) = t.as_object_mut() {
+                    obj.remove("inputSchema");
+                }
+            }
+            t
+        })
+        .collect();
+    let count = matched.len();
+    json!({
+        "compact_mode": true,
+        "total_tools": MCP_TOOL_NAMES.len(),
+        "matched_count": count,
+        "tools": matched,
+    })
+}
+
+fn meta_tool_definitions() -> Value {
+    json!([
+        {
+            "name": "team_search_tools",
+            "description": "Search the teamd MCP tool catalog by keyword to discover tool names and input schemas.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Optional whitespace-separated keywords matching tool name, description, or parameter names. Empty returns all tools."
+                    },
+                    "include_schemas": {
+                        "type": "boolean",
+                        "description": "Include full JSON inputSchema for each matched tool (default true)."
+                    }
+                }
+            }
+        },
+        {
+            "name": "team_call_tool",
+            "description": "Invoke an underlying peers-team MCP tool by name with a JSON arguments object.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Exact underlying tool name discovered via team_search_tools."
+                    },
+                    "arguments": {
+                        "type": "object",
+                        "description": "JSON arguments object forwarded to the underlying tool."
+                    }
+                }
+            }
+        }
+    ])
+}
+
 fn mcp_tool_definitions() -> Value {
     json!([
         {
@@ -1064,5 +1232,71 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("\"method\":\"initialize\""));
+    }
+
+    #[test]
+    fn compact_tools_flag_reads_query_and_header() {
+        let make_req = |query: Vec<(&str, &str)>, headers: Vec<(&str, &str)>| HttpRequest {
+            method: "POST".to_string(),
+            path: "/mcp".to_string(),
+            raw_target: "/mcp".to_string(),
+            query: query
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            headers: headers
+                .into_iter()
+                .map(|(k, v)| (k.to_ascii_lowercase(), v.to_string()))
+                .collect(),
+            body: Vec::new(),
+        };
+
+        assert!(!compact_tools_enabled(&make_req(vec![], vec![])));
+        assert!(!compact_tools_enabled(&make_req(
+            vec![("compact_tools", "0")],
+            vec![]
+        )));
+        assert!(compact_tools_enabled(&make_req(
+            vec![("compact_tools", "1")],
+            vec![]
+        )));
+        assert!(compact_tools_enabled(&make_req(
+            vec![("compact_tools", "true")],
+            vec![]
+        )));
+        assert!(compact_tools_enabled(&make_req(
+            vec![],
+            vec![("X-MCP-Compact-Tools", "1")]
+        )));
+        assert!(compact_tools_enabled(&make_req(
+            vec![],
+            vec![("X-MCP-Compact-Tools", "TRUE")]
+        )));
+    }
+
+    #[test]
+    fn meta_tool_definitions_and_search_work_cleanly() {
+        let meta = meta_tool_definitions();
+        let meta_arr = meta.as_array().unwrap();
+        assert_eq!(meta_arr.len(), 2);
+        let names: Vec<&str> = meta_arr
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["team_search_tools", "team_call_tool"]);
+
+        let all = search_mcp_tools("", true);
+        assert_eq!(all["total_tools"], MCP_TOOL_NAMES.len());
+        assert_eq!(all["matched_count"], MCP_TOOL_NAMES.len());
+        assert!(all["tools"][0].get("inputSchema").is_some());
+
+        let filtered = search_mcp_tools("evidence stage", false);
+        assert!(filtered["matched_count"].as_u64().unwrap() >= 1);
+        let first = &filtered["tools"][0];
+        assert_eq!(first["name"], "submit_evidence");
+        assert!(first.get("inputSchema").is_none());
+
+        let none = search_mcp_tools("zzz_nonexistent_tool_xyz", true);
+        assert_eq!(none["matched_count"], 0);
     }
 }
