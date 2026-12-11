@@ -1838,6 +1838,191 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 .pf-skel-bar{height:12px;border-radius:6px;background:var(--surface-3);opacity:.85}
 
 /* =========================================================
+   BB-11: Conductor-Style 통합 워크스페이스 매트릭스 & 실패 턴 재전송 배너
+   (WCAG AA Light/Dark · 모바일 <=820px 카드 레이아웃 · 44px 탭 타깃)
+   ========================================================= */
+:root{--ws-pulse-ring:rgba(5,150,105,.5)}
+:root[data-theme="dark"]{--ws-pulse-ring:rgba(52,211,153,.45)}
+.ws-matrix{display:flex;flex-direction:column;gap:12px;min-width:0}
+.ws-scope-note{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  padding:8px 11px;border-radius:9px;font-size:11.5px;color:var(--soft);
+  background:var(--surface-2);border:1px dashed var(--border-2);
+}
+.ws-scope-note b{color:var(--text)}
+.ws-legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:0 4px;font-size:11px;color:var(--muted)}
+.ws-legend .lg{display:inline-flex;align-items:center;gap:4px}
+.ws-legend .lg i{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.ws-proj-grp{display:flex;flex-direction:column;gap:6px;min-width:0}
+.ws-proj-hdr{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:9px 12px;border-radius:10px;
+  background:var(--surface-2);border:1px solid var(--border);
+}
+.ws-proj-dot{width:9px;height:9px;border-radius:50%;flex-shrink:0}
+.ws-proj-name{font-size:13px;font-weight:800;letter-spacing:-.2px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+.ws-proj-repo{font:600 10.5px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px}
+.ws-meta-pill{
+  display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;flex-shrink:0;
+  font:700 10.5px var(--mono);font-variant-numeric:tabular-nums;
+  background:var(--surface);border:1px solid var(--border);color:var(--soft);
+}
+.ws-meta-pill.ok{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-on-bg)}
+.ws-meta-pill.warn{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber-on-bg)}
+.ws-proj-acts{display:flex;align-items:center;gap:6px;flex-shrink:0;margin-left:auto}
+.ws-rows{display:flex;flex-direction:column;gap:6px;min-width:0}
+.ws-row{
+  display:grid;
+  grid-template-columns:20px minmax(185px,1.45fr) minmax(140px,1fr) minmax(78px,auto) minmax(148px,auto);
+  gap:10px;align-items:center;
+  padding:9px 12px;border-radius:10px;
+  background:var(--surface);border:1px solid var(--border);
+  transition:border-color .12s,box-shadow .12s;min-width:0;
+}
+.ws-row:hover{border-color:var(--border-2);box-shadow:var(--shadow-sm)}
+.ws-row.ws-row-fail{border-color:var(--red-bd);background:linear-gradient(0deg,rgba(220,38,38,.035),rgba(220,38,38,.035)),var(--surface)}
+:root[data-theme="dark"] .ws-row.ws-row-fail{background:linear-gradient(0deg,rgba(248,113,113,.05),rgba(248,113,113,.05)),var(--surface)}
+.ws-glyph-col{display:flex;align-items:center;justify-content:center;min-width:0}
+.ws-glyph{
+  width:10px;height:10px;border-radius:50%;flex-shrink:0;
+  background:var(--muted);border:2px solid var(--surface);
+  box-shadow:0 0 0 1px var(--border-2);
+}
+.ws-glyph.run{background:var(--emerald-dark);box-shadow:0 0 0 1px var(--emerald-bd);animation:wsGlyphPulse 1.6s ease-out infinite}
+.ws-glyph.warn{background:var(--amber);box-shadow:0 0 0 1px var(--amber-bd)}
+.ws-glyph.fail{background:var(--red);box-shadow:0 0 0 1px var(--red-bd)}
+:root[data-theme="dark"] .ws-glyph.run{background:var(--emerald)}
+@keyframes wsGlyphPulse{
+  0%{box-shadow:0 0 0 0 var(--ws-pulse-ring),0 0 0 1px var(--emerald-bd)}
+  75%{box-shadow:0 0 0 8px transparent,0 0 0 1px var(--emerald-bd)}
+  100%{box-shadow:0 0 0 0 transparent,0 0 0 1px var(--emerald-bd)}
+}
+@media (prefers-reduced-motion:reduce){
+  .ws-glyph.run{animation:none}
+  .ws-row,.ws-pr-pill,.turn-retry-banner{transition:none}
+}
+.ws-id-col{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ws-area-name{font-size:12.5px;font-weight:700;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-area-name .ws-area-title-suffix{font-weight:500;color:var(--muted);font-size:11px}
+.ws-id-pills{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.ws-branch-pill{
+  display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:210px;
+  font:700 10.5px var(--mono);color:var(--text);
+  padding:2px 7px;border-radius:6px;background:var(--surface-3);border:1px solid var(--border);
+}
+.ws-branch-pill .bp-ico{color:var(--cyan);flex-shrink:0}
+.ws-branch-pill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-peer-pill{
+  display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:230px;
+  font:600 10.5px var(--mono);color:var(--soft);
+  padding:2px 8px;border-radius:999px;background:var(--surface-2);border:1px solid var(--border);
+}
+.ws-peer-pill .pp-id{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ws-peer-pill .pp-host{color:var(--muted);flex-shrink:0}
+.ws-peer-pill .agent-av{border-radius:5px}
+.ws-pr-col{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.ws-pr-pill{
+  display:inline-flex;align-items:center;gap:4px;flex-shrink:0;
+  font:700 11px var(--mono);color:var(--cyan);
+  padding:3px 8px;border-radius:6px;background:var(--cyan-bg);border:1px solid var(--cyan-bd);
+  cursor:pointer;transition:filter .12s;
+}
+.ws-pr-pill:hover{filter:brightness(.96)}
+:root[data-theme="dark"] .ws-pr-pill{color:#93c5fd}
+.ws-pr-none{font:600 10.5px var(--mono);color:var(--muted)}
+.ws-ci-badge{
+  display:inline-flex;align-items:center;gap:4px;flex-shrink:0;
+  font:700 10.5px var(--sans);font-variant-numeric:tabular-nums;
+  padding:2px 8px;border-radius:999px;
+  background:var(--surface-2);border:1px solid var(--border);color:var(--soft);
+}
+.ws-ci-badge.ok{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-on-bg)}
+.ws-ci-badge.warn{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber-on-bg)}
+.ws-ci-badge.run{background:var(--indigo-bg);border-color:var(--indigo-bd);color:var(--indigo)}
+.ws-ci-badge.fail{background:var(--red-bg);border-color:var(--red-bd);color:var(--red)}
+:root[data-theme="dark"] .ws-ci-badge.run{color:#a5b4fc}
+:root[data-theme="dark"] .ws-ci-badge.fail{color:#fca5a5}
+.ws-diff{display:flex;align-items:center;gap:6px;font:700 12px var(--mono);font-variant-numeric:tabular-nums;min-width:0;flex-wrap:wrap}
+.ws-diff-add{color:var(--emerald-on-bg)}
+.ws-diff-del{color:var(--red)}
+.ws-diff-wait{font:600 10.5px var(--mono);color:var(--muted)}
+.ws-acts{display:flex;align-items:center;gap:6px;justify-content:flex-end;flex-wrap:wrap;min-width:0}
+.ws-acts .btn{white-space:nowrap}
+.ws-row-empty{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:10px 12px;border-radius:10px;border:1px dashed var(--border-2);
+  background:var(--surface-2);color:var(--soft);font-size:11.5px;
+}
+
+/* --- BB-11: 실패 턴 / 차단 과제 1클릭 복구 배너 (인스펙터 · 스레드 룸 공용) --- */
+.turn-retry-banner{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  padding:10px 12px;border-radius:10px;
+  background:var(--amber-bg);border:1px solid var(--amber-bd);
+}
+.turn-retry-banner.trb-fail{background:var(--red-bg);border-color:var(--red-bd)}
+.trb-ico{
+  width:24px;height:24px;border-radius:8px;flex-shrink:0;
+  display:grid;place-items:center;font:800 13px var(--sans);
+  background:var(--amber);color:#ffffff;
+}
+.turn-retry-banner.trb-fail .trb-ico{background:var(--red)}
+:root[data-theme="dark"] .trb-ico{background:#b45309;color:#fff}
+:root[data-theme="dark"] .turn-retry-banner.trb-fail .trb-ico{background:#b91c1c}
+.trb-body{flex:1;min-width:200px;display:flex;flex-direction:column;gap:3px}
+.trb-title{font-size:12px;font-weight:800;color:var(--amber-on-bg)}
+.turn-retry-banner.trb-fail .trb-title{color:var(--red)}
+:root[data-theme="dark"] .turn-retry-banner.trb-fail .trb-title{color:#fca5a5}
+.trb-detail{font-size:11.5px;color:var(--soft);line-height:1.5;word-break:break-word}
+.trb-detail code{font:600 10.5px var(--mono);color:var(--cyan)}
+:root[data-theme="dark"] .trb-detail code{color:#93c5fd}
+.trb-acts{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap}
+.trb-resend{
+  border:1px solid var(--amber-bd);background:var(--surface);color:var(--amber-on-bg);
+}
+.trb-resend:hover{background:var(--amber-bg);border-color:var(--amber);color:var(--amber-on-bg)}
+.trb-discard{
+  border:1px solid var(--red-bd);background:var(--surface);color:var(--red);
+}
+.trb-discard:hover{background:var(--red-bg);border-color:var(--red);color:var(--red)}
+:root[data-theme="dark"] .trb-discard{color:#fca5a5}
+:root[data-theme="dark"] .trb-discard:hover{color:#fca5a5}
+
+@media (max-width:820px),(max-height:480px) and (orientation:landscape){
+  .ws-proj-hdr{padding:10px 12px;gap:6px 8px}
+  .ws-proj-name{font-size:14px;max-width:100%}
+  .ws-proj-repo{max-width:170px}
+  .ws-meta-pill{font-size:12px;padding:3px 9px;min-height:24px}
+  .ws-proj-acts{margin-left:0;width:100%}
+  .ws-proj-acts .btn{flex:1;min-height:44px;height:44px;font-size:12.5px}
+  .ws-row{
+    display:flex;flex-wrap:wrap;align-items:center;
+    gap:8px 8px;padding:11px 12px;
+  }
+  .ws-glyph-col{width:14px;flex:0 0 14px}
+  .ws-id-col{flex:1 1 calc(100% - 24px);min-width:0}
+  .ws-area-name{font-size:13px}
+  .ws-branch-pill,.ws-peer-pill{font-size:12px;max-width:100%}
+  .ws-peer-pill{min-height:26px}
+  .ws-pr-col{flex:1 1 100%}
+  .ws-pr-pill,.ws-ci-badge{font-size:12px;min-height:26px}
+  .ws-pr-none{font-size:12px}
+  .ws-diff{flex:0 1 auto;font-size:12.5px}
+  .ws-diff-wait{font-size:12px}
+  .ws-acts{flex:1 1 100%;justify-content:stretch}
+  .ws-acts .btn{flex:1;min-height:44px;height:44px;font-size:12.5px}
+  .ws-row-empty{font-size:12.5px}
+  .ws-legend{font-size:12px}
+  .ws-scope-note{font-size:12px}
+  .turn-retry-banner{padding:11px 12px;gap:8px}
+  .trb-body{min-width:100%}
+  .trb-title{font-size:12.5px}
+  .trb-detail{font-size:12px}
+  .trb-acts{width:100%}
+  .trb-acts .btn{flex:1;min-height:44px;height:44px;font-size:12.5px}
+}
+
+/* =========================================================
    UIX-R04: WBS·간트 타임라인·캘린더 정밀 UX 10종
    ========================================================= */
 .gantt-weekend{
@@ -4972,6 +5157,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     roomPeerFilter: '',
     roomKindFilter: 'all',
     roomNotifyWake: (() => { try { return localStorage.getItem('pt.threads.wake') !== '0'; } catch { return true; } })(), // BB-07: 마지막 응답 에이전트 깨우기 (기본 ON, 로컬 저장)
+    failedRoomTurns: {}, // BB-11: 전송 실패한 룸 턴 보존 { [thread_id]: {body, mentions, error, at} }
     bulkThreadMode: false, // BB-07: 다중 스레드 선택 모드
     bulkThreadIds: new Set(), // BB-07: 선택된 thread_id 집합
     qcardSel: {}, // BB-07: qcard 임시 선택 상태 { `${interaction_id}::${qIdx}`: { opts:Set, free:string } }
@@ -7959,8 +8145,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   // =========================================================
   function loadPfPrefs() {
     try {
+      const v = localStorage.getItem('pt.pf.view');
       return {
-        view: localStorage.getItem('pt.pf.view') === 'table' ? 'table' : 'grid',
+        view: (v === 'table' || v === 'workspaces') ? v : 'grid', // BB-11: 카드 / 표 / 워크스페이스(기본 카드 유지)
         sort: localStorage.getItem('pt.pf.sort') || 'risk',
         filter: state.pfFilter || 'all',
         pinned: new Set(JSON.parse(localStorage.getItem('pt.proj.pinned') || '[]')),
@@ -7979,6 +8166,285 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
   function isSafeGithubSlug(repo) {
     return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repo || '').trim());
+  }
+
+  // =========================================================
+  // BB-11: Conductor-Style 통합 워크스페이스 매트릭스 & 실패 턴 1클릭 복구
+  // (기존 /api/tasks/{id}/transition · /api/tasks/{id}/assign(dispatch_broker) ·
+  //  /api/threads/{id}/comments 라우트만 재사용 — 신규 API 없음)
+  // =========================================================
+  const WS_ACTIVE_TASK_STATUSES = new Set(['running', 'dispatched', 'accepted', 'verifying']);
+  const WS_RETRYABLE_TASK_STATUSES = new Set(['blocked', 'failed', 'rejected']);
+
+  function wsTaskStatus(t) {
+    return String((t && t.status) || '').toLowerCase();
+  }
+
+  function wsInflightItemsForArea(area) {
+    const out = [];
+    ((state.inflight || {}).sections || []).forEach(sec => {
+      (sec.items || []).forEach(it => {
+        if (!it) return;
+        if ((it.area_id && it.area_id === area.area_id) || (it.area_name && it.area_name === area.name)) out.push(it);
+      });
+    });
+    return out;
+  }
+
+  function wsPrItemForArea(items) {
+    const withPr = items.filter(it => it && it.pr_number);
+    if (withPr.length) return withPr[0];
+    return items.find(it => it && it.section !== 'shipped' && it.section !== 'landed') || null;
+  }
+
+  function wsCiInfo(area, items, prItem) {
+    const raw = String(((prItem && prItem.ci_status) || (area && area.ci_status) || '')).toLowerCase();
+    const needYou = items.some(it => it && it.need_you);
+    if (raw === 'failing' || raw === 'failed' || raw === 'error') return { key: 'fail', label: 'CI 실패' };
+    if (needYou) return { key: 'await', label: '결단 대기' };
+    if (raw === 'pending') return { key: 'run', label: 'CI 실행중' };
+    if (raw === 'passing' || raw === 'passed') return { key: 'pass', label: 'CI 통과' };
+    return { key: 'none', label: 'CI 대기' };
+  }
+
+  function wsGlyphInfo(area, areaTasks, items, ciInfo) {
+    const statuses = areaTasks.map(wsTaskStatus);
+    if (ciInfo.key === 'fail' || statuses.some(s => s === 'failed' || s === 'rejected')) {
+      return { key: 'fail', label: 'CI 실패 · 과제 실패' };
+    }
+    const hasBlocked = statuses.some(s => s === 'blocked');
+    const hasReview = items.some(it => it && (it.section === 'ready_review' || it.section === 'to_approve'));
+    const awaitingHuman = Boolean(area && !area.approved_by) || items.some(it => it && it.need_you);
+    if (hasBlocked || hasReview || awaitingHuman) return { key: 'warn', label: '차단 · 검토 대기' };
+    if (statuses.some(s => WS_ACTIVE_TASK_STATUSES.has(s))) return { key: 'run', label: '에이전트 작업 중' };
+    return { key: 'idle', label: '유휴' };
+  }
+
+  function wsResolveDiff(area, areaTasks, prItem) {
+    // 1) 인플라이트 PR 라인 카운터 (pr.additions/deletions — 제공 시)
+    if (prItem && Number.isFinite(Number(prItem.additions)) && Number.isFinite(Number(prItem.deletions))) {
+      return { add: Number(prItem.additions) || 0, del: Number(prItem.deletions) || 0, known: true };
+    }
+    // 2) 영역 diff 카운터 (area.diff_added/diff_removed — 제공 시)
+    if (area && (Number.isFinite(Number(area.diff_added)) || Number.isFinite(Number(area.diff_removed)))) {
+      return { add: Number(area.diff_added) || 0, del: Number(area.diff_removed) || 0, known: true };
+    }
+    // 3) 연결 과제 증거 diff 요약 (task.diff_added/diff_removed — 제공 시)
+    const t = (areaTasks || []).find(x => Number.isFinite(Number(x.diff_added)) || Number.isFinite(Number(x.diff_removed)));
+    if (t) return { add: Number(t.diff_added) || 0, del: Number(t.diff_removed) || 0, known: true };
+    return { add: 0, del: 0, known: false };
+  }
+
+  function wsAreaAssignee(area, areaTasks) {
+    const act = (areaTasks || []).find(t => t.assignee_id && WS_ACTIVE_TASK_STATUSES.has(wsTaskStatus(t)));
+    if (act) return act.assignee_id;
+    const any = (areaTasks || []).find(t => t.assignee_id);
+    if (any) return any.assignee_id;
+    return areaAgents(area)[0] || '';
+  }
+
+  function wsAreaRetryTask(area, areaTasks, items, ciInfo) {
+    const blocked = (areaTasks || []).find(t => WS_RETRYABLE_TASK_STATUSES.has(wsTaskStatus(t)));
+    if (blocked) return blocked;
+    if (ciInfo.key === 'fail') {
+      const prItem = wsPrItemForArea(items);
+      if (prItem && prItem.id) {
+        const linked = (state.tasks || []).find(x => x.task_id === prItem.id);
+        if (linked) return linked;
+      }
+      const prNum = (prItem && prItem.pr_number) || (area && area.open_pr_number);
+      if (prNum) return (areaTasks || []).find(t => t.pr_number === prNum) || null;
+    }
+    return null;
+  }
+
+  // teamd 상태머신 allowed_transitions와 1:1 대응하는 '이어하기' 목표 상태 산출
+  function taskContinueTarget(status) {
+    const s = String(status || '').toLowerCase();
+    const ALLOWED = {
+      queued: ['dispatched', 'blocked', 'cancelled', 'human_closed'],
+      dispatched: ['accepted', 'running', 'requeued', 'blocked', 'cancelled', 'human_closed'],
+      accepted: ['running', 'requeued', 'blocked', 'cancelled', 'human_closed'],
+      running: ['verifying', 'requeued', 'blocked', 'cancelled', 'human_closed'],
+      verifying: ['verified', 'running', 'requeued', 'blocked', 'cancelled', 'human_closed'],
+      verified: ['done', 'requeued', 'blocked', 'cancelled', 'human_closed'],
+      requeued: ['queued', 'blocked', 'cancelled', 'human_closed'],
+      blocked: ['queued', 'requeued', 'cancelled', 'human_closed'],
+    };
+    const opts = ALLOWED[s] || [];
+    if (opts.includes('running')) return 'running';
+    if (opts.includes('queued')) return 'queued';
+    if (opts.includes('requeued')) return 'requeued';
+    if (opts.includes('dispatched')) return 'dispatched';
+    return null;
+  }
+
+  // 재전송: 담당 피어 재배정(브로커 재전달) → 연결 논의 채널 웨이크 코멘트 순서의 폴백
+  async function recoverTaskResend(t) {
+    const cur = (state.tasks || []).find(x => x.task_id === t.task_id) || t;
+    const assignee = cur.assignee_id || t.assignee_id || '';
+    const status = wsTaskStatus(cur);
+    if (assignee && status === 'queued') {
+      try {
+        const res = await api(`/api/tasks/${encodeURIComponent(cur.task_id)}/assign`, {
+          method: 'POST',
+          body: JSON.stringify({ assignee_id: assignee, dispatch_broker: true, actor: 'human' })
+        });
+        const dispatched = Boolean(res && (res.dispatch || res.broker_msg_id));
+        toast(dispatched
+          ? `${cur.task_id} 재전송 완료 — 브로커로 과제가 다시 전달되었습니다.`
+          : `${cur.task_id} 담당 피어(${assignee}) 재배정 완료 (브로커 미연결 · 다음 하트비트에 전달)`, 'ok');
+        await refreshAll();
+        return;
+      } catch { /* 배정 실패 시 웨이크 코멘트로 폴백 */ }
+    }
+    const thr = (state.threads || []).find(x => x.task_id === cur.task_id);
+    if (thr) {
+      try {
+        await api(`/api/threads/${encodeURIComponent(thr.thread_id)}/comments`, {
+          method: 'POST',
+          body: JSON.stringify({
+            author: 'human',
+            body: `@${assignee || 'agent'} [재전송] 과제 ${cur.task_id} "${cur.title}" — 중단된 지점부터 이어서 진행해 주세요.`,
+            mentions: assignee ? [assignee] : [],
+            notify_last_agent: true
+          })
+        });
+        toast(`${cur.task_id} 재전송 지시를 ${thr.thread_id} 채널로 전송했습니다 (마지막 응답 에이전트 깨우기).`, 'ok');
+        await refreshAll();
+        return;
+      } catch (err) {
+        toast(`재전송 실패: ${err.message}`, 'err');
+        throw err;
+      }
+    }
+    const msg = `재전송 경로 없음 — 담당 피어 배정 또는 연결된 논의 채널이 필요합니다 (${cur.task_id}).`;
+    toast(msg, 'err');
+    throw new Error(msg);
+  }
+
+  // 이어하기: 허용 전이에 맞춰 상태 복구(체크포인트) 후 담당 피어 재전송
+  async function recoverTaskContinue(t) {
+    const target = taskContinueTarget(t && t.status);
+    if (!target) {
+      toast(`현재 상태(${t.status})에서는 전이 불가 — 재전송만 실행합니다.`, 'info');
+      return recoverTaskResend(t);
+    }
+    try {
+      await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
+        method: 'POST',
+        body: JSON.stringify({ status: target, actor: 'human' })
+      });
+      toast(`${t.task_id} → ${target} 이어하기 전이 완료 (마지막 체크포인트부터)`, 'ok');
+    } catch (err) {
+      toast(`이어하기 전이 실패: ${err.message}`, 'err');
+      throw err;
+    }
+    await recoverTaskResend(t);
+  }
+
+  async function wsRetryTask(taskId) {
+    const t = (state.tasks || []).find(x => x.task_id === taskId);
+    if (!t) { toast(`과제 ${taskId}를 찾을 수 없습니다.`, 'err'); return; }
+    try {
+      if (WS_RETRYABLE_TASK_STATUSES.has(wsTaskStatus(t))) await recoverTaskContinue(t);
+      else await recoverTaskResend(t);
+    } catch { /* 각 복구 함수 내부에서 toast 처리 */ }
+  }
+
+  function renderWorkspaceMatrixHtml(projs) {
+    const scopeProj = state.projectId ? state.projects.find(p => p.project_id === state.projectId) : null;
+    const scopeNote = scopeProj ? `
+      <div class="ws-scope-note" role="note">현재 <b>${esc(scopeProj.name)}</b> 프로젝트 범위로 영역·과제가 로드되어 있습니다. 전체 워크스페이스를 함께 보려면 상단 프로젝트 선택을 <b>전체</b>로 변경하세요.</div>` : '';
+    const legend = `
+      <div class="ws-legend" aria-hidden="true">
+        <span class="lg"><i style="background:var(--emerald-dark)"></i>실행 중</span>
+        <span class="lg"><i style="background:var(--amber)"></i>차단·검토</span>
+        <span class="lg"><i style="background:var(--red)"></i>CI 실패</span>
+        <span class="lg"><i style="background:var(--muted)"></i>유휴</span>
+      </div>`;
+    const members = allPeerMembers();
+    const groups = projs.map(p => {
+      const projAreas = (state.areas || []).filter(a => a.project_id === p.project_id);
+      const projTasks = (state.tasks || []).filter(t => t.project_id === p.project_id);
+      const peerIds = new Set();
+      projTasks.forEach(t => { if (t.assignee_id) peerIds.add(t.assignee_id); });
+      projAreas.forEach(a => areaAgents(a).forEach(pid => peerIds.add(pid)));
+      const onlineCnt = [...peerIds].filter(pid => {
+        const m = members.find(x => x.peer_id === pid);
+        return m && m.host_status === 'active';
+      }).length;
+
+      const rows = projAreas.map(a => {
+        const areaTasks = projTasks.filter(t => t.area_id === a.area_id);
+        const items = wsInflightItemsForArea(a);
+        const prItem = wsPrItemForArea(items);
+        const ci = wsCiInfo(a, items, prItem);
+        const glyph = wsGlyphInfo(a, areaTasks, items, ci);
+        const diff = wsResolveDiff(a, areaTasks, prItem);
+        const prNum = (prItem && prItem.pr_number) || a.open_pr_number || null;
+        const retryTask = wsAreaRetryTask(a, areaTasks, items, ci);
+        const assigneePid = wsAreaAssignee(a, areaTasks);
+        const assigneeMember = assigneePid ? members.find(x => x.peer_id === assigneePid) : null;
+        return { a, areaTasks, items, prItem, ci, glyph, diff, prNum, retryTask, assigneePid, assigneeMember };
+      });
+      const activeWs = rows.filter(r => r.glyph.key !== 'idle').length;
+      const retryableCnt = rows.filter(r => r.retryTask).length;
+
+      const rowsHtml = rows.length ? rows.map(r => {
+        const branch = r.a.branch || 'main';
+        const glyphCls = r.glyph.key === 'run' ? 'run' : r.glyph.key === 'warn' ? 'warn' : r.glyph.key === 'fail' ? 'fail' : 'idle';
+        const prHtml = r.prNum
+          ? `<button type="button" class="ws-pr-pill" data-ws-pr="${esc(r.a.area_id)}" title="PR #${r.prNum} 인플라이트 상세 열기" aria-label="PR ${r.prNum} 인플라이트 상세 열기">⑂ #${r.prNum}</button>`
+          : `<span class="ws-pr-none">PR 대기</span>`;
+        const ciHtml = `<span class="ws-ci-badge ${r.ci.key === 'pass' ? 'ok' : r.ci.key === 'run' ? 'run' : r.ci.key === 'fail' ? 'fail' : r.ci.key === 'await' ? 'warn' : ''}" title="CI 상태: ${esc(r.ci.label)}">● ${esc(r.ci.label)}</span>`;
+        const diffHtml = r.diff.known
+          ? `<span class="ws-diff-add" title="추가 라인">+${r.diff.add}</span><span class="ws-diff-del" title="삭제 라인">-${r.diff.del}</span>`
+          : `<span class="ws-diff-wait" title="PR/증거 diff 집계가 아직 제공되지 않음">diff 대기</span>`;
+        const peerHtml = r.assigneePid
+          ? `<span class="ws-peer-pill" title="담당: ${esc(r.assigneePid)}${r.assigneeMember ? ` · ${esc(r.assigneeMember.host_name || '')}` : ''}">${agentAvatarHtml(r.assigneePid, 15, false, r.assigneeMember ? r.assigneeMember.host_status !== 'offline' : true)}<span class="pp-id">${esc(r.assigneePid)}</span>${r.assigneeMember && r.assigneeMember.host_name ? `<span class="pp-host">· ${esc(r.assigneeMember.host_name)}</span>` : ''}</span>`
+          : `<span class="ws-peer-pill" title="아직 담당 에이전트가 없습니다"><span class="pp-id">미배정</span></span>`;
+        const retryHtml = r.retryTask
+          ? `<button type="button" class="btn xs trb-resend" data-ws-retry="${esc(r.retryTask.task_id)}" title="중단 과제 ${esc(r.retryTask.task_id)} 체크포인트부터 이어하기 / 담당 에이전트 재전송" aria-label="워크스페이스 중단 과제 이어하기 또는 재전송">재전송/이어하기</button>`
+          : '';
+        return `
+          <div class="ws-row ${r.glyph.key === 'fail' ? 'ws-row-fail' : ''}" data-ws-area="${esc(r.a.area_id)}">
+            <div class="ws-glyph-col"><span class="ws-glyph ${glyphCls}" role="img" aria-label="${esc(r.glyph.label)}" title="${esc(r.glyph.label)}"></span></div>
+            <div class="ws-id-col">
+              <div class="ws-area-name" title="${esc(p.name)} › ${esc(r.a.name)} (${esc(branch)})">${esc(r.a.name)} <span class="ws-area-title-suffix">· ${esc(p.name)}</span></div>
+              <div class="ws-id-pills">
+                <span class="ws-branch-pill" title="브랜치: ${esc(branch)}"><span class="bp-ico" aria-hidden="true">⑂</span><span>${esc(branch)}</span></span>
+                ${peerHtml}
+              </div>
+            </div>
+            <div class="ws-pr-col">${prHtml}${ciHtml}</div>
+            <div class="ws-diff">${diffHtml}</div>
+            <div class="ws-acts">
+              <button type="button" class="btn xs" data-ws-open-area="${esc(r.a.area_id)}" title="${esc(r.a.name)} 영역 인스펙터 열기" aria-label="${esc(r.a.name)} 영역 열기">열기</button>
+              ${retryHtml}
+            </div>
+          </div>`;
+      }).join('') : `
+          <div class="ws-row-empty">아직 이 프로젝트에 로드된 영역(워크스페이스)이 없습니다 — ③ 영역·브랜치 탭에서 영역을 구성하거나 GitHub 동기화를 실행하세요.</div>`;
+
+      return `
+        <div class="ws-proj-grp" data-ws-proj="${esc(p.project_id)}">
+          <div class="ws-proj-hdr">
+            <span class="ws-proj-dot" style="background:${peerColor(p.project_id).bg}" aria-hidden="true"></span>
+            <b class="ws-proj-name" title="${esc(p.name)}">${esc(p.name)}</b>
+            <span class="ws-proj-repo" title="${esc(p.repo)}">${esc(p.repo)}</span>
+            <span class="ws-meta-pill ${onlineCnt > 0 ? 'ok' : ''}">${onlineCnt > 0 ? '●' : '○'} 피어 ${onlineCnt}/${peerIds.size} 온라인</span>
+            <span class="ws-meta-pill ${activeWs > 0 ? 'warn' : ''}">활성 WS ${activeWs}/${rows.length}</span>
+            ${retryableCnt > 0 ? `<span class="ws-meta-pill warn">↻ 복구 필요 ${retryableCnt}</span>` : ''}
+            <div class="ws-proj-acts">
+              <button type="button" class="btn xs primary" data-open-ws="${esc(p.project_id)}" title="${esc(p.name)} 콘솔 진입" aria-label="${esc(p.name)} 프로젝트 콘솔 진입">진입</button>
+            </div>
+          </div>
+          <div class="ws-rows">${rowsHtml}</div>
+        </div>`;
+    }).join('');
+
+    return `<div class="ws-matrix" role="region" aria-label="프로젝트별 워크스페이스 매트릭스">${scopeNote}${legend}${groups}</div>`;
   }
 
   function renderPortfolioView(el) {
@@ -8139,7 +8605,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             </tbody>
           </table>
         </div>` : emptyHtml)
-      : `<div class="grid-4">
+      : prefs.view === 'workspaces'
+        ? (projs.length ? renderWorkspaceMatrixHtml(projs) : emptyHtml)
+        : `<div class="grid-4">
         ${projs.length ? projs.map(p => {
           const s = p.summary || {};
           const pct = pctOf(p);
@@ -8275,9 +8743,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             <option value="active" ${prefs.sort === 'active' ? 'selected' : ''}>정렬: 활성 과제순</option>
             <option value="name" ${prefs.sort === 'name' ? 'selected' : ''}>정렬: 이름 A-Z</option>
           </select>
-          <div class="seg-pill" id="pfViewSwitch" role="group" aria-label="포트폴리오 표시 방식">
+          <div class="seg-pill" id="pfViewSwitch" role="group" aria-label="포트폴리오 표시 방식 (카드 · 표 · 워크스페이스)">
             <button type="button" data-pf-view="grid" class="${prefs.view === 'grid' ? 'active' : ''}">카드</button>
             <button type="button" data-pf-view="table" class="${prefs.view === 'table' ? 'active' : ''}">표</button>
+            <button type="button" data-pf-view="workspaces" class="${prefs.view === 'workspaces' ? 'active' : ''}" title="프로젝트 › 워크스페이스(영역·브랜치) 단위 통합 관제 매트릭스">워크스페이스</button>
           </div>
         </div>
       </div>
@@ -8389,6 +8858,26 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       e.stopPropagation();
       const p = state.projects.find(x => x.project_id === b.dataset.editProj);
       if (p) openProjectModal(p);
+    }));
+    // ---- BB-11: 워크스페이스 매트릭스 상호작용 (열기 · PR 상세 · 1클릭 재전송/이어하기) ----
+    el.querySelectorAll('[data-ws-open-area]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      const a = (state.areas || []).find(x => x.area_id === b.dataset.wsOpenArea);
+      if (a) openAreaInspector(a);
+      else toast('해당 영역 정보를 찾을 수 없습니다.', 'err');
+    }));
+    el.querySelectorAll('[data-ws-pr]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      const area = (state.areas || []).find(x => x.area_id === b.dataset.wsPr);
+      const items = area ? wsInflightItemsForArea(area) : [];
+      const item = items.find(it => it && it.pr_number) || items[0] || null;
+      if (item) openInflightInspector(item);
+      else switchTab('inflight');
+    }));
+    el.querySelectorAll('[data-ws-retry]').forEach(b => b.addEventListener('click', async e => {
+      e.stopPropagation();
+      b.disabled = true;
+      try { await wsRetryTask(b.dataset.wsRetry); } finally { b.disabled = false; }
     }));
   }
 
@@ -12242,6 +12731,23 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             </div>
 
             <div class="room-composer-wrap">
+              <div class="turn-retry-banner trb-room" id="roomTurnRetryBanner" role="alert" ${(() => {
+                const ft = state.failedRoomTurns && state.failedRoomTurns[thrObj.thread_id];
+                return ft ? '' : 'hidden';
+              })()}>
+                <span class="trb-ico" aria-hidden="true">⚠</span>
+                <div class="trb-body">
+                  <div class="trb-title">마지막 메시지 전송 실패 — 초안이 보존되어 있습니다</div>
+                  <div class="trb-detail" id="roomTurnRetryDetail">${(() => {
+                    const ft = state.failedRoomTurns && state.failedRoomTurns[thrObj.thread_id];
+                    return ft ? `오류: ${esc(ft.error || '네트워크 오류')} · 보존된 초안: <code>${esc(truncText(ft.body, 64))}</code>` : '';
+                  })()}</div>
+                </div>
+                <div class="trb-acts">
+                  <button type="button" class="btn sm primary" id="btnRetryRoomTurn" title="보존된 초록을 그대로 다시 전송합니다">다시 전송 (Resend)</button>
+                  <button type="button" class="btn sm trb-discard" id="btnDiscardRoomTurn" title="보존된 실패 초안을 삭제합니다">폐기</button>
+                </div>
+              </div>
               <div class="room-composer">
                 <div class="mention-pop" id="mentionAutoPop" hidden role="listbox" aria-label="멘션 자동완성"></div>
                 <div class="composer-mentions">
@@ -12844,26 +13350,55 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         inp.focus();
       }));
 
-      const sendRoomComment = async () => {
+      const sendRoomComment = async (retryDraft = null) => {
         const inp = el.querySelector('#roomMsgInput');
-        const body = inp ? inp.value.trim() : '';
+        const isRetry = Boolean(retryDraft);
+        const body = isRetry ? String(retryDraft.body || '').trim() : (inp ? inp.value : '').trim();
         if (!body || !state.activeThreadId) return;
-        const mentions = [...new Set((body.match(/@([a-zA-Z0-9가-힣_-]+)/g) || []).map(s => s.slice(1)))];
+        const mentions = isRetry
+          ? (Array.isArray(retryDraft.mentions) ? retryDraft.mentions : [])
+          : [...new Set((body.match(/@([a-zA-Z0-9가-힣_-]+)/g) || []).map(s => s.slice(1)))];
         try {
           // BB-07: 마지막 응답 에이전트 깨우기(#chkRoomWakeAgent) — 기본 ON
           const res = await api(`/api/threads/${encodeURIComponent(state.activeThreadId)}/comments`, {
             method: 'POST',
             body: JSON.stringify({ author: 'human', body, mentions, notify_last_agent: state.roomNotifyWake !== false })
           });
-          inp.value = '';
+          if (!isRetry && inp) inp.value = '';
+          if (state.failedRoomTurns) delete state.failedRoomTurns[state.activeThreadId]; // BB-11: 복구 성공 시 배너 해제
           await ensureThreadDetail(state.activeThreadId, true);
           if (res && res.woken_peer) toast(`메시지 전송 · @${res.woken_peer} 깨움`, 'ok');
+          else if (isRetry) toast('실패했던 메시지를 다시 전송했습니다.', 'ok');
           else toast('메시지가 채널에 전송되었습니다.', 'ok');
           await refreshAll();
-        } catch (err) { toast(err.message, 'err'); }
+        } catch (err) {
+          // BB-11: 실패 턴 보존 — 초안·멘션·오류를 저장하고 컴포저 위 재시도 배너 노출
+          if (!state.failedRoomTurns) state.failedRoomTurns = {};
+          state.failedRoomTurns[state.activeThreadId] = { body, mentions, error: err.message, at: Date.now() };
+          toast(`전송 실패 — 메시지가 보존되었습니다: ${err.message}`, 'err');
+          renderThreadsView(el);
+        }
       };
 
-      el.querySelector('#btnRoomSend')?.addEventListener('click', sendRoomComment);
+      el.querySelector('#btnRoomSend')?.addEventListener('click', () => sendRoomComment());
+
+      // ---- BB-11: 실패 턴 재시도 배너 (다시 전송 · 폐기) ----
+      el.querySelector('#btnRetryRoomTurn')?.addEventListener('click', async () => {
+        const ft = state.failedRoomTurns && state.failedRoomTurns[state.activeThreadId];
+        if (!ft) return;
+        const btn = el.querySelector('#btnRetryRoomTurn');
+        if (btn) btn.disabled = true;
+        try {
+          await sendRoomComment({ body: ft.body, mentions: ft.mentions });
+        } finally {
+          if (btn && btn.isConnected) btn.disabled = false;
+        }
+      });
+      el.querySelector('#btnDiscardRoomTurn')?.addEventListener('click', () => {
+        if (state.failedRoomTurns) delete state.failedRoomTurns[state.activeThreadId];
+        toast('실패한 메시지 초안을 폐기했습니다.', 'info');
+        renderThreadsView(el);
+      });
       const roomInp = el.querySelector('#roomMsgInput');
       const mentionPop = el.querySelector('#mentionAutoPop');
       const mentionPool = [...new Set([
@@ -13921,7 +14456,23 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
 
   async function openTaskInspector(t) {
-    setInspector('TASK', `${t.task_id} · ${t.title}`, `
+    const turnStatus = wsTaskStatus(t);
+    const turnRetryable = WS_RETRYABLE_TASK_STATUSES.has(turnStatus);
+    const turnContinueTarget = turnRetryable ? taskContinueTarget(t.status) : null;
+    const turnIsFail = turnStatus === 'failed' || turnStatus === 'rejected';
+    const turnRetryBannerHtml = turnRetryable ? `
+      <div class="turn-retry-banner ${turnIsFail ? 'trb-fail' : ''}" role="alert">
+        <span class="trb-ico" aria-hidden="true">↻</span>
+        <div class="trb-body">
+          <div class="trb-title">실패 턴 복구 — 이 과제는 중단되었습니다</div>
+          <div class="trb-detail">상태 <code>${esc(t.status)}</code> · 마지막 체크포인트부터 1클릭으로 이어서 진행하거나, 담당 에이전트에게 원문 지시 그대로 재전송할 수 있습니다.</div>
+        </div>
+        <div class="trb-acts">
+          ${turnContinueTarget ? `<button type="button" class="btn sm primary" id="btnTaskTurnContinue" title="${esc(t.task_id)} → ${esc(turnContinueTarget)} 전이 후 담당 피어 재전송">이어하기 (Continue)</button>` : ''}
+          <button type="button" class="btn sm trb-resend" id="btnTaskTurnResend" title="담당 에이전트에게 과제 재전송 / 웨이크 지시">재전송 (Resend)</button>
+        </div>
+      </div>` : '';
+    setInspector('TASK', `${t.task_id} · ${t.title}`, `${turnRetryBannerHtml}
       <div class="insp-sec">
         <h4>WBS · 일정 · 의존성 편집</h4>
         <div class="field-grid">
@@ -13973,6 +14524,28 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         toast('완료 처리되었습니다.', 'ok');
         await refreshAll();
       } catch (err) { toast(err.message, 'err'); }
+    });
+
+    // ---- BB-11: 실패 턴 1클릭 복구 (이어하기 · 재전송) ----
+    document.getElementById('btnTaskTurnContinue')?.addEventListener('click', async () => {
+      const btn = document.getElementById('btnTaskTurnContinue');
+      if (btn) btn.disabled = true;
+      try {
+        await recoverTaskContinue(t);
+        const updated = (state.tasks || []).find(x => x.task_id === t.task_id);
+        if (updated) await openTaskInspector(updated);
+      } catch { /* recoverTaskContinue 내부에서 toast 처리 */ }
+      finally { if (btn && btn.isConnected) btn.disabled = false; }
+    });
+    document.getElementById('btnTaskTurnResend')?.addEventListener('click', async () => {
+      const btn = document.getElementById('btnTaskTurnResend');
+      if (btn) btn.disabled = true;
+      try {
+        await recoverTaskResend(t);
+        const updated = (state.tasks || []).find(x => x.task_id === t.task_id);
+        if (updated) await openTaskInspector(updated);
+      } catch { /* recoverTaskResend 내부에서 toast 처리 */ }
+      finally { if (btn && btn.isConnected) btn.disabled = false; }
     });
 
     try {
