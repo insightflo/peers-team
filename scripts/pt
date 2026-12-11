@@ -670,6 +670,91 @@ def cmd_access(client: TeamdClient, args: argparse.Namespace) -> None:
         print("Sign-in required" if args.on else "Sign-in not required")
 
 
+def _parse_csv_list(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def cmd_gateway(client: TeamdClient, args: argparse.Namespace) -> None:
+    if args.gw_cmd == "list":
+        data = client.request("GET", "/api/mcp-gateway/connections")
+        if args.json:
+            print_json(data)
+            return
+        conns = data.get("connections", [])
+        rules = data.get("acl_rules", [])
+        print(f"MCP Gateway Connections ({len(conns)})")
+        for c in conns:
+            sec = "encrypted" if c.get("has_secret") else "none"
+            en = "enabled" if c.get("enabled") else "disabled"
+            print(f"  - {c.get('conn_id')}  name={c.get('name')}  auth={c.get('auth_kind')}({sec})  {en}  {c.get('endpoint_url')}")
+        print(f"ACL Rules ({len(rules)})")
+        for r in rules:
+            print(
+                f"  - {r.get('rule_id')}  conn={r.get('conn_id')}  "
+                f"tier=({r.get('project_id')}, {r.get('scope_id')})  "
+                f"allow={r.get('allow_tools')}  deny={r.get('deny_tools')}  "
+                f"approval={r.get('require_approval_tools')}"
+            )
+    elif args.gw_cmd == "add":
+        payload: dict[str, Any] = {
+            "name": args.name,
+            "endpoint_url": args.endpoint_url,
+            "enabled": not args.disabled,
+        }
+        if args.auth_kind:
+            payload["auth_kind"] = args.auth_kind
+        secret = ""
+        if args.secret_env:
+            secret = os.environ.get(args.secret_env, "").strip()
+            if not secret:
+                raise RuntimeError(f"Environment variable {args.secret_env} is empty or unset.")
+        elif args.secret_stdin:
+            secret = sys.stdin.read().strip()
+            if not secret:
+                raise RuntimeError("No secret provided on stdin.")
+        if secret:
+            payload["secret"] = secret
+        res = client.request("POST", "/api/mcp-gateway/connections", payload)
+        if args.json:
+            print_json(res)
+            return
+        c = res.get("connection", {})
+        print(f"Saved connection {c.get('conn_id')} ({c.get('name')}) has_secret={c.get('has_secret')}")
+    elif args.gw_cmd == "delete":
+        res = client.request(
+            "DELETE", "/api/mcp-gateway/connections/" + urllib.parse.quote(args.conn_id, safe="")
+        )
+        if args.json:
+            print_json(res)
+            return
+        print(f"Deleted connection {args.conn_id}")
+    elif args.gw_cmd == "acl-add":
+        payload = {
+            "conn_id": args.conn_id,
+            "project_id": args.project,
+            "scope_id": args.scope,
+            "allow_tools": _parse_csv_list(args.allow),
+            "deny_tools": _parse_csv_list(args.deny),
+            "require_approval_tools": _parse_csv_list(args.require_approval),
+        }
+        res = client.request("POST", "/api/mcp-gateway/acl", payload)
+        if args.json:
+            print_json(res)
+            return
+        r = res.get("rule", {})
+        print(f"Saved ACL rule {r.get('rule_id')} for {r.get('conn_id')} ({r.get('project_id')}, {r.get('scope_id')})")
+    elif args.gw_cmd == "acl-delete":
+        res = client.request(
+            "DELETE", "/api/mcp-gateway/acl/" + urllib.parse.quote(args.rule_id, safe="")
+        )
+        if args.json:
+            print_json(res)
+            return
+        print(f"Deleted ACL rule {args.rule_id}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="pt", description="CLI helper for peers-team control tower")
     p.add_argument("--url", default=DEFAULT_URL, help=f"teamd base URL (default: {DEFAULT_URL})")
@@ -789,6 +874,30 @@ def build_parser() -> argparse.ArgumentParser:
     acs.add_parser("devices")
     revoke = acs.add_parser("revoke"); revoke.add_argument("cred_id")
     req = acs.add_parser("require-sign-in"); group = req.add_mutually_exclusive_group(required=True); group.add_argument("--on", dest="on", action="store_true"); group.add_argument("--off", dest="on", action="store_false")
+
+    gw = sub.add_parser("gateway", help="Manage central MCP gateway connections and 3-tier ACL rules")
+    gws = gw.add_subparsers(dest="gw_cmd", required=True)
+    gws.add_parser("list", help="List upstream MCP connections (zero secrets) and ACL rules")
+    gw_add = gws.add_parser("add", help="Register or update an upstream MCP connection")
+    gw_add.add_argument("--name", required=True)
+    gw_add.add_argument("--url", dest="endpoint_url", required=True)
+    gw_add.add_argument("--auth-kind", choices=["none", "bearer", "oauth"])
+    gw_sec = gw_add.add_mutually_exclusive_group()
+    gw_sec.add_argument("--secret-env", help="Read bearer secret from this environment variable")
+    gw_sec.add_argument("--secret-stdin", action="store_true", help="Read bearer secret from stdin")
+    gw_add.add_argument("--disabled", action="store_true")
+    gw_del = gws.add_parser("delete", help="Delete an upstream MCP connection and its ACL rules")
+    gw_del.add_argument("conn_id")
+    gw_acl = gws.add_parser("acl-add", help="Add or update a 3-tier ACL rule for a gateway connection")
+    gw_acl.add_argument("--conn", dest="conn_id", required=True, help="Connection ID (MCPC-...)")
+    gw_acl.add_argument("--project", default="*", help="Project ID or * (default: *)")
+    gw_acl.add_argument("--scope", default="*", help="Thread/Area scope ID or * (default: *)")
+    gw_acl.add_argument("--allow", default="", help="Comma-separated allow tool patterns (e.g. get_*,list_*)")
+    gw_acl.add_argument("--deny", default="", help="Comma-separated deny tool patterns (deny wins)")
+    gw_acl.add_argument("--require-approval", default="", help="Comma-separated tools requiring owner approval card")
+    gw_acld = gws.add_parser("acl-delete", help="Delete a gateway ACL rule")
+    gw_acld.add_argument("rule_id")
+
     sub.add_parser("url", help="Show live and demo console URLs")
     return p
 
@@ -805,6 +914,8 @@ def main() -> int:
     try:
         if args.cmd == "access":
             cmd_access(client, args)
+        elif args.cmd == "gateway":
+            cmd_gateway(client, args)
         elif args.cmd == "status":
             cmd_status(client, args)
         elif args.cmd == "projects":

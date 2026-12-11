@@ -594,11 +594,121 @@ pub fn evaluate_acl(
 
 static JSONRPC_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Forward a JSON-RPC 2.0 `tools/call` request to an upstream MCP endpoint.
+const MCP_ACCEPT_HEADER: &str = "application/json, text/event-stream";
+const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+
+/// Parse an upstream Streamable HTTP MCP response body, supporting both
+/// `application/json` and `text/event-stream` (`event: message\ndata: {...}`)
+/// per the MCP Streamable HTTP specification.
+pub fn parse_mcp_response_body(content_type: &str, raw_body: &str) -> Result<Value, String> {
+    let ct_lower = content_type.to_ascii_lowercase();
+    let trimmed = raw_body.trim();
+    if trimmed.is_empty() {
+        return Err("upstream returned an empty response body".to_string());
+    }
+    let looks_sse = ct_lower.contains("text/event-stream")
+        || trimmed.starts_with("event:")
+        || trimmed.starts_with("data:");
+    if !looks_sse {
+        return serde_json::from_str::<Value>(trimmed)
+            .map_err(|e| format!("upstream returned a non-JSON response: {e}"));
+    }
+
+    // Parse SSE frames separated by blank lines; concatenate consecutive `data:`
+    // lines within each event per the EventSource specification.
+    let mut events: Vec<String> = Vec::new();
+    let mut cur_data: Vec<&str> = Vec::new();
+    for raw_line in raw_body.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            if !cur_data.is_empty() {
+                events.push(cur_data.join("\n"));
+                cur_data.clear();
+            }
+            continue;
+        }
+        if line.starts_with(':') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("data:") {
+            cur_data.push(rest.strip_prefix(' ').unwrap_or(rest));
+        }
+    }
+    if !cur_data.is_empty() {
+        events.push(cur_data.join("\n"));
+    }
+
+    let mut last_json: Option<Value> = None;
+    let mut last_rpc: Option<Value> = None;
+    for payload in events {
+        let p = payload.trim();
+        if p.is_empty() || p == "[DONE]" {
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<Value>(p) {
+            if val.get("result").is_some() || val.get("error").is_some() {
+                last_rpc = Some(val.clone());
+            }
+            last_json = Some(val);
+        }
+    }
+    last_rpc
+        .or(last_json)
+        .ok_or_else(|| "upstream SSE stream contained no JSON-RPC payload".to_string())
+}
+
+fn post_mcp_jsonrpc(
+    endpoint: &str,
+    payload: &Value,
+    bearer_token: Option<&str>,
+    session_id: Option<&str>,
+) -> Result<(u16, Option<String>, Value), (Option<u16>, String)> {
+    let mut req = ureq::post(endpoint)
+        .timeout(UPSTREAM_FORWARD_TIMEOUT)
+        .set("Accept", MCP_ACCEPT_HEADER)
+        .set("Mcp-Protocol-Version", MCP_PROTOCOL_VERSION);
+    if let Some(token) = bearer_token.map(str::trim).filter(|t| !t.is_empty()) {
+        req = req.set("Authorization", &format!("Bearer {token}"));
+    }
+    if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.set("Mcp-Session-Id", sid);
+    }
+
+    match req.send_json(payload.clone()) {
+        Ok(resp) => {
+            let status = resp.status();
+            let content_type = resp.header("content-type").unwrap_or("").to_string();
+            let resp_sid = resp
+                .header("mcp-session-id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let raw = resp
+                .into_string()
+                .map_err(|e| (Some(status), format!("failed to read upstream response: {e}")))?;
+            let parsed = parse_mcp_response_body(&content_type, &raw)
+                .map_err(|e| (Some(status), e))?;
+            Ok((status, resp_sid, parsed))
+        }
+        Err(ureq::Error::Status(status, resp)) => {
+            let body = resp.into_string().unwrap_or_default();
+            let excerpt: String = body.chars().take(300).collect();
+            Err((
+                Some(status),
+                format!("upstream MCP endpoint returned HTTP {status}: {excerpt}"),
+            ))
+        }
+        Err(e) => Err((None, format!("upstream MCP call failed: {e}"))),
+    }
+}
+
+/// Forward a JSON-RPC 2.0 `tools/call` request to an upstream Streamable HTTP
+/// MCP endpoint.
 ///
-/// Best-effort: 15 second timeout, optional `Authorization: Bearer <token>`
-/// header (the decrypted connection secret), strict JSON response parsing.
-/// Returns the parsed upstream JSON-RPC response or a clean error message.
+/// Sends `Accept: application/json, text/event-stream` and
+/// `Mcp-Protocol-Version: 2025-03-26`, parses both raw JSON and SSE
+/// (`text/event-stream`) responses, and automatically falls back to a one-shot
+/// `initialize` handshake when a stateful server requires `Mcp-Session-Id`.
 pub fn forward_upstream_tool_call(
     endpoint_url: &str,
     tool_name: &str,
@@ -621,31 +731,47 @@ pub fn forward_upstream_tool_call(
         }
     });
 
-    let mut req = ureq::post(&endpoint)
-        .timeout(UPSTREAM_FORWARD_TIMEOUT)
-        .set("Accept", "application/json");
-    if let Some(token) = bearer_token.map(str::trim).filter(|t| !t.is_empty()) {
-        req = req.set("Authorization", &format!("Bearer {token}"));
-    }
-
-    match req.send_json(payload) {
-        Ok(resp) => {
-            let status = resp.status();
-            match resp.into_json::<Value>() {
-                Ok(body) => Ok(json!({
-                    "status": "forwarded",
-                    "http_status": status,
-                    "response": body,
-                })),
-                Err(e) => Err(format!("upstream returned a non-JSON response: {e}")),
-            }
+    match post_mcp_jsonrpc(&endpoint, &payload, bearer_token, None) {
+        Ok((status, _sid, body)) => Ok(json!({
+            "status": "forwarded",
+            "http_status": status,
+            "response": body,
+        })),
+        Err((Some(400 | 404), err_msg))
+            if err_msg.to_ascii_lowercase().contains("session")
+                || err_msg.to_ascii_lowercase().contains("initialize") =>
+        {
+            let init_id = JSONRPC_ID.fetch_add(1, Ordering::Relaxed);
+            let init_payload = json!({
+                "jsonrpc": "2.0",
+                "id": init_id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {
+                        "name": "peers-team-gateway",
+                        "version": teamd_core::VERSION,
+                    }
+                }
+            });
+            let (_, sid, _) = post_mcp_jsonrpc(&endpoint, &init_payload, bearer_token, None)
+                .map_err(|(_, init_err)| {
+                    format!("{err_msg} (session initialize fallback failed: {init_err})")
+                })?;
+            let Some(sid) = sid else {
+                return Err(err_msg);
+            };
+            let (status, _, body) =
+                post_mcp_jsonrpc(&endpoint, &payload, bearer_token, Some(&sid))
+                    .map_err(|(_, retry_err)| retry_err)?;
+            Ok(json!({
+                "status": "forwarded",
+                "http_status": status,
+                "response": body,
+            }))
         }
-        Err(ureq::Error::Status(status, resp)) => {
-            let body = resp.into_string().unwrap_or_default();
-            let excerpt: String = body.chars().take(300).collect();
-            Err(format!("upstream MCP endpoint returned HTTP {status}: {excerpt}"))
-        }
-        Err(e) => Err(format!("upstream MCP call failed: {e}")),
+        Err((_, err_msg)) => Err(err_msg),
     }
 }
 
@@ -974,5 +1100,97 @@ mod tests {
             evaluate_acl(&rules, "proj", "THR-1", "read_secret_key"),
             AclDecision::Deny { .. }
         ));
+    }
+
+    #[test]
+    fn parse_mcp_response_supports_json_and_streamable_sse() {
+        let plain = r#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#;
+        let v = parse_mcp_response_body("application/json", plain).unwrap();
+        assert_eq!(v["result"]["ok"], true);
+
+        let sse = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}\n\n";
+        let v2 = parse_mcp_response_body("text/event-stream; charset=utf-8", sse).unwrap();
+        assert_eq!(v2["id"], 2);
+        assert_eq!(v2["result"]["content"][0]["text"], "hello");
+
+        // Multi-line SSE data payload.
+        let multi = "event: message\ndata: {\"jsonrpc\":\"2.0\",\ndata: \"id\":3,\"result\":{\"ok\":1}}\n\n";
+        let v3 = parse_mcp_response_body("text/event-stream", multi).unwrap();
+        assert_eq!(v3["result"]["ok"], 1);
+
+        assert!(parse_mcp_response_body("application/json", "").is_err());
+        assert!(parse_mcp_response_body("text/event-stream", "event: ping\n\n").is_err());
+    }
+
+    #[test]
+    fn forward_upstream_sends_streamable_accept_and_handles_sse_and_session() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for idx in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let lower = req.to_ascii_lowercase();
+                assert!(
+                    lower.contains("accept: application/json, text/event-stream"),
+                    "missing Streamable HTTP Accept header: {req}"
+                );
+                assert!(
+                    lower.contains("authorization: bearer tok-test-123"),
+                    "missing bearer auth: {req}"
+                );
+                let (status_line, extra_hdr, ct, body) = match idx {
+                    // Request 0: simulate stateful server demanding Mcp-Session-Id.
+                    0 => (
+                        "HTTP/1.1 400 Bad Request",
+                        "",
+                        "application/json",
+                        r#"{"error":"Missing Mcp-Session-Id; initialize first"}"#,
+                    ),
+                    // Request 1: initialize handshake returns session header + SSE body.
+                    1 => {
+                        assert!(req.contains("\"method\":\"initialize\""), "{req}");
+                        (
+                            "HTTP/1.1 200 OK",
+                            "Mcp-Session-Id: sess-abc-99\r\n",
+                            "text/event-stream",
+                            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\"}}\n\n",
+                        )
+                    }
+                    // Request 2: retried tools/call includes Mcp-Session-Id and gets SSE result.
+                    _ => {
+                        assert!(lower.contains("mcp-session-id: sess-abc-99"), "{req}");
+                        (
+                            "HTTP/1.1 200 OK",
+                            "",
+                            "text/event-stream",
+                            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"login\":\"insightflo\"}}\n\n",
+                        )
+                    }
+                };
+                let resp = format!(
+                    "{status_line}\r\n{extra_hdr}Content-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let out = forward_upstream_tool_call(
+            &format!("http://{addr}/mcp"),
+            "get_me",
+            &json!({}),
+            Some("tok-test-123"),
+        )
+        .expect("streamable HTTP + session fallback should succeed");
+        assert_eq!(out["status"], "forwarded");
+        assert_eq!(out["http_status"], 200);
+        assert_eq!(out["response"]["result"]["login"], "insightflo");
+        server.join().unwrap();
     }
 }
