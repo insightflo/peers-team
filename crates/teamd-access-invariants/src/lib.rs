@@ -95,5 +95,13 @@ pub fn can_use_credential(
     requires_dpop: bool,
     dpop_verified: bool,
 ) -> bool {
-    cred_state == CRED_ACTIVE && !is_expired && (!requires_dpop || dpop_verified)
+    if cred_state != CRED_ACTIVE {
+        false
+    } else if is_expired {
+        false
+    } else if requires_dpop {
+        dpop_verified
+    } else {
+        true
+    }
 }
