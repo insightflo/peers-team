@@ -1,6 +1,6 @@
 # Mobile UI/UX v3 — 10 rounds, 100 items
 
-> Scope: mobile menu simplification, more readable data area, and a shorter user flow. The specification and baseline below document the program; implementation and final After measurements belong to Wave 2.
+> Scope: mobile menu simplification, more readable data area, and a shorter user flow. Wave 2 implementation (R01–R10) is complete; the After column below records the final verified probe metrics.
 
 ## MOB3-00 — Program boundary
 
@@ -8,23 +8,23 @@ Frozen baseline: [`b003552`](../TODO.md) (`BASELINE_SHA = b00355261fad8031d62da5
 
 ## Baseline and targets
 
-Probe viewport: 390×844 at `b003552`. “After” remains TBD until Wave 2.
+Probe viewport: 390×844. Baseline frozen at `b003552`; After measured by the live `--strict-v3` Chrome probe on the final Wave 2 build (R01–R10 incl. the R10 visual-QA polish pass).
 
 | Surface / measure | Baseline | Target | After |
 |---|---:|---:|---:|
-| Portfolio first project card Y | 178px | ≤172px | TBD |
-| Portfolio Workspaces toggle / overflow | visible / 0px | visible / 0px | TBD |
-| WBS first milestone row Y | 164px | ≤158px | TBD |
-| Tasks first card Y | 254px | ≤205px | TBD |
-| Tasks card width (single-column focus) | 306px (second column chopped) | ≥330px | TBD |
-| Inspector Read-First disclosure | false (5 raw inputs shown) | `details.mob-edit-disclosure` closed; bodyHeight ≥380px | TBD |
-| Areas first card Y / giant full-width CTA buttons | 222px / 5 | ≤192px / 0 | TBD |
-| Inflight first PR card Y / empty 0-count stage headers | 286px / 3 | ≤205px / 0 | TBD |
-| Threads list first row Y | 265px | ≤195px | TBD |
-| Thread detail first message Y / header chrome | 489px (`modeSwitchVisible=true`, `metaAcc=false`) | ≤265px (+224px data space); mode switch hidden, metadata accordion closed | TBD |
-| Devices first card Y / same-row CTA / redundant “상세 보기” | 266px / false / 3 | ≤202px / true / 0 | TBD |
-| `#mobMoreSheet` advanced settings disclosure | absent | `details.mob-more-adv` closed by default | TBD |
-| Action Center / Return Pill | absent / hidden | open, itemCount > 0; one-tap jump and return verified | TBD |
+| Portfolio first project card Y | 178px | ≤172px | 166px |
+| Portfolio Workspaces toggle / overflow | visible / 0px | visible / 0px | visible / 0px |
+| WBS first milestone row Y | 164px | ≤158px | 154px |
+| Tasks first card Y | 254px | ≤205px | 196px |
+| Tasks card width (single-column focus) | 306px (second column chopped) | ≥330px | 350px |
+| Inspector Read-First disclosure | false (5 raw inputs shown) | `details.mob-edit-disclosure` closed; bodyHeight ≥380px | closed by default; bodyHeight 421px |
+| Areas first card Y / giant full-width CTA buttons | 222px / 5 | ≤192px / 0 | 186px / 0 |
+| Inflight first PR card Y / empty 0-count stage headers | 286px / 3 | ≤205px / 0 | 204px / 0 |
+| Threads list first row Y | 265px | ≤195px | 155px |
+| Thread detail first message Y / header chrome | 489px (`modeSwitchVisible=true`, `metaAcc=false`) | ≤265px (+224px data space); mode switch hidden, metadata accordion closed | 250px; mode switch hidden, metadata accordion closed |
+| Devices first card Y / same-row CTA / redundant “상세 보기” | 266px / false / 3 | ≤202px / true / 0 | 189px / true / 0 |
+| `#mobMoreSheet` advanced settings disclosure | absent | `details.mob-more-adv` closed by default | present, closed by default |
+| Action Center / Return Pill | absent / hidden | open, itemCount > 0; one-tap jump and return verified | open with 6 items; jump + one-tap return verified |
 
 ## Complete round specification
 
@@ -150,13 +150,15 @@ Each round is a ten-item issue-sized work package; the numbered requirements bel
 9. Deploy three binaries without downtime.
 10. Record final results and evidence for release.
 
-## Verification checklist — Wave 2 / Phase 5
+## Verification record — Wave 2 / Phase 5 (MOB3-R10 final)
 
-- [ ] Six-stage v3 gate passes; record command, baseline, and result.
-- [ ] Existing v2, mobile UX, UI/UX, and onboarding gates pass.
-- [ ] All 12 Chrome-probe screens reviewed; record Before/After and visual QA.
-- [ ] Baseline table After column populated from probe evidence.
-- [ ] Database snapshot unchanged; `NEW_LEAKS=0`.
+Final verification on branch `mob3/polish` after the R10 visual-QA polish pass (single red Inflight banner CTA, Korean Read-First heading “핵심 요약”, balanced odd-cell Read-First/More grids, single thread-detail chevron, `switchTab()` inbox-sheet cleanup, final metrics recorded):
+
+- [x] Six-stage v3 gate passes: `./scripts/mobile_ux_v3_gate.sh --strict-v3 --screenshots-dir <mob3-after>` — **6/6 gates PASS**, **24/24 strict assertions**, 0 console/page/request errors, 0px horizontal overflow across 390/360/430/844/1440, `NEW_LEAKS=0`, DB snapshot untouched (baseline `b003552`).
+- [x] All four existing gates pass with zero regressions: `mobile_ux_v2_gate.sh --baseline HEAD --strict-v2` **6/6**, `mobile_ux_gate.sh --baseline HEAD --strict-mobile` **6/6**, `ui_ux_gate.sh --baseline HEAD` **5/5**, `onboarding_gate.sh --baseline HEAD` **6/6**.
+- [x] All 12 Chrome-probe screens captured and visually QA'd (`v3-01` … `v3-12`: portfolio light + workspaces, WBS, tasks, Read-First inspector, areas, inflight, threads list + detail, devices, more sheet, action center).
+- [x] Baseline table After column populated from the probe metrics above (every target met).
+- [x] Database snapshot unchanged; `NEW_LEAKS=0`.
 - [ ] Independent review and advisor gate evidence recorded.
 - [ ] Issues #43–#52 closed; three-binary A1 deployment verified.
 

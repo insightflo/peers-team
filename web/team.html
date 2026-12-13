@@ -3241,6 +3241,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .mob-sheet-row.recommended{border-color:var(--emerald-bd);background:var(--emerald-bg)}
   .mob-sheet-row small{font-size:12px;font-weight:500;color:var(--soft)}
   .mob-more-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .mob-more-grid > .mob-more-tile:last-child:nth-child(odd){grid-column:1 / -1}
   .mob-more-tile{
     display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:4px;
     min-height:58px;padding:10px 12px;border-radius:12px;
@@ -3421,6 +3422,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .insp-body .mob-rf-grid{
     display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;width:100%;
   }
+  .mob-rf-grid > .mob-rf-cell:last-child:nth-child(odd){grid-column:1 / -1}
   .mob-rf-cell{
     display:flex;flex-direction:column;gap:2px;min-width:0;
     padding:5px 8px;border-radius:8px;background:var(--surface);
@@ -4335,9 +4337,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .inf-need-banner{
     min-height:36px;padding:1px 8px;gap:6px;flex-wrap:nowrap;
   }
-  .inf-need-banner .inf-need-cta,
-  .inf-need-banner .inf-need-filter{
-    min-height:30px;min-width:48px;padding:0 10px;font-size:12.5px;flex-shrink:0;
+  .inf-need-banner .inf-need-cta{
+    min-height:36px;min-width:48px;padding:0 12px;font-size:12.5px;flex-shrink:0;
   }
   .inf-stage-bar{padding:0!important;margin:0!important;min-height:44px}
   .inf-stage-bar .pf-pills{padding:0}
@@ -7485,6 +7486,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   async function switchTab(tabName) {
     if (!TAB_META[tabName]) return;
     closeCalMorePopover();
+    // MOB3-R10: 탭 전환 시 통합 액션 센터가 열려 있으면 닫기 (잔여 시트 · mob-scroll-lock 방지)
+    if (document.getElementById('mobInboxSheet')?.classList.contains('open')) closeMobInboxSheet();
     if (tabName !== 'devices') {
       if (state.mobTopoFullscreen) {
         state.mobTopoFullscreen = false;
@@ -12326,7 +12329,6 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             <span class="inf-need-headline">🚨 <b>대표 확인 ${cntNeed}건</b><span class="inf-need-pr-inline"> · ${urgentPr.pr_number ? `PR #${urgentPr.pr_number}` : esc(truncText(urgentPr.title, 20))}</span></span>
             <span class="inf-need-desc-desktop">${urgentPr.pr_number ? `PR #${urgentPr.pr_number} ` : ''}${esc(truncText(urgentPr.title, 48))} (${esc(urgentPr.need_you_reason || 'CI/위험 점검')})</span>
           </div>
-          <button type="button" class="btn xs ghost inf-need-filter mob-only" data-inf-stage="need_you" aria-pressed="${state.infStageFilter === 'need_you' ? 'true' : 'false'}">결단만 보기</button>
           <button type="button" class="btn xs danger inf-need-cta" data-inf-jump="${esc(urgentPr.id)}">확인</button>
         </div>
       ` : ''}
@@ -13241,7 +13243,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 </div>
               </div>
               <details class="mob-room-meta-acc"${isMobileViewport() ? '' : ' open'}>
-                <summary>안건 정보 · ADR ▾</summary>
+                <summary>안건 정보 · ADR</summary>
                 <div class="mob-room-meta-body">
                   <div class="room-head-sub">
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
@@ -15129,7 +15131,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const rfPrioCls = t.priority === 'P0' ? 'danger' : (t.priority === 'P1' ? 'warn' : '');
     const rfSummaryHtml = `
       <div class="insp-sec mob-insp-readfirst">
-        <h4>Read-First 요약</h4>
+        <h4>핵심 요약</h4>
         <div class="mob-rf-grid">
           ${mobReadFirstCell('상태', statusBadge(t.status))}
           ${mobReadFirstCell('우선순위', `<span class="badge ${rfPrioCls}">${esc(t.priority || '-')}</span>`)}
@@ -15263,7 +15265,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const rfTask = (state.tasks || []).find(x => x.task_id === item.id);
     const rfSummaryHtml = `
       <div class="insp-sec mob-insp-readfirst">
-        <h4>Read-First 요약</h4>
+        <h4>핵심 요약</h4>
         <div class="mob-rf-grid">
           ${mobReadFirstCell('PR', item.pr_number ? `<span class="badge cyan">#${esc(item.pr_number)}</span>` : `<span class="badge">${esc(item.id)}</span>`)}
           ${mobReadFirstCell('영역', esc(item.area_name || rfArea?.name || '-'))}
@@ -15339,7 +15341,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const rfPrCnt = rfAreaTasks.filter(t => t.pr_number).length;
     const rfSummaryHtml = `
       <div class="insp-sec mob-insp-readfirst">
-        <h4>Read-First 요약</h4>
+        <h4>핵심 요약</h4>
         <div class="mob-rf-grid">
           ${mobReadFirstCell('승인', `<span class="badge ${rfApproved ? 'ok' : 'warn'}">${rfApproved ? '✓ 승인됨' : '승인 대기'}</span>`)}
           ${mobReadFirstCell('머지 순서', `#${a.merge_order || '-'}`)}
@@ -15427,7 +15429,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
     const rfSummaryHtml = `
       <div class="insp-sec mob-insp-readfirst">
-        <h4>Read-First 요약</h4>
+        <h4>핵심 요약</h4>
         <div class="mob-rf-grid">
           ${mobReadFirstCell('상태', statusLabel)}
           ${mobReadFirstCell('Tailscale IP', `<span class="mono">${esc(d.tailscale_ip || '-')}</span>`)}
@@ -19051,6 +19053,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       state._lastMobRoomPane = 'list';
       state._mobRoomListScrollY = 0;
       MobLayerStack.popLayer('room-detail');
+      closeMobInboxSheet();
+      hideMobReturnPill(true);
       MobLayerStack.syncChrome();
       state.mobQuadTab = 'immediate';
       state.mobHaptics = false;
