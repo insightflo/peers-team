@@ -94,6 +94,10 @@ class CDP {
       this.ws.onopen = res;
       this.ws.onerror = rej;
     });
+    this.ws.onclose = () => {
+      for (const { res } of this.pending.values()) res({});
+      this.pending.clear();
+    };
     this.ws.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.id && this.pending.has(msg.id)) {
@@ -136,7 +140,12 @@ class CDP {
     fs.writeFileSync(path.join(shotsDir, name), Buffer.from(data, 'base64'));
   }
   async closeBrowser() {
-    try { await this.send('Browser.close'); } catch {}
+    try {
+      await Promise.race([
+        this.send('Browser.close'),
+        new Promise((r) => setTimeout(r, 400)),
+      ]);
+    } catch {}
     try { this.ws.close(); } catch {}
   }
 }
