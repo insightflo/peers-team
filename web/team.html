@@ -720,6 +720,10 @@ tr:hover td{background:var(--surface-2)}
 }
 .f-group input:focus,.f-group select:focus,.f-group textarea:focus{border-color:var(--cyan)}
 .insp-sec{border:1px solid var(--border);border-radius:10px;padding:10px 11px;background:var(--surface-2);display:flex;flex-direction:column;gap:8px}
+/* MOB3-R09: Read-First 인스펙터 위젯은 모바일 전용 (데스크톱 100% 기존 그대로 — 편집 폼 기본 펼침) */
+.mob-edit-disclosure > summary,
+.mob-insp-readfirst,
+.mob-insp-jump-row{display:none}
 .insp-sec h4{margin:0;font:700 11px var(--mono);color:var(--soft);text-transform:uppercase}
 
 /* 모달 & 토스트 */
@@ -2773,6 +2777,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 .wbs-qf-clear-chip{display:none}
 .tc-chk-wrap{display:inline-flex;align-items:center}
 .dev-toolbar-sub{display:contents}
+/* MOB3-R07: 장치 연결 CTA 1행 2열 래퍼 (데스크톱: 기존 toolbar-right flex 흐름과 동일 레이아웃) */
+.dev-cta-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .area-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
 .area-card-name{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .area-branch-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
@@ -3406,6 +3412,56 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     background:var(--surface-2);
   }
 
+  /* =========================================================
+     MOB3-R09: Read-First 모바일 인스펙터 — 요약 카드 · 점프 칩 · 편집 폼 접기
+     (details.mob-edit-disclosure 기본 닫힘 · 입력 16px · bodyHeight >= 380px 유지)
+     ========================================================= */
+  .inspector#rightInspector .mob-insp-readfirst{display:flex;padding:10px 12px}
+  .inspector#rightInspector .mob-insp-readfirst h4{margin:0 0 2px;font-size:12.5px;font-weight:800;color:var(--soft)}
+  .insp-body .mob-rf-grid{
+    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;width:100%;
+  }
+  .mob-rf-cell{
+    display:flex;flex-direction:column;gap:2px;min-width:0;
+    padding:5px 8px;border-radius:8px;background:var(--surface);
+    border:1px solid var(--border);
+  }
+  :root[data-theme="dark"] .mob-rf-cell{background:#151e2e;border-color:#263449}
+  .mob-rf-cell span{font-size:12px;font-weight:700;color:var(--soft)}
+  .mob-rf-cell b{
+    font-size:13px;font-weight:800;color:var(--text);line-height:1.35;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  }
+  .mob-rf-cell b .badge{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  .insp-body .mob-insp-jump-row{
+    display:flex;flex-wrap:nowrap;overflow-x:auto;gap:6px;flex-shrink:0;
+    scrollbar-width:none;-webkit-overflow-scrolling:touch;
+  }
+  .insp-body .mob-insp-jump-row::-webkit-scrollbar{display:none}
+  .mob-insp-jump-chip{
+    display:inline-flex;align-items:center;gap:4px;flex-shrink:0;
+    min-height:40px;padding:0 12px;border-radius:999px;
+    border:1px solid var(--border-2);background:var(--surface);
+    color:var(--cyan);font-size:12.5px;font-weight:800;white-space:nowrap;
+  }
+  :root[data-theme="dark"] .mob-insp-jump-chip{background:#151e2e;border-color:#263449}
+  .mob-insp-jump-chip:active{transform:scale(.97)}
+  .inspector#rightInspector details.mob-edit-disclosure{display:block}
+  .inspector#rightInspector .mob-edit-summary{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    min-height:44px;padding:0 4px;cursor:pointer;list-style:none;
+    font-size:13.5px;font-weight:800;color:var(--cyan);
+    -webkit-user-select:none;user-select:none;
+  }
+  .inspector#rightInspector .mob-edit-summary::-webkit-details-marker{display:none}
+  .inspector#rightInspector .mob-edit-summary .mob-edit-chev{font-size:14px;color:var(--soft);transition:transform .14s ease-out}
+  .inspector#rightInspector details.mob-edit-disclosure[open] .mob-edit-chev{transform:rotate(180deg)}
+  .inspector#rightInspector .mob-edit-body{display:flex;flex-direction:column;gap:8px}
+  .inspector#rightInspector .mob-edit-body > h4{display:none}
+  .inspector#rightInspector .insp-body input,
+  .inspector#rightInspector .insp-body select,
+  .inspector#rightInspector .insp-body textarea{font-size:16px!important;min-height:44px}
+
   /* R02-06/10: 모달 바텀 시트 변환 + #modalForm 스크롤 버그 완전 수정 */
   .modal-backdrop:not([hidden]){
     display:flex;align-items:flex-end;justify-content:center;
@@ -3670,6 +3726,19 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
   .empty-state-box{padding:22px 14px}
   .empty-state-box .btn{width:100%;min-height:44px}
+
+  /* =========================================================
+     MOB3-R08: 포트폴리오·WBS 상단 초슬림 (pf firstCardTop <= 172px · wbs firstRowTop <= 158px)
+     KPI/카드 수치 원탭 딥링크 + 복귀 필 연동은 JS mobNavigateWithReturn() 처리
+     ========================================================= */
+  #mainView[data-view="portfolio"]{gap:6px;padding-top:6px}
+  .kpi-card{height:52px;min-height:52px}
+  .amos-foot{gap:6px;padding-top:2px}
+  .amos-foot [data-edit-proj]:not(.mob-pf-more){display:none}
+  .mob-pf-more{min-width:44px;min-height:44px;padding:0 12px;font-size:16px;font-weight:800}
+  #mainView[data-view="wbs"]{gap:6px;padding-top:6px}
+  .wbs-wrap{gap:6px}
+  .wbs-left{gap:6px}
 
   /* =========================================================
      Round 5: 목표·WBS·간트·캘린더 (1) 모바일 뷰 & 아젠다
@@ -4071,6 +4140,24 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
   .area-card .mob-area-inspect-btn{background:var(--surface-2);border-color:transparent;color:var(--text)}
 
+  /* =========================================================
+     MOB3-R07: Areas — 거대 풀폭 CTA 제거 · 인라인 컴팩트 승인 · 빈 +0/-0 숨김
+     (firstCardTop <= 192px · bigFullWidthCtaCount === 0 · 카드 태 자체 상세 열기)
+     ========================================================= */
+  #mainView[data-view="areas"]{gap:4px;padding-top:4px}
+  .area-card .mob-area-approve-btn,
+  .area-card .mob-area-inspect-btn{display:none!important}
+  .area-card .mob-area-approve-compact{
+    width:104px;max-width:110px;min-height:44px;justify-content:center;
+    font-size:13px;font-weight:700;flex-shrink:0;
+  }
+  .diverge-bar.diverge-empty{display:none!important}
+  .area-card-chev{font-size:17px;font-weight:800;color:var(--soft);line-height:1;flex-shrink:0}
+  .mob-area-alert{min-height:36px;padding:2px 8px;gap:6px}
+  .mob-area-alert .btn{min-height:32px;padding:0 10px}
+  .mob-area-seg{min-height:40px;padding:2px}
+  .mob-area-seg button{min-height:36px;height:36px;font-size:12.5px}
+
   .area-map-box,.git-graph-box{max-width:100%;min-width:0;position:relative;overflow:hidden;border-radius:12px}
   .area-map-box[data-mob-hidden="1"],
   .area-cards-grid[data-mob-hidden="1"],
@@ -4238,6 +4325,28 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     display:flex;align-items:flex-start;gap:10px;min-width:0;max-width:100%;
   }
   .inspector#rightInspector .p2p-step > div:last-child{min-width:0;flex:1;overflow-wrap:anywhere}
+
+  /* =========================================================
+     MOB3-R06: Inflight 고밀도 파이프라인 — 빈 단계 헤더 숨김 & 슬림 상단
+     (firstPrTop <= 205px · emptySecHeaders === 0 · 데스크톱 무영향)
+     ========================================================= */
+  #mainView[data-view="inflight"]{gap:4px;padding-top:4px}
+  .inf-sec-head.inf-sec-empty{display:none!important}
+  .inf-need-banner{
+    min-height:36px;padding:1px 8px;gap:6px;flex-wrap:nowrap;
+  }
+  .inf-need-banner .inf-need-cta,
+  .inf-need-banner .inf-need-filter{
+    min-height:30px;min-width:48px;padding:0 10px;font-size:12.5px;flex-shrink:0;
+  }
+  .inf-stage-bar{padding:0!important;margin:0!important;min-height:44px}
+  .inf-stage-bar .pf-pills{padding:0}
+  .mob-inf-telemetry{min-height:32px;padding:1px 8px}
+  .mob-inf-chip{min-height:28px;padding:0 8px;font-size:12px}
+  .inf-left{gap:4px}
+  .inf-sec-head{min-height:20px;padding:1px 6px;font-size:12.5px;line-height:1.25}
+  .inf-sec-head .badge{min-height:18px;padding:0 6px;line-height:1.1}
+  .inflight-board{margin:0;padding:0}
 
   /* R07-01..10 + MOB3-R04: Threads / Decisions — 목록 2단 압축 (firstThreadTop <= 190px) */
   #threadModeSwitch,.threads-toolbar .toolbar-right{display:none!important}
@@ -4581,11 +4690,31 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
     font:600 12px var(--mono);font-variant-numeric:tabular-nums;color:var(--soft);
   }
-  .mob-dev-card-acts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .mob-dev-card-acts{display:flex;justify-content:flex-end}
   .mob-dev-card-acts .btn{
     min-height:42px;justify-content:center;font-size:13px;font-weight:700;
     border-color:transparent;background:var(--surface-2);color:var(--text);
   }
+  .mob-dev-manage-chip{min-width:96px;max-width:110px;padding:0 14px}
+  .mob-dev-chevron{font-size:17px;font-weight:800;color:var(--soft);flex-shrink:0;line-height:1}
+
+  /* =========================================================
+     MOB3-R07: Devices 1행 2열 CTA 바 · 카드 내 중복 CTA 제거
+     (firstCardTop <= 202px · ctaSameRow=true · redundantDetailBtn=0)
+     ========================================================= */
+  #mainView[data-view="devices"]{gap:5px;padding-top:4px}
+  .dev-toolbar{min-height:0!important}
+  .dev-cta-row{
+    display:grid!important;grid-template-columns:1fr 1fr!important;gap:8px;
+    width:100%;
+  }
+  .dev-cta-row .btn{
+    min-height:44px;width:100%;justify-content:center;
+    font-size:13px;font-weight:700;border-radius:11px;white-space:nowrap;
+  }
+  .mob-dev-seg{min-height:40px;padding:2px}
+  .mob-dev-seg button{min-height:36px;height:36px;font-size:12.5px}
+  .mob-dev-summary-strip{min-height:36px;padding:2px 8px}
 
   /* Strict Code / Markdown Containment */
   .msg-bubble,.wait-card-code,.term-box,.insp-sec pre,.onb-snippet-box pre,.onb-cmd-row code,.doc-code-row code{
@@ -6396,6 +6525,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     } else if (jumpId && opts.kind === 'area') {
       const a = state.areas.find(x => x.area_id === jumpId || x.name === jumpId);
       if (a) openAreaInspector(a);
+    } else if (jumpId && opts.kind === 'inflight') {
+      const it = ((state.inflight && state.inflight.sections) || []).flatMap(s => s.items || []).find(x => x.id === jumpId);
+      if (it) await openInflightInspector(it);
     }
     showMobReturnPill(state.mobReturnStack.length ? state.mobReturnStack[state.mobReturnStack.length - 1].label : '');
     triggerMobHaptic();
@@ -7805,6 +7937,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const el = document.getElementById('mainView');
     const prevY = el ? el.scrollTop : 0;
     const curTab = state.tab;
+    // MOB3-R06..R09: 현재 뷰 마킹 (모바일 전용 밀도 CSS 스코핑 · 데스크톱 무영향)
+    if (el) el.dataset.view = curTab;
     if (curTab === 'portfolio') renderPortfolioView(el);
     else if (curTab === 'wbs') renderWbsView(el);
     else if (curTab === 'tasks') renderTasksView(el);
@@ -9104,10 +9238,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
               ${sparkBarHtml(s)}
 
               <div class="mini-4">
-                <div class="mini-cell"><b>${s.task_done || 0}/${s.task_total || 0}</b><span>완료</span></div>
-                <div class="mini-cell"><b>${runCnt}</b><span>실행</span></div>
-                <div class="mini-cell"><b>${s.open_pr_count || 0}</b><span>PR</span></div>
-                <div class="mini-cell"><b>${s.inbox_count || 0}</b><span>미결정</span></div>
+                <div class="mini-cell" role="button" tabindex="0" data-pf-metric="done" title="할일 보드 — 완료 과제 확인"><b>${s.task_done || 0}/${s.task_total || 0}</b><span>완료</span></div>
+                <div class="mini-cell" role="button" tabindex="0" data-pf-metric="run" title="할일 보드 — 실행 중 과제 확인"><b>${runCnt}</b><span>실행</span></div>
+                <div class="mini-cell" role="button" tabindex="0" data-pf-metric="pr" title="진행중 PR·배포 파이프라인 열기"><b>${s.open_pr_count || 0}</b><span>PR</span></div>
+                <div class="mini-cell" role="button" tabindex="0" data-pf-metric="inbox" title="결정·논의 대기 항목 열기"><b>${s.inbox_count || 0}</b><span>미결정</span></div>
               </div>
 
               <div class="pf-card-badges" style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
@@ -9131,6 +9265,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 <button class="btn sm primary" data-open-ws="${esc(p.project_id)}">콘솔 진입</button>
                 ${rtHas && rtOpenItems.length ? `<button type="button" class="btn sm mob-only" data-toggle-todo-foot="${esc(p.project_id)}" aria-expanded="${rtExpanded ? 'true' : 'false'}" aria-label="TODO 미리보기">TODO</button>` : ''}
                 <button class="btn sm" data-edit-proj="${esc(p.project_id)}">관리</button>
+                <button type="button" class="btn sm mob-pf-more mob-only" data-edit-proj="${esc(p.project_id)}" aria-label="프로젝트 관리 · 편집" title="프로젝트 관리">⋯</button>
               </div>
             </article>
           `;
@@ -9246,6 +9381,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     el.querySelectorAll('[data-kpi-act]').forEach(c => {
       const runKpi = () => {
         const act = c.dataset.kpiAct;
+        // MOB3-R08: 모바일에서는 KPI 원탭 딥링크 → mobNavigateWithReturn (1탭 복귀 필 연동)
+        if (isMobileViewport() && (act === 'devices' || act === 'risk')) {
+          mobNavigateWithReturn(act === 'devices' ? 'devices' : 'threads');
+          return;
+        }
         if (act === 'devices') { switchTab('devices'); return; }
         state.pfFilter = (act !== 'all' && state.pfFilter === act) ? 'all' : act;
         renderPortfolioView(el);
@@ -9253,6 +9393,24 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       c.addEventListener('click', runKpi);
       c.addEventListener('keydown', ev => {
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); runKpi(); }
+      });
+    });
+    // MOB3-R08: 카드 수치 타일 원탭 딥링크 (완료/실행→할일, PR→진행중, 미결정→논의) + 복귀 필
+    el.querySelectorAll('[data-pf-metric]').forEach(b => {
+      const runMetric = () => {
+        const m = b.dataset.pfMetric;
+        if (m === 'pr') mobNavigateWithReturn('inflight');
+        else if (m === 'inbox') mobNavigateWithReturn('threads');
+        else mobNavigateWithReturn('tasks');
+      };
+      b.addEventListener('click', ev => {
+        if (!isMobileViewport()) return; // 데스크톱: 카드 클릭 버블 유지 (기존 프로젝트 인스펙터)
+        ev.stopPropagation();
+        runMetric();
+      });
+      b.addEventListener('keydown', ev => {
+        if (!isMobileViewport()) return;
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); runMetric(); }
       });
     });
     el.querySelector('#pfSortSel')?.addEventListener('change', e => {
@@ -11435,13 +11593,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       const cls = s.includes('crates/') || s.endsWith('.rs') ? 'g-rust' : s.includes('web/') || s.endsWith('.html') ? 'g-web' : s.includes('docs/') || s.endsWith('.md') ? 'g-docs' : '';
       return `<button type="button" class="glob-chip ${cls}" data-copy-text="${esc(s)}" title="클릭하여 글롭 패턴 복사">${esc(s)}</button>`;
     };
-    const divergeBarHtml = a => {
+    const divergeBarHtml = (a, opts = {}) => {
       const ah = Number(a.ahead_of_main || 0);
       const bh = Number(a.behind_main || 0);
+      const isEmptyDiff = ah + bh === 0;
       const tot = Math.max(1, ah + bh);
       const ahPct = ah ? Math.max(12, Math.round((ah / tot) * 100)) : 0;
       const bhPct = bh ? Math.max(12, Math.round((bh / tot) * 100)) : 0;
-      return `<div class="diverge-bar"><span style="color:var(--emerald)">+${ah}</span><div class="diverge-track">${ahPct ? `<span class="diverge-ahead" style="width:${ahPct}%"></span>` : ''}${bhPct ? `<span class="diverge-behind" style="width:${bhPct}%"></span>` : ''}</div><span style="color:${bh > 0 ? 'var(--amber)' : 'var(--muted)'}">-${bh}</span></div>`;
+      return `<div class="diverge-bar${opts.markEmpty && isEmptyDiff ? ' diverge-empty' : ''}"><span style="color:var(--emerald)">+${ah}</span><div class="diverge-track">${ahPct ? `<span class="diverge-ahead" style="width:${ahPct}%"></span>` : ''}${bhPct ? `<span class="diverge-behind" style="width:${bhPct}%"></span>` : ''}</div><span style="color:${bh > 0 ? 'var(--amber)' : 'var(--muted)'}">-${bh}</span></div>`;
     };
 
     const mobAlertCnt = violationThreads.length + driftAreas.length;
@@ -11795,7 +11954,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                   <span class="badge dark">#${a.merge_order || idx + 1}</span>
                   <b class="area-card-name">${esc(a.name)}</b>
                 </div>
-                <span class="badge ${approved ? 'ok' : 'warn'}">${approved ? '✓ 승인' : '승인 대기'}</span>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                  <span class="badge ${approved ? 'ok' : 'warn'}">${approved ? '✓ 승인' : '승인 대기'}</span>
+                  <span class="area-card-chev mob-only" aria-hidden="true">›</span>
+                </div>
               </div>
               <div class="area-branch-row">
                 <button type="button" class="area-branch-chip" data-copy-text="${esc(branchTxt)}" title="브랜치명 복사" aria-label="브랜치명 복사">
@@ -11803,15 +11965,16 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                   <span aria-hidden="true">⧉</span>
                 </button>
               </div>
-              ${divergeBarHtml(a)}
+              ${divergeBarHtml(a, { markEmpty: true })}
               <div class="mob-area-globs mob-scroll-strip">${(globs.length ? globs : ['*']).slice(0, 6).map(globChipHtml).join('')}</div>
               <div class="area-card-foot">
                 <span class="area-perm-counts">쓰기 ${editCnt} · 참조 ${viewCnt} · 금지 ${denyCnt}<span class="area-stat-sep"> · 활성 ${actCnt} · PR ${prCnt}</span></span>
                 <span>${a.updated_at ? fmtTimeAgo(a.updated_at) : '-'}</span>
               </div>
               ${!approved
-                ? `<button type="button" class="btn sm emerald mob-area-approve-btn" data-approve-area="${esc(a.area_id)}">✓ 영역 경계 승인</button>`
-                : `<button type="button" class="btn sm ghost mob-area-inspect-btn" data-inspect-area="${esc(a.area_id)}">영역 상세 · 권한 보기 →</button>`}
+                ? `<button type="button" class="btn sm emerald mob-area-approve-btn" data-approve-area="${esc(a.area_id)}">✓ 영역 경계 승인</button>
+                   <button type="button" class="btn sm emerald mob-area-approve-compact mob-only" data-approve-area="${esc(a.area_id)}">✓ 승인</button>`
+                : ''}
             </article>`;
         }).join('') : renderEmptyCoachingBox({
           title: '등록된 작업 영역(Area)이 없습니다',
@@ -12163,6 +12326,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             <span class="inf-need-headline">🚨 <b>대표 확인 ${cntNeed}건</b><span class="inf-need-pr-inline"> · ${urgentPr.pr_number ? `PR #${urgentPr.pr_number}` : esc(truncText(urgentPr.title, 20))}</span></span>
             <span class="inf-need-desc-desktop">${urgentPr.pr_number ? `PR #${urgentPr.pr_number} ` : ''}${esc(truncText(urgentPr.title, 48))} (${esc(urgentPr.need_you_reason || 'CI/위험 점검')})</span>
           </div>
+          <button type="button" class="btn xs ghost inf-need-filter mob-only" data-inf-stage="need_you" aria-pressed="${state.infStageFilter === 'need_you' ? 'true' : 'false'}">결단만 보기</button>
           <button type="button" class="btn xs danger inf-need-cta" data-inf-jump="${esc(urgentPr.id)}">확인</button>
         </div>
       ` : ''}
@@ -12241,7 +12405,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             const collapsed = state.inflightCollapsed.has(sec.key);
             const items = sec.items || [];
             return `
-              <div class="inf-sec-head" data-inf-sec="${esc(sec.key)}">
+              <div class="inf-sec-head ${items.length === 0 ? 'inf-sec-empty' : ''}" data-inf-sec="${esc(sec.key)}">
                 <span>${collapsed ? '▸' : '▾'} ${esc(sec.label)}</span>
                 <span class="badge">${items.length}</span>
               </div>
@@ -14443,8 +14607,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       <div class="toolbar dev-toolbar">
         <div class="toolbar-left"><h2 class="sec-title">실시간 네트워크 · peers-bridge 라이브 토폴로지</h2></div>
         <div class="toolbar-right dev-toolbar-acts">
-          <button class="btn sm primary" id="btnAddDevice">+ 새 장치 연결</button>
-          <button type="button" class="btn sm" id="btnOpenDeviceAccess"><span aria-hidden="true">🔐</span> 로그인 기기 · QR</button>
+          <div class="dev-cta-row">
+            <button class="btn sm primary" id="btnAddDevice">+ 새 장치 연결</button>
+            <button type="button" class="btn sm" id="btnOpenDeviceAccess"><span aria-hidden="true">🔐</span> 로그인 기기 · QR</button>
+          </div>
           <button class="btn sm dev-sync-desktop" id="btnBrokerSync">브로커 동기화</button>
         </div>
       </div>
@@ -14551,6 +14717,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                   <span class="badge mob-dev-os-pill">${esc(osLbl)}</span>
                 </div>
                 <span class="mob-dev-hb-time">${esc(fmtTimeAgo(d.last_seen_at))}</span>
+                <span class="mob-dev-chevron" aria-hidden="true">›</span>
               </div>
               <div class="mob-dev-card-mid">
                 ${dMembers.length ? `<div class="mob-dev-agents">${dMembers.map(m => `<span class="badge mob-agent-chip" style="background:${peerColor(m.peer_id).soft};color:${peerColor(m.peer_id).bg}">${esc(m.peer_id)}</span>`).join('')}</div>` : ''}
@@ -14560,8 +14727,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 </div>
               </div>
               <div class="mob-dev-card-acts">
-                <button type="button" class="btn sm" data-mob-dev-inspect="${esc(d.host_id)}">상세 보기</button>
-                <button type="button" class="btn sm ghost" data-mob-dev-manage="${esc(d.host_id)}">관리 ⋯</button>
+                <button type="button" class="btn sm ghost mob-dev-manage-chip" data-mob-dev-manage="${esc(d.host_id)}" aria-label="장치 관리">관리 ⋯</button>
               </div>
             </article>
           `;
@@ -14827,6 +14993,35 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     }
   }
 
+  // =========================================================
+  // MOB3-R09: Read-First 모바일 인스펙터 — 요약 카드 & 크로스 엔티티 점프 칩
+  // (모바일 전용 · 데스크톱은 기존 편집 폼/상세 그대로)
+  // =========================================================
+  function mobReadFirstCell(label, valueHtml) {
+    return `<div class="mob-rf-cell"><span>${esc(label)}</span><b>${valueHtml}</b></div>`;
+  }
+
+  function mobInspJumpChipsHtml(chips) {
+    const list = (chips || []).filter(Boolean);
+    if (!list.length) return '';
+    return `
+      <div class="mob-insp-jump-row" role="group" aria-label="관련 화면 바로가기">
+        ${list.map(c => `<button type="button" class="mob-insp-jump-chip" data-insp-jump="${esc(c.tab)}" data-jump-id="${esc(c.id || '')}" data-jump-kind="${esc(c.kind || 'tab')}" title="${esc(c.title || c.label)}">${esc(c.label)} <span aria-hidden="true">↗</span></button>`).join('')}
+      </div>`;
+  }
+
+  function bindMobInspJumpChips() {
+    document.querySelectorAll('#inspBody [data-insp-jump]').forEach(b => {
+      b.addEventListener('click', async () => {
+        const tab = b.dataset.inspJump;
+        const id = b.dataset.jumpId || '';
+        const kind = b.dataset.jumpKind || 'tab';
+        if (isMobileViewport()) closeMobInspectorSheet();
+        await mobNavigateWithReturn(tab, { id, kind });
+      });
+    });
+  }
+
   function buildFeedItems() {
     const items = [...state.feedEvents];
     state.threads.slice(0, 6).forEach(t => {
@@ -14927,6 +15122,34 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const turnRetryable = WS_RETRYABLE_TASK_STATUSES.has(turnStatus);
     const turnContinueTarget = turnRetryable ? taskContinueTarget(t.status) : null;
     const turnIsFail = turnStatus === 'failed' || turnStatus === 'rejected';
+    // ---- MOB3-R09: Read-First 요약 카드 + 크로스 엔티티 점프 칩 (모바일 전용) ----
+    const rfArea = (state.areas || []).find(x => x.area_id === t.area_id);
+    const rfThread = (state.threads || []).find(x => x.task_id === t.task_id);
+    const rfDeps = parseList(t.depends_on);
+    const rfPrioCls = t.priority === 'P0' ? 'danger' : (t.priority === 'P1' ? 'warn' : '');
+    const rfSummaryHtml = `
+      <div class="insp-sec mob-insp-readfirst">
+        <h4>Read-First 요약</h4>
+        <div class="mob-rf-grid">
+          ${mobReadFirstCell('상태', statusBadge(t.status))}
+          ${mobReadFirstCell('우선순위', `<span class="badge ${rfPrioCls}">${esc(t.priority || '-')}</span>`)}
+          ${mobReadFirstCell('담당', esc(t.assignee_id || '-'))}
+          ${mobReadFirstCell('일정', esc(fmtDateRange(t.start_at, t.due_at)))}
+          ${rfArea ? mobReadFirstCell('영역', esc(rfArea.name)) : ''}
+          ${t.pr_number ? mobReadFirstCell('PR', `<span class="badge cyan">#${esc(t.pr_number)}</span>`) : ''}
+          ${rfDeps.length ? mobReadFirstCell('의존', `<span class="badge">${rfDeps.length}건</span>`) : ''}
+          ${t.branch ? mobReadFirstCell('브랜치', `<span class="mono">${esc(t.branch)}</span>`) : ''}
+        </div>
+      </div>
+      ${mobInspJumpChipsHtml([
+        rfArea ? { tab: 'areas', id: rfArea.area_id, kind: 'area', label: '영역', title: '영역 상세 열기' } : null,
+        rfThread
+          ? { tab: 'threads', id: rfThread.thread_id, kind: 'thread', label: '관련 스레드', title: '관련 논의 스레드 열기' }
+          : { tab: 'threads', label: '논의', title: '결정·논의 탭 열기' },
+        t.pr_number ? { tab: 'inflight', id: t.task_id, kind: 'inflight', label: 'PR', title: 'PR·배포 파이프라인 열기' } : null,
+        { tab: 'wbs', label: 'WBS', title: 'WBS 트리에서 위치 확인' },
+      ])}
+    `;
     const turnRetryBannerHtml = turnRetryable ? `
       <div class="turn-retry-banner ${turnIsFail ? 'trb-fail' : ''}" role="alert">
         <span class="trb-ico" aria-hidden="true">↻</span>
@@ -14940,29 +15163,36 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         </div>
       </div>` : '';
     setInspector('TASK', `${t.task_id} · ${t.title}`, `${turnRetryBannerHtml}
+      ${rfSummaryHtml}
       <div class="insp-sec">
-        <h4>WBS · 일정 · 의존성 편집</h4>
-        <div class="field-grid">
-          <div class="f-group full"><label>과제 제목</label><input id="itTitle" value="${esc(t.title)}"></div>
-          <div class="f-group"><label>시작일</label><input id="itStart" type="date" value="${fmtIsoInput(t.start_at)}"></div>
-          <div class="f-group"><label>마감일</label><input id="itDue" type="date" value="${fmtIsoInput(t.due_at)}"></div>
-          <div class="f-group"><label>선행 의존 (쉼표 구분)</label><input id="itDeps" value="${esc(parseList(t.depends_on).join(', '))}" placeholder="T-01, T-02"></div>
-          <div class="f-group"><label>상위 작업 ID</label><input id="itParent" value="${esc(t.parent_task_id || '')}" placeholder="예: T-01"></div>
-          <div class="f-group"><label>담당자</label><input id="itAssignee" value="${esc(t.assignee_id || '')}"></div>
-          <div class="f-group"><label>우선순위</label>
-            <select id="itPrio">${['P0', 'P1', 'P2'].map(p => `<option value="${p}" ${t.priority === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+        <details class="mob-edit-disclosure"${isMobileViewport() ? '' : ' open'}>
+          <summary class="mob-edit-summary">✎ 일정 · 속성 편집 <span class="mob-edit-chev" aria-hidden="true">▾</span></summary>
+          <div class="mob-edit-body">
+            <h4>WBS · 일정 · 의존성 편집</h4>
+            <div class="field-grid">
+              <div class="f-group full"><label>과제 제목</label><input id="itTitle" value="${esc(t.title)}"></div>
+              <div class="f-group"><label>시작일</label><input id="itStart" type="date" value="${fmtIsoInput(t.start_at)}"></div>
+              <div class="f-group"><label>마감일</label><input id="itDue" type="date" value="${fmtIsoInput(t.due_at)}"></div>
+              <div class="f-group"><label>선행 의존 (쉼표 구분)</label><input id="itDeps" value="${esc(parseList(t.depends_on).join(', '))}" placeholder="T-01, T-02"></div>
+              <div class="f-group"><label>상위 작업 ID</label><input id="itParent" value="${esc(t.parent_task_id || '')}" placeholder="예: T-01"></div>
+              <div class="f-group"><label>담당자</label><input id="itAssignee" value="${esc(t.assignee_id || '')}"></div>
+              <div class="f-group"><label>우선순위</label>
+                <select id="itPrio">${['P0', 'P1', 'P2'].map(p => `<option value="${p}" ${t.priority === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;margin-top:4px">
+              <button class="btn sm primary" id="btnSaveTaskInsp" style="flex:1">저장</button>
+              <button class="btn sm emerald" id="btnDoneTaskInsp">완료 처리</button>
+            </div>
           </div>
-        </div>
-        <div style="display:flex;gap:6px;margin-top:4px">
-          <button class="btn sm primary" id="btnSaveTaskInsp" style="flex:1">저장</button>
-          <button class="btn sm emerald" id="btnDoneTaskInsp">완료 처리</button>
-        </div>
+        </details>
       </div>
       <div class="insp-sec">
         <h4>감사 로그 (task_audit)</h4>
         <div class="term-box" id="taskAuditBox">불러오는 중...</div>
       </div>
     `, { type: 'task', id: t.task_id, title: t.title, data: t });
+    bindMobInspJumpChips();
 
     document.getElementById('btnSaveTaskInsp').addEventListener('click', async () => {
       try {
@@ -15028,7 +15258,28 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
   async function openInflightInspector(item) {
     const p2p = item.path_to_production || [];
-    setInspector('INFLIGHT PR', `${item.pr_number ? `#${item.pr_number}` : item.id} · ${item.title}`, `
+    // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
+    const rfArea = (state.areas || []).find(x => x.area_id === item.area_id);
+    const rfTask = (state.tasks || []).find(x => x.task_id === item.id);
+    const rfSummaryHtml = `
+      <div class="insp-sec mob-insp-readfirst">
+        <h4>Read-First 요약</h4>
+        <div class="mob-rf-grid">
+          ${mobReadFirstCell('PR', item.pr_number ? `<span class="badge cyan">#${esc(item.pr_number)}</span>` : `<span class="badge">${esc(item.id)}</span>`)}
+          ${mobReadFirstCell('영역', esc(item.area_name || rfArea?.name || '-'))}
+          ${mobReadFirstCell('위험 문', `<span class="badge ${item.merge_danger_door === 'one-way' ? 'danger' : 'ok'}">${esc(item.merge_danger_door || 'two-way')}</span>`)}
+          ${item.need_you_reason ? mobReadFirstCell('결단 필요', `<span class="badge warn">${esc(item.need_you_reason)}</span>`) : ''}
+          ${item.forecast_live_in_min ? mobReadFirstCell('예상 live', `<span class="badge indigo">+${esc(item.forecast_live_in_min)}m</span>`) : ''}
+          ${mobReadFirstCell('담당', esc(item.assignee?.display_name || item.assignee?.peer_id || '-'))}
+        </div>
+      </div>
+      ${mobInspJumpChipsHtml([
+        rfTask ? { tab: 'tasks', id: rfTask.task_id, kind: 'task', label: '과제', title: '과제 인스펙터 열기' } : null,
+        rfArea ? { tab: 'areas', id: rfArea.area_id, kind: 'area', label: '영역', title: '영역 상세 열기' } : null,
+        { tab: 'threads', label: '논의', title: '결정·논의 탭 열기' },
+      ])}
+    `;
+    setInspector('INFLIGHT PR', `${item.pr_number ? `#${item.pr_number}` : item.id} · ${item.title}`, `${rfSummaryHtml}
       <div class="insp-sec">
         <h4>PR 메타</h4>
         <div style="display:flex;gap:5px;flex-wrap:wrap">
@@ -15061,6 +15312,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         <button class="btn sm" id="btnInfOpenThread" style="flex:1">논의 열기</button>
       </div>
     `, { type: 'inflight', id: `INF:${item.id}`, title: item.title, data: item });
+    bindMobInspJumpChips();
 
     document.getElementById('btnInfOpenTask').addEventListener('click', async () => {
       const t = state.tasks.find(x => x.task_id === item.id) || { task_id: item.id, title: item.title, area_id: item.area_id };
@@ -15080,7 +15332,30 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   }
 
   function openAreaInspector(a) {
-    setInspector('AREA', `${a.name} (${a.branch})`, `
+    // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
+    const rfApproved = Boolean(a.approved_by);
+    const rfAreaTasks = (state.tasks || []).filter(t => t.area_id === a.area_id);
+    const rfActive = rfAreaTasks.filter(t => t.status !== 'done' && t.status !== 'cancelled').length;
+    const rfPrCnt = rfAreaTasks.filter(t => t.pr_number).length;
+    const rfSummaryHtml = `
+      <div class="insp-sec mob-insp-readfirst">
+        <h4>Read-First 요약</h4>
+        <div class="mob-rf-grid">
+          ${mobReadFirstCell('승인', `<span class="badge ${rfApproved ? 'ok' : 'warn'}">${rfApproved ? '✓ 승인됨' : '승인 대기'}</span>`)}
+          ${mobReadFirstCell('머지 순서', `#${a.merge_order || '-'}`)}
+          ${mobReadFirstCell('브랜치', `<span class="mono">${esc(a.branch || `area/${a.name}`)}</span>`)}
+          ${mobReadFirstCell('활성 과제', `<span class="badge">${rfActive}건</span>`)}
+          ${rfPrCnt ? mobReadFirstCell('PR', `<span class="badge cyan">${rfPrCnt}건</span>`) : ''}
+          ${a.drift_count ? mobReadFirstCell('드리프트', `<span class="badge danger">${esc(a.drift_count)}</span>`) : ''}
+        </div>
+      </div>
+      ${mobInspJumpChipsHtml([
+        { tab: 'tasks', label: '관련 과제', title: '할일 보드에서 이 영역 과제 보기' },
+        { tab: 'inflight', label: 'PR', title: '진행중 PR·배포 파이프라인 열기' },
+        { tab: 'threads', label: '스레드', title: '결정·논의 탭 열기' },
+      ])}
+    `;
+    setInspector('AREA', `${a.name} (${a.branch})`, `${rfSummaryHtml}
       <div class="insp-sec">
         <h4>영역 경계 정보</h4>
         <div style="font-size:11.5px"><b>소유 장치:</b> ${esc(a.owner_host || '-')}</div>
@@ -15089,6 +15364,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         ${!a.approved_by ? `<button class="btn sm emerald" id="btnInspApproveArea">영역 승인</button>` : ''}
       </div>
     `, { type: 'area', id: a.area_id, title: a.name, data: a });
+    bindMobInspJumpChips();
 
     document.getElementById('btnInspApproveArea')?.addEventListener('click', async () => {
       await api(`/api/areas/${encodeURIComponent(a.area_id)}/approve`, { method: 'POST', body: JSON.stringify({ approved_by: 'human' }) });
@@ -15148,8 +15424,24 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const baseUrl = API_BASE || location.origin;
     const uninstUrl = os => `${API_BASE}/api/devices/uninstaller?os=${os}&host_id=${encodeURIComponent(d.host_id)}&teamd_url=${encodeURIComponent(baseUrl)}`;
     const statusLabel = d.status === 'revoked' ? '<span class="badge danger">해지됨</span>' : `<span class="badge ${d.status === 'active' ? 'ok' : 'warn'}">${esc(d.status)}</span>`;
+    // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
+    const rfSummaryHtml = `
+      <div class="insp-sec mob-insp-readfirst">
+        <h4>Read-First 요약</h4>
+        <div class="mob-rf-grid">
+          ${mobReadFirstCell('상태', statusLabel)}
+          ${mobReadFirstCell('Tailscale IP', `<span class="mono">${esc(d.tailscale_ip || '-')}</span>`)}
+          ${mobReadFirstCell('소속 피어', `<span class="badge">${(d.members || []).length}명</span>`)}
+          ${mobReadFirstCell('마지막 신호', esc(fmtTimeAgo(d.last_seen_at)))}
+        </div>
+      </div>
+      ${mobInspJumpChipsHtml([
+        { tab: 'devices', label: '토플로지', title: '장치·토플로지 맵 보기' },
+        { tab: 'tasks', label: '과제', title: '할일 보드 열기' },
+      ])}
+    `;
 
-    setInspector('DEVICE', `${d.display_name} (${d.host_id})`, `
+    setInspector('DEVICE', `${d.display_name} (${d.host_id})`, `${rfSummaryHtml}
       <div class="insp-sec">
         <h4>장치 상세</h4>
         <div style="font-size:11.5px"><b>Tailscale IP:</b> <code>${esc(d.tailscale_ip || '-')}</code></div>
@@ -15180,6 +15472,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       </div>
       ${renderBridgeInspectorSection(firstPeer, '')}
     `, { type: 'device', id: d.host_id, title: d.display_name, data: d });
+    bindMobInspJumpChips();
 
     document.getElementById('btnInspRotateTok').addEventListener('click', () => rotateDeviceToken(d.host_id));
     document.getElementById('btnInspUnregister').addEventListener('click', () => {
