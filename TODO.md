@@ -206,16 +206,16 @@
 
 ---
 
-## Mobile UI/UX v3 Menu Simplification, Data-Area Readability & User Flow (`MOB3-00` ~ `MOB3-R10`, 무DB/무백엔드 격리 게이트 · 100항목)
+## Mobile UI/UX v3 Menu Simplification, Data-Area Readability & User Flow (`MOB3-00` ~ `MOB3-R10`, 무DB/무백엔드 격리 게이트 · 100항목) (완료 ✅)
 
 - [x] **MOB3-00** 6단계 모바일 메뉴 단순화·데이터 영역 확장·동선 v3 하드 격리 게이트 구축 (`scripts/mobile_ux_v3_gate.sh`, `scripts/mobile_ux_v3_chrome_probe.mjs`, 기준 커밋 `b003552`): ① DB/Rust/백엔드 격리(`exit 10`, 네거티브 테스트 실증) ② 동결 API 49경로 ③ 무CDN/PII/구문/링크 ④ 핵심·모바일·BB 39훅 보존 ⑤ WCAG 핀치줌·v3 정적 계약(`exit 14`) ⑥ 12화면 데이터 영역·메뉴·액션센터·복귀 동선 프로브 + SQLite 불변 + `NEW_LEAKS=0`
-- [ ] **MOB3-R01** Round 1 (#43) — 모바일 메뉴 단순화 & 네비게이션 다이어트 10종 (`#mobMoreSheet` 2단 재편 + `<details class="mob-more-adv">` 고급 설정 접기, `#mobSidebarDrawer`·`#mobProjSheet` 경량화, 컨텍스트 우선 `#mobFabMenu`, 슬림 48px 상단바, `#mobBottomNav` 활성 인디케이터, WCAG AA)
-- [ ] **MOB3-R02** Round 2 (#44) — 모바일 사용자 동선 최적화 — 통합 액션 센터 & 원탭 복귀 10종 (전용 `#mobInboxSheet` "지금 처리할 일" 5종 긴급 집계, `[data-act-jump]` 1탭 직행, `#mobReturnPill` `← 방금 본 화면` 복귀 필, KPI/인스펙터 크로스탭 점프 연동)
-- [ ] **MOB3-R03** Round 3 (#45) — 결정·논의(Threads) 상세 대화 영역 +224px 확장 다이어트 10종 (상세 진입 시 `[data-thmode]` 숨김, `.room-head` 중복 헤더 `<details class="mob-room-meta-acc">` 기본 닫힘 통합, 슬림 48px 상세바·44px ADR 바, `firstMsgTop 489px → <=265px`)
-- [ ] **MOB3-R04** Round 4 (#46) — 결정·논의(Threads) 목록 4단 툴바 → 2단 압축 & 한글화 10종 (빈 `[다중 선택]` 행 인라인 병합, 영문 kind 스트립 한글화+`필터 ▾` 접기, `firstThreadTop 265px → <=195px`, 2행 고가독 스레드 카드)
-- [ ] **MOB3-R05** Round 5 (#47) — 할일 보드(Tasks) 싱글 컬럼 포커스 & 상단 컨트롤 압축 10종 (`LIVE`·모드·필터 바 압축, 중복 열 헤더 숨김, 싱글 컬럼 풀폭 `>=330px`, `firstCardTop 254px → <=205px`, 3행 밀도 카드 + 빈 열 CTA)
-- [ ] **MOB3-R06** Round 6 (#48) — Inflight PR 레일 빈 단계 제거 & 고밀도 파이프라인 뷰 10종 (0건 `.inf-sec-head` 모바일 숨김 `emptySecHeaders=0`, 슬림 `Need You`·텔레메트리 바, `firstPrTop 286px → <=205px`, 3줄 PR 카드)
-- [ ] **MOB3-R07** Round 7 (#49) — 장치(Devices) & 영역(Areas) 중복 CTA 제거 · 데이터 밀도 극대화 10종 (Devices `#btnAddDevice`+`#btnOpenDeviceAccess` 1행 2열 `ctaSameRow`, 카드 내 중복 `[상세 보기]` 제거 `firstCardTop 266px → <=202px`, Areas 거대 풀폭 버튼·빈 `+0/-0` 바 제거 `firstCardTop 222px → <=192px`)
-- [ ] **MOB3-R08** Round 8 (#50) — 포트폴리오(Portfolio) · 워크스페이스 & WBS 모바일 가독성 강화 10종 (포트폴리오 `firstCardTop 178px → <=172px`, `#pfViewSwitch` 모바일 워크스페이스 `0px` 오버플로, KPI/카드 수치 딥링크+복귀 필, WBS `firstRowTop 164px → <=158px`)
-- [ ] **MOB3-R09** Round 9 (#51) — Read-First 모바일 인스펙터 & 크로스 엔티티 빠른 이동 10종 (`#inspBody` 최상단 Read-First 요약 + 크로스 엔티티 점프 칩, `#inspQuickForm` `<details class="mob-edit-disclosure">` 모바일 기본 닫힘 + `>=16px` 입력 유지, 데스크톱 100% 무회귀)
-- [ ] **MOB3-R10** Round 10 (#52) — 5중 게이트 · 12화면 시각 QA · 이종 교차검증 · A1 실운영 배포 10종 (`mobile_ux_v3_gate.sh --strict-v3` + 기존 4중 게이트 전수 PASS, `docs/mobile-ux-v3-rounds.md`, 12화면 Before/After 시각 QA, 이종 교차검증 + 자문 관문 3, 이슈 10건 종료, A1 3종 바이너리 무중단 배포)
+- [x] **MOB3-R01** Round 1 (#43) — 모바일 메뉴 단순화 & 네비게이션 다이어트 10종 (`#mobMoreSheet` 2단 재편 + `<details class="mob-more-adv">` 고급 설정 접기 + 2+1 대칭 타일 그리드, `#mobSidebarDrawer`·`#mobProjSheet` 경량화, 컨텍스트 우선 `#mobFabMenu`, 슬림 48px 상단바, `#mobBottomNav` 활성 인디케이터, WCAG AA)
+- [x] **MOB3-R02** Round 2 (#44) — 모바일 사용자 동선 최적화 — 통합 액션 센터 & 원탭 복귀 10종 (전용 `#mobInboxSheet` "지금 처리할 일" 5종 긴급 집계 6건, `[data-act-jump]` 1탭 직행, `#mobReturnPill` `← 방금 본 화면` 복귀 필, `switchTab()` 시트 정리, KPI/인스펙터 크로스탭 점프 연동)
+- [x] **MOB3-R03** Round 3 (#45) — 결정·논의(Threads) 상세 대화 영역 +239px 확장 다이어트 10종 (상세 진입 시 `[data-thmode]` 숨김, `.room-head` 중복 헤더 `<details class="mob-room-meta-acc">` 기본 닫힘 통합·단일 화살표, 슬림 48px 상세바·44px ADR 바, `firstMsgTop 489px → 250px`)
+- [x] **MOB3-R04** Round 4 (#46) — 결정·논의(Threads) 목록 4단 툴바 → 2단 압축 & 한글화 10종 (빈 `[다중 선택]` 행 인라인 병합, 영문 kind 스트립 한글화+`필터 ▾` 접기, `firstThreadTop 265px → 155px`, 2행 고가독 스레드 카드)
+- [x] **MOB3-R05** Round 5 (#47) — 할일 보드(Tasks) 싱글 컬럼 포커스 & 상단 컨트롤 압축 10종 (`LIVE` 28px·모드·필터 바 압축, 중복 열 헤더 숨김, 싱글 컬럼 풀폭 `306px → 350px`, `firstCardTop 254px → 196px`, 3행 밀도 카드 + 빈 열 CTA)
+- [x] **MOB3-R06** Round 6 (#48) — Inflight PR 레일 빈 단계 제거 & 고밀도 파이프라인 뷰 10종 (0건 `.inf-sec-head` 모바일 숨김 `emptySecHeaders 3 → 0`, 슬림 단일 CTA `Need You`·텔레메트리 바, `firstPrTop 286px → 204px`, 3줄 PR 카드)
+- [x] **MOB3-R07** Round 7 (#49) — 장치(Devices) & 영역(Areas) 중복 CTA 제거 · 데이터 밀도 극대화 10종 (Devices `#btnAddDevice`+`#btnOpenDeviceAccess` 1행 2열 `ctaSameRow=true`, 카드 내 중복 `[상세 보기]` `3 → 0`·`firstCardTop 266px → 189px`, Areas 거대 풀폭 버튼 `5 → 0`·빈 `+0/-0` 바 제거·`firstCardTop 222px → 186px`)
+- [x] **MOB3-R08** Round 8 (#50) — 포트폴리오(Portfolio) · 워크스페이스 & WBS 모바일 가독성 강화 10종 (포트폴리오 `firstCardTop 178px → 166px`, `#pfViewSwitch` 모바일 워크스페이스 `0px` 오버플로, KPI/카드 수치 딥링크+복귀 필, WBS `firstRowTop 164px → 154px`)
+- [x] **MOB3-R09** Round 9 (#51) — Read-First 모바일 인스펙터 & 크로스 엔티티 빠른 이동 10종 (`#inspBody` 최상단 `핵심 요약` 2열 균형 그리드 + 크로스 엔티티 점프 칩, `#inspQuickForm` `<details class="mob-edit-disclosure">` 모바일 기본 닫힘·`bodyHeight=421px`·`>=16px` 입력 유지, 데스크톱 100% 무회귀)
+- [x] **MOB3-R10** Round 10 (#52) — 5중 게이트 · 12화면 시각 QA · 이종 교차검증 · A1 실운영 배포 10종 (`mobile_ux_v3_gate.sh --strict-v3` 6/6 + 기존 4중 게이트 전수 PASS, `docs/mobile-ux-v3-rounds.md`, 12화면 Before/After 육안 시각 QA+폴리싱 `86e213b`, `gpt-6-luna` 이종 교차검증 R2 `PASS` 0건 결함, 자문 관문 3 `[advisor:pass]`, Rust 테스트/릴리즈, 이슈 10건 종료, A1 3종 바이너리 무중단 배포)
