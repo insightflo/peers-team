@@ -15,7 +15,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
-BASELINE_SHA="b25498a93f9404b8e642e641d758c9c7d915c9b6"
+BASELINE_SHA="b25498ab89eacaec4f556d5868f9fdd4c358eda0"
 SKIP_CHROME=0
 SKIP_CARGO=0
 STRICT_UXI=0
@@ -79,6 +79,11 @@ is_allowed_uxi_path() {
   esac
 }
 
+if ! git cat-file -e "${BASELINE_SHA}^{commit}" 2>/dev/null; then
+  echo "[uxi-gate] BLOCKED (exit 10 — INVALID_BASELINE_SHA): $BASELINE_SHA not found in git objects" >&2
+  exit 10
+fi
+
 VIOLATIONS=()
 while IFS= read -r f; do
   [[ -z "$f" ]] && continue
@@ -87,7 +92,7 @@ while IFS= read -r f; do
   fi
 done < <(
   {
-    git diff --name-only "$BASELINE_SHA" 2>/dev/null || true
+    git diff --name-only "$BASELINE_SHA" 2>/dev/null
     git diff --cached --name-only 2>/dev/null || true
     git ls-files --others --exclude-standard 2>/dev/null || true
   } | sort -u
