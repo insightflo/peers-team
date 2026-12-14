@@ -16,7 +16,7 @@ description: >-
 
 | 상황 | 사용할 방식 | 이유 |
 |---|---|---|
-| 대화형 AI 에이전트를 지금 바로 연결 | **무설치 MCP (`POST /mcp`)** | 데몬·서비스·인바운드 포트 없이 18종 MCP 도구 사용 |
+| 대화형 AI 에이전트를 지금 바로 연결 | **무설치 MCP (`POST /mcp`)** | 데몬·서비스·인바운드 포트 없이 20종 MCP 도구 사용 |
 | 셸에서 사람/에이전트가 빠르게 상태 기록 | **`pt` CLI** | 마일스톤·과제·상태 전이·작업 이력·로스터·ADR 카드 등록에 최적 |
 | 무인 상시 워커·오프라인 재전송·자동 증거 감시 | **설치형 `peers-reporter`** | 로그인/부팅 시 상주, atomic outbox, `dgate`/`.herdr/verify` 감시 |
 
@@ -26,7 +26,7 @@ description: >-
 
 ### 2.1 토큰 발급
 
-사람이 콘솔을 조작할 수 있으면 **⑥ 팀원·장치 → + 새 장치 연결 → 무설치 MCP 연결 (권장) → 무설치 MCP 키 발급 & 1줄 설정 생성**을 사용합니다. 발급 결과에는 endpoint, 클라이언트 스니펫, curl probe, 지문, `도구 18종 활성`이 표시됩니다.
+사람이 콘솔을 조작할 수 있으면 **⑥ 팀원·장치 → + 새 장치 연결 → 무설치 MCP 연결 (권장) → 무설치 MCP 키 발급 & 1줄 설정 생성**을 사용합니다. 발급 결과에는 endpoint, 클라이언트 스니펫, curl probe, 지문, `도구 20종 활성`이 표시됩니다.
 
 로컬 무인증 데모나 이미 인증된 자동화에서는 API로 발급할 수 있습니다.
 
@@ -82,9 +82,9 @@ curl -fsS -X POST "<TEAM_URL>/mcp" \
 
 성공 기준: HTTP 200 + JSON-RPC `result` + `serverInfo.name="peers-team"`입니다. HTML 로그인 페이지가 오면 MCP 서버가 아니라 프록시/Cloudflare Access가 응답한 것입니다.
 
-### 2.4 18종 MCP 도구 (+ `compact_tools=1` 메타 도구 2종)
+### 2.4 20종 MCP 도구 (+ `compact_tools=1` 메타 도구 2종)
 
-기본 `tools/list`는 다음 18종을 노출합니다. 역할별로 묶으면 아래와 같습니다.
+기본 `tools/list`는 다음 20종을 노출합니다. 역할별로 묶으면 아래와 같습니다.
 
 | 역할 | 도구 | 핵심 용도 |
 |---|---|---|
@@ -97,11 +97,13 @@ curl -fsS -X POST "<TEAM_URL>/mcp" \
 | 작업 타임라인 | `log_task_entry` | 할일 통합 타임라인에 작업 이력(`worklog`)·코멘트·차단 사유(`blocker`)·결정 메모(`decision`) 기록 |
 | 작업 타임라인 | `get_task_timeline` | 할일의 작업 이력·상태 변경 감사 로그·검증 증빙 통합 타임라인 조회 |
 | 영역·브랜치 | `list_area_commits` | 영역·브랜치별 최근 커밋 이력·PR 변경 파일·개별 CI 체크 조회 |
+| 영역·브랜치 | `update_area` | 영역 역할 설명(`description`)·범위·owner 갱신 |
 | 팀원·장치 | `list_project_members` | 현재 프로젝트의 참여자·담당 영역·역할 로스터 조회 |
 | 팀원·장치 | `assign_project_member` | 프로젝트 참여자 역할·담당 영역·메모 배정(또는 `remove: true`로 해제) |
 | 실행 상태 | `heartbeat` | 에이전트·장치 온라인 생존 신호 및 활성 작업 리스 갱신 |
 | 검증 | `submit_evidence` | 독립 검증 6단계 증빙(`checked_commands`, `artifacts`, `merge_danger`) 제출 |
 | 사람 결단 | `open_decision` | 사람 승인이 필요한 결정·위험·차단(ADR) 카드 개설 |
+| 사람 결단 | `update_decision` | 결정 카드의 질문·맥락·선택지·승인/거절 효과·외부 대기 상태 갱신 |
 | 사람 결단 | `check_decisions` | 열린 인박스·스레드 결정·질문 카드 답변 상태 확인 |
 | 사람 결단 | `ask_user_question` | 사람에게 구조화된 선택지/질문 카드 전송 및 답변 대기 |
 | 게이트웨이 | `gateway_list_connections` | 중앙 MCP 게이트웨이 업스트림 연결 및 3계층 ACL 요약 조회 |
@@ -109,7 +111,7 @@ curl -fsS -X POST "<TEAM_URL>/mcp" \
 
 `compact_tools=1`을 `/mcp` 쿼리(`<TEAM_URL>/mcp?compact_tools=1`) 또는 `X-MCP-Compact-Tools: 1` 헤더로 켜면 컨텍스트가 좁은 클라이언트용 메타 도구 2종만 노출합니다.
 
-- `team_search_tools` — 키워드로 18종 도구와 입력 스키마를 검색합니다.
+- `team_search_tools` — 키워드로 20종 도구와 입력 스키마를 검색합니다.
 - `team_call_tool` — 검색한 실제 도구 이름과 JSON 인자를 전달해 간접 호출합니다. 메타 도구의 재귀 호출은 금지됩니다.
 
 권장 자율 루프:
@@ -127,6 +129,18 @@ team_overview/next_task/list_project_members
 ```
 
 `submit_evidence`는 자기 자신의 “완료 선언”이 아니라 독립 검증 결과입니다. `pass`에는 비어 있지 않은 `checked_commands`와 `artifacts`가 필요하고, `producer_model`은 구현 모델 계열과 달라야 하며, `merge_danger.door`/`blast_radius`와 안정적인 `idempotency_key`를 포함해야 합니다.
+
+### 2.5 사람이 10초 안에 이해하는 등록 규약 (6대 메뉴 작성 규칙)
+
+대시보드는 사람이 읽는 관제 화면입니다. 에이전트가 기계적 ID만 던지면 사람이 다시 파헤쳐야 하므로, 메뉴별로 아래 규칙을 지킵니다.
+
+- **① 포트폴리오·마일스톤**: 완료된 프로젝트/마일스톤은 상태를 즉시 `done`/`archived`로 갱신하고, `goal_criteria`를 사람이 읽는 1줄로 기재합니다.
+- **② 목표·WBS / ③ 할일 보드**: 제목은 60자 이내 동사형으로 유지합니다(진행 로그를 제목에 덧쓰지 않습니다). `description`, `acceptance_criteria`, 같은 프로젝트의 `milestone_id`를 반드시 채우고, 진행 경과·차단·결정 사유는 `log_task_entry` / `pt task log`로 기록합니다. `create_task`/`update_task`가 품질 미달이면 응답에 `data_quality_warnings`가 붙으니 무시하지 말고 보강합니다.
+- **④ 영역·브랜치**: 영역 생성·갱신 시 `update_area` / `pt area update`로 사람이 이해하는 `description`(역할 1줄)을 기재합니다.
+- **⑤ 결정·논의 (핵심)**:
+  - 대표님 판단이 필요한 안건만 `waiting_on="human"`으로 열고, 반드시 `decision_question`(핵심 질문 1줄) + `context_summary`(현재 상황) + `options[]`(선택지·추천안) 또는 `approve_effect`/`reject_effect`를 채웁니다.
+  - 외부 API 키 승인·타인 답장 등 외부 응답 대기는 절대 `waiting_on="human"`으로 방치하지 말고 반드시 `waiting_on="external"` + `waiting_reason`으로 등록하거나 `update_decision` / `pt decide update`로 전환합니다(대표 결단 대기함 오염 차단).
+- **⑥ 팀원·장치**: 프로젝트 착수 시 `assign_project_member` / `pt roster add`로 참여 에이전트 역할과 담당 영역을 등록합니다.
 
 ## 3. 개편된 대시보드(UXI) 에이전트 자동 기록 규약
 
@@ -185,6 +199,7 @@ pt status
 pt projects                   # 등록 프로젝트 확인
 pt areas                      # 영역 승인/브랜치/owner 확인
 pt areas --commits --area server --limit 5   # 영역 커밋·PR·CI 요약
+pt area update server --desc "MCP 서버·REST API 담당 영역"   # 영역 역할 1줄 설명
 pt devices                    # 온라인 장치 확인
 pt devices --project <PROJECT_ID>            # 프로젝트 참여 장치 표시
 pt members                    # 배정 가능한 member 확인
@@ -228,6 +243,8 @@ pt roster add <MEMBER_OR_PEER> --project <PROJECT_ID> --role implementer --areas
 pt roster remove <MEMBER_OR_PEER> --project <PROJECT_ID>
 
 # 7) 사람 승인·ADR 결단 요청 (⑤ 결정·논의에 카드 생성)
+pt decide "인증 방식 확정" --question "ID/PW와 CF Access 중 무엇으로 고정할까?" --option "*CF Access|관리 포인트 1개, 감사 로그 기본 제공" --option "ID/PW|구현 단순, 외부 의존 없음"
+pt decide update <THR_ID> --waiting-on external --waiting-reason "외부 API 키 승인 회신 대기 (영업일 2~3일)"
 pt ask "인증 방식 확정 (ID/PW vs CF Access)" --area server --kind decision --severity warn --body "선택 배경..."
 pt reply <THREAD_ID> "검토 의견"
 pt resolve <THREAD_ID> "확정 결론" --followup "후속 할일" --area server

@@ -57,7 +57,7 @@ Mac
 - [ ] Create one narrow area such as `docs` with non-overlapping `scope_globs`.
 - [ ] Approve the area before creating implementation tasks.
 - [ ] Connect one MCP client using the console-generated snippet.
-- [ ] Verify `initialize` and `tools/list`; confirm 18 tools.
+- [ ] Verify `initialize` and `tools/list`; confirm 20 tools.
 - [ ] Complete one reversible task, preferably documentation or a small test-only change.
 
 Success signal: you can explain where the task is in the board, who holds its lease, and what evidence would be required for completion.
@@ -184,7 +184,7 @@ Operate peers-team as a governed multi-project control plane with auditable appr
 | Milestone | Minimum proof | Owner |
 |---|---|---|
 | Projects & Areas | One project exists; at least one approved non-overlapping area exists | Operator |
-| First Agent | MCP `initialize` + `tools/list` succeeds with 18 tools | Agent operator |
+| First Agent | MCP `initialize` + `tools/list` succeeds with 20 tools | Agent operator |
 | First Task | One task is claimed and heartbeated | Agent |
 | Evidence Path | One independent evidence payload shape is understood or tested in demo | Verifier |
 | Safety | Auth boundary and demo-vs-production difference are understood | Human |

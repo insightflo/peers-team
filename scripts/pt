@@ -318,6 +318,40 @@ def area_pr_ci_summary(area: dict[str, Any]) -> str:
     return " | ".join(parts)
 
 
+def decision_context_lines(item: dict[str, Any], indent: str = "  ") -> list[str]:
+    nested = item.get("thread") if isinstance(item.get("thread"), dict) else {}
+    rows: list[str] = []
+    for key in ("decision_question", "waiting_on", "waiting_reason"):
+        value = pick_value(item.get(key), nested.get(key))
+        if value is not None:
+            rows.append(f"{indent}{key}: {value}")
+    return rows
+
+
+def print_decision_context(item: dict[str, Any], indent: str = "  ") -> None:
+    for line in decision_context_lines(item, indent):
+        print(line)
+
+
+def emit_data_quality_warnings(result: Any) -> None:
+    warnings: list[Any] = []
+    if isinstance(result, dict):
+        raw = result.get("data_quality_warnings")
+        if isinstance(raw, list):
+            warnings = raw
+        elif raw:
+            warnings = [raw]
+        nested = result.get("thread")
+        if not warnings and isinstance(nested, dict):
+            nested_raw = nested.get("data_quality_warnings")
+            if isinstance(nested_raw, list):
+                warnings = nested_raw
+            elif nested_raw:
+                warnings = [nested_raw]
+    for warning in warnings:
+        print(f"data_quality_warning: {warning}", file=sys.stderr)
+
+
 def cmd_status(client: TeamdClient, args: argparse.Namespace) -> None:
     projects = client.request("GET", "/api/projects").get("projects", [])
     devices = client.request("GET", "/api/devices").get("devices", [])
@@ -368,6 +402,7 @@ def cmd_status(client: TeamdClient, args: argparse.Namespace) -> None:
         print("\n[Open Decisions / Threads]")
         for th in open_threads:
             print(f"  {th['thread_id']} [{th.get('kind')}/{th.get('severity')}] {th['title']}")
+            print_decision_context(th, "    ")
 
 
 def cmd_projects(client: TeamdClient, args: argparse.Namespace) -> None:
@@ -437,6 +472,50 @@ def cmd_areas(client: TeamdClient, args: argparse.Namespace) -> None:
             pr_ci = area_pr_ci_summary(a)
             if pr_ci:
                 print(f"    {pr_ci}")
+
+
+def resolve_area(client: TeamdClient, project_id: str, area_query: str) -> dict[str, Any]:
+    data = client.request("GET", f"/api/areas?project_id={path_quote(project_id)}")
+    wanted = area_query.strip().lower()
+    matches = [
+        area for area in data.get("areas", [])
+        if str(area.get("area_id", "")).lower() == wanted or str(area.get("name", "")).lower() == wanted
+    ]
+    if not matches:
+        raise RuntimeError(f"Unknown area in project {project_id}: {area_query}")
+    if len(matches) > 1:
+        raise RuntimeError(f"Ambiguous area in project {project_id}: {area_query}")
+    return matches[0]
+
+
+def parse_scope_globs(raw: str | None) -> list[str] | None:
+    if raw is None:
+        return None
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def cmd_area_update(client: TeamdClient, args: argparse.Namespace) -> None:
+    pid = infer_project_id(client, args.project)
+    area = resolve_area(client, pid, args.area_query)
+    payload: dict[str, Any] = {}
+    if args.desc is not None:
+        payload["description"] = args.desc
+    scope_globs = parse_scope_globs(args.scope)
+    if scope_globs is not None:
+        payload["scope_globs"] = scope_globs
+    if args.owner is not None:
+        payload["owner_host_id"] = args.owner
+    if not payload:
+        raise RuntimeError("pt area update requires at least one of --desc, --scope, or --owner")
+
+    area_id = str(area.get("area_id") or args.area_query)
+    updated = client.request("PATCH", f"/api/areas/{path_quote(area_id)}", payload)
+    if args.json:
+        print_json(updated)
+        return
+    desc = updated.get("description") if isinstance(updated, dict) else None
+    suffix = f" — {desc}" if desc else ""
+    print(f"Updated area: {area_id}{suffix}")
 
 
 def list_all_members(client: TeamdClient) -> list[dict[str, Any]]:
@@ -631,6 +710,7 @@ def cmd_inbox(client: TeamdClient, args: argparse.Namespace) -> None:
         return
     for it in items:
         print(f"[{it.get('item_type')}] {it.get('id') or it.get('ref_id')} — {it.get('title')}")
+        print_decision_context(it, "  ")
 
 
 def cmd_milestone_add(client: TeamdClient, args: argparse.Namespace) -> None:
@@ -892,6 +972,126 @@ def cmd_task_move(client: TeamdClient, task_id: str, status: str, actor: str, re
     print(f"Task {task_id} -> [{res.get('status')}]")
 
 
+def parse_decision_options(raw_options: list[str] | None) -> list[dict[str, Any]] | None:
+    if raw_options is None:
+        return None
+    options: list[dict[str, Any]] = []
+    for index, raw in enumerate(raw_options, start=1):
+        text = raw.strip()
+        recommended = text.startswith("*")
+        if recommended:
+            text = text[1:].strip()
+        if "|" in text:
+            label, detail = text.split("|", 1)
+        else:
+            label, detail = text, ""
+        label = label.strip()
+        if not label:
+            raise RuntimeError(f"--option {index} has an empty label")
+        options.append({
+            "id": f"opt{index}",
+            "label": label,
+            "detail": detail.strip(),
+            "recommended": recommended,
+        })
+    return options
+
+
+def apply_decision_detail_fields(payload: dict[str, Any], args: argparse.Namespace) -> None:
+    for attr, key in (
+        ("question", "decision_question"),
+        ("context", "context_summary"),
+        ("recommend", "recommendation"),
+        ("approve_effect", "approve_effect"),
+        ("reject_effect", "reject_effect"),
+        ("waiting_on", "waiting_on"),
+        ("waiting_reason", "waiting_reason"),
+    ):
+        value = getattr(args, attr, None)
+        if value is not None:
+            payload[key] = value
+    options = parse_decision_options(getattr(args, "option", None))
+    if options is not None:
+        payload["options"] = options
+
+
+def decision_thread_id(response: Any, fallback: str | None = None) -> str:
+    if isinstance(response, dict):
+        direct = response.get("thread_id")
+        if direct:
+            return str(direct)
+        nested = response.get("thread")
+        if isinstance(nested, dict) and nested.get("thread_id"):
+            return str(nested["thread_id"])
+    return fallback or "-"
+
+
+def cmd_decide_create(client: TeamdClient, args: argparse.Namespace) -> None:
+    pid = infer_project_id(client, args.project)
+    payload: dict[str, Any] = {
+        "project_id": pid,
+        "kind": args.kind,
+        "severity": args.severity or "warn",
+        "status": "needs_human",
+        "title": args.title,
+        "body": args.body or args.title,
+        "created_by": args.actor,
+    }
+    if args.area:
+        payload["area_id"] = args.area
+    if args.task:
+        payload["task_id"] = args.task
+    if args.milestone:
+        payload["milestone_id"] = args.milestone
+    apply_decision_detail_fields(payload, args)
+
+    res = client.request("POST", "/api/threads", payload)
+    emit_data_quality_warnings(res)
+    if args.json:
+        print_json(res)
+        return
+    thread_id = decision_thread_id(res)
+    kind = res.get("kind", args.kind) if isinstance(res, dict) else args.kind
+    severity = res.get("severity", args.severity or "warn") if isinstance(res, dict) else (args.severity or "warn")
+    print(f"Opened decision thread: {thread_id} [{kind}/{severity}] {args.title}")
+
+
+def cmd_decide_update(client: TeamdClient, args: argparse.Namespace, thread_id: str | None = None) -> None:
+    tid = thread_id or getattr(args, "thread_id", None) or getattr(args, "thread_ref", None)
+    if not tid:
+        raise RuntimeError("decision update requires a thread_id")
+    payload: dict[str, Any] = {}
+    for attr, key in (
+        ("status", "status"),
+        ("new_title", "title"),
+        ("severity", "severity"),
+    ):
+        value = getattr(args, attr, None)
+        if value is not None:
+            payload[key] = value
+    apply_decision_detail_fields(payload, args)
+    if not payload:
+        raise RuntimeError("decision update requires at least one field to patch")
+
+    updated = client.request("PATCH", f"/api/threads/{path_quote(tid)}", payload)
+    emit_data_quality_warnings(updated)
+    if args.json:
+        print_json(updated)
+        return
+    print(f"Updated decision thread: {tid}")
+
+
+def cmd_decide(client: TeamdClient, args: argparse.Namespace) -> None:
+    if args.title == "update":
+        if not args.thread_ref:
+            raise RuntimeError("pt decide update requires <thread_id>")
+        cmd_decide_update(client, args, args.thread_ref)
+        return
+    if args.thread_ref:
+        raise RuntimeError(f"unexpected extra positional argument: {args.thread_ref}")
+    cmd_decide_create(client, args)
+
+
 def cmd_ask(client: TeamdClient, args: argparse.Namespace) -> None:
     pid = infer_project_id(client, args.project)
     payload: dict[str, Any] = {
@@ -1139,6 +1339,23 @@ def build_parser() -> argparse.ArgumentParser:
     def add_leaf_json(parser: argparse.ArgumentParser) -> None:
         parser.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Emit JSON output")
 
+    def add_decision_detail_args(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--question", help="Decision question shown to the human")
+        parser.add_argument("--context", help="Short context summary for the decision")
+        parser.add_argument("--option", action="append", help="Decision option as label|detail; prefix label with * to recommend it (repeatable)")
+        parser.add_argument("--recommend", help="Recommended option or course of action")
+        parser.add_argument("--approve-effect", help="Effect if the human approves")
+        parser.add_argument("--reject-effect", help="Effect if the human rejects")
+        parser.add_argument("--waiting-on", choices=["human", "external", "agent", "none"], help="Who or what the thread is waiting on")
+        parser.add_argument("--waiting-reason", help="Human-readable waiting reason")
+
+    def add_decision_update_args(parser: argparse.ArgumentParser, *, include_severity: bool = True) -> None:
+        parser.add_argument("--status", help="Thread status")
+        parser.add_argument("--title", dest="new_title", help="Replacement decision title")
+        if include_severity:
+            parser.add_argument("--severity", choices=["info", "warn", "critical"], help="Decision severity")
+        add_decision_detail_args(parser)
+
     p = argparse.ArgumentParser(prog="pt", description="CLI helper for peers-team control tower")
     p.add_argument("--url", default=DEFAULT_URL, help=f"teamd base URL (default: {DEFAULT_URL})")
     p.add_argument("--json", action="store_true", help="Emit JSON output")
@@ -1155,6 +1372,16 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--area", help="Only show one area_id (or exact area name)")
     sp.add_argument("--limit", type=int, default=5, help="Maximum commits per area (default: 5)")
     add_leaf_json(sp)
+
+    ar = sub.add_parser("area", help="Manage one area")
+    ar_sub = ar.add_subparsers(dest="area_cmd", required=True)
+    ar_upd = ar_sub.add_parser("update", help="Update an area description, scope, or owner")
+    ar_upd.add_argument("area_query", help="Area ID or exact area name")
+    ar_upd.add_argument("-p", "--project", help="Project ID")
+    ar_upd.add_argument("--desc", "--description", dest="desc", help="Human-readable one-line area role/description")
+    ar_upd.add_argument("--scope", help="Comma-separated scope globs replacing the current scope_globs")
+    ar_upd.add_argument("--owner", help="Owner host_id")
+    add_leaf_json(ar_upd)
 
     sp = sub.add_parser("devices", help="List connected worker devices")
     sp.add_argument("-p", "--project", help="Project ID for participation-scoped output")
@@ -1287,6 +1514,27 @@ def build_parser() -> argparse.ArgumentParser:
         sc.add_argument("--reason", help="Reason / note")
 
     # Decision threads
+    dec = sub.add_parser("decide", help="Open a decision brief, or update one with: pt decide update <THREAD_ID>")
+    dec.add_argument("title", help="Decision title; use the literal word 'update' only for the update form")
+    dec.add_argument("thread_ref", nargs="?", help=argparse.SUPPRESS)
+    dec.add_argument("-p", "--project")
+    dec.add_argument("--area")
+    dec.add_argument("--task")
+    dec.add_argument("--milestone")
+    dec.add_argument("--kind", default="decision", choices=["decision", "risk", "blocker", "agreement", "note"])
+    dec.add_argument("--severity", choices=["info", "warn", "critical"])
+    dec.add_argument("--body", default="")
+    dec.add_argument("--actor", default=DEFAULT_ACTOR)
+    add_decision_update_args(dec, include_severity=False)
+    add_leaf_json(dec)
+
+    th = sub.add_parser("thread", help="Manage decision/ADR threads")
+    th_sub = th.add_subparsers(dest="thread_cmd", required=True)
+    th_upd = th_sub.add_parser("update", help="Update a decision thread")
+    th_upd.add_argument("thread_id")
+    add_decision_update_args(th_upd)
+    add_leaf_json(th_upd)
+
     ask = sub.add_parser("ask", help="Open a human decision / ADR thread in tab 5")
     ask.add_argument("title")
     ask.add_argument("-p", "--project")
@@ -1369,6 +1617,9 @@ def main() -> int:
             cmd_projects(client, args)
         elif args.cmd == "areas":
             cmd_areas(client, args)
+        elif args.cmd == "area":
+            if args.area_cmd == "update":
+                cmd_area_update(client, args)
         elif args.cmd == "devices":
             cmd_devices(client, args)
         elif args.cmd == "roster":
@@ -1405,6 +1656,11 @@ def main() -> int:
         elif args.cmd in ("start", "verify", "done", "block"):
             status_map = {"start": "running", "verify": "verifying", "done": "done", "block": "blocked"}
             cmd_task_move(client, args.task_id, status_map[args.cmd], args.actor, args.reason, args.json)
+        elif args.cmd == "decide":
+            cmd_decide(client, args)
+        elif args.cmd == "thread":
+            if args.thread_cmd == "update":
+                cmd_decide_update(client, args)
         elif args.cmd == "ask":
             cmd_ask(client, args)
         elif args.cmd == "reply":
