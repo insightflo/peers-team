@@ -6109,7 +6109,7 @@ p,.onb-helper{text-wrap:pretty}
     projectId: '',
     milestoneId: '',
     search: '',
-    includeArchived: false,
+    includeArchived: (() => { try { return localStorage.getItem('pt.includeArchived') === '1'; } catch { return false; } })(),
     // 데이터 캐시
     projects: [],
     overview: null,
@@ -6216,6 +6216,18 @@ p,.onb-helper{text-wrap:pretty}
       provider: null
     }
   };
+
+  async function setIncludeArchived(next, opts = {}) {
+    const val = Boolean(next);
+    state.includeArchived = val;
+    try { localStorage.setItem('pt.includeArchived', val ? '1' : '0'); } catch {}
+    await refreshAll();
+    if (opts.reopenMobProjList) {
+      const q = document.getElementById('mobProjFilterInput')?.value || '';
+      renderMobProjSheetList(q);
+    }
+    if (opts.reopenMobDrawer) renderMobSidebarDrawer();
+  }
 
   // =========================================================
   // 유틸리티
@@ -6948,7 +6960,10 @@ p,.onb-helper{text-wrap:pretty}
       <div class="insp-sec" style="padding:10px">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
           <h4 style="margin:0">프로젝트 (${projs.length})</h4>
-          <button type="button" class="btn xs ghost" id="btnMobDrProjSheet" style="min-height:36px">전체 전환 ›</button>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+            <button type="button" class="btn xs ${state.includeArchived ? 'cyan' : 'ghost'}" id="btnMobDrArchived" aria-pressed="${state.includeArchived ? 'true' : 'false'}" style="min-height:36px">${state.includeArchived ? '보관 켜짐' : '+ 보관'}</button>
+            <button type="button" class="btn xs ghost" id="btnMobDrProjSheet" style="min-height:36px">전체 전환 ›</button>
+          </div>
         </div>
         <button type="button" class="mob-sheet-row ${!state.projectId ? 'active' : ''}" data-mob-dr-proj="">
           <span>${!state.projectId ? '✓ ' : ''}전체 포트폴리오</span><span class="badge">${projs.length}</span>
@@ -6959,6 +6974,7 @@ p,.onb-helper{text-wrap:pretty}
           const isCur = state.projectId === p.project_id;
           return `<button type="button" class="mob-sheet-row ${isCur ? 'active' : ''}" data-mob-dr-proj="${esc(p.project_id)}">
             <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${isCur ? '✓ ' : ''}${esc(p.name)}</span>
+            ${p.status === 'archived' ? '<span class="badge" style="margin-right:4px">보관</span>' : ''}
             <span class="badge tabular-nums">${pct}%</span>
           </button>`;
         }).join('')}
@@ -7004,6 +7020,9 @@ p,.onb-helper{text-wrap:pretty}
       await refreshAll();
     }));
     body.querySelector('#btnMobDrProjSheet')?.addEventListener('click', () => { closeMobDrawer(); openMobProjSheet(); });
+    body.querySelector('#btnMobDrArchived')?.addEventListener('click', async () => {
+      await setIncludeArchived(!state.includeArchived, { reopenMobDrawer: true });
+    });
     body.querySelector('#btnMobDrOnb')?.addEventListener('click', () => { closeMobDrawer(); openOnboardingHome(); });
     body.querySelector('#btnMobDrGuide')?.addEventListener('click', () => { closeMobDrawer(); openGuideModal('quickstart'); });
     body.querySelector('#btnMobDrNewProj')?.addEventListener('click', () => { closeMobDrawer(); openProjectModal(null); });
@@ -7066,6 +7085,10 @@ p,.onb-helper{text-wrap:pretty}
       .filter(p => !term || `${p.name} ${p.project_id} ${p.repo || ''}`.toLowerCase().includes(term))
       .sort((a, b) => Number(prefs.pinned.has(b.project_id)) - Number(prefs.pinned.has(a.project_id)));
     listEl.innerHTML = `
+      <button type="button" class="mob-sheet-row ${state.includeArchived ? 'active' : ''}" id="btnMobProjSheetArchived" aria-pressed="${state.includeArchived ? 'true' : 'false'}">
+        <span>종료·보관 프로젝트 포함</span>
+        <span class="badge ${state.includeArchived ? 'cyan' : ''}">${state.includeArchived ? '켜짐' : '꺼짐'}</span>
+      </button>
       <button type="button" class="mob-sheet-row ${!state.projectId ? 'active' : ''}" data-mob-pick-proj="">
         <span style="display:flex;align-items:center;gap:8px;min-width:0">
           ${!state.projectId ? '<span style="color:var(--cyan);font-weight:800" aria-hidden="true">✓</span>' : ''}
@@ -7082,6 +7105,7 @@ p,.onb-helper{text-wrap:pretty}
         // MOB3-R01-6: 프로젝트 시트 경량화 — 1줄 타이틀 + 진행률/결단 배지
         return `<button type="button" class="mob-sheet-row mob-proj-row ${isActive ? 'active' : ''}" data-mob-pick-proj="${esc(p.project_id)}">
           <span class="mob-proj-row-title">${isActive ? '<span style="color:var(--cyan);font-weight:800;flex-shrink:0" aria-hidden="true">✓</span>' : ''}${pinned ? '<span aria-hidden="true" style="flex-shrink:0">★</span>' : ''}<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700">${esc(p.name)}</span></span>
+          ${p.status === 'archived' ? '<span class="badge" style="margin-right:4px">보관</span>' : ''}
           <span class="badge ${hasRisk ? 'danger' : 'ok'} tabular-nums" title="${pct}% 진행${hasRisk ? ' · 결단·차단 주의' : ''}">${pct}%${hasRisk ? ' ⚠' : ''}</span>
         </button>`;
       }).join('')}
@@ -7092,6 +7116,9 @@ p,.onb-helper{text-wrap:pretty}
       closeMobProjSheet();
       await refreshAll();
     }));
+    listEl.querySelector('#btnMobProjSheetArchived')?.addEventListener('click', async () => {
+      await setIncludeArchived(!state.includeArchived, { reopenMobProjList: true });
+    });
   }
 
   function openMobProjSheet() {
@@ -7863,7 +7890,8 @@ p,.onb-helper{text-wrap:pretty}
     // 프로젝트 스위처
     const pSel = document.getElementById('globalProjectSel');
     const pOpts = [`<option value="">전체 포트폴리오 (${state.projects.length})</option>`]
-      .concat(state.projects.map(p => `<option value="${esc(p.project_id)}">${esc(p.name)} (${esc(p.repo)})</option>`));
+      .concat(state.projects.map(p => `<option value="${esc(p.project_id)}">${p.status === 'archived' ? '[보관] ' : ''}${esc(p.name)} (${esc(p.repo)})</option>`))
+      .concat([`<option value="__toggle_archived__">${state.includeArchived ? '— 종료·보관 프로젝트 숨기기 —' : '+ 종료·보관 프로젝트 포함하기...'}</option>`]);
     pSel.innerHTML = pOpts.join('');
     pSel.value = state.projectId;
 
@@ -8021,7 +8049,7 @@ p,.onb-helper{text-wrap:pretty}
     const el = document.getElementById('subSidebarTree');
     const msList = (state.overview && state.overview.milestones) || [];
     const arList = state.areas || [];
-    const needThreads = (state.threads || []).filter(t => t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision')));
+    const needThreads = (state.threads || []).filter(t => t.waiting_on !== 'external' && t.waiting_on !== 'agent' && (t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision'))));
     const blockedTasks = (state.tasks || []).filter(t => t.status === 'blocked');
     const activeTasks = (state.tasks || []).filter(t => t.status === 'running' || t.status === 'verifying');
     const needCount = needThreads.length + blockedTasks.length;
@@ -8083,7 +8111,7 @@ p,.onb-helper{text-wrap:pretty}
         </div>
       </div>
       <div class="tree-sec ${collapsed.has('projects') ? 'collapsed' : ''}">
-        ${secHdr('projects', `프로젝트 (${state.projects.length})`, '<button type="button" class="btn xs ghost" id="sideAddProj" aria-label="새 프로젝트 추가">+</button>')}
+        ${secHdr('projects', `프로젝트 (${state.projects.length})`, `<div style="display:flex;align-items:center;gap:4px"><button type="button" class="btn xs ${state.includeArchived ? 'cyan' : 'ghost'}" id="sideToggleArchived" aria-pressed="${state.includeArchived ? 'true' : 'false'}" title="종료·보관된 프로젝트 함께 보기">${state.includeArchived ? '보관 ON' : '보관'}</button><button type="button" class="btn xs ghost" id="sideAddProj" aria-label="새 프로젝트 추가">+</button></div>`)}
         <div class="tree-sec-body">
         <button class="tree-item ${state.projectId === '' ? 'active' : ''}" data-side-proj="">
           <span class="t-left"><span class="dot ok"></span><span class="t-txt">전체 포트폴리오</span></span>
@@ -8091,7 +8119,7 @@ p,.onb-helper{text-wrap:pretty}
         </button>
         ${orderedProjs.map(p => `
           <button class="tree-item ${state.projectId === p.project_id ? 'active' : ''}" data-side-proj="${esc(p.project_id)}">
-            <span class="t-left"><span class="dot ${p.status === 'active' ? 'ok' : 'warn'}"></span><span class="t-txt">${pinnedSet.has(p.project_id) ? '★ ' : ''}${esc(p.name)}</span></span>
+            <span class="t-left"><span class="dot ${p.status === 'active' ? 'ok' : 'warn'}"></span><span class="t-txt">${pinnedSet.has(p.project_id) ? '★ ' : ''}${esc(p.name)}</span>${p.status === 'archived' ? '<span class="badge" style="margin-left:4px;padding:1px 5px;font-size:10px">보관</span>' : ''}</span>
             <span class="t-cnt">${p.summary?.task_done || 0}/${p.summary?.task_total || 0}</span>
           </button>
         `).join('')}
@@ -8165,6 +8193,9 @@ p,.onb-helper{text-wrap:pretty}
       renderSidebarTree();
     }));
     el.querySelector('#sideAddProj')?.addEventListener('click', () => openProjectModal(null));
+    el.querySelector('#sideToggleArchived')?.addEventListener('click', async () => {
+      await setIncludeArchived(!state.includeArchived);
+    });
     el.querySelectorAll('[data-side-need-thread]').forEach(b => b.addEventListener('click', async () => {
       const tid = b.dataset.sideNeedThread;
       state.activeThreadId = tid;
@@ -9889,7 +9920,7 @@ p,.onb-helper{text-wrap:pretty}
     };
     const isDoneProj = p => {
       const s = p.summary || {};
-      return (s.task_total || 0) > 0 && (s.task_done || 0) >= (s.task_total || 0);
+      return p.status === 'archived' || ((s.task_total || 0) > 0 && (s.task_done || 0) >= (s.task_total || 0));
     };
     const cntAll = baseProjs.length;
     const cntRisk = baseProjs.filter(isRiskProj).length;
@@ -10167,7 +10198,7 @@ p,.onb-helper{text-wrap:pretty}
           <button type="button" class="pf-pill ${prefs.filter === 'all' ? 'active' : ''}" data-pf-filter="all">전체 <span class="cnt">${cntAll}</span></button>
           <button type="button" class="pf-pill ${prefs.filter === 'risk' ? 'active' : ''}" data-pf-filter="risk">위험·차단 <span class="cnt">${cntRisk}</span></button>
           <button type="button" class="pf-pill ${prefs.filter === 'active' ? 'active' : ''}" data-pf-filter="active">진행 중 <span class="cnt">${cntActive}</span></button>
-          <button type="button" class="pf-pill ${prefs.filter === 'done' ? 'active' : ''}" data-pf-filter="done">완료 <span class="cnt">${cntDone}</span></button>
+          <button type="button" class="pf-pill ${prefs.filter === 'done' ? 'active' : ''}" data-pf-filter="done">완료·보관 <span class="cnt">${cntDone}</span></button>
           <button type="button" class="pf-pill mob-only ${state.includeArchived ? 'active' : ''}" id="btnMobPfArchived" aria-pressed="${state.includeArchived ? 'true' : 'false'}">보관 포함</button>
         </div>
         <div class="pf-controls">
@@ -10191,12 +10222,10 @@ p,.onb-helper{text-wrap:pretty}
     `;
 
     el.querySelector('#chkShowArchived').addEventListener('change', async e => {
-      state.includeArchived = e.target.checked;
-      await refreshAll();
+      await setIncludeArchived(e.target.checked);
     });
     el.querySelector('#btnMobPfArchived')?.addEventListener('click', async () => {
-      state.includeArchived = !state.includeArchived;
-      await refreshAll();
+      await setIncludeArchived(!state.includeArchived);
     });
     el.querySelector('#btnMobPfSort')?.addEventListener('click', () => {
       const sortOpts = [
@@ -10243,12 +10272,16 @@ p,.onb-helper{text-wrap:pretty}
       syncUrlHashState();
       renderPortfolioView(el);
     });
-    el.querySelectorAll('[data-pf-filter]').forEach(b => b.addEventListener('click', () => {
+    el.querySelectorAll('[data-pf-filter]').forEach(b => b.addEventListener('click', async () => {
       state.pfFilter = b.dataset.pfFilter;
+      if (b.dataset.pfFilter === 'done' && !state.includeArchived) {
+        await setIncludeArchived(true);
+        return;
+      }
       renderPortfolioView(el);
     }));
     el.querySelectorAll('[data-kpi-act]').forEach(c => {
-      const runKpi = () => {
+      const runKpi = async () => {
         const act = c.dataset.kpiAct;
         // MOB3-R08: 모바일에서는 KPI 원탭 딥링크 → mobNavigateWithReturn (1탭 복귀 필 연동)
         if (isMobileViewport() && act === 'risk') {
@@ -10261,6 +10294,10 @@ p,.onb-helper{text-wrap:pretty}
         }
         if (act === 'devices') { switchTab('devices'); return; }
         state.pfFilter = (act !== 'all' && state.pfFilter === act) ? 'all' : act;
+        if (act === 'done' && state.pfFilter === 'done' && !state.includeArchived) {
+          await setIncludeArchived(true);
+          return;
+        }
         renderPortfolioView(el);
       };
       c.addEventListener('click', runKpi);
@@ -18075,7 +18112,7 @@ p,.onb-helper{text-wrap:pretty}
       'create_task', 'update_task', 'log_task_entry', 'get_task_timeline',
       'list_area_commits', 'list_project_members', 'assign_project_member',
       'heartbeat', 'submit_evidence', 'open_decision', 'check_decisions',
-      'ask_user_question', 'gateway_list_connections', 'gateway_call_tool'
+      'update_area', 'update_decision', 'ask_user_question', 'gateway_list_connections', 'gateway_call_tool'
     ];
     const MCP_CLIENTS = {
       claude: {
@@ -20372,6 +20409,11 @@ p,.onb-helper{text-wrap:pretty}
 
     // 상단 컨트롤
     document.getElementById('globalProjectSel').addEventListener('change', async e => {
+      if (e.target.value === '__toggle_archived__') {
+        e.target.value = state.projectId || '';
+        await setIncludeArchived(!state.includeArchived);
+        return;
+      }
       state.projectId = e.target.value;
       state.milestoneId = '';
       await refreshAll();
