@@ -140,7 +140,7 @@ The fastest first connection is **Zero-Install MCP**: no daemon, no service mana
 7. Copy the **Claude Code**, **Codex / Cursor**, or **범용 JSON** snippet.
 8. Run the displayed **1줄 연결 테스트 (curl)**.
 
-Visible success check: the modal shows **무설치 MCP 키 발급됨**, **도구 8종 활성**, an endpoint ending in `/mcp`, and a SHA-256 fingerprint.
+Visible success check: the modal shows **무설치 MCP 키 발급됨**, **도구 18종 활성**, an endpoint ending in `/mcp`, and a SHA-256 fingerprint.
 
 ### Option B — issue the same token with `curl`
 
@@ -159,7 +159,7 @@ Expected output checkpoint:
 ```text
 mcp-quickstart-mcp
 http://127.0.0.1:8788/mcp
-8
+18
 ```
 
 The exact host ID can differ if the display name is already present or normalized. The token itself is intentionally not echoed here. It is shown only once in the issuance response; store it in your MCP client configuration or a local secret manager.
@@ -202,13 +202,109 @@ team_overview
 list_tasks
 next_task
 claim_task
+create_task
+update_task
+log_task_entry
+get_task_timeline
+list_area_commits
+list_project_members
+assign_project_member
 heartbeat
 submit_evidence
 open_decision
 check_decisions
+ask_user_question
+gateway_list_connections
+gateway_call_tool
 ```
 
 If you receive HTML instead of JSON, a reverse proxy or Cloudflare Access policy is intercepting `/mcp`; use the exact checks in [the MCP guide](./mcp-guide.md#cloudflare-access-and-mcp-bearer-bypass).
+
+The default catalog contains these 18 tools:
+
+| Tool | First-use meaning |
+|---|---|
+| `team_overview` | Current project, milestone, task KPI, and waiting-decision summary. |
+| `list_tasks` | Task list filtered by project, milestone, area, or status, including detail fields. |
+| `next_task` | Actionable tasks, open inbox items, and recent resolved ADRs. |
+| `claim_task` | Claim a task or transition its status. |
+| `create_task` | Create a task with description, spec/issue links, and acceptance criteria. |
+| `update_task` | Update task details and check acceptance criteria. |
+| `log_task_entry` | Append a worklog, comment, blocker, or decision to the task timeline. |
+| `get_task_timeline` | Read the unified worklog, audit, decision, and evidence timeline. |
+| `list_area_commits` | Inspect area branch commits, PR file changes, and CI checks. |
+| `list_project_members` | Read the project-scoped participant and ownership roster. |
+| `assign_project_member` | Assign or remove a project participant role and owned areas. |
+| `heartbeat` | Refresh device/agent liveness and the active task lease. |
+| `submit_evidence` | Submit independent verification evidence. |
+| `open_decision` | Open a human decision, risk, blocker, agreement, or note card. |
+| `check_decisions` | Check inbox items and human decision/question answers. |
+| `ask_user_question` | Send the human a structured question card and wait for an answer. |
+| `gateway_list_connections` | List central MCP gateway connections and ACL summaries. |
+| `gateway_call_tool` | Call an upstream MCP tool through the gateway after ACL checks. |
+
+### Compact catalog mode (`compact_tools=1`)
+
+Clients with a small tool-use context can use `<TEAM_URL>/mcp?compact_tools=1` as the endpoint or send the `X-MCP-Compact-Tools: 1` header. In that mode `tools/list` exposes only two meta-tools:
+
+- `team_search_tools` — search the 18-tool catalog and optionally include input schemas.
+- `team_call_tool` — invoke one catalog tool by exact name with a JSON `arguments` object.
+
+```json
+{"name":"team_search_tools","arguments":{"query":"task timeline","include_schemas":true}}
+```
+
+```json
+{"name":"team_call_tool","arguments":{"name":"get_task_timeline","arguments":{"task_id":"<TASK_ID>","limit":20}}}
+```
+
+### Concise examples for the WBS, branch, and roster tools
+
+These seven tools populate the revamped dashboard detail surfaces. Replace placeholders such as `<TASK_ID>` and `<MEMBER_OR_PEER>` with real values returned by the server.
+
+`create_task`:
+
+```json
+{"name":"create_task","arguments":{"title":"Update onboarding docs","area_id":"docs","priority":"P1","description":"Synchronize quickstart and onboarding copy.","spec_path":"docs/quickstart.md","spec_url":"https://example.com/specs/mcp-uxi","issue_url":"https://github.com/org/repo/issues/123","issue_number":123,"acceptance_criteria":[{"text":"18 tools documented","done":false},{"text":"Gates pass","done":false}]}}
+```
+
+`update_task`:
+
+```json
+{"name":"update_task","arguments":{"task_id":"<TASK_ID>","description":"Updated scope after review.","acceptance_criteria":[{"text":"18 tools documented","done":true},{"text":"Gates pass","done":false}]}}
+```
+
+`log_task_entry`:
+
+```json
+{"name":"log_task_entry","arguments":{"task_id":"<TASK_ID>","entry_kind":"worklog","body":"Implemented the docs sync and started verification.","evidence_ref":"artifacts/onboarding-gate.log","mentions":["docs-ui"]}}
+```
+
+`get_task_timeline`:
+
+```json
+{"name":"get_task_timeline","arguments":{"task_id":"<TASK_ID>","entry_kind":"all","limit":20}}
+```
+
+`list_area_commits`:
+
+```json
+{"name":"list_area_commits","arguments":{"area_id":"docs","limit":5}}
+```
+
+`list_project_members`:
+
+```json
+{"name":"list_project_members","arguments":{}}
+```
+
+`assign_project_member`:
+
+```json
+{"name":"assign_project_member","arguments":{"peer_id":"<MEMBER_OR_PEER>","project_role":"implementer","owned_area_ids":["docs"],"notes":"Owns MCP documentation and onboarding copy."}}
+```
+
+Use `assign_project_member` only for the project roster shown under **⑥ 팀원·장치 → 프로젝트 참여자·담당**; it does not revoke or replace the underlying device token.
 
 ---
 
@@ -223,7 +319,7 @@ curl -fsS -X POST "$TEAMD_URL/mcp" \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"next_task","arguments":{}}}'
 ```
 
-Expected output checkpoint: the JSON-RPC response contains `result.content[0].text`, and inside that text is a serialized task object with fields such as `task_id`, `title`, `status`, `area_id`, and `priority`. If the seeded queue is empty, the embedded payload contains `"task": null` and a message explaining that no eligible task is available.
+Expected output checkpoint: the JSON-RPC response contains `result.content[0].text`, and inside that text is a serialized result with `caller`, `actionable_tasks`, `open_inbox`, and `recent_resolved_adrs`. Each actionable task has fields such as `task_id`, `title`, `status`, `area_id`, and `priority`. If the seeded queue is empty, `actionable_tasks` is an empty list.
 
 For a CLI-first view, compare the board:
 
@@ -244,7 +340,7 @@ curl -fsS -X POST "$TEAMD_URL/mcp" \
   -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"claim_task","arguments":{"task_id":"<TASK_ID>"}}}'
 ```
 
-Expected output checkpoint: the embedded task payload shows the task assigned to the MCP device/member and moved into `in_progress` or `assigned`, depending on whether it required verification. If another worker already holds the lease, you receive a conflict-style error instead; run `next_task` again rather than force-claiming.
+Expected output checkpoint: the embedded task payload shows the task assigned to the MCP device/member and moved into `running` when no explicit status is passed. If another worker already holds the lease, you receive a conflict-style error instead; run `next_task` again rather than force-claiming.
 
 ---
 
@@ -253,8 +349,13 @@ Expected output checkpoint: the embedded task payload shows the task assigned to
 Do not treat a claim as permission to merge anything. The expected autonomous loop is:
 
 ```text
-next_task → claim_task → implement in the claimed area → heartbeat while working
-  → open_decision for ambiguity or one-way-door risk
+team_overview / next_task / list_project_members
+  → assign_project_member if the agent is not yet on the project roster
+  → create_task / update_task to enrich description, spec/issue links, and acceptance criteria
+  → claim_task → implement in the claimed area → heartbeat while working
+  → log_task_entry for progress, blockers, and decisions; get_task_timeline to re-read context
+  → list_area_commits for branch, PR, and CI state
+  → open_decision or ask_user_question for ambiguity or one-way-door risk
   → submit_evidence through an independent verifier
   → check_decisions / console review
 ```
@@ -263,8 +364,12 @@ The important boundaries are:
 
 - `claim_task` creates a lease; it does not prove correctness.
 - `heartbeat` keeps the lease fresh while work is active.
+- `create_task` and `update_task` feed **① 목표·WBS** and **② 할일 보드** with descriptions, spec/issue links, and acceptance criteria.
+- `log_task_entry` and `get_task_timeline` keep progress, blockers, decisions, audits, and evidence in one task timeline.
+- `list_area_commits` feeds **③ 영역·브랜치** and the **④ PR·배포** pipeline with current branch, PR-file, and CI state.
+- `list_project_members` and `assign_project_member` maintain the **⑥ 팀원·장치 → 프로젝트 참여자·담당** roster separately from raw connected devices.
 - `submit_evidence` is the verification handoff, not a self-declared “done” button.
-- `open_decision` is mandatory for ambiguous scope, production deployment, payment/refund, deletion, migration, security, or other one-way-door changes.
+- `open_decision` or `ask_user_question` is mandatory for ambiguous scope, production deployment, payment/refund, deletion, migration, security, or other one-way-door changes.
 - `check_decisions` tells the agent whether a human answered, asked for revision, or closed the card.
 
 Starter prompts and full argument schemas are in [the MCP guide](./mcp-guide.md).
@@ -319,11 +424,28 @@ The demo database is separate from production data. To create a fresh playground
 
 ## First commands cheat-sheet
 
+After putting `scripts/pt` on your `PATH` as `pt` — or while prefixing these commands with `./scripts/pt` inside the repository checkout:
+
 ```bash
 pt status                 # overall project/task/device/inbox summary
 pt projects               # registered repositories
 pt areas                  # branch ownership areas for the selected project
-pt task add "Title" --area docs --priority P1
+pt areas --commits --area docs --limit 5   # area commits, PR file changes, and CI checks
+pt devices --project "<PROJECT_ID>"        # devices participating in one project
+pt roster list --project "<PROJECT_ID>"    # project participant/owner roster
+pt roster add "<MEMBER_OR_PEER>" --project "<PROJECT_ID>" --role implementer --areas docs
+pt task add "Title" --area docs --priority P1 \
+  --desc "Scope, exclusions, and completion notes" \
+  --spec-path docs/specs/docs.md \
+  --spec-url "https://example.com/spec" \
+  --issue-url "https://github.com/org/repo/issues/123" \
+  --issue-number 123 \
+  --criteria "Gates pass" --criteria "Docs links resolve"
+pt task update "<TASK_ID>" --check 1       # mark an acceptance criterion done
+pt task log "<TASK_ID>" "Progress note" --kind worklog
+pt task timeline "<TASK_ID>" --kind all --limit 20
+pt access session                          # inspect the current sign-in/access session
+pt gateway list                            # list central MCP gateway connections/ACL summary
 scripts/peers-doctor.sh --json   # JSON self-diagnostics for health, auth, relay, and outbox
 ```
 

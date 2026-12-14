@@ -17400,7 +17400,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const defaultTeamdUrl = API_BASE || location.origin;
     const DEFAULT_MCP_TOOLS = [
       'team_overview', 'list_tasks', 'next_task', 'claim_task',
-      'heartbeat', 'submit_evidence', 'open_decision', 'check_decisions'
+      'create_task', 'update_task', 'log_task_entry', 'get_task_timeline',
+      'list_area_commits', 'list_project_members', 'assign_project_member',
+      'heartbeat', 'submit_evidence', 'open_decision', 'check_decisions',
+      'ask_user_question', 'gateway_list_connections', 'gateway_call_tool'
     ];
     const MCP_CLIENTS = {
       claude: {
@@ -17429,7 +17432,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         snippetKey: 'generic_json'
       }
     };
-    const FIRST_AGENT_PROMPT = 'peers-team MCP 도구(team_overview, next_task)를 호출해 현재 프로젝트와 할당 가능한 과제를 확인하고, 작업 시작 전 claim_task와 heartbeat를 보고해줘.';
+    const FIRST_AGENT_PROMPT = 'peers-team MCP 도구 team_overview, next_task, list_project_members를 호출해 현재 프로젝트·할당 가능한 과제·참여자 로스터를 확인해줘. 프로젝트에 투입되면 assign_project_member로 역할과 담당 영역을 등록하고, 새 과제는 create_task로, 기존 과제는 update_task로 설명·설계 경로/링크·이슈·완료 기준 체크리스트를 채워줘. 작업 시작과 상태 변화는 claim_task와 heartbeat로 보고하고, 진척·차단·결정은 log_task_entry에 worklog/blocker/decision으로 남겨줘.';
 
     function buildClientSnippet(clientKey, issued) {
       if (!issued) return '';
@@ -17559,7 +17562,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           <div class="onb-mcp-head">
             <span class="badge ok">무설치 MCP 키 발급됨</span>
             <span class="mono muted" id="onbMcpHostLabel" style="font-size:10.5px"></span>
-            <span class="badge cyan tabular-nums" id="onbMcpToolCount">도구 8종 활성</span>
+            <span class="badge cyan tabular-nums" id="onbMcpToolCount">도구 18종 활성</span>
           </div>
 
           <div class="f-group">
@@ -18190,14 +18193,24 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     let activeTab = validTabs.includes(initialTab) ? initialTab : 'quickstart';
     const obModel = computeOnboardingModel();
     const MCP_TOOLS_DOC = [
-      { name: 'team_overview', desc: '현재 프로젝트·마일스톤·활성 과제 요약 조회' },
-      { name: 'list_tasks', desc: '영역·상태별 과제 목록 필터링 조회' },
-      { name: 'next_task', desc: '에이전트가 바로 맡을 수 있는 다음 우선순위 과제 추천' },
-      { name: 'claim_task', desc: '과제 수임 및 작업 임대(Lease) 시작' },
-      { name: 'heartbeat', desc: '작업 진행률·상태·생존 신호 실시간 보고' },
-      { name: 'submit_evidence', desc: '테스트 결과·로그·PR 증빙(Evidence) 제출' },
-      { name: 'open_decision', desc: 'one-way 변경·정책 결정(ADR) 스레드 개설' },
-      { name: 'check_decisions', desc: '사람 승인 완료 여부 및 결정 내용 확인' }
+      { name: 'team_overview', desc: '현재 프로젝트·마일스톤·할일 KPI·대기 결단 요약 조회' },
+      { name: 'list_tasks', desc: '프로젝트·마일스톤·영역·상태별 할일 목록과 상세 설계·완료 기준 조회' },
+      { name: 'next_task', desc: '바로 착수 가능한 할일·열린 인박스·최근 확정 ADR 조회' },
+      { name: 'claim_task', desc: '할일 수임 및 상태 전이(running/verifying/blocked/done)' },
+      { name: 'create_task', desc: '설명·설계·이슈·완료 기준 체크리스트를 포함한 새 할일 생성' },
+      { name: 'update_task', desc: '할일 상세·설계/이슈 링크·완료 기준 체크리스트 수정과 완료 체크' },
+      { name: 'log_task_entry', desc: '작업 이력·코멘트·차단 사유·결정 메모를 통합 타임라인에 기록' },
+      { name: 'get_task_timeline', desc: '작업 이력·상태 변경 감사 로그·검증 증빙 통합 타임라인 조회' },
+      { name: 'list_area_commits', desc: '영역·브랜치별 최근 커밋·PR 변경 파일·개별 CI 체크 조회' },
+      { name: 'list_project_members', desc: '현재 프로젝트 참여자·담당 영역·역할 로스터 조회' },
+      { name: 'assign_project_member', desc: '프로젝트 참여자 역할·담당 영역·메모 배정 또는 해제' },
+      { name: 'heartbeat', desc: '에이전트·장치 온라인 생존 신호 및 활성 작업 리스 갱신' },
+      { name: 'submit_evidence', desc: '독립 검증 6단계 증빙(checked_commands·artifacts·merge_danger) 제출' },
+      { name: 'open_decision', desc: '사람 승인이 필요한 결정·위험·차단(ADR) 카드 개설' },
+      { name: 'check_decisions', desc: '열린 인박스·스레드 결정·질문 카드 답변 상태 확인' },
+      { name: 'ask_user_question', desc: '사람에게 구조화된 선택지/질문 카드 전송 및 답변 대기' },
+      { name: 'gateway_list_connections', desc: '중앙 MCP 게이트웨이 업스트림 연결 및 3계층 ACL 요약 조회' },
+      { name: 'gateway_call_tool', desc: '3계층 ACL 검증 후 중앙 게이트웨이 경유 업스트림 MCP 도구 호출' }
     ];
     const GLOSSARY_ITEMS = [
       { term: '영역 (Area)', desc: '멀티 에이전트가 충돌 없이 병렬 개발할 수 있도록 파일 경로(glob)와 브랜치 소유권을 구분한 작업 경계입니다.' },
@@ -18404,7 +18417,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           </table>
         </div>
         <div>
-          <div class="f-label" style="margin-bottom:6px">제공 MCP 도구 8종</div>
+          <div class="f-label" style="margin-bottom:6px">제공 MCP 도구 18종</div>
           <div class="guide-tools-list">
             ${MCP_TOOLS_DOC.map(t => `<div class="guide-tool-item"><code>${esc(t.name)}</code><span>${esc(t.desc)}</span></div>`).join('')}
           </div>
