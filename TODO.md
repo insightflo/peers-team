@@ -255,3 +255,14 @@
 - [x] **KLIC-RSI-03** Lap 1 실측 QA & `re0-memo` — 6중 Chrome 게이트 전수 PASS + Lap 1 7화면 실사 시각 검수로 6대 잔여 결함(다크 탭 특이성·반전 흰색 필터 필·TL;DR 카드 공백·PR 액션 그라데이션·레거시 다크 hex·이중 테두리 미니 그리드)을 `re0-memo`로 도출 (`docs/klic-design-rsi.md`)
 - [x] **KLIC-RSI-04** Lap 2 & Lap 2b RSI 리파인먼트 — `re0-memo` 6건 + `Claude Opus 5.5` Gate 3 발견(모바일 라이트 `.room-ch-list .ch-btn.active .ch-cnt` 대비 `1.00:1→6.02:1`, 다크 `7.95:1`, 활성 카운트 `opacity:1` AA `≥5.26:1`) + `mobile_ux_v3` `firstMsgTop`(`268px→258px`)·`.thr-tldr-actions` 줄바꿈 전량 보완 (`dc091bd`, `d8b6ab9`, `devin`), 6중 Chrome 게이트 전수 PASS + `glm-zcode/glm-5.3` R2 `PASS`(`dg backprop` `valid:true`, `fk_080b81394d54`) + `pi:kiro/claude-opus-5.5` 자문 최종 관문(`G3 R2`, `fk_93a1a903f593`) `[advisor:pass]`
 - [x] **KLIC-RSI-05** `main` 병합(`19248bd`), `dg worktree remove` sha256 체크포인트 정리(`.herdr/checkpoints/klic-ship/klic-lap1`), A1 실운영(`team.insightflo.si`, `/opt/peers-team/releases/19248bd`, DB 백업·SELinux 컨텍스트 적용) 무중단 재배포 및 라이브 `/health`(`ok:true`, `relay.connected:true`)·HTML KLIC 토큰(`transition:all` 0건) 검증 완료
+
+---
+
+## Human-Readable Data Structure & Live Remediation (`HDB-01` ~ `HDB-06` · 전 메뉴 등록 구조 개편 · 결단 브리프 · A1 실데이터 정비)
+
+- [ ] **HDB-01** `crates/teamd-core/src/db.rs` + `crates/teamd/src/server.rs`: 6대 메뉴 사람 중심 등록 스키마 확장(`threads` 결단 브리프 8컬럼 `decision_question`/`context_summary`/`options_json`/`recommendation`/`approve_effect`/`reject_effect`/`waiting_on`/`waiting_reason`, `areas.description`), `PATCH /api/threads/{id}`·`PATCH /api/areas/{id}`, 선택지 기반 `/resolve`, `waiting_on=external` 인박스 분리, 중복 `[blocked]` 스레드 자동 방지, 교차 프로젝트 `milestone_id` 차단, 비종료 전이 `task_comments` 자동 기록, `assignee_name`·`related_area_names`·`milestone_title` 이름 해석 및 가짜 `9c1e4a2` 제거
+- [ ] **HDB-02** `crates/teamd/src/mcp.rs`: MCP 서버 도구 18종 → **20종** 확장(`update_decision`, `update_area` 추가 + `open_decision` 결단 브리프/`waiting_on` 필드 확장 + `create_task`/`update_task`/`open_decision` `data_quality_warnings` 가이드 반환 + `initialize.instructions` 사람 중심 등록 규약 현행화) 및 Rust 단위·통합 테스트 보강
+- [ ] **HDB-03** `web/team.html`: 전 메뉴 사람 중심 렌더링 개편 — 결정·논의 검은 ULID 디버그 박스 제거·10초 결단 브리프 카드(선택지 라디오/승인·반려 효과/외부 대기 배너/미구조화 안건 정리 요청)·중복 결단 버튼 3곳→1곳 통합, 포트폴리오 구조화 요약, WBS·할일 보드 담당자 실명·한글 타임라인·가짜 브랜치 숨김, 영역 설명·PR·배포 현황 카드, 팀원 한글 역할·해지 장치 접기
+- [ ] **HDB-04** `scripts/pt` + `tests/test_pt_cli.py` + `.agents/skills/peers-team/SKILL.md` + `docs/`: `pt decide` 결단 브리프/`--waiting-on` 옵션·`pt decide update`·`pt area update` 추가, Python 테스트 보강, 에이전트 스킬·문서 20종 MCP 및 6대 메뉴 등록 규약 현행화
+- [ ] **HDB-05** 통합 검증: 3개 병렬 워크트리 통합, `RUSTFLAGS="-D warnings" cargo test --workspace`, Python 전수 테스트, 6중 Chrome 게이트 + 시각 QA + `glm-zcode/glm-5.3` 독립 검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 최종 관문(`G3`) `[advisor:pass]`
+- [ ] **HDB-06** `main` 병합, `dg worktree remove` 정리, A1 실운영(`team.insightflo.si`) 무중단 재배포, DB 백업 후 전 메뉴 실데이터 정비(프로젝트·마일스톤·할일 설명/이력/정합화·영역 설명·`HACK-04` 외부대기 전환·`project_members` 참여자 등록) 및 라이브 검증 후 `TODO.md` 완료 처리
