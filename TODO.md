@@ -235,3 +235,13 @@
 - [x] **UXI-R08** Round 8 (#60) — Pain Point #6: 프로젝트별 팀원·참여자 & 담당 현황 분리 10종 (`이 프로젝트 참여자·담당 현황` `.uxi-proj-roster` 최상단 분리, 역할·담당 영역·진행 할일·실행 장치 카드, `+ 참여자 배정` CRUD, 전역 장치 풀 분리·프로젝트 참여 배지·쉬운 상태 문구, 토폴로지 프로젝트 강조 — `37d9b71`·`d83cc4d` 완료)
 - [x] **UXI-R09** Round 9 (#61) — 전역 직관성 · 쉬운 한국어 용어 통일 · 홈 시선 유도 10종 (`진행중`→`PR·배포` 통일, 홈 상단 `지금 확인 필요 N건` 시선 유도 카드, 모호 버튼 정비, 클릭 어포던스 `›`, 탭별 1줄 역할 안내, WCAG AA/모바일 폰트 준수 — `37d9b71`·`d83cc4d` 완료)
 - [x] **UXI-R10** Round 10 (#62) — 6중 게이트 · 데스크톱/모바일 11화면 시각 QA · 이종 교차검증 · A1 실운영 배포 10종 (`uxi_gate.sh --strict-uxi` 노스킵 6/6 + 기존 5중 게이트 + Rust 186/186 + Python 90/90 전수 PASS, 11화면 시각 QA, `gpt-6-luna` R2 `PASS` + `pi:kiro/claude-opus-5.5` 자문 관문 3 `[advisor:pass]` + `safeHttpUrl`/`--end-of-options` 보안 강화 `673cb42`, 이슈 `#53`–`#62` 종료, A1 DB 백업 및 3종 바이너리 무중단 배포)
+
+---
+
+## Agent UX Auto-Discovery & Tool Sync (`AGX-01` ~ `AGX-05` · MCP · `pt` CLI · Skill · UI · A1 배포)
+
+- [ ] **AGX-01** `crates/teamd/src/mcp.rs` + `crates/teamd/src/server.rs`: MCP 서버 도구 11종 → **18종** 확장 (`create_task`, `update_task`, `log_task_entry`, `get_task_timeline`, `list_area_commits`, `list_project_members`, `assign_project_member`), `initialize.instructions` UXI 작업 루프 현행화, `http(s)://` URL 검증, `compact_tools=1` 검색 호환 및 Rust E2E 테스트 보강
+- [ ] **AGX-02** `scripts/pt` + `tests/test_pt_cli.py`: `pt task add` 설명/설계/이슈/완료기준(`--desc`/`--spec-url`/`--spec-path`/`--issue-url`/`--issue-number`/`--criteria`), `pt task update` 체크리스트 토글(`--check`/`--uncheck`), `pt task log`(`worklog|comment|blocker|decision`), `pt task timeline`, `pt areas --commits`, `pt roster list|add|remove`, `pt devices --project` 추가 및 단위·모의 HTTP 테스트 작성
+- [ ] **AGX-03** `.agents/skills/peers-team/SKILL.md` + `docs/mcp-guide.md` + `docs/quickstart.md` + `web/team.html`: 에이전트 스킬(전역 심볼릭 링크 자동 반영)·문서·인앱 온보딩/매뉴얼 모달을 18종 MCP 도구·신규 `pt` 명령·UXI 6대 탭 기록 규약으로 일괄 현행화
+- [ ] **AGX-04** 통합 검증: `RUSTFLAGS="-D warnings" cargo test --workspace`, Python 전수 테스트(`pytest`/`unittest`), 6중 UI/모바일/온보딩/UXI 게이트 + 이종 교차검증 + `pi:kiro/claude-opus-5.5` 자문 최종 심의 통과
+- [ ] **AGX-05** A1 실운영(`team.insightflo.si`) 무중단 재배포 및 라이브 `/mcp` `initialize`/`tools/list`(18종) + `pt` CLI 동작 + HTML 마커 검증 후 `TODO.md` 완료 처리
