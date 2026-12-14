@@ -2773,10 +2773,12 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
             .unwrap_or(false);
         let followup_title = body.get("followup_title").and_then(Value::as_str);
         let followup_area_id = body.get("followup_area_id").and_then(Value::as_str);
+        let selected_option_id = body.get("selected_option_id").and_then(Value::as_str);
+        let selected_option_label = body.get("selected_option_label").and_then(Value::as_str);
 
         let result = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            match db::resolve_thread(
+            match db::resolve_thread_with_options(
                 &conn,
                 thread_id,
                 resolution,
@@ -2784,6 +2786,8 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
                 create_followup_task,
                 followup_title,
                 followup_area_id,
+                selected_option_id,
+                selected_option_label,
             ) {
                 Ok(r) => r,
                 Err(e) => return db_err_response(e),
@@ -3592,6 +3596,34 @@ fn handle_patch(req: &HttpRequest, state: &ServerState) -> HttpResponse {
             }
         };
         state.publish("milestone_updated", Some(json!({"milestone_id": milestone_id})));
+        return HttpResponse::json(200, updated);
+    }
+
+    // PATCH /api/threads/<thread_id>
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "threads" {
+        let thread_id = parts[2];
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::update_thread(&conn, thread_id, &body) {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish("thread_updated", Some(json!({"thread_id": thread_id})));
+        return HttpResponse::json(200, updated);
+    }
+
+    // PATCH /api/areas/<area_id>
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "areas" {
+        let area_id = parts[2];
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::update_area(&conn, area_id, &body) {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish("area_updated", Some(json!({"area_id": area_id})));
         return HttpResponse::json(200, updated);
     }
 
