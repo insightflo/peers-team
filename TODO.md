@@ -219,3 +219,19 @@
 - [x] **MOB3-R08** Round 8 (#50) — 포트폴리오(Portfolio) · 워크스페이스 & WBS 모바일 가독성 강화 10종 (포트폴리오 `firstCardTop 178px → 166px`, `#pfViewSwitch` 모바일 워크스페이스 `0px` 오버플로, KPI/카드 수치 딥링크+복귀 필, WBS `firstRowTop 164px → 154px`)
 - [x] **MOB3-R09** Round 9 (#51) — Read-First 모바일 인스펙터 & 크로스 엔티티 빠른 이동 10종 (`#inspBody` 최상단 `핵심 요약` 2열 균형 그리드 + 크로스 엔티티 점프 칩, `#inspQuickForm` `<details class="mob-edit-disclosure">` 모바일 기본 닫힘·`bodyHeight=421px`·`>=16px` 입력 유지, 데스크톱 100% 무회귀)
 - [x] **MOB3-R10** Round 10 (#52) — 5중 게이트 · 12화면 시각 QA · 이종 교차검증 · A1 실운영 배포 10종 (`mobile_ux_v3_gate.sh --strict-v3` 6/6 + 기존 4중 게이트 전수 PASS, `docs/mobile-ux-v3-rounds.md`, 12화면 Before/After 육안 시각 QA+폴리싱 `86e213b`, `gpt-6-luna` 이종 교차검증 R2 `PASS` 0건 결함, 자문 관문 3 `[advisor:pass]`, Rust 테스트/릴리즈, 이슈 10건 종료, A1 3종 바이너리 무중단 배포)
+
+---
+
+## UX & Intuitiveness Benchmark & 6-Pain-Point Overhaul (`UXI-00` ~ `UXI-R10`, 무파괴 확장 게이트 · 100항목)
+
+- [x] **UXI-00** 6단계 사용성·직관성 풀스택 격리 게이트 & 벤치마킹 기준선 구축 (`scripts/uxi_gate.sh`, `scripts/uxi_chrome_probe.mjs`, `docs/ux-intuitiveness-benchmark.md`, 기준 커밋 `b25498a`): ① 동결 불변식/릴레이/리포터 크레이트 격리(`exit 10`, 네거티브 테스트 실증) ② Rust 테스트+레거시 DB 무손실 마이그레이션(`exit 11`) ③ 보안·PII·구문·링크(`exit 12`) ④ 핵심+모바일+UXI 훅(`exit 13`) ⑤ 6대 페인포인트 라이브 API 스모크(`exit 14`) ⑥ 데스크톱+모바일 Headless Chrome 6대 페인포인트 인터랙션 프로브+`NEW_LEAKS=0`(`exit 15`)
+- [ ] **UXI-R01** Round 1 (#53) — 확장 SQLite 스키마 · 무손실 마이그레이션 · 리치 데모 시드 10종 (`tasks` `description`/`spec_url`/`spec_path`/`issue_url`/`issue_number`/`acceptance_criteria_json`, `areas` `recent_commits_json`/`pr_summary`/`pr_files_json`/`ci_checks_json`, `project_members` 테이블, `task_comments.entry_kind`, 2프로젝트 리치 시드, 레거시 DB 무손실 테스트)
+- [ ] **UXI-R02** Round 2 (#54) — 백엔드 API & GitHub/로컬 Git 동기화 풍부화 10종 (`github_sync` 커밋·PR diff/파일·CI 체크 영속화+로컬 `git log` 폴백, `inflight` 문제 우선 정렬+PR 컨텍스트, `GET /api/areas/{id}/commits`, `GET /api/tasks/{id}/timeline`, `GET /api/devices?project_id=` 참여자 집계, `GET/POST/DELETE /api/projects/{id}/members`, 기존 5중 게이트 API 허용 목록 동기화)
+- [ ] **UXI-R03** Round 3 (#55) — Pain Point #1: WBS 작업 상세 · 관련 설계 · 이슈 통합 뷰 10종 (Linear/Plane/Huly 스타일 통합 드로어, 상세 설명+편집, 설계서/이슈 링크 카드, 인터랙티브 완료 기준 체크리스트, WBS 행 인라인 배지, 마일스톤 목표/할일 추가)
+- [ ] **UXI-R04** Round 4 (#56) — Pain Point #2: 할일 보드 세부 이력 등록 & 통합 활동 타임라인 10종 (작업 이력/코멘트/차단 사유/결정 메모 등록 폼 `#taskWorklogForm`, 통합 타임라인 `#taskUnifiedTimeline`+필터, `+ 새 할일` 설계/이슈 입력 확장, 카드 컨텍스트 칩, `미배정·미할당` 중복 제거·`[상태 변경]` 정비)
+- [ ] **UXI-R05** Round 5 (#57) — Pain Point #3: 영역·브랜치별 커밋 이력 & 직관적 상태 요약 10종 (영역 카드 최근 커밋 2건+상세 10건 타임라인 `.uxi-branch-commits`, 미승인/위반 최상단 정렬, 암호 숫자→쉬운 한글 상태 요약+규칙 접기, Git 그래프 노드 커밋 연동)
+- [ ] **UXI-R06** Round 6 (#58) — Pain Point #4: PR 파악력 극대화 — Graphite/Linear Reviews 브리프 10종 (`확인 필요·실패` 최상단 정렬, 단계·위험 배지 전면 한글화 `승인 필수`/`자동 가능`, 3초 PR 카드 요약+`+N -M`+실패 체크명, `.uxi-pr-brief` 변경 파일+CI 체크+커밋+원클릭 승인)
+- [ ] **UXI-R07** Round 7 (#59) — Pain Point #5: 결정·논의 집중 모드 & 노이즈 제거 10종 (Zulip/Linear 스타일 상단 TL;DR 결단 카드 `.thr-tldr-card`, 집중 보기 기본 ON으로 합성 `steps`·0건 반응 숨김+토글, 영문 배지 전면 한글화, `AGENT PEERS (DM)` 기본 접힘 분리)
+- [ ] **UXI-R08** Round 8 (#60) — Pain Point #6: 프로젝트별 팀원·참여자 & 담당 현황 분리 10종 (`이 프로젝트 참여자·담당 현황` `.uxi-proj-roster` 최상단 분리, 역할·담당 영역·진행 할일·실행 장치 카드, `+ 참여자 배정` CRUD, 전역 장치 풀 분리·프로젝트 참여 배지·쉬운 상태 문구, 토폴로지 프로젝트 강조)
+- [ ] **UXI-R09** Round 9 (#61) — 전역 직관성 · 쉬운 한국어 용어 통일 · 홈 시선 유도 10종 (`진행중`→`PR·배포` 통일, 홈 상단 `지금 확인 필요 N건` 시선 유도 카드, 모호 버튼 정비, 클릭 어포던스 `›`, 탭별 1줄 역할 안내, WCAG AA/모바일 폰트 준수)
+- [ ] **UXI-R10** Round 10 (#62) — 6중 게이트 · 데스크톱/모바일 11화면 시각 QA · 이종 교차검증 · A1 실운영 배포 10종 (`uxi_gate.sh --strict-uxi` + 기존 5중 게이트 + Rust/Python/Parity 전수 PASS, 11화면 시각 QA, 이종 교차검증+폴리싱+자문 관문 3, 이슈 10건 종료, A1 3종 바이너리 무중단 배포)
