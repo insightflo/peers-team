@@ -250,7 +250,7 @@
 
 ## KLIC Design System Visual Refinement RSI (`KLIC-RSI-01` ~ `KLIC-RSI-05` · `extract-taste` · `improve-ui` · `baseline-ui` · `re0-loop` · `dgate`)
 
-- [ ] **KLIC-RSI-01** Lap 0 — KLIC 디자인 시스템(`design.klic.co.kr/#tokens`, `#components`, `#blocks`) 실측 추출(`extract-taste`) + `peers-team` 현재 화면 Before 시각 베이스라인 캡처(데스크톱·모바일 Light/Dark) 및 `docs/klic-design-rsi.md` 토큰·컴포넌트·블록 매핑 계약 수립
+- [x] **KLIC-RSI-01** Lap 0 — KLIC 디자인 시스템(`design.klic.co.kr/#tokens`, `#components`, `#blocks`) 실측 추출(`extract-taste`) + `peers-team` 현재 화면 Before 시각 베이스라인 캡처(데스크톱·모바일 Light/Dark) 및 `docs/klic-design-rsi.md` 토큰·컴포넌트·블록 매핑 계약 수립
 - [ ] **KLIC-RSI-02** Lap 1 — KLIC 4계층 시맨틱 토큰(`#fbfcfe`/`#ffffff`/`#132c46`/`#52657b`/`#dfe5ee`/`#245fc2`/`#f5f7fb`/`#eaf0fb`, Dark `#101722`/`#172132`/`#e8eef8`/`#a8b6cc`/`#31425c`/`#91b6ff`) + 컴포넌트 프리미티브(버튼·배지·입력·탭·카드·드로어·모션 `≤200ms` compositor-only) + 블록(사이드바·탑바·KPI·WBS·칸반·PR·결정·참여자) `web/team.html` 1차 구현 (`devin:swe-2-1-max` 격리 워크트리)
 - [ ] **KLIC-RSI-03** Lap 1 실측 QA & `re0-memo` — 6중 Chrome 게이트 전수 실행 + Lap 1 데스크톱/모바일 Light·Dark 스크린샷 직접 시각 검수 → 결함·시각 마찰·안티패턴을 `re0-memo`로 기록
 - [ ] **KLIC-RSI-04** Lap 2 RSI 리파인먼트 — `re0-memo` 발견 결함 전량 보완(`devin:swe-2-1-max` 격리 워크트리), 6중 Chrome 게이트 재검증 + Before/After 시각 비교 검증 + `glm-5.3` 독립 교차검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 최종 관문(`G3`) `[advisor:pass]`
