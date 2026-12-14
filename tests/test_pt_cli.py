@@ -8,6 +8,8 @@ zero-dependency contract is exercised in the same way agents use it.
 from __future__ import annotations
 
 import copy
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -22,6 +24,16 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 PT_SCRIPT = ROOT / "scripts" / "pt"
+
+
+def load_pt_module() -> Any:
+    loader = importlib.machinery.SourceFileLoader("pt_cli_under_test", str(PT_SCRIPT))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    if spec is None:
+        raise RuntimeError("cannot load scripts/pt")
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
 
 
 class _MockTeamdServer(ThreadingHTTPServer):
@@ -98,6 +110,16 @@ class _MockTeamdServer(ThreadingHTTPServer):
             {"type": "audit", "actor": "system", "event": "status changed"},
             {"type": "evidence", "reporter": "verifier", "verdict": "pass"},
         ]
+        self.thread = {
+            "thread_id": "TH1",
+            "kind": "decision",
+            "severity": "warn",
+            "status": "needs_human",
+            "title": "외부 API 키 대기",
+            "decision_question": "외부 API 키가 도착하기 전 임시 구현을 계속할까요?",
+            "waiting_on": "external",
+            "waiting_reason": "외부 제공사 API 키 발급 회신 대기",
+        }
         super().__init__(("127.0.0.1", 0), _MockTeamdHandler)
 
     @property
@@ -181,6 +203,50 @@ class _MockTeamdServer(ThreadingHTTPServer):
                 ],
                 "ci_status": "passing",
             }
+
+        if method == "PATCH" and path in ("/api/areas/server", "/api/areas/client"):
+            updated = {"area_id": path.rsplit("/", 1)[-1], "name": path.rsplit("/", 1)[-1]}
+            updated.update(payload or {})
+            return 200, updated
+
+        if method == "GET" and path == "/api/inbox":
+            return 200, {
+                "total": 1,
+                "items": [
+                    {
+                        "item_type": "decision",
+                        "id": "INBOX1",
+                        "ref_id": "TH1",
+                        "title": self.thread["title"],
+                        "decision_question": self.thread["decision_question"],
+                        "waiting_on": self.thread["waiting_on"],
+                        "waiting_reason": self.thread["waiting_reason"],
+                    }
+                ],
+            }
+
+        if method == "GET" and path == "/api/threads":
+            return 200, {"threads": [copy.deepcopy(self.thread)]}
+
+        if method == "POST" and path == "/api/threads":
+            created = dict(payload or {})
+            created.setdefault("thread_id", "THNEW")
+            warnings = []
+            if not created.get("context_summary"):
+                warnings.append("context_summary is missing")
+            if created.get("waiting_on") == "human" and not created.get("decision_question"):
+                warnings.append("human decision_question is missing")
+            if warnings:
+                created["data_quality_warnings"] = warnings
+            return 201, created
+
+        if method == "PATCH" and path == "/api/threads/TH1":
+            for key, value in (payload or {}).items():
+                self.thread[key] = value
+            return 200, copy.deepcopy(self.thread)
+
+        if method == "GET" and path == "/api/tasks":
+            return 200, {"tasks": []}
 
         if method == "GET" and path == "/api/tasks/T1":
             return 200, copy.deepcopy(self.task)
@@ -332,6 +398,221 @@ class PtCliTest(unittest.TestCase):
         matches = [r for r in self.server.requests if r["method"] == method and r["path"] == path]
         self.assertTrue(matches, f"missing {method} {path}; requests={self.server.requests!r}")
         return matches[-1]
+
+    def test_decide_parser_supports_legacy_create_and_update_forms(self) -> None:
+        module = load_pt_module()
+        parser = module.build_parser()
+
+        legacy = parser.parse_args(["decide", "제목", "--body", "상세 본문"])
+        self.assertEqual(legacy.title, "제목")
+        self.assertIsNone(legacy.thread_ref)
+        self.assertEqual(legacy.body, "상세 본문")
+
+        update = parser.parse_args([
+            "decide",
+            "update",
+            "TH1",
+            "--waiting-on",
+            "external",
+            "--waiting-reason",
+            "외부 응답 대기",
+        ])
+        self.assertEqual(update.title, "update")
+        self.assertEqual(update.thread_ref, "TH1")
+        self.assertEqual(update.waiting_on, "external")
+        self.assertEqual(update.waiting_reason, "외부 응답 대기")
+
+        repeated = parser.parse_args([
+            "decide",
+            "제목",
+            "--option",
+            "A|첫째",
+            "--option",
+            "*B|둘째",
+        ])
+        self.assertEqual(repeated.option, ["A|첫째", "*B|둘째"])
+
+        thread_update = parser.parse_args(["thread", "update", "TH1", "--title", "새 제목"])
+        self.assertEqual(thread_update.thread_id, "TH1")
+        self.assertEqual(thread_update.new_title, "새 제목")
+
+    def test_decide_create_extended_fields_sends_exact_json_payload(self) -> None:
+        proc = self.run_pt(
+            "decide",
+            "배포 경로 선택",
+            "--body",
+            "배포 경로를 확정해야 합니다.",
+            "--question",
+            "어느 배포 경로로 진행할까요?",
+            "--context",
+            "두 경로의 비용과 롤백 위험이 다릅니다.",
+            "--option",
+            "점진 배포|트래픽을 나눠 위험을 낮춥니다",
+            "--option",
+            "*즉시 배포|빠르지만 롤백 준비가 필요합니다",
+            "--recommend",
+            "즉시 배포",
+            "--approve-effect",
+            "운영 배포를 시작합니다",
+            "--reject-effect",
+            "배포를 보류하고 점진안을 재검토합니다",
+            "--waiting-on",
+            "human",
+            "--waiting-reason",
+            "대표 승인 필요",
+        )
+
+        self.assertIn("Opened decision thread: THNEW", proc.stdout)
+        self.assertNotIn("data_quality_warning", proc.stderr)
+        req = self.last_request("POST", "/api/threads")
+        self.assertEqual(
+            req["payload"],
+            {
+                "project_id": "P1",
+                "kind": "decision",
+                "severity": "warn",
+                "status": "needs_human",
+                "title": "배포 경로 선택",
+                "body": "배포 경로를 확정해야 합니다.",
+                "created_by": "test-agent",
+                "decision_question": "어느 배포 경로로 진행할까요?",
+                "context_summary": "두 경로의 비용과 롤백 위험이 다릅니다.",
+                "options": [
+                    {
+                        "id": "opt1",
+                        "label": "점진 배포",
+                        "detail": "트래픽을 나눠 위험을 낮춥니다",
+                        "recommended": False,
+                    },
+                    {
+                        "id": "opt2",
+                        "label": "즉시 배포",
+                        "detail": "빠르지만 롤백 준비가 필요합니다",
+                        "recommended": True,
+                    },
+                ],
+                "recommendation": "즉시 배포",
+                "approve_effect": "운영 배포를 시작합니다",
+                "reject_effect": "배포를 보류하고 점진안을 재검토합니다",
+                "waiting_on": "human",
+                "waiting_reason": "대표 승인 필요",
+            },
+        )
+
+    def test_decide_legacy_title_body_invocation_still_posts_same_shape(self) -> None:
+        proc = self.run_pt("decide", "제목", "--body", "레거시 본문")
+        self.assertIn("Opened decision thread: THNEW", proc.stdout)
+        self.assertIn("data_quality_warning: context_summary is missing", proc.stderr)
+        req = self.last_request("POST", "/api/threads")
+        self.assertEqual(
+            req["payload"],
+            {
+                "project_id": "P1",
+                "kind": "decision",
+                "severity": "warn",
+                "status": "needs_human",
+                "title": "제목",
+                "body": "레거시 본문",
+                "created_by": "test-agent",
+            },
+        )
+
+    def test_decide_update_sends_patch_with_waiting_context(self) -> None:
+        proc = self.run_pt(
+            "decide",
+            "update",
+            "TH1",
+            "--status",
+            "needs_human",
+            "--title",
+            "외부 API 응답 대기 중",
+            "--severity",
+            "critical",
+            "--question",
+            "키 도착 전 mock 구현을 유지할까요?",
+            "--context",
+            "외부 제공사 승인이 늦어지고 있습니다.",
+            "--option",
+            "mock 유지|검증만 분리합니다",
+            "--option",
+            "*작업 중지|외부 응답까지 구현을 멈춥니다",
+            "--recommend",
+            "작업 중지",
+            "--approve-effect",
+            "mock 경로를 계속 사용합니다",
+            "--reject-effect",
+            "구현을 중지합니다",
+            "--waiting-on",
+            "external",
+            "--waiting-reason",
+            "외부 제공사 API 키 발급 회신 대기",
+        )
+
+        self.assertIn("Updated decision thread: TH1", proc.stdout)
+        req = self.last_request("PATCH", "/api/threads/TH1")
+        self.assertEqual(
+            req["payload"],
+            {
+                "status": "needs_human",
+                "title": "외부 API 응답 대기 중",
+                "severity": "critical",
+                "decision_question": "키 도착 전 mock 구현을 유지할까요?",
+                "context_summary": "외부 제공사 승인이 늦어지고 있습니다.",
+                "options": [
+                    {"id": "opt1", "label": "mock 유지", "detail": "검증만 분리합니다", "recommended": False},
+                    {"id": "opt2", "label": "작업 중지", "detail": "외부 응답까지 구현을 멈춥니다", "recommended": True},
+                ],
+                "recommendation": "작업 중지",
+                "approve_effect": "mock 경로를 계속 사용합니다",
+                "reject_effect": "구현을 중지합니다",
+                "waiting_on": "external",
+                "waiting_reason": "외부 제공사 API 키 발급 회신 대기",
+            },
+        )
+
+    def test_thread_update_clean_grammar_sends_patch(self) -> None:
+        self.run_pt("thread", "update", "TH1", "--waiting-on", "external", "--waiting-reason", "고객 회신 대기")
+        req = self.last_request("PATCH", "/api/threads/TH1")
+        self.assertEqual(req["payload"], {"waiting_on": "external", "waiting_reason": "고객 회신 대기"})
+
+    def test_area_update_resolves_name_and_patches_description_scope_owner(self) -> None:
+        proc = self.run_pt(
+            "area",
+            "update",
+            "server",
+            "--desc",
+            "백엔드 API와 MCP 서버 변경을 담당하는 영역",
+            "--scope",
+            "crates/**, scripts/pt",
+            "--owner",
+            "mac",
+        )
+
+        self.assertIn("Updated area: server", proc.stdout)
+        patch = self.last_request("PATCH", "/api/areas/server")
+        self.assertEqual(
+            patch["payload"],
+            {
+                "description": "백엔드 API와 MCP 서버 변경을 담당하는 영역",
+                "scope_globs": ["crates/**", "scripts/pt"],
+                "owner_host_id": "mac",
+            },
+        )
+        lookup = [r for r in self.server.requests if r["method"] == "GET" and r["path"] == "/api/areas"]
+        self.assertTrue(lookup)
+        self.assertEqual(lookup[-1]["query"].get("project_id"), ["P1"])
+
+    def test_inbox_and_status_show_decision_and_waiting_context(self) -> None:
+        inbox = self.run_pt("inbox")
+        self.assertIn("decision_question: 외부 API 키가 도착하기 전 임시 구현을 계속할까요?", inbox.stdout)
+        self.assertIn("waiting_on: external", inbox.stdout)
+        self.assertIn("waiting_reason: 외부 제공사 API 키 발급 회신 대기", inbox.stdout)
+
+        status = self.run_pt("status")
+        self.assertIn("[Open Decisions / Threads]", status.stdout)
+        self.assertIn("decision_question: 외부 API 키가 도착하기 전 임시 구현을 계속할까요?", status.stdout)
+        self.assertIn("waiting_on: external", status.stdout)
+        self.assertIn("waiting_reason: 외부 제공사 API 키 발급 회신 대기", status.stdout)
 
     def test_task_add_extended_fields_and_repeated_criteria(self) -> None:
         proc = self.run_pt(

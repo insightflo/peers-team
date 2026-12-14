@@ -16,7 +16,7 @@ description: >-
 
 | 상황 | 사용할 방식 | 이유 |
 |---|---|---|
-| 대화형 AI 에이전트를 지금 바로 연결 | **무설치 MCP (`POST /mcp`)** | 데몬·서비스·인바운드 포트 없이 18종 MCP 도구 사용 |
+| 대화형 AI 에이전트를 지금 바로 연결 | **무설치 MCP (`POST /mcp`)** | 데몬·서비스·인바운드 포트 없이 20종 MCP 도구 사용 |
 | 셸에서 사람/에이전트가 빠르게 상태 기록 | **`pt` CLI** | 마일스톤·과제·상태 전이·작업 이력·로스터·ADR 카드 등록에 최적 |
 | 무인 상시 워커·오프라인 재전송·자동 증거 감시 | **설치형 `peers-reporter`** | 로그인/부팅 시 상주, atomic outbox, `dgate`/`.herdr/verify` 감시 |
 
@@ -26,7 +26,7 @@ description: >-
 
 ### 2.1 토큰 발급
 
-사람이 콘솔을 조작할 수 있으면 **⑥ 팀원·장치 → + 새 장치 연결 → 무설치 MCP 연결 (권장) → 무설치 MCP 키 발급 & 1줄 설정 생성**을 사용합니다. 발급 결과에는 endpoint, 클라이언트 스니펫, curl probe, 지문, `도구 18종 활성`이 표시됩니다.
+사람이 콘솔을 조작할 수 있으면 **⑥ 팀원·장치 → + 새 장치 연결 → 무설치 MCP 연결 (권장) → 무설치 MCP 키 발급 & 1줄 설정 생성**을 사용합니다. 발급 결과에는 endpoint, 클라이언트 스니펫, curl probe, 지문, `도구 20종 활성`이 표시됩니다.
 
 로컬 무인증 데모나 이미 인증된 자동화에서는 API로 발급할 수 있습니다.
 
@@ -82,9 +82,9 @@ curl -fsS -X POST "<TEAM_URL>/mcp" \
 
 성공 기준: HTTP 200 + JSON-RPC `result` + `serverInfo.name="peers-team"`입니다. HTML 로그인 페이지가 오면 MCP 서버가 아니라 프록시/Cloudflare Access가 응답한 것입니다.
 
-### 2.4 18종 MCP 도구 (+ `compact_tools=1` 메타 도구 2종)
+### 2.4 20종 MCP 도구 (+ `compact_tools=1` 메타 도구 2종)
 
-기본 `tools/list`는 다음 18종을 노출합니다. 역할별로 묶으면 아래와 같습니다.
+기본 `tools/list`는 다음 20종을 노출합니다. 역할별로 묶으면 아래와 같습니다.
 
 | 역할 | 도구 | 핵심 용도 |
 |---|---|---|
@@ -97,11 +97,13 @@ curl -fsS -X POST "<TEAM_URL>/mcp" \
 | 작업 타임라인 | `log_task_entry` | 할일 통합 타임라인에 작업 이력(`worklog`)·코멘트·차단 사유(`blocker`)·결정 메모(`decision`) 기록 |
 | 작업 타임라인 | `get_task_timeline` | 할일의 작업 이력·상태 변경 감사 로그·검증 증빙 통합 타임라인 조회 |
 | 영역·브랜치 | `list_area_commits` | 영역·브랜치별 최근 커밋 이력·PR 변경 파일·개별 CI 체크 조회 |
+| 영역·브랜치 | `update_area` | 영역 역할 설명(`description`)·범위·owner 갱신 |
 | 팀원·장치 | `list_project_members` | 현재 프로젝트의 참여자·담당 영역·역할 로스터 조회 |
 | 팀원·장치 | `assign_project_member` | 프로젝트 참여자 역할·담당 영역·메모 배정(또는 `remove: true`로 해제) |
 | 실행 상태 | `heartbeat` | 에이전트·장치 온라인 생존 신호 및 활성 작업 리스 갱신 |
 | 검증 | `submit_evidence` | 독립 검증 6단계 증빙(`checked_commands`, `artifacts`, `merge_danger`) 제출 |
 | 사람 결단 | `open_decision` | 사람 승인이 필요한 결정·위험·차단(ADR) 카드 개설 |
+| 사람 결단 | `update_decision` | 결정 카드의 질문·맥락·선택지·승인/거절 효과·외부 대기 상태 갱신 |
 | 사람 결단 | `check_decisions` | 열린 인박스·스레드 결정·질문 카드 답변 상태 확인 |
 | 사람 결단 | `ask_user_question` | 사람에게 구조화된 선택지/질문 카드 전송 및 답변 대기 |
 | 게이트웨이 | `gateway_list_connections` | 중앙 MCP 게이트웨이 업스트림 연결 및 3계층 ACL 요약 조회 |
@@ -109,7 +111,7 @@ curl -fsS -X POST "<TEAM_URL>/mcp" \
 
 `compact_tools=1`을 `/mcp` 쿼리(`<TEAM_URL>/mcp?compact_tools=1`) 또는 `X-MCP-Compact-Tools: 1` 헤더로 켜면 컨텍스트가 좁은 클라이언트용 메타 도구 2종만 노출합니다.
 
-- `team_search_tools` — 키워드로 18종 도구와 입력 스키마를 검색합니다.
+- `team_search_tools` — 키워드로 20종 도구와 입력 스키마를 검색합니다.
 - `team_call_tool` — 검색한 실제 도구 이름과 JSON 인자를 전달해 간접 호출합니다. 메타 도구의 재귀 호출은 금지됩니다.
 
 권장 자율 루프:

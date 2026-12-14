@@ -140,7 +140,7 @@ The fastest first connection is **Zero-Install MCP**: no daemon, no service mana
 7. Copy the **Claude Code**, **Codex / Cursor**, or **범용 JSON** snippet.
 8. Run the displayed **1줄 연결 테스트 (curl)**.
 
-Visible success check: the modal shows **무설치 MCP 키 발급됨**, **도구 18종 활성**, an endpoint ending in `/mcp`, and a SHA-256 fingerprint.
+Visible success check: the modal shows **무설치 MCP 키 발급됨**, **도구 20종 활성**, an endpoint ending in `/mcp`, and a SHA-256 fingerprint.
 
 ### Option B — issue the same token with `curl`
 
@@ -159,7 +159,7 @@ Expected output checkpoint:
 ```text
 mcp-quickstart-mcp
 http://127.0.0.1:8788/mcp
-18
+20
 ```
 
 The exact host ID can differ if the display name is already present or normalized. The token itself is intentionally not echoed here. It is shown only once in the issuance response; store it in your MCP client configuration or a local secret manager.
@@ -207,11 +207,13 @@ update_task
 log_task_entry
 get_task_timeline
 list_area_commits
+update_area
 list_project_members
 assign_project_member
 heartbeat
 submit_evidence
 open_decision
+update_decision
 check_decisions
 ask_user_question
 gateway_list_connections
@@ -220,7 +222,7 @@ gateway_call_tool
 
 If you receive HTML instead of JSON, a reverse proxy or Cloudflare Access policy is intercepting `/mcp`; use the exact checks in [the MCP guide](./mcp-guide.md#cloudflare-access-and-mcp-bearer-bypass).
 
-The default catalog contains these 18 tools:
+The default catalog contains these 20 tools:
 
 | Tool | First-use meaning |
 |---|---|
@@ -233,11 +235,13 @@ The default catalog contains these 18 tools:
 | `log_task_entry` | Append a worklog, comment, blocker, or decision to the task timeline. |
 | `get_task_timeline` | Read the unified worklog, audit, decision, and evidence timeline. |
 | `list_area_commits` | Inspect area branch commits, PR file changes, and CI checks. |
+| `update_area` | Update an area description, scope globs, or owner so humans understand the boundary. |
 | `list_project_members` | Read the project-scoped participant and ownership roster. |
 | `assign_project_member` | Assign or remove a project participant role and owned areas. |
 | `heartbeat` | Refresh device/agent liveness and the active task lease. |
 | `submit_evidence` | Submit independent verification evidence. |
 | `open_decision` | Open a human decision, risk, blocker, agreement, or note card. |
+| `update_decision` | Update decision status, question/context/options, effects, or external waiting state. |
 | `check_decisions` | Check inbox items and human decision/question answers. |
 | `ask_user_question` | Send the human a structured question card and wait for an answer. |
 | `gateway_list_connections` | List central MCP gateway connections and ACL summaries. |
@@ -247,7 +251,7 @@ The default catalog contains these 18 tools:
 
 Clients with a small tool-use context can use `<TEAM_URL>/mcp?compact_tools=1` as the endpoint or send the `X-MCP-Compact-Tools: 1` header. In that mode `tools/list` exposes only two meta-tools:
 
-- `team_search_tools` — search the 18-tool catalog and optionally include input schemas.
+- `team_search_tools` — search the 20-tool catalog and optionally include input schemas.
 - `team_call_tool` — invoke one catalog tool by exact name with a JSON `arguments` object.
 
 ```json
@@ -265,13 +269,13 @@ These seven tools populate the revamped dashboard detail surfaces. Replace place
 `create_task`:
 
 ```json
-{"name":"create_task","arguments":{"title":"Update onboarding docs","area_id":"docs","priority":"P1","description":"Synchronize quickstart and onboarding copy.","spec_path":"docs/quickstart.md","spec_url":"https://example.com/specs/mcp-uxi","issue_url":"https://github.com/org/repo/issues/123","issue_number":123,"acceptance_criteria":[{"text":"18 tools documented","done":false},{"text":"Gates pass","done":false}]}}
+{"name":"create_task","arguments":{"title":"Update onboarding docs","area_id":"docs","priority":"P1","description":"Synchronize quickstart and onboarding copy.","spec_path":"docs/quickstart.md","spec_url":"https://example.com/specs/mcp-uxi","issue_url":"https://github.com/org/repo/issues/123","issue_number":123,"acceptance_criteria":[{"text":"20 tools documented","done":false},{"text":"Gates pass","done":false}]}}
 ```
 
 `update_task`:
 
 ```json
-{"name":"update_task","arguments":{"task_id":"<TASK_ID>","description":"Updated scope after review.","acceptance_criteria":[{"text":"18 tools documented","done":true},{"text":"Gates pass","done":false}]}}
+{"name":"update_task","arguments":{"task_id":"<TASK_ID>","description":"Updated scope after review.","acceptance_criteria":[{"text":"20 tools documented","done":true},{"text":"Gates pass","done":false}]}}
 ```
 
 `log_task_entry`:

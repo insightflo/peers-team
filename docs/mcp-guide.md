@@ -15,7 +15,7 @@ A device Bearer token is required outside local no-auth development mode. No loc
 ```mermaid
 flowchart LR
   A["MCP client<br/>Claude / Codex / Cursor / Windsurf / Antigravity / Gemini"] -->|"POST /mcp<br/>Authorization: Bearer <token>"| B["teamd"]
-  B --> C["18 MCP tools"]
+  B --> C["20 MCP tools"]
   C --> D["tasks · evidence · decisions"]
   E["peers-reporter<br/>optional always-on daemon"] -->|"heartbeat/evidence<br/>direct or blind E2EE relay"| B
 ```
@@ -39,7 +39,7 @@ MCP and `peers-reporter` are complementary:
 6. Click **무설치 MCP 키 발급 & 1줄 설정 생성**.
 7. Copy the snippet for your client and run the shown curl probe.
 
-Visible success check: **무설치 MCP 키 발급됨**, **도구 18종 활성**, an endpoint ending in `/mcp`, and a fingerprint.
+Visible success check: **무설치 MCP 키 발급됨**, **도구 20종 활성**, an endpoint ending in `/mcp`, and a fingerprint.
 
 ### API path
 
@@ -75,11 +75,13 @@ A successful `201` response has this shape:
     "log_task_entry",
     "get_task_timeline",
     "list_area_commits",
+    "update_area",
     "list_project_members",
     "assign_project_member",
     "heartbeat",
     "submit_evidence",
     "open_decision",
+    "update_decision",
     "check_decisions",
     "ask_user_question",
     "gateway_list_connections",
@@ -112,7 +114,7 @@ Also verify the tool inventory:
 curl -fsS -X POST "<TEAM_URL>/mcp" -H "Content-Type: application/json" -H "Authorization: Bearer <DEVICE_TOKEN>" -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 ```
 
-Expected success checkpoint: `result.tools` contains exactly these 18 tool names:
+Expected success checkpoint: `result.tools` contains exactly these 20 tool names:
 
 ```text
 team_overview
@@ -124,11 +126,13 @@ update_task
 log_task_entry
 get_task_timeline
 list_area_commits
+update_area
 list_project_members
 assign_project_member
 heartbeat
 submit_evidence
 open_decision
+update_decision
 check_decisions
 ask_user_question
 gateway_list_connections
@@ -160,7 +164,7 @@ Verify registration:
 claude mcp list
 ```
 
-Expected success checkpoint: `peers-team` is listed as an HTTP MCP server. Inside Claude Code, `/mcp` or the client's MCP panel should show the 18 peers-team tools.
+Expected success checkpoint: `peers-team` is listed as an HTTP MCP server. Inside Claude Code, `/mcp` or the client's MCP panel should show the 20 peers-team tools.
 
 To replace a stale token, remove/re-add or update the entry according to your installed Claude Code version:
 
@@ -232,7 +236,7 @@ Cursor supports environment interpolation in MCP configuration. To keep the secr
 
 Restart Cursor after editing the file.
 
-Expected success checkpoint: Cursor's MCP/tools panel shows `peers-team` and exposes the 18 tools.
+Expected success checkpoint: Cursor's MCP/tools panel shows `peers-team` and exposes the 20 tools.
 
 ### 4.4 Windsurf / Devin Desktop
 
@@ -273,7 +277,7 @@ If your version accepts environment interpolation, keep the secret outside the f
 
 Press the MCP refresh button after saving.
 
-Expected success checkpoint: `peers-team` is connected rather than permanently `loading` or `disconnected`, and the 18 tools appear in Cascade/Devin.
+Expected success checkpoint: `peers-team` is connected rather than permanently `loading` or `disconnected`, and the 20 tools appear in Cascade/Devin.
 
 ### 4.5 Google Antigravity
 
@@ -294,7 +298,7 @@ Use `serverUrl` for a remote Streamable HTTP server:
 }
 ```
 
-Expected success checkpoint: Antigravity's MCP manager shows `peers-team` connected and lists the 18 tools.
+Expected success checkpoint: Antigravity's MCP manager shows `peers-team` connected and lists the 20 tools.
 
 ### 4.6 Gemini CLI
 
@@ -315,7 +319,7 @@ Gemini CLI uses `~/.gemini/settings.json` for user-level MCP configuration. Its 
 
 If your Gemini CLI version supports environment expansion, prefer a secret reference such as `Bearer $PEERS_TEAM_DEVICE_TOKEN` or `Bearer ${PEERS_TEAM_DEVICE_TOKEN}` according to that version's settings syntax.
 
-Expected success checkpoint: `/mcp` inside Gemini CLI shows `peers-team` and the 18 tools.
+Expected success checkpoint: `/mcp` inside Gemini CLI shows `peers-team` and the 20 tools.
 
 > **Do not mix remote keys blindly:** Cursor commonly uses `url`; Windsurf/Antigravity use `serverUrl`; Gemini CLI uses `httpUrl`; Codex uses TOML `url`; Claude Code uses the CLI command. If one key is ignored, verify the exact key for the client/version instead of adding all three keys at once.
 
@@ -348,7 +352,7 @@ Transport requirements:
 
 ## 5. MCP tool reference
 
-The default catalog contains **18 MCP tools**. All tool calls use the same JSON-RPC envelope:
+The default catalog contains **20 MCP tools**. All tool calls use the same JSON-RPC envelope:
 
 ```json
 {
@@ -366,9 +370,9 @@ Successful tool calls return both `result.structuredContent` and a pretty-printe
 
 ### Compact catalog mode (`compact_tools=1`)
 
-Clients with a small tool-use context can expose two meta-tools instead of all 18 full definitions. Enable compact mode either by using `<TEAM_URL>/mcp?compact_tools=1` as the MCP endpoint or by sending the `X-MCP-Compact-Tools: 1` header. In compact mode `tools/list` returns only:
+Clients with a small tool-use context can expose two meta-tools instead of all 20 full definitions. Enable compact mode either by using `<TEAM_URL>/mcp?compact_tools=1` as the MCP endpoint or by sending the `X-MCP-Compact-Tools: 1` header. In compact mode `tools/list` returns only:
 
-- `team_search_tools` — search the 18-tool catalog by keyword and optionally include input schemas.
+- `team_search_tools` — search the 20-tool catalog by keyword and optionally include input schemas.
 - `team_call_tool` — invoke one underlying catalog tool by exact name with a JSON `arguments` object.
 
 Compact examples:
@@ -381,7 +385,7 @@ Compact examples:
 {"name":"team_call_tool","arguments":{"name":"get_task_timeline","arguments":{"task_id":"T-abc123","entry_kind":"worklog","limit":20}}}
 ```
 
-`team_call_tool` cannot recursively call `team_call_tool` or `team_search_tools`. In normal mode those two meta-tools are not a replacement for the full 18-tool inventory; they are a compact discovery/proxy surface.
+`team_call_tool` cannot recursively call `team_call_tool` or `team_search_tools`. In normal mode those two meta-tools are not a replacement for the full 20-tool inventory; they are a compact discovery/proxy surface.
 
 ### How the tools feed the UXI 6-tab dashboard
 
@@ -470,7 +474,7 @@ Concise full-shape example:
     "issue_url":"https://github.com/org/repo/issues/123",
     "issue_number":123,
     "acceptance_criteria":[
-      {"text":"18 tools documented","done":false},
+      {"text":"20 tools documented","done":false},
       {"text":"node --check passes","done":false}
     ]
   }
@@ -494,7 +498,7 @@ Optional: `title`, `description`, `spec_url`, `spec_path`, `issue_url`, `issue_n
     "task_id":"T-abc123",
     "description":"Updated scope after the ADR ruling.",
     "acceptance_criteria":[
-      {"text":"18 tools documented","done":true},
+      {"text":"20 tools documented","done":true},
       {"text":"node --check passes","done":false}
     ]
   }
@@ -1058,7 +1062,7 @@ Before saying an MCP setup is complete, verify:
 
 - [ ] `curl <TEAM_URL>/health` returns `{"ok":true,"engine":"rust",...}`
 - [ ] `initialize` returns JSON-RPC `200`, not HTML
-- [ ] `tools/list` shows exactly 18 tools
+- [ ] `tools/list` shows exactly 20 tools
 - [ ] `team_overview` succeeds
 - [ ] `next_task` returns `actionable_tasks`, `open_inbox`, and `recent_resolved_adrs`
 - [ ] the client config file does not commit the raw token to git
