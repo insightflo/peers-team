@@ -817,6 +817,9 @@ pub fn local_git_recent_commits(local_path: &str, branch: &str) -> Option<Vec<Va
     if branch_trimmed.is_empty() {
         return None;
     }
+    if !teamd_core::db::is_safe_git_branch_ref(branch_trimmed) {
+        return Some(Vec::new());
+    }
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(trimmed)
@@ -824,7 +827,9 @@ pub fn local_git_recent_commits(local_path: &str, branch: &str) -> Option<Vec<Va
         .arg("-n")
         .arg("10")
         .arg("--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI")
+        .arg("--end-of-options")
         .arg(branch_trimmed)
+        .arg("--")
         .output()
         .ok()?;
     if !output.status.success() {
@@ -1542,6 +1547,57 @@ mod tests {
         "# TODO\n- [x] Remote done\n- [ ] Remote open\n```md\n- [ ] Fenced ignore\n```\n";
     const TODO_MARKDOWN_B64: &str =
         "IyBUT0RPCi0gW3hdIFJlbW90ZSBkb25lCi0gWyBdIFJlbW90ZSBvcGVuCmBgYG1kCi0g\nWyBdIEZlbmNlZCBpZ25vcmUKYGBgCg==\r\n";
+
+    #[test]
+    fn test_local_git_recent_commits_rejects_option_injection() {
+        fn run_git(dir: &std::path::Path, args: &[&str]) {
+            let status = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .status()
+                .expect("spawn git");
+            assert!(status.success(), "git {:?} failed with {status}", args);
+        }
+
+        let repo = std::env::temp_dir().join(format!("teamd-gitlog-test-{}", new_id("", 0)));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).expect("create temp repo");
+        run_git(&repo, &["init", "-q"]);
+        std::fs::write(repo.join("file.txt"), "hello\n").expect("write file");
+        run_git(&repo, &["add", "file.txt"]);
+        run_git(
+            &repo,
+            &[
+                "-c",
+                "user.name=teamd-test",
+                "-c",
+                "user.email=teamd-test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "initial",
+            ],
+        );
+
+        let repo_str = repo.to_string_lossy().to_string();
+        let evil_path = std::env::temp_dir().join(format!("teamd-gitlog-evil-{}", new_id("", 0)));
+        let injected = format!("--output={}", evil_path.display());
+        let blocked = local_git_recent_commits(&repo_str, &injected)
+            .expect("invalid branch refs must return an empty commit list");
+        assert!(blocked.is_empty(), "injected branch must produce no commits");
+        assert!(
+            !evil_path.exists(),
+            "git option injection created unexpected file: {}",
+            evil_path.display()
+        );
+
+        let commits = local_git_recent_commits(&repo_str, "HEAD").expect("valid HEAD ref");
+        assert_eq!(commits.len(), 1, "valid branch must still return the commit");
+        assert_eq!(commits[0]["message"], "initial");
+
+        let _ = std::fs::remove_dir_all(&repo);
+        let _ = std::fs::remove_file(&evil_path);
+    }
 
     #[test]
     fn scope_glob_and_check_runs_helpers() {

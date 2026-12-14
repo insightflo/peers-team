@@ -53,6 +53,34 @@ pub const VALID_MCP_AUTH_KINDS: &[&str] = &["none", "bearer"];
 /// Valid `task_comments.entry_kind` values (worklog / comment / blocker / decision).
 pub const VALID_TASK_COMMENT_KINDS: &[&str] = &["worklog", "comment", "blocker", "decision"];
 
+/// Return true when `branch` is safe to pass to git as a branch/ref argument.
+pub fn is_safe_git_branch_ref(branch: &str) -> bool {
+    if branch.is_empty() || branch.len() > 255 {
+        return false;
+    }
+    if branch.starts_with('-') || branch.starts_with('/') || branch.starts_with('.') {
+        return false;
+    }
+    if branch.ends_with('/') || branch.ends_with('.') || branch.ends_with(".lock") {
+        return false;
+    }
+    if branch.contains("..")
+        || branch.contains("//")
+        || branch.contains("@{")
+        || branch.contains('\\')
+    {
+        return false;
+    }
+    if branch.chars().any(|c| {
+        c.is_whitespace() || c.is_control() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[')
+    }) {
+        return false;
+    }
+    branch
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
+}
+
 #[derive(Debug)]
 pub enum DbError {
     NotFound(String),
@@ -3527,6 +3555,11 @@ pub fn create_area(conn: &Connection, data: &Value) -> Result<Value, DbError> {
     let branch = data_opt_str(obj, "branch")
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("area/{name}"));
+    if !is_safe_git_branch_ref(&branch) {
+        return Err(DbError::Validation(format!(
+            "Invalid git branch name for area: {branch}"
+        )));
+    }
     let base_commit = data_opt_str(obj, "base_commit")
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "9c1e4a2".to_string());
@@ -7141,6 +7174,90 @@ mod onboarding_tests {
         let conn = connect(Path::new(":memory:")).expect("connect in-memory");
         init_db(&conn).expect("init_db");
         conn
+    }
+
+    #[test]
+    fn test_is_safe_git_branch_ref_accepts_expected_and_rejects_unsafe_refs() {
+        for branch in [
+            "main",
+            "HEAD",
+            "area/docs",
+            "area/backend",
+            "feat/x",
+            "release-1.2.3",
+            "user_name/feature",
+        ] {
+            assert!(is_safe_git_branch_ref(branch), "expected valid ref: {branch}");
+        }
+
+        let too_long = "a".repeat(256);
+        for branch in [
+            "",
+            "-output=/tmp/pwned",
+            "--output=/tmp/pwned",
+            "/main",
+            ".main",
+            "main/",
+            "main.",
+            "main.lock",
+            "main..next",
+            "main//next",
+            "main@{next",
+            "main\\next",
+            "main next",
+            "main\tnext",
+            "main\nnext",
+            "main\x1fnext",
+            "main\x7fnext",
+            "main~next",
+            "main^next",
+            "main:next",
+            "main?next",
+            "main*next",
+            "main[next",
+            "main@next",
+            "메인",
+            too_long.as_str(),
+        ] {
+            assert!(!is_safe_git_branch_ref(branch), "expected unsafe ref: {branch:?}");
+        }
+    }
+
+    #[test]
+    fn test_create_area_rejects_git_option_injection_branch() {
+        let conn = setup_db();
+        conn.execute(
+            "INSERT INTO projects (project_id, repo, created_at) VALUES ('P-SEC', 'acme/sec', 1000)",
+            [],
+        )
+        .unwrap();
+
+        let err = create_area(
+            &conn,
+            &json!({
+                "project_id": "P-SEC",
+                "name": "evil",
+                "scope_globs": ["src/**"],
+                "branch": "--output=/tmp/pwned"
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)));
+        assert!(err.to_string().contains("branch"), "{err}");
+
+        for branch in ["main", "area/docs", "area/backend", "feat/x"] {
+            let created = create_area(
+                &conn,
+                &json!({
+                    "project_id": "P-SEC",
+                    "name": format!("ok-{}", branch.replace('/', "-")),
+                    "scope_globs": [format!("src/{}/**", branch.replace('/', "-"))],
+                    "branch": branch
+                }),
+            )
+            .unwrap_or_else(|e| panic!("expected branch {branch} to be accepted: {e}"));
+            assert_eq!(created["branch"], branch);
+        }
     }
 
     #[test]

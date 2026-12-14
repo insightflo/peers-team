@@ -1896,7 +1896,7 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
                         .map(String::from)
                 })
                 .unwrap_or_default();
-            if !local_path.is_empty() {
+            if !local_path.is_empty() && db::is_safe_git_branch_ref(&branch) {
                 if let Some(fetched) =
                     github_sync::local_git_recent_commits(&local_path, &branch)
                 {
