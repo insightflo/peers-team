@@ -453,7 +453,7 @@ Purpose: create a task with the WBS detail fields that drive the revamped dashbo
 
 Required: `title`.
 
-Optional: `project_id`, `area_id`, `milestone_id`, `priority` (`P0|P1|P2|P3`), `status`, `assignee_id`, `verifier_id`, `description`, `spec_url`, `spec_path`, `issue_url`, `issue_number` (integer), `acceptance_criteria` (array of `{text, done?}`), `depends_on` (array of task IDs), `start_at`, `due_at`, `actor`.
+Optional: `project_id`, `area_id`, `milestone_id`, `priority` (`P0|P1|P2`), `status` (`queued|dispatched|accepted|running`; default `queued`), `assignee_id`, `verifier_id`, `description`, `spec_url`, `spec_path`, `issue_url`, `issue_number` (integer), `acceptance_criteria` (array of `{text, done?}`), `depends_on` (array of task IDs), `start_at`, `due_at`, `actor`.
 
 Concise full-shape example:
 
@@ -485,7 +485,7 @@ Purpose: update a task's detail description, spec/issue links, acceptance checkl
 
 Required: `task_id`.
 
-Optional: `title`, `description`, `spec_url`, `spec_path`, `issue_url`, `issue_number`, `acceptance_criteria`, `priority`, `area_id`, `milestone_id`, `start_at`, `due_at`, `actor`.
+Optional: `title`, `description`, `spec_url`, `spec_path`, `issue_url`, `issue_number`, `acceptance_criteria`, `priority` (`P0|P1|P2`), `area_id`, `milestone_id`, `start_at`, `due_at`, `actor`.
 
 ```json
 {

@@ -6398,6 +6398,26 @@ mod tests {
         ] {
             assert!(listed_names.contains(&required), "missing {required}: {listed_names:?}");
         }
+        for tool_name in ["create_task", "update_task"] {
+            let tool = listed_tools
+                .iter()
+                .find(|t| t["name"] == tool_name)
+                .unwrap_or_else(|| panic!("missing {tool_name} schema"));
+            assert_eq!(
+                tool["inputSchema"]["properties"]["priority"]["enum"],
+                json!(["P0", "P1", "P2"]),
+                "{tool_name} priority enum mismatch"
+            );
+        }
+        let create_tool = listed_tools
+            .iter()
+            .find(|t| t["name"] == "create_task")
+            .expect("missing create_task schema");
+        assert_eq!(
+            create_tool["inputSchema"]["properties"]["status"]["enum"],
+            json!(["queued", "dispatched", "accepted", "running"]),
+            "create_task status enum mismatch"
+        );
 
         // Compact discovery exposes the new UXI tools through team_search_tools.
         let (s, _, search_log) = call_mcp(
@@ -6440,6 +6460,21 @@ mod tests {
         assert_eq!(s, 200, "{bad_issue:?}");
         assert_eq!(bad_issue["result"]["isError"], true);
         assert!(tool_error_text(&bad_issue).contains("issue_url"));
+
+        // Machine callers cannot bypass the verification workflow by creating
+        // tasks directly in terminal or verification states.
+        for (id, terminal_status) in [(60, "done"), (61, "verified")] {
+            let (s, _, rejected) = call_mcp(
+                id,
+                "create_task",
+                json!({"title": format!("machine {terminal_status}"), "area_id": "docs", "status": terminal_status}),
+            );
+            assert_eq!(s, 200, "{rejected:?}");
+            assert_eq!(rejected["result"]["isError"], true, "{rejected:?}");
+            let err = tool_error_text(&rejected);
+            assert!(err.contains("initial status"), "{err}");
+            assert!(err.contains(terminal_status), "{err}");
+        }
 
         // create_task accepts the enriched UXI fields end-to-end.
         let (s, _, created_resp) = call_mcp(
@@ -6672,6 +6707,95 @@ mod tests {
             .unwrap()
             .iter()
             .any(|p| p["peer_id"] == "win-coder" && p["source"] == "inferred"));
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_machine_roster_guard_auth_enabled_e2e() {
+        let pw_hash = crate::auth::hash_password_with_iterations("roster-secret", 1_000);
+        let auth = AuthConfig {
+            mode: AuthMode::Password,
+            admin_user: "admin".to_string(),
+            admin_password_hash: Some(pw_hash),
+            session_secret: "roster-guard-test-session-secret-0123456".to_string(),
+            session_ttl_sec: 3600,
+            ..AuthConfig::default()
+        };
+        let (handle, dir) = start_test_server_with_auth(true, auth);
+        let base = format!("http://{}", handle.addr());
+        let call_mcp = |id: i64, name: &str, arguments: Value, headers: &[(&str, &str)]| {
+            http_json_with_headers(
+                "POST",
+                &format!("{base}/mcp"),
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}
+                })),
+                headers,
+            )
+        };
+
+        // A seeded device token for host `win` cannot manage a peer owned by host `a1`.
+        let device_hdr = "Bearer dev-token-win-demo".to_string();
+        let device_headers = [("Authorization", device_hdr.as_str())];
+        let (s, _, cross_host) = call_mcp(
+            1,
+            "assign_project_member",
+            json!({"project_id": "peers-bridge", "peer_id": "a1-coder", "project_role": "cross-host attempt"}),
+            &device_headers,
+        );
+        assert_eq!(s, 200, "{cross_host:?}");
+        assert_eq!(cross_host["result"]["isError"], true, "{cross_host:?}");
+        assert!(cross_host["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Device tokens may only manage project roster entries for their own host."));
+
+        // The same device token can manage a peer belonging to its own host.
+        let (s, _, own_host) = call_mcp(
+            2,
+            "assign_project_member",
+            json!({"project_id": "peers-bridge", "peer_id": "win-coder", "project_role": "own-host role"}),
+            &device_headers,
+        );
+        assert_eq!(s, 200, "{own_host:?}");
+        assert_eq!(own_host["result"]["isError"], false, "{own_host:?}");
+        assert_eq!(
+            own_host["result"]["structuredContent"]["project_role"],
+            "own-host role"
+        );
+
+        // A human owner session is not host-restricted.
+        let (s_login, set_cookie, login) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/auth/login"),
+            Some(json!({"username": "admin", "password": "roster-secret"})),
+            &[],
+        );
+        assert_eq!(s_login, 200, "{login:?}");
+        let cookie = set_cookie
+            .expect("login must set a session cookie")
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let human_headers = [("Cookie", cookie.as_str())];
+        let (s, _, human_cross_host) = call_mcp(
+            3,
+            "assign_project_member",
+            json!({"project_id": "peers-bridge", "peer_id": "a1-coder", "project_role": "human-approved role"}),
+            &human_headers,
+        );
+        assert_eq!(s, 200, "{human_cross_host:?}");
+        assert_eq!(human_cross_host["result"]["isError"], false, "{human_cross_host:?}");
+        assert_eq!(
+            human_cross_host["result"]["structuredContent"]["project_role"],
+            "human-approved role"
+        );
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

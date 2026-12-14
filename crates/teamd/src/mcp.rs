@@ -6,13 +6,16 @@ use crate::http_proto::{HttpRequest, HttpResponse};
 use crate::mcp_gateway::{self, AclDecision};
 use crate::server::ServerState;
 use rand::RngCore;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::thread;
 use teamd_core::{db, evidence, state_machine};
 
 pub const MCP_PROTOCOL_DEFAULT: &str = "2025-03-26";
 pub const MCP_PROTOCOL_COMPAT: &str = "2024-11-05";
+
+const MACHINE_CREATE_TASK_INITIAL_STATUSES: &[&str] =
+    &["queued", "dispatched", "accepted", "running"];
 
 pub const MCP_TOOL_NAMES: &[&str] = &[
     "team_overview",
@@ -1270,6 +1273,14 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
             let Some(title) = opt_nonempty(args, "title") else {
                 return tool_result_err("title is required.");
             };
+            if !caller.is_human {
+                let initial_status = opt_nonempty(args, "status").unwrap_or("queued");
+                if !MACHINE_CREATE_TASK_INITIAL_STATUSES.contains(&initial_status) {
+                    return tool_result_err(format!(
+                        "Machine/device callers may only create tasks with initial status queued, dispatched, accepted, or running (got '{initial_status}')."
+                    ));
+                }
+            }
             let actor = opt_nonempty(args, "actor").unwrap_or(&caller.actor_label);
             let mut payload = json!({ "title": title });
             copy_present_fields(
@@ -1645,6 +1656,34 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                     Ok(pid) => pid,
                     Err(e) => return tool_result_err(e),
                 };
+                if let Some(auth_host) = caller.device_host_id.as_deref() {
+                    if !caller.is_human && state.auth.mode.is_enabled() {
+                        let target_host: Option<String> = match conn
+                            .query_row(
+                                "SELECT host_id FROM members WHERE peer_id = ?1",
+                                params![peer_id],
+                                |row| row.get(0),
+                            )
+                            .optional()
+                        {
+                            Ok(host) => host,
+                            Err(e) => {
+                                return tool_result_err(format!(
+                                    "Failed to look up project roster peer host: {e}"
+                                ))
+                            }
+                        };
+                        if target_host
+                            .as_deref()
+                            .map(|host| host != auth_host)
+                            .unwrap_or(false)
+                        {
+                            return tool_result_err(
+                                "Device tokens may only manage project roster entries for their own host.",
+                            );
+                        }
+                    }
+                }
                 let result = if remove {
                     match db::delete_project_member(&conn, &pid, peer_id) {
                         Ok(r) => r,
@@ -2111,8 +2150,8 @@ const UXI_TOOL_DEFINITIONS_JSON: &str = r#"[
                 "project_id": { "type": "string", "description": "Optional; inferred from the first active project when omitted." },
                 "area_id": { "type": "string", "description": "Optional; inferred as the project's first area when omitted." },
                 "milestone_id": { "type": "string" },
-                "priority": { "type": "string", "enum": ["P0", "P1", "P2", "P3"] },
-                "status": { "type": "string" },
+                "priority": { "type": "string", "enum": ["P0", "P1", "P2"] },
+                "status": { "type": "string", "enum": ["queued", "dispatched", "accepted", "running"], "default": "queued" },
                 "assignee_id": { "type": "string" },
                 "verifier_id": { "type": "string" },
                 "description": { "type": "string" },
@@ -2163,7 +2202,7 @@ const UXI_TOOL_DEFINITIONS_JSON: &str = r#"[
                         }
                     }
                 },
-                "priority": { "type": "string", "enum": ["P0", "P1", "P2", "P3"] },
+                "priority": { "type": "string", "enum": ["P0", "P1", "P2"] },
                 "area_id": { "type": "string" },
                 "milestone_id": { "type": "string" },
                 "start_at": { "type": "integer", "description": "Epoch milliseconds." },
