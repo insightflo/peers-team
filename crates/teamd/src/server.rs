@@ -4777,7 +4777,7 @@ mod tests {
             .as_str()
             .unwrap()
             .contains(&token));
-        assert_eq!(issued["tools"].as_array().unwrap().len(), 11);
+        assert_eq!(issued["tools"].as_array().unwrap().len(), crate::mcp::MCP_TOOL_NAMES.len());
 
         let auth_hdr = format!("Bearer {token}");
 
@@ -4836,7 +4836,7 @@ mod tests {
             &[("Authorization", &auth_hdr), ("Mcp-Session-Id", &sid)],
         );
         assert_eq!(s, 200);
-        assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), 11);
+        assert_eq!(list_resp["result"]["tools"].as_array().unwrap().len(), crate::mcp::MCP_TOOL_NAMES.len());
 
         // Verify implicit live heartbeat updated device last_seen_at!
         let (s, _, devs) = http_json_with_headers("GET", &format!("{base}/api/devices"), None, &[]);
@@ -6207,7 +6207,7 @@ mod tests {
             .find(|t| t["name"] == "ask_user_question")
             .expect("ask_user_question must be discoverable");
         assert!(found["inputSchema"]["properties"]["questions"].is_object());
-        assert_eq!(search["result"]["structuredContent"]["total_tools"], 11);
+        assert_eq!(search["result"]["structuredContent"]["total_tools"], crate::mcp::MCP_TOOL_NAMES.len());
 
         // ask_user_question with no thread_id auto-creates a needs_human thread.
         let questions = json!([
@@ -6316,6 +6316,362 @@ mod tests {
         assert!(open_after
             .iter()
             .all(|i| i["interaction_id"].as_str().unwrap() != iid));
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_uxi_task_worklog_commits_roster_e2e() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        // Issue an MCP device token for JSON-RPC calls.
+        let (s, _, issued) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/devices/mcp-token"),
+            Some(json!({"display_name": "UxiAgent", "teamd_url": base})),
+            &[],
+        );
+        assert_eq!(s, 201, "{issued:?}");
+        let auth_hdr = format!("Bearer {}", issued["token"].as_str().unwrap());
+        let call_mcp = |id: i64, name: &str, arguments: Value| {
+            http_json_with_headers(
+                "POST",
+                &format!("{base}/mcp"),
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}
+                })),
+                &[("Authorization", &auth_hdr)],
+            )
+        };
+        let tool_error_text = |resp: &Value| {
+            resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_string()
+        };
+
+        // initialize instructions advertise the UXI loop and all 18 tools are listed.
+        let (s, _, init) = http_json_with_headers(
+            "POST",
+            &format!("{base}/mcp"),
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "uxi-e2e", "version": "1"}}
+            })),
+            &[("Authorization", &auth_hdr)],
+        );
+        assert_eq!(s, 200, "{init:?}");
+        let instructions = init["result"]["instructions"].as_str().unwrap_or("");
+        assert!(instructions.contains("create_task"), "{instructions}");
+        assert!(instructions.contains("log_task_entry"), "{instructions}");
+        assert!(instructions.contains("assign_project_member"), "{instructions}");
+
+        let (s, _, list_resp) = http_json_with_headers(
+            "POST",
+            &format!("{base}/mcp"),
+            Some(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})),
+            &[("Authorization", &auth_hdr)],
+        );
+        assert_eq!(s, 200, "{list_resp:?}");
+        assert_eq!(crate::mcp::MCP_TOOL_NAMES.len(), 18);
+        let listed_tools = list_resp["result"]["tools"].as_array().unwrap();
+        assert_eq!(listed_tools.len(), crate::mcp::MCP_TOOL_NAMES.len());
+        let listed_names: Vec<&str> = listed_tools
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        for required in [
+            "create_task",
+            "update_task",
+            "log_task_entry",
+            "get_task_timeline",
+            "list_area_commits",
+            "list_project_members",
+            "assign_project_member",
+        ] {
+            assert!(listed_names.contains(&required), "missing {required}: {listed_names:?}");
+        }
+
+        // Compact discovery exposes the new UXI tools through team_search_tools.
+        let (s, _, search_log) = call_mcp(
+            3,
+            "team_search_tools",
+            json!({"query": "log_task_entry", "include_schemas": true}),
+        );
+        assert_eq!(s, 200, "{search_log:?}");
+        assert!(search_log["result"]["structuredContent"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "log_task_entry"));
+        let (s, _, search_roster) = call_mcp(
+            4,
+            "team_search_tools",
+            json!({"query": "assign_project_member", "include_schemas": true}),
+        );
+        assert_eq!(s, 200, "{search_roster:?}");
+        assert!(search_roster["result"]["structuredContent"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "assign_project_member"));
+
+        // Unsafe non-http(s) spec/issue URLs are rejected at the MCP boundary.
+        let (s, _, bad_spec) = call_mcp(
+            5,
+            "create_task",
+            json!({"title": "bad spec", "area_id": "docs", "spec_url": "javascript:alert(1)"}),
+        );
+        assert_eq!(s, 200, "{bad_spec:?}");
+        assert_eq!(bad_spec["result"]["isError"], true);
+        assert!(tool_error_text(&bad_spec).contains("spec_url"));
+        let (s, _, bad_issue) = call_mcp(
+            6,
+            "create_task",
+            json!({"title": "bad issue", "area_id": "docs", "issue_url": "javascript:alert(1)"}),
+        );
+        assert_eq!(s, 200, "{bad_issue:?}");
+        assert_eq!(bad_issue["result"]["isError"], true);
+        assert!(tool_error_text(&bad_issue).contains("issue_url"));
+
+        // create_task accepts the enriched UXI fields end-to-end.
+        let (s, _, created_resp) = call_mcp(
+            7,
+            "create_task",
+            json!({
+                "title": "MCP UXI enriched task",
+                "project_id": "peers-bridge",
+                "area_id": "docs",
+                "priority": "P0",
+                "status": "queued",
+                "assignee_id": "mac-coder",
+                "description": "MCP 생성 UXI 상세 설명",
+                "spec_path": "docs/specs/mcp-uxi.md",
+                "spec_url": "https://example.com/specs/mcp-uxi.md",
+                "issue_url": "https://example.com/issues/424",
+                "issue_number": 424,
+                "acceptance_criteria": [
+                    {"text": "UXI fields persist", "done": false},
+                    {"text": "Timeline records worklogs", "done": true}
+                ],
+                "depends_on": ["T-01"],
+                "start_at": 1_700_000_000_000i64,
+                "due_at": 1_700_000_100_000i64,
+                "actor": "mcp-uxi-e2e"
+            }),
+        );
+        assert_eq!(s, 200, "{created_resp:?}");
+        assert_eq!(created_resp["result"]["isError"], false, "{created_resp:?}");
+        let created = &created_resp["result"]["structuredContent"];
+        let task_id = created["task_id"].as_str().unwrap().to_string();
+        assert_eq!(created["project_id"], "peers-bridge");
+        assert_eq!(created["area_id"], "docs");
+        assert_eq!(created["priority"], "P0");
+        assert_eq!(created["description"], "MCP 생성 UXI 상세 설명");
+        assert_eq!(created["spec_path"], "docs/specs/mcp-uxi.md");
+        assert_eq!(created["spec_url"], "https://example.com/specs/mcp-uxi.md");
+        assert_eq!(created["issue_number"], 424);
+        assert_eq!(created["checklist_done"], 1);
+        assert_eq!(created["checklist_total"], 2);
+
+        // update_task changes only supplied detail fields.
+        let (s, _, updated_resp) = call_mcp(
+            8,
+            "update_task",
+            json!({
+                "task_id": task_id,
+                "description": "MCP 수정된 UXI 설명",
+                "acceptance_criteria": [
+                    {"text": "Updated criterion", "done": true}
+                ],
+                "actor": "mcp-uxi-e2e"
+            }),
+        );
+        assert_eq!(s, 200, "{updated_resp:?}");
+        assert_eq!(updated_resp["result"]["isError"], false, "{updated_resp:?}");
+        let updated = &updated_resp["result"]["structuredContent"];
+        assert_eq!(updated["description"], "MCP 수정된 UXI 설명");
+        assert_eq!(updated["checklist_done"], 1);
+        assert_eq!(updated["checklist_total"], 1);
+        assert_eq!(updated["spec_url"], "https://example.com/specs/mcp-uxi.md");
+
+        // log_task_entry writes typed worklog and blocker entries; invalid kinds fail cleanly.
+        let (s, _, worklog_resp) = call_mcp(
+            9,
+            "log_task_entry",
+            json!({
+                "task_id": task_id,
+                "body": "UXI 작업 로그",
+                "entry_kind": "worklog",
+                "mentions": ["mac-coder"],
+                "evidence_ref": "ev-mcp-uxi-1"
+            }),
+        );
+        assert_eq!(s, 200, "{worklog_resp:?}");
+        assert_eq!(worklog_resp["result"]["isError"], false, "{worklog_resp:?}");
+        assert_eq!(worklog_resp["result"]["structuredContent"]["entry_kind"], "worklog");
+
+        let (s, _, blocker_resp) = call_mcp(
+            10,
+            "log_task_entry",
+            json!({
+                "task_id": task_id,
+                "body": "UXI 차단 사유",
+                "entry_kind": "blocker",
+                "author": "mcp-uxi-e2e"
+            }),
+        );
+        assert_eq!(s, 200, "{blocker_resp:?}");
+        assert_eq!(blocker_resp["result"]["isError"], false, "{blocker_resp:?}");
+        assert_eq!(blocker_resp["result"]["structuredContent"]["entry_kind"], "blocker");
+
+        let (s, _, bad_kind) = call_mcp(
+            11,
+            "log_task_entry",
+            json!({"task_id": task_id, "body": "bad", "entry_kind": "chat"}),
+        );
+        assert_eq!(s, 200, "{bad_kind:?}");
+        assert_eq!(bad_kind["result"]["isError"], true);
+        assert!(tool_error_text(&bad_kind).contains("entry_kind"));
+
+        // get_task_timeline merges audit/comment entries and supports kind filtering.
+        let (s, _, timeline_resp) = call_mcp(
+            12,
+            "get_task_timeline",
+            json!({"task_id": task_id}),
+        );
+        assert_eq!(s, 200, "{timeline_resp:?}");
+        assert_eq!(timeline_resp["result"]["isError"], false, "{timeline_resp:?}");
+        let timeline = &timeline_resp["result"]["structuredContent"];
+        assert_eq!(timeline["task_id"], json!(task_id.clone()));
+        let entries = timeline["entries"].as_array().unwrap();
+        assert_eq!(timeline["count"], entries.len());
+        let types: Vec<&str> = entries.iter().filter_map(|e| e["type"].as_str()).collect();
+        assert!(types.contains(&"worklog"), "{types:?}");
+        assert!(types.contains(&"blocker"), "{types:?}");
+        assert!(types.contains(&"audit"), "{types:?}");
+
+        let (s, _, blockers_resp) = call_mcp(
+            13,
+            "get_task_timeline",
+            json!({"task_id": task_id, "entry_kind": "blocker", "limit": 200}),
+        );
+        assert_eq!(s, 200, "{blockers_resp:?}");
+        let blockers = blockers_resp["result"]["structuredContent"]["entries"]
+            .as_array()
+            .unwrap();
+        assert!(!blockers.is_empty());
+        assert!(blockers.iter().all(|e| e["type"] == "blocker"));
+        assert!(blockers
+            .iter()
+            .any(|e| e["body"].as_str().unwrap_or("").contains("차단")));
+
+        let (s, _, limited_resp) = call_mcp(
+            14,
+            "get_task_timeline",
+            json!({"task_id": task_id, "limit": 1}),
+        );
+        assert_eq!(s, 200, "{limited_resp:?}");
+        assert_eq!(limited_resp["result"]["structuredContent"]["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(limited_resp["result"]["structuredContent"]["count"], 1);
+
+        // list_area_commits exposes seeded branch commits plus PR/CI metadata.
+        let (s, _, commits_resp) = call_mcp(
+            15,
+            "list_area_commits",
+            json!({"area_id": "web", "project_id": "peers-bridge", "limit": 2}),
+        );
+        assert_eq!(s, 200, "{commits_resp:?}");
+        assert_eq!(commits_resp["result"]["isError"], false, "{commits_resp:?}");
+        let commits_content = &commits_resp["result"]["structuredContent"];
+        assert_eq!(commits_content["count"], 1);
+        let web_area = &commits_content["areas"][0];
+        assert_eq!(web_area["area_id"], "web");
+        assert_eq!(web_area["project_id"], "peers-bridge");
+        assert_eq!(web_area["branch"], "area/web");
+        assert_eq!(web_area["pr_additions"], 486);
+        assert_eq!(web_area["pr_deletions"], 74);
+        assert_eq!(web_area["pr_changed_files"], 3);
+        assert!(web_area["pr_summary"].as_str().unwrap_or("").contains("드리프트"));
+        let commits = web_area["commits"].as_array().unwrap();
+        assert!(!commits.is_empty(), "{web_area:?}");
+        assert!(commits.len() <= 2, "{commits:?}");
+        assert_eq!(web_area["pr_files"].as_array().unwrap().len(), 3);
+        assert!(web_area["ci_checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["conclusion"] == "failure"));
+
+        // Roster read, explicit assignment upsert, and remove=true.
+        let (s, _, roster_resp) = call_mcp(
+            16,
+            "list_project_members",
+            json!({"project_id": "peers-bridge"}),
+        );
+        assert_eq!(s, 200, "{roster_resp:?}");
+        assert_eq!(roster_resp["result"]["isError"], false, "{roster_resp:?}");
+        let roster = &roster_resp["result"]["structuredContent"];
+        assert_eq!(roster["project_id"], "peers-bridge");
+        assert_eq!(roster["explicit_members"].as_array().unwrap().len(), 4);
+        assert!(roster["participants"].as_array().unwrap().len() >= 4);
+        assert_eq!(roster["count"], roster["participants"].as_array().unwrap().len());
+
+        let (s, _, assign_resp) = call_mcp(
+            17,
+            "assign_project_member",
+            json!({
+                "project_id": "peers-bridge",
+                "peer_id": "win-coder",
+                "project_role": "MCP 프론트엔드 리드",
+                "owned_area_ids": ["web"],
+                "notes": "MCP E2E 역할 갱신"
+            }),
+        );
+        assert_eq!(s, 200, "{assign_resp:?}");
+        assert_eq!(assign_resp["result"]["isError"], false, "{assign_resp:?}");
+        assert_eq!(
+            assign_resp["result"]["structuredContent"]["project_role"],
+            "MCP 프론트엔드 리드"
+        );
+        assert_eq!(
+            assign_resp["result"]["structuredContent"]["owned_area_ids"],
+            json!(["web"])
+        );
+
+        let (s, _, remove_resp) = call_mcp(
+            18,
+            "assign_project_member",
+            json!({"project_id": "peers-bridge", "peer_id": "win-coder", "remove": true}),
+        );
+        assert_eq!(s, 200, "{remove_resp:?}");
+        assert_eq!(remove_resp["result"]["isError"], false, "{remove_resp:?}");
+        assert_eq!(remove_resp["result"]["structuredContent"]["deleted"], true);
+
+        let (s, _, roster_after) = call_mcp(
+            19,
+            "list_project_members",
+            json!({"project_id": "peers-bridge"}),
+        );
+        assert_eq!(s, 200, "{roster_after:?}");
+        let after = &roster_after["result"]["structuredContent"];
+        assert!(after["explicit_members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["peer_id"] != "win-coder"));
+        assert!(after["participants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["peer_id"] == "win-coder" && p["source"] == "inferred"));
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
