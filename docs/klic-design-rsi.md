@@ -26,6 +26,7 @@
 ## 3. RSI Lap Log (`re0-loop`)
 
 - **Lap 0 (Baseline & Extraction)**: Captured KLIC `#tokens`, `#components`, `#blocks` (Desktop + Phone + 8 CSS sheets + `digest.md`) and current `peers-team` screenshots (`uxi-after/` @ `6c4073f`). Locked 4-tier token & component mapping above.
-- **Lap 1 (Implementation)**: Pending (`klic/rsi-lap1` via `coder-klic-lap1`).
-- **Lap 1 `re0-memo` & Visual QA**: Pending real-surface desktop/mobile Light+Dark screenshot inspection.
-- **Lap 2 (Refinement)**: Pending Lap 1 `re0-memo` findings.
+- **Lap 1 (Implementation `21ff53c`)**: 6/6 Chrome gates PASS (WCAG AA 12.24–14.33:1, 0 errors/overflow/tiny-fonts), 11 screenshots captured.
+- **Lap 1 `re0-memo` & Visual QA**: Inspected 7 real PNGs and discovered 6 visual defects: (1) folder-tab seam/specificity plus non-flush view subtitle, (2) glaring inverted-white active filter/stage/kanban pills, (3) oversized/overlapping Threads TL;DR card, (4) translucent sticky PR action bar with weak bottom breathing room, (5) leftover legacy dark hex surfaces in dark theme, (6) double-bordered nested `.mini-4`/`.mini-2` stat grids.
+- **Lap 2 (Refinement)**: Applied all 6 fixes cleanly: tabs specificity, unified KLIC selected filter pills, compact TL;DR strip, solid sticky PR actions, zero legacy dark hexes, and hairline-divided `.mini-4`/`.mini-2` grids.
+- **Lap 2b (Gate & Advisor Polish)**: Restored mobile `.thr-tldr-card` vertical budget (`firstMsgTop <= 265px`), wrapped `.thr-tldr-actions` to eliminate right-edge clip, unified mobile `.room-ch-list .ch-btn.active` & `.ch-cnt` to KLIC Selected Blue (fixing Light mobile 1.00:1 contrast to 6.02:1 and Dark 7.95:1), and raised `.tree-item.active .t-cnt` / `.pf-pill.active .cnt` to `opacity:1` (≥5.26:1 WCAG AA).
