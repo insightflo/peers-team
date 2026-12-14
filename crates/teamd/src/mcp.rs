@@ -6,13 +6,16 @@ use crate::http_proto::{HttpRequest, HttpResponse};
 use crate::mcp_gateway::{self, AclDecision};
 use crate::server::ServerState;
 use rand::RngCore;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::thread;
 use teamd_core::{db, evidence, state_machine};
 
 pub const MCP_PROTOCOL_DEFAULT: &str = "2025-03-26";
 pub const MCP_PROTOCOL_COMPAT: &str = "2024-11-05";
+
+const MACHINE_CREATE_TASK_INITIAL_STATUSES: &[&str] =
+    &["queued", "dispatched", "accepted", "running"];
 
 pub const MCP_TOOL_NAMES: &[&str] = &[
     "team_overview",
@@ -26,6 +29,13 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
     "ask_user_question",
     "gateway_list_connections",
     "gateway_call_tool",
+    "create_task",
+    "update_task",
+    "log_task_entry",
+    "get_task_timeline",
+    "list_area_commits",
+    "list_project_members",
+    "assign_project_member",
 ];
 
 struct McpCaller {
@@ -514,7 +524,7 @@ fn handle_mcp_post(
                         "name": "peers-team",
                         "version": teamd_core::VERSION,
                     },
-                    "instructions": if compact_tools_enabled(req) { "peers-team MCP server. compact_tools=1 enables team_search_tools and team_call_tool meta-tools." } else { "peers-team zero-install MCP server. Call next_task to pick up actionable work & ADR rulings, claim_task to start/complete tasks, heartbeat to refresh leases, submit_evidence for 6-stage verification, and open_decision when human approval is required." },
+                    "instructions": if compact_tools_enabled(req) { "peers-team MCP server. compact_tools=1 enables team_search_tools and team_call_tool meta-tools exposing all 18 tools: tasks/WBS details, worklog timeline, branch commits, project roster, decisions, evidence, and gateway." } else { "peers-team zero-install MCP server with 18 tools. On start call team_overview, next_task, and list_project_members; register your role with assign_project_member. Create and enrich WBS tasks with create_task/update_task including description, spec_path/spec_url, issue_url/issue_number, and acceptance_criteria. Log progress, blockers, and decisions with log_task_entry (worklog|comment|blocker|decision), then inspect get_task_timeline and list_area_commits for timeline and branch/PR/CI context. Keep open_decision/ask_user_question titles concise for Focused TL;DR mode. Submit independent verification with submit_evidence." },
                 }),
                 &session_id,
             )
@@ -644,6 +654,112 @@ fn opt_nonempty<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+}
+
+fn validate_optional_http_url(raw: Option<&str>, field: &str) -> Result<Option<String>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err(format!("{field} must start with http:// or https://."));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(format!(
+            "{field} must not contain whitespace or control characters."
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn optional_string_arg<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(format!("{key} must be a string.")),
+    }
+}
+
+fn optional_string_array_arg(args: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err(format!("{key} must be an array of strings."));
+                };
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    out.push(trimmed.to_string());
+                }
+            }
+            Ok(Some(out))
+        }
+        Some(_) => Err(format!("{key} must be an array of strings.")),
+    }
+}
+
+fn optional_integer_arg(args: &Value, key: &str) -> Result<Option<i64>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be an integer.")),
+    }
+}
+
+fn copy_present_fields(args: &Value, payload: &mut Value, fields: &[&str]) {
+    let Some(obj) = payload.as_object_mut() else {
+        return;
+    };
+    for field in fields {
+        if let Some(value) = args.get(field) {
+            obj.insert((*field).to_string(), value.clone());
+        }
+    }
+}
+
+fn set_validated_url(args: &Value, payload: &mut Value, field: &str) -> Result<(), String> {
+    if args.get(field).is_none() {
+        return Ok(());
+    }
+    let raw = optional_string_arg(args, field)?;
+    let validated = validate_optional_http_url(raw, field)?;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert(
+            field.to_string(),
+            validated.map(Value::String).unwrap_or(Value::Null),
+        );
+    }
+    Ok(())
+}
+
+fn infer_project_id(
+    conn: &rusqlite::Connection,
+    requested: Option<&str>,
+) -> Result<String, String> {
+    if let Some(pid) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(pid.to_string());
+    }
+    let projects = db::list_projects(conn, false).map_err(|e| e.to_string())?;
+    let chosen = projects
+        .iter()
+        .find(|p| p.get("status").and_then(Value::as_str) == Some("active"))
+        .or_else(|| projects.first());
+    chosen
+        .and_then(|p| p.get("project_id").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .ok_or_else(|| "No project is available for this MCP server.".to_string())
 }
 
 fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerState) -> Value {
@@ -1153,6 +1269,452 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                     .unwrap_or(Value::Array(Vec::new())),
             }))
         }
+        "create_task" => {
+            let Some(title) = opt_nonempty(args, "title") else {
+                return tool_result_err("title is required.");
+            };
+            if !caller.is_human {
+                let initial_status = opt_nonempty(args, "status").unwrap_or("queued");
+                if !MACHINE_CREATE_TASK_INITIAL_STATUSES.contains(&initial_status) {
+                    return tool_result_err(format!(
+                        "Machine/device callers may only create tasks with initial status queued, dispatched, accepted, or running (got '{initial_status}')."
+                    ));
+                }
+            }
+            let actor = opt_nonempty(args, "actor").unwrap_or(&caller.actor_label);
+            let mut payload = json!({ "title": title });
+            copy_present_fields(
+                args,
+                &mut payload,
+                &[
+                    "project_id",
+                    "area_id",
+                    "milestone_id",
+                    "priority",
+                    "status",
+                    "assignee_id",
+                    "verifier_id",
+                    "description",
+                    "spec_url",
+                    "spec_path",
+                    "issue_url",
+                    "issue_number",
+                    "acceptance_criteria",
+                    "depends_on",
+                    "start_at",
+                    "due_at",
+                ],
+            );
+            if let Err(e) = set_validated_url(args, &mut payload, "spec_url") {
+                return tool_result_err(e);
+            }
+            if let Err(e) = set_validated_url(args, &mut payload, "issue_url") {
+                return tool_result_err(e);
+            }
+
+            let created = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                let pid = match infer_project_id(&conn, opt_nonempty(args, "project_id")) {
+                    Ok(pid) => pid,
+                    Err(e) => return tool_result_err(e),
+                };
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("project_id".to_string(), json!(pid.clone()));
+                    obj.insert("created_by".to_string(), json!(actor));
+                }
+                let has_area = payload
+                    .get("area_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false);
+                if !has_area {
+                    let areas = match db::list_areas(&conn, Some(&pid)) {
+                        Ok(a) => a,
+                        Err(e) => return tool_result_err(e.to_string()),
+                    };
+                    let Some(first_area) = areas.first() else {
+                        return tool_result_err(format!(
+                            "area_id is required because project '{pid}' has no areas."
+                        ));
+                    };
+                    let Some(area_id) = first_area.get("area_id").and_then(Value::as_str) else {
+                        return tool_result_err(format!(
+                            "area_id is required because project '{pid}' has no usable areas."
+                        ));
+                    };
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("area_id".to_string(), json!(area_id));
+                    }
+                }
+                match db::create_task(&conn, &payload) {
+                    Ok(c) => c,
+                    Err(e) => return tool_result_err(e.to_string()),
+                }
+            };
+            state.publish(
+                "team_update",
+                Some(json!({
+                    "task_id": created.get("task_id").cloned().unwrap_or(Value::Null),
+                    "via": "mcp",
+                    "action": "create_task",
+                })),
+            );
+            tool_result_ok(created)
+        }
+        "update_task" => {
+            let Some(task_id) = opt_nonempty(args, "task_id") else {
+                return tool_result_err("task_id is required.");
+            };
+            let actor = opt_nonempty(args, "actor").unwrap_or(&caller.actor_label);
+            let mut payload = json!({});
+            copy_present_fields(
+                args,
+                &mut payload,
+                &[
+                    "title",
+                    "description",
+                    "spec_url",
+                    "spec_path",
+                    "issue_url",
+                    "issue_number",
+                    "acceptance_criteria",
+                    "priority",
+                    "area_id",
+                    "milestone_id",
+                    "start_at",
+                    "due_at",
+                ],
+            );
+            if let Err(e) = set_validated_url(args, &mut payload, "spec_url") {
+                return tool_result_err(e);
+            }
+            if let Err(e) = set_validated_url(args, &mut payload, "issue_url") {
+                return tool_result_err(e);
+            }
+
+            let updated = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                match db::update_task(&conn, task_id, &payload, actor) {
+                    Ok(u) => u,
+                    Err(e) => return tool_result_err(e.to_string()),
+                }
+            };
+            state.publish(
+                "team_update",
+                Some(json!({
+                    "task_id": task_id,
+                    "via": "mcp",
+                    "action": "update_task",
+                })),
+            );
+            tool_result_ok(updated)
+        }
+        "log_task_entry" => {
+            let Some(task_id) = opt_nonempty(args, "task_id") else {
+                return tool_result_err("task_id is required.");
+            };
+            let Some(body) = opt_nonempty(args, "body") else {
+                return tool_result_err("body is required.");
+            };
+            let entry_kind = opt_nonempty(args, "entry_kind").unwrap_or("worklog");
+            if !matches!(entry_kind, "worklog" | "comment" | "blocker" | "decision") {
+                return tool_result_err(format!(
+                    "Invalid entry_kind: {entry_kind} (allowed: worklog|comment|blocker|decision)"
+                ));
+            }
+            let mentions = match optional_string_array_arg(args, "mentions") {
+                Ok(v) => v,
+                Err(e) => return tool_result_err(e),
+            };
+            let evidence_ref = match optional_string_arg(args, "evidence_ref") {
+                Ok(v) => v.map(str::trim).filter(|s| !s.is_empty()),
+                Err(e) => return tool_result_err(e),
+            };
+            let author = opt_nonempty(args, "author").unwrap_or(&caller.actor_label);
+
+            let entry = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                match db::add_task_comment(
+                    &conn,
+                    task_id,
+                    author,
+                    body,
+                    mentions.as_deref(),
+                    evidence_ref,
+                    Some(entry_kind),
+                ) {
+                    Ok(c) => c,
+                    Err(e) => return tool_result_err(e.to_string()),
+                }
+            };
+            state.publish(
+                "team_update",
+                Some(json!({
+                    "task_id": task_id,
+                    "via": "mcp",
+                    "action": "log_task_entry",
+                    "entry_kind": entry_kind,
+                })),
+            );
+            tool_result_ok(entry)
+        }
+        "get_task_timeline" => {
+            let Some(task_id) = opt_nonempty(args, "task_id") else {
+                return tool_result_err("task_id is required.");
+            };
+            let entry_kind = opt_nonempty(args, "entry_kind").unwrap_or("all");
+            if !matches!(
+                entry_kind,
+                "all" | "worklog" | "comment" | "blocker" | "decision" | "audit" | "evidence"
+            ) {
+                return tool_result_err(format!(
+                    "Invalid entry_kind: {entry_kind} (allowed: all|worklog|comment|blocker|decision|audit|evidence)"
+                ));
+            }
+            let limit = match optional_integer_arg(args, "limit") {
+                Ok(v) => v.map(|n| n.clamp(1, 200) as usize),
+                Err(e) => return tool_result_err(e),
+            };
+
+            let entries = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                match db::get_task_timeline(&conn, task_id) {
+                    Ok(e) => e,
+                    Err(e) => return tool_result_err(e.to_string()),
+                }
+            };
+            let mut entries: Vec<Value> = entries
+                .into_iter()
+                .filter(|entry| {
+                    entry_kind == "all"
+                        || entry.get("type").and_then(Value::as_str) == Some(entry_kind)
+                })
+                .collect();
+            if let Some(limit) = limit {
+                if entries.len() > limit {
+                    entries = entries.split_off(entries.len() - limit);
+                }
+            }
+            let count = entries.len();
+            tool_result_ok(json!({
+                "task_id": task_id,
+                "entries": entries,
+                "count": count,
+            }))
+        }
+        "list_area_commits" => {
+            let project_id = opt_nonempty(args, "project_id");
+            let area_id_filter = opt_nonempty(args, "area_id");
+            let limit = match optional_integer_arg(args, "limit") {
+                Ok(v) => v.unwrap_or(10).clamp(1, 30) as usize,
+                Err(e) => return tool_result_err(e),
+            };
+
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let areas = match db::list_areas(&conn, project_id) {
+                Ok(a) => a,
+                Err(e) => return tool_result_err(e.to_string()),
+            };
+            let areas: Vec<Value> = match area_id_filter {
+                Some(aid) => {
+                    let found = areas.into_iter().find(|area| {
+                        area.get("area_id").and_then(Value::as_str) == Some(aid)
+                    });
+                    match found {
+                        Some(area) => vec![area],
+                        None => return tool_result_err(format!("Area not found: {aid}")),
+                    }
+                }
+                None => areas,
+            };
+
+            let mut out = Vec::new();
+            for area in areas {
+                let area_id = area
+                    .get("area_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let pid = area
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let branch = area
+                    .get("branch")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let mut commits = area
+                    .get("recent_commits")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if commits.is_empty() {
+                    let local_path = db::get_project(&conn, &pid)
+                        .ok()
+                        .flatten()
+                        .and_then(|p| {
+                            p.get("local_path")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                        })
+                        .unwrap_or_default();
+                    if !local_path.is_empty() && db::is_safe_git_branch_ref(&branch) {
+                        if let Some(fetched) =
+                            crate::github_sync::local_git_recent_commits(&local_path, &branch)
+                        {
+                            if !fetched.is_empty() {
+                                let _ = db::update_area_git_context(
+                                    &conn,
+                                    &area_id,
+                                    Some(&fetched),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                );
+                                commits = fetched;
+                            }
+                        }
+                    }
+                }
+                commits.truncate(limit);
+                out.push(json!({
+                    "area_id": area.get("area_id").cloned().unwrap_or(Value::Null),
+                    "project_id": area.get("project_id").cloned().unwrap_or(Value::Null),
+                    "name": area.get("name").cloned().unwrap_or(Value::Null),
+                    "branch": area.get("branch").cloned().unwrap_or(Value::Null),
+                    "approved_by": area.get("approved_by").cloned().unwrap_or(Value::Null),
+                    "pr_number": area.get("pr_number").cloned().unwrap_or(Value::Null),
+                    "pr_title": area.get("pr_title").cloned().unwrap_or(Value::Null),
+                    "pr_summary": area.get("pr_summary").cloned().unwrap_or(Value::Null),
+                    "pr_additions": area.get("pr_additions").cloned().unwrap_or(Value::Null),
+                    "pr_deletions": area.get("pr_deletions").cloned().unwrap_or(Value::Null),
+                    "pr_changed_files": area.get("pr_changed_files").cloned().unwrap_or(Value::Null),
+                    "pr_files": area.get("pr_files").cloned().unwrap_or(Value::Array(Vec::new())),
+                    "ci_checks": area.get("ci_checks").cloned().unwrap_or(Value::Array(Vec::new())),
+                    "commits": commits,
+                }));
+            }
+            let count = out.len();
+            tool_result_ok(json!({ "areas": out, "count": count }))
+        }
+        "list_project_members" => {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let pid = match infer_project_id(&conn, opt_nonempty(args, "project_id")) {
+                Ok(pid) => pid,
+                Err(e) => return tool_result_err(e),
+            };
+            let explicit = match db::list_project_members(&conn, &pid) {
+                Ok(v) => v,
+                Err(e) => return tool_result_err(e.to_string()),
+            };
+            let participants = match db::list_project_participants(&conn, Some(&pid)) {
+                Ok(v) => v,
+                Err(e) => return tool_result_err(e.to_string()),
+            };
+            let count = participants.len();
+            tool_result_ok(json!({
+                "project_id": pid,
+                "explicit_members": explicit,
+                "participants": participants,
+                "count": count,
+            }))
+        }
+        "assign_project_member" => {
+            let Some(peer_id) = opt_nonempty(args, "peer_id") else {
+                return tool_result_err("peer_id is required.");
+            };
+            let project_role = match optional_string_arg(args, "project_role") {
+                Ok(v) => v.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("contributor"),
+                Err(e) => return tool_result_err(e),
+            };
+            let owned_area_ids = match optional_string_array_arg(args, "owned_area_ids") {
+                Ok(v) => v.unwrap_or_default(),
+                Err(e) => return tool_result_err(e),
+            };
+            let notes = match optional_string_arg(args, "notes") {
+                Ok(v) => v.map(str::trim).unwrap_or(""),
+                Err(e) => return tool_result_err(e),
+            };
+            let remove = match args.get("remove") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => return tool_result_err("remove must be a boolean."),
+            };
+
+            let (result, pid) = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                let pid = match infer_project_id(&conn, opt_nonempty(args, "project_id")) {
+                    Ok(pid) => pid,
+                    Err(e) => return tool_result_err(e),
+                };
+                if let Some(auth_host) = caller.device_host_id.as_deref() {
+                    if !caller.is_human && state.auth.mode.is_enabled() {
+                        let target_host: Option<String> = match conn
+                            .query_row(
+                                "SELECT host_id FROM members WHERE peer_id = ?1",
+                                params![peer_id],
+                                |row| row.get(0),
+                            )
+                            .optional()
+                        {
+                            Ok(host) => host,
+                            Err(e) => {
+                                return tool_result_err(format!(
+                                    "Failed to look up project roster peer host: {e}"
+                                ))
+                            }
+                        };
+                        if target_host
+                            .as_deref()
+                            .map(|host| host != auth_host)
+                            .unwrap_or(false)
+                        {
+                            return tool_result_err(
+                                "Device tokens may only manage project roster entries for their own host.",
+                            );
+                        }
+                    }
+                }
+                let result = if remove {
+                    match db::delete_project_member(&conn, &pid, peer_id) {
+                        Ok(r) => r,
+                        Err(e) => return tool_result_err(e.to_string()),
+                    }
+                } else {
+                    match db::upsert_project_member(
+                        &conn,
+                        &pid,
+                        peer_id,
+                        project_role,
+                        &owned_area_ids,
+                        notes,
+                    ) {
+                        Ok(r) => r,
+                        Err(e) => return tool_result_err(e.to_string()),
+                    }
+                };
+                (result, pid)
+            };
+            state.publish(
+                "team_update",
+                Some(json!({
+                    "project_id": pid,
+                    "peer_id": peer_id,
+                    "via": "mcp",
+                    "action": if remove { "remove_project_member" } else { "assign_project_member" },
+                })),
+            );
+            tool_result_ok(result)
+        }
         "gateway_list_connections" => {
             // Public shapes only: list_mcp_connections NEVER carries secret
             // material (just `has_secret`), so this response is zero-secret.
@@ -1574,6 +2136,150 @@ const ASK_USER_QUESTION_TOOL_JSON: &str = r#"{
     }
 }"#;
 
+/// UXI task/worklog/branch/roster tool definitions kept as a JSON literal so
+/// the embedded MCP catalog does not exceed the `json!` macro recursion limit.
+const UXI_TOOL_DEFINITIONS_JSON: &str = r#"[
+    {
+        "name": "create_task",
+        "description": "Create a WBS task with UXI detail fields (description, spec link/path, issue link/number, acceptance criteria, dependencies, schedule) and broadcast a team update.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["title"],
+            "properties": {
+                "title": { "type": "string" },
+                "project_id": { "type": "string", "description": "Optional; inferred from the first active project when omitted." },
+                "area_id": { "type": "string", "description": "Optional; inferred as the project's first area when omitted." },
+                "milestone_id": { "type": "string" },
+                "priority": { "type": "string", "enum": ["P0", "P1", "P2"] },
+                "status": { "type": "string", "enum": ["queued", "dispatched", "accepted", "running"], "default": "queued" },
+                "assignee_id": { "type": "string" },
+                "verifier_id": { "type": "string" },
+                "description": { "type": "string" },
+                "spec_url": { "type": "string", "description": "http:// or https:// URL only." },
+                "spec_path": { "type": "string" },
+                "issue_url": { "type": "string", "description": "http:// or https:// URL only." },
+                "issue_number": { "type": "integer" },
+                "acceptance_criteria": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["text"],
+                        "properties": {
+                            "text": { "type": "string" },
+                            "done": { "type": "boolean" }
+                        }
+                    }
+                },
+                "depends_on": { "type": "array", "items": { "type": "string" } },
+                "start_at": { "type": "integer", "description": "Epoch milliseconds." },
+                "due_at": { "type": "integer", "description": "Epoch milliseconds." },
+                "actor": { "type": "string" }
+            }
+        }
+    },
+    {
+        "name": "update_task",
+        "description": "Update only supplied WBS task detail fields (description, spec/issue links, acceptance criteria, priority, area, milestone, schedule) and broadcast a team update.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["task_id"],
+            "properties": {
+                "task_id": { "type": "string" },
+                "title": { "type": "string" },
+                "description": { "type": "string" },
+                "spec_url": { "type": "string", "description": "http:// or https:// URL only." },
+                "spec_path": { "type": "string" },
+                "issue_url": { "type": "string", "description": "http:// or https:// URL only." },
+                "issue_number": { "type": "integer" },
+                "acceptance_criteria": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["text"],
+                        "properties": {
+                            "text": { "type": "string" },
+                            "done": { "type": "boolean" }
+                        }
+                    }
+                },
+                "priority": { "type": "string", "enum": ["P0", "P1", "P2"] },
+                "area_id": { "type": "string" },
+                "milestone_id": { "type": "string" },
+                "start_at": { "type": "integer", "description": "Epoch milliseconds." },
+                "due_at": { "type": "integer", "description": "Epoch milliseconds." },
+                "actor": { "type": "string" }
+            }
+        }
+    },
+    {
+        "name": "log_task_entry",
+        "description": "Append a typed worklog/comment/blocker/decision entry to a task timeline, optionally with mentions and evidence reference.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["task_id", "body"],
+            "properties": {
+                "task_id": { "type": "string" },
+                "body": { "type": "string" },
+                "entry_kind": { "type": "string", "enum": ["worklog", "comment", "blocker", "decision"], "default": "worklog" },
+                "mentions": { "type": "array", "items": { "type": "string" } },
+                "evidence_ref": { "type": "string" },
+                "author": { "type": "string" }
+            }
+        }
+    },
+    {
+        "name": "get_task_timeline",
+        "description": "Read a task's merged worklog/comment/blocker/decision/audit/evidence timeline with optional type filtering and last-N limiting.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["task_id"],
+            "properties": {
+                "task_id": { "type": "string" },
+                "entry_kind": { "type": "string", "enum": ["all", "worklog", "comment", "blocker", "decision", "audit", "evidence"], "default": "all" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Take the last N matching entries; values are clamped to 1..=200." }
+            }
+        }
+    },
+    {
+        "name": "list_area_commits",
+        "description": "List area branch context for the UXI dashboard: recent commits (with safe local-git fallback), PR metadata, changed files, and CI checks.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "area_id": { "type": "string" },
+                "project_id": { "type": "string" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 30, "default": 10 }
+            }
+        }
+    },
+    {
+        "name": "list_project_members",
+        "description": "List a project's explicit member roster plus inferred participants from area ownership, task assignment, verification, and thread authorship.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": { "type": "string", "description": "Optional; inferred from the first active project when omitted." }
+            }
+        }
+    },
+    {
+        "name": "assign_project_member",
+        "description": "Assign or update an agent's project role and owned areas in the project roster, or remove the explicit assignment with remove=true.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["peer_id"],
+            "properties": {
+                "peer_id": { "type": "string" },
+                "project_id": { "type": "string", "description": "Optional; inferred from the first active project when omitted." },
+                "project_role": { "type": "string", "default": "contributor" },
+                "owned_area_ids": { "type": "array", "items": { "type": "string" }, "default": [] },
+                "notes": { "type": "string", "default": "" },
+                "remove": { "type": "boolean", "default": false }
+            }
+        }
+    }
+]"#;
+
 fn mcp_tool_definitions() -> Value {
     let mut defs = json!([
         {
@@ -1738,6 +2444,9 @@ fn mcp_tool_definitions() -> Value {
             serde_json::from_str(ASK_USER_QUESTION_TOOL_JSON)
                 .expect("ASK_USER_QUESTION_TOOL_JSON is valid JSON"),
         );
+        let mut uxi_defs: Vec<Value> = serde_json::from_str(UXI_TOOL_DEFINITIONS_JSON)
+            .expect("UXI_TOOL_DEFINITIONS_JSON is valid JSON");
+        defs.append(&mut uxi_defs);
     }
     defs
 }
