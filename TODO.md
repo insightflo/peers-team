@@ -269,7 +269,7 @@
 
 ---
 
-## Archived Project Discovery UX (`ARC-01` ~ `ARC-02` · 프로젝트 전환기 보관 토글 · 완료 필터 보관 통합)
+## Archived Project Discovery UX (`ARC-01` ~ `ARC-02` · 프로젝트 전환기 보관 토글 · 완료 필터 보관 통합) (완료 ✅)
 
-- [ ] **ARC-01** `web/team.html`: ① 모바일 프로젝트 전환 시트(`#mobProjSheet`)·좌측 사이드바 프로젝트 헤더·데스크톱 전환기에 `종료·보관 포함` 토글 추가(어느 탭에서든 1탭으로 종료 프로젝트 전환 + `localStorage` 유지), ② 포트폴리오 `완료` 필터(`data-pf-filter="done"` / KPI `진척`) 선택 시 종료·보관(`archived`) 프로젝트를 자동 포함·표시(`includeArchived` 자동 로드 + `cntDone` 합산)
-- [ ] **ARC-02** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) + `glm-zcode/glm-5.3` 독립 검증(`dg backprop`) + `pi:kiro/claude-opus-5.5` 자문 관문 3(`[advisor:pass]`) → `main` 병합 · `dg worktree remove` 정리 · A1 실운영(`team.insightflo.si`) 무중단 재배포 및 `TODO.md` 완료 처리
+- [x] **ARC-01** `web/team.html`: ① 모바일 프로젝트 전환 시트(`#mobProjSheet` · `#btnMobProjSheetArchived`)·모바일 좌측 드로어(`#btnMobDrArchived`)·좌측 사이드바 프로젝트 헤더(`#sideToggleArchived`)·데스크톱 상단 드롭다운(`__toggle_archived__`)에 `종료·보관 포함` 토글 추가(`localStorage` 유지 + `보관` 배지 표시), ② 포트폴리오 `완료·보관` 필터(`data-pf-filter="done"` / KPI `진척`) 선택 시 종료·보관(`archived`) 프로젝트를 자동 로드·통합 표시 + 사이드바 `지금 결단 필요` 외부 대기 제외 및 `DEFAULT_MCP_TOOLS` 20종 정합 (`6ac7933`)
+- [x] **ARC-02** 6중 Chrome 게이트 전수 PASS + `glm-zcode/glm-5.3` 독립 검증 `PASS`(`dg backprop` `valid:true`, `fk_37be4f5ba5fb`) + `pi:kiro/claude-opus-5.5` 자문 관문 3 `[advisor:pass]` (`fk_3fda9bfe42ef`) → `main` 병합(`6641945`) · `dg worktree remove` 체크포인트 정리 · A1 실운영(`team.insightflo.si`, `/opt/peers-team/releases/6641945`, DB 백업·SELinux 적용) 무중단 재배포 및 라이브 확인 완료
