@@ -530,6 +530,12 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .wbs-c-act{width:66px;flex-shrink:0;padding:0 4px;display:flex;align-items:center;justify-content:flex-end;gap:2px}
 .wbs-c-act .btn.xs{height:20px;min-width:20px;padding:0 4px;font-size:10px}
 .wbs-title-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+@media (min-width:821px){
+  .wbs-c-name{display:flex;align-items:center;gap:5px;overflow:hidden;white-space:nowrap;min-width:0}
+  .wbs-c-name .wbs-title-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto}
+  .wbs-c-name .uxi-wbs-ctx{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;flex-wrap:nowrap;white-space:nowrap}
+  .wbs-c-name .uxi-ctx-chip{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;white-space:nowrap;font-size:10px;padding:1px 4px;line-height:1.2;min-height:0}
+}
 .wbs-inline-edit{width:100%;height:24px;border:1px solid var(--cyan);border-radius:4px;padding:0 5px;font-size:11.5px;background:var(--surface)}
 
 /* 간트 타임라인 */
@@ -585,8 +591,9 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .task-card .tc-top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;font:600 10.5px var(--mono);color:var(--soft);min-width:0}
 .task-card .tc-area{font:600 10.5px var(--mono);color:var(--cyan)}
 .task-card .tc-title{font-weight:700;font-size:12px;line-height:1.35;overflow-wrap:anywhere}
-.task-card .tc-foot{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap;min-width:0}
+.task-card .tc-foot{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;min-width:0}
 .task-card .tc-foot > *{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.task-card .tc-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0;flex-shrink:1}
 
 /* =========================================================
    뷰 ③ 영역·브랜치 트리
@@ -618,7 +625,7 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
   display:flex;align-items:center;justify-content:space-between;font:700 11px var(--mono);color:var(--soft);cursor:pointer;
 }
 .inf-item{
-  height:70px;padding:6px 11px;border-bottom:1px solid var(--border);
+  height:106px;padding:6px 11px;border-bottom:1px solid var(--border);
   display:flex;flex-direction:column;justify-content:center;gap:3px;cursor:pointer;overflow:hidden;
 }
 .inf-item:hover{background:var(--surface-2)}
@@ -631,7 +638,7 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .inf-line3{display:flex;align-items:center;gap:5px;min-height:17px;overflow:hidden}
 .inf-line3 .badge{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;padding:1px 6px;font-size:9.5px}
 .inf-rail-sec-spacer{height:32px;border-bottom:1px solid var(--border);background:rgba(238,244,241,.45)}
-.inf-rail-row{height:70px;border-bottom:1px solid var(--border);position:relative;padding:24px 10px 8px}
+.inf-rail-row{height:106px;border-bottom:1px solid var(--border);position:relative;padding:24px 10px 8px}
 .rail-track{position:relative;height:20px;width:100%}
 .rail-forecast-lbl{
   position:absolute;top:1px;font:600 9.5px var(--mono);color:var(--cyan);
@@ -1066,15 +1073,49 @@ tr:hover td{background:var(--surface-2)}
   border:1px solid var(--emerald-bd);display:inline-flex;align-items:center;justify-content:center;font-size:9px;flex-shrink:0;
 }
 
+/* UXI-R07 (#59): 결정·논의 집중 모드 — TL;DR · 로그 접기 · 저노이즈 리액션 */
+.thr-tldr-card{
+  flex-shrink:0;margin:6px 0 10px;position:relative;padding:8px 10px;border:1px solid var(--cyan-bd);border-radius:10px;
+  background:linear-gradient(180deg,var(--cyan-bg),var(--surface));
+  display:flex;flex-direction:column;gap:7px;min-width:0;
+}
+.thr-tldr-grid{display:grid;grid-template-columns:1.35fr 1fr 1.2fr;gap:8px;min-width:0}
+.thr-tldr-cell{min-width:0;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,.56);border:1px solid rgba(31,106,93,.12)}
+:root[data-theme="dark"] .thr-tldr-cell{background:rgba(21,30,46,.56);border-color:#263449}
+.thr-tldr-label{display:block;font:800 10.5px var(--mono);letter-spacing:.3px;color:var(--cyan);margin-bottom:2px}
+.thr-tldr-text{font-size:12.5px;line-height:1.38;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thr-tldr-line{display:none;align-items:center;gap:6px;min-width:0;font-size:12.5px;line-height:1.25;color:var(--text);white-space:nowrap;overflow:hidden}
+.thr-tldr-line b,.thr-tldr-line span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thr-tldr-actions{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:4px}
+.thr-tldr-actions .btn{min-height:28px;font-size:11.5px;padding:0 8px}
+.uxi-dm-collapse{border-top:1px solid var(--border);padding-top:5px}
+.uxi-dm-collapse > summary{
+  list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px;
+  min-height:28px;font:800 11px var(--sans);color:var(--soft);user-select:none;
+}
+.uxi-dm-collapse > summary::-webkit-details-marker{display:none}
+.uxi-dm-collapse > summary::after{content:"▾";font-size:11px;color:var(--muted)}
+.uxi-dm-collapse[open] > summary::after{content:"▴"}
+.msg-row.sys-msg{opacity:.78}
+.msg-row.sys-msg .msg-bubble{background:var(--surface-2);border-style:dashed;box-shadow:none;color:var(--soft)}
 /* Slack/Teams 빠른 리액션 */
 .msg-reacts{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
-.react-chip{
+.react-chip,.react-add-btn,.react-pick-btn{
   display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;
   border:1px solid var(--border);background:var(--surface);font:600 10.5px var(--sans);color:var(--soft);
   transition:border-color .12s,background .12s;
 }
-.react-chip:hover{border-color:var(--border-2);background:var(--surface-2)}
+.react-chip:hover,.react-add-btn:hover,.react-pick-btn:hover{border-color:var(--border-2);background:var(--surface-2)}
 .react-chip.on{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
+.react-add-btn{min-width:24px;justify-content:center;color:var(--muted)}
+.react-inline-picker{display:inline-flex;align-items:center;gap:4px;padding:2px;border-radius:999px;background:var(--surface-2);border:1px solid var(--border)}
+.react-pick-btn{border-color:transparent;background:transparent}
+@media (max-width:820px),(max-height:480px) and (orientation:landscape){
+  .thr-tldr-card{margin:0;padding:4px 8px;border-radius:8px;gap:0}
+  .thr-tldr-grid{display:none}
+  .thr-tldr-line{display:flex;min-height:24px}
+  .react-chip,.react-add-btn,.react-pick-btn{min-height:28px;font-size:12px}
+}
 
 /* 스레드 내 인라인 Waiting for you 승인 카드 */
 .wait-card{
@@ -5095,6 +5136,73 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 .uxi-ms-bar{height:8px;border-radius:99px;background:var(--surface-3);border:1px solid var(--border);overflow:hidden}
 .uxi-ms-bar span{display:block;height:100%;background:var(--emerald);border-radius:99px}
 .uxi-ms-meta{font-size:12px;color:var(--soft)}
+
+/* =========================================================
+   UXI-R06 (#58): Graphite-grade PR cards & review brief
+   ========================================================= */
+.inf-pr-glance{display:flex;align-items:center;gap:7px;min-width:0;overflow:hidden}
+.inf-pr-summary{
+  flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:12.5px;line-height:1.35;color:var(--soft);
+}
+.inf-pr-quick{display:inline-flex;align-items:center;gap:4px;flex-shrink:0;max-width:52%;overflow:hidden}
+.inf-pr-quick .badge,.inf-pr-quick a{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 6px;font-size:11.5px}
+.inf-pr-fail{white-space:nowrap}
+.uxi-pr-brief{display:flex;flex-direction:column;gap:9px;min-width:0}
+.uxi-pr-what{font-size:12.5px;line-height:1.6;color:var(--text);white-space:pre-wrap;overflow-wrap:anywhere}
+.uxi-pr-what + .uxi-pr-what{color:var(--soft)}
+.uxi-pr-links{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.uxi-link-chip{
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:28px;padding:0 9px;
+  border-radius:999px;border:1px solid var(--cyan-bd);background:var(--cyan-bg);
+  color:var(--cyan);font-size:12px;font-weight:800;text-decoration:none;cursor:pointer;white-space:nowrap;
+}
+.uxi-pr-sizebar{
+  display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:7px 9px;border-radius:8px;
+  background:var(--surface);border:1px solid var(--border);font-size:12.5px;font-weight:800;color:var(--text);
+}
+.uxi-pr-file-list,.uxi-ci-check-list{display:flex;flex-direction:column;gap:5px;min-width:0}
+.uxi-pr-file-row{
+  display:flex;align-items:center;gap:7px;padding:6px 8px;border-radius:8px;
+  border:1px solid var(--border);background:var(--surface);min-width:0;font-size:12px;
+}
+.uxi-pr-file-row.is-violation{border-color:var(--red-bd);background:var(--red-bg)}
+.uxi-pr-file-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:11.5px;color:var(--text)}
+.uxi-pr-file-diff{font-family:var(--mono);font-size:11.5px;color:var(--soft);white-space:nowrap;flex-shrink:0}
+.uxi-pr-violation{color:var(--red);font-size:11.5px;font-weight:800;white-space:nowrap;flex-shrink:0}
+.uxi-ci-check-row{
+  display:flex;align-items:center;gap:7px;padding:6px 8px;border-radius:8px;
+  border:1px solid var(--border);background:var(--surface);min-width:0;font-size:12px;
+}
+.uxi-ci-check-row.ok{border-color:var(--emerald-bd)}
+.uxi-ci-check-row.fail{border-color:var(--red-bd);background:var(--red-bg)}
+.uxi-ci-check-row.pending{border-color:var(--amber-bd)}
+.uxi-ci-icon{font-weight:900;flex-shrink:0}
+.uxi-ci-check-row.ok .uxi-ci-icon{color:var(--emerald-dark)}
+.uxi-ci-check-row.fail .uxi-ci-icon{color:var(--red)}
+.uxi-ci-check-row.pending .uxi-ci-icon{color:var(--amber)}
+.uxi-ci-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700;color:var(--text)}
+.uxi-ci-log{color:var(--cyan);font-weight:800;text-decoration:none;white-space:nowrap}
+.uxi-pr-actions{
+  position:sticky;bottom:0;z-index:3;display:flex;gap:7px;align-items:center;
+  padding:9px 0 2px;background:linear-gradient(to bottom,rgba(255,255,255,0),var(--surface-2) 28%);
+}
+:root[data-theme="dark"] .uxi-pr-actions{background:linear-gradient(to bottom,rgba(21,30,46,0),#151e2e 28%)}
+.uxi-pr-actions .btn{flex:1;justify-content:center;min-height:38px;font-weight:800}
+.uxi-pr-actions .uxi-pr-gh{flex:0 0 auto;min-width:44px;text-decoration:none;display:inline-flex;align-items:center}
+.uxi-pr-rework-box{display:flex;flex-direction:column;gap:6px;padding:8px;border:1px dashed var(--amber-bd);border-radius:8px;background:var(--amber-bg)}
+.uxi-pr-rework-box textarea{width:100%;min-height:64px;padding:8px;border:1px solid var(--border-2);border-radius:7px;background:var(--surface);font-size:12.5px;color:var(--text)}
+@media (max-width:820px),(max-height:480px) and (orientation:landscape){
+  .inf-pr-glance{align-items:flex-start;flex-direction:column;gap:5px;overflow:visible}
+  .inf-pr-summary{font-size:12.5px;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .inf-pr-quick{max-width:100%;flex-wrap:wrap;overflow:visible}
+  .inf-pr-quick .badge,.inf-pr-quick a{font-size:12px;min-height:24px;display:inline-flex;align-items:center}
+  .uxi-link-chip{min-height:36px;font-size:12.5px}
+  .uxi-pr-file-row,.uxi-ci-check-row{font-size:12.5px;padding:7px 8px}
+  .uxi-pr-file-name{font-size:12px}
+  .uxi-pr-actions .btn{min-height:44px}
+  .uxi-ci-log{min-width:44px;min-height:36px;display:inline-flex;align-items:center;justify-content:center}
+}
 @media (max-width:820px),(max-height:480px) and (orientation:landscape){
   .uxi-ctx-chip{font-size:12px;min-height:22px;padding:0 8px}
   .uxi-doc-chip{min-height:44px;font-size:12.5px}
@@ -5112,6 +5220,89 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .uxi-area-rules summary{min-height:44px;font-size:12.5px}
   .uxi-cext{min-width:44px;min-height:44px;display:inline-flex;align-items:center;justify-content:center}
   .uxi-desc-edit-btn,.uxi-doc-add-btn,.uxi-wl-submit{min-height:44px}
+}
+
+/* =========================================================
+   UXI Wave 3 surgical finish: project roster, signpost & view subtitles
+   ========================================================= */
+.uxi-view-sub{font-size:12.5px;color:var(--soft);margin:2px 0 10px;line-height:1.4}
+.uxi-signpost{
+  background:var(--amber-bg);border:1px solid var(--amber-bd);border-radius:10px;
+  padding:10px 14px;margin-bottom:12px;display:flex;flex-wrap:wrap;align-items:center;gap:8px;
+}
+.uxi-signpost button{
+  background:var(--surface);border:1px solid var(--border-2);color:var(--text);
+  border-radius:8px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;
+}
+.uxi-signpost button:hover{background:var(--surface-2);border-color:var(--amber-bd)}
+.uxi-signpost .uxi-home-signpost-lead{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0;font-size:12.5px;color:var(--text)}
+.uxi-signpost .uxi-home-signpost-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
+.uxi-signpost .uxi-home-chip{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.uxi-signpost .uxi-home-chip.danger{border-color:var(--red-bd);color:var(--red)}
+.uxi-signpost .uxi-home-chip.warn{border-color:var(--amber-bd);color:var(--amber)}
+.uxi-proj-roster{
+  background:var(--surface);border:1px solid var(--border);border-radius:12px;
+  padding:14px 16px;margin-bottom:14px;min-width:0;
+}
+.uxi-roster-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.uxi-roster-titlebox{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.uxi-roster-titlebox .sec-title{margin:0}
+.uxi-roster-titlebox p{margin:0;font-size:12.5px;line-height:1.45;color:var(--soft)}
+.uxi-member-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:12px}
+.uxi-member-card{
+  background:var(--surface-2);border:1px solid var(--border);border-radius:10px;
+  padding:12px 14px;display:flex;flex-direction:column;gap:8px;min-width:0;
+}
+.uxi-member-head{display:flex;align-items:flex-start;gap:9px;min-width:0}
+.uxi-member-avatar{
+  width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex-shrink:0;
+  color:#fff;font-size:12px;font-weight:900;letter-spacing:.2px;
+}
+.uxi-member-idbox{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.uxi-member-idbox b{font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.uxi-member-idbox span{font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.uxi-member-statuses{display:flex;align-items:center;justify-content:flex-end;gap:5px;flex-wrap:wrap;flex-shrink:0}
+.uxi-member-role-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;color:var(--soft);min-width:0}
+.uxi-member-role-row b{color:var(--text)}
+.uxi-roster-label{font-size:11.5px;font-weight:800;color:var(--muted)}
+.uxi-roster-sep{color:var(--muted)}
+.uxi-roster-block{display:flex;flex-direction:column;gap:5px;min-width:0}
+.uxi-roster-block-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;color:var(--muted)}
+.uxi-roster-block-head b{color:var(--soft);font-variant-numeric:tabular-nums}
+.uxi-roster-chip-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.uxi-roster-chip{
+  display:inline-flex;align-items:center;gap:4px;max-width:100%;min-height:26px;padding:2px 8px;
+  border-radius:7px;border:1px solid var(--border-2);background:var(--surface);color:var(--text);
+  font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;
+}
+.uxi-roster-chip:hover{background:var(--cyan-bg);border-color:var(--cyan-bd);color:var(--cyan)}
+.uxi-roster-chip.task{border-color:var(--indigo-bd)}
+.uxi-roster-chip.task:hover{background:var(--indigo-bg);color:var(--indigo)}
+.uxi-roster-chip-title{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft);font-weight:600}
+.uxi-roster-chip-chev{font-weight:900;color:var(--muted)}
+.uxi-roster-empty{font-size:12px;color:var(--muted)}
+.uxi-roster-emptybox{
+  display:flex;flex-direction:column;gap:4px;align-items:flex-start;padding:14px;border-radius:9px;
+  background:var(--surface-2);border:1px dashed var(--border-2);color:var(--soft);font-size:12.5px;
+}
+.uxi-roster-emptybox b{color:var(--text)}
+.uxi-member-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:2px}
+.uxi-member-actions .btn{
+  background:var(--surface);border:1px solid var(--border-2);color:var(--text);border-radius:7px;
+  font-size:12px;font-weight:700;cursor:pointer;
+}
+.uxi-member-actions .btn:hover{background:var(--surface-3)}
+.uxi-p2p-details summary{cursor:pointer;font:700 11px var(--mono);color:var(--soft);text-transform:uppercase}
+.uxi-p2p-details[open] summary{margin-bottom:7px}
+@media (max-width:820px),(max-height:480px) and (orientation:landscape){
+  .uxi-view-sub,.uxi-signpost{display:none!important}
+  .uxi-member-grid{grid-template-columns:1fr}
+  .uxi-proj-roster{padding:10px 11px;margin-bottom:8px;border-radius:10px}
+  .uxi-proj-roster[data-mob-hidden="1"]{display:none!important}
+  .uxi-roster-head{margin-bottom:8px}
+  .uxi-roster-titlebox p{font-size:12px}
+  .uxi-member-card{padding:10px 11px}
+  .uxi-roster-chip{min-height:32px;font-size:12px}
 }
 </style>
 </head>
@@ -5217,6 +5408,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         <button class="folder-tab" data-tab="threads" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M 8.5 0 L 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5 L 0 8.5 L 8.5 8.5 Z" fill="#ffffff"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">⑤</span>결정·논의 <span class="ft-badge zero" id="tabThreadBadge">0</span><svg class="ft-ear right" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M -0.5 0 L 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5 L 8 8.5 L -0.5 8.5 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
         <button class="folder-tab" data-tab="devices" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M 8.5 0 L 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5 L 0 8.5 L 8.5 8.5 Z" fill="#ffffff"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">⑥</span>팀원·장치<svg class="ft-ear right" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M -0.5 0 L 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5 L 8 8.5 L -0.5 8.5 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
       </div>
+      <div class="view-subtitle uxi-view-sub" id="viewSubtitle" aria-live="polite"></div>
 
       <section class="main-surface">
         <div class="mob-ptr-pill" id="mobPtrPill" aria-live="polite">↓ 당겨서 새로고침</div>
@@ -5300,7 +5492,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   </button>
   <button type="button" class="mob-nav-btn" data-mob-tab="inflight">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-    <span>진행중</span>
+    <span>PR·배포</span>
     <span class="mob-nav-badge" id="mobInflightBadge" hidden>0</span>
   </button>
   <button type="button" class="mob-nav-btn" data-mob-tab="threads">
@@ -5492,7 +5684,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     <div class="mob-cmd-chips" id="mobCmdChips" role="group" aria-label="빠른 탭 이동">
       <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="portfolio">포트폴리오</button>
       <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="tasks">할일</button>
-      <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="inflight">진행중</button>
+      <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="inflight">PR·배포</button>
       <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="threads">논의</button>
       <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="devices">장치</button>
       <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="onboarding">온보딩</button>
@@ -5587,13 +5779,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   const API_BASE = location.protocol === 'file:' ? 'http://127.0.0.1:8787' : '';
 
   const TAB_META = {
-    portfolio: { label: '포트폴리오', num: '0' },
-    wbs: { label: '목표·WBS', num: '①' },
-    tasks: { label: '할일 보드', num: '②' },
-    areas: { label: '영역·브랜치', num: '③' },
-    inflight: { label: 'PR·배포', num: '④' },
-    threads: { label: '결정·논의', num: '⑤' },
-    devices: { label: '팀원·장치', num: '⑥' }
+    portfolio: { label: '포트폴리오', num: '0', sub: '모든 프로젝트의 위험과 진척을 한눈에 보고 어디부터 확인할지 정합니다.' },
+    wbs: { label: '목표·WBS', num: '①', sub: '마일스톤과 과제의 순서·기간을 조정하고 실행 계획을 만듭니다.' },
+    tasks: { label: '할일 보드', num: '②', sub: '에이전트에게 맡긴 일의 진행 상태와 작업 이력을 관리합니다.' },
+    areas: { label: '영역·브랜치', num: '③', sub: '브랜치 권한·승인·커밋 흐름을 확인하고 경계 위반을 막습니다.' },
+    inflight: { label: 'PR·배포', num: '④', sub: '열린 PR과 배포 위험을 검토해 지금 필요한 결정을 내립니다.' },
+    threads: { label: '결정·논의', num: '⑤', sub: '결정·합의·질문을 모아 사람의 답변이 필요한 논의를 끝냅니다.' },
+    devices: { label: '팀원·장치', num: '⑥', sub: '연결된 장치와 프로젝트 참여자를 관리하고 전송 상태를 확인합니다.' }
   };
 
   const state = {
@@ -5614,6 +5806,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     inbox: [],
     threads: [],
     devices: [],
+    projectParticipants: [],
     feedEvents: [],
     // 뷰 상태
     wbsViewMode: 'gantt', // gantt | calendar
@@ -5634,6 +5827,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     threadDetails: {}, // { [thread_id]: { thread, comments } }
     taskAudits: {}, // { [task_id]: audit[] }
     reactions: {}, // { [msgKey]: { agree, review, risk, mine: Set } }
+    reactPickerFor: '',
+    threadShowLogs: false,
     adrDrawerOpen: false,
     baaldaAreaId: '',
     wbsZoom: 'all', // day | week | all (기본 전체 fit)
@@ -6467,6 +6662,20 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   // MOB3-R02: 전용 통합 액션 센터 바텀시트 (#mobInboxSheet) & 원탭 복귀 플로팅 필
   // =========================================================
   const MOB3_KIND_LABELS = { blocker: '차단', risk: '리스크', decision: '결단', discussion: '논의', agreement: '합의' };
+  const UXI_THREAD_KIND_LABELS = { blocker: '막힘', risk: '위험', agreement: '협의', decision: '확정', discussion: '논의' };
+  function uxiThreadKindLabel(kind) {
+    return UXI_THREAD_KIND_LABELS[String(kind || 'discussion')] || '논의';
+  }
+  function plainMergeStateLabel(v) {
+    const raw = String(v || '').trim();
+    const key = raw.toLowerCase();
+    const map = {
+      clean: '정상', dirty: '수정 중', unstable: '불안정', blocked: '차단됨', behind: '뒤처짐',
+      passing: 'CI 통과', success: 'CI 통과', failing: 'CI 실패', failure: 'CI 실패', pending: '확인 중',
+      unknown: '확인 필요', draft: '초안', merged: '머지됨', closed: '닫힘'
+    };
+    return map[key] || raw || '-';
+  }
 
   function collectMobUrgentActions() {
     const acts = [];
@@ -6481,7 +6690,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         acts.push({
           kind: 'pr', cls: 'danger', type: failing ? 'CI 실패' : '결단 필요',
           title: `PR #${it.pr_number || it.id} · ${it.area_name || it.area_id || ''}`.replace(/\s+$/, ''),
-          meta: `${who} · ${String(it.mergeable_state || it.ci_status || '-')}`,
+          meta: `${who} · ${plainMergeStateLabel(it.mergeable_state || it.ci_status || '-')}`,
           jumpTab: 'inflight', jumpId: String(it.id || ''), jumpKind: 'pr'
         });
       });
@@ -7050,7 +7259,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         api(`/api/areas${qs({ project_id: state.projectId })}`),
         api(`/api/inflight${qs({ project_id: state.projectId })}`),
         api(`/api/threads${qs({ project_id: state.projectId })}`),
-        api('/api/devices'),
+        api(`/api/devices${qs({ project_id: state.projectId })}`),
         api(`/api/tasks${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
         api(`/api/inbox${qs({ project_id: state.projectId })}`)
       ]);
@@ -7061,6 +7270,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       state.inflight = infRes || null;
       state.threads = thrRes.threads || [];
       state.devices = devRes.devices || [];
+      state.projectParticipants = Array.isArray(devRes.project_participants) ? devRes.project_participants : [];
       state.tasks = taskRes.tasks || [];
       state.inbox = inboxRes.items || [];
       if (!state.healthSnap) fetchHealthSnap(false).catch(() => {});
@@ -7120,10 +7330,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       }
     } else if (state.tab === 'devices') {
       const [dv, tk] = await Promise.all([
-        api('/api/devices'),
+        api(`/api/devices${qs({ project_id: pid })}`),
         api(`/api/tasks${qs({ project_id: pid })}`)
       ]);
       state.devices = dv.devices || [];
+      state.projectParticipants = Array.isArray(dv.project_participants) ? dv.project_participants : [];
       state.tasks = tk.tasks || [];
     }
   }
@@ -7543,6 +7754,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     if (mobViewTitle) {
       mobViewTitle.textContent = (TAB_META[state.tab] && TAB_META[state.tab].label) || state.tab;
     }
+    const viewSubtitle = document.getElementById('viewSubtitle');
+    if (viewSubtitle) viewSubtitle.textContent = (TAB_META[state.tab] && TAB_META[state.tab].sub) || '';
     updateBreadcrumb();
   }
 
@@ -9145,7 +9358,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             <span class="ws-meta-pill ${activeWs > 0 ? 'warn' : ''}">활성 WS ${activeWs}/${rows.length}</span>
             ${retryableCnt > 0 ? `<span class="ws-meta-pill warn">↻ 복구 필요 ${retryableCnt}</span>` : ''}
             <div class="ws-proj-acts">
-              <button type="button" class="btn xs primary" data-open-ws="${esc(p.project_id)}" title="${esc(p.name)} 콘솔 진입" aria-label="${esc(p.name)} 프로젝트 콘솔 진입">진입</button>
+              <button type="button" class="btn xs primary" data-open-ws="${esc(p.project_id)}" title="${esc(p.name)} 작업 현황 보기" aria-label="${esc(p.name)} 프로젝트 작업 현황 보기">진입</button>
             </div>
           </div>
           <div class="ws-rows">${rowsHtml}</div>
@@ -9266,6 +9479,31 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       const tip = `완료 ${s.task_done || 0} · 실행 ${s.task_running || 0} · 차단 ${s.task_blocked || 0} · 대기 ${Math.max(0, (s.task_total || 0) - (s.task_done || 0) - (s.task_running || 0) - (s.task_blocked || 0))}`;
       return `<div class="pf-spark" title="${esc(tip)}" aria-label="${esc(tip)}">${d ? `<span class="pf-spark-seg done" style="width:${d}%"></span>` : ''}${r ? `<span class="pf-spark-seg run" style="width:${r}%"></span>` : ''}${blk ? `<span class="pf-spark-seg blk" style="width:${blk}%"></span>` : ''}${q ? `<span class="pf-spark-seg q" style="width:${q}%"></span>` : ''}</div>`;
     };
+
+    const urgentPrIds = new Set();
+    (state.inflight?.sections || []).forEach(sec => (sec.items || []).forEach(it => {
+      if (it.need_you || String(it.ci_status || '') === 'failing') urgentPrIds.add(String(it.id || it.pr_number || `${it.area_id || ''}:${it.title || ''}`));
+    }));
+    const urgentAreaCount = (state.areas || []).filter(a => !a.approved_by).length;
+    const urgentTaskCount = (state.tasks || []).filter(t => t.status === 'blocked' || t.status === 'failed').length;
+    const urgentThreadCount = (state.threads || []).filter(t => t.status !== 'resolved' && t.status !== 'deferred' && (t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker' || t.kind === 'decision')).length;
+    const urgentCounts = { pr: urgentPrIds.size, area: urgentAreaCount, task: urgentTaskCount, thread: urgentThreadCount };
+    const urgentTotal = urgentCounts.pr + urgentCounts.area + urgentCounts.task + urgentCounts.thread;
+    const homeSignpostHtml = `
+      <section class="uxi-home-signpost uxi-signpost" aria-label="지금 확인 필요 항목 요약">
+        <div class="uxi-home-signpost-lead">
+          <span class="dot ${urgentTotal ? 'warn' : 'ok'}" aria-hidden="true"></span>
+          <b>지금 확인 필요</b>
+          <strong>${urgentTotal}건</strong>
+          <span>${urgentTotal ? 'PR·승인·차단·논의 중 사람의 확인이 필요한 항목입니다.' : '지금은 사람이 바로 확인할 항목이 없습니다.'}</span>
+        </div>
+        <div class="uxi-home-signpost-actions" role="group" aria-label="확인 항목 바로가기">
+          <button type="button" class="uxi-home-chip ${urgentCounts.pr ? 'danger' : ''}" data-home-jump="inflight">PR 확인 <b>${urgentCounts.pr}</b><span aria-hidden="true">→</span></button>
+          <button type="button" class="uxi-home-chip ${urgentCounts.area ? 'warn' : ''}" data-home-jump="areas">영역 승인 <b>${urgentCounts.area}</b><span aria-hidden="true">→</span></button>
+          <button type="button" class="uxi-home-chip ${urgentCounts.task ? 'danger' : ''}" data-home-jump="tasks">차단 보기 <b>${urgentCounts.task}</b><span aria-hidden="true">→</span></button>
+          <button type="button" class="uxi-home-chip ${urgentCounts.thread ? 'warn' : ''}" data-home-jump="threads">논의 보기 <b>${urgentCounts.thread}</b><span aria-hidden="true">→</span></button>
+        </div>
+      </section>`;
 
     const emptyHtml = state.projects.length === 0
       ? renderEmptyCoachingBox({
@@ -9403,7 +9641,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
               ` : ''}
 
               <div class="amos-foot">
-                <button class="btn sm primary" data-open-ws="${esc(p.project_id)}">콘솔 진입</button>
+                <button class="btn sm primary" data-open-ws="${esc(p.project_id)}">작업 현황 보기</button>
                 ${rtHas && rtOpenItems.length ? `<button type="button" class="btn sm mob-only" data-toggle-todo-foot="${esc(p.project_id)}" aria-expanded="${rtExpanded ? 'true' : 'false'}" aria-label="TODO 미리보기">TODO</button>` : ''}
                 <button class="btn sm" data-edit-proj="${esc(p.project_id)}">관리</button>
                 <button type="button" class="btn sm mob-pf-more mob-only" data-edit-proj="${esc(p.project_id)}" aria-label="프로젝트 관리 · 편집" title="프로젝트 관리">⋯</button>
@@ -9427,6 +9665,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       </div>
 
       ${obStripHtml}
+
+      ${homeSignpostHtml}
 
       <div class="kpi-grid-4">
         <div class="kpi-card ok clickable ${prefs.filter === 'all' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성</span><span class="k-val">${activeCnt}/${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
@@ -9495,6 +9735,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     });
     el.querySelector('#btnAddProject').addEventListener('click', () => openProjectModal(null));
     el.querySelector('#btnOpenOnboarding')?.addEventListener('click', () => openOnboardingHome());
+    el.querySelectorAll('[data-home-jump]').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.homeJump)));
     el.querySelector('#btnPfOpenObStrip')?.addEventListener('click', () => openOnboardingHome());
     el.querySelector('#btnPfHideObStrip')?.addEventListener('click', () => {
       try { localStorage.setItem('pt.onboarding.bannerHidden', '1'); } catch {}
@@ -9523,8 +9764,12 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       const runKpi = () => {
         const act = c.dataset.kpiAct;
         // MOB3-R08: 모바일에서는 KPI 원탭 딥링크 → mobNavigateWithReturn (1탭 복귀 필 연동)
-        if (isMobileViewport() && (act === 'devices' || act === 'risk')) {
-          mobNavigateWithReturn(act === 'devices' ? 'devices' : 'threads');
+        if (isMobileViewport() && act === 'risk') {
+          openMobInboxSheet();
+          return;
+        }
+        if (isMobileViewport() && act === 'devices') {
+          mobNavigateWithReturn('devices');
           return;
         }
         if (act === 'devices') { switchTab('devices'); return; }
@@ -9632,7 +9877,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           <div class="mini-cell"><b>${s.drift_count || 0}</b><span>영역 드리프트</span></div>
         </div>
         <div style="display:flex;gap:6px;margin-top:4px">
-          <button class="btn sm primary" id="btnInspEnterWs" style="flex:1">콘솔 진입 (WBS)</button>
+          <button class="btn sm primary" id="btnInspEnterWs" style="flex:1">작업 현황 보기 (WBS)</button>
           <button class="btn sm" id="btnInspEditProj">기본정보 수정</button>
         </div>
       </div>
@@ -10824,7 +11069,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         <div class="tc-lease-wrap">${leaseBarHtml(t)}</div>
         <div class="tc-foot">
           <span class="mono soft tc-assignee">${uxiAssigneeHtml}</span>
-          <span style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+          <span class="tc-actions">
             ${isBlockedCard ? `<button type="button" class="tc-blockreason-btn" data-tc-blockreason="${esc(t.task_id)}" title="이력·타임라인에서 차단 사유 확인" aria-label="${esc(t.title)} 차단 사유 보기">차단 사유 보기</button>` : ''}
             ${(t.status === 'blocked' || t.status === 'failed') && nextSt ? `<button type="button" class="tc-unblock-btn" data-tc-adv="${esc(t.task_id)}" data-tc-next="${esc(nextSt)}" title="차단 해제 후 ${esc(nextSt)} 단계로 전이" aria-label="${esc(t.title)} 차단 해제">차단 해제 →</button>` : ''}
             <button type="button" class="tc-move-btn" data-tc-move="${esc(t.task_id)}" aria-label="${esc(t.title)} 상태 변경">상태 변경</button>
@@ -12475,7 +12720,17 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const tb = sum.time_breakdown_pct || {};
     const nowMs = sum.now_ms || Date.now();
     const range = sum.range || { min_ms: nowMs - 3600000, max_ms: nowMs + 2700000 };
-    const rawSections = inf.sections || [];
+    const infSecOrder = { failing: 0, ready_review: 1, verifying: 2, merge_queue: 3, coding: 4, shipping: 5, landed: 6 };
+    const rawSections = [...(inf.sections || [])].sort((a, b) => (infSecOrder[a.key] ?? 99) - (infSecOrder[b.key] ?? 99));
+    const infSecLabel = sec => ({
+      failing: '🚨 확인 필요 · 실패',
+      ready_review: '👀 리뷰 대기',
+      verifying: '⚙ 검증 중',
+      merge_queue: '🚀 병합 대기',
+      coding: '✍ 작성 중',
+      shipping: '📦 배포 중',
+      landed: '✅ 완료'
+    }[sec.key] || sec.label || sec.key);
     state.infStageFilter = state.infStageFilter || 'all';
     state.infOneWayOnly = Boolean(state.infOneWayOnly);
     const pid = activeProjectIdFallback();
@@ -12561,7 +12816,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           <h2 class="sec-title">PR · 배포 파이프라인 (Inflight)</h2>
           <button type="button" class="btn xs ghost" id="btnInfExpandAll">모두 펼침</button>
           <button type="button" class="btn xs ghost" id="btnInfCollapseAll">모두 접기</button>
-          <button type="button" class="btn xs ${state.infOneWayOnly ? 'danger' : ''}" id="btnInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">🛡 one-way 위험만</button>
+          <button type="button" class="btn xs ${state.infOneWayOnly ? 'danger' : ''}" id="btnInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">🛡 승인 필수만</button>
         </div>
         <div class="toolbar-right">
           <span class="mono muted" style="font-size:10.5px">동기화: ${esc(lastSyncTxt)}</span>
@@ -12604,7 +12859,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       <div class="mob-inf-telemetry mob-scroll-strip" role="region" aria-label="파이프라인 요약 및 빠른 필터">
         <span class="mob-inf-stat">예상 <b>${sum.next_live ? esc(fmtMin(sum.next_live.live_in_min)) : '-'}</b> · 완료 <b>${sum.landed_count || 0}건</b> · ${esc(lastSyncTxt)}</span>
         <div class="mob-inf-chips">
-          <button type="button" class="mob-inf-chip ${state.infOneWayOnly ? 'active-danger' : ''}" id="btnMobInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">🛡 one-way</button>
+          <button type="button" class="mob-inf-chip ${state.infOneWayOnly ? 'active-danger' : ''}" id="btnMobInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">🛡 승인 필수</button>
           <button type="button" class="mob-inf-chip" id="btnMobInfSync" aria-label="GitHub 동기화">↻ 동기화</button>
         </div>
       </div>
@@ -12655,7 +12910,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             const items = sec.items || [];
             return `
               <div class="inf-sec-head ${items.length === 0 ? 'inf-sec-empty' : ''}" data-inf-sec="${esc(sec.key)}">
-                <span>${collapsed ? '▸' : '▾'} ${esc(sec.label)}</span>
+                <span>${collapsed ? '▸' : '▾'} ${esc(infSecLabel(sec))}</span>
                 <span class="badge">${items.length}</span>
               </div>
               ${collapsed ? '' : items.map(it => {
@@ -12665,13 +12920,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                   ? '<span class="badge danger">✕ CI 실패</span>'
                   : (it.ci_status === 'pending' ? '<span class="badge warn">◌ CI 대기</span>' : '<span class="badge ok">✓ CI 통과</span>');
                 const dangerPill = isOneWayItem(it)
-                  ? '<span class="badge danger">🛡 one-way</span>'
-                  : '<span class="badge">two-way</span>';
+                  ? '<span class="badge danger">🛡 승인 필수</span>'
+                  : '<span class="badge ok">자동 가능</span>';
                 const deltaPill = it.forecast_live_in_min
                   ? `<span class="badge ${it.forecast_live_in_min > 60 ? 'warn' : 'indigo'}">예상 +${it.forecast_live_in_min}m</span>`
                   : '';
+                const needYouTxt = String(it.need_you_reason || 'Need you').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능');
                 const badgeHtml = it.need_you
-                  ? `<span class="badge ${it.section === 'failing' ? 'danger' : 'warn'}" title="${esc(it.need_you_reason || 'Need you')}">${esc(it.need_you_reason || 'Need you')}</span>`
+                  ? `<span class="badge ${it.section === 'failing' ? 'danger' : 'warn'}" title="${esc(needYouTxt)}">${esc(needYouTxt)}</span>`
                   : '<span class="badge ok">정상</span>';
                 const verifierLabel = it.verifier_model || it.verifier_id || (it.assignee?.display_name ? `검증: ${it.assignee.display_name}` : '이종 모델 검증');
                 const verifierPill = `<span class="badge cyan">${esc(verifierLabel)}</span>`;
@@ -12679,6 +12935,20 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 const shaShort = it.head_sha ? String(it.head_sha).slice(0, 7) : '';
                 const stMeta = stageIndexOf(it, sec.key);
                 const dotsHtml = [1, 2, 3, 4, 5, 6].map(n => `<span class="inf-dot ${n < stMeta.idx ? 'done' : n === stMeta.idx ? `cur tone-${stMeta.tone}` : ''}"></span>`).join('');
+                const prFilesArr = Array.isArray(it.pr_files) ? it.pr_files : [];
+                const ciChecksArr = Array.isArray(it.ci_checks) ? it.ci_checks : [];
+                const changedFilesCnt = Number(it.pr_changed_files || prFilesArr.length || 0);
+                const diffPill = changedFilesCnt > 0
+                  ? `<span class="badge indigo" title="변경 규모">+${Number(it.pr_additions || 0)} -${Number(it.pr_deletions || 0)} · ${changedFilesCnt}파일</span>`
+                  : '';
+                const firstFailedCheck = ciChecksArr.find(c => String(c.conclusion || c.status || '').toLowerCase() === 'failure' || String(c.conclusion || '').toLowerCase() === 'failed');
+                const failCheckPill = firstFailedCheck
+                  ? `<span class="badge danger inf-pr-fail" title="실패한 CI 체크">✕ ${esc(firstFailedCheck.name || 'CI')} 실패</span>`
+                  : '';
+                const issuePill = it.issue_number
+                  ? (it.issue_url ? `<a class="badge cyan" href="${esc(it.issue_url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="연결된 이슈 열기">#${esc(it.issue_number)} 이슈</a>` : `<span class="badge cyan">#${esc(it.issue_number)} 이슈</span>`)
+                  : `<span class="badge" title="연결된 할일">${esc(it.id)}</span>`;
+                const prSummaryLine = String(it.pr_summary || it.task_description || '').replace(/\s+/g, ' ').trim();
                 return `
                   <div class="inf-item ${isSel ? 'selected' : ''}" data-inf-item="${esc(it.id)}">
                     <div class="inf-line1">
@@ -12690,6 +12960,10 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                         ${shaShort ? `<button type="button" class="inf-copy-btn" data-inf-copy="${esc(shaShort)}" title="커밋 SHA 복사" aria-label="커밋 SHA 복사">${esc(shaShort)}</button>` : ''}
                         ${ghSlug && it.pr_number ? `<a class="inf-copy-btn" href="https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}" target="_blank" rel="noopener noreferrer" title="GitHub PR 열기" aria-label="GitHub PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
                       </span>
+                    </div>
+                    <div class="inf-pr-glance">
+                      ${prSummaryLine ? `<span class="inf-pr-summary" title="${esc(prSummaryLine)}">${esc(prSummaryLine)}</span>` : '<span class="inf-pr-summary">변경 목적 요약 동기화 대기</span>'}
+                      <span class="inf-pr-quick">${diffPill}${failCheckPill}${issuePill}</span>
                     </div>
                     <div class="inf-line2">
                       <span>${esc(it.area_name || '-')}</span> ·
@@ -13288,7 +13562,20 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     if (state.roomKindFilter !== 'all') {
       filteredThreads = filteredThreads.filter(t => String(t.kind || 'discussion') === state.roomKindFilter);
     }
-    filteredThreads = [...filteredThreads].sort((a, b) => Number(triage.pinned.has(b.thread_id)) - Number(triage.pinned.has(a.thread_id)));
+    const decisionWeight = t => {
+      if (t.status === 'needs_human' || t.kind === 'blocker') return 0;
+      if (t.kind === 'risk' || t.severity === 'critical') return 1;
+      if (t.kind === 'decision' || t.kind === 'agreement') return 2;
+      if (t.status === 'resolved' || t.status === 'deferred') return 5;
+      return 3;
+    };
+    filteredThreads = [...filteredThreads].sort((a, b) => {
+      const pinDiff = Number(triage.pinned.has(b.thread_id)) - Number(triage.pinned.has(a.thread_id));
+      if (pinDiff !== 0) return pinDiff;
+      const urgencyDiff = decisionWeight(a) - decisionWeight(b);
+      if (urgencyDiff !== 0) return urgencyDiff;
+      return Number(b.updated_at || b.created_at || 0) - Number(a.updated_at || a.created_at || 0);
+    });
 
     let activeThr = threads.find(t => t.thread_id === state.activeThreadId) || filteredThreads[0] || threads[0] || null;
     if (activeThr && state.activeThreadId !== activeThr.thread_id) {
@@ -13360,6 +13647,17 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     const mobRoomPane = thrObj && state.mobRoomPane === 'detail' ? 'detail' : 'list';
     const isActPin = thrObj ? triage.pinned.has(thrObj.thread_id) : false;
     const isActSnoozed = thrObj ? Boolean(triage.snoozed[thrObj.thread_id]) : false;
+    const tldrSummary = String(thrObj?.resolution || thrObj?.description || thrObj?.body || thrObj?.title || '').replace(/\s+/g, ' ').trim();
+    const tldrImpact = [
+      linkedArea ? (linkedArea.name || linkedArea.area_id) : (thrObj?.area_name || thrObj?.area_id || ''),
+      linkedTask ? linkedTask.task_id : '',
+      linkedTask?.pr_number ? `PR #${linkedTask.pr_number}` : ''
+    ].filter(Boolean).join(' · ') || '공통 영역';
+    const tldrNeed = !thrObj ? '안건 선택 대기'
+      : (thrObj.status === 'resolved' || thrObj.status === 'deferred') ? '확정 완료 — 전파된 결정 확인'
+      : (thrObj.status === 'needs_human' || thrObj.severity === 'critical' || thrObj.kind === 'blocker') ? '즉시 결단 필요 — 대표 승인/보류 대기'
+      : '협의 진행 중 — 의견 수렴 후 확정';
+    const tldrCompact = `${thrObj?.title || '안건'} · ${tldrNeed}`;
 
     return `
       <div class="room-shell" data-mob-room="${mobRoomPane}">
@@ -13412,7 +13710,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 const isSnoozed = Boolean(triage.snoozed[t.thread_id]);
                 const isUnread = !isAct && Number(t.updated_at || t.created_at || 0) > Number(triage.read[t.thread_id] || 0);
                 const areaLbl = t.area_name || t.area_id || 'core';
-                const kindLbl = t.kind || 'discussion';
+                const kindLbl = uxiThreadKindLabel(t.kind);
                 const snippet = String(t.resolution || t.description || t.body || '').replace(/\s+/g, ' ').trim();
                 const timeLbl = fmtTimeAgo(t.updated_at || t.created_at);
                 const isBulkChecked = state.bulkThreadIds.has(t.thread_id);
@@ -13451,20 +13749,24 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             </div>
 
             <div class="room-rail-sec">
-              <div class="room-rail-hdr"><span>AGENT PEERS (DM)</span><span>${displayPeers.length}</span></div>
-              ${displayPeers.map(p => {
-                const isAct = state.roomPeerFilter === p.peer_id;
-                const online = p.host_status !== 'offline';
-                return `
-                  <button type="button" class="peer-dm-btn ${isAct ? 'active' : ''}" data-room-peer="${esc(p.peer_id)}">
-                    ${agentAvatarHtml(p.peer_id, 26, true, online)}
-                    <div class="peer-dm-meta">
-                      <div class="peer-dm-name"><span>${esc(p.peer_id)}</span><span class="mono muted" style="font-size:9.5px">${esc(p.host_name || '')}</span></div>
-                      <div class="peer-dm-sub">${esc(p.role || 'coder')} · ${online ? 'online' : 'offline'}</div>
-                    </div>
-                  </button>
-                `;
-              }).join('')}
+              <details class="uxi-dm-collapse">
+                <summary><span>에이전트 1:1 메시지 (${displayPeers.length})</span></summary>
+                <div style="display:flex;flex-direction:column;gap:3px;padding-top:3px">
+                  ${displayPeers.map(p => {
+                    const isAct = state.roomPeerFilter === p.peer_id;
+                    const online = p.host_status !== 'offline';
+                    return `
+                      <button type="button" class="peer-dm-btn ${isAct ? 'active' : ''}" data-room-peer="${esc(p.peer_id)}">
+                        ${agentAvatarHtml(p.peer_id, 26, true, online)}
+                        <div class="peer-dm-meta">
+                          <div class="peer-dm-name"><span>${esc(p.peer_id)}</span><span class="mono muted" style="font-size:9.5px">${esc(p.host_name || '')}</span></div>
+                          <div class="peer-dm-sub">${esc(p.role || 'coder')} · ${online ? 'online' : 'offline'}</div>
+                        </div>
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+              </details>
             </div>
           </div>
         </aside>
@@ -13486,6 +13788,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                   ${statusPill}
                 </div>
                 <div class="room-head-right">
+                  <button type="button" class="btn xs ghost" data-toggle-thread-logs aria-pressed="${state.threadShowLogs ? 'true' : 'false'}">${state.threadShowLogs ? '세부 로그 숨기기' : '세부 로그 보기'}</button>
                   <button type="button" class="btn xs emerald" id="btnToggleAdrDrawer">ADR 요약 · 확정</button>
                 </div>
               </div>
@@ -13532,12 +13835,35 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
               ` : ''}
             </header>
 
+            <div class="thr-tldr-card" role="region" aria-label="안건 결단 요약">
+              <div class="thr-tldr-line"><b>핵심</b><span title="${esc(tldrCompact)}">${esc(tldrCompact)}</span></div>
+              <div class="thr-tldr-grid">
+                <div class="thr-tldr-cell">
+                  <span class="thr-tldr-label">핵심 쟁점</span>
+                  <div class="thr-tldr-text" title="${esc(tldrSummary || thrObj.title)}">${esc(truncText(tldrSummary || thrObj.title, 118))}</div>
+                </div>
+                <div class="thr-tldr-cell">
+                  <span class="thr-tldr-label">영향 범위</span>
+                  <div class="thr-tldr-text" title="${esc(tldrImpact)}">${esc(tldrImpact)}</div>
+                </div>
+                <div class="thr-tldr-cell">
+                  <span class="thr-tldr-label">현재 상태 · 필요 결정</span>
+                  <div class="thr-tldr-text">${esc(tldrNeed)}</div>
+                  <div class="thr-tldr-actions">
+                    ${linkedTask ? `<button type="button" class="btn xs" data-tldr-task="${esc(linkedTask.task_id)}">관련 할일 보기</button>` : `<button type="button" class="btn xs" data-tldr-new-task="1">할일로 등록</button>`}
+                    <button type="button" class="btn xs ghost" data-toggle-thread-logs aria-pressed="${state.threadShowLogs ? 'true' : 'false'}">${state.threadShowLogs ? '로그 숨기기' : '세부 로그 보기'}</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div class="room-stream" id="roomStream">
               ${visibleMsgs.map((m, idx) => {
                 const receipt = buildWorkReceiptSteps(m.rawAuthor || m.author, thrObj, linkedTask, m.isRoot ? audits : []);
                 const rx = getReactions(m.key, idx);
+                const isSysMsg = String(m.rawAuthor || m.author || '').toLowerCase() === 'teamd';
                 return `
-                  <article class="msg-row ${m.isHuman ? 'human' : ''}">
+                  <article class="msg-row ${m.isHuman ? 'human' : ''} ${isSysMsg ? 'sys-msg' : ''}">
                     ${agentAvatarHtml(m.isHuman ? 'human' : (m.rawAuthor || m.author), 32, !m.isHuman, true)}
                     <div class="msg-body-col">
                       <div class="msg-meta">
@@ -13545,7 +13871,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                         <span class="msg-role">${esc(m.role)}</span>
                         <span class="msg-time">${esc(fmtClockTime(m.at) || fmtTimeAgo(m.at))}</span>
                       </div>
-                      ${receipt ? `
+                      ${receipt && state.threadShowLogs ? `
                         <details class="tucano-receipt">
                           <summary><span class="rc-chev">▸</span> ⌄ ${receipt.count} steps · ${receipt.secs}s</summary>
                           <div class="tucano-steps">
@@ -13555,9 +13881,17 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                       ` : ''}
                       <div class="msg-bubble">${renderMarkdownLite(m.body)}</div>
                       <div class="msg-reacts">
-                        <button type="button" class="react-chip ${rx.mine.has('agree') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="agree">👍 동의 ${rx.agree}</button>
-                        <button type="button" class="react-chip ${rx.mine.has('review') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="review">👀 검토중 ${rx.review}</button>
-                        <button type="button" class="react-chip ${rx.mine.has('risk') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="risk">🚨 위험 ${rx.risk}</button>
+                        ${rx.agree > 0 ? `<button type="button" class="react-chip ${rx.mine.has('agree') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="agree">👍 동의 ${rx.agree}</button>` : ''}
+                        ${rx.review > 0 ? `<button type="button" class="react-chip ${rx.mine.has('review') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="review">👀 검토중 ${rx.review}</button>` : ''}
+                        ${rx.risk > 0 ? `<button type="button" class="react-chip ${rx.mine.has('risk') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="risk">🚨 위험 ${rx.risk}</button>` : ''}
+                        <button type="button" class="react-add-btn" data-react-add="${esc(m.key)}" aria-label="반응 추가" title="반응 추가">+</button>
+                        ${state.reactPickerFor === m.key ? `
+                          <span class="react-inline-picker" role="group" aria-label="반응 선택">
+                            <button type="button" class="react-pick-btn" data-react-pick="agree" data-react-key="${esc(m.key)}">👍 동의</button>
+                            <button type="button" class="react-pick-btn" data-react-pick="review" data-react-key="${esc(m.key)}">👀 검토중</button>
+                            <button type="button" class="react-pick-btn" data-react-pick="risk" data-react-key="${esc(m.key)}">🚨 위험</button>
+                          </span>
+                        ` : ''}
                       </div>
                     </div>
                   </article>
@@ -13683,7 +14017,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                 <tr data-dec-uid="${esc(it.uid)}" style="cursor:pointer">
                   <td class="mono">${esc(it.refId)}</td>
                   <td><span class="badge ${it.lane === 'immediate' ? 'danger' : it.lane === 'gate' ? 'warn' : it.lane === 'resolved' ? 'ok' : 'indigo'}">${esc(it.lane)}</span></td>
-                  <td class="mono">${esc(it.kind)}</td>
+                  <td class="mono">${esc(uxiThreadKindLabel(it.kind))}</td>
                   <td><b>${esc(it.title)}</b></td>
                   <td>${it.areas.map(a => `<span class="badge">${esc(a)}</span>`).join(' ')}</td>
                   <td class="mono">${it.ageHrs}h</td>
@@ -14214,13 +14548,40 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         state.roomPeerFilter = '';
         renderThreadsView(el);
       });
-      el.querySelectorAll('[data-react-key]').forEach(b => b.addEventListener('click', () => {
-        const key = b.dataset.reactKey;
-        const kind = b.dataset.reactKind;
+      const toggleReaction = (key, kind) => {
+        if (!key || !kind) return;
         const rx = getReactions(key);
         if (rx.mine.has(kind)) { rx.mine.delete(kind); rx[kind] = Math.max(0, rx[kind] - 1); }
         else { rx.mine.add(kind); rx[kind] += 1; }
+        state.reactPickerFor = '';
         renderThreadsView(el);
+      };
+      el.querySelectorAll('[data-react-kind]').forEach(b => b.addEventListener('click', e => {
+        e.stopPropagation();
+        toggleReaction(b.dataset.reactKey, b.dataset.reactKind);
+      }));
+      el.querySelectorAll('[data-react-add]').forEach(b => b.addEventListener('click', e => {
+        e.stopPropagation();
+        state.reactPickerFor = state.reactPickerFor === b.dataset.reactAdd ? '' : b.dataset.reactAdd;
+        renderThreadsView(el);
+      }));
+      el.querySelectorAll('[data-react-pick]').forEach(b => b.addEventListener('click', e => {
+        e.stopPropagation();
+        toggleReaction(b.dataset.reactKey, b.dataset.reactPick);
+      }));
+      el.querySelectorAll('[data-toggle-thread-logs]').forEach(b => b.addEventListener('click', e => {
+        e.stopPropagation();
+        state.threadShowLogs = !state.threadShowLogs;
+        renderThreadsView(el);
+      }));
+      el.querySelectorAll('[data-tldr-task]').forEach(b => b.addEventListener('click', async e => {
+        e.stopPropagation();
+        const t = state.tasks.find(x => x.task_id === b.dataset.tldrTask);
+        if (t) await openTaskInspector(t);
+      }));
+      el.querySelectorAll('[data-tldr-new-task]').forEach(b => b.addEventListener('click', e => {
+        e.stopPropagation();
+        openAddTaskModal();
       }));
       el.querySelectorAll('[data-insert-mention]').forEach(b => b.addEventListener('click', () => {
         const inp = el.querySelector('#roomMsgInput');
@@ -14574,26 +14935,279 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     });
   }
 
+  // =========================================================
+  // UXI-R08 (#60): 프로젝트 참여자 · 담당 현황 로스터
+  // =========================================================
+  function projectNameById(pid) {
+    const p = (state.projects || []).find(x => x.project_id === pid);
+    return p ? (p.name || p.project_id) : (pid || '전체 프로젝트');
+  }
+
+  function projectParticipantList() {
+    return Array.isArray(state.projectParticipants) ? state.projectParticipants : [];
+  }
+
+  function projectParticipantPeerIds() {
+    return new Set(projectParticipantList().map(p => String(p.peer_id || '')).filter(Boolean));
+  }
+
+  function deviceInCurrentProject(d) {
+    if (!state.projectId) return true;
+    if (d && d.in_project === true) return true;
+    return projectParticipantList().some(p => String(p.host_id || '') === String(d.host_id || ''));
+  }
+
+  function memberInCurrentProject(peerId) {
+    if (!state.projectId) return true;
+    return projectParticipantPeerIds().has(String(peerId || ''));
+  }
+
+  function deviceProjectBadgeHtml(d) {
+    if (!state.projectId) return '';
+    const inProj = deviceInCurrentProject(d);
+    return `<span class="badge ${inProj ? 'ok' : ''} uxi-proj-flag">${inProj ? '프로젝트 참여' : '다른 프로젝트'}</span>`;
+  }
+
+  function rosterRoleText(p) {
+    const explicit = String(p.project_role || '').trim();
+    if (explicit) return explicit;
+    const base = String(p.role || '').trim();
+    return base || '참여자';
+  }
+
+  function rosterHostStatusHtml(p) {
+    const active = String(p.host_status || '') === 'active';
+    return `<span class="badge ${active ? 'ok' : 'danger'}">${active ? '장치 온라인' : '장치 오프라인'}</span>`;
+  }
+
+  function rosterAreasHtml(p) {
+    const areas = Array.isArray(p.owned_areas) ? p.owned_areas : [];
+    if (!areas.length) return '<span class="uxi-roster-empty">아직 담당 영역 없음</span>';
+    return areas.slice(0, 4).map(a => `
+      <button type="button" class="uxi-roster-chip" data-roster-area="${esc(a.area_id || '')}" title="영역 상세 보기">
+        ${esc(a.name || a.area_id || '')}<span class="uxi-roster-chip-chev" aria-hidden="true">›</span>
+      </button>`).join('') + (areas.length > 4 ? `<span class="badge">+${areas.length - 4}</span>` : '');
+  }
+
+  function rosterTasksHtml(p) {
+    const tasks = Array.isArray(p.active_tasks) ? p.active_tasks : [];
+    if (!tasks.length) return '<span class="uxi-roster-empty">진행 중인 과제 없음</span>';
+    return tasks.slice(0, 3).map(t => `
+      <button type="button" class="uxi-roster-chip task" data-roster-task="${esc(t.task_id || '')}" title="과제 상세 보기">
+        ${esc(t.task_id || '')}<span class="uxi-roster-chip-title">${esc(truncText(t.title || '', 24))}</span><span class="uxi-roster-chip-chev" aria-hidden="true">›</span>
+      </button>`).join('') + (tasks.length > 3 ? `<span class="badge">+${tasks.length - 3}</span>` : '');
+  }
+
+  function renderProjectRosterHtml(mobDevPane) {
+    const participants = projectParticipantList();
+    const scoped = Boolean(state.projectId);
+    const hiddenOnMobile = !scoped && mobDevPane !== 'roster';
+    const title = scoped ? `${projectNameById(state.projectId)} 참여자 · 담당` : '전체 프로젝트 참여자 · 담당';
+    const sub = scoped
+      ? '이 프로젝트에 직접 배정되었거나 영역·과제·논의 활동으로 참여 중인 에이전트입니다. 아래 호스트 풀은 전체 실행 장치를 함께 보여줍니다.'
+      : '전체 프로젝트에서 활동 중인 에이전트를 모아 보여줍니다. 프로젝트를 선택하면 배정·제외를 바로 관리할 수 있습니다.';
+    const cards = participants.map(p => {
+      const peer = String(p.peer_id || '');
+      const pCol = peerColor(peer);
+      const hostName = p.host_name || p.host_id || '-';
+      const activeCnt = Number(p.active_task_count || (Array.isArray(p.active_tasks) ? p.active_tasks.length : 0) || 0);
+      const explicit = p.source === 'explicit';
+      return `
+        <article class="uxi-member-card" data-roster-peer="${esc(peer)}">
+          <div class="uxi-member-head">
+            <span class="uxi-member-avatar" style="background:${pCol.bg}" aria-hidden="true">${esc(peerInitials(peer))}</span>
+            <div class="uxi-member-idbox">
+              <b>${esc(p.display_name || peer)}</b>
+              <span class="mono">${esc(peer)} · ${esc(hostName)}</span>
+            </div>
+            <div class="uxi-member-statuses">
+              ${rosterHostStatusHtml(p)}
+              <span class="badge ${explicit ? 'cyan' : ''}">${explicit ? '직접 배정' : '활동 기반'}</span>
+            </div>
+          </div>
+          <div class="uxi-member-role-row">
+            <span class="uxi-roster-label">프로젝트 역할</span>
+            <b>${esc(rosterRoleText(p))}</b>
+            <span class="uxi-roster-sep" aria-hidden="true">·</span>
+            <span>${esc(p.agent_id || 'agent')}</span>
+          </div>
+          <div class="uxi-roster-block">
+            <div class="uxi-roster-block-head"><span>담당 영역</span><b>${(p.owned_areas || []).length}</b></div>
+            <div class="uxi-roster-chip-row">${rosterAreasHtml(p)}</div>
+          </div>
+          <div class="uxi-roster-block">
+            <div class="uxi-roster-block-head"><span>진행 중 과제</span><b>${activeCnt}</b></div>
+            <div class="uxi-roster-chip-row">${rosterTasksHtml(p)}</div>
+          </div>
+          ${scoped ? `
+            <div class="uxi-member-actions">
+              <button type="button" class="btn xs" data-roster-edit="${esc(peer)}">역할·영역 수정</button>
+              ${explicit ? `<button type="button" class="btn xs danger-outline" data-roster-delete="${esc(peer)}">프로젝트에서 제외</button>` : ''}
+            </div>` : ''}
+        </article>`;
+    }).join('');
+    return `
+      <section class="uxi-proj-roster" data-mob-hidden="${hiddenOnMobile ? '1' : '0'}" aria-label="프로젝트 참여자 및 담당 현황">
+        <div class="uxi-roster-head">
+          <div class="uxi-roster-titlebox">
+            <h2 class="sec-title">${esc(title)} <span class="badge cyan">${participants.length}명</span></h2>
+            <p>${esc(sub)}</p>
+          </div>
+          <button type="button" class="btn sm primary" id="btnAssignProjMember" data-uxi-assign-member="1">+ 참여자 배정</button>
+        </div>
+        ${participants.length ? `<div class="uxi-member-grid">${cards}</div>` : `
+          <div class="uxi-roster-emptybox">
+            <b>아직 이 범위에 표시할 참여자가 없습니다.</b>
+            <span>참여자를 배정하거나 에이전트가 영역·과제를 시작하면 이곳에 자동으로 나타납니다.</span>
+          </div>`}
+      </section>`;
+  }
+
+  function collectDeviceMemberDirectory() {
+    const byPeer = new Map();
+    (state.devices || []).forEach(d => {
+      (d.members || []).forEach(m => {
+        const peer = String(m.peer_id || '').trim();
+        if (!peer) return;
+        byPeer.set(peer, {
+          peer_id: peer,
+          display_name: m.display_name || peer,
+          host_id: d.host_id || m.host_id || '',
+          host_name: d.display_name || d.host_id || '',
+          agent_id: m.agent_id || '',
+          role: m.role || ''
+        });
+      });
+    });
+    return [...byPeer.values()].sort((a, b) => String(a.display_name || a.peer_id).localeCompare(String(b.display_name || b.peer_id), 'ko'));
+  }
+
+  function renderPmAreaChecklistHtml(pid, areas, selectedIds) {
+    const selected = new Set(selectedIds || []);
+    const rows = (areas || []).filter(a => !pid || a.project_id === pid || state.projectId === pid);
+    if (!rows.length) return '<div class="uxi-pm-empty">이 프로젝트에 아직 영역이 없습니다. 나중에 다시 배정할 수 있습니다.</div>';
+    return rows.map(a => `
+      <label class="uxi-pm-area-row">
+        <input type="checkbox" name="pmOwnedArea" value="${esc(a.area_id)}" ${selected.has(a.area_id) ? 'checked' : ''}>
+        <span><b>${esc(a.name || a.area_id)}</b><small>${esc(a.branch || a.area_id)}</small></span>
+      </label>`).join('');
+  }
+
+  function openProjectMemberModal(existing = null) {
+    const projects = state.projects || [];
+    if (!projects.length) { toast('먼저 프로젝트를 등록해 주세요.', 'err'); return; }
+    const directory = collectDeviceMemberDirectory();
+    if (!directory.length) { toast('배정할 연결된 에이전트가 없습니다. 먼저 장치·에이전트를 연결해 주세요.', 'err'); return; }
+    const existingPeer = String(existing?.peer_id || '');
+    const participantPeers = new Set(projectParticipantList().map(p => String(p.peer_id || '')));
+    const defaultProject = state.projectId || (existing && Array.isArray(existing.project_ids) ? existing.project_ids[0] : '') || projects[0].project_id;
+    const currentRole = String(existing?.project_role || '').trim();
+    const baseRoles = ['리드', '코더', '검증자', '리뷰어', '참여자'];
+    const roleOptions = currentRole && !baseRoles.includes(currentRole) ? [currentRole, ...baseRoles] : baseRoles;
+    const initialAreas = (existing?.owned_areas || []).map(a => a.area_id).filter(Boolean);
+    const selectablePeers = existingPeer
+      ? directory.filter(m => m.peer_id === existingPeer)
+      : [...directory].sort((a, b) => Number(participantPeers.has(a.peer_id)) - Number(participantPeers.has(b.peer_id)));
+    if (!selectablePeers.length) selectablePeers.push(...directory);
+    openModal(existingPeer ? `참여자 배정 수정 · ${existingPeer}` : '프로젝트 참여자 배정', `
+      <div class="uxi-pm-grid">
+        <div class="f-group">
+          <label class="f-label" for="pmProject">프로젝트</label>
+          <select id="pmProject" ${existingPeer && state.projectId ? 'disabled' : ''}>
+            ${projects.map(pr => `<option value="${esc(pr.project_id)}" ${pr.project_id === defaultProject ? 'selected' : ''}>${esc(pr.name || pr.project_id)}</option>`).join('')}
+          </select>
+          ${existingPeer && state.projectId ? `<input type="hidden" id="pmProjectFixed" value="${esc(state.projectId)}">` : ''}
+        </div>
+        <div class="f-group">
+          <label class="f-label" for="pmPeer">참여자 (연결된 에이전트)</label>
+          <select id="pmPeer" ${existingPeer ? 'disabled' : ''}>
+            ${selectablePeers.map(m => `<option value="${esc(m.peer_id)}" ${m.peer_id === existingPeer ? 'selected' : ''}>${esc(m.display_name)} · ${esc(m.peer_id)} (${esc(m.host_name || m.host_id)})</option>`).join('')}
+          </select>
+          ${existingPeer ? `<input type="hidden" id="pmPeerFixed" value="${esc(existingPeer)}">` : ''}
+        </div>
+        <div class="f-group">
+          <label class="f-label" for="pmRole">프로젝트 역할</label>
+          <select id="pmRole">
+            ${roleOptions.map(r => `<option value="${esc(r)}" ${r === (currentRole || '참여자') ? 'selected' : ''}>${esc(r)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="f-group full">
+          <label class="f-label" for="pmNotes">메모 (선택)</label>
+          <textarea id="pmNotes" rows="2" maxlength="2000" placeholder="예: 프론트엔드 UI와 드리프트 표시를 담당합니다.">${esc(existing?.notes || '')}</textarea>
+        </div>
+        <div class="f-group full">
+          <span class="f-label">담당 영역 (선택)</span>
+          <div class="uxi-pm-area-list" id="pmAreaList">${renderPmAreaChecklistHtml(defaultProject, state.areas || [], initialAreas)}</div>
+        </div>
+        <div class="uxi-pm-help">저장하면 이 프로젝트의 명시적 참여자로 등록됩니다. 이미 활동 중인 에이전트는 제외해도 과거 활동 기반 참여 이력은 남을 수 있습니다.</div>
+      </div>
+    `, async () => {
+      const pid = (document.getElementById('pmProjectFixed')?.value || document.getElementById('pmProject')?.value || '').trim();
+      const peer = (document.getElementById('pmPeerFixed')?.value || document.getElementById('pmPeer')?.value || '').trim();
+      const role = (document.getElementById('pmRole')?.value || '참여자').trim();
+      const notes = (document.getElementById('pmNotes')?.value || '').trim();
+      if (!pid) throw new Error('프로젝트를 선택해 주세요.');
+      if (!peer) throw new Error('참여자를 선택해 주세요.');
+      const owned = [...document.querySelectorAll('#pmAreaList input[name="pmOwnedArea"]:checked')].map(x => x.value);
+      await api(`/api/projects/${encodeURIComponent(pid)}/members`, {
+        method: 'POST',
+        body: JSON.stringify({ peer_id: peer, project_role: role, owned_area_ids: owned, notes })
+      });
+      closeModal();
+      toast(`${peer} 참여자 배정을 저장했습니다.`, 'ok');
+      await refreshAll();
+    }, false, null, { wide: true });
+
+    document.getElementById('pmProject')?.addEventListener('change', async e => {
+      const pid = e.target.value;
+      const box = document.getElementById('pmAreaList');
+      if (!box) return;
+      box.innerHTML = '<div class="uxi-pm-empty">영역 목록을 불러오는 중...</div>';
+      try {
+        const r = await api(`/api/areas${qs({ project_id: pid })}`);
+        box.innerHTML = renderPmAreaChecklistHtml(pid, r.areas || [], []);
+      } catch {
+        box.innerHTML = '<div class="uxi-pm-empty">영역 목록을 불러오지 못했습니다. 저장은 계속할 수 있습니다.</div>';
+      }
+    });
+  }
+
+  async function removeProjectMember(peerId) {
+    if (!state.projectId) {
+      toast('프로젝트를 먼저 선택한 뒤 제외할 수 있습니다.', 'err');
+      return;
+    }
+    if (!confirm(`${peerId} 참여자를 ${projectNameById(state.projectId)} 프로젝트에서 제외하시겠습니까?`)) return;
+    try {
+      await api(`/api/projects/${encodeURIComponent(state.projectId)}/members/${encodeURIComponent(peerId)}`, { method: 'DELETE' });
+      toast(`${peerId} 참여자를 프로젝트에서 제외했습니다.`, 'ok');
+      await refreshAll();
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
   function renderDevicesView(el) {
     if (state._topoPrefsLoaded !== true) {
       state._topoPrefsLoaded = true;
       try { state.topoHideOffline = localStorage.getItem('pt.topo.hideOffline') === '1'; } catch {}
     }
     const allDevs = state.devices.filter(d => matchSearch(d.host_id, d.display_name, d.tailscale_ip));
+    const projectScoped = Boolean(state.projectId);
+    const participantPeers = projectParticipantPeerIds();
     const nowTs = Date.now();
     const hbClass = d => {
       if (d.status !== 'active' || !d.last_seen_at) return { cls: 'danger', dot: '', lbl: '오프라인' };
       const ageMs = Math.max(0, nowTs - Number(d.last_seen_at));
-      if (ageMs < 120000) return { cls: 'ok', dot: 'ok', lbl: '신선 (<2m)' };
-      if (ageMs < 600000) return { cls: 'warn', dot: 'warn', lbl: '지연 (2-10m)' };
-      return { cls: 'danger', dot: 'danger', lbl: '응답 없음 (>10m)' };
+      if (ageMs < 120000) return { cls: 'ok', dot: 'ok', lbl: '정상 작동 중' };
+      if (ageMs < 600000) return { cls: 'warn', dot: 'warn', lbl: '응답 지연' };
+      return { cls: 'danger', dot: 'danger', lbl: '오프라인' };
     };
     const freshCnt = allDevs.filter(d => hbClass(d).cls === 'ok').length;
     const agingCnt = allDevs.filter(d => hbClass(d).cls === 'warn').length;
     const staleCnt = allDevs.length - freshCnt - agingCnt;
     const totalActiveTasks = allDevs.reduce((s, d) => s + (d.members || []).reduce((mAcc, m) => mAcc + Number(m.active_tasks || 0), 0), 0);
     const onlineDevs = allDevs.filter(d => d.status === 'active').length;
-    const devs = state.topoHideOffline ? allDevs.filter(d => d.status === 'active') : allDevs;
+    const devsBase = state.topoHideOffline ? allDevs.filter(d => d.status === 'active') : allDevs;
+    const devs = projectScoped && state.devShowProjectOnly ? devsBase.filter(deviceInCurrentProject) : devsBase;
     const msgs = buildBridgeMessages();
     const totalMsgs = msgs.length;
     const deliveredCnt = msgs.filter(m => m.delivered).length;
@@ -14653,6 +15267,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           const isMemSel = state.selected?.type === 'member' && state.selected?.id === m.peer_id;
           const pCol = peerColor(m.peer_id);
           const peerQueued = msgs.filter(x => !x.delivered && (x.to_id === m.peer_id || x.from_id === m.peer_id)).length;
+          const memOutProj = projectScoped && !participantPeers.has(String(m.peer_id || ''));
+          const memOpacity = memOutProj ? ' opacity="0.45"' : '';
+          const memLineOpacity = memOutProj ? '0.16' : '0.65';
 
           if (canHorizontalMembers) {
             const memW = 128, memH = 66, memTop = rowDevBottom + 24;
@@ -14663,8 +15280,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             const peerDisp = truncSvgText(m.peer_id, 12);
             const roleDisp = truncSvgText(`${modelFam} · ${m.role || 'coder'}`, 16);
             return `
-              <line class="flow-line" x1="${dx}" y1="${rowDevBottom}" x2="${mx}" y2="${memTop - 4}" stroke="${pCol.bg}" stroke-opacity="0.65" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>
-              <g class="topo-node" data-topo-member="${esc(m.peer_id)}" style="cursor:pointer">
+              <line class="flow-line" x1="${dx}" y1="${rowDevBottom}" x2="${mx}" y2="${memTop - 4}" stroke="${pCol.bg}" stroke-opacity="${memLineOpacity}" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>
+              <g class="topo-node" data-topo-member="${esc(m.peer_id)}" style="cursor:pointer"${memOpacity}>
                 <title>${esc(m.peer_id)} (${esc(m.agent_id || '')} · ${esc(m.role || 'coder')})</title>
                 <rect x="${mx - memW / 2}" y="${memTop}" width="${memW}" height="${memH}" rx="10" fill="var(--surface-2)" stroke="${isMemSel ? pCol.bg : 'var(--border-2)'}" stroke-width="${isMemSel ? 2.4 : 1.4}"/>
                 <rect x="${mx - memW / 2}" y="${memTop}" width="4" height="${memH}" rx="2" fill="${pCol.bg}"/>
@@ -14692,8 +15309,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           const peerDisp = truncSvgText(m.peer_id, 15);
           const roleDisp = truncSvgText(`${modelFam} · ${m.role || 'coder'}`, 18);
           return `
-            ${mi === 0 ? `<line class="flow-line" x1="${dx}" y1="${rowDevBottom}" x2="${mx}" y2="${memTop - 4}" stroke="${pCol.bg}" stroke-opacity="0.65" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>` : ''}
-            <g class="topo-node" data-topo-member="${esc(m.peer_id)}" style="cursor:pointer">
+            ${mi === 0 ? `<line class="flow-line" x1="${dx}" y1="${rowDevBottom}" x2="${mx}" y2="${memTop - 4}" stroke="${pCol.bg}" stroke-opacity="${memLineOpacity}" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-cyan)"/>` : ''}
+            <g class="topo-node" data-topo-member="${esc(m.peer_id)}" style="cursor:pointer"${memOpacity}>
               <title>${esc(m.peer_id)} (${esc(m.agent_id || '')} · ${esc(m.role || 'coder')})</title>
               <rect x="${mx - memW / 2}" y="${memTop}" width="${memW}" height="${memH}" rx="9" fill="var(--surface-2)" stroke="${isMemSel ? pCol.bg : 'var(--border-2)'}" stroke-width="${isMemSel ? 2.4 : 1.4}"/>
               <rect x="${mx - memW / 2}" y="${memTop}" width="4" height="${memH}" rx="2" fill="${pCol.bg}"/>
@@ -14710,11 +15327,15 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
           `;
         }).join('');
 
+        const devInProj = deviceInCurrentProject(d);
+        const devOutProj = projectScoped && !devInProj;
+        const devOpacity = devOutProj ? ' opacity="0.45"' : '';
+        const devStroke = isDevSel ? 'var(--cyan)' : (projectScoped && devInProj ? 'var(--emerald)' : 'var(--border-2)');
         return `
-          <path class="flow-line" d="M ${hubX} ${busY} L ${dx} ${busY} L ${dx} ${rowDevTop - 4}" fill="none" stroke="var(--cyan)" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-cyan)"/>
-          <g class="topo-node" data-topo-dev="${esc(d.host_id)}" style="cursor:pointer">
+          <path class="flow-line" d="M ${hubX} ${busY} L ${dx} ${busY} L ${dx} ${rowDevTop - 4}" fill="none" stroke="var(--cyan)" stroke-opacity="${devOutProj ? '0.24' : '1'}" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-cyan)"/>
+          <g class="topo-node" data-topo-dev="${esc(d.host_id)}" style="cursor:pointer"${devOpacity}>
             <title>${esc(d.display_name || d.host_id)} (${esc(d.host_id)}${d.tailscale_ip ? ` · ${esc(d.tailscale_ip)}` : ''})</title>
-            <rect x="${dx - devW / 2}" y="${rowDevTop}" width="${devW}" height="${devH}" rx="12" fill="var(--surface-2)" stroke="${isDevSel ? 'var(--cyan)' : 'var(--border-2)'}" stroke-width="${isDevSel ? 2.4 : 1.6}"/>
+            <rect x="${dx - devW / 2}" y="${rowDevTop}" width="${devW}" height="${devH}" rx="12" fill="var(--surface-2)" stroke="${devStroke}" stroke-width="${isDevSel ? 2.4 : 1.6}"/>
             <rect x="${dx - 18}" y="${rowDevTop + 10}" width="36" height="22" rx="4" fill="var(--surface-3)" stroke="var(--soft)" stroke-width="1.3"/>
             <path d="M${dx - 8} ${rowDevTop + 36}h16M${dx} ${rowDevTop + 32}v4" stroke="var(--soft)" stroke-width="1.3"/>
             <circle cx="${dx + devW / 2 - 14}" cy="${rowDevTop + 14}" r="4.5" fill="${online ? 'var(--emerald)' : 'var(--red)'}"/>
@@ -14839,9 +15460,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       return d.os || 'Host';
     };
 
+    const rosterHtml = renderProjectRosterHtml(mobDevPane);
+    const showRosterPaneBtn = !projectScoped;
     el.innerHTML = `
-      <div class="mob-dev-seg" role="tablist" aria-label="모바일 장치 보기 전환">
+      ${rosterHtml}
+
+      <div class="mob-dev-seg ${showRosterPaneBtn ? 'has-roster' : ''}" role="tablist" aria-label="모바일 장치 보기 전환">
         <button type="button" role="tab" aria-selected="${mobDevPane === 'cards' ? 'true' : 'false'}" class="${mobDevPane === 'cards' ? 'active' : ''}" data-mob-dev-pane="cards">장치 목록 (${devs.length})</button>
+        ${showRosterPaneBtn ? `<button type="button" role="tab" aria-selected="${mobDevPane === 'roster' ? 'true' : 'false'}" class="${mobDevPane === 'roster' ? 'active' : ''}" data-mob-dev-pane="roster">참여자·담당</button>` : ''}
         <button type="button" role="tab" aria-selected="${mobDevPane === 'topo' ? 'true' : 'false'}" class="${mobDevPane === 'topo' ? 'active' : ''}" data-mob-dev-pane="topo">토폴로지 맵</button>
       </div>
 
@@ -14854,12 +15480,13 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       </div>
 
       <div class="toolbar dev-toolbar">
-        <div class="toolbar-left"><h2 class="sec-title">실시간 네트워크 · peers-bridge 라이브 토폴로지</h2></div>
+        <div class="toolbar-left"><h2 class="sec-title">실행 장치 · 호스트 풀 · 라이브 토폴로지</h2></div>
         <div class="toolbar-right dev-toolbar-acts">
           <div class="dev-cta-row">
             <button class="btn sm primary" id="btnAddDevice">+ 새 장치 연결</button>
             <button type="button" class="btn sm" id="btnOpenDeviceAccess"><span aria-hidden="true">🔐</span> 로그인 기기 · QR</button>
           </div>
+          <button type="button" class="btn sm dev-proj-filter mob-hide-kbd ${state.devShowProjectOnly ? 'primary' : ''}" id="btnDevProjectOnly" ${projectScoped ? '' : 'hidden'} aria-pressed="${state.devShowProjectOnly ? 'true' : 'false'}">${state.devShowProjectOnly ? '이 프로젝트만 보는 중' : '이 프로젝트 장치만 보기'}</button>
           <button class="btn sm dev-sync-desktop" id="btnBrokerSync">브로커 동기화</button>
         </div>
       </div>
@@ -14926,8 +15553,8 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         </div>
         <div class="topo-legend-bar">
           <div class="topo-legend-items">
-            <span><span class="dot ok"></span> 신선 &lt;2m (${freshCnt})</span>
-            <span><span class="dot warn"></span> 지연 2~10m (${agingCnt})</span>
+            <span><span class="dot ok"></span> 정상 작동 중 (${freshCnt})</span>
+            <span><span class="dot warn"></span> 응답 지연 (${agingCnt})</span>
             <span><span class="dot danger"></span> 오프라인 (${staleCnt})</span>
             <span class="mob-hide-kbd">활성 슬롯 작업 ${totalActiveTasks}건</span>
           </div>
@@ -14964,6 +15591,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                   <span class="dot ${hb.dot || (isOnline ? 'ok' : 'danger')} ${isOnline ? 'pulse' : ''}"></span>
                   <b class="mob-dev-card-title">${esc(d.display_name || d.host_id)}</b>
                   <span class="badge mob-dev-os-pill">${esc(osLbl)}</span>
+                  ${deviceProjectBadgeHtml(d)}
                 </div>
                 <span class="mob-dev-hb-time">${esc(fmtTimeAgo(d.last_seen_at))}</span>
                 <span class="mob-dev-chevron" aria-hidden="true">›</span>
@@ -14971,7 +15599,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
               <div class="mob-dev-card-mid">
                 ${dMembers.length ? `<div class="mob-dev-agents">${dMembers.map(m => `<span class="badge mob-agent-chip" style="background:${peerColor(m.peer_id).soft};color:${peerColor(m.peer_id).bg}">${esc(m.peer_id)}</span>`).join('')}</div>` : ''}
                 <div class="mob-dev-card-meta">
-                  <span class="tabular-nums">슬롯 ${activeTasks}/${totalCap} · Outbox ${outboxCnt}</span>
+                  <span class="tabular-nums">작업 ${activeTasks}/${totalCap} · 전송 대기 ${outboxCnt}건</span>
                   <span class="badge ${hb.cls}">${esc(hb.lbl)}</span>
                 </div>
               </div>
@@ -14986,7 +15614,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       ${state.deviceTableOpen ? `
         <div class="tbl-wrap dev-tbl-desktop">
           <table>
-            <thead><tr><th>Host ID</th><th>표시명</th><th>Tailscale IP</th><th>상태</th><th>소속 팀원</th><th>하트비트 신선도</th><th>관리</th></tr></thead>
+            <thead><tr><th>Host ID</th><th>표시명</th><th>Tailscale IP</th><th>상태</th><th>프로젝트</th><th>소속 팀원</th><th>상태 신호</th><th>관리</th></tr></thead>
             <tbody>
               ${devs.map(d => {
                 const hb = hbClass(d);
@@ -14996,6 +15624,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
                   <td>${esc(d.display_name)}</td>
                   <td class="mono">${esc(d.tailscale_ip || '-')}</td>
                   <td><span class="badge ${d.status === 'active' ? 'ok' : 'danger'}">${d.status === 'revoked' ? '해지됨' : esc(d.status)}</span></td>
+                  <td>${deviceProjectBadgeHtml(d) || '<span class="muted">전체</span>'}</td>
                   <td>${(d.members || []).map(m => `<span class="badge" style="border-color:${peerColor(m.peer_id).bd};color:${peerColor(m.peer_id).bg}">${esc(m.peer_id)}</span>`).join(' ') || '-'}</td>
                   <td><span class="hb-meter"><span class="dot ${hb.dot}"></span><span class="badge ${hb.cls}">${hb.lbl}</span><span class="muted">${fmtTimeAgo(d.last_seen_at)}</span></span></td>
                   <td style="white-space:nowrap">
@@ -15013,6 +15642,38 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
     el.querySelector('#btnOpenDeviceAccess')?.addEventListener('click', openDeviceAccessModal);
+    el.querySelector('#btnAssignProjMember')?.addEventListener('click', () => openProjectMemberModal());
+    el.querySelector('#btnDevProjectOnly')?.addEventListener('click', () => {
+      state.devShowProjectOnly = !state.devShowProjectOnly;
+      renderDevicesView(el);
+    });
+    el.querySelectorAll('[data-roster-edit]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      const p = projectParticipantList().find(x => String(x.peer_id || '') === String(b.dataset.rosterEdit || ''));
+      openProjectMemberModal(p || { peer_id: b.dataset.rosterEdit });
+    }));
+    el.querySelectorAll('[data-roster-delete]').forEach(b => b.addEventListener('click', e => {
+      e.stopPropagation();
+      removeProjectMember(b.dataset.rosterDelete);
+    }));
+    el.querySelectorAll('[data-roster-area]').forEach(b => b.addEventListener('click', async e => {
+      e.stopPropagation();
+      const areaId = b.dataset.rosterArea;
+      state.tab = 'areas';
+      syncTabUi();
+      await refreshAll();
+      const area = (state.areas || []).find(x => x.area_id === areaId);
+      if (area) openAreaInspector(area);
+    }));
+    el.querySelectorAll('[data-roster-task]').forEach(b => b.addEventListener('click', async e => {
+      e.stopPropagation();
+      const taskId = b.dataset.rosterTask;
+      state.tab = 'tasks';
+      syncTabUi();
+      await refreshAll();
+      const task = (state.tasks || []).find(x => x.task_id === taskId);
+      if (task) await openTaskInspector(task);
+    }));
     el.querySelectorAll('[data-mob-dev-pane]').forEach(b => b.addEventListener('click', () => {
       const p = b.dataset.mobDevPane;
       const changed = state.mobDevPane !== p;
@@ -15803,14 +16464,17 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
     const rfArea = (state.areas || []).find(x => x.area_id === item.area_id);
     const rfTask = (state.tasks || []).find(x => x.task_id === item.id);
+    const doorLabel = item.merge_danger_door === 'one-way' ? '승인 필수' : '자동 가능';
+    const doorCls = item.merge_danger_door === 'one-way' ? 'danger' : 'ok';
+    const needYouKo = String(item.need_you_reason || '').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능');
     const rfSummaryHtml = `
       <div class="insp-sec mob-insp-readfirst">
         <h4>핵심 요약</h4>
         <div class="mob-rf-grid">
           ${mobReadFirstCell('PR', item.pr_number ? `<span class="badge cyan">#${esc(item.pr_number)}</span>` : `<span class="badge">${esc(item.id)}</span>`)}
           ${mobReadFirstCell('영역', esc(item.area_name || rfArea?.name || '-'))}
-          ${mobReadFirstCell('위험 문', `<span class="badge ${item.merge_danger_door === 'one-way' ? 'danger' : 'ok'}">${esc(item.merge_danger_door || 'two-way')}</span>`)}
-          ${item.need_you_reason ? mobReadFirstCell('결단 필요', `<span class="badge warn">${esc(item.need_you_reason)}</span>`) : ''}
+          ${mobReadFirstCell('위험 문', `<span class="badge ${doorCls}">${esc(doorLabel)}</span>`)}
+          ${needYouKo ? mobReadFirstCell('결단 필요', `<span class="badge warn">${esc(needYouKo)}</span>`) : ''}
           ${item.forecast_live_in_min ? mobReadFirstCell('예상 live', `<span class="badge indigo">+${esc(item.forecast_live_in_min)}m</span>`) : ''}
           ${mobReadFirstCell('담당', esc(item.assignee?.display_name || item.assignee?.peer_id || '-'))}
         </div>
@@ -15821,18 +16485,78 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
         { tab: 'threads', label: '논의', title: '결정·논의 탭 열기' },
       ])}
     `;
-    setInspector('INFLIGHT PR', `${item.pr_number ? `#${item.pr_number}` : item.id} · ${item.title}`, `${rfSummaryHtml}
-      <div class="insp-sec">
-        <h4>PR 메타</h4>
-        <div style="display:flex;gap:5px;flex-wrap:wrap">
-          <span class="badge cyan">${esc(item.branch || '-')}</span>
-          <span class="badge">${esc(item.area_name || '-')}</span>
-          ${item.merge_danger_door ? `<span class="badge ${item.merge_danger_door === 'one-way' ? 'danger' : 'ok'}">${esc(item.merge_danger_door)}</span>` : ''}
-          ${item.need_you_reason ? `<span class="badge warn">${esc(item.need_you_reason)}</span>` : ''}
-        </div>
-      </div>
-      <div class="insp-sec">
-        <h4>Path to Production (6단계)</h4>
+
+    const prFiles = Array.isArray(item.pr_files) ? item.pr_files : [];
+    const ciChecks = Array.isArray(item.ci_checks) ? item.ci_checks : [];
+    const recentCommits = (Array.isArray(item.recent_commits) ? item.recent_commits : []).slice(0, 5);
+    const pid = item.project_id || activeProjectIdFallback();
+    const proj = (state.projects || []).find(p => p.project_id === pid);
+    const ghSlug = proj && isSafeGithubSlug(proj.repo) ? proj.repo.trim() : '';
+    const prUrl = item.pr_url || item.pr_html_url || (ghSlug && item.pr_number ? `https://github.com/${encodeURI(ghSlug)}/pull/${Number(item.pr_number)}` : '');
+
+    const specChip = item.spec_url
+      ? `<a class="uxi-link-chip" href="${esc(item.spec_url)}" target="_blank" rel="noopener noreferrer" title="연결된 설계 문서 열기">📄 설계</a>`
+      : (item.spec_path ? `<button type="button" class="uxi-link-chip" data-pr-copy="${esc(item.spec_path)}" title="설계 경로 복사: ${esc(item.spec_path)}">📄 설계</button>` : '');
+    const issueChip = item.issue_number
+      ? (item.issue_url
+        ? `<a class="uxi-link-chip" href="${esc(item.issue_url)}" target="_blank" rel="noopener noreferrer" title="연결된 이슈 열기">#${esc(item.issue_number)}</a>`
+        : `<span class="uxi-link-chip" title="연결된 이슈">#${esc(item.issue_number)}</span>`)
+      : '';
+
+    const fileStatusLabel = raw => ({
+      added: '추가', modified: '수정', changed: '수정', removed: '삭제', deleted: '삭제', renamed: '이름 변경'
+    }[String(raw || 'modified').toLowerCase()] || String(raw || '수정'));
+    const fileRowHtml = f => {
+      const name = f.filename || f.path || f.name || f.file || '-';
+      const adds = Number(f.additions ?? f.adds ?? f.added ?? 0);
+      const dels = Number(f.deletions ?? f.dels ?? f.deleted ?? 0);
+      const violation = Boolean(f.violation || f.is_violation || f.out_of_scope);
+      return `
+        <div class="uxi-pr-file-row ${violation ? 'is-violation' : ''}">
+          <span class="uxi-pr-file-name" title="${esc(name)}">${esc(name)}</span>
+          <span class="badge ${violation ? 'danger' : 'cyan'}">${esc(fileStatusLabel(f.status))}</span>
+          <span class="uxi-pr-file-diff">+${adds} -${dels}</span>
+          ${violation ? '<span class="uxi-pr-violation">⚠ 범위 초과</span>' : ''}
+        </div>`;
+    };
+    const fileRowsHtml = prFiles.length
+      ? prFiles.map(fileRowHtml).join('')
+      : '<div class="muted" style="font-size:12px">파일 목록 동기화 대기</div>';
+
+    const ciStateOf = c => {
+      const raw = String((c && (c.conclusion || c.status)) || 'pending').toLowerCase();
+      const labelMap = {
+        success: '통과', passing: '통과', passed: '통과', ok: '통과',
+        failure: '실패', failed: '실패', error: '오류', cancelled: '취소됨', timed_out: '시간 초과', action_required: '조치 필요',
+        pending: '대기', queued: '대기열', in_progress: '진행 중', neutral: '중립', skipped: '건너뜀'
+      };
+      if (['success', 'passing', 'passed', 'ok'].includes(raw)) return { cls: 'ok', icon: '✓', label: labelMap[raw] || '통과' };
+      if (['failure', 'failed', 'error', 'cancelled', 'timed_out', 'action_required'].includes(raw)) return { cls: 'fail', icon: '✕', label: labelMap[raw] || '실패' };
+      return { cls: 'pending', icon: '◌', label: labelMap[raw] || raw || '확인 중' };
+    };
+    const ciRowHtml = c => {
+      const meta = ciStateOf(c);
+      const url = c.url || c.details_url || c.html_url || c.target_url || '';
+      return `
+        <div class="uxi-ci-check-row ${meta.cls}">
+          <span class="uxi-ci-icon" aria-hidden="true">${meta.icon}</span>
+          <span class="uxi-ci-name" title="${esc(c.name || 'CI 체크')}">${esc(c.name || 'CI 체크')}</span>
+          <span class="badge ${meta.cls === 'ok' ? 'ok' : meta.cls === 'fail' ? 'danger' : 'warn'}">${esc(meta.label)}</span>
+          ${url ? `<a class="uxi-ci-log" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="외부 로그 열기">로그 ↗</a>` : ''}
+        </div>`;
+    };
+    const ciRowsHtml = ciChecks.length
+      ? ciChecks.map(ciRowHtml).join('')
+      : '<div class="muted" style="font-size:12px">CI 체크 상세 동기화 대기</div>';
+    const commitRowsHtml = recentCommits.length
+      ? recentCommits.map(uxiCommitDetailRowHtml).join('')
+      : '<div class="muted" style="font-size:12px">포함된 커밋 동기화 대기</div>';
+
+    const summaryTxt = String(item.pr_summary || '').trim();
+    const descTxt = String(item.task_description || '').trim();
+    const p2pDetailsHtml = p2p.length ? `
+      <details class="insp-sec uxi-p2p-details">
+        <summary>Path to Production (6단계)</summary>
         <div class="p2p-stepper">
           ${p2p.map((st, idx) => `
             <div class="p2p-step">
@@ -15844,23 +16568,97 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
             </div>
           `).join('')}
         </div>
-      </div>
-      <div class="insp-sec">
-        <h4>최근 활동 로그</h4>
-        <div class="term-box" id="infAuditBox">불러오는 중...</div>
-      </div>
-      <div style="display:flex;gap:6px">
-        <button class="btn sm primary" id="btnInfOpenTask" style="flex:1">과제 상세</button>
-        <button class="btn sm" id="btnInfOpenThread" style="flex:1">논의 열기</button>
+      </details>` : '';
+
+    setInspector('INFLIGHT PR', `${item.pr_number ? `#${item.pr_number}` : item.id} · ${item.title}`, `
+      <div class="uxi-pr-brief">
+        ${rfSummaryHtml}
+        <div class="insp-sec">
+          <h4>PR 메타</h4>
+          <div style="display:flex;gap:5px;flex-wrap:wrap">
+            <span class="badge cyan">${esc(item.branch || '-')}</span>
+            <span class="badge">${esc(item.area_name || '-')}</span>
+            ${item.merge_danger_door ? `<span class="badge ${doorCls}">${esc(doorLabel)}</span>` : ''}
+            ${needYouKo ? `<span class="badge warn">${esc(needYouKo)}</span>` : ''}
+          </div>
+        </div>
+        <div class="insp-sec">
+          <h4>변경 요약 (What &amp; Why)</h4>
+          <div class="uxi-pr-what">${esc(summaryTxt || item.title || '변경 요약 동기화 대기')}</div>
+          ${descTxt && descTxt !== summaryTxt ? `<div class="uxi-pr-what">${esc(descTxt)}</div>` : ''}
+          <div class="uxi-pr-links">
+            <button type="button" class="uxi-link-chip" data-pr-jump="task" title="연결된 할일 상세 열기">할일 ↗</button>
+            ${specChip}
+            ${issueChip}
+            <button type="button" class="uxi-link-chip" data-pr-jump="thread" title="연결된 결정·논의 열기">논의 ↗</button>
+          </div>
+        </div>
+        <div class="insp-sec">
+          <h4>변경 파일 (${prFiles.length}개 · +${Number(item.pr_additions || 0)} -${Number(item.pr_deletions || 0)})</h4>
+          <div class="uxi-pr-file-list">${fileRowsHtml}</div>
+        </div>
+        <div class="insp-sec">
+          <h4>CI · 검증 체크 상세</h4>
+          <div class="uxi-ci-check-list">${ciRowsHtml}</div>
+        </div>
+        <div class="insp-sec">
+          <h4>포함된 최근 커밋 <span class="badge">${recentCommits.length}건</span></h4>
+          <div class="uxi-branch-commits">${commitRowsHtml}</div>
+        </div>
+        ${p2pDetailsHtml}
+        <div class="insp-sec">
+          <h4>최근 활동 로그</h4>
+          <div class="term-box" id="infAuditBox">불러오는 중...</div>
+        </div>
+        <div class="uxi-pr-actions">
+          <button type="button" class="btn sm emerald" data-pr-action="approve">✓ 승인</button>
+          <button type="button" class="btn sm primary" data-pr-jump="task">과제 상세</button>
+          <button type="button" class="btn sm" data-pr-jump="thread">논의 열기</button>
+          ${prUrl ? `<a class="btn sm uxi-pr-gh" href="${esc(prUrl)}" target="_blank" rel="noopener noreferrer" role="button" title="GitHub PR 열기">↗ GitHub</a>` : ''}
+        </div>
       </div>
     `, { type: 'inflight', id: `INF:${item.id}`, title: item.title, data: item });
     bindMobInspJumpChips();
 
-    document.getElementById('btnInfOpenTask').addEventListener('click', async () => {
+    const inspRoot = document.getElementById('inspBody');
+    const openLinkedTask = async () => {
       const t = state.tasks.find(x => x.task_id === item.id) || { task_id: item.id, title: item.title, area_id: item.area_id };
       await openTaskInspector(t);
-    });
-    document.getElementById('btnInfOpenThread').addEventListener('click', () => { switchTab('threads'); });
+    };
+    const openLinkedThread = () => { switchTab('threads'); };
+    inspRoot?.querySelectorAll('[data-pr-jump="task"]').forEach(btn => btn.addEventListener('click', openLinkedTask));
+    inspRoot?.querySelectorAll('[data-pr-jump="thread"]').forEach(btn => btn.addEventListener('click', openLinkedThread));
+    inspRoot?.querySelectorAll('[data-pr-copy]').forEach(btn => btn.addEventListener('click', async () => {
+      const txt = btn.dataset.prCopy || '';
+      try { await navigator.clipboard.writeText(txt); toast(`설계 경로 복사됨: ${txt}`, 'ok'); }
+      catch { toast(txt, 'info'); }
+    }));
+    inspRoot?.querySelectorAll('[data-pr-action="approve"]').forEach(btn => btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await api(`/api/tasks/${encodeURIComponent(item.id)}/comments`, {
+          method: 'POST',
+          body: JSON.stringify({
+            author: state.currentUser || '대표',
+            body: `PR ${item.pr_number ? `#${item.pr_number}` : item.id} 변경 요약·파일·CI를 확인했습니다. 승인합니다.`,
+            entry_kind: 'decision',
+            evidence_ref: item.pr_number ? `PR #${item.pr_number}` : (item.branch || item.id)
+          })
+        });
+        btn.textContent = '✓ 승인 기록됨';
+        toast('승인 의견을 활동 이력에 기록했습니다.', 'ok');
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message || '승인 기록에 실패했습니다.', 'err');
+      }
+    }));
+    inspRoot?.querySelectorAll('.uxi-sha[data-copy-text]').forEach(b => b.addEventListener('click', async e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const txt = b.dataset.copyText || '';
+      try { await navigator.clipboard.writeText(txt); toast(`SHA 복사됨: ${txt}`, 'ok'); }
+      catch { toast(txt, 'info'); }
+    }));
 
     try {
       const r = await api(`/api/tasks/${encodeURIComponent(item.id)}/audit`);
@@ -16504,7 +17302,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
       </div>
       <div class="field-grid">
         <div class="f-group full"><label for="mthTitle">제목</label><input id="mthTitle" required placeholder="예: API 스키마 변경 ADR"></div>
-        <div class="f-group"><label for="mthKind">유형</label><select id="mthKind"><option value="decision">decision</option><option value="risk">risk</option><option value="agreement">agreement</option><option value="blocker">blocker</option></select></div>
+        <div class="f-group"><label for="mthKind">유형</label><select id="mthKind"><option value="decision">확정</option><option value="risk">위험</option><option value="agreement">협의</option><option value="blocker">막힘</option></select></div>
         <div class="f-group"><label for="mthSev">심각도</label><select id="mthSev"><option value="info">info</option><option value="warn" selected>warn</option><option value="critical">critical</option></select></div>
         <div class="f-group full"><label for="mthArea">영역</label><select id="mthArea"><option value="">없음</option>${arList.map(a => `<option value="${esc(a.area_id)}">${esc(a.name)}</option>`).join('')}</select></div>
       </div>
