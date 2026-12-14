@@ -215,14 +215,117 @@ def print_json(obj: Any) -> None:
     print(json.dumps(obj, ensure_ascii=False, indent=2))
 
 
+def path_quote(value: Any) -> str:
+    return urllib.parse.quote(str(value), safe="")
+
+
+def validate_http_url(value: str | None, flag: str) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    parsed = urllib.parse.urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise RuntimeError(f"invalid {flag}: only http:// or https:// URLs are allowed")
+    return cleaned
+
+
+def criteria_from_texts(items: list[str] | None) -> list[dict[str, Any]]:
+    return [{"text": text, "done": False} for text in (items or [])]
+
+
+def normalize_criteria(items: Any) -> list[dict[str, Any]]:
+    if not isinstance(items, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for item in items:
+        if isinstance(item, dict):
+            row = dict(item)
+            row["text"] = str(row.get("text", ""))
+            row["done"] = bool(row.get("done", False))
+        else:
+            row = {"text": str(item), "done": False}
+        normalized.append(row)
+    return normalized
+
+
+def mark_criterion(criteria: list[dict[str, Any]], selector: str, done: bool) -> None:
+    sel = str(selector).strip()
+    if not sel:
+        raise RuntimeError("acceptance criterion selector cannot be empty")
+    target: dict[str, Any] | None = None
+    if sel.isdigit():
+        idx = int(sel)
+        if idx < 1 or idx > len(criteria):
+            raise RuntimeError(f"acceptance criterion index out of range: {selector}")
+        target = criteria[idx - 1]
+    else:
+        needle = sel.lower()
+        for item in criteria:
+            if needle in str(item.get("text", "")).lower():
+                target = item
+                break
+        if target is None:
+            raise RuntimeError(f"no acceptance criterion matches: {selector}")
+    target["done"] = done
+
+
+def pick_value(*values: Any) -> Any:
+    for value in values:
+        if value is not None and value != "":
+            return value
+    return None
+
+
+def area_pr_ci_summary(area: dict[str, Any]) -> str:
+    pr = area.get("pr") if isinstance(area.get("pr"), dict) else {}
+    ci = area.get("ci") if isinstance(area.get("ci"), dict) else {}
+    title = pick_value(area.get("pr_title"), area.get("pr_summary"), pr.get("title"), pr.get("summary"))
+    additions = pick_value(area.get("pr_additions"), pr.get("additions"))
+    deletions = pick_value(area.get("pr_deletions"), pr.get("deletions"))
+    files = pick_value(area.get("pr_changed_files"), pr.get("changed_files"), pr.get("files"))
+
+    checks = area.get("ci_checks") or ci.get("checks") or []
+    ci_text = None
+    if isinstance(checks, list) and checks:
+        total = len(checks)
+        passing = sum(
+            1 for c in checks
+            if isinstance(c, dict) and (c.get("conclusion") == "success" or c.get("status") == "passing")
+        )
+        failing = sum(
+            1 for c in checks
+            if isinstance(c, dict) and (c.get("conclusion") in ("failure", "failed") or c.get("status") == "failing")
+        )
+        pending = total - passing - failing
+        ci_text = f"{passing}/{total} passing"
+        if failing:
+            ci_text += f", {failing} failing"
+        if pending:
+            ci_text += f", {pending} pending"
+    else:
+        ci_text = pick_value(area.get("ci_status"), ci.get("status"), ci.get("summary"))
+
+    parts: list[str] = []
+    if title:
+        parts.append(f"PR: {title}")
+    if additions is not None or deletions is not None or files is not None:
+        diff = f"+{additions if additions is not None else 0}/-{deletions if deletions is not None else 0}"
+        if files is not None:
+            diff += f", files={files}"
+        parts.append(f"diff: {diff}")
+    if ci_text:
+        parts.append(f"CI: {ci_text}")
+    return " | ".join(parts)
+
+
 def cmd_status(client: TeamdClient, args: argparse.Namespace) -> None:
     projects = client.request("GET", "/api/projects").get("projects", [])
     devices = client.request("GET", "/api/devices").get("devices", [])
     inbox = client.request("GET", "/api/inbox")
     pid = infer_project_id(client, args.project) if projects else None
-    milestones = client.request("GET", f"/api/milestones?project_id={urllib.parse.quote(pid)}").get("milestones", []) if pid else []
-    tasks = client.request("GET", f"/api/tasks?project_id={urllib.parse.quote(pid)}").get("tasks", []) if pid else []
-    threads = client.request("GET", f"/api/threads?project_id={urllib.parse.quote(pid)}").get("threads", []) if pid else []
+    milestones = client.request("GET", f"/api/milestones?project_id={path_quote(pid)}").get("milestones", []) if pid else []
+    tasks = client.request("GET", f"/api/tasks?project_id={path_quote(pid)}").get("tasks", []) if pid else []
+    threads = client.request("GET", f"/api/threads?project_id={path_quote(pid)}").get("threads", []) if pid else []
 
     if args.json:
         print_json({
@@ -279,13 +382,61 @@ def cmd_projects(client: TeamdClient, args: argparse.Namespace) -> None:
 
 def cmd_areas(client: TeamdClient, args: argparse.Namespace) -> None:
     pid = infer_project_id(client, args.project)
-    data = client.request("GET", f"/api/areas?project_id={urllib.parse.quote(pid)}")
+    if args.commits and args.limit < 1:
+        raise RuntimeError("--limit must be at least 1")
+    data = client.request("GET", f"/api/areas?project_id={path_quote(pid)}")
+    areas = list(data.get("areas", []))
+    if args.area:
+        wanted = args.area.strip().lower()
+        areas = [
+            a for a in areas
+            if str(a.get("area_id", "")).lower() == wanted or str(a.get("name", "")).lower() == wanted
+        ]
+        if not areas:
+            raise RuntimeError(f"Unknown area in project {pid}: {args.area}")
+
+    enriched: list[dict[str, Any]] = []
+    for area in areas:
+        item = dict(area)
+        if args.commits:
+            area_id = str(area.get("area_id") or "")
+            commit_data = client.request("GET", f"/api/areas/{path_quote(area_id)}/commits")
+            commits = commit_data.get("commits", []) if isinstance(commit_data, dict) else []
+            item["commits"] = commits[: args.limit]
+            if commit_data.get("branch") and not item.get("branch"):
+                item["branch"] = commit_data.get("branch")
+            for key in (
+                "pr", "ci", "pr_title", "pr_summary", "pr_additions", "pr_deletions",
+                "pr_changed_files", "ci_status", "ci_checks",
+            ):
+                if key in commit_data and key not in item:
+                    item[key] = commit_data[key]
+        enriched.append(item)
+
     if args.json:
-        print_json(data)
+        if args.commits or args.area:
+            out = dict(data)
+            out["areas"] = enriched
+            print_json(out)
+        else:
+            print_json(data)
         return
-    for a in data.get("areas", []):
+
+    for a in enriched:
         ok = "approved" if a.get("approved_by") else "pending"
         print(f"{a['name']:<12} {a['area_id']} [{ok}] branch={a.get('branch')} owner={a.get('owner_host_id') or '-'}")
+        if args.commits:
+            commits = a.get("commits") or []
+            if not commits:
+                print("  commits: (none)")
+            for commit in commits:
+                short_sha = commit.get("short_sha") or str(commit.get("sha", ""))[:7] or "-"
+                author = commit.get("author") or "-"
+                message = str(commit.get("message") or "").splitlines()[0]
+                print(f"    {short_sha} {author} {message}")
+            pr_ci = area_pr_ci_summary(a)
+            if pr_ci:
+                print(f"    {pr_ci}")
 
 
 def list_all_members(client: TeamdClient) -> list[dict[str, Any]]:
@@ -337,17 +488,38 @@ def resolve_member_id(client: TeamdClient, query: str | None) -> str | None:
 
 
 def cmd_devices(client: TeamdClient, args: argparse.Namespace) -> None:
-    data = client.request("GET", "/api/devices")
+    path = "/api/devices"
+    if args.project:
+        path += f"?project_id={path_quote(args.project)}"
+    data = client.request("GET", path)
     if args.json:
         print_json(data)
         return
+
+    participants_by_host: dict[str, list[dict[str, Any]]] = {}
+    for participant in data.get("project_participants") or []:
+        host = str(participant.get("host_id") or "")
+        participants_by_host.setdefault(host, []).append(participant)
+
     for d in data.get("devices", []):
         members = ", ".join(
             f"{m.get('peer_id')}[{m.get('role')}:{m.get('display_name')}]"
             for m in (d.get("members") or [])
         )
         name = d.get("display_name") or d.get("host_id")
-        print(f"{name:<34} [{d.get('status'):<7}] members={members or '-'}")
+        tag = " [in-project]" if d.get("in_project") else ""
+        base = f"{name:<34} [{d.get('status'):<7}]{tag} members={members or '-'}"
+        if args.project:
+            summaries = []
+            for participant in participants_by_host.get(str(d.get("host_id") or ""), []):
+                label = participant.get("display_name") or participant.get("peer_id") or "-"
+                role = participant.get("project_role") or participant.get("role") or "-"
+                count = participant.get("active_task_count")
+                if count is None:
+                    count = len(participant.get("active_tasks") or [])
+                summaries.append(f"{label}:{role}/tasks={count}")
+            base += f" participants={', '.join(summaries) if summaries else '-'}"
+        print(base)
 
 
 def cmd_members(client: TeamdClient, args: argparse.Namespace) -> None:
@@ -358,6 +530,94 @@ def cmd_members(client: TeamdClient, args: argparse.Namespace) -> None:
     for m in members:
         st = "online" if (m.get("active") and m.get("_device_status") == "active") else "offline"
         print(f"{m['peer_id']:<48} [{st:<7}] role={m.get('role','-'):<9} {m.get('display_name')}")
+
+
+def participant_is_online(participant: dict[str, Any]) -> bool:
+    if "online" in participant:
+        return bool(participant.get("online"))
+    active = bool(participant.get("active"))
+    host_status = participant.get("host_status")
+    return active and (host_status == "active" if host_status is not None else True)
+
+
+def participant_area_ids(participant: dict[str, Any]) -> list[str]:
+    raw = participant.get("owned_area_ids")
+    if raw is None:
+        raw = participant.get("owned_areas") or []
+    out: list[str] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                value = item.get("area_id") or item.get("name")
+            else:
+                value = item
+            if value:
+                out.append(str(value))
+    return out
+
+
+def participant_task_summary(participant: dict[str, Any]) -> str:
+    tasks = participant.get("active_tasks") or []
+    count = participant.get("active_task_count")
+    if count is None:
+        count = len(tasks)
+    ids = [str(t.get("task_id")) for t in tasks if isinstance(t, dict) and t.get("task_id")]
+    return f"{count}({','.join(ids)})" if ids else str(count)
+
+
+def cmd_roster_list(client: TeamdClient, args: argparse.Namespace) -> None:
+    pid = infer_project_id(client, args.project)
+    data = client.request("GET", f"/api/devices?project_id={path_quote(pid)}")
+    if args.json:
+        print_json(data)
+        return
+    participants = data.get("project_participants") or []
+    if not participants:
+        print(f"Roster for {pid}: (no participants)")
+        return
+    print(f"Roster for {pid} ({len(participants)} participants)")
+    for participant in participants:
+        peer_id = participant.get("peer_id") or "-"
+        name = participant.get("display_name") or peer_id
+        role = participant.get("project_role") or participant.get("role") or "-"
+        areas = ",".join(participant_area_ids(participant)) or "-"
+        host = participant.get("host_name") or participant.get("host_id") or "-"
+        online = "online" if participant_is_online(participant) else "offline"
+        print(
+            f"  {name} ({peer_id}) role={role} areas={areas} "
+            f"active_tasks={participant_task_summary(participant)} host={host} [{online}]"
+        )
+
+
+def cmd_roster_add(client: TeamdClient, args: argparse.Namespace) -> None:
+    pid = infer_project_id(client, args.project)
+    peer_id = resolve_member_id(client, args.member_query)
+    if not peer_id:
+        raise RuntimeError(f"Could not resolve roster member: {args.member_query}")
+    payload = {
+        "peer_id": peer_id,
+        "project_role": args.role or "",
+        "owned_area_ids": _parse_csv_list(args.areas),
+        "notes": args.notes or "",
+    }
+    result = client.request("POST", f"/api/projects/{path_quote(pid)}/members", payload)
+    if args.json:
+        print_json(result)
+        return
+    areas = ",".join(payload["owned_area_ids"]) or "-"
+    print(f"Saved roster member: {peer_id} project={pid} role={payload['project_role'] or '-'} areas={areas}")
+
+
+def cmd_roster_remove(client: TeamdClient, args: argparse.Namespace) -> None:
+    pid = infer_project_id(client, args.project)
+    peer_id = resolve_member_id(client, args.member_query)
+    if not peer_id:
+        raise RuntimeError(f"Could not resolve roster member: {args.member_query}")
+    result = client.request("DELETE", f"/api/projects/{path_quote(pid)}/members/{path_quote(peer_id)}")
+    if args.json:
+        print_json(result)
+        return
+    print(f"Removed roster member: {peer_id} project={pid}")
 
 
 def cmd_inbox(client: TeamdClient, args: argparse.Namespace) -> None:
@@ -401,7 +661,7 @@ def cmd_milestone_update(client: TeamdClient, args: argparse.Namespace) -> None:
         payload["title"] = args.title
     if args.goal is not None:
         payload["goal_criteria"] = args.goal
-    updated = client.request("PATCH", f"/api/milestones/{urllib.parse.quote(args.milestone_id)}", payload)
+    updated = client.request("PATCH", f"/api/milestones/{path_quote(args.milestone_id)}", payload)
     if args.json:
         print_json(updated)
         return
@@ -409,7 +669,7 @@ def cmd_milestone_update(client: TeamdClient, args: argparse.Namespace) -> None:
 
 
 def cmd_milestone_broadcast(client: TeamdClient, args: argparse.Namespace) -> None:
-    res = client.request("POST", f"/api/milestones/{urllib.parse.quote(args.milestone_id)}/broadcast", {})
+    res = client.request("POST", f"/api/milestones/{path_quote(args.milestone_id)}/broadcast", {})
     if args.json:
         print_json(res)
         return
@@ -417,10 +677,12 @@ def cmd_milestone_broadcast(client: TeamdClient, args: argparse.Namespace) -> No
 
 
 def cmd_task_add(client: TeamdClient, args: argparse.Namespace) -> None:
+    args.spec_url = validate_http_url(args.spec_url, "--spec-url")
+    args.issue_url = validate_http_url(args.issue_url, "--issue-url")
     pid = infer_project_id(client, args.project)
     milestone_id = args.milestone
     if not milestone_id:
-        ms_list = client.request("GET", f"/api/milestones?project_id={urllib.parse.quote(pid)}").get("milestones", [])
+        ms_list = client.request("GET", f"/api/milestones?project_id={path_quote(pid)}").get("milestones", [])
         active_ms = [m for m in ms_list if m.get("status") in ("active", "at_risk", "planned")]
         if active_ms:
             milestone_id = active_ms[-1]["milestone_id"]
@@ -440,6 +702,18 @@ def cmd_task_add(client: TeamdClient, args: argparse.Namespace) -> None:
         "due_at": due_at,
         "depends_on": depends,
     }
+    if args.description is not None:
+        payload["description"] = args.description
+    if args.spec_url is not None:
+        payload["spec_url"] = args.spec_url
+    if args.spec_path is not None:
+        payload["spec_path"] = args.spec_path
+    if args.issue_url is not None:
+        payload["issue_url"] = args.issue_url
+    if args.issue_number is not None:
+        payload["issue_number"] = args.issue_number
+    if args.criteria is not None:
+        payload["acceptance_criteria"] = criteria_from_texts(args.criteria)
     if milestone_id:
         payload["milestone_id"] = milestone_id
     resolved_assignee = resolve_member_id(client, args.assignee)
@@ -452,18 +726,124 @@ def cmd_task_add(client: TeamdClient, args: argparse.Namespace) -> None:
     created = client.request("POST", "/api/tasks", payload)
     tid = created["task_id"]
     if args.dispatch and resolved_assignee:
-        client.request("POST", f"/api/tasks/{urllib.parse.quote(tid)}/assign", {
+        client.request("POST", f"/api/tasks/{path_quote(tid)}/assign", {
             "assignee_id": resolved_assignee,
             "verifier_id": resolved_verifier,
             "actor": args.actor,
             "dispatch_broker": True,
         })
-        created = client.request("GET", f"/api/tasks/{urllib.parse.quote(tid)}")
+        created = client.request("GET", f"/api/tasks/{path_quote(tid)}")
 
     if args.json:
         print_json(created)
         return
     print(f"Created task: {tid} [{created['status']}] area={args.area} assignee={created.get('assignee_id') or '-'}  {created['title']}")
+
+
+def cmd_task_update(client: TeamdClient, args: argparse.Namespace) -> None:
+    args.spec_url = validate_http_url(args.spec_url, "--spec-url")
+    args.issue_url = validate_http_url(args.issue_url, "--issue-url")
+
+    criteria: list[dict[str, Any]] | None = None
+    if args.criteria is not None:
+        criteria = criteria_from_texts(args.criteria)
+    if args.check or args.uncheck:
+        if criteria is None:
+            task = client.request("GET", f"/api/tasks/{path_quote(args.task_id)}")
+            criteria = normalize_criteria(task.get("acceptance_criteria"))
+        for selector in args.check or []:
+            mark_criterion(criteria, selector, True)
+        for selector in args.uncheck or []:
+            mark_criterion(criteria, selector, False)
+
+    payload: dict[str, Any] = {"actor": args.actor}
+    for attr, key in (
+        ("title", "title"),
+        ("description", "description"),
+        ("spec_url", "spec_url"),
+        ("spec_path", "spec_path"),
+        ("issue_url", "issue_url"),
+        ("issue_number", "issue_number"),
+        ("priority", "priority"),
+        ("area", "area_id"),
+        ("milestone", "milestone_id"),
+    ):
+        value = getattr(args, attr)
+        if value is not None:
+            payload[key] = value
+    if criteria is not None:
+        payload["acceptance_criteria"] = criteria
+
+    updated = client.request("PATCH", f"/api/tasks/{path_quote(args.task_id)}", payload)
+    if args.json:
+        print_json(updated)
+        return
+    suffix = ""
+    updated_criteria = updated.get("acceptance_criteria")
+    if isinstance(updated_criteria, list):
+        done_count = sum(1 for item in updated_criteria if isinstance(item, dict) and item.get("done"))
+        suffix = f" criteria={done_count}/{len(updated_criteria)}"
+    print(f"Updated task: {updated.get('task_id', args.task_id)} [{updated.get('status', '-')}] {updated.get('title', '')}{suffix}")
+
+
+def cmd_task_log(client: TeamdClient, args: argparse.Namespace) -> None:
+    payload: dict[str, Any] = {
+        "author": args.actor,
+        "body": args.message,
+        "entry_kind": args.kind,
+        "mentions": _parse_csv_list(args.mentions),
+        "evidence_ref": args.evidence,
+    }
+    result = client.request("POST", f"/api/tasks/{path_quote(args.task_id)}/comments", payload)
+    if args.json:
+        print_json(result)
+        return
+    print(f"Logged {args.kind} on {args.task_id}: {args.message}")
+
+
+def timeline_entry_text(entry: dict[str, Any]) -> str:
+    value = pick_value(
+        entry.get("body"),
+        entry.get("event"),
+        entry.get("title"),
+        entry.get("verdict"),
+        entry.get("summary"),
+        entry.get("detail"),
+        "",
+    )
+    return str(value)
+
+
+def cmd_task_timeline(client: TeamdClient, args: argparse.Namespace) -> None:
+    if args.limit is not None and args.limit < 0:
+        raise RuntimeError("--limit must be zero or greater")
+    data = client.request("GET", f"/api/tasks/{path_quote(args.task_id)}/timeline")
+    entries = list(data.get("entries", [])) if isinstance(data, dict) else []
+    if args.kind != "all":
+        entries = [entry for entry in entries if entry.get("type") == args.kind]
+    if args.limit is not None:
+        entries = entries[-args.limit :] if args.limit else []
+
+    if args.json:
+        out = dict(data) if isinstance(data, dict) else {"task_id": args.task_id}
+        out["entries"] = entries
+        print_json(out)
+        return
+    if not entries:
+        print(f"No timeline entries for {args.task_id}")
+        return
+    for entry in entries:
+        kind = entry.get("type") or "entry"
+        who = pick_value(entry.get("author"), entry.get("actor"), entry.get("reporter"), "-")
+        text = timeline_entry_text(entry)
+        extras: list[str] = []
+        mentions = entry.get("mentions") or []
+        if mentions:
+            extras.append("mentions=" + ",".join(str(m) for m in mentions))
+        if entry.get("evidence_ref"):
+            extras.append(f"evidence={entry['evidence_ref']}")
+        suffix = f" ({'; '.join(extras)})" if extras else ""
+        print(f"[{kind}] {who}: {text}{suffix}")
 
 
 def cmd_task_assign(client: TeamdClient, args: argparse.Namespace) -> None:
@@ -476,7 +856,7 @@ def cmd_task_assign(client: TeamdClient, args: argparse.Namespace) -> None:
     }
     if resolved_verifier:
         payload["verifier_id"] = resolved_verifier
-    res = client.request("POST", f"/api/tasks/{urllib.parse.quote(args.task_id)}/assign", payload)
+    res = client.request("POST", f"/api/tasks/{path_quote(args.task_id)}/assign", payload)
     if args.json:
         print_json(res)
         return
@@ -487,11 +867,11 @@ def cmd_task_move(client: TeamdClient, task_id: str, status: str, actor: str, re
     payload: dict[str, Any] = {"status": status, "actor": actor}
     if reason:
         payload["close_reason"] = reason
-    res = client.request("POST", f"/api/tasks/{urllib.parse.quote(task_id)}/transition", payload)
+    res = client.request("POST", f"/api/tasks/{path_quote(task_id)}/transition", payload)
     if status == "blocked" and reason:
         # Also open a visible blocker decision thread in tab 5 so human can act on it
         try:
-            task = client.request("GET", f"/api/tasks/{urllib.parse.quote(task_id)}")
+            task = client.request("GET", f"/api/tasks/{path_quote(task_id)}")
             client.request("POST", "/api/threads", {
                 "project_id": task.get("project_id"),
                 "area_id": task.get("area_id"),
@@ -537,7 +917,7 @@ def cmd_ask(client: TeamdClient, args: argparse.Namespace) -> None:
 
 
 def cmd_reply(client: TeamdClient, args: argparse.Namespace) -> None:
-    res = client.request("POST", f"/api/threads/{urllib.parse.quote(args.thread_id)}/comments", {
+    res = client.request("POST", f"/api/threads/{path_quote(args.thread_id)}/comments", {
         "author": args.actor,
         "body": args.body,
     })
@@ -557,7 +937,7 @@ def cmd_resolve(client: TeamdClient, args: argparse.Namespace) -> None:
         payload["followup_title"] = args.followup
     if args.area:
         payload["followup_area_id"] = args.area
-    res = client.request("POST", f"/api/threads/{urllib.parse.quote(args.thread_id)}/resolve", payload)
+    res = client.request("POST", f"/api/threads/{path_quote(args.thread_id)}/resolve", payload)
     if args.json:
         print_json(res)
         return
@@ -573,7 +953,7 @@ def cmd_sync(client: TeamdClient, args: argparse.Namespace) -> None:
 
     pid = infer_project_id(client, args.project)
     try:
-        out["github"] = client.request("POST", f"/api/projects/{urllib.parse.quote(pid)}/sync-github", {})
+        out["github"] = client.request("POST", f"/api/projects/{path_quote(pid)}/sync-github", {})
     except RuntimeError as exc:
         out["github_error"] = str(exc)
 
@@ -649,7 +1029,7 @@ def cmd_access(client: TeamdClient, args: argparse.Namespace) -> None:
             print("\t".join(str(row.get(c, "")) for c in cols))
     elif args.access_cmd == "revoke":
         result = client.request(
-            "DELETE", "/api/access/credentials/" + urllib.parse.quote(args.cred_id, safe="")
+            "DELETE", "/api/access/credentials/" + path_quote(args.cred_id)
         )
         if args.json:
             print_json(result)
@@ -724,7 +1104,7 @@ def cmd_gateway(client: TeamdClient, args: argparse.Namespace) -> None:
         print(f"Saved connection {c.get('conn_id')} ({c.get('name')}) has_secret={c.get('has_secret')}")
     elif args.gw_cmd == "delete":
         res = client.request(
-            "DELETE", "/api/mcp-gateway/connections/" + urllib.parse.quote(args.conn_id, safe="")
+            "DELETE", "/api/mcp-gateway/connections/" + path_quote(args.conn_id)
         )
         if args.json:
             print_json(res)
@@ -747,7 +1127,7 @@ def cmd_gateway(client: TeamdClient, args: argparse.Namespace) -> None:
         print(f"Saved ACL rule {r.get('rule_id')} for {r.get('conn_id')} ({r.get('project_id')}, {r.get('scope_id')})")
     elif args.gw_cmd == "acl-delete":
         res = client.request(
-            "DELETE", "/api/mcp-gateway/acl/" + urllib.parse.quote(args.rule_id, safe="")
+            "DELETE", "/api/mcp-gateway/acl/" + path_quote(args.rule_id)
         )
         if args.json:
             print_json(res)
@@ -756,6 +1136,9 @@ def cmd_gateway(client: TeamdClient, args: argparse.Namespace) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    def add_leaf_json(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Emit JSON output")
+
     p = argparse.ArgumentParser(prog="pt", description="CLI helper for peers-team control tower")
     p.add_argument("--url", default=DEFAULT_URL, help=f"teamd base URL (default: {DEFAULT_URL})")
     p.add_argument("--json", action="store_true", help="Emit JSON output")
@@ -768,10 +1151,35 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("areas", help="List areas for a project")
     sp.add_argument("-p", "--project", help="Project ID")
+    sp.add_argument("--commits", action="store_true", help="Show recent branch commits plus PR/CI context")
+    sp.add_argument("--area", help="Only show one area_id (or exact area name)")
+    sp.add_argument("--limit", type=int, default=5, help="Maximum commits per area (default: 5)")
+    add_leaf_json(sp)
 
-    sub.add_parser("devices", help="List connected worker devices")
+    sp = sub.add_parser("devices", help="List connected worker devices")
+    sp.add_argument("-p", "--project", help="Project ID for participation-scoped output")
+    add_leaf_json(sp)
     sub.add_parser("members", help="List assignable agent/reporter members")
     sub.add_parser("inbox", help="List human Need-you inbox items")
+
+    ro = sub.add_parser("roster", help="Show or manage the project-scoped team roster")
+    ro.add_argument("-p", "--project", help="Project ID")
+    add_leaf_json(ro)
+    ro_sub = ro.add_subparsers(dest="roster_cmd")
+    r_list = ro_sub.add_parser("list", help="List project participants")
+    r_list.add_argument("-p", "--project", default=argparse.SUPPRESS, help="Project ID")
+    add_leaf_json(r_list)
+    r_add = ro_sub.add_parser("add", help="Add or update a project roster member")
+    r_add.add_argument("member_query")
+    r_add.add_argument("-p", "--project", default=argparse.SUPPRESS, help="Project ID")
+    r_add.add_argument("--role", help="Project role")
+    r_add.add_argument("--areas", help="Comma-separated owned area IDs")
+    r_add.add_argument("--notes", help="Roster notes")
+    add_leaf_json(r_add)
+    r_rm = ro_sub.add_parser("remove", help="Remove a project roster member")
+    r_rm.add_argument("member_query")
+    r_rm.add_argument("-p", "--project", default=argparse.SUPPRESS, help="Project ID")
+    add_leaf_json(r_rm)
 
     # milestone subgroup
     ms = sub.add_parser("milestone", help="Manage milestones")
@@ -813,6 +1221,45 @@ def build_parser() -> argparse.ArgumentParser:
     t_add.add_argument("--depends", help="Comma-separated parent/dependency task IDs")
     t_add.add_argument("--actor", default=DEFAULT_ACTOR)
     t_add.add_argument("--dispatch", action="store_true", help="Dispatch task to peers-bridge")
+    t_add.add_argument("--desc", "--description", dest="description", help="Task description")
+    t_add.add_argument("--spec-url", help="http(s) URL for the task specification")
+    t_add.add_argument("--spec-path", help="Repository-local specification path")
+    t_add.add_argument("--issue-url", help="http(s) issue URL")
+    t_add.add_argument("--issue-number", type=int, help="Issue number")
+    t_add.add_argument("--criteria", action="append", help="Acceptance criterion text (repeatable)")
+    add_leaf_json(t_add)
+
+    t_upd = tk_sub.add_parser("update", help="Update task details and acceptance criteria")
+    t_upd.add_argument("task_id")
+    t_upd.add_argument("--title")
+    t_upd.add_argument("--desc", "--description", dest="description", help="Task description")
+    t_upd.add_argument("--spec-url", help="http(s) URL for the task specification")
+    t_upd.add_argument("--spec-path", help="Repository-local specification path")
+    t_upd.add_argument("--issue-url", help="http(s) issue URL")
+    t_upd.add_argument("--issue-number", type=int, help="Issue number")
+    t_upd.add_argument("--priority", choices=["P0", "P1", "P2"])
+    t_upd.add_argument("--area", help="Area name or area_id")
+    t_upd.add_argument("-m", "--milestone")
+    t_upd.add_argument("--actor", default=DEFAULT_ACTOR)
+    t_upd.add_argument("--criteria", action="append", help="Replace acceptance criteria (repeatable)")
+    t_upd.add_argument("--check", action="append", help="Mark a criterion done by 1-based index or text")
+    t_upd.add_argument("--uncheck", action="append", help="Mark a criterion not done by 1-based index or text")
+    add_leaf_json(t_upd)
+
+    t_log = tk_sub.add_parser("log", help="Append a typed task worklog/comment entry")
+    t_log.add_argument("task_id")
+    t_log.add_argument("message")
+    t_log.add_argument("--kind", default="worklog", choices=["worklog", "comment", "blocker", "decision"])
+    t_log.add_argument("--evidence", help="Optional evidence reference")
+    t_log.add_argument("--mentions", help="Comma-separated peer mentions")
+    t_log.add_argument("--actor", default=DEFAULT_ACTOR)
+    add_leaf_json(t_log)
+
+    t_tl = tk_sub.add_parser("timeline", help="Show the unified task timeline")
+    t_tl.add_argument("task_id")
+    t_tl.add_argument("--kind", default="all", choices=["all", "worklog", "comment", "blocker", "decision", "audit", "evidence"])
+    t_tl.add_argument("--limit", type=int, help="Show only the last N matching entries")
+    add_leaf_json(t_tl)
 
     t_as = tk_sub.add_parser("assign", help="Assign (and optionally dispatch) a task")
     t_as.add_argument("task_id")
@@ -924,6 +1371,13 @@ def main() -> int:
             cmd_areas(client, args)
         elif args.cmd == "devices":
             cmd_devices(client, args)
+        elif args.cmd == "roster":
+            if args.roster_cmd == "add":
+                cmd_roster_add(client, args)
+            elif args.roster_cmd == "remove":
+                cmd_roster_remove(client, args)
+            else:
+                cmd_roster_list(client, args)
         elif args.cmd == "members":
             cmd_members(client, args)
         elif args.cmd == "inbox":
@@ -938,6 +1392,12 @@ def main() -> int:
         elif args.cmd == "task":
             if args.tk_cmd == "add":
                 cmd_task_add(client, args)
+            elif args.tk_cmd == "update":
+                cmd_task_update(client, args)
+            elif args.tk_cmd == "log":
+                cmd_task_log(client, args)
+            elif args.tk_cmd == "timeline":
+                cmd_task_timeline(client, args)
             elif args.tk_cmd == "assign":
                 cmd_task_assign(client, args)
             elif args.tk_cmd == "move":
