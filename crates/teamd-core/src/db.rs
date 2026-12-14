@@ -37,6 +37,7 @@ pub const VALID_PRIORITIES: &[&str] = &["P0", "P1", "P2"];
 pub const VALID_THREAD_KINDS: &[&str] = &["risk", "agreement", "blocker", "decision"];
 pub const VALID_THREAD_SEVERITIES: &[&str] = &["info", "warn", "critical"];
 pub const VALID_THREAD_STATUSES: &[&str] = &["open", "needs_human", "resolved", "deferred"];
+pub const VALID_THREAD_WAITING_ON: &[&str] = &["human", "external", "agent", "none"];
 pub const VALID_BRANCH_MODES: &[&str] = &["two_tier", "direct"];
 pub const VALID_PROJECT_STATUSES: &[&str] = &["active", "paused", "archived"];
 pub const VALID_MERGE_STRATEGIES: &[&str] = &["squash", "merge", "rebase"];
@@ -87,6 +88,19 @@ pub enum DbError {
     Validation(String),
     Conflict(String),
     Sqlite(rusqlite::Error),
+}
+
+impl DbError {
+    /// Construct a 400-class validation error using the HDB contract name.
+    ///
+    /// `teamd-core` already maps `Validation` to HTTP 400 throughout the
+    /// server, and adding a new enum variant would make existing exhaustive
+    /// matches in sibling modules non-compilable. This constructor preserves
+    /// the `DbError::BadRequest(...)` call contract without breaking them.
+    #[allow(non_snake_case)]
+    pub fn BadRequest(msg: String) -> DbError {
+        DbError::Validation(msg)
+    }
 }
 
 impl fmt::Display for DbError {
@@ -177,11 +191,12 @@ CREATE TABLE IF NOT EXISTS areas (
   area_id         TEXT PRIMARY KEY,
   project_id      TEXT NOT NULL REFERENCES projects(project_id),
   name            TEXT NOT NULL,
+  description     TEXT NOT NULL DEFAULT '',
   scope_globs     TEXT NOT NULL,
   branch          TEXT NOT NULL,
   branch_mode     TEXT NOT NULL DEFAULT 'two_tier',
   owner_host_id   TEXT REFERENCES devices(host_id),
-  base_commit     TEXT NOT NULL,
+  base_commit     TEXT,
   merge_order     TEXT NOT NULL DEFAULT '[]',
   branch_state    TEXT NOT NULL DEFAULT 'provisioned',
   head_sha        TEXT,
@@ -292,6 +307,14 @@ CREATE TABLE IF NOT EXISTS threads (
   title          TEXT NOT NULL,
   created_by     TEXT NOT NULL,
   resolution     TEXT,
+  decision_question TEXT,
+  context_summary TEXT,
+  options_json   TEXT,
+  recommendation TEXT,
+  approve_effect TEXT,
+  reject_effect  TEXT,
+  waiting_on     TEXT,
+  waiting_reason TEXT,
   decided_by     TEXT,
   decided_at     INTEGER,
   created_at     INTEGER NOT NULL,
@@ -523,6 +546,20 @@ fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>, DbEr
     Ok(cols)
 }
 
+fn table_column_nullable(conn: &Connection, table: &str, column: &str) -> Result<bool, DbError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let cols = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, i64>(3)?))
+        })?
+        .collect::<Result<Vec<(String, i64)>, _>>()?;
+    Ok(cols
+        .iter()
+        .find(|(name, _)| name == column)
+        .map(|(_, notnull)| *notnull == 0)
+        .unwrap_or(true))
+}
+
 fn ensure_column(
     conn: &Connection,
     table: &str,
@@ -737,6 +774,27 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
     )?;
     ensure_column(conn, "areas", &area_cols, "pr_files_json", "TEXT")?;
     ensure_column(conn, "areas", &area_cols, "ci_checks_json", "TEXT")?;
+    ensure_column(
+        conn,
+        "areas",
+        &area_cols,
+        "description",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+
+    let thread_cols = table_columns(conn, "threads")?;
+    for (col, def) in [
+        ("decision_question", "TEXT"),
+        ("context_summary", "TEXT"),
+        ("options_json", "TEXT"),
+        ("recommendation", "TEXT"),
+        ("approve_effect", "TEXT"),
+        ("reject_effect", "TEXT"),
+        ("waiting_on", "TEXT"),
+        ("waiting_reason", "TEXT"),
+    ] {
+        ensure_column(conn, "threads", &thread_cols, col, def)?;
+    }
 
     conn.execute_batch("PRAGMA foreign_keys=ON;")?;
     Ok(())
@@ -934,6 +992,19 @@ fn data_opt_str(obj: &Map<String, Value>, key: &str) -> Option<String> {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.clone()),
         Some(v) => Some(v.to_string()),
+    }
+}
+
+/// Returns None when the key is absent. For a present key, inner None means clear-to-null.
+fn nullable_text_input(obj: &Map<String, Value>, key: &str) -> Option<Option<String>> {
+    if !obj.contains_key(key) {
+        return None;
+    }
+    match obj.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(s)) if s.trim().is_empty() => Some(None),
+        Some(Value::String(s)) => Some(Some(s.clone())),
+        Some(v) => Some(Some(v.to_string())),
     }
 }
 
@@ -1943,7 +2014,7 @@ pub fn list_tasks(
             a.name AS area_name,
             m.display_name AS assignee_name,
             m.host_id AS assignee_host,
-            ms.title AS milestone_title,
+            COALESCE(ms.title, t.milestone_id) AS milestone_title,
             (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count,
             (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count
         FROM tasks t
@@ -1965,7 +2036,7 @@ pub fn get_task(conn: &Connection, task_id: &str) -> Result<Option<Value>, DbErr
             a.name AS area_name,
             m.display_name AS assignee_name,
             m.host_id AS assignee_host,
-            ms.title AS milestone_title,
+            COALESCE(ms.title, t.milestone_id) AS milestone_title,
             (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count,
             (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count
         FROM tasks t
@@ -2067,6 +2138,19 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
     };
 
     let milestone_id = data_opt_str(obj, "milestone_id").filter(|s| !s.is_empty());
+    if let Some(mid) = milestone_id.as_deref() {
+        let ms_row = query_one_map(
+            conn,
+            "SELECT project_id FROM milestones WHERE milestone_id = ?",
+            &[SqlValue::Text(mid.to_string())],
+        )?
+        .ok_or_else(|| DbError::Validation(format!("Unknown milestone_id: {mid}")))?;
+        if map_str(&ms_row, "project_id").unwrap_or("") != project_id {
+            return Err(DbError::BadRequest(
+                "milestone_id does not belong to the task's project".to_string(),
+            ));
+        }
+    }
     let assignee_id = data_opt_str(obj, "assignee_id").filter(|s| !s.is_empty());
     let verifier_id = data_opt_str(obj, "verifier_id").filter(|s| !s.is_empty());
     let attempt = parse_optional_int(obj.get("attempt"), "attempt")?.unwrap_or(0);
@@ -2220,8 +2304,8 @@ pub fn update_task(
             )?
             .ok_or_else(|| DbError::Validation(format!("Unknown milestone_id: {raw_ms}")))?;
             if map_str(&ms_row, "project_id").unwrap_or("") != existing_project_id {
-                return Err(DbError::Validation(
-                    "milestone_id does not belong to the task's project.".to_string(),
+                return Err(DbError::BadRequest(
+                    "milestone_id does not belong to the task's project".to_string(),
                 ));
             }
             Some(raw_ms)
@@ -2664,8 +2748,11 @@ pub fn transition_task(
                     "INSERT INTO threads (
                         thread_id, project_id, area_id, related_areas, milestone_id,
                         task_id, kind, severity, status, title, created_by,
-                        created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'blocker', 'critical', 'needs_human', ?7, 'teamd', ?8, ?9)",
+                        waiting_on, created_at, updated_at
+                    ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, ?6, 'blocker', 'critical', 'needs_human', ?7, 'teamd',
+                        'human', ?8, ?9
+                    )",
                     rusqlite::params![
                         tid,
                         existing_project_id,
@@ -2692,6 +2779,18 @@ pub fn transition_task(
                 )?;
                 auto_thread_id = Some(tid);
             }
+
+            let reason_text = close_reason.map(str::trim).filter(|s| !s.is_empty());
+            let worklog_body = match reason_text {
+                Some(reason) => format!("Blocked 전이: {reason}"),
+                None => format!("Blocked 전이: '{old_status}' 상태에서 blocked로 변경되었습니다."),
+            };
+            c.execute(
+                "INSERT INTO task_comments (
+                    comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind
+                ) VALUES (?1, ?2, ?3, ?4, '[]', NULL, ?5, 'worklog')",
+                rusqlite::params![new_id("CMT-"), task_id, actor, worklog_body, ts],
+            )?;
         }
         Ok(())
     })?;
@@ -3560,9 +3659,12 @@ pub fn create_area(conn: &Connection, data: &Value) -> Result<Value, DbError> {
             "Invalid git branch name for area: {branch}"
         )));
     }
-    let base_commit = data_opt_str(obj, "base_commit")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "9c1e4a2".to_string());
+    let base_commit_nullable = table_column_nullable(conn, "areas", "base_commit")?;
+    let base_commit = match data_opt_str(obj, "base_commit").filter(|s| !s.is_empty()) {
+        Some(commit) => Some(commit),
+        None if base_commit_nullable => None,
+        None => Some(String::new()),
+    };
     let merge_order = match obj.get("merge_order") {
         None | Some(Value::Null) => Value::Array(Vec::new()),
         Some(v @ Value::Array(_)) => v.clone(),
@@ -3573,9 +3675,8 @@ pub fn create_area(conn: &Connection, data: &Value) -> Result<Value, DbError> {
         }
     };
     let owner_host_id = data_opt_str(obj, "owner_host_id").filter(|s| !s.is_empty());
-    let head_sha = data_opt_str(obj, "head_sha")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| base_commit.clone());
+    let head_sha = data_opt_str(obj, "head_sha").filter(|s| !s.is_empty());
+    let description = data_opt_str(obj, "description").unwrap_or_default();
 
     let scope_json = serde_json::to_string(&scope_globs).unwrap_or_else(|_| "[]".to_string());
     let merge_json = serde_json::to_string(&merge_order).unwrap_or_else(|_| "[]".to_string());
@@ -3584,22 +3685,23 @@ pub fn create_area(conn: &Connection, data: &Value) -> Result<Value, DbError> {
     with_transaction(conn, |c| {
         c.execute(
             "INSERT INTO areas (
-                area_id, project_id, name, scope_globs, branch, branch_mode,
+                area_id, project_id, name, description, scope_globs, branch, branch_mode,
                 owner_host_id, base_commit, merge_order, branch_state,
                 head_sha, ahead_by, behind_by, open_pr_number, ci_status,
                 mergeable_state, area_violation, last_synced_at,
                 approved_by, approved_at, created_at
             ) VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6,
-                ?7, ?8, ?9, 'provisioned',
-                ?10, 0, 0, NULL, NULL,
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                ?8, ?9, ?10, 'provisioned',
+                ?11, 0, 0, NULL, NULL,
                 NULL, 0, NULL,
-                NULL, NULL, ?11
+                NULL, NULL, ?12
             )",
             rusqlite::params![
                 area_id,
                 project_id,
                 name,
+                description,
                 scope_json,
                 branch,
                 branch_mode,
@@ -3620,6 +3722,193 @@ pub fn create_area(conn: &Connection, data: &Value) -> Result<Value, DbError> {
     }
     Err(DbError::NotFound(format!(
         "Failed to retrieve created area: {area_id}"
+    )))
+}
+
+pub fn update_area(conn: &Connection, area_id: &str, data: &Value) -> Result<Value, DbError> {
+    let obj = data_obj(data)?;
+    let row = resolve_area_row(conn, area_id, None)?
+        .ok_or_else(|| DbError::NotFound(format!("Area not found: {area_id}")))?;
+    let resolved_id = map_str(&row, "area_id").unwrap_or("").to_string();
+    let project_id = map_str(&row, "project_id").unwrap_or("").to_string();
+
+    let mut cols: Vec<&'static str> = Vec::new();
+    let mut vals: Vec<SqlValue> = Vec::new();
+
+    if obj.contains_key("name") {
+        let name = data_str_trimmed(obj, "name");
+        if name.is_empty() {
+            return Err(DbError::Validation("Area name cannot be empty.".to_string()));
+        }
+        let dup = query_one_map(
+            conn,
+            "SELECT area_id FROM areas WHERE project_id = ? AND name = ? AND area_id != ?",
+            &[
+                SqlValue::Text(project_id.clone()),
+                SqlValue::Text(name.clone()),
+                SqlValue::Text(resolved_id.clone()),
+            ],
+        )?;
+        if dup.is_some() {
+            return Err(DbError::Validation(format!(
+                "Area '{name}' already exists in project '{project_id}'."
+            )));
+        }
+        push_sql_update(&mut cols, &mut vals, "name", SqlValue::Text(name));
+    }
+
+    if let Some(description) = nullable_text_input(obj, "description") {
+        push_sql_update(
+            &mut cols,
+            &mut vals,
+            "description",
+            SqlValue::Text(description.unwrap_or_default()),
+        );
+    }
+
+    if obj.contains_key("scope_globs") {
+        let scope_globs: Vec<String> = match obj.get("scope_globs") {
+            Some(Value::String(s)) => s
+                .split(',')
+                .map(|g| g.trim().to_string())
+                .filter(|g| !g.is_empty())
+                .collect(),
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .map(|v| match v {
+                    Value::String(s) => s.trim().to_string(),
+                    other => other.to_string().trim().to_string(),
+                })
+                .filter(|g| !g.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        };
+        if scope_globs.is_empty() {
+            return Err(DbError::Validation(
+                "scope_globs must contain at least one glob pattern.".to_string(),
+            ));
+        }
+        for ng in &scope_globs {
+            let norm_ng = normalize_glob(ng);
+            if matches!(norm_ng.as_str(), "*" | "**" | "**/*") {
+                return Err(DbError::Validation(format!(
+                    "Overly broad scope glob rejected: {ng}"
+                )));
+            }
+        }
+        let existing_areas = query_maps(
+            conn,
+            "SELECT area_id, name, scope_globs FROM areas WHERE project_id = ? AND area_id != ?",
+            &[
+                SqlValue::Text(project_id.clone()),
+                SqlValue::Text(resolved_id.clone()),
+            ],
+        )?;
+        for ex in &existing_areas {
+            let ex_name = map_str(ex, "name").unwrap_or("");
+            if let Value::Array(ex_globs) =
+                parse_json_str(ex.get("scope_globs"), Value::Array(Vec::new()))
+            {
+                for ng in &scope_globs {
+                    for eg in &ex_globs {
+                        if let Some(eg_str) = eg.as_str() {
+                            if globs_overlap(ng, eg_str) {
+                                return Err(DbError::Validation(format!(
+                                    "Scope glob overlap: '{ng}' overlaps with area '{ex_name}' ('{eg_str}')."
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        push_sql_update(
+            &mut cols,
+            &mut vals,
+            "scope_globs",
+            SqlValue::Text(serde_json::to_string(&scope_globs).unwrap_or_else(|_| "[]".to_string())),
+        );
+    }
+
+    if obj.contains_key("branch") {
+        let branch = data_str_trimmed(obj, "branch");
+        if branch.is_empty() || !is_safe_git_branch_ref(&branch) {
+            return Err(DbError::Validation(format!(
+                "Invalid git branch name for area: {branch}"
+            )));
+        }
+        push_sql_update(&mut cols, &mut vals, "branch", SqlValue::Text(branch));
+    }
+    if obj.contains_key("branch_mode") {
+        let branch_mode = data_opt_str(obj, "branch_mode").unwrap_or_default();
+        if !VALID_BRANCH_MODES.contains(&branch_mode.as_str()) {
+            return Err(DbError::Validation(format!(
+                "Invalid branch_mode: {branch_mode}"
+            )));
+        }
+        push_sql_update(
+            &mut cols,
+            &mut vals,
+            "branch_mode",
+            SqlValue::Text(branch_mode),
+        );
+    }
+    if let Some(owner_host_id) = nullable_text_input(obj, "owner_host_id") {
+        push_sql_update(
+            &mut cols,
+            &mut vals,
+            "owner_host_id",
+            opt_text_sql(owner_host_id),
+        );
+    }
+    if let Some(base_commit) = nullable_text_input(obj, "base_commit") {
+        push_sql_update(
+            &mut cols,
+            &mut vals,
+            "base_commit",
+            opt_text_sql(base_commit),
+        );
+    }
+    if let Some(head_sha) = nullable_text_input(obj, "head_sha") {
+        push_sql_update(&mut cols, &mut vals, "head_sha", opt_text_sql(head_sha));
+    }
+    if obj.contains_key("merge_order") {
+        let merge_order = match obj.get("merge_order") {
+            None | Some(Value::Null) => Value::Array(Vec::new()),
+            Some(v @ Value::Array(_)) => v.clone(),
+            _ => {
+                return Err(DbError::Validation(
+                    "merge_order must be a list.".to_string(),
+                ))
+            }
+        };
+        push_sql_update(
+            &mut cols,
+            &mut vals,
+            "merge_order",
+            SqlValue::Text(serde_json::to_string(&merge_order).unwrap_or_else(|_| "[]".to_string())),
+        );
+    }
+
+    if !cols.is_empty() {
+        let assignments = cols
+            .iter()
+            .enumerate()
+            .map(|(idx, col)| format!("{col} = ?{}", idx + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!("UPDATE areas SET {assignments} WHERE area_id = ?{}", vals.len() + 1);
+        vals.push(SqlValue::Text(resolved_id.clone()));
+        conn.execute(&sql, rusqlite::params_from_iter(vals.iter()))?;
+    }
+
+    for a in list_areas(conn, Some(&project_id))? {
+        if a.get("area_id").and_then(|v| v.as_str()) == Some(resolved_id.as_str()) {
+            return Ok(a);
+        }
+    }
+    Err(DbError::NotFound(format!(
+        "Failed to retrieve updated area: {resolved_id}"
     )))
 }
 
@@ -3732,6 +4021,134 @@ pub fn update_area_git_context(
 // Threads & Inbox
 // ---------------------------------------------------------------------------
 
+fn bad_request(msg: impl Into<String>) -> DbError {
+    DbError::BadRequest(msg.into())
+}
+
+fn validate_waiting_on(raw: &str) -> Result<(), DbError> {
+    if VALID_THREAD_WAITING_ON.contains(&raw) {
+        Ok(())
+    } else {
+        Err(bad_request(format!(
+            "Invalid waiting_on: {raw} (allowed: human|external|agent|none)"
+        )))
+    }
+}
+
+fn validate_thread_options(options: &[Value]) -> Result<(), DbError> {
+    for (idx, item) in options.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            return Err(bad_request(format!(
+                "options[{idx}] must be an object with id and label."
+            )));
+        };
+        for key in ["id", "label"] {
+            let valid = obj
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .map(|s| !s.is_empty())
+                .unwrap_or(false);
+            if !valid {
+                return Err(bad_request(format!(
+                    "options[{idx}].{key} must be a non-empty string."
+                )));
+            }
+        }
+        if let Some(detail) = obj.get("detail") {
+            if !detail.is_null() && detail.as_str().is_none() {
+                return Err(bad_request(format!(
+                    "options[{idx}].detail must be a string when present."
+                )));
+            }
+        }
+        if let Some(recommended) = obj.get("recommended") {
+            if !recommended.is_null() && recommended.as_bool().is_none() {
+                return Err(bad_request(format!(
+                    "options[{idx}].recommended must be a boolean when present."
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Normalize the `options` array or `options_json` string accepted by thread APIs.
+/// Returns `None` for a missing/null value and a canonical JSON array string otherwise.
+fn parse_thread_options_input(
+    obj: &Map<String, Value>,
+) -> Result<Option<String>, DbError> {
+    let (value, source) = if obj.contains_key("options") {
+        (obj.get("options"), "options")
+    } else if obj.contains_key("options_json") {
+        (obj.get("options_json"), "options_json")
+    } else {
+        return Ok(None);
+    };
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => {
+            validate_thread_options(items)?;
+            Ok(Some(
+                serde_json::to_string(items).unwrap_or_else(|_| "[]".to_string()),
+            ))
+        }
+        Some(Value::String(raw)) if source == "options_json" => {
+            if raw.trim().is_empty() {
+                return Ok(Some("[]".to_string()));
+            }
+            let parsed: Value = serde_json::from_str(raw).map_err(|e| {
+                bad_request(format!("options_json must be a valid JSON array: {e}"))
+            })?;
+            let Some(items) = parsed.as_array() else {
+                return Err(bad_request("options_json must be a valid JSON array."));
+            };
+            validate_thread_options(items)?;
+            Ok(Some(
+                serde_json::to_string(items).unwrap_or_else(|_| "[]".to_string()),
+            ))
+        }
+        Some(_) => Err(bad_request(
+            "options must be an array of {id,label,detail?,recommended?} objects.",
+        )),
+    }
+}
+
+fn parse_thread_options_output(raw: Option<&Value>) -> Value {
+    match raw {
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            serde_json::from_str(s).unwrap_or_else(|_| Value::Array(Vec::new()))
+        }
+        Some(Value::Array(_)) => raw.cloned().unwrap_or(Value::Array(Vec::new())),
+        _ => Value::Array(Vec::new()),
+    }
+}
+
+fn push_sql_update(
+    cols: &mut Vec<&'static str>,
+    vals: &mut Vec<SqlValue>,
+    col: &'static str,
+    val: SqlValue,
+) {
+    if let Some(idx) = cols.iter().position(|existing| *existing == col) {
+        vals[idx] = val;
+    } else {
+        cols.push(col);
+        vals.push(val);
+    }
+}
+
+fn effective_waiting_on(row: &Map<String, Value>) -> String {
+    if let Some(waiting) = map_str(row, "waiting_on").filter(|s| !s.is_empty()) {
+        return waiting.to_string();
+    }
+    if map_str(row, "status") == Some("needs_human") {
+        "human".to_string()
+    } else {
+        "none".to_string()
+    }
+}
+
 fn attach_thread_impact(
     mut row: Map<String, Value>,
     id_to_name: &HashMap<String, String>,
@@ -3750,6 +4167,10 @@ fn attach_thread_impact(
         "related_area_names".into(),
         Value::from(related_area_names.clone()),
     );
+    let options = parse_thread_options_output(row.get("options_json"));
+    row.insert("options".into(), options);
+    let waiting = effective_waiting_on(&row);
+    row.insert("waiting_on".into(), Value::from(waiting));
 
     let impact_areas: Vec<String> = if !related_area_names.is_empty() {
         related_area_names
@@ -3943,14 +4364,30 @@ pub fn create_thread(conn: &Connection, data: &Value) -> Result<Value, DbError> 
         )));
     }
 
-    let status = data_opt_str(obj, "status")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "open".to_string());
+    let explicit_status = data_opt_str(obj, "status").filter(|s| !s.is_empty());
+    let mut status = explicit_status.clone().unwrap_or_else(|| "open".to_string());
     if !VALID_THREAD_STATUSES.contains(&status.as_str()) {
         return Err(DbError::Validation(format!(
             "Invalid thread status: {status}"
         )));
     }
+
+    let supplied_waiting_on = data_opt_str(obj, "waiting_on").filter(|s| !s.is_empty());
+    if let Some(waiting) = supplied_waiting_on.as_deref() {
+        validate_waiting_on(waiting)?;
+    }
+    if matches!(supplied_waiting_on.as_deref(), Some("external" | "agent"))
+        && explicit_status.as_deref() != Some("needs_human")
+    {
+        status = "open".to_string();
+    }
+    let waiting_on = supplied_waiting_on.unwrap_or_else(|| {
+        if status == "needs_human" {
+            "human".to_string()
+        } else {
+            "none".to_string()
+        }
+    });
 
     let area_id = match data_opt_str(obj, "area_id").filter(|s| !s.is_empty()) {
         Some(aid_ref) => {
@@ -3993,14 +4430,27 @@ pub fn create_thread(conn: &Connection, data: &Value) -> Result<Value, DbError> 
     };
     let evidence_ref = data_opt_str(obj, "evidence_ref");
     let related_json = serde_json::to_string(&related_areas).unwrap_or_else(|_| "[]".to_string());
+    let decision_question = data_opt_str(obj, "decision_question").filter(|s| !s.is_empty());
+    let context_summary = data_opt_str(obj, "context_summary").filter(|s| !s.is_empty());
+    let options_json = parse_thread_options_input(obj)?;
+    let recommendation = data_opt_str(obj, "recommendation").filter(|s| !s.is_empty());
+    let approve_effect = data_opt_str(obj, "approve_effect").filter(|s| !s.is_empty());
+    let reject_effect = data_opt_str(obj, "reject_effect").filter(|s| !s.is_empty());
+    let waiting_reason = data_opt_str(obj, "waiting_reason").filter(|s| !s.is_empty());
 
     with_transaction(conn, |c| {
         c.execute(
             "INSERT INTO threads (
                 thread_id, project_id, area_id, related_areas, milestone_id,
                 task_id, kind, severity, status, title, created_by,
-                resolution, decided_by, decided_at, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                resolution, decision_question, context_summary, options_json,
+                recommendation, approve_effect, reject_effect, waiting_on, waiting_reason,
+                decided_by, decided_at, created_at, updated_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
+                ?21, ?22, ?23, ?24
+            )",
             rusqlite::params![
                 thread_id,
                 project_id,
@@ -4014,6 +4464,14 @@ pub fn create_thread(conn: &Connection, data: &Value) -> Result<Value, DbError> 
                 title,
                 created_by,
                 resolution,
+                decision_question,
+                context_summary,
+                options_json,
+                recommendation,
+                approve_effect,
+                reject_effect,
+                waiting_on,
+                waiting_reason,
                 decided_by,
                 decided_at,
                 ts,
@@ -4040,6 +4498,153 @@ pub fn create_thread(conn: &Connection, data: &Value) -> Result<Value, DbError> 
     })?;
 
     let detail = get_thread_detail(conn, &thread_id)?;
+    Ok(detail.get("thread").cloned().unwrap_or(Value::Null))
+}
+
+pub fn update_thread(conn: &Connection, thread_id: &str, data: &Value) -> Result<Value, DbError> {
+    let obj = data_obj(data)?;
+    let existing = query_one_map(
+        conn,
+        "SELECT * FROM threads WHERE thread_id = ?",
+        &[SqlValue::Text(thread_id.to_string())],
+    )?
+    .ok_or_else(|| DbError::NotFound(format!("Thread not found: {thread_id}")))?;
+    let current_status = map_str(&existing, "status").unwrap_or("").to_string();
+    let current_waiting = effective_waiting_on(&existing);
+
+    let mut cols: Vec<&'static str> = Vec::new();
+    let mut vals: Vec<SqlValue> = Vec::new();
+
+    if obj.contains_key("title") {
+        let title = data_str_trimmed(obj, "title");
+        if title.is_empty() {
+            return Err(DbError::Validation("Thread title is required.".to_string()));
+        }
+        push_sql_update(&mut cols, &mut vals, "title", SqlValue::Text(title));
+    }
+    if obj.contains_key("kind") {
+        let kind = data_opt_str(obj, "kind").unwrap_or_default();
+        if !VALID_THREAD_KINDS.contains(&kind.as_str()) {
+            return Err(DbError::Validation(format!("Invalid thread kind: {kind}")));
+        }
+        push_sql_update(&mut cols, &mut vals, "kind", SqlValue::Text(kind));
+    }
+    if obj.contains_key("severity") {
+        let severity = data_opt_str(obj, "severity").unwrap_or_default();
+        if !VALID_THREAD_SEVERITIES.contains(&severity.as_str()) {
+            return Err(DbError::Validation(format!(
+                "Invalid thread severity: {severity}"
+            )));
+        }
+        push_sql_update(&mut cols, &mut vals, "severity", SqlValue::Text(severity));
+    }
+
+    let mut explicit_status: Option<String> = None;
+    if obj.contains_key("status") {
+        let status = data_opt_str(obj, "status").unwrap_or_default();
+        if !VALID_THREAD_STATUSES.contains(&status.as_str()) {
+            return Err(DbError::Validation(format!(
+                "Invalid thread status: {status}"
+            )));
+        }
+        push_sql_update(&mut cols, &mut vals, "status", SqlValue::Text(status.clone()));
+        explicit_status = Some(status);
+    }
+
+    for key in [
+        "decision_question",
+        "context_summary",
+        "recommendation",
+        "approve_effect",
+        "reject_effect",
+        "waiting_reason",
+    ] {
+        if let Some(value) = nullable_text_input(obj, key) {
+            push_sql_update(&mut cols, &mut vals, key, opt_text_sql(value));
+        }
+    }
+
+    if obj.contains_key("options") || obj.contains_key("options_json") {
+        let key = if obj.contains_key("options") {
+            "options"
+        } else {
+            "options_json"
+        };
+        if obj.get(key).is_some_and(Value::is_null) {
+            push_sql_update(&mut cols, &mut vals, "options_json", SqlValue::Null);
+        } else if let Some(options_json) = parse_thread_options_input(obj)? {
+            push_sql_update(
+                &mut cols,
+                &mut vals,
+                "options_json",
+                SqlValue::Text(options_json),
+            );
+        }
+    }
+
+    let mut explicit_waiting: Option<String> = None;
+    if obj.contains_key("waiting_on") {
+        let waiting = data_opt_str(obj, "waiting_on").unwrap_or_default();
+        if waiting.is_empty() {
+            return Err(bad_request(
+                "Invalid waiting_on:  (allowed: human|external|agent|none)",
+            ));
+        }
+        validate_waiting_on(&waiting)?;
+        push_sql_update(
+            &mut cols,
+            &mut vals,
+            "waiting_on",
+            SqlValue::Text(waiting.clone()),
+        );
+        explicit_waiting = Some(waiting);
+    }
+
+    // Waiting/status consistency transitions. Terminal thread states always release the waiter.
+    if matches!(explicit_status.as_deref(), Some("resolved" | "deferred")) {
+        push_sql_update(
+            &mut cols,
+            &mut vals,
+            "waiting_on",
+            SqlValue::Text("none".to_string()),
+        );
+    } else if matches!(explicit_waiting.as_deref(), Some("external" | "agent"))
+        && explicit_status.is_none()
+        && current_status == "needs_human"
+    {
+        // Moving a decision out of the human queue makes it open unless the caller
+        // explicitly preserved/overrode status in the same PATCH payload.
+        push_sql_update(
+            &mut cols,
+            &mut vals,
+            "status",
+            SqlValue::Text("open".to_string()),
+        );
+    } else if explicit_status.as_deref() == Some("needs_human")
+        && explicit_waiting.is_none()
+        && current_waiting != "human"
+    {
+        push_sql_update(
+            &mut cols,
+            &mut vals,
+            "waiting_on",
+            SqlValue::Text("human".to_string()),
+        );
+    }
+
+    cols.push("updated_at");
+    vals.push(SqlValue::Integer(now_ms()));
+    let assignments = cols
+        .iter()
+        .enumerate()
+        .map(|(idx, col)| format!("{col} = ?{}", idx + 1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!("UPDATE threads SET {assignments} WHERE thread_id = ?{}", vals.len() + 1);
+    vals.push(SqlValue::Text(thread_id.to_string()));
+    conn.execute(&sql, rusqlite::params_from_iter(vals.iter()))?;
+
+    let detail = get_thread_detail(conn, thread_id)?;
     Ok(detail.get("thread").cloned().unwrap_or(Value::Null))
 }
 
@@ -4116,19 +4721,77 @@ pub fn resolve_thread(
     followup_title: Option<&str>,
     followup_area_id: Option<&str>,
 ) -> Result<Value, DbError> {
-    let res_clean = resolution.trim();
-    if res_clean.is_empty() {
-        return Err(DbError::Validation(
-            "Resolution summary is required.".to_string(),
-        ));
-    }
+    resolve_thread_with_options(
+        conn,
+        thread_id,
+        resolution,
+        decided_by,
+        create_followup_task,
+        followup_title,
+        followup_area_id,
+        None,
+        None,
+    )
+}
 
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_thread_with_options(
+    conn: &Connection,
+    thread_id: &str,
+    resolution: &str,
+    decided_by: &str,
+    create_followup_task: bool,
+    followup_title: Option<&str>,
+    followup_area_id: Option<&str>,
+    selected_option_id: Option<&str>,
+    selected_option_label: Option<&str>,
+) -> Result<Value, DbError> {
     let row = query_one_map(
         conn,
         "SELECT * FROM threads WHERE thread_id = ?",
         &[SqlValue::Text(thread_id.to_string())],
     )?
     .ok_or_else(|| DbError::NotFound(format!("Thread not found: {thread_id}")))?;
+
+    let mut selected_label = selected_option_label.unwrap_or("").trim().to_string();
+    let selected_id = selected_option_id.unwrap_or("").trim();
+    if selected_label.is_empty() && !selected_id.is_empty() {
+        if let Some(Value::Array(options)) = row
+            .get("options_json")
+            .and_then(Value::as_str)
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        {
+            selected_label = options
+                .iter()
+                .find(|opt| {
+                    opt.as_object()
+                        .and_then(|obj| obj.get("id"))
+                        .and_then(Value::as_str)
+                        == Some(selected_id)
+                })
+                .and_then(|opt| opt.as_object().and_then(|obj| obj.get("label")).cloned())
+                .and_then(|label| label.as_str().map(str::to_string))
+                .unwrap_or_default();
+        }
+    }
+
+    let resolution_input = resolution.trim();
+    let res_clean = if !selected_label.is_empty() {
+        if resolution_input.is_empty() {
+            format!("[선택 확정] {selected_label}")
+        } else if !resolution_input.contains(&selected_label) {
+            format!("[선택: {selected_label}] {resolution_input}")
+        } else {
+            resolution_input.to_string()
+        }
+    } else {
+        resolution_input.to_string()
+    };
+    if res_clean.is_empty() {
+        return Err(DbError::Validation(
+            "Resolution summary is required.".to_string(),
+        ));
+    }
 
     let row_project_id = map_str(&row, "project_id").unwrap_or("").to_string();
     let row_milestone_id = map_str(&row, "milestone_id").map(|s| s.to_string());
@@ -4149,6 +4812,7 @@ pub fn resolve_thread(
                  resolution = ?1,
                  decided_by = ?2,
                  decided_at = ?3,
+                 waiting_on = 'none',
                  updated_at = ?4
              WHERE thread_id = ?5",
             rusqlite::params![res_clean, decider, ts, ts, thread_id],
@@ -5103,7 +5767,8 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
              LEFT JOIN areas a ON a.area_id = th.area_id
              LEFT JOIN tasks t ON t.task_id = th.task_id
              LEFT JOIN milestones ms ON ms.milestone_id = COALESCE(th.milestone_id, t.milestone_id)
-             WHERE th.status = 'needs_human' {proj_filter_th}"
+             WHERE th.status = 'needs_human'
+               AND COALESCE(th.waiting_on, '') != 'external' {proj_filter_th}"
         ),
         &params,
     )?;
@@ -6409,6 +7074,19 @@ pub fn get_overview(
         .collect();
 
     let telemetry = get_telemetry_summary(conn, project_id)?;
+    let external_waiting_threads = if let Some(pid) = project_id.filter(|s| !s.is_empty()) {
+        conn.query_row(
+            "SELECT COUNT(*) FROM threads WHERE status NOT IN ('resolved', 'deferred') AND waiting_on = 'external' AND project_id = ?",
+            rusqlite::params![pid],
+            |r| r.get::<_, i64>(0),
+        )?
+    } else {
+        conn.query_row(
+            "SELECT COUNT(*) FROM threads WHERE status NOT IN ('resolved', 'deferred') AND waiting_on = 'external'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )?
+    };
 
     Ok(json!({
         "filters": {
@@ -6418,6 +7096,9 @@ pub fn get_overview(
         "kpi": kpi,
         "telemetry": telemetry,
         "inbox_counts": inbox_counts,
+        "counts": {
+            "external_waiting_threads": external_waiting_threads,
+        },
         "task_counts_by_status": status_counts,
         "projects": projects,
         "milestones": ms_summary,
