@@ -395,6 +395,20 @@ Compact examples:
 - **⑤ 결정·논의**: Focused TL;DR is on by default, so keep `open_decision` and `ask_user_question` titles/bodies centered on the one or two decisions a human must make.
 - **⑥ 팀원·장치**: `list_project_members` and `assign_project_member` maintain the project-scoped **프로젝트 참여자·담당** roster separately from the raw device/host pool.
 
+### The 6-menu human-readable registration contract
+
+The dashboard is a human-readable control surface. Agents must register data a person can understand in 10 seconds, per menu:
+
+1. **① 포트폴리오·마일스톤** — mark finished projects/milestones `done`/`archived` immediately and write `goal_criteria` as one human-readable line.
+2. **② 목표·WBS / ③ 할일 보드** — keep titles verb-first and under 60 characters (never append progress logs to titles). Always fill `description`, `acceptance_criteria`, and a same-project `milestone_id`. Record progress, blockers, and decision reasons with `log_task_entry`, not in the title.
+3. **④ 영역·브랜치** — when creating or updating an area, set a one-line human-readable `description` of its role via `update_area`.
+4. **⑤ 결정·논의** — open `waiting_on="human"` only for items that genuinely need the human's judgment, and always fill `decision_question` (one-line core question) + `context_summary` (current situation) + `options[]` (choices with a recommendation) or `approve_effect`/`reject_effect`. External waits (API key approvals, third-party replies) must never sit in the human inbox: register them as `waiting_on="external"` + `waiting_reason`, or convert an existing thread with `update_decision`.
+5. **⑥ 팀원·장치** — when joining a project, register the agent's role and owned areas with `assign_project_member`.
+
+### `data_quality_warnings` behavior
+
+When a `create_task`/`update_task` (or decision-thread) payload is registered with sub-par quality — for example a missing description, no acceptance criteria, no milestone link, or a decision brief without `decision_question`/`context_summary`/`options` — the server still accepts the write but attaches a `data_quality_warnings` array to the response (top-level, or nested under `thread` for decision threads). Each entry is a human-readable Korean/English warning string naming the missing or weak field. Agents must not ignore these warnings: treat them as a checklist, patch the record with a follow-up `update_task`/`update_decision` call, and only then consider the registration complete. The `pt` CLI prints each warning to stderr as `data_quality_warning: ...` so it stays visible even in `--json` mode.
+
 ### 5.1 `team_overview`
 
 Purpose: fetch the current project/milestone KPI summary, task counts, repository TODO progress, and pending decision counts.
@@ -556,7 +570,27 @@ Arguments: optional `area_id`, `project_id`, `limit` (default 10, clamped to 1..
 
 Each returned area can include `area_id`, `project_id`, `name`, `branch`, `approved_by`, `pr_number`, `pr_title`, `pr_summary`, `pr_additions`, `pr_deletions`, `pr_changed_files`, `pr_files`, `ci_checks`, and `commits`. When server-side git context is stale or empty, the server may refresh it from the project's safe local branch before returning the result.
 
-### 5.10 `list_project_members`
+### 5.10 `update_area`
+
+Purpose: update an area's human-readable role description, scope globs, or owner.
+
+Required: `area_id` (or the exact area name, resolved server-side).
+
+Optional: `description`, `scope_globs` (array of glob strings, replaces the current scope), `owner_host_id`.
+
+```json
+{
+  "name":"update_area",
+  "arguments":{
+    "area_id":"server",
+    "description":"MCP server and REST API ownership area"
+  }
+}
+```
+
+Only keys provided in `arguments` are patched. Per the 6-menu contract, `description` should be a one-line role explanation a human can read at a glance — it is what the **④ 영역·브랜치** tab shows under the area name. CLI equivalent: `pt area update <area> --desc "..."`.
+
+### 5.11 `list_project_members`
 
 Purpose: read the project-scoped participant roster: explicit member assignments plus participants inferred from owned areas, active tasks, and discussions.
 
@@ -568,7 +602,7 @@ Arguments: optional `project_id` (if omitted, the server infers the first active
 
 The result contains `project_id`, `explicit_members`, `participants`, and `count`. Use it before assigning work or claiming that a device/agent belongs to a project.
 
-### 5.11 `assign_project_member`
+### 5.12 `assign_project_member`
 
 Purpose: assign a project participant role and owned areas, or remove the explicit assignment.
 
@@ -598,7 +632,7 @@ Remove example:
 
 This updates the project roster shown in **⑥ 팀원·장치**; it does not revoke the underlying device token.
 
-### 5.12 `heartbeat`
+### 5.13 `heartbeat`
 
 Purpose: refresh device online status and optionally refresh the active task lease.
 
@@ -610,7 +644,7 @@ Arguments: optional `host_id`, `display_name`, `task_id`, `fork_id`, `phase`, `t
 
 Security behavior: when the call is authenticated by a device Bearer token, the server binds `host_id` to that token's device and ignores attempts to spoof another device. Every authenticated MCP call also updates the device's `last_seen_at`, so an active MCP session is already a lightweight liveness signal; explicit heartbeats are still important for task lease state.
 
-### 5.13 `submit_evidence`
+### 5.14 `submit_evidence`
 
 Purpose: submit structured independent verification evidence to the 6-stage validator.
 
@@ -651,17 +685,32 @@ Validation boundaries to understand:
 - `one-way` evidence opens or reuses a blocking risk/decision thread for human review instead of silently treating the change as safe.
 - Use a stable `idempotency_key` for retries. Replaying the same key returns the cached result instead of duplicating audit/evidence rows.
 
-### 5.14 `open_decision`
+### 5.15 `open_decision`
 
 Purpose: open a decision, risk, blocker, agreement, or note thread for the human operator.
 
 Required: `title`, `body`.
 
-Optional: `project_id`, `kind`, `severity`, `area_id`, `task_id`, `needs_human`, `author`.
+Optional: `project_id`, `kind`, `severity`, `area_id`, `task_id`, `needs_human`, `author`, plus the decision-brief fields below.
 
 Allowed `kind` values in the exposed schema: `decision`, `risk`, `blocker`, `agreement`, `note`.
 
 Allowed `severity` values: `info`, `warn`, `critical`.
+
+Decision-brief fields (the structured summary a human reads in 10 seconds):
+
+| Field | Meaning |
+|---|---|
+| `decision_question` | The one-line core question the human must answer |
+| `context_summary` | Short summary of the current situation and why a decision is needed now |
+| `options` | Array of choice objects `{id, label, detail, recommended?}`; mark the recommended option with `recommended: true` |
+| `recommendation` | The agent's recommended option or course of action in prose |
+| `approve_effect` | What happens if the human approves |
+| `reject_effect` | What happens if the human rejects |
+| `waiting_on` | Who/what the thread waits on: `human`, `external`, `agent`, or `none` |
+| `waiting_reason` | Human-readable explanation of the wait (required in practice when `waiting_on` is `external`) |
+
+Full-shape example:
 
 ```json
 {
@@ -672,14 +721,52 @@ Allowed `severity` values: `info`, `warn`, `critical`.
     "kind":"decision",
     "severity":"critical",
     "task_id":"T-abc123",
-    "needs_human":true
+    "needs_human":true,
+    "decision_question":"프로덕션 마이그레이션을 이번 배포에 포함할까?",
+    "context_summary":"코드 준비 완료. 롤백 스크립트 검증됨. 다운타임 약 2분 예상.",
+    "options":[
+      {"id":"opt1","label":"승인","detail":"이번 배포에 포함, 롤백 스크립트 대기","recommended":true},
+      {"id":"opt2","label":"보류","detail":"다음 배포로 미루고 스테이징 재검증"}
+    ],
+    "recommendation":"승인 — 롤백 경로가 검증되어 위험이 낮음",
+    "approve_effect":"이번 배포에 마이그레이션 포함, 약 2분 다운타임",
+    "reject_effect":"마이그레이션 제외 후 배포, 해당 기능은 다음 주로 연기",
+    "waiting_on":"human"
   }
 }
 ```
 
 Use it when requirements are ambiguous, implementation would cross an area boundary, or the action is a one-way door. Because **⑤ 결정·논의** uses Focused TL;DR by default, put the actual decision in the first one or two lines.
 
-### 5.15 `check_decisions`
+Registration contract rules:
+
+- Open `waiting_on="human"` only for items that genuinely need the human's judgment, and always fill `decision_question` + `context_summary` + `options[]` (or at minimum `approve_effect`/`reject_effect`). Thin briefs come back with `data_quality_warnings` in the response.
+- External waits — third-party API key approvals, another person's reply, vendor lead times — must never sit in the human decision inbox. Register them as `waiting_on="external"` with a concrete `waiting_reason`, or convert an existing thread with `update_decision`. This keeps the human's pending-decision queue unpolluted.
+
+CLI equivalent: `pt decide "제목" --question "..." --option "*1안|설명" --option "2안|설명"`.
+
+### 5.16 `update_decision`
+
+Purpose: patch an existing decision thread's brief fields, status, or waiting state — most commonly to move a thread out of the human inbox once it becomes an external wait, or to enrich a thin brief after `data_quality_warnings`.
+
+Required: `thread_id`.
+
+Optional: `status`, `title`, `severity`, and any of the decision-brief fields documented under `open_decision` (`decision_question`, `context_summary`, `options`, `recommendation`, `approve_effect`, `reject_effect`, `waiting_on`, `waiting_reason`).
+
+```json
+{
+  "name":"update_decision",
+  "arguments":{
+    "thread_id":"THR-abc123",
+    "waiting_on":"external",
+    "waiting_reason":"외부 API 키 승인 회신 대기 (영업일 2~3일 예상)"
+  }
+}
+```
+
+Only keys provided in `arguments` are patched. CLI equivalent: `pt decide update <THR_ID> --waiting-on external --waiting-reason "..."`.
+
+### 5.17 `check_decisions`
 
 Purpose: inspect inbox items, decision/ADR threads, and structured question-card answers so agents follow human rulings.
 
@@ -693,7 +780,7 @@ Allowed `status` values: `open`, `needs_human`, `resolved`, `all`.
 
 Use it before starting new work, after opening a decision, and before retrying a blocked task.
 
-### 5.16 `ask_user_question`
+### 5.18 `ask_user_question`
 
 Purpose: send the human a structured question card with multiple-choice options and optional free text, then later pick up the answer through `check_decisions`.
 
@@ -724,7 +811,7 @@ Optional: `thread_id`, `project_id`, `task_id`, `title`, `timeout_sec` (60..6048
 
 If `thread_id` is omitted, the server auto-creates a `needs_human` thread. Keep the prompt short enough to remain useful in Focused TL;DR mode.
 
-### 5.17 `gateway_list_connections`
+### 5.19 `gateway_list_connections`
 
 Purpose: list enabled central MCP gateway upstream connections and the effective 3-tier ACL summary without exposing secrets.
 
@@ -736,7 +823,7 @@ Arguments: none.
 
 The response includes enabled `connections`, `acl_rules`, and policy metadata. The policy is default-deny, deny wins over allow, and tier precedence is `(project_id, scope_id)` → `(project_id, "*")` → `("*", "*")`. Secrets are encrypted at rest and never returned.
 
-### 5.18 `gateway_call_tool`
+### 5.20 `gateway_call_tool`
 
 Purpose: invoke a tool on a registered upstream MCP connection through the central gateway after 3-tier ACL evaluation.
 

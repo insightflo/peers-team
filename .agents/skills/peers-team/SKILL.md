@@ -130,6 +130,18 @@ team_overview/next_task/list_project_members
 
 `submit_evidence`는 자기 자신의 “완료 선언”이 아니라 독립 검증 결과입니다. `pass`에는 비어 있지 않은 `checked_commands`와 `artifacts`가 필요하고, `producer_model`은 구현 모델 계열과 달라야 하며, `merge_danger.door`/`blast_radius`와 안정적인 `idempotency_key`를 포함해야 합니다.
 
+### 2.5 사람이 10초 안에 이해하는 등록 규약 (6대 메뉴 작성 규칙)
+
+대시보드는 사람이 읽는 관제 화면입니다. 에이전트가 기계적 ID만 던지면 사람이 다시 파헤쳐야 하므로, 메뉴별로 아래 규칙을 지킵니다.
+
+- **① 포트폴리오·마일스톤**: 완료된 프로젝트/마일스톤은 상태를 즉시 `done`/`archived`로 갱신하고, `goal_criteria`를 사람이 읽는 1줄로 기재합니다.
+- **② 목표·WBS / ③ 할일 보드**: 제목은 60자 이내 동사형으로 유지합니다(진행 로그를 제목에 덧쓰지 않습니다). `description`, `acceptance_criteria`, 같은 프로젝트의 `milestone_id`를 반드시 채우고, 진행 경과·차단·결정 사유는 `log_task_entry` / `pt task log`로 기록합니다. `create_task`/`update_task`가 품질 미달이면 응답에 `data_quality_warnings`가 붙으니 무시하지 말고 보강합니다.
+- **④ 영역·브랜치**: 영역 생성·갱신 시 `update_area` / `pt area update`로 사람이 이해하는 `description`(역할 1줄)을 기재합니다.
+- **⑤ 결정·논의 (핵심)**:
+  - 대표님 판단이 필요한 안건만 `waiting_on="human"`으로 열고, 반드시 `decision_question`(핵심 질문 1줄) + `context_summary`(현재 상황) + `options[]`(선택지·추천안) 또는 `approve_effect`/`reject_effect`를 채웁니다.
+  - 외부 API 키 승인·타인 답장 등 외부 응답 대기는 절대 `waiting_on="human"`으로 방치하지 말고 반드시 `waiting_on="external"` + `waiting_reason`으로 등록하거나 `update_decision` / `pt decide update`로 전환합니다(대표 결단 대기함 오염 차단).
+- **⑥ 팀원·장치**: 프로젝트 착수 시 `assign_project_member` / `pt roster add`로 참여 에이전트 역할과 담당 영역을 등록합니다.
+
 ## 3. 개편된 대시보드(UXI) 에이전트 자동 기록 규약
 
 개편된 6개 탭이 사람에게 “지금 무엇을 봐야 하는지”를 정확히 보여주도록, 에이전트는 아래 규약대로 구조화된 데이터를 남깁니다.
@@ -187,6 +199,7 @@ pt status
 pt projects                   # 등록 프로젝트 확인
 pt areas                      # 영역 승인/브랜치/owner 확인
 pt areas --commits --area server --limit 5   # 영역 커밋·PR·CI 요약
+pt area update server --desc "MCP 서버·REST API 담당 영역"   # 영역 역할 1줄 설명
 pt devices                    # 온라인 장치 확인
 pt devices --project <PROJECT_ID>            # 프로젝트 참여 장치 표시
 pt members                    # 배정 가능한 member 확인
@@ -230,6 +243,8 @@ pt roster add <MEMBER_OR_PEER> --project <PROJECT_ID> --role implementer --areas
 pt roster remove <MEMBER_OR_PEER> --project <PROJECT_ID>
 
 # 7) 사람 승인·ADR 결단 요청 (⑤ 결정·논의에 카드 생성)
+pt decide "인증 방식 확정" --question "ID/PW와 CF Access 중 무엇으로 고정할까?" --option "*CF Access|관리 포인트 1개, 감사 로그 기본 제공" --option "ID/PW|구현 단순, 외부 의존 없음"
+pt decide update <THR_ID> --waiting-on external --waiting-reason "외부 API 키 승인 회신 대기 (영업일 2~3일)"
 pt ask "인증 방식 확정 (ID/PW vs CF Access)" --area server --kind decision --severity warn --body "선택 배경..."
 pt reply <THREAD_ID> "검토 의견"
 pt resolve <THREAD_ID> "확정 결론" --followup "후속 할일" --area server
