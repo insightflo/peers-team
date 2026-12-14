@@ -202,7 +202,9 @@ try {
   await switchTab('wbs');
   await checkOverflow('desktop-1440-wbs');
   await cdp.eval(`(() => {
-    const row = document.querySelector('#mainView .wbs-row[data-task-id], #mainView [data-wbs-task], #mainView .wbs-row');
+    const row = document.querySelector('#mainView .wbs-row[data-task-id]')
+      || document.querySelector('#mainView .wbs-row[data-wbs-row="task"]')
+      || document.querySelector('#mainView .wbs-row:not(.ms-row)');
     if (row) row.click();
   })()`);
   await new Promise((r) => setTimeout(r, 450));
