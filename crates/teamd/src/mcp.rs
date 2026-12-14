@@ -1149,6 +1149,34 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
             );
             let updated = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                if !caller.is_human {
+                    if let Some(status) = opt_nonempty(args, "status") {
+                        if matches!(status, "resolved" | "deferred") {
+                            return tool_result_err("Machine device tokens cannot resolve or defer decisions; only a human owner may resolve decisions.");
+                        }
+                    }
+                    let existing = match db::get_thread_detail(&conn, thread_id) {
+                        Ok(detail) => detail,
+                        Err(e) => return tool_result_err(e.to_string()),
+                    };
+                    let existing_status = existing
+                        .get("thread")
+                        .and_then(|thread| thread.get("status"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if existing_status == "needs_human" {
+                        if let Some(status) = opt_nonempty(args, "status") {
+                            if status != "needs_human" {
+                                return tool_result_err("Machine device tokens cannot dismiss an active needs_human decision; only a human owner may resolve or reclassify it.");
+                            }
+                        }
+                        if let Some(waiting_on) = opt_nonempty(args, "waiting_on") {
+                            if waiting_on != "human" {
+                                return tool_result_err("Machine device tokens cannot move an active needs_human decision out of human waiting; only a human owner may reclassify it.");
+                            }
+                        }
+                    }
+                }
                 match db::update_thread(&conn, thread_id, &payload) {
                     Ok(u) => u,
                     Err(e) => return tool_result_err(e.to_string()),
@@ -1728,6 +1756,11 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
             let area_name = opt_nonempty(args, "area_name");
             if explicit_area_id.is_none() && area_name.is_none() {
                 return tool_result_err("area_id or area_name is required.");
+            }
+            if !caller.is_human
+                && (args.get("scope_globs").is_some() || args.get("owner_host_id").is_some())
+            {
+                return tool_result_err("Machine device tokens may only update area description; changing scope_globs or owner_host_id requires a human owner.");
             }
             let mut payload = json!({});
             copy_present_fields(
@@ -2436,7 +2469,7 @@ const UXI_TOOL_DEFINITIONS_JSON: &str = r#"[
     },
     {
         "name": "update_area",
-        "description": "Update an area's human-readable description, scope globs, or owner host, then broadcast area_updated. Accepts area_id, or area_name with optional project_id.",
+        "description": "Update an area's human-readable description, scope globs, or owner host, then broadcast area_updated. Accepts area_id, or area_name with optional project_id. Machine device tokens can update description only; changing scope_globs or owner_host_id requires a human owner.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2627,7 +2660,11 @@ fn mcp_tool_definitions() -> Value {
                     "title": { "type": "string" },
                     "kind": { "type": "string", "enum": ["decision", "risk", "blocker", "agreement"] },
                     "severity": { "type": "string", "enum": ["info", "warn", "critical"] },
-                    "status": { "type": "string", "enum": ["open", "needs_human", "resolved"] },
+                    "status": {
+                        "type": "string",
+                        "enum": ["open", "needs_human", "resolved", "deferred"],
+                        "description": "open|needs_human (resolved/deferred requires human owner)"
+                    },
                     "decision_question": { "type": "string" },
                     "context_summary": { "type": "string" },
                     "options": {
