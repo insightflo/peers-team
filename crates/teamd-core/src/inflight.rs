@@ -15,14 +15,16 @@ use crate::db::{now_ms as db_now_ms, DbError};
 pub const MIN_MS: i64 = 60 * 1000;
 pub const SHIPPING_WINDOW_MS: i64 = 30 * MIN_MS;
 
+/// Section order is **Action-First** (UXI-R02): the sections a human must act
+/// on (failures, reviews) come before passive work, coding, and completions.
 pub const INFLIGHT_SECTIONS: &[(&str, &str)] = &[
-    ("shipping", "Shipping"),
-    ("merge_queue", "Merge Queue"),
-    ("ready_review", "Ready for Review"),
-    ("verifying", "Verifying"),
-    ("failing", "Failing"),
-    ("agent_working", "Agent Working"),
-    ("shipped", "Shipped"),
+    ("failing", "확인 필요 · 실패"),
+    ("ready_review", "리뷰 대기"),
+    ("verifying", "검증 중"),
+    ("merge_queue", "병합 대기"),
+    ("coding", "작성 중"),
+    ("shipping", "배포 중"),
+    ("landed", "완료"),
 ];
 
 const STEP_DEFS: &[(&str, &str)] = &[
@@ -63,6 +65,13 @@ struct TaskRow {
     reworks: i64,
     created_at: i64,
     updated_at: i64,
+    // UXI-R02 enrichment: task detail fields
+    description: String,
+    spec_url: Option<String>,
+    spec_path: Option<String>,
+    issue_url: Option<String>,
+    issue_number: Option<i64>,
+    acceptance_criteria: Value,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -76,6 +85,15 @@ struct AreaRow {
     mergeable_state: Option<String>,
     area_violation: i64,
     last_synced_at: Option<i64>,
+    // UXI-R02 enrichment: GitHub/local git context
+    recent_commits: Value,
+    pr_title: Option<String>,
+    pr_summary: Option<String>,
+    pr_additions: i64,
+    pr_deletions: i64,
+    pr_changed_files: i64,
+    pr_files: Value,
+    ci_checks: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +140,21 @@ fn parse_json_or(raw: Option<&str>, default: Value) -> Value {
     serde_json::from_str::<Value>(s).unwrap_or(default)
 }
 
+/// Parse a raw `acceptance_criteria_json` string into a JSON array value.
+fn parse_acceptance_or(raw: Option<&str>) -> Value {
+    let Some(s) = raw else {
+        return Value::Array(Vec::new());
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Value::Array(Vec::new());
+    }
+    match serde_json::from_str::<Value>(trimmed) {
+        Ok(v @ Value::Array(_)) => v,
+        _ => Value::Array(Vec::new()),
+    }
+}
+
 fn parse_string_vec(raw: Option<&str>) -> Vec<String> {
     let val = parse_json_or(raw, Value::Array(Vec::new()));
     match val {
@@ -150,7 +183,8 @@ fn table_exists(conn: &Connection, table_name: &str) -> Result<bool, DbError> {
 
 fn load_areas(conn: &Connection, project_id: Option<&str>) -> Result<HashMap<String, AreaRow>, DbError> {
     let mut sql = String::from(
-        "SELECT area_id, name, branch, merge_order, branch_state, ci_status, mergeable_state, area_violation, last_synced_at FROM areas",
+        "SELECT area_id, name, branch, merge_order, branch_state, ci_status, mergeable_state, area_violation, last_synced_at, \
+         recent_commits_json, pr_title, pr_summary, pr_additions, pr_deletions, pr_changed_files, pr_files_json, ci_checks_json FROM areas",
     );
     let mut params: Vec<SqlValue> = Vec::new();
     if let Some(pid) = project_id {
@@ -172,6 +206,14 @@ fn load_areas(conn: &Connection, project_id: Option<&str>) -> Result<HashMap<Str
             mergeable_state: row.get(6)?,
             area_violation: area_violation.unwrap_or(0),
             last_synced_at: row.get(8)?,
+            recent_commits: parse_json_or(row.get::<_, Option<String>>(9)?.as_deref(), Value::Array(Vec::new())),
+            pr_title: row.get(10)?,
+            pr_summary: row.get(11)?,
+            pr_additions: row.get::<_, Option<i64>>(12)?.unwrap_or(0),
+            pr_deletions: row.get::<_, Option<i64>>(13)?.unwrap_or(0),
+            pr_changed_files: row.get::<_, Option<i64>>(14)?.unwrap_or(0),
+            pr_files: parse_json_or(row.get::<_, Option<String>>(15)?.as_deref(), Value::Array(Vec::new())),
+            ci_checks: parse_json_or(row.get::<_, Option<String>>(16)?.as_deref(), Value::Array(Vec::new())),
         })
     })?;
 
@@ -368,7 +410,7 @@ fn classify_section(
         if has_merge_sha && (now_ms - done_at) <= SHIPPING_WINDOW_MS {
             return "shipping";
         }
-        return "shipped";
+        return "landed";
     }
 
     if status == "blocked"
@@ -393,7 +435,7 @@ fn classify_section(
         return "verifying";
     }
 
-    "agent_working"
+    "coding"
 }
 
 fn compute_need_you(
@@ -493,10 +535,10 @@ fn build_rail_and_activity(
     } else if let Some(fa) = failed_at.filter(|&v| v >= cursor) {
         segments.push(make_segment("agent_work", "Agent Work", cursor, fa, "done", false));
         cursor = fa;
-    } else if section == "agent_working" {
+    } else if section == "coding" {
         segments.push(make_segment("agent_work", "Agent Work", cursor, now_ms, "active", false));
         cursor = now_ms;
-    } else if matches!(section, "shipping" | "shipped") {
+    } else if matches!(section, "shipping" | "landed") {
         let end_work = done_at.min(now_ms);
         segments.push(make_segment("agent_work", "Agent Work", cursor, end_work, "done", false));
         cursor = end_work;
@@ -516,7 +558,7 @@ fn build_rail_and_activity(
     }
 
     if verified_at.is_some() {
-        if matches!(section, "shipping" | "shipped") {
+        if matches!(section, "shipping" | "landed") {
             let end_wait = done_at.min(now_ms);
             if end_wait > cursor {
                 segments.push(make_segment("ready_wait", "Ready Wait", cursor, end_wait, "done", false));
@@ -543,7 +585,7 @@ fn build_rail_and_activity(
         let deploy_start = done_at.min(now_ms);
         segments.push(make_segment("deploying", "Deploying", deploy_start, now_ms, "active", false));
         cursor = now_ms;
-    } else if section == "shipped" {
+    } else if section == "landed" {
         let deploy_start = done_at.min(now_ms);
         let deploy_end = (deploy_start + 15 * MIN_MS).min(now_ms);
         segments.push(make_segment("deploying", "Deployed", deploy_start, deploy_end, "done", false));
@@ -560,7 +602,7 @@ fn build_rail_and_activity(
     let mut forecast_live_in_min: Option<i64> = None;
 
     let forecast_plan: &[(&str, &str, i64)] = match section {
-        "agent_working" => &[
+        "coding" => &[
             ("agent_work", "Est. Agent Work", 15),
             ("checks", "Est. PR Checks", 5),
             ("verifying", "Est. Verifying", 5),
@@ -605,12 +647,12 @@ fn build_rail_and_activity(
         forecast_cursor = nxt;
     }
 
-    if !matches!(section, "failing" | "shipped") && forecast_cursor > now_ms {
+    if !matches!(section, "failing" | "landed") && forecast_cursor > now_ms {
         let mins = ((forecast_cursor - now_ms) as f64 / MIN_MS as f64).round() as i64;
         forecast_live_in_min = Some(mins.max(1));
     }
 
-    let is_active = section == "agent_working"
+    let is_active = section == "coding"
         || matches!(task.status.as_str(), "running" | "accepted" | "dispatched");
     let raw_act_end = if is_active {
         now_ms
@@ -700,7 +742,7 @@ fn build_path_to_production(
     };
 
     // 4. human_review
-    let s4 = if matches!(section, "merge_queue" | "shipping" | "shipped") {
+    let s4 = if matches!(section, "merge_queue" | "shipping" | "landed") {
         "done"
     } else if section == "ready_review" {
         "active"
@@ -711,7 +753,7 @@ fn build_path_to_production(
     };
 
     // 5. merge_train
-    let s5 = if matches!(section, "shipping" | "shipped") {
+    let s5 = if matches!(section, "shipping" | "landed") {
         "done"
     } else if section == "merge_queue" {
         "active"
@@ -720,7 +762,7 @@ fn build_path_to_production(
     };
 
     // 6. live_deploy
-    let s6 = if section == "shipped" {
+    let s6 = if section == "landed" {
         "done"
     } else if section == "shipping" {
         "active"
@@ -735,7 +777,7 @@ fn build_path_to_production(
         .or_else(|| area.branch.as_deref().filter(|s| !s.is_empty()))
         .unwrap_or("None");
 
-    let shipped_at = if matches!(section, "shipping" | "shipped") {
+    let shipped_at = if matches!(section, "shipping" | "landed") {
         Some(done_at)
     } else {
         None
@@ -871,7 +913,8 @@ pub fn build_inflight_board(
     let current_ms = now.unwrap_or_else(db_now_ms);
 
     let mut sql = String::from(
-        "SELECT task_id, project_id, area_id, title, assignee_id, status, attempt, branch, pr_number, merge_sha, last_heartbeat, reworks, created_at, updated_at \
+        "SELECT task_id, project_id, area_id, title, assignee_id, status, attempt, branch, pr_number, merge_sha, last_heartbeat, reworks, created_at, updated_at, \
+         description, spec_url, spec_path, issue_url, issue_number, acceptance_criteria_json \
          FROM tasks \
          WHERE (pr_number IS NOT NULL OR status IN ('running', 'verifying', 'blocked'))",
     );
@@ -900,6 +943,14 @@ pub fn build_inflight_board(
                 reworks: row.get::<_, Option<i64>>(11)?.unwrap_or(0),
                 created_at: row.get(12)?,
                 updated_at: row.get(13)?,
+                description: row.get::<_, Option<String>>(14)?.unwrap_or_default(),
+                spec_url: row.get(15)?,
+                spec_path: row.get(16)?,
+                issue_url: row.get(17)?,
+                issue_number: row.get(18)?,
+                acceptance_criteria: parse_acceptance_or(
+                    row.get::<_, Option<String>>(19)?.as_deref(),
+                ),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1012,6 +1063,22 @@ pub fn build_inflight_board(
             "forecast_live_in_min": forecast_live_in_min,
             "path_to_production": path_to_production,
             "recent_events": recent_events,
+            // UXI-R02: linked-area PR / commit / CI context
+            "pr_title": area.pr_title,
+            "pr_summary": area.pr_summary,
+            "pr_additions": area.pr_additions,
+            "pr_deletions": area.pr_deletions,
+            "pr_changed_files": area.pr_changed_files,
+            "pr_files": area.pr_files,
+            "ci_checks": area.ci_checks,
+            "recent_commits": area.recent_commits,
+            // UXI-R02: linked-task detail fields
+            "task_description": task.description,
+            "spec_path": task.spec_path,
+            "spec_url": task.spec_url,
+            "issue_number": task.issue_number,
+            "issue_url": task.issue_url,
+            "acceptance_criteria": task.acceptance_criteria,
         });
 
         if let Some(bucket) = section_buckets.get_mut(section) {
@@ -1077,7 +1144,7 @@ pub fn build_inflight_board(
     let min_ms = min_start.unwrap_or(current_ms - 60 * MIN_MS);
     let max_ms = max_end.unwrap_or(current_ms + 60 * MIN_MS);
 
-    let landed_count = section_buckets["shipping"].len() + section_buckets["shipped"].len();
+    let landed_count = section_buckets["shipping"].len() + section_buckets["landed"].len();
 
     let summary = json!({
         "need_you_count": need_you_items.len(),
@@ -1167,15 +1234,17 @@ mod tests {
         assert_eq!(
             section_keys,
             vec![
-                "shipping",
-                "merge_queue",
+                "failing",
                 "ready_review",
                 "verifying",
-                "failing",
-                "agent_working",
-                "shipped",
+                "merge_queue",
+                "coding",
+                "shipping",
+                "landed",
             ]
         );
+        // Action-First: the first section is `failing` (확인 필요 · 실패)
+        assert_eq!(board["sections"][0]["label"].as_str().unwrap(), "확인 필요 · 실패");
 
         let by_key: HashMap<&str, &Value> = board["sections"]
             .as_array()
@@ -1193,13 +1262,13 @@ mod tests {
                 .collect()
         };
 
-        assert_eq!(item_ids("shipped"), vec!["T-01", "T-02"]);
+        assert_eq!(item_ids("landed"), vec!["T-01", "T-02"]);
         assert_eq!(item_ids("merge_queue"), vec!["T-03"]);
         assert_eq!(item_ids("verifying"), vec!["T-05"]);
         assert_eq!(item_ids("failing"), vec!["T-04", "T-06"]);
         assert_eq!(by_key["shipping"]["count"].as_i64(), Some(0));
         assert_eq!(by_key["ready_review"]["count"].as_i64(), Some(0));
-        assert_eq!(by_key["agent_working"]["count"].as_i64(), Some(0));
+        assert_eq!(by_key["coding"]["count"].as_i64(), Some(0));
 
         let summary = &board["summary"];
         assert_eq!(summary["need_you_count"].as_i64(), Some(2));
@@ -1341,7 +1410,7 @@ mod tests {
         let board_shipped =
             build_inflight_board(&conn, Some("peers-bridge"), Some(later)).unwrap();
         let t03_shipped = find_item(&board_shipped, "T-03");
-        assert_eq!(t03_shipped["section"].as_str(), Some("shipped"));
+        assert_eq!(t03_shipped["section"].as_str(), Some("landed"));
         assert!(t03_shipped["forecast_live_in_min"].is_null());
     }
 
