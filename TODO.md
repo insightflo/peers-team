@@ -222,7 +222,7 @@
 
 ---
 
-## UX & Intuitiveness Benchmark & 6-Pain-Point Overhaul (`UXI-00` ~ `UXI-R10`, 무파괴 확장 게이트 · 100항목)
+## UX & Intuitiveness Benchmark & 6-Pain-Point Overhaul (`UXI-00` ~ `UXI-R10`, 무파괴 확장 게이트 · 100항목) (완료 ✅)
 
 - [x] **UXI-00** 6단계 사용성·직관성 풀스택 격리 게이트 & 벤치마킹 기준선 구축 (`scripts/uxi_gate.sh`, `scripts/uxi_chrome_probe.mjs`, `docs/ux-intuitiveness-benchmark.md`, 기준 커밋 `b25498a`): ① 동결 불변식/릴레이/리포터 크레이트 격리(`exit 10`, 네거티브 테스트 실증) ② Rust 테스트+레거시 DB 무손실 마이그레이션(`exit 11`) ③ 보안·PII·구문·링크(`exit 12`) ④ 핵심+모바일+UXI 훅(`exit 13`) ⑤ 6대 페인포인트 라이브 API 스모크(`exit 14`) ⑥ 데스크톱+모바일 Headless Chrome 6대 페인포인트 인터랙션 프로브+`NEW_LEAKS=0`(`exit 15`)
 - [x] **UXI-R01** Round 1 (#53) — 확장 SQLite 스키마 · 무손실 마이그레이션 · 리치 데모 시드 10종 (`tasks` `description`/`spec_url`/`spec_path`/`issue_url`/`issue_number`/`acceptance_criteria_json`, `areas` `recent_commits_json`/`pr_summary`/`pr_files_json`/`ci_checks_json`, `project_members` 테이블, `task_comments.entry_kind`, 2프로젝트 리치 시드, 레거시 DB 무손실 테스트 — `4cf42b7` 완료)
@@ -234,4 +234,4 @@
 - [x] **UXI-R07** Round 7 (#59) — Pain Point #5: 결정·논의 집중 모드 & 노이즈 제거 10종 (Zulip/Linear 스타일 상단 TL;DR 결단 카드 `.thr-tldr-card`, 집중 보기 기본 ON으로 합성 `steps`·0건 반응 숨김+토글, 영문 배지 전면 한글화, `AGENT PEERS (DM)` 기본 접힘 분리 — `37d9b71`·`d83cc4d` 완료)
 - [x] **UXI-R08** Round 8 (#60) — Pain Point #6: 프로젝트별 팀원·참여자 & 담당 현황 분리 10종 (`이 프로젝트 참여자·담당 현황` `.uxi-proj-roster` 최상단 분리, 역할·담당 영역·진행 할일·실행 장치 카드, `+ 참여자 배정` CRUD, 전역 장치 풀 분리·프로젝트 참여 배지·쉬운 상태 문구, 토폴로지 프로젝트 강조 — `37d9b71`·`d83cc4d` 완료)
 - [x] **UXI-R09** Round 9 (#61) — 전역 직관성 · 쉬운 한국어 용어 통일 · 홈 시선 유도 10종 (`진행중`→`PR·배포` 통일, 홈 상단 `지금 확인 필요 N건` 시선 유도 카드, 모호 버튼 정비, 클릭 어포던스 `›`, 탭별 1줄 역할 안내, WCAG AA/모바일 폰트 준수 — `37d9b71`·`d83cc4d` 완료)
-- [ ] **UXI-R10** Round 10 (#62) — 6중 게이트 · 데스크톱/모바일 11화면 시각 QA · 이종 교차검증 · A1 실운영 배포 10종 (`uxi_gate.sh --strict-uxi` + 기존 5중 게이트 + Rust/Python/Parity 전수 PASS, 11화면 시각 QA, 이종 교차검증+폴리싱+자문 관문 3, 이슈 10건 종료, A1 3종 바이너리 무중단 배포)
+- [x] **UXI-R10** Round 10 (#62) — 6중 게이트 · 데스크톱/모바일 11화면 시각 QA · 이종 교차검증 · A1 실운영 배포 10종 (`uxi_gate.sh --strict-uxi` 노스킵 6/6 + 기존 5중 게이트 + Rust 186/186 + Python 90/90 전수 PASS, 11화면 시각 QA, `gpt-6-luna` R2 `PASS` + `pi:kiro/claude-opus-5.5` 자문 관문 3 `[advisor:pass]` + `safeHttpUrl`/`--end-of-options` 보안 강화 `673cb42`, 이슈 `#53`–`#62` 종료, A1 DB 백업 및 3종 바이너리 무중단 배포)

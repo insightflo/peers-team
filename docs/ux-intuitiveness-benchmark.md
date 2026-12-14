@@ -156,14 +156,14 @@ Previous rounds (`MOB-R01..R10`, `MOB2-R01..R11`, `MOB3-R01..R10`) solved **layo
 
 ---
 
-## 4. Verification Evidence (Verified @ `d83cc4d`)
+## 4. Verification Evidence (Final Sign-Off @ `673cb42`)
 
 | Gate / Check | Status | Details |
 |---|---|---|
-| `scripts/uxi_gate.sh --strict-uxi` (baseline `b25498ab`) | **6/6 PASS** ✅ | 12/12 strict 6-pain-point assertions (WBS detail/spec/issue/checklist, live worklog CRUD, Area commits 10/3, PR brief/files 3/CI 2/failing-first, Threads TL;DR + 0 noise + Korean, Project-scoped Roster 4 members + assign, mobile `PR·배포`), `NEW_LEAKS=0` |
+| `scripts/uxi_gate.sh --strict-uxi` (baseline `b25498ab`, zero skips) | **6/6 PASS** ✅ | 186/186 Rust tests + 12/12 strict 6-pain-point Chrome assertions (WBS detail/spec/issue/checklist, live worklog CRUD, Area commits 10/3, PR brief/files 3/CI 2/failing-first, Threads TL;DR + 0 noise + Korean, Project-scoped Roster 4 members + assign, mobile `PR·배포`), `NEW_LEAKS=0` |
 | `scripts/mobile_ux_v3_gate.sh --strict-v3` | **6/6 PASS** ✅ | 24/24 strict assertions (`pf 166px`, `wbs 154px`, `tasks 196px/350px`, `insp 421px`, `areas 186px`, `inflight 204px`, `threadsList 151px`, `threadDetail 257px`, `devices 189px`), DB untouched |
 | `scripts/mobile_ux_v2_gate.sh --strict-v2` | **6/6 PASS** ✅ | 32/32 assertions, `0/720` tiny font violations, real touch swipe verified |
 | `scripts/mobile_ux_gate.sh --strict-mobile` | **6/6 PASS** ✅ | 53/53 assertions across 6 viewports (`1440/768/390/360/430/844`), WCAG AA Light 5.04–17.13:1 & Dark 7.86–14.83:1 |
 | `scripts/ui_ux_gate.sh` + `scripts/onboarding_gate.sh` | **5/5 + 6/6 PASS** ✅ | Desktop 21 views (`1440/1280/1024`) + Onboarding 16 checks + 8 CLI dry-runs + 20 docs links |
-| `RUSTFLAGS="-D warnings" cargo test --workspace` | **183/183 PASS** ✅ | Zero warnings, includes legacy SQLite zero-loss migration & all new UXI route E2E tests |
-| Cross-Model Verifier (`gpt-6-luna`) + Advisor Gate 3 (`pi kiro/claude-opus-5.5`) | **In Final Sign-off** | R1 High (`safeHttpUrl`) & Medium (`BASELINE_SHA` hard check) fixed in `d83cc4d` |
+| `RUSTFLAGS="-D warnings" cargo test --workspace` + Python suite | **186/186 + 90/90 PASS** ✅ | Zero warnings, legacy SQLite zero-loss migration, `safeHttpUrl` XSS guard & `is_safe_git_branch_ref` + `--end-of-options` option-injection regression tests |
+| Cross-Model Verifier (`gpt-6-luna`) + Advisor Gate 3 (`pi:kiro/claude-opus-5.5`) | **PASS + `[advisor:pass]`** ✅ | Verifier R2 `PASS` (`0` findings); Advisor Gate 3 R2 verified `673cb42` security patch + full no-skip 6/6 `uxi_gate.sh` → `.herdr/verify/advisor-pass-uxi.json` |
