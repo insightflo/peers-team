@@ -460,11 +460,23 @@ impl GitHubClient {
 
     /// `GET /repos/{repo}/commits/{ref}/check-runs` -> `passing|failing|pending|unknown`.
     pub fn list_check_runs(&self, repo: &str, git_ref: &str) -> Result<String, GitHubError> {
+        let (status, _) = self.list_check_runs_detailed(repo, git_ref)?;
+        Ok(status)
+    }
+
+    /// `GET /repos/{repo}/commits/{ref}/check-runs` -> aggregate status + detailed runs.
+    ///
+    /// Each detailed entry carries `{name, status, conclusion, url}` (UXI-R02).
+    pub fn list_check_runs_detailed(
+        &self,
+        repo: &str,
+        git_ref: &str,
+    ) -> Result<(String, Vec<Value>), GitHubError> {
         let enc_ref = percent_encode_path(git_ref, false);
         let path = format!("/repos/{repo}/commits/{enc_ref}/check-runs");
         let data = match self.get_json(&path, &[]) {
             Ok(v) => v,
-            Err(e) if e.status_code == 404 => return Ok("unknown".to_string()),
+            Err(e) if e.status_code == 404 => return Ok(("unknown".to_string(), Vec::new())),
             Err(e) => return Err(e),
         };
         let runs: Vec<Value> = if let Some(arr) = data.get("check_runs").and_then(Value::as_array) {
@@ -474,7 +486,36 @@ impl GitHubClient {
         } else {
             Vec::new()
         };
-        Ok(summarize_check_runs(&runs))
+        let status = summarize_check_runs(&runs);
+        let detailed: Vec<Value> = runs
+            .iter()
+            .filter_map(|run| {
+                let obj = run.as_object()?;
+                let name = obj
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if name.is_empty() {
+                    return None;
+                }
+                Some(json!({
+                    "name": name,
+                    "status": obj.get("status").and_then(Value::as_str).unwrap_or(""),
+                    "conclusion": obj
+                        .get("conclusion")
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string())
+                        .unwrap_or_default(),
+                    "url": obj
+                        .get("html_url")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                }))
+            })
+            .collect();
+        Ok((status, detailed))
     }
 
     /// `GET /repos/{repo}/contents/{file_path}` and decode a base64 file response.
@@ -709,6 +750,163 @@ struct AreaRow {
     head_sha: Option<String>,
 }
 
+/// Extract up to `max` most recent commits from a GitHub `compare` response,
+/// newest-first (the API returns oldest-first).
+fn extract_recent_commits_from_compare(cmp: &Value, max: usize) -> Vec<Value> {
+    let Some(arr) = cmp.get("commits").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .rev()
+        .take(max)
+        .filter_map(|c| {
+            let sha = c.get("sha").and_then(Value::as_str)?;
+            if sha.is_empty() {
+                return None;
+            }
+            let commit = c.get("commit");
+            let message = commit
+                .and_then(|cm| cm.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let author = c
+                .get("author")
+                .and_then(|a| a.get("login"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    commit
+                        .and_then(|cm| cm.get("author"))
+                        .and_then(|a| a.get("name"))
+                        .and_then(Value::as_str)
+                        .map(|s| s.to_string())
+                })
+                .unwrap_or_default();
+            let date = commit
+                .and_then(|cm| cm.get("author"))
+                .and_then(|a| a.get("date"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            Some(json!({
+                "sha": sha,
+                "short_sha": sha.chars().take(7).collect::<String>(),
+                "message": message,
+                "author": author,
+                "date": date,
+                "url": c.get("html_url").and_then(Value::as_str).unwrap_or(""),
+            }))
+        })
+        .collect()
+}
+
+/// Read up to 10 recent commits from the local repository via read-only
+/// `git log` (no shell interpolation — `Command::new("git")` with explicit args).
+pub fn local_git_recent_commits(local_path: &str, branch: &str) -> Option<Vec<Value>> {
+    let trimmed = local_path.trim();
+    if trimmed.is_empty() || !std::path::Path::new(trimmed).is_dir() {
+        return None;
+    }
+    let branch_trimmed = branch.trim();
+    if branch_trimmed.is_empty() {
+        return None;
+    }
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(trimmed)
+        .arg("log")
+        .arg("-n")
+        .arg("10")
+        .arg("--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI")
+        .arg(branch_trimmed)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let commits: Vec<Value> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split('\u{1f}').collect();
+            if parts.len() < 5 {
+                return None;
+            }
+            Some(json!({
+                "sha": parts[0],
+                "short_sha": parts[1],
+                "message": parts[2],
+                "author": parts[3],
+                "date": parts[4],
+                "url": Value::Null,
+            }))
+        })
+        .collect();
+    Some(commits)
+}
+
+/// Summarize a PR body into a compact plain-text summary: the first
+/// non-empty lines, trimmed to at most `max_chars` characters.
+fn summarize_pr_body(body: Option<&str>, max_chars: usize) -> Option<String> {
+    let body = body?.trim();
+    if body.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for line in body.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(l);
+        if out.chars().count() >= max_chars {
+            break;
+        }
+    }
+    let mut trimmed: String = out.chars().take(max_chars).collect();
+    if trimmed.chars().count() == max_chars {
+        trimmed.push('…');
+    }
+    let trimmed = trimmed.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// Build the top-N PR file entries, flagging files outside the area scope.
+fn build_pr_file_entries(pr_files: &[Value], scope_globs: &[String], max: usize) -> Vec<Value> {
+    pr_files
+        .iter()
+        .take(max)
+        .filter_map(|f| {
+            let obj = f.as_object()?;
+            let filename = obj.get("filename").and_then(Value::as_str)?;
+            let violation = !scope_globs
+                .iter()
+                .any(|g| match_scope_glob(filename, g.trim()));
+            Some(json!({
+                "filename": filename,
+                "status": obj.get("status").and_then(Value::as_str).unwrap_or("modified"),
+                "additions": obj.get("additions").and_then(Value::as_i64).unwrap_or(0),
+                "deletions": obj.get("deletions").and_then(Value::as_i64).unwrap_or(0),
+                "violation": violation,
+            }))
+        })
+        .collect()
+}
+
 /// Synchronize all area branches of `project_id` against the GitHub REST API and update SQLite.
 ///
 /// Returns `{project_id, synced_areas, drift_warnings, violations, merged_tasks, errors}`.
@@ -718,16 +916,23 @@ pub fn sync_project_branches(
     client: &GitHubClient,
     now_ms: i64,
 ) -> Result<Value, String> {
-    let proj_opt: Option<(String, String, i64)> = conn
+    let proj_opt: Option<(String, String, i64, String)> = conn
         .query_row(
-            "SELECT repo, default_branch, drift_warn_n FROM projects WHERE project_id = ?1",
+            "SELECT repo, default_branch, drift_warn_n, local_path FROM projects WHERE project_id = ?1",
             params![project_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                ))
+            },
         )
         .optional()
         .map_err(|e| format!("DB error loading project {project_id}: {e}"))?;
 
-    let Some((repo, raw_default_branch, drift_warn_n)) = proj_opt else {
+    let Some((repo, raw_default_branch, drift_warn_n, local_path)) = proj_opt else {
         return Err(format!("Project not found: {project_id}"));
     };
     let default_branch = if raw_default_branch.trim().is_empty() {
@@ -797,7 +1002,7 @@ pub fn sync_project_branches(
                 .map(String::from)
                 .or_else(|| area.head_sha.clone());
 
-            // 2. Compare against default branch
+            // 2. Compare against default branch (also yields recent commits)
             let cmp_data = client
                 .compare(&repo, &default_branch, &area.branch)
                 .map_err(|e| e.to_string())?;
@@ -806,6 +1011,13 @@ pub fn sync_project_branches(
                 .get("behind_by")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
+            let mut recent_commits = extract_recent_commits_from_compare(&cmp_data, 10);
+            if recent_commits.is_empty() {
+                // Safe read-only local git fallback (no shell interpolation)
+                if let Some(local_commits) = local_git_recent_commits(&local_path, &area.branch) {
+                    recent_commits = local_commits;
+                }
+            }
 
             // 3. Inspect PRs for this branch
             let pulls = client
@@ -819,6 +1031,13 @@ pub fn sync_project_branches(
             let mut pr_merged = false;
             let mut merge_commit_sha: Option<String> = None;
             let mut pr_number: Option<i64> = None;
+            let mut pr_title: Option<String> = None;
+            let mut pr_summary: Option<String> = None;
+            let mut pr_additions: Option<i64> = None;
+            let mut pr_deletions: Option<i64> = None;
+            let mut pr_changed_files: Option<i64> = None;
+            let mut pr_file_entries: Vec<Value> = Vec::new();
+            let mut ci_checks: Vec<Value> = Vec::new();
 
             if let Some(sel) = selected_pr {
                 if let Some(num) = sel.get("number").and_then(Value::as_i64) {
@@ -859,30 +1078,45 @@ pub fn sync_project_branches(
                         .filter(|s| !s.is_empty())
                         .map(String::from);
 
+                    // UXI-R02: PR title / body summary / diff stats
+                    pr_title = pr_detail
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| s.trim().to_string());
+                    pr_summary = summarize_pr_body(
+                        pr_detail.get("body").and_then(Value::as_str),
+                        240,
+                    );
+                    pr_additions = pr_detail.get("additions").and_then(Value::as_i64);
+                    pr_deletions = pr_detail.get("deletions").and_then(Value::as_i64);
+                    pr_changed_files = pr_detail.get("changed_files").and_then(Value::as_i64);
+
                     if pr_state == "open" && !pr_merged {
                         open_pr_number = Some(num);
                     }
                 }
             }
 
-            // 4. Check CI runs for open PR
+            // 4. Check CI runs for open PR (aggregate + detailed checks)
             if open_pr_number.is_some() {
                 if let Some(ref sha) = head_sha {
-                    ci_status = Some(
-                        client
-                            .list_check_runs(&repo, sha)
-                            .map_err(|e| e.to_string())?,
-                    );
+                    let (agg, detailed) = client
+                        .list_check_runs_detailed(&repo, sha)
+                        .map_err(|e| e.to_string())?;
+                    ci_status = Some(agg);
+                    ci_checks = detailed;
                 }
             }
 
-            // 5. Area scope violation check on open PR
+            // 5. Area scope violation check on open PR (top 20 files)
             let mut violation_files: Vec<String> = Vec::new();
             let mut area_violation: i64 = 0;
             if let Some(open_num) = open_pr_number {
                 let pr_files = client
                     .list_pull_files(&repo, open_num)
                     .map_err(|e| e.to_string())?;
+                pr_file_entries = build_pr_file_entries(&pr_files, &area.scope_globs, 20);
                 let changed_files: Vec<String> = pr_files
                     .iter()
                     .filter_map(|f| {
@@ -955,6 +1189,21 @@ pub fn sync_project_branches(
                 ],
             )
             .map_err(|e| format!("DB update area failed: {e}"))?;
+
+            // UXI-R01/R02: persist commit / PR / CI context (separate safe UPDATE)
+            teamd_core::db::update_area_git_context(
+                &tx,
+                &area.area_id,
+                Some(&recent_commits),
+                pr_title.as_deref(),
+                pr_summary.as_deref(),
+                pr_additions,
+                pr_deletions,
+                pr_changed_files,
+                Some(&pr_file_entries),
+                Some(&ci_checks),
+            )
+            .map_err(|e| format!("DB update area git context failed: {e}"))?;
 
             if area_violation == 1 {
                 let mut related = vec![area.area_id.clone()];
@@ -1156,7 +1405,8 @@ mod tests {
             created_at INTEGER NOT NULL,
             updated_at INTEGER,
             remote_todos_json TEXT NOT NULL DEFAULT '',
-            remote_todos_synced_at INTEGER NOT NULL DEFAULT 0
+            remote_todos_synced_at INTEGER NOT NULL DEFAULT 0,
+            local_path TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE areas (
             area_id TEXT PRIMARY KEY,
@@ -1179,7 +1429,15 @@ mod tests {
             last_synced_at INTEGER,
             approved_by TEXT,
             approved_at INTEGER,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            recent_commits_json TEXT,
+            pr_title TEXT,
+            pr_summary TEXT,
+            pr_additions INTEGER NOT NULL DEFAULT 0,
+            pr_deletions INTEGER NOT NULL DEFAULT 0,
+            pr_changed_files INTEGER NOT NULL DEFAULT 0,
+            pr_files_json TEXT,
+            ci_checks_json TEXT
         );
         CREATE TABLE tasks (
             task_id TEXT PRIMARY KEY,

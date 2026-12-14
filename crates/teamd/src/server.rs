@@ -1730,6 +1730,33 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
         };
     }
 
+    // GET /api/projects/<id>/members — explicit project roster (UXI-R02)
+    if parts.len() == 4
+        && parts[0] == "api"
+        && parts[1] == "projects"
+        && parts[3] == "members"
+    {
+        let project_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        if db::get_project(&conn, project_id)
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            return HttpResponse::json(
+                404,
+                json!({"error": format!("Project not found: {project_id}")}),
+            );
+        }
+        return match db::list_project_members(&conn, project_id) {
+            Ok(members) => HttpResponse::json(
+                200,
+                json!({"project_id": project_id, "members": members}),
+            ),
+            Err(e) => db_err_response(e),
+        };
+    }
+
     if path == "/api/milestones" {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
         return match db::list_milestones(&conn, req.query_param("project_id")) {
@@ -1813,6 +1840,90 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
         };
     }
 
+    // GET /api/tasks/<id>/timeline — unified chronological comment/audit/evidence feed (UXI-R01)
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "timeline" {
+        let task_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_task_timeline(&conn, task_id) {
+            Ok(entries) => {
+                HttpResponse::json(200, json!({"task_id": task_id, "entries": entries}))
+            }
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/areas/<id>/commits — persisted recent commits w/ local git fallback (UXI-R01)
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "areas" && parts[3] == "commits" {
+        let area_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let area = match db::list_areas(&conn, None) {
+            Ok(areas) => areas
+                .into_iter()
+                .find(|a| a.get("area_id").and_then(Value::as_str) == Some(area_id)),
+            Err(e) => return db_err_response(e),
+        };
+        let Some(area) = area else {
+            return HttpResponse::json(
+                404,
+                json!({"error": format!("Area not found: {area_id}")}),
+            );
+        };
+        let branch = area
+            .get("branch")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut commits = area
+            .get("recent_commits")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        // Refresh from local git log when nothing is persisted yet.
+        if commits.is_empty() {
+            let project_id = area
+                .get("project_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let local_path = db::get_project(&conn, &project_id)
+                .ok()
+                .flatten()
+                .and_then(|p| {
+                    p.get("local_path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                })
+                .unwrap_or_default();
+            if !local_path.is_empty() {
+                if let Some(fetched) =
+                    github_sync::local_git_recent_commits(&local_path, &branch)
+                {
+                    if !fetched.is_empty() {
+                        let _ = db::update_area_git_context(
+                            &conn,
+                            area_id,
+                            Some(&fetched),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                        );
+                        commits = fetched;
+                    }
+                }
+            }
+        }
+        return HttpResponse::json(
+            200,
+            json!({"area_id": area_id, "branch": branch, "commits": commits}),
+        );
+    }
+
     if path == "/api/areas" {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
         return match db::list_areas(&conn, req.query_param("project_id")) {
@@ -1886,11 +1997,30 @@ fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
     }
 
     if path == "/api/devices" {
+        // UXI-R02: optional project scoping — devices are annotated with
+        // `in_project` + `project_ids`, and the unified participant roster is
+        // returned alongside (all projects when no project_id is given).
+        let project_id = req
+            .query_param("project_id")
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        return match db::list_devices(&conn) {
-            Ok(data) => HttpResponse::json(200, json!({"devices": data})),
-            Err(e) => db_err_response(e),
+        let devices = match db::list_devices_scoped(&conn, project_id) {
+            Ok(d) => d,
+            Err(e) => return db_err_response(e),
         };
+        let participants = match db::list_project_participants(&conn, project_id) {
+            Ok(p) => p,
+            Err(e) => return db_err_response(e),
+        };
+        return HttpResponse::json(
+            200,
+            json!({
+                "devices": devices,
+                "project_id": project_id,
+                "project_participants": participants,
+            }),
+        );
     }
 
     // GET /api/devices/installer?os=macos|linux|windows&code=<raw_code>&teamd_url=<url>
@@ -2274,6 +2404,7 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
                     .collect()
             });
         let evidence_ref = body.get("evidence_ref").and_then(Value::as_str);
+        let entry_kind = body.get("entry_kind").and_then(Value::as_str);
         let notify_last_agent = match body_bool_field(&body, "notify_last_agent") {
             Ok(opt) => opt.unwrap_or(false),
             Err(resp) => return resp,
@@ -2292,6 +2423,7 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
                 comment_body,
                 mentions.as_deref(),
                 evidence_ref,
+                entry_kind,
             ) {
                 Ok(c) => c,
                 Err(e) => return db_err_response(e),
@@ -2305,6 +2437,8 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
         };
         state.publish("task_comment", Some(json!({"task_id": task_id})));
         let mut payload = comment;
+        // UXI-R01: `ok` marker for API contract smoke checks (additive).
+        payload["ok"] = Value::from(true);
         if notify_last_agent {
             // Best-effort idle-agent wake; the comment write already succeeded.
             let woken_peer = attempt_agent_wake(
@@ -2694,6 +2828,88 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
             })),
         );
         return HttpResponse::json(200, result);
+    }
+
+    // POST /api/projects/<id>/members — upsert explicit roster assignment (UXI-R02)
+    if parts.len() == 4
+        && parts[0] == "api"
+        && parts[1] == "projects"
+        && parts[3] == "members"
+    {
+        let project_id = parts[2];
+        let peer_id = body
+            .get("peer_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if peer_id.is_empty() {
+            return HttpResponse::json(400, json!({"error": "peer_id is required."}));
+        }
+        let project_role = body
+            .get("project_role")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let notes = body
+            .get("notes")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let owned_area_ids: Vec<String> = match body.get("owned_area_ids") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(v @ Value::Array(_)) => v
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from))
+                .collect(),
+            Some(Value::String(s)) => serde_json::from_str::<Vec<String>>(s)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            _ => {
+                return HttpResponse::json(
+                    400,
+                    json!({"error": "owned_area_ids must be a list of area IDs."}),
+                )
+            }
+        };
+        let existed = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            db::list_project_members(&conn, project_id)
+                .ok()
+                .map(|members| {
+                    members
+                        .iter()
+                        .any(|m| m.get("peer_id").and_then(Value::as_str) == Some(peer_id))
+                })
+                .unwrap_or(false)
+        };
+        let member = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::upsert_project_member(
+                &conn,
+                project_id,
+                peer_id,
+                project_role,
+                &owned_area_ids,
+                notes,
+            ) {
+                Ok(m) => m,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "team_update",
+            Some(json!({
+                "project_id": project_id,
+                "peer_id": peer_id,
+                "change": "project_members",
+            })),
+        );
+        return HttpResponse::json(if existed { 200 } else { 201 }, member);
     }
 
     // POST /api/devices/mcp-token
@@ -3430,6 +3646,31 @@ fn handle_delete(req: &HttpRequest, state: &ServerState) -> HttpResponse {
     // DELETE /api/devices/<host_id>?purge=1|true
     if parts.len() == 3 && parts[0] == "api" && parts[1] == "devices" {
         return unregister_device_response(req, state, parts[2]);
+    }
+
+    // DELETE /api/projects/<id>/members/<peer_id> (UXI-R02)
+    if parts.len() == 5
+        && parts[0] == "api"
+        && parts[1] == "projects"
+        && parts[3] == "members"
+    {
+        let (project_id, peer_id) = (parts[2], parts[4]);
+        let result = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::delete_project_member(&conn, project_id, peer_id) {
+                Ok(r) => r,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish(
+            "team_update",
+            Some(json!({
+                "project_id": project_id,
+                "peer_id": peer_id,
+                "change": "project_members",
+            })),
+        );
+        return HttpResponse::json(200, result);
     }
 
     HttpResponse::json(404, json!({"error": format!("Not found: {path}")}))
@@ -6468,6 +6709,494 @@ mod tests {
         assert_eq!(no_rule["result"]["isError"], true);
         let text = no_rule["result"]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("default deny") || text.contains("denied"), "{text}");
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // UXI-R01/R02 E2E: enriched task fields, typed worklog comments and the
+    // unified task timeline endpoint.
+    #[test]
+    fn uxi_task_enrichment_worklog_and_timeline_e2e() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        // 1. Seeded task detail carries the enriched UXI fields.
+        let (s, t01) = http_json("GET", &format!("{base}/api/tasks/T-01"), None, None);
+        assert_eq!(s, 200, "{t01:?}");
+        assert!(t01["description"].as_str().unwrap_or("").contains("v0.2"));
+        assert_eq!(t01["spec_path"], "docs/specs/v0.2-pipeline.md");
+        assert!(
+            t01["spec_url"]
+                .as_str()
+                .unwrap_or("")
+                .contains("v0.2-pipeline.md")
+        );
+        assert_eq!(t01["issue_number"], 101);
+        assert!(t01["issue_url"].as_str().unwrap_or("").contains("issues/101"));
+        let acs = t01["acceptance_criteria"].as_array().cloned().unwrap_or_default();
+        assert_eq!(acs.len(), 3);
+        assert!(acs.iter().all(|a| a.get("id").is_some() && a.get("text").is_some()));
+        assert_eq!(t01["checklist_done"], 3);
+        assert_eq!(t01["checklist_total"], 3);
+        assert!(t01["comment_count"].as_i64().unwrap_or(0) >= 2);
+
+        // 2. POST /api/tasks accepts the enriched fields end-to-end.
+        let (s, created) = http_json(
+            "POST",
+            &format!("{base}/api/tasks"),
+            Some(json!({
+                "task_id": "T-E2E-UXI",
+                "title": "E2E 보강 과제",
+                "area_id": "docs",
+                "description": "E2E 등록 과제 설명입니다",
+                "spec_path": "docs/specs/e2e-uxi.md",
+                "spec_url": "https://example.com/specs/e2e-uxi.md",
+                "issue_number": 300,
+                "issue_url": "https://example.com/issues/300",
+                "acceptance_criteria": [
+                    {"id": "ac-1", "text": "조건 1", "done": false},
+                    {"id": "ac-2", "text": "조건 2", "done": true},
+                ],
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "{created:?}");
+        assert_eq!(created["description"], "E2E 등록 과제 설명입니다");
+        assert_eq!(created["spec_path"], "docs/specs/e2e-uxi.md");
+        assert_eq!(created["issue_number"], 300);
+        assert_eq!(created["checklist_done"], 1);
+        assert_eq!(created["checklist_total"], 2);
+
+        // 3. PATCH updates the enriched fields and appends an audit row.
+        let (s, patched) = http_json(
+            "PATCH",
+            &format!("{base}/api/tasks/T-E2E-UXI"),
+            Some(json!({
+                "description": "E2E 수정된 설명입니다",
+                "issue_number": 301,
+                "acceptance_criteria": [
+                    {"id": "ac-1", "text": "수정된 조건", "done": true},
+                ],
+                "actor": "e2e-tester",
+            })),
+            None,
+        );
+        assert_eq!(s, 200, "{patched:?}");
+        assert_eq!(patched["description"], "E2E 수정된 설명입니다");
+        assert_eq!(patched["issue_number"], 301);
+        assert_eq!(patched["checklist_done"], 1);
+        assert_eq!(patched["checklist_total"], 1);
+        let (s, audit) = http_json(
+            "GET",
+            &format!("{base}/api/tasks/T-E2E-UXI/audit"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{audit:?}");
+        let events: Vec<&str> = audit["audit"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a["event"].as_str())
+            .collect();
+        assert!(
+            events.contains(&"created") && events.contains(&"updated"),
+            "audit must record created+updated: {events:?}"
+        );
+
+        // 4. GET /api/wbs passes the enriched fields through.
+        let (s, wbs) = http_json(
+            "GET",
+            &format!("{base}/api/wbs?project_id=peers-bridge"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{wbs:?}");
+        fn flatten_wbs_tasks(nodes: &[Value], out: &mut Vec<Value>) {
+            for n in nodes {
+                out.push(n.clone());
+                if let Some(children) = n["children"].as_array() {
+                    flatten_wbs_tasks(children, out);
+                }
+            }
+        }
+        let mut wbs_tasks: Vec<Value> = Vec::new();
+        for ms in wbs["milestones"].as_array().unwrap() {
+            if let Some(ms_tasks) = ms["tasks"].as_array() {
+                flatten_wbs_tasks(ms_tasks, &mut wbs_tasks);
+            }
+        }
+        flatten_wbs_tasks(
+            wbs["unscheduled_tasks"].as_array().unwrap(),
+            &mut wbs_tasks,
+        );
+        let e2e_task = wbs_tasks
+            .iter()
+            .find(|t| t["task_id"].as_str() == Some("T-E2E-UXI"))
+            .expect("T-E2E-UXI must appear in WBS");
+        assert_eq!(e2e_task["description"], "E2E 수정된 설명입니다");
+        assert_eq!(e2e_task["checklist_total"], 1);
+
+        // 5. POST /api/tasks/<id>/comments with entry_kind=worklog (and ok marker).
+        let (s, worklog) = http_json(
+            "POST",
+            &format!("{base}/api/tasks/T-E2E-UXI/comments"),
+            Some(json!({
+                "author": "e2e-tester",
+                "body": "E2E 작업 로그 기록",
+                "entry_kind": "worklog",
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "{worklog:?}");
+        assert_eq!(worklog["entry_kind"], "worklog");
+        assert_eq!(worklog["ok"], true);
+
+        // Invalid entry_kind is rejected with 400 (body still required).
+        let (s, bad_kind) = http_json(
+            "POST",
+            &format!("{base}/api/tasks/T-E2E-UXI/comments"),
+            Some(json!({"body": "x", "entry_kind": "chat"})),
+            None,
+        );
+        assert_eq!(s, 400, "{bad_kind:?}");
+        assert!(bad_kind["error"].as_str().unwrap_or("").contains("entry_kind"));
+
+        // 6. GET /api/tasks/<id>/timeline merges comments + audit chronologically.
+        let (s, timeline) = http_json(
+            "GET",
+            &format!("{base}/api/tasks/T-E2E-UXI/timeline"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{timeline:?}");
+        assert_eq!(timeline["task_id"], "T-E2E-UXI");
+        let entries = timeline["entries"].as_array().cloned().unwrap_or_default();
+        assert!(entries.len() >= 3, "timeline needs audit+comment entries: {entries:?}");
+        let types: Vec<&str> = entries.iter().filter_map(|e| e["type"].as_str()).collect();
+        assert!(types.contains(&"worklog"), "timeline must include worklog: {types:?}");
+        assert!(types.contains(&"audit"), "timeline must include audit: {types:?}");
+        let ats: Vec<i64> = entries.iter().filter_map(|e| e["at"].as_i64()).collect();
+        let mut sorted = ats.clone();
+        sorted.sort_unstable();
+        assert_eq!(ats, sorted, "timeline entries must be chronological");
+
+        // Timeline on seeded task includes typed seeded comments too.
+        let (s, tl_t01) = http_json("GET", &format!("{base}/api/tasks/T-01/timeline"), None, None);
+        assert_eq!(s, 200, "{tl_t01:?}");
+        let t01_types: Vec<&str> = tl_t01["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["type"].as_str())
+            .collect();
+        assert!(t01_types.contains(&"worklog"), "{t01_types:?}");
+        assert!(t01_types.contains(&"decision"), "{t01_types:?}");
+        assert!(t01_types.contains(&"audit"), "{t01_types:?}");
+
+        // Unknown task -> 404.
+        let (s, missing) = http_json(
+            "GET",
+            &format!("{base}/api/tasks/T-404/timeline"),
+            None,
+            None,
+        );
+        assert_eq!(s, 404, "{missing:?}");
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // UXI-R01/R02 E2E: area commits endpoint, enriched action-first inflight
+    // board, project-scoped devices/participants, and member roster CRUD.
+    #[test]
+    fn uxi_area_commits_inflight_devices_members_e2e() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        // 1. GET /api/areas/<id>/commits returns persisted commits for the area.
+        let (s, web_commits) = http_json(
+            "GET",
+            &format!("{base}/api/areas/web/commits"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{web_commits:?}");
+        assert_eq!(web_commits["area_id"], "web");
+        assert_eq!(web_commits["branch"], "area/web");
+        let commits = web_commits["commits"].as_array().cloned().unwrap_or_default();
+        assert!(!commits.is_empty(), "seeded web area must have commits");
+        assert_eq!(commits[0]["short_sha"].as_str().map(str::len), Some(7));
+        assert!(
+            commits[0]["message"].as_str().unwrap_or("").contains("DriftBadge"),
+            "{commits:?}"
+        );
+        assert!(commits.iter().all(|c| c.get("sha").and_then(Value::as_str).is_some()));
+
+        // Unknown area -> 404.
+        let (s, missing) = http_json(
+            "GET",
+            &format!("{base}/api/areas/nope/commits"),
+            None,
+            None,
+        );
+        assert_eq!(s, 404, "{missing:?}");
+
+        // 2. GET /api/areas carries the parsed git/PR context.
+        let (s, areas) = http_json(
+            "GET",
+            &format!("{base}/api/areas?project_id=peers-bridge"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{areas:?}");
+        let web_area = areas["areas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["area_id"].as_str() == Some("web"))
+            .unwrap()
+            .clone();
+        assert!(web_area["pr_summary"].as_str().unwrap_or("").contains("드리프트"));
+        assert_eq!(web_area["pr_additions"], 486);
+        assert_eq!(web_area["pr_deletions"], 74);
+        assert_eq!(web_area["pr_changed_files"], 3);
+        let web_files = web_area["pr_files"].as_array().cloned().unwrap_or_default();
+        assert_eq!(web_files.len(), 3);
+        assert!(
+            web_files
+                .iter()
+                .any(|f| f["filename"].as_str() == Some("src/shared/types.ts")
+                    && f["violation"] == Value::from(true)),
+            "{web_files:?}"
+        );
+        let web_checks = web_area["ci_checks"].as_array().cloned().unwrap_or_default();
+        assert!(web_checks.iter().any(|c| c["conclusion"] == "failure"));
+
+        // 3. GET /api/inflight is action-first and enriched.
+        let (s, inflight) = http_json(
+            "GET",
+            &format!("{base}/api/inflight?project_id=peers-bridge"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{inflight:?}");
+        let sections = inflight["sections"].as_array().cloned().unwrap_or_default();
+        assert_eq!(sections.len(), 7);
+        let keys: Vec<&str> = sections.iter().filter_map(|sec| sec["key"].as_str()).collect();
+        assert_eq!(
+            keys,
+            vec!["failing", "ready_review", "verifying", "merge_queue", "coding", "shipping", "landed"],
+            "action-first section order required"
+        );
+        let all_items: Vec<Value> = sections
+            .iter()
+            .flat_map(|sec| sec["items"].as_array().cloned().unwrap_or_default())
+            .collect();
+        let web_item = all_items
+            .iter()
+            .find(|it| it["area_id"].as_str() == Some("web"))
+            .cloned()
+            .expect("inflight must include the web area item");
+        assert!(web_item["pr_summary"].as_str().unwrap_or("").contains("드리프트"));
+        let inflight_files = web_item["pr_files"].as_array().cloned().unwrap_or_default();
+        assert!(inflight_files
+            .iter()
+            .any(|f| f["violation"] == Value::from(true)));
+        let inflight_checks = web_item["ci_checks"].as_array().cloned().unwrap_or_default();
+        assert!(inflight_checks.iter().any(|c| c["conclusion"] == "failure"));
+        assert!(
+            web_item["recent_commits"]
+                .as_array()
+                .map(|c| !c.is_empty())
+                .unwrap_or(false)
+        );
+        assert!(web_item["task_description"].as_str().unwrap_or("").len() > 0);
+
+        // 4. GET /api/devices supports ?project_id= scoping with participants.
+        let (s, devices_all) = http_json("GET", &format!("{base}/api/devices"), None, None);
+        assert_eq!(s, 200, "{devices_all:?}");
+        assert!(devices_all["project_id"].is_null());
+        for dev in devices_all["devices"].as_array().unwrap() {
+            assert!(dev.get("in_project").and_then(Value::as_bool).is_some());
+            assert!(dev.get("project_ids").and_then(Value::as_array).is_some());
+        }
+        assert!(!devices_all["project_participants"].as_array().unwrap().is_empty());
+
+        let (s, devices_scoped) = http_json(
+            "GET",
+            &format!("{base}/api/devices?project_id=peers-bridge"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{devices_scoped:?}");
+        assert_eq!(devices_scoped["project_id"], "peers-bridge");
+        let mac_dev = devices_scoped["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["host_id"].as_str() == Some("mac"))
+            .unwrap()
+            .clone();
+        assert_eq!(mac_dev["in_project"], true);
+        assert_eq!(mac_dev["project_ids"], json!(["peers-bridge"]));
+        let participants = devices_scoped["project_participants"].as_array().cloned().unwrap_or_default();
+        assert!(participants.len() >= 4, "4+ seeded participants: {participants:?}");
+        let mac_coder = participants
+            .iter()
+            .find(|p| p["peer_id"].as_str() == Some("mac-coder"))
+            .cloned()
+            .expect("mac-coder must be a participant");
+        assert_eq!(mac_coder["source"], "explicit");
+        assert_eq!(mac_coder["project_role"], "리드");
+        let owned: Vec<&str> = mac_coder["owned_areas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|a| a["area_id"].as_str())
+            .collect();
+        assert!(owned.contains(&"docs"), "mac-coder owns docs: {owned:?}");
+        assert!(mac_coder.get("active_tasks").and_then(Value::as_array).is_some());
+        assert_eq!(mac_coder["project_ids"], json!(["peers-bridge"]));
+
+        // 5. GET /api/projects/<id>/members returns the seeded roster.
+        let (s, members) = http_json(
+            "GET",
+            &format!("{base}/api/projects/peers-bridge/members"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{members:?}");
+        assert_eq!(members["project_id"], "peers-bridge");
+        assert_eq!(members["members"].as_array().unwrap().len(), 4);
+
+        let (s, missing_proj) = http_json(
+            "GET",
+            &format!("{base}/api/projects/PRJ-404/members"),
+            None,
+            None,
+        );
+        assert_eq!(s, 404, "{missing_proj:?}");
+
+        // 6. POST /api/projects/<id>/members upserts; DELETE removes.
+        let (s, removed) = http_json(
+            "DELETE",
+            &format!("{base}/api/projects/peers-bridge/members/win-coder"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{removed:?}");
+        assert_eq!(removed["ok"], true);
+
+        let (s, roster_after_del) = http_json(
+            "GET",
+            &format!("{base}/api/projects/peers-bridge/members"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{roster_after_del:?}");
+        assert_eq!(roster_after_del["members"].as_array().unwrap().len(), 3);
+
+        // Create path -> 201 (win-coder is no longer an explicit member).
+        let (s, created_member) = http_json(
+            "POST",
+            &format!("{base}/api/projects/peers-bridge/members"),
+            Some(json!({
+                "peer_id": "win-coder",
+                "project_role": "프론트엔드",
+                "owned_area_ids": ["web"],
+                "notes": "E2E 재배정",
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "{created_member:?}");
+        assert_eq!(created_member["project_role"], "프론트엔드");
+        assert_eq!(created_member["owned_area_ids"], json!(["web"]));
+
+        // Update path -> 200.
+        let (s, updated_member) = http_json(
+            "POST",
+            &format!("{base}/api/projects/peers-bridge/members"),
+            Some(json!({
+                "peer_id": "win-coder",
+                "project_role": "프론트엔드 리드",
+                "owned_area_ids": ["web"],
+                "notes": "E2E 역할 승격",
+            })),
+            None,
+        );
+        assert_eq!(s, 200, "{updated_member:?}");
+        assert_eq!(updated_member["project_role"], "프론트엔드 리드");
+
+        // Validation: unknown peer -> 404; unknown project -> 404;
+        // missing peer_id -> 400; area outside project -> 400.
+        let (s, unknown_peer) = http_json(
+            "POST",
+            &format!("{base}/api/projects/peers-bridge/members"),
+            Some(json!({"peer_id": "ghost-peer"})),
+            None,
+        );
+        assert_eq!(s, 404, "{unknown_peer:?}");
+        let (s, unknown_project) = http_json(
+            "POST",
+            &format!("{base}/api/projects/PRJ-404/members"),
+            Some(json!({"peer_id": "win-coder"})),
+            None,
+        );
+        assert_eq!(s, 404, "{unknown_project:?}");
+        let (s, no_peer) = http_json(
+            "POST",
+            &format!("{base}/api/projects/peers-bridge/members"),
+            Some(json!({"project_role": "x"})),
+            None,
+        );
+        assert_eq!(s, 400, "{no_peer:?}");
+        let (s, bad_area) = http_json(
+            "POST",
+            &format!("{base}/api/projects/peers-bridge/members"),
+            Some(json!({
+                "peer_id": "win-coder",
+                "owned_area_ids": ["no-such-area"],
+            })),
+            None,
+        );
+        assert_eq!(s, 400, "{bad_area:?}");
+
+        // DELETE 404 for an unknown peer.
+        let (s, del_missing) = http_json(
+            "DELETE",
+            &format!("{base}/api/projects/peers-bridge/members/ghost-peer"),
+            None,
+            None,
+        );
+        assert_eq!(s, 404, "{del_missing:?}");
+
+        // 7. Removing the explicit row keeps win-coder as an *inferred*
+        // participant (he owns the web area host + T-06 assignment).
+        let (s, removed_again) = http_json(
+            "DELETE",
+            &format!("{base}/api/projects/peers-bridge/members/win-coder"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{removed_again:?}");
+        let (s, participants_final) = http_json(
+            "GET",
+            &format!("{base}/api/devices?project_id=peers-bridge"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200, "{participants_final:?}");
+        let win_part = participants_final["project_participants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["peer_id"].as_str() == Some("win-coder"))
+            .cloned()
+            .expect("win-coder must remain an inferred participant");
+        assert_eq!(win_part["source"], "inferred");
+        assert_eq!(win_part["project_ids"], json!(["peers-bridge"]));
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

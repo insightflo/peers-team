@@ -50,6 +50,8 @@ pub const HUMAN_THREAD_AUTHOR_NAMES: &[&str] = &["human", "user", "pm", "owner",
 pub const VALID_MCP_TRANSPORTS: &[&str] = &["streamable_http", "sse"];
 /// Valid auth kinds for upstream MCP connections (`secret` is required for `bearer`).
 pub const VALID_MCP_AUTH_KINDS: &[&str] = &["none", "bearer"];
+/// Valid `task_comments.entry_kind` values (worklog / comment / blocker / decision).
+pub const VALID_TASK_COMMENT_KINDS: &[&str] = &["worklog", "comment", "blocker", "decision"];
 
 #[derive(Debug)]
 pub enum DbError {
@@ -165,6 +167,14 @@ CREATE TABLE IF NOT EXISTS areas (
   approved_by     TEXT,
   approved_at     INTEGER,
   created_at      INTEGER NOT NULL,
+  recent_commits_json TEXT,
+  pr_title        TEXT,
+  pr_summary      TEXT,
+  pr_additions    INTEGER NOT NULL DEFAULT 0,
+  pr_deletions    INTEGER NOT NULL DEFAULT 0,
+  pr_changed_files INTEGER NOT NULL DEFAULT 0,
+  pr_files_json   TEXT,
+  ci_checks_json  TEXT,
   UNIQUE(project_id, name)
 );
 
@@ -196,7 +206,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   close_reason   TEXT,
   created_by     TEXT NOT NULL,
   created_at     INTEGER NOT NULL,
-  updated_at     INTEGER NOT NULL
+  updated_at     INTEGER NOT NULL,
+  description    TEXT NOT NULL DEFAULT '',
+  spec_url       TEXT,
+  spec_path      TEXT,
+  issue_url      TEXT,
+  issue_number   INTEGER,
+  acceptance_criteria_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS evidence (
@@ -286,8 +302,21 @@ CREATE TABLE IF NOT EXISTS task_comments (
   body           TEXT NOT NULL,
   mentions       TEXT NOT NULL DEFAULT '[]',
   evidence_ref   TEXT,
-  created_at     INTEGER NOT NULL
+  created_at     INTEGER NOT NULL,
+  entry_kind     TEXT NOT NULL DEFAULT 'comment'
 );
+
+CREATE TABLE IF NOT EXISTS project_members (
+  project_id          TEXT NOT NULL,
+  peer_id             TEXT NOT NULL,
+  project_role        TEXT NOT NULL DEFAULT 'contributor',
+  owned_area_ids_json TEXT NOT NULL DEFAULT '[]',
+  notes               TEXT NOT NULL DEFAULT '',
+  assigned_at         INTEGER NOT NULL,
+  PRIMARY KEY (project_id, peer_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_members_project ON project_members(project_id);
 
 CREATE TABLE IF NOT EXISTS enrollment_codes (
   code_hash    TEXT PRIMARY KEY,
@@ -581,6 +610,24 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
         "sort_order",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
+    ensure_column(
+        conn,
+        "tasks",
+        &task_cols,
+        "description",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(conn, "tasks", &task_cols, "spec_url", "TEXT")?;
+    ensure_column(conn, "tasks", &task_cols, "spec_path", "TEXT")?;
+    ensure_column(conn, "tasks", &task_cols, "issue_url", "TEXT")?;
+    ensure_column(conn, "tasks", &task_cols, "issue_number", "INTEGER")?;
+    ensure_column(
+        conn,
+        "tasks",
+        &task_cols,
+        "acceptance_criteria_json",
+        "TEXT",
+    )?;
 
     let ev_cols = table_columns(conn, "evidence")?;
     ensure_column(
@@ -625,6 +672,43 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
         "cost_status",
         "TEXT NOT NULL DEFAULT 'unknown'",
     )?;
+
+    let comment_cols = table_columns(conn, "task_comments")?;
+    ensure_column(
+        conn,
+        "task_comments",
+        &comment_cols,
+        "entry_kind",
+        "TEXT NOT NULL DEFAULT 'comment'",
+    )?;
+
+    let area_cols = table_columns(conn, "areas")?;
+    ensure_column(conn, "areas", &area_cols, "recent_commits_json", "TEXT")?;
+    ensure_column(conn, "areas", &area_cols, "pr_title", "TEXT")?;
+    ensure_column(conn, "areas", &area_cols, "pr_summary", "TEXT")?;
+    ensure_column(
+        conn,
+        "areas",
+        &area_cols,
+        "pr_additions",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        conn,
+        "areas",
+        &area_cols,
+        "pr_deletions",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        conn,
+        "areas",
+        &area_cols,
+        "pr_changed_files",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(conn, "areas", &area_cols, "pr_files_json", "TEXT")?;
+    ensure_column(conn, "areas", &area_cols, "ci_checks_json", "TEXT")?;
 
     conn.execute_batch("PRAGMA foreign_keys=ON;")?;
     Ok(())
@@ -1691,6 +1775,68 @@ pub fn archive_project(
 // Tasks
 // ---------------------------------------------------------------------------
 
+/// Parse and normalize an acceptance-criteria payload.
+///
+/// Accepts `None`/null (no criteria), a JSON array of objects, or a JSON string
+/// encoding such an array. Each item is normalized to
+/// `{"id": "ac-N", "text": "...", "done": false}`.
+fn parse_acceptance_criteria(raw: Option<&Value>) -> Result<Option<Vec<Value>>, DbError> {
+    let value = match raw {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v.clone(),
+    };
+    let value = match value {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            serde_json::from_str::<Value>(trimmed).map_err(|e| {
+                DbError::Validation(format!(
+                    "acceptance_criteria must be a JSON array of objects: {e}"
+                ))
+            })?
+        }
+        other => other,
+    };
+    let arr = match value {
+        Value::Array(arr) => arr,
+        _ => {
+            return Err(DbError::Validation(
+                "acceptance_criteria must be a JSON array of objects.".to_string(),
+            ))
+        }
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.into_iter().enumerate() {
+        let obj = match item {
+            Value::Object(map) => map,
+            _ => {
+                return Err(DbError::Validation(
+                    "acceptance_criteria items must be objects with a 'text' field.".to_string(),
+                ))
+            }
+        };
+        let text = match obj.get("text").and_then(Value::as_str) {
+            Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+            _ => {
+                return Err(DbError::Validation(
+                    "acceptance_criteria items must have a non-empty 'text' field.".to_string(),
+                ))
+            }
+        };
+        let done = obj.get("done").and_then(Value::as_bool).unwrap_or(false);
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| format!("ac-{}", idx + 1));
+        out.push(json!({ "id": id, "text": text, "done": done }));
+    }
+    Ok(Some(out))
+}
+
 fn enrich_task_row(mut row: Map<String, Value>) -> Value {
     let deps = parse_json_str(row.get("depends_on"), Value::Array(Vec::new()));
     row.insert("depends_on".into(), deps);
@@ -1699,6 +1845,22 @@ fn enrich_task_row(mut row: Map<String, Value>) -> Value {
     }
     let sort_order = map_i64(&row, "sort_order").unwrap_or(0);
     row.insert("sort_order".into(), Value::from(sort_order));
+
+    // Parsed acceptance criteria + derived checklist counts
+    let criteria = match parse_acceptance_criteria(row.get("acceptance_criteria_json")) {
+        Ok(opt) => opt.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    let done_cnt = criteria
+        .iter()
+        .filter(|it| it.get("done").and_then(Value::as_bool).unwrap_or(false))
+        .count();
+    let total_cnt = criteria.len();
+    row.remove("acceptance_criteria_json");
+    row.insert("acceptance_criteria".into(), Value::Array(criteria));
+    row.insert("checklist_done".into(), Value::from(done_cnt));
+    row.insert("checklist_total".into(), Value::from(total_cnt));
+
     Value::Object(row)
 }
 
@@ -1754,7 +1916,8 @@ pub fn list_tasks(
             m.display_name AS assignee_name,
             m.host_id AS assignee_host,
             ms.title AS milestone_title,
-            (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count
+            (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count,
+            (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
@@ -1775,7 +1938,8 @@ pub fn get_task(conn: &Connection, task_id: &str) -> Result<Option<Value>, DbErr
             m.display_name AS assignee_name,
             m.host_id AS assignee_host,
             ms.title AS milestone_title,
-            (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count
+            (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count,
+            (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
@@ -1888,6 +2052,17 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
     let reworks = parse_optional_int(obj.get("reworks"), "reworks")?.unwrap_or(0);
     let close_reason = data_opt_str(obj, "close_reason");
 
+    // UXI-R01: task detail fields (description / spec / issue / acceptance criteria)
+    let description = data_opt_str(obj, "description").unwrap_or_default();
+    let spec_url = data_opt_str(obj, "spec_url");
+    let spec_path = data_opt_str(obj, "spec_path");
+    let issue_url = data_opt_str(obj, "issue_url");
+    let issue_number = parse_optional_int(obj.get("issue_number"), "issue_number")?;
+    let acceptance_criteria = parse_acceptance_criteria(obj.get("acceptance_criteria"))?;
+    let ac_json = acceptance_criteria
+        .as_ref()
+        .map(|arr| serde_json::to_string(arr).unwrap_or_else(|_| "[]".to_string()));
+
     let deps_json = serde_json::to_string(&depends_on).unwrap_or_else(|_| "[]".to_string());
     let audit_detail = json!({
         "title": title,
@@ -1895,6 +2070,12 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
         "milestone_id": milestone_id,
         "priority": priority,
         "status": status,
+        "description": description,
+        "spec_path": spec_path,
+        "spec_url": spec_url,
+        "issue_number": issue_number,
+        "issue_url": issue_url,
+        "acceptance_criteria": acceptance_criteria.clone().unwrap_or_default(),
     })
     .to_string();
 
@@ -1906,14 +2087,17 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
                 assignee_id, verifier_id,
                 status, attempt, broker_msg_id, fork_id, target_head, branch,
                 pr_number, merge_sha, lease_until, last_heartbeat, reworks,
-                close_reason, created_by, created_at, updated_at
+                close_reason, created_by, created_at, updated_at,
+                description, spec_url, spec_path, issue_url, issue_number,
+                acceptance_criteria_json
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, ?9, ?10, ?11,
                 ?12, ?13,
                 ?14, ?15, ?16, ?17, ?18, ?19,
                 ?20, ?21, ?22, ?23, ?24,
-                ?25, ?26, ?27, ?28
+                ?25, ?26, ?27, ?28,
+                ?29, ?30, ?31, ?32, ?33, ?34
             )",
             rusqlite::params![
                 task_id,
@@ -1944,6 +2128,12 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
                 created_by,
                 ts,
                 ts,
+                description,
+                spec_url,
+                spec_path,
+                issue_url,
+                issue_number,
+                ac_json,
             ],
         )?;
         c.execute(
@@ -2228,6 +2418,57 @@ pub fn update_task(
         update_vals.push(SqlValue::Integer(sort_order));
     }
 
+    // UXI-R01: description / spec / issue / acceptance_criteria updates
+    if obj.contains_key("description") {
+        let description = data_opt_str(obj, "description").unwrap_or_default();
+        let old = map_str(&existing, "description").unwrap_or("");
+        if description != old {
+            changes.insert("description".into(), json!({"from": old, "to": description}));
+        }
+        update_cols.push("description");
+        update_vals.push(SqlValue::Text(description));
+    }
+
+    for (key, col) in [("spec_url", "spec_url"), ("spec_path", "spec_path"), ("issue_url", "issue_url")] {
+        if obj.contains_key(key) {
+            let new_val = data_opt_str(obj, key);
+            let old = map_str(&existing, col).map(|s| s.to_string());
+            if new_val != old {
+                changes.insert(key.into(), json!({"from": old, "to": new_val}));
+            }
+            update_cols.push(col);
+            update_vals.push(opt_text_sql(new_val));
+        }
+    }
+
+    if obj.contains_key("issue_number") {
+        let new_num = parse_optional_int(obj.get("issue_number"), "issue_number")?;
+        let old = map_i64(&existing, "issue_number");
+        if new_num != old {
+            changes.insert("issue_number".into(), json!({"from": old, "to": new_num}));
+        }
+        update_cols.push("issue_number");
+        update_vals.push(opt_int_sql(new_num));
+    }
+
+    if obj.contains_key("acceptance_criteria") {
+        let new_criteria = parse_acceptance_criteria(obj.get("acceptance_criteria"))?
+            .unwrap_or_default();
+        let old_criteria =
+            parse_acceptance_criteria(existing.get("acceptance_criteria_json"))?
+                .unwrap_or_default();
+        if new_criteria != old_criteria {
+            changes.insert(
+                "acceptance_criteria".into(),
+                json!({"from": old_criteria, "to": new_criteria}),
+            );
+        }
+        update_cols.push("acceptance_criteria_json");
+        update_vals.push(SqlValue::Text(
+            serde_json::to_string(&new_criteria).unwrap_or_else(|_| "[]".to_string()),
+        ));
+    }
+
     if !update_cols.is_empty() {
         let ts = now_ms();
         let actor_clean = {
@@ -2460,6 +2701,70 @@ pub fn list_task_audit(conn: &Connection, task_id: &str) -> Result<Vec<Value>, D
         out.push(Value::Object(r));
     }
     Ok(out)
+}
+
+/// Unified chronological task timeline (UXI-R01): comments (typed by
+/// `entry_kind`), audit events, and evidence records, sorted by `at` ascending.
+pub fn get_task_timeline(conn: &Connection, task_id: &str) -> Result<Vec<Value>, DbError> {
+    if query_one_map(
+        conn,
+        "SELECT 1 AS x FROM tasks WHERE task_id = ?",
+        &[SqlValue::Text(task_id.to_string())],
+    )?
+    .is_none()
+    {
+        return Err(DbError::NotFound(format!("Task not found: {task_id}")));
+    }
+
+    let mut entries: Vec<(i64, Value)> = Vec::new();
+
+    // 1. Task comments (worklog / comment / blocker / decision)
+    let comment_rows = query_maps(
+        conn,
+        "SELECT comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind
+         FROM task_comments WHERE task_id = ? ORDER BY created_at ASC, comment_id ASC",
+        &[SqlValue::Text(task_id.to_string())],
+    )?;
+    for mut r in comment_rows {
+        let at = map_i64(&r, "created_at").unwrap_or(0);
+        let mentions = parse_json_str(r.get("mentions"), Value::Array(Vec::new()));
+        let kind = map_str(&r, "entry_kind").unwrap_or("comment").to_string();
+        r.insert("mentions".into(), mentions);
+        r.insert("type".into(), Value::from(kind));
+        r.insert("at".into(), Value::from(at));
+        entries.push((at, Value::Object(r)));
+    }
+
+    // 2. Audit events
+    for mut r in list_task_audit(conn, task_id)? {
+        let at = r.get("at").and_then(Value::as_i64).unwrap_or(0);
+        if let Some(obj) = r.as_object_mut() {
+            obj.insert("type".into(), Value::from("audit"));
+            obj.insert("at".into(), Value::from(at));
+        }
+        entries.push((at, r));
+    }
+
+    // 3. Evidence records
+    let evidence_items = match crate::evidence::list_task_evidence(conn, task_id) {
+        Ok(items) => items,
+        Err(crate::evidence::EvidenceError::Db(e)) => return Err(e),
+        Err(other) => return Err(DbError::Validation(other.to_string())),
+    };
+    for ev in evidence_items {
+        let at = ev.get("reported_at").and_then(Value::as_i64).unwrap_or(0);
+        let mut obj = match ev {
+            Value::Object(map) => map,
+            _ => continue,
+        };
+        obj.insert("type".into(), Value::from("evidence"));
+        obj.insert("at".into(), Value::from(at));
+        entries.push((at, Value::Object(obj)));
+    }
+
+    // Stable sort by timestamp (insertion order preserved for equal `at`)
+    entries.sort_by_key(|(at, _)| *at);
+    Ok(entries.into_iter().map(|(_, v)| v).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -3093,6 +3398,17 @@ pub fn list_areas(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         let subs = sub_by_area.remove(&aid).unwrap_or_default();
         let (total, done, active, blocked) = counts_by_area.get(&aid).copied().unwrap_or((0, 0, 0, 0));
 
+        let recent_commits =
+            parse_json_str(r.get("recent_commits_json"), Value::Array(Vec::new()));
+        r.remove("recent_commits_json");
+        r.insert("recent_commits".into(), recent_commits);
+        let pr_files = parse_json_str(r.get("pr_files_json"), Value::Array(Vec::new()));
+        r.remove("pr_files_json");
+        r.insert("pr_files".into(), pr_files);
+        let ci_checks = parse_json_str(r.get("ci_checks_json"), Value::Array(Vec::new()));
+        r.remove("ci_checks_json");
+        r.insert("ci_checks".into(), ci_checks);
+
         r.insert("scope_globs".into(), scope_globs);
         r.insert("merge_order".into(), merge_order);
         r.insert("merge_order_names".into(), Value::Array(merge_order_names));
@@ -3305,6 +3621,78 @@ pub fn approve_area(
     Err(DbError::NotFound(format!(
         "Failed to retrieve approved area: {resolved_id}"
     )))
+}
+
+/// Persist GitHub/local-git context on an area (UXI-R01).
+///
+/// Each `Option` argument is `Some(...)` only when that field should be
+/// updated; `None` leaves the stored value untouched.
+#[allow(clippy::too_many_arguments)]
+pub fn update_area_git_context(
+    conn: &Connection,
+    area_id: &str,
+    recent_commits: Option<&[Value]>,
+    pr_title: Option<&str>,
+    pr_summary: Option<&str>,
+    pr_additions: Option<i64>,
+    pr_deletions: Option<i64>,
+    pr_changed_files: Option<i64>,
+    pr_files: Option<&[Value]>,
+    ci_checks: Option<&[Value]>,
+) -> Result<(), DbError> {
+    let row = resolve_area_row(conn, area_id, None)?
+        .ok_or_else(|| DbError::NotFound(format!("Area not found: {area_id}")))?;
+    let resolved_id = map_str(&row, "area_id").unwrap_or("").to_string();
+
+    let mut sets: Vec<String> = Vec::new();
+    let mut vals: Vec<SqlValue> = Vec::new();
+    let mut push = |col: &str, val: SqlValue| {
+        sets.push(format!("{col} = ?"));
+        vals.push(val);
+    };
+    if let Some(commits) = recent_commits {
+        push(
+            "recent_commits_json",
+            SqlValue::Text(serde_json::to_string(commits).unwrap_or_else(|_| "[]".to_string())),
+        );
+    }
+    if let Some(title) = pr_title {
+        push("pr_title", SqlValue::Text(title.to_string()));
+    }
+    if let Some(summary) = pr_summary {
+        push("pr_summary", SqlValue::Text(summary.to_string()));
+    }
+    if let Some(adds) = pr_additions {
+        push("pr_additions", SqlValue::Integer(adds));
+    }
+    if let Some(dels) = pr_deletions {
+        push("pr_deletions", SqlValue::Integer(dels));
+    }
+    if let Some(changed) = pr_changed_files {
+        push("pr_changed_files", SqlValue::Integer(changed));
+    }
+    if let Some(files) = pr_files {
+        push(
+            "pr_files_json",
+            SqlValue::Text(serde_json::to_string(files).unwrap_or_else(|_| "[]".to_string())),
+        );
+    }
+    if let Some(checks) = ci_checks {
+        push(
+            "ci_checks_json",
+            SqlValue::Text(serde_json::to_string(checks).unwrap_or_else(|_| "[]".to_string())),
+        );
+    }
+    if sets.is_empty() {
+        return Ok(());
+    }
+
+    let sql = format!("UPDATE areas SET {} WHERE area_id = ?", sets.join(", "));
+    vals.push(SqlValue::Text(resolved_id));
+    with_transaction(conn, |c| {
+        c.execute(&sql, params_from_iter(vals.iter()))?;
+        Ok(())
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -4541,11 +4929,27 @@ pub fn add_task_comment(
     body: &str,
     mentions: Option<&[String]>,
     evidence_ref: Option<&str>,
+    entry_kind: Option<&str>,
 ) -> Result<Value, DbError> {
     let body_clean = body.trim();
     if body_clean.is_empty() {
         return Err(DbError::Validation("Comment body is required.".to_string()));
     }
+    let kind = match entry_kind {
+        None | Some("") => "comment",
+        Some(k) => {
+            let k = k.trim();
+            if k.is_empty() {
+                "comment"
+            } else if VALID_TASK_COMMENT_KINDS.contains(&k) {
+                k
+            } else {
+                return Err(DbError::Validation(format!(
+                    "Invalid entry_kind: {k} (allowed: worklog|comment|blocker|decision)"
+                )));
+            }
+        }
+    };
     let task_exists = query_one_map(
         conn,
         "SELECT 1 AS x FROM tasks WHERE task_id = ?1",
@@ -4567,8 +4971,8 @@ pub fn add_task_comment(
     with_transaction(conn, |c| {
         c.execute(
             "INSERT INTO task_comments (
-                comment_id, task_id, author, body, mentions, evidence_ref, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 comment_id,
                 task_id,
@@ -4577,6 +4981,7 @@ pub fn add_task_comment(
                 mentions_json,
                 evidence_ref,
                 ts,
+                kind,
             ],
         )?;
         Ok(())
@@ -4590,6 +4995,7 @@ pub fn add_task_comment(
         "mentions": mentions_list,
         "evidence_ref": evidence_ref,
         "created_at": ts,
+        "entry_kind": kind,
     }))
 }
 
@@ -4915,6 +5321,544 @@ pub fn list_devices(conn: &Connection) -> Result<Vec<Value>, DbError> {
         devices.push(Value::Object(dr));
     }
     Ok(devices)
+}
+
+// ---------------------------------------------------------------------------
+// Project roster (explicit project_members + inferred live participants)
+// ---------------------------------------------------------------------------
+
+/// List explicit `project_members` rows for a project, joined with live
+/// member/device metadata.
+pub fn list_project_members(conn: &Connection, project_id: &str) -> Result<Vec<Value>, DbError> {
+    let rows = query_maps(
+        conn,
+        "SELECT pm.project_id, pm.peer_id, pm.project_role, pm.owned_area_ids_json,
+                pm.notes, pm.assigned_at,
+                m.display_name AS member_display_name, m.agent_id, m.role AS member_role,
+                m.host_id, m.active AS member_active,
+                d.display_name AS host_name, d.status AS host_status
+         FROM project_members pm
+         LEFT JOIN members m ON m.peer_id = pm.peer_id
+         LEFT JOIN devices d ON d.host_id = m.host_id
+         WHERE pm.project_id = ?
+         ORDER BY pm.assigned_at ASC, pm.peer_id ASC",
+        &[SqlValue::Text(project_id.to_string())],
+    )?;
+    let mut out = Vec::with_capacity(rows.len());
+    for mut r in rows {
+        let owned = parse_json_str(r.get("owned_area_ids_json"), Value::Array(Vec::new()));
+        r.remove("owned_area_ids_json");
+        r.insert("owned_area_ids".into(), owned);
+        out.push(Value::Object(r));
+    }
+    Ok(out)
+}
+
+/// Insert or update an explicit project member assignment.
+pub fn upsert_project_member(
+    conn: &Connection,
+    project_id: &str,
+    peer_id: &str,
+    project_role: &str,
+    owned_area_ids: &[String],
+    notes: &str,
+) -> Result<Value, DbError> {
+    if query_one_map(
+        conn,
+        "SELECT 1 AS x FROM projects WHERE project_id = ?",
+        &[SqlValue::Text(project_id.to_string())],
+    )?
+    .is_none()
+    {
+        return Err(DbError::NotFound(format!(
+            "Project not found: {project_id}"
+        )));
+    }
+    let peer = peer_id.trim();
+    if peer.is_empty() {
+        return Err(DbError::Validation("peer_id is required.".to_string()));
+    }
+    if query_one_map(
+        conn,
+        "SELECT 1 AS x FROM members WHERE peer_id = ?",
+        &[SqlValue::Text(peer.to_string())],
+    )?
+    .is_none()
+    {
+        return Err(DbError::NotFound(format!(
+            "Unknown peer_id: {peer}"
+        )));
+    }
+    let role = {
+        let r = project_role.trim();
+        if r.is_empty() {
+            "contributor"
+        } else if r.chars().count() > 64 {
+            return Err(DbError::Validation(
+                "project_role is too long (max 64 chars).".to_string(),
+            ));
+        } else {
+            r
+        }
+    };
+    if notes.chars().count() > 2000 {
+        return Err(DbError::Validation(
+            "notes is too long (max 2000 chars).".to_string(),
+        ));
+    }
+    let mut owned: Vec<String> = owned_area_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    owned.sort();
+    owned.dedup();
+    if !owned.is_empty() {
+        let placeholders = vec!["?"; owned.len()].join(",");
+        let mut params: Vec<SqlValue> = vec![SqlValue::Text(project_id.to_string())];
+        for o in &owned {
+            params.push(SqlValue::Text(o.clone()));
+        }
+        let valid_cnt: i64 = conn.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM areas WHERE project_id = ? AND area_id IN ({placeholders})"
+            ),
+            params_from_iter(params.iter()),
+            |row| row.get(0),
+        )?;
+        if valid_cnt != owned.len() as i64 {
+            return Err(DbError::Validation(format!(
+                "owned_area_ids contains areas outside project '{project_id}'."
+            )));
+        }
+    }
+
+    let owned_json = serde_json::to_string(&owned).unwrap_or_else(|_| "[]".to_string());
+    let ts = now_ms();
+    with_transaction(conn, |c| {
+        c.execute(
+            "INSERT INTO project_members (
+                project_id, peer_id, project_role, owned_area_ids_json, notes, assigned_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(project_id, peer_id) DO UPDATE SET
+                project_role = excluded.project_role,
+                owned_area_ids_json = excluded.owned_area_ids_json,
+                notes = excluded.notes",
+            rusqlite::params![project_id, peer, role, owned_json, notes.trim(), ts],
+        )?;
+        Ok(())
+    })?;
+
+    let listed = list_project_members(conn, project_id)?;
+    for m in listed {
+        if m.get("peer_id").and_then(Value::as_str) == Some(peer) {
+            return Ok(m);
+        }
+    }
+    Err(DbError::NotFound(format!(
+        "Failed to retrieve project member: {peer}"
+    )))
+}
+
+/// Delete an explicit project member assignment.
+pub fn delete_project_member(
+    conn: &Connection,
+    project_id: &str,
+    peer_id: &str,
+) -> Result<Value, DbError> {
+    if query_one_map(
+        conn,
+        "SELECT 1 AS x FROM projects WHERE project_id = ?",
+        &[SqlValue::Text(project_id.to_string())],
+    )?
+    .is_none()
+    {
+        return Err(DbError::NotFound(format!(
+            "Project not found: {project_id}"
+        )));
+    }
+    let peer = peer_id.trim();
+    let deleted = with_transaction(conn, |c| {
+        let n = c.execute(
+            "DELETE FROM project_members WHERE project_id = ?1 AND peer_id = ?2",
+            rusqlite::params![project_id, peer],
+        )?;
+        Ok(n)
+    })?;
+    if deleted == 0 {
+        return Err(DbError::NotFound(format!(
+            "Project member not found: {project_id}/{peer}"
+        )));
+    }
+    Ok(json!({
+        "ok": true,
+        "project_id": project_id,
+        "peer_id": peer,
+        "deleted": true,
+    }))
+}
+
+struct ParticipantAccum {
+    projects: Vec<String>,
+    project_role: Option<String>,
+    owned_area_ids: Vec<String>,
+    notes: String,
+    explicit: bool,
+}
+
+fn record_participant(
+    acc: &mut HashMap<String, ParticipantAccum>,
+    members: &HashMap<String, Map<String, Value>>,
+    peer_id: &str,
+    project: &str,
+    explicit: bool,
+) {
+    if !members.contains_key(peer_id) {
+        return;
+    }
+    let entry = acc
+        .entry(peer_id.to_string())
+        .or_insert_with(|| ParticipantAccum {
+            projects: Vec::new(),
+            project_role: None,
+            owned_area_ids: Vec::new(),
+            notes: String::new(),
+            explicit: false,
+        });
+    if !entry.projects.iter().any(|p| p == project) {
+        entry.projects.push(project.to_string());
+    }
+    if explicit {
+        entry.explicit = true;
+    }
+}
+
+/// Unified roster of a project's participants (UXI-R02).
+///
+/// Combines explicit `project_members` rows with participants inferred from
+/// live signals: `areas.owner_host_id` (all members of the owning host),
+/// `tasks.assignee_id`, `tasks.verifier_id`, and `threads.created_by`.
+/// When `project_id` is `None`, participants across ALL projects are returned,
+/// each with the list of projects they participate in.
+pub fn list_project_participants(
+    conn: &Connection,
+    project_id: Option<&str>,
+) -> Result<Vec<Value>, DbError> {
+    let scope: Option<String> = project_id
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    // Load members + devices
+    let member_rows = query_maps(
+        conn,
+        "SELECT m.peer_id, m.host_id, m.agent_id, m.display_name, m.role, m.active,
+                d.display_name AS host_name, d.status AS host_status
+         FROM members m LEFT JOIN devices d ON d.host_id = m.host_id
+         ORDER BY m.created_at ASC",
+        &[],
+    )?;
+    let mut members: HashMap<String, Map<String, Value>> = HashMap::new();
+    let mut members_by_host: HashMap<String, Vec<String>> = HashMap::new();
+    for mr in member_rows {
+        let pid = map_str(&mr, "peer_id").unwrap_or("").to_string();
+        let hid = map_str(&mr, "host_id").unwrap_or("").to_string();
+        members_by_host.entry(hid).or_default().push(pid.clone());
+        members.insert(pid, mr);
+    }
+
+    // Projects in scope
+    let project_rows: Vec<Map<String, Value>> = match &scope {
+        Some(pid) => {
+            let row = query_one_map(
+                conn,
+                "SELECT project_id FROM projects WHERE project_id = ?",
+                &[SqlValue::Text(pid.clone())],
+            )?;
+            row.map(|r| vec![r]).unwrap_or_default()
+        }
+        None => query_maps(conn, "SELECT project_id FROM projects ORDER BY created_at ASC", &[])?,
+    };
+    let scope_ids: Vec<String> = project_rows
+        .iter()
+        .filter_map(|r| map_str(r, "project_id").map(|s| s.to_string()))
+        .collect();
+
+    // Areas in scope (id -> {name, branch, owner_host_id, created_at})
+    let (area_where, area_params) = match &scope {
+        Some(pid) => (
+            "WHERE project_id = ?",
+            vec![SqlValue::Text(pid.clone())],
+        ),
+        None => ("", Vec::new()),
+    };
+    let area_rows = query_maps(
+        conn,
+        &format!(
+            "SELECT area_id, project_id, name, branch, owner_host_id, created_at
+             FROM areas {area_where} ORDER BY created_at ASC"
+        ),
+        &area_params,
+    )?;
+
+    let mut area_owner_hosts: HashMap<(String, String), String> = HashMap::new(); // (project, host)
+    for a in &area_rows {
+        if let (Some(aid), Some(pid), Some(host)) = (
+            map_str(a, "area_id"),
+            map_str(a, "project_id"),
+            map_str(a, "owner_host_id").filter(|h| !h.is_empty()),
+        ) {
+            area_owner_hosts.insert((pid.to_string(), host.to_string()), aid.to_string());
+        }
+    }
+
+    // Accumulate participants
+    let mut acc: HashMap<String, ParticipantAccum> = HashMap::new();
+
+    for pid in &scope_ids {
+        // Explicit rows
+        let explicit_rows = query_maps(
+            conn,
+            "SELECT peer_id, project_role, owned_area_ids_json, notes
+             FROM project_members WHERE project_id = ?",
+            &[SqlValue::Text(pid.clone())],
+        )?;
+        for er in explicit_rows {
+            let peer = map_str(&er, "peer_id").unwrap_or("").to_string();
+            record_participant(&mut acc, &members, &peer, pid, true);
+            if let Some(entry) = acc.get_mut(&peer) {
+                entry.project_role = map_str(&er, "project_role").map(|s| s.to_string());
+                if let Value::Array(arr) =
+                    parse_json_str(er.get("owned_area_ids_json"), Value::Array(Vec::new()))
+                {
+                    entry.owned_area_ids = arr
+                        .into_iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect();
+                }
+                entry.notes = map_str(&er, "notes").unwrap_or("").to_string();
+            }
+        }
+
+        // Inferred: area owner hosts -> all members of that host
+        for ((owner_pid, host), _) in area_owner_hosts.iter() {
+            if owner_pid == pid {
+                if let Some(peers) = members_by_host.get(host) {
+                    for peer in peers {
+                        record_participant(&mut acc, &members, peer, pid, false);
+                    }
+                }
+            }
+        }
+
+        // Inferred: task assignees / verifiers
+        let task_rows = query_maps(
+            conn,
+            "SELECT DISTINCT assignee_id AS aid FROM tasks WHERE project_id = ? AND assignee_id IS NOT NULL
+             UNION
+             SELECT DISTINCT verifier_id AS aid FROM tasks WHERE project_id = ? AND verifier_id IS NOT NULL",
+            &[SqlValue::Text(pid.clone()), SqlValue::Text(pid.clone())],
+        )?;
+        for tr in task_rows {
+            if let Some(aid) = map_str(&tr, "aid").filter(|s| !s.is_empty()) {
+                record_participant(&mut acc, &members, aid, pid, false);
+            }
+        }
+
+        // Inferred: thread creators that map to members
+        let thread_rows = query_maps(
+            conn,
+            "SELECT DISTINCT created_by FROM threads WHERE project_id = ?",
+            &[SqlValue::Text(pid.clone())],
+        )?;
+        for thr in thread_rows {
+            if let Some(creator) = map_str(&thr, "created_by").filter(|s| !s.is_empty()) {
+                record_participant(&mut acc, &members, creator, pid, false);
+            }
+        }
+    }
+
+    // Active tasks per assignee
+    let placeholders = vec!["?"; ACTIVE_TASK_STATUSES.len()].join(",");
+    let active_params: Vec<SqlValue> = ACTIVE_TASK_STATUSES
+        .iter()
+        .map(|s| SqlValue::Text((*s).to_string()))
+        .collect();
+    let active_task_rows = query_maps(
+        conn,
+        &format!(
+            "SELECT t.task_id, t.project_id, t.title, t.status, t.priority, t.assignee_id
+             FROM tasks t
+             WHERE t.status IN ({placeholders}) AND t.assignee_id IS NOT NULL
+             ORDER BY t.sort_order ASC, t.created_at ASC"
+        ),
+        &active_params,
+    )?;
+    let mut active_tasks: HashMap<String, Vec<Value>> = HashMap::new();
+    for tr in active_task_rows {
+        let assignee = map_str(&tr, "assignee_id").unwrap_or("").to_string();
+        let task_project = map_str(&tr, "project_id").unwrap_or("").to_string();
+        let in_scope = scope
+            .as_ref()
+            .map(|s| s == &task_project)
+            .unwrap_or(scope_ids.iter().any(|p| p == &task_project));
+        if !in_scope {
+            continue;
+        }
+        active_tasks.entry(assignee).or_default().push(json!({
+            "task_id": map_str(&tr, "task_id").unwrap_or(""),
+            "title": map_str(&tr, "title").unwrap_or(""),
+            "status": map_str(&tr, "status").unwrap_or(""),
+            "priority": map_str(&tr, "priority").unwrap_or("P1"),
+        }));
+    }
+
+    // Assemble output
+    let mut ordered_peers: Vec<String> = acc.keys().cloned().collect();
+    ordered_peers.sort_by(|a, b| {
+        let pa = members.get(a).and_then(|m| map_str(m, "display_name"));
+        let pb = members.get(b).and_then(|m| map_str(m, "display_name"));
+        let da = pa.unwrap_or(a);
+        let db = pb.unwrap_or(b);
+        da.cmp(db).then_with(|| a.cmp(b))
+    });
+
+    let mut out = Vec::with_capacity(ordered_peers.len());
+    for peer in ordered_peers {
+        let Some(entry) = acc.get(&peer) else { continue };
+        let Some(m) = members.get(&peer) else { continue };
+        let host_id = map_str(m, "host_id").unwrap_or("").to_string();
+
+        // owned_areas: explicit owned_area_ids first, then host-owned areas in scope
+        let mut owned_ids: Vec<String> = entry.owned_area_ids.clone();
+        for a in &area_rows {
+            let a_pid = map_str(a, "project_id").unwrap_or("");
+            let a_id = map_str(a, "area_id").unwrap_or("");
+            let owner = map_str(a, "owner_host_id").unwrap_or("");
+            if owner == host_id
+                && entry.projects.iter().any(|p| p == a_pid)
+                && !owned_ids.iter().any(|x| x == a_id)
+            {
+                owned_ids.push(a_id.to_string());
+            }
+        }
+        let owned_areas: Vec<Value> = owned_ids
+            .iter()
+            .filter_map(|aid| {
+                area_rows
+                    .iter()
+                    .find(|a| map_str(a, "area_id") == Some(aid.as_str()))
+                    .map(|a| {
+                        json!({
+                            "area_id": aid,
+                            "name": map_str(a, "name").unwrap_or(""),
+                            "branch": map_str(a, "branch").unwrap_or(""),
+                        })
+                    })
+            })
+            .collect();
+
+        let tasks = active_tasks.remove(&peer).unwrap_or_default();
+        let active_task_count = tasks.len();
+
+        out.push(json!({
+            "peer_id": peer,
+            "display_name": m.get("display_name").cloned().unwrap_or(Value::Null),
+            "host_id": m.get("host_id").cloned().unwrap_or(Value::Null),
+            "host_name": m.get("host_name").cloned().unwrap_or(Value::Null),
+            "host_status": m.get("host_status").cloned().unwrap_or(Value::Null),
+            "agent_id": m.get("agent_id").cloned().unwrap_or(Value::Null),
+            "role": m.get("role").cloned().unwrap_or(Value::Null),
+            "active": m.get("active").cloned().unwrap_or(Value::Null),
+            "project_role": entry.project_role.clone(),
+            "source": if entry.explicit { "explicit" } else { "inferred" },
+            "owned_areas": owned_areas,
+            "active_tasks": tasks,
+            "active_task_count": active_task_count,
+            "project_ids": entry.projects.clone(),
+            "notes": entry.notes.clone(),
+        }));
+    }
+    Ok(out)
+}
+
+/// List devices annotated with project participation (UXI-R02).
+///
+/// Every host is annotated with `in_project: bool` (participation in the
+/// scoped project) and `project_ids: Vec<String>` (all projects in which the
+/// host or any of its members participates within the query scope).
+pub fn list_devices_scoped(
+    conn: &Connection,
+    project_id: Option<&str>,
+) -> Result<Vec<Value>, DbError> {
+    let participants = list_project_participants(conn, project_id)?;
+
+    // host -> set of projects it participates in (via its members)
+    let mut host_projects: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
+    for p in &participants {
+        let hid = p.get("host_id").and_then(Value::as_str).unwrap_or("");
+        if hid.is_empty() {
+            continue;
+        }
+        if let Some(projects) = p.get("project_ids").and_then(Value::as_array) {
+            for proj in projects.iter().filter_map(Value::as_str) {
+                host_projects
+                    .entry(hid.to_string())
+                    .or_default()
+                    .insert(proj.to_string());
+            }
+        }
+    }
+
+    // Areas owned directly by the host also count as host participation
+    let (area_where, area_params) = match project_id.filter(|s| !s.is_empty()) {
+        Some(pid) => (
+            "WHERE project_id = ?",
+            vec![SqlValue::Text(pid.to_string())],
+        ),
+        None => ("", Vec::new()),
+    };
+    let area_rows = query_maps(
+        conn,
+        &format!(
+            "SELECT project_id, owner_host_id FROM areas {area_where}"
+        ),
+        &area_params,
+    )?;
+    for a in &area_rows {
+        if let (Some(pid), Some(host)) = (
+            map_str(a, "project_id"),
+            map_str(a, "owner_host_id").filter(|h| !h.is_empty()),
+        ) {
+            host_projects
+                .entry(host.to_string())
+                .or_default()
+                .insert(pid.to_string());
+        }
+    }
+
+    let devices = list_devices(conn)?;
+    let scope_pid = project_id.filter(|s| !s.is_empty());
+    let mut out = Vec::with_capacity(devices.len());
+    for mut d in devices {
+        if let Some(obj) = d.as_object_mut() {
+            let host_id = obj.get("host_id").and_then(Value::as_str).unwrap_or("").to_string();
+            let projects: Vec<String> = host_projects
+                .get(&host_id)
+                .map(|set| set.iter().cloned().collect())
+                .unwrap_or_default();
+            let in_project = match scope_pid {
+                Some(pid) => projects.iter().any(|p| p == pid),
+                None => !projects.is_empty(),
+            };
+            obj.insert("in_project".into(), Value::from(in_project));
+            obj.insert(
+                "project_ids".into(),
+                Value::Array(projects.into_iter().map(Value::from).collect()),
+            );
+        }
+        out.push(d);
+    }
+    Ok(out)
 }
 
 pub fn create_device(conn: &Connection, data: &Value) -> Result<Value, DbError> {

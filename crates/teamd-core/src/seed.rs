@@ -1,13 +1,47 @@
 //! Realistic Korean demo seed data for `teamd-core` (100% parity with `teamd/seed.py`).
 
 use rusqlite::Connection;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::db::{hash_token, now_ms, with_transaction, DbError};
 
 const DAY_MS: i64 = 24 * 3600 * 1000;
 const HOUR_MS: i64 = 3600 * 1000;
 const MIN_MS: i64 = 60 * 1000;
+
+/// Format epoch milliseconds as an RFC 3339 UTC timestamp (no external deps).
+fn iso_utc(ms: i64) -> String {
+    const SECS_PER_DAY: i64 = 86_400;
+    let days = ms.div_euclid(SECS_PER_DAY);
+    let secs_of_day = ms.rem_euclid(SECS_PER_DAY);
+    // Howard Hinnant's civil_from_days
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 146_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    let hh = secs_of_day / 3600;
+    let mm = (secs_of_day % 3600) / 60;
+    let ss = secs_of_day % 60;
+    format!("{year:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}Z")
+}
+
+/// Build one recent-commit JSON entry.
+fn commit_json(sha: &str, message: &str, author: &str, ts: i64) -> Value {
+    json!({
+        "sha": sha,
+        "short_sha": sha.chars().take(7).collect::<String>(),
+        "message": message,
+        "author": author,
+        "date": iso_utc(ts),
+        "url": format!("https://github.com/insightflo/peers-bridge/commit/{sha}"),
+    })
+}
 
 /// Populate realistic Korean demo data.
 ///
@@ -24,11 +58,13 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
     with_transaction(conn, |c| {
         if force {
             for table in [
+                "task_comments",
                 "thread_comments",
                 "threads",
                 "task_audit",
                 "evidence",
                 "tasks",
+                "project_members",
                 "areas",
                 "members",
                 "devices",
@@ -191,7 +227,7 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
             }
         }
 
-        // 5. Areas
+        // 5. Areas (with realistic git/PR context — UXI-R01)
         struct AreaSeed<'a> {
             area_id: &'a str,
             name: &'a str,
@@ -213,7 +249,32 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
             approved_by: Option<&'a str>,
             approved_at: Option<i64>,
             created_at: i64,
+            recent_commits: Vec<Value>,
+            pr_title: Option<&'a str>,
+            pr_summary: Option<&'a str>,
+            pr_additions: i64,
+            pr_deletions: i64,
+            pr_changed_files: i64,
+            pr_files: Vec<Value>,
+            ci_checks: Vec<Value>,
         }
+        let ci = |name: &str, conclusion: &str| {
+            json!({
+                "name": name,
+                "status": "completed",
+                "conclusion": conclusion,
+                "url": format!("https://github.com/insightflo/peers-bridge/actions/runs/{name}-run"),
+            })
+        };
+        let file = |filename: &str, status: &str, additions: i64, deletions: i64, violation: bool| {
+            json!({
+                "filename": filename,
+                "status": status,
+                "additions": additions,
+                "deletions": deletions,
+                "violation": violation,
+            })
+        };
         let areas = [
             AreaSeed {
                 area_id: "shared",
@@ -236,6 +297,21 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 approved_by: Some("human"),
                 approved_at: Some(ts - 10 * DAY_MS),
                 created_at: ts - 10 * DAY_MS,
+                recent_commits: vec![
+                    commit_json("a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "feat(shared): v2 스키마 배열 필드 보장", "A1 코더", ts - 6 * HOUR_MS),
+                    commit_json("b2c3d4e5f60718293a4b5c6d7e8f9012345678a1", "chore(shared): 타입 lint 규칙 추가", "A1 코더", ts - 2 * DAY_MS),
+                    commit_json("c3d4e5f60718293a4b5c6d7e8f9012345678a1b2", "refactor(shared): 증거 메타 필드 표준화", "A1 코더", ts - 4 * DAY_MS),
+                ],
+                pr_title: Some("feat(shared): v2 스키마 배열 필드 보장"),
+                pr_summary: Some("v2 스키마에서 area_progress·bottleneks 필드를 항상 배열로 보장하고 증거 메타 필드를 표준화한다. api·web 영역의 파생 타입 정리를 위해 먼저 병합이 필요하다."),
+                pr_additions: 184,
+                pr_deletions: 62,
+                pr_changed_files: 2,
+                pr_files: vec![
+                    file("src/shared/types.ts", "modified", 142, 38, false),
+                    file("src/shared/meta.ts", "added", 42, 0, false),
+                ],
+                ci_checks: vec![ci("cargo-test", "success"), ci("type-check", "success")],
             },
             AreaSeed {
                 area_id: "api",
@@ -258,6 +334,23 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 approved_by: Some("human"),
                 approved_at: Some(ts - 10 * DAY_MS),
                 created_at: ts - 10 * DAY_MS + 1000,
+                recent_commits: vec![
+                    commit_json("d4e5f6a7b8c90123456789abcdef0123456789ab", "feat(api): users.legacy_col 정리 마이그레이션", "A1 코더", ts - 5 * HOUR_MS),
+                    commit_json("e5f6a708192a3b4c5d6e7f8091a2b3c4d5e6f70", "fix(api): 백업 스냅샷 보관 로직 보강", "A1 코더", ts - 1 * DAY_MS),
+                    commit_json("f6a708192a3b4c5d6e7f8091a2b3c4d5e6f708", "test(api): 마이그레이션 롤백 시나리오 추가", "A1 코더", ts - 3 * DAY_MS),
+                    commit_json("07a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a", "chore(api): 스키마 lint 규칙 동기화", "A1 코더", ts - 5 * DAY_MS),
+                ],
+                pr_title: Some("feat(api): users.legacy_col 정리 마이그레이션"),
+                pr_summary: Some("users.legacy_col 삭제 마이그레이션을 적용한다. 백업 스냅샷 보관 후 DROP COLUMN을 진행하나 schema-migration-guard가 실패해 승인 대기 중이다."),
+                pr_additions: 312,
+                pr_deletions: 96,
+                pr_changed_files: 3,
+                pr_files: vec![
+                    file("src/api/schema.sql", "modified", 128, 44, false),
+                    file("src/api/migrations/001_drop_legacy.sql", "added", 76, 0, false),
+                    file("src/api/backup.py", "modified", 108, 52, false),
+                ],
+                ci_checks: vec![ci("cargo-test", "success"), ci("schema-migration-guard", "failure")],
             },
             AreaSeed {
                 area_id: "web",
@@ -280,6 +373,26 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 approved_by: Some("human"),
                 approved_at: Some(ts - 9 * DAY_MS),
                 created_at: ts - 9 * DAY_MS,
+                recent_commits: vec![
+                    commit_json("7890abcdef0123456789abcdef0123456789abcd", "feat(web): DriftBadge 컴포넌트 추가", "Win 코더", ts - 3 * HOUR_MS),
+                    commit_json("890abcdef0123456789abcdef0123456789abcde", "feat(web): 파이프라인 타임라인 라일 렌더링", "Win 코더", ts - 2 * DAY_MS),
+                    commit_json("90abcdef0123456789abcdef0123456789abcdef", "fix(web): 모바일 스테이지 필터 터치 영역 수정", "Win 코더", ts - 4 * DAY_MS),
+                ],
+                pr_title: Some("feat(web): 영역·브랜치 드리프트 표시 구현"),
+                pr_summary: Some("팀 대시보드에 영역·브랜치 드리프트 표시를 추가한다. DriftBadge 타입이 필요해 임시로 shared/types.ts를 수정했으나 area-scope-check가 실패했다."),
+                pr_additions: 486,
+                pr_deletions: 74,
+                pr_changed_files: 3,
+                pr_files: vec![
+                    file("src/web/components/DriftBadge.tsx", "added", 216, 0, false),
+                    file("src/web/views/Pipeline.tsx", "modified", 198, 58, false),
+                    file("src/shared/types.ts", "modified", 72, 16, true),
+                ],
+                ci_checks: vec![
+                    ci("cargo-test", "success"),
+                    ci("area-scope-check", "failure"),
+                    ci("web-build", "success"),
+                ],
             },
             AreaSeed {
                 area_id: "docs",
@@ -302,6 +415,20 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 approved_by: Some("human"),
                 approved_at: Some(ts - 11 * DAY_MS),
                 created_at: ts - 11 * DAY_MS,
+                recent_commits: vec![
+                    commit_json("9c1e4a2b3c4d5e6f708192a3b4c5d6e7f8091a2b", "docs: v0.2 분산 검증 파이프라인 설계 문서", "Mac 코더", ts - 3 * DAY_MS),
+                    commit_json("1e2f3a4b5c6d7e8f901a2b3c4d5e6f708192a3b4", "docs: CI 블루프린트 area-check 게이트 명시", "Mac 코더", ts - 4 * DAY_MS),
+                ],
+                pr_title: Some("docs: v0.2 분산 검증 파이프라인 설계"),
+                pr_summary: Some("v0.2 분산 검증 파이프라인 설계 문서를 추가한다. 검증 대기 병목 분석과 area-check CI 게이트 설계를 포함한다."),
+                pr_additions: 642,
+                pr_deletions: 18,
+                pr_changed_files: 2,
+                pr_files: vec![
+                    file("docs/specs/v0.2-pipeline.md", "added", 608, 0, false),
+                    file("docs/README.md", "modified", 34, 18, false),
+                ],
+                ci_checks: vec![ci("cargo-test", "success"), ci("docs-link-check", "success")],
             },
             AreaSeed {
                 area_id: "infra",
@@ -324,6 +451,17 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 approved_by: None,
                 approved_at: None,
                 created_at: ts - 1 * DAY_MS,
+                recent_commits: vec![
+                    commit_json("2f3a4b5c6d7e8f901a2b3c4d5e6f708192a3b4c", "ci(infra): area-scope-check 워크플로우 초안", "Mac 코더", ts - 12 * HOUR_MS),
+                    commit_json("3a4b5c6d7e8f901a2b3c4d5e6f708192a3b4c5", "chore(infra): 셀프 호스티드 러너 라벨 정리", "Mac 코더", ts - 2 * DAY_MS),
+                ],
+                pr_title: None,
+                pr_summary: None,
+                pr_additions: 0,
+                pr_deletions: 0,
+                pr_changed_files: 0,
+                pr_files: vec![],
+                ci_checks: vec![],
             },
         ];
         {
@@ -333,13 +471,19 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                     owner_host_id, base_commit, merge_order, branch_state,
                     head_sha, ahead_by, behind_by, open_pr_number, ci_status,
                     mergeable_state, area_violation, last_synced_at,
-                    approved_by, approved_at, created_at
+                    approved_by, approved_at, created_at,
+                    recent_commits_json, pr_title, pr_summary,
+                    pr_additions, pr_deletions, pr_changed_files,
+                    pr_files_json, ci_checks_json
                 ) VALUES (
                     ?1, 'peers-bridge', ?2, ?3, ?4, ?5,
                     ?6, ?7, ?8, ?9,
                     ?10, ?11, ?12, ?13, ?14,
                     ?15, ?16, ?17,
-                    ?18, ?19, ?20
+                    ?18, ?19, ?20,
+                    ?21, ?22, ?23,
+                    ?24, ?25, ?26,
+                    ?27, ?28
                 )",
             )?;
             for a in &areas {
@@ -364,6 +508,14 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                     a.approved_by,
                     a.approved_at,
                     a.created_at,
+                    serde_json::to_string(&a.recent_commits).unwrap(),
+                    a.pr_title,
+                    a.pr_summary,
+                    a.pr_additions,
+                    a.pr_deletions,
+                    a.pr_changed_files,
+                    serde_json::to_string(&a.pr_files).unwrap(),
+                    serde_json::to_string(&a.ci_checks).unwrap(),
                 ])?;
             }
         }
@@ -395,7 +547,16 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
             reworks: i64,
             created_at: i64,
             updated_at: i64,
+            description: &'a str,
+            spec_path: Option<&'a str>,
+            spec_url: Option<&'a str>,
+            issue_number: Option<i64>,
+            issue_url: Option<&'a str>,
+            acceptance_criteria: Vec<Value>,
         }
+        let ac = |id: &str, text: &str, done: bool| {
+            json!({"id": id, "text": text, "done": done})
+        };
         let tasks = [
             TaskSeed {
                 task_id: "T-01",
@@ -423,6 +584,16 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 reworks: 0,
                 created_at: ts - 6 * DAY_MS,
                 updated_at: ts - 3 * DAY_MS,
+                description: "v0.1 단일 검증자 구조의 병목을 분석해 v0.2 분산 검증 파이프라인 설계를 문서화한다. A1·맥 reporter 증거 이중 수신, area-check CI 게이트, 머지 트레인 1회 실증 시나리오를 포함한다.",
+                spec_path: Some("docs/specs/v0.2-pipeline.md"),
+                spec_url: Some("https://github.com/insightflo/peers-bridge/blob/main/docs/specs/v0.2-pipeline.md"),
+                issue_number: Some(101),
+                issue_url: Some("https://github.com/insightflo/peers-bridge/issues/101"),
+                acceptance_criteria: vec![
+                    ac("ac-1", "검증 대기 시간 p50/p95 병목 분석 수치 기재", true),
+                    ac("ac-2", "area → CI → 머지 트레인 → 배포 파이프라인 다이어그램 포함", true),
+                    ac("ac-3", "CI 블루프린트에 area-check 게이트 명시", true),
+                ],
             },
             TaskSeed {
                 task_id: "T-02",
@@ -450,6 +621,16 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 reworks: 0,
                 created_at: ts - 5 * DAY_MS,
                 updated_at: ts - 2 * DAY_MS,
+                description: "v1 응답 스키마의 null-가능 필드를 정리하고 v2 계약을 정의한다. area_progress·bottlenecks는 항상 배열을 보장하고 증거 메타 필드를 표준화한다.",
+                spec_path: Some("docs/specs/v2-schema.md"),
+                spec_url: Some("https://github.com/insightflo/peers-bridge/blob/main/docs/specs/v2-schema.md"),
+                issue_number: Some(102),
+                issue_url: Some("https://github.com/insightflo/peers-bridge/issues/102"),
+                acceptance_criteria: vec![
+                    ac("ac-1", "area_progress·bottleneks 필드 빈 경우 [] 보장", true),
+                    ac("ac-2", "증거 메타 필드(task_id/fork_id/area) 표준화", true),
+                    ac("ac-3", "v1→v2 마이그레이션 가이드 문서화", true),
+                ],
             },
             TaskSeed {
                 task_id: "T-03",
@@ -477,6 +658,16 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 reworks: 0,
                 created_at: ts - 4 * DAY_MS,
                 updated_at: ts - 4 * HOUR_MS,
+                description: "증거 번들의 SHA-256 해시 계산과 멱등키 생성 유틸리티를 src/shared에 추가한다. 중복 수신 시 동일 증거로 병합되도록 키 파생 규칙을 정의한다.",
+                spec_path: Some("docs/specs/v0.2-pipeline.md"),
+                spec_url: Some("https://github.com/insightflo/peers-bridge/blob/main/docs/specs/v0.2-pipeline.md"),
+                issue_number: Some(103),
+                issue_url: Some("https://github.com/insightflo/peers-bridge/issues/103"),
+                acceptance_criteria: vec![
+                    ac("ac-1", "해시 유틸리티 유닛테스트 12개 통과", true),
+                    ac("ac-2", "멱속키 파생 규칙 문서화", true),
+                    ac("ac-3", "중복 수신 병합 시나리오 통합테스트", false),
+                ],
             },
             TaskSeed {
                 task_id: "T-04",
@@ -504,6 +695,16 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 reworks: 2,
                 created_at: ts - 3 * DAY_MS,
                 updated_at: ts - 1 * HOUR_MS,
+                description: "users.legacy_col을 정리하는 one-way 마이그레이션을 적용한다. DROP COLUMN 전 백업 스냅샷 보관 절차와 롤백 불가 경고를 게이트에 포함해야 한다.",
+                spec_path: Some("docs/specs/api-migration-001.md"),
+                spec_url: Some("https://github.com/insightflo/peers-bridge/blob/main/docs/specs/api-migration-001.md"),
+                issue_number: Some(104),
+                issue_url: Some("https://github.com/insightflo/peers-bridge/issues/104"),
+                acceptance_criteria: vec![
+                    ac("ac-1", "백업 스냅샷 보관 후 DROP COLUMN 실행", false),
+                    ac("ac-2", "schema-migration-guard CI 통과", false),
+                    ac("ac-3", "롤백 불가 경고 배너 표시", true),
+                ],
             },
             TaskSeed {
                 task_id: "T-05",
@@ -531,6 +732,16 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 reworks: 0,
                 created_at: ts - 2 * DAY_MS,
                 updated_at: ts - 15 * MIN_MS,
+                description: "원격 reporter가 증거를 제출하는 POST /evidence 엔드포인트를 구현한다. 멱등키 중복 처리, 기기 토큰 인증, 검증 상태 전이를 포함한다.",
+                spec_path: Some("docs/specs/v0.2-pipeline.md"),
+                spec_url: Some("https://github.com/insightflo/peers-bridge/blob/main/docs/specs/v0.2-pipeline.md"),
+                issue_number: Some(105),
+                issue_url: Some("https://github.com/insightflo/peers-bridge/issues/105"),
+                acceptance_criteria: vec![
+                    ac("ac-1", "멱등키 중복 수신 시 동일 증거 병합", true),
+                    ac("ac-2", "기기 토큰 인증 401/403 처리", true),
+                    ac("ac-3", "검증 상태 전이 통합테스트", false),
+                ],
             },
             TaskSeed {
                 task_id: "T-06",
@@ -558,6 +769,16 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 reworks: 1,
                 created_at: ts - 2 * DAY_MS,
                 updated_at: ts - 2 * MIN_MS,
+                description: "팀 대시보드에 영역별 브랜치 드리프트(behind_by) 경로를 DriftBadge로 표시한다. shared 타입 분리 전 임시 수정은 협의 스레드에서 처리한다.",
+                spec_path: Some("docs/specs/drift-ui.md"),
+                spec_url: Some("https://github.com/insightflo/peers-bridge/blob/main/docs/specs/drift-ui.md"),
+                issue_number: Some(106),
+                issue_url: Some("https://github.com/insightflo/peers-bridge/issues/106"),
+                acceptance_criteria: vec![
+                    ac("ac-1", "DriftBadge에 behind_by·mergeable_state 표시", true),
+                    ac("ac-2", "영역 위반 배지 표시", false),
+                    ac("ac-3", "모바일 화면 오버플로 없음", false),
+                ],
             },
             TaskSeed {
                 task_id: "T-07",
@@ -585,6 +806,15 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 reworks: 0,
                 created_at: ts - 1 * DAY_MS,
                 updated_at: ts - 1 * DAY_MS,
+                description: "검증자·피검증자가 같은 호스트에 배정되지 않도록 교차 장치 verifier를 자동 배정하는 스케줄러를 구현한다. T-04 마이그레이션 완료 후 착수한다.",
+                spec_path: Some("docs/specs/cross-device-verifier.md"),
+                spec_url: Some("https://github.com/insightflo/peers-bridge/blob/main/docs/specs/cross-device-verifier.md"),
+                issue_number: Some(107),
+                issue_url: Some("https://github.com/insightflo/peers-bridge/issues/107"),
+                acceptance_criteria: vec![
+                    ac("ac-1", "같은 호스트 배정 방지 규칙 유닛테스트", false),
+                    ac("ac-2", "배정 후보 부족 시 needs_human 스레드 개설", false),
+                ],
             },
             TaskSeed {
                 task_id: "T-08",
@@ -612,6 +842,16 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 reworks: 0,
                 created_at: ts - 1 * DAY_MS + 1000,
                 updated_at: ts - 1 * DAY_MS + 1000,
+                description: "선행 영역 머지 시 drift_warn 상태 영역에 리베이스를 일괄 트리거하는 UI를 구현한다. 진행 상황과 실패 항목을 인플라이트 보드에 표시한다.",
+                spec_path: Some("docs/specs/drift-ui.md"),
+                spec_url: Some("https://github.com/insightflo/peers-bridge/blob/main/docs/specs/drift-ui.md"),
+                issue_number: Some(108),
+                issue_url: Some("https://github.com/insightflo/peers-bridge/issues/108"),
+                acceptance_criteria: vec![
+                    ac("ac-1", "드리프트 영역 일괄 리베이스 버튼", false),
+                    ac("ac-2", "실패 항목 재시도 UI", false),
+                    ac("ac-3", "진행률 표시", false),
+                ],
             },
         ];
         {
@@ -622,14 +862,18 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                     assignee_id, verifier_id,
                     status, attempt, broker_msg_id, fork_id, target_head, branch,
                     pr_number, merge_sha, lease_until, last_heartbeat, reworks,
-                    close_reason, created_by, created_at, updated_at
+                    close_reason, created_by, created_at, updated_at,
+                    description, spec_url, spec_path, issue_url, issue_number,
+                    acceptance_criteria_json
                 ) VALUES (
                     ?1, 'peers-bridge', ?2, ?3, ?4,
                     ?5, ?6, ?7, ?8, ?9, ?10,
                     ?11, ?12,
                     ?13, ?14, ?15, ?16, ?17, ?18,
                     ?19, ?20, ?21, ?22, ?23,
-                    NULL, 'human', ?24, ?25
+                    NULL, 'human', ?24, ?25,
+                    ?26, ?27, ?28, ?29, ?30,
+                    ?31
                 )",
             )?;
             for t in &tasks {
@@ -659,6 +903,12 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                     t.reworks,
                     t.created_at,
                     t.updated_at,
+                    t.description,
+                    t.spec_url,
+                    t.spec_path,
+                    t.issue_url,
+                    t.issue_number,
+                    serde_json::to_string(&t.acceptance_criteria).unwrap(),
                 ])?;
             }
         }
@@ -898,6 +1148,141 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
             )?;
             for cm in &comments {
                 stmt.execute(rusqlite::params![cm.0, cm.1, cm.2, cm.3, cm.4, cm.5, cm.6])?;
+            }
+        }
+
+        // 10. Task Comments — worklog / blocker / decision entries (UXI-R01)
+        let task_comments = [
+            (
+                "TCMT-01",
+                "T-01",
+                "mac-coder",
+                "worklog",
+                "v0.1 병목 분석 수치 정리 완료. p50 검증 대기 38분 → 문서 3장 초안 올림.",
+                ts - 5 * DAY_MS,
+            ),
+            (
+                "TCMT-02",
+                "T-01",
+                "mac-verifier",
+                "decision",
+                "ADR-04에 따라 모든 PR 본문 첫 3줄에 task_id/fork_id/area 메타 라인을 필수로 기재한다.",
+                ts - 3 * DAY_MS,
+            ),
+            (
+                "TCMT-03",
+                "T-02",
+                "a1-coder",
+                "worklog",
+                "v2 스키마 초안 커밋 2개 푸시. 배열 보장 필드 4개 정리 완료.",
+                ts - 3 * DAY_MS,
+            ),
+            (
+                "TCMT-04",
+                "T-03",
+                "a1-coder",
+                "worklog",
+                "해시 유틸리티 구현 완료, 유닛테스트 12개 통과. 중복 수신 병합 통합테스트 작성 중.",
+                ts - 6 * HOUR_MS,
+            ),
+            (
+                "TCMT-05",
+                "T-04",
+                "a1-coder",
+                "blocker",
+                "users.legacy_col DROP은 one-way 마이그레이션이다. 백업 스냅샷 보관 계획 확정 전까지 진행 불가.",
+                ts - 6 * HOUR_MS,
+            ),
+            (
+                "TCMT-06",
+                "T-05",
+                "a1-coder",
+                "worklog",
+                "POST /evidence 수신 엔드포인트 구현. 멱등키 중복 처리 포함, 검증 상태 전이 테스트 진행 중.",
+                ts - 30 * MIN_MS,
+            ),
+            (
+                "TCMT-07",
+                "T-06",
+                "win-coder",
+                "worklog",
+                "DriftBadge 컴포넌트 초안 완료. shared 타입 임시 수정 건은 THR-02에서 협의 중.",
+                ts - 2 * HOUR_MS,
+            ),
+            (
+                "TCMT-08",
+                "T-07",
+                "human",
+                "decision",
+                "교차 장치 배정은 T-04 마이그레이션 완료 후 착수한다. 후보 부족 시 needs_human 스레드로 승격.",
+                ts - 12 * HOUR_MS,
+            ),
+        ];
+        {
+            let mut stmt = c.prepare(
+                "INSERT INTO task_comments (
+                    comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind
+                ) VALUES (?1, ?2, ?3, ?4, '[]', NULL, ?5, ?6)",
+            )?;
+            for cm in &task_comments {
+                stmt.execute(rusqlite::params![
+                    // (comment_id, task_id, author, entry_kind, body, created_at)
+                    cm.0,
+                    cm.1,
+                    cm.2,
+                    cm.4,
+                    cm.5,
+                    cm.3,
+                ])?;
+            }
+        }
+
+        // 11. Project Members — explicit roster (UXI-R02)
+        let project_members = [
+            (
+                "peers-bridge",
+                "mac-coder",
+                "리드",
+                json!(["docs", "infra"]).to_string(),
+                "설계 문서·영역 승인 담당. v0.2 파이프라인 전체 리뷰.",
+            ),
+            (
+                "peers-bridge",
+                "mac-verifier",
+                "검증자",
+                json!([]).to_string(),
+                "one-way 리스크·증거 검증 최종 게이트 담당.",
+            ),
+            (
+                "peers-bridge",
+                "a1-coder",
+                "백엔드",
+                json!(["shared", "api"]).to_string(),
+                "shared 타입·api 마이그레이션 담당.",
+            ),
+            (
+                "peers-bridge",
+                "win-coder",
+                "프론트엔드",
+                json!(["web"]).to_string(),
+                "대시보드 UI·드리프트 표시 담당.",
+            ),
+        ];
+        {
+            let mut stmt = c.prepare(
+                "INSERT INTO project_members (
+                    project_id, peer_id, project_role, owned_area_ids_json, notes, assigned_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for pm in &project_members {
+                stmt.execute(rusqlite::params![
+                    pm.0,
+                    pm.1,
+                    pm.2,
+                    pm.3,
+                    pm.4,
+                    ts - 9 * DAY_MS,
+                ])?;
             }
         }
 

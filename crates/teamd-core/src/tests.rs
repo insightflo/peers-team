@@ -7,10 +7,12 @@ use serde_json::json;
 use crate::db::{
     add_thread_comment, approve_area, archive_project, connect, create_area, create_device,
     create_milestone, create_project, create_task, create_thread, get_overview, get_project,
-    get_task, get_thread_detail, get_wbs, globs_overlap, hash_token, init_db, list_areas,
-    list_devices, list_inbox, list_milestones, list_projects, list_task_audit, list_tasks,
-    list_threads, new_id, record_milestone_broadcast, resolve_thread, rotate_device_token,
-    transition_task, update_milestone, update_project, update_task, DbError,
+    get_task, get_task_timeline, get_thread_detail, get_wbs, globs_overlap, hash_token, init_db,
+    list_areas, list_devices, list_devices_scoped, list_inbox, list_milestones, list_project_members,
+    list_project_participants, list_projects, list_task_audit, list_tasks, list_threads, new_id,
+    record_milestone_broadcast, resolve_thread, rotate_device_token, transition_task,
+    update_area_git_context, update_milestone, update_project, update_task, upsert_project_member,
+    delete_project_member, DbError,
 };
 use crate::db::{
     clamp_pairing_ttl_sec, consume_pairing_code, create_pairing_code, get_pairing_code,
@@ -71,6 +73,7 @@ fn test_schema_10_tables_wal_and_safe_migrations() {
         "thread_comments",
         "thread_interactions",
         "task_comments",
+        "project_members",
         "enrollment_codes",
         "app_settings",
         "pairing_codes",
@@ -170,6 +173,26 @@ fn test_schema_10_tables_wal_and_safe_migrations() {
         "updated_at",
     ] {
         assert!(p_cols.contains(col), "missing migrated projects.{col}");
+    }
+    drop(p_stmt);
+
+    // UXI-R01: legacy tasks gain the additive detail columns
+    let mut t_stmt = legacy.prepare("PRAGMA table_info(tasks)").unwrap();
+    let t_cols: HashSet<String> = t_stmt
+        .query_map([], |r| r.get(1))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    drop(t_stmt);
+    for col in [
+        "description",
+        "spec_url",
+        "spec_path",
+        "issue_url",
+        "issue_number",
+        "acceptance_criteria_json",
+    ] {
+        assert!(t_cols.contains(col), "missing migrated tasks.{col}");
     }
 }
 
@@ -1280,13 +1303,13 @@ fn test_find_last_agent_peer_for_thread_and_task() {
         find_last_agent_peer_for_task(&conn, "T-999"),
         Err(DbError::NotFound(_))
     ));
-    add_task_comment(&conn, "T-05", "human", "사람 확인", None, None).unwrap();
+    add_task_comment(&conn, "T-05", "human", "사람 확인", None, None, None).unwrap();
     let task_peer = find_last_agent_peer_for_task(&conn, "T-05").unwrap();
     assert!(
         matches!(task_peer.as_deref(), Some("a1-coder") | None),
         "unexpected task peer: {task_peer:?}"
     );
-    add_task_comment(&conn, "T-05", "mac-coder", "과제 코멘트", None, None).unwrap();
+    add_task_comment(&conn, "T-05", "mac-coder", "과제 코멘트", None, None, None).unwrap();
     assert_eq!(
         find_last_agent_peer_for_task(&conn, "T-05").unwrap(),
         Some("mac-coder".to_string())
@@ -1506,4 +1529,360 @@ fn test_mcp_acl_rules_crud_and_cascade_delete() {
     let remaining = list_mcp_acl_rules(&conn, None).unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0]["conn_id"], "MCPC-2");
+}
+
+
+/// UXI-R01: opening a legacy (pre-UXI) production DB with the current schema
+/// preserves every existing row, backfills valid defaults for the additive
+/// columns, and enables the new CRUD surfaces (git context, timeline,
+/// project members, participants) — zero data loss, zero destructive DDL.
+#[test]
+fn test_legacy_db_additive_migration_preserves_rows() {
+    let tmp_path = std::env::temp_dir().join(format!(
+        "teamd_core_legacy_{}.db",
+        new_id("")
+    ));
+
+    // 1. Create the OLD schema (no UXI columns, no project_members table).
+    {
+        let legacy = connect(&tmp_path).expect("connect legacy");
+        legacy
+            .execute_batch(
+                "PRAGMA foreign_keys=ON;
+                CREATE TABLE projects (
+                    project_id     TEXT PRIMARY KEY,
+                    name           TEXT NOT NULL DEFAULT '',
+                    description    TEXT NOT NULL DEFAULT '',
+                    repo           TEXT NOT NULL UNIQUE,
+                    default_branch TEXT NOT NULL DEFAULT 'main',
+                    status         TEXT NOT NULL DEFAULT 'active',
+                    deploy_env     TEXT NOT NULL DEFAULT '',
+                    deploy_url     TEXT NOT NULL DEFAULT '',
+                    ci_ready       INTEGER NOT NULL DEFAULT 0,
+                    ruleset_ready  INTEGER NOT NULL DEFAULT 0,
+                    drift_warn_n   INTEGER NOT NULL DEFAULT 20,
+                    merge_strategy TEXT NOT NULL DEFAULT 'squash',
+                    created_at     INTEGER NOT NULL,
+                    updated_at     INTEGER,
+                    local_path     TEXT NOT NULL DEFAULT '',
+                    remote_todos_json TEXT NOT NULL DEFAULT '',
+                    remote_todos_synced_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE devices (
+                    host_id      TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    tailscale_ip TEXT,
+                    token_hash   TEXT NOT NULL,
+                    status       TEXT NOT NULL DEFAULT 'active',
+                    last_seen_at INTEGER,
+                    created_at   INTEGER NOT NULL
+                );
+                CREATE TABLE members (
+                    peer_id      TEXT PRIMARY KEY,
+                    host_id      TEXT NOT NULL REFERENCES devices(host_id),
+                    agent_id     TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    role         TEXT NOT NULL DEFAULT 'coder',
+                    skills       TEXT NOT NULL DEFAULT '[]',
+                    capacity     INTEGER NOT NULL DEFAULT 1,
+                    active       INTEGER NOT NULL DEFAULT 1,
+                    created_at   INTEGER NOT NULL
+                );
+                CREATE TABLE areas (
+                    area_id        TEXT PRIMARY KEY,
+                    project_id     TEXT NOT NULL REFERENCES projects(project_id),
+                    name           TEXT NOT NULL,
+                    scope_globs    TEXT NOT NULL,
+                    branch         TEXT NOT NULL,
+                    branch_mode    TEXT NOT NULL DEFAULT 'two_tier',
+                    owner_host_id  TEXT REFERENCES devices(host_id),
+                    base_commit    TEXT NOT NULL,
+                    merge_order    TEXT NOT NULL DEFAULT '[]',
+                    branch_state   TEXT NOT NULL DEFAULT 'provisioned',
+                    head_sha       TEXT,
+                    ahead_by       INTEGER NOT NULL DEFAULT 0,
+                    behind_by      INTEGER NOT NULL DEFAULT 0,
+                    open_pr_number INTEGER,
+                    ci_status      TEXT,
+                    mergeable_state TEXT,
+                    area_violation INTEGER NOT NULL DEFAULT 0,
+                    last_synced_at INTEGER,
+                    approved_by    TEXT,
+                    approved_at    INTEGER,
+                    created_at     INTEGER NOT NULL,
+                    UNIQUE(project_id, name)
+                );
+                CREATE TABLE tasks (
+                    task_id        TEXT PRIMARY KEY,
+                    project_id     TEXT NOT NULL REFERENCES projects(project_id),
+                    milestone_id   TEXT,
+                    area_id        TEXT NOT NULL REFERENCES areas(area_id),
+                    parent_task_id TEXT REFERENCES tasks(task_id),
+                    title          TEXT NOT NULL,
+                    priority       TEXT NOT NULL DEFAULT 'P1',
+                    start_at       INTEGER,
+                    due_at         INTEGER,
+                    depends_on     TEXT NOT NULL DEFAULT '[]',
+                    sort_order     INTEGER NOT NULL DEFAULT 0,
+                    assignee_id    TEXT REFERENCES members(peer_id),
+                    verifier_id    TEXT REFERENCES members(peer_id),
+                    status         TEXT NOT NULL DEFAULT 'queued',
+                    attempt        INTEGER NOT NULL DEFAULT 0,
+                    broker_msg_id  INTEGER,
+                    fork_id        TEXT,
+                    target_head    TEXT,
+                    branch         TEXT,
+                    pr_number      INTEGER,
+                    merge_sha      TEXT,
+                    lease_until    INTEGER,
+                    last_heartbeat INTEGER,
+                    reworks        INTEGER NOT NULL DEFAULT 0,
+                    close_reason   TEXT,
+                    created_by     TEXT NOT NULL,
+                    created_at     INTEGER NOT NULL,
+                    updated_at     INTEGER NOT NULL
+                );
+                CREATE TABLE task_audit (
+                    seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_id TEXT NOT NULL,
+                    at      INTEGER NOT NULL,
+                    actor   TEXT NOT NULL,
+                    event   TEXT NOT NULL,
+                    detail  TEXT
+                );
+                CREATE TABLE task_comments (
+                    comment_id   TEXT PRIMARY KEY,
+                    task_id      TEXT NOT NULL,
+                    author       TEXT NOT NULL,
+                    body         TEXT NOT NULL,
+                    mentions     TEXT NOT NULL DEFAULT '[]',
+                    evidence_ref TEXT,
+                    created_at   INTEGER NOT NULL
+                );
+                ",
+            )
+            .expect("create legacy schema");
+
+        // 2. Insert legacy production rows: project, device, member, area,
+        //    task, audit, comment.
+        let ts = 1_700_000_000_000i64;
+        legacy
+            .execute(
+                "INSERT INTO projects (project_id, repo, default_branch, ci_ready, drift_warn_n, created_at)
+                 VALUES ('PRJ-L', 'legacy/old-repo', 'main', 1, 25, ?1)",
+                [ts],
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO devices (host_id, display_name, token_hash, status, last_seen_at, created_at)
+                 VALUES ('HOST-L', 'Legacy Host', 'x', 'active', ?1, ?1)",
+                [ts],
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, created_at)
+                 VALUES ('PEER-L', 'HOST-L', 'legacy-agent', 'Legacy Peer', 'coder', ?1)",
+                [ts],
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, owner_host_id,
+                    base_commit, branch_state, approved_by, approved_at, created_at)
+                 VALUES ('AREA-L', 'PRJ-L', 'legacy', 'src/legacy/**', 'area/legacy', 'HOST-L',
+                    'deadbeef', 'active', 'human', ?1, ?1)",
+                [ts],
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO tasks (task_id, project_id, area_id, title, priority, status, assignee_id,
+                    created_by, created_at, updated_at)
+                 VALUES ('T-L', 'PRJ-L', 'AREA-L', '레거시 과제', 'P1', 'running', 'PEER-L',
+                    'human', ?1, ?1)",
+                [ts],
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                 VALUES ('T-L', ?1, 'human', 'created', '{\"status\": \"queued\"}')",
+                [ts],
+            )
+            .unwrap();
+        legacy
+            .execute(
+                "INSERT INTO task_comments (comment_id, task_id, author, body, created_at)
+                 VALUES ('CMT-L', 'T-L', 'PEER-L', '레거시 코멘트', ?1)",
+                [ts],
+            )
+            .unwrap();
+    } // drop -> WAL checkpoint on close
+
+    // 3. Reopen with the CURRENT schema runner (idempotent migration).
+    let conn = connect(&tmp_path).expect("reopen legacy db");
+    init_db(&conn).expect("migrate legacy db");
+
+    // 4. All legacy rows survive intact.
+    let projects = list_projects(&conn, true).unwrap();
+    let proj = projects
+        .iter()
+        .find(|p| p["project_id"].as_str() == Some("PRJ-L"))
+        .expect("legacy project survived");
+    assert_eq!(proj["repo"].as_str(), Some("legacy/old-repo"));
+    assert_eq!(proj["drift_warn_n"], 25);
+
+    let devices = list_devices(&conn).unwrap();
+    let dev = devices
+        .iter()
+        .find(|d| d["host_id"].as_str() == Some("HOST-L"))
+        .expect("legacy device survived");
+    assert_eq!(dev["display_name"].as_str(), Some("Legacy Host"));
+
+    let areas = list_areas(&conn, Some("PRJ-L")).unwrap();
+    let area = areas
+        .iter()
+        .find(|a| a["area_id"].as_str() == Some("AREA-L"))
+        .expect("legacy area survived");
+    assert_eq!(area["branch"].as_str(), Some("area/legacy"));
+
+    let task = get_task(&conn, "T-L").unwrap().expect("legacy task survived");
+    assert_eq!(task["title"].as_str(), Some("레거시 과제"));
+    assert_eq!(task["assignee_id"].as_str(), Some("PEER-L"));
+    assert_eq!(task["status"].as_str(), Some("running"));
+
+    // 5. New columns have valid defaults (no NULLs, no broken JSON).
+    assert_eq!(task["description"].as_str(), Some(""));
+    assert!(task["spec_path"].is_null() && task["spec_url"].is_null());
+    assert!(task["issue_url"].is_null() && task["issue_number"].is_null());
+    assert_eq!(task["acceptance_criteria"].as_array().map(Vec::len), Some(0));
+    assert_eq!(task["checklist_done"], 0);
+    assert_eq!(task["checklist_total"], 0);
+
+    assert_eq!(area["pr_additions"], 0);
+    assert_eq!(area["pr_deletions"], 0);
+    assert_eq!(area["pr_changed_files"], 0);
+    assert_eq!(area["recent_commits"].as_array().map(Vec::len), Some(0));
+    assert_eq!(area["pr_files"].as_array().map(Vec::len), Some(0));
+    assert_eq!(area["ci_checks"].as_array().map(Vec::len), Some(0));
+
+    // 6. New CRUD surfaces work on the migrated DB.
+    // 6a. Timeline merges the legacy comment (entry_kind default "comment")
+    //     with the legacy audit row, chronologically.
+    let timeline = get_task_timeline(&conn, "T-L").unwrap();
+    assert!(timeline.len() >= 2, "{timeline:?}");
+    let types: Vec<&str> = timeline.iter().filter_map(|e| e["type"].as_str()).collect();
+    assert!(types.contains(&"comment"), "{types:?}");
+    assert!(types.contains(&"audit"), "{types:?}");
+    let legacy_comment = timeline
+        .iter()
+        .find(|e| e["comment_id"].as_str() == Some("CMT-L"))
+        .expect("legacy comment in timeline");
+    assert_eq!(legacy_comment["entry_kind"].as_str(), Some("comment"));
+    assert_eq!(legacy_comment["body"].as_str(), Some("레거시 코멘트"));
+
+    // 6b. A newly added typed comment works alongside legacy rows.
+    let new_comment = add_task_comment(
+        &conn,
+        "T-L",
+        "PEER-L",
+        "마이그레이션 후 신규 워크로그",
+        None,
+        None,
+        Some("worklog"),
+    )
+    .unwrap();
+    assert_eq!(new_comment["entry_kind"].as_str(), Some("worklog"));
+
+    // 6c. Area git context persists on the migrated area.
+    let commits = json!([{
+        "sha": "abc1234def567890abc1234def567890abc12345",
+        "short_sha": "abc1234",
+        "message": "legacy: 컨텍스트 저장 확인",
+        "author": "Legacy Peer",
+        "date": "2023-11-14T22:13:20Z",
+        "url": "https://example.com/commit/abc1234"
+    }]);
+    let pr_files = json!([{
+        "filename": "src/legacy/a.ts",
+        "status": "modified",
+        "additions": 10,
+        "deletions": 2,
+        "violation": false,
+    }]);
+    let ci_checks = json!([{
+        "name": "legacy-check",
+        "status": "completed",
+        "conclusion": "success",
+        "url": "https://example.com/check",
+    }]);
+    update_area_git_context(
+        &conn,
+        "AREA-L",
+        Some(commits.as_array().unwrap()),
+        Some("legacy PR"),
+        Some("레거시 맥락 요약입니다."),
+        Some(12),
+        Some(3),
+        Some(2),
+        Some(pr_files.as_array().unwrap()),
+        Some(ci_checks.as_array().unwrap()),
+    )
+    .unwrap();
+    let areas = list_areas(&conn, Some("PRJ-L")).unwrap();
+    let area = areas
+        .iter()
+        .find(|a| a["area_id"].as_str() == Some("AREA-L"))
+        .unwrap();
+    assert_eq!(area["pr_title"].as_str(), Some("legacy PR"));
+    assert_eq!(area["pr_additions"], 12);
+    assert_eq!(area["recent_commits"].as_array().map(Vec::len), Some(1));
+
+    // 6d. Project member CRUD + unified participants work on the migrated DB.
+    let member = upsert_project_member(
+        &conn,
+        "PRJ-L",
+        "PEER-L",
+        "레거시 리드",
+        &["AREA-L".to_string()],
+        "마이그레이션된 멤버",
+    )
+    .unwrap();
+    assert_eq!(member["project_role"].as_str(), Some("레거시 리드"));
+    assert_eq!(member["owned_area_ids"], json!(["AREA-L"]));
+    let listed = list_project_members(&conn, "PRJ-L").unwrap();
+    assert_eq!(listed.len(), 1);
+
+    let participants = list_project_participants(&conn, Some("PRJ-L")).unwrap();
+    let peer = participants
+        .iter()
+        .find(|p| p["peer_id"].as_str() == Some("PEER-L"))
+        .expect("PEER-L is an explicit participant");
+    assert_eq!(peer["source"].as_str(), Some("explicit"));
+    assert_eq!(peer["project_ids"], json!(["PRJ-L"]));
+    assert!(peer["owned_areas"].as_array().unwrap().iter().any(|a| a["area_id"] == json!("AREA-L")));
+
+    let scoped = list_devices_scoped(&conn, Some("PRJ-L")).unwrap();
+    let host = scoped
+        .iter()
+        .find(|d| d["host_id"].as_str() == Some("HOST-L"))
+        .expect("legacy host scoped");
+    assert_eq!(host["in_project"], true);
+    assert_eq!(host["project_ids"], json!(["PRJ-L"]));
+
+    let deleted = delete_project_member(&conn, "PRJ-L", "PEER-L").unwrap();
+    assert_eq!(deleted["ok"], true);
+    assert!(list_project_members(&conn, "PRJ-L").unwrap().is_empty());
+    // Still an inferred participant via tasks.assignee_id.
+    let participants = list_project_participants(&conn, Some("PRJ-L")).unwrap();
+    assert!(participants
+        .iter()
+        .any(|p| p["peer_id"].as_str() == Some("PEER-L") && p["source"].as_str() == Some("inferred")));
+
+    drop(conn);
+    let _ = std::fs::remove_file(&tmp_path);
+    let _ = std::fs::remove_file(format!("{}-wal", tmp_path.display()));
+    let _ = std::fs::remove_file(format!("{}-shm", tmp_path.display()));
 }
