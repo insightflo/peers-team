@@ -238,10 +238,20 @@
 
 ---
 
-## Agent UX Auto-Discovery & Tool Sync (`AGX-01` ~ `AGX-05` · MCP · `pt` CLI · Skill · UI · A1 배포)
+## Agent UX Auto-Discovery & Tool Sync (`AGX-01` ~ `AGX-05` · MCP · `pt` CLI · Skill · UI · A1 배포) (완료 ✅)
 
-- [ ] **AGX-01** `crates/teamd/src/mcp.rs` + `crates/teamd/src/server.rs`: MCP 서버 도구 11종 → **18종** 확장 (`create_task`, `update_task`, `log_task_entry`, `get_task_timeline`, `list_area_commits`, `list_project_members`, `assign_project_member`), `initialize.instructions` UXI 작업 루프 현행화, `http(s)://` URL 검증, `compact_tools=1` 검색 호환 및 Rust E2E 테스트 보강
-- [ ] **AGX-02** `scripts/pt` + `tests/test_pt_cli.py`: `pt task add` 설명/설계/이슈/완료기준(`--desc`/`--spec-url`/`--spec-path`/`--issue-url`/`--issue-number`/`--criteria`), `pt task update` 체크리스트 토글(`--check`/`--uncheck`), `pt task log`(`worklog|comment|blocker|decision`), `pt task timeline`, `pt areas --commits`, `pt roster list|add|remove`, `pt devices --project` 추가 및 단위·모의 HTTP 테스트 작성
-- [ ] **AGX-03** `.agents/skills/peers-team/SKILL.md` + `docs/mcp-guide.md` + `docs/quickstart.md` + `web/team.html`: 에이전트 스킬(전역 심볼릭 링크 자동 반영)·문서·인앱 온보딩/매뉴얼 모달을 18종 MCP 도구·신규 `pt` 명령·UXI 6대 탭 기록 규약으로 일괄 현행화
-- [ ] **AGX-04** 통합 검증: `RUSTFLAGS="-D warnings" cargo test --workspace`, Python 전수 테스트(`pytest`/`unittest`), 6중 UI/모바일/온보딩/UXI 게이트 + 이종 교차검증 + `pi:kiro/claude-opus-5.5` 자문 최종 심의 통과
-- [ ] **AGX-05** A1 실운영(`team.insightflo.si`) 무중단 재배포 및 라이브 `/mcp` `initialize`/`tools/list`(18종) + `pt` CLI 동작 + HTML 마커 검증 후 `TODO.md` 완료 처리
+- [x] **AGX-01** `crates/teamd/src/mcp.rs` + `crates/teamd/src/server.rs`: MCP 서버 도구 11종 → **18종** 확장 (`create_task`, `update_task`, `log_task_entry`, `get_task_timeline`, `list_area_commits`, `list_project_members`, `assign_project_member`), `initialize.instructions` UXI 작업 루프 현행화, `http(s)://` URL 검증, `P0|P1|P2` 우선순위 일치, 비-사람 장치 토큰 쓰기 경계, `compact_tools=1` 검색 호환 및 Rust E2E 테스트 보강 (`5eb547d` · `22829e0`)
+- [x] **AGX-02** `scripts/pt` + `tests/test_pt_cli.py`: `pt task add` 설명/설계/이슈/완료기준(`--desc`/`--spec-url`/`--spec-path`/`--issue-url`/`--issue-number`/`--criteria`), `pt task update` 체크리스트 토글(`--check`/`--uncheck`), `pt task log`(`worklog|comment|blocker|decision`), `pt task timeline`, `pt areas --commits`, `pt roster list|add|remove`, `pt devices --project` 추가 및 단위·모의 HTTP 테스트 17종 작성 (`3203a03`)
+- [x] **AGX-03** `.agents/skills/peers-team/SKILL.md` + `docs/mcp-guide.md` + `docs/onboarding.md` + `docs/quickstart.md` + `web/team.html`: 에이전트 스킬(전역 심볼릭 링크 자동 반영)·문서·인앱 온보딩/매뉴얼 모달을 18종 MCP 도구·신규 `pt` 명령·UXI 6대 탭 기록 규약으로 일괄 현행화 (`548ada4` · `22829e0`)
+- [x] **AGX-04** 통합 검증: `RUSTFLAGS="-D warnings" cargo test --workspace` (188/188 PASS), Python 107/107 PASS, 6중 UI/모바일/온보딩/UXI Chrome 격리 게이트 PASS, `glm-zcode/glm-5.3` R2 독립 교차검증 `PASS` + `dg backprop` v1 역귀속 완료 + `pi:kiro/claude-opus-5.5` 자문 최종 관문(`G3 R2`) `[advisor:pass]` (`45bbb3f`)
+- [x] **AGX-05** A1 실운영(`team.insightflo.si`) 무중단 재배포(`/opt/peers-team/releases/45bbb3f`, DB 백업·SELinux 컨텍스트 적용) 및 라이브 `/health`(`ok:true`, `relay.connected:true`), `/mcp` `initialize`/`tools/list`(18종), HTML 마커 검증 완료
+
+---
+
+## KLIC Design System Visual Refinement RSI (`KLIC-RSI-01` ~ `KLIC-RSI-05` · `extract-taste` · `improve-ui` · `baseline-ui` · `re0-loop` · `dgate`)
+
+- [ ] **KLIC-RSI-01** Lap 0 — KLIC 디자인 시스템(`design.klic.co.kr/#tokens`, `#components`, `#blocks`) 실측 추출(`extract-taste`) + `peers-team` 현재 화면 Before 시각 베이스라인 캡처(데스크톱·모바일 Light/Dark) 및 `docs/klic-design-rsi.md` 토큰·컴포넌트·블록 매핑 계약 수립
+- [ ] **KLIC-RSI-02** Lap 1 — KLIC 4계층 시맨틱 토큰(`#fbfcfe`/`#ffffff`/`#132c46`/`#52657b`/`#dfe5ee`/`#245fc2`/`#f5f7fb`/`#eaf0fb`, Dark `#101722`/`#172132`/`#e8eef8`/`#a8b6cc`/`#31425c`/`#91b6ff`) + 컴포넌트 프리미티브(버튼·배지·입력·탭·카드·드로어·모션 `≤200ms` compositor-only) + 블록(사이드바·탑바·KPI·WBS·칸반·PR·결정·참여자) `web/team.html` 1차 구현 (`devin:swe-2-1-max` 격리 워크트리)
+- [ ] **KLIC-RSI-03** Lap 1 실측 QA & `re0-memo` — 6중 Chrome 게이트 전수 실행 + Lap 1 데스크톱/모바일 Light·Dark 스크린샷 직접 시각 검수 → 결함·시각 마찰·안티패턴을 `re0-memo`로 기록
+- [ ] **KLIC-RSI-04** Lap 2 RSI 리파인먼트 — `re0-memo` 발견 결함 전량 보완(`devin:swe-2-1-max` 격리 워크트리), 6중 Chrome 게이트 재검증 + Before/After 시각 비교 검증 + `glm-5.3` 독립 교차검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 최종 관문(`G3`) `[advisor:pass]`
+- [ ] **KLIC-RSI-05** `main` 병합, `dg worktree remove` 체크포인트 정리, A1 실운영(`team.insightflo.si`) 무중단 재배포 및 라이브 확인 후 `TODO.md` 완료 처리
