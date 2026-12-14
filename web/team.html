@@ -5461,8 +5461,8 @@ p,.onb-helper{text-wrap:pretty}
 .thr-tldr-cell,:root[data-theme="dark"] .thr-tldr-cell{
   padding:6px 9px;border-radius:6px;background:var(--surface);border:1px solid var(--border);
 }
-.thr-tldr-actions{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;margin-top:5px}
-.thr-tldr-actions .btn{min-height:24px;height:24px;font-size:11px;padding:0 8px;white-space:nowrap}
+.thr-tldr-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:5px}
+.thr-tldr-actions .btn{min-height:24px;height:24px;font-size:10.5px;padding:0 6px;white-space:nowrap}
 
 /* Fix 4: Clean solid sticky .uxi-pr-actions + bottom breathing room */
 .uxi-pr-brief{padding-bottom:16px}
@@ -5479,6 +5479,41 @@ p,.onb-helper{text-wrap:pretty}
   border:0;border-radius:0;background:var(--surface-2);padding:7px 4px;
 }
 .mini-4 .mini-cell b,.mini-2 .mini-cell b{font-variant-numeric:tabular-nums}
+
+/* Fix 6: Lap 2b — Active count AA opacity + mobile .thr-tldr-card budget + mobile .room-ch-list KLIC contrast */
+.tree-item.active .t-cnt,
+.pf-pill.active .cnt,
+.mob-kanban-pill.active .cnt{opacity:1;color:var(--klic-accent)}
+:root[data-theme="dark"] .tree-item.active .t-cnt,
+:root[data-theme="dark"] .pf-pill.active .cnt,
+:root[data-theme="dark"] .mob-kanban-pill.active .cnt{opacity:1;color:#e8eef8}
+@media (max-width:820px),(max-height:480px) and (orientation:landscape){
+  .thr-tldr-card{margin:2px 0 4px;padding:4px 8px;border-radius:8px;gap:2px}
+  .room-ch-list .ch-btn.active{
+    background:var(--klic-selected)!important;
+    color:var(--klic-accent)!important;
+    border-color:var(--cyan-bd)!important;
+  }
+  .room-ch-list .ch-btn.active .ch-hash,
+  .room-ch-list .ch-btn.active .ch-title{color:var(--klic-accent)!important}
+  .room-ch-list .ch-btn.active .ch-cnt{
+    background:var(--surface)!important;
+    color:var(--klic-accent)!important;
+    border-color:var(--cyan-bd)!important;
+  }
+  :root[data-theme="dark"] .room-ch-list .ch-btn.active{
+    background:var(--klic-selected)!important;
+    color:#e8eef8!important;
+    border-color:var(--cyan-bd)!important;
+  }
+  :root[data-theme="dark"] .room-ch-list .ch-btn.active .ch-hash{color:#91b6ff!important}
+  :root[data-theme="dark"] .room-ch-list .ch-btn.active .ch-title{color:#e8eef8!important}
+  :root[data-theme="dark"] .room-ch-list .ch-btn.active .ch-cnt{
+    background:var(--surface)!important;
+    color:#91b6ff!important;
+    border-color:var(--cyan-bd)!important;
+  }
+}
 </style>
 </head>
 <body>
