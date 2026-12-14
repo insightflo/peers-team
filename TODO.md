@@ -266,3 +266,10 @@
 - [x] **HDB-04** `scripts/pt` + `tests/test_pt_cli.py` + `.agents/skills/peers-team/SKILL.md` + `docs/`: `pt decide` 결단 브리프/`--waiting-on` 옵션·`pt decide update`·`pt area update` 추가, Python 테스트 114/114 PASS, 에이전트 스킬·문서 20종 MCP 및 6대 메뉴 등록 규약 현행화 (`80c40bd`, `0e06e21`)
 - [x] **HDB-05** 통합 검증: 3개 병렬 워크트리 통합, `RUSTFLAGS="-D warnings" cargo test --workspace` (192/192 PASS), Python 114/114 PASS, 6중 Chrome 게이트 전수 PASS + 시각 QA + `glm-zcode/glm-5.3` R2 독립 검증 `PASS`(`dg backprop` `valid:true`, `fk_e80a9672dfb3`) + `pi:kiro/claude-opus-5.5` 자문 관문 3 R2 `[advisor:pass]` (`fk_9d8abc43192a`) (`765a801`)
 - [x] **HDB-06** `main` 병합(`75a1589`), `dg worktree remove` 4개 워크트리 체크포인트 정리, A1 실운영(`team.insightflo.si`, `/opt/peers-team/releases/75a1589`, DB 백업 `teamd-pre-hdb-20261214-141341.db`) 무중단 재배포, 149건 실데이터 정비 적용(프로젝트 7·마일스톤 11·할일 설명 48/48·작업이력 32건·영역 설명 20/20·`HACK-04` 외부대기 전환·`project_members` 19건) 및 라이브 `/health`·`/mcp`(20종)·HTML 검증 완료
+
+---
+
+## Archived Project Discovery UX (`ARC-01` ~ `ARC-02` · 프로젝트 전환기 보관 토글 · 완료 필터 보관 통합)
+
+- [ ] **ARC-01** `web/team.html`: ① 모바일 프로젝트 전환 시트(`#mobProjSheet`)·좌측 사이드바 프로젝트 헤더·데스크톱 전환기에 `종료·보관 포함` 토글 추가(어느 탭에서든 1탭으로 종료 프로젝트 전환 + `localStorage` 유지), ② 포트폴리오 `완료` 필터(`data-pf-filter="done"` / KPI `진척`) 선택 시 종료·보관(`archived`) 프로젝트를 자동 포함·표시(`includeArchived` 자동 로드 + `cntDone` 합산)
+- [ ] **ARC-02** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) + `glm-zcode/glm-5.3` 독립 검증(`dg backprop`) + `pi:kiro/claude-opus-5.5` 자문 관문 3(`[advisor:pass]`) → `main` 병합 · `dg worktree remove` 정리 · A1 실운영(`team.insightflo.si`) 무중단 재배포 및 `TODO.md` 완료 처리
