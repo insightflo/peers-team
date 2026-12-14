@@ -10,8 +10,9 @@ use crate::db::{
     get_task, get_task_timeline, get_thread_detail, get_wbs, globs_overlap, hash_token, init_db,
     list_areas, list_devices, list_devices_scoped, list_inbox, list_milestones, list_project_members,
     list_project_participants, list_projects, list_task_audit, list_tasks, list_threads, new_id,
-    record_milestone_broadcast, resolve_thread, rotate_device_token, transition_task,
-    update_area_git_context, update_milestone, update_project, update_task, upsert_project_member,
+    record_milestone_broadcast, resolve_thread, resolve_thread_with_options, rotate_device_token,
+    transition_task, update_area, update_area_git_context, update_milestone, update_project,
+    update_task, update_thread, upsert_project_member,
     delete_project_member, DbError,
 };
 use crate::db::{
@@ -1885,4 +1886,229 @@ fn test_legacy_db_additive_migration_preserves_rows() {
     let _ = std::fs::remove_file(&tmp_path);
     let _ = std::fs::remove_file(format!("{}-wal", tmp_path.display()));
     let _ = std::fs::remove_file(format!("{}-shm", tmp_path.display()));
+}
+
+#[test]
+fn test_hdb_decision_brief_waiting_on_and_option_resolve() {
+    let conn = setup_seeded();
+
+    let area = create_area(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "AREA-HDB-DECISION",
+            "name": "HDB 결정 영역",
+            "scope_globs": ["hdb/decision/**"],
+            "branch": "area/hdb-decision"
+        }),
+    )
+    .expect("create AREA-prefixed area");
+    approve_area(&conn, area["area_id"].as_str().unwrap(), "human").unwrap();
+
+    let created = create_thread(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "AREA-HDB-DECISION",
+            "related_areas": ["AREA-HDB-DECISION"],
+            "kind": "decision",
+            "severity": "warn",
+            "status": "needs_human",
+            "title": "HDB 결정 브리프",
+            "decision_question": "외부 승인 전에 계속 진행할까요?",
+            "context_summary": "외부 벤더 확인이 필요하지만 내부 구현은 시작할 수 있습니다.",
+            "options": [
+                {"id": "opt-wait", "label": "승인 대기", "detail": "벤더 답변 후 착수", "recommended": false},
+                {"id": "opt-start", "label": "내부 구현 선행", "detail": "인터페이스만 고정하고 시작", "recommended": true}
+            ],
+            "recommendation": "내부 구현 선행",
+            "approve_effect": "인터페이스 계약을 먼저 확정합니다.",
+            "reject_effect": "벤더 답변까지 구현을 보류합니다.",
+            "waiting_on": "human"
+        }),
+    )
+    .expect("create decision brief thread");
+    let thread_id = created["thread_id"].as_str().unwrap().to_string();
+    assert_eq!(created["decision_question"], "외부 승인 전에 계속 진행할까요?");
+    assert_eq!(created["context_summary"], "외부 벤더 확인이 필요하지만 내부 구현은 시작할 수 있습니다.");
+    assert_eq!(created["recommendation"], "내부 구현 선행");
+    assert_eq!(created["approve_effect"], "인터페이스 계약을 먼저 확정합니다.");
+    assert_eq!(created["reject_effect"], "벤더 답변까지 구현을 보류합니다.");
+    assert_eq!(created["waiting_on"], "human");
+    assert_eq!(created["related_area_names"], json!(["HDB 결정 영역"]));
+    let options = created["options"].as_array().expect("options array");
+    assert_eq!(options.len(), 2);
+    assert_eq!(options[1]["recommended"], true);
+
+    assert!(list_inbox(&conn, Some("peers-bridge"))
+        .unwrap()
+        .iter()
+        .any(|item| item["ref_id"].as_str() == Some(thread_id.as_str())));
+    let external_before = get_overview(&conn, Some("peers-bridge"), None).unwrap()["counts"]
+        ["external_waiting_threads"]
+        .as_i64()
+        .unwrap();
+
+    let updated = update_thread(
+        &conn,
+        &thread_id,
+        &json!({
+            "waiting_on": "external",
+            "waiting_reason": "벤더 API 승인 회신 대기"
+        }),
+    )
+    .expect("move decision to external waiting");
+    assert_eq!(updated["waiting_on"], "external");
+    assert_eq!(updated["waiting_reason"], "벤더 API 승인 회신 대기");
+    assert_eq!(updated["status"], "open");
+    assert!(!list_inbox(&conn, Some("peers-bridge"))
+        .unwrap()
+        .iter()
+        .any(|item| item["ref_id"].as_str() == Some(thread_id.as_str())));
+    let external_after = get_overview(&conn, Some("peers-bridge"), None).unwrap()["counts"]
+        ["external_waiting_threads"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(external_after, external_before + 1);
+
+    let resolved = resolve_thread_with_options(
+        &conn,
+        &thread_id,
+        "인터페이스를 고정하고 내부 구현을 시작합니다.",
+        "human",
+        false,
+        None,
+        None,
+        Some("opt-start"),
+        None,
+    )
+    .expect("resolve with selected option");
+    let thread = &resolved["thread"];
+    assert_eq!(thread["status"], "resolved");
+    assert_eq!(thread["waiting_on"], "none");
+    assert!(thread["resolution"]
+        .as_str()
+        .unwrap()
+        .contains("내부 구현 선행"));
+}
+
+#[test]
+fn test_hdb_task_hygiene_dedup_worklog_and_cross_project_milestone() {
+    let conn = setup_seeded();
+
+    let other_project = create_project(&conn, &json!({"repo": "acme/hdb-other"}))
+        .expect("create second project");
+    let other_project_id = other_project["project_id"].as_str().unwrap().to_string();
+    create_milestone(
+        &conn,
+        &json!({
+            "project_id": other_project_id,
+            "milestone_id": "MS-HDB-OTHER",
+            "title": "다른 프로젝트 마일스톤"
+        }),
+    )
+    .expect("create cross-project milestone");
+
+    let err = create_task(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "milestone_id": "MS-HDB-OTHER",
+            "title": "교차 프로젝트 마일스톤 생성 차단"
+        }),
+    )
+    .expect_err("create_task must reject a foreign milestone");
+    assert!(err.to_string().contains("does not belong"), "{err}");
+
+    let task = create_task(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "milestone_id": "M1",
+            "title": "HDB 위생 검증 과제",
+            "assignee_id": "a1-coder",
+            "description": "중복 blocked 스레드와 작업 로그를 검증합니다."
+        }),
+    )
+    .expect("create hygiene task");
+    let task_id = task["task_id"].as_str().unwrap().to_string();
+    let err = update_task(
+        &conn,
+        &task_id,
+        &json!({"milestone_id": "MS-HDB-OTHER"}),
+        "human",
+    )
+    .expect_err("update_task must reject a foreign milestone");
+    assert!(err.to_string().contains("does not belong"), "{err}");
+
+    create_thread(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "task_id": task_id,
+            "kind": "blocker",
+            "severity": "critical",
+            "status": "needs_human",
+            "title": "기존 차단 스레드",
+            "body": "같은 과제의 열린 차단 스레드"
+        }),
+    )
+    .expect("create pre-existing blocker thread");
+    let count_blocker_threads = |conn: &Connection, task_id: &str| -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM threads WHERE task_id = ? AND kind = 'blocker' AND status IN ('open', 'needs_human')",
+            [task_id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(count_blocker_threads(&conn, &task_id), 1);
+
+    let blocked = transition_task(
+        &conn,
+        &task_id,
+        "blocked",
+        "human",
+        Some("외부 벤더 승인 대기"),
+        None,
+        None,
+    )
+    .expect("transition to blocked");
+    assert_eq!(blocked["status"], "blocked");
+    assert!(blocked.get("auto_thread_id").is_none_or(Value::is_null));
+    assert_eq!(count_blocker_threads(&conn, &task_id), 1);
+
+    let timeline = get_task_timeline(&conn, &task_id).expect("task timeline");
+    assert!(timeline.iter().any(|entry| {
+        entry["type"].as_str() == Some("worklog")
+            && entry["body"]
+                .as_str()
+                .unwrap_or("")
+                .contains("외부 벤더 승인 대기")
+    }), "missing blocked close-reason worklog: {timeline:?}");
+
+    let listed = list_tasks(&conn, Some("peers-bridge"), None, None, None).unwrap();
+    let listed_task = listed
+        .iter()
+        .find(|t| t["task_id"].as_str() == Some(task_id.as_str()))
+        .expect("created task in list_tasks");
+    assert_eq!(listed_task["assignee_name"], "A1 코더");
+    assert_eq!(listed_task["milestone_title"], "v0.2 분산 검증 파이프라인");
+
+    let updated_area = update_area(
+        &conn,
+        "api",
+        &json!({"description": "사람이 읽을 수 있는 API 영역 설명"}),
+    )
+    .expect("update area description");
+    assert_eq!(updated_area["description"], "사람이 읽을 수 있는 API 영역 설명");
+    let persisted = list_areas(&conn, Some("peers-bridge"))
+        .unwrap()
+        .into_iter()
+        .find(|a| a["area_id"].as_str() == Some("api"))
+        .expect("api area");
+    assert_eq!(persisted["description"], "사람이 읽을 수 있는 API 영역 설명");
 }

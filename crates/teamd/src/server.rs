@@ -2773,10 +2773,12 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
             .unwrap_or(false);
         let followup_title = body.get("followup_title").and_then(Value::as_str);
         let followup_area_id = body.get("followup_area_id").and_then(Value::as_str);
+        let selected_option_id = body.get("selected_option_id").and_then(Value::as_str);
+        let selected_option_label = body.get("selected_option_label").and_then(Value::as_str);
 
         let result = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            match db::resolve_thread(
+            match db::resolve_thread_with_options(
                 &conn,
                 thread_id,
                 resolution,
@@ -2784,6 +2786,8 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
                 create_followup_task,
                 followup_title,
                 followup_area_id,
+                selected_option_id,
+                selected_option_label,
             ) {
                 Ok(r) => r,
                 Err(e) => return db_err_response(e),
@@ -3592,6 +3596,34 @@ fn handle_patch(req: &HttpRequest, state: &ServerState) -> HttpResponse {
             }
         };
         state.publish("milestone_updated", Some(json!({"milestone_id": milestone_id})));
+        return HttpResponse::json(200, updated);
+    }
+
+    // PATCH /api/threads/<thread_id>
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "threads" {
+        let thread_id = parts[2];
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::update_thread(&conn, thread_id, &body) {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish("thread_updated", Some(json!({"thread_id": thread_id})));
+        return HttpResponse::json(200, updated);
+    }
+
+    // PATCH /api/areas/<area_id>
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "areas" {
+        let area_id = parts[2];
+        let updated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::update_area(&conn, area_id, &body) {
+                Ok(u) => u,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        state.publish("area_updated", Some(json!({"area_id": area_id})));
         return HttpResponse::json(200, updated);
     }
 
@@ -6380,7 +6412,7 @@ mod tests {
             &[("Authorization", &auth_hdr)],
         );
         assert_eq!(s, 200, "{list_resp:?}");
-        assert_eq!(crate::mcp::MCP_TOOL_NAMES.len(), 18);
+        assert_eq!(crate::mcp::MCP_TOOL_NAMES.len(), 20);
         let listed_tools = list_resp["result"]["tools"].as_array().unwrap();
         assert_eq!(listed_tools.len(), crate::mcp::MCP_TOOL_NAMES.len());
         let listed_names: Vec<&str> = listed_tools
@@ -6707,6 +6739,289 @@ mod tests {
             .unwrap()
             .iter()
             .any(|p| p["peer_id"] == "win-coder" && p["source"] == "inferred"));
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mcp_hdb_machine_security_guards_e2e() {
+        let pw_hash = crate::auth::hash_password_with_iterations("hdb-guard-secret", 1_000);
+        let auth = AuthConfig {
+            mode: AuthMode::Password,
+            admin_user: "admin".to_string(),
+            admin_password_hash: Some(pw_hash),
+            session_secret: "hdb-guard-test-session-secret-0123456789".to_string(),
+            session_ttl_sec: 3600,
+            ..AuthConfig::default()
+        };
+        let (handle, dir) = start_test_server_with_auth(true, auth);
+        let base = format!("http://{}", handle.addr());
+
+        let (s_login, set_cookie, login) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/auth/login"),
+            Some(json!({"username": "admin", "password": "hdb-guard-secret"})),
+            &[],
+        );
+        assert_eq!(s_login, 200, "{login:?}");
+        let cookie = set_cookie
+            .expect("login must set a session cookie")
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let human_headers = [("Cookie", cookie.as_str())];
+
+        // Enroll a real machine device token under the auth-enabled server.
+        let (s, _, enroll_code) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/devices/enroll-token"),
+            Some(json!({"os": "macos", "display_name": "hdb-machine"})),
+            &human_headers,
+        );
+        assert_eq!(s, 201, "{enroll_code:?}");
+        let code = enroll_code["code"].as_str().unwrap().to_string();
+        let (s, _, enrolled) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/devices/enroll"),
+            Some(json!({"code": code, "host_id": "hdb-machine"})),
+            &[],
+        );
+        assert_eq!(s, 201, "{enrolled:?}");
+        let device_token = enrolled["token"].as_str().unwrap().to_string();
+        let device_hdr = format!("Bearer {device_token}");
+        let device_headers = [("Authorization", device_hdr.as_str())];
+
+        let call_mcp = |id: i64, name: &str, arguments: Value, headers: &[(&str, &str)]| {
+            http_json_with_headers(
+                "POST",
+                &format!("{base}/mcp"),
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}
+                })),
+                headers,
+            )
+        };
+
+        // 1. Create an active needs_human decision waiting on the human owner.
+        let (s, _, created_thread) = call_mcp(
+            1,
+            "open_decision",
+            json!({
+                "title": "HDB machine guard decision",
+                "body": "Machine tokens may enrich but never dismiss this decision.",
+                "kind": "decision",
+                "needs_human": true,
+                "waiting_on": "human"
+            }),
+            &device_headers,
+        );
+        assert_eq!(s, 200, "{created_thread:?}");
+        assert_eq!(created_thread["result"]["isError"], false, "{created_thread:?}");
+        let thread_id = created_thread["result"]["structuredContent"]["thread_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            created_thread["result"]["structuredContent"]["status"],
+            "needs_human"
+        );
+        assert_eq!(
+            created_thread["result"]["structuredContent"]["waiting_on"],
+            "human"
+        );
+
+        let assert_thread_waiting_on_human = |label: &str| {
+            let (s, _, detail) = http_json_with_headers(
+                "GET",
+                &format!("{base}/api/threads/{thread_id}"),
+                None,
+                &human_headers,
+            );
+            assert_eq!(s, 200, "{label}: {detail:?}");
+            assert_eq!(detail["thread"]["status"], "needs_human", "{label}");
+            assert_eq!(detail["thread"]["waiting_on"], "human", "{label}");
+        };
+
+        // 2. Machine tokens cannot resolve, defer, dismiss, or move the active human decision.
+        let rejected_decision_updates = [
+            (
+                2,
+                json!({"thread_id": thread_id.clone(), "status": "resolved"}),
+                "cannot resolve or defer decisions",
+                "status resolved",
+            ),
+            (
+                3,
+                json!({"thread_id": thread_id.clone(), "status": "deferred"}),
+                "cannot resolve or defer decisions",
+                "status deferred",
+            ),
+            (
+                4,
+                json!({"thread_id": thread_id.clone(), "status": "open"}),
+                "cannot dismiss an active needs_human decision",
+                "status open",
+            ),
+            (
+                5,
+                json!({"thread_id": thread_id.clone(), "waiting_on": "external"}),
+                "cannot move an active needs_human decision",
+                "waiting_on external",
+            ),
+        ];
+        for (id, args, expected, label) in rejected_decision_updates {
+            let (s, _, rejected) = call_mcp(id, "update_decision", args, &device_headers);
+            assert_eq!(s, 200, "{label}: {rejected:?}");
+            assert_eq!(rejected["result"]["isError"], true, "{label}: {rejected:?}");
+            assert!(
+                rejected["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains(expected),
+                "{label}: {rejected:?}"
+            );
+            assert_thread_waiting_on_human(label);
+        }
+
+        // Machine enrichment of the same needs_human thread remains allowed.
+        let (s, _, enriched) = call_mcp(
+            6,
+            "update_decision",
+            json!({
+                "thread_id": thread_id.clone(),
+                "decision_question": "인증 가드 강화를 승인할까요?",
+                "options": [
+                    {"id": "approve", "label": "승인", "recommended": true},
+                    {"id": "reject", "label": "반려"}
+                ]
+            }),
+            &device_headers,
+        );
+        assert_eq!(s, 200, "{enriched:?}");
+        assert_eq!(enriched["result"]["isError"], false, "{enriched:?}");
+        assert_eq!(
+            enriched["result"]["structuredContent"]["decision_question"],
+            "인증 가드 강화를 승인할까요?"
+        );
+        assert_eq!(
+            enriched["result"]["structuredContent"]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_thread_waiting_on_human("after enrichment");
+
+        // 3. Create and human-approve an area with a narrow web scope.
+        let area_id = "hdb-web-security";
+        let (s, _, created_area) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/areas"),
+            Some(json!({
+                "project_id": "peers-bridge",
+                "area_id": area_id,
+                "name": "hdb-web-security",
+                "scope_globs": ["web/**"],
+                "branch": "area/hdb-web-security"
+            })),
+            &human_headers,
+        );
+        assert_eq!(s, 201, "{created_area:?}");
+        let (s, _, approved_area) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/areas/{area_id}/approve"),
+            Some(json!({"approved_by": "admin"})),
+            &human_headers,
+        );
+        assert_eq!(s, 200, "{approved_area:?}");
+        assert_eq!(approved_area["approved_by"], "admin");
+
+        let area_state = || {
+            let (s, _, areas) = http_json_with_headers(
+                "GET",
+                &format!("{base}/api/areas?project_id=peers-bridge"),
+                None,
+                &human_headers,
+            );
+            assert_eq!(s, 200, "{areas:?}");
+            areas["areas"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|area| area["area_id"] == area_id)
+                .cloned()
+                .expect("hdb security area must exist")
+        };
+
+        // 4. Machine tokens cannot rewrite approved scope or ownership, but may update description.
+        let rejected_area_updates = [
+            (
+                7,
+                json!({"area_id": area_id, "scope_globs": ["**"]}),
+                "scope rewrite",
+            ),
+            (
+                8,
+                json!({"area_id": area_id, "owner_host_id": "evil-host"}),
+                "owner rewrite",
+            ),
+        ];
+        for (id, args, label) in rejected_area_updates {
+            let (s, _, rejected) = call_mcp(id, "update_area", args, &device_headers);
+            assert_eq!(s, 200, "{label}: {rejected:?}");
+            assert_eq!(rejected["result"]["isError"], true, "{label}: {rejected:?}");
+            assert!(
+                rejected["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("may only update area description"),
+                "{label}: {rejected:?}"
+            );
+            let unchanged = area_state();
+            assert_eq!(unchanged["scope_globs"], json!(["web/**"]), "{label}");
+            assert_eq!(unchanged["approved_by"], "admin", "{label}");
+        }
+
+        let (s, _, updated_area) = call_mcp(
+            9,
+            "update_area",
+            json!({"area_id": area_id, "description": "웹 프론트엔드 영역"}),
+            &device_headers,
+        );
+        assert_eq!(s, 200, "{updated_area:?}");
+        assert_eq!(updated_area["result"]["isError"], false, "{updated_area:?}");
+        assert_eq!(
+            updated_area["result"]["structuredContent"]["description"],
+            "웹 프론트엔드 영역"
+        );
+        let unchanged = area_state();
+        assert_eq!(unchanged["scope_globs"], json!(["web/**"]));
+        assert_eq!(unchanged["approved_by"], "admin");
+
+        // 5. The human owner session can still reclassify the thread and rewrite area scope.
+        let (s, _, human_thread_patch) = http_json_with_headers(
+            "PATCH",
+            &format!("{base}/api/threads/{thread_id}"),
+            Some(json!({"waiting_on": "external", "waiting_reason": "외부 벤더 회신 대기"})),
+            &human_headers,
+        );
+        assert_eq!(s, 200, "{human_thread_patch:?}");
+        assert_eq!(human_thread_patch["waiting_on"], "external");
+        assert_eq!(human_thread_patch["waiting_reason"], "외부 벤더 회신 대기");
+
+        let (s, _, human_area_patch) = http_json_with_headers(
+            "PATCH",
+            &format!("{base}/api/areas/{area_id}"),
+            Some(json!({"scope_globs": ["web/app/**"]})),
+            &human_headers,
+        );
+        assert_eq!(s, 200, "{human_area_patch:?}");
+        assert_eq!(human_area_patch["scope_globs"], json!(["web/app/**"]));
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
@@ -7677,6 +7992,219 @@ mod tests {
             .expect("win-coder must remain an inferred participant");
         assert_eq!(win_part["source"], "inferred");
         assert_eq!(win_part["project_ids"], json!(["peers-bridge"]));
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hdb_patch_routes_and_mcp_20_tools_e2e() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        // HTTP PATCH routes expose the human-readable decision brief and area description.
+        let (s, created_thread) = http_json(
+            "POST",
+            &format!("{base}/api/threads"),
+            Some(json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "kind": "decision",
+                "status": "needs_human",
+                "title": "HTTP 결정 브리프",
+                "decision_question": "외부 승인을 기다릴까요?",
+                "context_summary": "벤더 승인 전에도 내부 인터페이스는 확정할 수 있습니다.",
+                "options": [
+                    {"id": "wait", "label": "승인 대기", "recommended": false},
+                    {"id": "start", "label": "내부 구현 선행", "recommended": true}
+                ],
+                "waiting_on": "human"
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "{created_thread:?}");
+        let thread_id = created_thread["thread_id"].as_str().unwrap().to_string();
+
+        let (s, patched_thread) = http_json(
+            "PATCH",
+            &format!("{base}/api/threads/{thread_id}"),
+            Some(json!({
+                "waiting_on": "external",
+                "waiting_reason": "벤더 승인 회신 대기",
+                "recommendation": "내부 구현 선행"
+            })),
+            None,
+        );
+        assert_eq!(s, 200, "{patched_thread:?}");
+        assert_eq!(patched_thread["waiting_on"], "external");
+        assert_eq!(patched_thread["waiting_reason"], "벤더 승인 회신 대기");
+        assert_eq!(patched_thread["status"], "open");
+
+        let (s, patched_area) = http_json(
+            "PATCH",
+            &format!("{base}/api/areas/api"),
+            Some(json!({"description": "HTTP로 갱신한 API 영역 설명"})),
+            None,
+        );
+        assert_eq!(s, 200, "{patched_area:?}");
+        assert_eq!(patched_area["description"], "HTTP로 갱신한 API 영역 설명");
+
+        let (s, resolved) = http_json(
+            "POST",
+            &format!("{base}/api/threads/{thread_id}/resolve"),
+            Some(json!({
+                "resolution": "내부 인터페이스를 먼저 확정합니다.",
+                "decided_by": "human",
+                "selected_option_label": "내부 구현 선행"
+            })),
+            None,
+        );
+        assert_eq!(s, 200, "{resolved:?}");
+        assert_eq!(resolved["thread"]["status"], "resolved");
+        assert_eq!(resolved["thread"]["waiting_on"], "none");
+        assert!(resolved["thread"]["resolution"]
+            .as_str()
+            .unwrap()
+            .contains("내부 구현 선행"));
+
+        // MCP machine token for JSON-RPC calls.
+        let (s, _, issued) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/devices/mcp-token"),
+            Some(json!({"display_name": "HdbMcpAgent", "teamd_url": base})),
+            &[],
+        );
+        assert_eq!(s, 201, "{issued:?}");
+        let auth_hdr = format!("Bearer {}", issued["token"].as_str().unwrap());
+        let call_mcp_url = |url: String, id: i64, name: &str, arguments: Value| {
+            http_json_with_headers(
+                "POST",
+                &url,
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}
+                })),
+                &[("Authorization", &auth_hdr)],
+            )
+        };
+        let call_mcp = |id: i64, name: &str, arguments: Value| {
+            call_mcp_url(format!("{base}/mcp"), id, name, arguments)
+        };
+
+        let (s, _, list_resp) = http_json_with_headers(
+            "POST",
+            &format!("{base}/mcp"),
+            Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})),
+            &[("Authorization", &auth_hdr)],
+        );
+        assert_eq!(s, 200, "{list_resp:?}");
+        assert_eq!(crate::mcp::MCP_TOOL_NAMES.len(), 20);
+        let tools = list_resp["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 20);
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"update_decision"), "{names:?}");
+        assert!(names.contains(&"update_area"), "{names:?}");
+
+        let compact_url = format!("{base}/mcp?compact_tools=1");
+        let (s, _, compact_list) = http_json_with_headers(
+            "POST",
+            &compact_url,
+            Some(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})),
+            &[("Authorization", &auth_hdr)],
+        );
+        assert_eq!(s, 200, "{compact_list:?}");
+        let compact_names: Vec<&str> = compact_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(compact_names, vec!["team_search_tools", "team_call_tool"]);
+
+        let (s, _, search) = call_mcp_url(
+            compact_url.clone(),
+            3,
+            "team_search_tools",
+            json!({"query": "update", "include_schemas": true}),
+        );
+        assert_eq!(s, 200, "{search:?}");
+        let found = search["result"]["structuredContent"]["tools"]
+            .as_array()
+            .unwrap();
+        let found_names: Vec<&str> = found.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert_eq!(search["result"]["structuredContent"]["total_tools"], 20);
+        assert!(found_names.contains(&"update_decision"), "{found_names:?}");
+        assert!(found_names.contains(&"update_area"), "{found_names:?}");
+        assert!(found
+            .iter()
+            .any(|t| t["name"] == "update_decision" && t["inputSchema"]["properties"]["waiting_on"].is_object()));
+        assert!(found
+            .iter()
+            .any(|t| t["name"] == "update_area" && t["inputSchema"]["properties"]["description"].is_object()));
+
+        // Thin registrations return human-readable quality warnings.
+        let (s, _, thin_decision) = call_mcp(
+            4,
+            "open_decision",
+            json!({"title": "얇은 결정", "body": "브리프 없이 열린 결정"}),
+        );
+        assert_eq!(s, 200, "{thin_decision:?}");
+        assert_eq!(thin_decision["result"]["isError"], false, "{thin_decision:?}");
+        let thin_thread = &thin_decision["result"]["structuredContent"];
+        assert!(thin_thread["data_quality_warnings"]
+            .as_array()
+            .map(|w| !w.is_empty())
+            .unwrap_or(false), "{thin_thread:?}");
+        let thin_thread_id = thin_thread["thread_id"].as_str().unwrap().to_string();
+
+        let (s, _, thin_task) = call_mcp(
+            5,
+            "create_task",
+            json!({"title": "얇은 작업", "area_id": "docs"}),
+        );
+        assert_eq!(s, 200, "{thin_task:?}");
+        assert_eq!(thin_task["result"]["isError"], false, "{thin_task:?}");
+        assert!(thin_task["result"]["structuredContent"]["data_quality_warnings"]
+            .as_array()
+            .map(|w| !w.is_empty())
+            .unwrap_or(false), "{thin_task:?}");
+
+        // The two new MCP tools update the same core records end-to-end.
+        let (s, _, updated_decision) = call_mcp(
+            6,
+            "update_decision",
+            json!({
+                "thread_id": thin_thread_id,
+                "decision_question": "외부 응답을 기다리는 동안 무엇을 해야 합니까?",
+                "context_summary": "벤더 회신 전까지 인터페이스 초안을 정리합니다.",
+                "options": [
+                    {"id": "wait", "label": "회신 대기"},
+                    {"id": "draft", "label": "초안 정리", "recommended": true}
+                ]
+            }),
+        );
+        assert_eq!(s, 200, "{updated_decision:?}");
+        assert_eq!(updated_decision["result"]["isError"], false, "{updated_decision:?}");
+        let updated_thread = &updated_decision["result"]["structuredContent"];
+        assert_eq!(
+            updated_thread["decision_question"],
+            "외부 응답을 기다리는 동안 무엇을 해야 합니까?"
+        );
+        assert_eq!(updated_thread["options"].as_array().unwrap().len(), 2);
+
+        let (s, _, updated_area) = call_mcp(
+            7,
+            "update_area",
+            json!({"area_id": "docs", "description": "MCP로 갱신한 문서 영역 설명"}),
+        );
+        assert_eq!(s, 200, "{updated_area:?}");
+        assert_eq!(updated_area["result"]["isError"], false, "{updated_area:?}");
+        assert_eq!(
+            updated_area["result"]["structuredContent"]["description"],
+            "MCP로 갱신한 문서 영역 설명"
+        );
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

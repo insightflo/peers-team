@@ -17,6 +17,8 @@ pub const MCP_PROTOCOL_COMPAT: &str = "2024-11-05";
 const MACHINE_CREATE_TASK_INITIAL_STATUSES: &[&str] =
     &["queued", "dispatched", "accepted", "running"];
 
+const HUMAN_READABLE_REGISTRATION_CONTRACT: &str = "Human-readable registration contract: keep task titles concise (<=60 chars), fill description/acceptance_criteria/same-project milestone_id, and log progress via log_task_entry instead of stretching titles. For open_decision/update_decision, use waiting_on=\"human\" with decision_question+context_summary+options (or approve_effect/reject_effect) when a human decision is needed; use waiting_on=\"external\"+waiting_reason for third-party waits. Set description on areas via update_area.";
+
 pub const MCP_TOOL_NAMES: &[&str] = &[
     "team_overview",
     "list_tasks",
@@ -25,6 +27,7 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
     "heartbeat",
     "submit_evidence",
     "open_decision",
+    "update_decision",
     "check_decisions",
     "ask_user_question",
     "gateway_list_connections",
@@ -34,6 +37,7 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
     "log_task_entry",
     "get_task_timeline",
     "list_area_commits",
+    "update_area",
     "list_project_members",
     "assign_project_member",
 ];
@@ -513,6 +517,15 @@ fn handle_mcp_post(
             } else {
                 MCP_PROTOCOL_DEFAULT
             };
+            let instructions = if compact_tools_enabled(req) {
+                format!(
+                    "peers-team MCP server. compact_tools=1 enables team_search_tools and team_call_tool meta-tools exposing all 20 tools: tasks/WBS details, worklog timeline, branch commits, project roster, decisions, evidence, and gateway. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
+                )
+            } else {
+                format!(
+                    "peers-team zero-install MCP server with 20 tools. On start call team_overview, next_task, and list_project_members; register your role with assign_project_member. Create and enrich WBS tasks with create_task/update_task including description, spec_path/spec_url, issue_url/issue_number, and acceptance_criteria. Log progress, blockers, and decisions with log_task_entry (worklog|comment|blocker|decision), then inspect get_task_timeline and list_area_commits for timeline and branch/PR/CI context. Keep open_decision/ask_user_question titles concise for Focused TL;DR mode. Submit independent verification with submit_evidence. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
+                )
+            };
             jsonrpc_ok(
                 id,
                 json!({
@@ -524,7 +537,7 @@ fn handle_mcp_post(
                         "name": "peers-team",
                         "version": teamd_core::VERSION,
                     },
-                    "instructions": if compact_tools_enabled(req) { "peers-team MCP server. compact_tools=1 enables team_search_tools and team_call_tool meta-tools exposing all 18 tools: tasks/WBS details, worklog timeline, branch commits, project roster, decisions, evidence, and gateway." } else { "peers-team zero-install MCP server with 18 tools. On start call team_overview, next_task, and list_project_members; register your role with assign_project_member. Create and enrich WBS tasks with create_task/update_task including description, spec_path/spec_url, issue_url/issue_number, and acceptance_criteria. Log progress, blockers, and decisions with log_task_entry (worklog|comment|blocker|decision), then inspect get_task_timeline and list_area_commits for timeline and branch/PR/CI context. Keep open_decision/ask_user_question titles concise for Focused TL;DR mode. Submit independent verification with submit_evidence." },
+                    "instructions": instructions,
                 }),
                 &session_id,
             )
@@ -724,6 +737,27 @@ fn copy_present_fields(args: &Value, payload: &mut Value, fields: &[&str]) {
         if let Some(value) = args.get(field) {
             obj.insert((*field).to_string(), value.clone());
         }
+    }
+}
+
+fn attach_data_quality_warnings(target: &mut Value, warnings: Vec<&str>) {
+    if warnings.is_empty() {
+        return;
+    }
+    if let Some(obj) = target.as_object_mut() {
+        obj.insert("data_quality_warnings".to_string(), json!(warnings));
+    }
+}
+
+fn decision_options_empty(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(items)) => items.is_empty(),
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim();
+            trimmed.is_empty() || trimmed == "[]"
+        }
+        Some(_) => false,
     }
 }
 
@@ -1024,6 +1058,20 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                 "status": status,
                 "created_by": author,
             });
+            copy_present_fields(
+                args,
+                &mut create_obj,
+                &[
+                    "decision_question",
+                    "context_summary",
+                    "options",
+                    "recommendation",
+                    "approve_effect",
+                    "reject_effect",
+                    "waiting_on",
+                    "waiting_reason",
+                ],
+            );
             if let Some(pid) = opt_nonempty(args, "project_id") {
                 create_obj["project_id"] = json!(pid);
             }
@@ -1034,7 +1082,7 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                 create_obj["task_id"] = json!(tid);
             }
 
-            let created = {
+            let mut created = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
                 match db::create_thread(&conn, &create_obj) {
                     Ok(c) => c,
@@ -1063,7 +1111,85 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                     "via": "mcp",
                 })),
             );
+            let waiting_on = opt_nonempty(args, "waiting_on");
+            let human_waiting = waiting_on == Some("human") || (waiting_on.is_none() && needs_human);
+            if human_waiting
+                && opt_nonempty(args, "decision_question").is_none()
+                && decision_options_empty(args.get("options"))
+            {
+                attach_data_quality_warnings(
+                    &mut created,
+                    vec!["Human decision thread is missing decision_question and options; provide them so the reviewer can decide in 10 seconds."],
+                );
+            }
             tool_result_ok(created)
+        }
+        "update_decision" => {
+            let Some(thread_id) = opt_nonempty(args, "thread_id") else {
+                return tool_result_err("thread_id is required.");
+            };
+            let mut payload = json!({});
+            copy_present_fields(
+                args,
+                &mut payload,
+                &[
+                    "title",
+                    "kind",
+                    "severity",
+                    "status",
+                    "decision_question",
+                    "context_summary",
+                    "options",
+                    "recommendation",
+                    "approve_effect",
+                    "reject_effect",
+                    "waiting_on",
+                    "waiting_reason",
+                ],
+            );
+            let updated = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                if !caller.is_human {
+                    if let Some(status) = opt_nonempty(args, "status") {
+                        if matches!(status, "resolved" | "deferred") {
+                            return tool_result_err("Machine device tokens cannot resolve or defer decisions; only a human owner may resolve decisions.");
+                        }
+                    }
+                    let existing = match db::get_thread_detail(&conn, thread_id) {
+                        Ok(detail) => detail,
+                        Err(e) => return tool_result_err(e.to_string()),
+                    };
+                    let existing_status = existing
+                        .get("thread")
+                        .and_then(|thread| thread.get("status"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if existing_status == "needs_human" {
+                        if let Some(status) = opt_nonempty(args, "status") {
+                            if status != "needs_human" {
+                                return tool_result_err("Machine device tokens cannot dismiss an active needs_human decision; only a human owner may resolve or reclassify it.");
+                            }
+                        }
+                        if let Some(waiting_on) = opt_nonempty(args, "waiting_on") {
+                            if waiting_on != "human" {
+                                return tool_result_err("Machine device tokens cannot move an active needs_human decision out of human waiting; only a human owner may reclassify it.");
+                            }
+                        }
+                    }
+                }
+                match db::update_thread(&conn, thread_id, &payload) {
+                    Ok(u) => u,
+                    Err(e) => return tool_result_err(e.to_string()),
+                }
+            };
+            state.publish(
+                "thread_updated",
+                Some(json!({
+                    "thread_id": thread_id,
+                    "via": "mcp",
+                })),
+            );
+            tool_result_ok(updated)
         }
         "check_decisions" => {
             let pid = opt_nonempty(args, "project_id");
@@ -1312,7 +1438,7 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                 return tool_result_err(e);
             }
 
-            let created = {
+            let mut created = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
                 let pid = match infer_project_id(&conn, opt_nonempty(args, "project_id")) {
                     Ok(pid) => pid,
@@ -1360,6 +1486,14 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                     "action": "create_task",
                 })),
             );
+            let mut warnings = Vec::new();
+            if opt_nonempty(args, "description").is_none() {
+                warnings.push("Task description is empty; add context so humans can review the task without guesswork.");
+            }
+            if title.chars().count() > 80 {
+                warnings.push("Task title is longer than 80 chars; keep the title concise and move details into description or log_task_entry.");
+            }
+            attach_data_quality_warnings(&mut created, warnings);
             tool_result_ok(created)
         }
         "update_task" => {
@@ -1393,7 +1527,7 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                 return tool_result_err(e);
             }
 
-            let updated = {
+            let mut updated = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
                 match db::update_task(&conn, task_id, &payload, actor) {
                     Ok(u) => u,
@@ -1408,6 +1542,17 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                     "action": "update_task",
                 })),
             );
+            if updated
+                .get("title")
+                .and_then(Value::as_str)
+                .map(|t| t.chars().count() > 80)
+                .unwrap_or(false)
+            {
+                attach_data_quality_warnings(
+                    &mut updated,
+                    vec!["Task title is longer than 80 chars; keep the title concise and use log_task_entry for progress updates."],
+                );
+            }
             tool_result_ok(updated)
         }
         "log_task_entry" => {
@@ -1605,6 +1750,76 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
             }
             let count = out.len();
             tool_result_ok(json!({ "areas": out, "count": count }))
+        }
+        "update_area" => {
+            let explicit_area_id = opt_nonempty(args, "area_id");
+            let area_name = opt_nonempty(args, "area_name");
+            if explicit_area_id.is_none() && area_name.is_none() {
+                return tool_result_err("area_id or area_name is required.");
+            }
+            if !caller.is_human
+                && (args.get("scope_globs").is_some() || args.get("owner_host_id").is_some())
+            {
+                return tool_result_err("Machine device tokens may only update area description; changing scope_globs or owner_host_id requires a human owner.");
+            }
+            let mut payload = json!({});
+            copy_present_fields(
+                args,
+                &mut payload,
+                &["description", "scope_globs", "owner_host_id"],
+            );
+
+            let (updated, resolved_area_id) = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                let resolved_area_id = match explicit_area_id {
+                    Some(aid) => aid.to_string(),
+                    None => {
+                        let name = area_name.unwrap_or("");
+                        let project_filter = opt_nonempty(args, "project_id");
+                        let areas = match db::list_areas(&conn, project_filter) {
+                            Ok(a) => a,
+                            Err(e) => return tool_result_err(e.to_string()),
+                        };
+                        let matches: Vec<&Value> = areas
+                            .iter()
+                            .filter(|area| {
+                                area.get("name").and_then(Value::as_str) == Some(name)
+                            })
+                            .collect();
+                        match matches.len() {
+                            0 => {
+                                return tool_result_err(format!(
+                                    "Area not found by name: {name}"
+                                ))
+                            }
+                            1 => matches[0]
+                                .get("area_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            _ => {
+                                return tool_result_err(format!(
+                                    "Area name '{name}' is ambiguous; provide project_id or area_id."
+                                ))
+                            }
+                        }
+                    }
+                };
+                let updated = match db::update_area(&conn, &resolved_area_id, &payload) {
+                    Ok(u) => u,
+                    Err(e) => return tool_result_err(e.to_string()),
+                };
+                (updated, resolved_area_id)
+            };
+
+            state.publish(
+                "area_updated",
+                Some(json!({
+                    "area_id": resolved_area_id,
+                    "via": "mcp",
+                })),
+            );
+            tool_result_ok(updated)
         }
         "list_project_members" => {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -2253,6 +2468,21 @@ const UXI_TOOL_DEFINITIONS_JSON: &str = r#"[
         }
     },
     {
+        "name": "update_area",
+        "description": "Update an area's human-readable description, scope globs, or owner host, then broadcast area_updated. Accepts area_id, or area_name with optional project_id. Machine device tokens can update description only; changing scope_globs or owner_host_id requires a human owner.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "area_id": { "type": "string" },
+                "area_name": { "type": "string" },
+                "project_id": { "type": "string", "description": "Optional project filter when resolving area_name." },
+                "description": { "type": "string" },
+                "scope_globs": { "type": "array", "items": { "type": "string" } },
+                "owner_host_id": { "type": "string" }
+            }
+        }
+    },
+    {
         "name": "list_project_members",
         "description": "List a project's explicit member roster plus inferred participants from area ownership, task assignment, verification, and thread authorship.",
         "inputSchema": {
@@ -2395,7 +2625,66 @@ fn mcp_tool_definitions() -> Value {
                     "area_id": { "type": "string" },
                     "task_id": { "type": "string" },
                     "needs_human": { "type": "boolean" },
+                    "decision_question": { "type": "string" },
+                    "context_summary": { "type": "string" },
+                    "options": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "label"],
+                            "properties": {
+                                "id": { "type": "string" },
+                                "label": { "type": "string" },
+                                "detail": { "type": "string" },
+                                "recommended": { "type": "boolean" }
+                            }
+                        }
+                    },
+                    "recommendation": { "type": "string" },
+                    "approve_effect": { "type": "string" },
+                    "reject_effect": { "type": "string" },
+                    "waiting_on": { "type": "string", "enum": ["human", "external", "agent", "none"] },
+                    "waiting_reason": { "type": "string" },
                     "author": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "update_decision",
+            "description": "Update a decision thread's concise title or structured decision brief fields, including decision_question, context_summary, options, recommendation, effects, and waiting_on/waiting_reason, then broadcast thread_updated.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["thread_id"],
+                "properties": {
+                    "thread_id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["decision", "risk", "blocker", "agreement"] },
+                    "severity": { "type": "string", "enum": ["info", "warn", "critical"] },
+                    "status": {
+                        "type": "string",
+                        "enum": ["open", "needs_human", "resolved", "deferred"],
+                        "description": "open|needs_human (resolved/deferred requires human owner)"
+                    },
+                    "decision_question": { "type": "string" },
+                    "context_summary": { "type": "string" },
+                    "options": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "label"],
+                            "properties": {
+                                "id": { "type": "string" },
+                                "label": { "type": "string" },
+                                "detail": { "type": "string" },
+                                "recommended": { "type": "boolean" }
+                            }
+                        }
+                    },
+                    "recommendation": { "type": "string" },
+                    "approve_effect": { "type": "string" },
+                    "reject_effect": { "type": "string" },
+                    "waiting_on": { "type": "string", "enum": ["human", "external", "agent", "none"] },
+                    "waiting_reason": { "type": "string" }
                 }
             }
         },
