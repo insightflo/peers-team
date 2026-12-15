@@ -5643,6 +5643,24 @@ p,.onb-helper{text-wrap:pretty}
     @keyframes sideFocusPulse{0%{box-shadow:inset 3px 0 0 var(--klic-accent),0 0 0 2px var(--klic-accent)}100%{box-shadow:inset 3px 0 0 var(--klic-accent),0 0 0 0 transparent}}
     .side-focus-pulse{animation:sideFocusPulse 1.2s ease-out}
     @media (prefers-reduced-motion:reduce){.cir-inline-pick,.cir-pop-item,.cir-area-cap-row{transition:none!important}.side-focus-pulse{animation:none!important;outline:2px solid var(--klic-accent);outline-offset:-2px}}
+    .kdx-lifecycle-bar{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface)}
+    .kdx-lc-track{display:flex;height:7px;border-radius:999px;overflow:hidden;background:var(--surface-2);gap:1px}
+    .kdx-lc-seg{border:0;padding:0;cursor:pointer;min-width:4px}
+    .kdx-lc-chips{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+    .kdx-lc-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border:1px solid var(--border);border-radius:999px;background:var(--surface-2);color:var(--text);font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color .14s ease,border-color .14s ease}
+    .kdx-lc-chip.active{background:var(--klic-selected);border-color:var(--klic-accent);color:var(--klic-accent);font-weight:750}
+    .pln-bulk-bar{flex-wrap:wrap;gap:6px;padding:8px 12px;border:1px solid var(--border);border-radius:12px;box-shadow:0 10px 28px rgba(15,23,42,.18)}
+    .pln-bulk-sep{width:1px;height:18px;background:var(--border);opacity:.7}
+    .pln-bulk-sel{height:26px;padding:0 6px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font-size:11.5px}
+    .pln-quick-add{display:flex;align-items:center;gap:8px;padding:7px 10px;border-top:1px solid var(--border);background:var(--surface-2)}
+    .pln-quick-add input{flex:1;min-width:0;height:30px;padding:0 10px;border:1px solid var(--border);border-radius:7px;background:var(--surface);color:var(--text);font-size:12px}
+    .pln-saved-views{display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding:2px 0}
+    .pln-sv-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 9px;border:1px solid var(--border);border-radius:999px;background:var(--surface);color:var(--soft);font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color .14s ease,border-color .14s ease}
+    .pln-sv-pill.active{background:var(--klic-selected);border-color:var(--klic-accent);color:var(--klic-accent);font-weight:750}
+    .pln-col-pop{position:fixed;z-index:1200;min-width:176px;padding:8px;border:1px solid var(--border);border-radius:10px;background:var(--surface);box-shadow:0 12px 32px rgba(15,23,42,.18);display:flex;flex-direction:column;gap:4px;color:var(--text)}
+    .pln-col-opt{display:flex;align-items:center;gap:7px;padding:4px 6px;border-radius:6px;font-size:12px;color:var(--text);cursor:pointer}
+    @media (prefers-reduced-motion:reduce){.kdx-lc-chip,.pln-sv-pill{transition:none!important}}
+    @media (max-width:820px), (pointer:coarse) and (max-width:960px){.kdx-lc-chip,.pln-sv-pill,.pln-col-opt,.pln-bulk-sel{font-size:12px!important}}
 
 </style>
 </head>
@@ -11947,28 +11965,40 @@ p,.onb-helper{text-wrap:pretty}
     const areaOpts = Array.from(new Map(state.areas.map(a => [a.area_id, a.name || a.area_id])).entries());
     const hostOpts = Array.from(new Set(state.devices.map(d => d.host_id).concat(baseTasks.map(t => t.assignee_host).filter(Boolean))));
 
+    const plnColDefaults = { id: true, assignee: true, area: true, priority: true, status: true, pr: true, due: true };
+    const plnCols = (() => {
+      try {
+        const raw = JSON.parse(localStorage.getItem('pt.tasks.cols') || '{}');
+        return Object.assign({}, plnColDefaults, raw && typeof raw === 'object' ? raw : {});
+      } catch { return Object.assign({}, plnColDefaults); }
+    })();
+    const plnVisibleCols = 2 + Object.values(plnCols).filter(Boolean).length;
     let bodyHtml = '';
     if (state.taskViewMode === 'table') {
       bodyHtml = `
         <div class="tbl-wrap tasks-tbl-desktop">
           <table>
-            <thead><tr><th style="width:28px"><input type="checkbox" class="tc-chk" id="chkAllTasksTbl" ${tasks.length > 0 && tasks.every(t => state.selectedTasks.has(t.task_id)) ? 'checked' : ''} aria-label="표 전체 선택"></th><th>ID</th><th>장치·담당</th><th>영역/브랜치</th><th>과제 제목</th><th>우선순위</th><th>상태</th><th>PR</th><th>기한</th></tr></thead>
+            <thead><tr><th style="width:28px"><input type="checkbox" class="tc-chk" id="chkAllTasksTbl" ${tasks.length > 0 && tasks.every(t => state.selectedTasks.has(t.task_id)) ? 'checked' : ''} aria-label="표 전체 선택"></th>${plnCols.id ? '<th>ID</th>' : ''}${plnCols.assignee ? '<th>장치·담당</th>' : ''}${plnCols.area ? '<th>영역/브랜치</th>' : ''}<th>과제 제목</th>${plnCols.priority ? '<th>우선순위</th>' : ''}${plnCols.status ? '<th>상태</th>' : ''}${plnCols.pr ? '<th>PR</th>' : ''}${plnCols.due ? '<th>기한</th>' : ''}</tr></thead>
             <tbody>
               ${tasks.length ? tasks.map(t => `
                 <tr data-task-id="${esc(t.task_id)}" style="cursor:pointer" class="${state.selectedTasks.has(t.task_id) ? 'active-row' : ''}">
                   <td><input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${state.selectedTasks.has(t.task_id) ? 'checked' : ''} aria-label="${esc(t.title)} 선택"></td>
-                  <td class="mono">${esc(t.task_id)}</td>
-                  <td><button type="button" class="cir-inline-pick" data-cir-pick="assignee" data-task-id="${esc(t.task_id)}" title="클릭하여 담당자 바로 변경" aria-haspopup="menu">${esc(t.assignee_host || '-')} · <b>${esc(resolvePeerDisplayName(t.assignee_id || '', t))}</b></button></td>
-                  <td class="mono">${esc(t.area_name || t.area_id)}</td>
+                  ${plnCols.id ? `<td class="mono">${esc(t.task_id)}</td>` : ''}
+                  ${plnCols.assignee ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="assignee" data-task-id="${esc(t.task_id)}" title="클릭하여 담당자 바로 변경" aria-haspopup="menu">${esc(t.assignee_host || '-')} · <b>${esc(resolvePeerDisplayName(t.assignee_id || '', t))}</b></button></td>` : ''}
+                  ${plnCols.area ? `<td class="mono">${esc(t.area_name || t.area_id)}</td>` : ''}
                   <td><b>${esc(t.title)}</b></td>
-                  <td><button type="button" class="cir-inline-pick" data-cir-pick="priority" data-task-id="${esc(t.task_id)}" title="클릭하여 우선순위 바로 변경" aria-haspopup="menu"><span class="badge">${esc(t.priority)}</span></button></td>
-                  <td><button type="button" class="cir-inline-pick" data-cir-pick="status" data-task-id="${esc(t.task_id)}" title="클릭하여 상태 바로 변경" aria-haspopup="menu">${statusBadge(t.status)}</button></td>
-                  <td class="mono">${t.pr_number ? `#${t.pr_number}` : '-'}</td>
-                  <td class="mono">${fmtDate(t.due_at)}</td>
+                  ${plnCols.priority ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="priority" data-task-id="${esc(t.task_id)}" title="클릭하여 우선순위 바로 변경" aria-haspopup="menu"><span class="badge">${esc(t.priority)}</span></button></td>` : ''}
+                  ${plnCols.status ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="status" data-task-id="${esc(t.task_id)}" title="클릭하여 상태 바로 변경" aria-haspopup="menu">${statusBadge(t.status)}</button></td>` : ''}
+                  ${plnCols.pr ? `<td class="mono">${t.pr_number ? `#${t.pr_number}` : '-'}</td>` : ''}
+                  ${plnCols.due ? `<td class="mono">${fmtDate(t.due_at)}</td>` : ''}
                 </tr>
-              `).join('') : '<tr><td colspan="9" class="muted" style="text-align:center;padding:24px">일치하는 과제가 없습니다.</td></tr>'}
+              `).join('') : `<tr><td colspan="${plnVisibleCols}" class="muted" style="text-align:center;padding:24px">일치하는 과제가 없습니다.</td></tr>`}
             </tbody>
           </table>
+          <form id="tblQuickAddForm" class="pln-quick-add" aria-label="표 하단 빠른 과제 추가">
+            <input id="tblQuickAddInp" type="text" placeholder="+ 이 조건으로 새 할일 추가 후 Enter..." autocomplete="off" aria-label="빠른 할일 제목">
+            <button type="submit" class="btn xs primary">추가</button>
+          </form>
         </div>
         <div class="mob-task-cards">
           ${tasks.length ? tasks.map(t => taskCardHtml(t)).join('') : '<div class="muted" style="text-align:center;padding:20px">일치하는 과제가 없습니다.</div>'}
@@ -12127,17 +12157,41 @@ p,.onb-helper{text-wrap:pretty}
     }
 
     const selCount = state.selectedTasks.size;
+    const bulkAssignees = typeof collectCirAssignees === 'function' ? collectCirAssignees(activeProjectIdFallback()) : [{ value: '', label: '미할당' }];
+    const bulkMsList = (state.overview && Array.isArray(state.overview.milestones)) ? state.overview.milestones : [];
     const bulkBarHtml = selCount > 0 ? `
       <div style="display:flex;justify-content:center">
-        <div class="bulk-float-bar" role="region" aria-label="선택 과제 일괄 작업">
+        <div class="bulk-float-bar pln-bulk-bar" role="region" aria-label="선택 과제 일괄 작업">
           <span class="mono tabular-nums">${selCount}건 선택됨</span>
           <button type="button" class="btn xs" data-bulk-st="queued">→ 대기</button>
           <button type="button" class="btn xs cyan" data-bulk-st="running">→ 실행</button>
           <button type="button" class="btn xs emerald" data-bulk-st="done">→ 완료</button>
           <button type="button" class="btn xs danger" data-bulk-st="blocked">→ 차단</button>
+          <span class="pln-bulk-sep" aria-hidden="true"></span>
+          <select id="selBulkPriority" class="pln-bulk-sel" aria-label="일괄 우선순위 변경"><option value="">우선순위…</option><option value="P0">P0 긴급</option><option value="P1">P1 높음</option><option value="P2">P2 보통</option></select>
+          <select id="selBulkAssignee" class="pln-bulk-sel" aria-label="일괄 담당자 배정"><option value="__none__">담당자…</option>${bulkAssignees.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('')}</select>
+          <select id="selBulkMilestone" class="pln-bulk-sel" aria-label="일괄 마일스톤 이동"><option value="__none__">마일스톤…</option><option value="">마일스톤 해제</option>${bulkMsList.map(m => `<option value="${esc(m.milestone_id)}">${esc(m.milestone_id)} · ${esc(truncText(m.title, 18))}</option>`).join('')}</select>
           <button type="button" class="btn xs ghost" id="btnBulkClear" style="color:inherit">선택 해제 (Esc)</button>
         </div>
       </div>` : '';
+    const lcStages = [
+      { key: 'queued', label: '대기', color: 'var(--muted)' },
+      { key: 'running', label: '실행', color: 'var(--klic-accent)' },
+      { key: 'verifying', label: '검증', color: 'var(--cyan)' },
+      { key: 'verified', label: '승인대기', color: 'var(--indigo)' },
+      { key: 'blocked', label: '차단', color: 'var(--red)' },
+      { key: 'done', label: '완료', color: 'var(--emerald)' }
+    ].map(st => ({ ...st, cnt: baseTasks.filter(t => t.status === st.key).length }));
+    const lcTot = Math.max(1, baseTasks.length);
+    const kdxLifecycleHtml = baseTasks.length ? `
+      <div class="kdx-lifecycle-bar" role="region" aria-label="에이전트 6단계 업무 분포">
+        <div class="kdx-lc-track">${lcStages.filter(s => s.cnt > 0).map(s => `<button type="button" class="kdx-lc-seg" data-kdx-lc-st="${s.key}" style="flex:${s.cnt};background:${s.color}" title="${s.label} ${s.cnt}건 (${Math.round((s.cnt / lcTot) * 100)}%)" aria-label="${s.label} ${s.cnt}건 필터"></button>`).join('')}</div>
+        <div class="kdx-lc-chips">
+          ${lcStages.map(s => `<button type="button" class="kdx-lc-chip ${f.status === s.key ? 'active' : ''}" data-kdx-lc-st="${s.key}"><span class="dot" style="background:${s.color}"></span>${s.label} <span class="mono tabular-nums">${s.cnt}</span></button>`).join('')}
+          ${hostOpts.slice(0, 4).map(h => `<button type="button" class="kdx-lc-chip ${f.host === h ? 'active' : ''}" data-kdx-lc-host="${esc(h)}">@${esc(h)}</button>`).join('')}
+        </div>
+      </div>` : '';
+    const plnSavedList = typeof loadSavedViews === 'function' ? loadSavedViews().slice(0, 4) : [];
 
     const firstLive = liveTasks[0];
     const liveTickerText = liveTasks.length
@@ -12159,6 +12213,7 @@ p,.onb-helper{text-wrap:pretty}
         </span>
       </div>
 
+      ${kdxLifecycleHtml}
       <div class="toolbar tasks-toolbar">
         <div class="toolbar-left mob-scroll-strip">
           <div class="seg-pill" id="taskModeSwitch">
@@ -12177,6 +12232,7 @@ p,.onb-helper{text-wrap:pretty}
           ` : ''}
           <button type="button" class="btn xs ${prefs.compact ? 'primary' : ''}" id="btnTaskCompact" aria-pressed="${prefs.compact ? 'true' : 'false'}">컴팩트 카드</button>
           ${state.taskViewMode === 'kanban' ? `<button type="button" class="btn xs ${prefs.hideEmpty ? 'primary' : ''}" id="btnHideEmptyCols" aria-pressed="${prefs.hideEmpty ? 'true' : 'false'}">빈 열 접기</button>` : ''}
+          ${state.taskViewMode === 'table' ? `<button type="button" class="btn xs" id="btnTaskCols" aria-haspopup="menu" title="표시할 테이블 컬럼 선택">컬럼 표시 ▾</button>` : ''}
         </div>
         <div class="toolbar-right mob-scroll-strip">
           <select id="selTaskSort" class="btn sm" aria-label="과제 정렬">
@@ -12211,6 +12267,13 @@ p,.onb-helper{text-wrap:pretty}
           <span class="mono muted" style="font-size:10.5px">${tasks.length}/${baseTasks.length}건</span>
           ${activeFacetCount > 0 ? `<button type="button" class="btn xs danger-outline" id="btnClearTaskFacets">필터 초기화 (${activeFacetCount})</button>` : ''}
         </div>
+      </div>
+      <div class="pln-saved-views" role="group" aria-label="빠른 저장 필터 뷰">
+        <button type="button" class="pln-sv-pill ${f.blockedOnly ? 'active' : ''}" data-pln-preset="blocked">차단·위험</button>
+        <button type="button" class="pln-sv-pill ${f.withPrOnly ? 'active' : ''}" data-pln-preset="with_pr">PR·증거 검토</button>
+        <button type="button" class="pln-sv-pill ${f.status === 'running' ? 'active' : ''}" data-pln-preset="running">진행 중</button>
+        ${plnSavedList.map((sv, idx) => `<button type="button" class="pln-sv-pill" data-pln-sv-idx="${idx}">${esc(sv.name || `뷰 ${idx + 1}`)}</button>`).join('')}
+        <button type="button" class="pln-sv-pill" id="btnPlnSaveView">+ 현재 뷰 저장</button>
       </div>
 
       ${tasks.length === 0 ? renderEmptyCoachingBox({
@@ -12583,6 +12646,113 @@ p,.onb-helper{text-wrap:pretty}
       toast(`일괄 전이(${targetSt}): 성공 ${ok}건${fail ? ` · 불가 ${fail}건` : ''}`, fail ? 'info' : 'ok');
       await refreshAll();
     }));
+
+    const runPlnBulkPatch = async (patchObj, label) => {
+      const ids = Array.from(state.selectedTasks);
+      if (!ids.length) return;
+      let ok = 0, fail = 0;
+      for (const id of ids) {
+        try {
+          await api(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patchObj) });
+          ok++;
+        } catch { fail++; }
+      }
+      state.selectedTasks.clear();
+      toast(`일괄 ${label}: 성공 ${ok}건${fail ? ` · 불가 ${fail}건` : ''}`, fail ? 'info' : 'ok');
+      await refreshAll();
+    };
+    el.querySelector('#selBulkPriority')?.addEventListener('change', async e => {
+      if (!e.target.value) return;
+      await runPlnBulkPatch({ priority: e.target.value }, `우선순위(${e.target.value})`);
+    });
+    el.querySelector('#selBulkAssignee')?.addEventListener('change', async e => {
+      if (e.target.value === '__none__') return;
+      await runPlnBulkPatch({ assignee_id: e.target.value }, '담당자 변경');
+    });
+    el.querySelector('#selBulkMilestone')?.addEventListener('change', async e => {
+      if (e.target.value === '__none__') return;
+      await runPlnBulkPatch({ milestone_id: e.target.value }, '마일스톤 이동');
+    });
+    el.querySelector('#tblQuickAddForm')?.addEventListener('submit', async e => {
+      e.preventDefault();
+      const inp = el.querySelector('#tblQuickAddInp');
+      const title = (inp?.value || '').trim();
+      if (!title) return;
+      const pid = activeProjectIdFallback();
+      const projAreas = (state.areas || []).filter(a => !pid || a.project_id === pid);
+      const areaId = (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by))
+        ? f.area
+        : (projAreas.find(a => a.approved_by)?.area_id || state.areas.find(a => a.approved_by)?.area_id || '');
+      if (!areaId) { toast('먼저 승인된 영역을 1개 이상 준비하세요.', 'err'); return; }
+      try {
+        await api('/api/tasks', {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id: pid,
+            milestone_id: state.milestoneId || (state.overview?.milestones?.[0]?.milestone_id || ''),
+            area_id: areaId,
+            title,
+            priority: f.priority || 'P1',
+          }),
+        });
+        inp.value = '';
+        toast(`과제 "${title}" 추가됨`, 'ok');
+        await refreshAll();
+      } catch (err) { toast(err.message || String(err), 'err'); }
+    });
+    el.querySelectorAll('[data-kdx-lc-st]').forEach(b => b.addEventListener('click', () => {
+      const st = b.dataset.kdxLcSt;
+      f.status = f.status === st ? '' : st;
+      syncUrlHashState();
+      renderTasksView(el);
+    }));
+    el.querySelectorAll('[data-kdx-lc-host]').forEach(b => b.addEventListener('click', () => {
+      const h = b.dataset.kdxLcHost;
+      f.host = f.host === h ? '' : h;
+      renderTasksView(el);
+    }));
+    el.querySelector('#btnTaskCols')?.addEventListener('click', e => {
+      e.stopPropagation();
+      const prev = document.getElementById('plnColPop');
+      if (prev) { prev.remove(); return; }
+      const rect = e.currentTarget.getBoundingClientRect();
+      const labels = [['id','ID'],['assignee','장치·담당'],['area','영역/브랜치'],['priority','우선순위'],['status','상태'],['pr','PR'],['due','기한']];
+      const pop = document.createElement('div');
+      pop.id = 'plnColPop';
+      pop.className = 'pln-col-pop';
+      pop.setAttribute('role', 'menu');
+      pop.innerHTML = labels.map(([k, lbl]) => `<label class="pln-col-opt"><input type="checkbox" data-pln-col="${k}" ${plnCols[k] ? 'checked' : ''}><span>${lbl}</span></label>`).join('');
+      pop.style.left = `${Math.min(window.innerWidth - 190, Math.max(12, rect.left))}px`;
+      pop.style.top = `${Math.min(window.innerHeight - 240, rect.bottom + 6)}px`;
+      document.body.appendChild(pop);
+      const ac = new AbortController();
+      const closePop = () => { ac.abort(); pop.remove(); };
+      pop.querySelectorAll('[data-pln-col]').forEach(chk => chk.addEventListener('change', () => {
+        plnCols[chk.dataset.plnCol] = chk.checked;
+        try { localStorage.setItem('pt.tasks.cols', JSON.stringify(plnCols)); } catch {}
+        renderTasksView(el);
+      }));
+      setTimeout(() => {
+        document.addEventListener('click', ev => { if (!pop.contains(ev.target)) closePop(); }, { signal: ac.signal });
+        window.addEventListener('keydown', ev => { if (ev.key === 'Escape') closePop(); }, { signal: ac.signal });
+      }, 0);
+    });
+    el.querySelectorAll('[data-pln-preset]').forEach(b => b.addEventListener('click', () => {
+      const k = b.dataset.plnPreset;
+      if (k === 'blocked') f.blockedOnly = !f.blockedOnly;
+      else if (k === 'with_pr') f.withPrOnly = !f.withPrOnly;
+      else if (k === 'running') f.status = f.status === 'running' ? '' : 'running';
+      syncUrlHashState();
+      renderTasksView(el);
+    }));
+    el.querySelectorAll('[data-pln-sv-idx]').forEach(b => b.addEventListener('click', () => {
+      const idx = Number(b.dataset.plnSvIdx);
+      const sideBtn = document.querySelector(`[data-apply-view="${idx}"]`);
+      if (sideBtn) sideBtn.click();
+    }));
+    el.querySelector('#btnPlnSaveView')?.addEventListener('click', () => {
+      document.getElementById('btnSaveCurrentView')?.click();
+    });
 
     // 카드 호버 퀵액션 (다음 단계 전이 · ID 복사)
     el.querySelectorAll('[data-tc-adv]').forEach(b => b.addEventListener('click', async e => {
