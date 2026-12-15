@@ -831,6 +831,9 @@ tr:hover td{background:var(--surface-2)}
 .modal-body{padding:14px 16px;flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
 .modal-foot{padding:10px 16px;border-top:1px solid var(--border);background:var(--surface-2);display:flex;justify-content:flex-end;gap:8px;flex-shrink:0}
 
+.uxp-undo-btn{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.uxp-undo-btn[hidden]{display:none!important}
+@media(max-width:820px){.uxp-undo-btn .uxp-undo-lbl{display:none}}
 .toast-wrap{position:fixed;bottom:46px;left:50%;transform:translateX(-50%);right:auto;align-items:center;display:flex;flex-direction:column;gap:6px;z-index:var(--z-toast);pointer-events:none}
 .toast{
   padding:8px 12px;border-radius:9px;background:var(--charcoal);color:#fff;
@@ -5887,7 +5890,8 @@ p,.onb-helper{text-wrap:pretty}
         <span class="mob-alert-badge" id="mobAlertBadge" hidden>0</span>
       </button>
       <div class="status-chip" id="topApiChip"><span class="dot" id="topApiDot"></span><span id="topApiTxt">연결 확인 중</span></div>
-      <div class="status-chip warn" id="topAlertChip" title="주의 필요: 사람 결단(ADR), 차단된 과제, 영역 드리프트 합계 — 클릭해 확인" aria-describedby="hintAlertDesc">주의 필요 <b id="topAlertCount">0</b>건</div>
+      <button type="button" class="btn sm uxp-undo-btn" id="btnGlobalUndo" hidden title="방금 변경한 작업 되돌리기 (⌘Z / Ctrl+Z)" aria-label="되돌리기">↶ <span class="uxp-undo-lbl">되돌리기</span></button>
+      <div class="status-chip warn" id="topAlertChip" title="주의 필요: 사람 결단(ADR), 차단된 과제, 영역 커밋 지연 합계 — 클릭해 확인" aria-describedby="hintAlertDesc">주의 필요 <b id="topAlertCount">0</b>건</div>
       <span id="hintAlertDesc" class="sr-only">사람 승인이 필요한 승인 필수 결단, 차단된 과제, 영역 드리프트 건수를 표시합니다.</span>
       <button class="btn sm" id="btnThemeToggle" type="button" title="라이트/다크 테마 전환" aria-label="라이트/다크 테마 전환">🌙</button>
       <details class="w2-util-menu" id="topUtilMenu">
@@ -6778,6 +6782,9 @@ p,.onb-helper{text-wrap:pretty}
   function toast(msg, kind = 'info', action = null) {
     const wrap = document.getElementById('toastWrap');
     if (!wrap) return;
+    if (!action && kind === 'ok' && state._lastUndoAt && (Date.now() - state._lastUndoAt) < 2500 && state.undoStack && state.undoStack.length) {
+      action = { label: '되돌리기', onClick: () => runGlobalUndo() };
+    }
     while (wrap.children.length >= 4) {
       wrap.firstElementChild?.remove();
     }
@@ -7840,11 +7847,151 @@ p,.onb-helper{text-wrap:pretty}
     }
   }
 
+  function syncUndoButtonUi() {
+    const btn = document.getElementById('btnGlobalUndo');
+    const stack = state.undoStack || [];
+    if (!btn) return;
+    if (!stack.length) {
+      btn.hidden = true;
+      return;
+    }
+    const top = stack[stack.length - 1];
+    btn.hidden = false;
+    btn.title = `되돌리기: ${top.label} (⌘Z / Ctrl+Z)`;
+    btn.innerHTML = `↶ <span class="uxp-undo-lbl">되돌리기 (${stack.length})</span>`;
+  }
+
+  function pushUndoEntry(entry) {
+    state.undoStack = state.undoStack || [];
+    state.undoStack.push(entry);
+    if (state.undoStack.length > 20) state.undoStack.shift();
+    state._lastUndoAt = Date.now();
+    syncUndoButtonUi();
+  }
+
+  async function runGlobalUndo() {
+    const stack = state.undoStack || [];
+    if (!stack.length) {
+      toast('되돌릴 변경 이력이 없습니다.', 'info');
+      return;
+    }
+    if (state._undoRunning) return;
+    state._undoRunning = true;
+    const entry = stack.pop();
+    syncUndoButtonUi();
+    try {
+      await entry.undo();
+      await refreshAll();
+      toast(`되돌렸습니다: ${entry.label}`, 'info');
+    } catch (err) {
+      stack.push(entry);
+      syncUndoButtonUi();
+      toast(`되돌리기 실패: ${err.message || '오류'}`, 'err');
+    } finally {
+      state._undoRunning = false;
+    }
+  }
+
+  function buildAutoUndoEntry(url, method, bodyStr) {
+    let body = null;
+    try { body = bodyStr ? JSON.parse(bodyStr) : null; } catch { body = null; }
+    if (!body || typeof body !== 'object') return null;
+    const mTaskPatch = method === 'PATCH' && url.match(/^\/api\/tasks\/([^/?#]+)$/);
+    if (mTaskPatch) {
+      const id = decodeURIComponent(mTaskPatch[1]);
+      const prev = (state.tasks || []).find(t => t.task_id === id);
+      if (!prev) return null;
+      const rev = {};
+      for (const k of Object.keys(body)) {
+        if (k in prev) rev[k] = prev[k];
+      }
+      if (!Object.keys(rev).length) return null;
+      const shortLbl = typeof fmtHumanId === 'function' ? fmtHumanId(id, 'task') : id;
+      return {
+        label: `${shortLbl} 속성 변경`,
+        undo: () => api(url, { method: 'PATCH', body: JSON.stringify(rev), _isUndo: true })
+      };
+    }
+    const mTaskTrans = method === 'POST' && url.match(/^\/api\/tasks\/([^/?#]+)\/transition$/);
+    if (mTaskTrans) {
+      const id = decodeURIComponent(mTaskTrans[1]);
+      const prev = (state.tasks || []).find(t => t.task_id === id);
+      if (!prev || !prev.status || prev.status === body.status) return null;
+      const shortLbl = typeof fmtHumanId === 'function' ? fmtHumanId(id, 'task') : id;
+      return {
+        label: `${shortLbl} 상태(${taskStatusKo(prev.status)}) 복원`,
+        undo: async () => {
+          try {
+            await api(url, { method: 'POST', body: JSON.stringify({ status: prev.status, actor: 'human-undo' }), _isUndo: true });
+          } catch {
+            await api(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ status: prev.status }), _isUndo: true });
+          }
+        }
+      };
+    }
+    const mMsPatch = method === 'PATCH' && url.match(/^\/api\/milestones\/([^/?#]+)$/);
+    if (mMsPatch) {
+      const id = decodeURIComponent(mMsPatch[1]);
+      const msList = (state.wbs && state.wbs.milestones) || (state.overview && state.overview.milestones) || [];
+      const prev = msList.find(m => m.milestone_id === id);
+      if (!prev) return null;
+      const rev = {};
+      for (const k of Object.keys(body)) {
+        if (k in prev) rev[k] = prev[k];
+      }
+      if (!Object.keys(rev).length) return null;
+      return {
+        label: `마일스톤 ${prev.title || id} 수정`,
+        undo: () => api(url, { method: 'PATCH', body: JSON.stringify(rev), _isUndo: true })
+      };
+    }
+    const mAreaPatch = method === 'PATCH' && url.match(/^\/api\/areas\/([^/?#]+)$/);
+    if (mAreaPatch) {
+      const id = decodeURIComponent(mAreaPatch[1]);
+      const prev = (state.areas || []).find(a => a.area_id === id);
+      if (!prev) return null;
+      const rev = {};
+      for (const k of Object.keys(body)) {
+        if (k in prev) rev[k] = prev[k];
+      }
+      if (!Object.keys(rev).length) return null;
+      return {
+        label: `영역 ${prev.name || id} 수정`,
+        undo: () => api(url, { method: 'PATCH', body: JSON.stringify(rev), _isUndo: true })
+      };
+    }
+    return null;
+  }
+
+  if (!window._uxpUndoBound) {
+    window._uxpUndoBound = true;
+    document.addEventListener('click', ev => {
+      if (ev.target.closest('#btnGlobalUndo')) runGlobalUndo();
+    });
+    document.addEventListener('keydown', ev => {
+      if (!(ev.metaKey || ev.ctrlKey) || ev.shiftKey || ev.altKey) return;
+      if (String(ev.key || '').toLowerCase() !== 'z') return;
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return;
+      if (state.undoStack && state.undoStack.length) {
+        ev.preventDefault();
+        runGlobalUndo();
+      }
+    });
+  }
+
   async function api(url, opts = {}) {
+    const isUndo = Boolean(opts && opts._isUndo);
+    const fetchOpts = { ...opts };
+    delete fetchOpts._isUndo;
+    const method = String(fetchOpts.method || 'GET').toUpperCase();
+    const pendingUndo = (!isUndo && (method === 'PATCH' || method === 'POST'))
+      ? buildAutoUndoEntry(url, method, fetchOpts.body)
+      : null;
     const res = await fetch(`${API_BASE}${url}`, {
       credentials: 'include',
-      ...opts,
-      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) }
+      ...fetchOpts,
+      headers: { 'Content-Type': 'application/json', ...(fetchOpts.headers || {}) }
     });
     const text = await res.text();
     let data = {};
@@ -7857,6 +8004,7 @@ p,.onb-helper{text-wrap:pretty}
       err.status = res.status;
       throw err;
     }
+    if (pendingUndo) pushUndoEntry(pendingUndo);
     return data;
   }
 
