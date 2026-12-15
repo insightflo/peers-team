@@ -10719,7 +10719,7 @@ p,.onb-helper{text-wrap:pretty}
       ? (projs.length ? `
         <div class="pf-table-wrap">
           <table class="pf-table">
-            <thead><tr><th></th><th>프로젝트</th><th>상태</th><th>진척률</th><th>과제 (완/실/차)</th><th>오픈 TODO</th><th>미결정·드리프트</th><th>동작</th></tr></thead>
+            <thead><tr><th></th><th>프로젝트</th><th>상태</th><th>진척률</th><th>과제 (완/실/차)</th><th>오픈 TODO</th><th>미결정·커밋 지연</th><th>동작</th></tr></thead>
             <tbody>
               ${projs.map(p => {
                 const s = p.summary || {};
@@ -10738,7 +10738,7 @@ p,.onb-helper{text-wrap:pretty}
                     <td data-label="진척률" class="num" style="min-width:110px"><div style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><b class="mono">${pct}%</b><div style="flex:1;max-width:120px">${sparkBarHtml(s)}</div></div></td>
                     <td data-label="과제 (완/실/차)" class="num mono">${s.task_done || 0} / ${s.task_running || 0} / <span style="color:${(s.task_blocked || 0) > 0 ? 'var(--red)' : 'inherit'}">${s.task_blocked || 0}</span></td>
                     <td data-label="오픈 TODO" class="num mono">${oTodo > 0 ? `<span class="badge cyan">${oTodo}건</span>` : '<span class="muted">0</span>'}</td>
-                    <td data-label="미결정·드리프트" class="num mono">${s.inbox_count || 0} · ${s.drift_count || 0}</td>
+                    <td data-label="미결정·커밋 지연" class="num mono">${s.inbox_count || 0} · ${s.drift_count || 0}</td>
                     <td><button class="btn xs primary" data-open-ws="${esc(p.project_id)}">진입</button></td>
                   </tr>`;
               }).join('')}
@@ -10858,10 +10858,9 @@ p,.onb-helper{text-wrap:pretty}
       <div class="toolbar pf-toolbar-desktop">
         <div class="toolbar-left">
           <h2 class="sec-title">전체 프로젝트 현황</h2>
-          <label class="badge" style="cursor:pointer"><input type="checkbox" id="chkShowArchived" ${state.includeArchived ? 'checked' : ''} style="margin:0"> 보관 포함</label>
         </div>
         <div class="toolbar-right">
-          <button class="btn sm ghost" id="btnOpenOnboarding" title="워크스페이스 시작하기 · 온보딩 가이드 열기">✦ 시작하기${obModel.doneCount < obModel.total ? ` (${obModel.doneCount}/${obModel.total})` : ''}</button>
+          <button class="btn ${baseProjs.length >= 1 && obModel.doneCount >= obModel.total ? 'xs' : 'sm'} ghost" id="btnOpenOnboarding" title="워크스페이스 시작하기 · 온보딩 가이드 열기">${baseProjs.length >= 1 && obModel.doneCount >= obModel.total ? '가이드' : `✦ 시작하기${obModel.doneCount < obModel.total ? ` (${obModel.doneCount}/${obModel.total})` : ''}`}</button>
           <button class="btn primary" id="btnAddProject">+ 새 프로젝트 등록</button>
         </div>
       </div>
@@ -10883,7 +10882,7 @@ p,.onb-helper{text-wrap:pretty}
           <button type="button" class="pf-pill ${prefs.filter === 'risk' ? 'active' : ''}" data-pf-filter="risk">위험·차단 <span class="cnt">${cntRisk}</span></button>
           <button type="button" class="pf-pill ${prefs.filter === 'active' ? 'active' : ''}" data-pf-filter="active">진행 중 <span class="cnt">${cntActive}</span></button>
           <button type="button" class="pf-pill ${prefs.filter === 'done' ? 'active' : ''}" data-pf-filter="done">완료·보관 <span class="cnt">${cntDone}</span></button>
-          <button type="button" class="pf-pill mob-only ${state.includeArchived ? 'active' : ''}" id="btnMobPfArchived" aria-pressed="${state.includeArchived ? 'true' : 'false'}">보관 포함</button>
+          <button type="button" class="pf-pill ${state.includeArchived ? 'active' : ''}" id="btnMobPfArchived" aria-pressed="${state.includeArchived ? 'true' : 'false'}">보관 포함</button>
         </div>
         <div class="pf-controls">
           <button type="button" class="pf-pill mob-only" id="btnMobPfSort" aria-label="포트폴리오 정렬 선택">${pfSortLabels[prefs.sort] || '정렬'} ▾</button>
@@ -10905,7 +10904,7 @@ p,.onb-helper{text-wrap:pretty}
       ${bodyHtml}
     `;
 
-    el.querySelector('#chkShowArchived').addEventListener('change', async e => {
+    el.querySelector('#chkShowArchived')?.addEventListener('change', async e => {
       await setIncludeArchived(e.target.checked);
     });
     el.querySelector('#btnMobPfArchived')?.addEventListener('click', async () => {
@@ -10913,7 +10912,7 @@ p,.onb-helper{text-wrap:pretty}
     });
     el.querySelector('#btnMobPfSort')?.addEventListener('click', () => {
       const sortOpts = [
-        ['risk', '위험·병목 우선', '차단·드리프트·미결정이 많은 프로젝트 먼저'],
+        ['risk', '위험·병목 우선', '차단·커밋 지연·미결정이 많은 프로젝트 먼저'],
         ['pct', '진척률순', '완료율이 높은 프로젝트 먼저'],
         ['todos', '오픈 TODO순', '미완료 TODO 항목이 많은 순'],
         ['active', '활성 과제순', '현재 실행 중인 에이전트가 많은 순'],
@@ -11135,7 +11134,7 @@ p,.onb-helper{text-wrap:pretty}
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <span class="badge ${p.ci_ready ? 'ok' : 'warn'}">${p.ci_ready ? '✓ CI 파이프라인' : '○ CI 미설정'}</span>
           <span class="badge ${p.ruleset_ready ? 'ok' : 'warn'}">${p.ruleset_ready ? '✓ Branch Ruleset' : '○ Ruleset 미설정'}</span>
-          <span class="badge">드리프트 경고 ${p.drift_warn_n ?? 20}커밋</span>
+          <span class="badge">커밋 지연 경고 ${p.drift_warn_n ?? 20}커밋</span>
         </div>
       </div>
     `, { type: 'project', id: p.project_id, title: p.name, data: p });
@@ -11439,7 +11438,7 @@ p,.onb-helper{text-wrap:pretty}
                     <button class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}" style="width:18px;padding:0" aria-label="마일스톤 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>
                     <span class="badge dark" title="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))}</span>
                     <span class="wbs-title-txt" data-wbs-edit="ms:${esc(m.milestone_id)}" title="더블클릭으로 제목 수정">${esc(m.title)}</span>
-                    ${m.last_broadcast_at ? `<span class="badge ok">📢 ${m.notified_count || 0}</span>` : ''}
+                    ${m.last_broadcast_at ? `<span class="badge ok">${icoSvg('megaphone', 11)} ${m.notified_count || 0}</span>` : ''}
                     <span class="wbs-ms-pct-pill mob-only">${m.pct || 0}%</span>
                   </div>
                   <div class="mob-wbs-ms-bar" aria-hidden="true"><span style="width:${m.pct || 0}%"></span></div>
@@ -12346,7 +12345,7 @@ p,.onb-helper{text-wrap:pretty}
     pop.innerHTML = `
       <div class="mob-sheet-grabber" aria-hidden="true"></div>
       <div style="display:flex;justify-content:space-between;align-items:center">
-        <b style="font-size:12px">📅 ${esc(isoDate)} 빠른 추가</b>
+        <b style="font-size:12px">${icoSvg('calendar', 12)} ${esc(isoDate)} 빠른 추가</b>
         <button type="button" class="btn xs ghost" id="btnCloseCalPop" aria-label="닫기">✕</button>
       </div>
       <div class="seg-pill" id="calPopKind" style="align-self:flex-start">
@@ -12455,10 +12454,10 @@ p,.onb-helper{text-wrap:pretty}
     const nextSt = nextQuickStatus(t.status);
     // ---- UXI-R04 (#56): 카드 맥락 칩 (설계·이슈·체크리스트·이력) ----
     const uxiCtx = [];
-    if (t.spec_path || t.spec_url) uxiCtx.push('📄 설계');
-    if (t.issue_number) uxiCtx.push(`#${t.issue_number}`);
-    if (Number(t.checklist_total || 0) > 0) uxiCtx.push(`✓ ${t.checklist_done || 0}/${t.checklist_total}`);
-    if (Number(t.comment_count || 0) > 0) uxiCtx.push(`💬 ${t.comment_count}`);
+    if (t.spec_path || t.spec_url) uxiCtx.push({ icon: 'file', text: '설계' });
+    if (t.issue_number) uxiCtx.push({ icon: '', text: `#${t.issue_number}` });
+    if (Number(t.checklist_total || 0) > 0) uxiCtx.push({ icon: '', text: `✓ ${t.checklist_done || 0}/${t.checklist_total}` });
+    if (Number(t.comment_count || 0) > 0) uxiCtx.push({ icon: 'chat', text: `${t.comment_count}` });
     const uxiAssigneeHtml = (t.assignee_host || t.assignee_id)
       ? `${esc(t.assignee_host || '미배정')} · <b>${esc(resolvePeerDisplayName(t.assignee_id || '', t))}</b>`
       : '<b>담당자 미정</b>';
@@ -12480,7 +12479,7 @@ p,.onb-helper{text-wrap:pretty}
           ${t.pr_number ? `<span class="badge cyan tc-id">PR #${t.pr_number}</span>` : `<span class="mono muted tc-id" title="${esc(t.task_id)}">${esc(fmtHumanId(t.task_id, 'task'))}</span>`}
         </div>
         <div class="tc-title task-title">${esc(t.title)}</div>
-        ${uxiCtx.length ? `<div class="uxi-card-ctx">${uxiCtx.map(c => `<span class="uxi-ctx-chip">${esc(c)}</span>`).join('')}</div>` : ''}
+        ${uxiCtx.length ? `<div class="uxi-card-ctx">${uxiCtx.map(c => `<span class="uxi-ctx-chip">${c.icon ? `${icoSvg(c.icon, 11)} ` : ''}${esc(c.text)}</span>`).join('')}</div>` : ''}
         <div class="tc-lease-wrap">${leaseBarHtml(t)}</div>
         <div class="tc-foot">
           <span class="mono soft tc-assignee">${uxiAssigneeHtml}</span>
@@ -13516,7 +13515,7 @@ p,.onb-helper{text-wrap:pretty}
     });
     const { cur, agents, editItems, viewAreas, denyAreas, violatedTargets, anyViolation } = info;
 
-    const globIcon = g => (String(g).includes('**') || String(g).endsWith('/')) ? '📁' : '📄';
+    const globIcon = g => (String(g).includes('**') || String(g).endsWith('/')) ? icoSvg('folder', 12) : icoSvg('file', 12);
 
     const mobBaaldaTab = state.mobBaaldaTab || 'edit';
     return `
@@ -13544,14 +13543,14 @@ p,.onb-helper{text-wrap:pretty}
           </div>
         </div>
         <div class="mob-baalda-seg" role="tablist" aria-label="권한 수준 전환">
-          <button type="button" role="tab" aria-selected="${mobBaaldaTab === 'edit' ? 'true' : 'false'}" class="${mobBaaldaTab === 'edit' ? 'active' : ''}" data-mob-baalda-tab="edit">✏️ 쓰기 (${editItems.length})</button>
-          <button type="button" role="tab" aria-selected="${mobBaaldaTab === 'view' ? 'true' : 'false'}" class="${mobBaaldaTab === 'view' ? 'active' : ''}" data-mob-baalda-tab="view">👁️ 읽기 (${viewAreas.length})</button>
-          <button type="button" role="tab" aria-selected="${mobBaaldaTab === 'deny' ? 'true' : 'false'}" class="${mobBaaldaTab === 'deny' ? 'active' : ''}" data-mob-baalda-tab="deny">🚫 금지 (${denyAreas.length})</button>
+          <button type="button" role="tab" aria-selected="${mobBaaldaTab === 'edit' ? 'true' : 'false'}" class="${mobBaaldaTab === 'edit' ? 'active' : ''}" data-mob-baalda-tab="edit">${icoSvg('edit', 12)} 쓰기 (${editItems.length})</button>
+          <button type="button" role="tab" aria-selected="${mobBaaldaTab === 'view' ? 'true' : 'false'}" class="${mobBaaldaTab === 'view' ? 'active' : ''}" data-mob-baalda-tab="view">${icoSvg('eye', 12)} 읽기 (${viewAreas.length})</button>
+          <button type="button" role="tab" aria-selected="${mobBaaldaTab === 'deny' ? 'true' : 'false'}" class="${mobBaaldaTab === 'deny' ? 'active' : ''}" data-mob-baalda-tab="deny">${icoSvg('barrier', 12)} 금지 (${denyAreas.length})</button>
         </div>
         <div class="baalda-cols" data-mob-baalda="${esc(mobBaaldaTab)}">
           <div class="baalda-col edit">
             <div class="baalda-col-head">
-              <span>✏️ 쓰기 허용 (Can edit)</span>
+              <span>${icoSvg('edit', 12)} 쓰기 허용 (Can edit)</span>
               <span class="badge ok">${editItems.length}</span>
             </div>
             ${editItems.map(g => `
@@ -13564,14 +13563,14 @@ p,.onb-helper{text-wrap:pretty}
 
           <div class="baalda-col view">
             <div class="baalda-col-head">
-              <span>👁️ 읽기 참조 (Can view)</span>
+              <span>${icoSvg('eye', 12)} 읽기 참조 (Can view)</span>
               <span class="badge warn">${viewAreas.length}</span>
             </div>
             ${viewAreas.length ? viewAreas.map(a => {
               const gs = parseList(a.scope_globs);
               return `
                 <div class="baalda-item">
-                  <div class="baalda-path"><span>📁 ${esc(a.name)} (${esc(gs[0] || `src/${a.name}/**`)})</span><span class="badge warn">RO</span></div>
+                  <div class="baalda-path"><span>${icoSvg('folder', 12)} ${esc(a.name)} (${esc(gs[0] || `src/${a.name}/**`)})</span><span class="badge warn">RO</span></div>
                   <div class="baalda-sub">상위 의존 영역 · 머지 #${a.merge_order || '-'} · 소유 ${esc(a.owner_host || '-')}</div>
                 </div>
               `;
@@ -13580,7 +13579,7 @@ p,.onb-helper{text-wrap:pretty}
 
           <div class="baalda-col deny ${anyViolation ? 'has-viol' : ''}">
             <div class="baalda-col-head">
-              <span>🚫 접근 금지 (No access)</span>
+              <span>${icoSvg('barrier', 12)} 접근 금지 (No access)</span>
               <span class="badge ${anyViolation ? 'danger' : ''}">${denyAreas.length}</span>
             </div>
             ${denyAreas.length ? denyAreas.map(a => {
@@ -13589,7 +13588,7 @@ p,.onb-helper{text-wrap:pretty}
               return `
                 <div class="baalda-item ${isViol ? 'viol' : ''}">
                   <div class="baalda-path">
-                    <span>🔒 ${esc(a.name)} (${esc(gs[0] || `src/${a.name}/**`)})</span>
+                    <span>${icoSvg('lock', 12)} ${esc(a.name)} (${esc(gs[0] || `src/${a.name}/**`)})</span>
                     ${isViol ? '<span class="badge danger">⚠ area_violation</span>' : '<span class="badge">DENY</span>'}
                   </div>
                   <div class="baalda-sub">${isViol ? '경계 침범 감지됨 — 대표 승인 또는 PR 분리 필요' : `보호 영역 · 수정 시 area_violation 경고 발생`}</div>
@@ -13684,7 +13683,7 @@ p,.onb-helper{text-wrap:pretty}
         <div class="pf-pills mob-scroll-strip" role="group" aria-label="영역 상태 필터">
           <button type="button" class="pf-pill ${state.areaFilter === 'all' ? 'active' : ''}" data-area-filter="all">전체 <span class="cnt">${cntAll}</span></button>
           <button type="button" class="pf-pill ${state.areaFilter === 'pending' ? 'active' : ''}" data-area-filter="pending">미승인 <span class="cnt">${cntPending}</span></button>
-          <button type="button" class="pf-pill ${state.areaFilter === 'drift' ? 'active' : ''}" data-area-filter="drift">드리프트 <span class="cnt">${cntDrift}</span></button>
+          <button type="button" class="pf-pill ${state.areaFilter === 'drift' ? 'active' : ''}" data-area-filter="drift">커밋 지연 <span class="cnt">${cntDrift}</span></button>
           <button type="button" class="pf-pill ${state.areaFilter === 'approved' ? 'active' : ''}" data-area-filter="approved">승인 <span class="cnt">${cntApproved}</span></button>
         </div>
         <span class="mono muted mob-hide-kbd" style="font-size:10.5px">카드 호버: 머지 체인 강조 · ↑/↓ 키보드 탐색</span>
@@ -13744,7 +13743,7 @@ p,.onb-helper{text-wrap:pretty}
               <th><button type="button" class="sort-th-btn" data-area-sort="order">순서${sortArrow('order')}</button></th>
               <th><button type="button" class="sort-th-btn" data-area-sort="name">영역${sortArrow('name')}</button></th>
               <th>브랜치</th><th>소유 장치</th><th>수정 허용 범위</th><th>커밋 차이</th>
-              <th><button type="button" class="sort-th-btn" data-area-sort="drift">드리프트${sortArrow('drift')}</button></th>
+              <th><button type="button" class="sort-th-btn" data-area-sort="drift">커밋 지연${sortArrow('drift')}</button></th>
               <th><button type="button" class="sort-th-btn" data-area-sort="approved">승인${sortArrow('approved')}</button></th>
               <th>조작</th>
             </tr></thead>
@@ -13854,7 +13853,7 @@ p,.onb-helper{text-wrap:pretty}
           <text x="${c.x + 10}" y="${c.y + 46}" font-size="13" font-weight="800" fill="var(--text)">${esc(a.name)}</text>
           <text x="${c.x + 10}" y="${c.y + 62}" font-size="11" font-family="monospace" fill="var(--soft)">${esc(globTxt)}</text>
           <text x="${c.x + 10}" y="${c.y + 80}" font-size="11" font-family="monospace" fill="var(--muted)">활성 ${activeCnt}건 · +${a.ahead_of_main || 0}/-${a.behind_main || 0}</text>
-          <text x="${c.x + cardW - 10}" y="${c.y + 80}" text-anchor="end" font-size="11" font-weight="700" fill="${hasDrift ? 'var(--red)' : 'var(--emerald-dark)'}">${hasDrift ? `드리프트 ${a.drift_count}` : `머지 #${a.merge_order || '-'}`}</text>
+          <text x="${c.x + cardW - 10}" y="${c.y + 80}" text-anchor="end" font-size="11" font-weight="700" fill="${hasDrift ? 'var(--red)' : 'var(--emerald-dark)'}">${hasDrift ? `커밋 지연 ${a.drift_count}` : `머지 #${a.merge_order || '-'}`}</text>
           ${!approved ? `
             <g data-approve-area="${esc(a.area_id)}" style="cursor:pointer">
               <rect x="${c.x + 10}" y="${c.y + 92}" width="${cardW - 20}" height="20" rx="6" fill="var(--emerald)"/>
@@ -13890,7 +13889,7 @@ p,.onb-helper{text-wrap:pretty}
         return `
           <line x1="140" y1="${r.y}" x2="${trunkEndX}" y2="${r.y}" stroke="var(--border-2)" stroke-width="3"/>
           <rect x="12" y="${r.y - 11}" width="116" height="22" rx="6" fill="var(--charcoal)"/>
-          <text x="70" y="${r.y + 4}" text-anchor="middle" font-size="10.5" font-weight="700" font-family="monospace" fill="var(--charcoal-text)">🌳 ${esc(r.label)}</text>
+          <text x="70" y="${r.y + 4}" text-anchor="middle" font-size="10.5" font-weight="700" font-family="monospace" fill="var(--charcoal-text)">${esc(r.label)}</text>
           ${commits.map(cx => `<circle cx="${cx}" cy="${r.y}" r="5" fill="var(--surface)" stroke="var(--text)" stroke-width="2.2"/>`).join('')}
         `;
       }
@@ -13948,7 +13947,7 @@ p,.onb-helper{text-wrap:pretty}
           <h2 class="sec-title">영역 경계 · 머지 순서 &amp; Git 브랜치 그래프</h2>
         </div>
         <div class="toolbar-right">
-          <button class="btn sm" id="btnSyncGh">🔄 GitHub 동기화</button>
+          <button class="btn sm" id="btnSyncGh">↻ GitHub 동기화</button>
           <button class="btn sm primary" id="btnAddArea">+ 영역 제안</button>
         </div>
       </div>
@@ -14032,7 +14031,7 @@ p,.onb-helper{text-wrap:pretty}
               <div class="mob-area-globs mob-scroll-strip">${(globs.length ? globs : ['*']).slice(0, 6).map(globChipHtml).join('')}</div>
               <div class="uxi-area-status">
                 <span class="uxi-st ${stInfo.problem ? 'is-problem' : ''}" title="${esc(stInfo.txt)}">${esc(stInfo.txt)}</span>
-                <span class="badge uxi-owner-badge" title="영역 담당자">👤 담당: ${esc(ownerLabel)}</span>
+                <span class="badge uxi-owner-badge" title="영역 담당자">${icoSvg('user', 11)} 담당: ${esc(ownerLabel)}</span>
               </div>
               ${cardCommits.length ? `<div class="uxi-commits">${cardCommits.map(uxiCommitRowHtml).join('')}</div>` : ''}
               ${branchUnsynced ? `<div class="uxi-no-sync-note">실제 브랜치 커밋 미동기화 (main 직행 운영)</div>` : ''}
@@ -14301,14 +14300,16 @@ p,.onb-helper{text-wrap:pretty}
     const infSecOrder = { failing: 0, ready_review: 1, verifying: 2, merge_queue: 3, coding: 4, shipping: 5, landed: 6 };
     const rawSections = [...(inf.sections || [])].sort((a, b) => (infSecOrder[a.key] ?? 99) - (infSecOrder[b.key] ?? 99));
     const infSecLabel = sec => ({
-      failing: '🚨 확인 필요 · 실패',
-      ready_review: '👀 리뷰 대기',
-      verifying: '⚙ 검증 중',
-      merge_queue: '🚀 병합 대기',
-      coding: '✍ 작성 중',
-      shipping: '📦 배포 중',
-      landed: '✅ 완료'
+      failing: '확인 필요 · 실패',
+      ready_review: '리뷰 대기',
+      verifying: '검증 중',
+      merge_queue: '병합 대기',
+      coding: '작성 중',
+      shipping: '배포 중',
+      landed: '완료'
     }[sec.key] || sec.label || sec.key);
+    const infSecIconMap = { failing: 'alert', ready_review: 'eye', verifying: 'gear', merge_queue: 'rocket', coding: 'edit', shipping: 'box', landed: 'check' };
+    const infSecIcon = key => (infSecIconMap[key] ? icoSvg(infSecIconMap[key], 12) : '');
     state.infStageFilter = state.infStageFilter || 'all';
     state.infOneWayOnly = Boolean(state.infOneWayOnly);
     const pid = activeProjectIdFallback();
@@ -14354,7 +14355,7 @@ p,.onb-helper{text-wrap:pretty}
     const visibleInflightPrCount = sections.reduce((acc, sec) => acc + (sec.items || []).length, 0);
     const deployStripHtml = proj ? `
       <div class="uxi-deploy-strip${visibleInflightPrCount ? ' uxi-deploy-strip-has-prs' : ''}" role="region" aria-label="배포 대상 요약">
-        ${projDeployUrl ? `<a class="deploy-chip" href="${esc(projDeployUrl)}" target="_blank" rel="noopener noreferrer" title="실제 배포 URL 열기">🌐 배포 URL</a>` : '<span class="deploy-chip">🌐 배포 URL 미등록</span>'}
+        ${projDeployUrl ? `<a class="deploy-chip" href="${esc(projDeployUrl)}" target="_blank" rel="noopener noreferrer" title="실제 배포 URL 열기">${icoSvg('globe', 12)} 배포 URL</a>` : '<span class="deploy-chip">' + icoSvg('globe', 12) + ' 배포 URL 미등록</span>'}
         <span class="deploy-chip">환경 ${esc(proj.deploy_env || '미지정')}</span>
         <span class="deploy-chip">브랜치 ${esc(proj.default_branch || 'main')}</span>
         <span class="deploy-ms">마일스톤 ${msDoneCnt}/${inflightMs.length} 완료 · 평균 ${msPctAvg}%</span>
@@ -14364,7 +14365,7 @@ p,.onb-helper{text-wrap:pretty}
       { key: 'coding', num: '1', label: '코드 작성', cnt: cntCoding, tip: '에이전트 구현·커밋 진행' },
       { key: 'failing', num: '2', label: 'CI 검증/실패', cnt: cntFail, tip: 'CI 검사 실패·차단 PR' },
       { key: 'review', num: '3', label: '리뷰·승인', cnt: cntReview, tip: '대표·이종 모델 최종 검토' },
-      { key: 'need_you', num: '4', label: '결단 대기', cnt: cntNeed, tip: 'one-way·영역 위반 승인' },
+      { key: 'need_you', num: '4', label: '결단 대기', cnt: cntNeed, tip: '승인 필수·영역 위반 승인' },
       { key: 'shipping', num: '5', label: '배포 중', cnt: cntShip, tip: '머지 큐·배포 진행' },
       { key: 'landed', num: '6', label: '라이브 완료', cnt: cntLanded, tip: 'main 병합·배포 완료' },
     ];
@@ -14457,7 +14458,7 @@ p,.onb-helper{text-wrap:pretty}
       <div class="mob-inf-telemetry mob-scroll-strip" role="region" aria-label="파이프라인 요약 및 빠른 필터">
         <span class="mob-inf-stat">예상 <b>${sum.next_live ? esc(fmtMin(sum.next_live.live_in_min)) : '-'}</b> · 완료 <b>${sum.landed_count || 0}건</b> · ${esc(lastSyncTxt)}</span>
         <div class="mob-inf-chips">
-          <button type="button" class="mob-inf-chip ${state.infOneWayOnly ? 'active-danger' : ''}" id="btnMobInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">🛡 승인 필수</button>
+          <button type="button" class="mob-inf-chip ${state.infOneWayOnly ? 'active-danger' : ''}" id="btnMobInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">${icoSvg('shield', 12)} 승인 필수</button>
           <button type="button" class="mob-inf-chip" id="btnMobInfSync" aria-label="GitHub 동기화">↻ 동기화</button>
         </div>
       </div>
@@ -14519,7 +14520,7 @@ p,.onb-helper{text-wrap:pretty}
             const items = sec.items || [];
             return `
               <div class="inf-sec-head ${items.length === 0 ? 'inf-sec-empty' : ''}" data-inf-sec="${esc(sec.key)}">
-                <span>${collapsed ? '▸' : '▾'} ${esc(infSecLabel(sec))}</span>
+                <span>${collapsed ? '▸' : '▾'} ${infSecIcon(sec.key)} ${esc(infSecLabel(sec))}</span>
                 <span class="badge">${items.length}</span>
               </div>
               ${collapsed ? '' : items.map(it => {
@@ -14529,12 +14530,12 @@ p,.onb-helper{text-wrap:pretty}
                   ? '<span class="badge danger">✕ CI 실패</span>'
                   : (it.ci_status === 'pending' ? '<span class="badge warn">◌ CI 대기</span>' : '<span class="badge ok">✓ CI 통과</span>');
                 const dangerPill = isOneWayItem(it)
-                  ? '<span class="badge danger">🛡 승인 필수</span>'
+                  ? '<span class="badge danger">' + icoSvg('shield', 11) + ' 승인 필수</span>'
                   : ((it.need_you || isFailingItem(it)) ? '' : '<span class="badge ok">자동 가능</span>');
                 const deltaPill = it.forecast_live_in_min
                   ? `<span class="badge ${it.forecast_live_in_min > 60 ? 'warn' : 'indigo'}">예상 +${it.forecast_live_in_min}m</span>`
                   : '';
-                const needYouTxt = String(it.need_you_reason || 'Need you').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능');
+                const needYouTxt = String(it.need_you_reason || '대표 확인 필요').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능');
                 const badgeHtml = it.need_you
                   ? `<span class="badge ${it.section === 'failing' ? 'danger' : 'warn'}" title="${esc(needYouTxt)}">${esc(needYouTxt)}</span>`
                   : '<span class="badge ok">정상</span>';
@@ -14818,7 +14819,7 @@ p,.onb-helper{text-wrap:pretty}
       steps.push({ label: `Thought · ${modelHint}` });
       steps.push({ label: `Read /src/${areaName}/** (scope check)` });
       if (linkedTask?.pr_number) {
-        steps.push({ label: `Checked PR #${linkedTask.pr_number} · ${linkedTask.merge_danger_door || 'two-way'}` });
+        steps.push({ label: `Checked PR #${linkedTask.pr_number} · ${String(linkedTask.merge_danger_door || 'two-way').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능')}` });
       } else {
         steps.push({ label: `Ran area boundary & contract verification` });
       }
@@ -14864,10 +14865,11 @@ p,.onb-helper{text-wrap:pretty}
     if (relInbox && (relInbox.kind === 'merge_pr' || relInbox.kind === 'blocked_task')) {
       const prTxt = linkedTask?.pr_number ? `PR #${linkedTask.pr_number}` : relInbox.ref_id;
       const danger = linkedTask?.merge_danger_door || (relInbox.severity === 'critical' ? 'one-way' : 'two-way');
+      const dangerLbl = String(danger).replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능');
       return {
         kind: relInbox.kind,
         targetId: relInbox.ref_id,
-        headline: `${linkedTask?.assignee_id || 'mac-verifier'}가 ${prTxt} (${danger}) 진행 승인을 요청했습니다`,
+        headline: `${linkedTask?.assignee_id || 'mac-verifier'}가 ${prTxt} (${dangerLbl}) 진행 승인을 요청했습니다`,
         code: `task: ${relInbox.ref_id} · merge_danger: ${danger}\nblast_radius: ${(relInbox.meta?.affected_areas || [thread.area_name || 'core']).join(', ')}`,
         approveLabel: relInbox.kind === 'merge_pr' ? '승인 · 병합 진행' : '승인 · 차단 해제',
         waitingOn
@@ -15253,12 +15255,12 @@ p,.onb-helper{text-wrap:pretty}
     const waitBadge = calmWait
       ? (gate.waitingOn === 'external'
         ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
-        : '<span class="db-badge db-calm">🤖 에이전트 작업 중</span>')
+        : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>')
       : prof.waitingKind === 'human'
-        ? '<span class="db-badge db-human">👤 대표 결단 필요</span>'
+        ? '<span class="db-badge db-human">' + icoSvg('user', 12) + ' 대표 결단 필요</span>'
         : prof.waitingKind === 'external'
           ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
-          : '<span class="db-badge db-calm">🤖 에이전트 작업 중</span>';
+          : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>';
     const impacts = areaNames.length ? areaNames : ['공통 영역'];
     const defaultOptIdx = Math.max(0, prof.options.findIndex(o => o.recommended));
     const optionHtml = prof.options.length ? `
@@ -15395,21 +15397,21 @@ p,.onb-helper{text-wrap:pretty}
     const waitingStatusText = waitingIsExternal
       ? `⏳ 외부 대기${waitingReason ? ` — ${truncText(waitingReason, 42)}` : ''}`
       : waitingIsAgent
-        ? `🤖 에이전트 진행 중${waitingReason ? ` — ${truncText(waitingReason, 42)}` : ''}`
+        ? `에이전트 진행 중${waitingReason ? ` — ${truncText(waitingReason, 42)}` : ''}`
         : '';
     const statusPill = !thrObj ? ''
-      : (thrObj.status === 'resolved' || thrObj.status === 'deferred') ? `<span class="badge ok">🟢 ADR 확정</span>`
+      : (thrObj.status === 'resolved' || thrObj.status === 'deferred') ? `<span class="badge ok">${icoSvg('check', 11)} ADR 확정</span>`
       : waitingIsExternal ? `<span class="badge warn" title="${esc(waitingReason || '외부 응답·승인 대기 중')}">${esc(waitingStatusText)}</span>`
       : waitingIsAgent ? `<span class="badge indigo" title="${esc(waitingReason || '에이전트 작업 진행 중')}">${esc(waitingStatusText)}</span>`
-      : (thrObj.severity === 'critical' || thrObj.status === 'needs_human') ? `<span class="badge danger">🔴 즉시 결단</span>`
-      : `<span class="badge indigo">🔵 협의 중</span>`;
+      : (thrObj.severity === 'critical' || thrObj.status === 'needs_human') ? `<span class="badge danger">${icoSvg('alert', 11)} 즉시 결단</span>`
+      : `<span class="badge indigo">${icoSvg('chat', 11)} 협의 중</span>`;
     // MOB3-R03-2: 상세바에는 전체 제목 대신 컴팩트 상태 칩 (제목은 바로 아래 .room-head .room-title 에서 래핑 노출)
-    const mobStatusChip = !thrObj ? { cls: 'indigo', txt: '🔵 협의 중' }
-      : (thrObj.status === 'resolved' || thrObj.status === 'deferred') ? { cls: 'ok', txt: '🟢 ADR 확정' }
+    const mobStatusChip = !thrObj ? { cls: 'indigo', txt: icoSvg('chat', 11) + ' 협의 중' }
+      : (thrObj.status === 'resolved' || thrObj.status === 'deferred') ? { cls: 'ok', txt: icoSvg('check', 11) + ' ADR 확정' }
       : waitingIsExternal ? { cls: 'warn', txt: waitingStatusText }
       : waitingIsAgent ? { cls: 'indigo', txt: waitingStatusText }
-      : (thrObj.severity === 'critical' || thrObj.status === 'needs_human') ? { cls: 'danger', txt: '🔴 즉시 결단' }
-      : { cls: 'indigo', txt: '🔵 협의 중' };
+      : (thrObj.severity === 'critical' || thrObj.status === 'needs_human') ? { cls: 'danger', txt: icoSvg('alert', 11) + ' 즉시 결단' }
+      : { cls: 'indigo', txt: icoSvg('chat', 11) + ' 협의 중' };
 
     // 스트림 메시지 목록 (원글 + 코멘트)
     const streamMsgs = [];
@@ -15493,7 +15495,7 @@ p,.onb-helper{text-wrap:pretty}
                   <span class="ch-cnt">${catCounts.pinned}</span>
                 </button>
                 <button type="button" class="ch-btn ${state.roomCategory === 'snoozed' ? 'active' : ''}" data-room-cat="snoozed">
-                  <span class="ch-left"><span class="ch-hash">⏰</span><span class="ch-title">스누즈</span></span>
+                  <span class="ch-left"><span class="ch-hash">${icoSvg('snooze', 12)}</span><span class="ch-title">스누즈</span></span>
                   <span class="ch-cnt">${catCounts.snoozed}</span>
                 </button>
               </div>
@@ -15521,7 +15523,7 @@ p,.onb-helper{text-wrap:pretty}
                     ${state.bulkThreadMode ? `<label class="bulk-thr-check" title="${esc(t.title)} 일괄 선택"><input type="checkbox" data-bulk-thread="${esc(t.thread_id)}" ${isBulkChecked ? 'checked' : ''} aria-label="${esc(truncText(t.title, 30))} 스레드 일괄 선택에 포함"></label>` : ''}
                     <div class="room-quick-tri">
                       <button type="button" class="tri-mini-btn ${isPin ? 'on' : ''}" data-tri-pin="${esc(t.thread_id)}" title="${isPin ? '핀 해제 (P)' : '핀 고정 (P)'}" aria-label="스레드 핀 토글">${isPin ? '★' : '☆'}</button>
-                      <button type="button" class="tri-mini-btn ${isSnoozed ? 'on' : ''}" data-tri-snooze="${esc(t.thread_id)}" title="${isSnoozed ? '스누즈 해제' : '1시간 스누즈'}" aria-label="스레드 스누즈">⏰</button>
+                      <button type="button" class="tri-mini-btn ${isSnoozed ? 'on' : ''}" data-tri-snooze="${esc(t.thread_id)}" title="${isSnoozed ? '스누즈 해제' : '1시간 스누즈'}" aria-label="스레드 스누즈">${icoSvg('snooze', 12)}</button>
                     </div>
                     <button type="button" class="ch-btn ${isAct ? 'active' : ''}" data-room-thread="${esc(t.thread_id)}" data-thread-id="${esc(t.thread_id)}">
                       <span class="room-thr-row-top">
@@ -15580,7 +15582,7 @@ p,.onb-helper{text-wrap:pretty}
               <span class="mob-room-status-chip ${mobStatusChip.cls}" aria-label="스레드 상태">${mobStatusChip.txt}</span>
               <div style="display:flex;gap:4px;flex-shrink:0">
                 <button type="button" class="mob-ico-btn" data-tri-pin="${esc(thrObj.thread_id)}" aria-label="${isActPin ? '핀 해제' : '핀 고정'}" aria-pressed="${isActPin ? 'true' : 'false'}">${isActPin ? '★' : '☆'}</button>
-                <button type="button" class="mob-ico-btn" data-tri-snooze="${esc(thrObj.thread_id)}" aria-label="${isActSnoozed ? '스누즈 해제' : '1시간 스누즈'}" aria-pressed="${isActSnoozed ? 'true' : 'false'}">⏰</button>
+                <button type="button" class="mob-ico-btn" data-tri-snooze="${esc(thrObj.thread_id)}" aria-label="${isActSnoozed ? '스누즈 해제' : '1시간 스누즈'}" aria-pressed="${isActSnoozed ? 'true' : 'false'}">${icoSvg('snooze', 13)}</button>
               </div>
             </div>
             <header class="room-head">
@@ -15631,7 +15633,7 @@ p,.onb-helper{text-wrap:pretty}
               ${thrObj.status !== 'resolved' && !showDecisionCard ? `
                 <div class="mob-adr-action-bar" role="group" aria-label="빠른 ADR 결정 액션">
                   <button type="button" class="btn sm emerald" id="btnMobAdrApprove" data-mob-adr-tid="${esc(thrObj.thread_id)}">✓ 승인</button>
-                  <button type="button" class="btn sm amber" id="btnMobAdrHold" data-mob-adr-tid="${esc(thrObj.thread_id)}">⏰ 보류</button>
+                  <button type="button" class="btn sm amber" id="btnMobAdrHold" data-mob-adr-tid="${esc(thrObj.thread_id)}">${icoSvg('clock', 12)} 보류</button>
                   <button type="button" class="btn sm primary" id="btnMobAdrResolve" data-mob-adr-tid="${esc(thrObj.thread_id)}">해결</button>
                 </div>
               ` : ''}
@@ -15683,15 +15685,15 @@ p,.onb-helper{text-wrap:pretty}
                       ` : ''}
                       <div class="msg-bubble">${renderMarkdownLite(m.body)}</div>
                       <div class="msg-reacts">
-                        ${rx.agree > 0 ? `<button type="button" class="react-chip ${rx.mine.has('agree') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="agree">👍 동의 ${rx.agree}</button>` : ''}
-                        ${rx.review > 0 ? `<button type="button" class="react-chip ${rx.mine.has('review') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="review">👀 검토중 ${rx.review}</button>` : ''}
-                        ${rx.risk > 0 ? `<button type="button" class="react-chip ${rx.mine.has('risk') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="risk">🚨 위험 ${rx.risk}</button>` : ''}
+                        ${rx.agree > 0 ? `<button type="button" class="react-chip ${rx.mine.has('agree') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="agree">${icoSvg('check', 11)} 동의 ${rx.agree}</button>` : ''}
+                        ${rx.review > 0 ? `<button type="button" class="react-chip ${rx.mine.has('review') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="review">${icoSvg('eye', 11)} 검토중 ${rx.review}</button>` : ''}
+                        ${rx.risk > 0 ? `<button type="button" class="react-chip ${rx.mine.has('risk') ? 'on' : ''}" data-react-key="${esc(m.key)}" data-react-kind="risk">${icoSvg('alert', 11)} 위험 ${rx.risk}</button>` : ''}
                         <button type="button" class="react-add-btn" data-react-add="${esc(m.key)}" aria-label="반응 추가" title="반응 추가">+</button>
                         ${state.reactPickerFor === m.key ? `
                           <span class="react-inline-picker" role="group" aria-label="반응 선택">
-                            <button type="button" class="react-pick-btn" data-react-pick="agree" data-react-key="${esc(m.key)}">👍 동의</button>
-                            <button type="button" class="react-pick-btn" data-react-pick="review" data-react-key="${esc(m.key)}">👀 검토중</button>
-                            <button type="button" class="react-pick-btn" data-react-pick="risk" data-react-key="${esc(m.key)}">🚨 위험</button>
+                            <button type="button" class="react-pick-btn" data-react-pick="agree" data-react-key="${esc(m.key)}">${icoSvg('check', 11)} 동의</button>
+                            <button type="button" class="react-pick-btn" data-react-pick="review" data-react-key="${esc(m.key)}">${icoSvg('eye', 11)} 검토중</button>
+                            <button type="button" class="react-pick-btn" data-react-pick="risk" data-react-key="${esc(m.key)}">${icoSvg('alert', 11)} 위험</button>
                           </span>
                         ` : ''}
                       </div>
@@ -15755,7 +15757,7 @@ p,.onb-helper{text-wrap:pretty}
             <div style="display:grid;place-items:center;height:100%;padding:24px;text-align:center">
               ${renderEmptyCoachingBox({
                 title: '열린 논의 채널이 없습니다',
-                hint: 'DB·보안·배포 같은 one-way 변경이나 설계 합의가 필요할 때 새 안건 채널을 열어 ADR로 확정하세요.',
+                hint: 'DB·보안·배포 같은 승인 필수 변경이나 설계 합의가 필요할 때 새 안건 채널을 열어 ADR로 확정하세요.',
                 ctaId: 'btnEmptyNewChannel',
                 ctaLabel: '+ 새 안건 채널 열기',
                 guideTab: 'glossary'
@@ -15875,7 +15877,7 @@ p,.onb-helper{text-wrap:pretty}
                   <div class="thread-card-title">${esc(it.title)}</div>
                   <div style="display:flex;gap:4px;flex-wrap:wrap">
                     ${it.areas.map(a => areaColorBadge(a)).join('')}
-                    ${it.commentCount ? `<span class="badge">💬 ${it.commentCount}</span>` : ''}
+                    ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
                   </div>
                 </article>
               `).join('') : '<div class="muted" style="padding:14px;text-align:center;font-size:13px">이 사분면에 해당하는 항목이 없습니다.</div>'}
@@ -15890,11 +15892,11 @@ p,.onb-helper{text-wrap:pretty}
             <line x1="${padL}" y1="${midY}" x2="${padL + plotW}" y2="${midY}" stroke="var(--border-2)" stroke-dasharray="5 4" stroke-width="1.5"/>
             <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="none" stroke="var(--border)" stroke-width="1.5"/>
             <text x="${padL + 12}" y="${padT + 20}" font-size="11" font-weight="700" fill="var(--violet)">신중 설계 · ADR</text>
-            <text x="${padL + plotW - 12}" y="${padT + 20}" text-anchor="end" font-size="11" font-weight="700" fill="var(--red)">🔴 즉시 결단</text>
+            <text x="${padL + plotW - 12}" y="${padT + 20}" text-anchor="end" font-size="11" font-weight="700" fill="var(--red)">즉시 결단</text>
             <text x="${padL + 12}" y="${padT + plotH - 12}" font-size="11" font-weight="700" fill="var(--emerald-dark)">모니터링 · 완료</text>
-            <text x="${padL + plotW - 12}" y="${padT + plotH - 12}" text-anchor="end" font-size="11" font-weight="700" fill="var(--amber)">🟡 빠른 처리 · 승인</text>
+            <text x="${padL + plotW - 12}" y="${padT + plotH - 12}" text-anchor="end" font-size="11" font-weight="700" fill="var(--amber)">빠른 처리 · 승인</text>
             <text x="${padL + plotW / 2}" y="${H - 12}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--soft)">긴급도 (차단 · 대기시간 · 실패 심각도) →</text>
-            <text x="18" y="${padT + plotH / 2}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--soft)" transform="rotate(-90 18 ${padT + plotH / 2})">파급 범위 (one-way · 다중 영역) →</text>
+            <text x="18" y="${padT + plotH / 2}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--soft)" transform="rotate(-90 18 ${padT + plotH / 2})">파급 범위 (승인 필수 · 다중 영역) →</text>
             ${bubbles}
           </svg>
         </div>
@@ -15902,10 +15904,10 @@ p,.onb-helper{text-wrap:pretty}
     } else {
       // 4-레인 결정 보드
       const lanes = [
-        { key: 'immediate', label: '🔴 즉시 결단', hint: 'one-way · 차단 · 경계위반' },
-        { key: 'gate', label: '🟡 관문 · 승인 대기', hint: '영역 승인 · PR 머지' },
-        { key: 'cross', label: '🔵 교차영역 협의 중', hint: 'open 스레드 · @area' },
-        { key: 'resolved', label: '🟢 확정 ADR', hint: '합의 완료 · 전파됨' }
+        { key: 'immediate', label: icoSvg('alert', 12) + ' 즉시 결단', hint: '승인 필수 · 차단 · 경계위반' },
+        { key: 'gate', label: icoSvg('clock', 12) + ' 관문 · 승인 대기', hint: '영역 승인 · PR 머지' },
+        { key: 'cross', label: icoSvg('handshake', 12) + ' 교차영역 협의 중', hint: 'open 스레드 · @area' },
+        { key: 'resolved', label: icoSvg('check', 12) + ' 확정 ADR', hint: '합의 완료 · 전파됨' }
       ];
       bodyHtml = `
         <div class="mob-lane-pills" role="tablist" aria-label="결정 레일 빠른 이동">
@@ -15933,7 +15935,7 @@ p,.onb-helper{text-wrap:pretty}
                       <div class="thread-card-title">${esc(it.title)}</div>
                       <div style="display:flex;gap:4px;flex-wrap:wrap">
                         ${it.areas.map(a => areaColorBadge(a)).join('')}
-                        ${it.commentCount ? `<span class="badge">💬 ${it.commentCount}</span>` : ''}
+                        ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
                       </div>
                       <div class="wait-age-track" title="대기 ${it.ageHrs}시간"><div class="wait-age-fill ${it.severity === 'critical' ? 'crit' : ''}" style="width:${agePct}%"></div></div>
                       ${it.resolution ? `<div style="font-size:10.5px;color:var(--emerald-dark);background:var(--emerald-bg);padding:4px 7px;border-radius:6px"><b>ADR:</b> ${esc(it.resolution)}</div>` : ''}
@@ -16900,7 +16902,7 @@ p,.onb-helper{text-wrap:pretty}
         </article>`;
     }).join('');
     return `
-      <section class="uxi-proj-roster" data-mob-hidden="${hiddenOnMobile ? '1' : '0'}" aria-label="프로젝트 참여자 및 담당 현황">
+      <section class="uxi-proj-roster uxi-roster-sec" data-mob-hidden="${hiddenOnMobile ? '1' : '0'}" aria-label="프로젝트 참여자 및 담당 현황">
         <div class="uxi-roster-head">
           <div class="uxi-roster-titlebox">
             <h2 class="sec-title">${esc(title)} <span class="badge cyan">${participants.length}명</span></h2>
@@ -16986,7 +16988,7 @@ p,.onb-helper{text-wrap:pretty}
         </div>
         <div class="f-group full">
           <label class="f-label" for="pmNotes">메모 (선택)</label>
-          <textarea id="pmNotes" rows="2" maxlength="2000" placeholder="예: 프론트엔드 UI와 드리프트 표시를 담당합니다.">${esc(existing?.notes || '')}</textarea>
+          <textarea id="pmNotes" rows="2" maxlength="2000" placeholder="예: 프론트엔드 UI와 커밋 지연 표시를 담당합니다.">${esc(existing?.notes || '')}</textarea>
         </div>
         <div class="f-group full">
           <span class="f-label">담당 영역 (선택)</span>
@@ -17047,6 +17049,7 @@ p,.onb-helper{text-wrap:pretty}
   }
 
   function renderDevicesView(el) {
+    el.setAttribute('data-dev-desk', state.devDeskView || 'all');
     if (state._topoPrefsLoaded !== true) {
       state._topoPrefsLoaded = true;
       try { state.topoHideOffline = localStorage.getItem('pt.topo.hideOffline') === '1'; } catch {}
@@ -17347,18 +17350,25 @@ p,.onb-helper{text-wrap:pretty}
       </div>
 
       <div class="toolbar dev-toolbar">
-        <div class="toolbar-left"><h2 class="sec-title">실행 장치 · 호스트 풀 · 라이브 토폴로지</h2></div>
+        <div class="toolbar-left">
+          <h2 class="sec-title">실행 장치 · 호스트 풀 · 라이브 토폴로지</h2>
+          <div class="seg-pill mob-hide-kbd" id="devDeskSeg" role="group" aria-label="팀원·장치 표시 범위">
+            <button type="button" data-dev-desk="all" class="${(state.devDeskView || 'all') === 'all' ? 'active' : ''}">전체</button>
+            <button type="button" data-dev-desk="roster" class="${state.devDeskView === 'roster' ? 'active' : ''}">팀원</button>
+            <button type="button" data-dev-desk="topo" class="${state.devDeskView === 'topo' ? 'active' : ''}">장치·토폴로지</button>
+          </div>
+        </div>
         <div class="toolbar-right dev-toolbar-acts">
           <div class="dev-cta-row">
             <button class="btn sm primary" id="btnAddDevice">+ 새 장치 연결</button>
-            <button type="button" class="btn sm" id="btnOpenDeviceAccess"><span aria-hidden="true">🔐</span> 로그인 기기 · QR</button>
+            <button type="button" class="btn sm" id="btnOpenDeviceAccess">${icoSvg('lock', 13)} 로그인 기기 · QR</button>
           </div>
           <button type="button" class="btn sm dev-proj-filter mob-hide-kbd ${state.devShowProjectOnly ? 'primary' : ''}" id="btnDevProjectOnly" ${projectScoped ? '' : 'hidden'} aria-pressed="${state.devShowProjectOnly ? 'true' : 'false'}">${state.devShowProjectOnly ? '이 프로젝트만 보는 중' : '이 프로젝트 장치만 보기'}</button>
           <button class="btn sm dev-sync-desktop" id="btnBrokerSync">브로커 동기화</button>
         </div>
       </div>
 
-      <div class="topo-box full-topo ${state.topoPaused ? 'topo-paused' : ''} ${state.mobTopoFullscreen ? 'mob-fullscreen' : ''}" id="topoBox" data-mob-hidden="${mobDevPane !== 'topo' && !state.mobTopoFullscreen ? '1' : '0'}">
+      <div class="topo-box full-topo dev-topo-section ${state.topoPaused ? 'topo-paused' : ''} ${state.mobTopoFullscreen ? 'mob-fullscreen' : ''}" id="topoBox" data-mob-hidden="${mobDevPane !== 'topo' && !state.mobTopoFullscreen ? '1' : '0'}">
         <div class="mob-fs-topbar">
           <b>라이브 토폴로지 (${onlineDevs}/${allDevs.length} 온라인)</b>
           <button type="button" class="mob-ico-btn" id="btnMobTopoFsClose" aria-label="토폴로지 전체화면 닫기">×</button>
@@ -17442,7 +17452,7 @@ p,.onb-helper{text-wrap:pretty}
         <span class="mono muted" style="font-size:10.5px">하트비트 신선도 · Tailscale IP · 토큰 재발급</span>
       </button>
 
-      <div class="mob-dev-cards" id="mobDevCardsSec" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" aria-label="모바일 장치 카드 목록">
+      <div class="mob-dev-cards dev-cards-section" id="mobDevCardsSec" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" aria-label="모바일 장치 카드 목록">
         ${devs.map(d => {
           const hb = hbClass(d);
           const dMembers = d.members || [];
@@ -17514,6 +17524,11 @@ p,.onb-helper{text-wrap:pretty}
     `;
 
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
+    el.querySelectorAll('#devDeskSeg [data-dev-desk]').forEach(b => b.addEventListener('click', () => {
+      state.devDeskView = b.dataset.devDesk || 'all';
+      el.setAttribute('data-dev-desk', state.devDeskView);
+      el.querySelectorAll('#devDeskSeg [data-dev-desk]').forEach(x => x.classList.toggle('active', x === b));
+    }));
     el.querySelector('#btnOpenDeviceAccess')?.addEventListener('click', openDeviceAccessModal);
     el.querySelector('#btnAssignProjMember')?.addEventListener('click', () => openProjectMemberModal());
     el.querySelector('#btnDevProjectOnly')?.addEventListener('click', () => {
