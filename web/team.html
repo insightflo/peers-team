@@ -8043,7 +8043,7 @@ p,.onb-helper{text-wrap:pretty}
     const tstat = p.get('tstat') || '';
     state.taskFacets = Object.assign({ status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false }, state.taskFacets || {}, { status: tstat });
     const istg = p.get('istg');
-    state.infStageFilter = istg || 'all';
+    state.infStageFilter = ['all','need_you','failing','review','shipping','landed','coding'].includes(istg) ? istg : 'all';
     const rkind = p.get('rkind');
     state.roomKindFilter = ['all','blocker','risk','decision','discussion'].includes(rkind) ? rkind : 'all';
     syncSearchInputUi();
@@ -8067,7 +8067,7 @@ p,.onb-helper{text-wrap:pretty}
     if (typeof isMobileViewport === 'function' && isMobileViewport() && typeof openMobActionSheet === 'function') {
       const bodyHtml = `<div class="mob-sheet-list">${opts.map((opt, idx) => {
         const label = String(opt.label ?? opt.value ?? '');
-        const sub = opt.sub ? `<span class="muted" style="font-size:11px">${esc(String(opt.sub))}</span>` : '';
+        const sub = opt.sub ? `<span class="muted" style="font-size:12px">${esc(String(opt.sub))}</span>` : '';
         return `<button type="button" class="mob-sheet-row${opt.active ? ' is-active' : ''}" data-cir-mob-idx="${idx}"><span>${esc(label)}</span>${sub}</button>`;
       }).join('')}</div>`;
       openMobActionSheet(title, bodyHtml, '', body => {
@@ -8149,22 +8149,19 @@ p,.onb-helper{text-wrap:pretty}
     return pools.find(t => String(t.task_id || t.id || '') === String(tid));
   }
 
-  function cirToast(msg) {
-    if (typeof toast === 'function') toast(msg);
+  function cirToast(msg, kind = 'ok') {
+    if (typeof toast === 'function') toast(msg, kind);
   }
 
   async function cirTaskApi(path, method, payload) {
-    const res = await fetch(path, {
+    return api(path, {
       method,
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.json().catch(() => ({}));
   }
 
   async function cirAfterTaskMutation(msg) {
-    cirToast(msg);
+    cirToast(msg, 'ok');
     if (typeof refreshAll === 'function') await refreshAll();
   }
 
@@ -8190,7 +8187,7 @@ p,.onb-helper{text-wrap:pretty}
           await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}/transition`, 'POST', { status: picked, actor: 'human' });
           await cirAfterTaskMutation('상태를 변경했습니다');
         } catch (err) {
-          cirToast(`상태 변경 실패: ${err.message || err}`);
+          cirToast(`상태 변경 실패: ${err.message || err}`, 'err');
         }
       });
       return;
@@ -8207,7 +8204,7 @@ p,.onb-helper{text-wrap:pretty}
           await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', { priority: picked });
           await cirAfterTaskMutation('우선순위를 변경했습니다');
         } catch (err) {
-          cirToast(`우선순위 변경 실패: ${err.message || err}`);
+          cirToast(`우선순위 변경 실패: ${err.message || err}`, 'err');
         }
       });
       return;
@@ -8220,7 +8217,7 @@ p,.onb-helper{text-wrap:pretty}
           await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', { assignee_id: picked });
           await cirAfterTaskMutation('담당자를 변경했습니다');
         } catch (err) {
-          cirToast(`담당자 변경 실패: ${err.message || err}`);
+          cirToast(`담당자 변경 실패: ${err.message || err}`, 'err');
         }
       });
     }
@@ -10490,11 +10487,11 @@ p,.onb-helper{text-wrap:pretty}
     });
     el.querySelectorAll('[data-pf-filter]').forEach(b => b.addEventListener('click', async () => {
       state.pfFilter = b.dataset.pfFilter;
+      syncUrlHashState();
       if (b.dataset.pfFilter === 'done' && !state.includeArchived) {
         await setIncludeArchived(true);
         return;
       }
-      syncUrlHashState();
       renderPortfolioView(el);
     }));
     el.querySelectorAll('[data-kpi-act]').forEach(c => {
@@ -12247,6 +12244,7 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelector('#btnFacetPr')?.addEventListener('click', () => { f.withPrOnly = !f.withPrOnly; renderTasksView(el); });
     el.querySelector('#btnClearTaskFacets')?.addEventListener('click', () => {
       state.taskFacets = { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
+      syncUrlHashState();
       renderTasksView(el);
     });
     el.querySelector('#btnAddTaskBoard').addEventListener('click', () => openAddTaskModal(null));
@@ -13839,6 +13837,7 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelectorAll('[data-inf-stage]').forEach(b => b.addEventListener('click', () => {
       const st = b.dataset.infStage;
       state.infStageFilter = state.infStageFilter === st && st !== 'all' ? 'all' : st;
+      syncUrlHashState();
       renderInflightView(el);
     }));
     el.querySelectorAll('[data-inf-copy]').forEach(b => b.addEventListener('click', async e => {
@@ -17524,8 +17523,8 @@ p,.onb-helper{text-wrap:pretty}
     ];
     prFiles.forEach(f => {
       const name = String(f.filename || f.path || f.name || '').toLowerCase();
-      const adds = Number(f.additions ?? f.adds ?? 0) || 0;
-      const dels = Number(f.deletions ?? f.dels ?? 0) || 0;
+      const adds = Number(f.additions ?? f.adds ?? f.added ?? 0) || 0;
+      const dels = Number(f.deletions ?? f.dels ?? f.deleted ?? 0) || 0;
       const isTest = name.includes('__tests__') || name.includes('/test') || name.includes('.test.') || name.includes('.spec.') || name.startsWith('test');
       const isDocConfig = !isTest && (
         name.endsWith('.md') || name.endsWith('.mdx') || name.includes('/docs/') || name.startsWith('docs/') ||
