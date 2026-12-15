@@ -281,6 +281,7 @@
 - [x] **CIR-01** `web/team.html`: ① 할일 표·WBS 인라인 1클릭 상태/우선순위/담당자 피커 팝오버(`#cirInlinePopover`, `Esc`/외부 클릭 닫기, 모바일 액션 시트 연동), ② 프로젝트 인스펙터 Linear식 Properties Rail + 영역별 SVG Capacity Ring(`.cir-cap-ring`), ③ PR 브리프(`.uxi-pr-brief`) 변경 파일 카테고리 자동 분류(`구현 코드`/`테스트`/`문서·설정` + 카테고리별 `+N -M`), ④ 결정·논의 `j`/`k` 키보드 순회 + `nuqs`식 URL 해시 필터 동기화(`pf`/`tstat`/`istg`/`rkind`) (`84c3dd9` · 6중 Chrome 게이트 1차 PASS)
 - [x] **CIR-01b** `web/team.html`: 인라인 피커 API 호출 `api()` 경유 통일(A1 인증 쿠키·에러 처리)·토스트 등급·모바일 12px 바닥·필터 URL 해시 누락 보완 (`1710d5d`)
 - [x] **CIR-01c** `web/team.html`: 좌측 사이드바 마일스톤·영역·할일·안건 및 상단 마일스톤 드롭다운 클릭 시 해당 탭 자동 이동 → 접힘 해제 → 선택·인스펙터 활성화 → 중앙 스크롤 및 포커스 펄스(`.side-focus-pulse`) 강조 수정 (`a65f24e`)
+- [ ] **CIR-01d** `web/team.html`: `glm-5.3`·`Opus 5.5` 교차검증 R1 발견 5건 수정 — ① `threads` 탭 `j`/`k` `openRoomThread` 스코프 크래시(`ReferenceError` → `target.click()`), ② 다크모드 `.cir-pop-item` 보조라벨 대비 WCAG AA 보강(`4.15:1→≥6.5:1`, `11.5px`), ③ URL 해시 `tstat` allowlist 검증, ④ 모바일 시트 선택 표시 `.active` 클래스 정합, ⑤ PR 파일 분류 경로 세그먼트 정규식 정밀화
 - [ ] **CIR-02** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) 전수 PASS + 시각 QA + `glm-zcode/glm-5.3` 독립 검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 관문 3(`[advisor:pass]`)
 - [ ] **CIR-03** `main` 병합, `dg worktree remove` 정리, A1 실운영(`team.insightflo.si`) 무중단 재배포 및 라이브 마커 확인 후 `TODO.md` 완료 처리
 
