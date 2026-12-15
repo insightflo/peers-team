@@ -5177,7 +5177,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   font-size:12.5px;line-height:1.35;color:var(--soft);
 }
-.inf-pr-quick{display:inline-flex;align-items:center;gap:4px;flex-shrink:0;max-width:52%;overflow:hidden}
+.inf-pr-quick{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;max-width:100%;overflow:visible}
 .inf-pr-quick .badge,.inf-pr-quick a{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 6px;font-size:11.5px}
 .inf-pr-fail{white-space:nowrap}
 .uxi-pr-brief{display:flex;flex-direction:column;gap:9px;min-width:0}
@@ -5538,8 +5538,8 @@ p,.onb-helper{text-wrap:pretty}
 .kdx-pr-chain{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:6px}
 .kdx-chain-node{display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 4px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:11px;text-align:center}
 .kdx-chain-node b{font-weight:700;color:inherit}
-.kdx-chain-node span{color:var(--muted);font-size:10.5px}
-.kdx-chain-node.is-done{border-color:var(--ok-bd);color:var(--ok)}
+.kdx-chain-node span{color:var(--soft);font-size:11px}
+.kdx-chain-node.is-done{border-color:var(--emerald-bd);color:var(--emerald)}
 .kdx-chain-node.is-fail{border-color:var(--red-bd);color:var(--red)}
 .kdx-chain-node.is-cur{border-color:var(--klic-accent);background:var(--klic-selected);color:var(--klic-accent);font-weight:750}
 .kdx-term-card{border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--surface-2)}
@@ -5641,8 +5641,8 @@ p,.onb-helper{text-wrap:pretty}
       color: var(--text);
     }
     .gantt-bar{position:absolute;overflow:hidden}
-    .kdx-gantt-fill{position:absolute;inset:0 auto 0 0;background:rgba(255,255,255,.22);pointer-events:none;border-radius:inherit;transition:width .18s ease}
-    .gantt-bar.ms-bar .kdx-gantt-fill{background:rgba(255,255,255,.28)}
+    .kdx-gantt-fill{position:absolute;inset:auto auto 0 0;height:3px;background:rgba(255,255,255,.68);pointer-events:none;border-radius:0 2px 2px 3px;transition:width .18s ease}
+    .gantt-bar.ms-bar .kdx-gantt-fill{background:rgba(255,255,255,.82)}
     .gantt-bar.kdx-crit-bar{box-shadow:0 0 0 1.5px var(--red),0 2px 8px rgba(220,38,38,.22)}
     .kdx-gantt-lbl{position:relative;z-index:1;display:inline-flex;align-items:center;gap:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .kdx-crit-badge{display:inline-flex;align-items:center;padding:0 4px;border-radius:4px;background:var(--red);color:#fff;font-size:9.5px;font-weight:800;line-height:1.4;flex-shrink:0}
@@ -5721,7 +5721,7 @@ p,.onb-helper{text-wrap:pretty}
     .pln-col-pop{position:fixed;z-index:1200;min-width:176px;padding:8px;border:1px solid var(--border);border-radius:10px;background:var(--surface);box-shadow:0 12px 32px rgba(15,23,42,.18);display:flex;flex-direction:column;gap:4px;color:var(--text)}
     .pln-col-opt{display:flex;align-items:center;gap:7px;padding:4px 6px;border-radius:6px;font-size:12px;color:var(--text);cursor:pointer}
     @media (prefers-reduced-motion:reduce){.kdx-lc-chip,.pln-sv-pill{transition:none!important}}
-    @media (max-width:820px), (pointer:coarse) and (max-width:960px){.kdx-lc-chip,.pln-sv-pill,.pln-col-opt,.pln-bulk-sel{font-size:12px!important}}
+    @media (max-width:820px), (pointer:coarse) and (max-width:960px){.kdx-lifecycle-bar,.pln-saved-views{display:none!important}.kdx-lc-chip,.pln-sv-pill,.pln-col-opt,.pln-bulk-sel{font-size:12px!important}}
 
 </style>
 </head>
@@ -11177,7 +11177,7 @@ p,.onb-helper{text-wrap:pretty}
                       style="left:${left}px;width:${width}px">
                       <div class="kdx-gantt-fill" style="width:${r.kind === 'milestone' ? Math.max(0, Math.min(100, Number(r.data.pct || 0))) : (r.data.status === 'done' ? 100 : r.data.status === 'verified' ? 95 : r.data.status === 'verifying' ? 80 : ['running','accepted','dispatched'].includes(r.data.status || '') ? 50 : ['blocked','failed'].includes(r.data.status || '') ? 35 : 12)}%" aria-hidden="true"></div>
                       <div class="gantt-handle left" data-handle="left"></div>
-                      <span class="kdx-gantt-lbl">${(overdue || ['blocked','failed'].includes(r.data.status || '')) ? '<span class="kdx-crit-badge">임계</span>' : ''}${esc(r.kind === 'milestone' ? `${r.id} (${Math.max(0, Math.min(100, Number(r.data.pct || 0)))}%)` : `${r.id} · ${r.data.status === 'done' ? 100 : r.data.status === 'verified' ? 95 : r.data.status === 'verifying' ? 80 : ['running','accepted','dispatched'].includes(r.data.status || '') ? 50 : ['blocked','failed'].includes(r.data.status || '') ? 35 : 12}%`)}</span>
+                      <span class="kdx-gantt-lbl">${width >= 66 && (overdue || ['blocked','failed'].includes(r.data.status || '')) ? '<span class="kdx-crit-badge">임계</span>' : ''}${esc(r.kind === 'milestone' ? `${r.id} (${Math.max(0, Math.min(100, Number(r.data.pct || 0)))}%)` : (width >= 76 ? `${r.id} · ${r.data.status === 'done' ? 100 : r.data.status === 'verified' ? 95 : r.data.status === 'verifying' ? 80 : ['running','accepted','dispatched'].includes(r.data.status || '') ? 50 : ['blocked','failed'].includes(r.data.status || '') ? 35 : 12}%` : r.id))}</span>
                       <div class="gantt-handle right" data-handle="right"></div>
                     </div>
                     ${r.kind === 'milestone' && r.data.due_at ? `<div class="gantt-diamond" style="left:${Math.min(canvasWidth - 8, msToX(r.data.due_at))}px" title="마일스톤 마감 ◆"></div>` : ''}
@@ -12026,12 +12026,12 @@ p,.onb-helper{text-wrap:pretty}
           <button type="button" class="tc-qbtn" data-tc-copy="${esc(t.task_id)}" title="과제 ID 복사" aria-label="과제 ID 복사">⧉</button>
         </div>
         <div class="tc-top">
-          <div style="display:flex;align-items:center;gap:5px;min-width:0;flex-wrap:nowrap;overflow:hidden">
+          <div style="display:flex;align-items:center;gap:4px;min-width:0;flex-wrap:wrap;overflow:visible">
             <label class="tc-chk-wrap" onclick="event.stopPropagation()">
               <input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${isChecked ? 'checked' : ''} aria-label="${esc(t.title)} 선택">
             </label>
             ${areaColorBadge(t.area_name || t.area_id)}
-            ${isOneWay ? `<span class="badge danger" title="one-way / P0 주의">🛡 one-way</span>` : `<span class="badge">${esc(t.priority || 'P1')}</span>`}
+            ${isOneWay ? `<span class="badge danger" title="사람 승인 필수 / P0 주의">승인필수</span>` : `<span class="badge">${esc(t.priority || 'P1')}</span>`}
           </div>
           ${t.pr_number ? `<span class="badge cyan tc-id">PR #${t.pr_number}</span>` : `<span class="mono muted tc-id">${esc(t.task_id)}</span>`}
         </div>
@@ -17221,6 +17221,16 @@ p,.onb-helper{text-wrap:pretty}
     async function cyclePlnInspector(delta){
       const tab = state.tab;
       let list = [];
+      const idOf = it => {
+        if (!it) return '';
+        if (tab === 'tasks') return it.task_id || '';
+        if (tab === 'portfolio') return it.project_id || '';
+        if (tab === 'inflight') return it.id || '';
+        if (tab === 'threads') return it.thread_id || '';
+        if (tab === 'areas') return it.area_id || '';
+        if (tab === 'wbs') return it.milestone_id || '';
+        return it.id || '';
+      };
       if (tab === 'tasks') list = state.tasks || [];
       else if (tab === 'portfolio') list = state.projects || [];
       else if (tab === 'inflight') list = ((state.inflight && state.inflight.sections) || []).flatMap(s=>s.items || []);
@@ -17228,17 +17238,17 @@ p,.onb-helper{text-wrap:pretty}
       else if (tab === 'areas') list = state.areas || [];
       else if (tab === 'wbs') list = (state.wbs && state.wbs.milestones) || [];
       if (!list.length) return;
-      const curId = state.selected && state.selected.id;
-      const cur = list.findIndex(it=>it && it.id === curId);
+      const curId = String((state.selected && state.selected.id) || '');
+      const cur = list.findIndex(it => String(idOf(it)) === curId);
       const next = cur < 0 ? 0 : (cur + delta + list.length) % list.length;
       const item = list[next];
-      if (!item || !item.id) return;
-      if (tab === 'tasks') await openTaskInspector(item.id);
-      else if (tab === 'portfolio') await openProjectInspector(item.id);
-      else if (tab === 'inflight') await openInflightInspector(item.id);
-      else if (tab === 'threads') await openThreadInspector(item.id);
-      else if (tab === 'areas') await openAreaInspector(item.id);
-      else if (tab === 'wbs') await openMilestoneInspector(item.id);
+      if (!item || !idOf(item)) return;
+      if (tab === 'tasks') await openTaskInspector(item);
+      else if (tab === 'portfolio') openProjectInspector(item);
+      else if (tab === 'inflight') await openInflightInspector(item);
+      else if (tab === 'threads') await openThreadInspector(item.thread_id);
+      else if (tab === 'areas') openAreaInspector(item);
+      else if (tab === 'wbs') openMilestoneInspector(item);
     }
     function ensurePlnPeekBindings(){
       if (window._plnPeekBound) return;
