@@ -617,11 +617,26 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 /* =========================================================
    뷰 ② 할일 보드
    ========================================================= */
+/* DA100-W2b: WBS, Kanban, Live strip & Threads polish */
 .live-strip{
-  display:flex;align-items:center;gap:8px;padding:7px 11px;
-  background:var(--emerald-bg);border:1px solid var(--emerald-bd);border-radius:10px;
-  overflow-x:auto;font-size:11.5px;
+  display:flex;align-items:center;gap:8px;padding:6px 11px;
+  background:var(--surface-2);border:1px solid var(--border);border-radius:10px;
+  overflow-x:auto;font-size:12px;color:var(--soft);
 }
+.live-strip b{color:var(--text);font-weight:700}
+.wbs-row.wbs-ms-row{background:var(--surface-2);border-top:1px solid var(--border-2);font-weight:700}
+.wbs-ms-row .wbs-title-txt{font-weight:700;color:var(--text)}
+@media(min-width:821px){
+  .wbs-row .wbs-act-desktop{opacity:0;pointer-events:none;transition:opacity .14s}
+  .wbs-row:hover .wbs-act-desktop,.wbs-row:focus-within .wbs-act-desktop,.wbs-row.selected .wbs-act-desktop{opacity:1;pointer-events:auto}
+}
+.task-card .uxi-card-ctx{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}
+.task-card .uxi-card-ctx .uxi-ctx-chip{
+  background:transparent;border:0;padding:0;border-radius:0;font-size:11.5px;color:var(--soft);font-weight:500;
+}
+.task-card .uxi-card-ctx .uxi-ctx-chip:not(:last-child)::after{content:"·";margin-left:6px;color:var(--border-2)}
+.task-card .tc-actions.w2-blocked-acts{display:grid;grid-template-columns:1fr 1fr;gap:5px;width:100%}
+.task-card .tc-actions.w2-blocked-acts>button{width:100%;justify-content:center;text-align:center}
 .kanban-cols{display:grid;grid-template-columns:repeat(4,minmax(220px,1fr));gap:10px;align-items:start}
 .kanban-col{background:var(--card-bg);border:1px solid var(--border);border-radius:var(--r-card);padding:9px;display:flex;flex-direction:column;gap:8px}
 .kanban-col-head{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;font-weight:700;font-size:12px;padding:2px 4px}
@@ -871,8 +886,8 @@ tr:hover td{background:var(--surface-2)}
 }
 
 /* Tab ②: 5-열 칸반 & 영역×장치 스윔레인 매트릭스 */
-.kanban-cols-5{display:grid;grid-template-columns:repeat(5,minmax(128px,1fr));gap:8px;align-items:start}
-@media(max-width:1280px){.kanban-cols-5{overflow-x:auto;grid-template-columns:repeat(5,minmax(170px,1fr))}}
+.kanban-cols-5{display:grid;grid-template-columns:repeat(5,minmax(196px,1fr));gap:8px;align-items:start;overflow-x:auto;padding-bottom:4px}
+@media(max-width:1280px){.kanban-cols-5{overflow-x:auto;grid-template-columns:repeat(5,minmax(196px,1fr))}}
 .kanban-cols-5 .kanban-col{padding:8px;gap:7px;min-width:0}
 .kanban-cols-5 .kanban-col-head{font-size:11.5px;white-space:nowrap}
 .kanban-cols-5 .task-card{padding:8px;gap:5px}
@@ -5317,6 +5332,21 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   background:var(--surface-2);border:1px solid var(--border);border-radius:10px;
   padding:12px 14px;display:flex;flex-direction:column;gap:8px;min-width:0;
 }
+.w2-member-menu{position:relative;flex-shrink:0}
+.w2-member-menu>summary{
+  list-style:none;cursor:pointer;width:28px;height:28px;border-radius:7px;
+  display:grid;place-items:center;border:1px solid var(--border);background:var(--surface);
+  color:var(--soft);font-weight:700;font-size:14px;transition:background .14s,color .14s;
+}
+.w2-member-menu>summary::-webkit-details-marker{display:none}
+.w2-member-menu>summary:hover{background:var(--surface-3);color:var(--text)}
+.w2-member-menu-pop{
+  position:absolute;top:calc(100% + 4px);right:0;z-index:40;min-width:152px;
+  background:var(--surface);border:1px solid var(--border-2);border-radius:9px;
+  box-shadow:0 8px 24px rgba(15,23,42,.18);padding:5px;display:flex;flex-direction:column;gap:4px;
+}
+.w2-member-menu-pop>button{width:100%;justify-content:flex-start;text-align:left}
+.uxi-roster-chip.area{border-radius:999px;background:var(--surface-3);border-color:transparent;padding:3px 9px}
 .uxi-member-head{display:flex;align-items:flex-start;gap:9px;min-width:0}
 .uxi-member-avatar{
   width:34px;height:34px;border-radius:10px;display:grid;place-items:center;flex-shrink:0;
@@ -11086,9 +11116,9 @@ p,.onb-helper{text-wrap:pretty}
             <button type="button" data-zoom="all" class="${state.wbsZoom === 'all' ? 'active' : ''}">전체</button>
           </div>
           <button class="btn sm" id="btnWbsToday" title="오늘 기준선으로 스크롤">오늘로</button>
-          <button class="btn xs ghost" id="btnWbsExpandAll" title="모든 마일스톤·작업 펼치기">모두 펼침</button>
-          <button class="btn xs ghost" id="btnWbsCollapseAll" title="모든 마일스톤 접기">모두 접기</button>
-          <button class="btn xs ${state.wbsCriticalOnly ? 'danger' : ''}" id="btnWbsCritOnly" aria-pressed="${state.wbsCriticalOnly ? 'true' : 'false'}" title="지연·차단 크리티컬 패스 강조">🔥 차단·지연 강조</button>
+          <button class="btn xs ghost" id="btnWbsExpandAll" title="모든 마일스톤·작업 펼치기">펼침</button>
+          <button class="btn xs ghost" id="btnWbsCollapseAll" title="모든 마일스톤 접기">접기</button>
+          <button class="btn xs ${state.wbsCriticalOnly ? 'danger' : ''}" id="btnWbsCritOnly" aria-pressed="${state.wbsCriticalOnly ? 'true' : 'false'}" title="지연·차단 임계경로 강조">차단·지연 강조</button>
           <button type="button" class="btn xs ghost" id="btnWbsCurveToggle" title="의존선 모양 전환 (유선형 ↔ 직각선)">${state.wbsCurveMode === 'ortho' ? '└ 직각선' : '〰 유선형'}</button>
         </div>
         <div class="toolbar-right mob-scroll-strip">
@@ -11100,7 +11130,7 @@ p,.onb-helper{text-wrap:pretty}
             <button type="button" class="pf-pill ${state.wbsQuickFilter === 'spec' ? 'active' : ''}" data-wbs-qf="spec">설계 연결됨 <span class="cnt">${cntSpec}</span></button>
             ${wbsQfActive ? `<button type="button" class="btn xs danger-outline wbs-qf-clear-chip mob-only" id="btnWbsQfClear">필터 1 해제 ×</button>` : ''}
           </div>
-          <span class="badge wbs-bcast-summary ${broadcastedCnt === msList.length && msList.length > 0 ? 'ok' : 'warn'}">📢 전파 ${broadcastedCnt}/${msList.length}</span>
+          <span class="badge wbs-bcast-summary ${broadcastedCnt === msList.length && msList.length > 0 ? 'ok' : 'warn'}" title="연결된 에이전트에게 목표가 공유된 마일스톤 수">에이전트 공유 ${broadcastedCnt}/${msList.length}</span>
         </div>
       </div>
 
@@ -11134,7 +11164,7 @@ p,.onb-helper{text-wrap:pretty}
                   </div>
                   <div class="wbs-c-stat">${statusBadge(m.status)}</div>
                   <div class="wbs-c-act">
-                    <button class="btn xs cyan" data-wbs-bcast="${esc(m.milestone_id)}" title="팀원에게 목표 전파">전파</button>
+                    <button class="btn xs cyan" data-wbs-bcast="${esc(m.milestone_id)}" title="연결된 에이전트에게 이 마일스톤 목표 공지">팀 공지</button>
                   </div>
                 </div>
               `;
@@ -12086,9 +12116,9 @@ p,.onb-helper{text-wrap:pretty}
         <div class="tc-lease-wrap">${leaseBarHtml(t)}</div>
         <div class="tc-foot">
           <span class="mono soft tc-assignee">${uxiAssigneeHtml}</span>
-          <span class="tc-actions">
-            ${isBlockedCard ? `<button type="button" class="tc-blockreason-btn" data-tc-blockreason="${esc(t.task_id)}" title="이력·타임라인에서 차단 사유 확인" aria-label="${esc(t.title)} 차단 사유 보기">차단 사유 보기</button>` : ''}
-            ${(t.status === 'blocked' || t.status === 'failed') && nextSt ? `<button type="button" class="tc-unblock-btn" data-tc-adv="${esc(t.task_id)}" data-tc-next="${esc(nextSt)}" title="차단 해제 후 ${esc(nextSt)} 단계로 전이" aria-label="${esc(t.title)} 차단 해제">차단 해제 →</button>` : ''}
+          <span class="tc-actions ${isBlockedCard ? 'w2-blocked-acts' : ''}">
+            ${isBlockedCard ? `<button type="button" class="tc-blockreason-btn" data-tc-blockreason="${esc(t.task_id)}" title="이력·타임라인에서 차단 사유 확인" aria-label="${esc(t.title)} 차단 사유 보기">사유 보기</button>` : ''}
+            ${(t.status === 'blocked' || t.status === 'failed') && nextSt ? `<button type="button" class="tc-unblock-btn" data-tc-adv="${esc(t.task_id)}" data-tc-next="${esc(nextSt)}" title="차단 해제 후 ${esc(nextSt)} 단계로 전이" aria-label="${esc(t.title)} 차단 해제">해제 →</button>` : ''}
             <button type="button" class="tc-move-btn" data-tc-move="${esc(t.task_id)}" aria-label="${esc(t.title)} 상태 변경">상태 변경</button>
           </span>
         </div>
@@ -12373,10 +12403,10 @@ p,.onb-helper{text-wrap:pretty}
         <span class="live-mob-ticker">${esc(liveTickerText)}</span>
         <span class="live-mob-chev" aria-hidden="true">›</span>
         <span class="live-desk-badges" style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <b>LIVE 맥박 (${liveTasks.length})</b>
+          <b>가동 중 (${liveTasks.length})</b>
           ${liveTasks.length ? liveTasks.map(t => {
             const age = t.last_heartbeat ? fmtTimeAgo(t.last_heartbeat) : '진행중';
-            return `<span class="badge ok" style="cursor:pointer" data-task-id="${esc(t.task_id)}"><span class="dot ok pulse" style="width:6px;height:6px"></span> ${esc(resolvePeerDisplayName(t.assignee_id || '', t))} · ${esc(t.task_id)} · ${esc(taskStatusKo(t.status))} (${esc(age)})</span>`;
+            return `<span class="badge" style="cursor:pointer" data-task-id="${esc(t.task_id)}"><span class="dot ok pulse" style="width:6px;height:6px"></span> ${esc(resolvePeerDisplayName(t.assignee_id || '', t))} · ${esc(t.task_id)} · ${esc(taskStatusKo(t.status))} (${esc(age)})</span>`;
           }).join('') : '<span class="muted">현재 실행·검증 중인 에이전트가 없습니다.</span>'}
         </span>
       </div>
@@ -13269,17 +13299,17 @@ p,.onb-helper{text-wrap:pretty}
             ? `<button type="button" class="btn xs ${state.areaFilter === 'pending' ? 'primary' : 'amber'}" data-area-filter="${state.areaFilter === 'pending' ? 'all' : 'pending'}">${state.areaFilter === 'pending' ? '전체' : '보기'}</button>`
             : (violationThreads[0] ? `<button type="button" class="btn xs danger" data-jump-thread="${esc(violationThreads[0].thread_id)}">보기</button>` : `<button type="button" class="btn xs danger" data-area-filter="drift">보기</button>`)}
         </div>` : ''}
-      ${cntPending > 0 ? `
-        <div class="area-callout warn" role="status">
-          <span>⏳ <b>승인 대기 영역 ${cntPending}건</b> — 에이전트 작업을 시작하기 전에 영역 경계를 검토·승인하세요.</span>
-          <button type="button" class="btn xs amber" data-area-filter="pending">미승인만 보기</button>
-        </div>` : ''}
-      ${(violationThreads.length > 0 || driftAreas.length > 0) ? `
-        <div class="area-callout danger" role="alert">
-          <span>⚠ <b>경계 위반·드리프트 감지</b> (위반 스레드 ${violationThreads.length}건 · 드리프트 영역 ${driftAreas.length}곳)</span>
-          <div style="display:flex;gap:5px">
-            ${violationThreads[0] ? `<button type="button" class="btn xs danger" data-jump-thread="${esc(violationThreads[0].thread_id)}">위반 항목으로 이동</button>` : ''}
-            ${driftAreas[0] ? `<button type="button" class="btn xs danger-outline" data-rebase-area="${esc(driftAreas[0].area_id)}" data-rebase-name="${esc(driftAreas[0].name)}">리베이스 과제 생성</button>` : ''}
+      ${(cntPending > 0 || violationThreads.length > 0 || driftAreas.length > 0) ? `
+        <div class="area-callout ${(violationThreads.length > 0 || driftAreas.length > 0) ? 'danger' : 'warn'}" role="${(violationThreads.length > 0 || driftAreas.length > 0) ? 'alert' : 'status'}">
+          <span><b>영역 주의</b> — ${[
+            cntPending > 0 ? `미승인 ${cntPending}건` : '',
+            violationThreads.length > 0 ? `경계 위반 ${violationThreads.length}건` : '',
+            driftAreas.length > 0 ? `커밋 지연 ${driftAreas.length}곳` : ''
+          ].filter(Boolean).join(' · ')}</span>
+          <div style="display:flex;gap:5px;flex-wrap:wrap">
+            ${cntPending > 0 ? `<button type="button" class="btn xs amber" data-area-filter="pending">미승인 보기</button>` : ''}
+            ${violationThreads[0] ? `<button type="button" class="btn xs danger" data-jump-thread="${esc(violationThreads[0].thread_id)}">위반 확인</button>` : ''}
+            ${driftAreas[0] ? `<button type="button" class="btn xs danger-outline" data-rebase-area="${esc(driftAreas[0].area_id)}" data-rebase-name="${esc(driftAreas[0].name)}">리베이스 과제</button>` : ''}
           </div>
         </div>` : ''}
       <div class="pf-filter-bar area-filter-bar">
@@ -13383,9 +13413,9 @@ p,.onb-helper{text-wrap:pretty}
     }
 
     // 1. 상단 SVG: 영역 경계 & 머지 순서 맵 (에이전트 아바타 필 포함)
-    const cardW = 160, cardH = 122, gapX = 20, padX = 16, topY = 42;
+    const cardW = 160, cardH = 122, gapX = 20, padX = 16, topY = 58;
     const mapW = Math.max(360, padX * 2 + Math.max(1, areas.length) * cardW + Math.max(0, areas.length - 1) * gapX);
-    const mapH = 190;
+    const mapH = 206;
     const areaMapKey = `${activeProjectIdFallback() || 'all'}:${mapW}x${mapH}:${areas.length}`;
     const areaCoords = new Map();
     areas.forEach((a, i) => {
@@ -13414,11 +13444,11 @@ p,.onb-helper{text-wrap:pretty}
       const cTo = areaCoords.get(toKey);
       if (cFrom && cTo && cFrom !== cTo) {
         const midX = (cFrom.cx + cTo.cx) / 2;
-        const arcY = topY - 30;
+        const arcY = 8;
         violationArcs.push(`
-          <path d="M ${cFrom.cx} ${topY - 2} Q ${midX} ${arcY} ${cTo.cx} ${topY - 2}" fill="none" stroke="var(--red)" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#areaWarnArr)"/>
-          <rect x="${midX - 54}" y="${arcY - 2}" width="108" height="16" rx="8" fill="var(--red-bg)" stroke="var(--red-bd)"/>
-          <text x="${midX}" y="${arcY + 9}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--red)">⚠ 경계 침범 (${esc(fromKey)}→${esc(toKey)})</text>
+          <path d="M ${cFrom.cx} ${topY - 3} Q ${midX} ${arcY} ${cTo.cx} ${topY - 3}" fill="none" stroke="var(--red)" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#areaWarnArr)"/>
+          <rect x="${midX - 66}" y="4" width="132" height="18" rx="9" fill="var(--red-bg)" stroke="var(--red-bd)"/>
+          <text x="${midX}" y="16" text-anchor="middle" font-size="11" font-weight="700" fill="var(--red)">경계 침범 (${esc(fromKey)}→${esc(toKey)})</text>
         `);
       }
     });
@@ -14202,8 +14232,8 @@ p,.onb-helper{text-wrap:pretty}
                   const lbl = seg.forecast ? (w >= 4.5 ? `+${durMin}m` : '') : (w > 18 ? seg.label : '');
                   return `<div class="rail-seg kind-${esc(seg.kind)} ${seg.forecast ? 'forecast' : ''}" style="left:${l}%;width:${w}%" title="${esc(seg.label)} (${durMin}m)">${esc(lbl)}</div>`;
                 }).join('');
-                const liveLbl = (it.forecast_live_in_min && lastForecastRight > 0 && lastForecastRight < 91)
-                  ? `<span class="rail-forecast-lbl" style="left:${Math.min(lastForecastRight + 0.6, 86)}%">live in ${it.forecast_live_in_min}m</span>`
+                const liveLbl = (it.forecast_live_in_min && lastForecastRight > 0 && lastForecastRight < 84)
+                  ? `<span class="rail-forecast-lbl" style="left:${(lastForecastRight + 1.4).toFixed(1)}%">예상 +${it.forecast_live_in_min}m</span>`
                   : '';
                 const act = it.agent_activity;
                 const actHtml = act ? `<div class="agent-act-line" style="left:${pctPos(act.start_ms)}%;width:${Math.max(2, pctPos(act.end_ms) - pctPos(act.start_ms))}%"></div>` : '';
@@ -14848,11 +14878,11 @@ p,.onb-helper{text-wrap:pretty}
         ${evidenceHtml}
         ${missingHtml}
         <div class="db-actions">
-          ${(prof.waitingKind !== 'human' || calmWait) ? `<button type="button" class="btn sm amber" id="btnWaitSwitchHuman">대표 결단으로 전환</button>` : ''}
-          ${unstructuredHuman ? `<button type="button" class="btn sm primary" id="btnRequestDecisionBrief">에이전트에 질문·선택지 정리 요청</button><button type="button" class="btn sm amber" id="btnMarkExternalWait">외부 대기로 전환</button>` : ''}
-          <button type="button" class="btn sm emerald" id="btnInlineApprove" data-gate-kind="${esc(gate.kind)}" data-gate-target="${esc(gate.targetId)}"${openAdrAttr}>${esc(approveLabel)}</button>
-          <button type="button" class="btn sm danger" id="btnInlineRejectToggle">반려 · 사유 입력</button>
-          <button type="button" class="btn sm amber" id="btnInlineSnooze">1시간 보류</button>
+          ${(prof.waitingKind !== 'human' || calmWait) ? `<button type="button" class="btn sm" id="btnWaitSwitchHuman">대표 결단으로 전환</button>` : ''}
+          ${unstructuredHuman ? `<button type="button" class="btn sm primary" id="btnRequestDecisionBrief">에이전트에 정리 요청</button><button type="button" class="btn sm ghost" id="btnMarkExternalWait">외부 대기</button>` : ''}
+          <button type="button" class="btn sm ${unstructuredHuman ? '' : 'primary'}" id="btnInlineApprove" data-gate-kind="${esc(gate.kind)}" data-gate-target="${esc(gate.targetId)}"${openAdrAttr}>${esc(approveLabel)}</button>
+          <button type="button" class="btn sm danger-outline" id="btnInlineRejectToggle">반려</button>
+          <button type="button" class="btn sm ghost" id="btnInlineSnooze">1시간 보류</button>
         </div>
         <div class="wait-reject-box db-wait-reject" id="inlineRejectBox" hidden>
           <input type="text" id="inlineRejectInput" placeholder="반려 사유 또는 수정 요청을 입력하세요...">
@@ -15089,7 +15119,7 @@ p,.onb-helper{text-wrap:pretty}
                   <button type="button" class="btn sm" id="btnBulkCancel">취소</button>
                 </div>
               ` : ''}
-              ${state.bulkThreadMode ? '' : '<button type="button" class="btn xs primary" id="btnRailNewChannel" style="margin-top:6px;width:100%">+ 새 안건 채널</button>'}
+              ${state.bulkThreadMode ? '' : '<button type="button" class="btn xs" id="btnRailNewChannel" style="margin-top:6px;width:100%">+ 새 안건 열기</button>'}
             </div>
 
             <div class="room-rail-sec">
@@ -16254,12 +16284,12 @@ p,.onb-helper{text-wrap:pretty}
       return true;
     });
 
-    const routeSpan = id => `<span style="color:${peerColor(id).bg}">${esc(id)}</span>`;
+    const routeSpan = id => `<span style="color:var(--text);font-weight:700">${esc(id)}</span>`;
 
     return `
       <div class="insp-sec">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-          <h4>peers-bridge Send / Receive (${matched.length})</h4>
+          <h4>에이전트 메시지 송수신 (${matched.length})</h4>
           <label style="font-size:10.5px;display:flex;align-items:center;gap:4px;color:var(--soft);cursor:pointer">
             <input type="checkbox" id="inspBridgeUndelivered" ${state.bridgeUndeliveredOnly ? 'checked' : ''}> 미전달만
           </label>
@@ -16415,6 +16445,14 @@ p,.onb-helper{text-wrap:pretty}
             <div class="uxi-member-statuses">
               ${rosterHostStatusHtml(p)}
               <span class="badge ${explicit ? 'cyan' : ''}">${explicit ? '직접 배정' : '활동 기반'}</span>
+              ${scoped ? `
+                <details class="w2-member-menu" onclick="event.stopPropagation()">
+                  <summary title="참여자 관리" aria-label="${esc(p.display_name || peer)} 관리 메뉴">⋯</summary>
+                  <div class="w2-member-menu-pop" role="menu">
+                    <button type="button" class="btn xs ghost" role="menuitem" data-roster-edit="${esc(peer)}">역할·영역 수정</button>
+                    ${explicit ? `<button type="button" class="btn xs danger-outline" role="menuitem" data-roster-delete="${esc(peer)}">프로젝트에서 제외</button>` : ''}
+                  </div>
+                </details>` : ''}
             </div>
           </div>
           <div class="uxi-member-role-row">
@@ -16431,11 +16469,6 @@ p,.onb-helper{text-wrap:pretty}
             <div class="uxi-roster-block-head"><span>진행 중 과제</span><b>${activeCnt}</b></div>
             <div class="uxi-roster-chip-row">${rosterTasksHtml(p)}</div>
           </div>
-          ${scoped ? `
-            <div class="uxi-member-actions">
-              <button type="button" class="btn xs" data-roster-edit="${esc(peer)}">역할·영역 수정</button>
-              ${explicit ? `<button type="button" class="btn xs danger-outline" data-roster-delete="${esc(peer)}">프로젝트에서 제외</button>` : ''}
-            </div>` : ''}
         </article>`;
     }).join('');
     return `
@@ -18083,9 +18116,15 @@ p,.onb-helper{text-wrap:pretty}
           </div>
         </div>
         <div class="insp-sec">
-          <h4>변경 요약 (What &amp; Why)</h4>
-          <div class="uxi-pr-what">${esc(summaryTxt || item.title || '변경 요약 동기화 대기')}</div>
-          ${descTxt && descTxt !== summaryTxt ? `<div class="uxi-pr-what">${esc(descTxt)}</div>` : ''}
+          <h4>변경 요약</h4>
+          <div class="uxi-pr-what">${esc(summaryTxt || descTxt || item.title || '변경 요약 동기화 대기')}</div>
+          ${(() => {
+            if (!summaryTxt || !descTxt) return '';
+            const norm = s => s.replace(/\s+/g, '').toLowerCase();
+            const ns = norm(summaryTxt), nd = norm(descTxt);
+            if (ns === nd || ns.includes(nd.slice(0, 24)) || nd.includes(ns.slice(0, 24))) return '';
+            return `<div class="uxi-pr-what" style="margin-top:4px;color:var(--soft)">${esc(descTxt)}</div>`;
+          })()}
           <div class="uxi-pr-links">
             <button type="button" class="uxi-link-chip" data-pr-jump="task" title="연결된 할일 상세 열기">할일 ↗</button>
             ${specChip}
@@ -18301,7 +18340,45 @@ p,.onb-helper{text-wrap:pretty}
       const d = await api(`/api/threads/${encodeURIComponent(threadId)}`);
       const t = d.thread || d;
       const comments = d.comments || [];
-      setInspector('THREAD / ADR', `${t.thread_id} · ${t.title}`, `
+      const inRoomMode = state.tab === 'threads' && state.threadViewMode === 'room' && !isMobileViewport();
+      const linkedTask = (state.tasks || []).find(x => x.task_id === t.task_id);
+      const linkedArea = (state.areas || []).find(x => x.area_id === t.area_id || x.name === t.area_name);
+      const roomContextHtml = `
+        <div class="insp-sec">
+          <h4>연관 근거 · 영향 범위</h4>
+          <div style="display:flex;gap:5px;flex-wrap:wrap">${impactBadgesHtml(t)}</div>
+        </div>
+        ${linkedTask ? `
+          <div class="insp-sec">
+            <h4>연관 할일</h4>
+            <div style="display:flex;flex-direction:column;gap:6px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:9px 10px">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <b style="font-size:12.5px">${esc(linkedTask.task_id)} · ${esc(linkedTask.title)}</b>
+                ${statusBadge(linkedTask.status)}
+              </div>
+              <div class="muted" style="font-size:11.5px">담당: ${esc(resolvePeerDisplayName(linkedTask.assignee_id || '-', linkedTask))}${linkedTask.pr_number ? ` · PR #${esc(linkedTask.pr_number)}` : ''}</div>
+              <button type="button" class="btn xs" id="btnThrInspOpenTask">할일 상세 열기 ↗</button>
+            </div>
+          </div>` : ''}
+        ${linkedArea ? `
+          <div class="insp-sec">
+            <h4>연관 영역</h4>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:8px 10px">
+              <div><b style="font-size:12.5px">${esc(linkedArea.name)}</b><div class="mono muted" style="font-size:11px">${esc(linkedArea.branch || '')}</div></div>
+              <button type="button" class="btn xs" id="btnThrInspOpenArea">영역 보기 ↗</button>
+            </div>
+          </div>` : ''}
+        <div class="insp-sec">
+          <h4>안건 메타</h4>
+          <div class="cir-prop-list">
+            <div class="cir-prop-row"><div class="cir-prop-k">상태</div><div class="cir-prop-v">${esc(t.status || '-')}</div></div>
+            <div class="cir-prop-row"><div class="cir-prop-k">메시지</div><div class="cir-prop-v">${comments.length}건</div></div>
+            <div class="cir-prop-row"><div class="cir-prop-k">최근 갱신</div><div class="cir-prop-v">${esc(fmtTimeAgo(t.updated_at || t.created_at))}</div></div>
+          </div>
+          <div class="muted" style="font-size:11.5px;margin-top:6px">결단·코멘트는 중앙 회의실 브리프에서 바로 처리할 수 있습니다.</div>
+        </div>
+        ${t.resolution ? `<div class="insp-sec"><h4>확정된 결론</h4><div>${esc(t.resolution)}</div></div>` : ''}`;
+      const fullThreadHtml = `
         <div class="insp-sec">
           <h4>영향 범위</h4>
           <div style="display:flex;gap:4px;flex-wrap:wrap">${impactBadgesHtml(t)}</div>
@@ -18324,8 +18401,10 @@ p,.onb-helper{text-wrap:pretty}
             <label style="font-size:11px;display:flex;align-items:center;gap:5px"><input type="checkbox" id="thrFollowupChk"> 후속 과제 1클릭 생성</label>
             <button class="btn sm emerald" id="btnResolveThread">결론 확정 (Resolve)</button>
           </div>
-        ` : `<div class="insp-sec"><h4>확정된 결론</h4><div>${esc(t.resolution)}</div></div>`}
-      `, { type: 'thread', id: t.thread_id, title: t.title, data: t });
+        ` : `<div class="insp-sec"><h4>확정된 결론</h4><div>${esc(t.resolution)}</div></div>`}`;
+      setInspector(inRoomMode ? '연관 근거' : '결단 안건', `${t.thread_id} · ${t.title}`, inRoomMode ? roomContextHtml : fullThreadHtml, { type: 'thread', id: t.thread_id, title: t.title, data: t });
+      document.getElementById('btnThrInspOpenTask')?.addEventListener('click', () => { if (linkedTask) openTaskInspector(linkedTask); });
+      document.getElementById('btnThrInspOpenArea')?.addEventListener('click', () => { if (linkedArea) openAreaInspector(linkedArea); });
 
       document.getElementById('btnResolveThread')?.addEventListener('click', async () => {
         const resTxt = document.getElementById('thrResText').value.trim();
