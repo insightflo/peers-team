@@ -802,10 +802,17 @@ tr:hover td{background:var(--surface-2)}
 }
 .f-group input:focus,.f-group select:focus,.f-group textarea:focus{border-color:var(--cyan)}
 .insp-sec{border:1px solid var(--border);border-radius:10px;padding:10px 11px;background:var(--surface-2);display:flex;flex-direction:column;gap:8px}
-/* MOB3-R09: Read-First 인스펙터 위젯은 모바일 전용 (데스크톱 100% 기존 그대로 — 편집 폼 기본 펼침) */
-.mob-edit-disclosure > summary,
+/* MOB3-R09 + DA100-W2a: Read-First 위젯은 모바일 전용, 일정·속성 편집 아코디언 토글은 데스크톱·모바일 공통 표시 */
 .mob-insp-readfirst,
 .mob-insp-jump-row{display:none}
+.mob-edit-disclosure > summary{
+  list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;
+  font-size:12px;font-weight:700;color:var(--text);padding:2px 0;user-select:none;
+}
+.mob-edit-disclosure > summary::-webkit-details-marker{display:none}
+.mob-edit-disclosure[open] > summary .mob-edit-chev{transform:rotate(180deg)}
+.mob-edit-disclosure > summary .mob-edit-chev{transition:transform .16s ease}
+.mob-edit-disclosure .mob-edit-body{margin-top:8px}
 .insp-sec h4{margin:0;font:700 11px var(--mono);color:var(--soft);text-transform:uppercase}
 
 /* 모달 & 토스트 */
@@ -2422,7 +2429,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   position:absolute!important;width:1px!important;height:1px!important;padding:0!important;
   margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important;
 }
-:root[data-theme="dark"] .btn.primary,:root[data-theme="dark"] .pf-pill.active,
+:root[data-theme="dark"] .pf-pill.active,
 :root[data-theme="dark"] .inf-p2p-step.active,
 :root[data-theme="dark"] .room-kind-pill.active,:root[data-theme="dark"] .chord-pill{
   color:var(--charcoal-text)!important;
@@ -5428,6 +5435,9 @@ p,.onb-helper{text-wrap:pretty}
   .btn.primary:active{background:var(--klic-accent-active);border-color:var(--klic-accent-active);opacity:1}
   .btn:hover{background:var(--surface-2);border-color:var(--klic-control-border-hover)}
 }
+:root[data-theme="dark"] .btn.primary{background:#2563eb;border-color:#3b82f6;color:#ffffff}
+:root[data-theme="dark"] .btn.primary:hover{background:#1d4ed8;border-color:#60a5fa;color:#ffffff}
+:root[data-theme="dark"] .btn.primary:active{background:#1e40af;border-color:#3b82f6;color:#ffffff}
 
 .rail-btn.active,.tree-item.active,.seg-pill button.active,.baalda-area-pill.active{
   background:var(--klic-selected);color:var(--klic-accent);
@@ -7891,14 +7901,14 @@ p,.onb-helper{text-wrap:pretty}
     { bg: '#9a3412', fg: '#ffffff', soft: '#fff4ec', bd: '#fed7aa' }  // rust (7.4:1)
   ];
   const PEER_COLORS_DARK = [
-    { bg: '#6d4aff', fg: '#ffffff', soft: 'rgba(109,74,255,.18)', bd: 'rgba(169,184,255,.42)' },
-    { bg: '#0f766e', fg: '#ffffff', soft: 'rgba(20,184,166,.18)', bd: 'rgba(45,212,191,.42)' },
-    { bg: '#2563eb', fg: '#ffffff', soft: 'rgba(59,130,246,.18)', bd: 'rgba(145,182,255,.42)' },
-    { bg: '#b45309', fg: '#ffffff', soft: 'rgba(245,158,11,.18)', bd: 'rgba(241,204,135,.42)' },
-    { bg: '#be123c', fg: '#ffffff', soft: 'rgba(244,63,94,.18)', bd: 'rgba(255,164,170,.42)' },
-    { bg: '#4338ca', fg: '#ffffff', soft: 'rgba(99,102,241,.18)', bd: 'rgba(169,184,255,.42)' },
-    { bg: '#047857', fg: '#ffffff', soft: 'rgba(16,185,129,.18)', bd: 'rgba(110,231,183,.42)' },
-    { bg: '#9a3412', fg: '#ffffff', soft: 'rgba(249,115,22,.18)', bd: 'rgba(251,146,60,.42)' }
+    { bg: '#6d4aff', fg: '#ffffff', tx: '#c4b5fd', soft: 'rgba(109,74,255,.18)', bd: 'rgba(169,184,255,.42)' },
+    { bg: '#0f766e', fg: '#ffffff', tx: '#5eead4', soft: 'rgba(20,184,166,.18)', bd: 'rgba(45,212,191,.42)' },
+    { bg: '#2563eb', fg: '#ffffff', tx: '#93c5fd', soft: 'rgba(59,130,246,.18)', bd: 'rgba(145,182,255,.42)' },
+    { bg: '#b45309', fg: '#ffffff', tx: '#fcd34d', soft: 'rgba(245,158,11,.18)', bd: 'rgba(241,204,135,.42)' },
+    { bg: '#be123c', fg: '#ffffff', tx: '#fda4af', soft: 'rgba(244,63,94,.18)', bd: 'rgba(255,164,170,.42)' },
+    { bg: '#4338ca', fg: '#ffffff', tx: '#a5b4fc', soft: 'rgba(99,102,241,.18)', bd: 'rgba(169,184,255,.42)' },
+    { bg: '#047857', fg: '#ffffff', tx: '#6ee7b7', soft: 'rgba(16,185,129,.18)', bd: 'rgba(110,231,183,.42)' },
+    { bg: '#9a3412', fg: '#ffffff', tx: '#fdba74', soft: 'rgba(249,115,22,.18)', bd: 'rgba(251,146,60,.42)' }
   ];
 
   function isDarkTheme() {
@@ -16497,9 +16507,9 @@ p,.onb-helper{text-wrap:pretty}
               ${rosterHostStatusHtml(p)}
               <span class="badge ${explicit ? 'cyan' : ''}">${explicit ? '직접 배정' : '활동 기반'}</span>
               ${scoped ? `
-                <details class="w2-member-menu" onclick="event.stopPropagation()">
+                <details class="w2-member-menu">
                   <summary title="참여자 관리" aria-label="${esc(p.display_name || peer)} 관리 메뉴">⋯</summary>
-                  <div class="w2-member-menu-pop" role="menu">
+                  <div class="w2-member-menu-pop" role="menu" onclick="event.stopPropagation()">
                     <button type="button" class="btn xs ghost" role="menuitem" data-roster-edit="${esc(peer)}">역할·영역 수정</button>
                     ${explicit ? `<button type="button" class="btn xs danger-outline" role="menuitem" data-roster-delete="${esc(peer)}">프로젝트에서 제외</button>` : ''}
                   </div>
@@ -16665,6 +16675,8 @@ p,.onb-helper{text-wrap:pretty}
       toast(`${peerId} 참여자를 프로젝트에서 제외했습니다.`, 'ok');
       await refreshAll();
     });
+    const subBtn = document.getElementById('btnSubmitModal');
+    if (subBtn) { subBtn.textContent = '제외하기'; subBtn.classList.remove('primary'); subBtn.classList.add('danger'); }
   }
 
   function renderDevicesView(el) {
@@ -16773,9 +16785,9 @@ p,.onb-helper{text-wrap:pretty}
                 <circle cx="${mx + memW / 2 - 10}" cy="${memTop + 12}" r="3.8" fill="${online ? 'var(--emerald)' : 'var(--muted)'}"/>
                 <rect x="${mx - memW / 2 + 10}" y="${memTop + 9}" width="20" height="20" rx="6" fill="${pCol.bg}"/>
                 <text x="${mx - memW / 2 + 20}" y="${memTop + 22.5}" text-anchor="middle" font-size="8" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(m.peer_id))}</text>
-                <text x="${mx - memW / 2 + 35}" y="${memTop + 22.5}" font-size="9.5" font-weight="800" fill="${pCol.bg}">${esc(peerDisp)}</text>
+                <text x="${mx - memW / 2 + 35}" y="${memTop + 22.5}" font-size="9.5" font-weight="800" fill="${pCol.tx || pCol.bg}">${esc(peerDisp)}</text>
                 <rect x="${mx - 54}" y="${memTop + 38}" width="108" height="16" rx="7" fill="${pCol.soft}" stroke="${pCol.bd}"/>
-                <text x="${mx}" y="${memTop + 49}" text-anchor="middle" font-size="8.2" font-weight="700" font-family="monospace" fill="${pCol.bg}">${esc(roleDisp)}</text>
+                <text x="${mx}" y="${memTop + 49}" text-anchor="middle" font-size="8.2" font-weight="700" font-family="monospace" fill="${pCol.tx || pCol.bg}">${esc(roleDisp)}</text>
                 ${peerQueued > 0 ? `
                   <rect x="${mx + memW / 2 - 26}" y="${memTop - 9}" width="28" height="16" rx="8" fill="var(--amber-bg)" stroke="var(--amber-bd)"/>
                   <text x="${mx + memW / 2 - 12}" y="${memTop + 2}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="monospace" fill="var(--amber)">Q${peerQueued}</text>
@@ -16802,7 +16814,7 @@ p,.onb-helper{text-wrap:pretty}
               <circle cx="${mx + memW / 2 - 10}" cy="${memTop + 12}" r="3.4" fill="${online ? 'var(--emerald)' : 'var(--muted)'}"/>
               <rect x="${mx - memW / 2 + 10}" y="${memTop + 12}" width="18" height="18" rx="5" fill="${pCol.bg}"/>
               <text x="${mx - memW / 2 + 19}" y="${memTop + 24}" text-anchor="middle" font-size="7.5" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(m.peer_id))}</text>
-              <text x="${mx - memW / 2 + 33}" y="${memTop + 19}" font-size="9.2" font-weight="800" fill="${pCol.bg}">${esc(peerDisp)}</text>
+              <text x="${mx - memW / 2 + 33}" y="${memTop + 19}" font-size="9.2" font-weight="800" fill="${pCol.tx || pCol.bg}">${esc(peerDisp)}</text>
               <text x="${mx - memW / 2 + 33}" y="${memTop + 34}" font-size="8" font-weight="700" font-family="monospace" fill="var(--soft)">${esc(roleDisp)}</text>
               ${peerQueued > 0 ? `
                 <rect x="${mx + memW / 2 - 26}" y="${memTop - 8}" width="26" height="15" rx="7" fill="var(--amber-bg)" stroke="var(--amber-bd)"/>
@@ -16915,8 +16927,11 @@ p,.onb-helper{text-wrap:pretty}
       const anchorPos = peerCoords.get(latest.from_id) || peerCoords.get(latest.to_id) || { x: bx + bw / 2, bottomY: lastRowBottom };
       const anchorPid = peerCoords.has(latest.from_id) ? latest.from_id : latest.to_id;
       const anchorY = anchorPos.bottomY || (anchorPos.y + 34);
-      const pCol = peerColor(latest.from_id).bg;
-      const toCol = peerColor(latest.to_id).bg;
+      const pColObj = peerColor(latest.from_id);
+      const toColObj = peerColor(latest.to_id);
+      const pCol = pColObj.bg;
+      const pTxt = pColObj.tx || pColObj.bg;
+      const toTxt = toColObj.tx || toColObj.bg;
       const rawTxt = String(latest.text || '');
       const line1 = rawTxt.slice(0, 32);
       const line2 = rawTxt.slice(32, 62);
@@ -16925,9 +16940,9 @@ p,.onb-helper{text-wrap:pretty}
           <line x1="${anchorPos.x}" y1="${anchorY}" x2="${bx + bw / 2}" y2="${by}" stroke="${pCol}" stroke-opacity="0.32" stroke-dasharray="3 3" stroke-width="1.2"/>
           <rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="10" fill="var(--surface-2)" stroke="${pCol}" stroke-width="1.5"/>
           <text x="${bx + 10}" y="${by + 15}" font-size="8.5" font-weight="800" font-family="monospace">
-            <tspan fill="${pCol}">${esc(truncSvgText(latest.from_id, 13))}</tspan>
+            <tspan fill="${pTxt}">${esc(truncSvgText(latest.from_id, 13))}</tspan>
             <tspan fill="var(--muted)"> → </tspan>
-            <tspan fill="${toCol}">${esc(truncSvgText(latest.to_id, 13))}</tspan>
+            <tspan fill="${toTxt}">${esc(truncSvgText(latest.to_id, 13))}</tspan>
           </text>
           <text x="${bx + 10}" y="${by + 30}" font-size="9.5" fill="var(--text)">${esc(line1)}</text>
           ${line2 ? `<text x="${bx + 10}" y="${by + 43}" font-size="9" fill="var(--soft)">${esc(line2)}${rawTxt.length > 62 ? '…' : ''}</text>` : ''}
@@ -17082,7 +17097,7 @@ p,.onb-helper{text-wrap:pretty}
                 <span class="mob-dev-chevron" aria-hidden="true">›</span>
               </div>
               <div class="mob-dev-card-mid">
-                ${dMembers.length ? `<div class="mob-dev-agents">${dMembers.map(m => `<span class="badge mob-agent-chip" style="background:${peerColor(m.peer_id).soft};color:${peerColor(m.peer_id).bg}">${esc(m.peer_id)}</span>`).join('')}</div>` : ''}
+                ${dMembers.length ? `<div class="mob-dev-agents">${dMembers.map(m => { const c = peerColor(m.peer_id); return `<span class="badge mob-agent-chip" style="background:${c.soft};color:${c.tx || c.bg}">${esc(m.peer_id)}</span>`; }).join('')}</div>` : ''}
                 <div class="mob-dev-card-meta">
                   <span class="tabular-nums">작업 ${activeTasks}/${totalCap} · 전송 대기 ${outboxCnt}건</span>
                   <span class="badge ${hb.cls}">${esc(hb.lbl)}</span>
@@ -17116,7 +17131,7 @@ p,.onb-helper{text-wrap:pretty}
                   <td class="mono">${esc(d.tailscale_ip || '-')}</td>
                   <td><span class="badge ${d.status === 'active' ? 'ok' : 'danger'}">${d.status === 'revoked' ? '해지됨' : esc(d.status)}</span></td>
                   <td>${deviceProjectBadgeHtml(d) || '<span class="muted">전체</span>'}</td>
-                  <td>${(d.members || []).map(m => `<span class="badge" style="border-color:${peerColor(m.peer_id).bd};color:${peerColor(m.peer_id).bg}">${esc(m.peer_id)}</span>`).join(' ') || '-'}</td>
+                  <td>${(d.members || []).map(m => { const c = peerColor(m.peer_id); return `<span class="badge" style="border-color:${c.bd};color:${c.tx || c.bg}">${esc(m.peer_id)}</span>`; }).join(' ') || '-'}</td>
                   <td><span class="hb-meter"><span class="dot ${hb.dot}"></span><span class="badge ${hb.cls}">${hb.lbl}</span><span class="muted">${fmtTimeAgo(d.last_seen_at)}</span></span></td>
                   <td style="white-space:nowrap">
                     <button class="btn xs" data-rotate-tok="${esc(d.host_id)}">토큰 재발급</button>
@@ -18640,7 +18655,7 @@ p,.onb-helper{text-wrap:pretty}
     state.modalOnSubmit = onSubmit;
     const submitBtn = document.getElementById('btnSubmitModal');
     const cancelBtn = document.getElementById('btnCancelModal');
-    if (submitBtn) { submitBtn.hidden = false; submitBtn.textContent = '저장'; }
+    if (submitBtn) { submitBtn.hidden = false; submitBtn.textContent = '저장'; submitBtn.classList.remove('danger'); submitBtn.classList.add('primary'); }
     if (cancelBtn) cancelBtn.textContent = '취소';
     const foot = document.getElementById('modalFoot');
     const oldArch = foot.querySelector('#btnModalArchive');
@@ -21381,7 +21396,7 @@ p,.onb-helper{text-wrap:pretty}
       if (p) openProjectModal(p);
     });
     document.addEventListener('click', e => {
-    document.querySelectorAll('#topUtilMenu[open],#bottomHelpMenu[open]').forEach(d => {
+    document.querySelectorAll('#topUtilMenu[open],#bottomHelpMenu[open],.w2-member-menu[open]').forEach(d => {
       if (!d.contains(e.target) || e.target.closest('button')) d.removeAttribute('open');
     });
   });
@@ -22090,7 +22105,7 @@ p,.onb-helper{text-wrap:pretty}
       document.documentElement.dataset.density = d;
       const btn = document.getElementById('btnDensityToggle');
       if (btn) {
-        btn.textContent = d === 'compact' ? '고밀도' : '표준';
+        btn.textContent = d === 'compact' ? '표시 밀도: 고밀도' : '표시 밀도: 표준';
         btn.setAttribute('aria-pressed', d === 'compact' ? 'true' : 'false');
       }
       const mobDenVal = document.getElementById('mobMoreDensityVal');
