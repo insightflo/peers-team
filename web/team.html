@@ -6908,8 +6908,10 @@ p,.onb-helper{text-wrap:pretty}
   function toast(msg, kind = 'info', action = null) {
     const wrap = document.getElementById('toastWrap');
     if (!wrap) return;
-    if (!action && kind === 'ok' && state._lastUndoAt && (Date.now() - state._lastUndoAt) < 2500 && state.undoStack && state.undoStack.length) {
-      action = { label: '되돌리기', onClick: () => runGlobalUndo() };
+    if (!action && kind === 'ok' && state._pendingToastUndoId != null && state.undoStack && state.undoStack.length && state.undoStack[state.undoStack.length - 1].id === state._pendingToastUndoId) {
+      const boundId = state._pendingToastUndoId;
+      state._pendingToastUndoId = null;
+      action = { label: '되돌리기', undoEntryId: boundId, onClick: () => runGlobalUndo(boundId) };
     }
     while (wrap.children.length >= 4) {
       wrap.firstElementChild?.remove();
@@ -6918,7 +6920,7 @@ p,.onb-helper{text-wrap:pretty}
     el.className = `toast ${kind}`;
     el.setAttribute('role', kind === 'err' ? 'alert' : 'status');
     const icon = kind === 'ok' ? '✓' : kind === 'err' ? '⚠' : 'ℹ';
-    el.innerHTML = `<span aria-hidden="true">${icon}</span><span class="toast-msg">${esc(msg)}</span>${action && action.label ? `<button type="button" class="toast-act">${esc(action.label)}</button>` : ''}<button type="button" class="toast-x" aria-label="알림 닫기">×</button>`;
+    el.innerHTML = `<span aria-hidden="true">${icon}</span><span class="toast-msg">${esc(msg)}</span>${action && action.label ? `<button type="button" class="toast-act"${action.undoEntryId != null ? ` data-undo-entry-id="${Number(action.undoEntryId)}"` : ''}>${esc(action.label)}</button>` : ''}<button type="button" class="toast-x" aria-label="알림 닫기">×</button>`;
     let timer = null;
     const dismiss = () => {
       if (timer) clearTimeout(timer);
@@ -7576,7 +7578,7 @@ p,.onb-helper{text-wrap:pretty}
       acts.push({
         kind: 'task', cls: 'danger', type: '차단',
         title: t.title || t.task_id,
-        meta: `${t.task_id} · ${t.assignee_id || t.assignee_host || '미할당'}`,
+        meta: `${fmtHumanId(t.task_id, 'task')} · ${t.assignee_id || t.assignee_host || '미할당'}`,
         jumpTab: 'tasks', jumpId: String(t.task_id), jumpKind: 'task'
       });
     });
@@ -7589,7 +7591,7 @@ p,.onb-helper{text-wrap:pretty}
         kind: 'thread', cls: t.kind === 'blocker' || t.severity === 'critical' ? 'danger' : 'warn',
         type: MOB3_KIND_LABELS[t.kind] || '결단',
         title: t.title || t.thread_id,
-        meta: `${t.thread_id} · ${t.area_name || t.area_id || 'core'} · 코멘트 ${t.comment_count || 0}`,
+        meta: `${fmtHumanId(t.thread_id, 'thread')} · ${t.area_name || t.area_id || 'core'} · 코멘트 ${t.comment_count || 0}`,
         jumpTab: 'threads', jumpId: String(t.thread_id), jumpKind: 'thread'
       });
     });
@@ -7600,7 +7602,7 @@ p,.onb-helper{text-wrap:pretty}
         acts.push({
           kind: 'task', cls: 'warn', type: '진행',
           title: openTask.title || openTask.task_id,
-          meta: `${openTask.task_id} · ${openTask.status}`,
+          meta: `${fmtHumanId(openTask.task_id, 'task')} · ${openTask.status}`,
           jumpTab: 'tasks', jumpId: String(openTask.task_id), jumpKind: 'task'
         });
       }
@@ -7609,7 +7611,7 @@ p,.onb-helper{text-wrap:pretty}
         acts.push({
           kind: 'thread', cls: 'warn', type: MOB3_KIND_LABELS[openThr.kind] || '논의',
           title: openThr.title || openThr.thread_id,
-          meta: `${openThr.thread_id} · ${openThr.area_name || 'core'}`,
+          meta: `${fmtHumanId(openThr.thread_id, 'thread')} · ${openThr.area_name || 'core'}`,
           jumpTab: 'threads', jumpId: String(openThr.thread_id), jumpKind: 'thread'
         });
       }
@@ -7645,7 +7647,7 @@ p,.onb-helper{text-wrap:pretty}
         ${acts.map(a => `
           <button type="button" class="mob-act-item" data-act-jump data-jump-tab="${esc(a.jumpTab)}" data-jump-id="${esc(a.jumpId)}" data-jump-kind="${esc(a.jumpKind)}">
             <span class="mob-act-main">
-              <span class="mob-act-top"><span class="badge ${a.cls}">${esc(a.type)}</span><span class="mono muted mob-act-id">${esc(a.jumpId)}</span></span>
+              <span class="mob-act-top"><span class="badge ${a.cls}">${esc(a.type)}</span><span class="mono muted mob-act-id">${esc(fmtHumanId(a.jumpId, a.jumpKind))}</span></span>
               <b class="mob-act-title">${esc(a.title)}</b>
               <span class="mob-act-meta">${esc(a.meta)}</span>
             </span>
@@ -7811,7 +7813,7 @@ p,.onb-helper{text-wrap:pretty}
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 2px 6px;border-bottom:1px solid var(--border)">
         <div style="min-width:0;flex:1">
           <div style="display:flex;align-items:center;gap:6px;margin-bottom:2px">
-            <span class="mono" style="font-size:12px;font-weight:700;color:var(--soft)">${esc(t.task_id)}</span>
+            <span class="mono" style="font-size:12px;font-weight:700;color:var(--soft)">${esc(fmtHumanId(t.task_id, 'task'))}</span>
             ${statusBadge(t.status)}
           </div>
           <div style="font-size:14px;font-weight:700;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title)}</div>
@@ -7993,18 +7995,68 @@ p,.onb-helper{text-wrap:pretty}
     btn.innerHTML = `↶ <span class="uxp-undo-lbl">되돌리기 (${stack.length})</span>`;
   }
 
+  function expireStaleToastUndoButtons() {
+    const topId = state.undoStack?.length ? state.undoStack[state.undoStack.length - 1].id : null;
+    document.querySelectorAll('#toastWrap .toast-act[data-undo-entry-id]').forEach(btn => {
+      if (Number(btn.dataset.undoEntryId) !== topId) {
+        btn.disabled = true;
+        btn.style.opacity = '0.45';
+        btn.title = '이후 변경으로 만료됨';
+      }
+    });
+  }
+
+  function beginUndoBatch(label) {
+    state._undoBatch = { label, items: [] };
+  }
+
+  function endUndoBatch() {
+    const batch = state._undoBatch;
+    state._undoBatch = null;
+    if (!batch || !batch.items.length) return;
+    if (batch.items.length === 1) {
+      pushUndoEntry(batch.items[0]);
+      return;
+    }
+    pushUndoEntry({
+      label: `${batch.label} (${batch.items.length}건)`,
+      undo: async () => {
+        const remaining = [];
+        for (let i = batch.items.length - 1; i >= 0; i--) {
+          try { await batch.items[i].undo(); } catch (e) { remaining.unshift(batch.items[i]); }
+        }
+        if (remaining.length) {
+          batch.items = remaining;
+          throw new Error(`${remaining.length}건 복원 실패`);
+        }
+      }
+    });
+  }
+
   function pushUndoEntry(entry) {
+    entry.id = (state._undoSeq = (state._undoSeq || 0) + 1);
+    if (state._undoBatch) {
+      state._undoBatch.items.push(entry);
+      return;
+    }
     state.undoStack = state.undoStack || [];
     state.undoStack.push(entry);
     if (state.undoStack.length > 20) state.undoStack.shift();
-    state._lastUndoAt = Date.now();
+    state._pendingToastUndoId = entry.id;
+    expireStaleToastUndoButtons();
     syncUndoButtonUi();
   }
 
-  async function runGlobalUndo() {
+  async function runGlobalUndo(expectedId = null) {
     const stack = state.undoStack || [];
     if (!stack.length) {
       toast('되돌릴 변경 이력이 없습니다.', 'info');
+      return;
+    }
+    const top = stack[stack.length - 1];
+    if (expectedId != null && top.id !== expectedId) {
+      toast('더 최신 변경이 있어 상단 되돌리기 버튼을 사용해 주세요.', 'info');
+      expireStaleToastUndoButtons();
       return;
     }
     if (state._undoRunning) return;
@@ -8021,7 +8073,19 @@ p,.onb-helper{text-wrap:pretty}
       toast(`되돌리기 실패: ${err.message || '오류'}`, 'err');
     } finally {
       state._undoRunning = false;
+      expireStaleToastUndoButtons();
     }
+  }
+
+  function findTaskSnapshotForUndo(id) {
+    const hit = (state.tasks || []).find(t => t.task_id === id);
+    if (hit) return hit;
+    if (typeof findWbsTask === 'function') {
+      const w = findWbsTask(id);
+      if (w) return w;
+    }
+    const unsched = (state.wbs && state.wbs.unscheduled_tasks) || [];
+    return unsched.find(t => t.task_id === id) || null;
   }
 
   function buildAutoUndoEntry(url, method, bodyStr) {
@@ -8031,7 +8095,7 @@ p,.onb-helper{text-wrap:pretty}
     const mTaskPatch = method === 'PATCH' && url.match(/^\/api\/tasks\/([^/?#]+)$/);
     if (mTaskPatch) {
       const id = decodeURIComponent(mTaskPatch[1]);
-      const prev = (state.tasks || []).find(t => t.task_id === id);
+      const prev = findTaskSnapshotForUndo(id);
       if (!prev) return null;
       const rev = {};
       for (const k of Object.keys(body)) {
@@ -8047,17 +8111,15 @@ p,.onb-helper{text-wrap:pretty}
     const mTaskTrans = method === 'POST' && url.match(/^\/api\/tasks\/([^/?#]+)\/transition$/);
     if (mTaskTrans) {
       const id = decodeURIComponent(mTaskTrans[1]);
-      const prev = (state.tasks || []).find(t => t.task_id === id);
+      const prev = findTaskSnapshotForUndo(id);
       if (!prev || !prev.status || prev.status === body.status) return null;
       const shortLbl = typeof fmtHumanId === 'function' ? fmtHumanId(id, 'task') : id;
       return {
         label: `${shortLbl} 상태(${taskStatusKo(prev.status)}) 복원`,
         undo: async () => {
-          try {
-            await api(url, { method: 'POST', body: JSON.stringify({ status: prev.status, actor: 'human-undo' }), _isUndo: true });
-          } catch {
-            await api(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ status: prev.status }), _isUndo: true });
-          }
+          const res = await api(url, { method: 'POST', body: JSON.stringify({ status: prev.status, actor: 'human-undo' }), _isUndo: true });
+          const nextSt = (res && res.task && res.task.status) || (res && res.status) || null;
+          if (nextSt && nextSt !== prev.status) throw new Error('상태 복원이 서버에 반영되지 않았습니다.');
         }
       };
     }
@@ -8105,6 +8167,7 @@ p,.onb-helper{text-wrap:pretty}
       if (String(ev.key || '').toLowerCase() !== 'z') return;
       const ae = document.activeElement;
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return;
+      if (document.querySelector('#modalBackdrop.open, .modal-backdrop.open, .cmd-overlay.open, .mob-sheet.open, .mob-drawer.open, #authOverlay:not([hidden]), [role="dialog"]:not([hidden])')) return;
       if (state.undoStack && state.undoStack.length) {
         ev.preventDefault();
         runGlobalUndo();
@@ -8407,7 +8470,7 @@ p,.onb-helper{text-wrap:pretty}
     const mSel = document.getElementById('globalMilestoneSel');
     const msList = (state.overview && state.overview.milestones) || [];
     mSel.innerHTML = `<option value="">전체 마일스톤</option>` +
-      msList.map(m => `<option value="${esc(m.milestone_id)}">${esc(m.milestone_id)} · ${esc(m.title)}</option>`).join('');
+      msList.map(m => `<option value="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${esc(m.title)}</option>`).join('');
     mSel.value = state.milestoneId;
 
     // 배지 수치 (외부/에이전트 대기는 사람 확인 건수에서 제외해 홈·사이드바와 일관 유지)
@@ -11284,6 +11347,13 @@ p,.onb-helper{text-wrap:pretty}
     return rows;
   }
 
+  function readWbsColMap() {
+    try {
+      const v = JSON.parse(localStorage.getItem('pt.wbs.colWidths') || '{}');
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch { return {}; }
+  }
+
   function renderWbsView(el) {
     const prevPane = state._lastWbsPane || state.mobWbsPane || 'tree';
     const curPane = (state.wbsViewMode === 'calendar' || state.mobWbsPane === 'calendar') ? 'calendar' : (state.mobWbsPane || 'tree');
@@ -11476,7 +11546,7 @@ p,.onb-helper{text-wrap:pretty}
 
       <div class="wbs-wrap${(() => {
         try {
-          const cw = JSON.parse(localStorage.getItem('pt.wbs.colWidths') || '{}') || {};
+          const cw = readWbsColMap();
           const cls = [];
           if (Object.keys(cw).length) cls.push('wbs-col-custom');
           if (cw.name >= 110 && cw.name <= 680) cls.push('wbs-col-name-custom');
@@ -11485,7 +11555,7 @@ p,.onb-helper{text-wrap:pretty}
       })()}" id="wbsSplitWrap" data-mob-pane="${mobPane}" style="${(() => {
         let sp = 46, cw = {};
         try { const s = Number(localStorage.getItem('pt.wbs.splitPct')); if (Number.isFinite(s) && s >= 26 && s <= 74) sp = s; } catch {}
-        try { cw = JSON.parse(localStorage.getItem('pt.wbs.colWidths') || '{}') || {}; } catch {}
+        cw = readWbsColMap();
         const parts = [`--wbs-split:${sp}%`];
         if (cw.name >= 110 && cw.name <= 680) parts.push(`--wbs-col-name:${cw.name}px`);
         if (cw.owner >= 44 && cw.owner <= 220) parts.push(`--wbs-col-owner:${cw.owner}px`);
@@ -11942,23 +12012,45 @@ p,.onb-helper{text-wrap:pretty}
         if (isMobileViewport()) return;
         ev.preventDefault();
         wbsSplitEl.classList.add('dragging');
-        wbsSplitEl.setPointerCapture(ev.pointerId);
+        try { wbsSplitEl.setPointerCapture(ev.pointerId); } catch {}
         const rect = wbsWrapEl.getBoundingClientRect();
+        let done = false;
         const onMove = mv => {
+          if (mv.pointerId !== ev.pointerId) return;
           const pct = Math.max(26, Math.min(74, Math.round(((mv.clientX - rect.left) / Math.max(1, rect.width)) * 100)));
           wbsWrapEl.style.setProperty('--wbs-split', `${pct}%`);
         };
-        const onUp = () => {
+        const cleanup = () => {
+          if (done) return;
+          done = true;
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onCancel);
+          wbsSplitEl.removeEventListener('lostpointercapture', onLostCapture);
           wbsSplitEl.classList.remove('dragging');
-          wbsSplitEl.removeEventListener('pointermove', onMove);
-          wbsSplitEl.removeEventListener('pointerup', onUp);
-          wbsSplitEl.removeEventListener('pointercancel', onUp);
+        };
+        const finish = () => {
+          if (done) return;
+          cleanup();
           const cur = parseFloat(wbsWrapEl.style.getPropertyValue('--wbs-split')) || 46;
           try { localStorage.setItem('pt.wbs.splitPct', String(Math.round(cur))); } catch {}
         };
-        wbsSplitEl.addEventListener('pointermove', onMove);
-        wbsSplitEl.addEventListener('pointerup', onUp);
-        wbsSplitEl.addEventListener('pointercancel', onUp);
+        const onUp = up => {
+          if (up.pointerId !== ev.pointerId) return;
+          finish();
+        };
+        const onCancel = cancelEv => {
+          if (cancelEv.pointerId !== ev.pointerId) return;
+          cleanup();
+        };
+        const onLostCapture = lostEv => {
+          if (lostEv.pointerId !== undefined && lostEv.pointerId !== ev.pointerId) return;
+          cleanup();
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+        wbsSplitEl.addEventListener('lostpointercapture', onLostCapture);
       });
       wbsSplitEl.addEventListener('dblclick', () => {
         wbsWrapEl.style.setProperty('--wbs-split', '46%');
@@ -11978,37 +12070,67 @@ p,.onb-helper{text-wrap:pretty}
           const cell = hdl.parentElement;
           const startX = ev.clientX;
           const origW = cell ? cell.getBoundingClientRect().width : defW;
+          let lockedNameW = null;
           wbsWrapEl.classList.add('wbs-col-custom');
           if (key === 'name') {
             wbsWrapEl.classList.add('wbs-col-name-custom');
             wbsWrapEl.style.setProperty('--wbs-col-name', `${Math.round(origW)}px`);
+          } else if (!wbsWrapEl.classList.contains('wbs-col-name-custom')) {
+            const nameHdr = wbsWrapEl.querySelector('.wbs-thead .wbs-c-name');
+            const nameW = Math.max(110, Math.min(680, Math.round(nameHdr ? nameHdr.getBoundingClientRect().width : 165)));
+            wbsWrapEl.style.setProperty('--wbs-col-name', `${nameW}px`);
+            wbsWrapEl.classList.add('wbs-col-name-custom');
+            lockedNameW = nameW;
           }
+          let done = false;
           const onMove = mv => {
+            if (mv.pointerId !== ev.pointerId) return;
             const nw = Math.max(minW, Math.min(maxW, Math.round(origW + (mv.clientX - startX))));
             wbsWrapEl.style.setProperty(`--wbs-col-${key}`, `${nw}px`);
           };
-          const onUp = () => {
+          const cleanup = () => {
+            if (done) return;
+            done = true;
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onCancel);
+            hdl.removeEventListener('lostpointercapture', onLostCapture);
             hdl.classList.remove('dragging');
-            hdl.removeEventListener('pointermove', onMove);
-            hdl.removeEventListener('pointerup', onUp);
-            hdl.removeEventListener('pointercancel', onUp);
+          };
+          const finish = () => {
+            if (done) return;
+            cleanup();
             const curW = parseInt(wbsWrapEl.style.getPropertyValue(`--wbs-col-${key}`), 10) || defW;
             try {
-              const map = JSON.parse(localStorage.getItem('pt.wbs.colWidths') || '{}') || {};
+              const map = readWbsColMap();
               map[key] = curW;
+              if (lockedNameW != null) map.name = lockedNameW;
               localStorage.setItem('pt.wbs.colWidths', JSON.stringify(map));
             } catch {}
           };
-          hdl.addEventListener('pointermove', onMove);
-          hdl.addEventListener('pointerup', onUp);
-          hdl.addEventListener('pointercancel', onUp);
+          const onUp = up => {
+            if (up.pointerId !== ev.pointerId) return;
+            finish();
+          };
+          const onCancel = cancelEv => {
+            if (cancelEv.pointerId !== ev.pointerId) return;
+            cleanup();
+          };
+          const onLostCapture = lostEv => {
+            if (lostEv.pointerId !== undefined && lostEv.pointerId !== ev.pointerId) return;
+            cleanup();
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+          window.addEventListener('pointercancel', onCancel);
+          hdl.addEventListener('lostpointercapture', onLostCapture);
         });
         hdl.addEventListener('dblclick', ev => {
           ev.stopPropagation();
           wbsWrapEl.style.setProperty(`--wbs-col-${key}`, `${defW}px`);
           if (key === 'name') wbsWrapEl.classList.remove('wbs-col-name-custom');
           try {
-            const map = JSON.parse(localStorage.getItem('pt.wbs.colWidths') || '{}') || {};
+            const map = readWbsColMap();
             delete map[key];
             if (!Object.keys(map).length) wbsWrapEl.classList.remove('wbs-col-custom');
             localStorage.setItem('pt.wbs.colWidths', JSON.stringify(map));
@@ -12130,7 +12252,7 @@ p,.onb-helper{text-wrap:pretty}
             const isSel = state.selected?.id === t.task_id;
             return `
               <div class="cal-bar st-${esc(t.status || 'queued')} ${isSel ? 'selected' : ''}" draggable="true" data-cal-task="${esc(t.task_id)}" title="${esc(t.task_id)}: ${esc(t.title)}">
-                <span class="cal-bar-lbl">${esc(t.task_id)} ${esc(t.title)}</span>
+                <span class="cal-bar-lbl">${esc(fmtHumanId(t.task_id, 'task'))} ${esc(t.title)}</span>
                 <span class="cal-bar-shift">
                   <button type="button" class="cal-shift-btn" data-shift-task="${esc(t.task_id)}" data-delta="-1" title="-1일">◀</button>
                   <button type="button" class="cal-shift-btn" data-shift-task="${esc(t.task_id)}" data-delta="1" title="+1일">▶</button>
@@ -12209,7 +12331,7 @@ p,.onb-helper{text-wrap:pretty}
           <div class="mob-cal-agenda-item" data-agenda-ms="${esc(m.milestone_id)}" role="button" tabindex="0">
             <div style="min-width:0;flex:1">
               <div style="display:flex;align-items:center;gap:6px"><span class="badge warn">◆ 마일스톤</span><b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.title)}</b></div>
-              <div class="mono muted" style="font-size:11px">${esc(m.milestone_id)} · ${m.pct || 0}%</div>
+              <div class="mono muted" style="font-size:11px">${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${m.pct || 0}%</div>
             </div>
             <span>→</span>
           </div>
@@ -12218,7 +12340,7 @@ p,.onb-helper{text-wrap:pretty}
           <div class="mob-cal-agenda-item" data-agenda-task="${esc(t.task_id)}" role="button" tabindex="0">
             <div style="min-width:0;flex:1">
               <div style="display:flex;align-items:center;gap:6px">${statusBadge(t.status)}<b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title)}</b></div>
-              <div class="mono muted" style="font-size:11px">${esc(t.task_id)} · ${esc(resolvePeerDisplayName(t.assignee_id || '', t))}</div>
+              <div class="mono muted" style="font-size:11px">${esc(fmtHumanId(t.task_id, 'task'))} · ${esc(resolvePeerDisplayName(t.assignee_id || '', t))}</div>
             </div>
             <div style="display:flex;gap:4px;flex-shrink:0">
               <button type="button" class="btn xs" data-shift-task="${esc(t.task_id)}" data-delta="-1" aria-label="하루 앞당기기">◀</button>
@@ -12835,7 +12957,7 @@ p,.onb-helper{text-wrap:pretty}
 
     const firstLive = liveTasks[0];
     const liveTickerText = liveTasks.length
-      ? `LIVE ${liveTasks.length}명 가동 · ${firstLive.assignee_id || firstLive.assignee_host || '에이전트'} ${firstLive.task_id}${liveTasks.length > 1 ? ` 외 ${liveTasks.length - 1}` : ''}`
+      ? `LIVE ${liveTasks.length}명 가동 · ${firstLive.assignee_id || firstLive.assignee_host || '에이전트'} ${fmtHumanId(firstLive.task_id, 'task')}${liveTasks.length > 1 ? ` 외 ${liveTasks.length - 1}` : ''}`
       : 'LIVE 0명 가동 · 실행 중인 에이전트 없음';
 
     el.innerHTML = `
@@ -13273,6 +13395,7 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelectorAll('[data-bulk-st]').forEach(b => b.addEventListener('click', async () => {
       const targetSt = b.dataset.bulkSt;
       const ids = Array.from(state.selectedTasks);
+      beginUndoBatch(`일괄 상태 변경(${taskStatusKo(targetSt)})`);
       let ok = 0, fail = 0;
       for (const id of ids) {
         try {
@@ -13282,6 +13405,7 @@ p,.onb-helper{text-wrap:pretty}
           ok++;
         } catch { fail++; }
       }
+      endUndoBatch();
       state.selectedTasks.clear();
       toast(`일괄 전이(${targetSt}): 성공 ${ok}건${fail ? ` · 불가 ${fail}건` : ''}`, fail ? 'info' : 'ok');
       await refreshAll();
@@ -13290,6 +13414,7 @@ p,.onb-helper{text-wrap:pretty}
     const runPlnBulkPatch = async (patchObj, label) => {
       const ids = Array.from(state.selectedTasks);
       if (!ids.length) return;
+      beginUndoBatch(`일괄 ${label}`);
       let ok = 0, fail = 0;
       for (const id of ids) {
         try {
@@ -13297,6 +13422,7 @@ p,.onb-helper{text-wrap:pretty}
           ok++;
         } catch { fail++; }
       }
+      endUndoBatch();
       state.selectedTasks.clear();
       toast(`일괄 ${label}: 성공 ${ok}건${fail ? ` · 불가 ${fail}건` : ''}`, fail ? 'info' : 'ok');
       await refreshAll();
@@ -13433,7 +13559,7 @@ p,.onb-helper{text-wrap:pretty}
           await api(`/api/tasks/${encodeURIComponent(tid)}/transition`, {
             method: 'POST', body: JSON.stringify({ status: targetSt, actor: 'human' })
           });
-          toast(`${tid} → ${targetSt} 이동됨`, 'ok');
+          toast(`${fmtHumanId(tid, 'task')} → ${taskStatusKo(targetSt)} 이동됨`, 'ok');
           await refreshAll();
         } catch (err) { toast(`전이 불가: ${err.message}`, 'err'); }
       });
@@ -14003,7 +14129,7 @@ p,.onb-helper{text-wrap:pretty}
         ${isDone ? `<path d="M ${mergeX} ${r.y} C ${mergeX + 20} ${r.y}, ${mergeX + 10} 34, ${mergeX + 36} 34" fill="none" stroke="var(--emerald)" stroke-width="1.8" marker-end="url(#gitMergeArr)"/>` : ''}
         <g class="svg-node-card" data-task-jump="${esc(t.task_id)}">
           <rect x="26" y="${r.y - 9}" width="102" height="18" rx="5" fill="var(--surface-2)" stroke="var(--border)"/>
-          <text x="77" y="${r.y + 3}" text-anchor="middle" font-size="9" font-family="monospace" fill="var(--soft)">${esc(t.task_id)} · ${esc(t.status)}</text>
+          <text x="77" y="${r.y + 3}" text-anchor="middle" font-size="9" font-family="monospace" fill="var(--soft)">${esc(fmtHumanId(t.task_id, 'task'))} · ${esc(taskStatusKo(t.status))}</text>
           <circle cx="${commitX}" cy="${r.y}" r="4.5" fill="var(--surface)" stroke="${r.color}" stroke-width="2"/>
           <rect x="${commitX + 6}" y="${r.y - 21}" width="${titleW}" height="15" rx="4" fill="var(--surface-2)" fill-opacity="0.95" stroke="var(--border)" stroke-width="0.8"/>
           <text x="${commitX + 12}" y="${r.y - 10}" font-size="9.5" font-weight="600" fill="var(--text)">${esc(titleTxt)}</text>
@@ -14729,21 +14855,43 @@ p,.onb-helper{text-wrap:pretty}
         infSplitEl.classList.add('dragging');
         try { infSplitEl.setPointerCapture(ev.pointerId); } catch {}
         const rect = infWrapEl.getBoundingClientRect();
+        let done = false;
         const onMove = mv => {
+          if (mv.pointerId !== ev.pointerId) return;
           const pct = Math.max(26, Math.min(76, Math.round(((mv.clientX - rect.left) / Math.max(1, rect.width)) * 100)));
           infWrapEl.style.setProperty('--inf-split', `${pct}%`);
         };
-        const onUp = () => {
+        const cleanup = () => {
+          if (done) return;
+          done = true;
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onCancel);
+          infSplitEl.removeEventListener('lostpointercapture', onLostCapture);
           infSplitEl.classList.remove('dragging');
-          infSplitEl.removeEventListener('pointermove', onMove);
-          infSplitEl.removeEventListener('pointerup', onUp);
-          infSplitEl.removeEventListener('pointercancel', onUp);
+        };
+        const finish = () => {
+          if (done) return;
+          cleanup();
           const cur = parseFloat(infWrapEl.style.getPropertyValue('--inf-split')) || 48;
           try { localStorage.setItem('pt.inf.splitPct', String(Math.round(cur))); } catch {}
         };
-        infSplitEl.addEventListener('pointermove', onMove);
-        infSplitEl.addEventListener('pointerup', onUp);
-        infSplitEl.addEventListener('pointercancel', onUp);
+        const onUp = up => {
+          if (up.pointerId !== ev.pointerId) return;
+          finish();
+        };
+        const onCancel = cancelEv => {
+          if (cancelEv.pointerId !== ev.pointerId) return;
+          cleanup();
+        };
+        const onLostCapture = lostEv => {
+          if (lostEv.pointerId !== undefined && lostEv.pointerId !== ev.pointerId) return;
+          cleanup();
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+        infSplitEl.addEventListener('lostpointercapture', onLostCapture);
       });
       infSplitEl.addEventListener('dblclick', () => {
         infWrapEl.style.setProperty('--inf-split', '48%');
