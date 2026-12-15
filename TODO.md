@@ -273,3 +273,11 @@
 
 - [x] **ARC-01** `web/team.html`: ① 모바일 프로젝트 전환 시트(`#mobProjSheet` · `#btnMobProjSheetArchived`)·모바일 좌측 드로어(`#btnMobDrArchived`)·좌측 사이드바 프로젝트 헤더(`#sideToggleArchived`)·데스크톱 상단 드롭다운(`__toggle_archived__`)에 `종료·보관 포함` 토글 추가(`localStorage` 유지 + `보관` 배지 표시), ② 포트폴리오 `완료·보관` 필터(`data-pf-filter="done"` / KPI `진척`) 선택 시 종료·보관(`archived`) 프로젝트를 자동 로드·통합 표시 + 사이드바 `지금 결단 필요` 외부 대기 제외 및 `DEFAULT_MCP_TOOLS` 20종 정합 (`6ac7933`)
 - [x] **ARC-02** 6중 Chrome 게이트 전수 PASS + `glm-zcode/glm-5.3` 독립 검증 `PASS`(`dg backprop` `valid:true`, `fk_37be4f5ba5fb`) + `pi:kiro/claude-opus-5.5` 자문 관문 3 `[advisor:pass]` (`fk_3fda9bfe42ef`) → `main` 병합(`6641945`) · `dg worktree remove` 체크포인트 정리 · A1 실운영(`team.insightflo.si`, `/opt/peers-team/releases/6641945`, DB 백업·SELinux 적용) 무중단 재배포 및 라이브 확인 완료
+
+---
+
+## Circle (Linear-Style) UX Pattern Extraction (`CIR-01` ~ `CIR-03` · 방향 A 선별 이식)
+
+- [ ] **CIR-01** `web/team.html`: ① 할일 표·WBS 인라인 1클릭 상태/우선순위/담당자 피커 팝오버(`#cirInlinePopover`, `Esc`/외부 클릭 닫기, 모바일 액션 시트 연동), ② 프로젝트 인스펙터 Linear식 Properties Rail + 영역별 SVG Capacity Ring(`.cir-cap-ring`), ③ PR 브리프(`.uxi-pr-brief`) 변경 파일 카테고리 자동 분류(`구현 코드`/`테스트`/`문서·설정` + 카테고리별 `+N -M`), ④ 결정·논의 `j`/`k` 키보드 순회 + `nuqs`식 URL 해시 필터 동기화(`pf`/`tstat`/`istg`/`rkind`)
+- [ ] **CIR-02** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) 전수 PASS + 시각 QA + `glm-zcode/glm-5.3` 독립 검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 관문 3(`[advisor:pass]`)
+- [ ] **CIR-03** `main` 병합, `dg worktree remove` 정리, A1 실운영(`team.insightflo.si`) 무중단 재배포 및 라이브 마커 확인 후 `TODO.md` 완료 처리
