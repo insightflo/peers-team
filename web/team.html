@@ -114,6 +114,38 @@ code,.mono{font-family:var(--mono);font-size:.9em}
 }
 
 /* 상단 헤더 바 */
+/* DA100-W2a: Shell, topbar, rail, bottom-bar & portfolio diet */
+.w2-util-menu{position:relative;display:inline-flex;align-items:center}
+.w2-util-menu>summary{list-style:none;cursor:pointer;min-width:30px;justify-content:center}
+.w2-util-menu>summary::-webkit-details-marker{display:none}
+.w2-util-pop{
+  position:absolute;top:calc(100% + 6px);right:0;z-index:85;min-width:176px;
+  background:var(--surface);border:1px solid var(--border-2);border-radius:10px;
+  box-shadow:0 10px 28px rgba(15,23,42,.18);padding:6px;display:flex;flex-direction:column;gap:4px;
+}
+.w2-util-pop>.btn{width:100%;justify-content:flex-start;text-align:left}
+.w2-foot-menu{position:relative;display:inline-flex;align-items:center}
+.w2-foot-menu>summary{list-style:none;cursor:pointer}
+.w2-foot-menu>summary::-webkit-details-marker{display:none}
+.w2-foot-pop{
+  position:absolute;bottom:calc(100% + 8px);left:0;z-index:85;min-width:186px;
+  background:var(--surface);border:1px solid var(--border-2);border-radius:10px;
+  box-shadow:0 10px 28px rgba(15,23,42,.2);padding:6px;display:flex;flex-direction:column;gap:4px;
+}
+.w2-foot-pop>.btn{width:100%;justify-content:flex-start;text-align:left}
+.icon-rail .r-num{display:none}
+.top-left .pill-select:first-of-type{min-width:210px;max-width:310px}
+.top-left .pill-select:first-of-type select{max-width:255px}
+.grid-4.pf-grid-single{grid-template-columns:minmax(0,680px)}
+.grid-4.pf-grid-pair{grid-template-columns:repeat(2,minmax(0,1fr))}
+.w2-pf-pct-head{font:800 16px var(--sans);color:var(--text);font-variant-numeric:tabular-nums;flex-shrink:0;display:flex;flex-direction:column;align-items:flex-end;line-height:1.15}
+.w2-pf-pct-head small{font:600 11px var(--sans);color:var(--muted)}
+.w2-pf-meta-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--soft);line-height:1.4;font-variant-numeric:tabular-nums}
+.w2-pf-meta-line .w2-sep{color:var(--border-2)}
+.w2-side-save-empty{display:flex;align-items:center;gap:6px;width:100%;padding:5px 8px;border:1px dashed var(--border-2);border-radius:7px;background:transparent;color:var(--soft);font-size:11.5px;cursor:pointer;transition:background .14s,color .14s,border-color .14s}
+.w2-side-save-empty:hover{background:var(--surface-2);color:var(--text);border-color:var(--klic-accent)}
+.kpi-card.w2-kpi-secondary{border-color:var(--border);background:var(--surface)}
+@media(max-width:820px){.w2-util-menu,.w2-foot-menu,.w2-pf-pct-head{display:none!important}.grid-4.pf-grid-single,.grid-4.pf-grid-pair{grid-template-columns:1fr}}
 .topbar{
   display:flex;align-items:center;justify-content:space-between;gap:10px;
   padding:0 14px;background:var(--frame-bg);
@@ -1777,10 +1809,10 @@ tr:hover td{background:var(--surface-2)}
   position:relative;z-index:20;display:flex;align-items:center;justify-content:center;
 }
 .insp-resizer::after{
-  content:"";width:2px;height:36px;border-radius:99px;background:transparent;
-  transition:background .14s;
+  content:"";width:3px;height:32px;border-radius:99px;background:var(--border-2);opacity:.55;
+  transition:background .14s,opacity .14s,height .14s;
 }
-.insp-resizer:hover::after,.insp-resizer.dragging::after{background:var(--cyan)}
+.insp-resizer:hover::after,.insp-resizer.dragging::after{background:var(--klic-accent);opacity:1;height:56px}
 .app.mode-focus .insp-resizer{display:none}
 body.resizing-insp{cursor:col-resize;user-select:none}
 
@@ -5782,11 +5814,16 @@ p,.onb-helper{text-wrap:pretty}
       </button>
       <div class="status-chip" id="topApiChip"><span class="dot" id="topApiDot"></span><span id="topApiTxt">연결 확인 중</span></div>
       <div class="status-chip warn" id="topAlertChip" title="주의 필요: 사람 결단(ADR), 차단된 과제, 영역 드리프트 합계 — 클릭해 확인" aria-describedby="hintAlertDesc">주의 필요 <b id="topAlertCount">0</b>건</div>
-      <span id="hintAlertDesc" class="sr-only">사람 승인이 필요한 one-way 결단, 차단된 과제, 영역 드리프트 건수를 표시합니다.</span>
-      <button class="btn sm" id="btnPeerMap" title="⑥ 팀원·장치 토폴로지 열기">피어 지도 ↗</button>
-      <button class="btn sm" id="btnDensityToggle" type="button" title="표시 밀도 전환 (Comfort / Compact)" aria-label="표시 밀도 전환">밀도</button>
+      <span id="hintAlertDesc" class="sr-only">사람 승인이 필요한 승인 필수 결단, 차단된 과제, 영역 드리프트 건수를 표시합니다.</span>
       <button class="btn sm" id="btnThemeToggle" type="button" title="라이트/다크 테마 전환" aria-label="라이트/다크 테마 전환">🌙</button>
-      <button class="btn sm" id="btnResetDemo" title="데모 시드 초기화" hidden>초기화</button>
+      <details class="w2-util-menu" id="topUtilMenu">
+        <summary class="btn sm" title="피어 지도 · 표시 밀도 · 데모 초기화" aria-label="추가 도구 메뉴">⋯</summary>
+        <div class="w2-util-pop" role="menu">
+          <button class="btn sm ghost" id="btnPeerMap" role="menuitem" title="⑥ 팀원·장치 토폴로지 열기">피어 지도 ↗</button>
+          <button class="btn sm ghost" id="btnDensityToggle" type="button" role="menuitem" title="표시 밀도 전환 (표준 / 좁게)" aria-label="표시 밀도 전환">표시 밀도: 표준</button>
+          <button class="btn sm ghost" id="btnResetDemo" role="menuitem" title="데모 시드 초기화" hidden>데모 초기화</button>
+        </div>
+      </details>
       <div class="auth-user-pill" id="topAuthPill" hidden><span class="dot ok"></span><span id="topAuthLabel"></span></div>
       <button class="btn sm" id="btnAuthLogout" type="button" hidden>로그아웃</button>
     </div>
@@ -5855,7 +5892,7 @@ p,.onb-helper{text-wrap:pretty}
         <div style="display:flex;align-items:center;gap:4px">
           <button type="button" class="mob-only mob-ico-btn" id="btnMobInspSnap" aria-label="시트 크기 전환">⤢</button>
           <button type="button" class="mob-only mob-ico-btn" id="btnMobCloseInsp" aria-label="인스펙터 닫기">×</button>
-          <button class="btn xs ghost" id="btnClearInsp" title="기본 요약으로" aria-label="인스펙터 기본 요약으로 초기화">✕</button>
+          <button class="btn xs ghost" id="btnClearInsp" title="기본 요약으로 돌아가기" aria-label="인스펙터 기본 요약으로 초기화">요약</button>
         </div>
       </div>
       <div class="insp-header">
@@ -5897,10 +5934,15 @@ p,.onb-helper{text-wrap:pretty}
       </div>
       <span class="mono" id="bottomSseStatus"><span class="dot ok"></span> API 연결됨</span>
       <span class="chord-pill" id="chordHintPill" hidden>G → 0~6</span>
-      <button type="button" class="btn xs ghost" id="btnOpenOnboardingFooter" title="워크스페이스 시작하기 · 온보딩 홈 열기" aria-label="시작하기 온보딩 홈 열기">✦ 시작하기</button>
-      <button type="button" class="btn xs ghost" id="btnOpenGuideModal" title="인앱 빠른 매뉴얼 · 자가 진단 Doctor 열기" aria-label="인앱 가이드 및 자가 진단 열기">📖 가이드 · 진단</button>
-      <button type="button" class="btn xs ghost" id="btnShortcutHelp" title="키보드 단축키 안내 (?)" aria-label="키보드 단축키 안내">? 단축키</button>
-      <button type="button" class="btn xs ghost" id="btnResetUiPrefs" title="클라이언트 UI 설정(pt.*) 초기화" aria-label="UI 로컬 설정 초기화">↺ UI 초기화</button>
+      <details class="w2-foot-menu" id="bottomHelpMenu">
+        <summary class="btn xs ghost" title="시작하기 · 가이드 · 단축키 · UI 설정 초기화" aria-label="도움말 및 설정 메뉴">? 도움말</summary>
+        <div class="w2-foot-pop" role="menu">
+          <button type="button" class="btn xs ghost" role="menuitem" id="btnOpenOnboardingFooter" title="워크스페이스 시작하기 · 온보딩 홈 열기" aria-label="시작하기 온보딩 홈 열기">✦ 시작하기</button>
+          <button type="button" class="btn xs ghost" role="menuitem" id="btnOpenGuideModal" title="인앱 빠른 매뉴얼 · 자가 진단 Doctor 열기" aria-label="인앱 가이드 및 자가 진단 열기">가이드 · 자가 진단</button>
+          <button type="button" class="btn xs ghost" role="menuitem" id="btnShortcutHelp" title="키보드 단축키 안내 (?)" aria-label="키보드 단축키 안내">? 키보드 단축키</button>
+          <button type="button" class="btn xs ghost" role="menuitem" id="btnResetUiPrefs" title="클라이언트 UI 설정(pt.*) 초기화" aria-label="UI 로컬 설정 초기화">↺ UI 설정 초기화</button>
+        </div>
+      </details>
     </div>
     <div class="breadcrumb" id="bottomBreadcrumb">전체 포트폴리오 &gt; 포트폴리오</div>
   </footer>
@@ -8374,12 +8416,14 @@ p,.onb-helper{text-wrap:pretty}
         ${secHdr('need', `지금 결단 필요 (${needCount})`, needCount > 0 ? '<span class="dot warn pulse"></span>' : '', '사람의 승인이 필요한 차단·위험·one-way 결정(ADR) 대기 항목입니다')}
         <div class="tree-sec-body">
         ${needCount > 0 ? `
-          ${needThreads.slice(0, 4).map(th => `
+          ${needThreads.slice(0, 4).map(th => {
+            const cleanLbl = String(th.title || '').replace(/^\[(?:area-violation|one-way|two-way|blocker|risk|decision|need[-_ ]?human)\]\s*/i, '').trim() || th.title;
+            return `
             <button class="tree-item" data-side-need-thread="${esc(th.thread_id)}" title="${esc(th.title)}">
-              <span class="t-left"><span class="dot ${th.severity === 'critical' || th.kind === 'blocker' ? 'danger' : 'warn'} pulse"></span><span class="t-txt">${esc(truncText(th.title, 24))}</span></span>
+              <span class="t-left"><span class="dot ${th.severity === 'critical' || th.kind === 'blocker' ? 'danger' : 'warn'} pulse"></span><span class="t-txt">${esc(truncText(cleanLbl, 24))}</span></span>
               <span class="t-cnt">${esc(th.kind === 'blocker' ? '차단' : th.kind === 'risk' ? '위험' : '결단')}</span>
-            </button>
-          `).join('')}
+            </button>`;
+          }).join('')}
           ${blockedTasks.slice(0, 3).map(tk => `
             <button class="tree-item" data-side-task="${esc(tk.task_id)}" title="${esc(tk.title)}">
               <span class="t-left"><span class="dot danger"></span><span class="t-txt">${esc(truncText(tk.title, 24))}</span></span>
@@ -8402,10 +8446,11 @@ p,.onb-helper{text-wrap:pretty}
         </div>
       </div>
       ` : ''}
+      ${savedViews.length ? `
       <div class="tree-sec ${collapsed.has('saved') ? 'collapsed' : ''}">
         ${secHdr('saved', `저장된 뷰 (${savedViews.length})`, '<button type="button" class="btn xs ghost" id="btnSaveCurrentView" title="현재 탭·프로젝트·검색 필터 저장" aria-label="현재 뷰 저장">+</button>')}
         <div class="tree-sec-body">
-          ${savedViews.length ? savedViews.map((sv, idx) => `
+          ${savedViews.map((sv, idx) => `
             <div class="saved-view-row">
               <button type="button" class="tree-item" data-apply-view="${idx}" title="${esc(sv.tab)} · ${esc(sv.search || '필터 없음')}">
                 <span class="t-left"><span class="dot ok"></span><span class="t-txt">${esc(sv.name)}</span></span>
@@ -8413,9 +8458,12 @@ p,.onb-helper{text-wrap:pretty}
               </button>
               <button type="button" class="saved-view-del" data-del-view="${idx}" aria-label="저장된 뷰 삭제" title="삭제">×</button>
             </div>
-          `).join('') : '<div class="muted" style="padding:3px 8px;font-size:10.5px">+ 눌러 현재 필터 뷰 저장</div>'}
+          `).join('')}
         </div>
-      </div>
+      </div>` : `
+      <div class="tree-sec">
+        <button type="button" class="w2-side-save-empty" id="btnSaveCurrentView" title="현재 탭·프로젝트·검색 필터 저장" aria-label="현재 뷰 저장">+ 현재 필터 뷰 저장</button>
+      </div>`}
       <div class="tree-sec ${collapsed.has('projects') ? 'collapsed' : ''}">
         ${secHdr('projects', `프로젝트 (${state.projects.length})`, `<div style="display:flex;align-items:center;gap:4px"><button type="button" class="btn xs ${state.includeArchived ? 'cyan' : 'ghost'}" id="sideToggleArchived" aria-pressed="${state.includeArchived ? 'true' : 'false'}" title="종료·보관된 프로젝트 함께 보기">${state.includeArchived ? '보관 ON' : '보관'}</button><button type="button" class="btn xs ghost" id="sideAddProj" aria-label="새 프로젝트 추가">+</button></div>`)}
         <div class="tree-sec-body">
@@ -10238,7 +10286,7 @@ p,.onb-helper{text-wrap:pretty}
   function renderPortfolioView(el) {
     if (!state.projects.length && !state.overview) {
       el.innerHTML = `
-        <div class="toolbar"><div class="toolbar-left"><h2 class="sec-title">포트폴리오 헬스 타일 매트릭스</h2></div></div>
+        <div class="toolbar"><div class="toolbar-left"><h2 class="sec-title">전체 프로젝트 현황</h2></div></div>
         <div class="grid-4" aria-busy="true" aria-label="포트폴리오 불러오는 중">
           ${[1, 2, 3, 4].map(() => `<div class="pf-skel"><div class="pf-skel-bar" style="width:45%"></div><div class="pf-skel-bar" style="width:78%;height:16px"></div><div class="pf-skel-bar" style="width:100%;height:34px;margin-top:auto"></div></div>`).join('')}
         </div>`;
@@ -10420,7 +10468,7 @@ p,.onb-helper{text-wrap:pretty}
         </div>` : emptyHtml)
       : prefs.view === 'workspaces'
         ? (projs.length ? renderWorkspaceMatrixHtml(projs) : emptyHtml)
-        : `<div class="grid-4">
+        : `<div class="grid-4 ${projs.length === 1 ? 'pf-grid-single' : projs.length === 2 ? 'pf-grid-pair' : ''}">
         ${projs.length ? projs.map(p => {
           const s = p.summary || {};
           const pct = pctOf(p);
@@ -10469,23 +10517,19 @@ p,.onb-helper{text-wrap:pretty}
                     <button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" title="${pinned ? '즐겨찾기 해제' : '상단 고정'}" aria-label="프로젝트 상단 고정 토글">${pinned ? '★' : '☆'}</button>
                     <span class="pf-card-dot" style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0" aria-hidden="true"></span>
                     <span class="traffic-pill"><span class="dot ${trafficDot} ${runCnt > 0 ? 'pulse' : ''}"></span>${trafficLbl}</span>
-                    <span class="badge ${pfOp.cls}" title="프로젝트 운영 상태">${pfOp.label}</span>
-                    ${p.deploy_env ? `<span class="badge cyan pf-badge-extra">${esc(p.deploy_env)}</span>` : `<span class="badge pf-badge-extra">${esc(p.merge_strategy || 'squash')}</span>`}
+                    ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ((s.drift_count || 0) > 0 ? `<span class="badge warn">지연 ${s.drift_count}</span>` : '')}
                     <span class="pf-mob-pct">${pct}%</span>
                   </div>
                   <div class="amos-title pf-title">${esc(p.name)}</div>
-                  <div class="amos-sub" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
-                    <span>${esc(p.repo)} · ${esc(p.default_branch)}</span>
+                  <div class="amos-sub" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <span>${esc(p.repo)} · ${esc(p.default_branch)} · ${esc(pfOp.label)}</span>
                     ${isSafeGithubSlug(p.repo) ? `<a class="pf-gh-link" href="https://github.com/${encodeURI(p.repo.trim())}" target="_blank" rel="noopener noreferrer" title="GitHub 저장소 열기" onclick="event.stopPropagation()">GH ↗</a>` : ''}
-                    ${pfDeployUrl ? `<a class="pf-deploy-live-badge" href="${esc(pfDeployUrl)}" target="_blank" rel="noopener noreferrer" title="실제 배포 URL 열기" onclick="event.stopPropagation()">🌐 배포 열기</a>` : ''}
+                    ${pfDeployUrl ? `<a class="pf-deploy-live-badge" href="${esc(pfDeployUrl)}" target="_blank" rel="noopener noreferrer" title="실제 배포 URL 열기" onclick="event.stopPropagation()">배포 ↗</a>` : ''}
                   </div>
                 </div>
-                <div class="ring-wrap" title="진척률 ${pct}%">
-                  <svg class="ring-svg" viewBox="0 0 54 54" aria-hidden="true">
-                    <circle class="ring-bg" cx="27" cy="27" r="${ringR}"/>
-                    <circle class="ring-fg ${ringCls}" cx="27" cy="27" r="${ringR}" stroke-dasharray="${ringC}" stroke-dashoffset="${offset}"/>
-                  </svg>
-                  <span class="ring-txt">${pct}%</span>
+                <div class="w2-pf-pct-head" title="진척률 ${pct}% (${s.task_done || 0}/${s.task_total || 0})">
+                  <span>${pct}%</span>
+                  <small>${s.task_done || 0}/${s.task_total || 0} 완료</small>
                 </div>
               </div>
 
@@ -10500,14 +10544,16 @@ p,.onb-helper{text-wrap:pretty}
                 <div class="mini-cell" role="button" tabindex="0" data-pf-metric="inbox" title="결정·논의 대기 항목 열기"><b>${s.inbox_count || 0}</b><span>미결정</span></div>
               </div>
 
-              <div class="pf-card-badges" style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
-                <span class="badge indigo" title="${esc(dDayTitle)}">◆ ${esc(dDayTxt)}</span>
-                <span class="badge pf-badge-extra ${runCnt > 0 ? 'ok' : ''}"><span class="dot ${runCnt > 0 ? 'ok pulse' : ''}" style="width:6px;height:6px"></span> 에이전트 ${runCnt}명 가동</span>
-                ${rtHas ? (rtOpenItems.length ? `<button type="button" class="badge cyan tabular-nums" data-toggle-todo="${esc(p.project_id)}" aria-expanded="${rtExpanded ? 'true' : 'false'}" title="${esc(rtTitle)}" style="cursor:pointer">☑ TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0} (${Number(rt.pct) || 0}%)${rtIsGh ? ' · GH' : ''} ${rtExpanded ? '▴' : '▾'}</button>` : `<span class="badge cyan tabular-nums" title="${esc(rtTitle)}">☑ TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0} (${Number(rt.pct) || 0}%)${rtIsGh ? ' · GH' : ''}</span>`) : ''}
-                ${(s.telemetry && ((s.telemetry.total_cost_usd || 0) > 0 || (s.telemetry.total_input_tokens || 0) > 0 || (s.telemetry.total_output_tokens || 0) > 0)) ? `<span class="badge pf-badge-extra" title="dgate 워커 토큰·비용 집계">⚡ ${esc(fmtUsd(s.telemetry.total_cost_usd))} · ${esc(fmtCompactTokens((s.telemetry.total_input_tokens || 0) + (s.telemetry.total_output_tokens || 0)))} tok</span>` : ''}
-                ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ''}
-                ${(s.drift_count || 0) > 0 ? `<span class="badge warn">드리프트 ${s.drift_count}</span>` : ''}
-                <span class="badge ${(s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0 ? 'pf-badge-extra ' : ''}${p.ci_ready ? 'ok' : 'warn'}">${p.ci_ready ? '✓ CI' : '○ CI'}</span>
+              <div class="pf-card-badges w2-pf-meta-line">
+                <span title="${esc(dDayTitle)}">${esc(dDayTxt)}</span>
+                <span class="w2-sep" aria-hidden="true">·</span>
+                <span>에이전트 ${runCnt}명 가동</span>
+                <span class="w2-sep" aria-hidden="true">·</span>
+                <span>${esc(p.deploy_env || p.merge_strategy || 'squash')}</span>
+                <span class="w2-sep" aria-hidden="true">·</span>
+                <span>${p.ci_ready ? 'CI 연결됨' : 'CI 미설정'}</span>
+                ${rtHas ? (rtOpenItems.length ? `<button type="button" class="badge cyan tabular-nums" data-toggle-todo="${esc(p.project_id)}" aria-expanded="${rtExpanded ? 'true' : 'false'}" title="${esc(rtTitle)}" style="cursor:pointer">TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0} ${rtExpanded ? '▴' : '▾'}</button>` : `<span class="muted tabular-nums" title="${esc(rtTitle)}">· TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0}</span>`) : ''}
+                ${(s.telemetry && ((s.telemetry.total_cost_usd || 0) > 0 || (s.telemetry.total_input_tokens || 0) > 0 || (s.telemetry.total_output_tokens || 0) > 0)) ? `<span class="muted" title="dgate 워커 토큰·비용 집계">· ${esc(fmtUsd(s.telemetry.total_cost_usd))}</span>` : ''}
               </div>
 
               ${rtExpanded && rtOpenItems.length ? `
@@ -10532,11 +10578,11 @@ p,.onb-helper{text-wrap:pretty}
     el.innerHTML = `
       <div class="toolbar pf-toolbar-desktop">
         <div class="toolbar-left">
-          <h2 class="sec-title">포트폴리오 헬스 타일 매트릭스</h2>
+          <h2 class="sec-title">전체 프로젝트 현황</h2>
           <label class="badge" style="cursor:pointer"><input type="checkbox" id="chkShowArchived" ${state.includeArchived ? 'checked' : ''} style="margin:0"> 보관 포함</label>
         </div>
         <div class="toolbar-right">
-          <button class="btn sm" id="btnOpenOnboarding" title="워크스페이스 시작하기 · 온보딩 가이드 열기">✦ 시작하기${obModel.doneCount < obModel.total ? ` (${obModel.doneCount}/${obModel.total})` : ''}</button>
+          <button class="btn sm ghost" id="btnOpenOnboarding" title="워크스페이스 시작하기 · 온보딩 가이드 열기">✦ 시작하기${obModel.doneCount < obModel.total ? ` (${obModel.doneCount}/${obModel.total})` : ''}</button>
           <button class="btn primary" id="btnAddProject">+ 새 프로젝트 등록</button>
         </div>
       </div>
@@ -10546,10 +10592,10 @@ p,.onb-helper{text-wrap:pretty}
       ${homeSignpostHtml}
 
       <div class="kpi-grid-4">
-        <div class="kpi-card ok clickable ${prefs.filter === 'all' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성</span><span class="k-val">${activeCnt}/${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
-        <div class="kpi-card clickable ${prefs.filter === 'done' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="done" title="완료 프로젝트 필터"><span class="k-lbl">진척</span><span class="k-val">${avgPct}%</span><span class="k-sub">완료 ${tDone} / 전체 ${tTotal} 과제</span></div>
-        <div class="kpi-card ok clickable" role="button" tabindex="0" data-kpi-act="devices" title="⑥ 팀원·장치로 이동"><span class="k-lbl">장치</span><span class="k-val">${onlineDevs}/${totalDevs}</span><span class="k-sub">온라인 피어 · 슬롯 ${activeSlots}/${totalSlots}</span></div>
-        <div class="kpi-card clickable ${(inboxTotal + blockedTotal + driftTotal) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 드리프트 ${driftTotal}</span></div>
+        <div class="kpi-card clickable ${prefs.filter === 'all' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성 프로젝트</span><span class="k-val">${activeCnt}/${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
+        <div class="kpi-card clickable ${prefs.filter === 'done' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="done" title="완료 프로젝트 필터"><span class="k-lbl">전체 진척</span><span class="k-val">${avgPct}%</span><span class="k-sub">완료 ${tDone} / 전체 ${tTotal} 과제</span></div>
+        <div class="kpi-card clickable" role="button" tabindex="0" data-kpi-act="devices" title="⑥ 팀원·장치로 이동"><span class="k-lbl">온라인 장치</span><span class="k-val">${onlineDevs}/${totalDevs}</span><span class="k-sub">가동 슬롯 ${activeSlots}/${totalSlots}</span></div>
+        <div class="kpi-card w2-kpi-secondary clickable ${(inboxTotal + blockedTotal + driftTotal) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단·위험</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 커밋 지연 ${driftTotal}</span></div>
       </div>
 
       <div class="pf-filter-bar">
@@ -17552,11 +17598,15 @@ p,.onb-helper{text-wrap:pretty}
       <div class="insp-sec">
         <h4>관련 설계 · 이슈</h4>
         <div class="uxi-doc-links">
-          ${uxiSpecLabel ? (t.spec_url
-            ? (uxiSpecSafeUrl
-              ? `<a class="uxi-doc-chip" data-uxi-spec href="${esc(uxiSpecSafeUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(uxiSpecLabel)} 열기">📄 설계: ${esc(truncText(uxiSpecLabel, 30))}</a>`
-              : `<span class="uxi-doc-chip" data-uxi-spec title="안전하지 않은 설계 링크는 비활성화됨">📄 설계: ${esc(truncText(uxiSpecLabel, 30))}</span>`)
-            : `<button type="button" class="uxi-doc-chip" data-uxi-spec data-copy-text="${esc(uxiSpecLabel)}" title="클릭하여 설계 경로 복사">📄 설계: ${esc(truncText(uxiSpecLabel, 30))}</button>`) : ''}
+          ${(() => {
+            if (!uxiSpecLabel) return '';
+            const shortSpec = uxiSpecLabel.replace(/^https?:\/\/(?:www\.)?/, '').split('/').filter(Boolean).slice(-2).join('/') || uxiSpecLabel;
+            return t.spec_url
+              ? (uxiSpecSafeUrl
+                ? `<a class="uxi-doc-chip" data-uxi-spec href="${esc(uxiSpecSafeUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(uxiSpecLabel)} 열기">설계: ${esc(truncText(shortSpec, 26))} ↗</a>`
+                : `<span class="uxi-doc-chip" data-uxi-spec title="안전하지 않은 설계 링크는 비활성화됨">설계: ${esc(truncText(shortSpec, 26))}</span>`)
+              : `<button type="button" class="uxi-doc-chip" data-uxi-spec data-copy-text="${esc(uxiSpecLabel)}" title="클릭하여 설계 경로 복사 (${esc(uxiSpecLabel)})">설계: ${esc(truncText(shortSpec, 26))}</button>`;
+          })()}
           ${t.issue_number ? (uxiIssueUrl
             ? (uxiIssueSafeUrl
               ? `<a class="uxi-doc-chip" data-uxi-issue href="${esc(uxiIssueSafeUrl)}" target="_blank" rel="noopener noreferrer" title="이슈 #${esc(t.issue_number)} 열기">🎯 이슈 #${esc(t.issue_number)}</a>`
@@ -17608,7 +17658,7 @@ p,.onb-helper{text-wrap:pretty}
       ${rfSummaryHtml}
       ${uxiDetailHtml}
       <div class="insp-sec">
-        <details class="mob-edit-disclosure"${isMobileViewport() ? '' : ' open'}>
+        <details class="mob-edit-disclosure">
           <summary class="mob-edit-summary">✎ 일정 · 속성 편집 <span class="mob-edit-chev" aria-hidden="true">▾</span></summary>
           <div class="mob-edit-body">
             <h4>WBS · 일정 · 의존성 편집</h4>
@@ -21180,7 +21230,12 @@ p,.onb-helper{text-wrap:pretty}
       const p = state.projects.find(x => x.project_id === pid);
       if (p) openProjectModal(p);
     });
-    document.getElementById('btnPeerMap').addEventListener('click', () => switchTab('devices'));
+    document.addEventListener('click', e => {
+    document.querySelectorAll('#topUtilMenu[open],#bottomHelpMenu[open]').forEach(d => {
+      if (!d.contains(e.target) || e.target.closest('button')) d.removeAttribute('open');
+    });
+  });
+  document.getElementById('btnPeerMap').addEventListener('click', () => switchTab('devices'));
     document.getElementById('btnRetryApi')?.addEventListener('click', async () => {
       connectSse();
       await refreshAll();
