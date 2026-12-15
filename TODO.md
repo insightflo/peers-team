@@ -305,3 +305,20 @@
 - [ ] **PLN-02** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) 전수 PASS + 데스크톱/모바일 Light·Dark 시각 QA + `glm-zcode/glm-5.3` 독립 검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 관문 3(`[advisor:pass]`)
 - [ ] **PLN-03** `main` 병합, `dg worktree remove` 정리, A1 실운영(`team.insightflo.si`) 무중단 재배포 및 라이브 마커 확인 후 `TODO.md` 완료 처리
 
+---
+
+## 100-Point Design Audit Full Overhaul (`DA100-W1` ~ `DA100-W4` · 실증 디자인 결함 100건 4-Wave 전면 개편 · `design-audit-100.md`)
+
+- [ ] **DA100-W1a** `web/team.html`: **Wave 1 Band A — 전역 크롬·인스펙터·모바일 P0 결함 9건** (#22 상단/홈/사이드바 경고 수치 단일 소스 통일, #23 토스트 위치 이동으로 인스펙터 `전송` 겹침 해소, #31 팀원 인스펙터 `전송 (peers-bridge)` 클리핑·하단 여백 해소 및 미지원 탭 빠른 코멘트 숨김 #33, #32 프로젝트 인스펙터 `진척도`·`저장소` 중복 제거, #91 모바일 다크 `회의실` 흰색 눈부심 제거, #92 모바일 `에이전트 1:1 메시지` 우측 `▾` 잘림 수정, #93~95 모바일 하단 배지·스크롤 페이드·점 간격 수정)
+- [ ] **DA100-W1b** `web/team.html`: **Wave 1 Band B — WBS·칸반·PR·영역·논의 P0 결함 13건** (#51~53 WBS `오늘` 배지 눈금 겹침 해소·기준선 `z-index` 바 아래로 내림·좌측 작업명 열 확장, #61~63 칸반 5열 영문 괄호 삭제·`one-way` 클리핑 해소·빠른추가 플레이스홀더 정리, #72 데스크톱 `.mob-inf-telemetry` 누출 차단, #73~75 PR 카드 칩/타임라인 라벨 클리핑 해소 및 `자동 가능`+`CI 실패` 모순 배지 제거, #76 영역 SVG 텍스트 가독성 확대, #81 결정·논의 TL;DR 이중 스크롤·하단 침범 해소)
+- [ ] **DA100-W1v** Wave 1 통합 검증 & 배포 — 6중 Chrome 게이트 + 11화면 실측 시각 QA(P0 22건 전수 해소 확인) + `openscale/deepseek/deepseek-v4.1-flash` (`dg backprop`) + `Opus 5.5` `[advisor:pass]` → `main` 병합 · A1 무중단 배포
+- [ ] **DA100-W2a** `web/team.html`: **Wave 2 Band A — 쉘·홈·인스펙터 다이어트 14건** (#21 상단바 12→6 컨트롤 압축·유틸 메뉴화, #24 좌측 레일/상단 탭 중복 정리, #25~28 상단 모호 버튼·사이드바 빈 뷰·하단바 9요소 정리, #34~37 WBS 편집 폼 기본 접기·리사이저 그립·URL 축약, #41~46 홈 카드 배지 ≤2개·진행률 단일화·`전체 프로젝트 현황` 한글화·적응형 그리드·KPI 색 위계 정리)
+- [ ] **DA100-W2b** `web/team.html`: **Wave 2 Band B — WBS·할일·영역·PR·논의·팀원 다이어트 14건** (#54~57 WBS 행 조작 호버 공개·툴바 압축·마일스톤 계층·`에이전트 공유` 용어화, #64~68 칸반 최소폭·카드 메타 1줄화·LIVE 띠 톤다운·차단 버튼 2열화, #77~80 영역 경계 침범 아크 우회·경고 배너 단일화·PR 요약 중복 제거, #82~85 결정·논의 중앙↔인스펙터 중복 해소·`+ 새 안건` 축소·버튼 5개 위계·헤더 1줄화, #87~90/#96 팀원 카드 `⋯` 메뉴 통합·칩 구분·피드 톤 정돈)
+- [ ] **DA100-W2v** Wave 2 통합 검증 & 배포 — 6중 Chrome 게이트 + Before/After 시각 QA + `openscale/deepseek/deepseek-v4.1-flash` + `Opus 5.5` `[advisor:pass]` → `main` 병합 · A1 무중단 배포
+- [ ] **DA100-W3a** `web/team.html`: **Wave 3 Band A — CSS 토큰·아키텍처 정상화 15건** (#01/#07 하드코딩 99색 Hex → 시맨틱 토큰 치환 및 레거시 다크 hex 제거, #02 `!important` 대폭 정리, #03~06 radius 4단·shadow 3단·z-index 5단·인라인 style 핵심 추출, #08~10 Pretendard/Geist Mono 폰트 스택·다크 프라이머리 채도·`100dvh` 적용, #86 팀원 노랑 아바타 WCAG AA 대비 수정)
+- [ ] **DA100-W3b** `web/team.html`: **Wave 3 Band B — 타이포·단색 SVG 아이콘·전면 한글화 15건** (#11~12 19종→6단 타입 스케일·데스크톱 `11.5px` 하한, #13 핵심 UI OS 이모지(🚨🔥📢🔄🛡🌐⚡💬📁🔌 등) → 단색 Lucide 스타일 SVG 아이콘 전면 교체, #14~15 영문 아이브로우·배지 18종(`PROJECT HEALTH`/`INFLIGHT PR`/`NEED YOU`/`one-way`/`Drift` 등) 전면 한글화, #16~20 `tabular-nums`·`word-break:keep-all`·`text-wrap:balance`·모노스페이스 한정·버튼 어미 통일)
+- [ ] **DA100-W3v** Wave 3 통합 검증 & 배포 — 6중 Chrome 게이트 + Light/Dark 시각 QA + `openscale/deepseek/deepseek-v4.1-flash` + `Opus 5.5` `[advisor:pass]` → `main` 병합 · A1 무중단 배포
+- [ ] **DA100-W4** `web/team.html`: **Wave 4 — 스켈레톤·접근성·모션·모바일 폴리싱 20건** (#29~30 테마/보관 토글 어포던스, #38~40 모달 포커스 트랩·통일 `AlertDialog`·인스펙터 기본 요약, #47~50/#58~60/#69~70 홈·WBS·칸반/표 세부 폴리싱, #97 모바일 홈 최근 활동 피드, #98 KLIC 구조화 로딩 스켈레톤, #99 전역 `:focus-visible` 포커스 링, #100 `≤180ms` compositor 전용 마이크로 모션)
+- [ ] **DA100-W4v** Wave 4 최종 통합 검증 & 배포 — 6중 Chrome 게이트 + 11화면 Light/Dark 최종 시각 QA + `openscale/deepseek/deepseek-v4.1-flash` + `Opus 5.5` `[advisor:pass]` → `main` 병합 · A1 무중단 배포 및 `TODO.md` 전수 완료 처리
+
+
