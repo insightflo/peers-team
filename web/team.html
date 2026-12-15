@@ -6498,14 +6498,25 @@ p,.onb-helper{text-wrap:pretty}
     return s;
   }
 
+  function fmtHumanId(rawId, kind = 'task') {
+    const s = String(rawId || '').trim();
+    if (!s) return '';
+    if (s.length <= 6) return s;
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    if (kind === 'milestone') return `#${100 + (h % 900)}`;
+    return `#${1000 + (h % 9000)}`;
+  }
+
   function fmtMilestoneLabel(m, maxLen = 22, { compactShortId = false } = {}) {
     if (!m) return '';
     const id = String(m.milestone_id || '').trim();
+    const shortId = fmtHumanId(id, 'milestone');
     const title = String(m.title || '').trim();
-    const isShortId = id.length > 0 && id.length <= 6;
-    const raw = isShortId
-      ? (compactShortId ? id : (title ? `${id} ${title}` : id))
-      : (title || id);
+    const raw = compactShortId ? shortId : (title ? `${shortId} ${title}` : shortId);
     return truncText(raw, maxLen);
   }
 
@@ -10869,7 +10880,7 @@ p,.onb-helper{text-wrap:pretty}
         const sec = document.createElement('section');
         sec.className = 'w4-mob-recent-feed';
         sec.setAttribute('aria-label', '최근 에이전트 활동');
-        sec.innerHTML = `<h3>최근 에이전트 활동</h3>${recentTasks.map(t => `<button type="button" class="w4-mob-recent-row" data-w4-recent-task="${esc(t.task_id)}"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(t.task_id)}</b> · ${esc(t.title)}</span><small>${esc(taskStatusKo(t.status))}</small></button>`).join('')}`;
+        sec.innerHTML = `<h3>최근 에이전트 활동</h3>${recentTasks.map(t => `<button type="button" class="w4-mob-recent-row" data-w4-recent-task="${esc(t.task_id)}" title="${esc(t.task_id)}"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(fmtHumanId(t.task_id, 'task'))}</b> · ${esc(t.title)}</span><small>${esc(taskStatusKo(t.status))}</small></button>`).join('')}`;
         sec.querySelectorAll('[data-w4-recent-task]').forEach(btn => btn.addEventListener('click', () => {
           const tk = (state.tasks || []).find(x => x.task_id === btn.dataset.w4RecentTask);
           if (tk) openTaskInspector(tk);
@@ -11213,7 +11224,7 @@ p,.onb-helper{text-wrap:pretty}
                 <div class="wbs-row wbs-ms-row ms-row ${isSel ? 'selected' : ''}" data-wbs-row="ms" data-id="${esc(m.milestone_id)}">
                   <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
                     <button class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}" style="width:18px;padding:0" aria-label="마일스톤 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>
-                    <span class="badge dark">${esc(m.milestone_id)}</span>
+                    <span class="badge dark" title="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))}</span>
                     <span class="wbs-title-txt" data-wbs-edit="ms:${esc(m.milestone_id)}" title="더블클릭으로 제목 수정">${esc(m.title)}</span>
                     ${m.last_broadcast_at ? `<span class="badge ok">📢 ${m.notified_count || 0}</span>` : ''}
                     <span class="wbs-ms-pct-pill mob-only">${m.pct || 0}%</span>
@@ -11241,7 +11252,7 @@ p,.onb-helper{text-wrap:pretty}
                 <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
                   ${r.depth >= 2 ? '<span class="wbs-indent-guide" aria-hidden="true"></span>' : ''}
                   ${r.hasKids ? `<button class="btn xs ghost" data-wbs-toggle="T:${esc(t.task_id)}" style="width:18px;padding:0" aria-label="하위 작업 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>` : (r.depth >= 2 ? '' : '<span style="width:14px;display:inline-block;flex-shrink:0"></span>')}
-                  <span class="mono muted wbs-task-id-lbl" style="font-size:9.5px;flex-shrink:0">${esc(t.task_id)}</span>
+                  <span class="mono muted wbs-task-id-lbl" style="flex-shrink:0" title="${esc(t.task_id)}">${esc(fmtHumanId(t.task_id, 'task'))}</span>
                   <span class="wbs-title-txt" data-wbs-edit="task:${esc(t.task_id)}" title="더블클릭으로 제목 수정: ${esc(t.title)}">${esc(t.title)}</span>
                   ${wbsCtx.length ? `<span class="uxi-card-ctx uxi-wbs-ctx">${wbsCtx.map(c => `<span class="uxi-ctx-chip">${esc(c)}</span>`).join('')}</span>` : ''}
                 </div>
@@ -11304,7 +11315,7 @@ p,.onb-helper{text-wrap:pretty}
                 const tipDelta = r.data.due_at ? (Number(r.data.due_at) < nowMs ? `D+${Math.max(1, Math.ceil((nowMs - Number(r.data.due_at)) / DAY))} 지연` : `D-${Math.max(0, Math.ceil((Number(r.data.due_at) - nowMs) / DAY))}`) : '기한 없음';
                 return `
                   <div class="gantt-row ${isSel ? 'selected' : ''} ${state.wbsCriticalOnly && !isCrit ? 'gantt-dimmed' : ''}">
-                    <span class="mob-gantt-row-lbl">${esc(r.id)} · ${esc(truncText(tipTitle, 18))}</span>
+                    <span class="mob-gantt-row-lbl" title="${esc(r.id)}">${esc(fmtHumanId(r.id, r.kind))} · ${esc(truncText(tipTitle, 18))}</span>
                     <div class="gantt-bar ${cls} ${overdue ? 'overdue' : ''} ${(overdue || ['blocked','failed'].includes(r.data.status || '')) ? 'kdx-crit-bar' : ''}"
                       data-gantt-kind="${r.kind}" data-gantt-id="${esc(r.id)}"
                       data-start-ms="${Number(s)}" data-end-ms="${Number(e)}"
@@ -11314,7 +11325,7 @@ p,.onb-helper{text-wrap:pretty}
                       style="left:${left}px;width:${width}px">
                       <div class="kdx-gantt-fill" style="width:${r.kind === 'milestone' ? Math.max(0, Math.min(100, Number(r.data.pct || 0))) : (r.data.status === 'done' ? 100 : r.data.status === 'verified' ? 95 : r.data.status === 'verifying' ? 80 : ['running','accepted','dispatched'].includes(r.data.status || '') ? 50 : ['blocked','failed'].includes(r.data.status || '') ? 35 : 12)}%" aria-hidden="true"></div>
                       <div class="gantt-handle left" data-handle="left"></div>
-                      <span class="kdx-gantt-lbl">${width >= 66 && (overdue || ['blocked','failed'].includes(r.data.status || '')) ? '<span class="kdx-crit-badge">임계</span>' : ''}${esc(r.kind === 'milestone' ? `${r.id} (${Math.max(0, Math.min(100, Number(r.data.pct || 0)))}%)` : (width >= 76 ? `${r.id} · ${r.data.status === 'done' ? 100 : r.data.status === 'verified' ? 95 : r.data.status === 'verifying' ? 80 : ['running','accepted','dispatched'].includes(r.data.status || '') ? 50 : ['blocked','failed'].includes(r.data.status || '') ? 35 : 12}%` : r.id))}</span>
+                      <span class="kdx-gantt-lbl">${width >= 66 && (overdue || ['blocked','failed'].includes(r.data.status || '')) ? '<span class="kdx-crit-badge">임계</span>' : ''}${esc(r.kind === 'milestone' ? `${fmtHumanId(r.id, 'milestone')} (${Math.max(0, Math.min(100, Number(r.data.pct || 0)))}%)` : (width >= 76 ? `${fmtHumanId(r.id, 'task')} · ${r.data.status === 'done' ? 100 : r.data.status === 'verified' ? 95 : r.data.status === 'verifying' ? 80 : ['running','accepted','dispatched'].includes(r.data.status || '') ? 50 : ['blocked','failed'].includes(r.data.status || '') ? 35 : 12}%` : fmtHumanId(r.id, 'task')))}</span>
                       <div class="gantt-handle right" data-handle="right"></div>
                     </div>
                     ${r.kind === 'milestone' && r.data.due_at ? `<div class="gantt-diamond" style="left:${Math.min(canvasWidth - 8, msToX(r.data.due_at))}px" title="마일스톤 마감 ◆"></div>` : ''}
@@ -12170,7 +12181,7 @@ p,.onb-helper{text-wrap:pretty}
             ${areaColorBadge(t.area_name || t.area_id)}
             ${isOneWay ? `<span class="badge danger" title="사람 승인 필수 / P0 주의">승인필수</span>` : `<span class="badge">${esc(t.priority || 'P1')}</span>`}
           </div>
-          ${t.pr_number ? `<span class="badge cyan tc-id">PR #${t.pr_number}</span>` : `<span class="mono muted tc-id">${esc(t.task_id)}</span>`}
+          ${t.pr_number ? `<span class="badge cyan tc-id">PR #${t.pr_number}</span>` : `<span class="mono muted tc-id" title="${esc(t.task_id)}">${esc(fmtHumanId(t.task_id, 'task'))}</span>`}
         </div>
         <div class="tc-title task-title">${esc(t.title)}</div>
         ${uxiCtx.length ? `<div class="uxi-card-ctx">${uxiCtx.map(c => `<span class="uxi-ctx-chip">${esc(c)}</span>`).join('')}</div>` : ''}
@@ -12242,7 +12253,7 @@ p,.onb-helper{text-wrap:pretty}
               ${tasks.length ? tasks.map(t => `
                 <tr data-task-id="${esc(t.task_id)}" style="cursor:pointer" class="${state.selectedTasks.has(t.task_id) ? 'active-row' : ''}">
                   <td><input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${state.selectedTasks.has(t.task_id) ? 'checked' : ''} aria-label="${esc(t.title)} 선택"></td>
-                  ${plnCols.id ? `<td class="mono">${esc(t.task_id)}</td>` : ''}
+                  ${plnCols.id ? `<td class="mono" title="${esc(t.task_id)}">${esc(fmtHumanId(t.task_id, 'task'))}</td>` : ''}
                   ${plnCols.assignee ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="assignee" data-task-id="${esc(t.task_id)}" title="클릭하여 담당자 바로 변경" aria-haspopup="menu">${esc(t.assignee_host || '-')} · <b>${esc(resolvePeerDisplayName(t.assignee_id || '', t))}</b></button></td>` : ''}
                   ${plnCols.area ? `<td class="mono">${esc(t.area_name || t.area_id)}</td>` : ''}
                   <td><b>${esc(t.title)}</b></td>
@@ -12467,7 +12478,7 @@ p,.onb-helper{text-wrap:pretty}
           <b>가동 중 (${liveTasks.length})</b>
           ${liveTasks.length ? liveTasks.map(t => {
             const age = t.last_heartbeat ? fmtTimeAgo(t.last_heartbeat) : '진행중';
-            return `<span class="badge" style="cursor:pointer" data-task-id="${esc(t.task_id)}"><span class="dot ok pulse" style="width:6px;height:6px"></span> ${esc(resolvePeerDisplayName(t.assignee_id || '', t))} · ${esc(t.task_id)} · ${esc(taskStatusKo(t.status))} (${esc(age)})</span>`;
+            return `<span class="badge" style="cursor:pointer" data-task-id="${esc(t.task_id)}" title="${esc(t.task_id)}"><span class="dot ok pulse" style="width:6px;height:6px"></span> ${esc(resolvePeerDisplayName(t.assignee_id || '', t))} · ${esc(fmtHumanId(t.task_id, 'task'))} · ${esc(taskStatusKo(t.status))} (${esc(age)})</span>`;
           }).join('') : '<span class="muted">현재 실행·검증 중인 에이전트가 없습니다.</span>'}
         </span>
       </div>
@@ -15246,7 +15257,7 @@ p,.onb-helper{text-wrap:pretty}
                     <div class="adr-confirmed-card">
                       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
                         <span class="badge ok">✓ 확정 ADR</span>
-                        <span class="mono muted" style="font-size:10px">${esc(thrObj.decided_by || 'human')} · ${esc(fmtTimeAgo(thrObj.resolved_at || thrObj.updated_at))} · ${esc(thrObj.thread_id)}</span>
+                        <span class="mono muted" style="font-size:11px" title="${esc(thrObj.thread_id)}">${esc(thrObj.decided_by || 'human')} · ${esc(fmtTimeAgo(thrObj.resolved_at || thrObj.updated_at))} · ${esc(fmtHumanId(thrObj.thread_id, 'thread'))}</span>
                       </div>
                       <div style="font-weight:600;line-height:1.4">${esc(thrObj.resolution)}</div>
                     </div>
@@ -15256,7 +15267,7 @@ p,.onb-helper{text-wrap:pretty}
                         <span class="adr-pill">대표(PM) + AI 에이전트 공동 합의 문서</span>
                         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">초안 논의 중 · 합의 완료 시 [ADR 요약 · 확정]으로 전 영역에 전파됩니다.</span>
                       </div>
-                      <span class="mono muted" style="font-size:10px;flex-shrink:0">${esc(thrObj.thread_id)}</span>
+                      <span class="mono muted" style="font-size:11px;flex-shrink:0" title="${esc(thrObj.thread_id)}">${esc(fmtHumanId(thrObj.thread_id, 'thread'))}</span>
                     </div>
                   `}
                 </div>
@@ -16477,7 +16488,7 @@ p,.onb-helper{text-wrap:pretty}
     if (!tasks.length) return '<span class="uxi-roster-empty">진행 중인 과제 없음</span>';
     return tasks.slice(0, 3).map(t => `
       <button type="button" class="uxi-roster-chip task" data-roster-task="${esc(t.task_id || '')}" title="과제 상세 보기">
-        ${esc(t.task_id || '')}<span class="uxi-roster-chip-title">${esc(truncText(t.title || '', 24))}</span><span class="uxi-roster-chip-chev" aria-hidden="true">›</span>
+        ${esc(fmtHumanId(t.task_id || '', 'task'))}<span class="uxi-roster-chip-title">${esc(truncText(t.title || '', 24))}</span><span class="uxi-roster-chip-chev" aria-hidden="true">›</span>
       </button>`).join('') + (tasks.length > 3 ? `<span class="badge">+${tasks.length - 3}</span>` : '');
   }
 
@@ -17522,7 +17533,7 @@ p,.onb-helper{text-wrap:pretty}
   function buildFeedItems() {
     const items = [...state.feedEvents];
     state.threads.slice(0, 6).forEach(t => {
-      items.push({ at: t.updated_at || t.created_at, kind: t.kind, msg: `[${t.thread_id}] ${t.title}` });
+      items.push({ at: t.updated_at || t.created_at, kind: t.kind, msg: `[${fmtHumanId(t.thread_id, 'thread')}] ${t.title}` });
     });
     return items.sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 20);
   }
@@ -17759,7 +17770,7 @@ p,.onb-helper{text-wrap:pretty}
         </div>
       </div>
     `;
-    setInspector('TASK', `${t.task_id} · ${t.title}`, `${turnRetryBannerHtml}
+    setInspector('할일', `${fmtHumanId(t.task_id, 'task')} · ${t.title}`, `${turnRetryBannerHtml}
       ${rfSummaryHtml}
       ${uxiDetailHtml}
       <div class="insp-sec">
@@ -18175,7 +18186,7 @@ p,.onb-helper{text-wrap:pretty}
         </div>
       </details>` : '';
 
-    setInspector('PR 상세', `${item.pr_number ? `#${item.pr_number}` : item.id} · ${item.title}`, `
+    setInspector('PR 상세', `${item.pr_number ? `#${item.pr_number}` : fmtHumanId(item.id, 'pr')} · ${item.title}`, `
       <div class="uxi-pr-brief">
         ${rfSummaryHtml}
         <div class="insp-sec">
@@ -18474,7 +18485,7 @@ p,.onb-helper{text-wrap:pretty}
             <button class="btn sm emerald" id="btnResolveThread">결론 확정 (Resolve)</button>
           </div>
         ` : `<div class="insp-sec"><h4>확정된 결론</h4><div>${esc(t.resolution)}</div></div>`}`;
-      setInspector(inRoomMode ? '연관 근거' : '결단 안건', `${t.thread_id} · ${t.title}`, inRoomMode ? roomContextHtml : fullThreadHtml, { type: 'thread', id: t.thread_id, title: t.title, data: t });
+      setInspector(inRoomMode ? '연관 근거' : '결단 안건', `${fmtHumanId(t.thread_id, 'thread')} · ${t.title}`, inRoomMode ? roomContextHtml : fullThreadHtml, { type: 'thread', id: t.thread_id, title: t.title, data: t });
       document.getElementById('btnThrInspOpenTask')?.addEventListener('click', () => { if (linkedTask) openTaskInspector(linkedTask); });
       document.getElementById('btnThrInspOpenArea')?.addEventListener('click', () => { if (linkedArea) openAreaInspector(linkedArea); });
 
