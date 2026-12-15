@@ -5627,6 +5627,8 @@ p,.onb-helper{text-wrap:pretty}
     .cir-pop-item{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:7px;background:transparent;color:var(--text);font-size:12px;font-weight:600;cursor:pointer;text-align:left;transition:background-color .12s ease}
     .cir-pop-item:hover,.cir-pop-item:focus-visible{background:var(--klic-selected);outline:none}
     .cir-pop-item.is-active{background:var(--klic-selected);color:var(--klic-accent);font-weight:750}
+    .cir-pop-sub{font-size:11.5px;color:var(--soft);font-weight:500}
+    .cir-pop-item:hover .cir-pop-sub,.cir-pop-item:focus-visible .cir-pop-sub,.cir-pop-item.is-active .cir-pop-sub{color:inherit;opacity:.9}
     .cir-prop-list{display:flex;flex-direction:column;gap:0;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface)}
     .cir-prop-row{display:grid;grid-template-columns:84px minmax(0,1fr);gap:8px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--border);font-size:12px}
     .cir-prop-row:last-child{border-bottom:0}
@@ -8043,7 +8045,8 @@ p,.onb-helper{text-wrap:pretty}
     state.search = p.get('q') || '';
     const pf = p.get('pf');
     state.pfFilter = ['all','risk','active','done'].includes(pf) ? pf : 'all';
-    const tstat = p.get('tstat') || '';
+    const rawTstat = p.get('tstat') || '';
+    const tstat = ['queued','running','verifying','verified','blocked','done'].includes(rawTstat) ? rawTstat : '';
     state.taskFacets = Object.assign({ status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false }, state.taskFacets || {}, { status: tstat });
     const istg = p.get('istg');
     state.infStageFilter = ['all','need_you','failing','review','shipping','landed','coding'].includes(istg) ? istg : 'all';
@@ -8071,7 +8074,7 @@ p,.onb-helper{text-wrap:pretty}
       const bodyHtml = `<div class="mob-sheet-list">${opts.map((opt, idx) => {
         const label = String(opt.label ?? opt.value ?? '');
         const sub = opt.sub ? `<span class="muted" style="font-size:12px">${esc(String(opt.sub))}</span>` : '';
-        return `<button type="button" class="mob-sheet-row${opt.active ? ' is-active' : ''}" data-cir-mob-idx="${idx}"><span>${esc(label)}</span>${sub}</button>`;
+        return `<button type="button" class="mob-sheet-row${opt.active ? ' active' : ''}" data-cir-mob-idx="${idx}"><span>${esc(label)}</span>${sub}</button>`;
       }).join('')}</div>`;
       openMobActionSheet(title, bodyHtml, '', body => {
         body.querySelectorAll('[data-cir-mob-idx]').forEach(btn => btn.addEventListener('click', () => {
@@ -8087,7 +8090,7 @@ p,.onb-helper{text-wrap:pretty}
     const itemsHtml = opts.map(opt => {
       const value = String(opt.value ?? '');
       const label = String(opt.label ?? value);
-      const sub = opt.sub ? `<span class="muted" style="font-size:10px">${esc(String(opt.sub))}</span>` : '';
+      const sub = opt.sub ? `<span class="cir-pop-sub">${esc(String(opt.sub))}</span>` : '';
       return `<button type="button" class="cir-pop-item${opt.active ? ' is-active' : ''}" role="menuitem" data-cir-opt="${esc(value)}"><span>${esc(label)}</span>${sub}</button>`;
     }).join('');
     const mount = document.createElement('div');
@@ -17581,12 +17584,8 @@ p,.onb-helper{text-wrap:pretty}
       const name = String(f.filename || f.path || f.name || '').toLowerCase();
       const adds = Number(f.additions ?? f.adds ?? f.added ?? 0) || 0;
       const dels = Number(f.deletions ?? f.dels ?? f.deleted ?? 0) || 0;
-      const isTest = name.includes('__tests__') || name.includes('/test') || name.includes('.test.') || name.includes('.spec.') || name.startsWith('test');
-      const isDocConfig = !isTest && (
-        name.endsWith('.md') || name.endsWith('.mdx') || name.includes('/docs/') || name.startsWith('docs/') ||
-        name.endsWith('.json') || name.endsWith('.yaml') || name.endsWith('.yml') || name.endsWith('.toml') || name.endsWith('.ini') ||
-        name.includes('/.github/') || name.startsWith('.github/') || name.includes('config')
-      );
+      const isTest = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[a-z0-9]+$|_test\.(rs|go|py)$/.test(name);
+      const isDocConfig = !isTest && /(^|\/)(docs?|\.github)\/|\.(md|mdx|json|ya?ml|toml|ini|cfg|lock)$|(^|\/)[^/]*config[^/]*\.(js|ts|mjs|cjs|json|ya?ml|toml)$/.test(name);
       const bucket = isTest ? cirFileBuckets[1] : (isDocConfig ? cirFileBuckets[2] : cirFileBuckets[0]);
       bucket.items.push(f);
       bucket.adds += adds;
@@ -21329,7 +21328,7 @@ p,.onb-helper{text-wrap:pretty}
             const target = btns[nextIdx];
             if (target) {
               target.scrollIntoView({ block: 'nearest' });
-              openRoomThread(target.dataset.roomThread);
+              target.click();
               return;
             }
           }
