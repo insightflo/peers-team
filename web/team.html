@@ -584,10 +584,12 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
   display:flex;align-items:center;font:700 11px var(--sans);color:var(--soft);min-width:100%;
 }
 .wbs-thead>div{position:relative;height:100%;display:flex;align-items:center}
+.wbs-thead>.wbs-c-owner{overflow:visible}
 .wbs-col-resizer{
   position:absolute;top:0;bottom:0;right:-4px;width:10px;cursor:col-resize;user-select:none;touch-action:none;
   display:flex;align-items:center;justify-content:center;z-index:5;
 }
+.wbs-col-resizer.is-left{right:auto;left:-5px}
 .wbs-col-resizer::after{content:"";width:2px;height:18px;border-radius:99px;background:var(--border-2);opacity:.78;transition:background-color .14s,opacity .14s,height .14s}
 .wbs-col-resizer:hover::after,.wbs-col-resizer.dragging::after{background:var(--klic-accent);opacity:1;height:26px}
 .wbs-row{
@@ -11571,8 +11573,8 @@ p,.onb-helper{text-wrap:pretty}
         try {
           const cw = readWbsColMap();
           const cls = [];
-          if (Object.keys(cw).length) cls.push('wbs-col-custom');
-          if (cw.name >= 110 && cw.name <= 680) cls.push('wbs-col-name-custom');
+          const fixedKeys = ['owner', 'dates', 'stat', 'act'].filter(k => Number.isFinite(cw[k]));
+          if (fixedKeys.length) cls.push('wbs-col-custom');
           return cls.length ? ' ' + cls.join(' ') : '';
         } catch { return ''; }
       })()}" id="wbsSplitWrap" data-mob-pane="${mobPane}" style="${(() => {
@@ -11580,7 +11582,6 @@ p,.onb-helper{text-wrap:pretty}
         try { const s = Number(localStorage.getItem('pt.wbs.splitPct')); if (Number.isFinite(s) && s >= 26 && s <= 74) sp = s; } catch {}
         cw = readWbsColMap();
         const parts = [`--wbs-split:${sp}%`];
-        if (cw.name >= 110 && cw.name <= 680) parts.push(`--wbs-col-name:${cw.name}px`);
         if (cw.owner >= 44 && cw.owner <= 220) parts.push(`--wbs-col-owner:${cw.owner}px`);
         if (cw.dates >= 60 && cw.dates <= 220) parts.push(`--wbs-col-dates:${cw.dates}px`);
         if (cw.stat >= 44 && cw.stat <= 160) parts.push(`--wbs-col-stat:${cw.stat}px`);
@@ -11589,11 +11590,11 @@ p,.onb-helper{text-wrap:pretty}
       })()}">
         <div class="wbs-left">
           <div class="wbs-thead">
-            <div class="wbs-c-name">WBS 작업명<span class="wbs-col-resizer" data-wbs-col-resize="name" title="드래그해 작업명 폭 조절 (더블클릭 초기화)"></span></div>
-            <div class="wbs-c-owner">담당<span class="wbs-col-resizer" data-wbs-col-resize="owner" title="드래그해 담당 폭 조절 (더블클릭 초기화)"></span></div>
-            <div class="wbs-c-dates">시작~마감<span class="wbs-col-resizer" data-wbs-col-resize="dates" title="드래그해 일정 폭 조절 (더블클릭 초기화)"></span></div>
-            <div class="wbs-c-stat">상태<span class="wbs-col-resizer" data-wbs-col-resize="stat" title="드래그해 상태 폭 조절 (더블클릭 초기화)"></span></div>
-            <div class="wbs-c-act">조작<span class="wbs-col-resizer" data-wbs-col-resize="act" title="드래그해 조작 폭 조절 (더블클릭 초기화)"></span></div>
+            <div class="wbs-c-name">WBS 작업명</div>
+            <div class="wbs-c-owner"><span class="wbs-col-resizer is-left" data-wbs-col-resize="owner" data-wbs-col-edge="left" title="좌우로 드래그해 담당 폭 조절 (더블클릭 초기화)"></span>담당</div>
+            <div class="wbs-c-dates"><span class="wbs-col-resizer is-left" data-wbs-col-resize="dates" data-wbs-col-edge="left" title="좌우로 드래그해 일정 폭 조절 (더블클릭 초기화)"></span>시작~마감</div>
+            <div class="wbs-c-stat"><span class="wbs-col-resizer is-left" data-wbs-col-resize="stat" data-wbs-col-edge="left" title="좌우로 드래그해 상태 폭 조절 (더블클릭 초기화)"></span>상태</div>
+            <div class="wbs-c-act"><span class="wbs-col-resizer is-left" data-wbs-col-resize="act" data-wbs-col-edge="left" title="좌우로 드래그해 조작 폭 조절 (더블클릭 초기화)"></span>조작</div>
           </div>
           ${rows.length ? rows.map(r => {
             const isSel = state.selected && state.selected.id === r.id;
@@ -12083,25 +12084,24 @@ p,.onb-helper{text-wrap:pretty}
       const colBounds = { name: [110, 680, 165], owner: [44, 220, 64], dates: [60, 220, 78], stat: [44, 160, 52], act: [44, 180, 54] };
       wbsWrapEl.querySelectorAll('[data-wbs-col-resize]').forEach(hdl => {
         const key = hdl.dataset.wbsColResize;
+        const dir = hdl.dataset.wbsColEdge === 'left' ? -1 : 1;
         const [minW, maxW, defW] = colBounds[key] || [48, 260, 80];
         hdl.addEventListener('pointerdown', ev => {
           if (isMobileViewport()) return;
           ev.preventDefault();
           ev.stopPropagation();
           hdl.classList.add('dragging');
+          const prevBodyCursor = document.body.style.cursor;
+          document.body.style.cursor = 'col-resize';
           try { hdl.setPointerCapture(ev.pointerId); } catch {}
           const cell = hdl.parentElement;
           const startX = ev.clientX;
           const origW = cell ? cell.getBoundingClientRect().width : defW;
-          if (key === 'name') {
-            wbsWrapEl.style.setProperty('--wbs-col-name', `${Math.round(origW)}px`);
-            wbsWrapEl.classList.add('wbs-col-name-custom');
-          }
           wbsWrapEl.classList.add('wbs-col-custom');
           let done = false;
           const onMove = mv => {
             if (mv.pointerId !== ev.pointerId) return;
-            const nw = Math.max(minW, Math.min(maxW, Math.round(origW + (mv.clientX - startX))));
+            const nw = Math.max(minW, Math.min(maxW, Math.round(origW + dir * (mv.clientX - startX))));
             wbsWrapEl.style.setProperty(`--wbs-col-${key}`, `${nw}px`);
           };
           const cleanup = () => {
@@ -12112,6 +12112,7 @@ p,.onb-helper{text-wrap:pretty}
             window.removeEventListener('pointercancel', onCancel);
             hdl.removeEventListener('lostpointercapture', onLostCapture);
             hdl.classList.remove('dragging');
+            document.body.style.cursor = prevBodyCursor;
           };
           const finish = () => {
             if (done) return;
@@ -12119,6 +12120,7 @@ p,.onb-helper{text-wrap:pretty}
             const curW = parseInt(wbsWrapEl.style.getPropertyValue(`--wbs-col-${key}`), 10) || defW;
             try {
               const map = readWbsColMap();
+              delete map.name;
               map[key] = curW;
               localStorage.setItem('pt.wbs.colWidths', JSON.stringify(map));
             } catch {}
@@ -12146,6 +12148,7 @@ p,.onb-helper{text-wrap:pretty}
           if (key === 'name') wbsWrapEl.classList.remove('wbs-col-name-custom');
           try {
             const map = readWbsColMap();
+            delete map.name;
             delete map[key];
             if (!Object.keys(map).length) wbsWrapEl.classList.remove('wbs-col-custom');
             localStorage.setItem('pt.wbs.colWidths', JSON.stringify(map));
