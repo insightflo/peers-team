@@ -560,45 +560,48 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
    ========================================================= */
 .wbs-wrap{
   --wbs-split:46%;
-  --wbs-col-name:185px;
-  --wbs-col-owner:68px;
-  --wbs-col-dates:84px;
-  --wbs-col-stat:54px;
-  --wbs-col-act:56px;
-  display:grid;grid-template-columns:minmax(220px,var(--wbs-split)) 6px minmax(220px,1fr);
+  --wbs-col-name:165px;
+  --wbs-col-owner:64px;
+  --wbs-col-dates:78px;
+  --wbs-col-stat:52px;
+  --wbs-col-act:54px;
+  display:grid;grid-template-columns:minmax(220px,var(--wbs-split)) 8px minmax(220px,1fr);
   border:1px solid var(--border);border-radius:var(--r-card);
   background:var(--surface);overflow:hidden;min-height:420px;flex:1;
 }
 .wbs-left{overflow-x:auto;overflow-y:hidden;display:flex;flex-direction:column;min-width:0}
 .wbs-splitter{
-  width:6px;cursor:col-resize;background:var(--surface-2);border-left:1px solid var(--border);border-right:1px solid var(--border);
+  width:8px;cursor:col-resize;background:var(--surface-2);border-left:1px solid var(--border);border-right:1px solid var(--border);
   position:relative;display:flex;align-items:center;justify-content:center;user-select:none;touch-action:none;
 }
-.wbs-splitter::after{content:"";width:2px;height:36px;border-radius:99px;background:var(--border-2);transition:background-color .14s,height .14s}
-.wbs-splitter:hover::after,.wbs-splitter.dragging::after{background:var(--klic-accent);height:64px}
+.wbs-splitter::after{content:"";width:3px;height:44px;border-radius:99px;background:var(--border-2);transition:background-color .14s,height .14s}
+.wbs-splitter:hover,.wbs-splitter.dragging{background:var(--cyan-bg)}
+.wbs-splitter:hover::after,.wbs-splitter.dragging::after{background:var(--klic-accent);height:72px}
 .wbs-right{overflow-x:auto;overflow-y:hidden;position:relative;display:flex;flex-direction:column;background:var(--surface-2);cursor:grab;min-width:0}
 .wbs-right:active{cursor:grabbing}
 .wbs-thead{
   height:40px;flex-shrink:0;background:var(--surface-2);border-bottom:1px solid var(--border);
-  display:flex;align-items:center;font:700 11px var(--sans);color:var(--soft);min-width:max-content;
+  display:flex;align-items:center;font:700 11px var(--sans);color:var(--soft);min-width:100%;
 }
 .wbs-thead>div{position:relative;height:100%;display:flex;align-items:center}
 .wbs-col-resizer{
-  position:absolute;top:4px;bottom:4px;right:0;width:6px;cursor:col-resize;user-select:none;touch-action:none;
-  display:flex;align-items:center;justify-content:center;z-index:4;
+  position:absolute;top:0;bottom:0;right:-4px;width:10px;cursor:col-resize;user-select:none;touch-action:none;
+  display:flex;align-items:center;justify-content:center;z-index:5;
 }
-.wbs-col-resizer::after{content:"";width:1.5px;height:16px;border-radius:99px;background:var(--border-2);opacity:.6;transition:background-color .14s,opacity .14s}
-.wbs-col-resizer:hover::after,.wbs-col-resizer.dragging::after{background:var(--klic-accent);opacity:1}
+.wbs-col-resizer::after{content:"";width:2px;height:18px;border-radius:99px;background:var(--border-2);opacity:.78;transition:background-color .14s,opacity .14s,height .14s}
+.wbs-col-resizer:hover::after,.wbs-col-resizer.dragging::after{background:var(--klic-accent);opacity:1;height:26px}
 .wbs-row{
   height:42px;flex-shrink:0;border-bottom:1px solid var(--border);
-  display:flex;align-items:center;transition:background .1s;cursor:pointer;min-width:max-content;
+  display:flex;align-items:center;transition:background .1s;cursor:pointer;min-width:100%;
 }
+.wbs-wrap.wbs-col-custom .wbs-thead,.wbs-wrap.wbs-col-custom .wbs-row{width:max-content;min-width:100%}
 .wbs-row:hover{background:var(--surface-2)}
 .wbs-row.selected{background:var(--cyan-bg)}
 .wbs-row.ms-row{background:var(--surface-2);font-weight:700}
 .wbs-row.ms-row.selected{background:var(--cyan-bg)}
 
-.wbs-c-name{width:var(--wbs-col-name);flex:0 0 var(--wbs-col-name);min-width:110px;padding:0 8px 0 6px;display:flex;align-items:center;gap:4px;overflow:hidden;position:relative}
+.wbs-c-name{flex:1 0 var(--wbs-col-name);min-width:var(--wbs-col-name);padding:0 8px 0 6px;display:flex;align-items:center;gap:4px;overflow:hidden;position:relative}
+.wbs-wrap.wbs-col-name-custom .wbs-c-name{width:var(--wbs-col-name);flex:0 0 var(--wbs-col-name);min-width:110px}
 .wbs-indent-guide{display:inline-flex;align-items:center;width:12px;height:18px;border-left:1.5px solid var(--border-2);border-bottom:1.5px solid var(--border-2);border-bottom-left-radius:3px;margin-right:2px;flex-shrink:0;transform:translateY(-4px)}
 .wbs-c-owner{width:var(--wbs-col-owner);min-width:44px;flex-shrink:0;padding:0 6px 0 4px;font-size:11px;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wbs-c-dates{width:var(--wbs-col-dates);min-width:60px;flex-shrink:0;padding:0 6px 0 3px;display:flex;align-items:center;justify-content:center;font:500 10.5px var(--mono);color:var(--soft);white-space:nowrap}
@@ -611,7 +614,8 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .wbs-c-act .btn.xs{height:20px;min-width:20px;padding:0 4px;font-size:10px}
 .wbs-title-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 @media (min-width:821px){
-  .wbs-c-name{display:flex;align-items:center;gap:5px;overflow:hidden;white-space:nowrap;width:var(--wbs-col-name);flex:0 0 var(--wbs-col-name);min-width:110px}
+  .wbs-c-name{display:flex;align-items:center;gap:5px;overflow:hidden;white-space:nowrap;flex:1 0 var(--wbs-col-name);min-width:var(--wbs-col-name)}
+  .wbs-wrap.wbs-col-name-custom .wbs-c-name{width:var(--wbs-col-name);flex:0 0 var(--wbs-col-name);min-width:110px}
   .wbs-c-name .wbs-title-txt{min-width:48px;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .wbs-c-name .uxi-wbs-ctx{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;flex-wrap:nowrap;white-space:nowrap}
   .wbs-c-name .uxi-ctx-chip{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;white-space:nowrap;font-size:10px;padding:1px 4px;line-height:1.2;min-height:0}
@@ -11381,16 +11385,24 @@ p,.onb-helper{text-wrap:pretty}
         </div>
       </div>
 
-      <div class="wbs-wrap" id="wbsSplitWrap" data-mob-pane="${mobPane}" style="${(() => {
+      <div class="wbs-wrap${(() => {
+        try {
+          const cw = JSON.parse(localStorage.getItem('pt.wbs.colWidths') || '{}') || {};
+          const cls = [];
+          if (Object.keys(cw).length) cls.push('wbs-col-custom');
+          if (cw.name >= 110 && cw.name <= 680) cls.push('wbs-col-name-custom');
+          return cls.length ? ' ' + cls.join(' ') : '';
+        } catch { return ''; }
+      })()}" id="wbsSplitWrap" data-mob-pane="${mobPane}" style="${(() => {
         let sp = 46, cw = {};
         try { const s = Number(localStorage.getItem('pt.wbs.splitPct')); if (Number.isFinite(s) && s >= 26 && s <= 74) sp = s; } catch {}
         try { cw = JSON.parse(localStorage.getItem('pt.wbs.colWidths') || '{}') || {}; } catch {}
         const parts = [`--wbs-split:${sp}%`];
-        if (cw.name >= 110 && cw.name <= 480) parts.push(`--wbs-col-name:${cw.name}px`);
-        if (cw.owner >= 44 && cw.owner <= 200) parts.push(`--wbs-col-owner:${cw.owner}px`);
-        if (cw.dates >= 60 && cw.dates <= 200) parts.push(`--wbs-col-dates:${cw.dates}px`);
-        if (cw.stat >= 44 && cw.stat <= 140) parts.push(`--wbs-col-stat:${cw.stat}px`);
-        if (cw.act >= 44 && cw.act <= 160) parts.push(`--wbs-col-act:${cw.act}px`);
+        if (cw.name >= 110 && cw.name <= 680) parts.push(`--wbs-col-name:${cw.name}px`);
+        if (cw.owner >= 44 && cw.owner <= 220) parts.push(`--wbs-col-owner:${cw.owner}px`);
+        if (cw.dates >= 60 && cw.dates <= 220) parts.push(`--wbs-col-dates:${cw.dates}px`);
+        if (cw.stat >= 44 && cw.stat <= 160) parts.push(`--wbs-col-stat:${cw.stat}px`);
+        if (cw.act >= 44 && cw.act <= 180) parts.push(`--wbs-col-act:${cw.act}px`);
         return parts.join(';');
       })()}">
         <div class="wbs-left">
@@ -11864,7 +11876,7 @@ p,.onb-helper{text-wrap:pretty}
         try { localStorage.removeItem('pt.wbs.splitPct'); } catch {}
         toast('WBS 좌우 비율을 기본값(46%)으로 초기화했습니다.', 'info');
       });
-      const colBounds = { name: [110, 480, 175], owner: [44, 200, 68], dates: [60, 200, 84], stat: [44, 140, 54], act: [44, 160, 56] };
+      const colBounds = { name: [110, 680, 165], owner: [44, 220, 64], dates: [60, 220, 78], stat: [44, 160, 52], act: [44, 180, 54] };
       wbsWrapEl.querySelectorAll('[data-wbs-col-resize]').forEach(hdl => {
         const key = hdl.dataset.wbsColResize;
         const [minW, maxW, defW] = colBounds[key] || [48, 260, 80];
@@ -11873,10 +11885,15 @@ p,.onb-helper{text-wrap:pretty}
           ev.preventDefault();
           ev.stopPropagation();
           hdl.classList.add('dragging');
-          hdl.setPointerCapture(ev.pointerId);
+          try { hdl.setPointerCapture(ev.pointerId); } catch {}
           const cell = hdl.parentElement;
           const startX = ev.clientX;
           const origW = cell ? cell.getBoundingClientRect().width : defW;
+          wbsWrapEl.classList.add('wbs-col-custom');
+          if (key === 'name') {
+            wbsWrapEl.classList.add('wbs-col-name-custom');
+            wbsWrapEl.style.setProperty('--wbs-col-name', `${Math.round(origW)}px`);
+          }
           const onMove = mv => {
             const nw = Math.max(minW, Math.min(maxW, Math.round(origW + (mv.clientX - startX))));
             wbsWrapEl.style.setProperty(`--wbs-col-${key}`, `${nw}px`);
@@ -11900,9 +11917,11 @@ p,.onb-helper{text-wrap:pretty}
         hdl.addEventListener('dblclick', ev => {
           ev.stopPropagation();
           wbsWrapEl.style.setProperty(`--wbs-col-${key}`, `${defW}px`);
+          if (key === 'name') wbsWrapEl.classList.remove('wbs-col-name-custom');
           try {
             const map = JSON.parse(localStorage.getItem('pt.wbs.colWidths') || '{}') || {};
             delete map[key];
+            if (!Object.keys(map).length) wbsWrapEl.classList.remove('wbs-col-custom');
             localStorage.setItem('pt.wbs.colWidths', JSON.stringify(map));
           } catch {}
           toast('항목 너비를 기본값으로 초기화했습니다.', 'info');
