@@ -5517,7 +5517,8 @@ p,.onb-helper{text-wrap:pretty}
   .pf-kv-row,.pf-deploy-live-badge,.db-badge,.db-q-label,.db-section-label,
   .db-meta-k,.db-meta-v,.db-wait-box,.db-opt,.db-opt small,.db-reco,
   .uxi-area-desc,.uxi-no-sync-note,.uxi-deploy-strip .deploy-chip,
-  .uxi-deploy-strip .deploy-ms,.uxi-revoked-dev-row,.tl-close-reason{font-size:12px!important}
+  .uxi-deploy-strip .deploy-ms,.uxi-revoked-dev-row,.tl-close-reason,
+  .cir-inline-pick,.cir-pop-head,.cir-pop-item,.cir-prop-k,.cir-prop-v,.cir-area-cap-row,.cir-file-cat>summary{font-size:12px!important}
 }
 
 /* HDB-03: human-first decision briefs + portable project/area metadata */
@@ -5617,6 +5618,33 @@ p,.onb-helper{text-wrap:pretty}
       font-size: 12px;
       line-height: 1.45;
     }
+
+    .cir-inline-pick{display:inline-flex;align-items:center;gap:4px;padding:2px 5px;border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer;text-align:left;transition:background-color .14s ease,border-color .14s ease}
+    .cir-inline-pick:hover,.cir-inline-pick:focus-visible{background:var(--surface-2);border-color:var(--border);outline:none}
+    .cir-inline-pick:focus-visible{box-shadow:0 0 0 2px var(--klic-accent)}
+    .cir-pop{position:fixed;z-index:1200;min-width:176px;max-width:260px;max-height:280px;overflow-y:auto;padding:5px;border:1px solid var(--border);border-radius:10px;background:var(--surface);box-shadow:0 12px 32px rgba(15,23,42,.18);color:var(--text)}
+    .cir-pop-head{padding:4px 8px 5px;font-size:11px;font-weight:750;color:var(--muted);border-bottom:1px solid var(--border);margin-bottom:4px}
+    .cir-pop-item{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:7px;background:transparent;color:var(--text);font-size:12px;font-weight:600;cursor:pointer;text-align:left;transition:background-color .12s ease}
+    .cir-pop-item:hover,.cir-pop-item:focus-visible{background:var(--klic-selected);outline:none}
+    .cir-pop-item.is-active{background:var(--klic-selected);color:var(--klic-accent);font-weight:750}
+    .cir-pop-sub{font-size:11.5px;color:var(--soft);font-weight:500}
+    .cir-pop-item:hover .cir-pop-sub,.cir-pop-item:focus-visible .cir-pop-sub,.cir-pop-item.is-active .cir-pop-sub{color:inherit;opacity:1}
+    .cir-prop-list{display:flex;flex-direction:column;gap:0;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--surface)}
+    .cir-prop-row{display:grid;grid-template-columns:84px minmax(0,1fr);gap:8px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--border);font-size:12px}
+    .cir-prop-row:last-child{border-bottom:0}
+    .cir-prop-k{color:var(--muted);font-weight:700;font-size:11px}
+    .cir-prop-v{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;color:var(--text);font-size:12px}
+    .cir-cap-ring{display:inline-block;vertical-align:middle;flex-shrink:0}
+    .cir-area-cap-list{display:flex;flex-direction:column;gap:5px}
+    .cir-area-cap-row{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:7px 9px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);font-size:12px;cursor:pointer;text-align:left;transition:background-color .14s ease,border-color .14s ease}
+    .cir-area-cap-row:hover,.cir-area-cap-row:focus-visible{background:var(--surface-2);border-color:var(--klic-accent);outline:none}
+    .cir-file-cat{margin:6px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);overflow:hidden}
+    .cir-file-cat>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:var(--surface-2);color:var(--text);font-size:11.5px;font-weight:750;cursor:pointer;list-style:none}
+    .cir-file-cat-body{padding:4px 8px 6px}
+    .wbs-row.selected{background:var(--klic-selected)!important;box-shadow:inset 3px 0 0 var(--klic-accent)}
+    @keyframes sideFocusPulse{0%{box-shadow:inset 3px 0 0 var(--klic-accent),0 0 0 2px var(--klic-accent)}100%{box-shadow:inset 3px 0 0 var(--klic-accent),0 0 0 0 transparent}}
+    .side-focus-pulse{animation:sideFocusPulse 1.2s ease-out}
+    @media (prefers-reduced-motion:reduce){.cir-inline-pick,.cir-pop-item,.cir-area-cap-row{transition:none!important}.side-focus-pulse{animation:none!important;outline:2px solid var(--klic-accent);outline-offset:-2px}}
 
 </style>
 </head>
@@ -7974,6 +8002,10 @@ p,.onb-helper{text-wrap:pretty}
     if (state.projectId) p.set('project', state.projectId);
     if (state.milestoneId) p.set('milestone', state.milestoneId);
     if (state.search.trim()) p.set('q', state.search.trim());
+    if (state.pfFilter && state.pfFilter !== 'all') p.set('pf', state.pfFilter);
+    if (state.taskFacets && state.taskFacets.status) p.set('tstat', state.taskFacets.status);
+    if (state.infStageFilter && state.infStageFilter !== 'all') p.set('istg', state.infStageFilter);
+    if (state.roomKindFilter && state.roomKindFilter !== 'all') p.set('rkind', state.roomKindFilter);
     const qsStr = p.toString();
     const targetHash = qsStr ? `#${qsStr}` : '';
     if (location.hash !== targetHash) {
@@ -7998,6 +8030,10 @@ p,.onb-helper{text-wrap:pretty}
       state.projectId = '';
       state.milestoneId = '';
       state.search = '';
+      state.pfFilter = 'all';
+      state.infStageFilter = 'all';
+      state.roomKindFilter = 'all';
+      if (state.taskFacets) state.taskFacets.status = '';
       syncSearchInputUi();
       return;
     }
@@ -8007,8 +8043,191 @@ p,.onb-helper{text-wrap:pretty}
     state.projectId = p.get('project') || '';
     state.milestoneId = p.get('milestone') || '';
     state.search = p.get('q') || '';
+    const pf = p.get('pf');
+    state.pfFilter = ['all','risk','active','done'].includes(pf) ? pf : 'all';
+    const rawTstat = p.get('tstat') || '';
+    const tstat = ['queued','running','verifying','verified','blocked','done'].includes(rawTstat) ? rawTstat : '';
+    state.taskFacets = Object.assign({ status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false }, state.taskFacets || {}, { status: tstat });
+    const istg = p.get('istg');
+    state.infStageFilter = ['all','need_you','failing','review','shipping','landed','coding'].includes(istg) ? istg : 'all';
+    const rkind = p.get('rkind');
+    state.roomKindFilter = ['all','blocker','risk','decision','discussion'].includes(rkind) ? rkind : 'all';
     syncSearchInputUi();
   }
+
+  function cirCapacityRingHtml(pct, color = 'var(--klic-accent)') {
+    const n = Math.max(0, Math.min(100, Number(pct) || 0));
+    const filled = ((n / 100) * 37.7).toFixed(1);
+    return `<svg class="cir-cap-ring" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="var(--border)" stroke-width="2.2"></circle><circle cx="8" cy="8" r="6" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="${filled} 37.7" transform="rotate(-90 8 8)"></circle></svg>`;
+  }
+
+  function closeCirInlinePopover() {
+    const pop = document.getElementById('cirInlinePopover');
+    if (!pop) return;
+    if (pop._cirAbort) pop._cirAbort.abort();
+    pop.remove();
+  }
+
+  function openCirInlinePopover(anchorEl, title, options, onPick) {
+    const opts = Array.isArray(options) ? options : [];
+    if (typeof isMobileViewport === 'function' && isMobileViewport() && typeof openMobActionSheet === 'function') {
+      const bodyHtml = `<div class="mob-sheet-list">${opts.map((opt, idx) => {
+        const label = String(opt.label ?? opt.value ?? '');
+        const sub = opt.sub ? `<span class="muted" style="font-size:12px">${esc(String(opt.sub))}</span>` : '';
+        return `<button type="button" class="mob-sheet-row${opt.active ? ' active' : ''}" data-cir-mob-idx="${idx}"><span>${esc(label)}</span>${sub}</button>`;
+      }).join('')}</div>`;
+      openMobActionSheet(title, bodyHtml, '', body => {
+        body.querySelectorAll('[data-cir-mob-idx]').forEach(btn => btn.addEventListener('click', () => {
+          const opt = opts[Number(btn.dataset.cirMobIdx)];
+          if (typeof closeMobActionSheet === 'function') closeMobActionSheet();
+          if (opt) onPick(String(opt.value ?? ''));
+        }));
+      });
+      return;
+    }
+
+    closeCirInlinePopover();
+    const itemsHtml = opts.map(opt => {
+      const value = String(opt.value ?? '');
+      const label = String(opt.label ?? value);
+      const sub = opt.sub ? `<span class="cir-pop-sub">${esc(String(opt.sub))}</span>` : '';
+      return `<button type="button" class="cir-pop-item${opt.active ? ' is-active' : ''}" role="menuitem" data-cir-opt="${esc(value)}"><span>${esc(label)}</span>${sub}</button>`;
+    }).join('');
+    const mount = document.createElement('div');
+    mount.innerHTML = `<div id="cirInlinePopover" class="cir-pop" role="menu" aria-label="${esc(title)}"><div class="cir-pop-head">${esc(title)}</div>${itemsHtml}</div>`;
+    const pop = mount.firstElementChild;
+    document.body.appendChild(pop);
+
+    const rect = anchorEl.getBoundingClientRect();
+    const pw = pop.offsetWidth || 176;
+    const ph = pop.offsetHeight || 120;
+    let left = Math.min(Math.max(12, rect.left), Math.max(12, window.innerWidth - pw - 12));
+    let top = rect.bottom + 6;
+    if (top + ph > window.innerHeight - 12) top = rect.top - ph - 6;
+    top = Math.min(Math.max(12, top), Math.max(12, window.innerHeight - ph - 12));
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+
+    pop.querySelectorAll('[data-cir-opt]').forEach(btn => btn.addEventListener('click', () => {
+      const picked = btn.getAttribute('data-cir-opt') ?? '';
+      closeCirInlinePopover();
+      onPick(picked);
+    }));
+
+    const ac = new AbortController();
+    pop._cirAbort = ac;
+    setTimeout(() => {
+      if (!pop.isConnected) return;
+      document.addEventListener('click', ev => {
+        if (!pop.contains(ev.target) && ev.target !== anchorEl && !anchorEl.contains(ev.target)) closeCirInlinePopover();
+      }, { signal: ac.signal });
+      const mainView = document.getElementById('mainView');
+      if (mainView) mainView.addEventListener('scroll', () => closeCirInlinePopover(), { signal: ac.signal, capture: true });
+    }, 0);
+  }
+
+  function collectCirAssignees(projectId) {
+    const rows = [];
+    const seen = new Set();
+    const add = (value, label, sub) => {
+      const v = String(value ?? '');
+      if (seen.has(v)) return;
+      seen.add(v);
+      rows.push({ value: v, label: label || v || '미할당', sub: sub || '' });
+    };
+    add('', '미할당', '담당 해제');
+    (Array.isArray(state.projectParticipants) ? state.projectParticipants : []).forEach(row => {
+      if (projectId && row.project_id && row.project_id !== projectId) return;
+      const peerId = row.peer_id || row.peerId || row.id || '';
+      if (!peerId) return;
+      add(peerId, row.display_name || row.displayName || row.name || peerId, row.host || row.device_host || '');
+    });
+    (state.devices || []).forEach(d => (d.members || []).forEach(m => {
+      if (m.peer_id) add(m.peer_id, m.display_name || m.peer_id, d.host || '');
+    }));
+    return rows;
+  }
+
+  function cirFindTaskById(tid) {
+    const pools = Array.isArray(state.tasks) ? state.tasks.slice() : [];
+    ((state.wbs && state.wbs.milestones) || []).forEach(m => (m.tasks || []).forEach(t => pools.push(t)));
+    ((state.wbs && state.wbs.unassigned_tasks) || []).forEach(t => pools.push(t));
+    return pools.find(t => String(t.task_id || t.id || '') === String(tid));
+  }
+
+  function cirToast(msg, kind = 'ok') {
+    if (typeof toast === 'function') toast(msg, kind);
+  }
+
+  async function cirTaskApi(path, method, payload) {
+    return api(path, {
+      method,
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async function cirAfterTaskMutation(msg) {
+    cirToast(msg, 'ok');
+    if (typeof refreshAll === 'function') await refreshAll();
+  }
+
+  document.addEventListener('click', async e => {
+    const btn = e.target && e.target.closest ? e.target.closest('[data-cir-pick]') : null;
+    if (!btn) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const kind = btn.dataset.cirPick;
+    const tid = btn.dataset.taskId;
+    const t = cirFindTaskById(tid);
+
+    if (kind === 'status') {
+      const options = [
+        { value: 'queued', label: '대기' },
+        { value: 'running', label: '실행 중' },
+        { value: 'verifying', label: '검증 중' },
+        { value: 'blocked', label: '차단됨' },
+        { value: 'done', label: '완료' }
+      ].map(o => Object.assign({}, o, { active: (t && t.status) === o.value }));
+      openCirInlinePopover(btn, '상태 변경', options, async picked => {
+        try {
+          await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}/transition`, 'POST', { status: picked, actor: 'human' });
+          await cirAfterTaskMutation('상태를 변경했습니다');
+        } catch (err) {
+          cirToast(`상태 변경 실패: ${err.message || err}`, 'err');
+        }
+      });
+      return;
+    }
+
+    if (kind === 'priority') {
+      const options = [
+        { value: 'P0', label: '긴급' },
+        { value: 'P1', label: '높음' },
+        { value: 'P2', label: '보통' }
+      ].map(o => Object.assign({}, o, { active: (t && t.priority) === o.value }));
+      openCirInlinePopover(btn, '우선순위 변경', options, async picked => {
+        try {
+          await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', { priority: picked });
+          await cirAfterTaskMutation('우선순위를 변경했습니다');
+        } catch (err) {
+          cirToast(`우선순위 변경 실패: ${err.message || err}`, 'err');
+        }
+      });
+      return;
+    }
+
+    if (kind === 'assignee') {
+      const options = collectCirAssignees((t && t.project_id) || state.projectId).map(o => Object.assign({}, o, { active: String((t && t.assignee_id) || '') === o.value }));
+      openCirInlinePopover(btn, '담당자 변경', options, async picked => {
+        try {
+          await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', { assignee_id: picked });
+          await cirAfterTaskMutation('담당자를 변경했습니다');
+        } catch (err) {
+          cirToast(`담당자 변경 실패: ${err.message || err}`, 'err');
+        }
+      });
+    }
+  });
 
   function updateBreadcrumb() {
     const bc = document.getElementById('bottomBreadcrumb');
@@ -8143,7 +8362,7 @@ p,.onb-helper{text-wrap:pretty}
         ${secHdr('areas', `영역 경계 (${arList.length})`, '', '멀티 에이전트가 충돌 없이 병렬 수정하도록 나눈 파일 경로(glob) 소유 경계입니다')}
         <div class="tree-sec-body">
         ${arList.length ? arList.map(a => `
-          <button class="tree-item" data-side-area="${esc(a.area_id)}">
+          <button class="tree-item ${state.selected?.type === 'area' && state.selected?.id === a.area_id ? 'active' : ''}" data-side-area="${esc(a.area_id)}">
             <span class="t-left"><span class="dot ${a.drift_count > 0 ? 'danger' : a.approved_by ? 'ok' : 'warn'}"></span><span class="t-txt">${esc(a.name)}</span></span>
             <span class="t-cnt">${esc(a.branch || '')}</span>
           </button>
@@ -8196,6 +8415,27 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelector('#sideToggleArchived')?.addEventListener('click', async () => {
       await setIncludeArchived(!state.includeArchived);
     });
+    const cssEsc = s => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+      ? CSS.escape(String(s || ''))
+      : String(s || '').replace(/["\\]/g, '\\$&');
+    const focusMainItem = selectors => {
+      const list = Array.isArray(selectors) ? selectors : [selectors];
+      requestAnimationFrame(() => {
+        let target = null;
+        for (const sel of list) {
+          target = document.querySelector(`#mainView ${sel}`);
+          if (target) break;
+        }
+        if (!target) return;
+        try { target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); }
+        catch { try { target.scrollIntoView({ block: 'center' }); } catch {} }
+        target.classList.remove('side-focus-pulse');
+        void target.offsetWidth;
+        target.classList.add('side-focus-pulse');
+        setTimeout(() => target.classList.remove('side-focus-pulse'), 1500);
+      });
+    };
+
     el.querySelectorAll('[data-side-need-thread]').forEach(b => b.addEventListener('click', async () => {
       const tid = b.dataset.sideNeedThread;
       state.activeThreadId = tid;
@@ -8203,6 +8443,8 @@ p,.onb-helper{text-wrap:pretty}
       syncTabUi();
       await refreshAll();
       await openThreadInspector(tid);
+      renderMainView();
+      focusMainItem(`[data-room-thread="${cssEsc(tid)}"]`);
     }));
     el.querySelectorAll('[data-side-task]').forEach(b => b.addEventListener('click', async () => {
       const tid = b.dataset.sideTask;
@@ -8210,27 +8452,57 @@ p,.onb-helper{text-wrap:pretty}
       syncTabUi();
       await refreshAll();
       const tk = state.tasks.find(x => x.task_id === tid);
-      if (tk) openTaskInspector(tk);
+      if (tk) {
+        await openTaskInspector(tk);
+        renderMainView();
+      }
+      focusMainItem(`[data-task-id="${cssEsc(tid)}"]`);
     }));
     el.querySelectorAll('[data-side-proj]').forEach(b => b.addEventListener('click', async () => {
       state.projectId = b.dataset.sideProj;
       state.milestoneId = '';
-      if (state.projectId && state.tab === 'portfolio') state.tab = 'wbs';
+      if (!state.projectId) state.tab = 'portfolio';
+      else if (state.tab === 'portfolio') state.tab = 'wbs';
       syncTabUi();
       await refreshAll();
     }));
     el.querySelectorAll('[data-side-ms]').forEach(b => b.addEventListener('click', async () => {
-      state.milestoneId = state.milestoneId === b.dataset.sideMs ? '' : b.dataset.sideMs;
-      if (state.tab === 'portfolio') state.tab = 'wbs';
+      const mid = b.dataset.sideMs;
+      const msHint = (state.overview?.milestones || []).find(m => m.milestone_id === mid)
+        || (state.wbs?.milestones || []).find(m => m.milestone_id === mid);
+      if (msHint && msHint.project_id && state.projectId !== msHint.project_id) {
+        state.projectId = msHint.project_id;
+      }
+      state.milestoneId = mid;
+      state.tab = 'wbs';
+      state.wbsViewMode = 'gantt';
+      state.mobWbsPane = 'tree';
+      state.wbsQuickFilter = 'all';
+      state.wbsCollapsed.delete(`M:${mid}`);
       syncTabUi();
       await refreshAll();
+      const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === mid)
+        || (state.overview?.milestones || []).find(m => m.milestone_id === mid);
+      if (ms) {
+        openMilestoneInspector(ms);
+        renderMainView();
+        renderSidebarTree();
+      }
+      focusMainItem(`[data-wbs-row="ms"][data-id="${cssEsc(mid)}"]`);
     }));
     el.querySelectorAll('[data-side-area]').forEach(b => b.addEventListener('click', async () => {
+      const aid = b.dataset.sideArea;
       state.tab = 'areas';
+      state.baaldaAreaId = aid;
       syncTabUi();
       await refreshAll();
-      const area = state.areas.find(x => x.area_id === b.dataset.sideArea);
-      if (area) openAreaInspector(area);
+      const area = state.areas.find(x => x.area_id === aid);
+      if (area) {
+        openAreaInspector(area);
+        renderMainView();
+        renderSidebarTree();
+      }
+      focusMainItem([`[data-aid="${cssEsc(aid)}"]`, `[data-baalda-area="${cssEsc(aid)}"]`, `[data-area-row="${cssEsc(aid)}"]`]);
     }));
   }
 
@@ -10274,6 +10546,7 @@ p,.onb-helper{text-wrap:pretty}
     });
     el.querySelectorAll('[data-pf-filter]').forEach(b => b.addEventListener('click', async () => {
       state.pfFilter = b.dataset.pfFilter;
+      syncUrlHashState();
       if (b.dataset.pfFilter === 'done' && !state.includeArchived) {
         await setIncludeArchived(true);
         return;
@@ -10385,6 +10658,25 @@ p,.onb-helper{text-wrap:pretty}
   function openProjectInspector(p) {
     const s = p.summary || {};
     const pct = s.task_total ? Math.round(((s.task_done || 0) / s.task_total) * 100) : 0;
+    const deployUrl = typeof safeHttpUrl === 'function' ? safeHttpUrl(p.deploy_url || '') : '';
+    const deployHtml = deployUrl
+      ? `<a href="${esc(deployUrl)}" target="_blank" rel="noopener noreferrer">${esc(deployUrl)}</a>`
+      : '<span class="muted">미등록</span>';
+    const participantsLoaded = Array.isArray(state.projectParticipants) && state.projectParticipants.length > 0;
+    const memberCount = participantsLoaded
+      ? state.projectParticipants.filter(m => m.project_id === p.project_id).length
+      : (s.member_count ?? '-');
+    const projectAreas = (state.areas || []).filter(a => a.project_id === p.project_id);
+    const projectTasks = (state.tasks || []).filter(t => t.project_id === p.project_id);
+    const areaCapHtml = projectAreas.length
+      ? `<div class="cir-area-cap-list">${projectAreas.map(a => {
+          const areaTasks = projectTasks.filter(t => t.area_id === a.area_id);
+          const atot = areaTasks.length;
+          const adone = areaTasks.filter(t => t.status === 'done').length;
+          const apct = atot ? Math.round((adone / atot) * 100) : 0;
+          return `<button type="button" class="cir-area-cap-row" data-cir-area="${esc(a.area_id)}"><span>${esc(a.name || a.area_name || a.area_id)}</span><span style="display:inline-flex;align-items:center;gap:6px">${cirCapacityRingHtml(apct)}<b>${apct}%</b><span class="muted">${adone}/${atot}</span></span></button>`;
+        }).join('')}</div>`
+      : '<div class="muted" style="font-size:12px">프로젝트 진입 시 영역별 진척이 표시됩니다</div>';
     setInspector('PROJECT HEALTH', `${p.name} (${p.project_id})`, `
       <div class="insp-sec">
         <h4>저장소 · 거버넌스 상태</h4>
@@ -10393,6 +10685,13 @@ p,.onb-helper{text-wrap:pretty}
           <span class="badge cyan">${esc(p.repo)}</span>
           <span class="badge">${esc(p.default_branch || 'main')}</span>
           <span class="badge">${esc(p.merge_strategy || 'squash')}</span>
+        </div>
+        <div class="cir-prop-list" style="margin-top:8px">
+          <div class="cir-prop-row"><div class="cir-prop-k">상태</div><div class="cir-prop-v">${statusBadge(p.status)}</div></div>
+          <div class="cir-prop-row"><div class="cir-prop-k">진척도</div><div class="cir-prop-v">${cirCapacityRingHtml(pct)} <b>${pct}%</b> <span>(${s.task_done || 0}/${s.task_total || 0})</span></div></div>
+          <div class="cir-prop-row"><div class="cir-prop-k">배포 URL</div><div class="cir-prop-v">${deployHtml}</div></div>
+          <div class="cir-prop-row"><div class="cir-prop-k">저장소</div><div class="cir-prop-v">${esc(p.repo || '-')} · ${esc(p.default_branch || 'main')}</div></div>
+          <div class="cir-prop-row"><div class="cir-prop-k">참여 팀원</div><div class="cir-prop-v"><b>${esc(String(memberCount))}</b></div></div>
         </div>
         <div class="mini-4" style="grid-template-columns:repeat(2,1fr);margin-top:4px">
           <div class="mini-cell"><b>${pct}%</b><span>진척률 (${s.task_done || 0}/${s.task_total || 0})</span></div>
@@ -10404,6 +10703,10 @@ p,.onb-helper{text-wrap:pretty}
           <button class="btn sm primary" id="btnInspEnterWs" style="flex:1">작업 현황 보기 (WBS)</button>
           <button class="btn sm" id="btnInspEditProj">기본정보 수정</button>
         </div>
+      </div>
+      <div class="insp-sec">
+        <h4>영역별 진척 (Capacity)</h4>
+        ${areaCapHtml}
       </div>
       <div class="insp-sec">
         <h4>체크리스트</h4>
@@ -10422,6 +10725,13 @@ p,.onb-helper{text-wrap:pretty}
       await refreshAll();
     });
     document.getElementById('btnInspEditProj').addEventListener('click', () => openProjectModal(p));
+    document.querySelectorAll('.cir-area-cap-row').forEach(btn => btn.addEventListener('click', async () => {
+      state.projectId = p.project_id;
+      state.taskFacets = Object.assign({ status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false }, state.taskFacets || {});
+      state.taskFacets.area = btn.dataset.cirArea || '';
+      await switchTab('tasks');
+      await refreshAll();
+    }));
   }
 
   // =========================================================
@@ -10670,7 +10980,7 @@ p,.onb-helper{text-wrap:pretty}
                 <div class="wbs-c-dates">
                   <button type="button" class="wbs-date-pill" data-wbs-open-date="task:${esc(t.task_id)}" title="${fmtIsoInput(t.start_at)} ~ ${fmtIsoInput(t.due_at)} (클릭해 편집)">${fmtDateRange(t.start_at, t.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">D+${Math.max(1, Math.ceil((nowMs - Number(t.due_at)) / DAY))}</span>` : ''}
                 </div>
-                <div class="wbs-c-stat">${statusBadge(t.status)}</div>
+                <div class="wbs-c-stat"><button type="button" class="cir-inline-pick" data-cir-pick="status" data-task-id="${esc(t.task_id)}" title="클릭하여 상태 바로 변경" aria-haspopup="menu">${statusBadge(t.status)}</button></div>
                 <div class="wbs-c-act">
                   <span class="wbs-act-desktop" style="display:inline-flex;gap:3px">
                     <button class="btn xs ghost" data-wbs-move="up:${esc(t.task_id)}" title="위로">↑</button>
@@ -11651,11 +11961,11 @@ p,.onb-helper{text-wrap:pretty}
                 <tr data-task-id="${esc(t.task_id)}" style="cursor:pointer" class="${state.selectedTasks.has(t.task_id) ? 'active-row' : ''}">
                   <td><input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${state.selectedTasks.has(t.task_id) ? 'checked' : ''} aria-label="${esc(t.title)} 선택"></td>
                   <td class="mono">${esc(t.task_id)}</td>
-                  <td>${esc(t.assignee_host || '-')} · <b>${esc(resolvePeerDisplayName(t.assignee_id || '', t))}</b></td>
+                  <td><button type="button" class="cir-inline-pick" data-cir-pick="assignee" data-task-id="${esc(t.task_id)}" title="클릭하여 담당자 바로 변경" aria-haspopup="menu">${esc(t.assignee_host || '-')} · <b>${esc(resolvePeerDisplayName(t.assignee_id || '', t))}</b></button></td>
                   <td class="mono">${esc(t.area_name || t.area_id)}</td>
                   <td><b>${esc(t.title)}</b></td>
-                  <td><span class="badge">${esc(t.priority)}</span></td>
-                  <td>${statusBadge(t.status)}</td>
+                  <td><button type="button" class="cir-inline-pick" data-cir-pick="priority" data-task-id="${esc(t.task_id)}" title="클릭하여 우선순위 바로 변경" aria-haspopup="menu"><span class="badge">${esc(t.priority)}</span></button></td>
+                  <td><button type="button" class="cir-inline-pick" data-cir-pick="status" data-task-id="${esc(t.task_id)}" title="클릭하여 상태 바로 변경" aria-haspopup="menu">${statusBadge(t.status)}</button></td>
                   <td class="mono">${t.pr_number ? `#${t.pr_number}` : '-'}</td>
                   <td class="mono">${fmtDate(t.due_at)}</td>
                 </tr>
@@ -11986,13 +12296,14 @@ p,.onb-helper{text-wrap:pretty}
       try { localStorage.setItem('pt.kanban.hideEmpty', prefs.hideEmpty ? '0' : '1'); } catch {}
       renderTasksView(el);
     });
-    el.querySelector('#facetStatus')?.addEventListener('change', e => { f.status = e.target.value; renderTasksView(el); });
+    el.querySelector('#facetStatus')?.addEventListener('change', e => { f.status = e.target.value; syncUrlHashState(); renderTasksView(el); });
     el.querySelector('#facetArea')?.addEventListener('change', e => { f.area = e.target.value; renderTasksView(el); });
     el.querySelector('#facetHost')?.addEventListener('change', e => { f.host = e.target.value; renderTasksView(el); });
     el.querySelector('#btnFacetBlocked')?.addEventListener('click', () => { f.blockedOnly = !f.blockedOnly; renderTasksView(el); });
     el.querySelector('#btnFacetPr')?.addEventListener('click', () => { f.withPrOnly = !f.withPrOnly; renderTasksView(el); });
     el.querySelector('#btnClearTaskFacets')?.addEventListener('click', () => {
       state.taskFacets = { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
+      syncUrlHashState();
       renderTasksView(el);
     });
     el.querySelector('#btnAddTaskBoard').addEventListener('click', () => openAddTaskModal(null));
@@ -13585,6 +13896,7 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelectorAll('[data-inf-stage]').forEach(b => b.addEventListener('click', () => {
       const st = b.dataset.infStage;
       state.infStageFilter = state.infStageFilter === st && st !== 'all' ? 'all' : st;
+      syncUrlHashState();
       renderInflightView(el);
     }));
     el.querySelectorAll('[data-inf-copy]').forEach(b => b.addEventListener('click', async e => {
@@ -14959,6 +15271,7 @@ p,.onb-helper{text-wrap:pretty}
       }));
       el.querySelectorAll('[data-room-kind]').forEach(b => b.addEventListener('click', () => {
         state.roomKindFilter = b.dataset.roomKind;
+        syncUrlHashState();
         renderThreadsView(el);
       }));
       el.querySelectorAll('[data-tri-pin]').forEach(b => b.addEventListener('click', e => {
@@ -17262,8 +17575,24 @@ p,.onb-helper{text-wrap:pretty}
           ${violation ? '<span class="uxi-pr-violation">⚠ 범위 초과</span>' : ''}
         </div>`;
     };
+    const cirFileBuckets = [
+      { title: '구현 코드', items: [], adds: 0, dels: 0 },
+      { title: '테스트', items: [], adds: 0, dels: 0 },
+      { title: '문서·설정', items: [], adds: 0, dels: 0 }
+    ];
+    prFiles.forEach(f => {
+      const name = String(f.filename || f.path || f.name || '').toLowerCase();
+      const adds = Number(f.additions ?? f.adds ?? f.added ?? 0) || 0;
+      const dels = Number(f.deletions ?? f.dels ?? f.deleted ?? 0) || 0;
+      const isTest = /(^|\/)(tests?|__tests__|spec)\/|(^|\/)test_[^/]+\.py$|\.(test|spec|cy)\.[a-z0-9]+$|_test\.(rs|go|py|ts|js)$/.test(name);
+      const isDocConfig = !isTest && /(^|\/)(docs?|\.github)\/|\.(md|mdx|json|ya?ml|toml|ini|cfg|lock)$|(^|\/)([^/]*\.)?config\.(js|ts|mjs|cjs|json|ya?ml|toml)$/.test(name);
+      const bucket = isTest ? cirFileBuckets[1] : (isDocConfig ? cirFileBuckets[2] : cirFileBuckets[0]);
+      bucket.items.push(f);
+      bucket.adds += adds;
+      bucket.dels += dels;
+    });
     const fileRowsHtml = prFiles.length
-      ? prFiles.map(fileRowHtml).join('')
+      ? cirFileBuckets.filter(g => g.items.length).map(g => `<details class="cir-file-cat" open><summary><span>${esc(g.title)}</span><span>${g.items.length}개 · +${g.adds} -${g.dels}</span></summary><div class="cir-file-cat-body">${g.items.map(fileRowHtml).join('')}</div></details>`).join('')
       : '<div class="muted" style="font-size:12px">파일 목록 동기화 대기</div>';
 
     const ciStateOf = c => {
@@ -20419,8 +20748,32 @@ p,.onb-helper{text-wrap:pretty}
       await refreshAll();
     });
     document.getElementById('globalMilestoneSel').addEventListener('change', async e => {
-      state.milestoneId = e.target.value;
+      const mid = e.target.value;
+      state.milestoneId = mid;
+      if (mid && state.tab === 'wbs') {
+        state.wbsCollapsed.delete(`M:${mid}`);
+        state.wbsQuickFilter = 'all';
+      }
       await refreshAll();
+      if (mid && state.tab === 'wbs') {
+        const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === mid)
+          || (state.overview?.milestones || []).find(m => m.milestone_id === mid);
+        if (ms) {
+          openMilestoneInspector(ms);
+          renderMainView();
+          const escMid = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(mid) : mid.replace(/["\\]/g, '\\$&');
+          requestAnimationFrame(() => {
+            const row = document.querySelector(`#mainView [data-wbs-row="ms"][data-id="${escMid}"]`);
+            if (row) {
+              try { row.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); } catch {}
+              row.classList.remove('side-focus-pulse');
+              void row.offsetWidth;
+              row.classList.add('side-focus-pulse');
+              setTimeout(() => row.classList.remove('side-focus-pulse'), 1500);
+            }
+          });
+        }
+      }
     });
     document.getElementById('btnNewProjectTop').addEventListener('click', () => openProjectModal(null));
     document.getElementById('btnEditProjectTop').addEventListener('click', () => {
@@ -20877,6 +21230,11 @@ p,.onb-helper{text-wrap:pretty}
           MobLayerStack.closeTopLayer();
           return;
         }
+        if (document.getElementById('cirInlinePopover')) {
+          e.preventDefault();
+          closeCirInlinePopover();
+          return;
+        }
         if (document.getElementById('calMorePopover')) {
           e.preventDefault();
           closeCalMorePopover();
@@ -20959,8 +21317,25 @@ p,.onb-helper{text-wrap:pretty}
       if (lower === 'n') { e.preventDefault(); openAddThreadModal(); return; }
       if (lower === 'm') { e.preventDefault(); openAddMilestoneModal(); return; }
       if (lower === 'd') { e.preventDefault(); openAddDeviceModal(); return; }
-      if (lower === 'j') { e.preventDefault(); moveKbdListCursor(1); return; }
-      if (lower === 'k') { e.preventDefault(); moveKbdListCursor(-1); return; }
+      if (lower === 'j' || lower === 'k') {
+        e.preventDefault();
+        const delta = lower === 'j' ? 1 : -1;
+        if (state.tab === 'threads') {
+          const btns = Array.from(document.querySelectorAll('#mainView [data-room-thread]'));
+          if (btns.length) {
+            const curIdx = btns.findIndex(b => b.dataset.roomThread === state.activeThreadId);
+            const nextIdx = curIdx < 0 ? (delta > 0 ? 0 : btns.length - 1) : (curIdx + delta + btns.length) % btns.length;
+            const target = btns[nextIdx];
+            if (target) {
+              target.scrollIntoView({ block: 'nearest' });
+              target.click();
+              return;
+            }
+          }
+        }
+        moveKbdListCursor(delta);
+        return;
+      }
       if (state.tab === 'threads') {
         if (lower === 'p' && state.activeThreadId) {
           e.preventDefault();
