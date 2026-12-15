@@ -17661,8 +17661,13 @@ p,.onb-helper{text-wrap:pretty}
     }));
   }
 
+  function f4Icon(name, size = 14) {
+    if (typeof icoSvg === 'function') return icoSvg(name, size);
+    return '';
+  }
+
   function openPairBridgeInspector(fromId, toId) {
-    setInspector('PEER LINK', `${fromId} ↔ ${toId}`, `
+    setInspector('피어 연결', `${fromId} ↔ ${toId}`, `
       ${renderBridgeInspectorSection(fromId, toId)}
     `, { type: 'pair', id: `${fromId}|${toId}`, title: `${fromId} ↔ ${toId}`, data: { fromId, toId } });
     bindBridgeInspectorEvents(() => openPairBridgeInspector(fromId, toId));
@@ -17700,7 +17705,7 @@ p,.onb-helper{text-wrap:pretty}
       </div>
       <div class="insp-sec">
         <h4>할당 과제 (${assigned.length})</h4>
-        ${assigned.length ? assigned.map(t => `<div style="font-size:11px"><b>${esc(t.task_id)}</b> ${esc(t.title)} ${statusBadge(t.status)}</div>`).join('') : '<div class="muted" style="font-size:11px">할당된 과제가 없습니다.</div>'}
+        ${assigned.length ? assigned.map(t => `<div style="font-size:11px"><b>${esc(fmtHumanId(t.task_id, 'task'))}</b> ${esc(t.title)} ${statusBadge(t.status)}</div>`).join('') : '<div class="muted" style="font-size:11px">할당된 과제가 없습니다.</div>'}
       </div>
       ${renderBridgeInspectorSection(m.peer_id, '')}
     `, { type: 'member', id: m.peer_id, title: m.peer_id, data: m });
@@ -17951,7 +17956,7 @@ p,.onb-helper{text-wrap:pretty}
     const msPct = msTasks.length ? Math.round((msDone / msTasks.length) * 100) : 0;
     const msSpecCnt = msTasks.filter(x => x.spec_path || x.spec_url).length;
     const msIssueCnt = msTasks.filter(x => x.issue_number || x.issue_url).length;
-    setInspector('MILESTONE', `${m.milestone_id} · ${m.title}`, `
+    setInspector('마일스톤', `${fmtHumanId(m.milestone_id, 'milestone')} · ${m.title}`, `
       <div class="insp-sec">
         <h4>목표 · 진행 현황</h4>
         <div class="uxi-ms-goal ${m.goal_criteria ? '' : 'uxi-empty'}">${m.goal_criteria ? esc(m.goal_criteria) : '목표 기준(Goal Criteria)이 아직 등록되지 않았습니다.'}</div>
@@ -18087,9 +18092,9 @@ p,.onb-helper{text-wrap:pretty}
           })()}
           ${t.issue_number ? (uxiIssueUrl
             ? (uxiIssueSafeUrl
-              ? `<a class="uxi-doc-chip" data-uxi-issue href="${esc(uxiIssueSafeUrl)}" target="_blank" rel="noopener noreferrer" title="이슈 #${esc(t.issue_number)} 열기">🎯 이슈 #${esc(t.issue_number)}</a>`
-              : `<span class="uxi-doc-chip" data-uxi-issue title="안전하지 않은 이슈 링크는 비활성화됨">🎯 이슈 #${esc(t.issue_number)}</span>`)
-            : `<button type="button" class="uxi-doc-chip" data-uxi-issue data-copy-text="${esc(String(t.issue_number))}" title="클릭하여 이슈 번호 복사">🎯 이슈 #${esc(t.issue_number)}</button>`) : ''}
+              ? `<a class="uxi-doc-chip" data-uxi-issue href="${esc(uxiIssueSafeUrl)}" target="_blank" rel="noopener noreferrer" title="이슈 #${esc(t.issue_number)} 열기">${f4Icon('target', 12)} 이슈 #${esc(t.issue_number)}</a>`
+              : `<span class="uxi-doc-chip" data-uxi-issue title="안전하지 않은 이슈 링크는 비활성화됨">${f4Icon('target', 12)} 이슈 #${esc(t.issue_number)}</span>`)
+            : `<button type="button" class="uxi-doc-chip" data-uxi-issue data-copy-text="${esc(String(t.issue_number))}" title="클릭하여 이슈 번호 복사">${f4Icon('target', 12)} 이슈 #${esc(t.issue_number)}</button>`) : ''}
           <button type="button" class="btn xs ghost uxi-doc-add-btn" id="btnUxiDocLink" title="설계·이슈 연결 편집">${(uxiSpecLabel || t.issue_number) ? '✎ 연결 편집' : '+ 설계·이슈 연결'}</button>
         </div>
       </div>
@@ -18448,9 +18453,9 @@ p,.onb-helper{text-wrap:pretty}
 
     const specChip = item.spec_url
       ? (specUrl
-        ? `<a class="uxi-link-chip" href="${esc(specUrl)}" target="_blank" rel="noopener noreferrer" title="연결된 설계 문서 열기">📄 설계</a>`
-        : `<span class="uxi-link-chip" title="안전하지 않은 설계 링크는 비활성화됨">📄 설계</span>`)
-      : (item.spec_path ? `<button type="button" class="uxi-link-chip" data-pr-copy="${esc(item.spec_path)}" title="설계 경로 복사: ${esc(item.spec_path)}">📄 설계</button>` : '');
+        ? `<a class="uxi-link-chip" href="${esc(specUrl)}" target="_blank" rel="noopener noreferrer" title="연결된 설계 문서 열기">${f4Icon('file', 12)} 설계</a>`
+        : `<span class="uxi-link-chip" title="안전하지 않은 설계 링크는 비활성화됨">${f4Icon('file', 12)} 설계</span>`)
+      : (item.spec_path ? `<button type="button" class="uxi-link-chip" data-pr-copy="${esc(item.spec_path)}" title="설계 경로 복사: ${esc(item.spec_path)}">${f4Icon('file', 12)} 설계</button>` : '');
     const issueChip = item.issue_number
       ? (item.issue_url
         ? (issueUrl
@@ -18472,7 +18477,7 @@ p,.onb-helper{text-wrap:pretty}
           <span class="uxi-pr-file-name" title="${esc(name)}">${esc(name)}</span>
           <span class="badge ${violation ? 'danger' : 'cyan'}">${esc(fileStatusLabel(f.status))}</span>
           <span class="uxi-pr-file-diff">+${adds} -${dels}</span>
-          ${violation ? '<span class="uxi-pr-violation">⚠ 범위 초과</span>' : ''}
+          ${violation ? `<span class="uxi-pr-violation">${f4Icon('warn', 12)} 범위 초과</span>` : ''}
         </div>`;
     };
     const cirFileBuckets = [
@@ -18695,7 +18700,7 @@ p,.onb-helper{text-wrap:pretty}
           ${mobReadFirstCell('앞섬/뒤처짐', `<span class="badge">${esc(rfDiverge)}</span>`)}
           ${mobReadFirstCell('활성 과제', `<span class="badge">${rfActive}건</span>`)}
           ${rfPrCnt ? mobReadFirstCell('PR', `<span class="badge cyan">${rfPrCnt}건</span>`) : ''}
-          ${a.drift_count ? mobReadFirstCell('드리프트', `<span class="badge danger">${esc(a.drift_count)}</span>`) : ''}
+          ${a.drift_count ? mobReadFirstCell('커밋 지연', `<span class="badge danger">${esc(a.drift_count)}</span>`) : ''}
         </div>
       </div>
       ${mobInspJumpChipsHtml([
@@ -18714,7 +18719,7 @@ p,.onb-helper{text-wrap:pretty}
       <div class="insp-sec">
         <h4>영역 경계 위반</h4>
         <div class="uxi-violation-box">
-          <span class="badge danger">⚠ 위반 ${violCnt}건 감지</span>
+          <span class="badge danger">${f4Icon('warn', 12)} 위반 ${violCnt}건 감지</span>
           <div class="uxi-violation-file">승인된 글롭 외 파일 수정이 감지되었습니다. 연결된 <code>PR</code>·위반 스레드에서 상세 파일과 사유를 확인하세요.</div>
           <button type="button" class="btn sm danger-outline" id="btnUxiViolJump">위반 스레드·PR 확인 ↗</button>
         </div>
@@ -18798,7 +18803,7 @@ p,.onb-helper{text-wrap:pretty}
             <h4>연관 할일</h4>
             <div style="display:flex;flex-direction:column;gap:6px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:9px 10px">
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
-                <b style="font-size:12.5px">${esc(linkedTask.task_id)} · ${esc(linkedTask.title)}</b>
+                <b style="font-size:12.5px">${esc(fmtHumanId(linkedTask.task_id, 'task'))} · ${esc(linkedTask.title)}</b>
                 ${statusBadge(linkedTask.status)}
               </div>
               <div class="muted" style="font-size:11.5px">담당: ${esc(resolvePeerDisplayName(linkedTask.assignee_id || '-', linkedTask))}${linkedTask.pr_number ? ` · PR #${esc(linkedTask.pr_number)}` : ''}</div>
@@ -19104,7 +19109,7 @@ p,.onb-helper{text-wrap:pretty}
     const PROJ_PRESETS = {
       monorepo: {
         label: '모노레포 팀 프로젝트',
-        sub: '멀티 패키지 · Squash · 드리프트 20',
+        sub: '멀티 패키지 · Squash · 커밋 지연 20',
         branch: 'main',
         env: 'staging',
         merge: 'squash',
@@ -19156,7 +19161,7 @@ p,.onb-helper{text-wrap:pretty}
         <div class="f-group"><label for="mpEnv">배포 환경</label><input id="mpEnv" value="${esc(proj?.deploy_env || '')}" placeholder="production"></div>
         <div class="f-group"><label for="mpUrl">배포 URL</label><input id="mpUrl" value="${esc(proj?.deploy_url || '')}" placeholder="https://team.example.com"></div>
         <div class="f-group full"><label for="mpLocalPath">로컬 저장소 경로 (TODO·.sdd·.todo-flow 자동 스캔, 선택)</label><input id="mpLocalPath" value="${esc(proj?.local_path || '')}" placeholder="/path/to/local/repo"></div>
-        <div class="f-group"><label for="mpDrift">드리프트 경고 임계(N)</label><input id="mpDrift" type="number" value="${proj?.drift_warn_n ?? 20}"></div>
+        <div class="f-group"><label for="mpDrift">커밋 지연 경고 임계(N)</label><input id="mpDrift" type="number" value="${proj?.drift_warn_n ?? 20}"></div>
         <div class="f-group"><label for="mpMerge">머지 전략</label>
           <select id="mpMerge">${['squash', 'merge', 'rebase'].map(s => `<option value="${s}" ${proj?.merge_strategy === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
         </div>
@@ -19255,12 +19260,12 @@ p,.onb-helper{text-wrap:pretty}
     const arList = state.areas || [];
     const msList = state.overview?.milestones || [];
     const TASK_PRESETS = [
-      { label: '⚡ 기능 구현', title: '핵심 기능 구현 및 단위 테스트 작성', prio: 'P1' },
-      { label: '🛡 보안·검증', title: '보안·권한 경계 점검 및 회귀 검증 (P0)', prio: 'P0' },
-      { label: '🐞 버그 수정', title: '재현 케이스 추가 및 원인 수정', prio: 'P1' },
-      { label: '📖 문서·정리', title: '운영 가이드·릴리즈 노트 갱신', prio: 'P2' }
+      { label: '기능 구현', title: '핵심 기능 구현 및 단위 테스트 작성', prio: 'P1' },
+      { label: '보안·검증', title: '보안·권한 경계 점검 및 회귀 검증 (P0)', prio: 'P0' },
+      { label: '버그 수정', title: '재현 케이스 추가 및 원인 수정', prio: 'P1' },
+      { label: '문서·정리', title: '운영 가이드·릴리즈 노트 갱신', prio: 'P2' }
     ];
-    openModal(parentTaskId ? `하위 과제 추가 (상위: ${parentTaskId})` : '새 과제 추가', `
+    openModal(parentTaskId ? `하위 과제 추가 (상위: ${fmtHumanId(parentTaskId, 'task')})` : '새 과제 추가', `
       <div class="mob-starter-presets" role="group" aria-label="빠른 과제 프리셋">
         <span class="mob-starter-presets-lbl">✦ 빠른 스타터 프리셋</span>
         ${TASK_PRESETS.map((p, i) => `<button type="button" class="mob-starter-chip" data-task-preset="${i}">${esc(p.label)}</button>`).join('')}
@@ -19271,7 +19276,7 @@ p,.onb-helper{text-wrap:pretty}
           <select id="mtArea">${arList.map(a => `<option value="${esc(a.area_id)}">${esc(a.name)}</option>`).join('')}</select>
         </div>
         <div class="f-group"><label for="mtMs">마일스톤</label>
-          <select id="mtMs"><option value="">없음</option>${msList.map(m => `<option value="${esc(m.milestone_id)}">${esc(m.milestone_id)} · ${esc(m.title)}</option>`).join('')}</select>
+          <select id="mtMs"><option value="">없음</option>${msList.map(m => `<option value="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${esc(m.title)}</option>`).join('')}</select>
         </div>
         <div class="f-group"><label for="mtPrio">우선순위</label>
           <select id="mtPrio"><option value="P0">P0</option><option value="P1" selected>P1</option><option value="P2">P2</option></select>
@@ -19350,9 +19355,9 @@ p,.onb-helper{text-wrap:pretty}
     const pid = activeProjectIdFallback();
     const arList = state.areas || [];
     const THR_PRESETS = [
-      { label: '🔴 one-way 승인', title: 'DB·보안 one-way 변경 승인 요청', kind: 'decision', sev: 'critical' },
-      { label: '🚧 차단 이슈', title: '의존성/테스트 차단 원인 해결 협의', kind: 'blocker', sev: 'critical' },
-      { label: '🤝 영역 합의', title: '교차 영역 API 계약 변경 합의', kind: 'agreement', sev: 'warn' }
+      { label: '승인 필수 요청', title: 'DB·보안 승인 필수 변경 요청', kind: 'decision', sev: 'critical' },
+      { label: '차단 이슈', title: '의존성/테스트 차단 원인 해결 협의', kind: 'blocker', sev: 'critical' },
+      { label: '영역 합의', title: '교차 영역 API 계약 변경 합의', kind: 'agreement', sev: 'warn' }
     ];
     openModal('새 결정·논의 열기', `
       <div class="mob-starter-presets" role="group" aria-label="빠른 논의 프리셋">
@@ -19515,7 +19520,7 @@ p,.onb-helper{text-wrap:pretty}
       </div>
 
       <div class="onb-guard-bar" id="onbUncopiedGuard" role="alert" hidden>
-        <div><b>⚠ 미복사 토큰 확인:</b> 방금 발급된 토큰을 아직 복사하거나 내려받지 않았습니다. 창을 닫으면 원문을 다시 볼 수 없습니다.</div>
+        <div><b>${f4Icon('warn', 13)} 미복사 토큰 확인:</b> 방금 발급된 토큰을 아직 복사하거나 내려받지 않았습니다. 창을 닫으면 원문을 다시 볼 수 없습니다.</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button type="button" class="btn xs primary" id="btnOnbGuardStay">돌아가서 복사</button>
           <button type="button" class="btn xs danger-outline" id="btnOnbGuardClose">그래도 닫기</button>
@@ -19528,20 +19533,20 @@ p,.onb-helper{text-wrap:pretty}
       </div>
 
       <div class="onb-hb-banner" id="onbHbBanner" role="status" aria-live="polite" hidden>
-        <span id="onbHbBannerTxt">📡 첫 하트비트 수신 대기 중...</span>
+        <span id="onbHbBannerTxt">${f4Icon('radio', 14)} 첫 하트비트 수신 대기 중...</span>
         <span class="badge cyan" id="onbHbBannerState">대기 중</span>
       </div>
 
       <div class="onb-tablist" role="tablist" aria-label="에이전트 연결 방식">
-        <button type="button" class="onb-tab" id="tabOnbMcp" role="tab" aria-selected="true" aria-controls="panelOnbMcp" tabindex="0"><span aria-hidden="true">⚡</span> 무설치 MCP 연결 (권장)</button>
-        <button type="button" class="onb-tab" id="tabOnbInstaller" role="tab" aria-selected="false" aria-controls="panelOnbInstaller" tabindex="-1"><span aria-hidden="true">📦</span> 설치형 리포터 (무인 상시·Outbox)</button>
+        <button type="button" class="onb-tab" id="tabOnbMcp" role="tab" aria-selected="true" aria-controls="panelOnbMcp" tabindex="0"><span aria-hidden="true">${f4Icon('bolt', 14)}</span> 무설치 MCP 연결 (권장)</button>
+        <button type="button" class="onb-tab" id="tabOnbInstaller" role="tab" aria-selected="false" aria-controls="panelOnbInstaller" tabindex="-1"><span aria-hidden="true">${f4Icon('box', 14)}</span> 설치형 리포터 (무인 상시·Outbox)</button>
       </div>
 
       <div class="onb-live-bar" role="region" aria-label="실시간 연결 도달성 점검">
         <div class="onb-live-result" id="onbLiveCheckResult" aria-live="polite">
           <span>발급 전 <code>/health</code> 연결 상태와 지연(ms)을 읽기 전용으로 점검할 수 있습니다.</span>
         </div>
-        <button type="button" class="btn xs" id="btnOnbLiveCheck">🩺 연결 테스트</button>
+        <button type="button" class="btn xs" id="btnOnbLiveCheck">${f4Icon('stethoscope', 13)} 연결 테스트</button>
       </div>
 
       <section class="onb-panel" id="panelOnbMcp" role="tabpanel" aria-labelledby="tabOnbMcp">
@@ -19587,7 +19592,7 @@ p,.onb-helper{text-wrap:pretty}
           <div class="f-group">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
               <span class="f-label" id="onbMcpSnippetHeading">1줄 설정 (Claude Code)</span>
-              <button type="button" class="btn xs" id="btnDownloadMcpJson" aria-label="MCP 설정 JSON 파일 저장">⬇ JSON 저장</button>
+              <button type="button" class="btn xs" id="btnDownloadMcpJson" aria-label="MCP 설정 JSON 파일 저장">${f4Icon('file', 12)} JSON 저장</button>
             </div>
             <div class="onb-snippet-box">
               <pre><code id="onbMcpSnippet"></code></pre>
@@ -19629,9 +19634,9 @@ p,.onb-helper{text-wrap:pretty}
         <div class="f-group">
           <span class="f-label" id="onbOsSegLabel">대상 운영체제 (OS 자동 감지됨)</span>
           <div class="os-seg" id="onbOsSeg" role="group" aria-labelledby="onbOsSegLabel">
-            <button type="button" class="os-seg-btn ${selectedOs === 'macos' ? 'active' : ''}" data-os="macos" data-inst-os="macos" aria-pressed="${selectedOs === 'macos' ? 'true' : 'false'}"><span aria-hidden="true">🍎</span> macOS (launchd)</button>
-            <button type="button" class="os-seg-btn ${selectedOs === 'linux' ? 'active' : ''}" data-os="linux" data-inst-os="linux" aria-pressed="${selectedOs === 'linux' ? 'true' : 'false'}"><span aria-hidden="true">🐧</span> Linux (systemd)</button>
-            <button type="button" class="os-seg-btn ${selectedOs === 'windows' ? 'active' : ''}" data-os="windows" data-inst-os="windows" aria-pressed="${selectedOs === 'windows' ? 'true' : 'false'}"><span aria-hidden="true">🪟</span> Windows (작업 스케줄러)</button>
+            <button type="button" class="os-seg-btn ${selectedOs === 'macos' ? 'active' : ''}" data-os="macos" data-inst-os="macos" aria-pressed="${selectedOs === 'macos' ? 'true' : 'false'}"><span aria-hidden="true">${f4Icon('apple', 14)}</span> macOS (launchd)</button>
+            <button type="button" class="os-seg-btn ${selectedOs === 'linux' ? 'active' : ''}" data-os="linux" data-inst-os="linux" aria-pressed="${selectedOs === 'linux' ? 'true' : 'false'}"><span aria-hidden="true">${f4Icon('linux', 14)}</span> Linux (systemd)</button>
+            <button type="button" class="os-seg-btn ${selectedOs === 'windows' ? 'active' : ''}" data-os="windows" data-inst-os="windows" aria-pressed="${selectedOs === 'windows' ? 'true' : 'false'}"><span aria-hidden="true">${f4Icon('windows', 14)}</span> Windows (작업 스케줄러)</button>
           </div>
         </div>
 
@@ -19653,7 +19658,7 @@ p,.onb-helper{text-wrap:pretty}
           <div class="onb-relay-toggle">
             <label for="chkOnbRelayAutoFill">
               <input type="checkbox" id="chkOnbRelayAutoFill">
-              <span>🔒 Blind E2EE Relay 자동 채움 (<code>PEERS_RELAY_*</code>)</span>
+              <span>${f4Icon('lock', 13)} Blind E2EE Relay 자동 채움 (<code>PEERS_RELAY_*</code>)</span>
             </label>
             <span class="badge ${state.healthSnap?.relay?.connected ? 'ok' : ''}" id="onbRelayStatePill">
               ${state.healthSnap?.relay ? (state.healthSnap.relay.connected ? '릴레이 활성' : '릴레이 대기') : '미사용 (로컬/직접)'}
@@ -19678,7 +19683,7 @@ p,.onb-helper{text-wrap:pretty}
             <span class="badge ok">30분 유효 · 1회용 자동 등록 코드 발급됨</span>
             <span class="mono muted" id="onbCodeLabel" style="font-size:10.5px"></span>
           </div>
-          <a class="btn emerald" id="onbDownloadLink" href="#" download>⬇ 설치 파일 내려받기</a>
+          <a class="btn emerald" id="onbDownloadLink" href="#" download>${f4Icon('file', 12)} 설치 파일 내려받기</a>
           <div class="f-group">
             <span class="f-label">1줄 실행 명령어</span>
             <div class="kdx-term-card">
@@ -19724,7 +19729,7 @@ p,.onb-helper{text-wrap:pretty}
       </section>
 
       <div class="onb-sec-note">
-        🔒 <b>보안 안내:</b> 공유 링크의 연결 코드는 URL <code>#fragment</code>에만 남아 리버스 프록시·서버 로그에 기록되지 않으며, SHA-256 지문으로 대역 외 검증이 가능합니다.
+        ${f4Icon('lock', 13)} <b>보안 안내:</b> 공유 링크의 연결 코드는 URL <code>#fragment</code>에만 남아 리버스 프록시·서버 로그에 기록되지 않으며, SHA-256 지문으로 대역 외 검증이 가능합니다.
       </div>
       <span class="sr-only" id="onbCopyLive" aria-live="polite"></span>
     `, () => { closeModal(); }, false, null, { wide: true });
@@ -19785,7 +19790,7 @@ p,.onb-helper{text-wrap:pretty}
         const txt = document.getElementById('onbHbBannerTxt');
         const stBadge = document.getElementById('onbHbBannerState');
         if (banner) { banner.hidden = false; banner.classList.add('connected'); }
-        if (txt) txt.textContent = `🎉 ${matched.display_name || matched.host_id} 첫 하트비트 감지 완료!`;
+        if (txt) txt.textContent = `${matched.display_name || matched.host_id} 첫 하트비트 감지 완료!`;
         if (stBadge) { stBadge.className = 'badge ok'; stBadge.textContent = '연결 완료'; }
         if (watchPollTimer) { clearInterval(watchPollTimer); watchPollTimer = null; }
         toast(`${matched.display_name || matched.host_id} 첫 하트비트가 감지되었습니다!`, 'ok');
@@ -19799,7 +19804,7 @@ p,.onb-helper{text-wrap:pretty}
       const txt = document.getElementById('onbHbBannerTxt');
       const stBadge = document.getElementById('onbHbBannerState');
       if (banner) { banner.hidden = false; banner.classList.remove('connected'); }
-      if (txt) txt.textContent = `📡 ${watchedHostId ? `${watchedHostId} ` : ''}첫 하트비트 감지 대기 중... (복사 후 에이전트를 실행하세요)`;
+      if (txt) txt.textContent = `${watchedHostId ? `${watchedHostId} ` : ''}첫 하트비트 감지 대기 중... (복사 후 에이전트를 실행하세요)`;
       if (stBadge) { stBadge.className = 'badge cyan'; stBadge.textContent = '실시간 감시'; }
       state._onDevicesUpdated = checkHeartbeatMatch;
       if (watchPollTimer) clearInterval(watchPollTimer);
@@ -19919,7 +19924,7 @@ p,.onb-helper{text-wrap:pretty}
         if (rCode) rCode.textContent = buildRelayFlagsText();
       } finally {
         btn.disabled = false;
-        btn.textContent = '🩺 연결 테스트';
+        btn.textContent = '연결 테스트';
       }
     });
 
@@ -20041,7 +20046,7 @@ p,.onb-helper{text-wrap:pretty}
       inp.setAttribute('aria-invalid', bad ? 'true' : 'false');
       const hint = document.getElementById('onbMcpUrlHint');
       if (hint) {
-        hint.textContent = bad ? '⚠ URL은 http:// 또는 https:// 로 시작해야 합니다.' : 'http:// 또는 https:// 로 시작하는 접속 주소를 입력하세요.';
+        hint.textContent = bad ? 'URL은 http:// 또는 https:// 로 시작해야 합니다.' : 'http:// 또는 https:// 로 시작하는 접속 주소를 입력하세요.';
         hint.style.color = bad ? 'var(--red)' : '';
       }
     });
@@ -20244,7 +20249,7 @@ p,.onb-helper{text-wrap:pretty}
       { term: '리스 (Lease)', desc: '에이전트가 과제를 수임할 때 부여되는 시간 임대 계약입니다. 하트비트가 끊기면 자동 회수되어 유령 잠금을 방지합니다.' },
       { term: '증빙 (Evidence)', desc: '과제 완료 전 제출하는 테스트 출력, 게이트 통과 로그, PR 링크 등 객관적 검증 근거입니다.' },
       { term: '결정 기록 (ADR)', desc: '아키텍처·보안·정책 합의 사항을 스레드에서 확정해 영구 기록하고 관련 에이전트에 전파하는 문서입니다.' },
-      { term: 'One-way Door', desc: 'DB 스키마 변경, 권한/보안 정책, 프로덕션 배포 등 되돌리기 어려운 변경입니다. 반드시 사람 승인을 거칩니다.' },
+      { term: '승인 필수 변경', desc: 'DB 스키마 변경, 권한/보안 정책, 프로덕션 배포 등 되돌리기 어려운 변경입니다. 반드시 사람 승인을 거칩니다.' },
       { term: 'Blind E2EE Relay', desc: '릴레이 서버가 내용을 복호화할 수 없는 종단간 암호화(E2EE) 아웃바운드 터널로 원격 머신을 안전하게 잇습니다.' },
       { term: 'Outbox', desc: '설치형 리포터가 네트워크 단절 중 발생한 하트비트·증빙 이벤트를 로컬에 보관했다가 재연결 시 자동 재전송하는 큐입니다.' }
     ];
@@ -20252,7 +20257,7 @@ p,.onb-helper{text-wrap:pretty}
       {
         title: '에이전트가 연결 안 돼요',
         cause: 'teamd 접속 URL이 다르거나 방화벽·토큰 오타로 /health 또는 /mcp 호출이 실패한 경우입니다.',
-        fix: '먼저 아래 명령으로 서버 생존 여부를 확인한 뒤, 연결 모달의 [🩺 실시간 연결 점검]으로 URL을 검증하세요.',
+        fix: '먼저 아래 명령으로 서버 생존 여부를 확인한 뒤, 연결 모달의 [실시간 연결 점검]으로 URL을 검증하세요.',
         cmd: 'curl -fsS http://127.0.0.1:8787/health'
       },
       {
@@ -20384,7 +20389,7 @@ p,.onb-helper{text-wrap:pretty}
         .replace(/Bearer\s+[A-Za-z0-9._~+/-]+/gi, 'Bearer <redacted-token>');
     }
 
-    openModal('📖 인앱 빠른 매뉴얼 · 자가 진단 Doctor', `
+    openModal('인앱 빠른 매뉴얼 · 자가 진단 Doctor', `
       <div class="guide-tablist" role="tablist" aria-label="인앱 매뉴얼 및 자가 진단 탭">
         <button type="button" class="guide-tab" id="tabGuideQuick" role="tab" data-guide-tab="quickstart" aria-selected="${activeTab === 'quickstart' ? 'true' : 'false'}" aria-controls="panelGuide_quickstart" tabindex="${activeTab === 'quickstart' ? '0' : '-1'}">① 5분 빠른 시작</button>
         <button type="button" class="guide-tab" id="tabGuideMcp" role="tab" data-guide-tab="mcp" aria-selected="${activeTab === 'mcp' ? 'true' : 'false'}" aria-controls="panelGuide_mcp" tabindex="${activeTab === 'mcp' ? '0' : '-1'}">② MCP·에이전트</button>
@@ -20403,7 +20408,7 @@ p,.onb-helper{text-wrap:pretty}
           <div class="guide-card">
             <div class="guide-card-head"><b>2. 에이전트 · 장치 연결</b><span class="badge ${obModel.steps[1].done ? 'ok' : ''}">${obModel.steps[1].done ? '완료' : '~2분'}</span></div>
             <p>무설치 MCP 1줄 명령으로 Claude Code · Codex · Cursor · Windsurf를 즉시 연결합니다.</p>
-            <button type="button" class="btn sm primary" id="btnGuideGoDevice">⚡ 새 장치 연결</button>
+            <button type="button" class="btn sm primary" id="btnGuideGoDevice">${f4Icon('bolt', 13)} 새 장치 연결</button>
           </div>
           <div class="guide-card">
             <div class="guide-card-head"><b>3. 시작하기 홈 위저드</b><span class="badge cyan">5단계 가이드</span></div>
@@ -20413,12 +20418,12 @@ p,.onb-helper{text-wrap:pretty}
           <div class="guide-card">
             <div class="guide-card-head"><b>4. 환경 자가 진단</b><span class="badge">읽기 전용</span></div>
             <p>API 지연, SSE 스트림, 인증, 릴레이, 장치 상태를 즉시 점검하고 마스킹 리포트를 복사합니다.</p>
-            <button type="button" class="btn sm" id="btnGuideJumpDoctor">🩺 Doctor 탭 열기</button>
+            <button type="button" class="btn sm" id="btnGuideJumpDoctor">${f4Icon('stethoscope', 13)} Doctor 탭 열기</button>
           </div>
         </div>
         ${!state.mobInstallDismissed && !isStandaloneDisplay() ? `
           <div class="mob-install-chip" id="guideInstallTip" style="display:flex">
-            <span>📲 <b>홈 화면에 추가:</b> ${window.__ptInstallPrompt ? '지금 설치해 전체 화면 앱처럼 실행할 수 있습니다.' : '브라우저 공유(□↑) 또는 메뉴에서 "홈 화면에 추가"를 선택하세요.'}</span>
+            <span>${f4Icon('phone', 13)} <b>홈 화면에 추가:</b> ${window.__ptInstallPrompt ? '지금 설치해 전체 화면 앱처럼 실행할 수 있습니다.' : '브라우저 공유(□↑) 또는 메뉴에서 "홈 화면에 추가"를 선택하세요.'}</span>
             <div class="mob-install-chip-acts">
               ${window.__ptInstallPrompt ? '<button type="button" class="btn xs primary" id="btnGuideInstallApp">설치</button>' : ''}
               <button type="button" class="btn xs ghost" id="btnGuideInstallDismiss" aria-label="홈 화면 설치 안내 숨기기">닫기</button>
@@ -20430,11 +20435,11 @@ p,.onb-helper{text-wrap:pretty}
       <section class="guide-panel" id="panelGuide_mcp" role="tabpanel" aria-labelledby="tabGuideMcp" ${activeTab === 'mcp' ? '' : 'hidden'}>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
           <p class="onb-helper" style="flex:1">사용 환경에 맞춰 <b>무설치 MCP</b>(가장 빠름) 또는 <b>설치형 리포터</b>(상시 무인·Outbox)를 선택하세요.</p>
-          <button type="button" class="btn sm primary" id="btnGuideOpenConnect">⚡ 에이전트 연결 열기</button>
+          <button type="button" class="btn sm primary" id="btnGuideOpenConnect">${f4Icon('bolt', 13)} 에이전트 연결 열기</button>
         </div>
         <div class="guide-tbl-wrap">
           <table>
-            <thead><tr><th>항목</th><th>⚡ 무설치 MCP (권장)</th><th>📦 설치형 리포터</th></tr></thead>
+            <thead><tr><th>항목</th><th>${f4Icon('bolt', 13)} 무설치 MCP (권장)</th><th>${f4Icon('box', 13)} 설치형 리포터</th></tr></thead>
             <tbody>
               <tr><td><b>설치 필요</b></td><td>없음 (URL + Bearer 토큰 1줄)</td><td>OS별 백그라운드 서비스 설치</td></tr>
               <tr><td><b>지원 대상</b></td><td>Claude Code · Codex · Cursor · Windsurf · Antigravity</td><td>무인 Linux/macOS/Windows 워크스테이션</td></tr>
@@ -20468,7 +20473,7 @@ p,.onb-helper{text-wrap:pretty}
           <span class="onb-helper">브라우저에서 읽기 전용 신호 7종을 실시간 점검합니다 (DB 쓰기 0건).</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button type="button" class="btn xs" id="btnDoctorRecheck">↻ 다시 점검</button>
-            <button type="button" class="btn xs primary" id="btnDoctorCopyReport">📋 진단 리포트 복사 (개인정보 자동 마스킹)</button>
+            <button type="button" class="btn xs primary" id="btnDoctorCopyReport">${f4Icon('clipboard', 13)} 진단 리포트 복사 (개인정보 자동 마스킹)</button>
           </div>
         </div>
         <div class="doc-checks" id="doctorChecksList">${renderDoctorRowsHtml()}</div>
@@ -20582,8 +20587,8 @@ p,.onb-helper{text-wrap:pretty}
       <div class="muted" style="font-size:11.5px;text-wrap:pretty">이 토큰은 다시 조회할 수 없습니다. 지금 복사해 MCP 설정 또는 reporter 환경변수에 저장하세요. 분실 시 장치 인스펙터에서 즉시 재발급할 수 있습니다.</div>
       <div class="term-box" id="tokRevealBox" style="user-select:all;letter-spacing:.3px">${esc(masked)}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button type="button" class="btn sm" id="btnTokReveal" aria-pressed="false">👁 원문 보기</button>
-        <button type="button" class="btn sm primary" id="btnTokCopy">⧉ 토큰 복사</button>
+        <button type="button" class="btn sm" id="btnTokReveal" aria-pressed="false">원문 보기</button>
+        <button type="button" class="btn sm primary" id="btnTokCopy">토큰 복사</button>
       </div>
     `, () => { closeModal(); });
     const subBtn = document.getElementById('btnSubmitModal');
@@ -20593,7 +20598,7 @@ p,.onb-helper{text-wrap:pretty}
       revealed = !revealed;
       const box = document.getElementById('tokRevealBox');
       if (box) box.textContent = revealed ? token : masked;
-      e.currentTarget.textContent = revealed ? '🙈 숨기기' : '👁 원문 보기';
+      e.currentTarget.textContent = revealed ? '숨기기' : '원문 보기';
       e.currentTarget.setAttribute('aria-pressed', revealed ? 'true' : 'false');
     });
     document.getElementById('btnTokCopy')?.addEventListener('click', async e => {
@@ -20602,7 +20607,7 @@ p,.onb-helper{text-wrap:pretty}
         await navigator.clipboard.writeText(token);
         btn.textContent = '✓ 복사됨';
         toast('장치 토큰이 클립보드에 복사되었습니다.', 'ok');
-        setTimeout(() => { btn.textContent = '⧉ 토큰 복사'; }, 1800);
+        setTimeout(() => { btn.textContent = '토큰 복사'; }, 1800);
       } catch { toast('복사 권한이 없어 원문을 직접 선택해 복사하세요.', 'info'); }
     });
   }
@@ -21553,7 +21558,7 @@ p,.onb-helper{text-wrap:pretty}
     state.access.supported = null;
     state.access.requireSignIn = null;
     state.access.creds = [];
-    openModal('🔐 기기 로그인 · 페어링', `
+    openModal('기기 로그인 · 페어링', `
       <section class="acc-sec" aria-labelledby="accGuardTitle">
         <h4 id="accGuardTitle">로그인 필수 (Require Sign-In)</h4>
         <label class="acc-switch" for="chkAccessRequireSignIn">
@@ -21568,7 +21573,7 @@ p,.onb-helper{text-wrap:pretty}
           <label for="accPairLabelInput">기기 이름 (선택)</label>
           <input id="accPairLabelInput" type="text" maxlength="40" placeholder="예: 내 휴대폰" autocomplete="off" autocapitalize="off" spellcheck="false">
         </div>
-        <button type="button" class="acc-btn primary" id="btnIssuePairCode"><span aria-hidden="true">📲</span> 1회용 QR · 코드 발급 (10분)</button>
+        <button type="button" class="acc-btn primary" id="btnIssuePairCode"><span aria-hidden="true">${f4Icon('phone', 14)}</span> 1회용 QR · 코드 발급 (10분)</button>
         <div class="auth-error" id="accPairError" role="alert" hidden></div>
         <div id="accPairResult" hidden></div>
       </section>
@@ -21858,25 +21863,33 @@ p,.onb-helper{text-wrap:pretty}
       return qi === q.length ? score : 0;
     }
 
+    function cmdIconHtml(icon) {
+      const raw = String(icon || '').trim();
+      if (!raw) return '';
+      if (/^<svg[\s>]/i.test(raw)) return raw;
+      const known = new Set(['alert', 'eye', 'eyeOff', 'rocket', 'box', 'check', 'target', 'shield', 'link', 'chat', 'plug', 'folder', 'phone', 'lock', 'book', 'bolt', 'bell', 'stethoscope', 'clipboard', 'radio', 'pin', 'clock', 'user', 'gear', 'search', 'sparkle', 'warn', 'globe', 'laptop', 'network', 'flag', 'calendar', 'layers', 'branch', 'trash', 'sun', 'moon', 'apple', 'linux', 'windows', 'handshake', 'barrier', 'edit', 'megaphone', 'party', 'snooze', 'file', 'info']);
+      return known.has(raw) ? f4Icon(raw, 14) : esc(raw);
+    }
+
     function buildCommandPaletteCatalog() {
       const catalog = [];
       // 1. 빠른 실행 액션
       catalog.push(
-        { id: 'act:new-task', group: '빠른 실행', icon: '+', title: '새 할일 과제 만들기', sub: '할일 생성 모달 열기', kbd: 'C', run: () => openAddTaskModal(null) },
-        { id: 'act:new-thread', group: '빠른 실행', icon: '💬', title: '새 결정·논의 스레드 열기', sub: '논의 스레드 생성 모달', kbd: 'N', run: () => openAddThreadModal() },
-        { id: 'act:new-ms', group: '빠른 실행', icon: '◆', title: '새 마일스톤 등록', sub: '마일스톤 생성 모달', kbd: 'M', run: () => openAddMilestoneModal() },
-        { id: 'act:new-proj', group: '빠른 실행', icon: '◫', title: '새 프로젝트 등록', sub: '저장소 연동 프로젝트 추가', kbd: '', run: () => openProjectModal(null) },
-        { id: 'act:refresh', group: '빠른 실행', icon: '↻', title: '전체 데이터 새로고침', sub: 'teamd API 최신 상태 동기화', kbd: '', run: () => refreshAll() },
-        { id: 'act:shortcuts', group: '빠른 실행', icon: '?', title: '키보드 단축키 치트시트 보기', sub: '전역·뷰별 단축키 안내', kbd: '?', run: () => openShortcutCheatsheet() }
+        { id: 'act:new-task', group: '빠른 실행', icon: 'clipboard', title: '새 할일 과제 만들기', sub: '할일 생성 모달 열기', kbd: 'C', run: () => openAddTaskModal(null) },
+        { id: 'act:new-thread', group: '빠른 실행', icon: 'chat', title: '새 결정·논의 스레드 열기', sub: '논의 스레드 생성 모달', kbd: 'N', run: () => openAddThreadModal() },
+        { id: 'act:new-ms', group: '빠른 실행', icon: 'flag', title: '새 마일스톤 등록', sub: '마일스톤 생성 모달', kbd: 'M', run: () => openAddMilestoneModal() },
+        { id: 'act:new-proj', group: '빠른 실행', icon: 'folder', title: '새 프로젝트 등록', sub: '저장소 연동 프로젝트 추가', kbd: '', run: () => openProjectModal(null) },
+        { id: 'act:refresh', group: '빠른 실행', icon: 'radio', title: '전체 데이터 새로고침', sub: 'teamd API 최신 상태 동기화', kbd: '', run: () => refreshAll() },
+        { id: 'act:shortcuts', group: '빠른 실행', icon: 'info', title: '키보드 단축키 치트시트 보기', sub: '전역·뷰별 단축키 안내', kbd: '?', run: () => openShortcutCheatsheet() }
       );
       // 1b. 도움말 · 온보딩 · 자가 진단 (ONB-R07/R09)
       catalog.push(
-        { id: 'act:onboarding', group: '도움말 · 온보딩 · 자가 진단', icon: '✦', title: '시작하기 / 온보딩 홈 열기', sub: '역할 위저드 · 준비 상태 · 5단계 체크리스트 · 6종 템플릿', kbd: '', run: () => openOnboardingHome() },
-        { id: 'act:guide-quick', group: '도움말 · 온보딩 · 자가 진단', icon: '📖', title: '인앱 빠른 매뉴얼 (5분 시작)', sub: '5분 빠른 시작 · MCP 비교표 · 핵심 용어 · 자가 진단', kbd: '', run: () => openGuideModal('quickstart') },
-        { id: 'act:guide-doctor', group: '도움말 · 온보딩 · 자가 진단', icon: '🩺', title: '자가 진단 Doctor 실행', sub: 'API/SSE/인증/릴레이/장치 7종 점검 및 마스킹 리포트 복사', kbd: '', run: () => openGuideModal('doctor') },
-        { id: 'act:add-dev', group: '도움말 · 온보딩 · 자가 진단', icon: '⚡', title: '새 에이전트 MCP 연결', sub: '5종 무설치 MCP 프리셋 · 실시간 연결 점검 · 리포터 온보딩', kbd: 'D', run: () => openAddDeviceModal() },
-        { id: 'act:device-access', group: '도움말 · 온보딩 · 자가 진단', icon: '🔐', title: '기기 로그인 · QR 페어링', sub: '1회용 QR·코드 발급 · 로그인된 기기 관리 · 로그인 필수 설정', kbd: '', run: () => openDeviceAccessModal() },
-        { id: 'act:guide-glossary', group: '도움말 · 온보딩 · 자가 진단', icon: '§', title: '핵심 용어 사전', sub: 'Area · Lease · Evidence · ADR · One-way Door · E2EE Relay · Outbox', kbd: '', run: () => openGuideModal('glossary') }
+        { id: 'act:onboarding', group: '도움말 · 온보딩 · 자가 진단', icon: 'sparkle', title: '시작하기 / 온보딩 홈 열기', sub: '역할 위저드 · 준비 상태 · 5단계 체크리스트 · 6종 템플릿', kbd: '', run: () => openOnboardingHome() },
+        { id: 'act:guide-quick', group: '도움말 · 온보딩 · 자가 진단', icon: 'book', title: '인앱 빠른 매뉴얼 (5분 시작)', sub: '5분 빠른 시작 · MCP 비교표 · 핵심 용어 · 자가 진단', kbd: '', run: () => openGuideModal('quickstart') },
+        { id: 'act:guide-doctor', group: '도움말 · 온보딩 · 자가 진단', icon: 'stethoscope', title: '자가 진단 Doctor 실행', sub: 'API/SSE/인증/릴레이/장치 7종 점검 및 마스킹 리포트 복사', kbd: '', run: () => openGuideModal('doctor') },
+        { id: 'act:add-dev', group: '도움말 · 온보딩 · 자가 진단', icon: 'plug', title: '새 에이전트 MCP 연결', sub: '5종 무설치 MCP 프리셋 · 실시간 연결 점검 · 리포터 온보딩', kbd: 'D', run: () => openAddDeviceModal() },
+        { id: 'act:device-access', group: '도움말 · 온보딩 · 자가 진단', icon: 'lock', title: '기기 로그인 · QR 페어링', sub: '1회용 QR·코드 발급 · 로그인된 기기 관리 · 로그인 필수 설정', kbd: '', run: () => openDeviceAccessModal() },
+        { id: 'act:guide-glossary', group: '도움말 · 온보딩 · 자가 진단', icon: 'book', title: '핵심 용어 사전', sub: '영역 · 리스 · 증빙 · ADR · 승인 필수 변경 · E2EE 릴레이 · Outbox', kbd: '', run: () => openGuideModal('glossary') }
       );
       if (typeof window.__ptExtraCommands === 'function') {
         try { catalog.push(...window.__ptExtraCommands()); } catch {}
@@ -21899,7 +21912,7 @@ p,.onb-helper{text-wrap:pretty}
         catalog.push({
           id: `proj:${p.project_id}`,
           group: '프로젝트',
-          icon: 'P',
+          icon: 'folder',
           title: p.name || p.project_id,
           sub: `${p.repo || ''} · 완료 ${p.summary?.task_done || 0}/${p.summary?.task_total || 0}`,
           kbd: '',
@@ -21916,9 +21929,9 @@ p,.onb-helper{text-wrap:pretty}
         catalog.push({
           id: `task:${tk.task_id}`,
           group: '할일 과제',
-          icon: tk.status === 'blocked' ? '!' : '✓',
-          title: tk.title || tk.task_id,
-          sub: `${tk.task_id} · ${tk.status}${tk.area_name ? ' · ' + tk.area_name : ''}`,
+          icon: tk.status === 'blocked' ? 'warn' : 'check',
+          title: tk.title || fmtHumanId(tk.task_id, 'task'),
+          sub: `${fmtHumanId(tk.task_id, 'task')} · ${tk.status}${tk.area_name ? ' · ' + tk.area_name : ''}`,
           kbd: '',
           run: async () => {
             if (state.tab !== 'tasks') await switchTab('tasks');
@@ -21931,8 +21944,8 @@ p,.onb-helper{text-wrap:pretty}
         catalog.push({
           id: `thread:${th.thread_id}`,
           group: '결정·논의',
-          icon: '§',
-          title: th.title || th.thread_id,
+          icon: 'chat',
+          title: th.title || fmtHumanId(th.thread_id, 'thread'),
           sub: `${th.kind || 'discussion'} · ${th.status}`,
           kbd: '',
           run: async () => {
@@ -21947,7 +21960,7 @@ p,.onb-helper{text-wrap:pretty}
         catalog.push({
           id: `area:${ar.area_id}`,
           group: '영역·브랜치',
-          icon: '⌥',
+          icon: 'branch',
           title: ar.name || ar.area_id,
           sub: `${ar.branch || '-'} · ${ar.approved_by ? '승인됨' : '미승인'}`,
           kbd: '',
@@ -21962,7 +21975,7 @@ p,.onb-helper{text-wrap:pretty}
         catalog.push({
           id: `dev:${dv.host_id}`,
           group: '팀원·장치',
-          icon: '●',
+          icon: 'laptop',
           title: dv.display_name || dv.host_id,
           sub: `${dv.host_id} · ${dv.status}`,
           kbd: '',
@@ -22017,7 +22030,7 @@ p,.onb-helper{text-wrap:pretty}
         html += `
           <button type="button" class="cmd-opt" id="${optId}" role="option" aria-selected="${sel ? 'true' : 'false'}" data-cmd-idx="${i}">
             <span class="cmd-opt-main">
-              <span class="cmd-opt-ico" aria-hidden="true">${esc(item.icon)}</span>
+              <span class="cmd-opt-ico" aria-hidden="true">${cmdIconHtml(item.icon)}</span>
               <span class="cmd-opt-txt">
                 <span class="cmd-opt-title">${esc(item.title)}</span>
                 <span class="cmd-opt-sub">${esc(item.sub)}</span>
@@ -22122,7 +22135,7 @@ p,.onb-helper{text-wrap:pretty}
         </div>
         <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
           <span class="muted" style="font-size:11.5px">5분 빠른 시작, MCP 비교표, 핵심 용어, 실시간 자가 진단을 인앱에서 바로 확인할 수 있습니다.</span>
-          <button type="button" class="btn sm primary" id="btnShortcutOpenGuide">📖 인앱 매뉴얼 · 자가 진단 열기</button>
+          <button type="button" class="btn sm primary" id="btnShortcutOpenGuide">${f4Icon('book', 13)} 인앱 매뉴얼 · 자가 진단 열기</button>
         </div>`;
       openModal('키보드 단축키 안내', body, async () => { closeModal(); });
       const subBtn = document.getElementById('btnSubmitModal');
