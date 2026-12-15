@@ -6905,14 +6905,14 @@ p,.onb-helper{text-wrap:pretty}
     return fields.some(f => f !== null && f !== undefined && String(f).toLowerCase().includes(q));
   }
 
+  function undoToastAction(entryId) {
+    if (entryId == null) return null;
+    return { label: '되돌리기', undoEntryId: entryId, onClick: () => runGlobalUndo(entryId) };
+  }
+
   function toast(msg, kind = 'info', action = null) {
     const wrap = document.getElementById('toastWrap');
     if (!wrap) return;
-    if (!action && kind === 'ok' && state._pendingToastUndoId != null && state.undoStack && state.undoStack.length && state.undoStack[state.undoStack.length - 1].id === state._pendingToastUndoId) {
-      const boundId = state._pendingToastUndoId;
-      state._pendingToastUndoId = null;
-      action = { label: '되돌리기', undoEntryId: boundId, onClick: () => runGlobalUndo(boundId) };
-    }
     while (wrap.children.length >= 4) {
       wrap.firstElementChild?.remove();
     }
@@ -7177,10 +7177,10 @@ p,.onb-helper{text-wrap:pretty}
       ).join('');
       bar.querySelectorAll('[data-mob-qst]').forEach(b => b.addEventListener('click', async () => {
         try {
-          await api(`/api/tasks/${encodeURIComponent(b.dataset.mobQid)}/transition`, {
+          const r = await api(`/api/tasks/${encodeURIComponent(b.dataset.mobQid)}/transition`, {
             method: 'POST', body: JSON.stringify({ status: b.dataset.mobQst, actor: 'human' })
           });
-          toast(`${b.dataset.mobQid} → ${b.dataset.mobQst} 변경됨`, 'ok');
+          toast(`${fmtHumanId(b.dataset.mobQid, 'task')} → ${b.dataset.mobQst} 변경됨`, 'ok', undoToastAction(r?._undoEntryId));
           await refreshAll();
           const updated = state.tasks.find(x => x.task_id === b.dataset.mobQid);
           if (updated) await openTaskInspector(updated);
@@ -7840,10 +7840,10 @@ p,.onb-helper{text-wrap:pretty}
         closeMobActionSheet();
         if (nextSt === t.status) return;
         try {
-          await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
+          const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
             method: 'POST', body: JSON.stringify({ status: nextSt, actor: 'human' })
           });
-          toast(`${t.task_id} → ${nextSt} 이동됨`, 'ok');
+          toast(`${fmtHumanId(t.task_id, 'task')} → ${nextSt} 이동됨`, 'ok', undoToastAction(r?._undoEntryId));
           await refreshAll();
         } catch (err) { toast(`전이 불가: ${err.message}`, 'err'); }
       }));
@@ -8006,27 +8006,18 @@ p,.onb-helper{text-wrap:pretty}
     });
   }
 
-  function beginUndoBatch(label) {
-    state._undoBatch = { label, items: [] };
-  }
-
-  function endUndoBatch() {
-    const batch = state._undoBatch;
-    state._undoBatch = null;
-    if (!batch || !batch.items.length) return;
-    if (batch.items.length === 1) {
-      pushUndoEntry(batch.items[0]);
-      return;
-    }
-    pushUndoEntry({
-      label: `${batch.label} (${batch.items.length}건)`,
+  function commitUndoBatch(label, items) {
+    if (!Array.isArray(items) || !items.length) return null;
+    if (items.length === 1) return pushUndoEntry(items[0]);
+    return pushUndoEntry({
+      label: `${label} (${items.length}건)`,
       undo: async () => {
         const remaining = [];
-        for (let i = batch.items.length - 1; i >= 0; i--) {
-          try { await batch.items[i].undo(); } catch (e) { remaining.unshift(batch.items[i]); }
+        for (let i = items.length - 1; i >= 0; i--) {
+          try { await items[i].undo(); } catch (e) { remaining.unshift(items[i]); }
         }
         if (remaining.length) {
-          batch.items = remaining;
+          items = remaining;
           throw new Error(`${remaining.length}건 복원 실패`);
         }
       }
@@ -8035,16 +8026,12 @@ p,.onb-helper{text-wrap:pretty}
 
   function pushUndoEntry(entry) {
     entry.id = (state._undoSeq = (state._undoSeq || 0) + 1);
-    if (state._undoBatch) {
-      state._undoBatch.items.push(entry);
-      return;
-    }
     state.undoStack = state.undoStack || [];
     state.undoStack.push(entry);
     if (state.undoStack.length > 20) state.undoStack.shift();
-    state._pendingToastUndoId = entry.id;
     expireStaleToastUndoButtons();
     syncUndoButtonUi();
+    return entry.id;
   }
 
   async function runGlobalUndo(expectedId = null) {
@@ -8084,8 +8071,7 @@ p,.onb-helper{text-wrap:pretty}
       const w = findWbsTask(id);
       if (w) return w;
     }
-    const unsched = (state.wbs && state.wbs.unscheduled_tasks) || [];
-    return unsched.find(t => t.task_id === id) || null;
+    return null;
   }
 
   function buildAutoUndoEntry(url, method, bodyStr) {
@@ -8157,6 +8143,30 @@ p,.onb-helper{text-wrap:pretty}
     return null;
   }
 
+  function isVisibleOverlayEl(el) {
+    if (!el || el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.closest('[hidden], [aria-hidden="true"]')) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0' || cs.pointerEvents === 'none') return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function isAnyModalOrOverlayOpen() {
+    const ids = ['modalBackdrop', 'cmdOverlay', 'authOverlay', 'mobDrawer', 'mobSheet', 'mobActionSheet', 'mobMoreSheet', 'mobProjSheet', 'mobFabSheet', 'cirInlinePopover'];
+    for (const id of ids) {
+      const el = document.getElementById(id);
+      if (el && (el.classList.contains('open') || (!el.hidden && isVisibleOverlayEl(el)))) {
+        if (isVisibleOverlayEl(el)) return true;
+      }
+    }
+    const dialogs = document.querySelectorAll('[role="dialog"], [role="alertdialog"]');
+    for (const d of dialogs) {
+      if (isVisibleOverlayEl(d)) return true;
+    }
+    return false;
+  }
+
   if (!window._uxpUndoBound) {
     window._uxpUndoBound = true;
     document.addEventListener('click', ev => {
@@ -8167,7 +8177,7 @@ p,.onb-helper{text-wrap:pretty}
       if (String(ev.key || '').toLowerCase() !== 'z') return;
       const ae = document.activeElement;
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return;
-      if (document.querySelector('#modalBackdrop.open, .modal-backdrop.open, .cmd-overlay.open, .mob-sheet.open, .mob-drawer.open, #authOverlay:not([hidden]), [role="dialog"]:not([hidden])')) return;
+      if (isAnyModalOrOverlayOpen()) return;
       if (state.undoStack && state.undoStack.length) {
         ev.preventDefault();
         runGlobalUndo();
@@ -8177,8 +8187,10 @@ p,.onb-helper{text-wrap:pretty}
 
   async function api(url, opts = {}) {
     const isUndo = Boolean(opts && opts._isUndo);
+    const undoCollector = Array.isArray(opts && opts._undoCollector) ? opts._undoCollector : null;
     const fetchOpts = { ...opts };
     delete fetchOpts._isUndo;
+    delete fetchOpts._undoCollector;
     const method = String(fetchOpts.method || 'GET').toUpperCase();
     const pendingUndo = (!isUndo && (method === 'PATCH' || method === 'POST'))
       ? buildAutoUndoEntry(url, method, fetchOpts.body)
@@ -8199,7 +8211,16 @@ p,.onb-helper{text-wrap:pretty}
       err.status = res.status;
       throw err;
     }
-    if (pendingUndo) pushUndoEntry(pendingUndo);
+    if (pendingUndo) {
+      if (undoCollector) {
+        undoCollector.push(pendingUndo);
+      } else {
+        const uid = pushUndoEntry(pendingUndo);
+        if (data && typeof data === 'object') {
+          try { Object.defineProperty(data, '_undoEntryId', { value: uid, enumerable: false, configurable: true }); } catch {}
+        }
+      }
+    }
     return data;
   }
 
@@ -8701,8 +8722,8 @@ p,.onb-helper{text-wrap:pretty}
     return pools.find(t => String(t.task_id || t.id || '') === String(tid));
   }
 
-  function cirToast(msg, kind = 'ok') {
-    if (typeof toast === 'function') toast(msg, kind);
+  function cirToast(msg, kind = 'ok', action = null) {
+    if (typeof toast === 'function') toast(msg, kind, action);
   }
 
   async function cirTaskApi(path, method, payload) {
@@ -8712,8 +8733,8 @@ p,.onb-helper{text-wrap:pretty}
     });
   }
 
-  async function cirAfterTaskMutation(msg) {
-    cirToast(msg, 'ok');
+  async function cirAfterTaskMutation(msg, action = null) {
+    cirToast(msg, 'ok', action);
     if (typeof refreshAll === 'function') await refreshAll();
   }
 
@@ -8736,8 +8757,8 @@ p,.onb-helper{text-wrap:pretty}
       ].map(o => Object.assign({}, o, { active: (t && t.status) === o.value }));
       openCirInlinePopover(btn, '상태 변경', options, async picked => {
         try {
-          await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}/transition`, 'POST', { status: picked, actor: 'human' });
-          await cirAfterTaskMutation('상태를 변경했습니다');
+          const r = await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}/transition`, 'POST', { status: picked, actor: 'human' });
+          await cirAfterTaskMutation('상태를 변경했습니다', undoToastAction(r?._undoEntryId));
         } catch (err) {
           cirToast(`상태 변경 실패: ${err.message || err}`, 'err');
         }
@@ -8753,8 +8774,8 @@ p,.onb-helper{text-wrap:pretty}
       ].map(o => Object.assign({}, o, { active: (t && t.priority) === o.value }));
       openCirInlinePopover(btn, '우선순위 변경', options, async picked => {
         try {
-          await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', { priority: picked });
-          await cirAfterTaskMutation('우선순위를 변경했습니다');
+          const r = await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', { priority: picked });
+          await cirAfterTaskMutation('우선순위를 변경했습니다', undoToastAction(r?._undoEntryId));
         } catch (err) {
           cirToast(`우선순위 변경 실패: ${err.message || err}`, 'err');
         }
@@ -8766,8 +8787,8 @@ p,.onb-helper{text-wrap:pretty}
       const options = collectCirAssignees((t && t.project_id) || state.projectId).map(o => Object.assign({}, o, { active: String((t && t.assignee_id) || '') === o.value }));
       openCirInlinePopover(btn, '담당자 변경', options, async picked => {
         try {
-          await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', { assignee_id: picked });
-          await cirAfterTaskMutation('담당자를 변경했습니다');
+          const r = await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', { assignee_id: picked });
+          await cirAfterTaskMutation('담당자를 변경했습니다', undoToastAction(r?._undoEntryId));
         } catch (err) {
           cirToast(`담당자 변경 실패: ${err.message || err}`, 'err');
         }
@@ -10584,11 +10605,11 @@ p,.onb-helper{text-wrap:pretty}
       return recoverTaskResend(t);
     }
     try {
-      await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
+      const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
         method: 'POST',
         body: JSON.stringify({ status: target, actor: 'human' })
       });
-      toast(`${t.task_id} → ${target} 이어하기 전이 완료 (마지막 체크포인트부터)`, 'ok');
+      toast(`${fmtHumanId(t.task_id, 'task')} → ${target} 이어하기 전이 완료 (마지막 체크포인트부터)`, 'ok', undoToastAction(r?._undoEntryId));
     } catch (err) {
       toast(`이어하기 전이 실패: ${err.message}`, 'err');
       throw err;
@@ -11736,7 +11757,7 @@ p,.onb-helper{text-wrap:pretty}
       const t = findWbsTask(tid);
       if (!t) return;
       const menuHtml = `
-        <div style="font-size:13px;color:var(--soft);padding-bottom:4px"><b class="mono">${esc(t.task_id)}</b> · ${esc(t.title)}</div>
+        <div style="font-size:13px;color:var(--soft);padding-bottom:4px"><b class="mono">${esc(fmtHumanId(t.task_id, 'task'))}</b> · ${esc(t.title)}</div>
         <button type="button" class="mob-sheet-row" data-wbs-act="up"><span><b>↑ 위로 이동</b><br><small>WBS 표시 순서를 한 칸 위로 올립니다</small></span></button>
         <button type="button" class="mob-sheet-row" data-wbs-act="dn"><span><b>↓ 아래로 이동</b><br><small>WBS 표시 순서를 한 칸 아래로 내립니다</small></span></button>
         <button type="button" class="mob-sheet-row" data-wbs-act="sub"><span><b>+ 하위 작업 추가</b><br><small>이 과제 아래에 새 하위 과제를 생성합니다</small></span></button>
@@ -11884,10 +11905,10 @@ p,.onb-helper{text-wrap:pretty}
         const v = inp.value.trim();
         if (v && v !== oldTitle) {
           try {
-            await api(`/api/${kind === 'ms' ? 'milestones' : 'tasks'}/${encodeURIComponent(id)}`, {
+            const r = await api(`/api/${kind === 'ms' ? 'milestones' : 'tasks'}/${encodeURIComponent(id)}`, {
               method: 'PATCH', body: JSON.stringify({ title: v })
             });
-            toast('제목이 수정되었습니다.', 'ok');
+            toast('제목이 수정되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
             await refreshAll();
           } catch (err) { toast(err.message, 'err'); renderWbsView(el); }
         } else {
@@ -11992,10 +12013,10 @@ p,.onb-helper{text-wrap:pretty}
           const kind = bar.dataset.ganttKind;
           const id = bar.dataset.ganttId;
           try {
-            await api(`/api/${kind === 'milestone' ? 'milestones' : 'tasks'}/${encodeURIComponent(id)}`, {
+            const r = await api(`/api/${kind === 'milestone' ? 'milestones' : 'tasks'}/${encodeURIComponent(id)}`, {
               method: 'PATCH', body: JSON.stringify({ start_at: newStart, due_at: newEnd })
             });
-            toast('간트 일정이 저장되었습니다.', 'ok');
+            toast('간트 일정이 저장되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
             await refreshAll();
           } catch (err) { toast(err.message, 'err'); renderWbsView(el); }
         };
@@ -12071,17 +12092,17 @@ p,.onb-helper{text-wrap:pretty}
           const startX = ev.clientX;
           const origW = cell ? cell.getBoundingClientRect().width : defW;
           let lockedNameW = null;
-          wbsWrapEl.classList.add('wbs-col-custom');
-          if (key === 'name') {
-            wbsWrapEl.classList.add('wbs-col-name-custom');
-            wbsWrapEl.style.setProperty('--wbs-col-name', `${Math.round(origW)}px`);
-          } else if (!wbsWrapEl.classList.contains('wbs-col-name-custom')) {
+          if (key !== 'name' && !wbsWrapEl.classList.contains('wbs-col-name-custom')) {
             const nameHdr = wbsWrapEl.querySelector('.wbs-thead .wbs-c-name');
-            const nameW = Math.max(110, Math.min(680, Math.round(nameHdr ? nameHdr.getBoundingClientRect().width : 165)));
-            wbsWrapEl.style.setProperty('--wbs-col-name', `${nameW}px`);
-            wbsWrapEl.classList.add('wbs-col-name-custom');
-            lockedNameW = nameW;
+            lockedNameW = Math.max(110, Math.min(680, Math.round(nameHdr ? nameHdr.getBoundingClientRect().width : 165)));
           }
+          if (key === 'name') {
+            wbsWrapEl.style.setProperty('--wbs-col-name', `${Math.round(origW)}px`);
+          } else if (lockedNameW != null) {
+            wbsWrapEl.style.setProperty('--wbs-col-name', `${lockedNameW}px`);
+          }
+          wbsWrapEl.classList.add('wbs-col-custom');
+          if (key === 'name' || lockedNameW != null) wbsWrapEl.classList.add('wbs-col-name-custom');
           let done = false;
           const onMove = mv => {
             if (mv.pointerId !== ev.pointerId) return;
@@ -12104,7 +12125,6 @@ p,.onb-helper{text-wrap:pretty}
             try {
               const map = readWbsColMap();
               map[key] = curW;
-              if (lockedNameW != null) map.name = lockedNameW;
               localStorage.setItem('pt.wbs.colWidths', JSON.stringify(map));
             } catch {}
           };
@@ -12158,7 +12178,7 @@ p,.onb-helper{text-wrap:pretty}
       const f = searchTree(m.tasks || []);
       if (f) return f;
     }
-    return (wbs.unscheduled_tasks || []).find(t => t.task_id === taskId) || state.tasks.find(t => t.task_id === taskId);
+    return searchTree(wbs.unscheduled_tasks) || state.tasks.find(t => t.task_id === taskId);
   }
 
   function renderWbsCalendarView(el) {
@@ -12246,7 +12266,7 @@ p,.onb-helper{text-wrap:pretty}
           ${dayMs.map(m => {
             const dDays = Math.ceil((Number(m.due_at) - Date.now()) / DAY);
             const dLbl = dDays >= 0 ? `D-${dDays}` : `D+${Math.abs(dDays)}`;
-            return `<div class="cal-ms-flag" draggable="true" data-cal-ms="${esc(m.milestone_id)}" title="${esc(m.title)}">◆ ${esc(m.milestone_id)} · ${dLbl}</div>`;
+            return `<div class="cal-ms-flag" draggable="true" data-cal-ms="${esc(m.milestone_id)}" title="${esc(m.title)}">◆ ${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${dLbl}</div>`;
           }).join('')}
           ${dayTasks.slice(0, state.calMode === 'week' ? 8 : 3).map(t => {
             const isSel = state.selected?.id === t.task_id;
@@ -12412,8 +12432,8 @@ p,.onb-helper{text-wrap:pretty}
       const ns = Number(t.start_at || Date.now()) + delta;
       const nd = Number(t.due_at || ns + DAY) + delta;
       try {
-        await api(`/api/tasks/${encodeURIComponent(tid)}`, { method: 'PATCH', body: JSON.stringify({ start_at: ns, due_at: nd }) });
-        toast(`${tid} 일정이 ${delta > 0 ? '+1일' : '-1일'} 이동되었습니다.`, 'ok');
+        const r = await api(`/api/tasks/${encodeURIComponent(tid)}`, { method: 'PATCH', body: JSON.stringify({ start_at: ns, due_at: nd }) });
+        toast(`${fmtHumanId(tid, 'task')} 일정이 ${delta > 0 ? '+1일' : '-1일'} 이동되었습니다.`, 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
       } catch (err) { toast(err.message, 'err'); }
     }));
@@ -12451,22 +12471,23 @@ p,.onb-helper{text-wrap:pretty}
           const payload = JSON.parse(e.dataTransfer.getData('text/plain') || '{}');
           const targetIso = cell.dataset.calDate;
           if (!payload.id || !targetIso) return;
+          let r = null;
           if (payload.kind === 'ms') {
             const m = msList.find(x => x.milestone_id === payload.id);
             const newDue = parseIsoDateMs(targetIso, true);
             const dur = m && m.start_at && m.due_at ? (Number(m.due_at) - Number(m.start_at)) : DAY * 5;
-            await api(`/api/milestones/${encodeURIComponent(payload.id)}`, {
+            r = await api(`/api/milestones/${encodeURIComponent(payload.id)}`, {
               method: 'PATCH', body: JSON.stringify({ start_at: newDue - dur, due_at: newDue })
             });
           } else {
             const t = findWbsTask(payload.id);
             const newStart = parseIsoDateMs(targetIso, false);
             const dur = t && t.start_at && t.due_at ? Math.max(DAY, Number(t.due_at) - Number(t.start_at)) : DAY * 2;
-            await api(`/api/tasks/${encodeURIComponent(payload.id)}`, {
+            r = await api(`/api/tasks/${encodeURIComponent(payload.id)}`, {
               method: 'PATCH', body: JSON.stringify({ start_at: newStart, due_at: newStart + dur })
             });
           }
-          toast('일정이 이동되었습니다.', 'ok');
+          toast('일정이 이동되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
           await refreshAll();
         } catch (err) { toast(err.message, 'err'); }
       });
@@ -12932,7 +12953,7 @@ p,.onb-helper{text-wrap:pretty}
           <span class="pln-bulk-sep" aria-hidden="true"></span>
           <select id="selBulkPriority" class="pln-bulk-sel" aria-label="일괄 우선순위 변경"><option value="">우선순위…</option><option value="P0">P0 긴급</option><option value="P1">P1 높음</option><option value="P2">P2 보통</option></select>
           <select id="selBulkAssignee" class="pln-bulk-sel" aria-label="일괄 담당자 배정"><option value="__none__">담당자…</option>${bulkAssignees.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('')}</select>
-          <select id="selBulkMilestone" class="pln-bulk-sel" aria-label="일괄 마일스톤 이동"><option value="__none__">마일스톤…</option><option value="">마일스톤 해제</option>${bulkMsList.map(m => `<option value="${esc(m.milestone_id)}">${esc(m.milestone_id)} · ${esc(truncText(m.title, 18))}</option>`).join('')}</select>
+          <select id="selBulkMilestone" class="pln-bulk-sel" aria-label="일괄 마일스톤 이동"><option value="__none__">마일스톤…</option><option value="">마일스톤 해제</option>${bulkMsList.map(m => `<option value="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${esc(truncText(m.title, 18))}</option>`).join('')}</select>
           <button type="button" class="btn xs ghost" id="btnBulkClear" style="color:inherit">선택 해제 (Esc)</button>
         </div>
       </div>` : '';
@@ -13062,7 +13083,7 @@ p,.onb-helper{text-wrap:pretty}
             const age = t.last_heartbeat ? fmtTimeAgo(t.last_heartbeat) : '진행중';
             return `<button type="button" class="mob-sheet-row" data-mob-live-tid="${esc(t.task_id)}">
               <span style="min-width:0;flex:1">
-                <b>${esc(t.assignee_id || t.assignee_host || '에이전트')} · ${esc(t.task_id)}</b><br>
+                <b>${esc(t.assignee_id || t.assignee_host || '에이전트')} · ${esc(fmtHumanId(t.task_id, 'task'))}</b><br>
                 <small style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title)}</small>
               </span>
               <span class="badge ok">${esc(age)}</span>
@@ -13395,36 +13416,36 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelectorAll('[data-bulk-st]').forEach(b => b.addEventListener('click', async () => {
       const targetSt = b.dataset.bulkSt;
       const ids = Array.from(state.selectedTasks);
-      beginUndoBatch(`일괄 상태 변경(${taskStatusKo(targetSt)})`);
+      const batchItems = [];
       let ok = 0, fail = 0;
       for (const id of ids) {
         try {
           await api(`/api/tasks/${encodeURIComponent(id)}/transition`, {
-            method: 'POST', body: JSON.stringify({ status: targetSt, actor: 'human' })
+            method: 'POST', body: JSON.stringify({ status: targetSt, actor: 'human' }), _undoCollector: batchItems
           });
           ok++;
         } catch { fail++; }
       }
-      endUndoBatch();
+      const batchUndoId = commitUndoBatch(`일괄 상태 변경(${taskStatusKo(targetSt)})`, batchItems);
       state.selectedTasks.clear();
-      toast(`일괄 전이(${targetSt}): 성공 ${ok}건${fail ? ` · 불가 ${fail}건` : ''}`, fail ? 'info' : 'ok');
+      toast(`일괄 전이(${taskStatusKo(targetSt)}): 성공 ${ok}건${fail ? ` · 불가 ${fail}건` : ''}`, fail ? 'info' : 'ok', undoToastAction(batchUndoId));
       await refreshAll();
     }));
 
     const runPlnBulkPatch = async (patchObj, label) => {
       const ids = Array.from(state.selectedTasks);
       if (!ids.length) return;
-      beginUndoBatch(`일괄 ${label}`);
+      const batchItems = [];
       let ok = 0, fail = 0;
       for (const id of ids) {
         try {
-          await api(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patchObj) });
+          await api(`/api/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patchObj), _undoCollector: batchItems });
           ok++;
         } catch { fail++; }
       }
-      endUndoBatch();
+      const batchUndoId = commitUndoBatch(`일괄 ${label}`, batchItems);
       state.selectedTasks.clear();
-      toast(`일괄 ${label}: 성공 ${ok}건${fail ? ` · 불가 ${fail}건` : ''}`, fail ? 'info' : 'ok');
+      toast(`일괄 ${label}: 성공 ${ok}건${fail ? ` · 불가 ${fail}건` : ''}`, fail ? 'info' : 'ok', undoToastAction(batchUndoId));
       await refreshAll();
     };
     el.querySelector('#selBulkPriority')?.addEventListener('change', async e => {
@@ -13525,10 +13546,10 @@ p,.onb-helper{text-wrap:pretty}
       e.stopPropagation();
       const id = b.dataset.tcAdv, st = b.dataset.tcNext;
       try {
-        await api(`/api/tasks/${encodeURIComponent(id)}/transition`, {
+        const r = await api(`/api/tasks/${encodeURIComponent(id)}/transition`, {
           method: 'POST', body: JSON.stringify({ status: st, actor: 'human' })
         });
-        toast(`${id} → ${st} 전이됨`, 'ok');
+        toast(`${fmtHumanId(id, 'task')} → ${taskStatusKo(st)} 전이됨`, 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
       } catch (err) { toast(err.message, 'err'); }
     }));
@@ -13556,10 +13577,10 @@ p,.onb-helper{text-wrap:pretty}
         const targetSt = col.dataset.dropCol;
         if (!tid || !targetSt) return;
         try {
-          await api(`/api/tasks/${encodeURIComponent(tid)}/transition`, {
+          const r = await api(`/api/tasks/${encodeURIComponent(tid)}/transition`, {
             method: 'POST', body: JSON.stringify({ status: targetSt, actor: 'human' })
           });
-          toast(`${fmtHumanId(tid, 'task')} → ${taskStatusKo(targetSt)} 이동됨`, 'ok');
+          toast(`${fmtHumanId(tid, 'task')} → ${taskStatusKo(targetSt)} 이동됨`, 'ok', undoToastAction(r?._undoEntryId));
           await refreshAll();
         } catch (err) { toast(`전이 불가: ${err.message}`, 'err'); }
       });
@@ -16750,8 +16771,8 @@ p,.onb-helper{text-wrap:pretty}
             toast('영역 경계가 승인되었습니다.', 'ok');
           } else if (kind === 'merge_pr' || kind === 'blocked_task') {
             const nextSt = kind === 'merge_pr' ? 'done' : 'running';
-            await api(`/api/tasks/${encodeURIComponent(target)}/transition`, { method: 'POST', body: JSON.stringify({ status: nextSt, actor: 'human' }) });
-            toast(`${target} 승인 처리되었습니다 (${nextSt}).`, 'ok');
+            const r = await api(`/api/tasks/${encodeURIComponent(target)}/transition`, { method: 'POST', body: JSON.stringify({ status: nextSt, actor: 'human' }) });
+            toast(`${fmtHumanId(target, 'task')} 승인 처리되었습니다 (${nextSt}).`, 'ok', undoToastAction(r?._undoEntryId));
           } else if (kind === 'thread_resolve') {
             const selectedOpt = el.querySelector('#inlineWaitCard input[name="dbriefOpt"]:checked');
             const payload = selectedOpt
@@ -16828,14 +16849,16 @@ p,.onb-helper{text-wrap:pretty}
               body: JSON.stringify({ author: 'human', body: `[반려] ${reason}`, mentions: [] })
             });
           }
+          let transitionUndoId = null;
           if (kind === 'merge_pr' || kind === 'blocked_task') {
-            await api(`/api/tasks/${encodeURIComponent(target)}/transition`, {
+            const r = await api(`/api/tasks/${encodeURIComponent(target)}/transition`, {
               method: 'POST',
               body: JSON.stringify({ status: 'blocked', close_reason: reason, actor: 'human' })
             });
+            transitionUndoId = r?._undoEntryId;
           }
           await ensureThreadDetail(state.activeThreadId, true);
-          toast('반려 사유가 기록되었습니다.', 'ok');
+          toast('반려 사유가 기록되었습니다.', 'ok', undoToastAction(transitionUndoId));
           await refreshAll();
         } catch (err) { toast(err.message, 'err'); }
       });
@@ -18225,7 +18248,7 @@ p,.onb-helper{text-wrap:pretty}
 
     document.getElementById('btnSaveMsInsp').addEventListener('click', async () => {
       try {
-        await api(`/api/milestones/${encodeURIComponent(m.milestone_id)}`, {
+        const r = await api(`/api/milestones/${encodeURIComponent(m.milestone_id)}`, {
           method: 'PATCH',
           body: JSON.stringify({
             title: document.getElementById('imTitle').value.trim(),
@@ -18236,7 +18259,7 @@ p,.onb-helper{text-wrap:pretty}
             goal_criteria: document.getElementById('imCriteria').value.trim()
           })
         });
-        toast('마일스톤이 저장되었습니다.', 'ok');
+        toast('마일스톤이 저장되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
       } catch (err) { toast(err.message, 'err'); }
     });
@@ -18417,7 +18440,7 @@ p,.onb-helper{text-wrap:pretty}
     document.getElementById('btnSaveTaskInsp').addEventListener('click', async () => {
       try {
         const deps = document.getElementById('itDeps').value.split(',').map(s => s.trim()).filter(Boolean);
-        await api(`/api/tasks/${encodeURIComponent(t.task_id)}`, {
+        const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}`, {
           method: 'PATCH',
           body: JSON.stringify({
             title: document.getElementById('itTitle').value.trim(),
@@ -18434,16 +18457,16 @@ p,.onb-helper{text-wrap:pretty}
             issue_url: document.getElementById('itIssueUrl').value.trim() || null
           })
         });
-        toast('과제가 저장되었습니다.', 'ok');
+        toast('과제가 저장되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
       } catch (err) { toast(err.message, 'err'); }
     });
     document.getElementById('btnDoneTaskInsp').addEventListener('click', async () => {
       try {
-        await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
+        const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
           method: 'POST', body: JSON.stringify({ status: 'done', actor: 'human' })
         });
-        toast('완료 처리되었습니다.', 'ok');
+        toast('완료 처리되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
       } catch (err) { toast(err.message, 'err'); }
     });
@@ -18501,16 +18524,17 @@ p,.onb-helper{text-wrap:pretty}
       applied.filter(i => i && i.text).forEach(i => uxiAcItems.push(i));
       t.checklist_done = uxiAcItems.filter(i => i.done).length;
       t.checklist_total = uxiAcItems.length;
+      return r;
     };
     document.getElementById('uxiChecklist')?.addEventListener('change', async ev => {
       const cb = ev.target.closest('input[type="checkbox"][data-uxi-ac-idx]');
       if (!cb) return;
       const idx = Number(cb.dataset.uxiAcIdx);
       try {
-        await uxiPatchCriteria(uxiAcItems.map((it, i) => (i === idx ? { ...it, done: cb.checked } : { ...it })));
+        const r = await uxiPatchCriteria(uxiAcItems.map((it, i) => (i === idx ? { ...it, done: cb.checked } : { ...it })));
         cb.closest('.uxi-check-row')?.classList.toggle('is-done', cb.checked);
         uxiRefreshChecklist();
-        toast('완료 기준이 갱신되었습니다.', 'ok');
+        toast('완료 기준이 갱신되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         renderMainView();
       } catch (err) {
         toast(err.message, 'err');
@@ -18522,10 +18546,10 @@ p,.onb-helper{text-wrap:pretty}
       const txt = (inp?.value || '').trim();
       if (!txt) return toast('완료 기준 내용을 입력하세요.', 'err');
       try {
-        await uxiPatchCriteria([...uxiAcItems.map(it => ({ ...it })), { id: `ac-${uxiAcItems.length + 1}`, text: txt, done: false }]);
+        const r = await uxiPatchCriteria([...uxiAcItems.map(it => ({ ...it })), { id: `ac-${uxiAcItems.length + 1}`, text: txt, done: false }]);
         if (inp) inp.value = '';
         uxiRefreshChecklist();
-        toast('완료 기준이 추가되었습니다.', 'ok');
+        toast('완료 기준이 추가되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         renderMainView();
       } catch (err) { toast(err.message, 'err'); }
     });
