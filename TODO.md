@@ -286,7 +286,18 @@
 
 ---
 
-## Plane-Inspired Power-User UX Package (`PLN-01` ~ `PLN-03` · AGPL-3.0 코드 무복사 · UX 개념 독자 구현 · CIR 직후 순차 대기열)
+## KLIC Block-Grade Design & Layout Overhaul (`KDX-01` ~ `KDX-06` · 상단 다이어트 · 배지 노이즈 제거 · WBS SVG 간트 · 에이전트 라이프사이클 · PR 파이프라인 · OS 터미널 · CIR 직후 최우선)
+
+- [ ] **KDX-01** `web/team.html`: **상단 크롬 다이어트 & 배지 노이즈 제거** — `PR·배포` 상단 8겹 크롬을 2단 이내로 접어 실제 PR 목록이 첫 화면 65%+ 차지하도록 재배치(보조 배포 스트립/요약 스트립 통합 접기), `PR·배포`·`결정·논의`·`할일` 카드의 과밀 컬러 배지(6~8개)를 **핵심 상태 1~2개 컬러 배지 + 중립 인라인 메타 텍스트(`·`)**로 톤 다운 (기존 모든 Chrome 게이트 훅·모바일 12px 바닥·`firstPrTop`/`firstMsgTop` 유지)
+- [ ] **KDX-02** `web/team.html`: **WBS 간트 KLIC `gantt-flux-wbs-svg` 수준 업그레이드** — 마일스톤/하위작업 시각 계층 분리, 간트 바 내부 진행률 채움(fill bar) 및 완료 비율 표기, 직각/유선형 SVG 의존선 토글(`.kdx-gantt-curve`) 및 임계경로(Critical Path) 시각 강조
+- [ ] **KDX-03** `web/team.html`: **할일 보드 KLIC `agent-task-lifecycle` 업그레이드** — 할일 탭 상단에 **6단계 라이프사이클 비율 분포 바(대기·실행·검증·승인·차단·완료)** + 에이전트별 원클릭 필터 칩 레일(`.kdx-lifecycle-bar`) 추가
+- [ ] **KDX-04** `web/team.html`: **PR·배포 KLIC `env-promotion-pipeline` + `timeline-pr-review-chain` & 장치 연결 OS 터미널 프리뷰** — PR·배포 6단계 숫자 박스를 연결형 승격 파이프라인(화살표/진행 노드)으로 격상, PR 인스펙터에 커밋→CI→리뷰→승인→머지 실행 체인 타임라인(`.kdx-pr-chain`) 추가, 장치 연결/온보딩 모달에 Mac/Linux/Windows OS별 터미널 스타일 프리뷰(`.kdx-term-card`) 적용
+- [ ] **KDX-05** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) 전수 PASS + 데스크톱/모바일 Light·Dark Before/After 시각 QA + `glm-zcode/glm-5.3` 독립 검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 관문 3(`[advisor:pass]`)
+- [ ] **KDX-06** `main` 병합, `dg worktree remove` 정리, A1 실운영(`team.insightflo.si`) 무중단 재배포 및 라이브 마커 확인 후 `TODO.md` 완료 처리
+
+---
+
+## Plane-Inspired Power-User UX Package (`PLN-01` ~ `PLN-03` · AGPL-3.0 코드 무복사 · UX 개념 독자 구현 · KDX 직후 순차 대기열)
 
 - [ ] **PLN-01** `web/team.html`: Plane 핵심 UX 4종 독자 구현 (Zero backend change) — ① **다중 선택 일괄 작업 바**(`.pln-bulk-bar`: 할일 표 체크박스 다중 선택·전체 선택 + 하단 플로팅 액션바로 상태/우선순위/담당자/마일스톤 일괄 `PATCH /api/tasks/{id}` + 부분 실패 요약), ② **그룹 하단 인라인 빠른 추가**(`.pln-quick-add`: WBS 마일스톤 그룹·할일 상태별 하단 1줄 입력 `Enter` 즉시 `POST /api/tasks` + 영역/상태 자동 바인딩), ③ **상세 피크 오버뷰 3단 전환 + 연속 탐색**(`.pln-peek-bar`: 인스펙터 헤더에 사이드/모달/전체화면 3단 토글 + `↑`/`↓` 이전·다음 항목 이동, `localStorage` 유지), ④ **표시 컬럼 토글 & 저장된 필터 뷰**(`.pln-col-menu` / `.pln-saved-views`: 할일 표 컬럼 표시 체크박스 토글 + 현재 필터 조합 이름 붙여 원클릭 저장 뷰 탭 고정, `localStorage` + URL 해시 연동)
 - [ ] **PLN-02** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) 전수 PASS + 데스크톱/모바일 Light·Dark 시각 QA + `glm-zcode/glm-5.3` 독립 검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 관문 3(`[advisor:pass]`)
