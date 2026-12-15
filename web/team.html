@@ -560,7 +560,7 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
    ========================================================= */
 .wbs-wrap{
   --wbs-split:46%;
-  --wbs-col-name:175px;
+  --wbs-col-name:185px;
   --wbs-col-owner:68px;
   --wbs-col-dates:84px;
   --wbs-col-stat:54px;
@@ -598,7 +598,7 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .wbs-row.ms-row{background:var(--surface-2);font-weight:700}
 .wbs-row.ms-row.selected{background:var(--cyan-bg)}
 
-.wbs-c-name{flex:1 0 var(--wbs-col-name);min-width:var(--wbs-col-name);padding:0 8px 0 6px;display:flex;align-items:center;gap:4px;overflow:hidden;position:relative}
+.wbs-c-name{width:var(--wbs-col-name);flex:0 0 var(--wbs-col-name);min-width:110px;padding:0 8px 0 6px;display:flex;align-items:center;gap:4px;overflow:hidden;position:relative}
 .wbs-indent-guide{display:inline-flex;align-items:center;width:12px;height:18px;border-left:1.5px solid var(--border-2);border-bottom:1.5px solid var(--border-2);border-bottom-left-radius:3px;margin-right:2px;flex-shrink:0;transform:translateY(-4px)}
 .wbs-c-owner{width:var(--wbs-col-owner);min-width:44px;flex-shrink:0;padding:0 6px 0 4px;font-size:11px;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .wbs-c-dates{width:var(--wbs-col-dates);min-width:60px;flex-shrink:0;padding:0 6px 0 3px;display:flex;align-items:center;justify-content:center;font:500 10.5px var(--mono);color:var(--soft);white-space:nowrap}
@@ -611,8 +611,8 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .wbs-c-act .btn.xs{height:20px;min-width:20px;padding:0 4px;font-size:10px}
 .wbs-title-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 @media (min-width:821px){
-  .wbs-c-name{display:flex;align-items:center;gap:5px;overflow:hidden;white-space:nowrap;min-width:0}
-  .wbs-c-name .wbs-title-txt{min-width:110px;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .wbs-c-name{display:flex;align-items:center;gap:5px;overflow:hidden;white-space:nowrap;width:var(--wbs-col-name);flex:0 0 var(--wbs-col-name);min-width:110px}
+  .wbs-c-name .wbs-title-txt{min-width:48px;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .wbs-c-name .uxi-wbs-ctx{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;flex-wrap:nowrap;white-space:nowrap}
   .wbs-c-name .uxi-ctx-chip{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;white-space:nowrap;font-size:10px;padding:1px 4px;line-height:1.2;min-height:0}
 }
@@ -627,12 +627,12 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .gantt-row.selected{background:rgba(8,145,178,.06)}
 .gantt-now{position:absolute;top:0;bottom:0;width:2px;background:var(--red);z-index:1;pointer-events:none}
 .gantt-ticks .gantt-now{z-index:6}
-.gantt-now-lbl{position:absolute;top:2px;left:50%;transform:translateX(-50%);background:var(--red);color:#fff;font:700 9.5px var(--mono);padding:1px 5px;border-radius:4px;white-space:nowrap}
+.gantt-now-lbl{position:absolute;top:2px;left:50%;transform:translateX(-50%);background:var(--red);color:var(--klic-on-accent);font:700 9.5px var(--mono);padding:1px 5px;border-radius:4px;white-space:nowrap}
 .gantt-svg{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:3}
 .gantt-bar{
   position:absolute;top:10px;height:22px;border-radius:6px;
   display:flex;align-items:center;padding:0 8px;
-  font:600 10px var(--mono);color:#fff;white-space:nowrap;overflow:hidden;
+  font:600 10px var(--mono);color:var(--klic-on-accent);white-space:nowrap;overflow:hidden;
   cursor:grab;user-select:none;z-index:4;box-shadow:0 1px 3px rgba(0,0,0,.12);
   transition:box-shadow .1s;
 }
@@ -853,8 +853,8 @@ tr:hover td{background:var(--surface-2)}
 .modal-foot{padding:10px 16px;border-top:1px solid var(--border);background:var(--surface-2);display:flex;justify-content:flex-end;gap:8px;flex-shrink:0}
 
 .uxp-undo-btn{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
-.uxp-undo-btn[hidden]{display:none!important}
-@media(max-width:820px){.uxp-undo-btn .uxp-undo-lbl{display:none}}
+.uxp-undo-btn.is-empty{opacity:.52;cursor:not-allowed}
+@media(max-width:820px){.uxp-undo-btn.is-empty{display:none!important}.uxp-undo-btn .uxp-undo-lbl{display:none}}
 .toast-wrap{position:fixed;bottom:46px;left:50%;transform:translateX(-50%);right:auto;align-items:center;display:flex;flex-direction:column;gap:6px;z-index:var(--z-toast);pointer-events:none}
 .toast{
   padding:8px 12px;border-radius:9px;background:var(--charcoal);color:#fff;
@@ -911,7 +911,7 @@ tr:hover td{background:var(--surface-2)}
 }
 .cal-bar{
   display:flex;align-items:center;justify-content:space-between;gap:3px;
-  padding:2px 5px;border-radius:5px;font:600 10px var(--sans);color:#fff;
+  padding:2px 5px;border-radius:5px;font:600 10px var(--sans);color:var(--klic-on-accent);
   background:var(--muted);cursor:grab;overflow:hidden;white-space:nowrap;
 }
 .cal-bar.st-done{background:var(--emerald)}
@@ -922,7 +922,7 @@ tr:hover td{background:var(--surface-2)}
 .cal-bar-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
 .cal-bar-shift{display:none;gap:2px;flex-shrink:0}
 .cal-bar:hover .cal-bar-shift{display:inline-flex}
-.cal-shift-btn{border:0;background:rgba(255,255,255,.25);color:#fff;border-radius:3px;padding:0 4px;font:700 9px var(--mono);line-height:1.4}
+.cal-shift-btn{border:0;background:rgba(255,255,255,.25);color:var(--klic-on-accent);border-radius:3px;padding:0 4px;font:700 9px var(--mono);line-height:1.4}
 .cal-shift-btn:hover{background:rgba(255,255,255,.45)}
 .cal-popover{
   position:fixed;z-index:90;width:300px;background:var(--surface);border:1px solid var(--border-2);
@@ -5911,7 +5911,7 @@ p,.onb-helper{text-wrap:pretty}
         <span class="mob-alert-badge" id="mobAlertBadge" hidden>0</span>
       </button>
       <div class="status-chip" id="topApiChip"><span class="dot" id="topApiDot"></span><span id="topApiTxt">연결 확인 중</span></div>
-      <button type="button" class="btn sm uxp-undo-btn" id="btnGlobalUndo" hidden title="방금 변경한 작업 되돌리기 (⌘Z / Ctrl+Z)" aria-label="되돌리기">↶ <span class="uxp-undo-lbl">되돌리기</span></button>
+      <button type="button" class="btn sm uxp-undo-btn is-empty" id="btnGlobalUndo" disabled title="되돌릴 변경 이력이 없습니다 (⌘Z / Ctrl+Z)" aria-label="되돌리기">↶ <span class="uxp-undo-lbl">되돌리기</span></button>
       <div class="status-chip warn" id="topAlertChip" title="주의 필요: 사람 결단(ADR), 차단된 과제, 영역 커밋 지연 합계 — 클릭해 확인" aria-describedby="hintAlertDesc">주의 필요 <b id="topAlertCount">0</b>건</div>
       <span id="hintAlertDesc" class="sr-only">사람 승인이 필요한 승인 필수 결단, 차단된 과제, 영역 드리프트 건수를 표시합니다.</span>
       <button class="btn sm" id="btnThemeToggle" type="button" title="라이트/다크 테마 전환" aria-label="라이트/다크 테마 전환">🌙</button>
@@ -7884,11 +7884,17 @@ p,.onb-helper{text-wrap:pretty}
     const stack = state.undoStack || [];
     if (!btn) return;
     if (!stack.length) {
-      btn.hidden = true;
+      btn.disabled = true;
+      btn.classList.remove('cyan');
+      btn.classList.add('is-empty');
+      btn.title = '되돌릴 변경 이력이 없습니다 (⌘Z / Ctrl+Z)';
+      btn.innerHTML = '↶ <span class="uxp-undo-lbl">되돌리기</span>';
       return;
     }
     const top = stack[stack.length - 1];
-    btn.hidden = false;
+    btn.disabled = false;
+    btn.classList.remove('is-empty');
+    btn.classList.add('cyan');
     btn.title = `되돌리기: ${top.label} (⌘Z / Ctrl+Z)`;
     btn.innerHTML = `↶ <span class="uxp-undo-lbl">되돌리기 (${stack.length})</span>`;
   }
