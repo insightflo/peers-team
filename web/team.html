@@ -5521,6 +5521,34 @@ p,.onb-helper{text-wrap:pretty}
   .cir-inline-pick,.cir-pop-head,.cir-pop-item,.cir-prop-k,.cir-prop-v,.cir-area-cap-row,.cir-file-cat>summary{font-size:12px!important}
 }
 
+/* KDX-01/KDX-04: inflight chrome diet, promotion pipeline, PR chain, terminal frame */
+.kdx-inf-meta-fold{border:1px solid var(--border);border-radius:8px;background:var(--surface);margin:0}
+.kdx-inf-meta-fold>summary{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 10px;font-size:12px;color:var(--soft);cursor:pointer;list-style:none;min-height:32px;box-sizing:border-box}
+.kdx-inf-meta-fold>summary::-webkit-details-marker{display:none}
+.kdx-inf-meta-fold[open]>summary{border-bottom:1px solid var(--border);margin-bottom:6px}
+.inf-p2p-stepper.kdx-promo-pipe{gap:6px;padding:4px 0}
+.inf-p2p-step.kdx-promo-step{position:relative;overflow:visible}
+.inf-p2p-step.kdx-promo-step.active{border-color:var(--klic-accent);background:var(--klic-selected)}
+.inf-p2p-step.kdx-promo-step:not(:last-child)::after{content:'›';position:absolute;right:-6px;top:50%;transform:translateY(-50%);z-index:2;color:var(--muted);font-size:13px;font-weight:700;pointer-events:none}
+.kdx-meta-chip{display:inline-flex;align-items:center;gap:3px;font-size:11px;color:var(--soft);font-weight:500}
+.kdx-pr-chain{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;margin-top:6px}
+.kdx-chain-node{display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 4px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);font-size:11px;text-align:center}
+.kdx-chain-node b{font-weight:700;color:inherit}
+.kdx-chain-node span{color:var(--muted);font-size:10.5px}
+.kdx-chain-node.is-done{border-color:var(--ok-bd);color:var(--ok)}
+.kdx-chain-node.is-fail{border-color:var(--red-bd);color:var(--red)}
+.kdx-chain-node.is-cur{border-color:var(--klic-accent);background:var(--klic-selected);color:var(--klic-accent);font-weight:750}
+.kdx-term-card{border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--surface-2)}
+.kdx-term-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);background:var(--surface);font-size:11.5px;color:var(--muted)}
+.kdx-term-dots{display:inline-flex;align-items:center;gap:5px}
+.kdx-term-dots span{width:8px;height:8px;border-radius:50%;background:var(--border);display:block}
+.kdx-term-body{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px}
+.kdx-term-body code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap}
+@media (max-width:820px), (pointer:coarse) and (max-width:960px){
+  .kdx-inf-meta-fold{display:none!important}
+  .kdx-meta-chip,.kdx-chain-node,.kdx-term-bar{font-size:12px!important}
+}
+
 /* HDB-03: human-first decision briefs + portable project/area metadata */
 .pf-kv-list{display:flex;flex-direction:column;gap:4px;margin:7px 0 2px;padding:6px 8px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px}
 .pf-kv-row{display:grid;grid-template-columns:66px minmax(0,1fr);gap:7px;align-items:start;font-size:11px;line-height:1.35}
@@ -13680,8 +13708,6 @@ p,.onb-helper{text-wrap:pretty}
         </div>
       </div>
 
-      ${deployStripHtml}
-
       ${urgentPr ? `
         <div class="inf-need-banner" role="alert">
           <div class="inf-need-main">
@@ -13692,9 +13718,9 @@ p,.onb-helper{text-wrap:pretty}
         </div>
       ` : ''}
 
-      <div class="inf-p2p-stepper" role="group" aria-label="6단계 Path to Production 스테퍼">
+      <div class="inf-p2p-stepper kdx-promo-pipe" role="group" aria-label="6단계 Path to Production 스테퍼">
         ${p2pStages.map(st => `
-          <button type="button" class="inf-p2p-step ${state.infStageFilter === st.key ? 'active' : ''}" data-inf-stage="${st.key}" aria-pressed="${state.infStageFilter === st.key ? 'true' : 'false'}" title="${esc(st.tip)}">
+          <button type="button" class="inf-p2p-step kdx-promo-step ${state.infStageFilter === st.key ? 'active' : ''}" data-inf-stage="${st.key}" aria-pressed="${state.infStageFilter === st.key ? 'true' : 'false'}" title="${esc(st.tip)}">
             <span><span class="st-num">${st.num}.</span> ${st.label}</span>
             <span class="st-cnt tabular-nums">${st.cnt}</span>
           </button>
@@ -13721,7 +13747,10 @@ p,.onb-helper{text-wrap:pretty}
         </div>
       </div>
 
-      <div class="inflight-summary">
+      <details class="kdx-inf-meta-fold">
+        <summary><span>배포·요약 · 필요 <b>${cntNeed}건</b> · 예상 <b>${sum.next_live ? esc(fmtMin(sum.next_live.live_in_min)) : '-'}</b> · 완료 <b>${sum.landed_count || 0}건</b></span><span class="muted">상세 펼치기 ▾</span></summary>
+        ${deployStripHtml}
+        <div class="inflight-summary">
         <div>
           <div class="muted" style="font:600 10px var(--mono)">⚠ NEED YOU</div>
           <div style="font:800 18px var(--sans);color:${(sum.need_you_count || 0) > 0 ? 'var(--amber)' : 'var(--text)'}">${sum.need_you_count || 0}건</div>
@@ -13749,6 +13778,7 @@ p,.onb-helper{text-wrap:pretty}
           <div class="muted" style="font:500 10px var(--mono);margin-top:4px">작업 ${tb.agent_work || 0}% · 대기 ${tb.ready_wait || 0}% · 실패 ${tb.failing || 0}%</div>
         </div>
       </div>
+      </details>
 
       ${sections.reduce((a, s) => a + s.items.length, 0) === 0 ? renderEmptyCoachingBox({
         title: cntAll === 0 ? '진행 중인 PR·배포 파이프라인이 없습니다' : '선택한 단계에 해당하는 PR이 없습니다',
@@ -13787,7 +13817,7 @@ p,.onb-helper{text-wrap:pretty}
                   ? `<span class="badge ${it.section === 'failing' ? 'danger' : 'warn'}" title="${esc(needYouTxt)}">${esc(needYouTxt)}</span>`
                   : '<span class="badge ok">정상</span>';
                 const verifierLabel = it.verifier_model || it.verifier_id || (it.assignee?.display_name ? `검증: ${it.assignee.display_name}` : '이종 모델 검증');
-                const verifierPill = `<span class="badge cyan">${esc(verifierLabel)}</span>`;
+                const verifierPill = `<span class="kdx-meta-chip">· ${esc(verifierLabel)}</span>`;
                 const copyRef = it.pr_number ? `#${it.pr_number}` : (it.branch || it.id);
                 const shaShort = it.head_sha ? String(it.head_sha).slice(0, 7) : '';
                 const stMeta = stageIndexOf(it, sec.key);
@@ -17672,6 +17702,27 @@ p,.onb-helper{text-wrap:pretty}
             <button type="button" class="uxi-link-chip" data-pr-jump="thread" title="연결된 결정·논의 열기">논의 ↗</button>
           </div>
         </div>
+        ${(() => {
+          const commitCount = typeof recentCommits !== 'undefined' && Array.isArray(recentCommits) ? recentCommits.length : 0;
+          const ciList = typeof ciChecks !== 'undefined' && Array.isArray(ciChecks) ? ciChecks : [];
+          const ciTone = c => String((c && (c.conclusion || c.state || c.status || c.result)) || '').toLowerCase();
+          const ciFail = ciList.some(c => ['failure', 'failed', 'fail', 'error', 'timed_out', 'action_required', 'cancelled', 'canceled'].includes(ciTone(c)));
+          const ciPass = ciList.length > 0 && ciList.every(c => ['success', 'succeeded', 'pass', 'passed', 'ok', 'neutral', 'skipped'].includes(ciTone(c)) || (c && c.ok === true));
+          const ciState = ciFail ? 'is-fail' : ciPass ? 'is-done' : 'is-cur';
+          const merged = item.section === 'landed' || item.status === 'merged';
+          const commitState = commitCount > 0 ? 'is-done' : 'is-cur';
+          const reviewState = merged ? 'is-done' : item.section === 'review' ? 'is-cur' : (ciPass && !item.need_you ? 'is-done' : '');
+          const decisionState = merged ? 'is-done' : item.need_you ? 'is-cur' : '';
+          const mergeState = merged ? 'is-done' : (reviewState === 'is-done' && !item.need_you ? 'is-cur' : '');
+          const chainSteps = [
+            { label: '커밋', state: commitState, hint: commitCount > 0 ? commitCount + '개' : '대기' },
+            { label: 'CI 검증', state: ciState, hint: ciFail ? '실패 감지' : ciPass ? '통과' : '진행 중' },
+            { label: '리뷰', state: reviewState, hint: reviewState === 'is-done' ? '완료' : reviewState === 'is-cur' ? '검토 중' : '대기' },
+            { label: '결단', state: decisionState, hint: merged ? '완료' : item.need_you ? '대표 확인' : '대기' },
+            { label: '병합', state: mergeState, hint: merged ? '완료' : mergeState ? '준비' : '대기' }
+          ];
+          return '<div class="insp-sec"><h4>실행 체인 타임라인</h4><div class="kdx-pr-chain">' + chainSteps.map(s => '<div class="kdx-chain-node' + (s.state ? ' ' + s.state : '') + '"><b>' + esc(s.label) + '</b><span>' + esc(s.hint) + '</span></div>').join('') + '</div></div>';
+        })()}
         <div class="insp-sec">
           <h4>변경 파일 (${prFiles.length}개 · +${Number(item.pr_additions || 0)} -${Number(item.pr_deletions || 0)})</h4>
           <div class="uxi-pr-file-list">${fileRowsHtml}</div>
@@ -18701,9 +18752,15 @@ p,.onb-helper{text-wrap:pretty}
           <a class="btn emerald" id="onbDownloadLink" href="#" download>⬇ 설치 파일 내려받기</a>
           <div class="f-group">
             <span class="f-label">1줄 실행 명령어</span>
-            <div class="onb-cmd-row">
-              <code id="onbOneLiner"></code>
-              <button type="button" class="btn xs" id="btnCopyOneLiner" aria-label="1줄 실행 명령어 복사">복사</button>
+            <div class="kdx-term-card">
+              <div class="kdx-term-bar">
+                <span class="kdx-term-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span>Terminal · 1-Line Auto Enroll</span>
+              </div>
+              <div class="kdx-term-body">
+                <code id="onbOneLiner"></code>
+                <button type="button" class="btn xs" id="btnCopyOneLiner" aria-label="1줄 실행 명령어 복사">복사</button>
+              </div>
             </div>
           </div>
           <div class="f-group">
