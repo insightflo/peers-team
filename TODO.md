@@ -288,30 +288,30 @@
 
 ---
 
-## KLIC Block-Grade Design & Layout Overhaul (`KDX-01` ~ `KDX-06` · 상단 다이어트 · 배지 노이즈 제거 · WBS SVG 간트 · 에이전트 라이프사이클 · PR 파이프라인 · OS 터미널 · CIR 직후 최우선)
+## KLIC Block-Grade Design & Layout Overhaul (`KDX-01` ~ `KDX-06` · 상단 다이어트 · 배지 노이즈 제거 · WBS SVG 간트 · 에이전트 라이프사이클 · PR 파이프라인 · OS 터미널) (완료 ✅)
 
-- [ ] **KDX-01** `web/team.html`: **상단 크롬 다이어트 & 배지 노이즈 제거** — `PR·배포` 상단 8겹 크롬을 2단 이내로 접어 실제 PR 목록이 첫 화면 65%+ 차지하도록 재배치(보조 배포 스트립/요약 스트립 통합 접기), `PR·배포`·`결정·논의`·`할일` 카드의 과밀 컬러 배지(6~8개)를 **핵심 상태 1~2개 컬러 배지 + 중립 인라인 메타 텍스트(`·`)**로 톤 다운 (기존 모든 Chrome 게이트 훅·모바일 12px 바닥·`firstPrTop`/`firstMsgTop` 유지)
-- [ ] **KDX-02** `web/team.html`: **WBS 간트 KLIC `gantt-flux-wbs-svg` 수준 업그레이드** — 마일스톤/하위작업 시각 계층 분리, 간트 바 내부 진행률 채움(fill bar) 및 완료 비율 표기, 직각/유선형 SVG 의존선 토글(`.kdx-gantt-curve`) 및 임계경로(Critical Path) 시각 강조
-- [ ] **KDX-03** `web/team.html`: **할일 보드 KLIC `agent-task-lifecycle` 업그레이드** — 할일 탭 상단에 **6단계 라이프사이클 비율 분포 바(대기·실행·검증·승인·차단·완료)** + 에이전트별 원클릭 필터 칩 레일(`.kdx-lifecycle-bar`) 추가
-- [ ] **KDX-04** `web/team.html`: **PR·배포 KLIC `env-promotion-pipeline` + `timeline-pr-review-chain` & 장치 연결 OS 터미널 프리뷰** — PR·배포 6단계 숫자 박스를 연결형 승격 파이프라인(화살표/진행 노드)으로 격상, PR 인스펙터에 커밋→CI→리뷰→승인→머지 실행 체인 타임라인(`.kdx-pr-chain`) 추가, 장치 연결/온보딩 모달에 Mac/Linux/Windows OS별 터미널 스타일 프리뷰(`.kdx-term-card`) 적용
-- [ ] **KDX-05** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) 전수 PASS + 데스크톱/모바일 Light·Dark Before/After 시각 QA + `glm-zcode/glm-5.3` 독립 검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 관문 3(`[advisor:pass]`)
-- [ ] **KDX-06** `main` 병합, `dg worktree remove` 정리, A1 실운영(`team.insightflo.si`) 무중단 재배포 및 라이브 마커 확인 후 `TODO.md` 완료 처리
+- [x] **KDX-01** `web/team.html`: **상단 크롬 다이어트 & 배지 노이즈 제거** — `PR·배포` 상단 8겹 크롬을 2단 이내로 접어 실제 PR 목록이 첫 화면 65%+ 차지하도록 재배치(보조 배포 스트립/요약 스트립 통합 접기), `PR·배포`·`결정·논의`·`할일` 카드의 과밀 컬러 배지(6~8개)를 **핵심 상태 1~2개 컬러 배지 + 중립 인라인 메타 텍스트(`·`)**로 톤 다운 (`c218f89`)
+- [x] **KDX-02** `web/team.html`: **WBS 간트 KLIC `gantt-flux-wbs-svg` 수준 업그레이드** — 마일스톤/하위작업 시각 계층 분리, 간트 바 내부 하단 3px 진행률 채움(fill bar) 및 완료 비율 표기, 직각/유선형 SVG 의존선 토글(`.kdx-gantt-curve` / `#btnWbsCurveToggle`) 및 임계경로(Critical Path) 시각 강조 (`d306eda`, `3fbaa9e`)
+- [x] **KDX-03** `web/team.html`: **할일 보드 KLIC `agent-task-lifecycle` 업그레이드** — 할일 탭 상단에 **6단계 라이프사이클 비율 분포 바(대기·실행·검증·승인·차단·완료)** + 에이전트별 원클릭 필터 칩 레일(`.kdx-lifecycle-bar`) 추가 (`6af38e7`)
+- [x] **KDX-04** `web/team.html`: **PR·배포 KLIC `env-promotion-pipeline` + `timeline-pr-review-chain` & 장치 연결 OS 터미널 프리뷰** — PR·배포 6단계 숫자 박스를 연결형 승격 파이프라인(화살표/진행 노드)으로 격상, PR 인스펙터에 커밋→CI→리뷰→승인→머지 실행 체인 타임라인(`.kdx-pr-chain`) 추가, 장치 연결/온보딩 모달에 Mac/Linux/Windows OS별 터미널 스타일 프리뷰(`.kdx-term-card`) 적용 (`c218f89`)
+- [x] **KDX-05** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) 전수 PASS + 데스크톱/모바일 Light·Dark Before/After 시각 QA + `openscale/deepseek/deepseek-v4.1-flash` R3 독립 검증 `PASS`(`dg backprop` `valid:true`, `fk_63e4be8c1d1d`) + `pi:kiro/claude-opus-5.5` 자문 관문 3 R3(`[advisor:pass]`, `fk_100d5f11449f`) (`0e466a0`)
+- [x] **KDX-06** `main` 병합(`1342916`), `dg worktree remove` 체크포인트 정리, A1 실운영(`team.insightflo.si`, `/opt/peers-team/releases/1342916`) 무중단 재배포 및 라이브 `/health`·6대 HTML 마커 검증 완료
 
 ---
 
-## Plane-Inspired Power-User UX Package (`PLN-01` ~ `PLN-03` · AGPL-3.0 코드 무복사 · UX 개념 독자 구현 · KDX 직후 순차 대기열)
+## Plane-Inspired Power-User UX Package (`PLN-01` ~ `PLN-03` · AGPL-3.0 코드 무복사 · UX 개념 독자 구현) (완료 ✅)
 
-- [ ] **PLN-01** `web/team.html`: Plane 핵심 UX 4종 독자 구현 (Zero backend change) — ① **다중 선택 일괄 작업 바**(`.pln-bulk-bar`: 할일 표 체크박스 다중 선택·전체 선택 + 하단 플로팅 액션바로 상태/우선순위/담당자/마일스톤 일괄 `PATCH /api/tasks/{id}` + 부분 실패 요약), ② **그룹 하단 인라인 빠른 추가**(`.pln-quick-add`: WBS 마일스톤 그룹·할일 상태별 하단 1줄 입력 `Enter` 즉시 `POST /api/tasks` + 영역/상태 자동 바인딩), ③ **상세 피크 오버뷰 3단 전환 + 연속 탐색**(`.pln-peek-bar`: 인스펙터 헤더에 사이드/모달/전체화면 3단 토글 + `↑`/`↓` 이전·다음 항목 이동, `localStorage` 유지), ④ **표시 컬럼 토글 & 저장된 필터 뷰**(`.pln-col-menu` / `.pln-saved-views`: 할일 표 컬럼 표시 체크박스 토글 + 현재 필터 조합 이름 붙여 원클릭 저장 뷰 탭 고정, `localStorage` + URL 해시 연동)
-- [ ] **PLN-02** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) 전수 PASS + 데스크톱/모바일 Light·Dark 시각 QA + `glm-zcode/glm-5.3` 독립 검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 관문 3(`[advisor:pass]`)
-- [ ] **PLN-03** `main` 병합, `dg worktree remove` 정리, A1 실운영(`team.insightflo.si`) 무중단 재배포 및 라이브 마커 확인 후 `TODO.md` 완료 처리
+- [x] **PLN-01** `web/team.html`: Plane 핵심 UX 4종 독자 구현 (Zero backend change) — ① **다중 선택 일괄 작업 바**(`.pln-bulk-bar`: 할일 표 체크박스 다중 선택·전체 선택 + 하단 플로팅 액션바로 상태/우선순위/담당자/마일스톤 일괄 `PATCH /api/tasks/{id}` + 부분 실패 요약), ② **그룹 하단 인라인 빠른 추가**(`.pln-quick-add`), ③ **상세 피크 오버뷰 3단 전환 + 연속 탐색**(`.pln-peek-bar`: 사이드/모달/전체화면 3단 토글 + `↑`/`↓` 6개 전 탭 연속 이동), ④ **표시 컬럼 토글 & 저장된 필터 뷰**(`.pln-col-menu` / `.pln-saved-views`) (`6af38e7`, `4554ebd`, `3fbaa9e`, `0e466a0`)
+- [x] **PLN-02** 6중 Chrome 게이트 전수 PASS + 11화면 시각 QA + `openscale/deepseek/deepseek-v4.1-flash` R3 독립 검증 `PASS`(`fk_63e4be8c1d1d`) + `pi:kiro/claude-opus-5.5` 자문 관문 3 R3(`[advisor:pass]`)
+- [x] **PLN-03** `main` 병합(`1342916`), `dg worktree remove` 정리, A1 실운영(`team.insightflo.si`, `/opt/peers-team/releases/1342916`) 무중단 재배포 및 라이브 마커 확인 완료
 
 ---
 
 ## 100-Point Design Audit Full Overhaul (`DA100-W1` ~ `DA100-W4` · 실증 디자인 결함 100건 4-Wave 전면 개편 · `design-audit-100.md`)
 
-- [ ] **DA100-W1a** `web/team.html`: **Wave 1 Band A — 전역 크롬·인스펙터·모바일 P0 결함 9건** (#22 상단/홈/사이드바 경고 수치 단일 소스 통일, #23 토스트 위치 이동으로 인스펙터 `전송` 겹침 해소, #31 팀원 인스펙터 `전송 (peers-bridge)` 클리핑·하단 여백 해소 및 미지원 탭 빠른 코멘트 숨김 #33, #32 프로젝트 인스펙터 `진척도`·`저장소` 중복 제거, #91 모바일 다크 `회의실` 흰색 눈부심 제거, #92 모바일 `에이전트 1:1 메시지` 우측 `▾` 잘림 수정, #93~95 모바일 하단 배지·스크롤 페이드·점 간격 수정)
-- [ ] **DA100-W1b** `web/team.html`: **Wave 1 Band B — WBS·칸반·PR·영역·논의 P0 결함 13건** (#51~53 WBS `오늘` 배지 눈금 겹침 해소·기준선 `z-index` 바 아래로 내림·좌측 작업명 열 확장, #61~63 칸반 5열 영문 괄호 삭제·`one-way` 클리핑 해소·빠른추가 플레이스홀더 정리, #72 데스크톱 `.mob-inf-telemetry` 누출 차단, #73~75 PR 카드 칩/타임라인 라벨 클리핑 해소 및 `자동 가능`+`CI 실패` 모순 배지 제거, #76 영역 SVG 텍스트 가독성 확대, #81 결정·논의 TL;DR 이중 스크롤·하단 침범 해소)
-- [ ] **DA100-W1v** Wave 1 + KDX + PLN 통합 보완(`mobile_ux_v3` `tasks.firstCardTop`, `Opus` `cyclePlnInspector` ID·`--emerald` 토큰·간트 채움 대비, 시각 QA `.inf-pr-quick`/칸반 `tc-top` 클리핑) 및 6중 Chrome 게이트 + 11화면 실측 시각 QA + `openscale/deepseek/deepseek-v4.1-flash` (`dg backprop`) + `Opus 5.5` `[advisor:pass]` → `main` 병합 · A1 무중단 배포
+- [x] **DA100-W1a** `web/team.html`: **Wave 1 Band A — 전역 크롬·인스펙터·모바일 P0 결함 9건** (#22 상단/홈/사이드바 경고 수치 단일 소스 통일, #23 토스트 위치 이동으로 인스펙터 `전송` 겹침 해소, #31 팀원 인스펙터 `전송 (peers-bridge)` 클리핑·하단 여백 해소 및 미지원 탭 빠른 코멘트 숨김 #33, #32 프로젝트 인스펙터 `진척도`·`저장소` 중복 제거, #91 모바일 다크 `회의실` 흰색 눈부심 제거, #92 모바일 `에이전트 1:1 메시지` 우측 `▾` 잘림 수정, #93~95 모바일 하단 배지·스크롤 페이드·점 간격 수정) (`1f831f3`)
+- [x] **DA100-W1b** `web/team.html`: **Wave 1 Band B — WBS·칸반·PR·영역·논의 P0 결함 13건** (#51~53 WBS `오늘` 배지 눈금 겹침 해소·기준선 `z-index` 바 아래로 내림·좌측 작업명 열 확장, #61~63 칸반 5열 영문 괄호 삭제·`one-way` 클리핑 해소·빠른추가 플레이스홀더 정리, #72 데스크톱 `.mob-inf-telemetry` 누출 차단, #73~75 PR 카드 칩/타임라인 라벨 클리핑 해소 및 `자동 가능`+`CI 실패` 모순 배지 제거, #76 영역 SVG 텍스트 가독성 확대, #81 결정·논의 TL;DR 이중 스크롤·하단 침범 해소) (`77bea6d`)
+- [x] **DA100-W1v** Wave 1 + KDX + PLN 통합 보완(`mobile_ux_v3` `tasks.firstCardTop=197px`, `Opus` `cyclePlnInspector` 6개 전 탭 ID·`--emerald` 토큰·간트 채움 대비, 시각 QA `.inf-pr-quick`/칸반 `tc-top` 클리핑, `INF:` 접두사 정합 `3fbaa9e`·`0e466a0`) 및 6중 Chrome 게이트 + 11화면 실측 시각 QA + `openscale/deepseek/deepseek-v4.1-flash` (`dg backprop` `valid:true`, `fk_63e4be8c1d1d`) + `Opus 5.5` `[advisor:pass]` → `main` 병합(`1342916`) · A1 무중단 배포 완료
 - [ ] **DA100-W2a** `web/team.html`: **Wave 2 Band A — 쉘·홈·인스펙터 다이어트 14건** (#21 상단바 12→6 컨트롤 압축·유틸 메뉴화, #24 좌측 레일/상단 탭 중복 정리, #25~28 상단 모호 버튼·사이드바 빈 뷰·하단바 9요소 정리, #34~37 WBS 편집 폼 기본 접기·리사이저 그립·URL 축약, #41~46 홈 카드 배지 ≤2개·진행률 단일화·`전체 프로젝트 현황` 한글화·적응형 그리드·KPI 색 위계 정리)
 - [ ] **DA100-W2b** `web/team.html`: **Wave 2 Band B — WBS·할일·영역·PR·논의·팀원 다이어트 14건** (#54~57 WBS 행 조작 호버 공개·툴바 압축·마일스톤 계층·`에이전트 공유` 용어화, #64~68 칸반 최소폭·카드 메타 1줄화·LIVE 띠 톤다운·차단 버튼 2열화, #77~80 영역 경계 침범 아크 우회·경고 배너 단일화·PR 요약 중복 제거, #82~85 결정·논의 중앙↔인스펙터 중복 해소·`+ 새 안건` 축소·버튼 5개 위계·헤더 1줄화, #87~90/#96 팀원 카드 `⋯` 메뉴 통합·칩 구분·피드 톤 정돈)
 - [ ] **DA100-W2v** Wave 2 통합 검증 & 배포 — 6중 Chrome 게이트 + Before/After 시각 QA + `openscale/deepseek/deepseek-v4.1-flash` + `Opus 5.5` `[advisor:pass]` → `main` 병합 · A1 무중단 배포
