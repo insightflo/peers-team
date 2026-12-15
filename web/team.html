@@ -5800,6 +5800,24 @@ p,.onb-helper{text-wrap:pretty}
     .pln-col-opt{display:flex;align-items:center;gap:7px;padding:4px 6px;border-radius:6px;font-size:12px;color:var(--text);cursor:pointer}
     @media (prefers-reduced-motion:reduce){.kdx-lc-chip,.pln-sv-pill{transition:none!important}}
     @media (max-width:820px), (pointer:coarse) and (max-width:960px){.kdx-lifecycle-bar,.pln-saved-views{display:none!important}.kdx-lc-chip,.pln-sv-pill,.pln-col-opt,.pln-bulk-sel{font-size:12px!important}}
+    /* DA100-W4: Skeletons, Focus Trap, Micro-Motions, Drag Drop, Mobile Recent Feed */
+    body.w4-modal-open{overflow:hidden}
+    .btn,.folder-tab,.pf-pill,.amos-card,.task-card{transition:transform .16s cubic-bezier(.22,1,.36,1),opacity .16s ease,border-color .16s ease,background-color .16s ease}
+    .btn:active:not(:disabled){transform:scale(.98)}
+    .kanban-col.drop-over{border:2px dashed var(--klic-accent);background:var(--klic-selected)}
+    .sort-th-btn{display:inline-flex;align-items:center;gap:4px;padding:3px 6px;border-radius:6px;transition:background-color .14s ease,color .14s ease}
+    .sort-th-btn:hover{background:var(--surface-3);color:var(--text)}
+    @keyframes w4SkelPulse{0%,100%{opacity:.55}50%{opacity:.95}}
+    .pf-skel-bar,.w4-skel-line{animation:w4SkelPulse 1.4s ease-in-out infinite;background:var(--surface-3);border-radius:6px}
+    .w4-alert-danger-box{padding:10px 12px;border-radius:8px;background:var(--red-bg);border:1px solid var(--red-bd);color:var(--text);font-size:13px;line-height:1.5}
+    .w4-mob-recent-feed{display:none}
+    @media (max-width:820px){
+      .w4-mob-recent-feed{display:flex;flex-direction:column;gap:8px;margin-top:12px;padding:12px;background:var(--surface);border:1px solid var(--border);border-radius:12px}
+      .w4-mob-recent-feed h3{margin:0;font-size:13.5px;font-weight:800;color:var(--text)}
+      .w4-mob-recent-row{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);text-align:left;font-size:12.5px;color:var(--text)}
+      .w4-mob-recent-row small{color:var(--muted);font-size:12px;flex-shrink:0}
+    }
+    @media (prefers-reduced-motion:reduce){.btn,.folder-tab,.pf-pill,.amos-card,.task-card,.pf-skel-bar,.w4-skel-line{transition:none!important;animation:none!important}}
 
 </style>
 </head>
@@ -10832,6 +10850,23 @@ p,.onb-helper{text-wrap:pretty}
       b.disabled = true;
       try { await wsRetryTask(b.dataset.wsRetry); } finally { b.disabled = false; }
     }));
+    // DA100-W4 (#97): Mobile home recent agent activity feed when few projects exist
+    if (projs.length <= 2 && prefs.view === 'grid') {
+      const recentTasks = [...(state.tasks || [])]
+        .sort((a, b) => Number(b.updated_at || 0) - Number(a.updated_at || 0))
+        .slice(0, 3);
+      if (recentTasks.length) {
+        const sec = document.createElement('section');
+        sec.className = 'w4-mob-recent-feed';
+        sec.setAttribute('aria-label', '최근 에이전트 활동');
+        sec.innerHTML = `<h3>최근 에이전트 활동</h3>${recentTasks.map(t => `<button type="button" class="w4-mob-recent-row" data-w4-recent-task="${esc(t.task_id)}"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(t.task_id)}</b> · ${esc(t.title)}</span><small>${esc(taskStatusKo(t.status))}</small></button>`).join('')}`;
+        sec.querySelectorAll('[data-w4-recent-task]').forEach(btn => btn.addEventListener('click', () => {
+          const tk = (state.tasks || []).find(x => x.task_id === btn.dataset.w4RecentTask);
+          if (tk) openTaskInspector(tk);
+        }));
+        el.appendChild(sec);
+      }
+    }
   }
 
   function openProjectInspector(p) {
@@ -16618,12 +16653,18 @@ p,.onb-helper{text-wrap:pretty}
       toast('프로젝트를 먼저 선택한 뒤 제외할 수 있습니다.', 'err');
       return;
     }
-    if (!confirm(`${peerId} 참여자를 ${projectNameById(state.projectId)} 프로젝트에서 제외하시겠습니까?`)) return;
-    try {
+    const projName = projectNameById(state.projectId);
+    openModal('참여자 제외 확인', `
+      <div class="w4-alert-danger-box" role="alertdialog" aria-label="참여자 제외 확인">
+        <b>${esc(peerId)}</b> 참여자를 <b>${esc(projName)}</b> 프로젝트에서 제외하시겠습니까?<br>
+        <span class="muted" style="font-size:12px">기존 작업 이력은 유지되며, 이후 배정 목록에서만 제외됩니다.</span>
+      </div>
+    `, async () => {
       await api(`/api/projects/${encodeURIComponent(state.projectId)}/members/${encodeURIComponent(peerId)}`, { method: 'DELETE' });
+      closeModal();
       toast(`${peerId} 참여자를 프로젝트에서 제외했습니다.`, 'ok');
       await refreshAll();
-    } catch (err) { toast(err.message, 'err'); }
+    });
   }
 
   function renderDevicesView(el) {
@@ -18625,6 +18666,19 @@ p,.onb-helper{text-wrap:pretty}
         if (/(url|http)/.test(hint) && !inp.getAttribute('inputmode')) inp.setAttribute('inputmode', 'url');
       }
     });
+    document.body.classList.add('w4-modal-open');
+    const modalRoot = document.getElementById('modalBackdrop');
+    if (modalRoot && !modalRoot._w4TrapBound) {
+      modalRoot._w4TrapBound = true;
+      modalRoot.addEventListener('keydown', ev => {
+        if (ev.key !== 'Tab' || modalRoot.hidden) return;
+        const focusables = [...modalRoot.querySelectorAll('a[href],button:not([disabled]):not([hidden]),input:not([disabled]):not([hidden]),select:not([disabled]):not([hidden]),textarea:not([disabled]):not([hidden]),[tabindex]:not([tabindex="-1"])')].filter(n => n.offsetParent !== null);
+        if (!focusables.length) return;
+        const first = focusables[0], last = focusables[focusables.length - 1];
+        if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+        else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+      });
+    }
     MobLayerStack.pushLayer('modal', () => closeModal(false));
     requestAnimationFrame(() => {
       const first = document.querySelector('#modalBackdrop input:not([hidden]):not([disabled]), #modalBackdrop textarea:not([hidden]):not([disabled]), #modalBackdrop button:not([hidden]):not([disabled])');
@@ -18646,6 +18700,7 @@ p,.onb-helper{text-wrap:pretty}
     const card = document.querySelector('#modalBackdrop .modal-card');
     if (card) { card.classList.remove('modal-wide', 'mob-dragging'); card.style.transform = ''; }
     document.getElementById('modalBackdrop').hidden = true;
+    document.body.classList.remove('w4-modal-open');
     MobLayerStack.popLayer('modal');
     state.modalOnSubmit = null;
     const prev = state._prevModalFocus;
@@ -22016,8 +22071,11 @@ p,.onb-helper{text-wrap:pretty}
       if (metaTc) metaTc.setAttribute('content', t === 'dark' ? '#101722' : '#fbfcfe');
       const btn = document.getElementById('btnThemeToggle');
       if (btn) {
-        btn.textContent = t === 'dark' ? '☀' : '🌙';
-        btn.title = t === 'dark' ? '라이트 테마로 전환' : '다크 테마로 전환';
+        btn.innerHTML = t === 'dark'
+          ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>'
+          : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+        btn.title = t === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환';
+        btn.setAttribute('aria-label', t === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환');
         btn.setAttribute('aria-pressed', t === 'dark' ? 'true' : 'false');
       }
       const mobThemeVal = document.getElementById('mobMoreThemeVal');
