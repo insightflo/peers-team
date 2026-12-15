@@ -612,15 +612,15 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .wbs-c-act .btn.xs{height:20px;min-width:20px;padding:0 4px;font-size:10px}
 .wbs-title-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 @media (min-width:821px){
-  .wbs-c-name{display:flex;align-items:center;gap:5px;overflow:hidden;white-space:nowrap;flex:1 0 var(--wbs-col-name);min-width:var(--wbs-col-name)}
+  .wbs-c-name{display:flex;align-items:center;gap:5px;overflow:hidden;white-space:nowrap;flex:1 1 0;min-width:var(--wbs-col-name)}
   .wbs-c-name .wbs-title-txt{min-width:48px;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .wbs-c-name .uxi-wbs-ctx{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;flex-wrap:nowrap;white-space:nowrap}
   .wbs-c-name .uxi-ctx-chip{display:inline-flex;align-items:center;gap:3px;flex-shrink:0;white-space:nowrap;font-size:10px;padding:1px 4px;line-height:1.2;min-height:0}
 }
 @media (min-width:821px) and (min-height:481px){
-  .wbs-wrap.wbs-col-custom .wbs-thead,.wbs-wrap.wbs-col-custom .wbs-row{width:max-content;min-width:100%}
+  .wbs-wrap.wbs-col-custom .wbs-thead,.wbs-wrap.wbs-col-custom .wbs-row{min-width:max(100%,calc(var(--wbs-col-name) + var(--wbs-col-owner) + var(--wbs-col-dates) + var(--wbs-col-stat) + var(--wbs-col-act)))}
+  .wbs-wrap.wbs-col-name-custom .wbs-thead,.wbs-wrap.wbs-col-name-custom .wbs-row{width:calc(var(--wbs-col-name) + var(--wbs-col-owner) + var(--wbs-col-dates) + var(--wbs-col-stat) + var(--wbs-col-act));min-width:100%}
   .wbs-wrap.wbs-col-name-custom .wbs-c-name{width:var(--wbs-col-name);flex:0 0 var(--wbs-col-name);min-width:110px}
-  .wbs-wrap.wbs-col-custom .wbs-c-name{width:var(--wbs-col-name);flex:0 0 var(--wbs-col-name);min-width:110px}
 }
 .wbs-inline-edit{width:100%;height:24px;border:1px solid var(--cyan);border-radius:4px;padding:0 5px;font-size:11.5px;background:var(--surface)}
 
@@ -8009,7 +8009,7 @@ p,.onb-helper{text-wrap:pretty}
   function commitUndoBatch(label, items) {
     if (!Array.isArray(items) || !items.length) return null;
     if (items.length === 1) return pushUndoEntry(items[0]);
-    return pushUndoEntry({
+    const entry = {
       label: `${label} (${items.length}건)`,
       undo: async () => {
         const remaining = [];
@@ -8018,10 +8018,12 @@ p,.onb-helper{text-wrap:pretty}
         }
         if (remaining.length) {
           items = remaining;
+          entry.label = `${label} (${remaining.length}건)`;
           throw new Error(`${remaining.length}건 복원 실패`);
         }
       }
-    });
+    };
+    return pushUndoEntry(entry);
   }
 
   function pushUndoEntry(entry) {
@@ -8153,7 +8155,7 @@ p,.onb-helper{text-wrap:pretty}
   }
 
   function isAnyModalOrOverlayOpen() {
-    const ids = ['modalBackdrop', 'cmdOverlay', 'authOverlay', 'mobDrawer', 'mobSheet', 'mobActionSheet', 'mobMoreSheet', 'mobProjSheet', 'mobFabSheet', 'cirInlinePopover'];
+    const ids = ['modalBackdrop', 'cmdBackdrop', 'authOverlay', 'mobSidebarDrawer', 'mobActionSheet', 'mobMoreSheet', 'mobProjSheet', 'mobInboxSheet', 'cirInlinePopover'];
     for (const id of ids) {
       const el = document.getElementById(id);
       if (el && (el.classList.contains('open') || (!el.hidden && isVisibleOverlayEl(el)))) {
@@ -12091,18 +12093,11 @@ p,.onb-helper{text-wrap:pretty}
           const cell = hdl.parentElement;
           const startX = ev.clientX;
           const origW = cell ? cell.getBoundingClientRect().width : defW;
-          let lockedNameW = null;
-          if (key !== 'name' && !wbsWrapEl.classList.contains('wbs-col-name-custom')) {
-            const nameHdr = wbsWrapEl.querySelector('.wbs-thead .wbs-c-name');
-            lockedNameW = Math.max(110, Math.min(680, Math.round(nameHdr ? nameHdr.getBoundingClientRect().width : 165)));
-          }
           if (key === 'name') {
             wbsWrapEl.style.setProperty('--wbs-col-name', `${Math.round(origW)}px`);
-          } else if (lockedNameW != null) {
-            wbsWrapEl.style.setProperty('--wbs-col-name', `${lockedNameW}px`);
+            wbsWrapEl.classList.add('wbs-col-name-custom');
           }
           wbsWrapEl.classList.add('wbs-col-custom');
-          if (key === 'name' || lockedNameW != null) wbsWrapEl.classList.add('wbs-col-name-custom');
           let done = false;
           const onMove = mv => {
             if (mv.pointerId !== ev.pointerId) return;
