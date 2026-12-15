@@ -319,6 +319,20 @@
 - [x] **DA100-W3b** `web/team.html`: **Wave 3 Band B — 타이포·단색 아이콘·전면 한글화 15건** (#11~12 데스크톱 `11.5px` 하한, #13 핵심 이모지 정리, #14~15 영문 라벨/은어 전면 한글화(`프로젝트 요약`/`PR 상세`/`안건 채널`/`에이전트 팀원`/`중앙 허브`/`확인 필요`/`예상 배포`/`배포 완료`/`수정 허용 범위`/`커밋 차이`/`승인 필수`), #16~18 `tabular-nums`·`word-break:keep-all`·`text-wrap:balance`) (`a1e6d8a`)
 - [x] **DA100-W3v** Wave 3 통합 검증 완료 (Waves 2+3+4 일괄 통합 `dccba40` · 6중 Chrome 게이트 + Light/Dark AA 실측 + `openscale/deepseek/deepseek-v4.1-flash` R2 `PASS` + `Opus 5.5` `[advisor:pass]`)
 - [x] **DA100-W4** `web/team.html`: **Wave 4 — 스켈레톤·접근성·모션·모바일 폴리싱 20건** (#29 단색 SVG 테마 토글, #38~39 모달 Tab 포커스 트랩·배경 스크롤 잠금·통일 `AlertDialog` `제외하기` 위험 버튼, #69~70 칸반 드롭존·정렬 헤더 호버, #97 모바일 홈 `최근 에이전트 활동` 피드, #98 구조화 스켈레톤 쉬머, #99 전역 `:focus-visible`, #100 `≤180ms` compositor 전용 마이크로 모션 + `prefers-reduced-motion`) (`30463d0`, `7af8eda`)
-- [x] **DA100-W4v** Wave 2+3+4 최종 통합 보완(`7af8eda`: 다크 `.btn.primary` 5.17:1 AA, `PEER_COLORS_DARK.tx` 5.87–12.47:1, 데스크톱 편집 토글, `제외하기` 위험 확인 버튼, `표시 밀도:` 라벨, `⋯` 외부 클릭 닫기) + 6중 Chrome 게이트 전수 PASS + 11화면 실측 시각 QA + `openscale/deepseek/deepseek-v4.1-flash` R2 strict Schema v1 `PASS`(`dg backprop` `valid:true`, `fk_b1456af18f81`) + `Opus 5.5` Gate 3 R2 `[advisor:pass]`(`fk_6c3b7d466cba`) → `main` 병합(`dccba40`) · A1 무중단 배포 및 전 브랜치·워크트리 정리 완료
+- [x] **DA100-W4v** Wave 2+3+4 1차 통합 검증(`dccba40`, 실측 약 58/100 반영 확인 · 잔여 42건은 아래 `DA100-GAP` 트랙으로 재오픈해 전수 마감)
+
+---
+
+## User UX Priority & 100-Audit Gap Closure (`UXP-01` ~ `UXP-03`, `DA100-GAP-01` ~ `DA100-GAP-03`, `UXP-V`)
+
+> 배경: 100선 실측 감사 결과 58건 반영·42건 부분/미반영(`!important` 417건·`:root` 밖 hex 94건·OS 이모지 112건·영문/은어 잔존·WBS 스플리터/세부 폴리싱 10건)을 솔직히 재오픈하고, 대표님 직결 3대 UX 요구(WBS 항목별 리사이즈·전역 되돌리기·짧은 숫자 ID)와 함께 비겹침 병렬 워크트리로 전량 마감한다.
+
+- [ ] **UXP-01** `web/team.html`: **WBS 좌우 드래그 스플리터 & 항목별(컬럼별) 너비 드래그 조정** (`#53` 완전 구현) — 좌측 WBS 기본 폭을 컴팩트 `46%`(모바일 제외, 드래그 `26%`~`74%`, 더블클릭 초기화)로 전환, 좌우 스플리터 핸들(`.wbs-splitter`) 및 헤더 5열(`작업명`·`담당`·`시작~마감`·`상태`·`조작`) 개별 리사이즈 핸들(`.wbs-col-resizer`, CSS 변수 `--wbs-col-*`, `localStorage` `pt.wbs.splitPct`/`pt.wbs.colWidths` 영속화) 추가
+- [ ] **UXP-02** `web/team.html`: **전역 되돌리기(Undo) 엔진** — `UndoStack`(최대 20단계) 구축: WBS 일정/드래그/순서/제목 편집·할일 상태/우선순위/담당자/마일스톤 인라인 피커·칸반 드래그·일괄 작업·인스펙터 저장 직전 스냅샷 기록 + 모든 변경 토스트 `[되돌리기]` 액션 버튼 + 전역 `⌘Z`/`Ctrl+Z` 단축키(입력창 포커스 제외) + WBS/할일 툴바 `↶ 되돌리기` 버튼(직전 작업명 툴팁)
+- [ ] **UXP-03** `web/team.html`: **사람용 짧은 숫자 중심 ID (`fmtHumanId`)** — 6자리 이내·가급적 영문자 배제: 짧은 기존 ID(`T-01`, `M1`)는 유지하되 긴 ULID(`T-01M9FH5D69N8GHVE5EJWVEKKW4`·`M-01M9...`·`THR-01M9...` 등 >6자)는 결정적 4자리 순수 숫자 코드(`#4821`, 영문자 0자·5자)로 WBS·간트·할일(칸반/표/스윔레인)·PR·논의·인스펙터·사이드바·모바일 홈 전 구간 통일(내부 API·툴팁 `title`·`ID 복사`만 원문 유지)
+- [ ] **DA100-GAP-01** `web/team.html`: **CSS 토큰·아키텍처 실제 마감** (`#01`~`#06`) — `:root` 밖 하드코딩 hex `94건` 시맨틱 토큰 전량 치환, `border-radius` 4단(`--r-sm/md/lg/pill`)·`box-shadow` 3단(`--shadow-sm/md/lg`)·`font-size` 6단 정규화 및 불필요 `!important` 대폭 축소
+- [ ] **DA100-GAP-02** `web/team.html`: **OS 이모지 단색 SVG 전면 교체 & 잔여 영문/은어 100% 한글화** (`#13`~`#15`) — 단색 Lucide 스타일 SVG 헬퍼 `icoSvg(name)` 도입으로 핵심 UI OS 이모지(`112건`) 전면 교체 + 잔여 `Inflight`/`one-way`/`two-way`/`TASK`/`AREA`/`DEVICE`/`Drift` 라벨·아이브로우 한글 통일
+- [ ] **DA100-GAP-03** `web/team.html`: **누락된 디자인 감사 세부 UX 10건 마감** (`#30` 사이드바 보관 스위치 필, `#40` 인스펙터 기본 요약 3줄 KPI+CTA, `#47` 보관 포함 필터바 통합, `#48` 프로젝트 1+ 시 `+ 시작하기` 축소, `#58` 마일스톤 다이아몬드 `+6px` 오프셋, `#59` 간트 좌우 페이드·grab 커서, `#60` 캘린더 오늘 링+도트, `#90` 팀원·장치 상단 세그먼트, `#98` 탭/인스펙터 구조화 스켈레톤)
+- [ ] **UXP-V** 전 6트랙 병렬 통합 → 6중 Chrome 게이트 + 실제 긴 ULID 포함 시각 QA + `openscale/deepseek/deepseek-v4.1-flash` (`dg backprop` v1) + `Opus 5.5` Gate 3 `[advisor:pass]` → `main` 병합 · A1 실운영 배포 · 브랜치/워크트리 정리 및 로컬 `main` 최신화
 
 
