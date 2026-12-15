@@ -715,18 +715,33 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 }
 .dist-bar{height:8px;border-radius:999px;overflow:hidden;display:flex;background:var(--surface-3);margin-top:4px}
 .inflight-board{
-  display:grid;grid-template-columns:42% 58%;
+  --inf-split:48%;
+  --inf-sec-h:32px;
+  --inf-row-h:106px;
+  --inf-item-pad:6px 11px;
+  --inf-item-gap:3px;
+  display:grid;grid-template-columns:minmax(240px,var(--inf-split)) 8px minmax(200px,1fr);
   border:1px solid var(--border);border-radius:var(--r-card);background:var(--surface);overflow:hidden;flex:1;
 }
-.inf-left{border-right:1px solid var(--border);overflow-y:auto}
-.inf-right{overflow-y:auto;overflow-x:hidden;position:relative;background:var(--surface-2)}
+.inflight-board[data-inf-density="compact"]{--inf-sec-h:26px;--inf-row-h:86px;--inf-item-pad:3px 10px;--inf-item-gap:2px}
+.inflight-board[data-inf-density="relaxed"]{--inf-sec-h:40px;--inf-row-h:132px;--inf-item-pad:10px 14px;--inf-item-gap:6px}
+.inf-left{overflow-y:auto;min-width:0}
+.inf-splitter{
+  width:8px;cursor:col-resize;background:var(--surface-2);border-left:1px solid var(--border);border-right:1px solid var(--border);
+  position:relative;display:flex;align-items:center;justify-content:center;user-select:none;touch-action:none;
+}
+.inf-splitter::after{content:"";width:3px;height:44px;border-radius:99px;background:var(--border-2);transition:background-color .14s,height .14s}
+.inf-splitter:hover,.inf-splitter.dragging{background:var(--cyan-bg)}
+.inf-splitter:hover::after,.inf-splitter.dragging::after{background:var(--klic-accent);height:72px}
+@media(max-width:820px){.inf-splitter{display:none!important}}
+.inf-right{overflow-y:auto;overflow-x:hidden;position:relative;background:var(--surface-2);min-width:0}
 .inf-sec-head{
-  height:32px;padding:0 12px;background:var(--surface-2);border-bottom:1px solid var(--border);
+  height:var(--inf-sec-h);padding:0 12px;background:var(--surface-2);border-bottom:1px solid var(--border);
   display:flex;align-items:center;justify-content:space-between;font:700 11px var(--mono);color:var(--soft);cursor:pointer;
 }
 .inf-item{
-  height:106px;padding:6px 11px;border-bottom:1px solid var(--border);
-  display:flex;flex-direction:column;justify-content:center;gap:3px;cursor:pointer;overflow:hidden;
+  height:var(--inf-row-h);padding:var(--inf-item-pad);border-bottom:1px solid var(--border);
+  display:flex;flex-direction:column;justify-content:center;gap:var(--inf-item-gap);cursor:pointer;overflow:hidden;
 }
 .inf-item:hover{background:var(--surface-2)}
 .inf-item.selected{background:var(--cyan-bg)}
@@ -737,8 +752,8 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .inf-line2 .badge{padding:0 5px;font-size:9.5px}
 .inf-line3{display:flex;align-items:center;gap:5px;min-height:17px;overflow:hidden}
 .inf-line3 .badge{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;padding:1px 6px;font-size:9.5px}
-.inf-rail-sec-spacer{height:32px;border-bottom:1px solid var(--border);background:rgba(238,244,241,.45)}
-.inf-rail-row{height:106px;border-bottom:1px solid var(--border);position:relative;padding:24px 10px 8px}
+.inf-rail-sec-spacer{height:var(--inf-sec-h);border-bottom:1px solid var(--border);background:var(--surface-2);opacity:.7}
+.inf-rail-row{height:var(--inf-row-h);border-bottom:1px solid var(--border);position:relative;display:flex;align-items:center;padding:0 10px}
 .rail-track{position:relative;height:20px;width:100%}
 .rail-forecast-lbl{
   position:absolute;top:1px;font:600 9.5px var(--mono);color:var(--cyan);
@@ -747,7 +762,7 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .rail-seg{
   position:absolute;top:0;height:18px;border-radius:5px;
   display:flex;align-items:center;justify-content:center;
-  font:600 9.5px var(--mono);color:#fff;white-space:nowrap;overflow:hidden;padding:0 4px;
+  font:600 9.5px var(--mono);color:var(--klic-on-accent);white-space:nowrap;overflow:hidden;padding:0 4px;
 }
 .rail-seg.kind-agent_work{background:var(--muted);color:var(--klic-on-accent)}
 .rail-seg.kind-verifying{background:var(--violet)}
@@ -14393,6 +14408,13 @@ p,.onb-helper{text-wrap:pretty}
           <button type="button" class="btn xs ghost" id="btnInfExpandAll">모두 펼침</button>
           <button type="button" class="btn xs ghost" id="btnInfCollapseAll">모두 접기</button>
           <button type="button" class="btn xs ${state.infOneWayOnly ? 'danger' : ''}" id="btnInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">승인 필수만</button>
+          <div class="seg-pill" id="infDensitySwitch" role="group" aria-label="PR 목록 행 간격 조절" title="목록 행 높이·간격 조절">
+            ${(() => {
+              let d = 'normal';
+              try { const v = localStorage.getItem('pt.inf.density'); if (v === 'compact' || v === 'relaxed') d = v; } catch {}
+              return `<button type="button" data-inf-density="compact" class="${d === 'compact' ? 'active' : ''}">조밀</button><button type="button" data-inf-density="normal" class="${d === 'normal' ? 'active' : ''}">보통</button><button type="button" data-inf-density="relaxed" class="${d === 'relaxed' ? 'active' : ''}">여유</button>`;
+            })()}
+          </div>
         </div>
         <div class="toolbar-right">
           <span class="mono muted" style="font-size:11.5px">동기화: ${esc(lastSyncTxt)}</span>
@@ -14462,7 +14484,7 @@ p,.onb-helper{text-wrap:pretty}
         <div>
           <div class="muted" style="font:600 10px var(--mono)">시간 분포</div>
           <div class="dist-bar" title="작업 ${tb.agent_work || 0}% / 검증 ${tb.verifying || 0}% / 대기 ${tb.ready_wait || 0}% / 실패 ${tb.failing || 0}%">
-            <div style="width:${tb.agent_work || 0}%;background:#94a3b8"></div>
+            <div style="width:${tb.agent_work || 0}%;background:var(--muted)"></div>
             <div style="width:${tb.verifying || 0}%;background:var(--violet)"></div>
             <div style="width:${tb.ready_wait || 0}%;background:var(--emerald)"></div>
             <div style="width:${tb.failing || 0}%;background:var(--red)"></div>
@@ -14483,8 +14505,15 @@ p,.onb-helper{text-wrap:pretty}
         guideTab: 'quickstart'
       }) : ''}
 
-      <div class="inflight-board">
-        <div class="inf-left">
+      <div class="inflight-board" id="infBoardWrap" data-inf-density="${(() => {
+        try { const v = localStorage.getItem('pt.inf.density'); if (v === 'compact' || v === 'relaxed') return v; } catch {}
+        return 'normal';
+      })()}" style="${(() => {
+        let sp = 48;
+        try { const s = Number(localStorage.getItem('pt.inf.splitPct')); if (Number.isFinite(s) && s >= 26 && s <= 76) sp = s; } catch {}
+        return `--inf-split:${sp}%`;
+      })()}">
+        <div class="inf-left" id="infLeftScroll">
           ${sections.map(sec => {
             const collapsed = state.inflightCollapsed.has(sec.key);
             const items = sec.items || [];
@@ -14526,14 +14555,15 @@ p,.onb-helper{text-wrap:pretty}
                   ? `<span class="badge danger inf-pr-fail" title="실패한 CI 체크">✕ ${esc(firstFailedCheck.name || 'CI')} 실패</span>`
                   : '';
                 const issueUrl = safeHttpUrl(it.issue_url);
+                const shortInfId = fmtHumanId(it.id, 'task');
                 const issuePill = it.issue_number
                   ? (it.issue_url && issueUrl ? `<a class="badge cyan" href="${esc(issueUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="연결된 이슈 열기">#${esc(it.issue_number)} 이슈</a>` : `<span class="badge cyan">#${esc(it.issue_number)} 이슈</span>`)
-                  : `<span class="badge" title="연결된 할일">${esc(it.id)}</span>`;
+                  : (it.pr_number ? `<span class="badge" title="원본 ID: ${esc(it.id)}">${esc(shortInfId)}</span>` : '');
                 const prSummaryLine = String(it.pr_summary || it.task_description || '').replace(/\s+/g, ' ').trim();
                 return `
                   <div class="inf-item ${isSel ? 'selected' : ''}" data-inf-item="${esc(it.id)}">
                     <div class="inf-line1">
-                      <span class="inf-pr-num">${it.pr_number ? `#${it.pr_number}` : esc(it.id)}</span>
+                      <span class="inf-pr-num" title="원본 ID: ${esc(it.id)}">${it.pr_number ? `#${it.pr_number}` : esc(shortInfId)}</span>
                       <span class="inf-pr-title" title="${esc(it.title)}">${esc(it.title)}</span>
                       <span class="inf-mob-risk">${dangerPill}</span>
                       <span class="inf-copy-bar">
@@ -14566,8 +14596,8 @@ p,.onb-helper{text-wrap:pretty}
             `;
           }).join('')}
         </div>
-
-        <div class="inf-right">
+        <div class="inf-splitter" id="infSplitter" role="separator" aria-orientation="vertical" aria-label="PR 목록과 타임라인 너비 조절 (드래그, 더블클릭 초기화)" title="드래그하여 좌우 영역 크기 조절 (더블클릭 시 48% 초기화)"></div>
+        <div class="inf-right" id="infRightScroll">
           <div class="gantt-now" style="left:${nowPct}%"><span class="gantt-now-lbl">NOW</span></div>
           ${sections.map(sec => {
             const collapsed = state.inflightCollapsed.has(sec.key);
@@ -14607,6 +14637,51 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelector('#btnInfExpandAll')?.addEventListener('click', () => { state.inflightCollapsed.clear(); renderInflightView(el); });
     el.querySelector('#btnInfCollapseAll')?.addEventListener('click', () => { rawSections.forEach(s => state.inflightCollapsed.add(s.key)); renderInflightView(el); });
     el.querySelector('#btnInfOneWay')?.addEventListener('click', () => { state.infOneWayOnly = !state.infOneWayOnly; renderInflightView(el); });
+    // UXP-04: PR·배포 행 간격·높이 조절 & 좌우 드래그 스플리터 & 스크롤 동기화
+    const infWrapEl = el.querySelector('#infBoardWrap');
+    el.querySelectorAll('#infDensitySwitch [data-inf-density]').forEach(btn => btn.addEventListener('click', () => {
+      const dens = btn.dataset.infDensity || 'normal';
+      try { localStorage.setItem('pt.inf.density', dens); } catch {}
+      if (infWrapEl) infWrapEl.setAttribute('data-inf-density', dens);
+      el.querySelectorAll('#infDensitySwitch [data-inf-density]').forEach(b => b.classList.toggle('active', b === btn));
+    }));
+    const infSplitEl = el.querySelector('#infSplitter');
+    if (infWrapEl && infSplitEl) {
+      infSplitEl.addEventListener('pointerdown', ev => {
+        if (isMobileViewport()) return;
+        ev.preventDefault();
+        infSplitEl.classList.add('dragging');
+        try { infSplitEl.setPointerCapture(ev.pointerId); } catch {}
+        const rect = infWrapEl.getBoundingClientRect();
+        const onMove = mv => {
+          const pct = Math.max(26, Math.min(76, Math.round(((mv.clientX - rect.left) / Math.max(1, rect.width)) * 100)));
+          infWrapEl.style.setProperty('--inf-split', `${pct}%`);
+        };
+        const onUp = () => {
+          infSplitEl.classList.remove('dragging');
+          infSplitEl.removeEventListener('pointermove', onMove);
+          infSplitEl.removeEventListener('pointerup', onUp);
+          infSplitEl.removeEventListener('pointercancel', onUp);
+          const cur = parseFloat(infWrapEl.style.getPropertyValue('--inf-split')) || 48;
+          try { localStorage.setItem('pt.inf.splitPct', String(Math.round(cur))); } catch {}
+        };
+        infSplitEl.addEventListener('pointermove', onMove);
+        infSplitEl.addEventListener('pointerup', onUp);
+        infSplitEl.addEventListener('pointercancel', onUp);
+      });
+      infSplitEl.addEventListener('dblclick', () => {
+        infWrapEl.style.setProperty('--inf-split', '48%');
+        try { localStorage.removeItem('pt.inf.splitPct'); } catch {}
+        toast('PR·배포 좌우 비율을 기본값(48%)으로 초기화했습니다.', 'info');
+      });
+    }
+    const infL = el.querySelector('#infLeftScroll');
+    const infR = el.querySelector('#infRightScroll');
+    if (infL && infR) {
+      let syncingInf = false;
+      infL.addEventListener('scroll', () => { if (syncingInf) return; syncingInf = true; infR.scrollTop = infL.scrollTop; syncingInf = false; }, { passive: true });
+      infR.addEventListener('scroll', () => { if (syncingInf) return; syncingInf = true; infL.scrollTop = infR.scrollTop; syncingInf = false; }, { passive: true });
+    }
     el.querySelector('#btnMobInfOneWay')?.addEventListener('click', () => { state.infOneWayOnly = !state.infOneWayOnly; triggerMobHaptic(); renderInflightView(el); });
     el.querySelector('#btnMobInfSync')?.addEventListener('click', async e => {
       const b = e.currentTarget;
