@@ -5639,7 +5639,10 @@ p,.onb-helper{text-wrap:pretty}
     .cir-file-cat{margin:6px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);overflow:hidden}
     .cir-file-cat>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:var(--surface-2);color:var(--text);font-size:11.5px;font-weight:750;cursor:pointer;list-style:none}
     .cir-file-cat-body{padding:4px 8px 6px}
-    @media (prefers-reduced-motion:reduce){.cir-inline-pick,.cir-pop-item,.cir-area-cap-row{transition:none!important}}
+    .wbs-row.selected{background:var(--klic-selected)!important;box-shadow:inset 3px 0 0 var(--klic-accent)}
+    @keyframes sideFocusPulse{0%{box-shadow:inset 3px 0 0 var(--klic-accent),0 0 0 2px var(--klic-accent)}100%{box-shadow:inset 3px 0 0 var(--klic-accent),0 0 0 0 transparent}}
+    .side-focus-pulse{animation:sideFocusPulse 1.2s ease-out}
+    @media (prefers-reduced-motion:reduce){.cir-inline-pick,.cir-pop-item,.cir-area-cap-row{transition:none!important}.side-focus-pulse{animation:none!important;outline:2px solid var(--klic-accent);outline-offset:-2px}}
 
 </style>
 </head>
@@ -8356,7 +8359,7 @@ p,.onb-helper{text-wrap:pretty}
         ${secHdr('areas', `영역 경계 (${arList.length})`, '', '멀티 에이전트가 충돌 없이 병렬 수정하도록 나눈 파일 경로(glob) 소유 경계입니다')}
         <div class="tree-sec-body">
         ${arList.length ? arList.map(a => `
-          <button class="tree-item" data-side-area="${esc(a.area_id)}">
+          <button class="tree-item ${state.selected?.type === 'area' && state.selected?.id === a.area_id ? 'active' : ''}" data-side-area="${esc(a.area_id)}">
             <span class="t-left"><span class="dot ${a.drift_count > 0 ? 'danger' : a.approved_by ? 'ok' : 'warn'}"></span><span class="t-txt">${esc(a.name)}</span></span>
             <span class="t-cnt">${esc(a.branch || '')}</span>
           </button>
@@ -8409,6 +8412,27 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelector('#sideToggleArchived')?.addEventListener('click', async () => {
       await setIncludeArchived(!state.includeArchived);
     });
+    const cssEsc = s => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+      ? CSS.escape(String(s || ''))
+      : String(s || '').replace(/["\\]/g, '\\$&');
+    const focusMainItem = selectors => {
+      const list = Array.isArray(selectors) ? selectors : [selectors];
+      requestAnimationFrame(() => {
+        let target = null;
+        for (const sel of list) {
+          target = document.querySelector(`#mainView ${sel}`);
+          if (target) break;
+        }
+        if (!target) return;
+        try { target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); }
+        catch { try { target.scrollIntoView({ block: 'center' }); } catch {} }
+        target.classList.remove('side-focus-pulse');
+        void target.offsetWidth;
+        target.classList.add('side-focus-pulse');
+        setTimeout(() => target.classList.remove('side-focus-pulse'), 1500);
+      });
+    };
+
     el.querySelectorAll('[data-side-need-thread]').forEach(b => b.addEventListener('click', async () => {
       const tid = b.dataset.sideNeedThread;
       state.activeThreadId = tid;
@@ -8416,6 +8440,8 @@ p,.onb-helper{text-wrap:pretty}
       syncTabUi();
       await refreshAll();
       await openThreadInspector(tid);
+      renderMainView();
+      focusMainItem(`[data-room-thread="${cssEsc(tid)}"]`);
     }));
     el.querySelectorAll('[data-side-task]').forEach(b => b.addEventListener('click', async () => {
       const tid = b.dataset.sideTask;
@@ -8423,27 +8449,57 @@ p,.onb-helper{text-wrap:pretty}
       syncTabUi();
       await refreshAll();
       const tk = state.tasks.find(x => x.task_id === tid);
-      if (tk) openTaskInspector(tk);
+      if (tk) {
+        await openTaskInspector(tk);
+        renderMainView();
+      }
+      focusMainItem(`[data-task-id="${cssEsc(tid)}"]`);
     }));
     el.querySelectorAll('[data-side-proj]').forEach(b => b.addEventListener('click', async () => {
       state.projectId = b.dataset.sideProj;
       state.milestoneId = '';
-      if (state.projectId && state.tab === 'portfolio') state.tab = 'wbs';
+      if (!state.projectId) state.tab = 'portfolio';
+      else if (state.tab === 'portfolio') state.tab = 'wbs';
       syncTabUi();
       await refreshAll();
     }));
     el.querySelectorAll('[data-side-ms]').forEach(b => b.addEventListener('click', async () => {
-      state.milestoneId = state.milestoneId === b.dataset.sideMs ? '' : b.dataset.sideMs;
-      if (state.tab === 'portfolio') state.tab = 'wbs';
+      const mid = b.dataset.sideMs;
+      const msHint = (state.overview?.milestones || []).find(m => m.milestone_id === mid)
+        || (state.wbs?.milestones || []).find(m => m.milestone_id === mid);
+      if (msHint && msHint.project_id && state.projectId !== msHint.project_id) {
+        state.projectId = msHint.project_id;
+      }
+      state.milestoneId = mid;
+      state.tab = 'wbs';
+      state.wbsViewMode = 'gantt';
+      state.mobWbsPane = 'tree';
+      state.wbsQuickFilter = 'all';
+      state.wbsCollapsed.delete(`M:${mid}`);
       syncTabUi();
       await refreshAll();
+      const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === mid)
+        || (state.overview?.milestones || []).find(m => m.milestone_id === mid);
+      if (ms) {
+        openMilestoneInspector(ms);
+        renderMainView();
+        renderSidebarTree();
+      }
+      focusMainItem(`[data-wbs-row="ms"][data-id="${cssEsc(mid)}"]`);
     }));
     el.querySelectorAll('[data-side-area]').forEach(b => b.addEventListener('click', async () => {
+      const aid = b.dataset.sideArea;
       state.tab = 'areas';
+      state.baaldaAreaId = aid;
       syncTabUi();
       await refreshAll();
-      const area = state.areas.find(x => x.area_id === b.dataset.sideArea);
-      if (area) openAreaInspector(area);
+      const area = state.areas.find(x => x.area_id === aid);
+      if (area) {
+        openAreaInspector(area);
+        renderMainView();
+        renderSidebarTree();
+      }
+      focusMainItem([`[data-aid="${cssEsc(aid)}"]`, `[data-baalda-area="${cssEsc(aid)}"]`, `[data-area-row="${cssEsc(aid)}"]`]);
     }));
   }
 
@@ -20693,8 +20749,32 @@ p,.onb-helper{text-wrap:pretty}
       await refreshAll();
     });
     document.getElementById('globalMilestoneSel').addEventListener('change', async e => {
-      state.milestoneId = e.target.value;
+      const mid = e.target.value;
+      state.milestoneId = mid;
+      if (mid && state.tab === 'wbs') {
+        state.wbsCollapsed.delete(`M:${mid}`);
+        state.wbsQuickFilter = 'all';
+      }
       await refreshAll();
+      if (mid && state.tab === 'wbs') {
+        const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === mid)
+          || (state.overview?.milestones || []).find(m => m.milestone_id === mid);
+        if (ms) {
+          openMilestoneInspector(ms);
+          renderMainView();
+          const escMid = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') ? CSS.escape(mid) : mid.replace(/["\\]/g, '\\$&');
+          requestAnimationFrame(() => {
+            const row = document.querySelector(`#mainView [data-wbs-row="ms"][data-id="${escMid}"]`);
+            if (row) {
+              try { row.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); } catch {}
+              row.classList.remove('side-focus-pulse');
+              void row.offsetWidth;
+              row.classList.add('side-focus-pulse');
+              setTimeout(() => row.classList.remove('side-focus-pulse'), 1500);
+            }
+          });
+        }
+      }
     });
     document.getElementById('btnNewProjectTop').addEventListener('click', () => openProjectModal(null));
     document.getElementById('btnEditProjectTop').addEventListener('click', () => {
