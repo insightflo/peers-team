@@ -17225,7 +17225,7 @@ p,.onb-helper{text-wrap:pretty}
         if (!it) return '';
         if (tab === 'tasks') return it.task_id || '';
         if (tab === 'portfolio') return it.project_id || '';
-        if (tab === 'inflight') return it.id || '';
+        if (tab === 'inflight') return it.id ? `INF:${it.id}` : '';
         if (tab === 'threads') return it.thread_id || '';
         if (tab === 'areas') return it.area_id || '';
         if (tab === 'wbs') return it.milestone_id || '';
