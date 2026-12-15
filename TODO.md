@@ -282,6 +282,7 @@
 - [x] **CIR-01b** `web/team.html`: 인라인 피커 API 호출 `api()` 경유 통일(A1 인증 쿠키·에러 처리)·토스트 등급·모바일 12px 바닥·필터 URL 해시 누락 보완 (`1710d5d`)
 - [x] **CIR-01c** `web/team.html`: 좌측 사이드바 마일스톤·영역·할일·안건 및 상단 마일스톤 드롭다운 클릭 시 해당 탭 자동 이동 → 접힘 해제 → 선택·인스펙터 활성화 → 중앙 스크롤 및 포커스 펄스(`.side-focus-pulse`) 강조 수정 (`a65f24e`)
 - [x] **CIR-01d** `web/team.html`: `glm-5.3`·`Opus 5.5` 교차검증 R1 발견 5건 수정 — ① `threads` 탭 `j`/`k` `openRoomThread` 스코프 크래시(`ReferenceError` → `target.click()`), ② 다크모드 `.cir-pop-item` 보조라벨 대비 WCAG AA 보강(`4.15:1→≥6.5:1`, `11.5px`), ③ URL 해시 `tstat` allowlist 검증, ④ 모바일 시트 선택 표시 `.active` 클래스 정합, ⑤ PR 파일 분류 경로 세그먼트 정규식 정밀화 (`5a42eba`)
+- [ ] **CIR-01e** `web/team.html`: `Opus 5.5` R2 정밀 보완 2건 — `.cir-pop-sub` 활성 상태 `opacity:.9` 제거(`4.36:1→5.26:1` Light AA 충족) 및 PR 파일 분류 정규식 `test_*.py` 포함·`configurator.ts` 오분류 제거
 - [ ] **CIR-02** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) 전수 PASS + 시각 QA + `glm-zcode/glm-5.3` 독립 검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 관문 3(`[advisor:pass]`)
 - [ ] **CIR-03** `main` 병합, `dg worktree remove` 정리, A1 실운영(`team.insightflo.si`) 무중단 재배포 및 라이브 마커 확인 후 `TODO.md` 완료 처리
 
