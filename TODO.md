@@ -281,3 +281,12 @@
 - [ ] **CIR-01** `web/team.html`: ① 할일 표·WBS 인라인 1클릭 상태/우선순위/담당자 피커 팝오버(`#cirInlinePopover`, `Esc`/외부 클릭 닫기, 모바일 액션 시트 연동), ② 프로젝트 인스펙터 Linear식 Properties Rail + 영역별 SVG Capacity Ring(`.cir-cap-ring`), ③ PR 브리프(`.uxi-pr-brief`) 변경 파일 카테고리 자동 분류(`구현 코드`/`테스트`/`문서·설정` + 카테고리별 `+N -M`), ④ 결정·논의 `j`/`k` 키보드 순회 + `nuqs`식 URL 해시 필터 동기화(`pf`/`tstat`/`istg`/`rkind`)
 - [ ] **CIR-02** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) 전수 PASS + 시각 QA + `glm-zcode/glm-5.3` 독립 검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 관문 3(`[advisor:pass]`)
 - [ ] **CIR-03** `main` 병합, `dg worktree remove` 정리, A1 실운영(`team.insightflo.si`) 무중단 재배포 및 라이브 마커 확인 후 `TODO.md` 완료 처리
+
+---
+
+## Plane-Inspired Power-User UX Package (`PLN-01` ~ `PLN-03` · AGPL-3.0 코드 무복사 · UX 개념 독자 구현 · CIR 직후 순차 대기열)
+
+- [ ] **PLN-01** `web/team.html`: Plane 핵심 UX 4종 독자 구현 (Zero backend change) — ① **다중 선택 일괄 작업 바**(`.pln-bulk-bar`: 할일 표 체크박스 다중 선택·전체 선택 + 하단 플로팅 액션바로 상태/우선순위/담당자/마일스톤 일괄 `PATCH /api/tasks/{id}` + 부분 실패 요약), ② **그룹 하단 인라인 빠른 추가**(`.pln-quick-add`: WBS 마일스톤 그룹·할일 상태별 하단 1줄 입력 `Enter` 즉시 `POST /api/tasks` + 영역/상태 자동 바인딩), ③ **상세 피크 오버뷰 3단 전환 + 연속 탐색**(`.pln-peek-bar`: 인스펙터 헤더에 사이드/모달/전체화면 3단 토글 + `↑`/`↓` 이전·다음 항목 이동, `localStorage` 유지), ④ **표시 컬럼 토글 & 저장된 필터 뷰**(`.pln-col-menu` / `.pln-saved-views`: 할일 표 컬럼 표시 체크박스 토글 + 현재 필터 조합 이름 붙여 원클릭 저장 뷰 탭 고정, `localStorage` + URL 해시 연동)
+- [ ] **PLN-02** 6중 Chrome 게이트(`uxi`/`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`) 전수 PASS + 데스크톱/모바일 Light·Dark 시각 QA + `glm-zcode/glm-5.3` 독립 검증(`dg backprop` v1) + `pi:kiro/claude-opus-5.5` 자문 관문 3(`[advisor:pass]`)
+- [ ] **PLN-03** `main` 병합, `dg worktree remove` 정리, A1 실운영(`team.insightflo.si`) 무중단 재배포 및 라이브 마커 확인 후 `TODO.md` 완료 처리
+
