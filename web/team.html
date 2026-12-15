@@ -5639,6 +5639,15 @@ p,.onb-helper{text-wrap:pretty}
     .cir-file-cat{margin:6px 0;border:1px solid var(--border);border-radius:8px;background:var(--surface);overflow:hidden}
     .cir-file-cat>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:var(--surface-2);color:var(--text);font-size:11.5px;font-weight:750;cursor:pointer;list-style:none}
     .cir-file-cat-body{padding:4px 8px 6px}
+    .pln-peek-bar{display:inline-flex;align-items:center;gap:2px;margin-right:4px}
+    .pln-peek-bar .btn.active{background:var(--klic-selected);color:var(--klic-accent);border-color:var(--klic-accent)}
+    @media (min-width:821px){
+      #rightInspector.pln-peek-modal{position:fixed!important;top:6vh!important;left:50%!important;right:auto!important;bottom:6vh!important;transform:translateX(-50%)!important;width:min(780px,88vw)!important;max-width:88vw!important;height:88vh!important;z-index:960!important;border:1px solid var(--border)!important;border-radius:14px!important;box-shadow:0 24px 64px rgba(15,23,42,.36)!important}
+      #rightInspector.pln-peek-full{position:fixed!important;inset:12px!important;width:auto!important;max-width:none!important;height:auto!important;z-index:960!important;border:1px solid var(--border)!important;border-radius:12px!important;box-shadow:0 24px 64px rgba(15,23,42,.42)!important}
+    }
+    @media (max-width:820px), (pointer:coarse) and (max-width:960px){
+      .pln-peek-bar{display:none!important}
+    }
     .wbs-row.selected{background:var(--klic-selected)!important;box-shadow:inset 3px 0 0 var(--klic-accent)}
     @keyframes sideFocusPulse{0%{box-shadow:inset 3px 0 0 var(--klic-accent),0 0 0 2px var(--klic-accent)}100%{box-shadow:inset 3px 0 0 var(--klic-accent),0 0 0 0 transparent}}
     .side-focus-pulse{animation:sideFocusPulse 1.2s ease-out}
@@ -5786,6 +5795,13 @@ p,.onb-helper{text-wrap:pretty}
             <div class="insp-eyebrow" id="inspEyebrow" style="margin:0">READY</div>
           </div>
           <div class="insp-head-acts" id="inspHeadActs" hidden>
+            <span class="pln-peek-bar" role="group" aria-label="인스펙터 연속 탐색 및 보기 모드">
+              <button type="button" class="btn xs ghost" id="btnInspPrev" title="이전 항목" aria-label="이전 항목">↑</button>
+              <button type="button" class="btn xs ghost" id="btnInspNext" title="다음 항목" aria-label="다음 항목">↓</button>
+              <button type="button" class="btn xs ghost" data-pln-peek="side" title="사이드 패널" aria-label="사이드 패널 보기" aria-pressed="true">◧</button>
+              <button type="button" class="btn xs ghost" data-pln-peek="modal" title="중앙 모달" aria-label="중앙 모달 보기" aria-pressed="false">▣</button>
+              <button type="button" class="btn xs ghost" data-pln-peek="full" title="전체화면" aria-label="전체화면 보기" aria-pressed="false">⤢</button>
+            </span>
             <button type="button" class="btn xs ghost" id="btnInspCopyId" title="항목 ID 복사" aria-label="항목 ID 복사">⧉ ID</button>
             <button type="button" class="btn xs ghost" id="btnInspCopyLink" title="딥링크 복사" aria-label="딥링크 복사">🔗</button>
           </div>
@@ -16898,7 +16914,71 @@ p,.onb-helper{text-wrap:pretty}
   // =========================================================
   // 우측 고정 인스펙터 & 피드
   // =========================================================
-  function setInspector(eyebrow, title, html, selObj = null, fromHistory = false) {
+  function getPlnPeekMode(){
+      let m = null;
+      try{ m = localStorage.getItem('pt.insp.peekMode'); }catch(e){}
+      return ['side','modal','full'].includes(m) ? m : 'side';
+    }
+    function setPlnPeekMode(mode){
+      if (!['side','modal','full'].includes(mode)) return;
+      try{ localStorage.setItem('pt.insp.peekMode', mode); }catch(e){}
+      applyPlnPeekMode();
+    }
+    function applyPlnPeekMode(){
+      const insp = document.getElementById('rightInspector');
+      const mode = getPlnPeekMode();
+      if (insp){
+        insp.classList.remove('pln-peek-modal','pln-peek-full');
+        if (!isMobileViewport() && state.selected){
+          if (mode === 'modal') insp.classList.add('pln-peek-modal');
+          if (mode === 'full') insp.classList.add('pln-peek-full');
+        }
+      }
+      document.querySelectorAll('[data-pln-peek]').forEach(btn=>{
+        const on = btn.getAttribute('data-pln-peek') === mode;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+    async function cyclePlnInspector(delta){
+      const tab = state.tab;
+      let list = [];
+      if (tab === 'tasks') list = state.tasks || [];
+      else if (tab === 'portfolio') list = state.projects || [];
+      else if (tab === 'inflight') list = ((state.inflight && state.inflight.sections) || []).flatMap(s=>s.items || []);
+      else if (tab === 'threads') list = state.threads || [];
+      else if (tab === 'areas') list = state.areas || [];
+      else if (tab === 'wbs') list = (state.wbs && state.wbs.milestones) || [];
+      if (!list.length) return;
+      const curId = state.selected && state.selected.id;
+      const cur = list.findIndex(it=>it && it.id === curId);
+      const next = cur < 0 ? 0 : (cur + delta + list.length) % list.length;
+      const item = list[next];
+      if (!item || !item.id) return;
+      if (tab === 'tasks') await openTaskInspector(item.id);
+      else if (tab === 'portfolio') await openProjectInspector(item.id);
+      else if (tab === 'inflight') await openInflightInspector(item.id);
+      else if (tab === 'threads') await openThreadInspector(item.id);
+      else if (tab === 'areas') await openAreaInspector(item.id);
+      else if (tab === 'wbs') await openMilestoneInspector(item.id);
+    }
+    function ensurePlnPeekBindings(){
+      if (window._plnPeekBound) return;
+      window._plnPeekBound = true;
+      document.querySelectorAll('[data-pln-peek]').forEach(btn=>{
+        btn.addEventListener('click', ()=>setPlnPeekMode(btn.getAttribute('data-pln-peek')));
+      });
+      const prev = document.getElementById('btnInspPrev');
+      if (prev) prev.addEventListener('click', ()=>cyclePlnInspector(-1));
+      const nextBtn = document.getElementById('btnInspNext');
+      if (nextBtn) nextBtn.addEventListener('click', ()=>cyclePlnInspector(1));
+      const clearBtn = document.getElementById('btnClearInsp');
+      if (clearBtn) clearBtn.addEventListener('click', ()=>setPlnPeekMode('side'));
+      window.addEventListener('keydown', (e)=>{
+        if (e.key === 'Escape' && !isMobileViewport() && getPlnPeekMode() !== 'side') setPlnPeekMode('side');
+      });
+    }
+    function setInspector(eyebrow, title, html, selObj = null, fromHistory = false) {
     state.inspHistory = state.inspHistory || [];
     if (!fromHistory && !state._navigatingBack && state.selected && selObj && (state.selected.type !== selObj.type || state.selected.id !== selObj.id)) {
       state.inspHistory.push(state.selected);
@@ -16915,6 +16995,8 @@ p,.onb-helper{text-wrap:pretty}
     const headActs = document.getElementById('inspHeadActs');
     if (headActs) headActs.hidden = !selObj;
     updateMobInspQuickBar(selObj);
+    ensurePlnPeekBindings();
+    applyPlnPeekMode();
     if (isMobileViewport() && !state._autoSelecting && selObj) {
       openMobInspectorSheet();
     }
