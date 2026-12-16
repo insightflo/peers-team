@@ -5703,7 +5703,8 @@ p,.onb-helper{text-wrap:pretty}
   .pf-card{gap:10px}
   .pf-card .amos-head{height:66px;align-items:flex-start;flex-shrink:0}
   .pf-card .pf-card-head-col{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
-  .pf-card .pf-card-top-row{height:20px;overflow:hidden}
+  .pf-card .pf-card-top-row{height:20px;gap:4px;overflow:hidden}
+  .pf-card .pf-card-top-row .traffic-pill,.pf-card .pf-card-top-row .badge{padding:1px 5px;font-size:10px;line-height:1.3;flex-shrink:0}
   .pf-card .pf-title{height:20px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-wrap:initial}
   .pf-card .pf-sub-row{height:20px;margin-top:0}
   .pf-card .pf-kv-list{height:78px;flex-shrink:0;box-sizing:border-box;overflow:hidden}
@@ -5711,8 +5712,8 @@ p,.onb-helper{text-wrap:pretty}
   .pf-card .mini-4{flex-shrink:0}
   .pf-card .mini-cell{height:50px;padding:4px 3px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;box-sizing:border-box}
   .pf-card .pf-card-badges.w2-pf-meta-line{height:22px;flex-wrap:nowrap;overflow:hidden;white-space:nowrap;flex-shrink:0}
-  .pf-card .pf-card-badges.w2-pf-meta-line>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .pf-card .pf-card-badges.w2-pf-meta-line>.w2-sep,.pf-card .pf-card-badges.w2-pf-meta-line>button{flex-shrink:0;overflow:visible}
+  .pf-card .pf-meta-txt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pf-card .pf-card-badges.w2-pf-meta-line>button{flex-shrink:0}
   .pf-card .amos-foot{margin-top:auto;padding-top:8px;height:40px;box-sizing:border-box;flex-shrink:0}
   .pf-card .amos-foot .btn{height:32px;flex:1 1 0;white-space:nowrap}
 }
@@ -11026,13 +11027,7 @@ p,.onb-helper{text-wrap:pretty}
               </div>
 
               <div class="pf-card-badges w2-pf-meta-line">
-                <span title="${esc(dDayTitle)}">${esc(clipCardText(dDayTxt, 14))}</span>
-                <span class="w2-sep" aria-hidden="true">·</span>
-                <span>에이전트 ${runCnt}명</span>
-                <span class="w2-sep" aria-hidden="true">·</span>
-                <span title="${esc(pfEnvFull)}">${esc(clipCardText(pfEnvFull, 12))}</span>
-                <span class="w2-sep" aria-hidden="true">·</span>
-                <span>${p.ci_ready ? 'CI 연결됨' : 'CI 미설정'}</span>
+                <span class="pf-meta-txt" title="${esc(`${dDayTitle} · 에이전트 ${runCnt}명 · ${pfEnvFull} · ${p.ci_ready ? 'CI 연결됨' : 'CI 미설정'}`)}">${esc(`${clipCardText(dDayTxt, 14)} · 에이전트 ${runCnt}명 · ${clipCardText(pfEnvFull, 12)} · ${p.ci_ready ? 'CI 연결됨' : 'CI 미설정'}`)}</span>
                 ${rtHas ? (rtOpenItems.length ? `<button type="button" class="badge cyan tabular-nums" data-toggle-todo="${esc(p.project_id)}" aria-expanded="${rtExpanded ? 'true' : 'false'}" title="${esc(rtTitle)}" style="cursor:pointer">TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0} ${rtExpanded ? '▴' : '▾'}</button>` : `<span class="muted tabular-nums" title="${esc(rtTitle)}">· TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0}</span>`) : ''}
                 ${(s.telemetry && ((s.telemetry.total_cost_usd || 0) > 0 || (s.telemetry.total_input_tokens || 0) > 0 || (s.telemetry.total_output_tokens || 0) > 0)) ? `<span class="muted" title="dgate 워커 토큰·비용 집계">· ${esc(fmtUsd(s.telemetry.total_cost_usd))}</span>` : ''}
               </div>
