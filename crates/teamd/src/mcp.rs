@@ -17,7 +17,7 @@ pub const MCP_PROTOCOL_COMPAT: &str = "2024-11-05";
 const MACHINE_CREATE_TASK_INITIAL_STATUSES: &[&str] =
     &["queued", "dispatched", "accepted", "running"];
 
-const HUMAN_READABLE_REGISTRATION_CONTRACT: &str = "Human-readable registration contract: keep task titles concise (<=60 chars), fill description/acceptance_criteria/same-project milestone_id, and log progress via log_task_entry instead of stretching titles. For open_decision/update_decision, use waiting_on=\"human\" with decision_question+context_summary+options (or approve_effect/reject_effect) when a human decision is needed; use waiting_on=\"external\"+waiting_reason for third-party waits. Set description on areas via update_area.";
+const HUMAN_READABLE_REGISTRATION_CONTRACT: &str = "Human-readable registration contract: keep task titles concise (<=60 chars), fill description/acceptance_criteria/same-project milestone_id, and log progress via log_task_entry instead of stretching titles. For open_decision/update_decision, use waiting_on=\"human\" with decision_question+context_summary+options (or approve_effect/reject_effect) when a human decision is needed; use waiting_on=\"external\"+waiting_reason for third-party waits. Set description on areas via update_area. Fill project summaries via update_project using structured overview/work/submission_id (rendered as [개요]/[작품]/[신청 ID] lines) so portfolio cards stay uniform.";
 
 pub const MCP_TOOL_NAMES: &[&str] = &[
     "team_overview",
@@ -38,6 +38,7 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
     "get_task_timeline",
     "list_area_commits",
     "update_area",
+    "update_project",
     "list_project_members",
     "assign_project_member",
 ];
@@ -519,11 +520,11 @@ fn handle_mcp_post(
             };
             let instructions = if compact_tools_enabled(req) {
                 format!(
-                    "peers-team MCP server. compact_tools=1 enables team_search_tools and team_call_tool meta-tools exposing all 20 tools: tasks/WBS details, worklog timeline, branch commits, project roster, decisions, evidence, and gateway. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
+                    "peers-team MCP server. compact_tools=1 enables team_search_tools and team_call_tool meta-tools exposing all 21 tools: project summaries via update_project, tasks/WBS details, worklog timeline, branch commits, project roster, decisions, evidence, and gateway. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
                 )
             } else {
                 format!(
-                    "peers-team zero-install MCP server with 20 tools. On start call team_overview, next_task, and list_project_members; register your role with assign_project_member. Create and enrich WBS tasks with create_task/update_task including description, spec_path/spec_url, issue_url/issue_number, and acceptance_criteria. Log progress, blockers, and decisions with log_task_entry (worklog|comment|blocker|decision), then inspect get_task_timeline and list_area_commits for timeline and branch/PR/CI context. Keep open_decision/ask_user_question titles concise for Focused TL;DR mode. Submit independent verification with submit_evidence. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
+                    "peers-team zero-install MCP server with 21 tools including update_project. On start call team_overview, next_task, and list_project_members; register your role with assign_project_member. Create and enrich WBS tasks with create_task/update_task including description, spec_path/spec_url, issue_url/issue_number, and acceptance_criteria. Log progress, blockers, and decisions with log_task_entry (worklog|comment|blocker|decision), then inspect get_task_timeline and list_area_commits for timeline and branch/PR/CI context. Keep open_decision/ask_user_question titles concise for Focused TL;DR mode. Submit independent verification with submit_evidence. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
                 )
             };
             jsonrpc_ok(
@@ -774,6 +775,217 @@ fn set_validated_url(args: &Value, payload: &mut Value, field: &str) -> Result<(
         );
     }
     Ok(())
+}
+
+
+const PROJECT_ADMIN_FIELDS: &[&str] = &[
+    "name",
+    "status",
+    "repo",
+    "default_branch",
+    "local_path",
+    "deploy_env",
+    "merge_strategy",
+    "ci_ready",
+    "ruleset_ready",
+    "drift_warn_n",
+];
+
+const PROJECT_STRUCTURED_FIELDS: &[(&str, &str)] = &[
+    ("overview", "개요"),
+    ("work", "작품"),
+    ("submission_id", "신청 ID"),
+    ("deploy_note", "배포"),
+    ("team", "팀원"),
+];
+
+const PROJECT_DESCRIPTION_TAG_ORDER: &[&str] = &[
+    "개요",
+    "작품",
+    "신청 ID",
+    "배포",
+    "팀원",
+    "상태",
+    "계정",
+    "아이디어",
+];
+
+fn parse_project_description(raw: &str) -> (String, Vec<(String, String)>) {
+    let normalized = raw.replace('\r', "");
+    let mut occurrences: Vec<(usize, usize, &str)> = Vec::new();
+    for tag in PROJECT_DESCRIPTION_TAG_ORDER {
+        let needle = format!("[{tag}]");
+        for (byte_start, _) in normalized.match_indices(&needle) {
+            occurrences.push((byte_start, byte_start + needle.len(), tag));
+        }
+    }
+    occurrences.sort_by_key(|(byte_start, _, _)| *byte_start);
+
+    let Some((first_start, _, _)) = occurrences.first().copied() else {
+        return (
+            normalized.split_whitespace().collect::<Vec<_>>().join(" "),
+            Vec::new(),
+        );
+    };
+
+    let plain = normalized[..first_start]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for (index, (_, byte_end, tag)) in occurrences.iter().enumerate() {
+        let next_start = occurrences
+            .get(index + 1)
+            .map(|(start, _, _)| *start)
+            .unwrap_or(normalized.len());
+        let value = normalized[*byte_end..next_start]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(pos) = entries.iter().position(|(existing, _)| existing == tag) {
+            if !value.is_empty() || entries[pos].1.is_empty() {
+                entries[pos].1 = value;
+            }
+        } else {
+            entries.push((tag.to_string(), value));
+        }
+    }
+    (plain, entries)
+}
+
+fn extract_project_status_tags(raw: &str) -> Vec<String> {
+    let normalized = raw.replace('\r', "");
+    let mut occurrences: Vec<(usize, usize, &str)> = Vec::new();
+    for tag in PROJECT_DESCRIPTION_TAG_ORDER {
+        let needle = format!("[{tag}]");
+        for (byte_start, _) in normalized.match_indices(&needle) {
+            occurrences.push((byte_start, byte_start + needle.len(), tag));
+        }
+    }
+    occurrences.sort_by_key(|(byte_start, _, _)| *byte_start);
+
+    occurrences
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, byte_end, tag))| {
+            if *tag != "상태" {
+                return None;
+            }
+            let next_start = occurrences
+                .get(index + 1)
+                .map(|(start, _, _)| *start)
+                .unwrap_or(normalized.len());
+            Some(
+                normalized[*byte_end..next_start]
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .collect()
+}
+fn set_project_description_tag(
+    entries: &mut Vec<(String, String)>,
+    tag: &str,
+    value: &str,
+) {
+    let trimmed = value.trim();
+    if let Some(pos) = entries.iter().position(|(existing, _)| existing == tag) {
+        if trimmed.is_empty() {
+            entries.remove(pos);
+        } else {
+            entries[pos].1 = trimmed.to_string();
+        }
+    } else if !trimmed.is_empty() {
+        entries.push((tag.to_string(), trimmed.to_string()));
+    }
+}
+
+fn validate_structured_summary_value(field: &str, value: &str) -> Result<(), String> {
+    if value.chars().any(|c| c.is_control()) {
+        return Err(format!(
+            "{field} must be a single line without newlines or control characters."
+        ));
+    }
+    for tag in PROJECT_DESCRIPTION_TAG_ORDER {
+        if value.contains(&format!("[{tag}]")) {
+            return Err(format!(
+                "{field} must not contain embedded [{tag}] tag markers."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn merge_project_description(existing: &str, args: &Value) -> Result<Option<String>, String> {
+    let explicit_description = optional_string_arg(args, "description")?;
+    let structured_present = PROJECT_STRUCTURED_FIELDS
+        .iter()
+        .any(|(key, _)| args.get(key).is_some());
+    if !structured_present {
+        return Ok(explicit_description.map(|s| s.replace('\r', "")));
+    }
+
+    let base = explicit_description.unwrap_or(existing);
+    let (plain, mut entries) = parse_project_description(base);
+    for (key, tag) in PROJECT_STRUCTURED_FIELDS {
+        if args.get(key).is_some() {
+            let value = optional_string_arg(args, key)?.unwrap_or("");
+            validate_structured_summary_value(key, value)?;
+            set_project_description_tag(&mut entries, tag, value);
+        }
+    }
+
+    if !plain.is_empty()
+        && args.get("overview").is_none()
+        && !entries.iter().any(|(tag, _)| tag == "개요")
+    {
+        entries.push(("개요".to_string(), plain));
+    }
+
+    let mut lines = Vec::new();
+    for wanted in PROJECT_DESCRIPTION_TAG_ORDER {
+        if let Some((_, value)) = entries.iter().find(|(tag, _)| tag == wanted) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                lines.push(format!("[{wanted}] {trimmed}"));
+            }
+        }
+    }
+    Ok(Some(lines.join("\n")))
+}
+
+fn project_description_data_quality_warnings(description: &str) -> Vec<String> {
+    let (_, entries) = parse_project_description(description);
+    let mut warnings = Vec::new();
+    for required in ["개요", "작품", "신청 ID"] {
+        let present = entries
+            .iter()
+            .any(|(tag, value)| tag == required && !value.trim().is_empty());
+        if !present {
+            warnings.push(format!(
+                "Project description is missing required [{required}] summary line; fill it via update_project structured fields."
+            ));
+        }
+    }
+    warnings
+}
+
+fn validated_project_deploy_url(args: &Value) -> Result<Option<String>, String> {
+    if args.get("deploy_url").is_none() {
+        return Ok(None);
+    }
+    let raw = optional_string_arg(args, "deploy_url")?.unwrap_or("");
+    if raw.is_empty() {
+        return Ok(Some(String::new()));
+    }
+    if raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("deploy_url must not contain whitespace or control characters.".to_string());
+    }
+    if !(raw.starts_with("http://") || raw.starts_with("https://")) {
+        return Err("deploy_url must start with http:// or https://.".to_string());
+    }
+    Ok(Some(raw.to_string()))
 }
 
 fn infer_project_id(
@@ -1751,6 +1963,113 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
             let count = out.len();
             tool_result_ok(json!({ "areas": out, "count": count }))
         }
+        "update_project" => {
+            if !caller.is_human
+                && PROJECT_ADMIN_FIELDS
+                    .iter()
+                    .any(|field| args.get(field).is_some())
+            {
+                return tool_result_err("Machine device tokens may only update project description/structured summary fields (overview, work, submission_id, deploy_note, team) and deploy_url; administrative project settings require a human owner.");
+            }
+
+            let structured_present = PROJECT_STRUCTURED_FIELDS
+                .iter()
+                .any(|(key, _)| args.get(key).is_some());
+            let human_setting_present = PROJECT_ADMIN_FIELDS
+                .iter()
+                .any(|field| args.get(field).is_some());
+            if args.get("description").is_none()
+                && !structured_present
+                && args.get("deploy_url").is_none()
+                && !human_setting_present
+            {
+                return tool_result_err(
+                    "At least one update field is required: description, overview, work, submission_id, deploy_note, team, deploy_url, or a human-allowed project setting.",
+                );
+            }
+
+            let deploy_url = match validated_project_deploy_url(args) {
+                Ok(v) => v,
+                Err(e) => return tool_result_err(e),
+            };
+
+            let (updated, pid) = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                let pid = match infer_project_id(&conn, opt_nonempty(args, "project_id")) {
+                    Ok(pid) => pid,
+                    Err(e) => return tool_result_err(e),
+                };
+                let existing = match db::get_project(&conn, &pid) {
+                    Ok(Some(project)) => project,
+                    Ok(None) => return tool_result_err(format!("Project not found: {pid}")),
+                    Err(e) => return tool_result_err(e.to_string()),
+                };
+                let existing_description = existing
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+
+                let mut payload = json!({});
+                copy_present_fields(args, &mut payload, PROJECT_ADMIN_FIELDS);
+                match merge_project_description(existing_description, args) {
+                    Ok(Some(description)) => {
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.insert("description".to_string(), json!(description));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => return tool_result_err(e),
+                }
+                if let Some(url) = deploy_url {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("deploy_url".to_string(), json!(url));
+                    }
+                }
+                if payload
+                    .as_object()
+                    .map(|obj| obj.is_empty())
+                    .unwrap_or(true)
+                {
+                    return tool_result_err("No project update fields were supplied.");
+                }
+
+                if !caller.is_human {
+                    let merged_description = payload
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or(existing_description);
+                    if extract_project_status_tags(existing_description)
+                        != extract_project_status_tags(merged_description)
+                    {
+                        return tool_result_err("Machine device tokens may not add, modify, or remove [상태] in project description; changing project status requires a human owner.");
+                    }
+                }
+
+                let mut updated = match db::update_project(&conn, &pid, &payload) {
+                    Ok(u) => u,
+                    Err(e) => return tool_result_err(e.to_string()),
+                };
+                let saved_description = updated
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let warnings = project_description_data_quality_warnings(&saved_description);
+                if let Some(obj) = updated.as_object_mut() {
+                    obj.insert("data_quality_warnings".to_string(), json!(warnings));
+                }
+                (updated, pid)
+            };
+
+            state.publish(
+                "project_updated",
+                Some(json!({
+                    "project_id": pid,
+                    "via": "mcp",
+                })),
+            );
+            tool_result_ok(updated)
+        }
         "update_area" => {
             let explicit_area_id = opt_nonempty(args, "area_id");
             let area_name = opt_nonempty(args, "area_name");
@@ -2479,6 +2798,26 @@ const UXI_TOOL_DEFINITIONS_JSON: &str = r#"[
                 "description": { "type": "string" },
                 "scope_globs": { "type": "array", "items": { "type": "string" } },
                 "owner_host_id": { "type": "string" }
+            }
+        }
+    },
+    {
+        "name": "update_project",
+        "description": "Update a project's deploy_url, human-readable description, or canonical structured portfolio summary. Structured overview/work/submission_id/deploy_note/team fields are merged into [개요]/[작품]/[신청 ID]/[배포]/[팀원] lines while preserving known extra tags. Machine device tokens cannot change administrative project settings.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": { "type": "string", "description": "Optional; inferred from the first active project when omitted." },
+                "description": { "type": "string", "description": "Full replacement description when no structured fields are supplied; otherwise used as the merge base." },
+                "overview": { "type": "string", "description": "Canonical [개요] summary line; empty string removes the tag." },
+                "work": { "type": "string", "description": "Canonical [작품] summary line; empty string removes the tag." },
+                "submission_id": { "type": "string", "description": "Canonical [신청 ID] summary line; empty string removes the tag." },
+                "deploy_note": { "type": "string", "description": "Optional canonical [배포] note; empty string removes the tag." },
+                "team": { "type": "string", "description": "Optional canonical [팀원] note; empty string removes the tag." },
+                "deploy_url": { "type": "string", "description": "http:// or https:// URL only; empty string clears it." },
+                "name": { "type": "string", "description": "Human owner only." },
+                "status": { "type": "string", "enum": ["active", "paused", "archived"], "description": "Human owner only." },
+                "deploy_env": { "type": "string", "description": "Human owner only." }
             }
         }
     },

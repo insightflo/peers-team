@@ -5689,11 +5689,37 @@ p,.onb-helper{text-wrap:pretty}
 }
 
 /* HDB-03: human-first decision briefs + portable project/area metadata */
-.pf-kv-list{display:flex;flex-direction:column;gap:4px;margin:7px 0 2px;padding:6px 8px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px}
-.pf-kv-row{display:grid;grid-template-columns:66px minmax(0,1fr);gap:7px;align-items:start;font-size:11px;line-height:1.35}
-.pf-kv-k{color:var(--muted);font-weight:700;white-space:nowrap}
-.pf-kv-v{color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.pf-deploy-live-badge{display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:999px;border:1px solid var(--cyan-bd);background:var(--cyan-bg);color:var(--cyan);font-size:10px;font-weight:800;text-decoration:none;white-space:nowrap}
+.pf-card-top-row{display:flex;align-items:center;gap:5px;flex-wrap:nowrap;min-width:0}
+.pf-sub-row{display:flex;align-items:center;gap:5px;flex-wrap:nowrap;overflow:hidden;min-width:0}
+.pf-sub-txt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pf-sub-links{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.pf-kv-list{display:flex;flex-direction:column;gap:4px;margin:0;padding:7px 9px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-sm)}
+.pf-kv-row{display:grid;grid-template-columns:46px minmax(0,1fr);gap:6px;align-items:center;font-size:11px;line-height:18px;height:18px}
+.pf-kv-k{color:var(--muted);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pf-kv-v{color:var(--text);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.pf-kv-v.is-missing{color:var(--muted)}
+.pf-deploy-live-badge{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:var(--r-pill);border:1px solid var(--cyan-bd);background:var(--cyan-bg);color:var(--cyan);font-size:10px;font-weight:800;text-decoration:none;white-space:nowrap}
+@media (min-width:821px){
+  .pf-card{gap:10px}
+  .pf-card .amos-head{height:66px;align-items:flex-start;flex-shrink:0}
+  .pf-card .pf-card-head-col{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+  .pf-card .pf-card-top-row{height:20px;gap:4px;overflow:hidden}
+  .pf-card .pf-card-top-row .traffic-pill,.pf-card .pf-card-top-row .badge{padding:1px 5px;font-size:10px;line-height:1.3;flex-shrink:0}
+  .pf-card .pf-title{height:20px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-wrap:initial}
+  .pf-card .pf-sub-row{height:20px;margin-top:0}
+  .pf-card .pf-kv-list{height:78px;flex-shrink:0;box-sizing:border-box;overflow:hidden}
+  .pf-card .pf-spark{height:6px;flex-shrink:0}
+  .pf-card .mini-4{flex-shrink:0}
+  .pf-card .mini-cell{height:50px;padding:4px 3px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;box-sizing:border-box}
+  .pf-card .pf-card-badges.w2-pf-meta-line{height:22px;flex-wrap:nowrap;overflow:hidden;white-space:nowrap;flex-shrink:0}
+  .pf-card .pf-meta-txt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pf-card .pf-card-badges.w2-pf-meta-line>button{flex-shrink:0}
+  .pf-card .amos-foot{margin-top:auto;padding-top:8px;height:40px;box-sizing:border-box;flex-shrink:0}
+  .pf-card .amos-foot .btn{height:32px;flex:1 1 0;white-space:nowrap}
+}
+@media (max-width:820px){
+  .pf-card .pf-kv-list.is-empty{display:none}
+}
 .pf-deploy-live-badge:hover{text-decoration:underline}
 .decision-brief{margin:8px 0 10px;padding:10px 12px;border:1px solid var(--amber-bd);border-left:4px solid var(--amber);border-radius:10px;background:var(--amber-bg);color:var(--text)}
 .db-badge-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:6px}
@@ -6818,9 +6844,16 @@ p,.onb-helper{text-wrap:pretty}
     }).join('')}</div>`;
   }
 
+  function clipCardText(str, maxChars) {
+    const clean = String(str || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    const chars = Array.from(clean);
+    return chars.length > maxChars ? `${chars.slice(0, maxChars).join('')}…` : clean;
+  }
+
   function parseProjectDescription(description) {
     const src = String(description || '').replace(/\r/g, '');
-    const tagRe = /\[(개요|작품|신청 ID|배포|상태|팀원)\]\s*/g;
+    const tagRe = /\[(개요|작품|신청 ID|배포|상태|팀원|계정|아이디어)\]\s*/g;
     const found = [];
     let m;
     while ((m = tagRe.exec(src)) !== null) found.push({ key: m[1], start: tagRe.lastIndex, tagStart: m.index });
@@ -10945,28 +10978,36 @@ p,.onb-helper{text-wrap:pretty}
             ? `${rtIsGh ? 'GitHub 원격 TODO' : '로컬 TODO'} (${rt.done}/${rt.total})${rtSourcesTxt ? ` · ${rtSourcesTxt}` : ''}`
             : '';
           const pfProfile = parseProjectDescription(p.description);
-          const pfKvRows = pfProfile.rows.slice(0, 3);
-          const pfTaggedDeploy = (pfProfile.rows.find(r => r.key === '배포') || {}).value || '';
-          const pfDeployUrl = safeHttpUrl(p.deploy_url || pfTaggedDeploy);
-          const pfTaggedStatus = (pfProfile.rows.find(r => r.key === '상태') || {}).value || '';
+          const pfTagMap = new Map(pfProfile.rows.map(r => [r.key, r.value]));
+          const pfBriefRows = [
+            { key: '개요', value: pfTagMap.get('개요') || pfProfile.plain || '' },
+            { key: '작품', value: pfTagMap.get('작품') || pfTagMap.get('아이디어') || '' },
+            { key: '신청 ID', value: pfTagMap.get('신청 ID') || '' },
+          ];
+          const pfAllBriefEmpty = pfBriefRows.every(r => !r.value);
+          const pfTaggedDeploy = (pfTagMap.get('배포') || '').trim();
+          const pfTaggedDeployUrl = /^https?:\/\/\S+$/i.test(pfTaggedDeploy) ? pfTaggedDeploy : '';
+          const pfDeployUrl = safeHttpUrl(p.deploy_url || pfTaggedDeployUrl);
+          const pfTaggedStatus = pfTagMap.get('상태') || '';
           const pfOp = projectOperationalStatus(p, pfTaggedStatus);
+          const pfSubFull = `${p.repo} · ${p.default_branch} · ${pfOp.label}`;
+          const pfEnvFull = String(p.deploy_env || p.merge_strategy || 'squash');
 
           return `
             <article class="amos-card pf-card ${isCur || isSel ? 'active-proj' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
               <div class="amos-head">
                 <div class="pf-card-head-col" style="min-width:0;flex:1">
-                  <div class="pf-card-top-row" style="display:flex;align-items:center;gap:5px;margin-bottom:3px;flex-wrap:wrap">
+                  <div class="pf-card-top-row">
                     <button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" title="${pinned ? '즐겨찾기 해제' : '상단 고정'}" aria-label="프로젝트 상단 고정 토글">${pinned ? '★' : '☆'}</button>
                     <span class="pf-card-dot" style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0" aria-hidden="true"></span>
                     <span class="traffic-pill"><span class="dot ${trafficDot} ${runCnt > 0 ? 'pulse' : ''}"></span>${trafficLbl}</span>
                     ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ((s.drift_count || 0) > 0 ? `<span class="badge warn">지연 ${s.drift_count}</span>` : '')}
                     <span class="pf-mob-pct">${pct}%</span>
                   </div>
-                  <div class="amos-title pf-title">${esc(p.name)}</div>
-                  <div class="amos-sub" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                    <span>${esc(p.repo)} · ${esc(p.default_branch)} · ${esc(pfOp.label)}</span>
-                    ${isSafeGithubSlug(p.repo) ? `<a class="pf-gh-link" href="https://github.com/${encodeURI(p.repo.trim())}" target="_blank" rel="noopener noreferrer" title="GitHub 저장소 열기" onclick="event.stopPropagation()">GH ↗</a>` : ''}
-                    ${pfDeployUrl ? `<a class="pf-deploy-live-badge" href="${esc(pfDeployUrl)}" target="_blank" rel="noopener noreferrer" title="실제 배포 URL 열기" onclick="event.stopPropagation()">배포 ↗</a>` : ''}
+                  <div class="amos-title pf-title" title="${esc(p.name)}">${esc(clipCardText(p.name, 26))}</div>
+                  <div class="amos-sub pf-sub-row">
+                    <span class="pf-sub-txt" title="${esc(pfSubFull)}">${esc(clipCardText(pfSubFull, 30))}</span>
+                    ${(isSafeGithubSlug(p.repo) || pfDeployUrl) ? `<span class="pf-sub-links">${isSafeGithubSlug(p.repo) ? `<a class="pf-gh-link" href="https://github.com/${encodeURI(p.repo.trim())}" target="_blank" rel="noopener noreferrer" title="GitHub 저장소 열기" onclick="event.stopPropagation()">GH ↗</a>` : ''}${pfDeployUrl ? `<a class="pf-deploy-live-badge" href="${esc(pfDeployUrl)}" target="_blank" rel="noopener noreferrer" title="실제 배포 URL 열기" onclick="event.stopPropagation()">배포 ↗</a>` : ''}</span>` : ''}
                   </div>
                 </div>
                 <div class="w2-pf-pct-head" title="진척률 ${pct}% (${s.task_done || 0}/${s.task_total || 0})">
@@ -10975,7 +11016,7 @@ p,.onb-helper{text-wrap:pretty}
                 </div>
               </div>
 
-              ${pfKvRows.length ? `<div class="pf-kv-list">${pfKvRows.map(row => `<div class="pf-kv-row"><span class="pf-kv-k">${esc(row.key)}</span><span class="pf-kv-v" title="${esc(row.value)}">${esc(row.value)}</span></div>`).join('')}</div>` : ''}
+              <div class="pf-kv-list${pfAllBriefEmpty ? ' is-empty' : ''}">${pfBriefRows.map(row => `<div class="pf-kv-row"><span class="pf-kv-k">${esc(row.key)}</span>${row.value ? `<span class="pf-kv-v" title="${esc(row.value)}">${esc(clipCardText(row.value, 28))}</span>` : `<span class="pf-kv-v is-missing">—</span>`}</div>`).join('')}</div>
 
               ${sparkBarHtml(s)}
 
@@ -10987,13 +11028,7 @@ p,.onb-helper{text-wrap:pretty}
               </div>
 
               <div class="pf-card-badges w2-pf-meta-line">
-                <span title="${esc(dDayTitle)}">${esc(dDayTxt)}</span>
-                <span class="w2-sep" aria-hidden="true">·</span>
-                <span>에이전트 ${runCnt}명 가동</span>
-                <span class="w2-sep" aria-hidden="true">·</span>
-                <span>${esc(p.deploy_env || p.merge_strategy || 'squash')}</span>
-                <span class="w2-sep" aria-hidden="true">·</span>
-                <span>${p.ci_ready ? 'CI 연결됨' : 'CI 미설정'}</span>
+                <span class="pf-meta-txt" title="${esc(`${dDayTitle} · 에이전트 ${runCnt}명 · ${pfEnvFull} · ${p.ci_ready ? 'CI 연결됨' : 'CI 미설정'}`)}">${esc(`${clipCardText(dDayTxt, 14)} · 에이전트 ${runCnt}명 · ${clipCardText(pfEnvFull, 12)} · ${p.ci_ready ? 'CI 연결됨' : 'CI 미설정'}`)}</span>
                 ${rtHas ? (rtOpenItems.length ? `<button type="button" class="badge cyan tabular-nums" data-toggle-todo="${esc(p.project_id)}" aria-expanded="${rtExpanded ? 'true' : 'false'}" title="${esc(rtTitle)}" style="cursor:pointer">TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0} ${rtExpanded ? '▴' : '▾'}</button>` : `<span class="muted tabular-nums" title="${esc(rtTitle)}">· TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0}</span>`) : ''}
                 ${(s.telemetry && ((s.telemetry.total_cost_usd || 0) > 0 || (s.telemetry.total_input_tokens || 0) > 0 || (s.telemetry.total_output_tokens || 0) > 0)) ? `<span class="muted" title="dgate 워커 토큰·비용 집계">· ${esc(fmtUsd(s.telemetry.total_cost_usd))}</span>` : ''}
               </div>
@@ -19687,7 +19722,7 @@ p,.onb-helper{text-wrap:pretty}
       'create_task', 'update_task', 'log_task_entry', 'get_task_timeline',
       'list_area_commits', 'list_project_members', 'assign_project_member',
       'heartbeat', 'submit_evidence', 'open_decision', 'check_decisions',
-      'update_area', 'update_decision', 'ask_user_question', 'gateway_list_connections', 'gateway_call_tool'
+      'update_area', 'update_project', 'update_decision', 'ask_user_question', 'gateway_list_connections', 'gateway_call_tool'
     ];
     const MCP_CLIENTS = {
       claude: {
@@ -19846,7 +19881,7 @@ p,.onb-helper{text-wrap:pretty}
           <div class="onb-mcp-head">
             <span class="badge ok">무설치 MCP 키 발급됨</span>
             <span class="mono muted" id="onbMcpHostLabel" style="font-size:10.5px"></span>
-            <span class="badge cyan tabular-nums" id="onbMcpToolCount">도구 20종 활성</span>
+            <span class="badge cyan tabular-nums" id="onbMcpToolCount">도구 21종 활성</span>
           </div>
 
           <div class="f-group">
@@ -20493,6 +20528,7 @@ p,.onb-helper{text-wrap:pretty}
       { name: 'get_task_timeline', desc: '작업 이력·상태 변경 감사 로그·검증 증빙 통합 타임라인 조회' },
       { name: 'list_area_commits', desc: '영역·브랜치별 최근 커밋·PR 변경 파일·개별 CI 체크 조회' },
       { name: 'update_area', desc: '영역 역할 설명(description) 갱신(범위·호스트 변경은 사람 승인)' },
+      { name: 'update_project', desc: '프로젝트 구조화 요약([개요]/[작품]/[신청 ID])·배포 URL 갱신(관리 설정은 사람 승인)' },
       { name: 'list_project_members', desc: '현재 프로젝트 참여자·담당 영역·역할 로스터 조회' },
       { name: 'assign_project_member', desc: '프로젝트 참여자 역할·담당 영역·메모 배정 또는 해제' },
       { name: 'heartbeat', desc: '에이전트·장치 온라인 생존 신호 및 활성 작업 리스 갱신' },
@@ -20709,7 +20745,7 @@ p,.onb-helper{text-wrap:pretty}
           </table>
         </div>
         <div>
-          <div class="f-label" style="margin-bottom:6px">제공 MCP 도구 20종</div>
+          <div class="f-label" style="margin-bottom:6px">제공 MCP 도구 21종</div>
           <div class="guide-tools-list">
             ${MCP_TOOLS_DOC.map(t => `<div class="guide-tool-item"><code>${esc(t.name)}</code><span>${esc(t.desc)}</span></div>`).join('')}
           </div>
