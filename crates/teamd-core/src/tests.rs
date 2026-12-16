@@ -2112,3 +2112,127 @@ fn test_hdb_task_hygiene_dedup_worklog_and_cross_project_milestone() {
         .expect("api area");
     assert_eq!(persisted["description"], "사람이 읽을 수 있는 API 영역 설명");
 }
+
+#[test]
+fn test_project_summary_live_working_vs_stale_running_and_worklog_touch() {
+    let conn = setup_empty();
+    create_project(
+        &conn,
+        &json!({
+            "project_id": "live-proj",
+            "repo": "acme/live-proj",
+            "name": "Live Liveness"
+        }),
+    )
+    .expect("create project");
+    create_area(
+        &conn,
+        &json!({
+            "project_id": "live-proj",
+            "area_id": "live-area",
+            "name": "live-area",
+            "scope_globs": ["src/live/**"],
+            "branch": "area/live-area"
+        }),
+    )
+    .expect("create area");
+    approve_area(&conn, "live-area", "human").expect("approve area");
+
+    let now = crate::db::now_ms();
+    let stale_at = now - 20 * 60 * 1000;
+    let task = create_task(
+        &conn,
+        &json!({
+            "project_id": "live-proj",
+            "area_id": "live-area",
+            "task_id": "T-LIVE-STALE",
+            "title": "stale running task",
+            "status": "running"
+        }),
+    )
+    .expect("create running task");
+    assert_eq!(task["status"], "running");
+    conn.execute(
+        "UPDATE tasks SET updated_at = ?1, last_heartbeat = NULL, lease_until = NULL WHERE task_id = ?2",
+        rusqlite::params![stale_at, "T-LIVE-STALE"],
+    )
+    .expect("make task stale");
+
+    let summary = get_project(&conn, "live-proj")
+        .expect("get project")
+        .expect("project exists")["summary"]
+        .clone();
+    assert_eq!(summary["task_running"], 1);
+    assert_eq!(summary["task_live_working"], 0);
+    assert_eq!(summary["last_active_at"], stale_at);
+
+    let before_worklog = crate::db::now_ms();
+    add_task_comment(
+        &conn,
+        "T-LIVE-STALE",
+        "mac-coder",
+        "worklog: still making progress",
+        None,
+        None,
+        Some("worklog"),
+    )
+    .expect("add worklog");
+    let (heartbeat, updated): (Option<i64>, i64) = conn
+        .query_row(
+            "SELECT last_heartbeat, updated_at FROM tasks WHERE task_id = ?1",
+            ["T-LIVE-STALE"],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read touched liveness");
+    assert!(heartbeat.expect("heartbeat touched") >= before_worklog);
+    assert!(updated >= before_worklog);
+    let summary = get_project(&conn, "live-proj")
+        .expect("get project")
+        .expect("project exists")["summary"]
+        .clone();
+    assert_eq!(summary["task_live_working"], 1);
+    assert!(summary["last_active_at"].as_i64().unwrap() >= before_worklog);
+
+    conn.execute(
+        "UPDATE tasks SET updated_at = ?1, last_heartbeat = NULL, lease_until = NULL WHERE task_id = ?2",
+        rusqlite::params![stale_at, "T-LIVE-STALE"],
+    )
+    .expect("restale task");
+    add_task_comment(
+        &conn,
+        "T-LIVE-STALE",
+        "mac-coder",
+        "ordinary comment only",
+        None,
+        None,
+        Some("comment"),
+    )
+    .expect("add ordinary comment");
+    let (heartbeat, updated): (Option<i64>, i64) = conn
+        .query_row(
+            "SELECT last_heartbeat, updated_at FROM tasks WHERE task_id = ?1",
+            ["T-LIVE-STALE"],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read non-worklog liveness");
+    assert!(heartbeat.is_none());
+    assert_eq!(updated, stale_at);
+    let summary = get_project(&conn, "live-proj")
+        .expect("get project")
+        .expect("project exists")["summary"]
+        .clone();
+    assert_eq!(summary["task_live_working"], 0);
+
+    let lease_until = crate::db::now_ms() + 5 * 60 * 1000;
+    conn.execute(
+        "UPDATE tasks SET lease_until = ?1 WHERE task_id = ?2",
+        rusqlite::params![lease_until, "T-LIVE-STALE"],
+    )
+    .expect("set active lease");
+    let summary = get_project(&conn, "live-proj")
+        .expect("get project")
+        .expect("project exists")["summary"]
+        .clone();
+    assert_eq!(summary["task_live_working"], 1);
+    assert_eq!(summary["last_active_at"], stale_at);
+}

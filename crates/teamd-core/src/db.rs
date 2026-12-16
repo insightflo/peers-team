@@ -53,6 +53,8 @@ pub const VALID_MCP_TRANSPORTS: &[&str] = &["streamable_http", "sse"];
 pub const VALID_MCP_AUTH_KINDS: &[&str] = &["none", "bearer"];
 /// Valid `task_comments.entry_kind` values (worklog / comment / blocker / decision).
 pub const VALID_TASK_COMMENT_KINDS: &[&str] = &["worklog", "comment", "blocker", "decision"];
+/// Fresh activity window used to distinguish live work from stale running tasks.
+pub const LIVE_WORK_WINDOW_MS: i64 = 10 * 60 * 1000;
 
 /// Return true when `branch` is safe to pass to git as a branch/ref argument.
 pub fn is_safe_git_branch_ref(branch: &str) -> bool {
@@ -1329,7 +1331,7 @@ fn project_summary(
 
     let task_rows = query_maps(
         conn,
-        "SELECT status, pr_number FROM tasks WHERE project_id = ?",
+        "SELECT status, pr_number, lease_until, last_heartbeat, updated_at FROM tasks WHERE project_id = ?",
         &[SqlValue::Text(project_id.to_string())],
     )?;
     let task_total = task_rows.len();
@@ -1349,6 +1351,38 @@ fn project_summary(
         .iter()
         .filter(|t| map_str(t, "status") == Some("blocked"))
         .count();
+
+    let now = now_ms();
+    let mut task_live_working = 0usize;
+    let mut last_active_at: Option<i64> = None;
+    for task in &task_rows {
+        let status = map_str(task, "status").unwrap_or("");
+        if status != "running" && status != "verifying" {
+            continue;
+        }
+
+        let lease_live = map_i64(task, "lease_until")
+            .map(|lease| lease > now)
+            .unwrap_or(false);
+        let heartbeat_live = map_i64(task, "last_heartbeat")
+            .map(|heartbeat| {
+                heartbeat > 0 && now.saturating_sub(heartbeat) <= LIVE_WORK_WINDOW_MS
+            })
+            .unwrap_or(false);
+        let updated_live = map_i64(task, "updated_at")
+            .map(|updated| updated > 0 && now.saturating_sub(updated) <= LIVE_WORK_WINDOW_MS)
+            .unwrap_or(false);
+        if lease_live || heartbeat_live || updated_live {
+            task_live_working += 1;
+        }
+
+        for active_at in [map_i64(task, "last_heartbeat"), map_i64(task, "updated_at")]
+            .into_iter()
+            .flatten()
+        {
+            last_active_at = Some(last_active_at.map_or(active_at, |current| current.max(active_at)));
+        }
+    }
 
     let mut open_prs: HashSet<i64> = HashSet::new();
     for a in &area_rows {
@@ -1378,6 +1412,8 @@ fn project_summary(
     summary.insert("task_done".into(), json!(task_done));
     summary.insert("task_running".into(), json!(task_running));
     summary.insert("task_blocked".into(), json!(task_blocked));
+    summary.insert("task_live_working".into(), json!(task_live_working));
+    summary.insert("last_active_at".into(), json!(last_active_at));
     summary.insert("open_pr_count".into(), json!(open_prs.len()));
     summary.insert("inbox_count".into(), json!(inbox_count));
     summary.insert("drift_count".into(), json!(drift_count));
@@ -5681,6 +5717,16 @@ pub fn add_task_comment(
                 kind,
             ],
         )?;
+        if kind == "worklog" {
+            c.execute(
+                "UPDATE tasks
+                    SET last_heartbeat = MAX(COALESCE(last_heartbeat, 0), ?1),
+                        updated_at = MAX(updated_at, ?1)
+                  WHERE task_id = ?2
+                    AND status IN ('running', 'verifying')",
+                rusqlite::params![ts, task_id],
+            )?;
+        }
         Ok(())
     })?;
 
