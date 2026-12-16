@@ -2236,3 +2236,139 @@ fn test_project_summary_live_working_vs_stale_running_and_worklog_touch() {
     assert_eq!(summary["task_live_working"], 1);
     assert_eq!(summary["last_active_at"], stale_at);
 }
+
+#[test]
+fn test_project_summary_disaggregated_liveness_counts_and_clock_skew_bounds() {
+    let conn = setup_empty();
+    create_project(
+        &conn,
+        &json!({
+            "project_id": "live-counts",
+            "repo": "acme/live-counts",
+            "name": "Live Counts"
+        }),
+    )
+    .expect("create project");
+    create_area(
+        &conn,
+        &json!({
+            "project_id": "live-counts",
+            "area_id": "live-counts-area",
+            "name": "live-counts-area",
+            "scope_globs": ["src/counts/**"],
+            "branch": "area/live-counts-area"
+        }),
+    )
+    .expect("create area");
+    approve_area(&conn, "live-counts-area", "human").expect("approve area");
+
+    for (task_id, status) in [
+        ("T-RUN-LIVE", "running"),
+        ("T-VER-LIVE", "verifying"),
+        ("T-RUN-STALE", "running"),
+        ("T-DISPATCHED", "dispatched"),
+        ("T-ACCEPTED", "accepted"),
+        ("T-QUEUED", "queued"),
+        ("T-CANCELLED", "cancelled"),
+    ] {
+        create_task(
+            &conn,
+            &json!({
+                "project_id": "live-counts",
+                "area_id": "live-counts-area",
+                "task_id": task_id,
+                "title": task_id,
+                "status": status
+            }),
+        )
+        .expect("create liveness mix task");
+    }
+
+    let now = crate::db::now_ms();
+    let fresh = now - 60_000;
+    let stale = now - 20 * 60 * 1000;
+    let run_lease_until = now + 5 * 60 * 1000;
+    let verifying_lease_until = now + 8 * 60 * 1000;
+    let set_liveness =
+        |task_id: &str, heartbeat: Option<i64>, updated_at: i64, lease_until: Option<i64>| {
+            conn.execute(
+                "UPDATE tasks
+                SET last_heartbeat = ?1, updated_at = ?2, lease_until = ?3
+              WHERE task_id = ?4",
+                rusqlite::params![heartbeat, updated_at, lease_until, task_id],
+            )
+            .expect("set task liveness");
+        };
+    set_liveness("T-RUN-LIVE", Some(fresh), stale, Some(run_lease_until));
+    set_liveness("T-VER-LIVE", None, fresh, Some(verifying_lease_until));
+    set_liveness("T-RUN-STALE", Some(stale), stale, None);
+
+    let summary = get_project(&conn, "live-counts")
+        .expect("get project")
+        .expect("project exists")["summary"]
+        .clone();
+    assert_eq!(summary["task_total"], 7);
+    assert_eq!(summary["task_live_running"], 1);
+    assert_eq!(summary["task_live_verifying"], 1);
+    assert_eq!(summary["task_live_working"], 2);
+    assert_eq!(summary["task_stale_active"], 1);
+    assert_eq!(summary["task_assigned_waiting"], 2);
+    assert_eq!(summary["task_queued"], 1);
+    assert_eq!(summary["live_lease_until"], verifying_lease_until);
+    assert_eq!(summary["last_active_at"], fresh);
+
+    let bogus_future = crate::db::now_ms() + 60 * 60 * 1000;
+    set_liveness("T-RUN-STALE", Some(bogus_future), bogus_future, None);
+    let summary = get_project(&conn, "live-counts")
+        .expect("get project")
+        .expect("project exists")["summary"]
+        .clone();
+    assert_eq!(summary["task_live_running"], 1);
+    assert_eq!(summary["task_live_verifying"], 1);
+    assert_eq!(summary["task_live_working"], 2);
+    assert_eq!(summary["task_stale_active"], 1);
+    assert_eq!(summary["last_active_at"], fresh);
+
+    set_liveness("T-RUN-LIVE", Some(0), 0, None);
+    set_liveness("T-VER-LIVE", Some(-500), -500, None);
+    set_liveness("T-RUN-STALE", Some(0), -500, None);
+    let summary = get_project(&conn, "live-counts")
+        .expect("get project")
+        .expect("project exists")["summary"]
+        .clone();
+    assert_eq!(summary["task_live_working"], 0);
+    assert_eq!(summary["task_stale_active"], 3);
+    assert!(summary["last_active_at"].is_null());
+    assert!(summary["live_lease_until"].is_null());
+
+    set_liveness("T-RUN-STALE", Some(bogus_future), bogus_future, None);
+    let before_worklog = crate::db::now_ms();
+    add_task_comment(
+        &conn,
+        "T-RUN-STALE",
+        "mac-coder",
+        "worklog: repair corrupted heartbeat",
+        None,
+        None,
+        Some("worklog"),
+    )
+    .expect("add repairing worklog");
+    let after_worklog = crate::db::now_ms();
+    let (heartbeat, updated): (Option<i64>, i64) = conn
+        .query_row(
+            "SELECT last_heartbeat, updated_at FROM tasks WHERE task_id = ?1",
+            ["T-RUN-STALE"],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read repaired liveness");
+    let heartbeat = heartbeat.expect("heartbeat repaired");
+    assert!(heartbeat >= before_worklog);
+    assert!(heartbeat <= after_worklog);
+    assert_eq!(updated, heartbeat);
+    let summary = get_project(&conn, "live-counts")
+        .expect("get project")
+        .expect("project exists")["summary"]
+        .clone();
+    assert_eq!(summary["task_live_working"], 1);
+    assert_eq!(summary["last_active_at"], heartbeat);
+}

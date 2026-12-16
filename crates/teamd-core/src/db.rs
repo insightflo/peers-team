@@ -55,6 +55,16 @@ pub const VALID_MCP_AUTH_KINDS: &[&str] = &["none", "bearer"];
 pub const VALID_TASK_COMMENT_KINDS: &[&str] = &["worklog", "comment", "blocker", "decision"];
 /// Fresh activity window used to distinguish live work from stale running tasks.
 pub const LIVE_WORK_WINDOW_MS: i64 = 10 * 60 * 1000;
+/// Maximum tolerated forward clock skew for client-supplied liveness timestamps.
+pub const MAX_CLOCK_SKEW_MS: i64 = 2 * 60 * 1000;
+
+/// Return true when a liveness timestamp is positive, not beyond the accepted
+/// clock-skew upper bound, and inside the fresh-activity window.
+pub fn is_fresh_liveness_ts(ts: i64, now: i64) -> bool {
+    ts > 0
+        && ts <= now.saturating_add(MAX_CLOCK_SKEW_MS)
+        && now.saturating_sub(ts) <= LIVE_WORK_WINDOW_MS
+}
 
 /// Return true when `branch` is safe to pass to git as a branch/ref argument.
 pub fn is_safe_git_branch_ref(branch: &str) -> bool {
@@ -1353,36 +1363,56 @@ fn project_summary(
         .count();
 
     let now = now_ms();
-    let mut task_live_working = 0usize;
+    let max_valid_ts = now.saturating_add(MAX_CLOCK_SKEW_MS);
+    let mut task_live_running = 0usize;
+    let mut task_live_verifying = 0usize;
+    let mut task_stale_active = 0usize;
+    let mut task_assigned_waiting = 0usize;
+    let mut task_queued = 0usize;
+    let mut live_lease_until: Option<i64> = None;
     let mut last_active_at: Option<i64> = None;
     for task in &task_rows {
         let status = map_str(task, "status").unwrap_or("");
+        if matches!(status, "dispatched" | "accepted") {
+            task_assigned_waiting += 1;
+        }
+        if status == "queued" {
+            task_queued += 1;
+        }
         if status != "running" && status != "verifying" {
             continue;
         }
 
-        let lease_live = map_i64(task, "lease_until")
-            .map(|lease| lease > now)
-            .unwrap_or(false);
+        let lease_until = map_i64(task, "lease_until");
+        let lease_live = lease_until.map(|lease| lease > now).unwrap_or(false);
         let heartbeat_live = map_i64(task, "last_heartbeat")
-            .map(|heartbeat| {
-                heartbeat > 0 && now.saturating_sub(heartbeat) <= LIVE_WORK_WINDOW_MS
-            })
+            .map(|heartbeat| is_fresh_liveness_ts(heartbeat, now))
             .unwrap_or(false);
         let updated_live = map_i64(task, "updated_at")
-            .map(|updated| updated > 0 && now.saturating_sub(updated) <= LIVE_WORK_WINDOW_MS)
+            .map(|updated| is_fresh_liveness_ts(updated, now))
             .unwrap_or(false);
         if lease_live || heartbeat_live || updated_live {
-            task_live_working += 1;
+            if status == "running" {
+                task_live_running += 1;
+            } else {
+                task_live_verifying += 1;
+            }
+        } else {
+            task_stale_active += 1;
         }
 
+        if let Some(lease) = lease_until.filter(|lease| *lease > now) {
+            live_lease_until = Some(live_lease_until.map_or(lease, |current| current.max(lease)));
+        }
         for active_at in [map_i64(task, "last_heartbeat"), map_i64(task, "updated_at")]
             .into_iter()
             .flatten()
+            .filter(|active_at| *active_at > 0 && *active_at <= max_valid_ts)
         {
             last_active_at = Some(last_active_at.map_or(active_at, |current| current.max(active_at)));
         }
     }
+    let task_live_working = task_live_running + task_live_verifying;
 
     let mut open_prs: HashSet<i64> = HashSet::new();
     for a in &area_rows {
@@ -1412,7 +1442,13 @@ fn project_summary(
     summary.insert("task_done".into(), json!(task_done));
     summary.insert("task_running".into(), json!(task_running));
     summary.insert("task_blocked".into(), json!(task_blocked));
+    summary.insert("task_live_running".into(), json!(task_live_running));
+    summary.insert("task_live_verifying".into(), json!(task_live_verifying));
     summary.insert("task_live_working".into(), json!(task_live_working));
+    summary.insert("task_stale_active".into(), json!(task_stale_active));
+    summary.insert("task_assigned_waiting".into(), json!(task_assigned_waiting));
+    summary.insert("task_queued".into(), json!(task_queued));
+    summary.insert("live_lease_until".into(), json!(live_lease_until));
     summary.insert("last_active_at".into(), json!(last_active_at));
     summary.insert("open_pr_count".into(), json!(open_prs.len()));
     summary.insert("inbox_count".into(), json!(inbox_count));
@@ -5720,8 +5756,8 @@ pub fn add_task_comment(
         if kind == "worklog" {
             c.execute(
                 "UPDATE tasks
-                    SET last_heartbeat = MAX(COALESCE(last_heartbeat, 0), ?1),
-                        updated_at = MAX(updated_at, ?1)
+                    SET last_heartbeat = ?1,
+                        updated_at = ?1
                   WHERE task_id = ?2
                     AND status IN ('running', 'verifying')",
                 rusqlite::params![ts, task_id],
