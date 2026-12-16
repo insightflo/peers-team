@@ -10988,7 +10988,7 @@ p,.onb-helper{text-wrap:pretty}
           const pfTaggedDeploy = (pfTagMap.get('배포') || '').trim();
           const pfTaggedDeployUrl = /^https?:\/\/\S+$/i.test(pfTaggedDeploy) ? pfTaggedDeploy : '';
           const pfDeployUrl = safeHttpUrl(p.deploy_url || pfTaggedDeployUrl);
-          const pfTaggedStatus = (pfProfile.rows.find(r => r.key === '상태') || {}).value || '';
+          const pfTaggedStatus = pfTagMap.get('상태') || '';
           const pfOp = projectOperationalStatus(p, pfTaggedStatus);
           const pfSubFull = `${p.repo} · ${p.default_branch} · ${pfOp.label}`;
           const pfEnvFull = String(p.deploy_env || p.merge_strategy || 'squash');

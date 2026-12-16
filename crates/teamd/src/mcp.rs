@@ -811,10 +811,11 @@ const PROJECT_DESCRIPTION_TAG_ORDER: &[&str] = &[
 ];
 
 fn parse_project_description(raw: &str) -> (String, Vec<(String, String)>) {
+    let normalized = raw.replace('\r', "");
     let mut occurrences: Vec<(usize, usize, &str)> = Vec::new();
     for tag in PROJECT_DESCRIPTION_TAG_ORDER {
         let needle = format!("[{tag}]");
-        for (byte_start, _) in raw.match_indices(&needle) {
+        for (byte_start, _) in normalized.match_indices(&needle) {
             occurrences.push((byte_start, byte_start + needle.len(), tag));
         }
     }
@@ -822,12 +823,12 @@ fn parse_project_description(raw: &str) -> (String, Vec<(String, String)>) {
 
     let Some((first_start, _, _)) = occurrences.first().copied() else {
         return (
-            raw.split_whitespace().collect::<Vec<_>>().join(" "),
+            normalized.split_whitespace().collect::<Vec<_>>().join(" "),
             Vec::new(),
         );
     };
 
-    let plain = raw[..first_start]
+    let plain = normalized[..first_start]
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -836,8 +837,8 @@ fn parse_project_description(raw: &str) -> (String, Vec<(String, String)>) {
         let next_start = occurrences
             .get(index + 1)
             .map(|(start, _, _)| *start)
-            .unwrap_or(raw.len());
-        let value = raw[*byte_end..next_start]
+            .unwrap_or(normalized.len());
+        let value = normalized[*byte_end..next_start]
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -852,6 +853,37 @@ fn parse_project_description(raw: &str) -> (String, Vec<(String, String)>) {
     (plain, entries)
 }
 
+fn extract_project_status_tags(raw: &str) -> Vec<String> {
+    let normalized = raw.replace('\r', "");
+    let mut occurrences: Vec<(usize, usize, &str)> = Vec::new();
+    for tag in PROJECT_DESCRIPTION_TAG_ORDER {
+        let needle = format!("[{tag}]");
+        for (byte_start, _) in normalized.match_indices(&needle) {
+            occurrences.push((byte_start, byte_start + needle.len(), tag));
+        }
+    }
+    occurrences.sort_by_key(|(byte_start, _, _)| *byte_start);
+
+    occurrences
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, byte_end, tag))| {
+            if *tag != "상태" {
+                return None;
+            }
+            let next_start = occurrences
+                .get(index + 1)
+                .map(|(start, _, _)| *start)
+                .unwrap_or(normalized.len());
+            Some(
+                normalized[*byte_end..next_start]
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        })
+        .collect()
+}
 fn set_project_description_tag(
     entries: &mut Vec<(String, String)>,
     tag: &str,
@@ -885,21 +917,13 @@ fn validate_structured_summary_value(field: &str, value: &str) -> Result<(), Str
     Ok(())
 }
 
-fn project_description_tag_value(description: &str, wanted: &str) -> Option<String> {
-    let (_, entries) = parse_project_description(description);
-    entries
-        .into_iter()
-        .find(|(tag, _)| tag == wanted)
-        .map(|(_, value)| value)
-}
-
 fn merge_project_description(existing: &str, args: &Value) -> Result<Option<String>, String> {
     let explicit_description = optional_string_arg(args, "description")?;
     let structured_present = PROJECT_STRUCTURED_FIELDS
         .iter()
         .any(|(key, _)| args.get(key).is_some());
     if !structured_present {
-        return Ok(explicit_description.map(str::to_string));
+        return Ok(explicit_description.map(|s| s.replace('\r', "")));
     }
 
     let base = explicit_description.unwrap_or(existing);
@@ -2014,10 +2038,9 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                         .get("description")
                         .and_then(Value::as_str)
                         .unwrap_or(existing_description);
-                    let existing_status =
-                        project_description_tag_value(existing_description, "상태");
-                    let merged_status = project_description_tag_value(merged_description, "상태");
-                    if existing_status != merged_status {
+                    if extract_project_status_tags(existing_description)
+                        != extract_project_status_tags(merged_description)
+                    {
                         return tool_result_err("Machine device tokens may not add, modify, or remove [상태] in project description; changing project status requires a human owner.");
                     }
                 }

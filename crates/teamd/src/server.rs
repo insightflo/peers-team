@@ -8391,6 +8391,20 @@ mod tests {
             assert!(err.contains(expected), "{err}");
         }
 
+        let (s, _, cr_smuggled_status) = call_machine(
+            29,
+            "update_project",
+            json!({
+                "project_id": "peers-bridge",
+                "description": "[개요] 정상\n[상\r태] 보관"
+            }),
+        );
+        assert_eq!(s, 200, "{cr_smuggled_status:?}");
+        assert_eq!(
+            cr_smuggled_status["result"]["isError"], true,
+            "{cr_smuggled_status:?}"
+        );
+
         let (s, _, machine_status) = call_machine(
             23,
             "update_project",
@@ -8467,6 +8481,30 @@ mod tests {
                 "{err}"
             );
         }
+
+        let operating_description = format!("{inline_updated}\n[상태] 운영");
+        let (s, _, human_operating) = call_mcp_with_auth(
+            30,
+            "update_project",
+            json!({
+                "project_id": "peers-bridge",
+                "description": operating_description
+            }),
+            &human_auth,
+        );
+        assert_eq!(s, 200, "{human_operating:?}");
+        assert_eq!(human_operating["result"]["isError"], false, "{human_operating:?}");
+
+        let (s, _, duplicated_status) = call_machine(
+            31,
+            "update_project",
+            json!({
+                "project_id": "peers-bridge",
+                "description": "[개요] 정상\n[상태] 보관\n[상태] 운영"
+            }),
+        );
+        assert_eq!(s, 200, "{duplicated_status:?}");
+        assert_eq!(duplicated_status["result"]["isError"], true, "{duplicated_status:?}");
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
