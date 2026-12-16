@@ -6404,6 +6404,7 @@ mod tests {
         assert!(instructions.contains("create_task"), "{instructions}");
         assert!(instructions.contains("log_task_entry"), "{instructions}");
         assert!(instructions.contains("assign_project_member"), "{instructions}");
+        assert!(instructions.contains("update_project"), "{instructions}");
 
         let (s, _, list_resp) = http_json_with_headers(
             "POST",
@@ -6412,7 +6413,7 @@ mod tests {
             &[("Authorization", &auth_hdr)],
         );
         assert_eq!(s, 200, "{list_resp:?}");
-        assert_eq!(crate::mcp::MCP_TOOL_NAMES.len(), 20);
+        assert_eq!(crate::mcp::MCP_TOOL_NAMES.len(), 21);
         let listed_tools = list_resp["result"]["tools"].as_array().unwrap();
         assert_eq!(listed_tools.len(), crate::mcp::MCP_TOOL_NAMES.len());
         let listed_names: Vec<&str> = listed_tools
@@ -6427,6 +6428,7 @@ mod tests {
             "list_area_commits",
             "list_project_members",
             "assign_project_member",
+            "update_project",
         ] {
             assert!(listed_names.contains(&required), "missing {required}: {listed_names:?}");
         }
@@ -7998,7 +8000,7 @@ mod tests {
     }
 
     #[test]
-    fn hdb_patch_routes_and_mcp_20_tools_e2e() {
+    fn hdb_patch_routes_and_mcp_21_tools_e2e() {
         let (handle, dir) = start_test_server(true);
         let base = format!("http://{}", handle.addr());
 
@@ -8100,9 +8102,9 @@ mod tests {
             &[("Authorization", &auth_hdr)],
         );
         assert_eq!(s, 200, "{list_resp:?}");
-        assert_eq!(crate::mcp::MCP_TOOL_NAMES.len(), 20);
+        assert_eq!(crate::mcp::MCP_TOOL_NAMES.len(), 21);
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 20);
+        assert_eq!(tools.len(), 21);
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(names.contains(&"update_decision"), "{names:?}");
         assert!(names.contains(&"update_area"), "{names:?}");
@@ -8134,9 +8136,10 @@ mod tests {
             .as_array()
             .unwrap();
         let found_names: Vec<&str> = found.iter().filter_map(|t| t["name"].as_str()).collect();
-        assert_eq!(search["result"]["structuredContent"]["total_tools"], 20);
+        assert_eq!(search["result"]["structuredContent"]["total_tools"], 21);
         assert!(found_names.contains(&"update_decision"), "{found_names:?}");
         assert!(found_names.contains(&"update_area"), "{found_names:?}");
+        assert!(found_names.contains(&"update_project"), "{found_names:?}");
         assert!(found
             .iter()
             .any(|t| t["name"] == "update_decision" && t["inputSchema"]["properties"]["waiting_on"].is_object()));
@@ -8209,4 +8212,169 @@ mod tests {
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn mcp_update_project_structured_summary_security_and_human_e2e() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        let (s, _, issued) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/devices/mcp-token"),
+            Some(json!({"display_name": "ProjectAgent", "teamd_url": base})),
+            &[],
+        );
+        assert_eq!(s, 201, "{issued:?}");
+        let machine_auth = format!("Bearer {}", issued["token"].as_str().unwrap());
+        let call_mcp_with_auth = |id: i64, name: &str, arguments: Value, auth_hdr: &str| {
+            http_json_with_headers(
+                "POST",
+                &format!("{base}/mcp"),
+                Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments}
+                })),
+                &[("Authorization", auth_hdr)],
+            )
+        };
+        let call_machine = |id: i64, name: &str, arguments: Value| {
+            call_mcp_with_auth(id, name, arguments, &machine_auth)
+        };
+
+        // Machine tokens can fill the canonical structured project summary.
+        let (s, _, created) = call_machine(
+            1,
+            "update_project",
+            json!({
+                "project_id": "peers-bridge",
+                "overview": "분산 AI 팀의 프로젝트 카드",
+                "work": "포트폴리오 카드 자동화",
+                "submission_id": "PF-2026-001",
+                "deploy_url": "https://portfolio.example.com"
+            }),
+        );
+        assert_eq!(s, 200, "{created:?}");
+        assert_eq!(created["result"]["isError"], false, "{created:?}");
+        let project = &created["result"]["structuredContent"];
+        let canonical = "[개요] 분산 AI 팀의 프로젝트 카드\n[작품] 포트폴리오 카드 자동화\n[신청 ID] PF-2026-001";
+        assert_eq!(project["description"], canonical);
+        assert_eq!(project["deploy_url"], "https://portfolio.example.com");
+        assert_eq!(project["data_quality_warnings"], json!([]));
+
+        // A direct description update can seed non-canonical preserved tags.
+        let with_account = format!("{canonical}\n[계정] portfolio-bot");
+        let (s, _, direct) = call_machine(
+            2,
+            "update_project",
+            json!({"project_id": "peers-bridge", "description": with_account}),
+        );
+        assert_eq!(s, 200, "{direct:?}");
+        assert_eq!(direct["result"]["isError"], false, "{direct:?}");
+        assert_eq!(direct["result"]["structuredContent"]["description"], with_account);
+
+        // Partial structured updates merge into the existing description and
+        // preserve known extra tags such as [계정].
+        let (s, _, partial) = call_machine(
+            3,
+            "update_project",
+            json!({"project_id": "peers-bridge", "work": "갱신된 포트폴리오 작품"}),
+        );
+        assert_eq!(s, 200, "{partial:?}");
+        assert_eq!(partial["result"]["isError"], false, "{partial:?}");
+        assert_eq!(
+            partial["result"]["structuredContent"]["description"],
+            "[개요] 분산 AI 팀의 프로젝트 카드\n[작품] 갱신된 포트폴리오 작품\n[신청 ID] PF-2026-001\n[계정] portfolio-bot"
+        );
+
+        // Omitting required canonical tags produces explicit quality warnings.
+        let (s, _, missing) = call_machine(
+            4,
+            "update_project",
+            json!({"project_id": "peers-bridge", "work": "", "submission_id": ""}),
+        );
+        assert_eq!(s, 200, "{missing:?}");
+        assert_eq!(missing["result"]["isError"], false, "{missing:?}");
+        let warnings = missing["result"]["structuredContent"]["data_quality_warnings"]
+            .as_array()
+            .unwrap();
+        assert!(warnings.len() >= 2, "{warnings:?}");
+        let warning_text = warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(warning_text.contains("[작품]"), "{warning_text}");
+        assert!(warning_text.contains("[신청 ID]"), "{warning_text}");
+
+        // Machine device tokens cannot mutate administrative project settings.
+        for (id, field, value) in [
+            (10, "status", "archived"),
+            (11, "repo", "evil/repo"),
+            (12, "name", "machine-renamed"),
+        ] {
+            let (s, _, rejected) = call_machine(
+                id,
+                "update_project",
+                json!({"project_id": "peers-bridge", field: value}),
+            );
+            assert_eq!(s, 200, "{rejected:?}");
+            assert_eq!(rejected["result"]["isError"], true, "{rejected:?}");
+            let err = rejected["result"]["content"][0]["text"].as_str().unwrap_or("");
+            assert!(err.contains("administrative project settings require a human owner"), "{err}");
+        }
+
+        // Non-http(s) deploy URLs are rejected at the MCP boundary.
+        for (id, raw_url) in [
+            (13, "javascript:alert(1)"),
+            (14, "https://example.com/with space"),
+            (15, " https://example.com"),
+        ] {
+            let (s, _, bad_url) = call_machine(
+                id,
+                "update_project",
+                json!({"project_id": "peers-bridge", "deploy_url": raw_url}),
+            );
+            assert_eq!(s, 200, "{bad_url:?}");
+            assert_eq!(bad_url["result"]["isError"], true, "{bad_url:?}");
+            assert!(bad_url["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("deploy_url"));
+        }
+
+        // A human owner token can update administrative fields and structured
+        // summary fields in the same call.
+        let local_token = read_local_token(&dir);
+        let human_auth = format!("Bearer {local_token}");
+        let (s, _, human) = call_mcp_with_auth(
+            16,
+            "update_project",
+            json!({
+                "project_id": "peers-bridge",
+                "name": "Human-approved portfolio",
+                "status": "active",
+                "overview": "사람이 검토한 개요",
+                "work": "사람이 검토한 작품",
+                "submission_id": "PF-2026-001",
+                "team": "owner, portfolio-bot"
+            }),
+            &human_auth,
+        );
+        assert_eq!(s, 200, "{human:?}");
+        assert_eq!(human["result"]["isError"], false, "{human:?}");
+        let human_project = &human["result"]["structuredContent"];
+        assert_eq!(human_project["name"], "Human-approved portfolio");
+        assert_eq!(human_project["status"], "active");
+        assert_eq!(
+            human_project["description"],
+            "[개요] 사람이 검토한 개요\n[작품] 사람이 검토한 작품\n[신청 ID] PF-2026-001\n[팀원] owner, portfolio-bot\n[계정] portfolio-bot"
+        );
+        assert_eq!(human_project["data_quality_warnings"], json!([]));
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
