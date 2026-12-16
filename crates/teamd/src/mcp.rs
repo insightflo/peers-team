@@ -811,48 +811,44 @@ const PROJECT_DESCRIPTION_TAG_ORDER: &[&str] = &[
 ];
 
 fn parse_project_description(raw: &str) -> (String, Vec<(String, String)>) {
-    let mut plain_lines: Vec<&str> = Vec::new();
-    let mut entries: Vec<(String, String)> = Vec::new();
-    let mut current_entry: Option<usize> = None;
-
-    for line in raw.lines() {
-        let trimmed_start = line.trim_start();
-        let mut matched_tag: Option<(&str, &str)> = None;
-        for tag in PROJECT_DESCRIPTION_TAG_ORDER {
-            let prefix = format!("[{tag}]");
-            if let Some(rest) = trimmed_start.strip_prefix(&prefix) {
-                matched_tag = Some((tag, rest));
-                break;
-            }
-        }
-
-        if let Some((tag, rest)) = matched_tag {
-            let first_value = rest.trim();
-            if let Some(pos) = entries.iter().position(|(existing, _)| existing == tag) {
-                if !entries[pos].1.is_empty() && !first_value.is_empty() {
-                    entries[pos].1.push('\n');
-                }
-                entries[pos].1.push_str(first_value);
-                current_entry = Some(pos);
-            } else {
-                entries.push((tag.to_string(), first_value.to_string()));
-                current_entry = Some(entries.len() - 1);
-            }
-        } else if let Some(pos) = current_entry {
-            if !entries[pos].1.is_empty() {
-                entries[pos].1.push('\n');
-            }
-            entries[pos].1.push_str(line);
-        } else {
-            plain_lines.push(line);
+    let mut occurrences: Vec<(usize, usize, &str)> = Vec::new();
+    for tag in PROJECT_DESCRIPTION_TAG_ORDER {
+        let needle = format!("[{tag}]");
+        for (byte_start, _) in raw.match_indices(&needle) {
+            occurrences.push((byte_start, byte_start + needle.len(), tag));
         }
     }
+    occurrences.sort_by_key(|(byte_start, _, _)| *byte_start);
 
-    let plain = plain_lines.join("\n").trim().to_string();
-    let entries = entries
-        .into_iter()
-        .map(|(tag, value)| (tag, value.trim().to_string()))
-        .collect();
+    let Some((first_start, _, _)) = occurrences.first().copied() else {
+        return (
+            raw.split_whitespace().collect::<Vec<_>>().join(" "),
+            Vec::new(),
+        );
+    };
+
+    let plain = raw[..first_start]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for (index, (_, byte_end, tag)) in occurrences.iter().enumerate() {
+        let next_start = occurrences
+            .get(index + 1)
+            .map(|(start, _, _)| *start)
+            .unwrap_or(raw.len());
+        let value = raw[*byte_end..next_start]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(pos) = entries.iter().position(|(existing, _)| existing == tag) {
+            if !value.is_empty() || entries[pos].1.is_empty() {
+                entries[pos].1 = value;
+            }
+        } else {
+            entries.push((tag.to_string(), value));
+        }
+    }
     (plain, entries)
 }
 
@@ -873,6 +869,30 @@ fn set_project_description_tag(
     }
 }
 
+fn validate_structured_summary_value(field: &str, value: &str) -> Result<(), String> {
+    if value.chars().any(|c| c.is_control()) {
+        return Err(format!(
+            "{field} must be a single line without newlines or control characters."
+        ));
+    }
+    for tag in PROJECT_DESCRIPTION_TAG_ORDER {
+        if value.contains(&format!("[{tag}]")) {
+            return Err(format!(
+                "{field} must not contain embedded [{tag}] tag markers."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn project_description_tag_value(description: &str, wanted: &str) -> Option<String> {
+    let (_, entries) = parse_project_description(description);
+    entries
+        .into_iter()
+        .find(|(tag, _)| tag == wanted)
+        .map(|(_, value)| value)
+}
+
 fn merge_project_description(existing: &str, args: &Value) -> Result<Option<String>, String> {
     let explicit_description = optional_string_arg(args, "description")?;
     let structured_present = PROJECT_STRUCTURED_FIELDS
@@ -887,6 +907,7 @@ fn merge_project_description(existing: &str, args: &Value) -> Result<Option<Stri
     for (key, tag) in PROJECT_STRUCTURED_FIELDS {
         if args.get(key).is_some() {
             let value = optional_string_arg(args, key)?.unwrap_or("");
+            validate_structured_summary_value(key, value)?;
             set_project_description_tag(&mut entries, tag, value);
         }
     }
@@ -1986,6 +2007,19 @@ fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerStat
                     .unwrap_or(true)
                 {
                     return tool_result_err("No project update fields were supplied.");
+                }
+
+                if !caller.is_human {
+                    let merged_description = payload
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or(existing_description);
+                    let existing_status =
+                        project_description_tag_value(existing_description, "상태");
+                    let merged_status = project_description_tag_value(merged_description, "상태");
+                    if existing_status != merged_status {
+                        return tool_result_err("Machine device tokens may not add, modify, or remove [상태] in project description; changing project status requires a human owner.");
+                    }
                 }
 
                 let mut updated = match db::update_project(&conn, &pid, &payload) {
