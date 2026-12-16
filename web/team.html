@@ -10985,8 +10985,9 @@ p,.onb-helper{text-wrap:pretty}
             { key: '신청 ID', value: pfTagMap.get('신청 ID') || '' },
           ];
           const pfAllBriefEmpty = pfBriefRows.every(r => !r.value);
-          const pfTaggedDeploy = pfTagMap.get('배포') || '';
-          const pfDeployUrl = safeHttpUrl(p.deploy_url || pfTaggedDeploy);
+          const pfTaggedDeploy = (pfTagMap.get('배포') || '').trim();
+          const pfTaggedDeployUrl = /^https?:\/\/\S+$/i.test(pfTaggedDeploy) ? pfTaggedDeploy : '';
+          const pfDeployUrl = safeHttpUrl(p.deploy_url || pfTaggedDeployUrl);
           const pfTaggedStatus = (pfProfile.rows.find(r => r.key === '상태') || {}).value || '';
           const pfOp = projectOperationalStatus(p, pfTaggedStatus);
           const pfSubFull = `${p.repo} · ${p.default_branch} · ${pfOp.label}`;
@@ -19721,7 +19722,7 @@ p,.onb-helper{text-wrap:pretty}
       'create_task', 'update_task', 'log_task_entry', 'get_task_timeline',
       'list_area_commits', 'list_project_members', 'assign_project_member',
       'heartbeat', 'submit_evidence', 'open_decision', 'check_decisions',
-      'update_area', 'update_decision', 'ask_user_question', 'gateway_list_connections', 'gateway_call_tool'
+      'update_area', 'update_project', 'update_decision', 'ask_user_question', 'gateway_list_connections', 'gateway_call_tool'
     ];
     const MCP_CLIENTS = {
       claude: {
@@ -19880,7 +19881,7 @@ p,.onb-helper{text-wrap:pretty}
           <div class="onb-mcp-head">
             <span class="badge ok">무설치 MCP 키 발급됨</span>
             <span class="mono muted" id="onbMcpHostLabel" style="font-size:10.5px"></span>
-            <span class="badge cyan tabular-nums" id="onbMcpToolCount">도구 20종 활성</span>
+            <span class="badge cyan tabular-nums" id="onbMcpToolCount">도구 21종 활성</span>
           </div>
 
           <div class="f-group">
@@ -20527,6 +20528,7 @@ p,.onb-helper{text-wrap:pretty}
       { name: 'get_task_timeline', desc: '작업 이력·상태 변경 감사 로그·검증 증빙 통합 타임라인 조회' },
       { name: 'list_area_commits', desc: '영역·브랜치별 최근 커밋·PR 변경 파일·개별 CI 체크 조회' },
       { name: 'update_area', desc: '영역 역할 설명(description) 갱신(범위·호스트 변경은 사람 승인)' },
+      { name: 'update_project', desc: '프로젝트 구조화 요약([개요]/[작품]/[신청 ID])·배포 URL 갱신(관리 설정은 사람 승인)' },
       { name: 'list_project_members', desc: '현재 프로젝트 참여자·담당 영역·역할 로스터 조회' },
       { name: 'assign_project_member', desc: '프로젝트 참여자 역할·담당 영역·메모 배정 또는 해제' },
       { name: 'heartbeat', desc: '에이전트·장치 온라인 생존 신호 및 활성 작업 리스 갱신' },
@@ -20743,7 +20745,7 @@ p,.onb-helper{text-wrap:pretty}
           </table>
         </div>
         <div>
-          <div class="f-label" style="margin-bottom:6px">제공 MCP 도구 20종</div>
+          <div class="f-label" style="margin-bottom:6px">제공 MCP 도구 21종</div>
           <div class="guide-tools-list">
             ${MCP_TOOLS_DOC.map(t => `<div class="guide-tool-item"><code>${esc(t.name)}</code><span>${esc(t.desc)}</span></div>`).join('')}
           </div>
