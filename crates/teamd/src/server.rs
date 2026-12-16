@@ -8373,6 +8373,101 @@ mod tests {
         );
         assert_eq!(human_project["data_quality_warnings"], json!([]));
 
+        for (id, field, value, expected) in [
+            (20, "deploy_note", "staging\n[상태] 보관", "single line"),
+            (21, "overview", "AI [작품] 테스트", "embedded [작품]"),
+            (22, "deploy_note", "ok [신청 ID] SPOOF-999", "embedded [신청 ID]"),
+        ] {
+            let (s, _, rejected) = call_machine(
+                id,
+                "update_project",
+                json!({"project_id": "peers-bridge", field: value}),
+            );
+            assert_eq!(s, 200, "{rejected:?}");
+            assert_eq!(rejected["result"]["isError"], true, "{rejected:?}");
+            let err = rejected["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("");
+            assert!(err.contains(expected), "{err}");
+        }
+
+        let (s, _, machine_status) = call_machine(
+            23,
+            "update_project",
+            json!({
+                "project_id": "peers-bridge",
+                "description": "[개요] 사람이 검토한 개요\n[상태] 보관"
+            }),
+        );
+        assert_eq!(s, 200, "{machine_status:?}");
+        assert_eq!(machine_status["result"]["isError"], true, "{machine_status:?}");
+        let err = machine_status["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("");
+        assert!(
+            err.contains("Machine device tokens may not add, modify, or remove [상태]"),
+            "{err}"
+        );
+
+        let inline_existing = "[개요] 구 개요 [계정] bot@example.com [아이디어] AI 포트폴리오 [신청 ID] SUB-77";
+        let (s, _, inline_seed) = call_machine(
+            24,
+            "update_project",
+            json!({"project_id": "peers-bridge", "description": inline_existing}),
+        );
+        assert_eq!(s, 200, "{inline_seed:?}");
+        assert_eq!(inline_seed["result"]["isError"], false, "{inline_seed:?}");
+
+        let (s, _, inline_partial) = call_machine(
+            25,
+            "update_project",
+            json!({"project_id": "peers-bridge", "overview": "신 개요"}),
+        );
+        assert_eq!(s, 200, "{inline_partial:?}");
+        assert_eq!(inline_partial["result"]["isError"], false, "{inline_partial:?}");
+        let inline_updated = "[개요] 신 개요\n[신청 ID] SUB-77\n[계정] bot@example.com\n[아이디어] AI 포트폴리오";
+        assert_eq!(
+            inline_partial["result"]["structuredContent"]["description"],
+            inline_updated
+        );
+
+        let human_status_description = format!("{inline_updated}\n[상태] 보관");
+        let (s, _, human_status) = call_mcp_with_auth(
+            26,
+            "update_project",
+            json!({
+                "project_id": "peers-bridge",
+                "description": human_status_description
+            }),
+            &human_auth,
+        );
+        assert_eq!(s, 200, "{human_status:?}");
+        assert_eq!(human_status["result"]["isError"], false, "{human_status:?}");
+        assert_eq!(
+            human_status["result"]["structuredContent"]["description"],
+            format!("{inline_updated}\n[상태] 보관")
+        );
+
+        for (id, description) in [
+            (27, inline_updated.to_string()),
+            (28, format!("{inline_updated}\n[상태] 활성")),
+        ] {
+            let (s, _, rejected) = call_machine(
+                id,
+                "update_project",
+                json!({"project_id": "peers-bridge", "description": description}),
+            );
+            assert_eq!(s, 200, "{rejected:?}");
+            assert_eq!(rejected["result"]["isError"], true, "{rejected:?}");
+            let err = rejected["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("");
+            assert!(
+                err.contains("Machine device tokens may not add, modify, or remove [상태]"),
+                "{err}"
+            );
+        }
+
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
