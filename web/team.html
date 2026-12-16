@@ -5694,11 +5694,10 @@ p,.onb-helper{text-wrap:pretty}
 .pf-sub-txt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pf-sub-links{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
 .pf-kv-list{display:flex;flex-direction:column;gap:4px;margin:0;padding:7px 9px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-sm)}
-.pf-kv-list.is-empty{justify-content:center;align-items:center;background:var(--surface);border-style:dashed}
-.pf-kv-empty{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.pf-kv-row{display:grid;grid-template-columns:52px minmax(0,1fr);gap:6px;align-items:center;font-size:11px;line-height:18px;height:18px}
+.pf-kv-row{display:grid;grid-template-columns:46px minmax(0,1fr);gap:6px;align-items:center;font-size:11px;line-height:18px;height:18px}
 .pf-kv-k{color:var(--muted);font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pf-kv-v{color:var(--text);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.pf-kv-v.is-missing{color:var(--muted)}
 .pf-deploy-live-badge{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:var(--r-pill);border:1px solid var(--cyan-bd);background:var(--cyan-bg);color:var(--cyan);font-size:10px;font-weight:800;text-decoration:none;white-space:nowrap}
 @media (min-width:821px){
   .pf-card{gap:10px}
@@ -6853,7 +6852,7 @@ p,.onb-helper{text-wrap:pretty}
 
   function parseProjectDescription(description) {
     const src = String(description || '').replace(/\r/g, '');
-    const tagRe = /\[(개요|작품|신청 ID|배포|상태|팀원)\]\s*/g;
+    const tagRe = /\[(개요|작품|신청 ID|배포|상태|팀원|계정|아이디어)\]\s*/g;
     const found = [];
     let m;
     while ((m = tagRe.exec(src)) !== null) found.push({ key: m[1], start: tagRe.lastIndex, tagStart: m.index });
@@ -10978,11 +10977,14 @@ p,.onb-helper{text-wrap:pretty}
             ? `${rtIsGh ? 'GitHub 원격 TODO' : '로컬 TODO'} (${rt.done}/${rt.total})${rtSourcesTxt ? ` · ${rtSourcesTxt}` : ''}`
             : '';
           const pfProfile = parseProjectDescription(p.description);
-          const pfKvRows = pfProfile.rows.slice(0, 3);
-          const pfBriefRows = pfKvRows.length
-            ? pfKvRows
-            : (pfProfile.plain ? [{ key: '개요', value: pfProfile.plain }] : []);
-          const pfTaggedDeploy = (pfProfile.rows.find(r => r.key === '배포') || {}).value || '';
+          const pfTagMap = new Map(pfProfile.rows.map(r => [r.key, r.value]));
+          const pfBriefRows = [
+            { key: '개요', value: pfTagMap.get('개요') || pfProfile.plain || '' },
+            { key: '작품', value: pfTagMap.get('작품') || pfTagMap.get('아이디어') || '' },
+            { key: '신청 ID', value: pfTagMap.get('신청 ID') || '' },
+          ];
+          const pfAllBriefEmpty = pfBriefRows.every(r => !r.value);
+          const pfTaggedDeploy = pfTagMap.get('배포') || '';
           const pfDeployUrl = safeHttpUrl(p.deploy_url || pfTaggedDeploy);
           const pfTaggedStatus = (pfProfile.rows.find(r => r.key === '상태') || {}).value || '';
           const pfOp = projectOperationalStatus(p, pfTaggedStatus);
@@ -11012,9 +11014,7 @@ p,.onb-helper{text-wrap:pretty}
                 </div>
               </div>
 
-              ${pfBriefRows.length
-                ? `<div class="pf-kv-list">${pfBriefRows.map(row => `<div class="pf-kv-row"><span class="pf-kv-k" title="${esc(row.key)}">${esc(clipCardText(row.key, 6))}</span><span class="pf-kv-v" title="${esc(row.value)}">${esc(clipCardText(row.value, 28))}</span></div>`).join('')}</div>`
-                : `<div class="pf-kv-list is-empty"><span class="pf-kv-empty">등록된 프로젝트 요약 없음</span></div>`}
+              <div class="pf-kv-list${pfAllBriefEmpty ? ' is-empty' : ''}">${pfBriefRows.map(row => `<div class="pf-kv-row"><span class="pf-kv-k">${esc(row.key)}</span>${row.value ? `<span class="pf-kv-v" title="${esc(row.value)}">${esc(clipCardText(row.value, 28))}</span>` : `<span class="pf-kv-v is-missing">—</span>`}</div>`).join('')}</div>
 
               ${sparkBarHtml(s)}
 
