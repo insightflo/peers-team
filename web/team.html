@@ -921,8 +921,6 @@ tr:hover td{background:var(--surface-2)}
 .traffic-pill.is-blocked{background:var(--red-bg);border-color:var(--red-bd);color:var(--red)}
 .traffic-pill.is-review{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber)}
 .traffic-pill.is-done{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
-.mini-cell.is-live{background:var(--cyan-bg);border-color:var(--cyan-bd)}
-.mini-cell.is-live b{color:var(--cyan);display:inline-flex;align-items:center;justify-content:center;gap:4px}
 @media (prefers-reduced-motion:reduce){.pf-spinner{animation:none;border-color:currentColor}}
 
 /* Tab ①: 간트 마일스톤 다이아몬드 & 인터랙티브 캘린더 */
@@ -5638,6 +5636,9 @@ p,.onb-helper{text-wrap:pretty}
   border:0;border-radius:0;background:var(--surface-2);padding:7px 4px;
 }
 .mini-4 .mini-cell b,.mini-2 .mini-cell b{font-variant-numeric:tabular-nums}
+.mini-4 .mini-cell.is-live{background:var(--cyan-bg);box-shadow:inset 0 0 0 1px var(--cyan-bd)}
+.mini-4 .mini-cell.is-live b,.amos-card .mini-cell.is-live b{color:var(--cyan);display:inline-flex;align-items:center;justify-content:center;gap:4px}
+.mini-4 .mini-cell.is-live span{color:var(--soft)}
 
 /* Fix 6: Lap 2b — Active count AA opacity + mobile .thr-tldr-card budget + mobile .room-ch-list KLIC contrast */
 .tree-item.active .t-cnt,
@@ -6894,10 +6895,11 @@ p,.onb-helper{text-wrap:pretty}
   }
 
   const PF_LIVE_WINDOW_MS = 10 * 60 * 1000;
+  const PF_MAX_CLOCK_SKEW_MS = 2 * 60 * 1000;
 
   function fmtLiveAgeKo(tsMs, nowMs = Date.now()) {
     const n = Number(tsMs || 0);
-    if (!Number.isFinite(n) || n <= 0) return '활동 기록 없음';
+    if (!Number.isFinite(n) || n <= 0 || n > nowMs + PF_MAX_CLOCK_SKEW_MS) return '활동 기록 없음';
     const diffMs = Math.max(0, nowMs - n);
     const mins = Math.floor(diffMs / 60000);
     if (mins < 1) return '방금 전';
@@ -6907,91 +6909,132 @@ p,.onb-helper{text-wrap:pretty}
     return `${Math.floor(hrs / 24)}일 전`;
   }
 
-  function taskLatestSignalMs(t) {
+  function isFreshLivenessTs(tsMs, nowMs = Date.now()) {
+    const n = Number(tsMs || 0);
+    return Number.isFinite(n) && n > 0 && n <= nowMs + PF_MAX_CLOCK_SKEW_MS && (nowMs - n) <= PF_LIVE_WINDOW_MS;
+  }
+
+  function taskLatestSignalMs(t, nowMs = Date.now()) {
     if (!t) return 0;
+    const cap = nowMs + PF_MAX_CLOCK_SKEW_MS;
     const hb = Number(t.last_heartbeat || 0);
     const upd = Number(t.updated_at || 0);
-    return Math.max(Number.isFinite(hb) ? hb : 0, Number.isFinite(upd) ? upd : 0);
+    const vHb = Number.isFinite(hb) && hb > 0 && hb <= cap ? hb : 0;
+    const vUpd = Number.isFinite(upd) && upd > 0 && upd <= cap ? upd : 0;
+    return Math.max(vHb, vUpd);
   }
 
   function isTaskLiveWorking(t, nowMs = Date.now()) {
     if (!t || (t.status !== 'running' && t.status !== 'verifying')) return false;
     const lease = Number(t.lease_until || 0);
     if (Number.isFinite(lease) && lease > nowMs) return true;
-    const sig = taskLatestSignalMs(t);
-    return sig > 0 && (nowMs - sig) <= PF_LIVE_WINDOW_MS;
+    return isFreshLivenessTs(taskLatestSignalMs(t, nowMs), nowMs);
   }
 
   function getProjectLiveActivity(p) {
     const nowMs = Date.now();
     const s = (p && p.summary) || {};
-    const pTasks = (state.tasks || []).filter(t => t && t.project_id === p.project_id);
-    const runningTasks = pTasks.filter(t => t.status === 'running');
-    const verifyingTasks = pTasks.filter(t => t.status === 'verifying');
-    const liveRunning = runningTasks.filter(t => isTaskLiveWorking(t, nowMs));
-    const liveVerifying = verifyingTasks.filter(t => isTaskLiveWorking(t, nowMs));
-    const staleActive = [...runningTasks, ...verifyingTasks].filter(t => !isTaskLiveWorking(t, nowMs));
-    const assignedTasks = pTasks.filter(t => t.status === 'dispatched' || t.status === 'accepted');
-    const queuedTasks = pTasks.filter(t => t.status === 'queued');
+    const tasksScoped = Boolean(state.milestoneId || (state.projectId && state.projectId !== p.project_id));
+    const pTasks = tasksScoped ? [] : (state.tasks || []).filter(t => t && t.project_id === p.project_id);
+    const useSummary = tasksScoped || (pTasks.length === 0 && Number(s.task_total || 0) > 0);
     const hasBlocked = (s.task_blocked || 0) > 0;
     const hasDrift = (s.drift_count || 0) > 0;
     const hasInbox = (s.inbox_count || 0) > 0;
     const total = Number(s.task_total || 0);
     const done = Number(s.task_done || 0);
-    const summaryRun = Number(s.task_running || 0);
-    const summaryLive = Number(s.task_live_working || 0);
-    const summaryLastAt = Number(s.last_active_at || 0);
-    const summaryLiveFresh = summaryLive > 0 && (!summaryLastAt || (nowMs - summaryLastAt) <= PF_LIVE_WINDOW_MS);
-    const liveFallback = pTasks.length === 0 && summaryLiveFresh;
-    const staleFallback = pTasks.length === 0 && summaryRun > 0 && !summaryLiveFresh;
 
-    if (liveRunning.length > 0 || liveFallback) {
-      const cnt = liveRunning.length || summaryLive;
-      const latestTs = liveRunning.length ? Math.max(...liveRunning.map(taskLatestSignalMs)) : summaryLastAt;
-      const sample = liveRunning.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+    let liveRunCnt = 0, liveVerCnt = 0, staleCnt = 0, assignedCnt = 0, queuedCnt = 0;
+    let latestTs = 0, liveLease = 0, sampleRun = '', sampleVer = '', sampleStale = '', sampleAssigned = '', nextQueue = '';
+
+    if (useSummary) {
+      const sumLastAt = Number(s.last_active_at || 0);
+      const sumLease = Number(s.live_lease_until || 0);
+      const sumHasActiveLease = Number.isFinite(sumLease) && sumLease > nowMs;
+      const sumSignalFresh = isFreshLivenessTs(sumLastAt, nowMs);
+      const sumStillLive = sumHasActiveLease || sumSignalFresh;
+      const rawLiveRun = Number(s.task_live_running || 0);
+      const rawLiveVer = Number(s.task_live_verifying || 0);
+      const rawStale = Number(s.task_stale_active || 0);
+      liveRunCnt = sumStillLive ? rawLiveRun : 0;
+      liveVerCnt = sumStillLive ? rawLiveVer : 0;
+      staleCnt = rawStale + (sumStillLive ? 0 : (rawLiveRun + rawLiveVer));
+      assignedCnt = Number(s.task_assigned_waiting || 0);
+      queuedCnt = Number(s.task_queued || 0);
+      latestTs = sumLastAt;
+      liveLease = sumHasActiveLease ? sumLease : 0;
+    } else {
+      const runningTasks = pTasks.filter(t => t.status === 'running');
+      const verifyingTasks = pTasks.filter(t => t.status === 'verifying');
+      const liveRunning = runningTasks.filter(t => isTaskLiveWorking(t, nowMs));
+      const liveVerifying = verifyingTasks.filter(t => isTaskLiveWorking(t, nowMs));
+      const staleActive = [...runningTasks, ...verifyingTasks].filter(t => !isTaskLiveWorking(t, nowMs));
+      const assignedTasks = pTasks.filter(t => t.status === 'dispatched' || t.status === 'accepted');
+      const queuedTasks = pTasks.filter(t => t.status === 'queued');
+      liveRunCnt = liveRunning.length;
+      liveVerCnt = liveVerifying.length;
+      staleCnt = staleActive.length;
+      assignedCnt = assignedTasks.length;
+      queuedCnt = queuedTasks.length;
+      if (liveRunning.length) {
+        latestTs = Math.max(...liveRunning.map(t => taskLatestSignalMs(t, nowMs)));
+        liveLease = Math.max(0, ...liveRunning.map(t => Number(t.lease_until || 0)));
+        sampleRun = liveRunning.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      } else if (liveVerifying.length) {
+        latestTs = Math.max(...liveVerifying.map(t => taskLatestSignalMs(t, nowMs)));
+        liveLease = Math.max(0, ...liveVerifying.map(t => Number(t.lease_until || 0)));
+        sampleVer = liveVerifying.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      } else if (staleActive.length) {
+        latestTs = Math.max(...staleActive.map(t => taskLatestSignalMs(t, nowMs)));
+        sampleStale = staleActive.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      }
+      sampleAssigned = assignedTasks.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      nextQueue = queuedTasks[0] && queuedTasks[0].title ? ` · 다음: ${queuedTasks[0].title}` : '';
+    }
+
+    if (liveRunCnt > 0) {
+      const recency = liveLease > nowMs && !isFreshLivenessTs(latestTs, nowMs)
+        ? '실행 리스 활성'
+        : `최근 활동 ${fmtLiveAgeKo(latestTs, nowMs)}`;
       return {
         spinning: true,
         kind: 'running',
         pillCls: 'is-running',
         dotCls: 'ok',
         label: hasBlocked ? '병목·작업 중' : '작업 중',
-        title: `실제 작업 중 ${cnt}건 (최근 활동 ${fmtLiveAgeKo(latestTs, nowMs)})${sample ? ` · ${sample}` : ''}${queuedTasks.length ? ` · 대기 ${queuedTasks.length}건` : ''}`,
+        title: `실제 작업 중 ${liveRunCnt}건 (${recency})${sampleRun ? ` · ${sampleRun}` : ''}${queuedCnt ? ` · 대기 ${queuedCnt}건` : ''}`,
       };
     }
-    if (liveVerifying.length > 0) {
-      const latestTs = Math.max(...liveVerifying.map(taskLatestSignalMs));
-      const sample = liveVerifying.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+    if (liveVerCnt > 0) {
+      const recency = liveLease > nowMs && !isFreshLivenessTs(latestTs, nowMs)
+        ? '검증 리스 활성'
+        : `최근 활동 ${fmtLiveAgeKo(latestTs, nowMs)}`;
       return {
         spinning: true,
         kind: 'verifying',
         pillCls: 'is-verifying',
         dotCls: 'ok',
         label: '검증 중',
-        title: `실제 검증 중 ${liveVerifying.length}건 (최근 활동 ${fmtLiveAgeKo(latestTs, nowMs)})${sample ? ` · ${sample}` : ''}`,
+        title: `실제 검증 중 ${liveVerCnt}건 (${recency})${sampleVer ? ` · ${sampleVer}` : ''}`,
       };
     }
-    if (staleActive.length > 0 || staleFallback) {
-      const cnt = staleActive.length || summaryRun;
-      const latestTs = staleActive.length ? Math.max(...staleActive.map(taskLatestSignalMs)) : summaryLastAt;
-      const sample = staleActive.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+    if (staleCnt > 0) {
       return {
         spinning: false,
         kind: 'stale',
         pillCls: 'is-stale',
         dotCls: 'stale',
         label: hasBlocked ? '병목·유휴' : '진행·유휴',
-        title: `상태는 실행 중(${cnt}건)이나 최근 10분 내 활동 없음 (마지막 활동 ${fmtLiveAgeKo(latestTs, nowMs)})${sample ? ` · ${sample}` : ''}`,
+        title: `상태는 실행 중(${staleCnt}건)이나 최근 10분 내 활동 없음 (마지막 활동 ${fmtLiveAgeKo(latestTs, nowMs)})${sampleStale ? ` · ${sampleStale}` : ''}`,
       };
     }
-    if (assignedTasks.length > 0) {
-      const sample = assignedTasks.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+    if (assignedCnt > 0) {
       return {
         spinning: false,
         kind: 'assigned',
         pillCls: 'is-review',
         dotCls: 'warn',
         label: '배정 대기',
-        title: `배정됨(실행 대기) ${assignedTasks.length}건${sample ? `: ${sample}` : ''}`,
+        title: `배정됨(실행 대기) ${assignedCnt}건${sampleAssigned ? `: ${sampleAssigned}` : ''}`,
       };
     }
     if (hasBlocked || hasDrift) {
@@ -7024,16 +7067,14 @@ p,.onb-helper{text-wrap:pretty}
         title: `전체 과제 완료 (${done}/${total})`,
       };
     }
-    const waitCnt = queuedTasks.length || Math.max(0, total - done);
-    if (waitCnt > 0) {
-      const nextTitle = queuedTasks[0] && queuedTasks[0].title ? ` · 다음: ${queuedTasks[0].title}` : '';
+    if (queuedCnt > 0) {
       return {
         spinning: false,
         kind: 'waiting',
         pillCls: 'is-waiting',
         dotCls: 'idle',
         label: '대기 중',
-        title: `실행 중 없음 · 대기 ${waitCnt}건${nextTitle}`,
+        title: `실행 중 없음 · 대기 ${queuedCnt}건${nextQueue}`,
       };
     }
     return {
@@ -11399,9 +11440,12 @@ p,.onb-helper{text-wrap:pretty}
     if (!window._ptPfLiveTick) {
       window._ptPfLiveTick = setInterval(() => {
         if (state.tab !== 'portfolio' || document.hidden) return;
-        if (!document.querySelector('#viewMain .pf-spinner')) return;
+        const mainEl = document.getElementById('mainView');
+        if (!mainEl || !mainEl.querySelector('.pf-spinner')) return;
+        if (typeof userHoldsUi === 'function' && userHoldsUi()) return;
+        if (document.activeElement && mainEl.contains(document.activeElement)) return;
         if (typeof isAnyModalOrOverlayOpen === 'function' && isAnyModalOrOverlayOpen()) return;
-        renderPortfolio();
+        renderMainView();
       }, 30000);
     }
     el.querySelectorAll('[data-open-ws]').forEach(b => b.addEventListener('click', async e => {
