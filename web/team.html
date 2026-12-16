@@ -903,7 +903,25 @@ tr:hover td{background:var(--surface-2)}
 .ring-fg.warn{stroke:var(--amber)}
 .ring-fg.danger{stroke:var(--red)}
 .ring-txt{position:absolute;font:800 11.5px var(--mono);color:var(--text)}
+@keyframes pfSpin{to{transform:rotate(360deg)}}
+.pf-spinner{
+  display:inline-block;width:10px;height:10px;border-radius:50%;flex-shrink:0;box-sizing:border-box;
+  border:1.8px solid color-mix(in srgb,currentColor 26%,transparent);
+  border-top-color:currentColor;
+  animation:pfSpin .85s linear infinite;
+}
+.pf-spinner.xs{width:9px;height:9px;border-width:1.6px}
+.dot.idle{background:var(--muted);opacity:.72}
 .traffic-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:var(--r-pill);font:700 10px var(--mono);border:1px solid var(--border);background:var(--surface-2);white-space:nowrap;flex-shrink:0}
+.traffic-pill.is-running{background:var(--cyan-bg);border-color:var(--cyan-bd);color:var(--cyan)}
+.traffic-pill.is-verifying{background:var(--violet-bg);border-color:var(--violet-bd);color:var(--violet)}
+.traffic-pill.is-waiting{background:var(--surface-2);border-color:var(--border);color:var(--soft)}
+.traffic-pill.is-blocked{background:var(--red-bg);border-color:var(--red-bd);color:var(--red)}
+.traffic-pill.is-review{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber)}
+.traffic-pill.is-done{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
+.mini-cell.is-live{background:var(--cyan-bg);border-color:var(--cyan-bd)}
+.mini-cell.is-live b{color:var(--cyan);display:inline-flex;align-items:center;justify-content:center;gap:4px}
+@media (prefers-reduced-motion:reduce){.pf-spinner{animation:none;border-color:currentColor}}
 
 /* Tab ①: 간트 마일스톤 다이아몬드 & 인터랙티브 캘린더 */
 .gantt-diamond{
@@ -6873,6 +6891,107 @@ p,.onb-helper{text-wrap:pretty}
       : { label: '운영 중', cls: 'ok', active: true };
   }
 
+  function getProjectLiveActivity(p) {
+    const s = (p && p.summary) || {};
+    const pTasks = (state.tasks || []).filter(t => t && t.project_id === p.project_id);
+    const runningTasks = pTasks.filter(t => t.status === 'running');
+    const verifyingTasks = pTasks.filter(t => t.status === 'verifying');
+    const assignedTasks = pTasks.filter(t => t.status === 'dispatched' || t.status === 'accepted');
+    const queuedTasks = pTasks.filter(t => t.status === 'queued');
+    const hasBlocked = (s.task_blocked || 0) > 0;
+    const hasDrift = (s.drift_count || 0) > 0;
+    const hasInbox = (s.inbox_count || 0) > 0;
+    const total = Number(s.task_total || 0);
+    const done = Number(s.task_done || 0);
+    const summaryRun = Number(s.task_running || 0);
+    const activeFallback = pTasks.length === 0 && summaryRun > 0;
+
+    if (runningTasks.length > 0 || activeFallback) {
+      const cnt = runningTasks.length || summaryRun;
+      const sample = runningTasks.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      return {
+        spinning: true,
+        kind: 'running',
+        pillCls: 'is-running',
+        dotCls: 'ok',
+        label: hasBlocked ? '병목·진행 중' : '진행 중',
+        title: `실행 중 ${cnt}건${sample ? `: ${sample}` : ''}${queuedTasks.length ? ` · 대기 ${queuedTasks.length}건` : ''}`,
+      };
+    }
+    if (verifyingTasks.length > 0) {
+      const sample = verifyingTasks.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      return {
+        spinning: true,
+        kind: 'verifying',
+        pillCls: 'is-verifying',
+        dotCls: 'ok',
+        label: '검증 중',
+        title: `검증 중 ${verifyingTasks.length}건${sample ? `: ${sample}` : ''}`,
+      };
+    }
+    if (assignedTasks.length > 0) {
+      const sample = assignedTasks.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      return {
+        spinning: false,
+        kind: 'assigned',
+        pillCls: 'is-review',
+        dotCls: 'warn',
+        label: '배정 대기',
+        title: `배정됨(실행 대기) ${assignedTasks.length}건${sample ? `: ${sample}` : ''}`,
+      };
+    }
+    if (hasBlocked || hasDrift) {
+      return {
+        spinning: false,
+        kind: 'blocked',
+        pillCls: 'is-blocked',
+        dotCls: 'danger',
+        label: '병목·대기',
+        title: `실행 중 없음 · 차단 ${s.task_blocked || 0}건 · 지연 ${s.drift_count || 0}건`,
+      };
+    }
+    if (hasInbox) {
+      return {
+        spinning: false,
+        kind: 'review',
+        pillCls: 'is-review',
+        dotCls: 'warn',
+        label: '검토 대기',
+        title: `실행 중 없음 · 확인·결정 대기 ${s.inbox_count || 0}건`,
+      };
+    }
+    if (total > 0 && done >= total) {
+      return {
+        spinning: false,
+        kind: 'done',
+        pillCls: 'is-done',
+        dotCls: 'ok',
+        label: '완료',
+        title: `전체 과제 완료 (${done}/${total})`,
+      };
+    }
+    const waitCnt = queuedTasks.length || Math.max(0, total - done);
+    if (waitCnt > 0) {
+      const nextTitle = queuedTasks[0] && queuedTasks[0].title ? ` · 다음: ${queuedTasks[0].title}` : '';
+      return {
+        spinning: false,
+        kind: 'waiting',
+        pillCls: 'is-waiting',
+        dotCls: 'idle',
+        label: '대기 중',
+        title: `실행 중 없음 · 대기 ${waitCnt}건${nextTitle}`,
+      };
+    }
+    return {
+      spinning: false,
+      kind: 'idle',
+      pillCls: 'is-waiting',
+      dotCls: 'idle',
+      label: p && p.status === 'archived' ? '보관' : '대기 중',
+      title: '실행 중인 과제 없음',
+    };
+  }
+
   function displayTaskBranch(t) {
     const br = String((t && (t.branch || t.branch_name)) || '').trim();
     if (!br) return '';
@@ -10921,16 +11040,13 @@ p,.onb-helper{text-wrap:pretty}
                 const s = p.summary || {};
                 const pct = pctOf(p);
                 const pinned = prefs.pinned.has(p.project_id);
-                const hasDanger = (s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0;
-                const hasWarn = (s.inbox_count || 0) > 0 || p.status !== 'active';
-                const dot = hasDanger ? 'danger' : hasWarn ? 'warn' : 'ok';
-                const lbl = hasDanger ? '병목 주의' : hasWarn ? '검토 대기' : '정상 순항';
+                const act = getProjectLiveActivity(p);
                 const oTodo = openTodosOf(p);
                 return `
                   <tr data-proj-row="${esc(p.project_id)}" class="${state.projectId === p.project_id ? 'active-row' : ''}">
                     <td data-label="고정"><button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" aria-label="즐겨찾기 토글">${pinned ? '★' : '☆'}</button></td>
                     <td data-label="프로젝트"><div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap"><span style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0"></span><b>${esc(p.name)}</b><span class="mono muted" style="font-size:10.5px">${esc(p.repo)}</span></div></td>
-                    <td data-label="상태"><span class="traffic-pill"><span class="dot ${dot}"></span>${lbl}</span></td>
+                    <td data-label="상태"><span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span></td>
                     <td data-label="진척률" class="num" style="min-width:110px"><div style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><b class="mono">${pct}%</b><div style="flex:1;max-width:120px">${sparkBarHtml(s)}</div></div></td>
                     <td data-label="과제 (완/실/차)" class="num mono">${s.task_done || 0} / ${s.task_running || 0} / <span style="color:${(s.task_blocked || 0) > 0 ? 'var(--red)' : 'inherit'}">${s.task_blocked || 0}</span></td>
                     <td data-label="오픈 TODO" class="num mono">${oTodo > 0 ? `<span class="badge cyan">${oTodo}건</span>` : '<span class="muted">0</span>'}</td>
@@ -10951,11 +11067,7 @@ p,.onb-helper{text-wrap:pretty}
           const isCur = state.projectId === p.project_id;
           const isSel = state.selected?.type === 'project' && state.selected?.id === p.project_id;
           const pinned = prefs.pinned.has(p.project_id);
-          const hasDanger = (s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0;
-          const hasWarn = (s.inbox_count || 0) > 0 || p.status !== 'active';
-          const ringCls = hasDanger ? 'danger' : hasWarn ? 'warn' : '';
-          const trafficDot = hasDanger ? 'danger' : hasWarn ? 'warn' : 'ok';
-          const trafficLbl = hasDanger ? '병목 주의' : hasWarn ? '검토 대기' : '정상 순항';
+          const act = getProjectLiveActivity(p);
 
           const pMs = msAll.filter(m => m.project_id === p.project_id).sort((a, b) => (a.due_at || 0) - (b.due_at || 0))[0];
           let dDayTxt = `마일스톤 ${s.milestone_count || 0}개`;
@@ -11000,7 +11112,7 @@ p,.onb-helper{text-wrap:pretty}
                   <div class="pf-card-top-row">
                     <button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" title="${pinned ? '즐겨찾기 해제' : '상단 고정'}" aria-label="프로젝트 상단 고정 토글">${pinned ? '★' : '☆'}</button>
                     <span class="pf-card-dot" style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0" aria-hidden="true"></span>
-                    <span class="traffic-pill"><span class="dot ${trafficDot} ${runCnt > 0 ? 'pulse' : ''}"></span>${trafficLbl}</span>
+                    <span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span>
                     ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ((s.drift_count || 0) > 0 ? `<span class="badge warn">지연 ${s.drift_count}</span>` : '')}
                     <span class="pf-mob-pct">${pct}%</span>
                   </div>
@@ -11022,7 +11134,7 @@ p,.onb-helper{text-wrap:pretty}
 
               <div class="mini-4">
                 <div class="mini-cell" role="button" tabindex="0" data-pf-metric="done" title="할일 보드 — 완료 과제 확인"><b>${s.task_done || 0}/${s.task_total || 0}</b><span>완료</span></div>
-                <div class="mini-cell" role="button" tabindex="0" data-pf-metric="run" title="할일 보드 — 실행 중 과제 확인"><b>${runCnt}</b><span>실행</span></div>
+                <div class="mini-cell${act.spinning ? ' is-live' : ''}" role="button" tabindex="0" data-pf-metric="run" title="${esc(act.title)}"><b>${act.spinning ? '<span class="pf-spinner xs" aria-hidden="true"></span>' : ''}${runCnt}</b><span>실행</span></div>
                 <div class="mini-cell" role="button" tabindex="0" data-pf-metric="pr" title="진행중 PR·배포 파이프라인 열기"><b>${s.open_pr_count || 0}</b><span>PR</span></div>
                 <div class="mini-cell" role="button" tabindex="0" data-pf-metric="inbox" title="결정·논의 대기 항목 열기"><b>${s.inbox_count || 0}</b><span>미결정</span></div>
               </div>
