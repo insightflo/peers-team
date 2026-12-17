@@ -1317,6 +1317,379 @@ fn test_find_last_agent_peer_for_thread_and_task() {
     );
 }
 
+#[test]
+fn test_find_last_agent_peer_resolves_alias_and_project_assignee_fallback() {
+    let conn = setup_seeded();
+
+    conn.execute(
+        "INSERT INTO members (
+            peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at
+        ) VALUES (?1, 'a1', ?2, ?3, 'openbot', '[]', 1, 1, 100)",
+        rusqlite::params!["251ucf1b", "hackathon-agent", "해커톤"],
+    )
+    .unwrap();
+
+    create_project(&conn, &json!({"project_id": "p-df", "repo": "acme/df-wake"})).unwrap();
+    let area = create_area(
+        &conn,
+        &json!({
+            "project_id": "p-df",
+            "area_id": "df-area",
+            "name": "DF 영역",
+            "scope_globs": ["df/**"],
+            "branch": "area/df"
+        }),
+    )
+    .unwrap();
+    approve_area(&conn, area["area_id"].as_str().unwrap(), "human").unwrap();
+
+    create_task(
+        &conn,
+        &json!({
+            "project_id": "p-df",
+            "area_id": "df-area",
+            "task_id": "T-DF03",
+            "title": "취소된 노출 본실행",
+            "status": "cancelled"
+        }),
+    )
+    .unwrap();
+    create_task(
+        &conn,
+        &json!({
+            "project_id": "p-df",
+            "area_id": "df-area",
+            "task_id": "T-DF05",
+            "title": "실행 중인 후속 과제",
+            "status": "running",
+            "assignee_id": "251ucf1b"
+        }),
+    )
+    .unwrap();
+
+    create_thread(
+        &conn,
+        &json!({
+            "project_id": "p-df",
+            "area_id": "df-area",
+            "task_id": "T-DF03",
+            "thread_id": "THR-DF03",
+            "kind": "decision",
+            "title": "[차단] DF-03 Exposure 본실행",
+            "created_by": "hackathon-bot",
+            "body": "브로커 별칭으로 남긴 차단 보고"
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(
+        find_last_agent_peer_for_thread(&conn, "THR-DF03").unwrap(),
+        Some("251ucf1b".to_string())
+    );
+
+    add_thread_comment(&conn, "THR-DF03", "해커톤", "표시 이름으로 남긴 댓글", None, None).unwrap();
+    assert_eq!(
+        find_last_agent_peer_for_thread(&conn, "THR-DF03").unwrap(),
+        Some("251ucf1b".to_string())
+    );
+
+    create_project(&conn, &json!({"project_id": "p-roster", "repo": "acme/df-roster"})).unwrap();
+    for (peer_id, role, active) in [
+        ("roster-active", "coder", 1),
+        ("roster-inactive", "coder", 0),
+        ("roster-reporter", "reporter", 1),
+    ] {
+        conn.execute(
+            "INSERT INTO members (
+                peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at
+            ) VALUES (?1, 'a1', ?1, ?1, ?2, '[]', 1, ?3, 100)",
+            rusqlite::params![peer_id, role, active],
+        )
+        .unwrap();
+    }
+    for (peer_id, assigned_at) in [
+        ("roster-active", 100),
+        ("roster-inactive", 200),
+        ("roster-reporter", 300),
+    ] {
+        conn.execute(
+            "INSERT INTO project_members (
+                project_id, peer_id, project_role, owned_area_ids_json, notes, assigned_at
+            ) VALUES ('p-roster', ?1, 'contributor', '[]', '', ?2)",
+            rusqlite::params![peer_id, assigned_at],
+        )
+        .unwrap();
+    }
+    create_thread(
+        &conn,
+        &json!({
+            "project_id": "p-roster",
+            "thread_id": "THR-ROSTER",
+            "title": "프로젝트 멤버 fallback",
+            "created_by": "human"
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(
+        find_last_agent_peer_for_thread(&conn, "THR-ROSTER").unwrap(),
+        Some("roster-active".to_string())
+    );
+}
+
+
+fn insert_wake_test_member(conn: &Connection, peer_id: &str, role: &str, active: i64, created_at: i64) {
+    conn.execute(
+        "INSERT OR IGNORE INTO devices (
+            host_id, display_name, token_hash, status, created_at
+        ) VALUES ('wake-host', 'Wake test host', 'wake-token', 'active', 1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO members (
+            peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at
+        ) VALUES (?1, 'wake-host', ?1, ?1, ?2, '[]', 1, ?3, ?4)",
+        rusqlite::params![peer_id, role, active, created_at],
+    )
+    .unwrap();
+}
+
+fn create_wake_test_project(conn: &Connection, project_id: &str) -> String {
+    create_project(
+        conn,
+        &json!({
+            "project_id": project_id,
+            "repo": format!("acme/{project_id}")
+        }),
+    )
+    .unwrap();
+    let area_id = format!("{project_id}-area");
+    create_area(
+        conn,
+        &json!({
+            "project_id": project_id,
+            "area_id": area_id,
+            "name": format!("{project_id} area"),
+            "scope_globs": [format!("{project_id}/**")],
+            "branch": format!("area/{project_id}")
+        }),
+    )
+    .unwrap();
+    approve_area(conn, &area_id, "human").unwrap();
+    area_id
+}
+
+fn create_wake_test_task(
+    conn: &Connection,
+    project_id: &str,
+    area_id: &str,
+    task_id: &str,
+    status: &str,
+    assignee_id: Option<&str>,
+) {
+    let mut data = json!({
+        "project_id": project_id,
+        "area_id": area_id,
+        "task_id": task_id,
+        "title": format!("{task_id} title"),
+        "status": status
+    });
+    if let Some(assignee) = assignee_id {
+        data["assignee_id"] = json!(assignee);
+    }
+    create_task(conn, &data).unwrap();
+}
+
+fn insert_thread_comment_at(
+    conn: &Connection,
+    thread_id: &str,
+    comment_id: &str,
+    author: &str,
+    created_at: i64,
+) {
+    conn.execute(
+        "INSERT INTO thread_comments (
+            comment_id, thread_id, author, body, mentions, created_at
+        ) VALUES (?1, ?2, ?3, 'wake test comment', '[]', ?4)",
+        rusqlite::params![comment_id, thread_id, author, created_at],
+    )
+    .unwrap();
+}
+
+fn insert_task_comment_at(
+    conn: &Connection,
+    task_id: &str,
+    comment_id: &str,
+    author: &str,
+    created_at: i64,
+) {
+    conn.execute(
+        "INSERT INTO task_comments (
+            comment_id, task_id, author, body, mentions, created_at
+        ) VALUES (?1, ?2, ?3, 'wake test comment', '[]', ?4)",
+        rusqlite::params![comment_id, task_id, author, created_at],
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_find_last_agent_peer_scans_full_comment_history_before_project_fallback() {
+    let conn = setup_empty();
+    insert_wake_test_member(&conn, "251ucf1b", "coder", 1, 100);
+    insert_wake_test_member(&conn, "other-active", "coder", 1, 200);
+    insert_wake_test_member(&conn, "scan-reporter", "reporter", 1, 300);
+    insert_wake_test_member(&conn, "scan-inactive", "coder", 0, 400);
+    let area_id = create_wake_test_project(&conn, "p-scan");
+
+    create_wake_test_task(&conn, "p-scan", &area_id, "T-SCAN", "cancelled", None);
+    create_wake_test_task(
+        &conn,
+        "p-scan",
+        &area_id,
+        "T-DISTRACT",
+        "running",
+        Some("other-active"),
+    );
+    create_thread(
+        &conn,
+        &json!({
+            "project_id": "p-scan",
+            "area_id": area_id,
+            "task_id": "T-SCAN",
+            "thread_id": "THR-SCAN",
+            "title": "full scan thread",
+            "created_by": "human"
+        }),
+    )
+    .unwrap();
+
+    for (suffix, author, created_at) in [
+        ("1", "251ucf1b", 100),
+        ("2", "hackathon-bot", 200),
+        ("3", "scan-reporter", 300),
+        ("4", "scan-inactive", 400),
+    ] {
+        insert_thread_comment_at(
+            &conn,
+            "THR-SCAN",
+            &format!("thr-scan-{suffix}"),
+            author,
+            created_at,
+        );
+        insert_task_comment_at(
+            &conn,
+            "T-SCAN",
+            &format!("task-scan-{suffix}"),
+            author,
+            created_at,
+        );
+    }
+
+    assert_eq!(
+        find_last_agent_peer_for_thread(&conn, "THR-SCAN").unwrap(),
+        Some("251ucf1b".to_string())
+    );
+    assert_eq!(
+        find_last_agent_peer_for_task(&conn, "T-SCAN").unwrap(),
+        Some("251ucf1b".to_string())
+    );
+}
+
+#[test]
+fn test_find_last_agent_peer_never_returns_human_assignee() {
+    let conn = setup_empty();
+    insert_wake_test_member(&conn, "human", "owner", 1, 100);
+    let area_id = create_wake_test_project(&conn, "p-human-wake");
+    create_wake_test_task(
+        &conn,
+        "p-human-wake",
+        &area_id,
+        "T-HUMAN-WAKE",
+        "running",
+        Some("human"),
+    );
+    create_thread(
+        &conn,
+        &json!({
+            "project_id": "p-human-wake",
+            "area_id": area_id,
+            "task_id": "T-HUMAN-WAKE",
+            "thread_id": "THR-HUMAN-WAKE",
+            "title": "human assignee thread",
+            "created_by": "human"
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(
+        find_last_agent_peer_for_thread(&conn, "THR-HUMAN-WAKE").unwrap(),
+        None
+    );
+    assert_eq!(
+        find_last_agent_peer_for_task(&conn, "T-HUMAN-WAKE").unwrap(),
+        None
+    );
+}
+
+#[test]
+fn test_find_last_agent_peer_blocks_known_reporter_and_inactive_raw_fallback() {
+    let conn = setup_empty();
+    insert_wake_test_member(&conn, "wake-reporter", "reporter", 1, 100);
+    insert_wake_test_member(&conn, "wake-inactive", "coder", 0, 200);
+    let area_id = create_wake_test_project(&conn, "p-blocked-wake");
+
+    for (suffix, author) in [("reporter", "wake-reporter"), ("inactive", "wake-inactive")] {
+        let task_id = format!("T-BLOCKED-{suffix}");
+        let thread_id = format!("THR-BLOCKED-{suffix}");
+        create_wake_test_task(
+            &conn,
+            "p-blocked-wake",
+            &area_id,
+            &task_id,
+            "cancelled",
+            None,
+        );
+        create_thread(
+            &conn,
+            &json!({
+                "project_id": "p-blocked-wake",
+                "area_id": area_id,
+                "task_id": task_id,
+                "thread_id": thread_id,
+                "title": format!("blocked raw fallback {suffix}"),
+                "created_by": "human"
+            }),
+        )
+        .unwrap();
+        insert_thread_comment_at(
+            &conn,
+            &thread_id,
+            &format!("thr-blocked-{suffix}"),
+            author,
+            100,
+        );
+        insert_task_comment_at(
+            &conn,
+            &task_id,
+            &format!("task-blocked-{suffix}"),
+            author,
+            100,
+        );
+
+        assert_eq!(
+            find_last_agent_peer_for_thread(&conn, &thread_id).unwrap(),
+            None,
+            "{author} must not leak through thread raw fallback"
+        );
+        assert_eq!(
+            find_last_agent_peer_for_task(&conn, &task_id).unwrap(),
+            None,
+            "{author} must not leak through task raw fallback"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // BB-10: MCP gateway registry (mcp_connections / mcp_acl_rules)
 // ---------------------------------------------------------------------------

@@ -2405,10 +2405,15 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
             });
         let evidence_ref = body.get("evidence_ref").and_then(Value::as_str);
         let entry_kind = body.get("entry_kind").and_then(Value::as_str);
-        let notify_last_agent = match body_bool_field(&body, "notify_last_agent") {
+        let notify_last_agent_flag = match body_bool_field(&body, "notify_last_agent") {
             Ok(opt) => opt.unwrap_or(false),
             Err(resp) => return resp,
         };
+        let notify_wake_flag = match body_bool_field(&body, "notify_wake") {
+            Ok(opt) => opt.unwrap_or(false),
+            Err(resp) => return resp,
+        };
+        let notify_last_agent = notify_last_agent_flag || notify_wake_flag;
         let mode = match body_mode_field(&body) {
             Ok(m) => m,
             Err(resp) => return resp,
@@ -2441,6 +2446,7 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
         payload["ok"] = Value::from(true);
         if notify_last_agent {
             // Best-effort idle-agent wake; the comment write already succeeded.
+            let wake_attempted_peer = wake_peer.clone();
             let woken_peer = attempt_agent_wake(
                 state,
                 "task",
@@ -2450,6 +2456,7 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
                 comment_body,
                 author,
             );
+            payload["wake_attempted_peer"] = wake_attempted_peer.into();
             payload["woken_peer"] = woken_peer.into();
         }
         return HttpResponse::json(201, payload);
@@ -2707,10 +2714,15 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
                     .collect()
             });
         let evidence_ref = body.get("evidence_ref").and_then(Value::as_str);
-        let notify_last_agent = match body_bool_field(&body, "notify_last_agent") {
+        let notify_last_agent_flag = match body_bool_field(&body, "notify_last_agent") {
             Ok(opt) => opt.unwrap_or(false),
             Err(resp) => return resp,
         };
+        let notify_wake_flag = match body_bool_field(&body, "notify_wake") {
+            Ok(opt) => opt.unwrap_or(false),
+            Err(resp) => return resp,
+        };
+        let notify_last_agent = notify_last_agent_flag || notify_wake_flag;
         let mode = match body_mode_field(&body) {
             Ok(m) => m,
             Err(resp) => return resp,
@@ -2744,6 +2756,7 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
         if notify_last_agent {
             // Best-effort idle-agent wake; the comment write above already
             // succeeded and must never fail because the broker is offline.
+            let wake_attempted_peer = wake_peer.clone();
             let woken_peer = attempt_agent_wake(
                 state,
                 "thread",
@@ -2753,6 +2766,7 @@ fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpRes
                 comment_body,
                 author,
             );
+            payload["wake_attempted_peer"] = wake_attempted_peer.into();
             payload["woken_peer"] = woken_peer.into();
         }
         return HttpResponse::json(201, payload);
@@ -3780,6 +3794,47 @@ mod tests {
             }
             Err(e) => panic!("HTTP {method} {url} failed: {e}"),
         }
+    }
+
+    #[test]
+    fn thread_comment_notify_wake_alias_reports_attempted_peer() {
+        let (handle, dir) = start_test_server(true);
+        let base = format!("http://{}", handle.addr());
+
+        let (s, comment) = http_json(
+            "POST",
+            &format!("{base}/api/threads/THR-03/comments"),
+            Some(json!({
+                "body": "별칭 wake 요청",
+                "author": "human",
+                "notify_wake": true,
+                "mode": "steer"
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "notify_wake comment failed: {comment:?}");
+        assert_eq!(comment["wake_attempted_peer"], json!("a1-coder"));
+        assert!(comment.get("woken_peer").is_some());
+        assert!(comment["woken_peer"].is_null());
+
+        let (s, legacy) = http_json(
+            "POST",
+            &format!("{base}/api/threads/THR-03/comments"),
+            Some(json!({
+                "body": "기존 wake 요청",
+                "author": "human",
+                "notify_last_agent": true,
+                "mode": "steer"
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "notify_last_agent comment failed: {legacy:?}");
+        assert_eq!(legacy["wake_attempted_peer"], json!("a1-coder"));
+        assert!(legacy.get("woken_peer").is_some());
+        assert!(legacy["woken_peer"].is_null());
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
