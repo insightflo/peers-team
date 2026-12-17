@@ -376,11 +376,11 @@
 
 ---
 
-## Work & Threads Tabs UI Polish (`WT-01` ~ `WT-03` · 할일 보드 · 결정 탭 · WBS 간트 정리) (진행 중 🔄)
+## Work & Threads Tabs UI Polish (`WT-01` ~ `WT-03` · 할일 보드 · 결정 탭 · WBS 간트 정리) (완료 ✅)
 
-- [ ] **WT-01** `web/src/js/06-view-tasks.js`, `web/src/js/03-api-sse-chrome.js`, `web/src/js/02-mobile-layers-undo.js`, `web/src/css/{03-views-desktop,07-klic-focus-layer}.css`: **할일 보드 상단 5줄 중복 툴바 압축 + 닫힌 인스펙터 파란 테두리 제거** — 데스크톱 중복 필터(`task-facet-bar`, `pln-saved-views`, `컴팩트 카드`, `빈 열 접기`)를 기본 접힘 `필터 ▾` 패널로 수납(필터 활성화 시 자동 펼침), `.task-card.selected`는 인스펙터 열림 시에만 중립 윤곽·`shadow-md` 표시
-- [ ] **WT-02** `web/src/js/09-view-threads.js`, `web/src/css/{03-views-desktop,07-klic-focus-layer}.css`: **결정 탭 `10초 결단 브리프` 상단 잘림 수정 + 중복 요약 카드·이중 좌측 컬러바 제거** — `#inlineWaitCard` 존재 시 `#roomStream` 스크롤을 브리프 상단에 맞추고, `.thr-tldr-card.is-brief-active`를 1줄 요약 바로 축약(Gate 4/6 `.thr-tldr-card` 훅 유지), 두꺼운 좌측 컬러바 제거·중립 `1px` 테두리 통일
-- [ ] **WT-03** `web/src/js/05-view-wbs.js`, `web/src/css/{03-views-desktop,07-klic-focus-layer}.css`: **WBS 간트 `오늘` 배지 날짜 겹침 해소 + 18개 툴바 컨트롤 정리** — `.gantt-ticks` 상단 전용 레인으로 `오늘` 배지 분리(`12.17` 겹침 제거), 보조 제어(`펼침`/`접기`/`차단·지연 강조`/`유선형`)를 `표시 ▾` 팝오버로 수납하고 핵심 상태 필터 칩만 노출 → `build_team_html.py` 재조립·Chrome 6대 게이트·전후 스크린샷·교차 검증 후 A1 배포
+- [x] **WT-01** `web/src/js/06-view-tasks.js`, `web/src/js/03-api-sse-chrome.js`, `web/src/js/02-mobile-layers-undo.js`, `web/src/css/{03-views-desktop,07-klic-focus-layer}.css`: **할일 보드 상단 5줄 중복 툴바 압축 + 닫힌 인스펙터 파란 테두리 제거** — 데스크톱 중복 필터(`task-facet-bar`, `pln-saved-views`, `컴팩트 카드`, `빈 열 접기`, `kdxLifecycleHtml`)를 기본 접힘 `필터 ▾` 패널(`.task-filters-drawer`)로 수납, `.task-card.selected`는 인스펙터 열림 시에만 중립 윤곽·`shadow-md` 표시 (`f4d47f0` / `3c4c14f`)
+- [x] **WT-02** `web/src/js/09-view-threads.js`, `web/src/css/{03-views-desktop,07-klic-focus-layer}.css`: **결정 탭 `10초 결단 브리프` 상단 잘림 수정 + 중복 요약 카드·이중 좌측 컬러바 제거** — `#inlineWaitCard` 존재 시 `#roomStream` 스크롤을 브리프 상단에 맞추고(`waitTopDelta=+26px`), `.thr-tldr-card.is-brief-active`를 1줄(`26px`) 요약 바로 축약(Gate 4/6 `.thr-tldr-card` 훅 유지), 두꺼운 좌측 컬러바 제거·중립 `1px` 테두리 통일 (`f4d47f0` / `3c4c14f`)
+- [x] **WT-03** `web/src/js/05-view-wbs.js`, `web/src/css/{03-views-desktop,07-klic-focus-layer}.css`: **WBS 간트 `오늘` 배지 날짜 겹침 해소 + 18개 툴바 컨트롤 정리** — `.gantt-ticks`/`.wbs-thead` `48px` 정렬 및 `오늘` 배지 상단 전용 레인 분리(`12.17` 겹침 제거), 보조 제어(`펼침`/`접기`/`차단·지연 강조`/`유선형`/`설계 연결됨`)를 `#wbsOptsMenu`(`표시 ▾`) 팝오버로 수납 → `build_team_html.py` 재조립·Chrome 6대 게이트(12/12)·실화면 캡처·DeepSeek max 독립 검증 `pass`(`fk_ae87f002ccb7`) 후 `main` 병합 및 A1 배포 (`f4d47f0` / `3c4c14f`)
 
 
 
