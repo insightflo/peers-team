@@ -124,9 +124,13 @@ p,.onb-helper{text-wrap:pretty}
 /* Fix 3: Compact .thr-tldr-card in Threads (no vertical void / overlap) */
 .thr-tldr-card{
   flex:0 0 auto;margin:0 0 8px;padding:8px 10px;gap:6px;
-  background:var(--surface-2);border:1px solid var(--border);border-left:3px solid var(--klic-accent);
+  background:var(--surface-2);border:1px solid var(--border);
   border-radius:var(--r-card);
 }
+/* WT-02: 결단 브리프 표시 중에는 요약 카드를 슬림 한 줄로 축소 (중복 제거, 두꺼운 액센트 제거) */
+.thr-tldr-card.is-brief-active{padding:5px 10px;gap:0}
+.thr-tldr-card.is-brief-active .thr-tldr-grid{display:none}
+.thr-tldr-card.is-brief-active .thr-tldr-line{display:flex;align-items:center;gap:8px;font-size:11.5px;min-width:0}
 .thr-tldr-grid{align-items:start;gap:8px}
 .thr-tldr-cell,:root[data-theme="dark"] .thr-tldr-cell{
   padding:6px 9px;border-radius:6px;background:var(--surface);border:1px solid var(--border);
@@ -255,7 +259,7 @@ p,.onb-helper{text-wrap:pretty}
   .pf-card .pf-kv-list.is-empty{display:none}
 }
 .pf-deploy-live-badge:hover{text-decoration:underline}
-.decision-brief{margin:8px 0 10px;padding:10px 12px;border:1px solid var(--amber-bd);border-left:4px solid var(--amber);border-radius:10px;background:var(--amber-bg);color:var(--text)}
+.decision-brief{margin:8px 0 10px;padding:10px 12px;border:1px solid var(--amber-bd);border-radius:10px;background:var(--amber-bg);color:var(--text)}
 .db-badge-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:6px}
 .db-badge{display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border-radius:999px;border:1px solid var(--amber-bd);background:var(--surface);color:var(--amber);font-size:10px;font-weight:800}
 .db-badge.db-human{border-color:var(--red-bd);background:var(--red-bg);color:var(--red)}
@@ -565,3 +569,30 @@ p,.onb-helper{text-wrap:pretty}
   padding:8px 12px;
 }
 .uxi-signpost .uxi-home-chip{border-color:var(--border-2);color:var(--text)}
+
+/* =========================================================
+   WT-01: 할일 보드 데스크톱 필터 서랍 (기본 헤더 2행 유지)
+   ========================================================= */
+@media (min-width:821px){
+  .task-filters-drawer{display:none;flex-direction:column;gap:6px}
+  .task-filters-drawer.is-open{display:flex}
+}
+@media (max-width:820px){
+  .desk-task-filter-btn{display:none!important}
+  .task-filters-drawer{display:none!important}
+}
+.task-filters-extra{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+
+/* =========================================================
+   WT-03: WBS 툴바 저빈도 표시 옵션 메뉴 (표시 ▾)
+   ========================================================= */
+.wbs-opts-menu{position:relative;flex-shrink:0}
+.wbs-opts-menu>summary{list-style:none;cursor:pointer;user-select:none}
+.wbs-opts-menu>summary::-webkit-details-marker{display:none}
+.wbs-opts-menu[open] summary.btn{background:var(--klic-selected);border-color:var(--cyan-bd);color:var(--klic-accent)}
+.wbs-opts-pop{
+  position:absolute;top:calc(100% + 6px);left:0;z-index:29;min-width:198px;padding:7px;
+  display:flex;flex-direction:column;gap:5px;
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--r-panel);box-shadow:var(--shadow-md);
+}
+.wbs-opts-pop .btn{text-align:left;justify-content:flex-start}

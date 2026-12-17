@@ -1035,7 +1035,8 @@
     const prevOpen = Boolean(state.desktopInspOpen);
     state.desktopInspOpen = Boolean(open);
     if (!state.desktopInspOpen) {
-      if (state.selected?.type === 'project') state.selected = null;
+      // WT-01: 과제 인스펙터를 닫을 때 선택 상태도 함께 정리 (카드 잔여 선택 표시 방지)
+      if (state.selected?.type === 'project' || state.selected?.type === 'task') state.selected = null;
     } else if (!state.selected && state.tab === 'portfolio' && Array.isArray(state.projects) && state.projects.length > 0) {
       const cur = state.projects.find(p => p.project_id === state.projectId) || state.projects[0];
       if (cur) {
@@ -1053,9 +1054,11 @@
     const menuBtn = document.getElementById('btnToggleInspMenu');
     if (menuBtn) menuBtn.textContent = state.desktopInspOpen ? '상세 패널 닫기' : '상세 패널 열기';
     applyPlnPeekMode();
-    if (prevOpen !== state.desktopInspOpen && state.tab === 'portfolio' && !state._autoSelecting) {
+    if (prevOpen !== state.desktopInspOpen && !state._autoSelecting) {
       const mv = document.getElementById('mainView');
-      if (mv && state.projects.length) renderPortfolioView(mv);
+      if (state.tab === 'portfolio' && mv && state.projects.length) renderPortfolioView(mv);
+      // WT-01: 인스펙터 폐쇄/복원 시 할일 보드 카드 선택 상태를 다시 그린다
+      if (state.tab === 'tasks' && mv) renderTasksView(mv);
     }
   }
 

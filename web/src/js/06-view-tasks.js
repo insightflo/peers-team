@@ -46,7 +46,11 @@
   }
 
   function taskCardHtml(t) {
-    const isSel = state.selected && state.selected.id === t.task_id;
+    // WT-01: 인스펙터가 실제로 열려 있을 때만 선택 상태를 표시 (닫힌 뒤 잔여 선택 테두리 방지)
+    const inspOpen = isMobileViewport()
+      ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
+      : Boolean(state.desktopInspOpen);
+    const isSel = inspOpen && state.selected && state.selected.id === t.task_id;
     const isChecked = Boolean(state.selectedTasks && state.selectedTasks.has(t.task_id));
     const prefs = loadTaskBoardPrefs();
     const isOneWay = t.merge_danger_door === 'one-way' || t.priority === 'P0';
@@ -377,7 +381,6 @@
         </span>
       </div>
 
-      ${kdxLifecycleHtml}
       <div class="toolbar tasks-toolbar">
         <div class="toolbar-left mob-scroll-strip">
           <div class="seg-pill work-view-seg" role="group" aria-label="작업 보기 방식 전환">
@@ -390,6 +393,7 @@
             <button type="button" data-tmode="matrix" class="${state.taskViewMode === 'matrix' ? 'active' : ''}">스윔레인</button>
             <button type="button" data-tmode="table" class="${state.taskViewMode === 'table' ? 'active' : ''}">표</button>
           </div>
+          <button type="button" class="btn xs desk-task-filter-btn ${state.deskTaskFiltersOpen || activeFacetCount > 0 ? 'primary' : ''}" id="btnDeskTaskFilters" aria-expanded="${state.deskTaskFiltersOpen || activeFacetCount > 0 ? 'true' : 'false'}">필터${activeFacetCount > 0 ? ` (${activeFacetCount})` : ''} ▾</button>
           <button type="button" class="btn sm mob-task-filter-btn ${activeFacetCount > 0 ? 'primary' : ''}" id="btnMobTaskFilter">필터${activeFacetCount > 0 ? ` (${activeFacetCount})` : ''}</button>
           <button type="button" class="btn sm mob-only ${state.mobTaskSelectMode ? 'primary' : ''}" id="btnMobTaskSelect" aria-pressed="${state.mobTaskSelectMode ? 'true' : 'false'}">선택</button>
           ${state.taskViewMode === 'matrix' ? `
@@ -399,8 +403,6 @@
               <option value="host" ${prefs.groupBy === 'host' ? 'selected' : ''}>그룹: 장치 × 상태</option>
             </select>
           ` : ''}
-          <button type="button" class="btn xs ${prefs.compact ? 'primary' : ''}" id="btnTaskCompact" aria-pressed="${prefs.compact ? 'true' : 'false'}">컴팩트 카드</button>
-          ${state.taskViewMode === 'kanban' ? `<button type="button" class="btn xs ${prefs.hideEmpty ? 'primary' : ''}" id="btnHideEmptyCols" aria-pressed="${prefs.hideEmpty ? 'true' : 'false'}">빈 열 접기</button>` : ''}
           ${state.taskViewMode === 'table' ? `<button type="button" class="btn xs" id="btnTaskCols" aria-haspopup="menu" title="표시할 테이블 컬럼 선택">컬럼 표시 ▾</button>` : ''}
         </div>
         <div class="toolbar-right mob-scroll-strip">
@@ -414,7 +416,9 @@
         </div>
       </div>
 
-      <div class="task-facet-bar" role="region" aria-label="과제 패싯 필터">
+      <div class="task-filters-drawer ${(state.deskTaskFiltersOpen || activeFacetCount > 0) ? 'is-open' : ''}">
+        ${kdxLifecycleHtml}
+        <div class="task-facet-bar" role="region" aria-label="과제 패싯 필터">
         <div class="task-facet-group">
           <select id="facetStatus" class="btn xs" aria-label="상태 필터">
             <option value="">상태: 전체</option>
@@ -443,6 +447,11 @@
         <button type="button" class="pln-sv-pill ${f.status === 'running' ? 'active' : ''}" data-pln-preset="running">진행 중</button>
         ${plnSavedList.map((sv, idx) => `<button type="button" class="pln-sv-pill" data-pln-sv-idx="${idx}">${esc(sv.name || `뷰 ${idx + 1}`)}</button>`).join('')}
         <button type="button" class="pln-sv-pill" id="btnPlnSaveView">+ 현재 뷰 저장</button>
+      </div>
+        <div class="task-filters-extra">
+          <button type="button" class="btn xs ${prefs.compact ? 'primary' : ''}" id="btnTaskCompact" aria-pressed="${prefs.compact ? 'true' : 'false'}">컴팩트 카드</button>
+          ${state.taskViewMode === 'kanban' ? `<button type="button" class="btn xs ${prefs.hideEmpty ? 'primary' : ''}" id="btnHideEmptyCols" aria-pressed="${prefs.hideEmpty ? 'true' : 'false'}">빈 열 접기</button>` : ''}
+        </div>
       </div>
 
       ${tasks.length === 0 ? renderEmptyCoachingBox({
@@ -509,6 +518,11 @@
       state.taskViewMode = b.dataset.tmode;
       renderTasksView(el);
     }));
+    // WT-01: 데스크톱 필터 서랍 토글 (활성 필터가 있으면 배지가 유지된다)
+    el.querySelector('#btnDeskTaskFilters')?.addEventListener('click', () => {
+      state.deskTaskFiltersOpen = !state.deskTaskFiltersOpen;
+      renderTasksView(el);
+    });
     el.querySelector('#selMatrixGroup')?.addEventListener('change', e => {
       try { localStorage.setItem('pt.matrix.group', e.target.value); } catch {}
       renderTasksView(el);

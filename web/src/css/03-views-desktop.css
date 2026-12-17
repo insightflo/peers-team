@@ -24,7 +24,7 @@
 .wbs-right{overflow-x:auto;overflow-y:hidden;position:relative;display:flex;flex-direction:column;background:var(--surface-2);cursor:grab;min-width:0}
 .wbs-right:active{cursor:grabbing}
 .wbs-thead{
-  height:40px;flex-shrink:0;background:var(--surface-2);border-bottom:1px solid var(--border);
+  height:48px;flex-shrink:0;background:var(--surface-2);border-bottom:1px solid var(--border);
   display:flex;align-items:center;font:700 11px var(--sans);color:var(--soft);min-width:100%;
 }
 .wbs-thead>div{position:relative;height:100%;display:flex;align-items:center}
@@ -72,14 +72,14 @@
 
 /* 간트 타임라인 */
 .gantt-canvas{position:relative;min-width:100%}
-.gantt-ticks{height:42px;border-bottom:1px solid var(--border);background:var(--surface-2);position:relative;display:flex;align-items:flex-end;overflow:hidden}
-.gantt-tick{position:absolute;top:0;bottom:0;border-left:1px solid var(--border);padding:20px 4px 3px;font:600 10px var(--mono);color:var(--muted);pointer-events:none;white-space:nowrap}
+.gantt-ticks{height:48px;border-bottom:1px solid var(--border);background:var(--surface-2);position:relative;display:flex;align-items:flex-end;overflow:hidden}
+.gantt-tick{position:absolute;top:0;bottom:0;border-left:1px solid var(--border);padding:26px 5px 4px;z-index:2;font:600 10px var(--mono);color:var(--muted);pointer-events:none;white-space:nowrap}
 .gantt-rows{position:relative}
 .gantt-row{height:42px;border-bottom:1px solid var(--border);position:relative}
 .gantt-row.selected{background:rgba(8,145,178,.06)}
 .gantt-now{position:absolute;top:0;bottom:0;width:2px;background:var(--red);z-index:1;pointer-events:none}
-.gantt-ticks .gantt-now{z-index:6}
-.gantt-now-lbl{position:absolute;top:2px;left:50%;transform:translateX(-50%);background:var(--red);color:var(--klic-on-accent);font:700 9.5px var(--mono);padding:1px 5px;border-radius:4px;white-space:nowrap}
+.gantt-ticks .gantt-now{top:21px;z-index:6}
+.gantt-now-lbl{position:absolute;top:-18px;left:50%;transform:translateX(-50%);background:var(--red);color:var(--klic-on-accent);font:700 9.5px var(--mono);line-height:14px;padding:1px 6px;border-radius:4px;white-space:nowrap}
 .gantt-svg{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:3}
 .gantt-bar{
   position:absolute;top:10px;height:22px;border-radius:var(--r-sm);
@@ -135,7 +135,7 @@
   transition:border-color .12s,transform .1s;box-shadow:var(--shadow-sm);
 }
 .task-card:hover{border-color:var(--border-2);transform:translateY(-1px)}
-.task-card.selected{border-color:var(--cyan);background:var(--cyan-bg)}
+.task-card.selected{border-color:var(--border-2);box-shadow:var(--shadow-md);background:var(--surface-2)}
 .task-card .tc-top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;font:600 10.5px var(--mono);color:var(--soft);min-width:0}
 .task-card .tc-area{font:600 10.5px var(--mono);color:var(--cyan)}
 .task-card .tc-title{font-weight:700;font-size:12px;line-height:1.35;overflow-wrap:anywhere}
@@ -667,10 +667,14 @@ tr:hover td{background:var(--surface-2)}
 
 /* UXI-R07 (#59): 결정·논의 집중 모드 — TL;DR · 로그 접기 · 저노이즈 리액션 */
 .thr-tldr-card{
-  flex-shrink:0;margin:6px 0 10px;position:relative;padding:8px 10px;border:1px solid var(--cyan-bd);border-radius:var(--r-card);
-  background:var(--surface-2);border-left:3px solid var(--klic-accent);
+  flex-shrink:0;margin:6px 0 10px;position:relative;padding:8px 10px;border:1px solid var(--border);border-radius:var(--r-card);
+  background:var(--surface-2);
   display:flex;flex-direction:column;gap:7px;min-width:0;overflow:visible;max-height:none;
 }
+/* WT-02: 결단 브리프가 떠 있을 때는 3열 요약 대신 슬림 한 줄 요약만 (중복 제거) */
+.thr-tldr-card.is-brief-active{padding:5px 10px;gap:0}
+.thr-tldr-card.is-brief-active .thr-tldr-grid{display:none}
+.thr-tldr-card.is-brief-active .thr-tldr-line{display:flex;align-items:center;gap:8px;font-size:11.5px;min-width:0}
 .thr-tldr-grid{display:grid;grid-template-columns:1.35fr 1fr 1.2fr;gap:8px;min-width:0}
 .thr-tldr-cell{min-width:0;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,.56);border:1px solid rgba(31,106,93,.12);overflow:hidden}
 :root[data-theme="dark"] .thr-tldr-cell{background:var(--surface);border-color:var(--border)}

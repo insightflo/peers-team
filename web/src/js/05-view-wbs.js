@@ -233,18 +233,23 @@
             <button type="button" data-zoom="all" class="${state.wbsZoom === 'all' ? 'active' : ''}">전체</button>
           </div>
           <button class="btn sm" id="btnWbsToday" title="오늘 기준선으로 스크롤">오늘로</button>
-          <button class="btn xs ghost" id="btnWbsExpandAll" title="모든 마일스톤·작업 펼치기">펼침</button>
-          <button class="btn xs ghost" id="btnWbsCollapseAll" title="모든 마일스톤 접기">접기</button>
-          <button class="btn xs ${state.wbsCriticalOnly ? 'danger' : ''}" id="btnWbsCritOnly" aria-pressed="${state.wbsCriticalOnly ? 'true' : 'false'}" title="지연·차단 임계경로 강조">차단·지연 강조</button>
-          <button type="button" class="btn xs ghost" id="btnWbsCurveToggle" title="의존선 모양 전환 (유선형 ↔ 직각선)">${state.wbsCurveMode === 'ortho' ? '└ 직각선' : '〰 유선형'}</button>
+          <details class="wbs-opts-menu" id="wbsOptsMenu">
+            <summary class="btn xs ghost" title="저빈도 표시 옵션 열기">표시 ▾</summary>
+            <div class="wbs-opts-pop">
+              <button class="btn xs ghost" id="btnWbsExpandAll" title="모든 마일스톤·작업 펼치기">펼침</button>
+              <button class="btn xs ghost" id="btnWbsCollapseAll" title="모든 마일스톤 접기">접기</button>
+              <button class="btn xs ${state.wbsCriticalOnly ? 'danger' : ''}" id="btnWbsCritOnly" aria-pressed="${state.wbsCriticalOnly ? 'true' : 'false'}" title="지연·차단 임계경로 강조">차단·지연 강조</button>
+              <button type="button" class="btn xs ghost" id="btnWbsCurveToggle" title="의존선 모양 전환 (유선형 ↔ 직각선)">${state.wbsCurveMode === 'ortho' ? '└ 직각선' : '〰 유선형'}</button>
+              <button type="button" class="pf-pill ${state.wbsQuickFilter === 'spec' ? 'active' : ''}" data-wbs-qf="spec">설계 연결됨 <span class="cnt">${cntSpec}</span></button>
+            </div>
+          </details>
         </div>
         <div class="toolbar-right mob-scroll-strip">
           <div class="pf-pills" role="group" aria-label="WBS 빠른 필터">
             <button type="button" class="pf-pill ${state.wbsQuickFilter === 'all' ? 'active' : ''}" data-wbs-qf="all">전체 <span class="cnt">${allRows.length}</span></button>
-            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'overdue' ? 'active' : ''}" data-wbs-qf="overdue">지연 <span class="cnt">${cntOverdue}</span></button>
-            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'blocked' ? 'active' : ''}" data-wbs-qf="blocked">차단 <span class="cnt">${cntBlocked}</span></button>
             <button type="button" class="pf-pill ${state.wbsQuickFilter === 'running' ? 'active' : ''}" data-wbs-qf="running">진행 <span class="cnt">${cntRunning}</span></button>
-            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'spec' ? 'active' : ''}" data-wbs-qf="spec">설계 연결됨 <span class="cnt">${cntSpec}</span></button>
+            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'blocked' ? 'active' : ''}" data-wbs-qf="blocked">차단 <span class="cnt">${cntBlocked}</span></button>
+            ${(cntOverdue > 0 || state.wbsQuickFilter === 'overdue') ? `<button type="button" class="pf-pill ${state.wbsQuickFilter === 'overdue' ? 'active' : ''}" data-wbs-qf="overdue">지연 <span class="cnt">${cntOverdue}</span></button>` : ''}
             ${wbsQfActive ? `<button type="button" class="btn xs danger-outline wbs-qf-clear-chip mob-only" id="btnWbsQfClear">필터 1 해제 ×</button>` : ''}
           </div>
           <span class="badge wbs-bcast-summary ${broadcastedCnt === msList.length && msList.length > 0 ? 'ok' : 'warn'}" title="연결된 에이전트에게 목표가 공유된 마일스톤 수">에이전트 공유 ${broadcastedCnt}/${msList.length}</span>
@@ -402,6 +407,15 @@
     `;
 
     // 이벤트 바인딩
+    // WT-03: 표시 ▾ 메뉴는 문서 어디를 클릭해도 열려 있으면 닫힌다 (1회만 바인딩)
+    if (!state._wbsOptsMenuWired) {
+      state._wbsOptsMenuWired = true;
+      document.addEventListener('click', ev => {
+        document.querySelectorAll('details.wbs-opts-menu[open]').forEach(m => {
+          if (!m.contains(ev.target)) m.removeAttribute('open');
+        });
+      });
+    }
     el.querySelectorAll('#mobWbsSegSwitch button').forEach(b => b.addEventListener('click', () => {
       const seg = b.dataset.mobWbsSeg;
       const changed = state.mobWbsPane !== seg || (seg === 'calendar' && state.wbsViewMode !== 'calendar') || (seg !== 'calendar' && state.wbsViewMode === 'calendar');

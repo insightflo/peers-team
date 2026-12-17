@@ -174,11 +174,11 @@
       insp.removeAttribute('aria-modal');
       insp.style.transform = '';
     }
-    if (state.selected?.type === 'project') state.selected = null;
-    if (state.tab === 'portfolio') {
-      const mv = document.getElementById('mainView');
-      if (mv && state.projects.length) renderPortfolioView(mv);
-    }
+    // WT-01: 과제 선택 상태도 정리하고 할일 보드를 다시 그려 카드 잔여 선택을 없앤다
+    if (state.selected?.type === 'project' || state.selected?.type === 'task') state.selected = null;
+    const mv = document.getElementById('mainView');
+    if (state.tab === 'portfolio' && mv && state.projects.length) renderPortfolioView(mv);
+    if (state.tab === 'tasks' && mv) renderTasksView(mv);
     MobLayerStack.popLayer('inspector');
     restoreMobFocus('inspector');
   }
