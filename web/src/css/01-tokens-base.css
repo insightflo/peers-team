@@ -1,0 +1,102 @@
+:root{
+  color-scheme:light;
+  /* KLIC Light — 4-tier surface system */
+  --klic-surface:#fbfcfe;
+  --klic-panel:#ffffff;
+  --klic-soft:#f5f7fb;
+  --klic-selected:#eaf0fb;
+  --klic-border:#dfe5ee;
+  --klic-control-border:#c4d0e0;
+  --klic-control-border-hover:#7e8fa7;
+  --klic-text:#132c46;
+  --klic-muted:#52657b;
+  --klic-accent:#245fc2;
+  --klic-accent-hover:#1d4fa3;
+  --klic-accent-active:#173f85;
+  --klic-on-accent:#ffffff;
+  /* Legacy variable map */
+  --frame-bg:#fbfcfe;
+  --frame-bg-2:#f5f7fb;
+  --frame-soft:#f5f7fb;
+  --surface:#ffffff;
+  --surface-2:#f5f7fb;
+  --surface-3:#eef2f8;
+  --card-bg:#ffffff;
+  --card-bg-hover:#f5f7fb;
+  --card-inner:#f5f7fb;
+  --border:#dfe5ee;
+  --border-2:#c4d0e0;
+  --text:#132c46;
+  --soft:#52657b;
+  --muted:#5c6f85;
+  --charcoal:#245fc2;
+  --accent:#245fc2;
+  --charcoal-text:#ffffff;
+  /* Semantic status colors */
+  --emerald:#0d7a5a;
+  --emerald-dark:#0a6349;
+  --emerald-on-bg:#0a6349;
+  --emerald-bg:#eaf7f2;
+  --emerald-bd:#b6e3d3;
+  --cyan:#245fc2;
+  --cyan-bg:#eaf0fb;
+  --cyan-bd:#c2d6f8;
+  --amber:#835600;
+  --amber-on-bg:#835600;
+  --amber-bg:#fef7e6;
+  --amber-bd:#f0d494;
+  --red:#b13c43;
+  --red-bg:#fdf0f1;
+  --red-bd:#f2c2c6;
+  --violet:#6d4aff;
+  --violet-bg:#f4f2ff;
+  --violet-bd:#d9d0ff;
+  --indigo:#2641b9;
+  --indigo-bg:#edf0fc;
+  --indigo-bd:#c7d2f7;
+  --terminal-bg:#101722;
+  --terminal-fg:#e8eef8;
+  --sans:"Pretendard Variable","Pretendard","SUIT","Inter","Noto Sans KR",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  --mono:"Geist Mono","JetBrains Mono","SF Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --r-sm:6px;
+  --r-md:8px;
+  --r-lg:12px;
+  --r-pill:999px;
+  --r-panel:var(--r-lg);
+  --r-card:var(--r-md);
+  --shadow-sm:0 1px 2px rgba(16,33,59,.04),0 3px 8px rgba(16,33,59,.02);
+  --shadow-md:0 8px 28px rgba(19,44,70,.08);
+  --shadow-lg:0 16px 42px rgba(15,23,42,.16);
+  /* 5-tier z-index scale */
+  --z-sticky:10;
+  --z-bottom-nav:45;
+  --z-fab:48;
+  --z-drawer:70;
+  --z-sheet:80;
+  --z-modal:100;
+  --z-pop:110;
+  --z-toast:112;
+  --z-cmd:115;
+  --z-auth:200;
+  --vvk-h:0px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;width:100%;height:100vh;height:100dvh;overflow:hidden;overscroll-behavior-y:contain;background:var(--frame-bg);color:var(--text);font:12.5px/1.45 var(--sans);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
+a{color:inherit;text-decoration:none}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;touch-action:manipulation}
+code,.mono{font-family:var(--mono);font-size:.9em}
+/* DA100-W3b: Korean typography, 6-step scale floor, tabular-nums & keep-all */
+h1,h2,h3,h4,.sec-title,.insp-title,.pf-title,.tc-title,.room-title,.btn,.pf-pill{word-break:keep-all;overflow-wrap:anywhere}
+.insp-title,.sec-title,.pf-title,.tc-title,.room-title{text-wrap:balance}
+.k-val,.mini-cell b,.cnt,.ch-cnt,.ft-badge,.rail-badge,.wbs-c-owner,.wbs-c-dates,.num,.badge{font-variant-numeric:tabular-nums}
+@media(min-width:821px){
+  .insp-eyebrow,.k-sub,.wbs-task-id-lbl,.tc-id,.pb-msg-foot,.uxi-card-ctx .uxi-ctx-chip{font-size:11.5px}
+}
+:focus-visible{outline:2px solid var(--klic-accent);outline-offset:2px}
+[hidden]{display:none!important}
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border-2);border-radius:var(--r-pill)}
+::-webkit-scrollbar-thumb:hover{background:var(--muted)}
+

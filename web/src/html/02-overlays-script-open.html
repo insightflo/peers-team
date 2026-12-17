@@ -1,0 +1,294 @@
+
+<!-- 모바일 전용 내비게이션, FAB, 드로어 & 바텀 시트 (<=820px) -->
+<nav id="mobBottomNav" class="mob-bottom-nav" aria-label="모바일 주요 탐색">
+  <button type="button" class="mob-nav-btn" data-mob-tab="portfolio" aria-current="page">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+    <span>포트폴리오</span>
+  </button>
+  <button type="button" class="mob-nav-btn" data-mob-tab="tasks">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg>
+    <span>할일</span>
+  </button>
+  <button type="button" class="mob-nav-btn" data-mob-tab="inflight">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+    <span>PR·배포</span>
+    <span class="mob-nav-badge" id="mobInflightBadge" hidden>0</span>
+  </button>
+  <button type="button" class="mob-nav-btn" data-mob-tab="threads">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+    <span>논의</span>
+    <span class="mob-nav-badge" id="mobThreadBadge" hidden>0</span>
+  </button>
+  <button type="button" class="mob-nav-btn" id="btnMobMore" aria-label="더보기 메뉴 열기" aria-controls="mobMoreSheet" aria-expanded="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+    <span>더보기</span>
+  </button>
+</nav>
+
+<div id="mobFabMenu" class="mob-fab-menu" hidden role="menu" aria-label="빠른 생성 메뉴">
+  <button type="button" class="mob-fab-item" data-mob-fab-act="task" role="menuitem">
+    <span class="mob-fab-ico" aria-hidden="true">✓</span>
+    <span class="mob-fab-txt"><b>새 할일</b><small>에이전트가 수임할 과제 등록</small></span>
+  </button>
+  <button type="button" class="mob-fab-item" data-mob-fab-act="thread" role="menuitem">
+    <span class="mob-fab-ico" aria-hidden="true"><svg class="ico-svg" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
+    <span class="mob-fab-txt"><b>새 논의·승인</b><small>ADR 결단·블로커 스레드 열기</small></span>
+  </button>
+  <button type="button" class="mob-fab-item" data-mob-fab-act="device" role="menuitem">
+    <span class="mob-fab-ico" aria-hidden="true"><svg class="ico-svg" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7V2M15 7V2"/><path d="M7 7h10v4a5 5 0 0 1-10 0V7z"/><path d="M12 16v6"/></svg></span>
+    <span class="mob-fab-txt"><b>새 장치 연결</b><small>MCP 1줄 설정 또는 설치 스크립트</small></span>
+  </button>
+  <button type="button" class="mob-fab-item" data-mob-fab-act="project" role="menuitem">
+    <span class="mob-fab-ico" aria-hidden="true"><svg class="ico-svg" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></span>
+    <span class="mob-fab-txt"><b>새 프로젝트</b><small>저장소·브랜치 워크스페이스 추가</small></span>
+  </button>
+</div>
+
+<div id="mobBackdrop" class="mob-backdrop" aria-hidden="true"></div>
+<div id="mobSheetBackdrop" class="mob-sheet-backdrop" aria-hidden="true"></div>
+
+<div id="mobReturnPillWrap" class="mob-return-wrap" hidden>
+  <button type="button" id="mobReturnPill" class="mob-return-pill" aria-label="이전 화면으로 돌아가기"></button>
+  <button type="button" id="btnMobReturnDismiss" class="mob-return-x" aria-label="복귀 배너 닫기">×</button>
+</div>
+
+<aside id="mobSidebarDrawer" class="mob-drawer" role="dialog" aria-modal="true" aria-label="모바일 워크스페이스 메뉴" aria-hidden="true">
+  <div class="mob-drawer-head">
+    <div style="display:flex;align-items:center;gap:8px;min-width:0">
+      <div class="brand-logo" aria-hidden="true">
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.2 15.8 7.2M7.3 8.1 10.7 15.9M16.7 8.1 13.3 15.9"/></svg>
+      </div>
+      <b>peers-team</b>
+    </div>
+    <div class="u-flex u-gap-4">
+      <button type="button" class="mob-ico-btn" id="btnMobDrawerRefresh" aria-label="새로고침">↻</button>
+      <button type="button" class="mob-ico-btn" id="btnMobDrawerClose" aria-label="메뉴 닫기">×</button>
+    </div>
+  </div>
+  <div class="mob-drawer-body" id="mobSidebarDrawerBody"></div>
+</aside>
+
+<section id="mobMoreSheet" class="mob-sheet" role="dialog" aria-modal="true" aria-label="더보기 메뉴" aria-hidden="true">
+  <div class="mob-sheet-grabber" data-sheet-grabber="mobMoreSheet" role="button" tabindex="0" aria-label="시트 닫기 핸들"></div>
+  <div class="mob-sheet-head">
+    <h3>더보기 · 도구</h3>
+    <button type="button" class="mob-ico-btn" data-close-sheet="mobMoreSheet" aria-label="더보기 닫기">×</button>
+  </div>
+  <div class="mob-sheet-body" id="mobMoreSheetBody">
+    <div class="mob-install-chip" id="mobInstallBanner" hidden>
+      <span id="mobInstallText">홈 화면에 추가해 앱처럼 빠르게 실행할 수 있습니다.</span>
+      <div class="mob-install-chip-acts">
+        <button type="button" class="btn xs primary" id="btnMobInstallApp" hidden>설치</button>
+        <button type="button" class="btn xs ghost" id="btnMobInstallDismiss" aria-label="홈 화면 설치 안내 닫기">닫기</button>
+      </div>
+    </div>
+    <div class="mob-more-grid">
+      <button type="button" class="mob-more-tile" data-mob-more-tab="wbs"><span>① 목표·WBS</span><small>트리 · 간트 · 캘린더</small></button>
+      <button type="button" class="mob-more-tile" data-mob-more-tab="areas"><span>③ 영역·브랜치</span><small>권한 보드 · Git 레일</small></button>
+      <button type="button" class="mob-more-tile" data-mob-more-tab="devices"><span>⑥ 장치·토폴로지</span><small>피어 맵 · 브리지</small></button>
+    </div>
+    <div class="insp-sec mob-more-core u-gap-6">
+      <h4>핵심 도구</h4>
+      <button type="button" class="mob-sheet-row" id="btnMobMoreAccess">
+        <span><svg class="ico-svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg> 기기 로그인 · QR 페어링</span>
+        <span class="muted" aria-hidden="true">›</span>
+      </button>
+      <button type="button" class="mob-sheet-row" id="btnMobMoreGuide">
+        <span><svg class="ico-svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg> 가이드 · 진단</span>
+        <span class="muted" aria-hidden="true">›</span>
+      </button>
+      <div class="mob-sheet-row" id="mobMoreSseStatus" style="cursor:default">
+        <span><span class="dot ok"></span> <span id="mobMoreSseTxt">API 연결됨</span></span>
+        <button type="button" class="btn sm" id="btnMobMoreSync">↻ 동기화</button>
+      </div>
+      <button type="button" class="mob-sheet-row" id="btnMobMoreTheme">
+        <span>테마 전환</span>
+        <span class="badge" id="mobMoreThemeVal">라이트</span>
+      </button>
+    </div>
+    <details class="mob-more-adv">
+      <summary>고급 설정 · 기타 도구</summary>
+      <div class="mob-more-adv-body">
+        <div class="mob-more-grid">
+          <button type="button" class="mob-more-tile" id="btnMobMoreOnboarding"><span><svg class="ico-svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg> 시작하기</span><small>온보딩 체크리스트</small></button>
+          <button type="button" class="mob-more-tile" id="btnMobMoreFeed"><span><svg class="ico-svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 3 14h8l-1 8 11-14h-8z"/></svg> 실시간 피드</span><small>최근 활동 · 메모</small></button>
+        </div>
+        <div class="insp-sec u-gap-6">
+          <button type="button" class="mob-sheet-row" id="btnMobMoreProjSwitch">
+            <span><svg class="ico-svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> 프로젝트 전환</span>
+            <span class="badge" id="mobMoreProjVal">전체</span>
+          </button>
+          <button type="button" class="mob-sheet-row" id="btnMobMoreDensity">
+            <span>표시 밀도</span>
+            <span class="badge" id="mobMoreDensityVal">표준</span>
+          </button>
+          <button type="button" class="mob-sheet-row" id="btnMobMoreHaptics" aria-pressed="false">
+            <span>터치 햅틱 피드백</span>
+            <span class="badge" id="mobMoreHapticsVal">꺼짐</span>
+          </button>
+          <button type="button" class="mob-sheet-row" id="btnMobMoreReset">
+            <span>↺ UI 설정 초기화</span>
+            <span class="u-muted-sm">pt.* 리셋</span>
+          </button>
+        </div>
+      </div>
+    </details>
+  </div>
+</section>
+
+<section id="mobProjSheet" class="mob-sheet" role="dialog" aria-modal="true" aria-label="프로젝트 전환" aria-hidden="true">
+  <div class="mob-sheet-grabber" data-sheet-grabber="mobProjSheet" role="button" tabindex="0" aria-label="프로젝트 시트 닫기 핸들"></div>
+  <div class="mob-sheet-head">
+    <h3>프로젝트 전환</h3>
+    <button type="button" class="mob-ico-btn" data-close-sheet="mobProjSheet" aria-label="프로젝트 시트 닫기">×</button>
+  </div>
+  <div class="mob-sheet-body">
+    <input id="mobProjFilterInput" type="search" placeholder="프로젝트·저장소 검색..." autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="width:100%;padding:0 12px;border:1px solid var(--border-2);border-radius:10px;background:var(--surface)">
+    <div id="mobProjList" class="u-flex-col u-gap-8"></div>
+  </div>
+  <div class="mob-sheet-foot">
+    <button type="button" class="btn primary" id="btnMobProjNew">+ 새 프로젝트</button>
+  </div>
+</section>
+
+<section id="mobActionSheet" class="mob-sheet" role="dialog" aria-modal="true" aria-labelledby="mobActionSheetTitle" aria-hidden="true">
+  <div class="mob-sheet-grabber" data-sheet-grabber="mobActionSheet" role="button" tabindex="0" aria-label="액션 시트 닫기 핸들"></div>
+  <div class="mob-sheet-head">
+    <h3 id="mobActionSheetTitle">빠른 선택</h3>
+    <button type="button" class="mob-ico-btn" data-close-sheet="mobActionSheet" aria-label="닫기">×</button>
+  </div>
+  <div class="mob-sheet-body" id="mobActionSheetBody"></div>
+  <div class="mob-sheet-foot" id="mobActionSheetFoot" hidden></div>
+</section>
+
+<section id="mobInboxSheet" class="mob-sheet" role="dialog" aria-modal="true" aria-labelledby="mobInboxSheetTitle" aria-hidden="true">
+  <div class="mob-sheet-grabber" data-sheet-grabber="mobInboxSheet" role="button" tabindex="0" aria-label="통합 액션 센터 닫기 핸들"></div>
+  <div class="mob-sheet-head">
+    <h3 id="mobInboxSheetTitle">지금 처리할 일</h3>
+    <button type="button" class="mob-ico-btn" data-close-sheet="mobInboxSheet" aria-label="통합 액션 센터 닫기">×</button>
+  </div>
+  <div class="mob-sheet-body" id="mobInboxSheetBody"></div>
+</section>
+
+<!-- 공용 모달 & 토스트 -->
+<div class="modal-backdrop" id="modalBackdrop" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="mob-sheet-grabber" id="mobModalGrabber" role="button" tabindex="0" aria-label="모달 닫기 핸들"></div>
+    <div class="modal-head">
+      <h3 id="modalTitle">모달</h3>
+      <button type="button" class="btn xs ghost" id="btnCloseModal" aria-label="모달 닫기">✕</button>
+    </div>
+    <form id="modalForm">
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-foot" id="modalFoot">
+        <button class="btn sm" type="button" id="btnCancelModal">취소</button>
+        <button class="btn sm primary" type="submit" id="btnSubmitModal">저장</button>
+      </div>
+    </form>
+  </div>
+</div>
+<div class="toast-wrap" id="toastWrap" aria-live="polite" aria-atomic="false"></div>
+
+<!-- UIX-R01: 글로벌 커맨드 팔레트 모달 (⌘K / Ctrl+K) -->
+<div class="cmd-backdrop" id="cmdBackdrop" hidden>
+  <div class="cmd-dialog" role="dialog" aria-modal="true" aria-labelledby="cmdDialogLabel">
+    <div class="mob-sheet-grabber" id="mobCmdGrabber" role="button" tabindex="0" aria-label="검색 시트 닫기 핸들"></div>
+    <div class="cmd-input-row">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      <span id="cmdDialogLabel" class="sr-only">글로벌 커맨드 팔레트</span>
+      <input id="cmdInput" type="text" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="cmdList" aria-activedescendant="" placeholder="명령·탭·프로젝트·과제·스레드·장치 검색..." autocomplete="off">
+      <span class="kbd-cap">Esc</span>
+      <button type="button" class="mob-cmd-cancel" id="btnMobCmdCancel">취소</button>
+    </div>
+    <div class="mob-cmd-chips" id="mobCmdChips" role="group" aria-label="빠른 탭 이동">
+      <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="portfolio">포트폴리오</button>
+      <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="tasks">할일</button>
+      <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="inflight">PR·배포</button>
+      <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="threads">논의</button>
+      <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="devices">장치</button>
+      <button type="button" class="mob-cmd-chip" data-mob-cmd-jump="onboarding">온보딩</button>
+    </div>
+    <div class="cmd-list" id="cmdList" role="listbox" aria-label="커맨드 검색 결과"></div>
+    <div class="cmd-foot">
+      <div class="cmd-foot-hints">
+        <span><span class="kbd-cap">↑</span><span class="kbd-cap">↓</span> 이동</span>
+        <span><span class="kbd-cap">Enter</span> 실행</span>
+        <span><span class="kbd-cap">G</span>+<span class="kbd-cap">0-6</span> 탭 점프</span>
+        <span><span class="kbd-cap">?</span> 전체 단축키</span>
+      </div>
+      <span class="mono tabular-nums" id="cmdMatchCount">0건</span>
+    </div>
+  </div>
+</div>
+
+<!-- 로그인 오버레이 (v4.5) -->
+<div class="auth-overlay" id="authOverlay" hidden role="dialog" aria-modal="true" aria-labelledby="authOverlayTitle">
+  <div class="auth-card">
+    <div class="auth-head">
+      <div class="auth-brand">
+        <div class="auth-emblem" aria-hidden="true">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+            <path d="M12 3v18M3 12h18M6 6l12 12M18 6 6 12"/>
+          </svg>
+        </div>
+        <div class="auth-brand-txt">
+          <b id="authOverlayTitle">peers-team</b>
+          <small>CONSOLE LOGIN</small>
+        </div>
+      </div>
+      <span class="auth-mode-pill" id="authModePill">인증 확인</span>
+    </div>
+
+    <div id="authPasswordSec" hidden>
+      <form class="auth-form" id="authLoginForm">
+        <div class="auth-field">
+          <label for="authUsername">아이디 (Username)</label>
+          <input id="authUsername" name="username" type="text" placeholder="admin" autocomplete="username" required>
+        </div>
+        <div class="auth-field">
+          <label for="authPassword">비밀번호 (Password)</label>
+          <div class="pw-wrap">
+            <input id="authPassword" name="password" type="password" placeholder="비밀번호 입력" autocomplete="current-password" required>
+            <button type="button" class="pw-eye-btn" id="btnToggleAuthPw" aria-pressed="false" aria-label="비밀번호 표시 전환">보기</button>
+          </div>
+          <div class="caps-warn" id="authCapsWarn" hidden role="status">⚠ Caps Lock이 켜져 있습니다.</div>
+        </div>
+        <div class="auth-error" id="authErrorBox" role="alert" aria-live="assertive" hidden></div>
+        <button class="auth-submit" id="btnAuthLogin" type="submit">로그인</button>
+      </form>
+      <details class="auth-help-details">
+        <summary>처음 로그인하거나 비밀번호를 잊으셨나요?</summary>
+        <p>호스트 터미널에서 <code>./scripts/set-auth.sh</code>를 실행해 관리자 계정과 비밀번호를 안전하게 설정하거나 재설정할 수 있습니다.</p>
+      </details>
+    </div>
+
+    <div class="auth-divider" id="authDivider" hidden>또는</div>
+
+    <div id="authCloudflareSec" hidden>
+      <div class="auth-cf-box">
+        <div class="auth-cf-title"><span class="dot ok"></span>Cloudflare Access (Google 로그인 연동)</div>
+        <p class="auth-cf-desc">Cloudflare Access 도메인으로 접속하면 Google 계정 등으로 자동 인증됩니다.</p>
+        <button class="auth-cf-btn" id="btnCfRecheck" type="button">Cloudflare Access 인증 다시 확인</button>
+      </div>
+    </div>
+
+    <div class="auth-pair-sec" id="authPairSec" role="group" aria-labelledby="authPairTitle">
+      <h3 class="auth-pair-title" id="authPairTitle">1회용 페어링 코드로 로그인</h3>
+      <p class="auth-pair-desc">로그인된 기기의 “기기 로그인 · QR”에서 발급한 QR 또는 XXXX-XXXX 코드를 입력하세요. 코드는 10분 동안 한 번만 사용할 수 있습니다.</p>
+      <form class="auth-form" id="authPairForm" novalidate>
+        <div class="auth-field">
+          <label for="authPairCodeInput">1회용 페어링 코드</label>
+          <input id="authPairCodeInput" name="pair-code" type="text" inputmode="text" placeholder="XXXX-XXXX" maxlength="9" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false">
+        </div>
+        <div class="auth-field">
+          <label for="authPairLabelInput">기기 이름 (선택)</label>
+          <input id="authPairLabelInput" name="pair-label" type="text" maxlength="40" placeholder="예: 내 휴대폰" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
+        <div class="auth-error" id="authPairError" role="alert" aria-live="assertive" hidden></div>
+        <button class="auth-submit" id="btnAuthPairSubmit" type="submit">코드로 로그인</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>

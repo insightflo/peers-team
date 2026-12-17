@@ -1,0 +1,805 @@
+(() => {
+  'use strict';
+
+  const API_BASE = location.protocol === 'file:' ? 'http://127.0.0.1:8787' : '';
+
+  const TAB_META = {
+    portfolio: { label: '포트폴리오', num: '0', sub: '모든 프로젝트의 위험과 진척을 한눈에 보고 어디부터 확인할지 정합니다.' },
+    wbs: { label: '목표·WBS', num: '①', sub: '마일스톤과 과제의 순서·기간을 조정하고 실행 계획을 만듭니다.' },
+    tasks: { label: '할일 보드', num: '②', sub: '에이전트에게 맡긴 일의 진행 상태와 작업 이력을 관리합니다.' },
+    areas: { label: '영역·브랜치', num: '③', sub: '브랜치 권한·승인·커밋 흐름을 확인하고 경계 위반을 막습니다.' },
+    inflight: { label: 'PR·배포', num: '④', sub: '열린 PR과 배포 위험을 검토해 지금 필요한 결정을 내립니다.' },
+    threads: { label: '결정·논의', num: '⑤', sub: '결정·합의·질문을 모아 사람의 답변이 필요한 논의를 끝냅니다.' },
+    devices: { label: '팀원·장치', num: '⑥', sub: '연결된 장치와 프로젝트 참여자를 관리하고 전송 상태를 확인합니다.' }
+  };
+
+  const state = {
+    tab: 'portfolio',
+    layoutMode: (() => { try { const m = localStorage.getItem('pt.layout.mode'); return ['full', 'rail', 'focus'].includes(m) ? m : 'rail'; } catch { return 'rail'; } })(), // full | rail | focus
+    desktopInspOpen: false,
+    lastWorkTab: 'wbs',
+    inspMode: 'inspector', // inspector | feed
+    projectId: '',
+    milestoneId: '',
+    search: '',
+    includeArchived: (() => { try { return localStorage.getItem('pt.includeArchived') === '1'; } catch { return false; } })(),
+    // 데이터 캐시
+    projects: [],
+    overview: null,
+    wbs: null,
+    tasks: [],
+    areas: [],
+    inflight: null,
+    inbox: [],
+    threads: [],
+    devices: [],
+    projectParticipants: [],
+    feedEvents: [],
+    // 뷰 상태
+    wbsViewMode: 'gantt', // gantt | calendar
+    calMode: 'month', // month | week
+    calCursorMs: Date.now(),
+    taskViewMode: 'kanban', // kanban | matrix | table
+    areaViewMode: 'map', // map | baalda | table
+    threadViewMode: 'room', // room | lanes | quadrant | table
+    activeThreadId: '',
+    roomCategory: 'all', // all | immediate | gate | cross | resolved
+    roomPeerFilter: '',
+    roomKindFilter: 'all',
+    roomNotifyWake: (() => { try { return localStorage.getItem('pt.threads.wake') !== '0'; } catch { return true; } })(), // BB-07: 마지막 응답 에이전트 깨우기 (기본 ON, 로컬 저장)
+    failedRoomTurns: {}, // BB-11: 전송 실패한 룸 턴 보존 { [thread_id]: {body, mentions, error, at} }
+    bulkThreadMode: false, // BB-07: 다중 스레드 선택 모드
+    bulkThreadIds: new Set(), // BB-07: 선택된 thread_id 집합
+    qcardSel: {}, // BB-07: qcard 임시 선택 상태 { `${interaction_id}::${qIdx}`: { opts:Set, free:string } }
+    threadDetails: {}, // { [thread_id]: { thread, comments } }
+    taskAudits: {}, // { [task_id]: audit[] }
+    reactions: {}, // { [msgKey]: { agree, review, risk, mine: Set } }
+    reactPickerFor: '',
+    threadShowLogs: false,
+    adrDrawerOpen: false,
+    baaldaAreaId: '',
+    wbsZoom: 'all', // day | week | all (기본 전체 fit)
+    wbsCollapsed: new Set(),
+    inflightCollapsed: new Set(),
+    areaMapView: { mode: 'fit', scale: 1, tx: 0, ty: 0, graphKey: '' },
+    gitGraphView: { mode: 'fit', scale: 1, tx: 0, ty: 0, graphKey: '' },
+    topoView: { mode: 'fit', scale: 1, tx: 0, ty: 0, graphKey: '' },
+    _panZoomCleanups: [],
+    topoZoom: 1,
+    topoPaused: false,
+    topoPairLinks: true,
+    topoBubbles: true,
+    topoHideOffline: false,
+    pendingSseRefresh: false,
+    bridgeMessages: [], // 로컬 직접 발송 & 실시간 수집 메시지
+    bridgeUndeliveredOnly: false,
+    deviceTableOpen: false,
+    // 선택 상태
+    selected: null, // { type, id, title, data }
+    modalOnSubmit: null,
+    _prevModalFocus: null,
+    _modalCleanup: null,
+    _modalBeforeClose: null,
+    _onDevicesUpdated: null,
+    // 온보딩 & 헬스 상태 (ONB-R07~R10)
+    onboardingOpen: false,
+    obRole: (() => { try { return localStorage.getItem('pt.onboarding.role') || 'solo'; } catch { return 'solo'; } })(),
+    obExpandedStep: null,
+    obStepGuideOpen: null,
+    obTplCat: '인기',
+    obDraftText: '',
+    healthSnap: null,
+    pendingEnroll: null,
+    _lastGhSyncAt: 0,
+    pfExpandedTodos: new Set(),
+    selectedTasks: new Set(),
+    kanbanCollapsedCols: new Set(),
+    kanbanExpandedCols: new Set(),
+    mobWbsPane: 'tree', // tree | timeline | calendar
+    mobCalSelectedDate: '',
+    mobInspSnap: 'half', // peek | half | full
+    mobAreaPane: 'cards', // cards | git | baalda
+    mobBaaldaTab: 'edit', // edit | view | deny
+    mobGitFullscreen: false,
+    mobInfExpandedStage: '',
+    mobRoomPane: 'list', // list | detail
+    mobDevPane: 'cards', // cards | topo
+    mobTopoFullscreen: false,
+    mobQuadTab: 'immediate', // immediate | gate | cross | resolved
+    mobTaskSelectMode: false,
+    mobQuickAddOpen: false,
+    mobReturnStack: [], // MOB3-R02: 원탭 복귀 스택 [{ tab, scrollTop, label }]
+    _mobKindStripOpen: false, // MOB3-R04: 스레드 유형 필터 스트립 펼침 여부
+    _mobInboxCount: 0, // MOB3-R02: 통합 액션 센터 긴급 항목 수 (벨 배지 동기화)
+    _lastScrollTab: '',
+    _lastMainScrollAt: 0,
+    _scrollFlushTimer: null,
+    mobHaptics: (() => { try { return localStorage.getItem('pt.mob.haptics') === '1'; } catch { return false; } })(),
+    mobInstallDismissed: (() => { try { return localStorage.getItem('pt.mob.installDismissed') === '1'; } catch { return false; } })(),
+    _mobFocusReturn: new Map(),
+    _autoSelecting: false,
+    sseConnected: false,
+    sseSource: null,
+    auth: {
+      authenticated: false,
+      auth_mode: 'none',
+      password_enabled: false,
+      cloudflare_enabled: false,
+      user: null,
+      provider: null
+    }
+  };
+
+  async function setIncludeArchived(next, opts = {}) {
+    const val = Boolean(next);
+    state.includeArchived = val;
+    try { localStorage.setItem('pt.includeArchived', val ? '1' : '0'); } catch {}
+    await refreshAll();
+    if (opts.reopenMobProjList) {
+      const q = document.getElementById('mobProjFilterInput')?.value || '';
+      renderMobProjSheetList(q);
+    }
+    if (opts.reopenMobDrawer) renderMobSidebarDrawer();
+  }
+
+  // =========================================================
+  // 유틸리티
+  // =========================================================
+  function esc(v) {
+    if (v === null || v === undefined) return '';
+    return String(v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function safeHttpUrl(raw) {
+    if (!raw) return '';
+    try {
+      const u = new URL(String(raw).trim(), window.location.origin);
+      if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+    } catch {}
+    return '';
+  }
+
+  function truncText(str, maxChars) {
+    const s = String(str || '').trim();
+    if (!s || s.length <= maxChars) return s;
+    return `${s.slice(0, Math.max(1, maxChars - 1))}…`;
+  }
+
+  function truncSvgText(str, maxUnits) {
+    const s = String(str || '').trim();
+    if (!s) return '';
+    let used = 0, out = '';
+    for (const ch of s) {
+      const w = ch.charCodeAt(0) > 0x2e7f ? 1.55 : 1;
+      if (used + w > maxUnits) return `${out.trimEnd()}…`;
+      used += w;
+      out += ch;
+    }
+    return s;
+  }
+
+  function fmtHumanId(rawId, kind = 'task') {
+    const s = String(rawId || '').trim();
+    if (!s) return '';
+    if (s.length <= 6) return s;
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    if (kind === 'milestone') return `#${100 + (h % 900)}`;
+    return `#${1000 + (h % 9000)}`;
+  }
+
+  const ICO_SVG_PATHS = Object.freeze({
+    alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+    eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 5.1A10.8 10.8 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3.2M6.6 6.6A16.4 16.4 0 0 0 2 12s3.5 7 10 7c1.8 0 3.4-.5 4.8-1.3"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+    rocket: '<path d="M14 4c3-2 7-2 7-2s0 4-2 7l-7 9-5-5 7-9z"/><path d="M7 14l-3 7 7-3"/><path d="M15 9h.01"/>',
+    box: '<path d="M21 8.5v7a2 2 0 0 1-1 1.7l-7 4a2 2 0 0 1-2 0l-7-4a2 2 0 0 1-1-1.7v-7a2 2 0 0 1 1-1.7l7-4a2 2 0 0 1 2 0l7 4a2 2 0 0 1 1 1.7z"/><path d="M3.3 7.3 12 12l8.7-4.7M12 22V12"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
+    shield: '<path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+    chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    plug: '<path d="M9 7V2M15 7V2"/><path d="M7 7h10v4a5 5 0 0 1-10 0V7z"/><path d="M12 16v6"/>',
+    folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7l.7 3.7a2 2 0 0 1-.6 1.9l-1.3 1.3a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 1.9-.6l3.7.7a2 2 0 0 1 1.7 2z"/>',
+    lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+    book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/>',
+    bolt: '<path d="M13 2 3 14h8l-1 8 11-14h-8z"/>',
+    bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+    stethoscope: '<path d="M5 3v5a5 5 0 0 0 10 0V3"/><path d="M10 13v3a5 5 0 0 0 10 0v-2"/><circle cx="20" cy="12" r="2"/>',
+    clipboard: '<rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2H9z"/><path d="M9 11h6M9 15h6"/>',
+    radio: '<circle cx="12" cy="12" r="2"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 4.9a10 10 0 0 0 0 14.2M19.1 4.9a10 10 0 0 1 0 14.2"/>',
+    pin: '<path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0z"/><circle cx="12" cy="10" r="3"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+    search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/>',
+    warn: '<path d="M12 3 2 21h20z"/><path d="M12 9v5M12 17.5h.01"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+    laptop: '<rect x="4" y="4" width="16" height="11" rx="2"/><path d="M2 20h20"/>',
+    network: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.2h7.6M7.3 8.1l3.4 7.8M16.7 8.1l-3.4 7.8"/>',
+    flag: '<path d="M5 22V4c4-2 7 2 11 0v10c-4 2-7-2-11 0"/>',
+    calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/>',
+    layers: '<path d="m12 2 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 17l9 5 9-5"/>',
+    branch: '<circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-4 5-9 5"/>',
+    trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 15h10l1-15M10 11v6M14 11v6"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/>',
+    moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+    apple: '<path d="M12 7c1.5-2 4-2.5 5-1-.5 4.5 1 8 1 12-1 2.5-3.5 4-6 4s-5-1.5-6-4c0-4 1.5-7.5 1-12 1-1.5 3.5-1 5 1z"/><path d="M12 7c0-2 1-4 3-5"/>',
+    linux: '<path d="M9 4c3-2 7 0 7 5v4l2 6c-2 2-9 2-11 0l2-6V8c0-2 0-3 0-4z"/><path d="M9 10h.01M15 10h.01M10 13h4M8 21h8"/>',
+    windows: '<rect x="3" y="4" width="8" height="7" rx="1"/><rect x="13" y="4" width="8" height="7" rx="1"/><rect x="3" y="13" width="8" height="7" rx="1"/><rect x="13" y="13" width="8" height="7" rx="1"/>',
+    handshake: '<path d="m8 12-4 4 3 3 4-4"/><path d="m16 12 4 4-3 3-4-4"/><path d="M7 11l3-3a2 2 0 0 1 3 0l4 4-3 3-4-4-3 3z"/>',
+    barrier: '<path d="M4 7h16M4 17h16M7 7v10M12 7v10M17 7v10"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+    megaphone: '<path d="M3 11v3l4 1v-5z"/><path d="M7 10 20 4v16l-13-6"/><path d="M10 15v4a2 2 0 0 0 4 0v-3"/>',
+    party: '<path d="M5 15 3 21l6-2-4-4z"/><path d="M8 14c2-5 7-8 13-9-1 6-4 11-9 13z"/><path d="M14 6l1-2M18 9l2-1M10 4l1 2M5 9l2 1"/>',
+    snooze: '<path d="M4 4h7l-7 7h7"/><path d="M14 10h6l-6 6h6"/>',
+    file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',
+  });
+
+  function icoSvg(name, size = 14) {
+    const s = Math.max(10, Number(size) || 14);
+    const inner = ICO_SVG_PATHS[name] || '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/>';
+    return `<svg class="ico-svg" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">${inner}</svg>`;
+  }
+
+  function fmtMilestoneLabel(m, maxLen = 22, { compactShortId = false } = {}) {
+    if (!m) return '';
+    const id = String(m.milestone_id || '').trim();
+    const shortId = fmtHumanId(id, 'milestone');
+    const title = String(m.title || '').trim();
+    const raw = compactShortId ? shortId : (title ? `${shortId} ${title}` : shortId);
+    return truncText(raw, maxLen);
+  }
+
+  function qs(params) {
+    const sp = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== '') sp.set(k, String(v));
+    });
+    const s = sp.toString();
+    return s ? `?${s}` : '';
+  }
+
+  function fmtCompactTokens(n) {
+    const v = Number(n || 0);
+    if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+    if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+    return String(Math.round(v));
+  }
+
+  function fmtUsd(v) {
+    const n = Number(v || 0);
+    if (n === 0) return '$0';
+    if (n < 0.01) return `$${n.toFixed(4)}`;
+    return `$${n.toFixed(2)}`;
+  }
+
+  function userHoldsUi() {
+    if (state._lastMainScrollAt && (Date.now() - state._lastMainScrollAt) < 1500) {
+      if (!state._scrollFlushTimer) {
+        state._scrollFlushTimer = setTimeout(() => {
+          state._scrollFlushTimer = null;
+          flushPendingSseRefresh();
+        }, 1600);
+      }
+      return true;
+    }
+    const ae = document.activeElement;
+    if (ae && ae !== document.body && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) {
+      return true;
+    }
+    const sel = window.getSelection && window.getSelection();
+    return Boolean(sel && sel.rangeCount && !sel.isCollapsed && String(sel).trim().length > 0);
+  }
+
+  function flushPendingSseRefresh() {
+    if (!state.pendingSseRefresh || userHoldsUi()) return;
+    state.pendingSseRefresh = false;
+    refreshAll();
+  }
+
+  function parseList(val) {
+    if (Array.isArray(val)) return val;
+    if (!val) return [];
+    try { const p = JSON.parse(val); return Array.isArray(p) ? p : []; } catch { return []; }
+  }
+
+  function parseJsonSafe(val, fallback = null) {
+    if (val === null || val === undefined || val === '') return fallback;
+    if (typeof val === 'object') return val;
+    try { return JSON.parse(String(val)); } catch { return fallback; }
+  }
+
+  function isRawAreaUlid(v) {
+    return /^AREA-[0-9A-Z]{8,}$/i.test(String(v || '').trim());
+  }
+
+  function resolveAreaNames(thr) {
+    const related = parseList(thr && thr.related_areas);
+    const raw = [thr && (thr.area_name || thr.area_id), ...related].filter(Boolean);
+    const explicitNames = Array.isArray(thr && thr.related_area_names) ? thr.related_area_names : [];
+    const names = [...explicitNames, ...raw].filter(Boolean).map(v => {
+      const hit = (state.areas || []).find(a => a.area_id === v || a.name === v);
+      return (hit && hit.name) || v;
+    });
+    const dedup = [...new Set(names.map(v => String(v)))];
+    const humanNames = dedup.filter(v => !isRawAreaUlid(v));
+    return humanNames.length ? humanNames : dedup;
+  }
+
+  function resolvePeerDisplayName(idOrName, task = null) {
+    if (task && task.assignee_name) return String(task.assignee_name);
+    const id = String(idOrName || '').trim();
+    if (!id) return '미할당';
+    const low = id.toLowerCase();
+    if (low === 'human' || low === 'pm' || id === '대표') return '대표 (PM)';
+    for (const d of (state.devices || [])) {
+      for (const m of (d.members || [])) {
+        if (m.peer_id === id || m.agent_id === id || m.display_name === id) {
+          return m.display_name || m.peer_id || id;
+        }
+      }
+    }
+    const member = (state.members || []).find(m => m.peer_id === id || m.agent_id === id || m.display_name === id);
+    return (member && (member.display_name || member.name)) || id;
+  }
+
+  function humanRoleLabel(role) {
+    const key = String(role || 'coder').trim().toLowerCase();
+    const map = {
+      openbot: '오픈봇 에이전트',
+      hermes: '리서치·에이전트',
+      peer: '리드 에이전트',
+      reporter: '원격 리포터',
+      worker: '실행 워커',
+      coder: '개발 코더',
+      verifier: '검증 에이전트',
+      reviewer: '리뷰어',
+      lead: '리드 에이전트'
+    };
+    return map[key] || String(role || '참여자');
+  }
+
+  function taskStatusKo(st) {
+    const map = {
+      queued: '대기', requeued: '재대기', assigned: '배정됨', dispatched: '전달됨', accepted: '수락됨',
+      running: '실행 중', verifying: '검증 중', verified: '검증 완료', blocked: '차단됨', failed: '실패',
+      done: '완료', cancelled: '취소됨', active: '진행 중', paused: '일시중지', at_risk: '위험'
+    };
+    return map[String(st || '').trim()] || String(st || '-');
+  }
+
+  function formatTaskAuditEntry(a) {
+    const d = (a.detail && typeof a.detail === 'object' && !Array.isArray(a.detail)) ? a.detail : (parseJsonSafe(a.detail, {}) || {});
+    const actor = esc(resolvePeerDisplayName(a.actor || '시스템'));
+    const closeReason = String(d.close_reason || a.close_reason || '').trim();
+    const reasonHtml = closeReason ? `<span class="tl-close-reason">사유: ${esc(closeReason)}</span>` : '';
+    switch (a.event) {
+      case 'created': return `${actor}님이 과제를 생성했습니다 <span class="uxi-tl-kind">상태: ${esc(taskStatusKo(d.status || 'queued'))}</span>`;
+      case 'transition': return `${actor}님이 상태를 ${esc(taskStatusKo(d.from || '-'))} → ${esc(taskStatusKo(d.to || '-'))}(으)로 변경했습니다${reasonHtml}`;
+      case 'assigned':
+      case 'assignment': return `${actor}님이 담당을 ${esc(resolvePeerDisplayName(d.assignee_id || d.to || d.assignee || '-'))}(으)로 배정했습니다`;
+      case 'evidence_verified': return `${actor}님이 증거를 검증했습니다 · 판정 ${esc(d.decision || '-')} · PR #${esc(d.pr_number || '-')}`;
+      case 'rework_requested': return `${actor}님이 재작업을 요청했습니다 (${esc(d.reworks ?? '?')}회) — ${esc(d.reason || '')}`;
+      case 'dependency_wait': return `${actor} · 선행 과제 ${esc(d.waiting_for || '-')} 완료를 기다리는 중입니다`;
+      case 'area_violation_detected': return `${actor} · 영역 경계 위반 감지 (PR #${esc(d.pr_number || '-')}, ${esc(d.file || '')})`;
+      default: return `${actor} · ${esc(a.event || '기록')}${reasonHtml}`;
+    }
+  }
+
+  function renderTaskUnifiedTimeline(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    if (!list.length) return '<div class="muted" style="font-size:12px">기록된 활동이 없습니다. 첫 작업 이력을 등록해보세요.</div>';
+    const kindMeta = {
+      worklog: { label: '작업 이력', cls: 'k-worklog' },
+      comment: { label: '코멘트', cls: 'k-comment' },
+      blocker: { label: '차단 사유', cls: 'k-blocker' },
+      decision: { label: '결정 메모', cls: 'k-decision' }
+    };
+    return `<div class="uxi-tl-list">${list.slice().reverse().map(e => {
+      if (e.type === 'audit') {
+        return `<div class="uxi-tl-audit"><span aria-hidden="true">•</span><span>${formatTaskAuditEntry(e)}</span><span class="uxi-tl-time">${esc(fmtTimeAgo(e.at))}</span></div>`;
+      }
+      if (e.type === 'evidence') {
+        const pass = String(e.decision || '').toLowerCase() === 'pass' || e.valid === true;
+        return `<div class="uxi-tl-ev"><span class="uxi-ev-badge ${pass ? 'ok' : 'warn'}">${pass ? '✓ PASS' : '↻ REWORK'}</span><span class="uxi-ev-model">${esc(e.producer_model || e.reporter_peer_id || '검증 에이전트')}</span><span class="mono uxi-ev-fork">${esc(e.fork_id || '')}</span><span class="uxi-tl-time">${esc(fmtTimeAgo(e.reported_at || e.at))}</span></div>`;
+      }
+      const km = kindMeta[e.entry_kind || e.type] || kindMeta.comment;
+      const evidenceRaw = String(e.evidence_ref || '');
+      const evidenceSafeUrl = safeHttpUrl(evidenceRaw);
+      const evidenceLooksHttp = /^https?:\/\//i.test(evidenceRaw.trim());
+      const evidenceHasScheme = /^[a-z][a-z0-9+.-]*:/i.test(evidenceRaw.trim());
+      const ref = evidenceRaw ? (evidenceLooksHttp
+        ? (evidenceSafeUrl
+          ? `<a class="uxi-tl-ref" href="${esc(evidenceSafeUrl)}" target="_blank" rel="noopener noreferrer" title="참조 열기">${icoSvg('link')} ${esc(truncText(evidenceRaw, 40))}</a>`
+          : `<span class="uxi-tl-ref" title="안전하지 않은 외부 참조는 비활성화됨">${icoSvg('link')} ${esc(truncText(evidenceRaw, 40))}</span>`)
+        : (evidenceHasScheme
+          ? `<span class="uxi-tl-ref" title="외부 실행 링크는 비활성화됨">${icoSvg('link')} ${esc(truncText(evidenceRaw, 40))}</span>`
+          : `<button type="button" class="uxi-tl-ref" data-uxi-tl-copy="${esc(evidenceRaw)}" title="클릭하여 참조 복사">${icoSvg('link')} ${esc(truncText(evidenceRaw, 40))}</button>`)) : '';
+      return `<div class="uxi-tl-item">
+        <div class="uxi-tl-head">
+          <span class="uxi-tl-kind ${km.cls}">${km.label}</span>
+          <span class="uxi-tl-author">${esc(resolvePeerDisplayName(e.author || '-'))}</span>
+          <span class="uxi-tl-time">${esc(fmtTimeAgo(e.created_at || e.at))}</span>
+        </div>
+        <div class="uxi-tl-body">${esc(e.body || '')}</div>
+        ${ref}
+      </div>`;
+    }).join('')}</div>`;
+  }
+
+  function clipCardText(str, maxChars) {
+    const clean = String(str || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    const chars = Array.from(clean);
+    return chars.length > maxChars ? `${chars.slice(0, maxChars).join('')}…` : clean;
+  }
+
+  function parseProjectDescription(description) {
+    const src = String(description || '').replace(/\r/g, '');
+    const tagRe = /\[(개요|작품|신청 ID|배포|상태|팀원|계정|아이디어)\]\s*/g;
+    const found = [];
+    let m;
+    while ((m = tagRe.exec(src)) !== null) found.push({ key: m[1], start: tagRe.lastIndex, tagStart: m.index });
+    const rows = found.map((f, i) => {
+      const end = i + 1 < found.length ? found[i + 1].tagStart : src.length;
+      return { key: f.key, value: src.slice(f.start, end).replace(/\s+/g, ' ').trim() };
+    }).filter(r => r.value);
+    const plain = found.length ? src.slice(0, found[0].tagStart).trim() : src.trim();
+    return { rows, plain };
+  }
+
+  function projectOperationalStatus(p, taggedStatus = '') {
+    const raw = `${taggedStatus || ''} ${p && p.status || ''}`.toLowerCase();
+    const archived = /보관|완료|archiv|done|closed/.test(raw);
+    return archived
+      ? { label: '보관·완료', cls: '', active: false }
+      : { label: '운영 중', cls: 'ok', active: true };
+  }
+
+  const PF_LIVE_WINDOW_MS = 10 * 60 * 1000;
+  const PF_MAX_CLOCK_SKEW_MS = 2 * 60 * 1000;
+
+  function fmtLiveAgeKo(tsMs, nowMs = Date.now()) {
+    const n = Number(tsMs || 0);
+    if (!Number.isFinite(n) || n <= 0 || n > nowMs + PF_MAX_CLOCK_SKEW_MS) return '활동 기록 없음';
+    const diffMs = Math.max(0, nowMs - n);
+    const mins = Math.floor(diffMs / 60000);
+    if (mins < 1) return '방금 전';
+    if (mins < 60) return `${mins}분 전`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}시간 전`;
+    return `${Math.floor(hrs / 24)}일 전`;
+  }
+
+  function isFreshLivenessTs(tsMs, nowMs = Date.now()) {
+    const n = Number(tsMs || 0);
+    return Number.isFinite(n) && n > 0 && n <= nowMs + PF_MAX_CLOCK_SKEW_MS && (nowMs - n) <= PF_LIVE_WINDOW_MS;
+  }
+
+  function taskLatestSignalMs(t, nowMs = Date.now()) {
+    if (!t) return 0;
+    const cap = nowMs + PF_MAX_CLOCK_SKEW_MS;
+    const hb = Number(t.last_heartbeat || 0);
+    const upd = Number(t.updated_at || 0);
+    const vHb = Number.isFinite(hb) && hb > 0 && hb <= cap ? hb : 0;
+    const vUpd = Number.isFinite(upd) && upd > 0 && upd <= cap ? upd : 0;
+    return Math.max(vHb, vUpd);
+  }
+
+  function isTaskLiveWorking(t, nowMs = Date.now()) {
+    if (!t || (t.status !== 'running' && t.status !== 'verifying')) return false;
+    const lease = Number(t.lease_until || 0);
+    if (Number.isFinite(lease) && lease > nowMs) return true;
+    return isFreshLivenessTs(taskLatestSignalMs(t, nowMs), nowMs);
+  }
+
+  function getProjectLiveActivity(p) {
+    const nowMs = Date.now();
+    const s = (p && p.summary) || {};
+    const tasksScoped = Boolean(state.milestoneId || (state.projectId && state.projectId !== p.project_id));
+    const pTasks = tasksScoped ? [] : (state.tasks || []).filter(t => t && t.project_id === p.project_id);
+    const useSummary = tasksScoped || (pTasks.length === 0 && Number(s.task_total || 0) > 0);
+    const hasBlocked = (s.task_blocked || 0) > 0;
+    const hasDrift = (s.drift_count || 0) > 0;
+    const hasInbox = (s.inbox_count || 0) > 0;
+    const total = Number(s.task_total || 0);
+    const done = Number(s.task_done || 0);
+
+    let liveRunCnt = 0, liveVerCnt = 0, staleCnt = 0, assignedCnt = 0, queuedCnt = 0;
+    let latestTs = 0, liveLease = 0, sampleRun = '', sampleVer = '', sampleStale = '', sampleAssigned = '', nextQueue = '';
+
+    if (useSummary) {
+      const sumLastAt = Number(s.last_active_at || 0);
+      const sumLease = Number(s.live_lease_until || 0);
+      const sumHasActiveLease = Number.isFinite(sumLease) && sumLease > nowMs;
+      const sumSignalFresh = isFreshLivenessTs(sumLastAt, nowMs);
+      const sumStillLive = sumHasActiveLease || sumSignalFresh;
+      const rawLiveRun = Number(s.task_live_running || 0);
+      const rawLiveVer = Number(s.task_live_verifying || 0);
+      const rawStale = Number(s.task_stale_active || 0);
+      liveRunCnt = sumStillLive ? rawLiveRun : 0;
+      liveVerCnt = sumStillLive ? rawLiveVer : 0;
+      staleCnt = rawStale + (sumStillLive ? 0 : (rawLiveRun + rawLiveVer));
+      assignedCnt = Number(s.task_assigned_waiting || 0);
+      queuedCnt = Number(s.task_queued || 0);
+      latestTs = sumLastAt;
+      liveLease = sumHasActiveLease ? sumLease : 0;
+    } else {
+      const runningTasks = pTasks.filter(t => t.status === 'running');
+      const verifyingTasks = pTasks.filter(t => t.status === 'verifying');
+      const liveRunning = runningTasks.filter(t => isTaskLiveWorking(t, nowMs));
+      const liveVerifying = verifyingTasks.filter(t => isTaskLiveWorking(t, nowMs));
+      const staleActive = [...runningTasks, ...verifyingTasks].filter(t => !isTaskLiveWorking(t, nowMs));
+      const assignedTasks = pTasks.filter(t => t.status === 'dispatched' || t.status === 'accepted');
+      const queuedTasks = pTasks.filter(t => t.status === 'queued');
+      liveRunCnt = liveRunning.length;
+      liveVerCnt = liveVerifying.length;
+      staleCnt = staleActive.length;
+      assignedCnt = assignedTasks.length;
+      queuedCnt = queuedTasks.length;
+      if (liveRunning.length) {
+        latestTs = Math.max(...liveRunning.map(t => taskLatestSignalMs(t, nowMs)));
+        liveLease = Math.max(0, ...liveRunning.map(t => Number(t.lease_until || 0)));
+        sampleRun = liveRunning.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      } else if (liveVerifying.length) {
+        latestTs = Math.max(...liveVerifying.map(t => taskLatestSignalMs(t, nowMs)));
+        liveLease = Math.max(0, ...liveVerifying.map(t => Number(t.lease_until || 0)));
+        sampleVer = liveVerifying.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      } else if (staleActive.length) {
+        latestTs = Math.max(...staleActive.map(t => taskLatestSignalMs(t, nowMs)));
+        sampleStale = staleActive.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      }
+      sampleAssigned = assignedTasks.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      nextQueue = queuedTasks[0] && queuedTasks[0].title ? ` · 다음: ${queuedTasks[0].title}` : '';
+    }
+
+    if (liveRunCnt > 0) {
+      const recency = liveLease > nowMs && !isFreshLivenessTs(latestTs, nowMs)
+        ? '실행 리스 활성'
+        : `최근 활동 ${fmtLiveAgeKo(latestTs, nowMs)}`;
+      return {
+        spinning: true,
+        kind: 'running',
+        pillCls: 'is-running',
+        dotCls: 'ok',
+        label: hasBlocked ? '병목·작업 중' : '작업 중',
+        title: `실제 작업 중 ${liveRunCnt}건 (${recency})${sampleRun ? ` · ${sampleRun}` : ''}${queuedCnt ? ` · 대기 ${queuedCnt}건` : ''}`,
+      };
+    }
+    if (liveVerCnt > 0) {
+      const recency = liveLease > nowMs && !isFreshLivenessTs(latestTs, nowMs)
+        ? '검증 리스 활성'
+        : `최근 활동 ${fmtLiveAgeKo(latestTs, nowMs)}`;
+      return {
+        spinning: true,
+        kind: 'verifying',
+        pillCls: 'is-verifying',
+        dotCls: 'ok',
+        label: '검증 중',
+        title: `실제 검증 중 ${liveVerCnt}건 (${recency})${sampleVer ? ` · ${sampleVer}` : ''}`,
+      };
+    }
+    if (staleCnt > 0) {
+      return {
+        spinning: false,
+        kind: 'stale',
+        pillCls: 'is-stale',
+        dotCls: 'stale',
+        label: hasBlocked ? '병목·유휴' : '진행·유휴',
+        title: `상태는 실행 중(${staleCnt}건)이나 최근 10분 내 활동 없음 (마지막 활동 ${fmtLiveAgeKo(latestTs, nowMs)})${sampleStale ? ` · ${sampleStale}` : ''}`,
+      };
+    }
+    if (assignedCnt > 0) {
+      return {
+        spinning: false,
+        kind: 'assigned',
+        pillCls: 'is-review',
+        dotCls: 'warn',
+        label: '배정 대기',
+        title: `배정됨(실행 대기) ${assignedCnt}건${sampleAssigned ? `: ${sampleAssigned}` : ''}`,
+      };
+    }
+    if (hasBlocked || hasDrift) {
+      return {
+        spinning: false,
+        kind: 'blocked',
+        pillCls: 'is-blocked',
+        dotCls: 'danger',
+        label: '병목·대기',
+        title: `실행 중 없음 · 차단 ${s.task_blocked || 0}건 · 지연 ${s.drift_count || 0}건`,
+      };
+    }
+    if (hasInbox) {
+      return {
+        spinning: false,
+        kind: 'review',
+        pillCls: 'is-review',
+        dotCls: 'warn',
+        label: '검토 대기',
+        title: `실행 중 없음 · 확인·결정 대기 ${s.inbox_count || 0}건`,
+      };
+    }
+    if (total > 0 && done >= total) {
+      return {
+        spinning: false,
+        kind: 'done',
+        pillCls: 'is-done',
+        dotCls: 'ok',
+        label: '완료',
+        title: `전체 과제 완료 (${done}/${total})`,
+      };
+    }
+    if (queuedCnt > 0) {
+      return {
+        spinning: false,
+        kind: 'waiting',
+        pillCls: 'is-waiting',
+        dotCls: 'idle',
+        label: '대기 중',
+        title: `실행 중 없음 · 대기 ${queuedCnt}건${nextQueue}`,
+      };
+    }
+    return {
+      spinning: false,
+      kind: 'idle',
+      pillCls: 'is-waiting',
+      dotCls: 'idle',
+      label: p && p.status === 'archived' ? '보관' : '대기 중',
+      title: '실행 중인 과제 없음',
+    };
+  }
+
+  function displayTaskBranch(t) {
+    const br = String((t && (t.branch || t.branch_name)) || '').trim();
+    if (!br) return '';
+    const hasEvidence = Boolean(t && (t.pr_number || t.merge_sha || t.merged_sha));
+    if (!hasEvidence && /^task\/T-[-0-9A-Za-z]+/.test(br)) return '';
+    return br;
+  }
+
+  function fmtDate(ms) {
+    if (!ms) return '-';
+    const d = new Date(Number(ms));
+    if (Number.isNaN(d.getTime())) return '-';
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${m}.${day}`;
+  }
+
+  function fmtCompactDate(ms) {
+    if (!ms) return '--/--';
+    const d = new Date(Number(ms));
+    if (Number.isNaN(d.getTime())) return '--/--';
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${m}/${day}`;
+  }
+
+  function fmtDateRange(startMs, dueMs) {
+    if (!startMs && !dueMs) return '-';
+    return `${fmtCompactDate(startMs)}~${fmtCompactDate(dueMs)}`;
+  }
+
+  function fmtIsoInput(ms) {
+    if (!ms) return '';
+    const d = new Date(Number(ms));
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toISOString().slice(0, 10);
+  }
+
+  function parseIsoDateMs(str, endOfDay = false) {
+    if (!str) return null;
+    const t = new Date(`${str}T${endOfDay ? '18:00:00' : '09:00:00'}`).getTime();
+    return Number.isNaN(t) ? null : t;
+  }
+
+  function fmtTimeAgo(ms) {
+    if (!ms) return '-';
+    const diff = Date.now() - Number(ms);
+    if (diff < 60000) return '방금';
+    if (diff < 3600000) return `${Math.floor(diff / 60000)}분 전`;
+    if (diff < 86400000) return `${Math.floor(diff / 3600000)}시간 전`;
+    return `${Math.floor(diff / 86400000)}일 전`;
+  }
+
+  function fmtMin(min) {
+    if (min === null || min === undefined) return '-';
+    if (min < 60) return `${min}m`;
+    const h = Math.floor(min / 60);
+    const m = min % 60;
+    return m ? `${h}h ${m}m` : `${h}h`;
+  }
+
+  function matchSearch(...fields) {
+    const q = state.search.trim().toLowerCase();
+    if (!q) return true;
+    return fields.some(f => f !== null && f !== undefined && String(f).toLowerCase().includes(q));
+  }
+
+  function undoToastAction(entryId) {
+    if (entryId == null) return null;
+    return { label: '되돌리기', undoEntryId: entryId, onClick: () => runGlobalUndo(entryId) };
+  }
+
+  function toast(msg, kind = 'info', action = null) {
+    const wrap = document.getElementById('toastWrap');
+    if (!wrap) return;
+    while (wrap.children.length >= 4) {
+      wrap.firstElementChild?.remove();
+    }
+    const el = document.createElement('div');
+    el.className = `toast ${kind}`;
+    el.setAttribute('role', kind === 'err' ? 'alert' : 'status');
+    const icon = kind === 'ok' ? '✓' : kind === 'err' ? '⚠' : 'ℹ';
+    el.innerHTML = `<span aria-hidden="true">${icon}</span><span class="toast-msg">${esc(msg)}</span>${action && action.label ? `<button type="button" class="toast-act"${action.undoEntryId != null ? ` data-undo-entry-id="${Number(action.undoEntryId)}"` : ''}>${esc(action.label)}</button>` : ''}<button type="button" class="toast-x" aria-label="알림 닫기">×</button>`;
+    let timer = null;
+    const dismiss = () => {
+      if (timer) clearTimeout(timer);
+      el.style.opacity = '0';
+      el.style.transform = 'translateY(4px)';
+      setTimeout(() => el.remove(), 150);
+    };
+    if (action && typeof action.onClick === 'function') {
+      el.querySelector('.toast-act')?.addEventListener('click', () => {
+        try { action.onClick(); } catch {}
+        dismiss();
+      });
+    }
+    el.querySelector('.toast-x')?.addEventListener('click', dismiss);
+    el.addEventListener('mouseenter', () => { if (timer) { clearTimeout(timer); timer = null; } });
+    el.addEventListener('mouseleave', () => { timer = setTimeout(dismiss, 1800); });
+    // R03-06 / R09-07: 모바일 토스트 가로 스와이프 닫기 (rAF 스로틀)
+    let tStartX = 0, tStartY = 0, tDx = 0, tTracking = false, tRaf = 0;
+    el.addEventListener('touchstart', ev => {
+      if (!ev.touches || ev.touches.length !== 1) return;
+      tStartX = ev.touches[0].clientX;
+      tStartY = ev.touches[0].clientY;
+      tDx = 0;
+      tTracking = true;
+    }, { passive: true });
+    el.addEventListener('touchmove', ev => {
+      if (!tTracking || !ev.touches || ev.touches.length !== 1) return;
+      const dx = ev.touches[0].clientX - tStartX;
+      const dy = ev.touches[0].clientY - tStartY;
+      if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
+        tDx = dx;
+        if (!tRaf) {
+          tRaf = requestAnimationFrame(() => {
+            tRaf = 0;
+            el.style.transform = `translateX(${tDx}px)`;
+            el.style.opacity = String(Math.max(0.2, 1 - Math.abs(tDx) / 180));
+          });
+        }
+      }
+    }, { passive: true });
+    el.addEventListener('touchend', () => {
+      if (!tTracking) return;
+      tTracking = false;
+      if (tRaf) { cancelAnimationFrame(tRaf); tRaf = 0; }
+      if (Math.abs(tDx) > 64) dismiss();
+      else { el.style.transform = ''; el.style.opacity = ''; }
+    }, { passive: true });
+    el.addEventListener('touchcancel', () => {
+      if (!tTracking) return;
+      tTracking = false;
+      tDx = 0;
+      if (tRaf) { cancelAnimationFrame(tRaf); tRaf = 0; }
+      el.style.transform = '';
+      el.style.opacity = '';
+    }, { passive: true });
+    wrap.appendChild(el);
+    timer = setTimeout(dismiss, action ? 6000 : (kind === 'err' ? 4600 : 3200));
+  }
+

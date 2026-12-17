@@ -1,0 +1,1234 @@
+  // =========================================================
+  // 우측 고정 인스펙터 & 피드
+  // =========================================================
+  function getPlnPeekMode(){
+      let m = null;
+      try{ m = localStorage.getItem('pt.insp.peekMode'); }catch(e){}
+      return ['side','modal','full'].includes(m) ? m : 'side';
+    }
+    function setPlnPeekMode(mode){
+      if (!['side','modal','full'].includes(mode)) return;
+      try{ localStorage.setItem('pt.insp.peekMode', mode); }catch(e){}
+      if (mode === 'modal' || mode === 'full') setDesktopInspOpen(true);
+      applyPlnPeekMode();
+    }
+    function applyPlnPeekMode(){
+      const insp = document.getElementById('rightInspector');
+      const mode = getPlnPeekMode();
+      if (insp){
+        insp.classList.remove('pln-peek-modal','pln-peek-full');
+        if (!isMobileViewport() && state.selected){
+          if (mode === 'modal') insp.classList.add('pln-peek-modal');
+          if (mode === 'full') insp.classList.add('pln-peek-full');
+        }
+      }
+      document.querySelectorAll('[data-pln-peek]').forEach(btn=>{
+        const on = btn.getAttribute('data-pln-peek') === mode;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+    async function cyclePlnInspector(delta){
+      const tab = state.tab;
+      let list = [];
+      const idOf = it => {
+        if (!it) return '';
+        if (tab === 'tasks') return it.task_id || '';
+        if (tab === 'portfolio') return it.project_id || '';
+        if (tab === 'inflight') return it.id ? `INF:${it.id}` : '';
+        if (tab === 'threads') return it.thread_id || '';
+        if (tab === 'areas') return it.area_id || '';
+        if (tab === 'wbs') return it.milestone_id || '';
+        return it.id || '';
+      };
+      if (tab === 'tasks') list = state.tasks || [];
+      else if (tab === 'portfolio') list = state.projects || [];
+      else if (tab === 'inflight') list = ((state.inflight && state.inflight.sections) || []).flatMap(s=>s.items || []);
+      else if (tab === 'threads') list = state.threads || [];
+      else if (tab === 'areas') list = state.areas || [];
+      else if (tab === 'wbs') list = (state.wbs && state.wbs.milestones) || [];
+      if (!list.length) return;
+      const curId = String((state.selected && state.selected.id) || '');
+      const cur = list.findIndex(it => String(idOf(it)) === curId);
+      const next = cur < 0 ? 0 : (cur + delta + list.length) % list.length;
+      const item = list[next];
+      if (!item || !idOf(item)) return;
+      if (tab === 'tasks') await openTaskInspector(item);
+      else if (tab === 'portfolio') openProjectInspector(item);
+      else if (tab === 'inflight') await openInflightInspector(item);
+      else if (tab === 'threads') await openThreadInspector(item.thread_id);
+      else if (tab === 'areas') openAreaInspector(item);
+      else if (tab === 'wbs') openMilestoneInspector(item);
+    }
+    function ensurePlnPeekBindings(){
+      if (window._plnPeekBound) return;
+      window._plnPeekBound = true;
+      document.querySelectorAll('[data-pln-peek]').forEach(btn=>{
+        btn.addEventListener('click', ()=>setPlnPeekMode(btn.getAttribute('data-pln-peek')));
+      });
+      const prev = document.getElementById('btnInspPrev');
+      if (prev) prev.addEventListener('click', ()=>cyclePlnInspector(-1));
+      const nextBtn = document.getElementById('btnInspNext');
+      if (nextBtn) nextBtn.addEventListener('click', ()=>cyclePlnInspector(1));
+      const clearBtn = document.getElementById('btnClearInsp');
+      if (clearBtn) clearBtn.addEventListener('click', ()=>setPlnPeekMode('side'));
+      window.addEventListener('keydown', (e)=>{
+        if (e.key === 'Escape' && !isMobileViewport() && getPlnPeekMode() !== 'side') setPlnPeekMode('side');
+      });
+    }
+    function setInspector(eyebrow, title, html, selObj = null, fromHistory = false) {
+    state.inspHistory = state.inspHistory || [];
+    if (!fromHistory && !state._navigatingBack && state.selected && selObj && (state.selected.type !== selObj.type || state.selected.id !== selObj.id)) {
+      state.inspHistory.push(state.selected);
+      if (state.inspHistory.length > 12) state.inspHistory.shift();
+    }
+    state.selected = selObj;
+    state.inspMode = 'inspector';
+    document.querySelectorAll('#inspModeSwitch button').forEach(b => b.classList.toggle('active', b.dataset.inspMode === 'inspector'));
+    document.getElementById('inspEyebrow').textContent = eyebrow;
+    document.getElementById('inspTitle').textContent = title;
+    document.getElementById('inspBody').innerHTML = html;
+    const backBtn = document.getElementById('btnInspBack');
+    if (backBtn) backBtn.hidden = state.inspHistory.length === 0;
+    const headActs = document.getElementById('inspHeadActs');
+    if (headActs) headActs.hidden = !selObj;
+    const qForm = document.getElementById('inspQuickForm');
+    if (qForm) {
+      const supportsComment = Boolean(selObj && ['task', 'thread', 'inflight', 'milestone'].includes(selObj.type));
+      qForm.hidden = !supportsComment;
+    }
+    updateMobInspQuickBar(selObj);
+    ensurePlnPeekBindings();
+    applyPlnPeekMode();
+    if (!isMobileViewport() && !state._autoSelecting && selObj) {
+      setDesktopInspOpen(true);
+    }
+    if (isMobileViewport() && !state._autoSelecting && selObj) {
+      openMobInspectorSheet();
+    }
+    updateBreadcrumb();
+  }
+
+  async function navigateInspectorBack() {
+    state.inspHistory = state.inspHistory || [];
+    const prev = state.inspHistory.pop();
+    if (!prev) return;
+    state._navigatingBack = true;
+    try {
+      if (prev.type === 'project' && prev.data) openProjectInspector(prev.data);
+      else if (prev.type === 'milestone' && prev.data) openMilestoneInspector(prev.data);
+      else if (prev.type === 'task' && prev.data) await openTaskInspector(prev.data);
+      else if (prev.type === 'area' && prev.data) openAreaInspector(prev.data);
+      else if (prev.type === 'thread') await openThreadInspector(prev.id);
+      else if (prev.type === 'device' && prev.data) openDeviceInspector(prev.data);
+      else if (prev.type === 'inflight' && prev.data) await openInflightInspector(prev.data);
+      else renderDefaultInspector();
+    } finally {
+      state._navigatingBack = false;
+      const backBtn = document.getElementById('btnInspBack');
+      if (backBtn) backBtn.hidden = state.inspHistory.length === 0;
+    }
+  }
+
+  function renderDefaultInspector() {
+    const kpi = state.overview?.kpi || {};
+    const prevAuto = state._autoSelecting;
+    state._autoSelecting = true;
+    try {
+      const needNow = Number(kpi.inbox_count || 0) + Number(kpi.drift_count || 0);
+      setInspector('관제 요약', '지금 확인할 현황', `
+        <div class="insp-sec">
+          <h4>핵심 지표</h4>
+          <div class="mini-4" style="grid-template-columns:repeat(2,1fr)">
+            <div class="mini-cell"><b>${kpi.done || 0}/${kpi.total || 0}</b><span>완료 과제 (${kpi.pct || 0}%)</span></div>
+            <div class="mini-cell"><b>${kpi.inbox_count || 0}</b><span>확인 필요</span></div>
+            <div class="mini-cell"><b>${kpi.online_devices || 0}/${kpi.total_devices || 0}</b><span>온라인 장치</span></div>
+            <div class="mini-cell"><b>${kpi.drift_count || 0}</b><span>커밋 지연</span></div>
+          </div>
+          <button type="button" class="btn sm primary" id="btnOverviewQuickCta" style="width:100%;margin-top:4px">${needNow > 0 ? `확인 필요 항목 보기 (${needNow}건) →` : '+ 새 할일 등록'}</button>
+        </div>
+        <div class="muted" style="font-size:12px;line-height:1.5">좌측 WBS·할일·PR·논의·장치 항목을 선택하면 상세 편집과 실시간 이력이 이곳에 표시됩니다.</div>
+      `, null);
+      document.getElementById('btnOverviewQuickCta')?.addEventListener('click', () => {
+        if (needNow > 0) switchTab('threads');
+        else openAddTaskModal(null);
+      });
+    } finally {
+      state._autoSelecting = prevAuto;
+    }
+  }
+
+  // =========================================================
+  // MOB3-R09: Read-First 모바일 인스펙터 — 요약 카드 & 크로스 엔티티 점프 칩
+  // (모바일 전용 · 데스크톱은 기존 편집 폼/상세 그대로)
+  // =========================================================
+  function mobReadFirstCell(label, valueHtml) {
+    return `<div class="mob-rf-cell"><span>${esc(label)}</span><b>${valueHtml}</b></div>`;
+  }
+
+  function mobInspJumpChipsHtml(chips) {
+    const list = (chips || []).filter(Boolean);
+    if (!list.length) return '';
+    return `
+      <div class="mob-insp-jump-row" role="group" aria-label="관련 화면 바로가기">
+        ${list.map(c => `<button type="button" class="mob-insp-jump-chip" data-insp-jump="${esc(c.tab)}" data-jump-id="${esc(c.id || '')}" data-jump-kind="${esc(c.kind || 'tab')}" title="${esc(c.title || c.label)}">${esc(c.label)} <span aria-hidden="true">↗</span></button>`).join('')}
+      </div>`;
+  }
+
+  function bindMobInspJumpChips() {
+    document.querySelectorAll('#inspBody [data-insp-jump]').forEach(b => {
+      b.addEventListener('click', async () => {
+        const tab = b.dataset.inspJump;
+        const id = b.dataset.jumpId || '';
+        const kind = b.dataset.jumpKind || 'tab';
+        if (isMobileViewport()) closeMobInspectorSheet();
+        await mobNavigateWithReturn(tab, { id, kind });
+      });
+    });
+  }
+
+  function buildFeedItems() {
+    const items = [...state.feedEvents];
+    state.threads.slice(0, 6).forEach(t => {
+      items.push({ at: t.updated_at || t.created_at, kind: t.kind, msg: `[${fmtHumanId(t.thread_id, 'thread')}] ${t.title}` });
+    });
+    return items.sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 20);
+  }
+
+  function renderFeedInspector() {
+    state.inspMode = 'feed';
+    state.feedFilter = state.feedFilter || 'all';
+    document.querySelectorAll('#inspModeSwitch button').forEach(b => b.classList.toggle('active', b.dataset.inspMode === 'feed'));
+    const allItems = buildFeedItems();
+    const items = allItems.filter(it => {
+      if (state.feedFilter === 'memo') return it.kind === 'memo';
+      if (state.feedFilter === 'thread') return it.kind && it.kind !== 'memo' && it.kind !== 'system';
+      if (state.feedFilter === 'system') return !it.kind || it.kind === 'system';
+      return true;
+    });
+    document.getElementById('inspEyebrow').textContent = 'LIVE FEED';
+    document.getElementById('inspTitle').textContent = `최근 활동 피드 (${items.length})`;
+    const headActs = document.getElementById('inspHeadActs');
+    if (headActs) headActs.hidden = true;
+    const bodyEl = document.getElementById('inspBody');
+    bodyEl.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap">
+        <div style="display:flex;gap:3px;flex-wrap:wrap">
+          ${[['all', '전체'], ['memo', '메모'], ['thread', '논의'], ['system', '시스템']].map(([k, l]) => `<button type="button" class="room-kind-pill ${state.feedFilter === k ? 'active' : ''}" data-feed-f="${k}">${l}</button>`).join('')}
+        </div>
+        ${state.feedEvents.length ? '<button type="button" class="btn xs ghost" id="btnClearLocalFeed">로컬 지우기</button>' : ''}
+      </div>
+      ${items.length ? items.map(it => `
+        <div class="insp-sec" style="padding:8px 10px">
+          <div style="display:flex;justify-content:space-between;font:600 10px var(--mono);color:var(--muted)">
+            <span>${esc(it.kind || 'event')}</span><span>${fmtTimeAgo(it.at)}</span>
+          </div>
+          <div style="font-size:11.5px">${esc(it.msg)}</div>
+        </div>
+      `).join('') : '<div class="muted" style="padding:12px 0;text-align:center">표시할 피드 이벤트가 없습니다.</div>'}
+    `;
+    bodyEl.querySelectorAll('[data-feed-f]').forEach(b => b.addEventListener('click', () => {
+      state.feedFilter = b.dataset.feedF;
+      renderFeedInspector();
+    }));
+    bodyEl.querySelector('#btnClearLocalFeed')?.addEventListener('click', () => {
+      state.feedEvents = [];
+      toast('로컬 피드 메모를 비웠습니다.', 'ok');
+      renderFeedInspector();
+      updateTopChrome();
+    });
+  }
+
+  function openMilestoneInspector(m) {
+    // ---- UXI-R03 (#55): 목표 기준 · 연결 과제 진행 · 설계/이슈 연결 요약 ----
+    const msTasks = (state.tasks || []).filter(x => x.milestone_id === m.milestone_id);
+    const msDone = msTasks.filter(x => x.status === 'done' || x.status === 'cancelled').length;
+    const msPct = msTasks.length ? Math.round((msDone / msTasks.length) * 100) : 0;
+    const msSpecCnt = msTasks.filter(x => x.spec_path || x.spec_url).length;
+    const msIssueCnt = msTasks.filter(x => x.issue_number || x.issue_url).length;
+    setInspector('마일스톤', `${fmtHumanId(m.milestone_id, 'milestone')} · ${m.title}`, `
+      <div class="insp-sec">
+        <h4>목표 · 진행 현황</h4>
+        <div class="uxi-ms-goal ${m.goal_criteria ? '' : 'uxi-empty'}">${m.goal_criteria ? esc(m.goal_criteria) : '목표 기준(Goal Criteria)이 아직 등록되지 않았습니다.'}</div>
+        <div class="uxi-ms-bar" role="img" aria-label="마일스톤 완료 ${msPct}%"><span style="width:${msPct}%"></span></div>
+        <div class="uxi-ms-meta">과제 ${msDone}/${msTasks.length} 완료 (${msPct}%) · 설계 연결 ${msSpecCnt}건 · 이슈 연결 ${msIssueCnt}건</div>
+        <button type="button" class="btn sm primary" id="btnMsAddTask" style="margin-top:2px">+ 이 마일스톤에 할일 추가</button>
+      </div>
+      <div class="insp-sec">
+        <h4>일정 · 목표 정밀 편집</h4>
+        <div class="field-grid">
+          <div class="f-group full"><label>제목</label><input id="imTitle" value="${esc(m.title)}"></div>
+          <div class="f-group"><label>시작일</label><input id="imStart" type="date" value="${fmtIsoInput(m.start_at)}"></div>
+          <div class="f-group"><label>마감일</label><input id="imDue" type="date" value="${fmtIsoInput(m.due_at)}"></div>
+          <div class="f-group"><label>상태</label>
+            <select id="imStatus">
+              ${['planned', 'active', 'at_risk', 'done', 'cancelled'].map(s => `<option value="${s}" ${m.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+            </select>
+          </div>
+          <div class="f-group"><label>정렬 순서</label><input id="imSort" type="number" value="${m.sort_order || 10}"></div>
+          <div class="f-group full"><label>완료 기준 (Goal Criteria)</label><textarea id="imCriteria" rows="3">${esc(m.goal_criteria || '')}</textarea></div>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:4px">
+          <button class="btn sm primary" id="btnSaveMsInsp" style="flex:1">저장</button>
+          <button class="btn sm cyan" id="btnBcastMsInsp">에이전트에 목표 공지</button>
+        </div>
+      </div>
+    `, { type: 'milestone', id: m.milestone_id, title: m.title, data: m });
+
+    document.getElementById('btnSaveMsInsp').addEventListener('click', async () => {
+      try {
+        const r = await api(`/api/milestones/${encodeURIComponent(m.milestone_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            title: document.getElementById('imTitle').value.trim(),
+            start_at: parseIsoDateMs(document.getElementById('imStart').value, false),
+            due_at: parseIsoDateMs(document.getElementById('imDue').value, true),
+            status: document.getElementById('imStatus').value,
+            sort_order: Number(document.getElementById('imSort').value || 10),
+            goal_criteria: document.getElementById('imCriteria').value.trim()
+          })
+        });
+        toast('마일스톤이 저장되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
+        await refreshAll();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+    document.getElementById('btnBcastMsInsp').addEventListener('click', () => broadcastMilestone(m.milestone_id));
+    document.getElementById('btnMsAddTask')?.addEventListener('click', () => {
+      openAddTaskModal(null);
+      const sel = document.getElementById('mtMs');
+      if (sel) sel.value = m.milestone_id;
+    });
+  }
+
+  async function openTaskInspector(t, opts = {}) {
+    const turnStatus = wsTaskStatus(t);
+    const turnRetryable = WS_RETRYABLE_TASK_STATUSES.has(turnStatus);
+    const turnContinueTarget = turnRetryable ? taskContinueTarget(t.status) : null;
+    const turnIsFail = turnStatus === 'failed' || turnStatus === 'rejected';
+    // ---- MOB3-R09: Read-First 요약 카드 + 크로스 엔티티 점프 칩 (모바일 전용) ----
+    const rfArea = (state.areas || []).find(x => x.area_id === t.area_id);
+    const rfThread = (state.threads || []).find(x => x.task_id === t.task_id);
+    const rfDeps = parseList(t.depends_on);
+    const rfPrioCls = t.priority === 'P0' ? 'danger' : (t.priority === 'P1' ? 'warn' : '');
+    const rfSummaryHtml = `
+      <div class="insp-sec mob-insp-readfirst">
+        <h4>핵심 요약</h4>
+        <div class="mob-rf-grid">
+          ${mobReadFirstCell('상태', statusBadge(t.status))}
+          ${mobReadFirstCell('우선순위', `<span class="badge ${rfPrioCls}">${esc(t.priority || '-')}</span>`)}
+          ${mobReadFirstCell('담당', esc(resolvePeerDisplayName(t.assignee_id || '-', t)))}
+          ${mobReadFirstCell('일정', esc(fmtDateRange(t.start_at, t.due_at)))}
+          ${rfArea ? mobReadFirstCell('영역', esc(rfArea.name)) : ''}
+          ${t.pr_number ? mobReadFirstCell('PR', `<span class="badge cyan">#${esc(t.pr_number)}</span>`) : ''}
+          ${rfDeps.length ? mobReadFirstCell('의존', `<span class="badge">${rfDeps.length}건</span>`) : ''}
+          ${displayTaskBranch(t) ? mobReadFirstCell('브랜치', `<span class="mono">${esc(displayTaskBranch(t))}</span>`) : ''}
+        </div>
+      </div>
+      ${mobInspJumpChipsHtml([
+        rfArea ? { tab: 'areas', id: rfArea.area_id, kind: 'area', label: '영역', title: '영역 상세 열기' } : null,
+        rfThread
+          ? { tab: 'threads', id: rfThread.thread_id, kind: 'thread', label: '관련 스레드', title: '관련 논의 스레드 열기' }
+          : { tab: 'threads', label: '논의', title: '결정·논의 탭 열기' },
+        t.pr_number ? { tab: 'inflight', id: t.task_id, kind: 'inflight', label: 'PR', title: 'PR·배포 파이프라인 열기' } : null,
+        { tab: 'wbs', label: 'WBS', title: 'WBS 트리에서 위치 확인' },
+      ])}
+    `;
+    const turnRetryBannerHtml = turnRetryable ? `
+      <div class="turn-retry-banner ${turnIsFail ? 'trb-fail' : ''}" role="alert">
+        <span class="trb-ico" aria-hidden="true">↻</span>
+        <div class="trb-body">
+          <div class="trb-title">실패 턴 복구 — 이 과제는 중단되었습니다</div>
+          <div class="trb-detail">상태 <code>${esc(t.status)}</code> · 마지막 체크포인트부터 1클릭으로 이어서 진행하거나, 담당 에이전트에게 원문 지시 그대로 재전송할 수 있습니다.</div>
+        </div>
+        <div class="trb-acts">
+          ${turnContinueTarget ? `<button type="button" class="btn sm primary" id="btnTaskTurnContinue" title="${esc(t.task_id)} → ${esc(turnContinueTarget)} 전이 후 담당 피어 재전송">이어하기 (Continue)</button>` : ''}
+          <button type="button" class="btn sm trb-resend" id="btnTaskTurnResend" title="담당 에이전트에게 과제 재전송 / 웨이크 지시">재전송 (Resend)</button>
+        </div>
+      </div>` : '';
+
+    // ---- UXI-R03 (#55): 상세 설명 · 관련 설계/이슈 · 완료 기준 체크리스트 (Read-First 영역) ----
+    const uxiDescTxt = String(t.description || '').trim();
+    const projRepo = ((state.projects || []).find(p => p.project_id === t.project_id) || {}).repo || '';
+    const uxiSpecLabel = t.spec_url || t.spec_path || '';
+    const uxiIssueUrl = t.issue_url || (t.issue_number && projRepo ? `https://github.com/${projRepo}/issues/${t.issue_number}` : '');
+    const uxiSpecSafeUrl = safeHttpUrl(t.spec_url);
+    const uxiIssueSafeUrl = safeHttpUrl(uxiIssueUrl);
+    const uxiAcItems = Array.isArray(t.acceptance_criteria) ? t.acceptance_criteria.filter(i => i && i.text) : [];
+    const uxiAcDone = uxiAcItems.filter(i => i.done).length;
+    const uxiChecklistRowsHtml = () => uxiAcItems.map((item, i) => `
+      <label class="uxi-check-row ${item.done ? 'is-done' : ''}">
+        <input type="checkbox" data-uxi-ac-idx="${i}" ${item.done ? 'checked' : ''} aria-label="${esc(item.text)}">
+        <span>${esc(item.text)}</span>
+      </label>`).join('');
+    const uxiDetailHtml = `
+      <div class="insp-sec">
+        <h4>작업 상세 설명</h4>
+        <div class="uxi-task-desc">
+          <div class="uxi-task-desc-txt ${uxiDescTxt ? '' : 'uxi-empty'}">${uxiDescTxt ? esc(uxiDescTxt) : '상세 설명이 아직 등록되지 않았습니다.'}</div>
+          <button type="button" class="btn xs ghost uxi-desc-edit-btn" id="btnUxiDescEdit" title="상세·설계·이슈 편집 폼 열기">✎ 상세·설계·이슈 편집</button>
+        </div>
+      </div>
+      <div class="insp-sec">
+        <h4>관련 설계 · 이슈</h4>
+        <div class="uxi-doc-links">
+          ${(() => {
+            if (!uxiSpecLabel) return '';
+            const shortSpec = uxiSpecLabel.replace(/^https?:\/\/(?:www\.)?/, '').split('/').filter(Boolean).slice(-2).join('/') || uxiSpecLabel;
+            return t.spec_url
+              ? (uxiSpecSafeUrl
+                ? `<a class="uxi-doc-chip" data-uxi-spec href="${esc(uxiSpecSafeUrl)}" target="_blank" rel="noopener noreferrer" title="${esc(uxiSpecLabel)} 열기">설계: ${esc(truncText(shortSpec, 26))} ↗</a>`
+                : `<span class="uxi-doc-chip" data-uxi-spec title="안전하지 않은 설계 링크는 비활성화됨">설계: ${esc(truncText(shortSpec, 26))}</span>`)
+              : `<button type="button" class="uxi-doc-chip" data-uxi-spec data-copy-text="${esc(uxiSpecLabel)}" title="클릭하여 설계 경로 복사 (${esc(uxiSpecLabel)})">설계: ${esc(truncText(shortSpec, 26))}</button>`;
+          })()}
+          ${t.issue_number ? (uxiIssueUrl
+            ? (uxiIssueSafeUrl
+              ? `<a class="uxi-doc-chip" data-uxi-issue href="${esc(uxiIssueSafeUrl)}" target="_blank" rel="noopener noreferrer" title="이슈 #${esc(t.issue_number)} 열기">${f4Icon('target', 12)} 이슈 #${esc(t.issue_number)}</a>`
+              : `<span class="uxi-doc-chip" data-uxi-issue title="안전하지 않은 이슈 링크는 비활성화됨">${f4Icon('target', 12)} 이슈 #${esc(t.issue_number)}</span>`)
+            : `<button type="button" class="uxi-doc-chip" data-uxi-issue data-copy-text="${esc(String(t.issue_number))}" title="클릭하여 이슈 번호 복사">${f4Icon('target', 12)} 이슈 #${esc(t.issue_number)}</button>`) : ''}
+          <button type="button" class="btn xs ghost uxi-doc-add-btn" id="btnUxiDocLink" title="설계·이슈 연결 편집">${(uxiSpecLabel || t.issue_number) ? '✎ 연결 편집' : '+ 설계·이슈 연결'}</button>
+        </div>
+      </div>
+      <div class="insp-sec">
+        <h4>완료 기준 체크리스트 <span class="badge uxi-ac-cnt" id="uxiAcCnt">${uxiAcDone}/${uxiAcItems.length}</span></h4>
+        <div class="uxi-checklist" id="uxiChecklist">
+          <div id="uxiChecklistRows">${uxiAcItems.length ? uxiChecklistRowsHtml() : '<div class="muted" style="font-size:12px">등록된 완료 기준이 없습니다. 아래에서 추가하세요.</div>'}</div>
+          <div class="uxi-check-add">
+            <input type="text" id="uxiAcNewInp" placeholder="+ 완료 기준 추가 (예: 유닛테스트 통과)" autocomplete="off">
+            <button type="button" class="btn sm primary" id="btnUxiAcAdd">추가</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    // ---- UXI-R04 (#56): 세부 이력 등록 폼 + 통합 활동 타임라인 ----
+    const uxiWorklogHtml = `
+      <div class="insp-sec">
+        <h4>세부 이력 등록</h4>
+        <form id="taskWorklogForm" class="uxi-wl-form" autocomplete="off">
+          <div class="uxi-wl-kinds" role="group" aria-label="이력 종류 선택">
+            ${[['worklog', '작업 이력'], ['comment', '코멘트'], ['blocker', '차단 사유'], ['decision', '결정 메모']].map(([k, lbl]) => `<button type="button" class="uxi-wl-kind ${k === 'worklog' ? 'active' : ''}" data-wl-kind="${k}" aria-pressed="${k === 'worklog' ? 'true' : 'false'}">${lbl}</button>`).join('')}
+          </div>
+          <input type="hidden" name="entry_kind" value="worklog">
+          <textarea name="body" rows="2" placeholder="작업 진행 내역, 결정 사항, 차단 사유 등을 기록하세요..."></textarea>
+          <input type="text" name="evidence_ref" class="uxi-wl-ref" placeholder="참조 링크/증거 (선택) — 예: PR #41, docs/spec.md" autocomplete="off">
+          <button type="submit" class="btn sm primary uxi-wl-submit">이력 등록</button>
+        </form>
+      </div>
+      <div class="insp-sec">
+        <h4>통합 활동 타임라인</h4>
+        <div class="uxi-tl-filters" role="group" aria-label="타임라인 필터">
+          <button type="button" class="uxi-tl-filter active" data-tl-filter="all">전체</button>
+          <button type="button" class="uxi-tl-filter" data-tl-filter="entries">이력·댓글</button>
+          <button type="button" class="uxi-tl-filter" data-tl-filter="audit">상태 변경</button>
+          <button type="button" class="uxi-tl-filter" data-tl-filter="evidence">검증</button>
+        </div>
+        <div id="taskUnifiedTimeline" class="uxi-timeline">
+          <div class="uxi-tl-loading" aria-busy="true" aria-label="타임라인 불러오는 중" style="display:flex;flex-direction:column;gap:6px"><div class="w4-skel-line" style="height:14px;width:72%"></div><div class="w4-skel-line" style="height:12px;width:92%"></div><div class="w4-skel-line" style="height:12px;width:58%"></div></div>
+        </div>
+      </div>
+    `;
+    setInspector('할일', `${fmtHumanId(t.task_id, 'task')} · ${t.title}`, `${turnRetryBannerHtml}
+      ${rfSummaryHtml}
+      ${uxiDetailHtml}
+      <div class="insp-sec">
+        <details class="mob-edit-disclosure">
+          <summary class="mob-edit-summary">✎ 일정 · 속성 편집 <span class="mob-edit-chev" aria-hidden="true">▾</span></summary>
+          <div class="mob-edit-body">
+            <h4>WBS · 일정 · 의존성 편집</h4>
+            <div class="field-grid">
+              <div class="f-group full"><label>과제 제목</label><input id="itTitle" value="${esc(t.title)}"></div>
+              <div class="f-group"><label>시작일</label><input id="itStart" type="date" value="${fmtIsoInput(t.start_at)}"></div>
+              <div class="f-group"><label>마감일</label><input id="itDue" type="date" value="${fmtIsoInput(t.due_at)}"></div>
+              <div class="f-group"><label>선행 의존 (쉼표 구분)</label><input id="itDeps" value="${esc(parseList(t.depends_on).join(', '))}" placeholder="T-01, T-02"></div>
+              <div class="f-group"><label>상위 작업 ID</label><input id="itParent" value="${esc(t.parent_task_id || '')}" placeholder="예: T-01"></div>
+              <div class="f-group"><label>담당자</label><input id="itAssignee" value="${esc(t.assignee_id || '')}"></div>
+              <div class="f-group"><label>우선순위</label>
+                <select id="itPrio">${['P0', 'P1', 'P2'].map(p => `<option value="${p}" ${t.priority === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
+              </div>
+              <div class="f-group full"><label>상세 설명</label><textarea id="itDesc" rows="3" placeholder="무엇을·왜·어떻게 할지 한 단락으로...">${esc(t.description || '')}</textarea></div>
+              <div class="f-group"><label>설계 문서 경로</label><input id="itSpecPath" value="${esc(t.spec_path || '')}" placeholder="docs/specs/..."></div>
+              <div class="f-group"><label>설계 문서 URL</label><input id="itSpecUrl" value="${esc(t.spec_url || '')}" placeholder="https://github.com/..."></div>
+              <div class="f-group"><label>GitHub 이슈 번호</label><input id="itIssueNum" type="number" inputmode="numeric" value="${esc(t.issue_number ?? '')}" placeholder="예: 101"></div>
+              <div class="f-group"><label>GitHub 이슈 URL</label><input id="itIssueUrl" value="${esc(t.issue_url || '')}" placeholder="https://github.com/.../issues/..."></div>
+            </div>
+            <div style="display:flex;gap:6px;margin-top:4px">
+              <button class="btn sm primary" id="btnSaveTaskInsp" style="flex:1">저장</button>
+              <button class="btn sm emerald" id="btnDoneTaskInsp">완료 처리</button>
+            </div>
+          </div>
+        </details>
+      </div>
+      ${uxiWorklogHtml}
+      <div class="insp-sec">
+        <h4>감사 로그 (task_audit)</h4>
+        <div class="term-box" id="taskAuditBox" aria-busy="true"><div class="w4-skel-line" style="height:12px;width:68%;margin-bottom:5px"></div><div class="w4-skel-line" style="height:12px;width:85%"></div></div>
+      </div>
+    `, { type: 'task', id: t.task_id, title: t.title, data: t });
+    bindMobInspJumpChips();
+
+    document.getElementById('btnSaveTaskInsp').addEventListener('click', async () => {
+      try {
+        const deps = document.getElementById('itDeps').value.split(',').map(s => s.trim()).filter(Boolean);
+        const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            title: document.getElementById('itTitle').value.trim(),
+            start_at: parseIsoDateMs(document.getElementById('itStart').value, false),
+            due_at: parseIsoDateMs(document.getElementById('itDue').value, true),
+            depends_on: deps,
+            parent_task_id: document.getElementById('itParent').value.trim() || null,
+            assignee_id: document.getElementById('itAssignee').value.trim() || null,
+            priority: document.getElementById('itPrio').value,
+            description: document.getElementById('itDesc').value.trim(),
+            spec_path: document.getElementById('itSpecPath').value.trim() || null,
+            spec_url: document.getElementById('itSpecUrl').value.trim() || null,
+            issue_number: document.getElementById('itIssueNum').value ? Number(document.getElementById('itIssueNum').value) : null,
+            issue_url: document.getElementById('itIssueUrl').value.trim() || null
+          })
+        });
+        toast('과제가 저장되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
+        await refreshAll();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+    document.getElementById('btnDoneTaskInsp').addEventListener('click', async () => {
+      try {
+        const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
+          method: 'POST', body: JSON.stringify({ status: 'done', actor: 'human' })
+        });
+        toast('완료 처리되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
+        await refreshAll();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    // ---- BB-11: 실패 턴 1클릭 복구 (이어하기 · 재전송) ----
+    document.getElementById('btnTaskTurnContinue')?.addEventListener('click', async () => {
+      const btn = document.getElementById('btnTaskTurnContinue');
+      if (btn) btn.disabled = true;
+      try {
+        await recoverTaskContinue(t);
+        const updated = (state.tasks || []).find(x => x.task_id === t.task_id);
+        if (updated) await openTaskInspector(updated);
+      } catch { /* recoverTaskContinue 내부에서 toast 처리 */ }
+      finally { if (btn && btn.isConnected) btn.disabled = false; }
+    });
+    document.getElementById('btnTaskTurnResend')?.addEventListener('click', async () => {
+      const btn = document.getElementById('btnTaskTurnResend');
+      if (btn) btn.disabled = true;
+      try {
+        await recoverTaskResend(t);
+        const updated = (state.tasks || []).find(x => x.task_id === t.task_id);
+        if (updated) await openTaskInspector(updated);
+      } catch { /* recoverTaskResend 내부에서 toast 처리 */ }
+      finally { if (btn && btn.isConnected) btn.disabled = false; }
+    });
+
+    // ---- UXI-R03/R04: 상세·설계·이슈 편집 진입 · 체크리스트 · 이력 등록 · 통합 타임라인 ----
+    const uxiOpenEditForm = focusId => {
+      const disc = document.querySelector('#inspBody details.mob-edit-disclosure');
+      if (disc) disc.open = true;
+      const field = focusId ? document.getElementById(focusId) : null;
+      if (field) {
+        requestAnimationFrame(() => { field.scrollIntoView({ behavior: 'smooth', block: 'center' }); try { field.focus(); } catch {} });
+      } else if (disc) {
+        requestAnimationFrame(() => disc.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+      }
+    };
+    document.getElementById('btnUxiDescEdit')?.addEventListener('click', () => uxiOpenEditForm('itDesc'));
+    document.getElementById('btnUxiDocLink')?.addEventListener('click', () => uxiOpenEditForm('itSpecPath'));
+
+    const uxiRefreshChecklist = () => {
+      const rows = document.getElementById('uxiChecklistRows');
+      if (rows) rows.innerHTML = uxiAcItems.length ? uxiChecklistRowsHtml() : '<div class="muted" style="font-size:12px">등록된 완료 기준이 없습니다. 아래에서 추가하세요.</div>';
+      const cnt = document.getElementById('uxiAcCnt');
+      if (cnt) cnt.textContent = `${uxiAcItems.filter(i => i.done).length}/${uxiAcItems.length}`;
+    };
+    const uxiPatchCriteria = async next => {
+      const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ acceptance_criteria: next })
+      });
+      const applied = Array.isArray(r?.acceptance_criteria) ? r.acceptance_criteria : next;
+      t.acceptance_criteria = applied;
+      uxiAcItems.length = 0;
+      applied.filter(i => i && i.text).forEach(i => uxiAcItems.push(i));
+      t.checklist_done = uxiAcItems.filter(i => i.done).length;
+      t.checklist_total = uxiAcItems.length;
+      return r;
+    };
+    document.getElementById('uxiChecklist')?.addEventListener('change', async ev => {
+      const cb = ev.target.closest('input[type="checkbox"][data-uxi-ac-idx]');
+      if (!cb) return;
+      const idx = Number(cb.dataset.uxiAcIdx);
+      try {
+        const r = await uxiPatchCriteria(uxiAcItems.map((it, i) => (i === idx ? { ...it, done: cb.checked } : { ...it })));
+        cb.closest('.uxi-check-row')?.classList.toggle('is-done', cb.checked);
+        uxiRefreshChecklist();
+        toast('완료 기준이 갱신되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
+        renderMainView();
+      } catch (err) {
+        toast(err.message, 'err');
+        cb.checked = !cb.checked;
+      }
+    });
+    document.getElementById('btnUxiAcAdd')?.addEventListener('click', async () => {
+      const inp = document.getElementById('uxiAcNewInp');
+      const txt = (inp?.value || '').trim();
+      if (!txt) return toast('완료 기준 내용을 입력하세요.', 'err');
+      try {
+        const r = await uxiPatchCriteria([...uxiAcItems.map(it => ({ ...it })), { id: `ac-${uxiAcItems.length + 1}`, text: txt, done: false }]);
+        if (inp) inp.value = '';
+        uxiRefreshChecklist();
+        toast('완료 기준이 추가되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
+        renderMainView();
+      } catch (err) { toast(err.message, 'err'); }
+    });
+
+    document.querySelectorAll('#inspBody [data-uxi-spec][data-copy-text]').forEach(elm => elm.addEventListener('click', async e => {
+      e.preventDefault();
+      const txt = elm.dataset.copyText || '';
+      try { await navigator.clipboard.writeText(txt); toast(`설계 경로가 복사되었습니다: ${txt}`, 'ok'); }
+      catch { toast(txt, 'info'); }
+    }));
+    document.querySelectorAll('#inspBody [data-uxi-issue][data-copy-text]').forEach(elm => elm.addEventListener('click', async e => {
+      e.preventDefault();
+      const txt = elm.dataset.copyText || '';
+      try { await navigator.clipboard.writeText(txt); toast(`이슈 번호가 복사되었습니다: #${txt}`, 'ok'); }
+      catch { toast(`#${txt}`, 'info'); }
+    }));
+
+    // 통합 타임라인 (댓글·작업이력 / 감사 / 증거)
+    let uxiTlEntries = [];
+    let uxiTlFilter = 'all';
+    const uxiTlKindMeta = {
+      worklog: { label: '작업 이력', cls: 'k-worklog' },
+      comment: { label: '코멘트', cls: 'k-comment' },
+      blocker: { label: '차단 사유', cls: 'k-blocker' },
+      decision: { label: '결정 메모', cls: 'k-decision' }
+    };
+    const uxiAuditCopy = a => {
+      const d = (a.detail && typeof a.detail === 'object' && !Array.isArray(a.detail)) ? a.detail : {};
+      const actor = esc(a.actor || '시스템');
+      switch (a.event) {
+        case 'transition': return `${actor}님이 상태를 ${esc(d.from || '-')} → ${esc(d.to || '-')}(으)로 변경`;
+        case 'created': return `${actor}님이 과제를 생성 (${esc(d.status || 'queued')})`;
+        case 'evidence_verified': return `${actor}님이 증거 검증 · 판정 ${esc(d.decision || '-')} · PR #${esc(d.pr_number || '-')}`;
+        case 'rework_requested': return `${actor}님이 재작업 요청 (${esc(d.reworks ?? '?')}회) — ${esc(d.reason || '')}`;
+        case 'dependency_wait': return `${actor} · 선행 과제 ${esc(d.waiting_for || '-')} 완료 대기 중`;
+        case 'area_violation_detected': return `${actor} · 영역 경계 위반 감지 (PR #${esc(d.pr_number || '-')}, ${esc(d.file || '')})`;
+        default: return `${actor} · ${esc(a.event || '')}`;
+      }
+    };
+    const renderUxiTimeline = () => {
+      const tl = document.getElementById('taskUnifiedTimeline');
+      if (!tl) return;
+      let entries = uxiTlEntries;
+      // 이력·댓글: 사람/에이전트가 남긴 모든 종류 (audit·evidence 제외)
+      if (uxiTlFilter === 'entries') entries = entries.filter(e => e.type !== 'audit' && e.type !== 'evidence');
+      else if (uxiTlFilter === 'audit') entries = entries.filter(e => e.type === 'audit');
+      else if (uxiTlFilter === 'evidence') entries = entries.filter(e => e.type === 'evidence');
+      if (!entries.length) {
+        tl.innerHTML = '<div class="muted" style="font-size:12px">기록된 활동이 없습니다. 첫 작업 이력을 등록해보세요.</div>';
+        return;
+      }
+      tl.innerHTML = renderTaskUnifiedTimeline(entries);
+      tl.querySelectorAll('[data-uxi-tl-copy]').forEach(b => b.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(b.dataset.uxiTlCopy || ''); toast(`복사됨: ${b.dataset.uxiTlCopy}`, 'ok'); }
+        catch { toast(b.dataset.uxiTlCopy, 'info'); }
+      }));
+    };
+    const loadUxiTimeline = async () => {
+      try {
+        const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/timeline`);
+        uxiTlEntries = r.entries || [];
+        renderUxiTimeline();
+      } catch {
+        const tl = document.getElementById('taskUnifiedTimeline');
+        if (tl) tl.innerHTML = '<div class="muted" style="font-size:12px">타임라인을 불러올 수 없습니다.</div>';
+      }
+    };
+    document.querySelectorAll('#inspBody [data-tl-filter]').forEach(b => b.addEventListener('click', () => {
+      uxiTlFilter = b.dataset.tlFilter || 'all';
+      document.querySelectorAll('#inspBody [data-tl-filter]').forEach(x => x.classList.toggle('active', x === b));
+      renderUxiTimeline();
+    }));
+    const uxiWlForm = document.getElementById('taskWorklogForm');
+    uxiWlForm?.querySelectorAll('[data-wl-kind]').forEach(b => b.addEventListener('click', () => {
+      const hidden = uxiWlForm.querySelector('[name="entry_kind"]');
+      if (hidden) hidden.value = b.dataset.wlKind || 'worklog';
+      uxiWlForm.querySelectorAll('[data-wl-kind]').forEach(x => {
+        const on = x === b;
+        x.classList.toggle('active', on);
+        x.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }));
+    uxiWlForm?.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const body = (uxiWlForm.querySelector('[name="body"]')?.value || '').trim();
+      if (!body) return toast('이력 내용을 입력하세요.', 'err');
+      const entryKind = uxiWlForm.querySelector('[name="entry_kind"]')?.value || 'worklog';
+      const evidenceRef = (uxiWlForm.querySelector('[name="evidence_ref"]')?.value || '').trim() || null;
+      const submitBtn = uxiWlForm.querySelector('.uxi-wl-submit');
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        await api(`/api/tasks/${encodeURIComponent(t.task_id)}/comments`, {
+          method: 'POST',
+          body: JSON.stringify({ author: state.currentUser || '대표', body, entry_kind: entryKind, evidence_ref: evidenceRef })
+        });
+        const bodyEl = uxiWlForm.querySelector('[name="body"]');
+        const refEl = uxiWlForm.querySelector('[name="evidence_ref"]');
+        if (bodyEl) bodyEl.value = '';
+        if (refEl) refEl.value = '';
+        t.comment_count = (Number(t.comment_count) || 0) + 1;
+        toast('작업 이력이 등록되었습니다', 'ok');
+        await loadUxiTimeline();
+        renderMainView();
+      } catch (err) { toast(err.message, 'err'); }
+      finally { if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false; }
+    });
+    loadUxiTimeline();
+    if (opts && opts.focusTimeline) {
+      requestAnimationFrame(() => {
+        const tl = document.getElementById('taskUnifiedTimeline');
+        if (tl) tl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+
+    try {
+      const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/audit`);
+      const box = document.getElementById('taskAuditBox');
+      if (box) {
+        box.innerHTML = (r.audit || []).length
+          ? r.audit.map(a => `<div class="term-line"><span style="color:#94a3b8">${fmtDate(a.at)}</span><span>${formatTaskAuditEntry(a)}</span></div>`).join('')
+          : '감사 로그 없음';
+      }
+    } catch { /* ignore */ }
+  }
+
+  async function openInflightInspector(item) {
+    const p2p = item.path_to_production || [];
+    // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
+    const rfArea = (state.areas || []).find(x => x.area_id === item.area_id);
+    const rfTask = (state.tasks || []).find(x => x.task_id === item.id);
+    const doorLabel = item.merge_danger_door === 'one-way' ? '승인 필수' : '자동 가능';
+    const doorCls = item.merge_danger_door === 'one-way' ? 'danger' : 'ok';
+    const needYouKo = String(item.need_you_reason || '').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능');
+    const rfSummaryHtml = `
+      <div class="insp-sec mob-insp-readfirst">
+        <h4>핵심 요약</h4>
+        <div class="mob-rf-grid">
+          ${mobReadFirstCell('PR', item.pr_number ? `<span class="badge cyan">#${esc(item.pr_number)}</span>` : `<span class="badge">${esc(item.id)}</span>`)}
+          ${mobReadFirstCell('영역', esc(item.area_name || rfArea?.name || '-'))}
+          ${mobReadFirstCell('위험 문', `<span class="badge ${doorCls}">${esc(doorLabel)}</span>`)}
+          ${needYouKo ? mobReadFirstCell('결단 필요', `<span class="badge warn">${esc(needYouKo)}</span>`) : ''}
+          ${item.forecast_live_in_min ? mobReadFirstCell('예상 live', `<span class="badge indigo">+${esc(item.forecast_live_in_min)}m</span>`) : ''}
+          ${mobReadFirstCell('담당', esc(item.assignee?.display_name || item.assignee?.peer_id || '-'))}
+        </div>
+      </div>
+      ${mobInspJumpChipsHtml([
+        rfTask ? { tab: 'tasks', id: rfTask.task_id, kind: 'task', label: '과제', title: '과제 인스펙터 열기' } : null,
+        rfArea ? { tab: 'areas', id: rfArea.area_id, kind: 'area', label: '영역', title: '영역 상세 열기' } : null,
+        { tab: 'threads', label: '논의', title: '결정·논의 탭 열기' },
+      ])}
+    `;
+
+    const prFiles = Array.isArray(item.pr_files) ? item.pr_files : [];
+    const ciChecks = Array.isArray(item.ci_checks) ? item.ci_checks : [];
+    const recentCommits = (Array.isArray(item.recent_commits) ? item.recent_commits : []).slice(0, 5);
+    const pid = item.project_id || activeProjectIdFallback();
+    const proj = (state.projects || []).find(p => p.project_id === pid);
+    const ghSlug = proj && isSafeGithubSlug(proj.repo) ? proj.repo.trim() : '';
+    const prUrlRaw = item.pr_url || item.pr_html_url || (ghSlug && item.pr_number ? `https://github.com/${encodeURI(ghSlug)}/pull/${Number(item.pr_number)}` : '');
+    const prUrl = safeHttpUrl(prUrlRaw);
+    const specUrl = safeHttpUrl(item.spec_url);
+    const issueUrl = safeHttpUrl(item.issue_url);
+
+    const specChip = item.spec_url
+      ? (specUrl
+        ? `<a class="uxi-link-chip" href="${esc(specUrl)}" target="_blank" rel="noopener noreferrer" title="연결된 설계 문서 열기">${f4Icon('file', 12)} 설계</a>`
+        : `<span class="uxi-link-chip" title="안전하지 않은 설계 링크는 비활성화됨">${f4Icon('file', 12)} 설계</span>`)
+      : (item.spec_path ? `<button type="button" class="uxi-link-chip" data-pr-copy="${esc(item.spec_path)}" title="설계 경로 복사: ${esc(item.spec_path)}">${f4Icon('file', 12)} 설계</button>` : '');
+    const issueChip = item.issue_number
+      ? (item.issue_url
+        ? (issueUrl
+          ? `<a class="uxi-link-chip" href="${esc(issueUrl)}" target="_blank" rel="noopener noreferrer" title="연결된 이슈 열기">#${esc(item.issue_number)}</a>`
+          : `<span class="uxi-link-chip" title="안전하지 않은 이슈 링크는 비활성화됨">#${esc(item.issue_number)}</span>`)
+        : `<span class="uxi-link-chip" title="연결된 이슈">#${esc(item.issue_number)}</span>`)
+      : '';
+
+    const fileStatusLabel = raw => ({
+      added: '추가', modified: '수정', changed: '수정', removed: '삭제', deleted: '삭제', renamed: '이름 변경'
+    }[String(raw || 'modified').toLowerCase()] || String(raw || '수정'));
+    const fileRowHtml = f => {
+      const name = f.filename || f.path || f.name || f.file || '-';
+      const adds = Number(f.additions ?? f.adds ?? f.added ?? 0);
+      const dels = Number(f.deletions ?? f.dels ?? f.deleted ?? 0);
+      const violation = Boolean(f.violation || f.is_violation || f.out_of_scope);
+      return `
+        <div class="uxi-pr-file-row ${violation ? 'is-violation' : ''}">
+          <span class="uxi-pr-file-name" title="${esc(name)}">${esc(name)}</span>
+          <span class="badge ${violation ? 'danger' : 'cyan'}">${esc(fileStatusLabel(f.status))}</span>
+          <span class="uxi-pr-file-diff">+${adds} -${dels}</span>
+          ${violation ? `<span class="uxi-pr-violation">${f4Icon('warn', 12)} 범위 초과</span>` : ''}
+        </div>`;
+    };
+    const cirFileBuckets = [
+      { title: '구현 코드', items: [], adds: 0, dels: 0 },
+      { title: '테스트', items: [], adds: 0, dels: 0 },
+      { title: '문서·설정', items: [], adds: 0, dels: 0 }
+    ];
+    prFiles.forEach(f => {
+      const name = String(f.filename || f.path || f.name || '').toLowerCase();
+      const adds = Number(f.additions ?? f.adds ?? f.added ?? 0) || 0;
+      const dels = Number(f.deletions ?? f.dels ?? f.deleted ?? 0) || 0;
+      const isTest = /(^|\/)(tests?|__tests__|spec)\/|(^|\/)test_[^/]+\.py$|\.(test|spec|cy)\.[a-z0-9]+$|_test\.(rs|go|py|ts|js)$/.test(name);
+      const isDocConfig = !isTest && /(^|\/)(docs?|\.github)\/|\.(md|mdx|json|ya?ml|toml|ini|cfg|lock)$|(^|\/)([^/]*\.)?config\.(js|ts|mjs|cjs|json|ya?ml|toml)$/.test(name);
+      const bucket = isTest ? cirFileBuckets[1] : (isDocConfig ? cirFileBuckets[2] : cirFileBuckets[0]);
+      bucket.items.push(f);
+      bucket.adds += adds;
+      bucket.dels += dels;
+    });
+    const fileRowsHtml = prFiles.length
+      ? cirFileBuckets.filter(g => g.items.length).map(g => `<details class="cir-file-cat" open><summary><span>${esc(g.title)}</span><span>${g.items.length}개 · +${g.adds} -${g.dels}</span></summary><div class="cir-file-cat-body">${g.items.map(fileRowHtml).join('')}</div></details>`).join('')
+      : '<div class="muted" style="font-size:12px">파일 목록 동기화 대기</div>';
+
+    const ciStateOf = c => {
+      const raw = String((c && (c.conclusion || c.status)) || 'pending').toLowerCase();
+      const labelMap = {
+        success: '통과', passing: '통과', passed: '통과', ok: '통과',
+        failure: '실패', failed: '실패', error: '오류', cancelled: '취소됨', timed_out: '시간 초과', action_required: '조치 필요',
+        pending: '대기', queued: '대기열', in_progress: '진행 중', neutral: '중립', skipped: '건너뜀'
+      };
+      if (['success', 'passing', 'passed', 'ok'].includes(raw)) return { cls: 'ok', icon: '✓', label: labelMap[raw] || '통과' };
+      if (['failure', 'failed', 'error', 'cancelled', 'timed_out', 'action_required'].includes(raw)) return { cls: 'fail', icon: '✕', label: labelMap[raw] || '실패' };
+      return { cls: 'pending', icon: '◌', label: labelMap[raw] || raw || '확인 중' };
+    };
+    const ciRowHtml = c => {
+      const meta = ciStateOf(c);
+      const rawUrl = c.url || c.details_url || c.html_url || c.target_url || '';
+      const url = safeHttpUrl(rawUrl);
+      const logLink = rawUrl
+        ? (url
+          ? `<a class="uxi-ci-log" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="외부 로그 열기">로그 ↗</a>`
+          : `<span class="uxi-ci-log" title="안전하지 않은 외부 로그 링크는 비활성화됨">로그 ↗</span>`)
+        : '';
+      return `
+        <div class="uxi-ci-check-row ${meta.cls}">
+          <span class="uxi-ci-icon" aria-hidden="true">${meta.icon}</span>
+          <span class="uxi-ci-name" title="${esc(c.name || 'CI 체크')}">${esc(c.name || 'CI 체크')}</span>
+          <span class="badge ${meta.cls === 'ok' ? 'ok' : meta.cls === 'fail' ? 'danger' : 'warn'}">${esc(meta.label)}</span>
+          ${logLink}
+        </div>`;
+    };
+    const ciRowsHtml = ciChecks.length
+      ? ciChecks.map(ciRowHtml).join('')
+      : '<div class="muted" style="font-size:12px">CI 체크 상세 동기화 대기</div>';
+    const commitRowsHtml = recentCommits.length
+      ? recentCommits.map(uxiCommitDetailRowHtml).join('')
+      : '<div class="muted" style="font-size:12px">포함된 커밋 동기화 대기</div>';
+
+    const summaryTxt = String(item.pr_summary || '').trim();
+    const descTxt = String(item.task_description || '').trim();
+    const p2pDetailsHtml = p2p.length ? `
+      <details class="insp-sec uxi-p2p-details">
+        <summary>Path to Production (6단계)</summary>
+        <div class="p2p-stepper">
+          ${p2p.map((st, idx) => `
+            <div class="p2p-step">
+              <div class="p2p-dot ${esc(st.state)}">${st.state === 'done' ? '✓' : st.state === 'failed' ? '!' : idx + 1}</div>
+              <div>
+                <div style="font-weight:700;font-size:12px">${esc(st.label)}</div>
+                <div class="mono muted" style="font-size:10px">${esc(st.detail || st.state)}</div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </details>` : '';
+
+    setInspector('PR 상세', `${item.pr_number ? `#${item.pr_number}` : fmtHumanId(item.id, 'pr')} · ${item.title}`, `
+      <div class="uxi-pr-brief">
+        ${rfSummaryHtml}
+        <div class="insp-sec">
+          <h4>PR 메타</h4>
+          <div style="display:flex;gap:5px;flex-wrap:wrap">
+            <span class="badge cyan">${esc(item.branch || '-')}</span>
+            <span class="badge">${esc(item.area_name || '-')}</span>
+            ${item.merge_danger_door ? `<span class="badge ${doorCls}">${esc(doorLabel)}</span>` : ''}
+            ${needYouKo ? `<span class="badge warn">${esc(needYouKo)}</span>` : ''}
+          </div>
+        </div>
+        <div class="insp-sec">
+          <h4>변경 요약</h4>
+          <div class="uxi-pr-what">${esc(summaryTxt || descTxt || item.title || '변경 요약 동기화 대기')}</div>
+          ${(() => {
+            if (!summaryTxt || !descTxt) return '';
+            const norm = s => s.replace(/\s+/g, '').toLowerCase();
+            const ns = norm(summaryTxt), nd = norm(descTxt);
+            if (ns === nd || ns.includes(nd.slice(0, 24)) || nd.includes(ns.slice(0, 24))) return '';
+            return `<div class="uxi-pr-what" style="margin-top:4px;color:var(--soft)">${esc(descTxt)}</div>`;
+          })()}
+          <div class="uxi-pr-links">
+            <button type="button" class="uxi-link-chip" data-pr-jump="task" title="연결된 할일 상세 열기">할일 ↗</button>
+            ${specChip}
+            ${issueChip}
+            <button type="button" class="uxi-link-chip" data-pr-jump="thread" title="연결된 결정·논의 열기">논의 ↗</button>
+          </div>
+        </div>
+        ${(() => {
+          const commitCount = typeof recentCommits !== 'undefined' && Array.isArray(recentCommits) ? recentCommits.length : 0;
+          const ciList = typeof ciChecks !== 'undefined' && Array.isArray(ciChecks) ? ciChecks : [];
+          const ciTone = c => String((c && (c.conclusion || c.state || c.status || c.result)) || '').toLowerCase();
+          const ciFail = ciList.some(c => ['failure', 'failed', 'fail', 'error', 'timed_out', 'action_required', 'cancelled', 'canceled'].includes(ciTone(c)));
+          const ciPass = ciList.length > 0 && ciList.every(c => ['success', 'succeeded', 'pass', 'passed', 'ok', 'neutral', 'skipped'].includes(ciTone(c)) || (c && c.ok === true));
+          const ciState = ciFail ? 'is-fail' : ciPass ? 'is-done' : 'is-cur';
+          const merged = item.section === 'landed' || item.status === 'merged';
+          const commitState = commitCount > 0 ? 'is-done' : 'is-cur';
+          const reviewState = merged ? 'is-done' : item.section === 'review' ? 'is-cur' : (ciPass && !item.need_you ? 'is-done' : '');
+          const decisionState = merged ? 'is-done' : item.need_you ? 'is-cur' : '';
+          const mergeState = merged ? 'is-done' : (reviewState === 'is-done' && !item.need_you ? 'is-cur' : '');
+          const chainSteps = [
+            { label: '커밋', state: commitState, hint: commitCount > 0 ? commitCount + '개' : '대기' },
+            { label: 'CI 검증', state: ciState, hint: ciFail ? '실패 감지' : ciPass ? '통과' : '진행 중' },
+            { label: '리뷰', state: reviewState, hint: reviewState === 'is-done' ? '완료' : reviewState === 'is-cur' ? '검토 중' : '대기' },
+            { label: '결단', state: decisionState, hint: merged ? '완료' : item.need_you ? '대표 확인' : '대기' },
+            { label: '병합', state: mergeState, hint: merged ? '완료' : mergeState ? '준비' : '대기' }
+          ];
+          return '<div class="insp-sec"><h4>실행 체인 타임라인</h4><div class="kdx-pr-chain">' + chainSteps.map(s => '<div class="kdx-chain-node' + (s.state ? ' ' + s.state : '') + '"><b>' + esc(s.label) + '</b><span>' + esc(s.hint) + '</span></div>').join('') + '</div></div>';
+        })()}
+        <div class="insp-sec">
+          <h4>변경 파일 (${prFiles.length}개 · +${Number(item.pr_additions || 0)} -${Number(item.pr_deletions || 0)})</h4>
+          <div class="uxi-pr-file-list">${fileRowsHtml}</div>
+        </div>
+        <div class="insp-sec">
+          <h4>CI · 검증 체크 상세</h4>
+          <div class="uxi-ci-check-list">${ciRowsHtml}</div>
+        </div>
+        <div class="insp-sec">
+          <h4>포함된 최근 커밋 <span class="badge">${recentCommits.length}건</span></h4>
+          <div class="uxi-branch-commits">${commitRowsHtml}</div>
+        </div>
+        ${p2pDetailsHtml}
+        <div class="insp-sec">
+          <h4>최근 활동 로그</h4>
+          <div class="term-box" id="infAuditBox" aria-busy="true"><div class="w4-skel-line" style="height:12px;width:64%;margin-bottom:5px"></div><div class="w4-skel-line" style="height:12px;width:82%"></div></div>
+        </div>
+        <div class="uxi-pr-actions">
+          <button type="button" class="btn sm emerald" data-pr-action="approve">✓ 승인</button>
+          <button type="button" class="btn sm primary" data-pr-jump="task">과제 상세</button>
+          <button type="button" class="btn sm" data-pr-jump="thread">논의 열기</button>
+          ${prUrlRaw ? (prUrl ? `<a class="btn sm uxi-pr-gh" href="${esc(prUrl)}" target="_blank" rel="noopener noreferrer" role="button" title="GitHub PR 열기">↗ GitHub</a>` : `<span class="btn sm uxi-pr-gh" title="안전하지 않은 PR 링크는 비활성화됨">↗ GitHub</span>`) : ''}
+        </div>
+      </div>
+    `, { type: 'inflight', id: `INF:${item.id}`, title: item.title, data: item });
+    bindMobInspJumpChips();
+
+    const inspRoot = document.getElementById('inspBody');
+    const openLinkedTask = async () => {
+      const t = state.tasks.find(x => x.task_id === item.id) || { task_id: item.id, title: item.title, area_id: item.area_id };
+      await openTaskInspector(t);
+    };
+    const openLinkedThread = () => { switchTab('threads'); };
+    inspRoot?.querySelectorAll('[data-pr-jump="task"]').forEach(btn => btn.addEventListener('click', openLinkedTask));
+    inspRoot?.querySelectorAll('[data-pr-jump="thread"]').forEach(btn => btn.addEventListener('click', openLinkedThread));
+    inspRoot?.querySelectorAll('[data-pr-copy]').forEach(btn => btn.addEventListener('click', async () => {
+      const txt = btn.dataset.prCopy || '';
+      try { await navigator.clipboard.writeText(txt); toast(`설계 경로 복사됨: ${txt}`, 'ok'); }
+      catch { toast(txt, 'info'); }
+    }));
+    inspRoot?.querySelectorAll('[data-pr-action="approve"]').forEach(btn => btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        await api(`/api/tasks/${encodeURIComponent(item.id)}/comments`, {
+          method: 'POST',
+          body: JSON.stringify({
+            author: state.currentUser || '대표',
+            body: `PR ${item.pr_number ? `#${item.pr_number}` : item.id} 변경 요약·파일·CI를 확인했습니다. 승인합니다.`,
+            entry_kind: 'decision',
+            evidence_ref: item.pr_number ? `PR #${item.pr_number}` : (item.branch || item.id)
+          })
+        });
+        btn.textContent = '✓ 승인 기록됨';
+        toast('승인 의견을 활동 이력에 기록했습니다.', 'ok');
+      } catch (err) {
+        btn.disabled = false;
+        toast(err.message || '승인 기록에 실패했습니다.', 'err');
+      }
+    }));
+    inspRoot?.querySelectorAll('.uxi-sha[data-copy-text]').forEach(b => b.addEventListener('click', async e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const txt = b.dataset.copyText || '';
+      try { await navigator.clipboard.writeText(txt); toast(`SHA 복사됨: ${txt}`, 'ok'); }
+      catch { toast(txt, 'info'); }
+    }));
+
+    try {
+      const r = await api(`/api/tasks/${encodeURIComponent(item.id)}/audit`);
+      const box = document.getElementById('infAuditBox');
+      if (box) {
+        box.innerHTML = (r.audit || []).length
+          ? r.audit.map(a => `<div class="term-line"><span style="color:#94a3b8">${fmtDate(a.at)}</span><span style="color:#38bdf8">${esc(a.actor)}</span><span>${esc(a.event)}</span></div>`).join('')
+          : '로그 없음';
+      }
+    } catch { /* ignore */ }
+  }
+
+  function openAreaInspector(a) {
+    // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
+    const rfApproved = Boolean(a.approved_by);
+    const rfAreaTasks = (state.tasks || []).filter(t => t.area_id === a.area_id);
+    const rfActive = rfAreaTasks.filter(t => t.status !== 'done' && t.status !== 'cancelled').length;
+    const rfPrCnt = rfAreaTasks.filter(t => t.pr_number).length;
+    const rfOwner = uxiAreaOwnerLabel(a);
+    const rfDiverge = uxiDivergeText(a, 'main');
+    const rfSummaryHtml = `
+      <div class="insp-sec mob-insp-readfirst">
+        <h4>핵심 요약</h4>
+        <div class="mob-rf-grid">
+          ${mobReadFirstCell('승인', `<span class="badge ${rfApproved ? 'ok' : 'warn'}">${rfApproved ? '✓ 승인됨' : '승인 대기'}</span>`)}
+          ${mobReadFirstCell('담당', `<span class="badge">${esc(rfOwner)}</span>`)}
+          ${mobReadFirstCell('머지 순서', `#${a.merge_order || '-'}`)}
+          ${mobReadFirstCell('브랜치', `<span class="mono">${esc(a.branch || `area/${a.name}`)}</span>`)}
+          ${mobReadFirstCell('앞섬/뒤처짐', `<span class="badge">${esc(rfDiverge)}</span>`)}
+          ${mobReadFirstCell('활성 과제', `<span class="badge">${rfActive}건</span>`)}
+          ${rfPrCnt ? mobReadFirstCell('PR', `<span class="badge cyan">${rfPrCnt}건</span>`) : ''}
+          ${a.drift_count ? mobReadFirstCell('커밋 지연', `<span class="badge danger">${esc(a.drift_count)}</span>`) : ''}
+        </div>
+      </div>
+      ${mobInspJumpChipsHtml([
+        { tab: 'tasks', label: '관련 과제', title: '할일 보드에서 이 영역 과제 보기' },
+        { tab: 'inflight', label: 'PR', title: '진행중 PR·배포 파이프라인 열기' },
+        { tab: 'threads', label: '스레드', title: '결정·논의 탭 열기' },
+      ])}
+    `;
+    // ---- UXI-R05 (#57): 브랜치 커밋 이력 (최대 10건 · SHA 복사 · GitHub 링크) ----
+    const inspCommits = uxiAreaCommits(a).slice(0, 10);
+    const uxiBranchCommitsHtml = list => list.length
+      ? list.map(uxiCommitDetailRowHtml).join('')
+      : '<div class="muted" style="font-size:12px">아직 커밋 없음 — 브랜치 동기화 또는 작업 시작 대기</div>';
+    const violCnt = Number(a.area_violation || 0);
+    const uxiViolHtml = violCnt > 0 ? `
+      <div class="insp-sec">
+        <h4>영역 경계 위반</h4>
+        <div class="uxi-violation-box">
+          <span class="badge danger">${f4Icon('warn', 12)} 위반 ${violCnt}건 감지</span>
+          <div class="uxi-violation-file">승인된 글롭 외 파일 수정이 감지되었습니다. 연결된 <code>PR</code>·위반 스레드에서 상세 파일과 사유를 확인하세요.</div>
+          <button type="button" class="btn sm danger-outline" id="btnUxiViolJump">위반 스레드·PR 확인 ↗</button>
+        </div>
+      </div>` : '';
+    setInspector('영역', `${a.name} (${a.branch})`, `${rfSummaryHtml}
+      ${uxiViolHtml}
+      <div class="insp-sec">
+        <h4>브랜치 커밋 이력 <span class="badge">${inspCommits.length}건</span></h4>
+        <div class="uxi-branch-commits" id="uxiBranchCommits">${uxiBranchCommitsHtml(inspCommits)}</div>
+      </div>
+      <div class="insp-sec">
+        <h4>영역 경계 정보</h4>
+        <div style="font-size:11.5px"><b>소유 장치:</b> ${esc(a.owner_host || a.owner_host_id || '-')}</div>
+        <div style="font-size:11.5px"><b>승인자:</b> ${esc(a.approved_by || '미승인')}</div>
+        <div style="font:500 11px var(--mono);background:var(--surface);padding:6px;border-radius:6px;border:1px solid var(--border)">${esc(parseList(a.scope_globs).join('\n'))}</div>
+        ${!a.approved_by ? `<button class="btn sm emerald" id="btnInspApproveArea">영역 승인</button>` : ''}
+      </div>
+    `, { type: 'area', id: a.area_id, title: a.name, data: a });
+    bindMobInspJumpChips();
+
+    // SHA 복사 바인딩 (인스펙터 커밋 행)
+    const bindUxiShaCopy = root => {
+      root.querySelectorAll('.uxi-sha[data-copy-text]').forEach(b => b.addEventListener('click', async e => {
+        e.preventDefault();
+        e.stopPropagation();
+        const txt = b.dataset.copyText || '';
+        try { await navigator.clipboard.writeText(txt); toast(`SHA 복사됨: ${txt}`, 'ok'); }
+        catch { toast(txt, 'info'); }
+      }));
+    };
+    const commitsBox = document.getElementById('uxiBranchCommits');
+    if (commitsBox) bindUxiShaCopy(commitsBox);
+    // 최신 커밋 비동기 갱신 (GET /api/areas/<id>/commits)
+    (async () => {
+      try {
+        const r = await api(`/api/areas/${encodeURIComponent(a.area_id)}/commits`);
+        const fresh = (Array.isArray(r && r.commits) ? r.commits : []).filter(c => c && (c.sha || c.short_sha));
+        const box = document.getElementById('uxiBranchCommits');
+        if (box && fresh.length && (state.selected?.type === 'area' && state.selected?.id === a.area_id)) {
+          box.innerHTML = uxiBranchCommitsHtml(fresh.slice(0, 10));
+          bindUxiShaCopy(box);
+        }
+      } catch {}
+    })();
+
+    document.getElementById('btnUxiViolJump')?.addEventListener('click', async () => {
+      const th = (state.threads || []).find(t => (t.status === 'needs_human' || t.status === 'open')
+        && (t.kind === 'area_violation' || String(t.title || '').toLowerCase().includes('violation'))
+        && (t.area_id === a.area_id || t.area_name === a.name || parseList(t.related_areas).some(r => r === a.area_id || r === a.name)));
+      if (th) {
+        state.activeThreadId = th.thread_id;
+        await switchTab('threads');
+        await openThreadInspector(th.thread_id);
+      } else {
+        await switchTab(Number(a.open_pr_number || 0) > 0 ? 'inflight' : 'threads');
+      }
+    });
+
+    document.getElementById('btnInspApproveArea')?.addEventListener('click', async () => {
+      await api(`/api/areas/${encodeURIComponent(a.area_id)}/approve`, { method: 'POST', body: JSON.stringify({ approved_by: 'human' }) });
+      toast('승인되었습니다.', 'ok');
+      await refreshAll();
+    });
+  }
+
+  async function openThreadInspector(threadId) {
+    try {
+      const d = await api(`/api/threads/${encodeURIComponent(threadId)}`);
+      const t = d.thread || d;
+      const comments = d.comments || [];
+      const inRoomMode = state.tab === 'threads' && state.threadViewMode === 'room' && !isMobileViewport();
+      const linkedTask = (state.tasks || []).find(x => x.task_id === t.task_id);
+      const linkedArea = (state.areas || []).find(x => x.area_id === t.area_id || x.name === t.area_name);
+      const roomContextHtml = `
+        <div class="insp-sec">
+          <h4>연관 근거 · 영향 범위</h4>
+          <div style="display:flex;gap:5px;flex-wrap:wrap">${impactBadgesHtml(t)}</div>
+        </div>
+        ${linkedTask ? `
+          <div class="insp-sec">
+            <h4>연관 할일</h4>
+            <div style="display:flex;flex-direction:column;gap:6px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:9px 10px">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <b style="font-size:12.5px">${esc(fmtHumanId(linkedTask.task_id, 'task'))} · ${esc(linkedTask.title)}</b>
+                ${statusBadge(linkedTask.status)}
+              </div>
+              <div class="muted" style="font-size:11.5px">담당: ${esc(resolvePeerDisplayName(linkedTask.assignee_id || '-', linkedTask))}${linkedTask.pr_number ? ` · PR #${esc(linkedTask.pr_number)}` : ''}</div>
+              <button type="button" class="btn xs" id="btnThrInspOpenTask">할일 상세 열기 ↗</button>
+            </div>
+          </div>` : ''}
+        ${linkedArea ? `
+          <div class="insp-sec">
+            <h4>연관 영역</h4>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:8px 10px">
+              <div><b style="font-size:12.5px">${esc(linkedArea.name)}</b><div class="mono muted" style="font-size:11px">${esc(linkedArea.branch || '')}</div></div>
+              <button type="button" class="btn xs" id="btnThrInspOpenArea">영역 보기 ↗</button>
+            </div>
+          </div>` : ''}
+        <div class="insp-sec">
+          <h4>안건 메타</h4>
+          <div class="cir-prop-list">
+            <div class="cir-prop-row"><div class="cir-prop-k">상태</div><div class="cir-prop-v">${esc(t.status || '-')}</div></div>
+            <div class="cir-prop-row"><div class="cir-prop-k">메시지</div><div class="cir-prop-v">${comments.length}건</div></div>
+            <div class="cir-prop-row"><div class="cir-prop-k">최근 갱신</div><div class="cir-prop-v">${esc(fmtTimeAgo(t.updated_at || t.created_at))}</div></div>
+          </div>
+          <div class="muted" style="font-size:11.5px;margin-top:6px">결단·코멘트는 중앙 회의실 브리프에서 바로 처리할 수 있습니다.</div>
+        </div>
+        ${t.resolution ? `<div class="insp-sec"><h4>확정된 결론</h4><div>${esc(t.resolution)}</div></div>` : ''}`;
+      const fullThreadHtml = `
+        <div class="insp-sec">
+          <h4>영향 범위</h4>
+          <div style="display:flex;gap:4px;flex-wrap:wrap">${impactBadgesHtml(t)}</div>
+        </div>
+        <div class="insp-sec">
+          <h4>논의 스레드 (${comments.length})</h4>
+          ${comments.length ? comments.map(c => `
+            <div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:7px 9px">
+              <div style="display:flex;justify-content:space-between;font:600 10px var(--mono);color:var(--muted)">
+                <span>${esc(c.author)}</span><span>${fmtTimeAgo(c.created_at)}</span>
+              </div>
+              <div style="font-size:11.5px;margin-top:3px">${esc(c.body)}</div>
+            </div>
+          `).join('') : '<div class="muted" style="font-size:11px">코멘트가 없습니다.</div>'}
+        </div>
+        ${t.status !== 'resolved' ? `
+          <div class="insp-sec">
+            <h4>결론 확정 &amp; 후속 과제</h4>
+            <textarea id="thrResText" rows="2" placeholder="결정/합의 내용을 입력하세요..."></textarea>
+            <label style="font-size:11px;display:flex;align-items:center;gap:5px"><input type="checkbox" id="thrFollowupChk"> 후속 과제 1클릭 생성</label>
+            <button class="btn sm emerald" id="btnResolveThread">결론 확정 (Resolve)</button>
+          </div>
+        ` : `<div class="insp-sec"><h4>확정된 결론</h4><div>${esc(t.resolution)}</div></div>`}`;
+      setInspector(inRoomMode ? '연관 근거' : '결단 안건', `${fmtHumanId(t.thread_id, 'thread')} · ${t.title}`, inRoomMode ? roomContextHtml : fullThreadHtml, { type: 'thread', id: t.thread_id, title: t.title, data: t });
+      document.getElementById('btnThrInspOpenTask')?.addEventListener('click', () => { if (linkedTask) openTaskInspector(linkedTask); });
+      document.getElementById('btnThrInspOpenArea')?.addEventListener('click', () => { if (linkedArea) openAreaInspector(linkedArea); });
+
+      document.getElementById('btnResolveThread')?.addEventListener('click', async () => {
+        const resTxt = document.getElementById('thrResText').value.trim();
+        if (!resTxt) return toast('결정 내용을 입력하세요.', 'err');
+        const followup = document.getElementById('thrFollowupChk').checked;
+        await api(`/api/threads/${encodeURIComponent(t.thread_id)}/resolve`, {
+          method: 'POST',
+          body: JSON.stringify({ resolution: resTxt, decided_by: 'human', create_followup_task: followup, followup_title: `[후속] ${t.title}`, followup_area_id: t.area_id })
+        });
+        toast('결론이 확정되었습니다.', 'ok');
+        await refreshAll();
+        await openThreadInspector(t.thread_id);
+      });
+    } catch (err) { toast(err.message, 'err'); }
+  }
+
+  function openDeviceInspector(d, opts = {}) {
+    const firstPeer = (d.members || [])[0]?.peer_id || '';
+    const baseUrl = API_BASE || location.origin;
+    const uninstUrl = os => `${API_BASE}/api/devices/uninstaller?os=${os}&host_id=${encodeURIComponent(d.host_id)}&teamd_url=${encodeURIComponent(baseUrl)}`;
+    const statusLabel = d.status === 'revoked' ? '<span class="badge danger">해지됨</span>' : `<span class="badge ${d.status === 'active' ? 'ok' : 'warn'}">${esc(d.status)}</span>`;
+    // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
+    const rfSummaryHtml = `
+      <div class="insp-sec mob-insp-readfirst">
+        <h4>핵심 요약</h4>
+        <div class="mob-rf-grid">
+          ${mobReadFirstCell('상태', statusLabel)}
+          ${mobReadFirstCell('Tailscale IP', `<span class="mono">${esc(d.tailscale_ip || '-')}</span>`)}
+          ${mobReadFirstCell('소속 피어', `<span class="badge">${(d.members || []).length}명</span>`)}
+          ${mobReadFirstCell('마지막 신호', esc(fmtTimeAgo(d.last_seen_at)))}
+        </div>
+      </div>
+      ${mobInspJumpChipsHtml([
+        { tab: 'devices', label: '토플로지', title: '장치·토플로지 맵 보기' },
+        { tab: 'tasks', label: '과제', title: '할일 보드 열기' },
+      ])}
+    `;
+
+    setInspector('장치', `${d.display_name} (${d.host_id})`, `${rfSummaryHtml}
+      <div class="insp-sec">
+        <h4>장치 상세</h4>
+        <div style="font-size:11.5px"><b>Tailscale IP:</b> <code>${esc(d.tailscale_ip || '-')}</code></div>
+        <div style="font-size:11.5px;display:flex;align-items:center;gap:6px"><b>상태:</b> ${statusLabel} <span>· 소속 피어 ${(d.members || []).length}명</span></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn sm" id="btnInspRotateTok">토큰 재발급</button>
+          <button class="btn sm danger-outline" id="btnInspUnregister">장치 등록 해지</button>
+        </div>
+        <div class="unreg-box" id="inspUnregBox" ${opts.openUnreg ? '' : 'hidden'}>
+          <div style="font-size:11px;color:var(--red);line-height:1.45">
+            즉시 Bearer 토큰이 폐기되어 원격 리포터 연결이 차단되고 대시보드에서 해지됩니다.
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;font-size:11px;cursor:pointer">
+            <input type="checkbox" id="chkInspPurge" checked>
+            <span>목록에서 완전히 삭제 (purge)</span>
+          </label>
+          <div style="display:flex;gap:6px">
+            <button class="btn sm danger" id="btnInspUnregConfirm">등록 해지 실행</button>
+            <button class="btn sm" id="btnInspUnregCancel">취소</button>
+          </div>
+          <div class="unreg-links">
+            <span class="muted" style="font-size:10px;width:100%">원격 서비스 제거 파일 내려받기:</span>
+            <a class="unreg-link" href="${esc(uninstUrl('macos'))}" download>macOS .sh</a>
+            <a class="unreg-link" href="${esc(uninstUrl('linux'))}" download>Linux .sh</a>
+            <a class="unreg-link" href="${esc(uninstUrl('windows'))}" download>Windows .ps1</a>
+          </div>
+        </div>
+      </div>
+      ${renderBridgeInspectorSection(firstPeer, '')}
+    `, { type: 'device', id: d.host_id, title: d.display_name, data: d });
+    bindMobInspJumpChips();
+
+    document.getElementById('btnInspRotateTok').addEventListener('click', () => rotateDeviceToken(d.host_id));
+    document.getElementById('btnInspUnregister').addEventListener('click', () => {
+      const box = document.getElementById('inspUnregBox');
+      box.hidden = !box.hidden;
+    });
+    document.getElementById('btnInspUnregCancel').addEventListener('click', () => {
+      document.getElementById('inspUnregBox').hidden = true;
+    });
+    document.getElementById('btnInspUnregConfirm').addEventListener('click', async () => {
+      const purge = Boolean(document.getElementById('chkInspPurge')?.checked);
+      await unregisterDevice(d.host_id, purge);
+    });
+    bindBridgeInspectorEvents(() => openDeviceInspector(d));
+  }
+

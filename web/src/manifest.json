@@ -1,0 +1,29 @@
+{
+  "output": "web/team.html",
+  "parts": [
+    "web/src/html/00-head-open.html",
+    "web/src/css/01-tokens-base.css",
+    "web/src/css/02-shell-components.css",
+    "web/src/css/03-views-desktop.css",
+    "web/src/css/04-onboarding.css",
+    "web/src/css/05-mobile.css",
+    "web/src/css/06-uxi-cards.css",
+    "web/src/css/07-klic-focus-layer.css",
+    "web/src/html/01-shell-body.html",
+    "web/src/html/02-overlays-script-open.html",
+    "web/src/js/01-state-helpers.js",
+    "web/src/js/02-mobile-layers-undo.js",
+    "web/src/js/03-api-sse-chrome.js",
+    "web/src/js/04-onboarding-portfolio.js",
+    "web/src/js/05-view-wbs.js",
+    "web/src/js/06-view-tasks.js",
+    "web/src/js/07-view-areas.js",
+    "web/src/js/08-view-inflight.js",
+    "web/src/js/09-view-threads.js",
+    "web/src/js/10-view-devices.js",
+    "web/src/js/11-inspector.js",
+    "web/src/js/12-modals-auth-access.js",
+    "web/src/js/13-init-shortcuts.js",
+    "web/src/html/99-tail.html"
+  ]
+}
