@@ -25,7 +25,8 @@ import hashlib
 import json
 import os
 import sys
-from pathlib import Path
+import tempfile
+from pathlib import Path, PureWindowsPath
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MANIFEST_PATH = REPO_ROOT / "web" / "src" / "manifest.json"
@@ -35,6 +36,53 @@ PART_EXTENSIONS = (".css", ".html", ".js")
 def fail(message: str) -> int:
     print(f"[build_team_html] ERROR: {message}", file=sys.stderr)
     return 1
+
+
+def resolve_confined_path(rel_str: str, base_dir: Path, label: str) -> Path | None:
+    if not isinstance(rel_str, str) or not rel_str:
+        fail(f"{label} must be a non-empty relative path string")
+        return None
+
+    rel_path = Path(rel_str)
+    if (
+        rel_str.startswith("/")
+        or rel_path.is_absolute()
+        or "\\" in rel_str
+        or PureWindowsPath(rel_str).drive
+    ):
+        fail(f"{label} must not be absolute or use Windows drive/backslash syntax: {rel_str!r}")
+        return None
+
+    segments = rel_str.split("/")
+    if any(segment in (".", "..") for segment in segments) or any(
+        part in (".", "..") for part in rel_path.parts
+    ):
+        fail(f"{label} must not contain '.' or '..' path segments: {rel_str!r}")
+        return None
+
+    candidate = REPO_ROOT / rel_str
+    if candidate.is_symlink():
+        fail(f"{label} must not be a symlink: {rel_str}")
+        return None
+
+    current = candidate.parent
+    while current != REPO_ROOT and current.is_relative_to(REPO_ROOT):
+        if current.is_symlink():
+            fail(f"{label} has a symlinked parent directory: {current}")
+            return None
+        current = current.parent
+
+    try:
+        resolved_base = base_dir.resolve()
+        resolved_target = candidate.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        fail(f"{label} cannot be resolved safely: {exc}")
+        return None
+
+    if not resolved_target.is_relative_to(resolved_base) or resolved_target == resolved_base:
+        fail(f"{label} escapes its allowed directory: {rel_str}")
+        return None
+    return candidate
 
 
 def load_manifest() -> dict | None:
@@ -63,8 +111,14 @@ def load_manifest() -> dict | None:
 
 def assemble(manifest: dict) -> bytes | None:
     parts: list[bytes] = []
+    src_root = REPO_ROOT / "web" / "src"
     for part in manifest["parts"]:
-        path = REPO_ROOT / part
+        path = resolve_confined_path(part, src_root, "manifest part")
+        if path is None:
+            return None
+        if path.is_symlink():
+            fail(f"part file listed in manifest must not be a symlink: {part}")
+            return None
         if not path.is_file():
             fail(f"part file listed in manifest is missing: {part}")
             return None
@@ -75,21 +129,50 @@ def assemble(manifest: dict) -> bytes | None:
 def check_orphans(manifest: dict) -> list[str]:
     listed = {os.path.normpath(p) for p in manifest["parts"]}
     src_root = REPO_ROOT / "web" / "src"
-    orphans = sorted(
-        os.path.normpath(str(path.relative_to(REPO_ROOT)))
-        for path in src_root.rglob("*")
-        if path.is_file()
-        and path.suffix in PART_EXTENSIONS
-        and os.path.normpath(str(path.relative_to(REPO_ROOT))) not in listed
-    )
-    return orphans
+    findings: list[str] = []
+
+    def rel(path: Path) -> str:
+        return os.path.normpath(str(path.relative_to(REPO_ROOT)))
+
+    if src_root.is_symlink():
+        return [f"{rel(src_root)} (symlink)"]
+
+    for root, dirnames, filenames in os.walk(src_root, followlinks=False):
+        root_path = Path(root)
+        for name in dirnames:
+            path = root_path / name
+            if path.is_symlink():
+                findings.append(f"{rel(path)} (symlink)")
+        for name in filenames:
+            path = root_path / name
+            rel_path = rel(path)
+            if path.is_symlink():
+                findings.append(f"{rel_path} (symlink)")
+            elif path.is_file() and path.suffix in PART_EXTENSIONS and rel_path not in listed:
+                findings.append(rel_path)
+    return sorted(findings)
 
 
 def write_atomic(output_path: Path, data: bytes) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path.with_name(output_path.name + ".tmp")
-    tmp_path.write_bytes(data)
-    os.replace(tmp_path, output_path)
+    tmp_path: Path | None = None
+    replaced = False
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=output_path.parent,
+            prefix=f".{output_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_path = Path(tf.name)
+            tf.write(data)
+            tf.flush()
+            os.fsync(tf.fileno())
+        os.replace(tmp_path, output_path)
+        replaced = True
+    finally:
+        if not replaced and tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -124,7 +207,19 @@ def main(argv: list[str] | None = None) -> int:
     if data is None:
         return 1
 
-    output_path = REPO_ROOT / manifest["output"]
+    output_path = resolve_confined_path(manifest["output"], REPO_ROOT, "manifest output")
+    if output_path is None:
+        return 1
+    try:
+        resolved_root = REPO_ROOT.resolve()
+        resolved_output_parent = output_path.parent.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        fail(f"manifest output parent cannot be resolved safely: {exc}")
+        return 1
+    if not resolved_output_parent.is_relative_to(resolved_root):
+        fail(f"manifest output parent escapes its allowed directory: {manifest['output']}")
+        return 1
+
     digest = hashlib.sha256(data).hexdigest()
     line_count = data.count(b"\n")
 
