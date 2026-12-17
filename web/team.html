@@ -5974,6 +5974,11 @@ p,.onb-helper{text-wrap:pretty}
 @media(min-width:821px){
   .app.insp-closed #rightInspector,
   .app.insp-closed #inspResizer{display:none}
+  .icon-rail::after{display:none}
+  .center-col .folder-tabs,
+  :root[data-theme="dark"] .center-col .folder-tabs{
+    z-index:28;overflow:visible;
+  }
   footer.bottom-bar{
     position:fixed;left:0;bottom:0;width:1px;height:1px;overflow:hidden;opacity:0;
     pointer-events:none;padding:0;border:0;margin:0;
@@ -5982,12 +5987,15 @@ p,.onb-helper{text-wrap:pretty}
     position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);
     margin:0;padding:0;border:0;
   }
-  .folder-tab.ft-work-hidden,
-  .folder-tab.ft-ops-tab[aria-selected="false"]{
+  .center-col .folder-tab.ft-work-hidden,
+  .center-col .folder-tab.ft-ops-tab[aria-selected="false"],
+  :root[data-theme="dark"] .center-col .folder-tab.ft-work-hidden,
+  :root[data-theme="dark"] .center-col .folder-tab.ft-ops-tab[aria-selected="false"]{
     position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);
     pointer-events:none;border:0;padding:0;margin:0;
   }
-  .folder-tab.ft-ops-tab[aria-selected="true"]{
+  .center-col .folder-tab.ft-ops-tab[aria-selected="true"],
+  :root[data-theme="dark"] .center-col .folder-tab.ft-ops-tab[aria-selected="true"]{
     position:relative;width:auto;height:auto;overflow:visible;clip-path:none;
     pointer-events:auto;margin-left:6px;
   }
@@ -6023,7 +6031,7 @@ p,.onb-helper{text-wrap:pretty}
   .ft-ops-chev{font-size:10px;color:var(--muted)}
   .ft-ops-menu[open] .ft-ops-chev{transform:rotate(180deg)}
   .ft-ops-pop{
-    position:absolute;top:calc(100% + 7px);right:0;min-width:242px;padding:5px;
+    position:absolute;top:calc(100% + 7px);right:0;z-index:50;min-width:242px;padding:5px;
     display:flex;flex-direction:column;gap:3px;background:var(--surface);
     border:1px solid var(--border);border-radius:var(--r-panel);box-shadow:var(--shadow-md);
   }
@@ -12015,13 +12023,10 @@ p,.onb-helper{text-wrap:pretty}
       </div>
       <div class="toolbar wbs-toolbar">
         <div class="toolbar-left mob-scroll-strip wbs-toolbar-actions">
-          <div class="seg-pill work-view-seg" role="group" aria-label="작업 보기 방식 전환">
-            <button type="button" data-work-subtab="wbs" class="${state.tab === 'wbs' ? 'active' : ''}" aria-pressed="${state.tab === 'wbs' ? 'true' : 'false'}">WBS·간트</button>
-            <button type="button" data-work-subtab="tasks" class="${state.tab === 'tasks' ? 'active' : ''}" aria-pressed="${state.tab === 'tasks' ? 'true' : 'false'}">할일 보드</button>
-          </div>
-          <div class="seg-pill" id="wbsModeSwitch">
-            <button type="button" data-wbsmode="gantt" class="${state.wbsViewMode === 'gantt' ? 'active' : ''}">WBS 간트</button>
-            <button type="button" data-wbsmode="calendar" class="${state.wbsViewMode === 'calendar' ? 'active' : ''}">캘린더</button>
+          <div class="seg-pill work-view-seg" id="wbsModeSwitch" role="group" aria-label="작업 보기 방식 전환">
+            <button type="button" data-wbsmode="gantt" class="${state.wbsViewMode === 'gantt' ? 'active' : ''}" aria-pressed="${state.wbsViewMode === 'gantt' ? 'true' : 'false'}">WBS·간트</button>
+            <button type="button" data-wbsmode="calendar" class="${state.wbsViewMode === 'calendar' ? 'active' : ''}" aria-pressed="${state.wbsViewMode === 'calendar' ? 'true' : 'false'}">캘린더</button>
+            <button type="button" data-work-subtab="tasks" class="" aria-pressed="false">할일 보드</button>
           </div>
           <button class="btn sm primary" id="btnWbsAddMs">+ 마일스톤</button>
           <button class="btn sm" id="btnWbsAddTask">+ 과제</button>
@@ -12264,7 +12269,7 @@ p,.onb-helper{text-wrap:pretty}
         }));
       });
     }));
-    el.querySelectorAll('#wbsModeSwitch button').forEach(b => b.addEventListener('click', () => {
+    el.querySelectorAll('#wbsModeSwitch button[data-wbsmode]').forEach(b => b.addEventListener('click', () => {
       state.wbsViewMode = b.dataset.wbsmode;
       state.mobWbsPane = b.dataset.wbsmode === 'calendar' ? 'calendar' : (state.mobWbsPane === 'timeline' ? 'timeline' : 'tree');
       renderWbsView(el);
@@ -12785,13 +12790,10 @@ p,.onb-helper{text-wrap:pretty}
       </div>
       <div class="toolbar cal-toolbar-mob">
         <div class="toolbar-left mob-scroll-strip">
-          <div class="seg-pill work-view-seg" role="group" aria-label="작업 보기 방식 전환">
-            <button type="button" data-work-subtab="wbs" class="${state.tab === 'wbs' ? 'active' : ''}" aria-pressed="${state.tab === 'wbs' ? 'true' : 'false'}">WBS·간트</button>
-            <button type="button" data-work-subtab="tasks" class="${state.tab === 'tasks' ? 'active' : ''}" aria-pressed="${state.tab === 'tasks' ? 'true' : 'false'}">할일 보드</button>
-          </div>
-          <div class="seg-pill" id="wbsModeSwitch">
-            <button type="button" data-wbsmode="gantt">WBS 간트</button>
-            <button type="button" data-wbsmode="calendar" class="active">캘린더</button>
+          <div class="seg-pill work-view-seg" id="wbsModeSwitch" role="group" aria-label="작업 보기 방식 전환">
+            <button type="button" data-wbsmode="gantt" aria-pressed="false">WBS·간트</button>
+            <button type="button" data-wbsmode="calendar" class="active" aria-pressed="true">캘린더</button>
+            <button type="button" data-work-subtab="tasks" aria-pressed="false">할일 보드</button>
           </div>
           <div class="seg-pill" id="calModeSwitch">
             <button type="button" data-calmode="month" class="${state.calMode === 'month' ? 'active' : ''}">월간</button>
@@ -12875,7 +12877,7 @@ p,.onb-helper{text-wrap:pretty}
       const t = findWbsTask(row.dataset.agendaTask);
       if (t) openTaskInspector(t);
     }));
-    el.querySelectorAll('#wbsModeSwitch button').forEach(b => b.addEventListener('click', () => {
+    el.querySelectorAll('#wbsModeSwitch button[data-wbsmode]').forEach(b => b.addEventListener('click', () => {
       state.wbsViewMode = b.dataset.wbsmode;
       state.mobWbsPane = b.dataset.wbsmode === 'calendar' ? 'calendar' : 'tree';
       renderWbsView(el);
@@ -13482,8 +13484,9 @@ p,.onb-helper{text-wrap:pretty}
       <div class="toolbar tasks-toolbar">
         <div class="toolbar-left mob-scroll-strip">
           <div class="seg-pill work-view-seg" role="group" aria-label="작업 보기 방식 전환">
-            <button type="button" data-work-subtab="wbs" class="${state.tab === 'wbs' ? 'active' : ''}" aria-pressed="${state.tab === 'wbs' ? 'true' : 'false'}">WBS·간트</button>
-            <button type="button" data-work-subtab="tasks" class="${state.tab === 'tasks' ? 'active' : ''}" aria-pressed="${state.tab === 'tasks' ? 'true' : 'false'}">할일 보드</button>
+            <button type="button" data-work-subtab="wbs" aria-pressed="false">WBS·간트</button>
+            <button type="button" data-work-subtab="calendar" aria-pressed="false">캘린더</button>
+            <button type="button" data-work-subtab="tasks" class="active" aria-pressed="true">할일 보드</button>
           </div>
           <div class="seg-pill" id="taskModeSwitch">
             <button type="button" data-tmode="kanban" class="${state.taskViewMode === 'kanban' ? 'active' : ''}">칸반</button>
@@ -22518,7 +22521,18 @@ p,.onb-helper{text-wrap:pretty}
       const workBtn = e.target.closest('[data-work-subtab]');
       if (!workBtn) return;
       e.preventDefault();
-      switchTab(workBtn.dataset.workSubtab);
+      const target = workBtn.dataset.workSubtab;
+      if (target === 'calendar') {
+        state.wbsViewMode = 'calendar';
+        state.mobWbsPane = 'calendar';
+        switchTab('wbs');
+      } else if (target === 'wbs') {
+        state.wbsViewMode = 'gantt';
+        state.mobWbsPane = 'tree';
+        switchTab('wbs');
+      } else {
+        switchTab(target);
+      }
     });
     document.getElementById('opsToolsMenu')?.addEventListener('toggle', e => {
       const trigger = e.currentTarget.querySelector('.ft-ops-trigger');
