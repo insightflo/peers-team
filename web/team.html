@@ -5969,7 +5969,7 @@ p,.onb-helper{text-wrap:pretty}
 .pf-meta-jump:focus-visible{outline:2px solid var(--cyan);outline-offset:2px;border-radius:var(--r-sm)}
 .work-view-seg{margin-right:2px}
 @media(max-width:820px){
-  .desk-insp-toggle,.desk-insp-close{display:none!important}
+  .desk-insp-toggle,.desk-insp-close,.work-view-seg{display:none!important}
 }
 @media(min-width:821px){
   .app.insp-closed #rightInspector,
@@ -6011,7 +6011,8 @@ p,.onb-helper{text-wrap:pretty}
   .center-col .folder-tab.ft-last.is-work-tab-active{
     border-top-right-radius:0;border-bottom-right-radius:0;margin-right:-1px;
   }
-  .center-col .folder-tab.is-work-tab-active{
+  .center-col .folder-tab.is-work-tab-active,
+  :root[data-theme="dark"] .center-col .folder-tab.is-work-tab-active{
     color:var(--klic-accent);border-bottom-color:var(--klic-accent);font-weight:700;
   }
   .ft-ops-menu{
@@ -9523,11 +9524,14 @@ p,.onb-helper{text-wrap:pretty}
       b.classList.toggle('active', sel);
       b.setAttribute('aria-current', sel ? 'page' : 'false');
     });
+    const deskWorkTaskActive = !isMobileViewport() && state.tab === 'tasks';
     document.querySelectorAll('.folder-tab[data-tab]').forEach(b => {
-      const sel = b.dataset.tab === state.tab;
+      const workSel = b.dataset.tab === 'wbs' && (state.tab === 'wbs' || state.tab === 'tasks');
+      const sel = deskWorkTaskActive
+        ? b.dataset.tab === 'wbs'
+        : b.dataset.tab === state.tab;
       b.setAttribute('aria-selected', sel ? 'true' : 'false');
       b.setAttribute('tabindex', sel ? '0' : '-1');
-      const workSel = b.dataset.tab === 'wbs' && (state.tab === 'wbs' || state.tab === 'tasks');
       b.classList.toggle('is-work-tab-active', workSel);
       if ((sel || workSel) && typeof b.scrollIntoView === 'function') {
         try { b.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch {}
@@ -11615,16 +11619,18 @@ p,.onb-helper{text-wrap:pretty}
     });
     // MOB3-R08: 카드 수치 타일 원탭 딥링크 (완료/실행→할일, PR→진행중, 미결정→논의) + 복귀 필
     el.querySelectorAll('[data-pf-metric]').forEach(b => {
-      const runMetric = () => {
+      const runMetric = async () => {
         const m = b.dataset.pfMetric;
         const targetTab = m === 'pr' ? 'inflight' : (m === 'inbox' ? 'threads' : (m === 'run' ? 'wbs' : 'tasks'));
         const pid = b.dataset.pfProj || b.closest('[data-proj-card]')?.dataset.projCard || '';
+        const projChanged = Boolean(pid && state.projectId !== pid);
         if (pid) {
           state.projectId = pid;
           state.milestoneId = '';
         }
-        if (isMobileViewport()) mobNavigateWithReturn(targetTab);
-        else switchTab(targetTab);
+        if (isMobileViewport()) await mobNavigateWithReturn(targetTab);
+        else await switchTab(targetTab);
+        if (projChanged || pid) await refreshAll();
       };
       b.addEventListener('click', ev => {
         ev.stopPropagation();
@@ -11634,14 +11640,16 @@ p,.onb-helper{text-wrap:pretty}
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); runMetric(); }
       });
     });
-    el.querySelectorAll('[data-pf-jump-devices]').forEach(b => b.addEventListener('click', ev => {
+    el.querySelectorAll('[data-pf-jump-devices]').forEach(b => b.addEventListener('click', async ev => {
       ev.stopPropagation();
       const pid = b.dataset.pfJumpDevices || '';
       if (pid) {
         state.projectId = pid;
         state.milestoneId = '';
       }
-      switchTab('devices');
+      if (isMobileViewport()) await mobNavigateWithReturn('devices');
+      else await switchTab('devices');
+      if (pid) await refreshAll();
     }));
     el.querySelector('#pfSortSel')?.addEventListener('change', e => {
       try { localStorage.setItem('pt.pf.sort', e.target.value); } catch {}
@@ -23510,18 +23518,28 @@ p,.onb-helper{text-wrap:pretty}
 
     // UIX-R10: 폴더 탭 화살표/Home/End roving tabindex, 모달 포커스 트랩 & 하단 UI 설정 초기화
     const folderTabs = Array.from(document.querySelectorAll('.folder-tab[data-tab]'));
-    folderTabs.forEach((tab, idx) => {
+    const getVisibleFolderTabs = () => folderTabs.filter(t =>
+      !t.classList.contains('ft-work-hidden') &&
+      (!t.classList.contains('ft-ops-tab') || t.getAttribute('aria-selected') === 'true')
+    );
+    folderTabs.forEach(tab => {
       tab.addEventListener('keydown', e => {
+        const visTabs = getVisibleFolderTabs();
+        if (!visTabs.length) return;
+        const curIdx = visTabs.indexOf(tab);
         let nextIdx = null;
-        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % folderTabs.length;
-        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + folderTabs.length) % folderTabs.length;
+        if (e.key === 'ArrowRight') nextIdx = curIdx >= 0 ? (curIdx + 1) % visTabs.length : 0;
+        else if (e.key === 'ArrowLeft') nextIdx = curIdx >= 0 ? (curIdx - 1 + visTabs.length) % visTabs.length : visTabs.length - 1;
         else if (e.key === 'Home') nextIdx = 0;
-        else if (e.key === 'End') nextIdx = folderTabs.length - 1;
+        else if (e.key === 'End') nextIdx = visTabs.length - 1;
         if (nextIdx !== null) {
           e.preventDefault();
-          const target = folderTabs[nextIdx];
+          const target = visTabs[nextIdx];
           target.focus();
-          switchTab(target.dataset.tab);
+          const tabId = target.dataset.tab === 'wbs' && state.tab !== 'wbs' && state.tab !== 'tasks'
+            ? (state.lastWorkTab || 'wbs')
+            : target.dataset.tab;
+          switchTab(tabId);
         }
       });
     });
