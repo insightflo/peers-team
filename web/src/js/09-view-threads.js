@@ -915,7 +915,7 @@
               ` : ''}
             </header>
 
-            <div class="thr-tldr-card" role="region" aria-label="안건 결단 요약">
+            <div class="thr-tldr-card${showDecisionCard ? ' is-brief-active' : ''}" role="region" aria-label="안건 결단 요약">
               <div class="thr-tldr-line"><b>핵심</b><span title="${esc(tldrCompact)}">${esc(tldrCompact)}</span></div>
               <div class="thr-tldr-grid">
                 <div class="thr-tldr-cell">
@@ -1926,8 +1926,18 @@
 
       const streamEl = el.querySelector('#roomStream');
       if (streamEl) {
-        streamEl.scrollTop = streamEl.scrollHeight;
-        requestAnimationFrame(() => { streamEl.scrollTop = streamEl.scrollHeight; });
+        // WT-02: 결단 브리프가 있으면 상단이 잘리지 않도록 그 카드를 기준으로 스크롤 (offsetParent 무관 rect 델타)
+        const scrollRoom = () => {
+          const waitCard = streamEl.querySelector('#inlineWaitCard');
+          if (waitCard) {
+            const delta = waitCard.getBoundingClientRect().top - streamEl.getBoundingClientRect().top + streamEl.scrollTop - 8;
+            streamEl.scrollTop = Math.max(0, delta);
+          } else {
+            streamEl.scrollTop = streamEl.scrollHeight;
+          }
+        };
+        scrollRoom();
+        requestAnimationFrame(scrollRoom);
       }
     }
     }, scrollOpts);
