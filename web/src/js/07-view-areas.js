@@ -407,7 +407,8 @@
     }
 
     // 1. 상단 SVG: 영역 경계 & 머지 순서 맵 (에이전트 아바타 필 포함)
-    const cardW = 160, cardH = 122, gapX = 20, padX = 16, topY = 58;
+    // OPS-01: 카드 폭 160→196 (mapW는 cardW 기반 자동 산출) — 텍스트 겹침·잘림 여유 확보
+    const cardW = 196, cardH = 122, gapX = 20, padX = 16, topY = 58;
     const mapW = Math.max(360, padX * 2 + Math.max(1, areas.length) * cardW + Math.max(0, areas.length - 1) * gapX);
     const mapH = 206;
     const areaMapKey = `${activeProjectIdFallback() || 'all'}:${mapW}x${mapH}:${areas.length}`;
@@ -457,18 +458,28 @@
       const isSel = (state.selected?.type === 'area' && state.selected?.id === a.area_id) || state.baaldaAreaId === a.area_id;
       const hasDrift = (a.drift_count || 0) > 0;
       const strokeCol = isSel ? 'var(--charcoal)' : hasDrift ? 'var(--red)' : approved ? 'var(--emerald)' : 'var(--amber)';
-      const agents = areaAgents(a).slice(0, 3);
+      // OPS-01: 머지 순서 값 최대 11자(초과 시 …) — 영역명(y+46) 우측 배치 시 a.name과 겹치지 않도록 안전 상한
+      const moRaw = String(a.merge_order || '-');
+      const mergeOrderTxt = moRaw.length > 11 ? moRaw.slice(0, 10) + '…' : moRaw;
+      // OPS-01: 196px 카드에 맞춰 에이전트 필을 최대 2개(pid 9자)까지 읽기 쉽게 노출, 초과분은 +N 배지로 요약
+      const areaAgentsAll = areaAgents(a);
+      const agentOverflow = Math.max(0, areaAgentsAll.length - 2);
+      const agents = areaAgentsAll.slice(0, 2);
+      const pillW = agentOverflow > 0 ? 76 : 86;
       const agentPillsSvg = agents.map((pid, idx) => {
         const pCol = peerColor(pid);
-        const px = c.x + 8 + idx * 49;
+        const px = c.x + 10 + idx * (pillW + 2);
         const py = c.y + 92;
         return `
-          <rect x="${px}" y="${py}" width="46" height="19" rx="6" fill="${pCol.soft}" stroke="${pCol.bd}"/>
+          <rect x="${px}" y="${py}" width="${pillW}" height="19" rx="6" fill="${pCol.soft}" stroke="${pCol.bd}"/>
           <rect x="${px + 3}" y="${py + 3}" width="13" height="13" rx="3.5" fill="${pCol.bg}"/>
           <text x="${px + 9.5}" y="${py + 12.5}" text-anchor="middle" font-size="7" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(pid))}</text>
-          <text x="${px + 18}" y="${py + 12.5}" font-size="7.5" font-weight="700" font-family="monospace" fill="var(--text)">${esc(pid.slice(0, 4))}</text>
+          <text x="${px + 18}" y="${py + 12.5}" font-size="8.5" font-weight="700" font-family="monospace" fill="var(--text)">${esc(pid.slice(0, 9))}</text>
         `;
-      }).join('');
+      }).join('') + (agentOverflow > 0 ? `
+          <rect x="${c.x + 10 + 2 * (pillW + 2)}" y="${c.y + 92}" width="18" height="19" rx="6" fill="var(--surface-3)" stroke="var(--border)"/>
+          <text x="${c.x + 19 + 2 * (pillW + 2)}" y="${c.y + 104.5}" text-anchor="middle" font-size="8.5" font-weight="700" font-family="monospace" fill="var(--soft)">+${agentOverflow}</text>
+      ` : '');
 
       return `
         <g class="svg-node-card" data-area-card="${esc(a.area_id)}">
@@ -478,9 +489,9 @@
           <rect x="${c.x + cardW - 56}" y="${c.y + 10}" width="48" height="18" rx="9" fill="${approved ? 'var(--emerald-bg)' : 'var(--amber-bg)'}" stroke="${approved ? 'var(--emerald-bd)' : 'var(--amber-bd)'}"/>
           <text x="${c.x + cardW - 32}" y="${c.y + 22}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${approved ? 'var(--emerald-dark)' : 'var(--amber)'}">${approved ? '승인됨' : '승인대기'}</text>
           <text x="${c.x + 10}" y="${c.y + 46}" font-size="13" font-weight="800" fill="var(--text)">${esc(a.name)}</text>
+          <text x="${c.x + cardW - 10}" y="${c.y + 46}" text-anchor="end" font-size="11" font-weight="700" fill="${hasDrift ? 'var(--red)' : 'var(--emerald-dark)'}">${hasDrift ? `커밋 지연 ${a.drift_count}` : `머지 #${esc(mergeOrderTxt)}`}</text>
           <text x="${c.x + 10}" y="${c.y + 62}" font-size="11" font-family="monospace" fill="var(--soft)">${esc(globTxt)}</text>
-          <text x="${c.x + 10}" y="${c.y + 80}" font-size="11" font-family="monospace" fill="var(--muted)">활성 ${activeCnt}건 · +${a.ahead_of_main || 0}/-${a.behind_main || 0}</text>
-          <text x="${c.x + cardW - 10}" y="${c.y + 80}" text-anchor="end" font-size="11" font-weight="700" fill="${hasDrift ? 'var(--red)' : 'var(--emerald-dark)'}">${hasDrift ? `커밋 지연 ${a.drift_count}` : `머지 #${a.merge_order || '-'}`}</text>
+          <text x="${c.x + 10}" y="${c.y + 78}" font-size="11" font-family="monospace" fill="var(--muted)">활성 ${activeCnt}건 · +${a.ahead_of_main || 0}/-${a.behind_main || 0}</text>
           ${!approved ? `
             <g data-approve-area="${esc(a.area_id)}" style="cursor:pointer">
               <rect x="${c.x + 10}" y="${c.y + 92}" width="${cardW - 20}" height="20" rx="6" fill="var(--emerald)"/>

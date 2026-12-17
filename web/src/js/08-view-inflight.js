@@ -155,7 +155,7 @@
         `).join('')}
       </div>
 
-      <div class="pf-filter-bar inf-stage-bar">
+      <div class="pf-filter-bar inf-stage-bar ${state.infStageFilter !== 'all' ? 'inf-stage-filtered' : ''}">
         <div class="pf-pills mob-scroll-strip" role="group" aria-label="파이프라인 단계 필터">
           <button type="button" class="pf-pill ${state.infStageFilter === 'all' ? 'active' : ''}" data-inf-stage="all">전체 <span class="cnt">${cntAll}</span></button>
           <button type="button" class="pf-pill ${state.infStageFilter === 'need_you' ? 'active' : ''}" data-inf-stage="need_you">결단 <span class="cnt">${cntNeed}</span></button>
@@ -165,6 +165,7 @@
           <button type="button" class="pf-pill ${state.infStageFilter === 'landed' ? 'active' : ''}" data-inf-stage="landed">완료 <span class="cnt">${cntLanded}</span></button>
         </div>
         <span class="mono muted inf-stage-count-desktop" style="font-size:10.5px">표시 중: ${sections.reduce((a, s) => a + s.items.length, 0)}/${cntAll}건</span>
+        <button type="button" class="btn xs inf-stage-clear" data-inf-stage="all" title="단계 필터 해제">필터 해제</button>
       </div>
 
       <div class="mob-inf-telemetry mob-scroll-strip" role="region" aria-label="파이프라인 요약 및 빠른 필터">
@@ -236,7 +237,11 @@
                 <span class="badge">${items.length}</span>
               </div>
               ${collapsed ? '' : items.map(it => {
-                const isSel = state.selected && state.selected.id === `INF:${it.id}`;
+                // OPS-02: 인스펙터가 열려 있을 때만 선택 카드 하이라이트 — 닫힌 잔여 cyan 표시 방지
+                const inspOpen = isMobileViewport()
+                  ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
+                  : Boolean(state.desktopInspOpen);
+                const isSel = inspOpen && state.selected && state.selected.id === `INF:${it.id}`;
                 const failCi = isFailingItem({ ...it, _secKey: sec.key });
                 const ciPill = failCi
                   ? '<span class="badge danger">✕ CI 실패</span>'
