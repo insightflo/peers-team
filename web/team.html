@@ -17045,23 +17045,40 @@ p,.onb-helper{text-wrap:pretty}
         } catch (err) { toast(err.message, 'err'); }
       });
 
-      el.querySelector('#btnRequestDecisionBrief')?.addEventListener('click', async () => {
+      el.querySelector('#btnRequestDecisionBrief')?.addEventListener('click', async (event) => {
         const tid = state.activeThreadId;
         if (!tid) return toast('요청할 안건이 선택되지 않았습니다.', 'err');
+        const btn = event.currentTarget;
+        let completed = false;
+        btn.disabled = true;
+        btn.textContent = '요청 전송 중...';
         try {
-          await api(`/api/threads/${encodeURIComponent(tid)}/comments`, {
+          const res = await api(`/api/threads/${encodeURIComponent(tid)}/comments`, {
             method: 'POST',
             body: JSON.stringify({
               author: 'human',
               body: '[결단 브리프 요청] 무엇을 결정해야 하는지 핵심 질문 1줄, 선택지(추천안 포함), 승인/반려 시 실행 결과를 정리해 update_decision으로 등록해 주세요.',
               mentions: [],
-              notify_wake: true
+              notify_last_agent: true
             })
           });
           await ensureThreadDetail(tid, true);
-          toast('결단 브리프 정리를 에이전트에 요청했습니다.', 'ok');
-          await refreshAll();
+          if (res && res.woken_peer) {
+            const m = (state.members || []).find(x => x.peer_id === res.woken_peer);
+            const who = m && m.display_name ? `${m.display_name} (${res.woken_peer})` : res.woken_peer;
+            toast(`결단 브리프 정리를 ${who}에게 전송했습니다.`, 'ok');
+          } else if (res && res.wake_attempted_peer) {
+            toast(`댓글은 등록됐으나 에이전트(${res.wake_attempted_peer}) 깨우기에 실패했습니다. 접속 상태를 확인하거나 직접 @멘션해 주세요.`, 'err');
+          } else {
+            toast('댓글은 등록됐으나 연결된 에이전트를 찾지 못했습니다. 담당 봇을 배정하거나 @멘션해 주세요.', 'err');
+          }
+          completed = true;
         } catch (err) { toast(err.message, 'err'); }
+        finally {
+          btn.disabled = false;
+          btn.textContent = '에이전트에 정리 요청';
+          if (completed) await refreshAll();
+        }
       });
       el.querySelector('#btnMarkExternalWait')?.addEventListener('click', async () => {
         const tid = state.activeThreadId;

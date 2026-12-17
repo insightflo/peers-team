@@ -1317,6 +1317,126 @@ fn test_find_last_agent_peer_for_thread_and_task() {
     );
 }
 
+#[test]
+fn test_find_last_agent_peer_resolves_alias_and_project_assignee_fallback() {
+    let conn = setup_seeded();
+
+    conn.execute(
+        "INSERT INTO members (
+            peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at
+        ) VALUES (?1, 'a1', ?2, ?3, 'openbot', '[]', 1, 1, 100)",
+        rusqlite::params!["251ucf1b", "hackathon-agent", "해커톤"],
+    )
+    .unwrap();
+
+    create_project(&conn, &json!({"project_id": "p-df", "repo": "acme/df-wake"})).unwrap();
+    let area = create_area(
+        &conn,
+        &json!({
+            "project_id": "p-df",
+            "area_id": "df-area",
+            "name": "DF 영역",
+            "scope_globs": ["df/**"],
+            "branch": "area/df"
+        }),
+    )
+    .unwrap();
+    approve_area(&conn, area["area_id"].as_str().unwrap(), "human").unwrap();
+
+    create_task(
+        &conn,
+        &json!({
+            "project_id": "p-df",
+            "area_id": "df-area",
+            "task_id": "T-DF03",
+            "title": "취소된 노출 본실행",
+            "status": "cancelled"
+        }),
+    )
+    .unwrap();
+    create_task(
+        &conn,
+        &json!({
+            "project_id": "p-df",
+            "area_id": "df-area",
+            "task_id": "T-DF05",
+            "title": "실행 중인 후속 과제",
+            "status": "running",
+            "assignee_id": "251ucf1b"
+        }),
+    )
+    .unwrap();
+
+    create_thread(
+        &conn,
+        &json!({
+            "project_id": "p-df",
+            "area_id": "df-area",
+            "task_id": "T-DF03",
+            "thread_id": "THR-DF03",
+            "kind": "decision",
+            "title": "[차단] DF-03 Exposure 본실행",
+            "created_by": "hackathon-bot",
+            "body": "브로커 별칭으로 남긴 차단 보고"
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(
+        find_last_agent_peer_for_thread(&conn, "THR-DF03").unwrap(),
+        Some("251ucf1b".to_string())
+    );
+
+    add_thread_comment(&conn, "THR-DF03", "해커톤", "표시 이름으로 남긴 댓글", None, None).unwrap();
+    assert_eq!(
+        find_last_agent_peer_for_thread(&conn, "THR-DF03").unwrap(),
+        Some("251ucf1b".to_string())
+    );
+
+    create_project(&conn, &json!({"project_id": "p-roster", "repo": "acme/df-roster"})).unwrap();
+    for (peer_id, role, active) in [
+        ("roster-active", "coder", 1),
+        ("roster-inactive", "coder", 0),
+        ("roster-reporter", "reporter", 1),
+    ] {
+        conn.execute(
+            "INSERT INTO members (
+                peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at
+            ) VALUES (?1, 'a1', ?1, ?1, ?2, '[]', 1, ?3, 100)",
+            rusqlite::params![peer_id, role, active],
+        )
+        .unwrap();
+    }
+    for (peer_id, assigned_at) in [
+        ("roster-active", 100),
+        ("roster-inactive", 200),
+        ("roster-reporter", 300),
+    ] {
+        conn.execute(
+            "INSERT INTO project_members (
+                project_id, peer_id, project_role, owned_area_ids_json, notes, assigned_at
+            ) VALUES ('p-roster', ?1, 'contributor', '[]', '', ?2)",
+            rusqlite::params![peer_id, assigned_at],
+        )
+        .unwrap();
+    }
+    create_thread(
+        &conn,
+        &json!({
+            "project_id": "p-roster",
+            "thread_id": "THR-ROSTER",
+            "title": "프로젝트 멤버 fallback",
+            "created_by": "human"
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(
+        find_last_agent_peer_for_thread(&conn, "THR-ROSTER").unwrap(),
+        Some("roster-active".to_string())
+    );
+}
+
 // ---------------------------------------------------------------------------
 // BB-10: MCP gateway registry (mcp_connections / mcp_acl_rules)
 // ---------------------------------------------------------------------------
