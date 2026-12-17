@@ -384,11 +384,11 @@
 
 ---
 
-## Ops Tools & Mobile 390px Polish (`OPS-01` · `OPS-02` · `MOB-01`) (진행 중 🔄)
+## Ops Tools & Mobile 390px Polish (`OPS-01` · `OPS-02` · `MOB-01`) (완료 ✅)
 
-- [ ] **OPS-01** `web/src/js/07-view-areas.js`: **영역·브랜치 상단 맵 SVG 텍스트 겹침 및 잘림 해소** — `cardW` 확장(`160`→`192`), `머지 #...`·`커밋 지연` 텍스트를 영역명 우측(`y+46`)으로 분리해 `활성 N건 · +a/-b`와 겹침 완전 제거, 에이전트 필 폭 확장(`win-coder` 등 식별 가능)
-- [ ] **OPS-02** `web/src/js/08-view-inflight.js`, `web/src/js/03-api-sse-chrome.js`, `web/src/js/02-mobile-layers-undo.js`, `web/src/css/03-views-desktop.css`: **`PR·배포` 중복 필터 알약 바 정리 + 닫힌 인스펙터 선택 하이라이트 제거** — 6단계 클릭형 파이프라인 스텝퍼 바로 아래 중복 6개 알약 바 제거(필터 활성 시 `전체 보기` 해제 버튼만 노출), `.inf-item.selected`는 인스펙터 열림 시에만 중립 표면(`var(--surface-2)`)으로 표시하고 인스펙터 닫힘 시 해제
-- [ ] **MOB-01** `web/src/css/05-mobile.css`: **모바일 390px 포트폴리오 헤더 순서 교정 + 결정 목록 초기 파란 테두리 제거** — 모바일 포트폴리오 카드에서 `차단 N`/`지연 N` 뱃지가 `☆` 왼쪽으로 튀어나가는 flex `order` 버그 수정(`☆ 제목 25%` 1행 + 상태·차단 뱃지 2행 정렬), 모바일 결정 목록(상세 미오픈) 첫 카드의 과한 파란 외곽선 제거 → `build_team_html.py`·Chrome 6대 게이트·모바일 390px 전후 캡처·DeepSeek max 검증 후 A1 배포
+- [x] **OPS-01** `web/src/js/07-view-areas.js`: **영역·브랜치 상단 맵 SVG 텍스트 겹침 및 잘림 해소** — `cardW` 확장(`160`→`196`), `머지 #...`·`커밋 지연` 텍스트를 영역명 우측(`y+46`, 최대 11자 안전 축약)으로 분리해 `활성 N건 · +a/-b`와 겹침 완전 제거, 에이전트 필 폭 확장(`86px`/`pid.slice(0,9)`, 2개+`+N` 배지) (`8bba664` / `2b79edb`)
+- [x] **OPS-02** `web/src/js/08-view-inflight.js`, `web/src/js/03-api-sse-chrome.js`, `web/src/js/02-mobile-layers-undo.js`, `web/src/css/03-views-desktop.css`: **`PR·배포` 중복 필터 알약 바 정리 + 닫힌 인스펙터 선택 하이라이트 제거** — 데스크톱(≥821×481)에서 필터 없을 때 중복 알약 바 숨김·필터 활성 시 `표시 중: N/M건` + `필터 해제` 1줄 노출(모바일 알약 유지), `.inf-item.selected`는 인스펙터 열림 시에만 중립 표면(`var(--surface-2)`) 표시 및 데스크톱/모바일 닫힘 시 즉시 해제 (`8bba664` / `2b79edb`)
+- [x] **MOB-01** `web/src/css/05-mobile.css`: **모바일 390px 포트폴리오 헤더 순서 교정 + 결정 목록 초기 파란 테두리 제거** — 모바일 포트폴리오 카드 `pf-mob-pct` `order:3`, `traffic-pill`·`badge.danger/warn` `order:4` 정렬(`☆ 제목 25%` 1행 + 상태·차단 2행), 모바일 결정 목록 `.room-sub-row .ch-btn.active` 중립 카드 테두리 통일 → `build_team_html.py`·Chrome 6대 게이트(12/12)·전후 실캡처·DeepSeek max 독립 검증 `pass`(`fk_fd571b9b9d3b`) 후 `main` 병합 및 A1 배포 (`8bba664` / `2b79edb`)
 
 
 
