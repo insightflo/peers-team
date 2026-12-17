@@ -174,6 +174,11 @@
       insp.removeAttribute('aria-modal');
       insp.style.transform = '';
     }
+    if (state.selected?.type === 'project') state.selected = null;
+    if (state.tab === 'portfolio') {
+      const mv = document.getElementById('mainView');
+      if (mv && state.projects.length) renderPortfolioView(mv);
+    }
     MobLayerStack.popLayer('inspector');
     restoreMobFocus('inspector');
   }

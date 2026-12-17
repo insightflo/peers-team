@@ -1246,8 +1246,10 @@
           const s = p.summary || {};
           const pct = pctOf(p);
           const offset = +(ringC * (1 - pct / 100)).toFixed(2);
-          const isCur = state.projectId === p.project_id;
-          const isSel = state.selected?.type === 'project' && state.selected?.id === p.project_id;
+          const inspOpen = isMobileViewport()
+            ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
+            : Boolean(state.desktopInspOpen);
+          const isInspecting = inspOpen && state.selected?.type === 'project' && state.selected?.id === p.project_id;
           const pinned = prefs.pinned.has(p.project_id);
           const act = getProjectLiveActivity(p);
 
@@ -1288,14 +1290,14 @@
           const pfEnvFull = String(p.deploy_env || p.merge_strategy || 'squash');
 
           return `
-            <article class="amos-card pf-card ${isCur || isSel ? 'active-proj' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
+            <article class="amos-card pf-card ${isInspecting ? 'is-inspecting' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
               <div class="amos-head">
                 <div class="pf-card-head-col" style="min-width:0;flex:1">
                   <div class="pf-card-top-row">
                     <button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" title="${pinned ? '즐겨찾기 해제' : '상단 고정'}" aria-label="프로젝트 상단 고정 토글">${pinned ? '★' : '☆'}</button>
-                    <span class="pf-card-dot" style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0" aria-hidden="true"></span>
                     <span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span>
                     ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ((s.drift_count || 0) > 0 ? `<span class="badge warn">지연 ${s.drift_count}</span>` : '')}
+                    ${isInspecting ? '<span class="badge pf-inspect-badge pf-badge-extra">열람 중</span>' : ''}
                     <span class="pf-mob-pct">${pct}%</span>
                   </div>
                   <div class="amos-title pf-title" title="${esc(p.name)}">${esc(clipCardText(p.name, 26))}</div>
@@ -1538,7 +1540,7 @@
       if (e.target.closest('button, a')) return;
       const pid = c.dataset.projCard || c.dataset.projRow;
       const p = state.projects.find(x => x.project_id === pid);
-      if (p) { openProjectInspector(p); renderPortfolioView(el); }
+      if (p) openProjectInspector(p);
     }));
     if (!window._ptPfLiveTick) {
       window._ptPfLiveTick = setInterval(() => {
@@ -1672,4 +1674,8 @@
       await switchTab('tasks');
       await refreshAll();
     }));
+    if (state.tab === 'portfolio' && !state._autoSelecting) {
+      const mv = document.getElementById('mainView');
+      if (mv) renderPortfolioView(mv);
+    }
   }

@@ -54,7 +54,8 @@ p,.onb-helper{text-wrap:pretty}
 
 .amos-card,.t-card,.area-card,.uxi-member-card,.modal-card{border-radius:var(--r-card);border:1px solid var(--border)}
 .amos-card:hover,.t-card:hover,.area-card:hover{border-color:var(--klic-control-border-hover);box-shadow:var(--shadow-sm)}
-.amos-card.active-proj{border-color:var(--klic-accent);box-shadow:inset 0 2px 0 0 var(--klic-accent)}
+.amos-card.is-inspecting{border-color:var(--klic-control-border-hover);box-shadow:var(--shadow-md)}
+.pf-inspect-badge{background:var(--surface-2);border-color:var(--border-2);color:var(--soft);font-weight:700}
 .uxi-signpost{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-card)}
 .topbar{background:var(--surface);border-bottom:1px solid var(--border)}
 .insp-resizer:hover::after{background:var(--klic-accent)}

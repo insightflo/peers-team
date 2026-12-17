@@ -542,7 +542,7 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
   transition:background .14s,border-color .14s,box-shadow .14s;box-shadow:var(--shadow-sm);
 }
 .amos-card:hover{background:var(--card-bg-hover);border-color:var(--border-2);box-shadow:var(--shadow-md)}
-.amos-card.active-proj{border-color:var(--cyan-bd);box-shadow:0 0 0 1px var(--cyan)}
+.amos-card.is-inspecting{border-color:var(--border-2);box-shadow:var(--shadow-md)}
 .amos-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
 .amos-title{font-size:14px;font-weight:700;line-height:1.25}
 .amos-sub{font:500 10.5px var(--mono);color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -3863,7 +3863,6 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .amos-head{gap:6px;align-items:flex-start}
   .pf-card-head-col{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;width:100%;min-width:0}
   .pf-card-top-row{display:contents!important}
-  .pf-card-dot{display:none}
   .pf-pin-btn{order:1;min-width:34px;min-height:34px;padding:0;margin:-4px 0 -4px -6px;font-size:16px;flex-shrink:0}
   .amos-title,.pf-title{
     order:2;font-size:17px!important;font-weight:800;line-height:1.35;color:var(--text);
@@ -5542,7 +5541,8 @@ p,.onb-helper{text-wrap:pretty}
 
 .amos-card,.t-card,.area-card,.uxi-member-card,.modal-card{border-radius:var(--r-card);border:1px solid var(--border)}
 .amos-card:hover,.t-card:hover,.area-card:hover{border-color:var(--klic-control-border-hover);box-shadow:var(--shadow-sm)}
-.amos-card.active-proj{border-color:var(--klic-accent);box-shadow:inset 0 2px 0 0 var(--klic-accent)}
+.amos-card.is-inspecting{border-color:var(--klic-control-border-hover);box-shadow:var(--shadow-md)}
+.pf-inspect-badge{background:var(--surface-2);border-color:var(--border-2);color:var(--soft);font-weight:700}
 .uxi-signpost{background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-card)}
 .topbar{background:var(--surface);border-bottom:1px solid var(--border)}
 .insp-resizer:hover::after{background:var(--klic-accent)}
@@ -7543,6 +7543,11 @@ p,.onb-helper{text-wrap:pretty}
       insp.removeAttribute('role');
       insp.removeAttribute('aria-modal');
       insp.style.transform = '';
+    }
+    if (state.selected?.type === 'project') state.selected = null;
+    if (state.tab === 'portfolio') {
+      const mv = document.getElementById('mainView');
+      if (mv && state.projects.length) renderPortfolioView(mv);
     }
     MobLayerStack.popLayer('inspector');
     restoreMobFocus('inspector');
@@ -9675,7 +9680,17 @@ p,.onb-helper{text-wrap:pretty}
   }
 
   function setDesktopInspOpen(open) {
+    const prevOpen = Boolean(state.desktopInspOpen);
     state.desktopInspOpen = Boolean(open);
+    if (!state.desktopInspOpen) {
+      if (state.selected?.type === 'project') state.selected = null;
+    } else if (!state.selected && state.tab === 'portfolio' && Array.isArray(state.projects) && state.projects.length > 0) {
+      const cur = state.projects.find(p => p.project_id === state.projectId) || state.projects[0];
+      if (cur) {
+        state._autoSelecting = true;
+        try { openProjectInspector(cur); } finally { state._autoSelecting = false; }
+      }
+    }
     const root = document.getElementById('appRoot');
     if (root) root.classList.toggle('insp-closed', !state.desktopInspOpen);
     const topBtn = document.getElementById('btnToggleInspTop');
@@ -9686,6 +9701,10 @@ p,.onb-helper{text-wrap:pretty}
     const menuBtn = document.getElementById('btnToggleInspMenu');
     if (menuBtn) menuBtn.textContent = state.desktopInspOpen ? '상세 패널 닫기' : '상세 패널 열기';
     applyPlnPeekMode();
+    if (prevOpen !== state.desktopInspOpen && state.tab === 'portfolio' && !state._autoSelecting) {
+      const mv = document.getElementById('mainView');
+      if (mv && state.projects.length) renderPortfolioView(mv);
+    }
   }
 
   function setLayoutMode(mode) {
@@ -11382,8 +11401,10 @@ p,.onb-helper{text-wrap:pretty}
           const s = p.summary || {};
           const pct = pctOf(p);
           const offset = +(ringC * (1 - pct / 100)).toFixed(2);
-          const isCur = state.projectId === p.project_id;
-          const isSel = state.selected?.type === 'project' && state.selected?.id === p.project_id;
+          const inspOpen = isMobileViewport()
+            ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
+            : Boolean(state.desktopInspOpen);
+          const isInspecting = inspOpen && state.selected?.type === 'project' && state.selected?.id === p.project_id;
           const pinned = prefs.pinned.has(p.project_id);
           const act = getProjectLiveActivity(p);
 
@@ -11424,14 +11445,14 @@ p,.onb-helper{text-wrap:pretty}
           const pfEnvFull = String(p.deploy_env || p.merge_strategy || 'squash');
 
           return `
-            <article class="amos-card pf-card ${isCur || isSel ? 'active-proj' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
+            <article class="amos-card pf-card ${isInspecting ? 'is-inspecting' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
               <div class="amos-head">
                 <div class="pf-card-head-col" style="min-width:0;flex:1">
                   <div class="pf-card-top-row">
                     <button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" title="${pinned ? '즐겨찾기 해제' : '상단 고정'}" aria-label="프로젝트 상단 고정 토글">${pinned ? '★' : '☆'}</button>
-                    <span class="pf-card-dot" style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0" aria-hidden="true"></span>
                     <span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span>
                     ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ((s.drift_count || 0) > 0 ? `<span class="badge warn">지연 ${s.drift_count}</span>` : '')}
+                    ${isInspecting ? '<span class="badge pf-inspect-badge pf-badge-extra">열람 중</span>' : ''}
                     <span class="pf-mob-pct">${pct}%</span>
                   </div>
                   <div class="amos-title pf-title" title="${esc(p.name)}">${esc(clipCardText(p.name, 26))}</div>
@@ -11674,7 +11695,7 @@ p,.onb-helper{text-wrap:pretty}
       if (e.target.closest('button, a')) return;
       const pid = c.dataset.projCard || c.dataset.projRow;
       const p = state.projects.find(x => x.project_id === pid);
-      if (p) { openProjectInspector(p); renderPortfolioView(el); }
+      if (p) openProjectInspector(p);
     }));
     if (!window._ptPfLiveTick) {
       window._ptPfLiveTick = setInterval(() => {
@@ -11808,6 +11829,10 @@ p,.onb-helper{text-wrap:pretty}
       await switchTab('tasks');
       await refreshAll();
     }));
+    if (state.tab === 'portfolio' && !state._autoSelecting) {
+      const mv = document.getElementById('mainView');
+      if (mv) renderPortfolioView(mv);
+    }
   }
 
   // =========================================================
