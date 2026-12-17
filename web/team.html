@@ -15804,7 +15804,7 @@ p,.onb-helper{text-wrap:pretty}
         ${missingHtml}
         <div class="db-actions">
           ${(prof.waitingKind !== 'human' || calmWait) ? `<button type="button" class="btn sm" id="btnWaitSwitchHuman">대표 결단으로 전환</button>` : ''}
-          ${unstructuredHuman ? `<button type="button" class="btn sm primary" id="btnRequestDecisionBrief">에이전트에 정리 요청</button><button type="button" class="btn sm ghost" id="btnMarkExternalWait">외부 대기</button>` : ''}
+          ${unstructuredHuman ? (() => { const briefPending = Boolean(state.briefReqInFlight && thr && state.briefReqInFlight.has(thr.thread_id)); return `<button type="button" class="btn sm primary" id="btnRequestDecisionBrief"${briefPending ? ' disabled' : ''}>${briefPending ? '요청 전송 중...' : '에이전트에 정리 요청'}</button><button type="button" class="btn sm ghost" id="btnMarkExternalWait">외부 대기</button>`; })() : ''}
           <button type="button" class="btn sm ${unstructuredHuman ? '' : 'primary'}" id="btnInlineApprove" data-gate-kind="${esc(gate.kind)}" data-gate-target="${esc(gate.targetId)}"${openAdrAttr}>${esc(approveLabel)}</button>
           <button type="button" class="btn sm danger-outline" id="btnInlineRejectToggle">반려</button>
           <button type="button" class="btn sm ghost" id="btnInlineSnooze">1시간 보류</button>
@@ -17048,8 +17048,15 @@ p,.onb-helper{text-wrap:pretty}
       el.querySelector('#btnRequestDecisionBrief')?.addEventListener('click', async (event) => {
         const tid = state.activeThreadId;
         if (!tid) return toast('요청할 안건이 선택되지 않았습니다.', 'err');
+        if (!state.briefReqInFlight) state.briefReqInFlight = new Set();
+        if (state.briefReqInFlight.has(tid)) return;
+        const formatPeerLabel = (peerId) => {
+          const m = allPeerMembers().find(x => x && x.peer_id === peerId);
+          return m && m.display_name ? `${m.display_name} (${peerId})` : peerId;
+        };
         const btn = event.currentTarget;
         let completed = false;
+        state.briefReqInFlight.add(tid);
         btn.disabled = true;
         btn.textContent = '요청 전송 중...';
         try {
@@ -17064,20 +17071,25 @@ p,.onb-helper{text-wrap:pretty}
           });
           await ensureThreadDetail(tid, true);
           if (res && res.woken_peer) {
-            const m = (state.members || []).find(x => x.peer_id === res.woken_peer);
-            const who = m && m.display_name ? `${m.display_name} (${res.woken_peer})` : res.woken_peer;
-            toast(`결단 브리프 정리를 ${who}에게 전송했습니다.`, 'ok');
+            toast(`결단 브리프 정리를 ${formatPeerLabel(res.woken_peer)}에게 전송했습니다.`, 'ok');
           } else if (res && res.wake_attempted_peer) {
-            toast(`댓글은 등록됐으나 에이전트(${res.wake_attempted_peer}) 깨우기에 실패했습니다. 접속 상태를 확인하거나 직접 @멘션해 주세요.`, 'err');
+            toast(`댓글은 등록됐으나 에이전트(${formatPeerLabel(res.wake_attempted_peer)}) 깨우기에 실패했습니다. 접속 상태를 확인하거나 직접 @멘션해 주세요.`, 'err');
           } else {
             toast('댓글은 등록됐으나 연결된 에이전트를 찾지 못했습니다. 담당 봇을 배정하거나 @멘션해 주세요.', 'err');
           }
           completed = true;
         } catch (err) { toast(err.message, 'err'); }
         finally {
-          btn.disabled = false;
-          btn.textContent = '에이전트에 정리 요청';
-          if (completed) await refreshAll();
+          try {
+            if (completed) await refreshAll();
+          } finally {
+            state.briefReqInFlight.delete(tid);
+            const liveBtn = el.querySelector('#btnRequestDecisionBrief');
+            if (liveBtn && state.activeThreadId === tid) {
+              liveBtn.disabled = false;
+              liveBtn.textContent = '에이전트에 정리 요청';
+            }
+          }
         }
       });
       el.querySelector('#btnMarkExternalWait')?.addEventListener('click', async () => {

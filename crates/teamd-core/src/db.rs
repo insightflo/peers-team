@@ -5583,6 +5583,21 @@ fn task_assignee_peer(conn: &Connection, task_id: &str) -> Result<Option<String>
         .filter(|s| !s.is_empty()))
 }
 
+fn push_candidate(raw_candidates: &mut Vec<String>, candidate: &str) {
+    let candidate = candidate.trim();
+    if !candidate.is_empty() && !raw_candidates.iter().any(|existing| existing == candidate) {
+        raw_candidates.push(candidate.to_string());
+    }
+}
+
+fn human_name_sql_list() -> String {
+    HUMAN_THREAD_AUTHOR_NAMES
+        .iter()
+        .map(|name| format!("'{}'", name.replace("'", "''")))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn resolve_registered_member_peer(
     conn: &Connection,
     candidate: &str,
@@ -5591,11 +5606,13 @@ fn resolve_registered_member_peer(
     if candidate.is_empty() {
         return Ok(None);
     }
-    let row = query_one_map(
-        conn,
+    let human_names = human_name_sql_list();
+    let sql = format!(
         "SELECT peer_id FROM members
          WHERE active = 1
            AND lower(trim(role)) != 'reporter'
+           AND lower(trim(peer_id)) NOT IN ({human_names})
+           AND lower(trim(role)) NOT IN ({human_names})
            AND (
              lower(trim(peer_id)) = lower(?1)
              OR lower(trim(agent_id)) = lower(?1)
@@ -5606,10 +5623,23 @@ fn resolve_registered_member_peer(
            WHEN lower(trim(agent_id)) = lower(?1) THEN 1
            ELSE 2
          END, created_at DESC
-         LIMIT 1",
-        &[SqlValue::Text(candidate.to_string())],
-    )?;
+         LIMIT 1"
+    );
+    let row = query_one_map(conn, &sql, &[SqlValue::Text(candidate.to_string())])?;
     Ok(row.and_then(|r| map_str(&r, "peer_id").map(str::to_string)))
+}
+
+fn is_known_member_identity(conn: &Connection, candidate: &str) -> Result<bool, DbError> {
+    let row = query_one_map(
+        conn,
+        "SELECT 1 AS x FROM members
+         WHERE lower(trim(peer_id)) = lower(?1)
+           OR lower(trim(agent_id)) = lower(?1)
+           OR lower(trim(display_name)) = lower(?1)
+         LIMIT 1",
+        &[SqlValue::Text(candidate.trim().to_string())],
+    )?;
+    Ok(row.is_some())
 }
 
 fn find_project_active_agent_peer(
@@ -5621,12 +5651,14 @@ fn find_project_active_agent_peer(
         return Ok(None);
     }
     let params = [SqlValue::Text(project_id.to_string())];
-    let task_row = query_one_map(
-        conn,
+    let human_names = human_name_sql_list();
+    let task_sql = format!(
         "SELECT m.peer_id
          FROM tasks t
          JOIN members m ON m.active = 1
            AND lower(trim(m.role)) != 'reporter'
+           AND lower(trim(m.peer_id)) NOT IN ({human_names})
+           AND lower(trim(m.role)) NOT IN ({human_names})
            AND (
              lower(trim(m.peer_id)) = lower(trim(t.assignee_id))
              OR lower(trim(m.agent_id)) = lower(trim(t.assignee_id))
@@ -5642,32 +5674,41 @@ fn find_project_active_agent_peer(
            WHEN 'dispatched' THEN 2
            WHEN 'accepted' THEN 3
            ELSE 4
-         END, t.updated_at DESC, t.task_id DESC
-         LIMIT 1",
-        &params,
-    )?;
+         END,
+         t.updated_at DESC,
+         t.task_id DESC,
+         CASE
+           WHEN lower(trim(m.peer_id)) = lower(trim(t.assignee_id)) THEN 0
+           WHEN lower(trim(m.agent_id)) = lower(trim(t.assignee_id)) THEN 1
+           ELSE 2
+         END,
+         m.created_at DESC
+         LIMIT 1"
+    );
+    let task_row = query_one_map(conn, &task_sql, &params)?;
     if let Some(peer_id) = task_row.and_then(|r| map_str(&r, "peer_id").map(str::to_string)) {
         return Ok(Some(peer_id));
     }
 
-    let project_row = query_one_map(
-        conn,
+    let project_sql = format!(
         "SELECT m.peer_id
          FROM project_members pm
          JOIN members m ON m.peer_id = pm.peer_id
            AND m.active = 1
            AND lower(trim(m.role)) != 'reporter'
+           AND lower(trim(m.peer_id)) NOT IN ({human_names})
+           AND lower(trim(m.role)) NOT IN ({human_names})
          WHERE pm.project_id = ?1
          ORDER BY pm.assigned_at DESC
-         LIMIT 1",
-        &params,
-    )?;
+         LIMIT 1"
+    );
+    let project_row = query_one_map(conn, &project_sql, &params)?;
     Ok(project_row.and_then(|r| map_str(&r, "peer_id").map(str::to_string)))
 }
 
 /// Resolve the most recent non-human peer on a thread for idle-agent wake:
 /// registered active members win, then the project's active assignee/member,
-/// then the raw legacy candidate for minimal fixtures.
+/// then the first raw legacy candidate that is not a known blocked member.
 pub fn find_last_agent_peer_for_thread(
     conn: &Connection,
     thread_id: &str,
@@ -5689,32 +5730,28 @@ pub fn find_last_agent_peer_for_thread(
     for name in HUMAN_THREAD_AUTHOR_NAMES {
         comment_params.push(SqlValue::Text(name.to_string()));
     }
-    let last_agent_comment = query_one_map(
+    let comment_rows = query_maps(
         conn,
         &format!(
             "SELECT author FROM thread_comments
              WHERE thread_id = ? AND lower(trim(author)) NOT IN ({placeholders})
-             ORDER BY created_at DESC, comment_id DESC
-             LIMIT 1"
+             ORDER BY created_at DESC, comment_id DESC"
         ),
         &comment_params,
     )?;
 
     let mut raw_candidates: Vec<String> = Vec::new();
-    if let Some(row) = last_agent_comment {
-        if let Some(author) = map_str(&row, "author")
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            raw_candidates.push(author);
+    for row in &comment_rows {
+        if let Some(author) = map_str(row, "author") {
+            push_candidate(&mut raw_candidates, author);
         }
     }
     if let Some(creator) = map_str(&thread, "created_by")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     {
-        if !is_human_author(&creator) && !raw_candidates.contains(&creator) {
-            raw_candidates.push(creator);
+        if !is_human_author(&creator) {
+            push_candidate(&mut raw_candidates, &creator);
         }
     }
     if let Some(task_id) = map_str(&thread, "task_id")
@@ -5722,8 +5759,8 @@ pub fn find_last_agent_peer_for_thread(
         .filter(|s| !s.is_empty())
     {
         if let Some(assignee) = task_assignee_peer(conn, &task_id)? {
-            if !is_human_author(&assignee) && !raw_candidates.contains(&assignee) {
-                raw_candidates.push(assignee);
+            if !is_human_author(&assignee) {
+                push_candidate(&mut raw_candidates, &assignee);
             }
         }
     }
@@ -5736,12 +5773,17 @@ pub fn find_last_agent_peer_for_thread(
     if let Some(peer_id) = find_project_active_agent_peer(conn, &project_id)? {
         return Ok(Some(peer_id));
     }
-    Ok(raw_candidates.into_iter().next())
+    for candidate in &raw_candidates {
+        if !is_human_author(candidate) && !is_known_member_identity(conn, candidate)? {
+            return Ok(Some(candidate.clone()));
+        }
+    }
+    Ok(None)
 }
 
 /// Resolve the most recent non-human peer on a task for idle-agent wake:
 /// registered active members win, then the project's active assignee/member,
-/// then the raw legacy candidate for minimal fixtures.
+/// then the first raw legacy candidate that is not a known blocked member.
 pub fn find_last_agent_peer_for_task(
     conn: &Connection,
     task_id: &str,
@@ -5763,29 +5805,25 @@ pub fn find_last_agent_peer_for_task(
     for name in HUMAN_THREAD_AUTHOR_NAMES {
         comment_params.push(SqlValue::Text(name.to_string()));
     }
-    let last_task_comment = query_one_map(
+    let comment_rows = query_maps(
         conn,
         &format!(
             "SELECT author FROM task_comments
              WHERE task_id = ? AND lower(trim(author)) NOT IN ({placeholders})
-             ORDER BY created_at DESC, comment_id DESC
-             LIMIT 1"
+             ORDER BY created_at DESC, comment_id DESC"
         ),
         &comment_params,
     )?;
 
     let mut raw_candidates: Vec<String> = Vec::new();
-    if let Some(row) = last_task_comment {
-        if let Some(author) = map_str(&row, "author")
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-        {
-            raw_candidates.push(author);
+    for row in &comment_rows {
+        if let Some(author) = map_str(row, "author") {
+            push_candidate(&mut raw_candidates, author);
         }
     }
     if let Some(assignee) = task_assignee_peer(conn, task_id)? {
-        if !raw_candidates.contains(&assignee) {
-            raw_candidates.push(assignee);
+        if !is_human_author(&assignee) {
+            push_candidate(&mut raw_candidates, &assignee);
         }
     }
 
@@ -5797,7 +5835,12 @@ pub fn find_last_agent_peer_for_task(
     if let Some(peer_id) = find_project_active_agent_peer(conn, &project_id)? {
         return Ok(Some(peer_id));
     }
-    Ok(raw_candidates.into_iter().next())
+    for candidate in &raw_candidates {
+        if !is_human_author(candidate) && !is_known_member_identity(conn, candidate)? {
+            return Ok(Some(candidate.clone()));
+        }
+    }
+    Ok(None)
 }
 
 /// Insert a comment on a task (BB-06 task-comment surface).
