@@ -359,5 +359,15 @@
 - [x] **FOC-04** Gemini 4 Carbon Gate 3 R2 전면 실측 감사(`advisor-pass-ui-focus-r2.json`) 3건 전량 해결 후 GLM-5.3 max Gate 3 R3 재감사 `[advisor:pass]`(`advisor-pass-ui-focus-r3.json`, `fk_d852fc92e86c`, 0 findings) (`30b828b`)
 - [x] **FOC-05** `main` 병합, A1 실운영(`team.insightflo.si`) 무중단 배포, 워크트리·브랜치 정리 및 로컬 `main` 최신화 완료
 
+---
+
+## Modularization Overhaul (`MOD-01` ~ `MOD-04` · 거대 단일 파일 무회귀 분할 · `modularization_plan.md`) (진행 중 🔄)
+
+- [ ] **MOD-01** `web/src/{css,html,js}/*`, `scripts/build_team_html.py`, `scripts/uxi_gate.sh`: **Wave 1 — `web/team.html`(24,001줄) 무회귀 소스 분할** — CSS·HTML·JS를 도메인/뷰별 20여 개 소형 모듈(`web/src/`)로 분리하고 무의존성 Python 어셈블러(`scripts/build_team_html.py` + `--check`)로 `web/team.html`을 **SHA-256 바이트 100% 동일**하게 조립, `uxi_gate.sh`에 동기화 가드 및 `web/src/*` 스코프 반영
+- [ ] **MOD-02** `crates/teamd-core/src/db/*`: **Wave 2 — `db.rs`(8,928줄) 도메인 모듈 분할** — `schema`/`projects`/`tasks`/`milestones`/`areas`/`threads`/`devices`/`auth_mcp` 하위 모듈 분리 및 `db/mod.rs` `pub use` 재노출(외부 API 0줄 변경)
+- [ ] **MOD-03** `crates/teamd/src/server/*`: **Wave 3 — `server.rs`(8,568줄) 라우트·SSE·테스트 모듈 분할** — 도메인별 라우터 및 `server/tests.rs` 분리
+- [ ] **MOD-04** `crates/teamd/src/mcp.rs` · `crates/teamd-core/src/tests.rs` · 레거시 Python 정리 (선택 2차 정리)
+
+
 
 
