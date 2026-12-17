@@ -374,6 +374,14 @@
 
 - [x] **PF-CLEAN-01** `web/src/js/04-onboarding-portfolio.js`, `web/src/js/03-api-sse-chrome.js`, `web/src/js/02-mobile-layers-undo.js`, `web/src/css/{02-shell-components,05-mobile,07-klic-focus-layer}.css` → `scripts/build_team_html.py`: **포트폴리오 카드 시각 정리 (Option 1)** — ① 별표 옆 비인터랙티브 색점(`.pf-card-dot`) 제거, ② `isCur || isSel` 이중 선택 버그 수정 및 데스크톱/모바일 인스펙터 닫힘 시 프로젝트 `state.selected` 즉시 해제, ③ 두꺼운 파란 테두리·상단 바(`.amos-card.active-proj`) 제거하고 전체 `1px` 중립 외곽선 통일 + 인스펙터 열림 카드 1개에만 `shadow-md`·`열람 중` 뱃지 표시 → Chrome 6대 게이트(`uxi_gate.sh` 12/12) + 실브라우저 CDP(`PF_CLEAN_01_LIVE_CDP_PASS=1`) + DeepSeek `--thinking max` 독립 검증 `pass`(`fk_b17bc393e60b`) 후 `main` 병합 및 A1 배포 (`409530d` / `ccfb86b`)
 
+---
+
+## Work & Threads Tabs UI Polish (`WT-01` ~ `WT-03` · 할일 보드 · 결정 탭 · WBS 간트 정리) (진행 중 🔄)
+
+- [ ] **WT-01** `web/src/js/06-view-tasks.js`, `web/src/js/03-api-sse-chrome.js`, `web/src/js/02-mobile-layers-undo.js`, `web/src/css/{03-views-desktop,07-klic-focus-layer}.css`: **할일 보드 상단 5줄 중복 툴바 압축 + 닫힌 인스펙터 파란 테두리 제거** — 데스크톱 중복 필터(`task-facet-bar`, `pln-saved-views`, `컴팩트 카드`, `빈 열 접기`)를 기본 접힘 `필터 ▾` 패널로 수납(필터 활성화 시 자동 펼침), `.task-card.selected`는 인스펙터 열림 시에만 중립 윤곽·`shadow-md` 표시
+- [ ] **WT-02** `web/src/js/09-view-threads.js`, `web/src/css/{03-views-desktop,07-klic-focus-layer}.css`: **결정 탭 `10초 결단 브리프` 상단 잘림 수정 + 중복 요약 카드·이중 좌측 컬러바 제거** — `#inlineWaitCard` 존재 시 `#roomStream` 스크롤을 브리프 상단에 맞추고, `.thr-tldr-card.is-brief-active`를 1줄 요약 바로 축약(Gate 4/6 `.thr-tldr-card` 훅 유지), 두꺼운 좌측 컬러바 제거·중립 `1px` 테두리 통일
+- [ ] **WT-03** `web/src/js/05-view-wbs.js`, `web/src/css/{03-views-desktop,07-klic-focus-layer}.css`: **WBS 간트 `오늘` 배지 날짜 겹침 해소 + 18개 툴바 컨트롤 정리** — `.gantt-ticks` 상단 전용 레인으로 `오늘` 배지 분리(`12.17` 겹침 제거), 보조 제어(`펼침`/`접기`/`차단·지연 강조`/`유선형`)를 `표시 ▾` 팝오버로 수납하고 핵심 상태 필터 칩만 노출 → `build_team_html.py` 재조립·Chrome 6대 게이트·전후 스크린샷·교차 검증 후 A1 배포
+
 
 
 
