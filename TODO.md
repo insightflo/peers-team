@@ -382,6 +382,14 @@
 - [x] **WT-02** `web/src/js/09-view-threads.js`, `web/src/css/{03-views-desktop,07-klic-focus-layer}.css`: **결정 탭 `10초 결단 브리프` 상단 잘림 수정 + 중복 요약 카드·이중 좌측 컬러바 제거** — `#inlineWaitCard` 존재 시 `#roomStream` 스크롤을 브리프 상단에 맞추고(`waitTopDelta=+26px`), `.thr-tldr-card.is-brief-active`를 1줄(`26px`) 요약 바로 축약(Gate 4/6 `.thr-tldr-card` 훅 유지), 두꺼운 좌측 컬러바 제거·중립 `1px` 테두리 통일 (`f4d47f0` / `3c4c14f`)
 - [x] **WT-03** `web/src/js/05-view-wbs.js`, `web/src/css/{03-views-desktop,07-klic-focus-layer}.css`: **WBS 간트 `오늘` 배지 날짜 겹침 해소 + 18개 툴바 컨트롤 정리** — `.gantt-ticks`/`.wbs-thead` `48px` 정렬 및 `오늘` 배지 상단 전용 레인 분리(`12.17` 겹침 제거), 보조 제어(`펼침`/`접기`/`차단·지연 강조`/`유선형`/`설계 연결됨`)를 `#wbsOptsMenu`(`표시 ▾`) 팝오버로 수납 → `build_team_html.py` 재조립·Chrome 6대 게이트(12/12)·실화면 캡처·DeepSeek max 독립 검증 `pass`(`fk_ae87f002ccb7`) 후 `main` 병합 및 A1 배포 (`f4d47f0` / `3c4c14f`)
 
+---
+
+## Ops Tools & Mobile 390px Polish (`OPS-01` · `OPS-02` · `MOB-01`) (진행 중 🔄)
+
+- [ ] **OPS-01** `web/src/js/07-view-areas.js`: **영역·브랜치 상단 맵 SVG 텍스트 겹침 및 잘림 해소** — `cardW` 확장(`160`→`192`), `머지 #...`·`커밋 지연` 텍스트를 영역명 우측(`y+46`)으로 분리해 `활성 N건 · +a/-b`와 겹침 완전 제거, 에이전트 필 폭 확장(`win-coder` 등 식별 가능)
+- [ ] **OPS-02** `web/src/js/08-view-inflight.js`, `web/src/js/03-api-sse-chrome.js`, `web/src/js/02-mobile-layers-undo.js`, `web/src/css/03-views-desktop.css`: **`PR·배포` 중복 필터 알약 바 정리 + 닫힌 인스펙터 선택 하이라이트 제거** — 6단계 클릭형 파이프라인 스텝퍼 바로 아래 중복 6개 알약 바 제거(필터 활성 시 `전체 보기` 해제 버튼만 노출), `.inf-item.selected`는 인스펙터 열림 시에만 중립 표면(`var(--surface-2)`)으로 표시하고 인스펙터 닫힘 시 해제
+- [ ] **MOB-01** `web/src/css/05-mobile.css`: **모바일 390px 포트폴리오 헤더 순서 교정 + 결정 목록 초기 파란 테두리 제거** — 모바일 포트폴리오 카드에서 `차단 N`/`지연 N` 뱃지가 `☆` 왼쪽으로 튀어나가는 flex `order` 버그 수정(`☆ 제목 25%` 1행 + 상태·차단 뱃지 2행 정렬), 모바일 결정 목록(상세 미오픈) 첫 카드의 과한 파란 외곽선 제거 → `build_team_html.py`·Chrome 6대 게이트·모바일 390px 전후 캡처·DeepSeek max 검증 후 A1 배포
+
 
 
 
