@@ -5,7 +5,8 @@
 #   0  = UXI Gate PASS
 #   10 = SCOPE_VIOLATION (frozen formal-invariant / relay / reporter / CI / disallowed path touched)
 #   11 = RUST_OR_MIGRATION_TEST_FAILURE (cargo test --workspace failed)
-#   12 = SECURITY_SYNTAX_DOC_VIOLATION (CDN, eval, PII, JS/Bash syntax, broken doc links)
+#   12 = SECURITY_SYNTAX_DOC_VIOLATION (CDN, eval, PII, JS/Bash syntax, broken doc links,
+#        web/team.html ↔ web/src/ assembly sync)
 #   13 = CRITICAL_DOM_HOOK_REGRESSION (core / onboarding / mobile / BB hooks removed)
 #   14 = LIVE_API_CONTRACT_FAILURE (new/enriched API contract smoke failed)
 #   15 = CHROME_UXI_PROBE_OR_LEAK_FAILURE (errors, overflow, 6-pain-point UI failure, or Chrome clone leak)
@@ -61,6 +62,8 @@ is_allowed_uxi_path() {
     crates/teamd-core/*|\
     crates/teamd/*|\
     web/team.html|\
+    web/src/*|\
+    scripts/build_team_html.py|\
     TODO.md|\
     docs/ux-intuitiveness-benchmark.md|\
     scripts/uxi_gate.sh|\
@@ -120,7 +123,15 @@ fi
 
 # ---------------------------------------------------------------------------
 # Gate 3: Security, Zero-CDN, Zero-Eval, PII Hygiene, JS/Shell Syntax & Links
+#         + web/team.html ↔ web/src/ byte-exact assembly sync (MOD-01)
 # ---------------------------------------------------------------------------
+if ! BUILD_TEAM_HTML_CHECK_OUT="$(python3 scripts/build_team_html.py --check 2>&1)"; then
+  echo "$BUILD_TEAM_HTML_CHECK_OUT" >&2
+  echo "[uxi-gate] BLOCKED (exit 12 — TEAM_HTML_OUT_OF_SYNC): web/team.html is out of sync with web/src/ parts. Run: python3 scripts/build_team_html.py" >&2
+  exit 12
+fi
+echo "[uxi-gate] team.html ↔ web/src/ byte-exact assembly sync OK"
+
 python3 - <<'PY'
 import os, re, subprocess, sys, tempfile
 

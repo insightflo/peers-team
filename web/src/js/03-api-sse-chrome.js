@@ -1,0 +1,1493 @@
+
+  // =========================================================
+  // 공용 피어 색상 · 아바타 · 멘션 헬퍼 (라이트/다크 자동 대응)
+  // =========================================================
+  const PEER_COLORS = [
+    { bg: '#5b3cc4', fg: '#ffffff', soft: '#f4f2ff', bd: '#d9d0ff' }, // KLIC violet (7.4:1)
+    { bg: '#0f766e', fg: '#ffffff', soft: '#eefaf7', bd: '#b6e3d3' }, // KLIC teal (5.4:1)
+    { bg: '#1d5fd6', fg: '#ffffff', soft: '#eaf0fb', bd: '#c2d6f8' }, // KLIC blue (5.8:1)
+    { bg: '#92400e', fg: '#ffffff', soft: '#fef7e6', bd: '#f0d494' }, // deep amber (7.2:1)
+    { bg: '#be123c', fg: '#ffffff', soft: '#fdf0f1', bd: '#f2c2c6' }, // crimson (6.5:1)
+    { bg: '#3730a3', fg: '#ffffff', soft: '#edf0fc', bd: '#c7d2f7' }, // indigo (9.5:1)
+    { bg: '#047857', fg: '#ffffff', soft: '#eaf7f2', bd: '#a7f3d0' }, // emerald (5.5:1)
+    { bg: '#9a3412', fg: '#ffffff', soft: '#fff4ec', bd: '#fed7aa' }  // rust (7.4:1)
+  ];
+  const PEER_COLORS_DARK = [
+    { bg: '#6d4aff', fg: '#ffffff', tx: '#c4b5fd', soft: 'rgba(109,74,255,.18)', bd: 'rgba(169,184,255,.42)' },
+    { bg: '#0f766e', fg: '#ffffff', tx: '#5eead4', soft: 'rgba(20,184,166,.18)', bd: 'rgba(45,212,191,.42)' },
+    { bg: '#2563eb', fg: '#ffffff', tx: '#93c5fd', soft: 'rgba(59,130,246,.18)', bd: 'rgba(145,182,255,.42)' },
+    { bg: '#b45309', fg: '#ffffff', tx: '#fcd34d', soft: 'rgba(245,158,11,.18)', bd: 'rgba(241,204,135,.42)' },
+    { bg: '#be123c', fg: '#ffffff', tx: '#fda4af', soft: 'rgba(244,63,94,.18)', bd: 'rgba(255,164,170,.42)' },
+    { bg: '#4338ca', fg: '#ffffff', tx: '#a5b4fc', soft: 'rgba(99,102,241,.18)', bd: 'rgba(169,184,255,.42)' },
+    { bg: '#047857', fg: '#ffffff', tx: '#6ee7b7', soft: 'rgba(16,185,129,.18)', bd: 'rgba(110,231,183,.42)' },
+    { bg: '#9a3412', fg: '#ffffff', tx: '#fdba74', soft: 'rgba(249,115,22,.18)', bd: 'rgba(251,146,60,.42)' }
+  ];
+
+  function isDarkTheme() {
+    return document.documentElement.dataset.theme === 'dark';
+  }
+
+  function peerColor(peerId) {
+    const pal = isDarkTheme() ? PEER_COLORS_DARK : PEER_COLORS;
+    const hubCol = isDarkTheme()
+      ? { bg: '#22d3ee', soft: 'rgba(34,211,238,.16)', bd: 'rgba(34,211,238,.4)' }
+      : { bg: '#0891b2', soft: '#ecfeff', bd: '#a5f3fc' };
+    const humanCol = isDarkTheme()
+      ? { bg: '#94a3b8', soft: 'rgba(148,163,184,.18)', bd: 'rgba(148,163,184,.38)' }
+      : { bg: '#222629', soft: '#f1f5f3', bd: '#cbd6cf' };
+    const key = String(peerId || 'agent').trim();
+    const low = key.toLowerCase();
+    if (low === 'teamd-hub') return hubCol;
+    if (low === 'human' || low === '대표' || low.includes('human') || low.includes('대표') || low === 'pm') return humanCol;
+    if (low === 'a1-coder' || low.includes('a1')) return pal[0];
+    if (low === 'mac-coder' || low.includes('mac')) return pal[1];
+    if (low === 'mac-verifier' || low.includes('verif')) return pal[2];
+    if (low === 'win-coder' || low.includes('win')) return pal[3];
+    let h = 0;
+    for (let i = 0; i < key.length; i++) h = ((h << 5) - h + key.charCodeAt(i)) | 0;
+    return pal[Math.abs(h) % pal.length];
+  }
+
+  function peerInitials(peerId) {
+    const s = String(peerId || 'AG').trim();
+    if (s.toLowerCase() === 'human' || s === '대표') return '대표';
+    const parts = s.split(/[-_\s]+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return s.slice(0, 2).toUpperCase();
+  }
+
+  function allPeerMembers() {
+    const list = [];
+    (state.devices || []).forEach(d => {
+      (d.members || []).forEach(m => {
+        list.push({ ...m, host_id: d.host_id, host_name: d.display_name, host_status: d.status });
+      });
+    });
+    return list;
+  }
+
+  function agentAvatarHtml(peerId, size = 28, showDot = false, isOnline = true) {
+    const col = peerColor(peerId);
+    const ini = peerInitials(peerId);
+    const fs = Math.max(9, Math.round(size * 0.36));
+    const dot = showDot ? `<span class="av-dot ${isOnline ? '' : 'off'}"></span>` : '';
+    return `<span class="agent-av" title="${esc(peerId)}" style="width:${size}px;height:${size}px;background:${col.bg};color:${col.fg || '#ffffff'};font-size:${fs}px">${esc(ini)}${dot}</span>`;
+  }
+
+  function highlightMentions(rawText) {
+    const safe = esc(rawText || '');
+    return safe.replace(/@([a-zA-Z0-9가-힣_-]+)/g, (_, tok) => {
+      const low = tok.toLowerCase();
+      const cls = low === 'api' ? 'area-api' : low === 'web' ? 'area-web' : low === 'infra' ? 'area-infra' : low === 'shared' ? 'area-shared' : '';
+      return `<span class="mention-pill ${cls}">@${tok}</span>`;
+    });
+  }
+
+  function fmtClockTime(ms) {
+    if (!ms) return '';
+    const d = new Date(Number(ms));
+    if (Number.isNaN(d.getTime())) return '';
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
+
+  // =========================================================
+  // 데이터 로드 & 글로벌 상태 동기화
+  // =========================================================
+  async function refreshAll() {
+    try {
+      const [projRes, ovRes, areaRes, infRes, thrRes, devRes, taskRes, inboxRes] = await Promise.all([
+        api(`/api/projects${qs({ include_archived: state.includeArchived ? '1' : '0' })}`),
+        api(`/api/team/overview${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
+        api(`/api/areas${qs({ project_id: state.projectId })}`),
+        api(`/api/inflight${qs({ project_id: state.projectId })}`),
+        api(`/api/threads${qs({ project_id: state.projectId })}`),
+        api(`/api/devices${qs({ project_id: state.projectId })}`),
+        api(`/api/tasks${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
+        api(`/api/inbox${qs({ project_id: state.projectId })}`)
+      ]);
+
+      state.projects = projRes.projects || [];
+      state.overview = ovRes || null;
+      state.areas = areaRes.areas || [];
+      state.inflight = infRes || null;
+      state.threads = thrRes.threads || [];
+      state.devices = devRes.devices || [];
+      state.projectParticipants = Array.isArray(devRes.project_participants) ? devRes.project_participants : [];
+      state.tasks = taskRes.tasks || [];
+      state.inbox = inboxRes.items || [];
+      if (!state.healthSnap) fetchHealthSnap(false).catch(() => {});
+      if (typeof state._onDevicesUpdated === 'function') {
+        try { state._onDevicesUpdated(state.devices); } catch {}
+      }
+
+      updateTopChrome();
+      renderSidebarTree();
+      await loadActiveViewData();
+      if (state.inspMode === 'feed') {
+        renderFeedInspector();
+      } else {
+        await autoSelectForCurrentTab();
+      }
+      renderMainView();
+    } catch (err) {
+      if (err && err.status === 401 && state.auth && state.auth.auth_mode !== 'none') {
+        return;
+      }
+      setApiOffline(err.message);
+    }
+  }
+
+  async function loadActiveViewData() {
+    const pid = state.projectId;
+    const mid = state.milestoneId;
+    if (state.tab === 'wbs') {
+      state.wbs = await api(`/api/wbs${qs({ project_id: pid })}`);
+    } else if (state.tab === 'tasks') {
+      const r = await api(`/api/tasks${qs({ project_id: pid, milestone_id: mid })}`);
+      state.tasks = r.tasks || [];
+    } else if (state.tab === 'areas') {
+      const [ar, tr] = await Promise.all([
+        api(`/api/areas${qs({ project_id: pid })}`),
+        api(`/api/tasks${qs({ project_id: pid })}`)
+      ]);
+      state.areas = ar.areas || [];
+      state.tasks = tr.tasks || [];
+    } else if (state.tab === 'inflight') {
+      state.inflight = await api(`/api/inflight${qs({ project_id: pid })}`);
+    } else if (state.tab === 'threads') {
+      const [tr, ib, tk] = await Promise.all([
+        api(`/api/threads${qs({ project_id: pid })}`),
+        api(`/api/inbox${qs({ project_id: pid })}`),
+        api(`/api/tasks${qs({ project_id: pid, milestone_id: mid })}`)
+      ]);
+      state.threads = tr.threads || [];
+      state.inbox = ib.items || [];
+      state.tasks = tk.tasks || [];
+      const targetId = state.activeThreadId && state.threads.some(x => x.thread_id === state.activeThreadId)
+        ? state.activeThreadId
+        : (state.threads.find(t => t.status === 'needs_human' || t.status === 'open')?.thread_id || state.threads[0]?.thread_id || '');
+      if (targetId) {
+        state.activeThreadId = targetId;
+        await ensureThreadDetail(targetId, true);
+      }
+    } else if (state.tab === 'devices') {
+      const [dv, tk] = await Promise.all([
+        api(`/api/devices${qs({ project_id: pid })}`),
+        api(`/api/tasks${qs({ project_id: pid })}`)
+      ]);
+      state.devices = dv.devices || [];
+      state.projectParticipants = Array.isArray(dv.project_participants) ? dv.project_participants : [];
+      state.tasks = tk.tasks || [];
+    }
+  }
+
+  async function ensureThreadDetail(threadId, force = false) {
+    if (!threadId) return null;
+    if (!force && state.threadDetails[threadId]) return state.threadDetails[threadId];
+    try {
+      const d = await api(`/api/threads/${encodeURIComponent(threadId)}`);
+      const detail = { thread: d.thread || d, comments: d.comments || [], interactions: d.interactions || [] };
+      state.threadDetails[threadId] = detail;
+      const tid = detail.thread?.task_id;
+      if (tid && (force || !state.taskAudits[tid])) {
+        try {
+          const ar = await api(`/api/tasks/${encodeURIComponent(tid)}/audit`);
+          state.taskAudits[tid] = ar.audit || [];
+        } catch { /* ignore */ }
+      }
+      return detail;
+    } catch {
+      return state.threadDetails[threadId] || null;
+    }
+  }
+
+  function setApiOffline(msg) {
+    document.getElementById('topApiChip')?.classList.remove('is-quiet-ok');
+    document.getElementById('topApiDot').className = 'dot danger';
+    document.getElementById('topApiTxt').textContent = 'API 오프라인';
+    document.getElementById('bottomSseStatus').innerHTML = `<span class="dot danger"></span> 연결 끊김 (${esc(msg)})`;
+    const mobTxt = document.getElementById('mobMoreSseTxt');
+    if (mobTxt) mobTxt.textContent = '연결 끊김 · 오프라인';
+    const ob = document.getElementById('offlineBanner');
+    if (ob) {
+      ob.hidden = false;
+      const ot = document.getElementById('offlineTitle');
+      if (ot) ot.textContent = navigator.onLine === false ? '네트워크 오프라인' : 'teamd 서버(:8787)';
+      const em = document.getElementById('offlineErrMsg');
+      if (em) em.textContent = msg ? `(${msg})` : '';
+    }
+  }
+
+  function updateTopChrome() {
+    const ob = document.getElementById('offlineBanner');
+    if (ob) ob.hidden = true;
+    const dot = document.getElementById('topApiDot');
+    dot.className = 'dot ok';
+    document.getElementById('topApiTxt').textContent = state.sseConnected ? 'API · SSE 실시간' : 'API 연결됨';
+    document.getElementById('topApiChip')?.classList.add('is-quiet-ok');
+    document.getElementById('bottomSseStatus').innerHTML = `<span class="dot ok"></span> ${state.sseConnected ? 'SSE 실시간 연결됨' : 'API 연결됨'}`;
+
+    // 프로젝트 스위처
+    const pSel = document.getElementById('globalProjectSel');
+    const pOpts = [`<option value="">전체 포트폴리오 (${state.projects.length})</option>`]
+      .concat(state.projects.map(p => `<option value="${esc(p.project_id)}">${p.status === 'archived' ? '[보관] ' : ''}${esc(p.name)} (${esc(p.repo)})</option>`))
+      .concat([`<option value="__toggle_archived__">${state.includeArchived ? '— 종료·보관 프로젝트 숨기기 —' : '+ 종료·보관 프로젝트 포함하기...'}</option>`]);
+    pSel.innerHTML = pOpts.join('');
+    pSel.value = state.projectId;
+
+    // 마일스톤 필터
+    const mSel = document.getElementById('globalMilestoneSel');
+    const msList = (state.overview && state.overview.milestones) || [];
+    mSel.innerHTML = `<option value="">전체 마일스톤</option>` +
+      msList.map(m => `<option value="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${esc(m.title)}</option>`).join('');
+    mSel.value = state.milestoneId;
+
+    // 배지 수치 (외부/에이전트 대기는 사람 확인 건수에서 제외해 홈·사이드바와 일관 유지)
+    const needYou = state.inflight?.summary?.need_you_count || 0;
+    const openThreads = state.threads.filter(t =>
+      (t.status === 'open' || t.status === 'needs_human') &&
+      t.waiting_on !== 'external' && t.waiting_on !== 'agent'
+    ).length;
+    const alertTotal = needYou + openThreads;
+
+    document.getElementById('topAlertCount').textContent = alertTotal;
+    const alertChip = document.getElementById('topAlertChip');
+    alertChip.className = `status-chip ${alertTotal > 0 ? 'warn' : 'is-zero-quiet'}`;
+
+    const tInf = document.getElementById('tabInflightBadge');
+    tInf.textContent = needYou;
+    tInf.className = `ft-badge ${needYou === 0 ? 'zero' : ''}`;
+    const rInf = document.getElementById('railInflightBadge');
+    rInf.textContent = needYou;
+    rInf.hidden = needYou === 0;
+
+    const tThr = document.getElementById('tabThreadBadge');
+    tThr.textContent = openThreads;
+    tThr.className = `ft-badge ${openThreads === 0 ? 'zero' : ''}`;
+    const rThr = document.getElementById('railThreadBadge');
+    rThr.textContent = openThreads;
+    rThr.hidden = openThreads === 0;
+
+    const opsToolsBadge = document.getElementById('opsToolsBadge');
+    if (opsToolsBadge) {
+      opsToolsBadge.textContent = needYou;
+      opsToolsBadge.className = `ft-badge ${needYou === 0 ? 'zero' : ''}`;
+    }
+    const opsMenuInflightBadge = document.getElementById('opsMenuInflightBadge');
+    if (opsMenuInflightBadge) {
+      opsMenuInflightBadge.textContent = needYou;
+      opsMenuInflightBadge.className = `ft-badge ${needYou === 0 ? 'zero' : ''}`;
+    }
+    syncContextualTopChrome();
+
+    // 피드 카운트
+    const feedItems = buildFeedItems();
+    document.getElementById('inspFeedCount').textContent = feedItems.length;
+
+    // MOB-R01: 모바일 스마트 탑바 (뷰 제목 + 프로젝트 서브라벨), 배지, 하단 탭바 배지, 더보기 SSE 상태 동기화
+    const curProj = state.projects.find(p => p.project_id === state.projectId);
+    const mobViewTitle = document.getElementById('mobViewTitle');
+    if (mobViewTitle) mobViewTitle.textContent = (TAB_META[state.tab] && TAB_META[state.tab].label) || state.tab;
+    const mobProjTitle = document.getElementById('mobProjTitle');
+    if (mobProjTitle) mobProjTitle.textContent = curProj ? curProj.name : '전체';
+    const mobProjBadge = document.getElementById('mobProjBadge');
+    if (mobProjBadge) mobProjBadge.textContent = curProj ? `${curProj.summary?.task_done || 0}/${curProj.summary?.task_total || 0}` : `${state.projects.length}`;
+    const mobAlertBadge = document.getElementById('mobAlertBadge');
+    if (mobAlertBadge) {
+      // MOB3-R02-2: 모바일 알림 벨 배지는 통합 액션 센터(#mobInboxSheet) 급건 항목 수와 동기화
+      state._mobInboxCount = collectMobUrgentActions().length;
+      syncMobAlertBadge();
+    }
+    const mobInfBadge = document.getElementById('mobInflightBadge');
+    if (mobInfBadge) { mobInfBadge.textContent = needYou; mobInfBadge.hidden = needYou === 0; }
+    const mobThrBadge = document.getElementById('mobThreadBadge');
+    if (mobThrBadge) { mobThrBadge.textContent = openThreads; mobThrBadge.hidden = openThreads === 0; }
+    const mobMoreSseTxt = document.getElementById('mobMoreSseTxt');
+    if (mobMoreSseTxt) mobMoreSseTxt.textContent = state.sseConnected ? 'SSE 실시간 연결됨' : 'API 연결됨';
+
+    updateBreadcrumb();
+  }
+
+  function currentTabItemCount() {
+    if (state.tab === 'portfolio') return (state.projects || []).length;
+    if (state.tab === 'tasks') return (state.tasks || []).length;
+    if (state.tab === 'areas') return (state.areas || []).length;
+    if (state.tab === 'threads') return (state.threads || []).length;
+    if (state.tab === 'devices') return (state.devices || []).length;
+    if (state.tab === 'wbs') return (state.wbs?.milestones || []).length;
+    if (state.tab === 'inflight') {
+      return (state.inflight?.sections || []).reduce((acc, s) => acc + (s.items || []).length, 0);
+    }
+    return 0;
+  }
+
+  function syncUrlHashState() {
+    if (location.protocol === 'file:') return;
+    if (location.hash && location.hash.startsWith('#enroll=')) return;
+    const p = new URLSearchParams();
+    if (state.tab && state.tab !== 'portfolio') p.set('tab', state.tab);
+    if (state.projectId) p.set('project', state.projectId);
+    if (state.milestoneId) p.set('milestone', state.milestoneId);
+    if (state.search.trim()) p.set('q', state.search.trim());
+    if (state.pfFilter && state.pfFilter !== 'all') p.set('pf', state.pfFilter);
+    if (state.taskFacets && state.taskFacets.status) p.set('tstat', state.taskFacets.status);
+    if (state.infStageFilter && state.infStageFilter !== 'all') p.set('istg', state.infStageFilter);
+    if (state.roomKindFilter && state.roomKindFilter !== 'all') p.set('rkind', state.roomKindFilter);
+    const qsStr = p.toString();
+    const targetHash = qsStr ? `#${qsStr}` : '';
+    if (location.hash !== targetHash) {
+      try { history.replaceState(null, '', targetHash || location.pathname + location.search); } catch {}
+    }
+  }
+
+  function syncSearchInputUi() {
+    const sInp = document.getElementById('globalSearchInput');
+    const sClr = document.getElementById('btnClearSearch');
+    const sKbd = document.getElementById('searchKbdHint');
+    if (sInp && sInp.value !== state.search) sInp.value = state.search;
+    if (sClr) sClr.hidden = !state.search;
+    if (sKbd) sKbd.hidden = Boolean(state.search);
+  }
+
+  function hydrateStateFromUrlHash() {
+    const raw = (location.hash || '').replace(/^#/, '');
+    if (raw.startsWith('enroll=')) return;
+    if (!raw) {
+      state.tab = 'portfolio';
+      state.projectId = '';
+      state.milestoneId = '';
+      state.search = '';
+      state.pfFilter = 'all';
+      state.infStageFilter = 'all';
+      state.roomKindFilter = 'all';
+      if (state.taskFacets) state.taskFacets.status = '';
+      syncSearchInputUi();
+      return;
+    }
+    const p = new URLSearchParams(raw);
+    const t = p.get('tab');
+    state.tab = (t && TAB_META[t]) ? t : 'portfolio';
+    state.projectId = p.get('project') || '';
+    state.milestoneId = p.get('milestone') || '';
+    state.search = p.get('q') || '';
+    const pf = p.get('pf');
+    state.pfFilter = ['all','risk','active','done'].includes(pf) ? pf : 'all';
+    const rawTstat = p.get('tstat') || '';
+    const tstat = ['queued','running','verifying','verified','blocked','done'].includes(rawTstat) ? rawTstat : '';
+    state.taskFacets = Object.assign({ status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false }, state.taskFacets || {}, { status: tstat });
+    const istg = p.get('istg');
+    state.infStageFilter = ['all','need_you','failing','review','shipping','landed','coding'].includes(istg) ? istg : 'all';
+    const rkind = p.get('rkind');
+    state.roomKindFilter = ['all','blocker','risk','decision','discussion'].includes(rkind) ? rkind : 'all';
+    syncSearchInputUi();
+  }
+
+  function cirCapacityRingHtml(pct, color = 'var(--klic-accent)') {
+    const n = Math.max(0, Math.min(100, Number(pct) || 0));
+    const filled = ((n / 100) * 37.7).toFixed(1);
+    return `<svg class="cir-cap-ring" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="var(--border)" stroke-width="2.2"></circle><circle cx="8" cy="8" r="6" fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="${filled} 37.7" transform="rotate(-90 8 8)"></circle></svg>`;
+  }
+
+  function closeCirInlinePopover() {
+    const pop = document.getElementById('cirInlinePopover');
+    if (!pop) return;
+    if (pop._cirAbort) pop._cirAbort.abort();
+    pop.remove();
+  }
+
+  function openCirInlinePopover(anchorEl, title, options, onPick) {
+    const opts = Array.isArray(options) ? options : [];
+    if (typeof isMobileViewport === 'function' && isMobileViewport() && typeof openMobActionSheet === 'function') {
+      const bodyHtml = `<div class="mob-sheet-list">${opts.map((opt, idx) => {
+        const label = String(opt.label ?? opt.value ?? '');
+        const sub = opt.sub ? `<span class="muted" style="font-size:12px">${esc(String(opt.sub))}</span>` : '';
+        return `<button type="button" class="mob-sheet-row${opt.active ? ' active' : ''}" data-cir-mob-idx="${idx}"><span>${esc(label)}</span>${sub}</button>`;
+      }).join('')}</div>`;
+      openMobActionSheet(title, bodyHtml, '', body => {
+        body.querySelectorAll('[data-cir-mob-idx]').forEach(btn => btn.addEventListener('click', () => {
+          const opt = opts[Number(btn.dataset.cirMobIdx)];
+          if (typeof closeMobActionSheet === 'function') closeMobActionSheet();
+          if (opt) onPick(String(opt.value ?? ''));
+        }));
+      });
+      return;
+    }
+
+    closeCirInlinePopover();
+    const itemsHtml = opts.map(opt => {
+      const value = String(opt.value ?? '');
+      const label = String(opt.label ?? value);
+      const sub = opt.sub ? `<span class="cir-pop-sub">${esc(String(opt.sub))}</span>` : '';
+      return `<button type="button" class="cir-pop-item${opt.active ? ' is-active' : ''}" role="menuitem" data-cir-opt="${esc(value)}"><span>${esc(label)}</span>${sub}</button>`;
+    }).join('');
+    const mount = document.createElement('div');
+    mount.innerHTML = `<div id="cirInlinePopover" class="cir-pop" role="menu" aria-label="${esc(title)}"><div class="cir-pop-head">${esc(title)}</div>${itemsHtml}</div>`;
+    const pop = mount.firstElementChild;
+    document.body.appendChild(pop);
+
+    const rect = anchorEl.getBoundingClientRect();
+    const pw = pop.offsetWidth || 176;
+    const ph = pop.offsetHeight || 120;
+    let left = Math.min(Math.max(12, rect.left), Math.max(12, window.innerWidth - pw - 12));
+    let top = rect.bottom + 6;
+    if (top + ph > window.innerHeight - 12) top = rect.top - ph - 6;
+    top = Math.min(Math.max(12, top), Math.max(12, window.innerHeight - ph - 12));
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+
+    pop.querySelectorAll('[data-cir-opt]').forEach(btn => btn.addEventListener('click', () => {
+      const picked = btn.getAttribute('data-cir-opt') ?? '';
+      closeCirInlinePopover();
+      onPick(picked);
+    }));
+
+    const ac = new AbortController();
+    pop._cirAbort = ac;
+    setTimeout(() => {
+      if (!pop.isConnected) return;
+      document.addEventListener('click', ev => {
+        if (!pop.contains(ev.target) && ev.target !== anchorEl && !anchorEl.contains(ev.target)) closeCirInlinePopover();
+      }, { signal: ac.signal });
+      const mainView = document.getElementById('mainView');
+      if (mainView) mainView.addEventListener('scroll', () => closeCirInlinePopover(), { signal: ac.signal, capture: true });
+    }, 0);
+  }
+
+  function collectCirAssignees(projectId) {
+    const rows = [];
+    const seen = new Set();
+    const add = (value, label, sub) => {
+      const v = String(value ?? '');
+      if (seen.has(v)) return;
+      seen.add(v);
+      rows.push({ value: v, label: label || v || '미할당', sub: sub || '' });
+    };
+    add('', '미할당', '담당 해제');
+    (Array.isArray(state.projectParticipants) ? state.projectParticipants : []).forEach(row => {
+      if (projectId && row.project_id && row.project_id !== projectId) return;
+      const peerId = row.peer_id || row.peerId || row.id || '';
+      if (!peerId) return;
+      add(peerId, row.display_name || row.displayName || row.name || peerId, row.host || row.device_host || '');
+    });
+    (state.devices || []).forEach(d => (d.members || []).forEach(m => {
+      if (m.peer_id) add(m.peer_id, m.display_name || m.peer_id, d.host || '');
+    }));
+    return rows;
+  }
+
+  function cirFindTaskById(tid) {
+    const pools = Array.isArray(state.tasks) ? state.tasks.slice() : [];
+    ((state.wbs && state.wbs.milestones) || []).forEach(m => (m.tasks || []).forEach(t => pools.push(t)));
+    ((state.wbs && state.wbs.unassigned_tasks) || []).forEach(t => pools.push(t));
+    return pools.find(t => String(t.task_id || t.id || '') === String(tid));
+  }
+
+  function cirToast(msg, kind = 'ok', action = null) {
+    if (typeof toast === 'function') toast(msg, kind, action);
+  }
+
+  async function cirTaskApi(path, method, payload) {
+    return api(path, {
+      method,
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async function cirAfterTaskMutation(msg, action = null) {
+    cirToast(msg, 'ok', action);
+    if (typeof refreshAll === 'function') await refreshAll();
+  }
+
+  document.addEventListener('click', async e => {
+    const btn = e.target && e.target.closest ? e.target.closest('[data-cir-pick]') : null;
+    if (!btn) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const kind = btn.dataset.cirPick;
+    const tid = btn.dataset.taskId;
+    const t = cirFindTaskById(tid);
+
+    if (kind === 'status') {
+      const options = [
+        { value: 'queued', label: '대기' },
+        { value: 'running', label: '실행 중' },
+        { value: 'verifying', label: '검증 중' },
+        { value: 'blocked', label: '차단됨' },
+        { value: 'done', label: '완료' }
+      ].map(o => Object.assign({}, o, { active: (t && t.status) === o.value }));
+      openCirInlinePopover(btn, '상태 변경', options, async picked => {
+        try {
+          const r = await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}/transition`, 'POST', { status: picked, actor: 'human' });
+          await cirAfterTaskMutation('상태를 변경했습니다', undoToastAction(r?._undoEntryId));
+        } catch (err) {
+          cirToast(`상태 변경 실패: ${err.message || err}`, 'err');
+        }
+      });
+      return;
+    }
+
+    if (kind === 'priority') {
+      const options = [
+        { value: 'P0', label: '긴급' },
+        { value: 'P1', label: '높음' },
+        { value: 'P2', label: '보통' }
+      ].map(o => Object.assign({}, o, { active: (t && t.priority) === o.value }));
+      openCirInlinePopover(btn, '우선순위 변경', options, async picked => {
+        try {
+          const r = await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', { priority: picked });
+          await cirAfterTaskMutation('우선순위를 변경했습니다', undoToastAction(r?._undoEntryId));
+        } catch (err) {
+          cirToast(`우선순위 변경 실패: ${err.message || err}`, 'err');
+        }
+      });
+      return;
+    }
+
+    if (kind === 'assignee') {
+      const options = collectCirAssignees((t && t.project_id) || state.projectId).map(o => Object.assign({}, o, { active: String((t && t.assignee_id) || '') === o.value }));
+      openCirInlinePopover(btn, '담당자 변경', options, async picked => {
+        try {
+          const r = await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', { assignee_id: picked });
+          await cirAfterTaskMutation('담당자를 변경했습니다', undoToastAction(r?._undoEntryId));
+        } catch (err) {
+          cirToast(`담당자 변경 실패: ${err.message || err}`, 'err');
+        }
+      });
+    }
+  });
+
+  function updateBreadcrumb() {
+    const bc = document.getElementById('bottomBreadcrumb');
+    if (!bc) return;
+    const pName = state.projectId
+      ? (state.projects.find(p => p.project_id === state.projectId)?.name || state.projectId)
+      : '전체 포트폴리오';
+    const tMeta = TAB_META[state.tab] || { label: state.tab };
+    const selTxt = state.selected ? ` <span aria-hidden="true">&gt;</span> <b>${esc(truncText(state.selected.title || state.selected.id, 34))}</b>` : '';
+    const cnt = currentTabItemCount();
+    bc.innerHTML = `<button type="button" class="bc-btn" id="bcProjJump" title="포트폴리오로 이동">${esc(pName)}</button><span aria-hidden="true">&gt;</span><button type="button" class="bc-btn" id="bcTabJump" title="현재 뷰 맨 위로">${esc(tMeta.label)}</button>${selTxt}<span class="bc-cnt">${cnt}건</span>`;
+    bc.querySelector('#bcProjJump')?.addEventListener('click', () => switchTab('portfolio'));
+    bc.querySelector('#bcTabJump')?.addEventListener('click', () => {
+      const mv = document.getElementById('mainView');
+      if (mv) mv.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    syncUrlHashState();
+  }
+
+  function loadSideCollapsed() {
+    try {
+      if (localStorage.getItem('pt.side.collapsed') === null) return new Set(['need', 'active', 'milestones', 'areas', 'saved']);
+      return new Set(JSON.parse(localStorage.getItem('pt.side.collapsed') || '[]'));
+    }
+    catch { return new Set(['need', 'active', 'milestones', 'areas', 'saved']); }
+  }
+  function saveSideCollapsed(setObj) {
+    try { localStorage.setItem('pt.side.collapsed', JSON.stringify(Array.from(setObj))); } catch {}
+  }
+  function loadSavedViews() {
+    try {
+      const arr = JSON.parse(localStorage.getItem('pt.saved.views') || '[]');
+      return Array.isArray(arr) ? arr : [];
+    } catch { return []; }
+  }
+  function saveSavedViews(arr) {
+    try { localStorage.setItem('pt.saved.views', JSON.stringify(arr.slice(0, 12))); } catch {}
+  }
+
+  function renderSidebarTree() {
+    const el = document.getElementById('subSidebarTree');
+    const msList = (state.overview && state.overview.milestones) || [];
+    const arList = state.areas || [];
+    const needThreads = (state.threads || []).filter(t => t.waiting_on !== 'external' && t.waiting_on !== 'agent' && (t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision'))));
+    const blockedTasks = (state.tasks || []).filter(t => t.status === 'blocked');
+    const activeTasks = (state.tasks || []).filter(t => t.status === 'running' || t.status === 'verifying');
+    const needCount = needThreads.length + blockedTasks.length;
+    const opsNeedYou = state.inflight?.summary?.need_you_count || 0;
+    const activeDeviceCount = (state.devices || []).filter(d => d.status === 'active').length;
+    const activeMemberCount = (state.devices || []).filter(d => d.status === 'active').reduce((acc, d) => acc + ((d.members || []).length), 0);
+    const collapsed = loadSideCollapsed();
+    const savedViews = loadSavedViews();
+    const pinnedSet = new Set((() => { try { return JSON.parse(localStorage.getItem('pt.proj.pinned') || '[]'); } catch { return []; } })());
+    const orderedProjs = [...state.projects].sort((a, b) => Number(pinnedSet.has(b.project_id)) - Number(pinnedSet.has(a.project_id)));
+
+    const secHdr = (key, label, rightHtml = '', tip = '') => {
+      const isCol = collapsed.has(key);
+      return `<div class="tree-sec-title"><button type="button" class="tree-sec-toggle" data-side-collapse="${key}" aria-expanded="${isCol ? 'false' : 'true'}"${tip ? ` title="${esc(tip)}"` : ''}><span class="chev" aria-hidden="true">▾</span><span>${label}</span></button>${rightHtml}</div>`;
+    };
+
+    el.innerHTML = `
+      <div class="tree-sec ${collapsed.has('projects') ? 'collapsed' : ''}">
+        ${secHdr('projects', `프로젝트 (${state.projects.length})`, `<div style="display:flex;align-items:center;gap:4px"><button type="button" class="btn xs ${state.includeArchived ? 'cyan' : 'ghost'}" id="sideToggleArchived" aria-pressed="${state.includeArchived ? 'true' : 'false'}" title="종료·보관된 프로젝트 표시 전환">${state.includeArchived ? '✓ 보관 표시' : '보관 숨김'}</button><button type="button" class="btn xs ghost" id="sideAddProj" aria-label="새 프로젝트 추가">+</button></div>`)}
+        <div class="tree-sec-body">
+        <button class="tree-item ${state.projectId === '' ? 'active' : ''}" data-side-proj="">
+          <span class="t-left"><span class="dot ok"></span><span class="t-txt">전체 포트폴리오</span></span>
+          <span class="t-cnt">${state.projects.length}</span>
+        </button>
+        ${orderedProjs.map(p => `
+          <button class="tree-item ${state.projectId === p.project_id ? 'active' : ''}" data-side-proj="${esc(p.project_id)}">
+            <span class="t-left"><span class="dot ${p.status === 'active' ? 'ok' : 'warn'}"></span><span class="t-txt">${pinnedSet.has(p.project_id) ? '★ ' : ''}${esc(p.name)}</span>${p.status === 'archived' ? '<span class="badge" style="margin-left:4px;padding:1px 5px;font-size:10px">보관</span>' : ''}</span>
+            <span class="t-cnt">${p.summary?.task_done || 0}/${p.summary?.task_total || 0}</span>
+          </button>
+        `).join('')}
+        </div>
+      </div>
+      <div class="tree-sec ${collapsed.has('ops') ? 'collapsed' : ''}">
+        ${secHdr('ops', '운영 도구', '', 'PR·배포, 영역 경계, 팀원·장치 운영 화면으로 바로 이동합니다')}
+        <div class="tree-sec-body">
+          <button class="tree-item" data-side-ops="inflight" title="PR·배포 파이프라인 열기">
+            <span class="t-left"><span class="dot ${opsNeedYou > 0 ? 'warn' : 'ok'}"></span><span class="t-txt">PR·배포</span></span>
+            <span class="t-cnt">${opsNeedYou > 0 ? opsNeedYou : ''}</span>
+          </button>
+          <button class="tree-item" data-side-ops="areas" title="영역·브랜치 경계 열기">
+            <span class="t-left"><span class="dot"></span><span class="t-txt">영역·브랜치</span></span>
+            <span class="t-cnt">${arList.length}</span>
+          </button>
+          <button class="tree-item" data-side-ops="devices" title="팀원·장치 현황 열기">
+            <span class="t-left"><span class="dot ${activeDeviceCount > 0 ? 'ok' : ''}"></span><span class="t-txt">팀원·장치</span></span>
+            <span class="t-cnt">${activeDeviceCount}·${activeMemberCount}</span>
+          </button>
+        </div>
+      </div>
+      <div class="tree-sec ${collapsed.has('need') ? 'collapsed' : ''}">
+        ${secHdr('need', `지금 결단 필요 (${needCount})`, needCount > 0 ? '<span class="dot warn pulse"></span>' : '', '차단·위험·승인 필수 결정(ADR) 등 사람의 확인이 필요한 대기 항목입니다')}
+        <div class="tree-sec-body">
+        ${needCount > 0 ? `
+          ${needThreads.slice(0, 4).map(th => {
+            const cleanLbl = String(th.title || '').replace(/^\[(?:area-violation|one-way|two-way|blocker|risk|decision|need[-_ ]?human)\]\s*/i, '').trim() || th.title;
+            return `
+            <button class="tree-item" data-side-need-thread="${esc(th.thread_id)}" title="${esc(th.title)}">
+              <span class="t-left"><span class="dot ${th.severity === 'critical' || th.kind === 'blocker' ? 'danger' : 'warn'} pulse"></span><span class="t-txt">${esc(truncText(cleanLbl, 24))}</span></span>
+              <span class="t-cnt">${esc(th.kind === 'blocker' ? '차단' : th.kind === 'risk' ? '위험' : '결단')}</span>
+            </button>`;
+          }).join('')}
+          ${blockedTasks.slice(0, 3).map(tk => `
+            <button class="tree-item" data-side-task="${esc(tk.task_id)}" title="${esc(tk.title)}">
+              <span class="t-left"><span class="dot danger"></span><span class="t-txt">${esc(truncText(tk.title, 24))}</span></span>
+              <span class="t-cnt">차단</span>
+            </button>
+          `).join('')}
+        ` : '<div class="muted" style="padding:3px 8px;font-size:11px;color:var(--emerald)">✓ 대기 중인 결단 없음</div>'}
+        </div>
+      </div>
+      ${activeTasks.length ? `
+      <div class="tree-sec ${collapsed.has('active') ? 'collapsed' : ''}">
+        ${secHdr('active', `가동 중 (${activeTasks.length})`)}
+        <div class="tree-sec-body">
+        ${activeTasks.slice(0, 5).map(tk => `
+          <button class="tree-item" data-side-task="${esc(tk.task_id)}" title="${esc(tk.title)}">
+            <span class="t-left"><span class="dot ${tk.status === 'verifying' ? 'warn' : 'ok'} pulse"></span><span class="t-txt">${esc(truncText(tk.title, 24))}</span></span>
+            <span class="t-cnt">${tk.status === 'verifying' ? '검증' : '실행'}</span>
+          </button>
+        `).join('')}
+        </div>
+      </div>
+      ` : ''}
+      <div class="tree-sec ${collapsed.has('milestones') ? 'collapsed' : ''}">
+        ${secHdr('milestones', `마일스톤 (${msList.length})`)}
+        <div class="tree-sec-body">
+        ${msList.length ? msList.map(m => {
+          const msSideLbl = fmtMilestoneLabel(m, 28);
+          return `
+          <button class="tree-item ${state.milestoneId === m.milestone_id ? 'active' : ''}" data-side-ms="${esc(m.milestone_id)}" title="${esc(m.title || m.milestone_id)} (${esc(m.milestone_id)})">
+            <span class="t-left"><span class="dot ${m.status === 'at_risk' ? 'warn' : m.status === 'done' ? 'ok' : ''}"></span><span class="t-txt">${esc(msSideLbl)}</span></span>
+            <span class="t-cnt">${m.pct || 0}%</span>
+          </button>
+        `;
+        }).join('') : '<div class="muted" style="padding:4px 8px;font-size:11px">마일스톤 없음</div>'}
+        </div>
+      </div>
+      <div class="tree-sec ${collapsed.has('areas') ? 'collapsed' : ''}">
+        ${secHdr('areas', `영역 경계 (${arList.length})`, '', '멀티 에이전트가 충돌 없이 병렬 수정하도록 나눈 파일 경로(glob) 소유 경계입니다')}
+        <div class="tree-sec-body">
+        ${arList.length ? arList.map(a => `
+          <button class="tree-item ${state.selected?.type === 'area' && state.selected?.id === a.area_id ? 'active' : ''}" data-side-area="${esc(a.area_id)}">
+            <span class="t-left"><span class="dot ${a.drift_count > 0 ? 'danger' : a.approved_by ? 'ok' : 'warn'}"></span><span class="t-txt">${esc(a.name)}</span></span>
+            <span class="t-cnt">${esc(a.branch || '')}</span>
+          </button>
+        `).join('') : '<div class="muted" style="padding:4px 8px;font-size:11px">영역 없음</div>'}
+        </div>
+      </div>      ${savedViews.length ? `
+      <div class="tree-sec ${collapsed.has('saved') ? 'collapsed' : ''}">
+        ${secHdr('saved', `저장된 뷰 (${savedViews.length})`, '<button type="button" class="btn xs ghost" id="btnSaveCurrentView" title="현재 탭·프로젝트·검색 필터 저장" aria-label="현재 뷰 저장">+</button>')}
+        <div class="tree-sec-body">
+          ${savedViews.map((sv, idx) => `
+            <div class="saved-view-row">
+              <button type="button" class="tree-item" data-apply-view="${idx}" title="${esc(sv.tab)} · ${esc(sv.search || '필터 없음')}">
+                <span class="t-left"><span class="dot ok"></span><span class="t-txt">${esc(sv.name)}</span></span>
+                <span class="t-cnt">${esc((TAB_META[sv.tab]?.num) || '')}</span>
+              </button>
+              <button type="button" class="saved-view-del" data-del-view="${idx}" aria-label="저장된 뷰 삭제" title="삭제">×</button>
+            </div>
+          `).join('')}
+        </div>
+      </div>` : `
+      <div class="tree-sec">
+        <button type="button" class="w2-side-save-empty" id="btnSaveCurrentView" title="현재 탭·프로젝트·검색 필터 저장" aria-label="현재 뷰 저장">+ 현재 필터 뷰 저장</button>
+      </div>`}
+
+    `;
+
+    el.querySelectorAll('[data-side-collapse]').forEach(btn => btn.addEventListener('click', () => {
+      const k = btn.dataset.sideCollapse;
+      const next = loadSideCollapsed();
+      if (next.has(k)) next.delete(k); else next.add(k);
+      saveSideCollapsed(next);
+      renderSidebarTree();
+    }));
+    el.querySelector('#btnSaveCurrentView')?.addEventListener('click', () => {
+      const tabLbl = TAB_META[state.tab]?.label || state.tab;
+      const projName = state.projectId ? (state.projects.find(p => p.project_id === state.projectId)?.name || state.projectId) : '전체';
+      const defaultName = `${projName} · ${tabLbl}${state.search ? ` (${state.search.trim()})` : ''}`;
+      const body = `<div class="f-group"><label class="f-label" for="svNameInput">저장할 뷰 이름</label><input id="svNameInput" class="f-input" type="text" value="${esc(defaultName)}" required autocomplete="off"></div>`;
+      openModal('현재 필터 뷰 저장', body, async () => {
+        const name = (document.getElementById('svNameInput')?.value || '').trim();
+        if (!name) return;
+        const list = loadSavedViews();
+        list.unshift({ name, tab: state.tab, projectId: state.projectId, milestoneId: state.milestoneId, search: state.search });
+        saveSavedViews(list);
+        closeModal();
+        renderSidebarTree();
+        toast(`뷰 "${name}" 저장됨`, 'ok');
+      });
+    });
+    el.querySelectorAll('[data-apply-view]').forEach(btn => btn.addEventListener('click', async () => {
+      const sv = loadSavedViews()[Number(btn.dataset.applyView)];
+      if (!sv) return;
+      state.projectId = sv.projectId || '';
+      state.milestoneId = sv.milestoneId || '';
+      state.search = sv.search || '';
+      syncSearchInputUi();
+      await switchTab(sv.tab || 'portfolio');
+      await refreshAll();
+      toast(`저장된 뷰 "${sv.name}" 적용`, 'ok');
+    }));
+    el.querySelectorAll('[data-del-view]').forEach(btn => btn.addEventListener('click', () => {
+      const list = loadSavedViews();
+      list.splice(Number(btn.dataset.delView), 1);
+      saveSavedViews(list);
+      renderSidebarTree();
+    }));
+    el.querySelector('#sideAddProj')?.addEventListener('click', () => openProjectModal(null));
+    el.querySelector('#sideToggleArchived')?.addEventListener('click', async () => {
+      await setIncludeArchived(!state.includeArchived);
+    });
+    const cssEsc = s => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+      ? CSS.escape(String(s || ''))
+      : String(s || '').replace(/["\\]/g, '\\$&');
+    const focusMainItem = selectors => {
+      const list = Array.isArray(selectors) ? selectors : [selectors];
+      requestAnimationFrame(() => {
+        let target = null;
+        for (const sel of list) {
+          target = document.querySelector(`#mainView ${sel}`);
+          if (target) break;
+        }
+        if (!target) return;
+        try { target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); }
+        catch { try { target.scrollIntoView({ block: 'center' }); } catch {} }
+        target.classList.remove('side-focus-pulse');
+        void target.offsetWidth;
+        target.classList.add('side-focus-pulse');
+        setTimeout(() => target.classList.remove('side-focus-pulse'), 1500);
+      });
+    };
+
+    el.querySelectorAll('[data-side-need-thread]').forEach(b => b.addEventListener('click', async () => {
+      const tid = b.dataset.sideNeedThread;
+      state.activeThreadId = tid;
+      state.tab = 'threads';
+      syncTabUi();
+      await refreshAll();
+      await openThreadInspector(tid);
+      renderMainView();
+      focusMainItem(`[data-room-thread="${cssEsc(tid)}"]`);
+    }));
+    el.querySelectorAll('[data-side-task]').forEach(b => b.addEventListener('click', async () => {
+      const tid = b.dataset.sideTask;
+      state.tab = 'tasks';
+      syncTabUi();
+      await refreshAll();
+      const tk = state.tasks.find(x => x.task_id === tid);
+      if (tk) {
+        await openTaskInspector(tk);
+        renderMainView();
+      }
+      focusMainItem(`[data-task-id="${cssEsc(tid)}"]`);
+    }));
+    el.querySelectorAll('[data-side-proj]').forEach(b => b.addEventListener('click', async () => {
+      state.projectId = b.dataset.sideProj;
+      state.milestoneId = '';
+      if (!state.projectId) state.tab = 'portfolio';
+      else if (state.tab === 'portfolio') state.tab = 'wbs';
+      syncTabUi();
+      await refreshAll();
+    }));
+    el.querySelectorAll('[data-side-ops]').forEach(b => b.addEventListener('click', () => {
+      switchTab(b.dataset.sideOps);
+    }));
+    el.querySelectorAll('[data-side-ms]').forEach(b => b.addEventListener('click', async () => {
+      const mid = b.dataset.sideMs;
+      const msHint = (state.overview?.milestones || []).find(m => m.milestone_id === mid)
+        || (state.wbs?.milestones || []).find(m => m.milestone_id === mid);
+      if (msHint && msHint.project_id && state.projectId !== msHint.project_id) {
+        state.projectId = msHint.project_id;
+      }
+      state.milestoneId = mid;
+      state.tab = 'wbs';
+      state.wbsViewMode = 'gantt';
+      state.mobWbsPane = 'tree';
+      state.wbsQuickFilter = 'all';
+      state.wbsCollapsed.delete(`M:${mid}`);
+      syncTabUi();
+      await refreshAll();
+      const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === mid)
+        || (state.overview?.milestones || []).find(m => m.milestone_id === mid);
+      if (ms) {
+        openMilestoneInspector(ms);
+        renderMainView();
+        renderSidebarTree();
+      }
+      focusMainItem(`[data-wbs-row="ms"][data-id="${cssEsc(mid)}"]`);
+    }));
+    el.querySelectorAll('[data-side-area]').forEach(b => b.addEventListener('click', async () => {
+      const aid = b.dataset.sideArea;
+      state.tab = 'areas';
+      state.baaldaAreaId = aid;
+      syncTabUi();
+      await refreshAll();
+      const area = state.areas.find(x => x.area_id === aid);
+      if (area) {
+        openAreaInspector(area);
+        renderMainView();
+        renderSidebarTree();
+      }
+      focusMainItem([`[data-aid="${cssEsc(aid)}"]`, `[data-baalda-area="${cssEsc(aid)}"]`, `[data-area-row="${cssEsc(aid)}"]`]);
+    }));
+  }
+
+  function syncContextualTopChrome() {
+    const msWrap = document.getElementById('globalMilestoneSel')?.closest('.pill-select');
+    if (msWrap) msWrap.classList.toggle('is-ctx-hidden', !['wbs', 'tasks', 'areas', 'inflight'].includes(state.tab));
+    const editBtn = document.getElementById('btnEditProjectTop');
+    if (editBtn) editBtn.classList.toggle('is-ctx-hidden', !state.projectId);
+  }
+
+  function syncTabUi() {
+    if (state.tab === 'wbs' || state.tab === 'tasks') state.lastWorkTab = state.tab;
+    document.querySelectorAll('.rail-btn[data-tab]').forEach(b => {
+      const sel = b.dataset.tab === state.tab || (b.dataset.tab === 'wbs' && (state.tab === 'wbs' || state.tab === 'tasks'));
+      b.classList.toggle('active', sel);
+      b.setAttribute('aria-current', sel ? 'page' : 'false');
+    });
+    const deskWorkTaskActive = !isMobileViewport() && state.tab === 'tasks';
+    document.querySelectorAll('.folder-tab[data-tab]').forEach(b => {
+      const workSel = b.dataset.tab === 'wbs' && (state.tab === 'wbs' || state.tab === 'tasks');
+      const sel = deskWorkTaskActive
+        ? b.dataset.tab === 'wbs'
+        : b.dataset.tab === state.tab;
+      b.setAttribute('aria-selected', sel ? 'true' : 'false');
+      b.setAttribute('tabindex', sel ? '0' : '-1');
+      b.classList.toggle('is-work-tab-active', workSel);
+      if ((sel || workSel) && typeof b.scrollIntoView === 'function') {
+        try { b.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch {}
+      }
+    });
+    const mobPrimary = new Set(['portfolio', 'tasks', 'inflight', 'threads']);
+    document.querySelectorAll('#mobBottomNav [data-mob-tab]').forEach(b => {
+      const sel = b.dataset.mobTab === state.tab;
+      b.classList.toggle('active', sel);
+      if (sel) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+    const moreBtn = document.getElementById('btnMobMore');
+    if (moreBtn) {
+      moreBtn.classList.toggle('active', !mobPrimary.has(state.tab));
+    }
+    const mobViewTitle = document.getElementById('mobViewTitle');
+    if (mobViewTitle) {
+      mobViewTitle.textContent = (TAB_META[state.tab] && TAB_META[state.tab].label) || state.tab;
+    }
+    const viewSubtitle = document.getElementById('viewSubtitle');
+    if (viewSubtitle) viewSubtitle.textContent = (TAB_META[state.tab] && TAB_META[state.tab].sub) || '';
+    const opsMenu = document.getElementById('opsToolsMenu');
+    const isOpsTab = ['inflight', 'areas', 'devices'].includes(state.tab);
+    if (opsMenu) opsMenu.classList.toggle('has-active-ops', isOpsTab);
+    document.querySelectorAll('[data-ops-jump]').forEach(b => {
+      const active = b.dataset.opsJump === state.tab;
+      b.classList.toggle('active', active);
+      b.classList.toggle('is-active', active);
+    });
+    syncContextualTopChrome();
+    updateBreadcrumb();
+  }
+
+  async function autoSelectForCurrentTab() {
+    if (state.inspMode === 'feed') return;
+    state._autoSelecting = true;
+    try {
+      const sel = state.selected;
+      if (state.tab === 'portfolio') {
+        if (sel && sel.type === 'project') return;
+        const cur = state.projects.find(p => p.project_id === state.projectId) || state.projects[0];
+        if (cur) { openProjectInspector(cur); return; }
+        renderDefaultInspector();
+        return;
+      }
+      if (state.tab === 'wbs') {
+        if (sel && (sel.type === 'milestone' || sel.type === 'task')) return;
+        const firstMs = state.wbs?.milestones?.[0];
+        if (firstMs) { openMilestoneInspector(firstMs); return; }
+        const firstTask = state.wbs?.unscheduled_tasks?.[0];
+        if (firstTask) { await openTaskInspector(firstTask); return; }
+        renderDefaultInspector();
+        return;
+      }
+      if (state.tab === 'tasks') {
+        if (sel && sel.type === 'task') return;
+        const firstTask = state.tasks?.[0];
+        if (firstTask) { await openTaskInspector(firstTask); return; }
+        renderDefaultInspector();
+        return;
+      }
+      if (state.tab === 'areas') {
+        if (sel && sel.type === 'area') return;
+        const firstArea = state.areas?.[0];
+        if (firstArea) { openAreaInspector(firstArea); return; }
+        renderDefaultInspector();
+        return;
+      }
+      if (state.tab === 'inflight') {
+        if (sel && sel.type === 'inflight') return;
+        let firstPr = null;
+        for (const sec of (state.inflight?.sections || [])) {
+          if ((sec.items || []).length) { firstPr = sec.items[0]; break; }
+        }
+        if (firstPr) { await openInflightInspector(firstPr); return; }
+        renderDefaultInspector();
+        return;
+      }
+      if (state.tab === 'threads') {
+        if (sel && sel.type === 'thread') return;
+        const pending = state.threads.find(t => t.status === 'open' || t.status === 'needs_human') || state.threads[0];
+        if (pending) { await openThreadInspector(pending.thread_id); return; }
+        renderDefaultInspector();
+        return;
+      }
+      if (state.tab === 'devices') {
+        if (sel && sel.type === 'device') return;
+        const firstDev = state.devices?.[0];
+        if (firstDev) { openDeviceInspector(firstDev); return; }
+        renderDefaultInspector();
+      }
+    } finally {
+      state._autoSelecting = false;
+    }
+  }
+
+  function closeCalMorePopover() {
+    if (typeof state._closeCalMore === 'function') {
+      const fn = state._closeCalMore;
+      state._closeCalMore = null;
+      fn();
+      return;
+    }
+    const existing = document.getElementById('calMorePopover');
+    if (existing) existing.remove();
+    MobLayerStack.popLayer('calpop');
+  }
+
+  async function switchTab(tabName) {
+    if (!TAB_META[tabName]) return;
+    closeCalMorePopover();
+    // MOB3-R10: 탭 전환 시 통합 액션 센터가 열려 있으면 닫기 (잔여 시트 · mob-scroll-lock 방지)
+    if (document.getElementById('mobInboxSheet')?.classList.contains('open')) closeMobInboxSheet();
+    if (tabName !== 'devices') {
+      if (state.mobTopoFullscreen) {
+        state.mobTopoFullscreen = false;
+        document.getElementById('topoBox')?.classList.remove('mob-fullscreen');
+      }
+      MobLayerStack.popLayer('topofs');
+    }
+    if (tabName !== 'areas') {
+      if (state.mobGitFullscreen) {
+        state.mobGitFullscreen = false;
+        document.getElementById('gitGraphBox')?.classList.remove('mob-fullscreen');
+      }
+      MobLayerStack.popLayer('gitfs');
+    }
+    if (tabName !== 'threads') {
+      if (state.mobRoomPane === 'detail') state.mobRoomPane = 'list';
+      state._lastMobRoomPane = 'list';
+      state._mobRoomListScrollY = 0;
+      MobLayerStack.popLayer('room-detail');
+    }
+    MobLayerStack.syncChrome();
+    state.tab = tabName;
+    syncTabUi();
+    await loadActiveViewData();
+    await autoSelectForCurrentTab();
+    renderMainView();
+  }
+
+  function setDesktopInspOpen(open) {
+    state.desktopInspOpen = Boolean(open);
+    const root = document.getElementById('appRoot');
+    if (root) root.classList.toggle('insp-closed', !state.desktopInspOpen);
+    const topBtn = document.getElementById('btnToggleInspTop');
+    if (topBtn) {
+      topBtn.setAttribute('aria-pressed', state.desktopInspOpen ? 'true' : 'false');
+      topBtn.classList.toggle('active', state.desktopInspOpen);
+    }
+    const menuBtn = document.getElementById('btnToggleInspMenu');
+    if (menuBtn) menuBtn.textContent = state.desktopInspOpen ? '상세 패널 닫기' : '상세 패널 열기';
+    applyPlnPeekMode();
+  }
+
+  function setLayoutMode(mode) {
+    if (!['full', 'rail', 'focus'].includes(mode)) mode = 'rail';
+    state.layoutMode = mode;
+    try { localStorage.setItem('pt.layout.mode', mode); } catch {}
+    const root = document.getElementById('appRoot');
+    root.classList.remove('mode-rail', 'mode-focus');
+    if (mode === 'rail') root.classList.add('mode-rail');
+    if (mode === 'focus') root.classList.add('mode-focus');
+    document.querySelectorAll('#layoutModeSwitch button').forEach(b => {
+      const active = b.dataset.layout === mode;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const sideMenuBtn = document.getElementById('btnToggleSidebarMenu');
+    if (sideMenuBtn) sideMenuBtn.textContent = mode === 'full' ? '사이드바 닫기' : '사이드바 열기';
+    const sideRailBtn = document.getElementById('btnToggleSidebarRail');
+    if (sideRailBtn) sideRailBtn.setAttribute('aria-pressed', mode === 'full' ? 'true' : 'false');
+  }
+
+  function flushPanZoomCleanups() {
+    if (Array.isArray(state._panZoomCleanups) && state._panZoomCleanups.length) {
+      while (state._panZoomCleanups.length) {
+        const fn = state._panZoomCleanups.pop();
+        try { if (typeof fn === 'function') fn(); } catch {}
+      }
+    }
+  }
+
+  function mountSvgPanZoom({
+    viewport,
+    stage,
+    graphW,
+    graphH,
+    graphKey,
+    viewState,
+    btnOut,
+    btnIn,
+    btnActual,
+    btnFit,
+    interactiveSelector = '.svg-node-card, .topo-node, [data-approve-area]',
+    maxScale = 3.0,
+    pad = 18,
+    onTransform = null
+  }) {
+    if (!viewport || !stage || !viewState) return;
+    const gw = Math.max(100, Number(graphW) || 820);
+    const gh = Math.max(100, Number(graphH) || 220);
+    const gKey = graphKey || `${gw}x${gh}`;
+    const clampVal = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+    if (viewState.graphKey !== gKey) {
+      viewState.mode = 'fit';
+      viewState.graphKey = gKey;
+    }
+
+    function calcFit(vw, vh) {
+      const safeW = Math.max(100, vw - pad * 2);
+      const safeH = Math.max(100, vh - pad * 2);
+      const s = clampVal(Math.min(safeW / gw, safeH / gh, 1), 0.16, 1);
+      return {
+        scale: s,
+        tx: Math.round((vw - gw * s) / 2),
+        ty: Math.round((vh - gh * s) / 2)
+      };
+    }
+
+    function getBounds(vw, vh) {
+      const fit = calcFit(vw, vh);
+      const minScale = Math.max(0.14, Math.min(0.35, fit.scale * 0.55));
+      return { fit, minScale, maxScale };
+    }
+
+    function applyTransform(animate = false) {
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      if (vw < 20 || vh < 20) return;
+      const { fit, minScale, maxScale: hi } = getBounds(vw, vh);
+      viewState.scale = clampVal(viewState.scale, minScale, hi);
+      const sw = gw * viewState.scale;
+      const sh = gh * viewState.scale;
+      const minTx = Math.min(pad, vw - sw - pad);
+      const maxTx = Math.max(pad, vw - sw - pad);
+      const minTy = Math.min(pad, vh - sh - pad);
+      const maxTy = Math.max(pad, vh - sh - pad);
+      viewState.tx = clampVal(viewState.tx, minTx, maxTx);
+      viewState.ty = clampVal(viewState.ty, minTy, maxTy);
+
+      stage.classList.toggle('is-animating', Boolean(animate));
+      stage.style.transform = `translate3d(${viewState.tx.toFixed(2)}px, ${viewState.ty.toFixed(2)}px, 0) scale(${viewState.scale.toFixed(4)})`;
+
+      const pct = Math.round(viewState.scale * 100);
+      if (btnActual) {
+        btnActual.textContent = `${pct}%`;
+        btnActual.classList.toggle('active', viewState.mode !== 'fit' && Math.abs(viewState.scale - 1) < 0.015);
+      }
+      if (btnFit) {
+        const isFitNow = viewState.mode === 'fit' || Math.abs(viewState.scale - fit.scale) < 0.012;
+        btnFit.classList.toggle('active', isFitNow);
+        btnFit.setAttribute('aria-pressed', isFitNow ? 'true' : 'false');
+      }
+      if (btnOut) btnOut.disabled = viewState.scale <= minScale + 0.005;
+      if (btnIn) btnIn.disabled = viewState.scale >= hi - 0.005;
+      viewport.dataset.zoomScale = viewState.scale.toFixed(4);
+      viewport.dataset.zoomMode = viewState.mode;
+      const isMobInteractive = isMobileViewport() && (Boolean(viewport.closest('.mob-fullscreen')) || viewState.scale > fit.scale * 1.05);
+      viewport.classList.toggle('mob-pz-interactive', isMobInteractive);
+      if (typeof onTransform === 'function') onTransform(viewState);
+    }
+
+    function zoomAt(nextScale, fx, fy, animate = false) {
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      if (vw < 20 || vh < 20) return;
+      const { minScale, maxScale: hi } = getBounds(vw, vh);
+      const clamped = clampVal(nextScale, minScale, hi);
+      const ratio = clamped / (viewState.scale || 1);
+      viewState.tx = fx - (fx - viewState.tx) * ratio;
+      viewState.ty = fy - (fy - viewState.ty) * ratio;
+      viewState.scale = clamped;
+      viewState.mode = 'custom';
+      applyTransform(animate);
+    }
+
+    function fitToViewport(animate = false) {
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      if (vw < 20 || vh < 20) return;
+      const fit = calcFit(vw, vh);
+      viewState.scale = fit.scale;
+      viewState.tx = fit.tx;
+      viewState.ty = fit.ty;
+      viewState.mode = 'fit';
+      applyTransform(animate);
+    }
+
+    function zoomToActual(fx, fy, animate = true) {
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      if (vw < 20 || vh < 20) return;
+      if (typeof fx === 'number' && typeof fy === 'number') {
+        zoomAt(1, fx, fy, animate);
+        return;
+      }
+      viewState.scale = 1;
+      viewState.tx = gw <= vw ? Math.round((vw - gw) / 2) : pad;
+      viewState.ty = gh <= vh ? Math.round((vh - gh) / 2) : pad;
+      viewState.mode = 'custom';
+      applyTransform(animate);
+    }
+
+    // 1. 버튼 제어 (− / %·100% / + / 맞춤)
+    btnOut?.addEventListener('click', () => {
+      zoomAt(viewState.scale / 1.25, viewport.clientWidth / 2, viewport.clientHeight / 2, true);
+    });
+    btnIn?.addEventListener('click', () => {
+      zoomAt(viewState.scale * 1.25, viewport.clientWidth / 2, viewport.clientHeight / 2, true);
+    });
+    btnActual?.addEventListener('click', () => zoomToActual(null, null, true));
+    btnFit?.addEventListener('click', () => fitToViewport(true));
+
+    // 2. 마우스 스크롤 & 트랙패드 핀치 확대/축소 (커서 포컬 포인트 기준)
+    viewport.addEventListener('wheel', e => {
+      e.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      const fx = e.clientX - rect.left;
+      const fy = e.clientY - rect.top;
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) dy *= 16;
+      else if (e.deltaMode === 2) dy *= 240;
+      const clampedDy = clampVal(dy, -180, 180);
+      const intensity = e.ctrlKey ? 0.01 : 0.0022;
+      const factor = Math.exp(-clampedDy * intensity);
+      zoomAt(viewState.scale * factor, fx, fy, false);
+    }, { passive: false });
+    viewport.addEventListener('gesturestart', e => e.preventDefault(), { passive: false });
+
+    // 3. 마우스/펜 드래그 패닝 (노드 클릭·호버 스포트라이트 방해 없음 · 리스너 자동 정리)
+    let dragPtrId = null;
+    let dragStartX = 0, dragStartY = 0, dragStartTx = 0, dragStartTy = 0;
+    let dragMoved = false;
+    let suppressClickUntil = 0;
+
+    const onWinPointerMove = e => {
+      if (dragPtrId === null || e.pointerId !== dragPtrId) return;
+      const dx = e.clientX - dragStartX;
+      const dy = e.clientY - dragStartY;
+      if (!dragMoved && Math.hypot(dx, dy) > 5) {
+        dragMoved = true;
+        viewport.classList.add('is-panning');
+      }
+      if (!dragMoved) return;
+      viewState.tx = dragStartTx + dx;
+      viewState.ty = dragStartTy + dy;
+      viewState.mode = 'custom';
+      applyTransform(false);
+    };
+    const onWinPointerUp = e => {
+      if (dragPtrId === null || e.pointerId !== dragPtrId) return;
+      if (dragMoved) suppressClickUntil = performance.now() + 180;
+      dragPtrId = null;
+      dragMoved = false;
+      viewport.classList.remove('is-panning');
+      window.removeEventListener('pointermove', onWinPointerMove);
+      window.removeEventListener('pointerup', onWinPointerUp);
+      window.removeEventListener('pointercancel', onWinPointerUp);
+    };
+    viewport.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'touch' || e.button !== 0) return;
+      dragPtrId = e.pointerId;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      dragStartTx = viewState.tx;
+      dragStartTy = viewState.ty;
+      dragMoved = false;
+      window.addEventListener('pointermove', onWinPointerMove);
+      window.addEventListener('pointerup', onWinPointerUp);
+      window.addEventListener('pointercancel', onWinPointerUp);
+    });
+
+    // 4. 모바일 두 손가락 핀치 확대/축소 + 투핑거/원핑거 패닝 (모바일 맞춤 줌에서는 세로 1핑거 페이지 스크롤 통과)
+    let touchMode = 'none';
+    let touchAxis = null; // null | 'scroll' | 'pan'
+    let tStartX = 0, tStartY = 0, tStartTx = 0, tStartTy = 0, tMoved = false;
+    let pinchPrevDist = 0, pinchPrevMidX = 0, pinchPrevMidY = 0;
+
+    const isFitScrollPassthrough = () => {
+      if (!isMobileViewport() || viewport.closest('.mob-fullscreen')) return false;
+      const vw = viewport.clientWidth;
+      const vh = viewport.clientHeight;
+      if (vw < 20 || vh < 20) return false;
+      return viewState.scale <= getBounds(vw, vh).fit.scale * 1.05;
+    };
+
+    const touchMetrics = touches => {
+      const a = touches[0], b = touches[1];
+      return {
+        dist: Math.max(1, Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY)),
+        midX: (a.clientX + b.clientX) / 2,
+        midY: (a.clientY + b.clientY) / 2
+      };
+    };
+
+    viewport.addEventListener('touchstart', e => {
+      if (e.touches.length === 2) {
+        if (e.cancelable) e.preventDefault();
+        const m = touchMetrics(e.touches);
+        touchMode = 'pinch';
+        touchAxis = null;
+        pinchPrevDist = m.dist;
+        pinchPrevMidX = m.midX;
+        pinchPrevMidY = m.midY;
+        tMoved = true;
+        viewport.classList.add('is-panning');
+      } else if (e.touches.length === 1) {
+        const t = e.touches[0];
+        touchMode = 'pan';
+        touchAxis = null;
+        tStartX = t.clientX;
+        tStartY = t.clientY;
+        tStartTx = viewState.tx;
+        tStartTy = viewState.ty;
+        tMoved = false;
+      }
+    }, { passive: false });
+
+    viewport.addEventListener('touchmove', e => {
+      if (e.touches.length === 2) {
+        if (e.cancelable) e.preventDefault();
+        const m = touchMetrics(e.touches);
+        if (touchMode !== 'pinch') {
+          touchMode = 'pinch';
+          touchAxis = null;
+          pinchPrevDist = m.dist;
+          pinchPrevMidX = m.midX;
+          pinchPrevMidY = m.midY;
+          return;
+        }
+        const rect = viewport.getBoundingClientRect();
+        const fx = m.midX - rect.left;
+        const fy = m.midY - rect.top;
+        viewState.tx += (m.midX - pinchPrevMidX);
+        viewState.ty += (m.midY - pinchPrevMidY);
+        zoomAt(viewState.scale * (m.dist / Math.max(1, pinchPrevDist)), fx, fy, false);
+        pinchPrevDist = m.dist;
+        pinchPrevMidX = m.midX;
+        pinchPrevMidY = m.midY;
+        tMoved = true;
+      } else if (e.touches.length === 1 && touchMode === 'pan') {
+        const t = e.touches[0];
+        const dx = t.clientX - tStartX;
+        const dy = t.clientY - tStartY;
+        if (isFitScrollPassthrough()) {
+          if (touchAxis === 'scroll') return;
+          if (!touchAxis) {
+            if (Math.hypot(dx, dy) <= 6) return;
+            if (Math.abs(dy) >= Math.abs(dx) * 0.85) {
+              touchAxis = 'scroll';
+              return;
+            }
+            if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+              touchAxis = 'pan';
+            } else {
+              touchAxis = 'scroll';
+              return;
+            }
+          }
+          if (touchAxis === 'pan') {
+            if (!tMoved) {
+              tMoved = true;
+              viewport.classList.add('is-panning');
+            }
+            if (e.cancelable) e.preventDefault();
+            viewState.tx = tStartTx + dx;
+            viewState.mode = 'custom';
+            applyTransform(false);
+          }
+        } else {
+          if (!tMoved && Math.hypot(dx, dy) > 5) {
+            tMoved = true;
+            viewport.classList.add('is-panning');
+          }
+          if (tMoved) {
+            if (e.cancelable) e.preventDefault();
+            viewState.tx = tStartTx + dx;
+            viewState.ty = tStartTy + dy;
+            viewState.mode = 'custom';
+            applyTransform(false);
+          }
+        }
+      }
+    }, { passive: false });
+
+    const endTouch = e => {
+      if (e.touches.length === 2) {
+        const m = touchMetrics(e.touches);
+        touchMode = 'pinch';
+        touchAxis = null;
+        pinchPrevDist = m.dist;
+        pinchPrevMidX = m.midX;
+        pinchPrevMidY = m.midY;
+      } else if (e.touches.length === 1) {
+        const t = e.touches[0];
+        touchMode = 'pan';
+        touchAxis = null;
+        tStartX = t.clientX;
+        tStartY = t.clientY;
+        tStartTx = viewState.tx;
+        tStartTy = viewState.ty;
+      } else {
+        if (tMoved) suppressClickUntil = performance.now() + 220;
+        touchMode = 'none';
+        touchAxis = null;
+        tMoved = false;
+        viewport.classList.remove('is-panning');
+      }
+    };
+    viewport.addEventListener('touchend', endTouch, { passive: false });
+    viewport.addEventListener('touchcancel', endTouch, { passive: false });
+
+    // 드래그·핀치 직후 의도치 않은 노드 클릭 차단
+    viewport.addEventListener('click', e => {
+      if (performance.now() < suppressClickUntil) {
+        e.stopPropagation();
+        e.preventDefault();
+      }
+    }, true);
+
+    // 더블클릭: Fit ↔ 100% 토글
+    viewport.addEventListener('dblclick', e => {
+      if (interactiveSelector && e.target.closest(interactiveSelector)) return;
+      const rect = viewport.getBoundingClientRect();
+      const fx = e.clientX - rect.left;
+      const fy = e.clientY - rect.top;
+      if (viewState.mode === 'fit' || Math.abs(viewState.scale - 1) > 0.08) zoomToActual(fx, fy, true);
+      else fitToViewport(true);
+    });
+
+    // 키보드 접근성 (포커스 시 +/-/0/F/1/방향키)
+    viewport.addEventListener('keydown', e => {
+      const vw = viewport.clientWidth, vh = viewport.clientHeight;
+      if (e.key === '+' || e.key === '=') { e.preventDefault(); e.stopPropagation(); zoomAt(viewState.scale * 1.25, vw / 2, vh / 2, true); }
+      else if (e.key === '-' || e.key === '_') { e.preventDefault(); e.stopPropagation(); zoomAt(viewState.scale / 1.25, vw / 2, vh / 2, true); }
+      else if (e.key === '0' || e.key === 'f' || e.key === 'F') { e.preventDefault(); e.stopPropagation(); fitToViewport(true); }
+      else if (e.key === '1') { e.preventDefault(); e.stopPropagation(); zoomToActual(null, null, true); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); viewState.tx += 48; viewState.mode = 'custom'; applyTransform(true); }
+      else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); viewState.tx -= 48; viewState.mode = 'custom'; applyTransform(true); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); viewState.ty += 48; viewState.mode = 'custom'; applyTransform(true); }
+      else if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); viewState.ty -= 48; viewState.mode = 'custom'; applyTransform(true); }
+    });
+
+    // 초기 맞춤(Fit) + 컨테이너 리사이즈 대응
+    const syncLayout = () => {
+      if (!viewport.isConnected) return;
+      if (viewState.mode === 'fit') fitToViewport(false);
+      else applyTransform(false);
+    };
+    requestAnimationFrame(syncLayout);
+    let ro = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => syncLayout());
+      ro.observe(viewport);
+    }
+
+    state._panZoomCleanups.push(() => {
+      if (ro) { ro.disconnect(); ro = null; }
+      window.removeEventListener('pointermove', onWinPointerMove);
+      window.removeEventListener('pointerup', onWinPointerUp);
+      window.removeEventListener('pointercancel', onWinPointerUp);
+    });
+  }
+
+  function renderPreservingScroll(el, renderFn, opts = {}) {
+    if (!el || typeof renderFn !== 'function') return;
+    const prevY = el.scrollTop;
+    renderFn();
+    if (opts.resetTop) {
+      el.scrollTop = 0;
+    } else if (typeof opts.restoreY === 'number') {
+      el.scrollTop = opts.restoreY;
+    } else {
+      el.scrollTop = prevY;
+    }
+  }
+
+  function renderMainView() {
+    closeCalMorePopover();
+    flushPanZoomCleanups();
+    const el = document.getElementById('mainView');
+    const prevY = el ? el.scrollTop : 0;
+    const curTab = state.tab;
+    // MOB3-R06..R09: 현재 뷰 마킹 (모바일 전용 밀도 CSS 스코핑 · 데스크톱 무영향)
+    if (el) el.dataset.view = curTab;
+    if (curTab === 'portfolio') renderPortfolioView(el);
+    else if (curTab === 'wbs') renderWbsView(el);
+    else if (curTab === 'tasks') renderTasksView(el);
+    else if (curTab === 'areas') renderAreasView(el);
+    else if (curTab === 'inflight') renderInflightView(el);
+    else if (curTab === 'threads') renderThreadsView(el);
+    else if (curTab === 'devices') renderDevicesView(el);
+    renderMobActiveFilterBanner(el);
+    if (el) {
+      if (state._lastScrollTab === curTab) el.scrollTop = prevY;
+      else el.scrollTop = 0;
+    }
+    state._lastScrollTab = curTab;
+  }

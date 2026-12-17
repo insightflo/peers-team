@@ -1,0 +1,458 @@
+
+  // =========================================================
+  // 뷰 ④ PR·배포 (inflight 라이트 톤)
+  // =========================================================
+  function renderInflightView(el) {
+    const inf = state.inflight || { summary: {}, sections: [] };
+    const sum = inf.summary || {};
+    const bd = sum.need_you_breakdown || {};
+    const tb = sum.time_breakdown_pct || {};
+    const nowMs = sum.now_ms || Date.now();
+    const range = sum.range || { min_ms: nowMs - 3600000, max_ms: nowMs + 2700000 };
+    const infSecOrder = { failing: 0, ready_review: 1, verifying: 2, merge_queue: 3, coding: 4, shipping: 5, landed: 6 };
+    const rawSections = [...(inf.sections || [])].sort((a, b) => (infSecOrder[a.key] ?? 99) - (infSecOrder[b.key] ?? 99));
+    const infSecLabel = sec => ({
+      failing: '확인 필요 · 실패',
+      ready_review: '리뷰 대기',
+      verifying: '검증 중',
+      merge_queue: '병합 대기',
+      coding: '작성 중',
+      shipping: '배포 중',
+      landed: '완료'
+    }[sec.key] || sec.label || sec.key);
+    const infSecIconMap = { failing: 'alert', ready_review: 'eye', verifying: 'gear', merge_queue: 'rocket', coding: 'edit', shipping: 'box', landed: 'check' };
+    const infSecIcon = key => (infSecIconMap[key] ? icoSvg(infSecIconMap[key], 12) : '');
+    state.infStageFilter = state.infStageFilter || 'all';
+    state.infOneWayOnly = Boolean(state.infOneWayOnly);
+    const pid = activeProjectIdFallback();
+    const proj = state.projects.find(p => p.project_id === pid);
+    const ghSlug = proj && isSafeGithubSlug(proj.repo) ? proj.repo.trim() : '';
+
+    const allItems = rawSections.flatMap(sec => (sec.items || []).map(it => ({ ...it, _secKey: sec.key })));
+    const isOneWayItem = it => it.merge_danger_door === 'one-way' || String(it.need_you_reason || '').toLowerCase().includes('one-way');
+    const isFailingItem = it => it._secKey === 'failing' || it.section === 'failing' || it.ci_status === 'failing' || it.status === 'blocked';
+    const isReviewItem = it => it._secKey === 'ready_review' || it._secKey === 'to_approve' || it.section === 'ready_review';
+    const isShippingItem = it => it._secKey === 'shipping' || it.section === 'shipping';
+    const isLandedItem = it => it._secKey === 'shipped' || it._secKey === 'landed' || it.section === 'shipped';
+
+    const matchStageFilter = it => {
+      if (state.infOneWayOnly && !isOneWayItem(it)) return false;
+      if (state.infStageFilter === 'need_you') return Boolean(it.need_you);
+      if (state.infStageFilter === 'failing') return isFailingItem(it);
+      if (state.infStageFilter === 'review') return isReviewItem(it);
+      if (state.infStageFilter === 'shipping') return isShippingItem(it);
+      if (state.infStageFilter === 'landed') return isLandedItem(it);
+      if (state.infStageFilter === 'coding') return !isFailingItem(it) && !isReviewItem(it) && !isShippingItem(it) && !isLandedItem(it);
+      return true;
+    };
+
+    const sections = rawSections.map(sec => ({
+      ...sec,
+      items: (sec.items || []).filter(it => matchSearch(it.id, it.title, it.area_name, it.pr_number, it.assignee?.display_name) && matchStageFilter({ ...it, _secKey: sec.key })),
+    }));
+
+    const cntAll = allItems.length;
+    const cntNeed = allItems.filter(it => it.need_you).length;
+    const cntFail = allItems.filter(isFailingItem).length;
+    const cntReview = allItems.filter(isReviewItem).length;
+    const cntShip = allItems.filter(isShippingItem).length;
+    const cntLanded = allItems.filter(isLandedItem).length;
+    const cntCoding = Math.max(0, cntAll - cntFail - cntReview - cntShip - cntLanded);
+    const urgentPr = allItems.find(it => it.need_you || isOneWayItem(it) || isFailingItem(it));
+    const projDeployUrl = safeHttpUrl(proj && proj.deploy_url);
+    const inflightMs = ((state.overview && state.overview.milestones) || (state.wbs && state.wbs.milestones) || [])
+      .filter(m => !pid || !m.project_id || m.project_id === pid);
+    const msDoneCnt = inflightMs.filter(m => Number(m.pct || 0) >= 100 || String(m.status || '') === 'done').length;
+    const msPctAvg = inflightMs.length ? Math.round(inflightMs.reduce((acc, m) => acc + Number(m.pct || 0), 0) / inflightMs.length) : 0;
+    const visibleInflightPrCount = sections.reduce((acc, sec) => acc + (sec.items || []).length, 0);
+    const deployStripHtml = proj ? `
+      <div class="uxi-deploy-strip${visibleInflightPrCount ? ' uxi-deploy-strip-has-prs' : ''}" role="region" aria-label="배포 대상 요약">
+        ${projDeployUrl ? `<a class="deploy-chip" href="${esc(projDeployUrl)}" target="_blank" rel="noopener noreferrer" title="실제 배포 URL 열기">${icoSvg('globe', 12)} 배포 URL</a>` : '<span class="deploy-chip">' + icoSvg('globe', 12) + ' 배포 URL 미등록</span>'}
+        <span class="deploy-chip">환경 ${esc(proj.deploy_env || '미지정')}</span>
+        <span class="deploy-chip">브랜치 ${esc(proj.default_branch || 'main')}</span>
+        <span class="deploy-ms">마일스톤 ${msDoneCnt}/${inflightMs.length} 완료 · 평균 ${msPctAvg}%</span>
+      </div>` : '';
+
+    const p2pStages = [
+      { key: 'coding', num: '1', label: '코드 작성', cnt: cntCoding, tip: '에이전트 구현·커밋 진행' },
+      { key: 'failing', num: '2', label: 'CI 검증/실패', cnt: cntFail, tip: 'CI 검사 실패·차단 PR' },
+      { key: 'review', num: '3', label: '리뷰·승인', cnt: cntReview, tip: '대표·이종 모델 최종 검토' },
+      { key: 'need_you', num: '4', label: '결단 대기', cnt: cntNeed, tip: '승인 필수·영역 위반 승인' },
+      { key: 'shipping', num: '5', label: '배포 중', cnt: cntShip, tip: '머지 큐·배포 진행' },
+      { key: 'landed', num: '6', label: '라이브 완료', cnt: cntLanded, tip: 'main 병합·배포 완료' },
+    ];
+
+    // NOW 기준선을 ~72% 지점에 배치하고, 우측 28% 예측 영역(최소 now + 45분) 확보
+    let maxForecastMs = Math.max(Number(range.max_ms || nowMs), nowMs + 45 * 60000);
+    sections.forEach(sec => {
+      (sec.items || []).forEach(it => {
+        (it.rail || []).forEach(seg => {
+          if (seg.end_ms && Number(seg.end_ms) > maxForecastMs) maxForecastMs = Number(seg.end_ms);
+        });
+      });
+    });
+    const NOW_PCT = 72;
+    const pastSpan = Math.max(1, nowMs - Number(range.min_ms));
+    const futureSpan = Math.max(45 * 60000, maxForecastMs - nowMs);
+    const pctPos = ms => {
+      const t = Number(ms);
+      if (t <= nowMs) {
+        return Math.max(0, Math.min(NOW_PCT, ((t - Number(range.min_ms)) / pastSpan) * NOW_PCT));
+      }
+      return Math.max(NOW_PCT, Math.min(98, NOW_PCT + ((t - nowMs) / futureSpan) * (98 - NOW_PCT)));
+    };
+    const nowPct = NOW_PCT;
+    const lastSyncTxt = state._lastGhSyncAt ? fmtTimeAgo(state._lastGhSyncAt) : fmtTimeAgo(nowMs);
+
+    const stageIndexOf = (it, secKey) => {
+      const obj = { ...it, _secKey: secKey };
+      if (isLandedItem(obj)) return { idx: 6, label: '라이브 완료', tone: 'ok' };
+      if (isShippingItem(obj)) return { idx: 5, label: '배포 중', tone: 'cyan' };
+      if (it.need_you) return { idx: 4, label: '결단 대기', tone: 'warn' };
+      if (isReviewItem(obj)) return { idx: 3, label: '리뷰·승인', tone: 'indigo' };
+      if (isFailingItem(obj)) return { idx: 2, label: 'CI 실패', tone: 'danger' };
+      return { idx: 1, label: '코드 작성', tone: 'soft' };
+    };
+
+    el.innerHTML = `
+      <div class="toolbar inf-toolbar-desktop">
+        <div class="toolbar-left">
+          <h2 class="sec-title">PR · 배포 파이프라인</h2>
+          <button type="button" class="btn xs ghost" id="btnInfExpandAll">모두 펼침</button>
+          <button type="button" class="btn xs ghost" id="btnInfCollapseAll">모두 접기</button>
+          <button type="button" class="btn xs ${state.infOneWayOnly ? 'danger' : ''}" id="btnInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">승인 필수만</button>
+          <div class="seg-pill" id="infDensitySwitch" role="group" aria-label="PR 목록 행 간격 조절" title="목록 행 높이·간격 조절">
+            ${(() => {
+              let d = 'normal';
+              try { const v = localStorage.getItem('pt.inf.density'); if (v === 'compact' || v === 'relaxed') d = v; } catch {}
+              return `<button type="button" data-inf-density="compact" class="${d === 'compact' ? 'active' : ''}">조밀</button><button type="button" data-inf-density="normal" class="${d === 'normal' ? 'active' : ''}">보통</button><button type="button" data-inf-density="relaxed" class="${d === 'relaxed' ? 'active' : ''}">여유</button>`;
+            })()}
+          </div>
+        </div>
+        <div class="toolbar-right">
+          <span class="mono muted" style="font-size:11.5px">동기화: ${esc(lastSyncTxt)}</span>
+          <button class="btn sm" id="btnInfSyncGh">↻ GitHub 동기화</button>
+          <button class="btn sm" id="btnRefreshInflight">↻ 새로고침</button>
+        </div>
+      </div>
+
+      ${urgentPr ? `
+        <div class="inf-need-banner" role="alert">
+          <div class="inf-need-main">
+            <span class="inf-need-headline"><span class="dot danger pulse" aria-hidden="true"></span> <b>대표 확인 ${cntNeed}건</b><span class="inf-need-pr-inline"> · ${urgentPr.pr_number ? `PR #${urgentPr.pr_number}` : esc(truncText(urgentPr.title, 20))}</span></span>
+            <span class="inf-need-desc-desktop">${urgentPr.pr_number ? `PR #${urgentPr.pr_number} ` : ''}${esc(truncText(urgentPr.title, 48))} (${esc(urgentPr.need_you_reason || 'CI/위험 점검')})</span>
+          </div>
+          <button type="button" class="btn xs danger inf-need-cta" data-inf-jump="${esc(urgentPr.id)}">확인</button>
+        </div>
+      ` : ''}
+
+      <div class="inf-p2p-stepper kdx-promo-pipe" role="group" aria-label="6단계 Path to Production 스테퍼">
+        ${p2pStages.map(st => `
+          <button type="button" class="inf-p2p-step kdx-promo-step ${state.infStageFilter === st.key ? 'active' : ''}" data-inf-stage="${st.key}" aria-pressed="${state.infStageFilter === st.key ? 'true' : 'false'}" title="${esc(st.tip)}">
+            <span><span class="st-num">${st.num}.</span> ${st.label}</span>
+            <span class="st-cnt tabular-nums">${st.cnt}</span>
+          </button>
+        `).join('')}
+      </div>
+
+      <div class="pf-filter-bar inf-stage-bar">
+        <div class="pf-pills mob-scroll-strip" role="group" aria-label="파이프라인 단계 필터">
+          <button type="button" class="pf-pill ${state.infStageFilter === 'all' ? 'active' : ''}" data-inf-stage="all">전체 <span class="cnt">${cntAll}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'need_you' ? 'active' : ''}" data-inf-stage="need_you">결단 <span class="cnt">${cntNeed}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'failing' ? 'active' : ''}" data-inf-stage="failing">CI실패 <span class="cnt">${cntFail}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'review' ? 'active' : ''}" data-inf-stage="review">리뷰 <span class="cnt">${cntReview}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'coding' ? 'active' : ''}" data-inf-stage="coding">작성 <span class="cnt">${cntCoding}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'landed' ? 'active' : ''}" data-inf-stage="landed">완료 <span class="cnt">${cntLanded}</span></button>
+        </div>
+        <span class="mono muted inf-stage-count-desktop" style="font-size:10.5px">표시 중: ${sections.reduce((a, s) => a + s.items.length, 0)}/${cntAll}건</span>
+      </div>
+
+      <div class="mob-inf-telemetry mob-scroll-strip" role="region" aria-label="파이프라인 요약 및 빠른 필터">
+        <span class="mob-inf-stat">예상 <b>${sum.next_live ? esc(fmtMin(sum.next_live.live_in_min)) : '-'}</b> · 완료 <b>${sum.landed_count || 0}건</b> · ${esc(lastSyncTxt)}</span>
+        <div class="mob-inf-chips">
+          <button type="button" class="mob-inf-chip ${state.infOneWayOnly ? 'active-danger' : ''}" id="btnMobInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">${icoSvg('shield', 12)} 승인 필수</button>
+          <button type="button" class="mob-inf-chip" id="btnMobInfSync" aria-label="GitHub 동기화">↻ 동기화</button>
+        </div>
+      </div>
+
+      <details class="kdx-inf-meta-fold">
+        <summary><span>배포·요약 · 필요 <b>${cntNeed}건</b> · 예상 <b>${sum.next_live ? esc(fmtMin(sum.next_live.live_in_min)) : '-'}</b> · 완료 <b>${sum.landed_count || 0}건</b></span><span class="muted">상세 펼치기 ▾</span></summary>
+        ${deployStripHtml}
+        <div class="inflight-summary">
+        <div>
+          <div class="muted" style="font:700 11.5px var(--sans)">확인 필요</div>
+          <div style="font:800 18px var(--sans);color:${(sum.need_you_count || 0) > 0 ? 'var(--amber)' : 'var(--text)'}">${sum.need_you_count || 0}건</div>
+          <div class="muted" style="font-size:11.5px">승인 ${bd.to_approve || 0} · 실패 ${bd.failing || 0} · 위험 ${bd.review_risk || 0}</div>
+        </div>
+        <div>
+          <div class="muted" style="font:700 11.5px var(--sans)">예상 배포</div>
+          <div style="font:800 18px var(--sans);color:var(--cyan)">${sum.next_live ? `예상 ${fmtMin(sum.next_live.live_in_min)}` : '-'}</div>
+          <div class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sum.next_live ? esc(`#${sum.next_live.pr_number || ''} ${sum.next_live.title}`) : '대기 항목 없음'}</div>
+        </div>
+        <div>
+          <div class="muted" style="font:700 11.5px var(--sans)">배포 완료</div>
+          <div style="font:800 18px var(--sans);color:var(--emerald-dark)">${sum.landed_count || 0}건</div>
+          <div class="muted" style="font-size:11.5px">최근 병합 완료</div>
+        </div>
+        <div>
+          <div class="muted" style="font:600 10px var(--mono)">시간 분포</div>
+          <div class="dist-bar" title="작업 ${tb.agent_work || 0}% / 검증 ${tb.verifying || 0}% / 대기 ${tb.ready_wait || 0}% / 실패 ${tb.failing || 0}%">
+            <div style="width:${tb.agent_work || 0}%;background:var(--muted)"></div>
+            <div style="width:${tb.verifying || 0}%;background:var(--violet)"></div>
+            <div style="width:${tb.ready_wait || 0}%;background:var(--emerald)"></div>
+            <div style="width:${tb.failing || 0}%;background:var(--red)"></div>
+            <div style="width:${tb.shipping || 0}%;background:var(--cyan)"></div>
+          </div>
+          <div class="muted" style="font:500 10px var(--mono);margin-top:4px">작업 ${tb.agent_work || 0}% · 대기 ${tb.ready_wait || 0}% · 실패 ${tb.failing || 0}%</div>
+        </div>
+      </div>
+      </details>
+
+      ${sections.reduce((a, s) => a + s.items.length, 0) === 0 ? renderEmptyCoachingBox({
+        title: cntAll === 0 ? '진행 중인 PR·배포 파이프라인이 없습니다' : '선택한 단계에 해당하는 PR이 없습니다',
+        hint: cntAll === 0
+          ? '에이전트가 과제를 수임해 브랜치와 PR을 열면 CI·리뷰·배포 예측 타임라인이 자동 표시됩니다.'
+          : '단계 필터를 전체로 전환하면 모든 파이프라인 항목을 볼 수 있습니다.',
+        ctaAttr: cntAll === 0 ? 'data-empty-act="go-tasks"' : 'data-inf-stage="all"',
+        ctaLabel: cntAll === 0 ? '② 할일 보드 열기' : '전체 단계 보기',
+        guideTab: 'quickstart'
+      }) : ''}
+
+      <div class="inflight-board" id="infBoardWrap" data-inf-density="${(() => {
+        try { const v = localStorage.getItem('pt.inf.density'); if (v === 'compact' || v === 'relaxed') return v; } catch {}
+        return 'normal';
+      })()}" style="${(() => {
+        let sp = 48;
+        try { const s = Number(localStorage.getItem('pt.inf.splitPct')); if (Number.isFinite(s) && s >= 26 && s <= 76) sp = s; } catch {}
+        return `--inf-split:${sp}%`;
+      })()}">
+        <div class="inf-left" id="infLeftScroll">
+          ${sections.map(sec => {
+            const collapsed = state.inflightCollapsed.has(sec.key);
+            const items = sec.items || [];
+            return `
+              <div class="inf-sec-head ${items.length === 0 ? 'inf-sec-empty' : ''}" data-inf-sec="${esc(sec.key)}">
+                <span>${collapsed ? '▸' : '▾'} ${infSecIcon(sec.key)} ${esc(infSecLabel(sec))}</span>
+                <span class="badge">${items.length}</span>
+              </div>
+              ${collapsed ? '' : items.map(it => {
+                const isSel = state.selected && state.selected.id === `INF:${it.id}`;
+                const failCi = isFailingItem({ ...it, _secKey: sec.key });
+                const ciPill = failCi
+                  ? '<span class="badge danger">✕ CI 실패</span>'
+                  : (it.ci_status === 'pending' ? '<span class="badge warn">◌ CI 대기</span>' : '<span class="badge ok">✓ CI 통과</span>');
+                const dangerPill = isOneWayItem(it)
+                  ? '<span class="badge danger">' + icoSvg('shield', 11) + ' 승인 필수</span>'
+                  : ((it.need_you || isFailingItem(it)) ? '' : '<span class="badge ok">자동 가능</span>');
+                const deltaPill = it.forecast_live_in_min
+                  ? `<span class="badge ${it.forecast_live_in_min > 60 ? 'warn' : 'indigo'}">예상 +${it.forecast_live_in_min}m</span>`
+                  : '';
+                const needYouTxt = String(it.need_you_reason || '대표 확인 필요').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능');
+                const badgeHtml = it.need_you
+                  ? `<span class="badge ${it.section === 'failing' ? 'danger' : 'warn'}" title="${esc(needYouTxt)}">${esc(needYouTxt)}</span>`
+                  : '<span class="badge ok">정상</span>';
+                const verifierLabel = it.verifier_model || it.verifier_id || (it.assignee?.display_name ? `검증: ${it.assignee.display_name}` : '이종 모델 검증');
+                const verifierPill = `<span class="kdx-meta-chip">· ${esc(verifierLabel)}</span>`;
+                const copyRef = it.pr_number ? `#${it.pr_number}` : (it.branch || it.id);
+                const shaShort = it.head_sha ? String(it.head_sha).slice(0, 7) : '';
+                const stMeta = stageIndexOf(it, sec.key);
+                const dotsHtml = [1, 2, 3, 4, 5, 6].map(n => `<span class="inf-dot ${n < stMeta.idx ? 'done' : n === stMeta.idx ? `cur tone-${stMeta.tone}` : ''}"></span>`).join('');
+                const prFilesArr = Array.isArray(it.pr_files) ? it.pr_files : [];
+                const ciChecksArr = Array.isArray(it.ci_checks) ? it.ci_checks : [];
+                const changedFilesCnt = Number(it.pr_changed_files || prFilesArr.length || 0);
+                const diffPill = changedFilesCnt > 0
+                  ? `<span class="badge indigo" title="변경 규모">+${Number(it.pr_additions || 0)} -${Number(it.pr_deletions || 0)} · ${changedFilesCnt}파일</span>`
+                  : '';
+                const firstFailedCheck = ciChecksArr.find(c => String(c.conclusion || c.status || '').toLowerCase() === 'failure' || String(c.conclusion || '').toLowerCase() === 'failed');
+                const failCheckPill = firstFailedCheck
+                  ? `<span class="badge danger inf-pr-fail" title="실패한 CI 체크">✕ ${esc(firstFailedCheck.name || 'CI')} 실패</span>`
+                  : '';
+                const issueUrl = safeHttpUrl(it.issue_url);
+                const shortInfId = fmtHumanId(it.id, 'task');
+                const issuePill = it.issue_number
+                  ? (it.issue_url && issueUrl ? `<a class="badge cyan" href="${esc(issueUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="연결된 이슈 열기">#${esc(it.issue_number)} 이슈</a>` : `<span class="badge cyan">#${esc(it.issue_number)} 이슈</span>`)
+                  : (it.pr_number ? `<span class="badge" title="원본 ID: ${esc(it.id)}">${esc(shortInfId)}</span>` : '');
+                const prSummaryLine = String(it.pr_summary || it.task_description || '').replace(/\s+/g, ' ').trim();
+                return `
+                  <div class="inf-item ${isSel ? 'selected' : ''}" data-inf-item="${esc(it.id)}">
+                    <div class="inf-line1">
+                      <span class="inf-pr-num" title="원본 ID: ${esc(it.id)}">${it.pr_number ? `#${it.pr_number}` : esc(shortInfId)}</span>
+                      <span class="inf-pr-title" title="${esc(it.title)}">${esc(it.title)}</span>
+                      <span class="inf-mob-risk">${dangerPill}</span>
+                      <span class="inf-copy-bar">
+                        <button type="button" class="inf-copy-btn" data-inf-copy="${esc(copyRef)}" title="PR/브랜치 복사" aria-label="PR 번호 또는 브랜치 복사">⧉</button>
+                        ${shaShort ? `<button type="button" class="inf-copy-btn" data-inf-copy="${esc(shaShort)}" title="커밋 SHA 복사" aria-label="커밋 SHA 복사">${esc(shaShort)}</button>` : ''}
+                        ${ghSlug && it.pr_number ? `<a class="inf-copy-btn" href="https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}" target="_blank" rel="noopener noreferrer" title="GitHub PR 열기" aria-label="GitHub PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
+                      </span>
+                    </div>
+                    <div class="inf-pr-glance">
+                      ${prSummaryLine ? `<span class="inf-pr-summary" title="${esc(prSummaryLine)}">${esc(prSummaryLine)}</span>` : '<span class="inf-pr-summary">변경 목적 요약 동기화 대기</span>'}
+                      <span class="inf-pr-quick">${diffPill}${failCheckPill}${issuePill}</span>
+                    </div>
+                    <div class="inf-line2">
+                      <span>${esc(it.area_name || '-')}</span> ·
+                      <span>${it.assignee?.active_now ? '<span class="dot ok pulse"></span> ' : ''}${esc(it.assignee?.display_name || it.assignee?.peer_id || '-')}</span>
+                      <span class="inf-mob-verifier">· ${esc(verifierLabel)}</span>
+                      <span class="inf-mob-ci">${ciPill}</span>
+                      ${it.stack ? `<span class="stack-pill">Stack ${it.stack.position}/${it.stack.total}${it.stack.position < it.stack.total ? ` → ${it.stack.position + 1}/${it.stack.total}` : ''}</span>` : ''}
+                    </div>
+                    <div class="inf-mob-progress" aria-label="단계 ${stMeta.idx}/6 ${esc(stMeta.label)}">
+                      <span class="inf-mob-dots">${dotsHtml}</span>
+                      <span class="inf-mob-stage-lbl tone-${stMeta.tone}">${esc(stMeta.label)}</span>
+                      ${it.forecast_live_in_min ? `<span class="inf-mob-eta">+${it.forecast_live_in_min}m</span>` : ''}
+                      <button type="button" class="btn xs ${it.need_you || failCi ? 'danger' : 'primary'} inf-mob-cta" data-inf-jump="${esc(it.id)}">${it.need_you ? '검토·승인' : (failCi ? '실패 확인' : '상세')}</button>
+                    </div>
+                    <div class="inf-line3" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">${ciPill}${verifierPill}${dangerPill}${deltaPill}${badgeHtml}</div>
+                  </div>
+                `;
+              }).join('')}
+            `;
+          }).join('')}
+        </div>
+        <div class="inf-splitter" id="infSplitter" role="separator" aria-orientation="vertical" aria-label="PR 목록과 타임라인 너비 조절 (드래그, 더블클릭 초기화)" title="드래그하여 좌우 영역 크기 조절 (더블클릭 시 48% 초기화)"></div>
+        <div class="inf-right" id="infRightScroll">
+          <div class="gantt-now" style="left:${nowPct}%"><span class="gantt-now-lbl">NOW</span></div>
+          ${sections.map(sec => {
+            const collapsed = state.inflightCollapsed.has(sec.key);
+            const items = sec.items || [];
+            return `
+              <div class="inf-rail-sec-spacer"></div>
+              ${collapsed ? '' : items.map(it => {
+                let lastForecastRight = 0;
+                const segs = (it.rail || []).map(seg => {
+                  const l = pctPos(seg.start_ms);
+                  const r = pctPos(seg.end_ms);
+                  const w = seg.forecast ? Math.max(2, r - l) : Math.max(1.8, r - l);
+                  if (seg.forecast) lastForecastRight = Math.max(lastForecastRight, l + w);
+                  const durMin = Math.max(1, Math.round((seg.duration_ms || 0) / 60000));
+                  const lbl = seg.forecast ? (w >= 4.5 ? `+${durMin}m` : '') : (w > 18 ? seg.label : '');
+                  return `<div class="rail-seg kind-${esc(seg.kind)} ${seg.forecast ? 'forecast' : ''}" style="left:${l}%;width:${w}%" title="${esc(seg.label)} (${durMin}m)">${esc(lbl)}</div>`;
+                }).join('');
+                const liveLbl = (it.forecast_live_in_min && lastForecastRight > 0 && lastForecastRight < 84)
+                  ? `<span class="rail-forecast-lbl" style="left:${(lastForecastRight + 1.4).toFixed(1)}%">예상 +${it.forecast_live_in_min}m</span>`
+                  : '';
+                const act = it.agent_activity;
+                const actHtml = act ? `<div class="agent-act-line" style="left:${pctPos(act.start_ms)}%;width:${Math.max(2, pctPos(act.end_ms) - pctPos(act.start_ms))}%"></div>` : '';
+                return `<div class="inf-rail-row" data-inf-item="${esc(it.id)}" style="cursor:pointer"><div class="rail-track">${segs}${liveLbl}</div>${actHtml}</div>`;
+              }).join('')}
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+
+    el.querySelector('#btnRefreshInflight').addEventListener('click', refreshAll);
+    el.querySelector('#btnInfSyncGh')?.addEventListener('click', async e => {
+      const b = e.currentTarget;
+      b.disabled = true; b.textContent = '⟳ 동기화 중...';
+      try { await syncGithub(); state._lastGhSyncAt = Date.now(); } finally { b.disabled = false; renderInflightView(el); }
+    });
+    el.querySelector('#btnInfExpandAll')?.addEventListener('click', () => { state.inflightCollapsed.clear(); renderInflightView(el); });
+    el.querySelector('#btnInfCollapseAll')?.addEventListener('click', () => { rawSections.forEach(s => state.inflightCollapsed.add(s.key)); renderInflightView(el); });
+    el.querySelector('#btnInfOneWay')?.addEventListener('click', () => { state.infOneWayOnly = !state.infOneWayOnly; renderInflightView(el); });
+    // UXP-04: PR·배포 행 간격·높이 조절 & 좌우 드래그 스플리터 & 스크롤 동기화
+    const infWrapEl = el.querySelector('#infBoardWrap');
+    el.querySelectorAll('#infDensitySwitch [data-inf-density]').forEach(btn => btn.addEventListener('click', () => {
+      const dens = btn.dataset.infDensity || 'normal';
+      try { localStorage.setItem('pt.inf.density', dens); } catch {}
+      if (infWrapEl) infWrapEl.setAttribute('data-inf-density', dens);
+      el.querySelectorAll('#infDensitySwitch [data-inf-density]').forEach(b => b.classList.toggle('active', b === btn));
+    }));
+    const infSplitEl = el.querySelector('#infSplitter');
+    if (infWrapEl && infSplitEl) {
+      infSplitEl.addEventListener('pointerdown', ev => {
+        if (isMobileViewport()) return;
+        ev.preventDefault();
+        infSplitEl.classList.add('dragging');
+        try { infSplitEl.setPointerCapture(ev.pointerId); } catch {}
+        const rect = infWrapEl.getBoundingClientRect();
+        let done = false;
+        const onMove = mv => {
+          if (mv.pointerId !== ev.pointerId) return;
+          const pct = Math.max(26, Math.min(76, Math.round(((mv.clientX - rect.left) / Math.max(1, rect.width)) * 100)));
+          infWrapEl.style.setProperty('--inf-split', `${pct}%`);
+        };
+        const cleanup = () => {
+          if (done) return;
+          done = true;
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onCancel);
+          infSplitEl.removeEventListener('lostpointercapture', onLostCapture);
+          infSplitEl.classList.remove('dragging');
+        };
+        const finish = () => {
+          if (done) return;
+          cleanup();
+          const cur = parseFloat(infWrapEl.style.getPropertyValue('--inf-split')) || 48;
+          try { localStorage.setItem('pt.inf.splitPct', String(Math.round(cur))); } catch {}
+        };
+        const onUp = up => {
+          if (up.pointerId !== ev.pointerId) return;
+          finish();
+        };
+        const onCancel = cancelEv => {
+          if (cancelEv.pointerId !== ev.pointerId) return;
+          cleanup();
+        };
+        const onLostCapture = lostEv => {
+          if (lostEv.pointerId !== undefined && lostEv.pointerId !== ev.pointerId) return;
+          cleanup();
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+        infSplitEl.addEventListener('lostpointercapture', onLostCapture);
+      });
+      infSplitEl.addEventListener('dblclick', () => {
+        infWrapEl.style.setProperty('--inf-split', '48%');
+        try { localStorage.removeItem('pt.inf.splitPct'); } catch {}
+        toast('PR·배포 좌우 비율을 기본값(48%)으로 초기화했습니다.', 'info');
+      });
+    }
+    const infL = el.querySelector('#infLeftScroll');
+    const infR = el.querySelector('#infRightScroll');
+    if (infL && infR) {
+      let syncingInf = false;
+      infL.addEventListener('scroll', () => { if (syncingInf) return; syncingInf = true; infR.scrollTop = infL.scrollTop; syncingInf = false; }, { passive: true });
+      infR.addEventListener('scroll', () => { if (syncingInf) return; syncingInf = true; infL.scrollTop = infR.scrollTop; syncingInf = false; }, { passive: true });
+    }
+    el.querySelector('#btnMobInfOneWay')?.addEventListener('click', () => { state.infOneWayOnly = !state.infOneWayOnly; triggerMobHaptic(); renderInflightView(el); });
+    el.querySelector('#btnMobInfSync')?.addEventListener('click', async e => {
+      const b = e.currentTarget;
+      b.disabled = true; b.textContent = '⟳ 동기화...';
+      try { await syncGithub(); state._lastGhSyncAt = Date.now(); } finally { b.disabled = false; renderInflightView(el); }
+    });
+    el.querySelectorAll('[data-inf-stage]').forEach(b => b.addEventListener('click', () => {
+      const st = b.dataset.infStage;
+      state.infStageFilter = state.infStageFilter === st && st !== 'all' ? 'all' : st;
+      syncUrlHashState();
+      renderInflightView(el);
+    }));
+    el.querySelectorAll('[data-inf-copy]').forEach(b => b.addEventListener('click', async e => {
+      e.stopPropagation();
+      const txt = b.dataset.infCopy || '';
+      try { await navigator.clipboard.writeText(txt); toast(`복사됨: ${txt}`, 'ok'); }
+      catch { toast(txt, 'info'); }
+    }));
+    el.querySelectorAll('[data-inf-jump]').forEach(b => b.addEventListener('click', () => {
+      const found = allItems.find(x => x.id === b.dataset.infJump);
+      if (found) { openInflightInspector(found); renderInflightView(el); }
+    }));
+    el.querySelectorAll('[data-inf-sec]').forEach(h => h.addEventListener('click', () => {
+      const k = h.dataset.infSec;
+      if (state.inflightCollapsed.has(k)) state.inflightCollapsed.delete(k);
+      else state.inflightCollapsed.add(k);
+      renderInflightView(el);
+    }));
+    el.querySelectorAll('[data-inf-item]').forEach(row => row.addEventListener('click', e => {
+      if (e.target.closest('button, a')) return;
+      const id = row.dataset.infItem;
+      let found = null;
+      for (const s of sections) {
+        found = (s.items || []).find(x => x.id === id);
+        if (found) break;
+      }
+      if (found) { openInflightInspector(found); renderInflightView(el); }
+    }));
+  }

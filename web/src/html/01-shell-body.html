@@ -1,0 +1,218 @@
+
+</style>
+</head>
+<body>
+<div class="app insp-closed" id="appRoot">
+  <!-- 상단 헤더 바 -->
+  <header class="topbar">
+    <div class="top-left">
+      <button type="button" class="mob-only mob-ico-btn" id="btnMobDrawer" aria-label="워크스페이스 메뉴 열기" aria-controls="mobSidebarDrawer" aria-expanded="false">☰</button>
+      <button type="button" class="mob-only mob-proj-pill" id="btnMobProjSwitch" aria-label="프로젝트 전환 열기" aria-controls="mobProjSheet" aria-expanded="false">
+        <span class="mob-topbar-ctx">
+          <span class="mob-view-title" id="mobViewTitle">포트폴리오</span>
+          <span class="mob-proj-sub-row">
+            <span class="mob-proj-pill-txt" id="mobProjTitle">전체</span>
+            <span class="mob-proj-pill-badge" id="mobProjBadge">0</span>
+            <span class="mob-proj-caret" aria-hidden="true">▾</span>
+          </span>
+        </span>
+      </button>
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.2 15.8 7.2M7.3 8.1 10.7 15.9M16.7 8.1 13.3 15.9"/></svg>
+        </div>
+        <div><b>peers-team</b><small>V4.1 CONSOLE</small></div>
+      </div>
+
+      <div class="pill-select" title="전역 프로젝트 스위처">
+        <label for="globalProjectSel">PRJ</label>
+        <select id="globalProjectSel" aria-label="전역 프로젝트 선택"></select>
+      </div>
+      <button class="btn xs" id="btnNewProjectTop" title="새 프로젝트 등록">+ 프로젝트</button>
+      <button class="btn xs" id="btnEditProjectTop" title="선택 프로젝트 기본정보 수정"><svg class="ico-svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/></svg> 관리</button>
+
+      <div class="pill-select" title="마일스톤 필터">
+        <label for="globalMilestoneSel">MS</label>
+        <select id="globalMilestoneSel" aria-label="전역 마일스톤 선택"><option value="">전체 마일스톤</option></select>
+      </div>
+
+      <div class="search-wrap">
+        <label for="globalSearchInput" class="sr-only">전역 검색 필터</label>
+        <span class="search-ico" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        </span>
+        <input id="globalSearchInput" type="text" placeholder="과제·PR 검색..." autocomplete="off">
+        <button type="button" class="search-kbd" id="searchKbdHint" title="글로벌 커맨드 팔레트 열기" aria-label="커맨드 팔레트 열기">Ctrl+K</button>
+        <button class="search-clr" id="btnClearSearch" hidden title="검색 초기화" aria-label="검색 초기화">×</button>
+      </div>
+    </div>
+
+    <div class="top-right">
+      <button type="button" id="mobFab" class="mob-fab" aria-label="빠른 생성" aria-expanded="false" aria-controls="mobFabMenu">+</button>
+      <button type="button" class="mob-only mob-ico-btn" id="btnMobSearch" aria-label="검색 및 명령 팔레트 열기">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+      </button>
+      <button type="button" class="mob-only mob-ico-btn" id="btnMobAlert" aria-label="알림 및 활동 피드 열기">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span class="mob-alert-badge" id="mobAlertBadge" hidden>0</span>
+      </button>
+      <div class="status-chip" id="topApiChip"><span class="dot" id="topApiDot"></span><span id="topApiTxt">연결 확인 중</span></div>
+      <button type="button" class="btn sm uxp-undo-btn is-empty" id="btnGlobalUndo" disabled title="되돌릴 변경 이력이 없습니다 (⌘Z / Ctrl+Z)" aria-label="되돌리기">↶ <span class="uxp-undo-lbl">되돌리기</span></button>
+      <div class="status-chip warn" id="topAlertChip" title="주의 필요: 사람 결단(ADR), 차단된 과제, 영역 커밋 지연 합계 — 클릭해 확인" aria-describedby="hintAlertDesc">주의 필요 <b id="topAlertCount">0</b>건</div>
+      <span id="hintAlertDesc" class="sr-only">사람 승인이 필요한 승인 필수 결단, 차단된 과제, 영역 드리프트 건수를 표시합니다.</span>
+      <button type="button" class="btn sm ghost desk-insp-toggle" id="btnToggleInspTop" aria-pressed="false" title="우측 상세 인스펙터 열기/닫기" aria-label="상세 패널 열기 또는 닫기"><svg class="ico-svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg><span>상세</span></button>
+      <button class="btn sm" id="btnThemeToggle" type="button" title="라이트/다크 테마 전환" aria-label="라이트/다크 테마 전환"><svg class="ico-svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
+      <details class="w2-util-menu" id="topUtilMenu">
+        <summary class="btn sm" title="피어 지도 · 표시 밀도 · 데모 초기화" aria-label="추가 도구 메뉴">⋯</summary>
+        <div class="w2-util-pop" role="menu">
+          <button class="btn sm ghost" id="btnToggleSidebarMenu" role="menuitem">사이드바 열기</button>
+          <button class="btn sm ghost" id="btnToggleInspMenu" role="menuitem">상세 패널 열기</button>
+          <button class="btn sm ghost" id="btnPeerMap" role="menuitem" title="⑥ 팀원·장치 토폴로지 열기">피어 지도 ↗</button>
+          <button class="btn sm ghost" id="btnDensityToggle" type="button" role="menuitem" title="표시 밀도 전환 (표준 / 좁게)" aria-label="표시 밀도 전환">표시 밀도: 표준</button>
+          <button class="btn sm ghost" id="btnResetDemo" role="menuitem" title="데모 시드 초기화" hidden>데모 초기화</button>
+        </div>
+      </details>
+      <div class="auth-user-pill" id="topAuthPill" hidden><span class="dot ok"></span><span id="topAuthLabel"></span></div>
+      <button class="btn sm" id="btnAuthLogout" type="button" hidden>로그아웃</button>
+    </div>
+  </header>
+
+  <!-- 중단 L자 워크스페이스 -->
+  <div class="shell-body">
+    <!-- 좌측 아이콘 레일 (48px) -->
+    <nav class="icon-rail" id="iconRail" aria-label="주 뷰 내비게이션">
+      <button class="rail-btn" data-tab="portfolio" title="현황" aria-label="현황"><span class="r-num">0</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button>
+      <button class="rail-btn" data-tab="wbs" title="작업" aria-label="작업"><span class="r-num">①</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h10M3 12h15M3 18h7"/><circle cx="17" cy="6" r="2"/><circle cx="20" cy="12" r="2"/><circle cx="14" cy="18" r="2"/></svg></button>
+      <button class="rail-btn" data-tab="threads" title="결정" aria-label="결정"><span class="r-num">⑤</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span class="rail-badge" id="railThreadBadge" hidden>0</span></button>
+      <div class="rail-divider" aria-hidden="true"></div>
+      <button class="rail-btn rail-secondary" data-tab="inflight" title="PR·배포" aria-label="PR·배포"><span class="r-num">④</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg><span class="rail-badge" id="railInflightBadge" hidden>0</span></button>
+      <button class="rail-btn rail-secondary" data-tab="areas" title="영역·브랜치" aria-label="영역·브랜치"><span class="r-num">③</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M6 9v9h9"/></svg></button>
+      <button class="rail-btn rail-secondary" data-tab="devices" title="팀원·장치" aria-label="팀원·장치"><span class="r-num">⑥</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></button>
+      <button class="rail-btn rail-sub-hidden" data-tab="tasks" title="할일 보드" aria-label="할일 보드"><span class="r-num">②</span><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg></button>
+      <div class="rail-spacer"></div>
+      <button class="rail-btn" id="btnToggleSidebarRail" title="사이드바 접기/펼치기" aria-label="사이드바 접기 또는 펼치기"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+    </nav>
+
+    <!-- 접기 가능한 서브트리 사이드바 (210px) -->
+    <aside class="sub-sidebar" id="subSidebar" aria-label="워크스페이스 트리">
+      <div class="sub-head">
+        <span>워크스페이스 트리</span>
+        <button class="btn xs ghost" id="btnRefreshAll" title="전체 새로고침" aria-label="전체 데이터 새로고침">↻</button>
+      </div>
+      <div class="sub-scroll" id="subSidebarTree"></div>
+    </aside>
+
+    <!-- 중앙 메인 영역: 폴더 탭 + 둥근 순백 면 -->
+    <main class="center-col" aria-label="주 워크스페이스">
+      <div class="folder-tabs" id="folderTabs" role="tablist" aria-label="워크스페이스 뷰 탭">
+        <button class="folder-tab ft-axis-primary ft-first" data-tab="portfolio" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M 8.5 0 L 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5 L 0 8.5 L 8.5 8.5 Z" fill="#ffffff"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">0</span>현황<svg class="ft-ear right" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M -0.5 0 L 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5 L 8 8.5 L -0.5 8.5 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <button class="folder-tab ft-axis-primary" data-tab="wbs" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M 8.5 0 L 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5 L 0 8.5 L 8.5 8.5 Z" fill="#ffffff"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">①</span>작업<svg class="ft-ear right" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M -0.5 0 L 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5 L 8 8.5 L -0.5 8.5 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <button class="folder-tab ft-axis-primary ft-last" data-tab="threads" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M 8.5 0 L 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5 L 0 8.5 L 8.5 8.5 Z" fill="#ffffff"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">⑤</span>결정<span class="ft-badge zero" id="tabThreadBadge">0</span><svg class="ft-ear right" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M -0.5 0 L 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5 L 8 8.5 L -0.5 8.5 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <button class="folder-tab ft-work-hidden" data-tab="tasks" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M 8.5 0 L 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5 L 0 8.5 L 8.5 8.5 Z" fill="#ffffff"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">②</span>할일 보드<svg class="ft-ear right" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M -0.5 0 L 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5 L 8 8.5 L -0.5 8.5 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <button class="folder-tab ft-ops-tab" data-tab="areas" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M 8.5 0 L 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5 L 0 8.5 L 8.5 8.5 Z" fill="#ffffff"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">③</span>영역·브랜치<svg class="ft-ear right" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M -0.5 0 L 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5 L 8 8.5 L -0.5 8.5 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <button class="folder-tab ft-ops-tab" data-tab="inflight" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M 8.5 0 L 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5 L 0 8.5 L 8.5 8.5 Z" fill="#ffffff"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">④</span>PR·배포 <span class="ft-badge zero" id="tabInflightBadge">0</span><svg class="ft-ear right" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M -0.5 0 L 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5 L 8 8.5 L -0.5 8.5 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <button class="folder-tab ft-ops-tab" data-tab="devices" role="tab" aria-selected="false"><svg class="ft-ear left" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M 8.5 0 L 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5 L 0 8.5 L 8.5 8.5 Z" fill="#ffffff"/><path d="M 7.5 0 C 7.5 4.142 4.142 7.5 0 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg><span class="ft-num">⑥</span>팀원·장치<svg class="ft-ear right" viewBox="0 0 8 8" aria-hidden="true" shape-rendering="geometricPrecision"><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.03)" stroke-width="4.5"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="rgba(20,38,30,0.045)" stroke-width="2.4"/><path d="M -0.5 0 L 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5 L 8 8.5 L -0.5 8.5 Z" fill="#ffffff"/><path d="M 0.5 0 C 0.5 4.142 3.858 7.5 8 7.5" fill="none" stroke="var(--border)" stroke-width="1"/></svg></button>
+        <details class="ft-ops-menu" id="opsToolsMenu">
+          <summary class="ft-ops-trigger" aria-label="운영 도구 메뉴 열기" aria-expanded="false">
+            <span>운영 도구</span>
+            <span class="ft-badge zero" id="opsToolsBadge">0</span>
+            <span class="ft-ops-chev" aria-hidden="true">▾</span>
+          </summary>
+          <div class="ft-ops-pop" role="menu" aria-label="운영 도구 목록">
+            <button type="button" class="ft-ops-item" role="menuitem" data-ops-jump="inflight">
+              <span class="ft-ops-item-main"><b>PR·배포</b><small>병합·CI·릴리스 파이프라인</small></span>
+              <span class="ft-badge zero" id="opsMenuInflightBadge">0</span>
+            </button>
+            <button type="button" class="ft-ops-item" role="menuitem" data-ops-jump="areas">
+              <span class="ft-ops-item-main"><b>영역·브랜치</b><small>코드 소유 경계·커밋 이력</small></span>
+            </button>
+            <button type="button" class="ft-ops-item" role="menuitem" data-ops-jump="devices">
+              <span class="ft-ops-item-main"><b>팀원·장치</b><small>에이전트·호스트·토폴로지</small></span>
+            </button>
+          </div>
+        </details>
+      </div>
+      <div class="view-subtitle uxi-view-sub" id="viewSubtitle" aria-live="polite"></div>
+
+      <section class="main-surface">
+        <div class="mob-ptr-pill" id="mobPtrPill" aria-live="polite">↓ 당겨서 새로고침</div>
+        <div class="offline-banner" id="offlineBanner" role="status" aria-live="polite" hidden>
+          <span>⚠ <b id="offlineTitle">teamd 서버(:8787)</b>에 연결할 수 없습니다. <span class="mono" id="offlineErrMsg"></span></span>
+          <button class="btn xs danger" id="btnRetryApi" type="button" aria-label="지금 다시 연결">↻ 지금 다시 연결</button>
+        </div>
+        <div class="main-scroll" id="mainView"></div>
+        <button type="button" class="scroll-top-btn" id="btnScrollTop" hidden title="맨 위로 이동" aria-label="맨 위로 이동">↑</button>
+      </section>
+    </main>
+
+    <!-- UIX-R02: 인스펙터 폭 드래그 리사이저 -->
+    <div class="insp-resizer" id="inspResizer" role="separator" tabindex="0" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="560" aria-valuenow="410" aria-label="인스펙터 너비 조절 (좌우 화살표 또는 드래그, 더블클릭 초기화)" title="드래그하여 인스펙터 폭 조절 (더블클릭 초기화)"></div>
+
+    <!-- 우측 고정 인스펙터 (데스크톱 410px / 모바일 <=820px 바텀 시트) -->
+    <aside class="inspector" id="rightInspector" aria-label="항목 상세 인스펙터">
+      <div class="mob-sheet-grabber" id="mobInspGrabber" role="button" tabindex="0" aria-label="인스펙터 높이 조절 핸들"></div>
+      <div class="insp-top" title="인스펙터: 선택한 프로젝트·과제·PR·스레드·장치의 상세 정보와 빠른 조치를 확인합니다">
+        <button type="button" class="mob-only mob-ico-btn" id="btnMobInspBack" aria-label="이전 또는 닫기">←</button>
+        <div class="seg-pill" id="inspModeSwitch" role="group" aria-label="인스펙터 모드 전환">
+          <button type="button" data-insp-mode="inspector" class="active" aria-pressed="true" title="선택 항목 상세 인스펙터">인스펙터</button>
+          <button type="button" data-insp-mode="feed" aria-pressed="false" title="실시간 이벤트 피드">피드 <span id="inspFeedCount">0</span></button>
+        </div>
+        <div class="u-flex u-gap-4">
+          <button type="button" class="mob-only mob-ico-btn" id="btnMobInspSnap" aria-label="시트 크기 전환">⤢</button>
+          <button type="button" class="mob-only mob-ico-btn" id="btnMobCloseInsp" aria-label="인스펙터 닫기">×</button>
+          <button class="btn xs ghost" id="btnClearInsp" title="기본 요약으로 돌아가기" aria-label="인스펙터 기본 요약으로 초기화">요약</button>
+          <button type="button" class="btn xs ghost desk-insp-close" id="btnCloseInspDesk" title="상세 패널 닫기 (Esc)" aria-label="상세 패널 닫기">×</button>
+        </div>
+      </div>
+      <div class="insp-header">
+        <div class="insp-head-row">
+          <div style="display:flex;align-items:center;gap:6px;min-width:0">
+            <button type="button" class="insp-back-btn" id="btnInspBack" hidden title="이전 인스펙터 항목으로 돌아가기" aria-label="이전 인스펙터 항목">← 이전</button>
+            <div class="insp-eyebrow" id="inspEyebrow" style="margin:0">READY</div>
+          </div>
+          <div class="insp-head-acts" id="inspHeadActs" hidden>
+            <span class="pln-peek-bar" role="group" aria-label="인스펙터 연속 탐색 및 보기 모드">
+              <button type="button" class="btn xs ghost" id="btnInspPrev" title="이전 항목" aria-label="이전 항목">↑</button>
+              <button type="button" class="btn xs ghost" id="btnInspNext" title="다음 항목" aria-label="다음 항목">↓</button>
+              <button type="button" class="btn xs ghost" data-pln-peek="side" title="사이드 패널" aria-label="사이드 패널 보기" aria-pressed="true">◧</button>
+              <button type="button" class="btn xs ghost" data-pln-peek="modal" title="중앙 모달" aria-label="중앙 모달 보기" aria-pressed="false">▣</button>
+              <button type="button" class="btn xs ghost" data-pln-peek="full" title="전체화면" aria-label="전체화면 보기" aria-pressed="false">⤢</button>
+            </span>
+            <button type="button" class="btn xs ghost" id="btnInspCopyId" title="항목 ID 복사" aria-label="항목 ID 복사">⧉ ID</button>
+            <button type="button" class="btn xs ghost" id="btnInspCopyLink" title="딥링크 복사" aria-label="딥링크 복사"><svg class="ico-svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></button>
+          </div>
+        </div>
+        <h2 class="insp-title" id="inspTitle">항목을 선택하세요</h2>
+      </div>
+      <div class="insp-body" id="inspBody"></div>
+      <div class="mob-insp-quickbar" id="mobInspQuickBar" aria-label="빠른 상태 전환"></div>
+      <form class="insp-quick" id="inspQuickForm">
+        <input id="inspQuickInput" type="text" placeholder="빠른 코멘트 또는 메모 남기기..." autocomplete="off">
+        <button class="btn sm primary" type="submit">전송</button>
+      </form>
+    </aside>
+  </div>
+
+  <!-- 하단 연속 L자 상태 바 -->
+  <footer class="bottom-bar" role="contentinfo" aria-label="상태 및 레이아웃 바">
+    <div class="bottom-left">
+      <div class="seg-pill" id="layoutModeSwitch" role="group" aria-label="레이아웃 모드 전환" title="3단 레이아웃 모드 전환">
+        <button type="button" data-layout="full" class="active" aria-pressed="true">전체</button>
+        <button type="button" data-layout="rail" aria-pressed="false">레일</button>
+        <button type="button" data-layout="focus" aria-pressed="false">본문만</button>
+      </div>
+      <span class="mono" id="bottomSseStatus"><span class="dot ok"></span> API 연결됨</span>
+      <span class="chord-pill" id="chordHintPill" hidden>G → 0~6</span>
+      <details class="w2-foot-menu" id="bottomHelpMenu">
+        <summary class="btn xs ghost" title="시작하기 · 가이드 · 단축키 · UI 설정 초기화" aria-label="도움말 및 설정 메뉴">? 도움말</summary>
+        <div class="w2-foot-pop" role="menu">
+          <button type="button" class="btn xs ghost" role="menuitem" id="btnOpenOnboardingFooter" title="워크스페이스 시작하기 · 온보딩 홈 열기" aria-label="시작하기 온보딩 홈 열기"><svg class="ico-svg" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg> 시작하기</button>
+          <button type="button" class="btn xs ghost" role="menuitem" id="btnOpenGuideModal" title="인앱 빠른 매뉴얼 · 자가 진단 Doctor 열기" aria-label="인앱 가이드 및 자가 진단 열기">가이드 · 자가 진단</button>
+          <button type="button" class="btn xs ghost" role="menuitem" id="btnShortcutHelp" title="키보드 단축키 안내 (?)" aria-label="키보드 단축키 안내">? 키보드 단축키</button>
+          <button type="button" class="btn xs ghost" role="menuitem" id="btnResetUiPrefs" title="클라이언트 UI 설정(pt.*) 초기화" aria-label="UI 로컬 설정 초기화">↺ UI 설정 초기화</button>
+        </div>
+      </details>
+    </div>
+    <div class="breadcrumb" id="bottomBreadcrumb">전체 포트폴리오 &gt; 포트폴리오</div>
+  </footer>
+</div>
