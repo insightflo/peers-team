@@ -1,0 +1,1027 @@
+//! Task CRUD, status transitions, audit log, and timeline queries.
+
+use super::*;
+
+/// Parse and normalize an acceptance-criteria payload.
+///
+/// Accepts `None`/null (no criteria), a JSON array of objects, or a JSON string
+/// encoding such an array. Each item is normalized to
+/// `{"id": "ac-N", "text": "...", "done": false}`.
+fn parse_acceptance_criteria(raw: Option<&Value>) -> Result<Option<Vec<Value>>, DbError> {
+    let value = match raw {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v.clone(),
+    };
+    let value = match value {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            serde_json::from_str::<Value>(trimmed).map_err(|e| {
+                DbError::Validation(format!(
+                    "acceptance_criteria must be a JSON array of objects: {e}"
+                ))
+            })?
+        }
+        other => other,
+    };
+    let arr = match value {
+        Value::Array(arr) => arr,
+        _ => {
+            return Err(DbError::Validation(
+                "acceptance_criteria must be a JSON array of objects.".to_string(),
+            ))
+        }
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.into_iter().enumerate() {
+        let obj = match item {
+            Value::Object(map) => map,
+            _ => {
+                return Err(DbError::Validation(
+                    "acceptance_criteria items must be objects with a 'text' field.".to_string(),
+                ))
+            }
+        };
+        let text = match obj.get("text").and_then(Value::as_str) {
+            Some(t) if !t.trim().is_empty() => t.trim().to_string(),
+            _ => {
+                return Err(DbError::Validation(
+                    "acceptance_criteria items must have a non-empty 'text' field.".to_string(),
+                ))
+            }
+        };
+        let done = obj.get("done").and_then(Value::as_bool).unwrap_or(false);
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| format!("ac-{}", idx + 1));
+        out.push(json!({ "id": id, "text": text, "done": done }));
+    }
+    Ok(Some(out))
+}
+
+fn enrich_task_row(mut row: Map<String, Value>) -> Value {
+    let deps = parse_json_str(row.get("depends_on"), Value::Array(Vec::new()));
+    row.insert("depends_on".into(), deps);
+    if !row.contains_key("start_at") {
+        row.insert("start_at".into(), Value::Null);
+    }
+    let sort_order = map_i64(&row, "sort_order").unwrap_or(0);
+    row.insert("sort_order".into(), Value::from(sort_order));
+
+    // Parsed acceptance criteria + derived checklist counts
+    let criteria = match parse_acceptance_criteria(row.get("acceptance_criteria_json")) {
+        Ok(opt) => opt.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    let done_cnt = criteria
+        .iter()
+        .filter(|it| it.get("done").and_then(Value::as_bool).unwrap_or(false))
+        .count();
+    let total_cnt = criteria.len();
+    row.remove("acceptance_criteria_json");
+    row.insert("acceptance_criteria".into(), Value::Array(criteria));
+    row.insert("checklist_done".into(), Value::from(done_cnt));
+    row.insert("checklist_total".into(), Value::from(total_cnt));
+
+    Value::Object(row)
+}
+
+pub fn list_tasks(
+    conn: &Connection,
+    project_id: Option<&str>,
+    milestone_id: Option<&str>,
+    status: Option<&str>,
+    area_id: Option<&str>,
+) -> Result<Vec<Value>, DbError> {
+    let mut clauses: Vec<String> = Vec::new();
+    let mut params: Vec<SqlValue> = Vec::new();
+
+    if let Some(pid) = project_id.filter(|s| !s.is_empty()) {
+        clauses.push("t.project_id = ?".to_string());
+        params.push(SqlValue::Text(pid.to_string()));
+    }
+    if let Some(mid) = milestone_id.filter(|s| !s.is_empty()) {
+        clauses.push("t.milestone_id = ?".to_string());
+        params.push(SqlValue::Text(mid.to_string()));
+    }
+    if let Some(aid) = area_id.filter(|s| !s.is_empty()) {
+        clauses.push("t.area_id = ?".to_string());
+        params.push(SqlValue::Text(aid.to_string()));
+    }
+    if let Some(st) = status.filter(|s| !s.is_empty()) {
+        let statuses: Vec<String> = st
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if statuses.len() == 1 {
+            clauses.push("t.status = ?".to_string());
+            params.push(SqlValue::Text(statuses[0].clone()));
+        } else if !statuses.is_empty() {
+            let placeholders = vec!["?"; statuses.len()].join(",");
+            clauses.push(format!("t.status IN ({placeholders})"));
+            for s in statuses {
+                params.push(SqlValue::Text(s));
+            }
+        }
+    }
+
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!("WHERE {}", clauses.join(" AND "))
+    };
+    let sql = format!(
+        "SELECT
+            t.*,
+            a.name AS area_name,
+            m.display_name AS assignee_name,
+            m.host_id AS assignee_host,
+            COALESCE(ms.title, t.milestone_id) AS milestone_title,
+            (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count,
+            (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+        {where_sql}
+        ORDER BY
+            t.sort_order ASC,
+            t.created_at ASC"
+    );
+    let rows = query_maps(conn, &sql, &params)?;
+    Ok(rows.into_iter().map(enrich_task_row).collect())
+}
+
+pub fn get_task(conn: &Connection, task_id: &str) -> Result<Option<Value>, DbError> {
+    let sql = "SELECT
+            t.*,
+            a.name AS area_name,
+            m.display_name AS assignee_name,
+            m.host_id AS assignee_host,
+            COALESCE(ms.title, t.milestone_id) AS milestone_title,
+            (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count,
+            (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+        WHERE t.task_id = ?";
+    let row = query_one_map(conn, sql, &[SqlValue::Text(task_id.to_string())])?;
+    Ok(row.map(enrich_task_row))
+}
+
+pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
+    let obj = data_obj(data)?;
+    let title = data_str_trimmed(obj, "title");
+    if title.is_empty() {
+        return Err(DbError::Validation("Task title is required.".to_string()));
+    }
+
+    let area_ref = data_str_trimmed(obj, "area_id");
+    if area_ref.is_empty() {
+        return Err(DbError::Validation("area_id is required.".to_string()));
+    }
+
+    let req_project_id = data_opt_str(obj, "project_id").filter(|s| !s.is_empty());
+    let area = resolve_area_row(conn, &area_ref, req_project_id.as_deref())?
+        .ok_or_else(|| DbError::Validation(format!("Unknown area: {area_ref}")))?;
+
+    let area_name = map_str(&area, "name").unwrap_or("").to_string();
+    let area_id = map_str(&area, "area_id").unwrap_or("").to_string();
+    let area_project_id = map_str(&area, "project_id").unwrap_or("").to_string();
+    let area_branch = map_str(&area, "branch").unwrap_or("").to_string();
+    let area_branch_mode = map_str(&area, "branch_mode").unwrap_or("two_tier").to_string();
+
+    if area.get("approved_by").map(|v| v.is_null()).unwrap_or(true) {
+        return Err(DbError::Validation(format!(
+            "Area '{area_name}' is not approved yet (approved_by IS NULL)."
+        )));
+    }
+
+    let project_id = req_project_id.unwrap_or_else(|| area_project_id.clone());
+    if project_id != area_project_id {
+        return Err(DbError::Validation(
+            "area_id does not belong to the specified project_id.".to_string(),
+        ));
+    }
+
+    let priority = data_opt_str(obj, "priority")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "P1".to_string());
+    if !VALID_PRIORITIES.contains(&priority.as_str()) {
+        return Err(DbError::Validation(format!("Invalid priority: {priority}")));
+    }
+
+    let status = data_opt_str(obj, "status")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "queued".to_string());
+    if !VALID_TASK_STATUSES.contains(&status.as_str()) {
+        return Err(DbError::Validation(format!("Invalid task status: {status}")));
+    }
+
+    let depends_on = match obj.get("depends_on") {
+        None | Some(Value::Null) => Value::Array(Vec::new()),
+        Some(v @ Value::Array(_)) => v.clone(),
+        _ => {
+            return Err(DbError::Validation(
+                "depends_on must be a list of task IDs.".to_string(),
+            ))
+        }
+    };
+
+    let start_at = parse_optional_int(obj.get("start_at"), "start_at")?;
+    let due_at = parse_optional_int(obj.get("due_at"), "due_at")?;
+    validate_date_range(start_at, due_at)?;
+    let sort_order = parse_sort_order(obj.get("sort_order"), 0)?;
+
+    let task_id = data_opt_str(obj, "task_id")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| new_id("T-"));
+    let parent_task_id = data_opt_str(obj, "parent_task_id").filter(|s| !s.is_empty());
+    if parent_task_id.as_deref() == Some(task_id.as_str()) {
+        return Err(DbError::Validation(
+            "parent_task_id cannot reference the task itself.".to_string(),
+        ));
+    }
+
+    let ts = now_ms();
+    let created_by = data_opt_str(obj, "created_by")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "human".to_string());
+    let branch = match data_opt_str(obj, "branch") {
+        Some(b) => b,
+        None => {
+            if area_branch_mode == "direct" {
+                area_branch
+            } else {
+                format!("task/{task_id}")
+            }
+        }
+    };
+
+    let milestone_id = data_opt_str(obj, "milestone_id").filter(|s| !s.is_empty());
+    if let Some(mid) = milestone_id.as_deref() {
+        let ms_row = query_one_map(
+            conn,
+            "SELECT project_id FROM milestones WHERE milestone_id = ?",
+            &[SqlValue::Text(mid.to_string())],
+        )?
+        .ok_or_else(|| DbError::Validation(format!("Unknown milestone_id: {mid}")))?;
+        if map_str(&ms_row, "project_id").unwrap_or("") != project_id {
+            return Err(DbError::BadRequest(
+                "milestone_id does not belong to the task's project".to_string(),
+            ));
+        }
+    }
+    let assignee_id = data_opt_str(obj, "assignee_id").filter(|s| !s.is_empty());
+    let verifier_id = data_opt_str(obj, "verifier_id").filter(|s| !s.is_empty());
+    let attempt = parse_optional_int(obj.get("attempt"), "attempt")?.unwrap_or(0);
+    let broker_msg_id = parse_optional_int(obj.get("broker_msg_id"), "broker_msg_id")?;
+    let fork_id = data_opt_str(obj, "fork_id");
+    let target_head = data_opt_str(obj, "target_head");
+    let pr_number = parse_optional_int(obj.get("pr_number"), "pr_number")?;
+    let merge_sha = data_opt_str(obj, "merge_sha");
+    let lease_until = parse_optional_int(obj.get("lease_until"), "lease_until")?;
+    let last_heartbeat = parse_optional_int(obj.get("last_heartbeat"), "last_heartbeat")?;
+    let reworks = parse_optional_int(obj.get("reworks"), "reworks")?.unwrap_or(0);
+    let close_reason = data_opt_str(obj, "close_reason");
+
+    // UXI-R01: task detail fields (description / spec / issue / acceptance criteria)
+    let description = data_opt_str(obj, "description").unwrap_or_default();
+    let spec_url = data_opt_str(obj, "spec_url");
+    let spec_path = data_opt_str(obj, "spec_path");
+    let issue_url = data_opt_str(obj, "issue_url");
+    let issue_number = parse_optional_int(obj.get("issue_number"), "issue_number")?;
+    let acceptance_criteria = parse_acceptance_criteria(obj.get("acceptance_criteria"))?;
+    let ac_json = acceptance_criteria
+        .as_ref()
+        .map(|arr| serde_json::to_string(arr).unwrap_or_else(|_| "[]".to_string()));
+
+    let deps_json = serde_json::to_string(&depends_on).unwrap_or_else(|_| "[]".to_string());
+    let audit_detail = json!({
+        "title": title,
+        "area_id": area_id,
+        "milestone_id": milestone_id,
+        "priority": priority,
+        "status": status,
+        "description": description,
+        "spec_path": spec_path,
+        "spec_url": spec_url,
+        "issue_number": issue_number,
+        "issue_url": issue_url,
+        "acceptance_criteria": acceptance_criteria.clone().unwrap_or_default(),
+    })
+    .to_string();
+
+    with_transaction(conn, |c| {
+        c.execute(
+            "INSERT INTO tasks (
+                task_id, project_id, milestone_id, area_id, parent_task_id,
+                title, priority, start_at, due_at, depends_on, sort_order,
+                assignee_id, verifier_id,
+                status, attempt, broker_msg_id, fork_id, target_head, branch,
+                pr_number, merge_sha, lease_until, last_heartbeat, reworks,
+                close_reason, created_by, created_at, updated_at,
+                description, spec_url, spec_path, issue_url, issue_number,
+                acceptance_criteria_json
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9, ?10, ?11,
+                ?12, ?13,
+                ?14, ?15, ?16, ?17, ?18, ?19,
+                ?20, ?21, ?22, ?23, ?24,
+                ?25, ?26, ?27, ?28,
+                ?29, ?30, ?31, ?32, ?33, ?34
+            )",
+            rusqlite::params![
+                task_id,
+                project_id,
+                milestone_id,
+                area_id,
+                parent_task_id,
+                title,
+                priority,
+                start_at,
+                due_at,
+                deps_json,
+                sort_order,
+                assignee_id,
+                verifier_id,
+                status,
+                attempt,
+                broker_msg_id,
+                fork_id,
+                target_head,
+                branch,
+                pr_number,
+                merge_sha,
+                lease_until,
+                last_heartbeat,
+                reworks,
+                close_reason,
+                created_by,
+                ts,
+                ts,
+                description,
+                spec_url,
+                spec_path,
+                issue_url,
+                issue_number,
+                ac_json,
+            ],
+        )?;
+        c.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![task_id, ts, created_by, "created", audit_detail],
+        )?;
+        Ok(())
+    })?;
+
+    get_task(conn, &task_id)?.ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))
+}
+
+pub fn update_task(
+    conn: &Connection,
+    task_id: &str,
+    data: &Value,
+    actor: &str,
+) -> Result<Value, DbError> {
+    let obj = data_obj(data)?;
+    let existing = query_one_map(
+        conn,
+        "SELECT * FROM tasks WHERE task_id = ?",
+        &[SqlValue::Text(task_id.to_string())],
+    )?
+    .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))?;
+
+    let existing_project_id = map_str(&existing, "project_id").unwrap_or("").to_string();
+
+    let mut update_cols: Vec<&str> = Vec::new();
+    let mut update_vals: Vec<SqlValue> = Vec::new();
+    let mut changes: Map<String, Value> = Map::new();
+
+    if obj.contains_key("title") {
+        let title = data_str_trimmed(obj, "title");
+        if title.is_empty() {
+            return Err(DbError::Validation("Task title cannot be empty.".to_string()));
+        }
+        let old = map_str(&existing, "title").unwrap_or("");
+        if title != old {
+            changes.insert("title".into(), json!({"from": old, "to": title}));
+        }
+        update_cols.push("title");
+        update_vals.push(SqlValue::Text(title));
+    }
+
+    if obj.contains_key("milestone_id") {
+        let raw_ms = data_str_trimmed(obj, "milestone_id");
+        let ms_id = if raw_ms.is_empty() {
+            None
+        } else {
+            let ms_row = query_one_map(
+                conn,
+                "SELECT project_id FROM milestones WHERE milestone_id = ?",
+                &[SqlValue::Text(raw_ms.clone())],
+            )?
+            .ok_or_else(|| DbError::Validation(format!("Unknown milestone_id: {raw_ms}")))?;
+            if map_str(&ms_row, "project_id").unwrap_or("") != existing_project_id {
+                return Err(DbError::BadRequest(
+                    "milestone_id does not belong to the task's project".to_string(),
+                ));
+            }
+            Some(raw_ms)
+        };
+        let old = map_str(&existing, "milestone_id").map(|s| s.to_string());
+        if ms_id != old {
+            changes.insert("milestone_id".into(), json!({"from": old, "to": ms_id}));
+        }
+        update_cols.push("milestone_id");
+        update_vals.push(opt_text_sql(ms_id));
+    }
+
+    if obj.contains_key("parent_task_id") {
+        let raw_parent = data_str_trimmed(obj, "parent_task_id");
+        let parent_id = if raw_parent.is_empty() {
+            None
+        } else {
+            if raw_parent == task_id {
+                return Err(DbError::Validation(
+                    "parent_task_id cannot reference the task itself.".to_string(),
+                ));
+            }
+            let mut cur: Option<String> = Some(raw_parent.clone());
+            let mut visited: HashSet<String> = HashSet::new();
+            visited.insert(task_id.to_string());
+            while let Some(c_id) = cur {
+                if visited.contains(&c_id) {
+                    return Err(DbError::Validation(
+                        "Cyclic parent_task_id relationship is not allowed.".to_string(),
+                    ));
+                }
+                visited.insert(c_id.clone());
+                let p_row = query_one_map(
+                    conn,
+                    "SELECT parent_task_id, project_id FROM tasks WHERE task_id = ?",
+                    &[SqlValue::Text(c_id.clone())],
+                )?;
+                match p_row {
+                    None => {
+                        if c_id == raw_parent {
+                            return Err(DbError::Validation(format!(
+                                "Unknown parent_task_id: {raw_parent}"
+                            )));
+                        }
+                        break;
+                    }
+                    Some(pr) => {
+                        if c_id == raw_parent
+                            && map_str(&pr, "project_id").unwrap_or("") != existing_project_id
+                        {
+                            return Err(DbError::Validation(
+                                "parent_task_id must belong to the same project.".to_string(),
+                            ));
+                        }
+                        cur = map_str(&pr, "parent_task_id").map(|s| s.to_string());
+                    }
+                }
+            }
+            Some(raw_parent)
+        };
+        let old = map_str(&existing, "parent_task_id").map(|s| s.to_string());
+        if parent_id != old {
+            changes.insert("parent_task_id".into(), json!({"from": old, "to": parent_id}));
+        }
+        update_cols.push("parent_task_id");
+        update_vals.push(opt_text_sql(parent_id));
+    }
+
+    if obj.contains_key("area_id") {
+        let area_ref = data_str_trimmed(obj, "area_id");
+        if area_ref.is_empty() {
+            return Err(DbError::Validation("area_id cannot be empty.".to_string()));
+        }
+        let area = resolve_area_row(conn, &area_ref, Some(&existing_project_id))?
+            .ok_or_else(|| DbError::Validation(format!("Unknown area: {area_ref}")))?;
+        let area_name = map_str(&area, "name").unwrap_or("").to_string();
+        if area.get("approved_by").map(|v| v.is_null()).unwrap_or(true) {
+            return Err(DbError::Validation(format!(
+                "Area '{area_name}' is not approved yet (approved_by IS NULL)."
+            )));
+        }
+        if map_str(&area, "project_id").unwrap_or("") != existing_project_id {
+            return Err(DbError::Validation(
+                "area_id does not belong to the task's project.".to_string(),
+            ));
+        }
+        let new_aid = map_str(&area, "area_id").unwrap_or("").to_string();
+        let old = map_str(&existing, "area_id").unwrap_or("");
+        if new_aid != old {
+            changes.insert("area_id".into(), json!({"from": old, "to": new_aid}));
+        }
+        update_cols.push("area_id");
+        update_vals.push(SqlValue::Text(new_aid));
+    }
+
+    if obj.contains_key("assignee_id") {
+        let raw_assignee = data_str_trimmed(obj, "assignee_id");
+        let assignee_id = if raw_assignee.is_empty() {
+            None
+        } else {
+            if query_one_map(
+                conn,
+                "SELECT 1 AS x FROM members WHERE peer_id = ?",
+                &[SqlValue::Text(raw_assignee.clone())],
+            )?
+            .is_none()
+            {
+                return Err(DbError::Validation(format!(
+                    "Unknown assignee_id: {raw_assignee}"
+                )));
+            }
+            Some(raw_assignee)
+        };
+        let old = map_str(&existing, "assignee_id").map(|s| s.to_string());
+        if assignee_id != old {
+            changes.insert("assignee_id".into(), json!({"from": old, "to": assignee_id}));
+        }
+        update_cols.push("assignee_id");
+        update_vals.push(opt_text_sql(assignee_id));
+    }
+
+    if obj.contains_key("priority") {
+        let priority = data_opt_str(obj, "priority").unwrap_or_default();
+        if !VALID_PRIORITIES.contains(&priority.as_str()) {
+            return Err(DbError::Validation(format!("Invalid priority: {priority}")));
+        }
+        let old = map_str(&existing, "priority").unwrap_or("");
+        if priority != old {
+            changes.insert("priority".into(), json!({"from": old, "to": priority}));
+        }
+        update_cols.push("priority");
+        update_vals.push(SqlValue::Text(priority));
+    }
+
+    let old_start = map_i64(&existing, "start_at");
+    let old_due = map_i64(&existing, "due_at");
+    let mut eff_start = old_start;
+    let mut eff_due = old_due;
+
+    if obj.contains_key("start_at") {
+        eff_start = parse_optional_int(obj.get("start_at"), "start_at")?;
+        if eff_start != old_start {
+            changes.insert("start_at".into(), json!({"from": old_start, "to": eff_start}));
+        }
+        update_cols.push("start_at");
+        update_vals.push(opt_int_sql(eff_start));
+    }
+    if obj.contains_key("due_at") {
+        eff_due = parse_optional_int(obj.get("due_at"), "due_at")?;
+        if eff_due != old_due {
+            changes.insert("due_at".into(), json!({"from": old_due, "to": eff_due}));
+        }
+        update_cols.push("due_at");
+        update_vals.push(opt_int_sql(eff_due));
+    }
+    validate_date_range(eff_start, eff_due)?;
+
+    if obj.contains_key("depends_on") {
+        let raw_deps = obj
+            .get("depends_on")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| {
+                DbError::Validation("depends_on must be a list of task IDs.".to_string())
+            })?;
+        let mut deps: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for dep in raw_deps {
+            let dep_str = match dep {
+                Value::String(s) => s.trim().to_string(),
+                other => other.to_string().trim().to_string(),
+            };
+            if dep_str.is_empty() {
+                continue;
+            }
+            if dep_str == task_id {
+                return Err(DbError::Validation(
+                    "Task cannot depend on itself.".to_string(),
+                ));
+            }
+            if seen.insert(dep_str.clone()) {
+                deps.push(dep_str);
+            }
+        }
+        let old_deps = parse_json_str(existing.get("depends_on"), Value::Array(Vec::new()));
+        let new_deps_val = Value::from(deps.clone());
+        if new_deps_val != old_deps {
+            changes.insert(
+                "depends_on".into(),
+                json!({"from": old_deps, "to": new_deps_val}),
+            );
+        }
+        update_cols.push("depends_on");
+        update_vals.push(SqlValue::Text(
+            serde_json::to_string(&deps).unwrap_or_else(|_| "[]".to_string()),
+        ));
+    }
+
+    if obj.contains_key("sort_order") {
+        let raw_sort = obj.get("sort_order");
+        match raw_sort {
+            None | Some(Value::Null) => {
+                return Err(DbError::Validation(
+                    "sort_order must be an integer.".to_string(),
+                ));
+            }
+            Some(Value::String(s)) if s.is_empty() => {
+                return Err(DbError::Validation(
+                    "sort_order must be an integer.".to_string(),
+                ));
+            }
+            _ => {}
+        }
+        let sort_order = parse_sort_order(raw_sort, 0)?;
+        let old_sort = map_i64(&existing, "sort_order").unwrap_or(0);
+        if sort_order != old_sort {
+            changes.insert(
+                "sort_order".into(),
+                json!({"from": old_sort, "to": sort_order}),
+            );
+        }
+        update_cols.push("sort_order");
+        update_vals.push(SqlValue::Integer(sort_order));
+    }
+
+    // UXI-R01: description / spec / issue / acceptance_criteria updates
+    if obj.contains_key("description") {
+        let description = data_opt_str(obj, "description").unwrap_or_default();
+        let old = map_str(&existing, "description").unwrap_or("");
+        if description != old {
+            changes.insert("description".into(), json!({"from": old, "to": description}));
+        }
+        update_cols.push("description");
+        update_vals.push(SqlValue::Text(description));
+    }
+
+    for (key, col) in [("spec_url", "spec_url"), ("spec_path", "spec_path"), ("issue_url", "issue_url")] {
+        if obj.contains_key(key) {
+            let new_val = data_opt_str(obj, key);
+            let old = map_str(&existing, col).map(|s| s.to_string());
+            if new_val != old {
+                changes.insert(key.into(), json!({"from": old, "to": new_val}));
+            }
+            update_cols.push(col);
+            update_vals.push(opt_text_sql(new_val));
+        }
+    }
+
+    if obj.contains_key("issue_number") {
+        let new_num = parse_optional_int(obj.get("issue_number"), "issue_number")?;
+        let old = map_i64(&existing, "issue_number");
+        if new_num != old {
+            changes.insert("issue_number".into(), json!({"from": old, "to": new_num}));
+        }
+        update_cols.push("issue_number");
+        update_vals.push(opt_int_sql(new_num));
+    }
+
+    if obj.contains_key("acceptance_criteria") {
+        let new_criteria = parse_acceptance_criteria(obj.get("acceptance_criteria"))?
+            .unwrap_or_default();
+        let old_criteria =
+            parse_acceptance_criteria(existing.get("acceptance_criteria_json"))?
+                .unwrap_or_default();
+        if new_criteria != old_criteria {
+            changes.insert(
+                "acceptance_criteria".into(),
+                json!({"from": old_criteria, "to": new_criteria}),
+            );
+        }
+        update_cols.push("acceptance_criteria_json");
+        update_vals.push(SqlValue::Text(
+            serde_json::to_string(&new_criteria).unwrap_or_else(|_| "[]".to_string()),
+        ));
+    }
+
+    if !update_cols.is_empty() {
+        let ts = now_ms();
+        let actor_clean = {
+            let s = actor.trim();
+            if s.is_empty() { "human" } else { s }
+        };
+        let schedule_fields = [
+            "start_at",
+            "due_at",
+            "sort_order",
+            "parent_task_id",
+            "depends_on",
+            "milestone_id",
+        ];
+        let is_schedule = if !changes.is_empty() {
+            changes.keys().any(|k| schedule_fields.contains(&k.as_str()))
+        } else {
+            update_cols.iter().any(|k| schedule_fields.contains(k))
+        };
+        let event_name = if is_schedule {
+            "schedule_updated"
+        } else {
+            "updated"
+        };
+
+        let mut set_clauses: Vec<String> = update_cols.iter().map(|c| format!("{c} = ?")).collect();
+        set_clauses.push("updated_at = ?".to_string());
+        update_vals.push(SqlValue::Integer(ts));
+        update_vals.push(SqlValue::Text(task_id.to_string()));
+        let sql = format!(
+            "UPDATE tasks SET {} WHERE task_id = ?",
+            set_clauses.join(", ")
+        );
+
+        with_transaction(conn, |c| {
+            c.execute(&sql, params_from_iter(update_vals.iter()))?;
+            if !changes.is_empty() {
+                let detail = json!({"changes": changes}).to_string();
+                c.execute(
+                    "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![task_id, ts, actor_clean, event_name, detail],
+                )?;
+            }
+            Ok(())
+        })?;
+    }
+
+    get_task(conn, task_id)?.ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))
+}
+
+pub fn transition_task(
+    conn: &Connection,
+    task_id: &str,
+    new_status: &str,
+    actor: &str,
+    close_reason: Option<&str>,
+    assignee_id: Option<&str>,
+    priority: Option<&str>,
+) -> Result<Value, DbError> {
+    if !VALID_TASK_STATUSES.contains(&new_status) {
+        return Err(DbError::Validation(format!(
+            "Invalid task status: {new_status}"
+        )));
+    }
+    if let Some(p) = priority {
+        if !VALID_PRIORITIES.contains(&p) {
+            return Err(DbError::Validation(format!("Invalid priority: {p}")));
+        }
+    }
+
+    let existing = query_one_map(
+        conn,
+        "SELECT * FROM tasks WHERE task_id = ?",
+        &[SqlValue::Text(task_id.to_string())],
+    )?
+    .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))?;
+
+    let old_status = map_str(&existing, "status").unwrap_or("").to_string();
+    let existing_attempt = map_i64(&existing, "attempt").unwrap_or(0);
+    let existing_close_reason = map_str(&existing, "close_reason").map(|s| s.to_string());
+    let existing_assignee = map_str(&existing, "assignee_id").map(|s| s.to_string());
+    let existing_priority = map_str(&existing, "priority").unwrap_or("P1").to_string();
+    let existing_project_id = map_str(&existing, "project_id").unwrap_or("").to_string();
+    let existing_area_id = map_str(&existing, "area_id").unwrap_or("").to_string();
+    let existing_milestone_id = map_str(&existing, "milestone_id").map(|s| s.to_string());
+    let existing_title = map_str(&existing, "title").unwrap_or("").to_string();
+
+    let ts = now_ms();
+    let new_attempt = existing_attempt + if new_status == "requeued" { 1 } else { 0 };
+    let effective_close_reason = if matches!(new_status, "cancelled" | "human_closed") {
+        close_reason.map(|s| s.to_string())
+    } else {
+        existing_close_reason
+    };
+    let effective_assignee = match assignee_id {
+        Some(a) => Some(a.to_string()),
+        None => existing_assignee.clone(),
+    };
+    let effective_priority = priority
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| existing_priority.clone());
+
+    let mut audit_detail = Map::new();
+    audit_detail.insert("from".into(), Value::from(old_status.clone()));
+    audit_detail.insert("to".into(), Value::from(new_status));
+    if let Some(cr) = close_reason {
+        audit_detail.insert("close_reason".into(), Value::from(cr));
+    }
+    if let Some(a) = assignee_id {
+        if existing_assignee.as_deref() != Some(a) {
+            audit_detail.insert("assignee_id".into(), Value::from(a));
+        }
+    }
+    if let Some(p) = priority {
+        if existing_priority != p {
+            audit_detail.insert("priority".into(), Value::from(p));
+        }
+    }
+    let audit_detail_str = Value::Object(audit_detail).to_string();
+
+    let mut auto_thread_id: Option<String> = None;
+
+    with_transaction(conn, |c| {
+        c.execute(
+            "UPDATE tasks
+             SET status = ?1,
+                 attempt = ?2,
+                 close_reason = ?3,
+                 assignee_id = ?4,
+                 priority = ?5,
+                 updated_at = ?6
+             WHERE task_id = ?7",
+            rusqlite::params![
+                new_status,
+                new_attempt,
+                effective_close_reason,
+                effective_assignee,
+                effective_priority,
+                ts,
+                task_id,
+            ],
+        )?;
+        c.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail)
+             VALUES (?1, ?2, ?3, 'transition', ?4)",
+            rusqlite::params![task_id, ts, actor, audit_detail_str],
+        )?;
+
+        if new_status == "blocked" {
+            let open_blocker = query_one_map(
+                c,
+                "SELECT thread_id FROM threads
+                 WHERE task_id = ?
+                   AND kind = 'blocker'
+                   AND status IN ('open', 'needs_human')
+                 LIMIT 1",
+                &[SqlValue::Text(task_id.to_string())],
+            )?;
+            if open_blocker.is_none() {
+                let tid = new_id("THR-");
+                let related_json = json!([existing_area_id]).to_string();
+                let thr_title = format!("[blocked] {existing_title}");
+                c.execute(
+                    "INSERT INTO threads (
+                        thread_id, project_id, area_id, related_areas, milestone_id,
+                        task_id, kind, severity, status, title, created_by,
+                        waiting_on, created_at, updated_at
+                    ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, ?6, 'blocker', 'critical', 'needs_human', ?7, 'teamd',
+                        'human', ?8, ?9
+                    )",
+                    rusqlite::params![
+                        tid,
+                        existing_project_id,
+                        existing_area_id,
+                        related_json,
+                        existing_milestone_id,
+                        task_id,
+                        thr_title,
+                        ts,
+                        ts,
+                    ],
+                )?;
+                let reason_text = close_reason.map(|s| s.to_string()).unwrap_or_else(|| {
+                    format!(
+                        "과제 {task_id}가 '{old_status}'에서 'blocked'로 전이되어 자동 개설되었습니다."
+                    )
+                });
+                let evidence_ref = format!("task:{task_id}");
+                c.execute(
+                    "INSERT INTO thread_comments (
+                        comment_id, thread_id, author, body, mentions, evidence_ref, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, '[]', ?5, ?6)",
+                    rusqlite::params![new_id("CMT-"), tid, actor, reason_text, evidence_ref, ts],
+                )?;
+                auto_thread_id = Some(tid);
+            }
+
+            let reason_text = close_reason.map(str::trim).filter(|s| !s.is_empty());
+            let worklog_body = match reason_text {
+                Some(reason) => format!("Blocked 전이: {reason}"),
+                None => format!("Blocked 전이: '{old_status}' 상태에서 blocked로 변경되었습니다."),
+            };
+            c.execute(
+                "INSERT INTO task_comments (
+                    comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind
+                ) VALUES (?1, ?2, ?3, ?4, '[]', NULL, ?5, 'worklog')",
+                rusqlite::params![new_id("CMT-"), task_id, actor, worklog_body, ts],
+            )?;
+        }
+        Ok(())
+    })?;
+
+    let mut updated = get_task(conn, task_id)?
+        .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))?;
+    if let Some(tid) = auto_thread_id {
+        if let Some(map) = updated.as_object_mut() {
+            map.insert("auto_thread_id".into(), Value::from(tid));
+        }
+    }
+    Ok(updated)
+}
+
+pub fn list_task_audit(conn: &Connection, task_id: &str) -> Result<Vec<Value>, DbError> {
+    if query_one_map(
+        conn,
+        "SELECT 1 AS x FROM tasks WHERE task_id = ?",
+        &[SqlValue::Text(task_id.to_string())],
+    )?
+    .is_none()
+    {
+        return Err(DbError::NotFound(format!("Task not found: {task_id}")));
+    }
+    let rows = query_maps(
+        conn,
+        "SELECT seq, task_id, at, actor, event, detail FROM task_audit WHERE task_id = ? ORDER BY seq ASC",
+        &[SqlValue::Text(task_id.to_string())],
+    )?;
+    let mut out = Vec::with_capacity(rows.len());
+    for mut r in rows {
+        let fallback = r.get("detail").cloned().unwrap_or(Value::Null);
+        let parsed = parse_json_str(r.get("detail"), fallback);
+        r.insert("detail".into(), parsed);
+        out.push(Value::Object(r));
+    }
+    Ok(out)
+}
+
+/// Unified chronological task timeline (UXI-R01): comments (typed by
+/// `entry_kind`), audit events, and evidence records, sorted by `at` ascending.
+pub fn get_task_timeline(conn: &Connection, task_id: &str) -> Result<Vec<Value>, DbError> {
+    if query_one_map(
+        conn,
+        "SELECT 1 AS x FROM tasks WHERE task_id = ?",
+        &[SqlValue::Text(task_id.to_string())],
+    )?
+    .is_none()
+    {
+        return Err(DbError::NotFound(format!("Task not found: {task_id}")));
+    }
+
+    let mut entries: Vec<(i64, Value)> = Vec::new();
+
+    // 1. Task comments (worklog / comment / blocker / decision)
+    let comment_rows = query_maps(
+        conn,
+        "SELECT comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind
+         FROM task_comments WHERE task_id = ? ORDER BY created_at ASC, comment_id ASC",
+        &[SqlValue::Text(task_id.to_string())],
+    )?;
+    for mut r in comment_rows {
+        let at = map_i64(&r, "created_at").unwrap_or(0);
+        let mentions = parse_json_str(r.get("mentions"), Value::Array(Vec::new()));
+        let kind = map_str(&r, "entry_kind").unwrap_or("comment").to_string();
+        r.insert("mentions".into(), mentions);
+        r.insert("type".into(), Value::from(kind));
+        r.insert("at".into(), Value::from(at));
+        entries.push((at, Value::Object(r)));
+    }
+
+    // 2. Audit events
+    for mut r in list_task_audit(conn, task_id)? {
+        let at = r.get("at").and_then(Value::as_i64).unwrap_or(0);
+        if let Some(obj) = r.as_object_mut() {
+            obj.insert("type".into(), Value::from("audit"));
+            obj.insert("at".into(), Value::from(at));
+        }
+        entries.push((at, r));
+    }
+
+    // 3. Evidence records
+    let evidence_items = match crate::evidence::list_task_evidence(conn, task_id) {
+        Ok(items) => items,
+        Err(crate::evidence::EvidenceError::Db(e)) => return Err(e),
+        Err(other) => return Err(DbError::Validation(other.to_string())),
+    };
+    for ev in evidence_items {
+        let at = ev.get("reported_at").and_then(Value::as_i64).unwrap_or(0);
+        let mut obj = match ev {
+            Value::Object(map) => map,
+            _ => continue,
+        };
+        obj.insert("type".into(), Value::from("evidence"));
+        obj.insert("at".into(), Value::from(at));
+        entries.push((at, Value::Object(obj)));
+    }
+
+    // Stable sort by timestamp (insertion order preserved for equal `at`)
+    entries.sort_by_key(|(at, _)| *at);
+    Ok(entries.into_iter().map(|(_, v)| v).collect())
+}
+
+// ---------------------------------------------------------------------------
+// Milestones & WBS
+// ---------------------------------------------------------------------------
