@@ -361,18 +361,18 @@
 
 ---
 
-## Modularization Overhaul (`MOD-01` ~ `MOD-04` · 거대 단일 파일 무회귀 분할 · `modularization_plan.md`) (진행 중 🔄)
+## Modularization Overhaul (`MOD-01` ~ `MOD-04` · 거대 단일 파일 무회귀 분할 · `modularization_plan.md`) (Wave 1~3 완료 ✅)
 
 - [x] **MOD-01** `web/src/{css,html,js}/*`, `scripts/build_team_html.py`, `scripts/uxi_gate.sh`: **Wave 1 — `web/team.html`(24,001줄) 무회귀 소스 분할** — CSS·HTML·JS를 24개 도메인 모듈(`web/src/` + `manifest.json`)로 분리, 경로 탈출·심볼릭 링크 차단 및 atomic write 실패 정리까지 보강된 Python 어셈블러(`scripts/build_team_html.py --check`)와 `uxi_gate.sh` 동기화 가드 반영, `web/team.html` **SHA-256 100% 바이트 동일**·`git diff --check` 0건 검증·GLM-5.3 max `[advisor:pass]`·DeepSeek `--thinking max` `dg backprop PASS`(`fk_5913dc46f590`) 후 `main` 병합 (`ff53ae7`)
-- [ ] **MOD-02** `crates/teamd-core/src/db/*`: **Wave 2 — `db.rs`(8,928줄) 도메인 모듈 분할** — `schema`/`projects`/`tasks`/`milestones`/`areas`/`threads`/`devices`/`auth_mcp` 하위 모듈 분리 및 `db/mod.rs` `pub use` 재노출(외부 API 0줄 변경)
-- [ ] **MOD-03** `crates/teamd/src/server/*`: **Wave 3 — `server.rs`(8,568줄) 라우트·SSE·테스트 모듈 분할** — 도메인별 라우터 및 `server/tests.rs` 분리
+- [x] **MOD-02** `crates/teamd-core/src/db/*`: **Wave 2 — `db.rs`(8,928줄) 도메인 모듈 분할** — `mod`/`schema`/`projects`/`tasks`/`milestones`/`areas`/`threads`/`devices`/`auth_mcp`/`onboarding_tests` 10개 모듈로 분리 및 `pub use` 재노출(외부 API 0줄 변경), DeepSeek `--thinking max` 독립 검증 `dg backprop PASS`(`fk_6485cce8d960`) · 전체 워크스페이스 테스트 0경고 통과 후 `main` 병합 (`9366838`)
+- [x] **MOD-03** `crates/teamd/src/server/*`: **Wave 3 — `server.rs`(8,568줄) 라우트·인증·테스트 모듈 분할** — `mod`/`access`/`mcp_gateway`/`routes_get`/`routes_post`/`interactions`/`routes_mutate`/`tests` 8개 모듈로 분리(외부 API 0줄 변경), GLM-5.3 max 독립 검증 `dg backprop PASS`(`fk_85fe9e88ea11`) 후 `main` 병합 (`1855c34` / `93d59e8`)
 - [ ] **MOD-04** `crates/teamd/src/mcp.rs` · `crates/teamd-core/src/tests.rs` · 레거시 Python 정리 (선택 2차 정리)
 
 ---
 
-## Portfolio Card Visual Polish (`PF-CLEAN-01` · 색점 제거 · 이중 선택 버그 수정 · AI slop 테두리 제거) (진행 중 🔄)
+## Portfolio Card Visual Polish (`PF-CLEAN-01` · 색점 제거 · 이중 선택 버그 수정 · AI slop 테두리 제거) (완료 ✅)
 
-- [ ] **PF-CLEAN-01** `web/src/js/04-onboarding-portfolio.js`, `web/src/js/11-inspector.js`, `web/src/css/02-shell-components.css`, `web/src/css/07-klic-focus-layer.css` → `scripts/build_team_html.py`: **포트폴리오 카드 시각 정리 (Option 1)** — ① 별표 옆 혼동 유발 비인터랙티브 색점(`.pf-card-dot`) 제거, ② `isCur || isSel` 이중 선택 버그 수정 및 우측 인스펙터 닫힘 시 프로젝트 `state.selected` 해제, ③ 과한 파란 테두리·상단 바(`.amos-card.active-proj`) 제거하고 모든 카드 `1px` 중립 외곽선 통일 + 인스펙터가 실제로 열려 있는 카드 1개에만 부드러운 `shadow-md` 및 작은 `열람 중` 뱃지 표시 → Chrome 3대 게이트·독립 검증·Gate 3 감사 후 A1 배포
+- [x] **PF-CLEAN-01** `web/src/js/04-onboarding-portfolio.js`, `web/src/js/03-api-sse-chrome.js`, `web/src/js/02-mobile-layers-undo.js`, `web/src/css/{02-shell-components,05-mobile,07-klic-focus-layer}.css` → `scripts/build_team_html.py`: **포트폴리오 카드 시각 정리 (Option 1)** — ① 별표 옆 비인터랙티브 색점(`.pf-card-dot`) 제거, ② `isCur || isSel` 이중 선택 버그 수정 및 데스크톱/모바일 인스펙터 닫힘 시 프로젝트 `state.selected` 즉시 해제, ③ 두꺼운 파란 테두리·상단 바(`.amos-card.active-proj`) 제거하고 전체 `1px` 중립 외곽선 통일 + 인스펙터 열림 카드 1개에만 `shadow-md`·`열람 중` 뱃지 표시 → Chrome 6대 게이트(`uxi_gate.sh` 12/12) + 실브라우저 CDP(`PF_CLEAN_01_LIVE_CDP_PASS=1`) + DeepSeek `--thinking max` 독립 검증 `pass`(`fk_b17bc393e60b`) 후 `main` 병합 및 A1 배포 (`409530d` / `ccfb86b`)
 
 
 
