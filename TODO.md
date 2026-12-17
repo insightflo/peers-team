@@ -351,13 +351,13 @@
 
 ---
 
-## Focus-First Progressive Disclosure UI Redesign (`FOC-01` ~ `FOC-05` · 크롬 다이어트 · 메인 3축 · 운영 도구 분리 · 맥락 점프) (진행 중 🔄)
+## Focus-First Progressive Disclosure UI Redesign (`FOC-01` ~ `FOC-05` · 크롬 다이어트 · 메인 3축 · 운영 도구 분리 · 맥락 점프) (완료 ✅)
 
 - [x] **FOC-01** `web/team.html`: **1단계 크롬 다이어트 & 온디맨드 인스펙터** — 데스크톱 우측 인스펙터 기본 닫힘(`.app.insp-closed`·항목 클릭 시 자동 오픈·`×`/`Esc`/상단 `상세` 토글), 좌측 사이드바 기본 접힘(`layoutMode='rail'`) + 슬림 레일(주 3축 + 구분선 + 보조 3개), 조건부 상단바(정상 `API·SSE`·빈 `되돌리기`·`0건` 알림·무관 필터 숨김), 데스크톱 하단 상태바·중복 부제목 정리(DOM/Gate 4 훅 100% 보존) (`77e7614`)
-- [x] **FOC-02** `web/team.html`: **2단계 메인 3축(`현황 · 작업 · 결정`) + `운영 도구 ▾` + 3-way 작업 전환 + 맥락 점프** — 상단 탭 3축 압축 및 활성 운영 탭 승격, `운영 도구 ▾` 팝오버(`z-index:28/50` · 다크 모드 숨김 탭 구체성 보정), `WBS·간트 | 캘린더 | 할일 보드` 단일 3-way 전환기 통합, 포트폴리오 카드 수치(`완료·실행·PR·미결정·에이전트`) 클릭 시 해당 프로젝트 뷰 즉시 점프 (`77e7614`, `490211c`)
-- [x] **FOC-03** Chrome 3대 게이트(`uxi_gate` 12/12 + `mobile_ux_gate` 53/53 + `onboarding_gate` 16/16 = 81/81, 오류/오버플로 0건) + R2 전용 E2E 프로브(`UI_FOCUS_R2_E2E_PASS=1`) + `openscale/deepseek/deepseek-v4.1-flash --thinking max` 독립 검증 `dg backprop PASS` (`fk_62d27f3813ed`) (`490211c`)
-- [ ] **FOC-04** `google-ai-ultra/gemini-4-carbon` Gate 3 R2 재감사 (`t11vw` 진행 중)
-- [ ] **FOC-05** `main` 병합, A1 실운영(`team.insightflo.si`) 무중단 배포, 워크트리·브랜치 정리 및 로컬 `main` 최신화
+- [x] **FOC-02** `web/team.html`: **2단계 메인 3축(`현황 · 작업 · 결정`) + `운영 도구 ▾` + 3-way 작업 전환 + 맥락 점프** — 상단 탭 3축 압축 및 활성 운영 탭 승격, `운영 도구 ▾` 팝오버(`z-index:28/50` · 다크 모드 숨김 탭 구체성 보정), `WBS·간트 | 캘린더 | 할일 보드` 단일 3-way 전환기 통합(모바일 `<=820px` 자동 숨김), 포트폴리오 카드 수치(`완료·실행·PR·미결정·에이전트`) 클릭 시 프로젝트 전환·크롬 동기화 즉시 점프 (`77e7614`, `490211c`, `30b828b`)
+- [x] **FOC-03** Chrome 3대 게이트(`uxi_gate` 12/12 + `mobile_ux_gate` 53/53 + `onboarding_gate` 16/16 = 81/81, 오류/오버플로 0건) + R2/R3 전용 Chrome CDP 프로브(`UI_FOCUS_R2_E2E_PASS=1`, `UI_FOCUS_R3_ALL_3_CARBON_FIXES_PASS=1`) + `openscale/deepseek/deepseek-v4.1-flash --thinking max` R3 독립 검증 `dg backprop PASS` (`fk_4e56f3108585`) (`30b828b`)
+- [x] **FOC-04** Gemini 4 Carbon Gate 3 R2 전면 실측 감사(`advisor-pass-ui-focus-r2.json`) 3건 전량 해결 후 GLM-5.3 max Gate 3 R3 재감사 `[advisor:pass]`(`advisor-pass-ui-focus-r3.json`, `fk_d852fc92e86c`, 0 findings) (`30b828b`)
+- [x] **FOC-05** `main` 병합, A1 실운영(`team.insightflo.si`) 무중단 배포, 워크트리·브랜치 정리 및 로컬 `main` 최신화 완료
 
 
 
