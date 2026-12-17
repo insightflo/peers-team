@@ -903,7 +903,25 @@ tr:hover td{background:var(--surface-2)}
 .ring-fg.warn{stroke:var(--amber)}
 .ring-fg.danger{stroke:var(--red)}
 .ring-txt{position:absolute;font:800 11.5px var(--mono);color:var(--text)}
+@keyframes pfSpin{to{transform:rotate(360deg)}}
+.pf-spinner{
+  display:inline-block;width:10px;height:10px;border-radius:50%;flex-shrink:0;box-sizing:border-box;
+  border:1.8px solid color-mix(in srgb,currentColor 26%,transparent);
+  border-top-color:currentColor;
+  animation:pfSpin .85s linear infinite;
+}
+.pf-spinner.xs{width:9px;height:9px;border-width:1.6px}
+.dot.idle{background:var(--muted);opacity:.72}
+.dot.stale{background:transparent;border:1.5px solid var(--amber);box-sizing:border-box}
 .traffic-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:var(--r-pill);font:700 10px var(--mono);border:1px solid var(--border);background:var(--surface-2);white-space:nowrap;flex-shrink:0}
+.traffic-pill.is-running{background:var(--cyan-bg);border-color:var(--cyan-bd);color:var(--cyan)}
+.traffic-pill.is-verifying{background:var(--violet-bg);border-color:var(--violet-bd);color:var(--violet)}
+.traffic-pill.is-stale{background:var(--surface-2);border-color:var(--amber-bd);color:var(--amber)}
+.traffic-pill.is-waiting{background:var(--surface-2);border-color:var(--border);color:var(--soft)}
+.traffic-pill.is-blocked{background:var(--red-bg);border-color:var(--red-bd);color:var(--red)}
+.traffic-pill.is-review{background:var(--amber-bg);border-color:var(--amber-bd);color:var(--amber)}
+.traffic-pill.is-done{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald-dark)}
+@media (prefers-reduced-motion:reduce){.pf-spinner{animation:none;border-color:currentColor}}
 
 /* Tab ①: 간트 마일스톤 다이아몬드 & 인터랙티브 캘린더 */
 .gantt-diamond{
@@ -5618,6 +5636,9 @@ p,.onb-helper{text-wrap:pretty}
   border:0;border-radius:0;background:var(--surface-2);padding:7px 4px;
 }
 .mini-4 .mini-cell b,.mini-2 .mini-cell b{font-variant-numeric:tabular-nums}
+.mini-4 .mini-cell.is-live{background:var(--cyan-bg);box-shadow:inset 0 0 0 1px var(--cyan-bd)}
+.mini-4 .mini-cell.is-live b,.amos-card .mini-cell.is-live b{color:var(--cyan);display:inline-flex;align-items:center;justify-content:center;gap:4px}
+.mini-4 .mini-cell.is-live span{color:var(--soft)}
 
 /* Fix 6: Lap 2b — Active count AA opacity + mobile .thr-tldr-card budget + mobile .room-ch-list KLIC contrast */
 .tree-item.active .t-cnt,
@@ -6871,6 +6892,199 @@ p,.onb-helper{text-wrap:pretty}
     return archived
       ? { label: '보관·완료', cls: '', active: false }
       : { label: '운영 중', cls: 'ok', active: true };
+  }
+
+  const PF_LIVE_WINDOW_MS = 10 * 60 * 1000;
+  const PF_MAX_CLOCK_SKEW_MS = 2 * 60 * 1000;
+
+  function fmtLiveAgeKo(tsMs, nowMs = Date.now()) {
+    const n = Number(tsMs || 0);
+    if (!Number.isFinite(n) || n <= 0 || n > nowMs + PF_MAX_CLOCK_SKEW_MS) return '활동 기록 없음';
+    const diffMs = Math.max(0, nowMs - n);
+    const mins = Math.floor(diffMs / 60000);
+    if (mins < 1) return '방금 전';
+    if (mins < 60) return `${mins}분 전`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}시간 전`;
+    return `${Math.floor(hrs / 24)}일 전`;
+  }
+
+  function isFreshLivenessTs(tsMs, nowMs = Date.now()) {
+    const n = Number(tsMs || 0);
+    return Number.isFinite(n) && n > 0 && n <= nowMs + PF_MAX_CLOCK_SKEW_MS && (nowMs - n) <= PF_LIVE_WINDOW_MS;
+  }
+
+  function taskLatestSignalMs(t, nowMs = Date.now()) {
+    if (!t) return 0;
+    const cap = nowMs + PF_MAX_CLOCK_SKEW_MS;
+    const hb = Number(t.last_heartbeat || 0);
+    const upd = Number(t.updated_at || 0);
+    const vHb = Number.isFinite(hb) && hb > 0 && hb <= cap ? hb : 0;
+    const vUpd = Number.isFinite(upd) && upd > 0 && upd <= cap ? upd : 0;
+    return Math.max(vHb, vUpd);
+  }
+
+  function isTaskLiveWorking(t, nowMs = Date.now()) {
+    if (!t || (t.status !== 'running' && t.status !== 'verifying')) return false;
+    const lease = Number(t.lease_until || 0);
+    if (Number.isFinite(lease) && lease > nowMs) return true;
+    return isFreshLivenessTs(taskLatestSignalMs(t, nowMs), nowMs);
+  }
+
+  function getProjectLiveActivity(p) {
+    const nowMs = Date.now();
+    const s = (p && p.summary) || {};
+    const tasksScoped = Boolean(state.milestoneId || (state.projectId && state.projectId !== p.project_id));
+    const pTasks = tasksScoped ? [] : (state.tasks || []).filter(t => t && t.project_id === p.project_id);
+    const useSummary = tasksScoped || (pTasks.length === 0 && Number(s.task_total || 0) > 0);
+    const hasBlocked = (s.task_blocked || 0) > 0;
+    const hasDrift = (s.drift_count || 0) > 0;
+    const hasInbox = (s.inbox_count || 0) > 0;
+    const total = Number(s.task_total || 0);
+    const done = Number(s.task_done || 0);
+
+    let liveRunCnt = 0, liveVerCnt = 0, staleCnt = 0, assignedCnt = 0, queuedCnt = 0;
+    let latestTs = 0, liveLease = 0, sampleRun = '', sampleVer = '', sampleStale = '', sampleAssigned = '', nextQueue = '';
+
+    if (useSummary) {
+      const sumLastAt = Number(s.last_active_at || 0);
+      const sumLease = Number(s.live_lease_until || 0);
+      const sumHasActiveLease = Number.isFinite(sumLease) && sumLease > nowMs;
+      const sumSignalFresh = isFreshLivenessTs(sumLastAt, nowMs);
+      const sumStillLive = sumHasActiveLease || sumSignalFresh;
+      const rawLiveRun = Number(s.task_live_running || 0);
+      const rawLiveVer = Number(s.task_live_verifying || 0);
+      const rawStale = Number(s.task_stale_active || 0);
+      liveRunCnt = sumStillLive ? rawLiveRun : 0;
+      liveVerCnt = sumStillLive ? rawLiveVer : 0;
+      staleCnt = rawStale + (sumStillLive ? 0 : (rawLiveRun + rawLiveVer));
+      assignedCnt = Number(s.task_assigned_waiting || 0);
+      queuedCnt = Number(s.task_queued || 0);
+      latestTs = sumLastAt;
+      liveLease = sumHasActiveLease ? sumLease : 0;
+    } else {
+      const runningTasks = pTasks.filter(t => t.status === 'running');
+      const verifyingTasks = pTasks.filter(t => t.status === 'verifying');
+      const liveRunning = runningTasks.filter(t => isTaskLiveWorking(t, nowMs));
+      const liveVerifying = verifyingTasks.filter(t => isTaskLiveWorking(t, nowMs));
+      const staleActive = [...runningTasks, ...verifyingTasks].filter(t => !isTaskLiveWorking(t, nowMs));
+      const assignedTasks = pTasks.filter(t => t.status === 'dispatched' || t.status === 'accepted');
+      const queuedTasks = pTasks.filter(t => t.status === 'queued');
+      liveRunCnt = liveRunning.length;
+      liveVerCnt = liveVerifying.length;
+      staleCnt = staleActive.length;
+      assignedCnt = assignedTasks.length;
+      queuedCnt = queuedTasks.length;
+      if (liveRunning.length) {
+        latestTs = Math.max(...liveRunning.map(t => taskLatestSignalMs(t, nowMs)));
+        liveLease = Math.max(0, ...liveRunning.map(t => Number(t.lease_until || 0)));
+        sampleRun = liveRunning.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      } else if (liveVerifying.length) {
+        latestTs = Math.max(...liveVerifying.map(t => taskLatestSignalMs(t, nowMs)));
+        liveLease = Math.max(0, ...liveVerifying.map(t => Number(t.lease_until || 0)));
+        sampleVer = liveVerifying.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      } else if (staleActive.length) {
+        latestTs = Math.max(...staleActive.map(t => taskLatestSignalMs(t, nowMs)));
+        sampleStale = staleActive.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      }
+      sampleAssigned = assignedTasks.slice(0, 2).map(t => t.title).filter(Boolean).join(', ');
+      nextQueue = queuedTasks[0] && queuedTasks[0].title ? ` · 다음: ${queuedTasks[0].title}` : '';
+    }
+
+    if (liveRunCnt > 0) {
+      const recency = liveLease > nowMs && !isFreshLivenessTs(latestTs, nowMs)
+        ? '실행 리스 활성'
+        : `최근 활동 ${fmtLiveAgeKo(latestTs, nowMs)}`;
+      return {
+        spinning: true,
+        kind: 'running',
+        pillCls: 'is-running',
+        dotCls: 'ok',
+        label: hasBlocked ? '병목·작업 중' : '작업 중',
+        title: `실제 작업 중 ${liveRunCnt}건 (${recency})${sampleRun ? ` · ${sampleRun}` : ''}${queuedCnt ? ` · 대기 ${queuedCnt}건` : ''}`,
+      };
+    }
+    if (liveVerCnt > 0) {
+      const recency = liveLease > nowMs && !isFreshLivenessTs(latestTs, nowMs)
+        ? '검증 리스 활성'
+        : `최근 활동 ${fmtLiveAgeKo(latestTs, nowMs)}`;
+      return {
+        spinning: true,
+        kind: 'verifying',
+        pillCls: 'is-verifying',
+        dotCls: 'ok',
+        label: '검증 중',
+        title: `실제 검증 중 ${liveVerCnt}건 (${recency})${sampleVer ? ` · ${sampleVer}` : ''}`,
+      };
+    }
+    if (staleCnt > 0) {
+      return {
+        spinning: false,
+        kind: 'stale',
+        pillCls: 'is-stale',
+        dotCls: 'stale',
+        label: hasBlocked ? '병목·유휴' : '진행·유휴',
+        title: `상태는 실행 중(${staleCnt}건)이나 최근 10분 내 활동 없음 (마지막 활동 ${fmtLiveAgeKo(latestTs, nowMs)})${sampleStale ? ` · ${sampleStale}` : ''}`,
+      };
+    }
+    if (assignedCnt > 0) {
+      return {
+        spinning: false,
+        kind: 'assigned',
+        pillCls: 'is-review',
+        dotCls: 'warn',
+        label: '배정 대기',
+        title: `배정됨(실행 대기) ${assignedCnt}건${sampleAssigned ? `: ${sampleAssigned}` : ''}`,
+      };
+    }
+    if (hasBlocked || hasDrift) {
+      return {
+        spinning: false,
+        kind: 'blocked',
+        pillCls: 'is-blocked',
+        dotCls: 'danger',
+        label: '병목·대기',
+        title: `실행 중 없음 · 차단 ${s.task_blocked || 0}건 · 지연 ${s.drift_count || 0}건`,
+      };
+    }
+    if (hasInbox) {
+      return {
+        spinning: false,
+        kind: 'review',
+        pillCls: 'is-review',
+        dotCls: 'warn',
+        label: '검토 대기',
+        title: `실행 중 없음 · 확인·결정 대기 ${s.inbox_count || 0}건`,
+      };
+    }
+    if (total > 0 && done >= total) {
+      return {
+        spinning: false,
+        kind: 'done',
+        pillCls: 'is-done',
+        dotCls: 'ok',
+        label: '완료',
+        title: `전체 과제 완료 (${done}/${total})`,
+      };
+    }
+    if (queuedCnt > 0) {
+      return {
+        spinning: false,
+        kind: 'waiting',
+        pillCls: 'is-waiting',
+        dotCls: 'idle',
+        label: '대기 중',
+        title: `실행 중 없음 · 대기 ${queuedCnt}건${nextQueue}`,
+      };
+    }
+    return {
+      spinning: false,
+      kind: 'idle',
+      pillCls: 'is-waiting',
+      dotCls: 'idle',
+      label: p && p.status === 'archived' ? '보관' : '대기 중',
+      title: '실행 중인 과제 없음',
+    };
   }
 
   function displayTaskBranch(t) {
@@ -10921,16 +11135,13 @@ p,.onb-helper{text-wrap:pretty}
                 const s = p.summary || {};
                 const pct = pctOf(p);
                 const pinned = prefs.pinned.has(p.project_id);
-                const hasDanger = (s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0;
-                const hasWarn = (s.inbox_count || 0) > 0 || p.status !== 'active';
-                const dot = hasDanger ? 'danger' : hasWarn ? 'warn' : 'ok';
-                const lbl = hasDanger ? '병목 주의' : hasWarn ? '검토 대기' : '정상 순항';
+                const act = getProjectLiveActivity(p);
                 const oTodo = openTodosOf(p);
                 return `
                   <tr data-proj-row="${esc(p.project_id)}" class="${state.projectId === p.project_id ? 'active-row' : ''}">
                     <td data-label="고정"><button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" aria-label="즐겨찾기 토글">${pinned ? '★' : '☆'}</button></td>
                     <td data-label="프로젝트"><div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap"><span style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0"></span><b>${esc(p.name)}</b><span class="mono muted" style="font-size:10.5px">${esc(p.repo)}</span></div></td>
-                    <td data-label="상태"><span class="traffic-pill"><span class="dot ${dot}"></span>${lbl}</span></td>
+                    <td data-label="상태"><span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span></td>
                     <td data-label="진척률" class="num" style="min-width:110px"><div style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><b class="mono">${pct}%</b><div style="flex:1;max-width:120px">${sparkBarHtml(s)}</div></div></td>
                     <td data-label="과제 (완/실/차)" class="num mono">${s.task_done || 0} / ${s.task_running || 0} / <span style="color:${(s.task_blocked || 0) > 0 ? 'var(--red)' : 'inherit'}">${s.task_blocked || 0}</span></td>
                     <td data-label="오픈 TODO" class="num mono">${oTodo > 0 ? `<span class="badge cyan">${oTodo}건</span>` : '<span class="muted">0</span>'}</td>
@@ -10951,11 +11162,7 @@ p,.onb-helper{text-wrap:pretty}
           const isCur = state.projectId === p.project_id;
           const isSel = state.selected?.type === 'project' && state.selected?.id === p.project_id;
           const pinned = prefs.pinned.has(p.project_id);
-          const hasDanger = (s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0;
-          const hasWarn = (s.inbox_count || 0) > 0 || p.status !== 'active';
-          const ringCls = hasDanger ? 'danger' : hasWarn ? 'warn' : '';
-          const trafficDot = hasDanger ? 'danger' : hasWarn ? 'warn' : 'ok';
-          const trafficLbl = hasDanger ? '병목 주의' : hasWarn ? '검토 대기' : '정상 순항';
+          const act = getProjectLiveActivity(p);
 
           const pMs = msAll.filter(m => m.project_id === p.project_id).sort((a, b) => (a.due_at || 0) - (b.due_at || 0))[0];
           let dDayTxt = `마일스톤 ${s.milestone_count || 0}개`;
@@ -11000,7 +11207,7 @@ p,.onb-helper{text-wrap:pretty}
                   <div class="pf-card-top-row">
                     <button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" title="${pinned ? '즐겨찾기 해제' : '상단 고정'}" aria-label="프로젝트 상단 고정 토글">${pinned ? '★' : '☆'}</button>
                     <span class="pf-card-dot" style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0" aria-hidden="true"></span>
-                    <span class="traffic-pill"><span class="dot ${trafficDot} ${runCnt > 0 ? 'pulse' : ''}"></span>${trafficLbl}</span>
+                    <span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span>
                     ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ((s.drift_count || 0) > 0 ? `<span class="badge warn">지연 ${s.drift_count}</span>` : '')}
                     <span class="pf-mob-pct">${pct}%</span>
                   </div>
@@ -11022,7 +11229,7 @@ p,.onb-helper{text-wrap:pretty}
 
               <div class="mini-4">
                 <div class="mini-cell" role="button" tabindex="0" data-pf-metric="done" title="할일 보드 — 완료 과제 확인"><b>${s.task_done || 0}/${s.task_total || 0}</b><span>완료</span></div>
-                <div class="mini-cell" role="button" tabindex="0" data-pf-metric="run" title="할일 보드 — 실행 중 과제 확인"><b>${runCnt}</b><span>실행</span></div>
+                <div class="mini-cell${act.spinning ? ' is-live' : ''}" role="button" tabindex="0" data-pf-metric="run" title="${esc(act.title)}"><b>${act.spinning ? '<span class="pf-spinner xs" aria-hidden="true"></span>' : ''}${runCnt}</b><span>실행</span></div>
                 <div class="mini-cell" role="button" tabindex="0" data-pf-metric="pr" title="진행중 PR·배포 파이프라인 열기"><b>${s.open_pr_count || 0}</b><span>PR</span></div>
                 <div class="mini-cell" role="button" tabindex="0" data-pf-metric="inbox" title="결정·논의 대기 항목 열기"><b>${s.inbox_count || 0}</b><span>미결정</span></div>
               </div>
@@ -11230,6 +11437,17 @@ p,.onb-helper{text-wrap:pretty}
       const p = state.projects.find(x => x.project_id === pid);
       if (p) { openProjectInspector(p); renderPortfolioView(el); }
     }));
+    if (!window._ptPfLiveTick) {
+      window._ptPfLiveTick = setInterval(() => {
+        if (state.tab !== 'portfolio' || document.hidden) return;
+        const mainEl = document.getElementById('mainView');
+        if (!mainEl || !mainEl.querySelector('.pf-spinner')) return;
+        if (typeof userHoldsUi === 'function' && userHoldsUi()) return;
+        if (document.activeElement && mainEl.contains(document.activeElement)) return;
+        if (typeof isAnyModalOrOverlayOpen === 'function' && isAnyModalOrOverlayOpen()) return;
+        renderMainView();
+      }, 30000);
+    }
     el.querySelectorAll('[data-open-ws]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
       state.projectId = b.dataset.openWs;
