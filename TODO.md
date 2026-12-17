@@ -361,12 +361,12 @@
 
 ---
 
-## Modularization Overhaul (`MOD-01` ~ `MOD-04` · 거대 단일 파일 무회귀 분할 · `modularization_plan.md`) (Wave 1~3 완료 ✅)
+## Modularization Overhaul (`MOD-01` ~ `MOD-04` · 거대 단일 파일 무회귀 분할 · `modularization_plan.md`) (완료 ✅)
 
 - [x] **MOD-01** `web/src/{css,html,js}/*`, `scripts/build_team_html.py`, `scripts/uxi_gate.sh`: **Wave 1 — `web/team.html`(24,001줄) 무회귀 소스 분할** — CSS·HTML·JS를 24개 도메인 모듈(`web/src/` + `manifest.json`)로 분리, 경로 탈출·심볼릭 링크 차단 및 atomic write 실패 정리까지 보강된 Python 어셈블러(`scripts/build_team_html.py --check`)와 `uxi_gate.sh` 동기화 가드 반영, `web/team.html` **SHA-256 100% 바이트 동일**·`git diff --check` 0건 검증·GLM-5.3 max `[advisor:pass]`·DeepSeek `--thinking max` `dg backprop PASS`(`fk_5913dc46f590`) 후 `main` 병합 (`ff53ae7`)
 - [x] **MOD-02** `crates/teamd-core/src/db/*`: **Wave 2 — `db.rs`(8,928줄) 도메인 모듈 분할** — `mod`/`schema`/`projects`/`tasks`/`milestones`/`areas`/`threads`/`devices`/`auth_mcp`/`onboarding_tests` 10개 모듈로 분리 및 `pub use` 재노출(외부 API 0줄 변경), DeepSeek `--thinking max` 독립 검증 `dg backprop PASS`(`fk_6485cce8d960`) · 전체 워크스페이스 테스트 0경고 통과 후 `main` 병합 (`9366838`)
 - [x] **MOD-03** `crates/teamd/src/server/*`: **Wave 3 — `server.rs`(8,568줄) 라우트·인증·테스트 모듈 분할** — `mod`/`access`/`mcp_gateway`/`routes_get`/`routes_post`/`interactions`/`routes_mutate`/`tests` 8개 모듈로 분리(외부 API 0줄 변경), GLM-5.3 max 독립 검증 `dg backprop PASS`(`fk_85fe9e88ea11`) 후 `main` 병합 (`1855c34` / `93d59e8`)
-- [ ] **MOD-04** `crates/teamd/src/mcp.rs` · `crates/teamd-core/src/tests.rs` · 레거시 Python 정리 (선택 2차 정리)
+- [x] **MOD-04** `crates/teamd/src/mcp/*`, `crates/teamd-core/src/tests/*`: **Wave 4 — `mcp.rs`(3,199줄) 5개 모듈(`mod`/`helpers`/`execute`/`definitions`/`tests`) + `teamd-core/src/tests.rs`(2,747줄) 5개 도메인 테스트 모듈 분할** (레거시 Python 파일은 비파괴 보존) — 교차 모델 독립 검증(`fk_32941aa61d1f` DeepSeek max PASS · `fk_68199fa5eac8` GLM-5.3 max PASS) 및 전체 워크스페이스 테스트 0경고 통과 후 `main` 병합 (`9f9cc21`, `7eaafc9`)
 
 ---
 
