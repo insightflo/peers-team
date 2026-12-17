@@ -340,4 +340,24 @@
 - [x] **DA100-F4** `web/team.html` (`L17651..EOF`): **인스펙터·모달·Doctor·커맨드팔레트 OS 이모지 0건화 & 한글화 + 마일스톤 ULID 제거** (`54121a4`)
 - [x] **UXP-V** 전 트랙 통합(`f0f37ac`) → 6중 Chrome 게이트(`ui_ux`/`onboarding`/`mobile_ux`/`mobile_ux_v2`/`mobile_ux_v3`/`uxi`) 전수 PASS + `openscale/deepseek/deepseek-v4.1-flash` R4 독립 검증 `PASS`(`dg backprop` `valid:true`, `fk_a4ca47741355`) + `devin` Fusion R1–R2 결함 20건 전량 수정 후 **`devin` `claude-opus-5-5-xhigh`** Gate 3 R4 `[advisor:pass]`(`fk_ddd5e1be5df1`, P0/P1/P2 0건) → `main` 병합(`21eadc0`) · A1 실운영(`/opt/peers-team/releases/21eadc0`, DB 백업·`/health` `ok:true`·라이브 12대 마커·OS 이모지 `0건`) 무중단 재배포 완료 · 전 브랜치/워크트리 정리 및 로컬 `main` 최신화
 
+---
+
+## Recent Shipped Improvements (`WBS-P3` · `PF-UNI` · `PF-LIVE` · `WAKE-01`) (완료 ✅)
+
+- [x] **WBS-P3** `web/team.html`: WBS 기본 가로 오버플로 `0px` 보정 및 1:1 좌측 경계 컬럼 리사이저 마감 → `main`(`79b32f8`) · A1 무중단 배포 완료
+- [x] **PF-UNI** `web/team.html`, `crates/teamd/src/mcp.rs`, `crates/teamd/src/server.rs`: 포트폴리오 카드 3줄(`개요`·`작품`·`신청 ID`) 고정·글자수 제한(`clipCardText`)·카드 높이 `0px` 통일 + MCP 21번째 도구 `update_project` 추가 + A1 실운영 4개 프로젝트 설명 정규화 → `main`(`ec2728b`) · A1 무중단 배포 완료
+- [x] **PF-LIVE** `crates/teamd-core/src/db.rs`, `web/team.html`: 포트폴리오 실시간 실행 Liveness(최근 10분 활동 + `+2분` 시계 오차 가드 + 활성 실행 리스 + worklog 하트비트 갱신) 기반 스피너 vs `진행·유휴`/`대기 중` 정직 구분 + 30초 자동 갱신(195/195 테스트 · UXI 6대 게이트 · DeepSeek R2 · Gemini 4 Carbon Gate 3 `[advisor:pass]`) → `main`(`4e4b620`) · A1 무중단 배포 완료
+- [x] **WAKE-01** `crates/teamd-core/src/db.rs`, `crates/teamd/src/server.rs`, `web/team.html`: `에이전트에 정리 요청` 3중 버그 수정(`notify_last_agent` 교정 + `notify_wake` 호환 + `wake_attempted_peer` 노출 + SSE 재렌더 내성 `state.briefReqInFlight` + `allPeerMembers()` 표시명 알림 + 댓글 전체 이력 스캔·등록 에이전트/프로젝트 활성 담당자 폴백·human/reporter/비활성 차단; 200/200 테스트 · UXI 6대 게이트 · DeepSeek R2 `dg backprop PASS` · Gemini 4 Carbon Gate 3 `[advisor:pass]`) → `main`(`f117e03`) · A1 무중단 배포 완료
+
+---
+
+## Focus-First Progressive Disclosure UI Redesign (`FOC-01` ~ `FOC-05` · 크롬 다이어트 · 메인 3축 · 운영 도구 분리 · 맥락 점프) (진행 중 🔄)
+
+- [x] **FOC-01** `web/team.html`: **1단계 크롬 다이어트 & 온디맨드 인스펙터** — 데스크톱 우측 인스펙터 기본 닫힘(`.app.insp-closed`·항목 클릭 시 자동 오픈·`×`/`Esc`/상단 `상세` 토글), 좌측 사이드바 기본 접힘(`layoutMode='rail'`) + 슬림 레일(주 3축 + 구분선 + 보조 3개), 조건부 상단바(정상 `API·SSE`·빈 `되돌리기`·`0건` 알림·무관 필터 숨김), 데스크톱 하단 상태바·중복 부제목 정리(DOM/Gate 4 훅 100% 보존) (`77e7614`)
+- [x] **FOC-02** `web/team.html`: **2단계 메인 3축(`현황 · 작업 · 결정`) + `운영 도구 ▾` + 3-way 작업 전환 + 맥락 점프** — 상단 탭 3축 압축 및 활성 운영 탭 승격, `운영 도구 ▾` 팝오버(`z-index:28/50` · 다크 모드 숨김 탭 구체성 보정), `WBS·간트 | 캘린더 | 할일 보드` 단일 3-way 전환기 통합, 포트폴리오 카드 수치(`완료·실행·PR·미결정·에이전트`) 클릭 시 해당 프로젝트 뷰 즉시 점프 (`77e7614`, `490211c`)
+- [x] **FOC-03** Chrome 3대 게이트(`uxi_gate` 12/12 + `mobile_ux_gate` 53/53 + `onboarding_gate` 16/16 = 81/81, 오류/오버플로 0건) + R2 전용 E2E 프로브(`UI_FOCUS_R2_E2E_PASS=1`) + `openscale/deepseek/deepseek-v4.1-flash --thinking max` 독립 검증 `dg backprop PASS` (`fk_62d27f3813ed`) (`490211c`)
+- [ ] **FOC-04** `google-ai-ultra/gemini-4-carbon` Gate 3 R2 재감사 (`t11vw` 진행 중)
+- [ ] **FOC-05** `main` 병합, A1 실운영(`team.insightflo.si`) 무중단 배포, 워크트리·브랜치 정리 및 로컬 `main` 최신화
+
+
 
