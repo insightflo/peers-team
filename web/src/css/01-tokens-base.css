@@ -99,4 +99,3 @@ h1,h2,h3,h4,.sec-title,.insp-title,.pf-title,.tc-title,.room-title,.btn,.pf-pill
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{background:var(--border-2);border-radius:var(--r-pill)}
 ::-webkit-scrollbar-thumb:hover{background:var(--muted)}
-

@@ -802,4 +802,3 @@
     wrap.appendChild(el);
     timer = setTimeout(dismiss, action ? 6000 : (kind === 'err' ? 4600 : 3200));
   }
-

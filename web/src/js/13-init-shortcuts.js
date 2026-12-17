@@ -1,3 +1,4 @@
+
   function init() {
     // 레일 & 폴더 탭
     document.querySelectorAll('.rail-btn[data-tab], .folder-tab[data-tab]').forEach(b => {

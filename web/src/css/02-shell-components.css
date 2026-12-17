@@ -1,3 +1,4 @@
+
 /* =========================================================
    1. 연속 L자 프레임 셸
    ========================================================= */
@@ -437,4 +438,3 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .prog-fill{height:100%;background:var(--emerald);border-radius:var(--r-pill);transition:width .25s}
 .amos-foot{display:flex;align-items:center;gap:6px;padding-top:4px;border-top:1px solid var(--border)}
 .amos-foot .btn{flex:1}
-

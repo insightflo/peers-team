@@ -1,3 +1,4 @@
+
   // =========================================================
   // MOB Wave 1 (Rounds 1–3): Layer Stack, Sheets, Drawer, OSK, PTR
   // =========================================================
@@ -1270,4 +1271,3 @@
     const [cls, lbl] = map[st] || ['', st || '-'];
     return `<span class="badge ${cls}">${esc(lbl)}</span>`;
   }
-
