@@ -1,0 +1,671 @@
+//! Embedded Streamable HTTP MCP server (`POST /mcp`, JSON-RPC 2.0) and
+//! zero-install agent onboarding snippet generator (`POST /api/devices/mcp-token`).
+
+mod definitions;
+mod execute;
+mod helpers;
+
+#[cfg(test)]
+mod tests;
+
+use definitions::{compact_tools_enabled, meta_tool_definitions, mcp_tool_definitions, search_mcp_tools};
+use execute::execute_tool;
+
+use crate::http_proto::{HttpRequest, HttpResponse};
+use crate::server::ServerState;
+use rand::RngCore;
+use rusqlite::params;
+use serde_json::{json, Value};
+use teamd_core::{db, evidence};
+
+pub const MCP_PROTOCOL_DEFAULT: &str = "2025-03-26";
+pub const MCP_PROTOCOL_COMPAT: &str = "2024-11-05";
+
+const MACHINE_CREATE_TASK_INITIAL_STATUSES: &[&str] =
+    &["queued", "dispatched", "accepted", "running"];
+
+const HUMAN_READABLE_REGISTRATION_CONTRACT: &str = "Human-readable registration contract: keep task titles concise (<=60 chars), fill description/acceptance_criteria/same-project milestone_id, and log progress via log_task_entry instead of stretching titles. For open_decision/update_decision, use waiting_on=\"human\" with decision_question+context_summary+options (or approve_effect/reject_effect) when a human decision is needed; use waiting_on=\"external\"+waiting_reason for third-party waits. Set description on areas via update_area. Fill project summaries via update_project using structured overview/work/submission_id (rendered as [개요]/[작품]/[신청 ID] lines) so portfolio cards stay uniform.";
+
+pub const MCP_TOOL_NAMES: &[&str] = &[
+    "team_overview",
+    "list_tasks",
+    "next_task",
+    "claim_task",
+    "heartbeat",
+    "submit_evidence",
+    "open_decision",
+    "update_decision",
+    "check_decisions",
+    "ask_user_question",
+    "gateway_list_connections",
+    "gateway_call_tool",
+    "create_task",
+    "update_task",
+    "log_task_entry",
+    "get_task_timeline",
+    "list_area_commits",
+    "update_area",
+    "update_project",
+    "list_project_members",
+    "assign_project_member",
+];
+
+struct McpCaller {
+    device_host_id: Option<String>,
+    raw_device_token: Option<String>,
+    actor_label: String,
+    is_human: bool,
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    rand::thread_rng().fill_bytes(&mut buf);
+    hex::encode(buf)
+}
+
+fn jsonrpc_ok(id: Value, result: Value, session_id: &str) -> HttpResponse {
+    HttpResponse::json(
+        200,
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": result,
+        }),
+    )
+    .with_header("Mcp-Session-Id", session_id)
+}
+
+fn jsonrpc_error(
+    http_status: u16,
+    id: Value,
+    code: i64,
+    message: impl Into<String>,
+    session_id: Option<&str>,
+) -> HttpResponse {
+    let mut resp = HttpResponse::json(
+        http_status,
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": code,
+                "message": message.into(),
+            }
+        }),
+    );
+    if let Some(sid) = session_id {
+        resp = resp.with_header("Mcp-Session-Id", sid);
+    }
+    resp
+}
+
+fn tool_result_ok(val: Value) -> Value {
+    let text = serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "structuredContent": val,
+        "isError": false,
+    })
+}
+
+fn tool_result_err(msg: impl Into<String>) -> Value {
+    let text = msg.into();
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": true,
+    })
+}
+
+fn extract_device_token<'a>(req: &'a HttpRequest) -> Option<&'a str> {
+    if let Some(tok) = req.bearer_token() {
+        let trimmed = tok.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    if let Some(tok) = req.header("x-device-token") {
+        let trimmed = tok.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    None
+}
+
+fn sanitize_session_id(req: &HttpRequest) -> String {
+    if let Some(raw) = req.header("mcp-session-id") {
+        let s = raw.trim();
+        if !s.is_empty()
+            && s.len() <= 128
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return s.to_string();
+        }
+    }
+    format!("mcp-{}", random_hex(8))
+}
+
+/// Strictly validate `teamd_url` so generated MCP config snippets can never
+/// suffer shell, TOML, or JSON injection.
+pub fn validate_mcp_teamd_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return Err("teamd_url must be a non-empty http(s) URL (<= 256 chars).".to_string());
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .ok_or_else(|| "teamd_url must start with http:// or https://.".to_string())?;
+    if rest.is_empty() || rest.starts_with('/') {
+        return Err("teamd_url must contain a valid host.".to_string());
+    }
+    if !trimmed.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b':' | b'/' | b'.' | b'-' | b'_' | b'~' | b'[' | b']')
+    }) {
+        return Err("teamd_url contains disallowed characters.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn derive_mcp_host_id(
+    explicit: Option<&str>,
+    display_name: Option<&str>,
+) -> Result<String, String> {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw.len() > 64
+            || !raw
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err("host_id must be 1..=64 ASCII [A-Za-z0-9._-] characters.".to_string());
+        }
+        return Ok(raw.to_string());
+    }
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in display_name.unwrap_or("agent").chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !slug.is_empty() && !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+        if slug.len() >= 24 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let base = if slug.is_empty() { "agent" } else { slug };
+    Ok(format!("mcp-{base}-{}", random_hex(2)))
+}
+
+pub fn build_mcp_snippets(mcp_url: &str, token: &str) -> Value {
+    let claude_code = format!(
+        "claude mcp add --transport http peers-team \"{mcp_url}\" --header \"Authorization: Bearer {token}\""
+    );
+    let codex_toml = format!(
+        "[mcp_servers.peers-team]\nurl = \"{mcp_url}\"\nhttp_headers = {{ Authorization = \"Bearer {token}\" }}"
+    );
+    let generic_json = serde_json::to_string_pretty(&json!({
+        "mcpServers": {
+            "peers-team": {
+                "url": mcp_url,
+                "headers": {
+                    "Authorization": format!("Bearer {token}")
+                }
+            }
+        }
+    }))
+    .unwrap_or_default();
+    let curl_probe = format!(
+        "curl -fsSL -X POST \"{mcp_url}\" -H \"Content-Type: application/json\" -H \"Authorization: Bearer {token}\" -d '{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"{MCP_PROTOCOL_DEFAULT}\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"probe\",\"version\":\"1.0\"}}}}}}'"
+    );
+    json!({
+        "claude_code": claude_code,
+        "codex_toml": codex_toml,
+        "generic_json": generic_json,
+        "curl_probe": curl_probe,
+    })
+}
+
+/// Handle `POST /api/devices/mcp-token` (human-authenticated endpoint that
+/// issues or rotates a device Bearer token and returns zero-install MCP snippets).
+pub(crate) fn handle_issue_mcp_token(
+    req: &HttpRequest,
+    body: &Value,
+    default_origin: &str,
+    state: &ServerState,
+) -> HttpResponse {
+    let raw_url = body
+        .get("teamd_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_origin);
+    let base_url = match validate_mcp_teamd_url(raw_url) {
+        Ok(u) => u,
+        Err(e) => return HttpResponse::json(400, json!({"error": e})),
+    };
+
+    let explicit_host = body
+        .get("host_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let display_name_raw = body
+        .get("display_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let host_id = match derive_mcp_host_id(explicit_host, display_name_raw) {
+        Ok(h) => h,
+        Err(e) => return HttpResponse::json(400, json!({"error": e})),
+    };
+    let display_name = display_name_raw.unwrap_or(&host_id).to_string();
+
+    let (token, final_display_name) = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let create_payload = json!({
+            "host_id": host_id,
+            "display_name": display_name,
+        });
+        match db::create_device(&conn, &create_payload) {
+            Ok(created) => {
+                let tok = created
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let dn = created
+                    .get("display_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&display_name)
+                    .to_string();
+                (tok, dn)
+            }
+            Err(db::DbError::Conflict(_)) if explicit_host.is_some() => {
+                match db::rotate_device_token(&conn, &host_id) {
+                    Ok(rot) => {
+                        let tok = rot
+                            .get("token")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        (tok, display_name.clone())
+                    }
+                    Err(e) => {
+                        return HttpResponse::json(400, json!({"error": e.to_string()}));
+                    }
+                }
+            }
+            Err(e) => {
+                let status = match e {
+                    db::DbError::Conflict(_) => 409,
+                    db::DbError::NotFound(_) => 404,
+                    db::DbError::Validation(_) => 400,
+                    db::DbError::Sqlite(_) => 500,
+                };
+                return HttpResponse::json(status, json!({"error": e.to_string()}));
+            }
+        }
+    };
+
+    if token.is_empty() {
+        return HttpResponse::json(500, json!({"error": "Failed to issue MCP device token."}));
+    }
+
+    let mcp_url = format!("{base_url}/mcp");
+    let snippets = build_mcp_snippets(&mcp_url, &token);
+
+    state.publish(
+        "device_created",
+        Some(json!({
+            "host_id": host_id,
+            "mode": "mcp",
+            "origin": req.header("host").unwrap_or(""),
+        })),
+    );
+
+    HttpResponse::json(
+        201,
+        json!({
+            "host_id": host_id,
+            "display_name": final_display_name,
+            "token": token,
+            "mcp_url": mcp_url,
+            "snippets": snippets,
+            "tools": MCP_TOOL_NAMES,
+        }),
+    )
+}
+
+fn authenticate_mcp_caller(
+    req: &HttpRequest,
+    state: &ServerState,
+    owner_actor: Option<&str>,
+) -> Result<McpCaller, HttpResponse> {
+    if let Some(raw_tok) = extract_device_token(req) {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        match evidence::authenticate_device_token(&conn, raw_tok) {
+            Ok(Some(dev)) => {
+                let host_id = dev
+                    .get("host_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let ts = db::now_ms();
+                let _ = conn.execute(
+                    "UPDATE devices SET last_seen_at = ?1, status = 'active' WHERE host_id = ?2",
+                    params![ts, host_id],
+                );
+                return Ok(McpCaller {
+                    actor_label: host_id.clone(),
+                    device_host_id: Some(host_id),
+                    raw_device_token: Some(raw_tok.to_string()),
+                    is_human: false,
+                });
+            }
+            Ok(None) => {
+                if let Some(owner) = owner_actor {
+                    return Ok(McpCaller {
+                        device_host_id: None,
+                        raw_device_token: None,
+                        actor_label: owner.to_string(),
+                        is_human: true,
+                    });
+                }
+                return Err(jsonrpc_error(
+                    401,
+                    Value::Null,
+                    -32001,
+                    "Invalid or revoked MCP device Bearer token.",
+                    None,
+                ));
+            }
+            Err(e) => {
+                return Err(jsonrpc_error(
+                    500,
+                    Value::Null,
+                    -32603,
+                    format!("Auth error: {e}"),
+                    None,
+                ));
+            }
+        }
+    }
+
+    if let Some(owner) = owner_actor {
+        return Ok(McpCaller {
+            device_host_id: None,
+            raw_device_token: None,
+            actor_label: owner.to_string(),
+            is_human: true,
+        });
+    }
+
+    if state.auth.mode.is_enabled() {
+        if let Some(human) = state.auth.authenticate_human(req) {
+            return Ok(McpCaller {
+                device_host_id: None,
+                raw_device_token: None,
+                actor_label: human.user,
+                is_human: true,
+            });
+        }
+        return Err(jsonrpc_error(
+            401,
+            Value::Null,
+            -32001,
+            "Authorization required: supply Bearer device token or authenticated session.",
+            None,
+        ));
+    }
+
+    Ok(McpCaller {
+        device_host_id: None,
+        raw_device_token: None,
+        actor_label: "mcp-local".to_string(),
+        is_human: false,
+    })
+}
+
+/// Handle `GET /mcp`, `DELETE /mcp`, and `POST /mcp` (Streamable HTTP MCP).
+pub(crate) fn handle_mcp_request(
+    req: &HttpRequest,
+    state: &ServerState,
+    owner_actor: Option<&str>,
+) -> HttpResponse {
+    match req.method.as_str() {
+        "GET" => HttpResponse::json(
+            405,
+            json!({
+                "error": "Use POST /mcp with JSON-RPC 2.0 body (Streamable HTTP MCP).",
+            }),
+        )
+        .with_header("Allow", "POST, DELETE, OPTIONS"),
+        "DELETE" => {
+            if let Err(resp) = authenticate_mcp_caller(req, state, owner_actor) {
+                return resp;
+            }
+            HttpResponse::empty(204)
+        }
+        "POST" => handle_mcp_post(req, state, owner_actor),
+        _ => HttpResponse::json(405, json!({"error": "Method not allowed"}))
+            .with_header("Allow", "POST, DELETE, OPTIONS"),
+    }
+}
+
+fn handle_mcp_post(
+    req: &HttpRequest,
+    state: &ServerState,
+    owner_actor: Option<&str>,
+) -> HttpResponse {
+    let caller = match authenticate_mcp_caller(req, state, owner_actor) {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+
+    let session_id = sanitize_session_id(req);
+
+    let payload: Value = match serde_json::from_slice(&req.body) {
+        Ok(v) => v,
+        Err(e) => {
+            return jsonrpc_error(
+                400,
+                Value::Null,
+                -32700,
+                format!("Parse error: {e}"),
+                Some(&session_id),
+            );
+        }
+    };
+
+    let Some(obj) = payload.as_object() else {
+        return jsonrpc_error(
+            400,
+            Value::Null,
+            -32600,
+            "Invalid Request: JSON-RPC payload must be an object.",
+            Some(&session_id),
+        );
+    };
+
+    let jsonrpc_ver = obj.get("jsonrpc").and_then(Value::as_str).unwrap_or("");
+    let method = obj.get("method").and_then(Value::as_str).unwrap_or("");
+    let id_opt = obj.get("id").cloned();
+
+    if jsonrpc_ver != "2.0" || method.is_empty() {
+        return jsonrpc_error(
+            400,
+            id_opt.unwrap_or(Value::Null),
+            -32600,
+            "Invalid Request: jsonrpc='2.0' and non-empty method are required.",
+            Some(&session_id),
+        );
+    }
+
+    // Notifications (no `id`) receive 202 Accepted per Streamable HTTP MCP spec.
+    let Some(id) = id_opt else {
+        return HttpResponse::empty(202).with_header("Mcp-Session-Id", &session_id);
+    };
+
+    let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    match method {
+        "initialize" => {
+            let requested_ver = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or(MCP_PROTOCOL_DEFAULT);
+            let negotiated = if requested_ver == MCP_PROTOCOL_COMPAT {
+                MCP_PROTOCOL_COMPAT
+            } else {
+                MCP_PROTOCOL_DEFAULT
+            };
+            let instructions = if compact_tools_enabled(req) {
+                format!(
+                    "peers-team MCP server. compact_tools=1 enables team_search_tools and team_call_tool meta-tools exposing all 21 tools: project summaries via update_project, tasks/WBS details, worklog timeline, branch commits, project roster, decisions, evidence, and gateway. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
+                )
+            } else {
+                format!(
+                    "peers-team zero-install MCP server with 21 tools including update_project. On start call team_overview, next_task, and list_project_members; register your role with assign_project_member. Create and enrich WBS tasks with create_task/update_task including description, spec_path/spec_url, issue_url/issue_number, and acceptance_criteria. Log progress, blockers, and decisions with log_task_entry (worklog|comment|blocker|decision), then inspect get_task_timeline and list_area_commits for timeline and branch/PR/CI context. Keep open_decision/ask_user_question titles concise for Focused TL;DR mode. Submit independent verification with submit_evidence. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
+                )
+            };
+            jsonrpc_ok(
+                id,
+                json!({
+                    "protocolVersion": negotiated,
+                    "capabilities": {
+                        "tools": { "listChanged": false }
+                    },
+                    "serverInfo": {
+                        "name": "peers-team",
+                        "version": teamd_core::VERSION,
+                    },
+                    "instructions": instructions,
+                }),
+                &session_id,
+            )
+        }
+        "ping" => jsonrpc_ok(id, json!({}), &session_id),
+        "tools/list" => jsonrpc_ok(id, json!({ "tools": if compact_tools_enabled(req) { meta_tool_definitions() } else { mcp_tool_definitions() } }), &session_id),
+        "tools/call" => {
+            let tool_name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if tool_name.is_empty() {
+                return jsonrpc_error(
+                    200,
+                    id,
+                    -32602,
+                    "Invalid params: tools/call requires non-empty 'name'.",
+                    Some(&session_id),
+                );
+            }
+            if tool_name == "team_search_tools" {
+                let args = params.get("arguments");
+                let query = args
+                    .and_then(|a| a.get("query"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let include = args
+                    .and_then(|a| a.get("include_schemas"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                return jsonrpc_ok(
+                    id,
+                    tool_result_ok(search_mcp_tools(query, include)),
+                    &session_id,
+                );
+            }
+            if tool_name == "team_call_tool" {
+                let args = match params.get("arguments") {
+                    None | Some(Value::Null) => json!({}),
+                    Some(v @ Value::Object(_)) => v.clone(),
+                    Some(_) => {
+                        return jsonrpc_ok(
+                            id,
+                            tool_result_err("Invalid params: 'arguments' must be an object."),
+                            &session_id,
+                        );
+                    }
+                };
+                let target = args.get("name").and_then(Value::as_str).unwrap_or("").trim();
+                if target.is_empty() {
+                    return jsonrpc_ok(
+                        id,
+                        tool_result_err("team_call_tool requires non-empty 'name'."),
+                        &session_id,
+                    );
+                }
+                if target == "team_call_tool" || target == "team_search_tools" {
+                    return jsonrpc_ok(
+                        id,
+                        tool_result_err("Recursive meta-tool invocation is not allowed"),
+                        &session_id,
+                    );
+                }
+                if !MCP_TOOL_NAMES.contains(&target) {
+                    return jsonrpc_ok(
+                        id,
+                        tool_result_err(format!(
+                            "Unknown tool: {target}. Available tools: {}",
+                            MCP_TOOL_NAMES.join(", ")
+                        )),
+                        &session_id,
+                    );
+                }
+                let inner = match args.get("arguments") {
+                    None | Some(Value::Null) => json!({}),
+                    Some(v @ Value::Object(_)) => v.clone(),
+                    Some(_) => {
+                        return jsonrpc_ok(
+                            id,
+                            tool_result_err(
+                                "Invalid params: team_call_tool 'arguments' must be an object.",
+                            ),
+                            &session_id,
+                        );
+                    }
+                };
+                return jsonrpc_ok(id, execute_tool(target, &inner, &caller, state), &session_id);
+            }
+            if !MCP_TOOL_NAMES.contains(&tool_name) {
+                return jsonrpc_error(
+                    200,
+                    id,
+                    -32602,
+                    format!("Unknown tool: {tool_name}"),
+                    Some(&session_id),
+                );
+            }
+            let args = match params.get("arguments") {
+                None | Some(Value::Null) => json!({}),
+                Some(v @ Value::Object(_)) => v.clone(),
+                Some(_) => {
+                    return jsonrpc_error(
+                        200,
+                        id,
+                        -32602,
+                        "Invalid params: 'arguments' must be an object.",
+                        Some(&session_id),
+                    );
+                }
+            };
+            let result = execute_tool(tool_name, &args, &caller, state);
+            jsonrpc_ok(id, result, &session_id)
+        }
+        other => jsonrpc_error(
+            200,
+            id,
+            -32601,
+            format!("Method not found: {other}"),
+            Some(&session_id),
+        ),
+    }
+}
