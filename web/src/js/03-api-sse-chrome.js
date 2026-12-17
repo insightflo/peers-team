@@ -1036,7 +1036,8 @@
     state.desktopInspOpen = Boolean(open);
     if (!state.desktopInspOpen) {
       // WT-01: 과제 인스펙터를 닫을 때 선택 상태도 함께 정리 (카드 잔여 선택 표시 방지)
-      if (state.selected?.type === 'project' || state.selected?.type === 'task') state.selected = null;
+      // OPS-02: PR·배포(inflight) 인스펙터도 동일하게 정리 — 닫힌 상태의 카드 하이라이트 방지
+      if (state.selected?.type === 'project' || state.selected?.type === 'task' || state.selected?.type === 'inflight') state.selected = null;
     } else if (!state.selected && state.tab === 'portfolio' && Array.isArray(state.projects) && state.projects.length > 0) {
       const cur = state.projects.find(p => p.project_id === state.projectId) || state.projects[0];
       if (cur) {
@@ -1059,6 +1060,8 @@
       if (state.tab === 'portfolio' && mv && state.projects.length) renderPortfolioView(mv);
       // WT-01: 인스펙터 폐쇄/복원 시 할일 보드 카드 선택 상태를 다시 그린다
       if (state.tab === 'tasks' && mv) renderTasksView(mv);
+      // OPS-02: 인스펙터 폐쇄/복원 시 PR·배포 카드 선택 상태를 다시 그린다
+      if (state.tab === 'inflight' && mv) renderInflightView(mv);
     }
   }
 

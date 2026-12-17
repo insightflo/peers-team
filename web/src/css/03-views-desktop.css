@@ -192,7 +192,7 @@
   display:flex;flex-direction:column;justify-content:center;gap:var(--inf-item-gap);cursor:pointer;overflow:hidden;
 }
 .inf-item:hover{background:var(--surface-2)}
-.inf-item.selected{background:var(--cyan-bg)}
+.inf-item.selected{background:var(--surface-2)}
 .inf-line1{display:flex;align-items:center;gap:5px;min-width:0}
 .inf-line1 .inf-pr-num{font:700 11px var(--mono);color:var(--cyan);flex-shrink:0}
 .inf-line1 .inf-pr-title{font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
@@ -1844,6 +1844,15 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   padding:1px 6px;border-radius:var(--r-pill);background:var(--surface-3);color:var(--text);
 }
 .inf-p2p-step.active .st-cnt{background:rgba(128,128,128,.25);color:var(--charcoal-text)}
+/* OPS-02: 데스크톱(≥821px·높이≥481px)은 6단계 스템퍼가 단계 필터를 담당한다.
+   중복 알약 바(.inf-stage-bar)는 필터 없을 때 숨기고, 필터 활성 시에만
+   `표시 중: N/M건` + `필터 해제` 1줄만 노출한다. 모바일(05-mobile.css)의 알약 바는 그대로 유지. */
+.inf-stage-clear{display:none}
+@media (min-width:821px) and (min-height:481px){
+  .inf-stage-bar:not(.inf-stage-filtered){display:none}
+  .inf-stage-bar .pf-pills{display:none}
+  .inf-stage-clear{display:inline-flex}
+}
 .inf-need-banner{
   display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
   padding:9px 12px;border-radius:var(--r-card);background:var(--red-bg);border:1px solid var(--red-bd);

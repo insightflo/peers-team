@@ -748,7 +748,7 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
   display:flex;flex-direction:column;justify-content:center;gap:var(--inf-item-gap);cursor:pointer;overflow:hidden;
 }
 .inf-item:hover{background:var(--surface-2)}
-.inf-item.selected{background:var(--cyan-bg)}
+.inf-item.selected{background:var(--surface-2)}
 .inf-line1{display:flex;align-items:center;gap:5px;min-width:0}
 .inf-line1 .inf-pr-num{font:700 11px var(--mono);color:var(--cyan);flex-shrink:0}
 .inf-line1 .inf-pr-title{font-weight:600;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
@@ -2400,6 +2400,15 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   padding:1px 6px;border-radius:var(--r-pill);background:var(--surface-3);color:var(--text);
 }
 .inf-p2p-step.active .st-cnt{background:rgba(128,128,128,.25);color:var(--charcoal-text)}
+/* OPS-02: 데스크톱(≥821px·높이≥481px)은 6단계 스템퍼가 단계 필터를 담당한다.
+   중복 알약 바(.inf-stage-bar)는 필터 없을 때 숨기고, 필터 활성 시에만
+   `표시 중: N/M건` + `필터 해제` 1줄만 노출한다. 모바일(05-mobile.css)의 알약 바는 그대로 유지. */
+.inf-stage-clear{display:none}
+@media (min-width:821px) and (min-height:481px){
+  .inf-stage-bar:not(.inf-stage-filtered){display:none}
+  .inf-stage-bar .pf-pills{display:none}
+  .inf-stage-clear{display:inline-flex}
+}
 .inf-need-banner{
   display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
   padding:9px 12px;border-radius:var(--r-card);background:var(--red-bg);border:1px solid var(--red-bd);
@@ -3872,12 +3881,14 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     order:2;font-size:17px!important;font-weight:800;line-height:1.35;color:var(--text);
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 110px;min-width:0;
   }
-  .pf-card-head-col .traffic-pill{order:3;flex-shrink:0}
+  /* MOB-01: 1행은 항상 ☆ 제목 25% — pct를 order:3으로 올리고 상태·차단 뱃지는 2행(order:4)으로 */
   .pf-mob-pct{
-    order:4;display:inline-flex;align-items:center;
+    order:3;display:inline-flex;align-items:center;
     font:800 12.5px var(--mono);font-variant-numeric:tabular-nums;
     padding:2px 8px;border-radius:999px;background:var(--cyan-bg);color:var(--cyan);flex-shrink:0;
   }
+  .pf-card-head-col .traffic-pill{order:4;flex-shrink:0}
+  .pf-card-head-col .badge.danger,.pf-card-head-col .badge.warn{order:4;flex-shrink:0}
   .pf-card-head-col .pf-badge-extra{display:none!important}
   .amos-sub{order:5;flex:1 1 100%;font-size:12.5px;color:var(--soft);margin-top:0}
   .pf-spark{height:6px;border-radius:999px}
@@ -4641,8 +4652,9 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
     box-shadow:0 1px 2px rgba(15,23,42,.04);text-align:left;color:var(--text);
   }
   :root[data-theme="dark"] .room-sub-row .ch-btn{background:var(--surface);border-color:var(--border);color:#edf2f7}
-  .room-sub-row .ch-btn.active{background:#ffffff;color:var(--text);border-color:var(--cyan)}
-  :root[data-theme="dark"] .room-sub-row .ch-btn.active{background:#1a2538;color:#edf2f7;border-color:#60a5fa}
+  /* MOB-01: 모바일 목록(단일 창)에서는 미개열 카드와 동일한 중립 카드 토큰 유지 — 첫 카드 파란 외곽선 제거.
+     데스크톱 분할 창의 .ch-btn.active 파란 강조(03-views-desktop.css)는 무관하게 유지된다. */
+  .room-sub-row .ch-btn.active{background:var(--surface)!important;border-color:var(--border)!important;box-shadow:none!important;color:var(--text)}
   .room-thr-row-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%}
   .room-sub-row .ch-left{display:flex;align-items:flex-start;gap:8px;flex:1;min-width:0}
   .room-sub-row .ch-left .dot,.room-sub-row .ch-left .unread-dot{margin-top:7px;flex-shrink:0}
@@ -7580,10 +7592,12 @@ p,.onb-helper{text-wrap:pretty}
       insp.style.transform = '';
     }
     // WT-01: 과제 선택 상태도 정리하고 할일 보드를 다시 그려 카드 잔여 선택을 없앤다
-    if (state.selected?.type === 'project' || state.selected?.type === 'task') state.selected = null;
+    // OPS-02: PR·배포(inflight) 선택도 정리 — 닫힌 시트 아래 카드 하이라이트 방지
+    if (state.selected?.type === 'project' || state.selected?.type === 'task' || state.selected?.type === 'inflight') state.selected = null;
     const mv = document.getElementById('mainView');
     if (state.tab === 'portfolio' && mv && state.projects.length) renderPortfolioView(mv);
     if (state.tab === 'tasks' && mv) renderTasksView(mv);
+    if (state.tab === 'inflight' && mv) renderInflightView(mv);
     MobLayerStack.popLayer('inspector');
     restoreMobFocus('inspector');
   }
@@ -9719,7 +9733,8 @@ p,.onb-helper{text-wrap:pretty}
     state.desktopInspOpen = Boolean(open);
     if (!state.desktopInspOpen) {
       // WT-01: 과제 인스펙터를 닫을 때 선택 상태도 함께 정리 (카드 잔여 선택 표시 방지)
-      if (state.selected?.type === 'project' || state.selected?.type === 'task') state.selected = null;
+      // OPS-02: PR·배포(inflight) 인스펙터도 동일하게 정리 — 닫힌 상태의 카드 하이라이트 방지
+      if (state.selected?.type === 'project' || state.selected?.type === 'task' || state.selected?.type === 'inflight') state.selected = null;
     } else if (!state.selected && state.tab === 'portfolio' && Array.isArray(state.projects) && state.projects.length > 0) {
       const cur = state.projects.find(p => p.project_id === state.projectId) || state.projects[0];
       if (cur) {
@@ -9742,6 +9757,8 @@ p,.onb-helper{text-wrap:pretty}
       if (state.tab === 'portfolio' && mv && state.projects.length) renderPortfolioView(mv);
       // WT-01: 인스펙터 폐쇄/복원 시 할일 보드 카드 선택 상태를 다시 그린다
       if (state.tab === 'tasks' && mv) renderTasksView(mv);
+      // OPS-02: 인스펙터 폐쇄/복원 시 PR·배포 카드 선택 상태를 다시 그린다
+      if (state.tab === 'inflight' && mv) renderInflightView(mv);
     }
   }
 
@@ -14590,7 +14607,8 @@ p,.onb-helper{text-wrap:pretty}
     }
 
     // 1. 상단 SVG: 영역 경계 & 머지 순서 맵 (에이전트 아바타 필 포함)
-    const cardW = 160, cardH = 122, gapX = 20, padX = 16, topY = 58;
+    // OPS-01: 카드 폭 160→196 (mapW는 cardW 기반 자동 산출) — 텍스트 겹침·잘림 여유 확보
+    const cardW = 196, cardH = 122, gapX = 20, padX = 16, topY = 58;
     const mapW = Math.max(360, padX * 2 + Math.max(1, areas.length) * cardW + Math.max(0, areas.length - 1) * gapX);
     const mapH = 206;
     const areaMapKey = `${activeProjectIdFallback() || 'all'}:${mapW}x${mapH}:${areas.length}`;
@@ -14640,18 +14658,28 @@ p,.onb-helper{text-wrap:pretty}
       const isSel = (state.selected?.type === 'area' && state.selected?.id === a.area_id) || state.baaldaAreaId === a.area_id;
       const hasDrift = (a.drift_count || 0) > 0;
       const strokeCol = isSel ? 'var(--charcoal)' : hasDrift ? 'var(--red)' : approved ? 'var(--emerald)' : 'var(--amber)';
-      const agents = areaAgents(a).slice(0, 3);
+      // OPS-01: 머지 순서 값 최대 11자(초과 시 …) — 영역명(y+46) 우측 배치 시 a.name과 겹치지 않도록 안전 상한
+      const moRaw = String(a.merge_order || '-');
+      const mergeOrderTxt = moRaw.length > 11 ? moRaw.slice(0, 10) + '…' : moRaw;
+      // OPS-01: 196px 카드에 맞춰 에이전트 필을 최대 2개(pid 9자)까지 읽기 쉽게 노출, 초과분은 +N 배지로 요약
+      const areaAgentsAll = areaAgents(a);
+      const agentOverflow = Math.max(0, areaAgentsAll.length - 2);
+      const agents = areaAgentsAll.slice(0, 2);
+      const pillW = agentOverflow > 0 ? 76 : 86;
       const agentPillsSvg = agents.map((pid, idx) => {
         const pCol = peerColor(pid);
-        const px = c.x + 8 + idx * 49;
+        const px = c.x + 10 + idx * (pillW + 2);
         const py = c.y + 92;
         return `
-          <rect x="${px}" y="${py}" width="46" height="19" rx="6" fill="${pCol.soft}" stroke="${pCol.bd}"/>
+          <rect x="${px}" y="${py}" width="${pillW}" height="19" rx="6" fill="${pCol.soft}" stroke="${pCol.bd}"/>
           <rect x="${px + 3}" y="${py + 3}" width="13" height="13" rx="3.5" fill="${pCol.bg}"/>
           <text x="${px + 9.5}" y="${py + 12.5}" text-anchor="middle" font-size="7" font-weight="800" font-family="monospace" fill="#ffffff">${esc(peerInitials(pid))}</text>
-          <text x="${px + 18}" y="${py + 12.5}" font-size="7.5" font-weight="700" font-family="monospace" fill="var(--text)">${esc(pid.slice(0, 4))}</text>
+          <text x="${px + 18}" y="${py + 12.5}" font-size="8.5" font-weight="700" font-family="monospace" fill="var(--text)">${esc(pid.slice(0, 9))}</text>
         `;
-      }).join('');
+      }).join('') + (agentOverflow > 0 ? `
+          <rect x="${c.x + 10 + 2 * (pillW + 2)}" y="${c.y + 92}" width="18" height="19" rx="6" fill="var(--surface-3)" stroke="var(--border)"/>
+          <text x="${c.x + 19 + 2 * (pillW + 2)}" y="${c.y + 104.5}" text-anchor="middle" font-size="8.5" font-weight="700" font-family="monospace" fill="var(--soft)">+${agentOverflow}</text>
+      ` : '');
 
       return `
         <g class="svg-node-card" data-area-card="${esc(a.area_id)}">
@@ -14661,9 +14689,9 @@ p,.onb-helper{text-wrap:pretty}
           <rect x="${c.x + cardW - 56}" y="${c.y + 10}" width="48" height="18" rx="9" fill="${approved ? 'var(--emerald-bg)' : 'var(--amber-bg)'}" stroke="${approved ? 'var(--emerald-bd)' : 'var(--amber-bd)'}"/>
           <text x="${c.x + cardW - 32}" y="${c.y + 22}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${approved ? 'var(--emerald-dark)' : 'var(--amber)'}">${approved ? '승인됨' : '승인대기'}</text>
           <text x="${c.x + 10}" y="${c.y + 46}" font-size="13" font-weight="800" fill="var(--text)">${esc(a.name)}</text>
+          <text x="${c.x + cardW - 10}" y="${c.y + 46}" text-anchor="end" font-size="11" font-weight="700" fill="${hasDrift ? 'var(--red)' : 'var(--emerald-dark)'}">${hasDrift ? `커밋 지연 ${a.drift_count}` : `머지 #${esc(mergeOrderTxt)}`}</text>
           <text x="${c.x + 10}" y="${c.y + 62}" font-size="11" font-family="monospace" fill="var(--soft)">${esc(globTxt)}</text>
-          <text x="${c.x + 10}" y="${c.y + 80}" font-size="11" font-family="monospace" fill="var(--muted)">활성 ${activeCnt}건 · +${a.ahead_of_main || 0}/-${a.behind_main || 0}</text>
-          <text x="${c.x + cardW - 10}" y="${c.y + 80}" text-anchor="end" font-size="11" font-weight="700" fill="${hasDrift ? 'var(--red)' : 'var(--emerald-dark)'}">${hasDrift ? `커밋 지연 ${a.drift_count}` : `머지 #${a.merge_order || '-'}`}</text>
+          <text x="${c.x + 10}" y="${c.y + 78}" font-size="11" font-family="monospace" fill="var(--muted)">활성 ${activeCnt}건 · +${a.ahead_of_main || 0}/-${a.behind_main || 0}</text>
           ${!approved ? `
             <g data-approve-area="${esc(a.area_id)}" style="cursor:pointer">
               <rect x="${c.x + 10}" y="${c.y + 92}" width="${cardW - 20}" height="20" rx="6" fill="var(--emerald)"/>
@@ -15253,7 +15281,7 @@ p,.onb-helper{text-wrap:pretty}
         `).join('')}
       </div>
 
-      <div class="pf-filter-bar inf-stage-bar">
+      <div class="pf-filter-bar inf-stage-bar ${state.infStageFilter !== 'all' ? 'inf-stage-filtered' : ''}">
         <div class="pf-pills mob-scroll-strip" role="group" aria-label="파이프라인 단계 필터">
           <button type="button" class="pf-pill ${state.infStageFilter === 'all' ? 'active' : ''}" data-inf-stage="all">전체 <span class="cnt">${cntAll}</span></button>
           <button type="button" class="pf-pill ${state.infStageFilter === 'need_you' ? 'active' : ''}" data-inf-stage="need_you">결단 <span class="cnt">${cntNeed}</span></button>
@@ -15263,6 +15291,7 @@ p,.onb-helper{text-wrap:pretty}
           <button type="button" class="pf-pill ${state.infStageFilter === 'landed' ? 'active' : ''}" data-inf-stage="landed">완료 <span class="cnt">${cntLanded}</span></button>
         </div>
         <span class="mono muted inf-stage-count-desktop" style="font-size:10.5px">표시 중: ${sections.reduce((a, s) => a + s.items.length, 0)}/${cntAll}건</span>
+        <button type="button" class="btn xs inf-stage-clear" data-inf-stage="all" title="단계 필터 해제">필터 해제</button>
       </div>
 
       <div class="mob-inf-telemetry mob-scroll-strip" role="region" aria-label="파이프라인 요약 및 빠른 필터">
@@ -15334,7 +15363,11 @@ p,.onb-helper{text-wrap:pretty}
                 <span class="badge">${items.length}</span>
               </div>
               ${collapsed ? '' : items.map(it => {
-                const isSel = state.selected && state.selected.id === `INF:${it.id}`;
+                // OPS-02: 인스펙터가 열려 있을 때만 선택 카드 하이라이트 — 닫힌 잔여 cyan 표시 방지
+                const inspOpen = isMobileViewport()
+                  ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
+                  : Boolean(state.desktopInspOpen);
+                const isSel = inspOpen && state.selected && state.selected.id === `INF:${it.id}`;
                 const failCi = isFailingItem({ ...it, _secKey: sec.key });
                 const ciPill = failCi
                   ? '<span class="badge danger">✕ CI 실패</span>'

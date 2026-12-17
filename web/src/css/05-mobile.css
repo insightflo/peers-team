@@ -952,12 +952,14 @@
     order:2;font-size:17px!important;font-weight:800;line-height:1.35;color:var(--text);
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 110px;min-width:0;
   }
-  .pf-card-head-col .traffic-pill{order:3;flex-shrink:0}
+  /* MOB-01: 1행은 항상 ☆ 제목 25% — pct를 order:3으로 올리고 상태·차단 뱃지는 2행(order:4)으로 */
   .pf-mob-pct{
-    order:4;display:inline-flex;align-items:center;
+    order:3;display:inline-flex;align-items:center;
     font:800 12.5px var(--mono);font-variant-numeric:tabular-nums;
     padding:2px 8px;border-radius:999px;background:var(--cyan-bg);color:var(--cyan);flex-shrink:0;
   }
+  .pf-card-head-col .traffic-pill{order:4;flex-shrink:0}
+  .pf-card-head-col .badge.danger,.pf-card-head-col .badge.warn{order:4;flex-shrink:0}
   .pf-card-head-col .pf-badge-extra{display:none!important}
   .amos-sub{order:5;flex:1 1 100%;font-size:12.5px;color:var(--soft);margin-top:0}
   .pf-spark{height:6px;border-radius:999px}
@@ -1721,8 +1723,9 @@
     box-shadow:0 1px 2px rgba(15,23,42,.04);text-align:left;color:var(--text);
   }
   :root[data-theme="dark"] .room-sub-row .ch-btn{background:var(--surface);border-color:var(--border);color:#edf2f7}
-  .room-sub-row .ch-btn.active{background:#ffffff;color:var(--text);border-color:var(--cyan)}
-  :root[data-theme="dark"] .room-sub-row .ch-btn.active{background:#1a2538;color:#edf2f7;border-color:#60a5fa}
+  /* MOB-01: 모바일 목록(단일 창)에서는 미개열 카드와 동일한 중립 카드 토큰 유지 — 첫 카드 파란 외곽선 제거.
+     데스크톱 분할 창의 .ch-btn.active 파란 강조(03-views-desktop.css)는 무관하게 유지된다. */
+  .room-sub-row .ch-btn.active{background:var(--surface)!important;border-color:var(--border)!important;box-shadow:none!important;color:var(--text)}
   .room-thr-row-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%}
   .room-sub-row .ch-left{display:flex;align-items:flex-start;gap:8px;flex:1;min-width:0}
   .room-sub-row .ch-left .dot,.room-sub-row .ch-left .unread-dot{margin-top:7px;flex-shrink:0}

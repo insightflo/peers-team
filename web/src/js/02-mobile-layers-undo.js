@@ -175,10 +175,12 @@
       insp.style.transform = '';
     }
     // WT-01: 과제 선택 상태도 정리하고 할일 보드를 다시 그려 카드 잔여 선택을 없앤다
-    if (state.selected?.type === 'project' || state.selected?.type === 'task') state.selected = null;
+    // OPS-02: PR·배포(inflight) 선택도 정리 — 닫힌 시트 아래 카드 하이라이트 방지
+    if (state.selected?.type === 'project' || state.selected?.type === 'task' || state.selected?.type === 'inflight') state.selected = null;
     const mv = document.getElementById('mainView');
     if (state.tab === 'portfolio' && mv && state.projects.length) renderPortfolioView(mv);
     if (state.tab === 'tasks' && mv) renderTasksView(mv);
+    if (state.tab === 'inflight' && mv) renderInflightView(mv);
     MobLayerStack.popLayer('inspector');
     restoreMobFocus('inspector');
   }
