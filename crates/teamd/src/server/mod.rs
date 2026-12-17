@@ -1,0 +1,596 @@
+//! Complete pure-stdlib HTTP/1.1 + SSE server for `teamd`.
+//!
+//! Maintains 100% route, status-code, JSON payload, CORS, and SSE EventBus parity
+//! with the Python reference server (`teamd/server.py`).
+
+use crate::auth::{
+    client_rate_key, dpop_ath, extract_cookie, generate_pairing_code, generate_random_hex,
+    hash_pairing_code, is_https_request, is_well_formed_pairing_code, now_unix_sec,
+    verify_dpop_proof, verify_dpop_proof_for_jkt, AuthConfig, DpopReplayCache, LocalAccessToken,
+    LoginRateLimiter, CREDENTIAL_PREFIX, SESSION_COOKIE_NAME,
+};
+use crate::broker_client::{self, BrokerClient, BrokerError};
+use crate::github_sync::{self, GitHubClient};
+use crate::http_proto::{
+    serve_sse_with_keepalive, EventBus, HttpParseError, HttpRequest, HttpResponse,
+    DEFAULT_SSE_KEEPALIVE_SEC,
+};
+use crate::installer::{self, TargetOs};
+use crate::mcp;
+use crate::mcp_gateway as mcp_gateway_registry;
+use peers_relay::tunnel::{default_relay_key_path, HostUplinkHandle, HostUplinkStatus};
+use rusqlite::{Connection, ErrorCode};
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use teamd_access_invariants as inv;
+use teamd_core::db::{self, DbError};
+use teamd_core::evidence::{self, EvidenceError};
+use teamd_core::inflight;
+use teamd_core::seed;
+use teamd_core::state_machine::{self, LeaseWatchdog};
+
+mod access;
+mod interactions;
+mod mcp_gateway;
+mod routes_get;
+mod routes_mutate;
+mod routes_post;
+#[cfg(test)]
+mod tests;
+
+use access::*;
+use interactions::*;
+use mcp_gateway::*;
+use routes_get::*;
+use routes_mutate::*;
+use routes_post::*;
+
+pub const EMBEDDED_TEAM_HTML: &str = include_str!("../../../../web/team.html");
+
+/// Runtime configuration for [`TeamServer`].
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub host: String,
+    pub port: u16,
+    pub db_path: PathBuf,
+    pub seed: bool,
+    pub evidence_dir: PathBuf,
+    pub web_dir: Option<PathBuf>,
+    pub github_token: Option<String>,
+    pub broker_url: Option<String>,
+    pub broker_token: Option<String>,
+    pub watchdog_sec: u64,
+    pub require_cross_device: bool,
+    pub sse_keepalive_sec: u64,
+    pub auth: AuthConfig,
+    pub relay_url: Option<String>,
+    pub relay_key_file: Option<PathBuf>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".to_string(),
+            port: 8787,
+            db_path: PathBuf::from("teamd.db"),
+            seed: false,
+            evidence_dir: PathBuf::from(".teamd-evidence"),
+            web_dir: None,
+            github_token: None,
+            broker_url: None,
+            broker_token: None,
+            watchdog_sec: 15,
+            require_cross_device: false,
+            sse_keepalive_sec: DEFAULT_SSE_KEEPALIVE_SEC,
+            auth: AuthConfig::default(),
+            relay_url: None,
+            relay_key_file: None,
+        }
+    }
+}
+
+pub(crate) struct ServerState {
+    pub(crate) db: Mutex<Connection>,
+    pub(crate) bus: EventBus,
+    pub(crate) web_dir: Option<PathBuf>,
+    pub(crate) evidence_dir: PathBuf,
+    pub(crate) github_client: Option<GitHubClient>,
+    pub(crate) broker_client: Option<BrokerClient>,
+    pub(crate) require_cross_device: bool,
+    pub(crate) sse_keepalive: Duration,
+    pub(crate) auth: AuthConfig,
+    pub(crate) rate_limiter: Arc<LoginRateLimiter>,
+    pub(crate) relay_status: Option<HostUplinkStatus>,
+    pub(crate) dpop_replay: DpopReplayCache,
+    pub(crate) local_token: LocalAccessToken,
+    /// Central MCP gateway master key (ChaCha20-Poly1305, BB-10).
+    pub(crate) gateway_key: mcp_gateway_registry::GatewayKey,
+}
+
+impl ServerState {
+    pub(crate) fn publish(&self, reason: &str, extra: Option<Value>) {
+        match extra {
+            Some(Value::Object(map)) => self.bus.broadcast_with_extra(reason, Some(&map)),
+            _ => self.bus.broadcast(reason),
+        }
+    }
+}
+
+/// Bound `teamd` HTTP/SSE server instance.
+pub struct TeamServer {
+    listener: TcpListener,
+    addr: SocketAddr,
+    state: Arc<ServerState>,
+    stop: Arc<AtomicBool>,
+    watchdog: Option<LeaseWatchdog>,
+    relay_uplink: Option<HostUplinkHandle>,
+}
+
+/// Handle to a [`TeamServer`] running on a background thread.
+pub struct ServerHandle {
+    addr: SocketAddr,
+    bus: EventBus,
+    stop: Arc<AtomicBool>,
+    watchdog: Option<LeaseWatchdog>,
+    relay_uplink: Option<HostUplinkHandle>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl ServerHandle {
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub fn bus(&self) -> &EventBus {
+        &self.bus
+    }
+
+    /// Gracefully stop the accept loop, SSE streams, relay uplink, and lease watchdog.
+    pub fn shutdown(mut self) {
+        self.stop_inner();
+    }
+
+    fn stop_inner(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.bus.close();
+        if let Some(up) = self.relay_uplink.take() {
+            up.shutdown();
+        }
+        if let Some(wd) = self.watchdog.take() {
+            wd.stop();
+        }
+        // Wake blocking `TcpListener::accept()` immediately.
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for ServerHandle {
+    fn drop(&mut self) {
+        self.stop_inner();
+    }
+}
+
+impl TeamServer {
+    /// Initialize SQLite (and optional seed), bind TCP listener, and start lease watchdog if enabled.
+    pub fn bind(config: ServerConfig) -> Result<Self, String> {
+        let conn = db::connect(&config.db_path)
+            .map_err(|e| format!("failed to open SQLite DB {}: {e}", config.db_path.display()))?;
+        db::init_db(&conn).map_err(|e| format!("failed to initialize DB schema: {e}"))?;
+        if config.seed {
+            seed::seed_demo_data(&conn, false)
+                .map_err(|e| format!("failed to seed demo data: {e}"))?;
+        }
+
+        let bind_addr = format!("{}:{}", config.host, config.port);
+        let listener = TcpListener::bind(&bind_addr)
+            .map_err(|e| format!("failed to bind {bind_addr}: {e}"))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|e| format!("failed to resolve local_addr: {e}"))?;
+
+        let github_client = config
+            .github_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|tok| GitHubClient::new(tok, "https://api.github.com", 15));
+
+        let broker_client = config
+            .broker_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|url| {
+                let tok = config.broker_token.as_deref().unwrap_or("");
+                BrokerClient::new(url, tok, 10)
+            });
+
+        let bus = EventBus::new();
+        let watchdog = if config.watchdog_sec > 0 {
+            let bus_cb = bus.clone();
+            let wd = LeaseWatchdog::new(
+                &config.db_path,
+                Duration::from_secs(config.watchdog_sec),
+                Some(Arc::new(move |events: &[Value]| {
+                    let mut map = Map::new();
+                    map.insert("events".to_string(), Value::Array(events.to_vec()));
+                    bus_cb.broadcast_with_extra("lease_sweep", Some(&map));
+                })),
+                None,
+            );
+            wd.start();
+            Some(wd)
+        } else {
+            None
+        };
+
+        let auth = config.auth.normalized();
+        let local_token = LocalAccessToken::load_or_create(&config.db_path)
+            .map_err(|e| format!("failed to provision local access token: {e}"))?;
+        let gateway_key = mcp_gateway_registry::GatewayKey::load_or_create(&config.db_path)
+            .map_err(|e| format!("failed to provision MCP gateway master key: {e}"))?;
+        if auth.mode.cloudflare_enabled() && auth.cf_team_domain.is_some() {
+            let auth_warm = auth.clone();
+            thread::spawn(move || {
+                let _ = auth_warm.warm_up_cf_jwks();
+            });
+        }
+
+        let relay_uplink = if let Some(ref raw_relay_url) = config.relay_url {
+            let trimmed = raw_relay_url.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                let key_path = config
+                    .relay_key_file
+                    .clone()
+                    .unwrap_or_else(|| default_relay_key_path(&config.db_path));
+                let local_target = if addr.ip().is_unspecified() {
+                    SocketAddr::from(([127, 0, 0, 1], addr.port()))
+                } else {
+                    addr
+                };
+                Some(HostUplinkHandle::start(trimmed, Some(&key_path), local_target)?)
+            }
+        } else {
+            None
+        };
+        let relay_status = relay_uplink.as_ref().map(HostUplinkHandle::status);
+
+        let state = Arc::new(ServerState {
+            db: Mutex::new(conn),
+            bus,
+            web_dir: config.web_dir,
+            evidence_dir: config.evidence_dir,
+            github_client,
+            broker_client,
+            require_cross_device: config.require_cross_device,
+            sse_keepalive: Duration::from_secs(config.sse_keepalive_sec.max(1)),
+            auth,
+            rate_limiter: Arc::new(LoginRateLimiter::default()),
+            relay_status,
+            dpop_replay: DpopReplayCache::new(),
+            local_token,
+            gateway_key,
+        });
+
+        Ok(Self {
+            listener,
+            addr,
+            state,
+            stop: Arc::new(AtomicBool::new(false)),
+            watchdog,
+            relay_uplink,
+        })
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    pub fn bus(&self) -> &EventBus {
+        &self.state.bus
+    }
+
+    pub fn relay_status(&self) -> Option<HostUplinkStatus> {
+        self.state.relay_status.clone()
+    }
+
+    /// Stop the server (useful when running `serve_forever` from another thread).
+    pub fn shutdown(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.state.bus.close();
+        if let Some(wd) = &self.watchdog {
+            wd.stop();
+        }
+        let _ = TcpStream::connect(self.addr);
+    }
+
+    /// Run the blocking accept loop on the current thread until [`Self::shutdown`] is triggered.
+    pub fn serve_forever(mut self) -> std::io::Result<()> {
+        run_accept_loop(self.listener, self.state.clone(), self.stop.clone());
+        self.state.bus.close();
+        if let Some(up) = self.relay_uplink.take() {
+            up.shutdown();
+        }
+        if let Some(wd) = self.watchdog.take() {
+            wd.stop();
+        }
+        Ok(())
+    }
+
+    /// Spawn the accept loop on a background thread and return a [`ServerHandle`].
+    pub fn serve_in_background(self) -> ServerHandle {
+        let addr = self.addr;
+        let bus = self.state.bus.clone();
+        let stop = self.stop.clone();
+        let watchdog = self.watchdog;
+        let relay_uplink = self.relay_uplink;
+        let listener = self.listener;
+        let state = self.state;
+        let stop_loop = stop.clone();
+
+        let thread = thread::Builder::new()
+            .name("teamd-http-accept".to_string())
+            .spawn(move || {
+                run_accept_loop(listener, state, stop_loop);
+            })
+            .expect("spawn teamd accept loop");
+
+        ServerHandle {
+            addr,
+            bus,
+            stop,
+            watchdog,
+            relay_uplink,
+            thread: Some(thread),
+        }
+    }
+}
+
+fn run_accept_loop(listener: TcpListener, state: Arc<ServerState>, stop: Arc<AtomicBool>) {
+    for incoming in listener.incoming() {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        match incoming {
+            Ok(stream) => {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let st = state.clone();
+                let _ = thread::spawn(move || {
+                    handle_connection(stream, &st);
+                });
+            }
+            Err(_) => {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn handle_connection(mut stream: TcpStream, state: &ServerState) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let peer_ip = stream
+        .peer_addr()
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "unknown".to_string());
+
+    let req = match HttpRequest::parse(&mut stream) {
+        Ok(r) => r,
+        Err(HttpParseError::EmptyRequest) => return,
+        Err(HttpParseError::BodyTooLarge(n)) => {
+            let _ = HttpResponse::json(
+                413,
+                json!({"error": format!("Request body too large: {n} bytes")}),
+            )
+            .write_to(&mut stream);
+            return;
+        }
+        Err(HttpParseError::UnsupportedMethod(m)) => {
+            let _ = HttpResponse::json(405, json!({"error": format!("Method not allowed: {m}")}))
+                .write_to(&mut stream);
+            return;
+        }
+        Err(e) => {
+            let _ = HttpResponse::json(400, json!({"error": e.to_string()})).write_to(&mut stream);
+            return;
+        }
+    };
+
+    let require_sign_in = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        db::get_require_sign_in(&conn).unwrap_or(false)
+    };
+    let effective_required = state.auth.mode.is_enabled() || require_sign_in;
+    let access = resolve_access(&req, state, &peer_ip);
+
+    if effective_required && !is_auth_exempt(&req.method, &req.path) {
+        // Machine callers reaching `/api/access/*` or the MCP gateway registry
+        // get an explicit 403 from the handler instead of the generic 401.
+        let machine_on_access_route = matches!(access, RequestAccess::Machine { .. })
+            && (req.path.starts_with("/api/access/")
+                || req.path.starts_with("/api/mcp-gateway/"));
+        if !access.is_owner() && !machine_on_access_route {
+            let _ = unauthorized_response(&state.auth).write_to(&mut stream);
+            return;
+        }
+    }
+    // `/mcp` is exempt from the human gate (device tokens) but must not become an anonymous
+    // backdoor once `require_sign_in` is on without a configured auth mode.
+    if require_sign_in
+        && !state.auth.mode.is_enabled()
+        && req.path == "/mcp"
+        && matches!(access, RequestAccess::Anonymous)
+        && !has_device_token_header(&req)
+    {
+        let _ = unauthorized_response(&state.auth).write_to(&mut stream);
+        return;
+    }
+
+    if req.method == "GET" && req.path == "/api/team/stream" {
+        // SSE connections are long-lived; clear read/write timeouts.
+        let _ = stream.set_read_timeout(None);
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+        serve_sse_with_keepalive(&mut stream, &state.bus, state.sse_keepalive);
+        return;
+    }
+
+    let resp = dispatch_request(&req, state, &peer_ip, &access, effective_required);
+    let _ = resp.write_to(&mut stream);
+}
+
+fn db_err_response(err: DbError) -> HttpResponse {
+    let status = match &err {
+        DbError::NotFound(_) => 404,
+        DbError::Validation(_) => 400,
+        DbError::Conflict(_) => 409,
+        DbError::Sqlite(rusqlite::Error::SqliteFailure(f, _))
+            if f.code == ErrorCode::ConstraintViolation =>
+        {
+            400
+        }
+        DbError::Sqlite(_) => 500,
+    };
+    HttpResponse::json(status, json!({"error": err.to_string()}))
+}
+
+fn evidence_err_response(err: EvidenceError) -> HttpResponse {
+    HttpResponse::json(err.status_code(), json!({"error": err.to_string()}))
+}
+
+fn broker_err_response(err: BrokerError) -> HttpResponse {
+    let status = err.status_code.unwrap_or_else(|| {
+        if err.message.contains("not found") || err.message.contains("Not found") {
+            404
+        } else {
+            400
+        }
+    });
+    HttpResponse::json(status, json!({"error": err.message}))
+}
+
+fn derive_teamd_url(req: &HttpRequest, explicit: Option<&str>) -> String {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return raw.trim_end_matches('/').to_string();
+    }
+    if let Some(host) = req.header("host").map(str::trim).filter(|s| !s.is_empty()) {
+        let proto = req
+            .header("x-forwarded-proto")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("http");
+        return format!("{proto}://{}", host.trim_end_matches('/'));
+    }
+    "http://127.0.0.1:8787".to_string()
+}
+
+fn attachment_text_response(filename: &str, body: String) -> HttpResponse {
+    HttpResponse {
+        status: 200,
+        content_type: Some("text/plain; charset=utf-8".to_string()),
+        extra_headers: vec![(
+            "Content-Disposition".to_string(),
+            format!("attachment; filename=\"{filename}\""),
+        )],
+        body: body.into_bytes(),
+    }
+}
+
+fn unregister_device_response(
+    req: &HttpRequest,
+    state: &ServerState,
+    host_id: &str,
+) -> HttpResponse {
+    let purge = parse_bool_query(req, "purge");
+    let result = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        match db::unregister_device(&conn, host_id, purge) {
+            Ok(r) => r,
+            Err(e) => return db_err_response(e),
+        }
+    };
+    state.publish(
+        "device_unregistered",
+        Some(json!({
+            "host_id": host_id,
+            "purged": result.get("purged").cloned().unwrap_or(json!(false)),
+        })),
+    );
+    HttpResponse::json(200, result)
+}
+
+fn parse_bool_query(req: &HttpRequest, key: &str) -> bool {
+    matches!(
+        req.query_param(key)
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("1" | "true" | "yes")
+    )
+}
+
+fn parse_json_object(req: &HttpRequest) -> Result<Value, HttpResponse> {
+    let val = req
+        .json_body()
+        .map_err(|e| HttpResponse::json(400, json!({"error": e})))?;
+    if !val.is_object() {
+        return Err(HttpResponse::json(
+            400,
+            json!({"error": "JSON body must be an object."}),
+        ));
+    }
+    Ok(val)
+}
+
+fn path_segments(path: &str) -> Vec<&str> {
+    path.trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn dispatch_request(
+    req: &HttpRequest,
+    state: &ServerState,
+    peer_ip: &str,
+    access: &RequestAccess,
+    effective_required: bool,
+) -> HttpResponse {
+    if req.method == "OPTIONS" {
+        return HttpResponse::empty(204);
+    }
+    if let Some(resp) = handle_access_route(req, state, peer_ip, access, effective_required) {
+        return resp;
+    }
+    if let Some(resp) = handle_mcp_gateway_route(req, state, access, effective_required) {
+        return resp;
+    }
+    if req.path == "/mcp" {
+        let owner_actor = if access.is_owner() {
+            Some(access.user().unwrap_or(access.via()))
+        } else {
+            None
+        };
+        return mcp::handle_mcp_request(req, state, owner_actor);
+    }
+    match req.method.as_str() {
+        "GET" => handle_get(req, state),
+        "POST" => handle_post(req, state, peer_ip),
+        "PATCH" => handle_patch(req, state),
+        "DELETE" => handle_delete(req, state),
+        other => HttpResponse::json(405, json!({"error": format!("Method not allowed: {other}")})),
+    }
+}

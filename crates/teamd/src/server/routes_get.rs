@@ -1,0 +1,489 @@
+use super::*;
+
+pub(super) fn serve_team_html(state: &ServerState) -> HttpResponse {
+    if let Some(dir) = &state.web_dir {
+        let candidate = dir.join("team.html");
+        if candidate.is_file() {
+            if let Ok(bytes) = std::fs::read(&candidate) {
+                return HttpResponse::html(200, bytes);
+            }
+        }
+    }
+    HttpResponse::html(200, EMBEDDED_TEAM_HTML.as_bytes())
+}
+
+pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+    let path = req.path.as_str();
+    let parts = path_segments(path);
+
+    if matches!(path, "/" | "/team.html" | "/web/team.html") {
+        return serve_team_html(state);
+    }
+
+    if path == "/health" {
+        let mut payload = json!({
+            "ok": true,
+            "engine": "rust",
+            "version": teamd_core::VERSION,
+        });
+        if let Some(rs) = &state.relay_status {
+            payload["relay"] = rs.as_json();
+        }
+        return HttpResponse::json(200, payload);
+    }
+
+    if path == "/api/team/overview" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_overview(
+            &conn,
+            req.query_param("project_id"),
+            req.query_param("milestone_id"),
+        ) {
+            Ok(data) => HttpResponse::json(200, data),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/projects" {
+        let include_archived = parse_bool_query(req, "include_archived");
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_projects(&conn, include_archived) {
+            Ok(data) => HttpResponse::json(200, json!({"projects": data})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if parts.len() == 4
+        && parts[0] == "api"
+        && parts[1] == "projects"
+        && parts[3] == "repo-todos"
+    {
+        let project_id = parts[2];
+        let force_refresh = parse_bool_query(req, "refresh");
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_project(&conn, project_id) {
+            Ok(Some(proj)) => {
+                let local_path = proj
+                    .get("local_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let local_scanned = if local_path.is_empty() {
+                    None
+                } else {
+                    teamd_core::todo_scan::scan_repo_todos(std::path::Path::new(&local_path))
+                };
+                if let Some(scanned) = local_scanned {
+                    let mut val = serde_json::to_value(scanned).unwrap_or(Value::Null);
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("source".into(), json!("local"));
+                    }
+                    return HttpResponse::json(
+                        200,
+                        json!({
+                            "project_id": project_id,
+                            "local_path": local_path,
+                            "source": "local",
+                            "repo_todos": val,
+                        }),
+                    );
+                }
+
+                // Fallback to cached (or live GitHub-synced) remote TODO.md summary.
+                let now = db::now_ms();
+                let cached = db::get_project_remote_todos(&conn, project_id)
+                    .ok()
+                    .flatten();
+                let stale = match &cached {
+                    Some((_, synced_at)) => now.saturating_sub(*synced_at) > 300_000,
+                    None => true,
+                };
+                let remote_val = if (force_refresh || stale) && state.github_client.is_some() {
+                    if let Some(client) = state.github_client.as_ref() {
+                        match github_sync::sync_project_remote_todos(&conn, project_id, client, now) {
+                            Ok(Some(v)) => Some(v),
+                            _ => cached.map(|(v, _)| v),
+                        }
+                    } else {
+                        cached.map(|(v, _)| v)
+                    }
+                } else {
+                    cached.map(|(v, _)| v)
+                };
+
+                let source = if remote_val.is_some() {
+                    json!("github")
+                } else {
+                    Value::Null
+                };
+                HttpResponse::json(
+                    200,
+                    json!({
+                        "project_id": project_id,
+                        "local_path": local_path,
+                        "source": source,
+                        "repo_todos": remote_val,
+                    }),
+                )
+            }
+            Ok(None) => HttpResponse::json(
+                404,
+                json!({"error": format!("Project not found: {project_id}")}),
+            ),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if parts.as_slice() == ["api", "projects", parts.get(2).copied().unwrap_or("")]
+        && parts.len() == 3
+    {
+        let project_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_project(&conn, project_id) {
+            Ok(Some(proj)) => HttpResponse::json(200, json!({"project": proj})),
+            Ok(None) => HttpResponse::json(
+                404,
+                json!({"error": format!("Project not found: {project_id}")}),
+            ),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/projects/<id>/members — explicit project roster (UXI-R02)
+    if parts.len() == 4
+        && parts[0] == "api"
+        && parts[1] == "projects"
+        && parts[3] == "members"
+    {
+        let project_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        if db::get_project(&conn, project_id)
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            return HttpResponse::json(
+                404,
+                json!({"error": format!("Project not found: {project_id}")}),
+            );
+        }
+        return match db::list_project_members(&conn, project_id) {
+            Ok(members) => HttpResponse::json(
+                200,
+                json!({"project_id": project_id, "members": members}),
+            ),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/milestones" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_milestones(&conn, req.query_param("project_id")) {
+            Ok(data) => HttpResponse::json(200, json!({"milestones": data})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/wbs" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_wbs(&conn, req.query_param("project_id")) {
+            Ok(data) => HttpResponse::json(200, data),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/inflight" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match inflight::build_inflight_board(&conn, req.query_param("project_id"), None) {
+            Ok(data) => HttpResponse::json(200, data),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/tasks" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_tasks(
+            &conn,
+            req.query_param("project_id"),
+            req.query_param("milestone_id"),
+            req.query_param("status"),
+            req.query_param("area_id"),
+        ) {
+            Ok(mut data) => {
+                if let Some(host) = req.query_param("assignee_host") {
+                    data.retain(|t| {
+                        t.get("assignee_host")
+                            .and_then(Value::as_str)
+                            .map(|h| h == host)
+                            .unwrap_or(false)
+                            || t.get("assignee_id")
+                                .and_then(Value::as_str)
+                                .map(|a| a == host)
+                                .unwrap_or(false)
+                    });
+                }
+                HttpResponse::json(200, json!({"tasks": data}))
+            }
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/tasks/<id>
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "tasks" {
+        let task_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_task(&conn, task_id) {
+            Ok(Some(task)) => HttpResponse::json(200, task),
+            Ok(None) => HttpResponse::json(404, json!({"error": format!("Task not found: {task_id}")})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/tasks/<id>/audit
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "audit" {
+        let task_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_task_audit(&conn, task_id) {
+            Ok(audit) => HttpResponse::json(200, json!({"task_id": task_id, "audit": audit})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/tasks/<id>/evidence
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "evidence" {
+        let task_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match evidence::list_task_evidence(&conn, task_id) {
+            Ok(items) => HttpResponse::json(200, json!({"task_id": task_id, "evidence": items})),
+            Err(e) => evidence_err_response(e),
+        };
+    }
+
+    // GET /api/tasks/<id>/timeline — unified chronological comment/audit/evidence feed (UXI-R01)
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "timeline" {
+        let task_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_task_timeline(&conn, task_id) {
+            Ok(entries) => {
+                HttpResponse::json(200, json!({"task_id": task_id, "entries": entries}))
+            }
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/areas/<id>/commits — persisted recent commits w/ local git fallback (UXI-R01)
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "areas" && parts[3] == "commits" {
+        let area_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let area = match db::list_areas(&conn, None) {
+            Ok(areas) => areas
+                .into_iter()
+                .find(|a| a.get("area_id").and_then(Value::as_str) == Some(area_id)),
+            Err(e) => return db_err_response(e),
+        };
+        let Some(area) = area else {
+            return HttpResponse::json(
+                404,
+                json!({"error": format!("Area not found: {area_id}")}),
+            );
+        };
+        let branch = area
+            .get("branch")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let mut commits = area
+            .get("recent_commits")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        // Refresh from local git log when nothing is persisted yet.
+        if commits.is_empty() {
+            let project_id = area
+                .get("project_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let local_path = db::get_project(&conn, &project_id)
+                .ok()
+                .flatten()
+                .and_then(|p| {
+                    p.get("local_path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                })
+                .unwrap_or_default();
+            if !local_path.is_empty() && db::is_safe_git_branch_ref(&branch) {
+                if let Some(fetched) =
+                    github_sync::local_git_recent_commits(&local_path, &branch)
+                {
+                    if !fetched.is_empty() {
+                        let _ = db::update_area_git_context(
+                            &conn,
+                            area_id,
+                            Some(&fetched),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                        );
+                        commits = fetched;
+                    }
+                }
+            }
+        }
+        return HttpResponse::json(
+            200,
+            json!({"area_id": area_id, "branch": branch, "commits": commits}),
+        );
+    }
+
+    if path == "/api/areas" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_areas(&conn, req.query_param("project_id")) {
+            Ok(data) => HttpResponse::json(200, json!({"areas": data})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/inbox" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_inbox(&conn, req.query_param("project_id")) {
+            Ok(data) => {
+                let total = data.len();
+                HttpResponse::json(200, json!({"items": data, "total": total}))
+            }
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/threads" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_threads(
+            &conn,
+            req.query_param("project_id"),
+            req.query_param("area_id"),
+            req.query_param("kind"),
+            req.query_param("status"),
+        ) {
+            Ok(data) => HttpResponse::json(200, json!({"threads": data})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/threads/<id>
+    if parts.len() == 3 && parts[0] == "api" && parts[1] == "threads" {
+        let thread_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::get_thread_detail(&conn, thread_id) {
+            Ok(detail) => HttpResponse::json(200, detail),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/threads/<id>/interactions
+    if parts.len() == 4 && parts[0] == "api" && parts[1] == "threads" && parts[3] == "interactions" {
+        let thread_id = parts[2];
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_thread_interactions(
+            &conn,
+            Some(thread_id),
+            req.query_param("status"),
+            db::now_ms(),
+        ) {
+            Ok(items) => HttpResponse::json(200, json!({"interactions": items})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    // GET /api/interactions?thread_id=<id>&status=<open|answered|dismissed|expired>
+    if path == "/api/interactions" {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        return match db::list_thread_interactions(
+            &conn,
+            req.query_param("thread_id"),
+            req.query_param("status"),
+            db::now_ms(),
+        ) {
+            Ok(items) => HttpResponse::json(200, json!({"interactions": items})),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/devices" {
+        // UXI-R02: optional project scoping — devices are annotated with
+        // `in_project` + `project_ids`, and the unified participant roster is
+        // returned alongside (all projects when no project_id is given).
+        let project_id = req
+            .query_param("project_id")
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let devices = match db::list_devices_scoped(&conn, project_id) {
+            Ok(d) => d,
+            Err(e) => return db_err_response(e),
+        };
+        let participants = match db::list_project_participants(&conn, project_id) {
+            Ok(p) => p,
+            Err(e) => return db_err_response(e),
+        };
+        return HttpResponse::json(
+            200,
+            json!({
+                "devices": devices,
+                "project_id": project_id,
+                "project_participants": participants,
+            }),
+        );
+    }
+
+    // GET /api/devices/installer?os=macos|linux|windows&code=<raw_code>&teamd_url=<url>
+    if path == "/api/devices/installer" {
+        let os_raw = req.query_param("os").unwrap_or("macos");
+        let target_os = match TargetOs::parse(os_raw) {
+            Ok(os) => os,
+            Err(msg) => return HttpResponse::json(400, json!({"error": msg})),
+        };
+        let code = req.query_param("code").unwrap_or("").trim();
+        let validated = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::validate_enrollment_code(&conn, code) {
+                Ok(v) => v,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        let stored_url = validated
+            .get("teamd_url")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty());
+        let teamd_url = derive_teamd_url(req, req.query_param("teamd_url").or(stored_url));
+        let display_name = validated
+            .get("display_name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let (filename, script) =
+            installer::render_installer(target_os, code, &teamd_url, display_name);
+        return attachment_text_response(filename, script);
+    }
+
+    // GET /api/devices/uninstaller?os=macos|linux|windows&host_id=<id>&teamd_url=<url>
+    if path == "/api/devices/uninstaller" {
+        let os_raw = req.query_param("os").unwrap_or("macos");
+        let target_os = match TargetOs::parse(os_raw) {
+            Ok(os) => os,
+            Err(msg) => return HttpResponse::json(400, json!({"error": msg})),
+        };
+        let host_id = req.query_param("host_id").unwrap_or("").trim();
+        let teamd_url = derive_teamd_url(req, req.query_param("teamd_url"));
+        let (filename, script) = installer::render_uninstaller(target_os, host_id, &teamd_url);
+        return attachment_text_response(filename, script);
+    }
+
+    HttpResponse::json(404, json!({"error": format!("Not found: {path}")}))
+}
