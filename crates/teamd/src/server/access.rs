@@ -18,6 +18,55 @@ pub(super) fn is_auth_exempt(method: &str, path: &str) -> bool {
     }
 }
 
+/// Whether a browser sent this request on behalf of another website.
+///
+/// An open hub trusts whoever can reach it, and any page the user visits can reach
+/// `localhost` through their browser. Browsers set `Sec-Fetch-Site` and `Origin`
+/// themselves and page scripts cannot change them; clients that are not browsers
+/// (reporters, MCP clients, curl) send neither and are unaffected. Following a link to
+/// the console is a GET without `Origin` and stays allowed.
+pub(super) fn is_cross_site_request(req: &HttpRequest) -> bool {
+    let origin = req.header("origin").map(str::trim).filter(|s| !s.is_empty());
+    let fetch_site = req
+        .header("sec-fetch-site")
+        .map(|s| s.trim().to_ascii_lowercase());
+    match fetch_site.as_deref() {
+        // Decided by the browser, so it also holds behind a proxy that rewrites `Host`.
+        Some("same-origin" | "none") => return false,
+        Some(_) if !matches!(req.method.as_str(), "GET" | "HEAD") => return true,
+        _ => {}
+    }
+    let Some(origin) = origin else {
+        return false;
+    };
+    let origin_authority = origin.split_once("://").map(|(_, authority)| authority);
+    let host = req.header("host").map(str::trim);
+    match (origin_authority, host) {
+        (Some(authority), Some(host)) => {
+            !without_default_port(authority).eq_ignore_ascii_case(without_default_port(host))
+        }
+        // `Origin: null` (sandboxed iframe, local file) names no site we could trust.
+        _ => true,
+    }
+}
+
+fn without_default_port(authority: &str) -> &str {
+    authority
+        .strip_suffix(":80")
+        .or_else(|| authority.strip_suffix(":443"))
+        .unwrap_or(authority)
+}
+
+pub(super) fn cross_site_response() -> HttpResponse {
+    HttpResponse::json(
+        403,
+        json!({
+            "code": "cross_site_request_blocked",
+            "error": "Requests from another website are not allowed. Open the console at the teamd address itself.",
+        }),
+    )
+}
+
 pub(super) fn unauthorized_response(auth: &AuthConfig) -> HttpResponse {
     HttpResponse::json(
         401,
@@ -437,7 +486,7 @@ pub(super) fn handle_access_exchange(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    let rate_key = client_rate_key(req, peer_ip);
+    let rate_key = client_rate_key(req, peer_ip, state.trust_proxy_headers);
     if state.rate_limiter.is_limited(&rate_key) {
         return HttpResponse::json(
             429,

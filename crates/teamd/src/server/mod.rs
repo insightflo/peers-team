@@ -68,6 +68,8 @@ pub struct ServerConfig {
     pub watchdog_sec: u64,
     pub require_cross_device: bool,
     pub sse_keepalive_sec: u64,
+    /// Believe `X-Forwarded-For` from any peer, not only from a proxy on this machine.
+    pub trust_proxy_headers: bool,
     pub auth: AuthConfig,
     pub relay_url: Option<String>,
     pub relay_key_file: Option<PathBuf>,
@@ -88,6 +90,7 @@ impl Default for ServerConfig {
             watchdog_sec: 15,
             require_cross_device: false,
             sse_keepalive_sec: DEFAULT_SSE_KEEPALIVE_SEC,
+            trust_proxy_headers: false,
             auth: AuthConfig::default(),
             relay_url: None,
             relay_key_file: None,
@@ -107,6 +110,7 @@ pub(crate) struct ServerState {
     pub(crate) broker_client: Option<BrokerClient>,
     pub(crate) require_cross_device: bool,
     pub(crate) sse_keepalive: Duration,
+    pub(crate) trust_proxy_headers: bool,
     pub(crate) auth: AuthConfig,
     pub(crate) rate_limiter: Arc<LoginRateLimiter>,
     pub(crate) relay_status: Option<HostUplinkStatus>,
@@ -259,11 +263,18 @@ impl TeamServer {
             .map_err(|e| format!("failed to provision local access token: {e}"))?;
         let gateway_key = mcp_gateway_registry::GatewayKey::load_or_create(&config.db_path)
             .map_err(|e| format!("failed to provision MCP gateway master key: {e}"))?;
-        if auth.mode.cloudflare_enabled() && auth.cf_team_domain.is_some() {
-            let auth_warm = auth.clone();
-            thread::spawn(move || {
-                let _ = auth_warm.warm_up_cf_jwks();
-            });
+        if auth.mode.cloudflare_enabled() {
+            if auth.cf_team_domain.is_some() {
+                let auth_warm = auth.clone();
+                thread::spawn(move || {
+                    let _ = auth_warm.warm_up_cf_jwks();
+                });
+            } else {
+                eprintln!(
+                    "[teamd] WARNING: Cloudflare Access sign-in is off until TEAMD_CF_TEAM_DOMAIN \
+                     (or --cf-team-domain) is set; without it tokens cannot be verified."
+                );
+            }
         }
 
         let relay_uplink = if let Some(ref raw_relay_url) = config.relay_url {
@@ -298,6 +309,7 @@ impl TeamServer {
             broker_client,
             require_cross_device: config.require_cross_device,
             sse_keepalive: Duration::from_secs(config.sse_keepalive_sec.max(1)),
+            trust_proxy_headers: config.trust_proxy_headers,
             auth,
             rate_limiter: Arc::new(LoginRateLimiter::default()),
             relay_status,
@@ -440,6 +452,16 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
     };
     let effective_required = state.auth.mode.is_enabled() || require_sign_in;
     let access = resolve_access(&req, state, &peer_ip);
+
+    // A valid device token is a secret another site cannot have, so its holder may call
+    // from anywhere. Cookies and the open mode prove nothing about who is asking.
+    if req.method != "OPTIONS"
+        && is_cross_site_request(&req)
+        && !matches!(access, RequestAccess::Machine { .. })
+    {
+        let _ = cross_site_response().write_to(&mut stream);
+        return;
+    }
 
     if effective_required && !is_auth_exempt(&req.method, &req.path) {
         // Machine callers reaching `/api/access/*` or the MCP gateway registry

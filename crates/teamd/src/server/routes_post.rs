@@ -24,7 +24,7 @@ pub(super) fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str)
                 json!({"error": "Password login is disabled for current auth_mode."}),
             );
         }
-        let rate_key = client_rate_key(req, peer_ip);
+        let rate_key = client_rate_key(req, peer_ip, state.trust_proxy_headers);
         if state.rate_limiter.is_limited(&rate_key) {
             return HttpResponse::json(
                 429,
