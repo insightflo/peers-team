@@ -1548,6 +1548,54 @@ mod tests {
     }
 
     #[test]
+    fn test_restarted_blocked_task_accepts_evidence_of_its_next_run() {
+        let env = TestEnv::new("restart");
+        let mut payload = env.make_payload();
+        payload["verdict"]["decision"] = json!("fail");
+        let token = "dev-token-a1-demo";
+        ingest_evidence(&env.conn, &payload, token, &env.evidence_dir, false, None).unwrap();
+
+        let to = |status: &str| {
+            db::transition_task(&env.conn, &env.task_id, status, "a1-coder", None, None, None).unwrap()
+        };
+        // A person who overrules the verdict keeps the run, a new start does not.
+        assert_eq!(to("verifying")["fork_id"], json!(env.fork_id));
+        to("blocked");
+        assert_eq!(to("running")["fork_id"], Value::Null);
+    }
+
+    #[test]
+    fn test_requeued_task_accepts_evidence_of_its_next_run() {
+        let env = TestEnv::new("next_run");
+        let submit = |fork_id: &str, decision: &str| {
+            let mut payload = env.make_payload();
+            payload["fork_id"] = json!(fork_id);
+            payload["verdict"]["fork_id"] = json!(fork_id);
+            payload["verdict"]["decision"] = json!(decision);
+            let token = "dev-token-a1-demo";
+            ingest_evidence(&env.conn, &payload, token, &env.evidence_dir, false, None).unwrap()
+        };
+        assert_eq!(submit(&env.fork_id, "fail")["task_status"], json!("blocked"));
+
+        // A person puts the task back in the queue, and the next run starts.
+        let transition = |status: &str| {
+            db::transition_task(&env.conn, &env.task_id, status, "human", None, None, None).unwrap()
+        };
+        assert_eq!(transition("queued")["fork_id"], Value::Null);
+        let audits = db::list_task_audit(&env.conn, &env.task_id).unwrap();
+        assert_eq!(audits.last().unwrap()["detail"]["previous_fork_id"], json!(env.fork_id));
+        transition("dispatched");
+        let beat = crate::state_machine::record_heartbeat(
+            &env.conn, &env.task_id, "a1", "a1-coder", Some("fk_second"), None, "coding", None,
+        )
+        .unwrap();
+        assert_eq!(beat["fork_id"], json!("fk_second"));
+
+        assert_eq!(submit(&env.fork_id, "pass")["reject_reason"], json!("late_evidence"));
+        assert_eq!(submit("fk_second", "pass")["task_status"], json!("verified"));
+    }
+
+    #[test]
     fn test_evidence_for_closed_task_is_archived_without_reopening_it() {
         let env = TestEnv::new("closed_task");
         for status in TERMINAL_STATES {
