@@ -418,6 +418,16 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
     let effective_required = state.auth.mode.is_enabled() || require_sign_in;
     let access = resolve_access(&req, state, &peer_ip);
 
+    // A valid device token is a secret another site cannot have, so its holder may call
+    // from anywhere. Cookies and the open mode prove nothing about who is asking.
+    if req.method != "OPTIONS"
+        && is_cross_site_request(&req)
+        && !matches!(access, RequestAccess::Machine { .. })
+    {
+        let _ = cross_site_response().write_to(&mut stream);
+        return;
+    }
+
     if effective_required && !is_auth_exempt(&req.method, &req.path) {
         // Machine callers reaching `/api/access/*` or the MCP gateway registry
         // get an explicit 403 from the handler instead of the generic 401.
