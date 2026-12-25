@@ -1232,6 +1232,23 @@ def update_task(
     return updated
 
 
+def lease_after_status_change(
+    old_status: str, new_status: str, lease_until: int | None, now: int
+) -> int | None:
+    """Return the lease a task should carry after moving to ``new_status``.
+
+    A lease belongs to the status it was issued for. Carrying it over would let the
+    watchdog requeue a task that a human or a rework verdict has just restarted.
+    Tasks without a lease (never picked up by an agent) stay without one.
+    """
+    # Imported here because state_machine imports this module at load time.
+    from .state_machine import compute_lease_until
+
+    if lease_until is None or old_status == new_status:
+        return lease_until
+    return compute_lease_until(new_status, now)
+
+
 def transition_task(
     conn: sqlite3.Connection,
     task_id: str,
@@ -1264,6 +1281,9 @@ def transition_task(
         assignee_id if assignee_id is not None else existing["assignee_id"]
     )
     effective_priority = priority if priority is not None else existing["priority"]
+    effective_lease = lease_after_status_change(
+        old_status, new_status, existing["lease_until"], ts
+    )
     auto_thread_id: str | None = None
 
     with transaction(conn):
@@ -1275,6 +1295,7 @@ def transition_task(
                 close_reason = ?,
                 assignee_id = ?,
                 priority = ?,
+                lease_until = ?,
                 updated_at = ?
             WHERE task_id = ?
             """,
@@ -1284,6 +1305,7 @@ def transition_task(
                 effective_close_reason,
                 effective_assignee,
                 effective_priority,
+                effective_lease,
                 ts,
                 task_id,
             ),

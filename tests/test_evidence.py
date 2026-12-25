@@ -19,6 +19,7 @@ from teamd.evidence import (
     normalize_model_family,
 )
 from teamd.seed import seed_demo_data
+from teamd.state_machine import TTL_RUNNING_CODING_MS
 
 
 class EvidenceVerifierTest(unittest.TestCase):
@@ -351,6 +352,51 @@ class EvidenceVerifierTest(unittest.TestCase):
 
         audits = db.list_task_audit(self.conn, self.task_id)
         self.assertEqual(audits[-1]["event"], "late_evidence")
+
+    def test_evidence_for_closed_task_is_archived_without_reopening_it(self) -> None:
+        for status in ("done", "cancelled", "human_closed"):
+            for decision in ("pass", "rework", "fail"):
+                with self.subTest(status=status, decision=decision):
+                    db.transition_task(self.conn, self.task_id, status)
+                    res = ingest_evidence(
+                        self.conn,
+                        self._make_payload(
+                            idempotency_key=f"closed:{status}:{decision}",
+                            verdict={"decision": decision},
+                        ),
+                        bearer_token="dev-token-a1-demo",
+                        evidence_dir=self.evidence_dir,
+                    )
+                    self.assertTrue(res["late"])
+                    self.assertEqual(res["reject_reason"], "late_evidence")
+                    self.assertEqual(res["task_status"], status)
+
+                    task = db.get_task(self.conn, self.task_id)
+                    assert task is not None
+                    self.assertEqual(task["status"], status)
+                    self.assertEqual(task["reworks"], 0)
+                    audit = db.list_task_audit(self.conn, self.task_id)[-1]
+                    self.assertEqual(audit["event"], "late_evidence")
+        self.assertEqual(len(list_task_evidence(self.conn, self.task_id)), 9)
+
+    def test_rework_verdict_starts_a_fresh_running_lease(self) -> None:
+        now = 1_730_000_002_000
+        with db.transaction(self.conn):
+            self.conn.execute(
+                "UPDATE tasks SET lease_until = ? WHERE task_id = ?",
+                (now + 1, self.task_id),
+            )
+        ingest_evidence(
+            self.conn,
+            self._make_payload(verdict={"decision": "rework"}),
+            bearer_token="dev-token-a1-demo",
+            evidence_dir=self.evidence_dir,
+            now=now,
+        )
+        task = db.get_task(self.conn, self.task_id)
+        assert task is not None
+        self.assertEqual(task["status"], "running")
+        self.assertEqual(task["lease_until"], now + TTL_RUNNING_CODING_MS)
 
     def test_invalid_revoked_token_and_host_mismatch_raise_auth_error(self) -> None:
         payload = self._make_payload()

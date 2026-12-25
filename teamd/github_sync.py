@@ -26,6 +26,9 @@ DRIFT_CONFLICT_STATES = frozenset({"dirty", "conflicting"})
 AREA_VIOLATION_TITLE_PREFIX = "[area-violation]"
 DRIFT_WARN_TITLE_PREFIX = "[drift]"
 
+LIST_PAGE_SIZE = 100
+MAX_LIST_PAGES = 30
+
 
 class GitHubAPIError(RuntimeError):
     """Raised when a GitHub REST API request fails."""
@@ -270,25 +273,39 @@ class GitHubClient:
 
     def list_pull_files(self, repo: str, pr_number: int) -> list[dict[str, Any]]:
         """GET /repos/{repo}/pulls/{pr_number}/files."""
-        data = self._request_json(
-            "GET",
-            f"/repos/{repo}/pulls/{int(pr_number)}/files",
-            params={"per_page": "100"},
-        )
-        return data if isinstance(data, list) else []
+        return self._get_all_pages(f"/repos/{repo}/pulls/{int(pr_number)}/files")
+
+    def _get_all_pages(self, path: str, list_key: str | None = None) -> list[dict[str, Any]]:
+        """Collect a paginated list; ``list_key`` names the array in an object response.
+
+        Stops at the first short page, or at ``MAX_LIST_PAGES`` (GitHub itself lists at
+        most 3,000 files per pull request).
+        """
+        items: list[dict[str, Any]] = []
+        for page in range(1, MAX_LIST_PAGES + 1):
+            data = self._request_json(
+                "GET", path, params={"per_page": str(LIST_PAGE_SIZE), "page": str(page)}
+            )
+            if list_key is not None and isinstance(data, dict):
+                data = data.get(list_key)
+            batch = data if isinstance(data, list) else []
+            items.extend(batch)
+            if len(batch) < LIST_PAGE_SIZE:
+                break
+        return items
 
     def list_check_runs(self, repo: str, ref: str) -> str:
         """GET /repos/{repo}/commits/{ref}/check-runs -> passing|failing|pending|unknown."""
         enc_ref = urllib.parse.quote(ref, safe="")
         try:
-            data = self._request_json(
-                "GET", f"/repos/{repo}/commits/{enc_ref}/check-runs"
+            runs = self._get_all_pages(
+                f"/repos/{repo}/commits/{enc_ref}/check-runs", "check_runs"
             )
         except GitHubAPIError as exc:
             if exc.status_code == 404:
                 return "unknown"
             raise
-        return summarize_check_runs(data)
+        return summarize_check_runs(runs)
 
 
 def _select_area_pr(
