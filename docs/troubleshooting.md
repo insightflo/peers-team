@@ -447,6 +447,7 @@ For relay mode, include `--relay-url`, `--relay-host-id`, and `--relay-host-pub`
 | Cause | Evidence | Fix |
 |---|---|---|
 | Service not running | no launchd/systemd/schtasks row | reinstall/start service, then verify device appears |
+| Linux user service stopped at logout | the device goes offline when you log out | `sudo loginctl enable-linger "$(id -un)"` |
 | Token revoked/rotated | repeated 401 in reporter logs | rotate/reissue token and update service env/file |
 | Wrong teamd URL | connection refused/DNS/TLS errors | correct `<TEAM_URL>` or relay settings |
 | Clock skew | timestamps/lease behavior inconsistent | enable OS time sync and retry |
