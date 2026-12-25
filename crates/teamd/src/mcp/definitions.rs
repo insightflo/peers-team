@@ -357,19 +357,20 @@ pub(super) fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "next_task",
-            "description": "Return actionable queued/dispatched/running tasks, open human inbox items, and recent resolved ADR decisions.",
+            "description": "Return what you can work on now (your own open tasks first, then free tasks by priority), tasks that still wait for others, open human inbox items, and recent resolved ADR decisions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project_id": { "type": "string" },
                     "area_id": { "type": "string" },
-                    "host_id": { "type": "string" }
+                    "host_id": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Most tasks to return (default 10)." }
                 }
             }
         },
         {
             "name": "claim_task",
-            "description": "Claim or transition a task status (running, verifying, blocked, done) and broadcast live console update.",
+            "description": "Take a task: you become its owner and hold it for 60 minutes; heartbeat with the task_id renews that. Fails when another agent holds the task or it waits for other tasks. Also reports a status change (verifying, blocked, done) and updates the live console.",
             "inputSchema": {
                 "type": "object",
                 "required": ["task_id"],
