@@ -48,10 +48,11 @@ class ProjectsCrudTest(unittest.TestCase):
         method: str,
         path: str,
         body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, Any] | str, dict[str, str]]:
         conn = http.client.HTTPConnection(self.host, self.port, timeout=5)
         try:
-            headers: dict[str, str] = {}
+            headers: dict[str, str] = dict(extra_headers or {})
             payload = None
             if body is not None:
                 payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -397,6 +398,43 @@ class ProjectsCrudTest(unittest.TestCase):
             {"name": "Nope"},
         )
         self.assertEqual(st, 404)
+
+    def test_other_websites_cannot_use_the_hub_through_the_browser(self) -> None:
+        own_origin = f"http://{self.host}:{self.port}"
+        st, _, _ = self._request("POST", "/api/projects", {"project_id": "keep-me", "repo": "acme/keep-me"})
+        self.assertEqual(st, 201)
+
+        # Another origin, an opaque origin (sandboxed iframe) and another local port.
+        for origin in ("https://evil.example", "null", "http://localhost:1"):
+            for method, path in (
+                ("POST", "/api/dev/reset-seed"),
+                ("GET", "/api/projects"),
+                ("PATCH", "/api/projects/keep-me"),
+                ("DELETE", "/api/projects/keep-me?hard=1"),
+                ("GET", "/api/team/stream"),
+            ):
+                with self.subTest(origin=origin, method=method, path=path):
+                    body = {} if method in ("POST", "PATCH") else None
+                    st, res, _ = self._request(method, path, body, {"Origin": origin})
+                    self.assertEqual(st, 403, res)
+        st, _, _ = self._request(
+            "POST", "/api/dev/reset-seed", {}, {"Sec-Fetch-Site": "cross-site"}
+        )
+        self.assertEqual(st, 403)
+
+        # The console itself, a console behind a Host-rewriting proxy, and non-browser
+        # clients keep working, and nothing was wiped above.
+        for headers in (
+            {"Origin": own_origin},
+            {"Origin": "https://team.example.com", "Sec-Fetch-Site": "same-origin"},
+            {},
+        ):
+            with self.subTest(headers=headers):
+                st, res, _ = self._request("GET", "/api/projects/keep-me", None, headers)
+                self.assertEqual(st, 200, res)
+        # Following a link to the console from another site is not an attack.
+        st, _, _ = self._request("GET", "/", None, {"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(st, 200)
 
     def test_delete_soft_archive_and_hard_delete_guards_and_cors(self) -> None:
         # CORS preflight includes DELETE
