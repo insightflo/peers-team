@@ -27,6 +27,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from teamd import completion  # noqa: E402
+
 
 class CheckRunner:
     def __init__(self) -> None:
@@ -345,6 +348,23 @@ def run_parity_suite(teamd_bin: Path, reporter_bin: Path) -> int:
             "POST /api/tasks/<id>/transition",
             st == 200 and trans_task.get("status") == "running",
             f"status={st}, body={trans_task}",
+        )
+
+        # An agent cannot finish a task itself; both servers say so in the same words.
+        st, _, refused = http_json(
+            base_url,
+            "POST",
+            f"/api/tasks/{urllib.parse.quote(crud_tid)}/transition",
+            {"status": "done", "actor": "parity-test"},
+        )
+        runner.check(
+            "POST /api/tasks/<id>/transition refuses an agent's own done",
+            st == 403
+            and refused.get("error")
+            == completion.agent_refusal(
+                trans_task, "done", github_connected=bool(os.environ.get("GITHUB_TOKEN"))
+            ),
+            f"status={st}, body={refused}",
         )
 
         # Delete project (hard=1) after cleaning up/testing

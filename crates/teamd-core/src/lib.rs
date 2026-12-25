@@ -1,3 +1,4 @@
+pub mod completion;
 pub mod db;
 pub mod evidence;
 pub mod inflight;

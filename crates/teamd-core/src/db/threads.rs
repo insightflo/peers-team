@@ -1,6 +1,7 @@
 //! Threads, comments, interactions, agent-peer resolution, task comments, and inbox.
 
 use super::*;
+use teamd_invariants::TTL_VERIFYING_MS;
 
 fn validate_waiting_on(raw: &str) -> Result<(), DbError> {
     if VALID_THREAD_WAITING_ON.contains(&raw) {
@@ -2021,7 +2022,7 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         }));
     }
 
-    // 4. merge_pr (verified tasks awaiting merge)
+    // 4. merge_pr (verified tasks awaiting their merge, or a person when there is no PR)
     let ver_rows = query_maps(
         conn,
         &format!(
@@ -2043,13 +2044,7 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
             .or_else(|| map_i64(&t, "created_at"))
             .unwrap_or(0);
         let sla_breached = updated_or_created < cutoff_24h;
-        let pr_label = match map_i64(&t, "pr_number") {
-            Some(pr) if pr != 0 => format!("PR #{pr}"),
-            _ => map_str(&t, "branch")
-                .filter(|s| !s.is_empty())
-                .unwrap_or("브랜치")
-                .to_string(),
-        };
+        let pr = map_i64(&t, "pr_number").filter(|&pr| pr != 0);
         let tid = map_str(&t, "task_id").unwrap_or("");
         let aid = map_str(&t, "area_id").unwrap_or("");
         let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
@@ -2066,7 +2061,10 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
             "id": format!("inbox-merge-{tid}"),
             "kind": "merge_pr",
             "severity": if sla_breached { "warn" } else { "info" },
-            "title": format!("머지 승인 대기: {title} ({pr_label})"),
+            "title": match pr {
+                Some(pr) => format!("머지 승인 대기: {title} (PR #{pr})"),
+                None => format!("완료 확인 대기: {title} (연결된 PR 없음)"),
+            },
             "subtitle": format!("영역: {area_label} · 담당: {assignee}"),
             "ref_id": tid,
             "area_id": aid,
@@ -2081,6 +2079,54 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
                 "pr_number": t.get("pr_number").cloned().unwrap_or(Value::Null),
                 "branch": t.get("branch").cloned().unwrap_or(Value::Null),
                 "sla_breached": sla_breached,
+            },
+        }));
+    }
+
+    // 5. check_task (finished work whose check is overdue)
+    let overdue_rows = query_maps(
+        conn,
+        &format!(
+            "SELECT t.*,
+                    a.name AS area_name,
+                    m.display_name AS assignee_name,
+                    ms.title AS milestone_title
+             FROM tasks t
+             LEFT JOIN areas a ON a.area_id = t.area_id
+             LEFT JOIN members m ON m.peer_id = t.assignee_id
+             LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+             WHERE t.status = 'verifying'
+               AND COALESCE(t.lease_until, t.updated_at + {TTL_VERIFYING_MS}) <= {now} {proj_filter_t}",
+            now = now_ms(),
+        ),
+        &params,
+    )?;
+    for t in overdue_rows {
+        let tid = map_str(&t, "task_id").unwrap_or("");
+        let aid = map_str(&t, "area_id").unwrap_or("");
+        let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
+        let title = map_str(&t, "title").unwrap_or("");
+        let assignee = map_str(&t, "assignee_name")
+            .filter(|s| !s.is_empty())
+            .unwrap_or("미배정");
+        items.push(json!({
+            "id": format!("inbox-check-{tid}"),
+            "kind": "check_task",
+            "severity": "warn",
+            "title": format!("검증 기다림: {title}"),
+            "subtitle": format!("영역: {area_label} · 담당: {assignee} · 다른 에이전트의 검증이 필요합니다"),
+            "ref_id": tid,
+            "area_id": aid,
+            "area_name": area_label,
+            "created_at": map_i64(&t, "updated_at").or_else(|| map_i64(&t, "created_at")),
+            "meta": {
+                "milestone_id": t.get("milestone_id").cloned().unwrap_or(Value::Null),
+                "milestone_title": t.get("milestone_title").cloned().unwrap_or(Value::Null),
+                "affected_areas": if area_label.is_empty() { Vec::new() } else { vec![area_label] },
+                "task_id": tid,
+                "task_title": title,
+                "pr_number": t.get("pr_number").cloned().unwrap_or(Value::Null),
+                "branch": t.get("branch").cloned().unwrap_or(Value::Null),
             },
         }));
     }

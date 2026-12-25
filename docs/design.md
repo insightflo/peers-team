@@ -228,14 +228,15 @@ CREATE TABLE task_audit (
 | `dispatched` | 브로커 `POST /api/messages` 성공(`broker_msg_id` 기록) | **10분** | `requeued`(attempt+1) |
 | `accepted` | 브로커 `delivered=1` 관측 | **10분** | `requeued` (fork 미생성·무응답 대응) |
 | `running` | reporter가 `fork_id` + `phase='exec'` 보고(`accepted` 미관측이어도 직행 허용) | 탐색 **10분** / 코딩 **60분** | heartbeat 3회 누락 또는 만료 → `requeued` |
-| `verifying` | coder가 PR/커밋 완료 보고 → verifier 검증 대기·진행 | **30분** | 만료 → `requeued` 또는 verifier 재배정 |
+| `verifying` | coder가 PR/커밋 완료 보고 → verifier 검증 대기·진행 | **30분** | 만료 → 끝난 작업을 다시 시키지 않고 `verifying`에 두며, 대표 결정 대기함에 `검증 기다림`으로 표시 |
 | `verified` | §5 증거 검증 통과(`decision='pass'`) + 영역 위반 없음 | 없음(사람 머지 대기) | 머지 지연 SLA 초과 시 알림 |
-| `done` | GitHub API로 PR 머지 + `merge_sha` 확인 | 종료 | — |
+| `done` | GitHub API로 PR 머지 + `merge_sha` 확인. PR이 없는 과제는 사람이 콘솔에서 완료 처리 | 종료 | — |
 | `blocked` | rework ≥ 2 · `fail`/`human` · `attempt` ≥ 3 · 영역 위반 · 증거 거부 | 없음 | 자동 `blocker` 스레드 개설 → 사람 결정 |
 | `requeued` | 임대 만료·장치 교체 → `queued` 재진입(`attempt+1`) | 즉시 | `attempt ≥ 3` → `blocked` |
 | `cancelled` | 사람이 진행 전/중 과제 취소(`close_reason` 필수) | 종료 | 배정 에이전트에게 취소 알림 발송 |
 | `human_closed` | 사람이 `dg close --ok` 또는 수동 예외 종료를 **명시 승인** | 종료 | `verdict` 없이도 audit에 승인자 기록 |
 
+- **완료 권한**: 에이전트 요청(MCP, `pt`, 콘솔이 아닌 HTTP 호출)으로는 `verified`·`done`·`human_closed`가 될 수 없다. `verified`는 통과한 증거로만, `done`은 머지 확인 또는 콘솔을 쓰는 사람으로만 바뀐다. 로그인이 꺼진 허브는 브라우저가 붙이는 헤더로 콘솔을 구분하므로 실수만 막는다. 위조까지 막으려면 로그인을 켠다.
 - **브로커 메시지 캡 보완**: `broker.remote-hub.ts`의 `/api/stream` 스냅샷은 `recent_messages` 100건, `/api/messages`는 최대 500건만 반환한다. 장기 오프라인 등으로 `delivered=1`을 놓치더라도 reporter가 해당 `task_id`의 `fork_id`를 보고하면 `dispatched → running` 직행을 허용해 허위 만료를 막는다.
 
 ### 4.5 리스크·협의 논의 공간 — `threads`, `thread_comments`

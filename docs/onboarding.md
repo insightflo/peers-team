@@ -81,7 +81,7 @@ Success signal: you can explain where the task is in the board, who holds its le
 ### Solo anti-patterns
 
 - Do not create one catch-all area with `**` or `**/*`; the server rejects overly broad globs and it defeats isolation.
-- Do not treat `claim_task` as proof of completion.
+- Do not treat `claim_task` as proof of completion. With a single agent nobody can check its work, so connect a second one on a different model with its own token, or close tasks yourself in the console.
 - Do not expose a no-auth loopback demo to a LAN or public interface.
 
 ---

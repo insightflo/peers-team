@@ -7,7 +7,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use teamd_core::db::{self, DbError};
-use teamd_core::state_machine;
+use teamd_core::{completion, state_machine};
 
 /// Statuses that mean "I am taking this on", as opposed to reporting progress.
 const CLAIM_STATUSES: &[&str] = &["dispatched", "accepted", "running"];
@@ -126,9 +126,15 @@ fn check_claimable(
         None => None,
     };
     if is_in_progress(status) {
-        if has_live_lease(task, now)
-            && (is_other(&reserved_for) || is_other(&claimed_by(conn, task_id)?))
-        {
+        let is_others_work = is_other(&reserved_for) || is_other(&claimed_by(conn, task_id)?);
+        if is_others_work && status == "verifying" {
+            // Finished work must not be done a second time while its check is missing.
+            return Err(DbError::Conflict(format!(
+                "Task {task_id} is finished and waits for its check, which needs no claim. Look \
+                 at the result and call submit_evidence, or call next_task for other work."
+            )));
+        }
+        if is_others_work && has_live_lease(task, now) {
             let who = text(task, "assignee_name")
                 .or_else(|| text(task, "assignee_id"))
                 .unwrap_or("another agent");
@@ -169,8 +175,57 @@ fn check_claimable(
     Ok(())
 }
 
+/// Zero-install device that does or did the work of `task`, when the hub knows it.
+fn worker(conn: &Connection, task: &Value) -> Result<Option<String>, DbError> {
+    if let Some(host) = claimed_by(conn, text(task, "task_id").unwrap_or(""))? {
+        return Ok(Some(host));
+    }
+    match text(task, "assignee_id") {
+        Some(assignee) => zero_install_device(conn, assignee),
+        None => Ok(None),
+    }
+}
+
+/// Refuse a passing check that comes from the agent that did the work.
+///
+/// A device token stands for one agent. Where the caller or the worker has none, the hub
+/// cannot tell them apart, so the check has to name the model that did the work; the
+/// validator then compares the two models.
+pub(super) fn check_independent(
+    conn: &Connection,
+    evidence: &Value,
+    host_id: Option<&str>,
+) -> Result<(), DbError> {
+    let verdict = &evidence["verdict"];
+    if text(verdict, "decision") != Some("pass") {
+        return Ok(());
+    }
+    let task_id = text(evidence, "task_id").unwrap_or("");
+    let worker = match db::get_task(conn, task_id)? {
+        Some(task) => worker(conn, &task)?,
+        None => return Ok(()),
+    };
+    if host_id.is_some() && worker.as_deref() == host_id {
+        return Err(DbError::Conflict(format!(
+            "You did the work of task {task_id}, so you cannot pass it yourself. Set it to \
+             `verifying` and leave it there; another agent, with its own token and on a \
+             different model, checks it and calls submit_evidence."
+        )));
+    }
+    let names_model =
+        text(evidence, "assignee_model").or_else(|| text(verdict, "assignee_model")).is_some();
+    if names_model || (host_id.is_some() && worker.is_some()) {
+        return Ok(());
+    }
+    Err(DbError::Validation(format!(
+        "Say in coder_model which model did the work of task {task_id}. It has to be a \
+         different model than yours, because an agent cannot pass its own work."
+    )))
+}
+
 /// Move a task to `status`; for a claim, also make the calling device its owner and start
-/// the lease that lets the watchdog hand the task on if the agent goes silent.
+/// the lease that lets the watchdog hand the task on if the agent goes silent. Handing over
+/// work that nobody claimed counts as a claim, so that the hub knows who did it.
 pub(super) fn claim_or_transition(
     conn: &Connection,
     task_id: &str,
@@ -178,12 +233,19 @@ pub(super) fn claim_or_transition(
     actor: &str,
     close_reason: Option<&str>,
     host_id: Option<&str>,
+    github_connected: bool,
 ) -> Result<Value, DbError> {
-    if !CLAIM_STATUSES.contains(&status) {
-        return db::transition_task(conn, task_id, status, actor, close_reason, None, None);
-    }
     let task = db::get_task(conn, task_id)?
         .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))?;
+    if let Some(refusal) = completion::agent_refusal(&task, status, github_connected) {
+        return Err(DbError::Conflict(refusal));
+    }
+    let hands_over = status == "verifying"
+        && text(&task, "status") != Some("verifying")
+        && worker(conn, &task)?.is_none();
+    if !hands_over && !CLAIM_STATUSES.contains(&status) {
+        return db::transition_task(conn, task_id, status, actor, close_reason, None, None);
+    }
     check_claimable(conn, &task, host_id, db::now_ms())?;
 
     let Some(host_id) = host_id else {
@@ -210,7 +272,8 @@ pub(super) fn claim_or_transition(
 }
 
 /// Pick what the caller can work on now: its own open tasks first, then free ones by
-/// priority. Tasks that only wait for others are returned separately, by name.
+/// priority. Finished work of other agents that still needs a check, and tasks that only
+/// wait for others, are returned separately.
 pub(super) fn next_tasks(
     conn: &Connection,
     tasks: Vec<Value>,
@@ -219,9 +282,16 @@ pub(super) fn next_tasks(
 ) -> Result<Value, DbError> {
     let now = db::now_ms();
     let mut ready: Vec<(bool, Value)> = Vec::new();
+    let mut to_check: Vec<Value> = Vec::new();
     let mut waiting: Vec<Value> = Vec::new();
     for task in tasks {
         let status = text(&task, "status").unwrap_or("").to_string();
+        if status == "verifying" {
+            if host_id.is_none() || worker(conn, &task)?.as_deref() != host_id {
+                to_check.push(task);
+            }
+            continue;
+        }
         if !matches!(
             status.as_str(),
             "queued" | "requeued" | "dispatched" | "accepted" | "running"
@@ -261,10 +331,12 @@ pub(super) fn next_tasks(
     });
     let total = ready.len();
     let shown: Vec<Value> = ready.into_iter().take(limit).map(|(_, task)| task).collect();
+    to_check.truncate(limit);
     waiting.truncate(limit);
     Ok(json!({
         "actionable_tasks": shown,
         "actionable_total": total,
+        "tasks_to_check": to_check,
         "waiting_tasks": waiting,
     }))
 }

@@ -514,7 +514,7 @@
         snippetKey: 'generic_json'
       }
     };
-    const FIRST_AGENT_PROMPT = 'peers-team MCP 도구 team_overview, next_task, list_project_members를 호출해 현재 프로젝트·할당 가능한 과제·참여자 로스터를 확인해줘. 프로젝트에 투입되면 assign_project_member로 역할과 담당 영역을 등록하고, 새 과제는 create_task로, 기존 과제는 update_task로 설명·설계 경로/링크·이슈·완료 기준 체크리스트를 채워줘. 작업 시작과 상태 변화는 claim_task와 heartbeat로 보고하고, 진척·차단·결정은 log_task_entry에 worklog/blocker/decision으로 남겨줘.';
+    const FIRST_AGENT_PROMPT = 'peers-team MCP 도구 team_overview, next_task, list_project_members를 호출해 현재 프로젝트·할당 가능한 과제·참여자 로스터를 확인해줘. 프로젝트에 투입되면 assign_project_member로 역할과 담당 영역을 등록하고, 새 과제는 create_task로, 기존 과제는 update_task로 설명·설계 경로/링크·이슈·완료 기준 체크리스트를 채워줘. 작업 시작과 상태 변화는 claim_task와 heartbeat로 보고하고, 진척·차단·결정은 log_task_entry에 worklog/blocker/decision으로 남겨줘. 작업이 끝나면 확인할 내용과 네 모델을 log_task_entry에 남기고 claim_task로 verifying으로 옮겨줘. 완료는 다른 에이전트의 검증과 PR 병합, 또는 내가 콘솔에서 확인해야 돼.';
 
     function buildClientSnippet(clientKey, issued) {
       if (!issued) return '';
@@ -1284,7 +1284,7 @@
       { name: 'team_overview', desc: '현재 프로젝트·마일스톤·할일 KPI·대기 결단 요약 조회' },
       { name: 'list_tasks', desc: '프로젝트·마일스톤·영역·상태별 할일 목록과 상세 설계·완료 기준 조회' },
       { name: 'next_task', desc: '바로 착수 가능한 할일·열린 인박스·최근 확정 ADR 조회' },
-      { name: 'claim_task', desc: '할일 수임 및 상태 전이(running/verifying/blocked/done)' },
+      { name: 'claim_task', desc: '할일 수임 및 상태 전이(running/verifying/blocked). 완료는 검증과 병합, 또는 사람만 가능' },
       { name: 'create_task', desc: '설명·설계·이슈·완료 기준 체크리스트를 포함한 새 할일 생성' },
       { name: 'update_task', desc: '할일 상세·설계/이슈 링크·완료 기준 체크리스트 수정과 완료 체크' },
       { name: 'log_task_entry', desc: '작업 이력·코멘트·차단 사유·결정 메모를 통합 타임라인에 기록' },

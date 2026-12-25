@@ -61,10 +61,11 @@ class Sprint0ApiTest(unittest.TestCase):
         method: str,
         path: str,
         body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, Any] | str]:
         conn = http.client.HTTPConnection(self.host, self.port, timeout=5)
         try:
-            headers: dict[str, str] = {}
+            headers: dict[str, str] = dict(extra_headers or {})
             payload = None
             if body is not None:
                 payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -404,11 +405,35 @@ class Sprint0ApiTest(unittest.TestCase):
         st, _ = self._request(
             "POST",
             "/api/tasks/T-07/transition",
-            {"status": "done", "actor": "teamd"},
+            {"status": "done", "actor": "human"},
+            {"Sec-Fetch-Site": "same-origin"},
         )
         self.assertEqual(st, 200)
         after_done = get_active_map()
         self.assertEqual(after_done["a1-coder"], 1)
+
+    def test_only_a_person_at_the_console_finishes_a_task(self) -> None:
+        def move(status: str, headers: dict[str, str] | None = None) -> tuple[int, Any]:
+            body = {"status": status, "actor": "human"}
+            return self._request("POST", "/api/tasks/T-05/transition", body, headers)
+
+        for finished in ("done", "verified", "human_closed"):
+            st, refused = move(finished)
+            self.assertEqual((st, refused["code"]), (403, "agent_cannot_finish"))
+            st, refused = self._request(
+                "POST", "/api/tasks", {"area_id": "docs", "title": "made up", "status": finished}
+            )
+            self.assertEqual((st, refused["code"]), (403, "agent_cannot_finish"))
+        _, refused = move("done")
+        self.assertIn("waiting for its check", refused["error"])
+        self.assertIn("submit_evidence", refused["error"])
+
+        # On plain http a browser sends only `Origin`.
+        st, task = move("done", {"Origin": f"http://{self.host}:{self.port}"})
+        self.assertEqual((st, task["status"]), (200, "done"))
+        self.assertEqual(move("done")[0], 200, "repeating what already happened is fine")
+        st, refused = move("verified")
+        self.assertIn("is closed (done)", refused["error"])
 
     def test_dev_reset_seed_restores_clean_demo_state(self) -> None:
         # Mutate state: create milestone and approve infra
