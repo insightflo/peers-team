@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::db::{self, DbError};
+use crate::state_machine::TERMINAL_STATES;
 
 pub const KNOWN_MODEL_FAMILIES: &[&str] = &[
     "claude",
@@ -376,7 +377,7 @@ pub fn ingest_evidence(
     let task = conn
         .query_row(
             "SELECT task_id, project_id, area_id, milestone_id, title, status,
-                    fork_id, target_head, assignee_id, reworks
+                    fork_id, target_head, assignee_id, reworks, lease_until
              FROM tasks
              WHERE task_id = ?1",
             params![task_id],
@@ -392,6 +393,7 @@ pub fn ingest_evidence(
                     target_head: row.get(7)?,
                     assignee_id: row.get(8)?,
                     reworks: row.get(9)?,
+                    lease_until: row.get(10)?,
                 })
             },
         )
@@ -401,69 +403,70 @@ pub fn ingest_evidence(
     let evidence_id = db::new_id("EV-");
     let payload_path = write_payload_atomic(evidence_dir, &task_id, &evidence_id, payload)?;
 
-    // 2) Task & commit binding: fork_id check (late evidence must not mutate task)
-    if let Some(expected_fork_id) = task.fork_id.as_deref().filter(|s| !s.is_empty()) {
-        if fork_id != expected_fork_id {
-            let audit_detail = json!({
-                "evidence_id": evidence_id,
-                "expected_fork_id": expected_fork_id,
-                "got_fork_id": fork_id,
-            })
-            .to_string();
-            db::with_transaction(conn, |c| {
-                c.execute(
-                    "INSERT INTO evidence (
-                        evidence_id, idempotency_key, task_id, fork_id, fork_status,
-                        target_head, decision, producer_model, merge_danger_door,
-                        merge_danger_rad, reporter_host_id, reporter_peer_id,
-                        verdict_sha256, payload_path, valid, reject_reason,
-                        reported_at, received_at,
-                        input_tokens, output_tokens, cache_read_tokens,
-                        cache_write_tokens, cost_usd, cost_status
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?10, ?11, ?12, 0, 'late_evidence', ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
-                    params![
-                        evidence_id,
-                        idempotency_key,
-                        task_id,
-                        fork_id,
-                        fork_status,
-                        target_head,
-                        decision,
-                        producer_model,
-                        reporter_host_id,
-                        reporter_peer_id,
-                        verdict_sha256,
-                        payload_path,
-                        reported_at,
-                        ts,
-                        telemetry.input_tokens,
-                        telemetry.output_tokens,
-                        telemetry.cache_read_tokens,
-                        telemetry.cache_write_tokens,
-                        telemetry.cost_usd,
-                        telemetry.cost_status,
-                    ],
-                )?;
-                c.execute(
-                    "INSERT INTO task_audit (task_id, at, actor, event, detail)
-                     VALUES (?1, ?2, ?3, 'late_evidence', ?4)",
-                    params![task_id, ts, reporter_peer_id, audit_detail],
-                )?;
-                Ok(())
-            })?;
+    // 2) Task & commit binding: late evidence (old fork or closed task) must not mutate task
+    let expected_fork_id = task.fork_id.as_deref().filter(|s| !s.is_empty());
+    let fork_mismatch = expected_fork_id.is_some_and(|expected| fork_id != expected);
+    if fork_mismatch || TERMINAL_STATES.contains(&task.status.as_str()) {
+        let audit_detail = json!({
+            "evidence_id": evidence_id,
+            "expected_fork_id": expected_fork_id,
+            "got_fork_id": fork_id,
+            "task_status": task.status,
+        })
+        .to_string();
+        db::with_transaction(conn, |c| {
+            c.execute(
+                "INSERT INTO evidence (
+                    evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                    target_head, decision, producer_model, merge_danger_door,
+                    merge_danger_rad, reporter_host_id, reporter_peer_id,
+                    verdict_sha256, payload_path, valid, reject_reason,
+                    reported_at, received_at,
+                    input_tokens, output_tokens, cache_read_tokens,
+                    cache_write_tokens, cost_usd, cost_status
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?10, ?11, ?12, 0, 'late_evidence', ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                params![
+                    evidence_id,
+                    idempotency_key,
+                    task_id,
+                    fork_id,
+                    fork_status,
+                    target_head,
+                    decision,
+                    producer_model,
+                    reporter_host_id,
+                    reporter_peer_id,
+                    verdict_sha256,
+                    payload_path,
+                    reported_at,
+                    ts,
+                    telemetry.input_tokens,
+                    telemetry.output_tokens,
+                    telemetry.cache_read_tokens,
+                    telemetry.cache_write_tokens,
+                    telemetry.cost_usd,
+                    telemetry.cost_status,
+                ],
+            )?;
+            c.execute(
+                "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                 VALUES (?1, ?2, ?3, 'late_evidence', ?4)",
+                params![task_id, ts, reporter_peer_id, audit_detail],
+            )?;
+            Ok(())
+        })?;
 
-            return Ok(json!({
-                "ok": false,
-                "idempotent": false,
-                "late": true,
-                "evidence_id": evidence_id,
-                "task_id": task_id,
-                "task_status": task.status,
-                "valid": false,
-                "reject_reason": "late_evidence",
-                "payload_path": payload_path,
-            }));
-        }
+        return Ok(json!({
+            "ok": false,
+            "idempotent": false,
+            "late": true,
+            "evidence_id": evidence_id,
+            "task_id": task_id,
+            "task_status": task.status,
+            "valid": false,
+            "reject_reason": "late_evidence",
+            "payload_path": payload_path,
+        }));
     }
 
     // Evaluate remaining verification rules (Rules 2b, 3, 4, 5)
@@ -597,6 +600,7 @@ pub fn ingest_evidence(
     }
 
     let audit_detail_json = Value::Object(audit_detail).to_string();
+    let new_lease = db::lease_after_status_change(&task.status, new_status, task.lease_until, ts);
 
     // 6) Single atomic SQLite transaction
     let auto_thread_id = db::with_transaction(conn, |c| {
@@ -641,9 +645,10 @@ pub fn ingest_evidence(
             "UPDATE tasks
              SET status = ?1,
                  reworks = ?2,
-                 updated_at = ?3
-             WHERE task_id = ?4",
-            params![new_status, new_reworks, ts, task_id],
+                 lease_until = ?3,
+                 updated_at = ?4
+             WHERE task_id = ?5",
+            params![new_status, new_reworks, new_lease, ts, task_id],
         )?;
         c.execute(
             "INSERT INTO task_audit (task_id, at, actor, event, detail)
@@ -737,6 +742,7 @@ struct TaskSnapshot {
     target_head: Option<String>,
     assignee_id: Option<String>,
     reworks: i64,
+    lease_until: Option<i64>,
 }
 
 struct AutoThreadSpec {
@@ -1539,6 +1545,73 @@ mod tests {
 
         let audits = db::list_task_audit(&env.conn, &env.task_id).unwrap();
         assert_eq!(audits.last().unwrap()["event"], json!("late_evidence"));
+    }
+
+    #[test]
+    fn test_evidence_for_closed_task_is_archived_without_reopening_it() {
+        let env = TestEnv::new("closed_task");
+        for status in TERMINAL_STATES {
+            for decision in ["pass", "rework", "fail"] {
+                db::transition_task(&env.conn, &env.task_id, status, "human", None, None, None)
+                    .unwrap();
+                let mut payload = env.make_payload();
+                payload["idempotency_key"] = json!(format!("closed:{status}:{decision}"));
+                payload["verdict"]["decision"] = json!(decision);
+
+                let res = ingest_evidence(
+                    &env.conn,
+                    &payload,
+                    "dev-token-a1-demo",
+                    &env.evidence_dir,
+                    false,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(res["late"], json!(true), "{status}/{decision}");
+                assert_eq!(res["reject_reason"], json!("late_evidence"));
+                assert_eq!(res["task_status"], json!(status));
+                assert_eq!(evidence_result_status_code(&res), 200);
+
+                let task = db::get_task(&env.conn, &env.task_id).unwrap().unwrap();
+                assert_eq!(task["status"], json!(status), "{status}/{decision}");
+                assert_eq!(task["reworks"], json!(0));
+                let audits = db::list_task_audit(&env.conn, &env.task_id).unwrap();
+                assert_eq!(audits.last().unwrap()["event"], json!("late_evidence"));
+            }
+        }
+        let archived = list_task_evidence(&env.conn, &env.task_id).unwrap();
+        assert_eq!(archived.len(), 9);
+    }
+
+    #[test]
+    fn test_rework_verdict_starts_a_fresh_running_lease() {
+        let env = TestEnv::new("rework_lease");
+        let now: i64 = 1_730_000_002_000;
+        env.conn
+            .execute(
+                "UPDATE tasks SET lease_until = ?1 WHERE task_id = ?2",
+                params![now + 1, env.task_id],
+            )
+            .unwrap();
+
+        let mut payload = env.make_payload();
+        payload["verdict"]["decision"] = json!("rework");
+        ingest_evidence(
+            &env.conn,
+            &payload,
+            "dev-token-a1-demo",
+            &env.evidence_dir,
+            false,
+            Some(now),
+        )
+        .unwrap();
+
+        let task = db::get_task(&env.conn, &env.task_id).unwrap().unwrap();
+        assert_eq!(task["status"], json!("running"));
+        assert_eq!(
+            task["lease_until"],
+            json!(now + crate::state_machine::TTL_RUNNING_CODING_MS)
+        );
     }
 
     #[test]

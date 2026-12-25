@@ -484,3 +484,63 @@ fn test_project_summary_disaggregated_liveness_counts_and_clock_skew_bounds() {
     assert_eq!(summary["task_live_working"], 1);
     assert_eq!(summary["last_active_at"], heartbeat);
 }
+
+#[test]
+fn test_manual_restart_does_not_inherit_the_expired_lease() {
+    let conn = setup_seeded();
+    let created = create_task(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "사람이 다시 시작한 과제"
+        }),
+    )
+    .expect("create task");
+    let task_id = created["task_id"].as_str().unwrap().to_string();
+    // An agent held this task once and its lease expired long ago.
+    conn.execute(
+        "UPDATE tasks SET status = 'running', assignee_id = 'a1-coder', attempt = 1, lease_until = 1
+         WHERE task_id = ?1",
+        [&task_id],
+    )
+    .unwrap();
+
+    let parked = transition_task(&conn, &task_id, "queued", "human", None, None, None).unwrap();
+    assert!(parked["lease_until"].is_null());
+    let restarted = transition_task(&conn, &task_id, "running", "human", None, None, None).unwrap();
+    assert!(restarted["lease_until"].is_null());
+
+    crate::state_machine::sweep_expired_leases(&conn, None, None).unwrap();
+    let kept = get_task(&conn, &task_id).unwrap().unwrap();
+    assert_eq!(kept["status"], "running");
+    assert_eq!(kept["attempt"], 1);
+    assert_eq!(kept["assignee_id"], "a1-coder");
+}
+
+#[test]
+fn test_moving_between_active_statuses_renews_the_lease() {
+    let conn = setup_seeded();
+    let created = create_task(
+        &conn,
+        &json!({"project_id": "peers-bridge", "area_id": "api", "title": "검증 단계로 옮긴 과제"}),
+    )
+    .expect("create task");
+    let task_id = created["task_id"].as_str().unwrap().to_string();
+    conn.execute(
+        "UPDATE tasks SET status = 'running', lease_until = 1 WHERE task_id = ?1",
+        [&task_id],
+    )
+    .unwrap();
+
+    let before = crate::db::now_ms();
+    let verifying =
+        transition_task(&conn, &task_id, "verifying", "human", None, None, None).unwrap();
+    let lease = verifying["lease_until"].as_i64().expect("renewed lease");
+    assert!(lease >= before + crate::state_machine::TTL_VERIFYING_MS);
+
+    // Editing priority without changing status is not a sign of life.
+    let same =
+        transition_task(&conn, &task_id, "verifying", "human", None, None, Some("P0")).unwrap();
+    assert_eq!(same["lease_until"].as_i64(), Some(lease));
+}
