@@ -1474,6 +1474,15 @@ fn mcp_streamable_http_and_token_endpoint_and_auth_guards() {
     assert_eq!(ov["result"]["isError"], false);
     assert!(ov["result"]["structuredContent"]["kpi"].is_object());
 
+    // The seeded open tasks belong to another agent or wait for one, so add a free one.
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({"title": "free task", "area_id": "docs"})),
+        None,
+    );
+    assert_eq!(s, 201);
+
     let (s, _, next_r) = call_mcp(4, "next_task", json!({}));
     assert_eq!(s, 200);
     assert_eq!(next_r["result"]["isError"], false);
@@ -1624,6 +1633,188 @@ fn mcp_streamable_http_and_token_endpoint_and_auth_guards() {
 
     ah.shutdown();
     let _ = std::fs::remove_dir_all(&auth_dir);
+}
+
+/// A zero-install agent talking to `/mcp` with its own device token.
+struct McpAgent {
+    base: String,
+    host_id: String,
+    token: String,
+}
+
+impl McpAgent {
+    fn connect(base: &str, name: &str) -> Self {
+        let (status, issued) = http_json(
+            "POST",
+            &format!("{base}/api/devices/mcp-token"),
+            Some(json!({"display_name": name})),
+            None,
+        );
+        assert_eq!(status, 201, "{issued:?}");
+        Self {
+            base: base.to_string(),
+            host_id: issued["host_id"].as_str().unwrap().to_string(),
+            token: issued["token"].as_str().unwrap().to_string(),
+        }
+    }
+
+    /// Call one tool: `Ok` with its structured result or `Err` with the error text.
+    fn call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+        let (status, resp) = http_json(
+            "POST",
+            &format!("{}/mcp", self.base),
+            Some(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments}
+            })),
+            Some(&self.token),
+        );
+        assert_eq!(status, 200, "{resp:?}");
+        let result = &resp["result"];
+        if result["isError"] == json!(true) {
+            return Err(result["content"][0]["text"].as_str().unwrap_or("").to_string());
+        }
+        Ok(result["structuredContent"].clone())
+    }
+
+    fn next_ids(&self) -> Vec<String> {
+        let next = self.call("next_task", json!({})).unwrap();
+        next["actionable_tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["task_id"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+/// Hub with one approved area `docs`; returns a function that adds a task to it.
+fn hub_with_docs_area(base: &str) -> impl Fn(Value) -> String + '_ {
+    let post = move |path: &str, body: Value| {
+        let (status, resp) = http_json("POST", &format!("{base}{path}"), Some(body), None);
+        assert!(status < 300, "{path}: {status} {resp:?}");
+        resp
+    };
+    post("/api/projects", json!({"project_id": "shop", "repo": "acme/shop"}));
+    post(
+        "/api/areas",
+        json!({"area_id": "docs", "project_id": "shop", "name": "docs", "scope_globs": ["docs/**"]}),
+    );
+    post("/api/areas/docs/approve", json!({"approved_by": "human"}));
+    move |extra: Value| {
+        let mut body = json!({"project_id": "shop", "area_id": "docs", "title": "a task"});
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let task = post("/api/tasks", body);
+        task["task_id"].as_str().unwrap().to_string()
+    }
+}
+
+#[test]
+fn a_task_claimed_by_one_agent_is_not_given_to_another() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let add_task = hub_with_docs_area(&base);
+    let first = add_task(json!({}));
+    let second = add_task(json!({}));
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+
+    let claimed = ann.call("claim_task", json!({"task_id": first})).unwrap();
+    assert_eq!(claimed["status"], "running");
+    assert_eq!(claimed["assignee_id"], json!(ann.host_id), "the board shows who works on it");
+    assert!(claimed["lease_until"].as_i64().is_some(), "a silent agent must not keep it forever");
+
+    let refused = bob.call("claim_task", json!({"task_id": first})).unwrap_err();
+    assert!(refused.contains("already being worked on by ann"), "{refused}");
+    assert_eq!(bob.next_ids(), [second.clone()]);
+    assert_eq!(ann.next_ids()[0], first, "own open work comes first");
+    ann.call("claim_task", json!({"task_id": first})).expect("claiming again renews the lease");
+
+    // Once the lease ran out, someone else may take over.
+    let conn = db::connect(&dir.join("teamd.db")).unwrap();
+    conn.execute("UPDATE tasks SET lease_until = 1 WHERE task_id = ?1", [&first]).unwrap();
+    let taken = bob.call("claim_task", json!({"task_id": first})).unwrap();
+    assert_eq!(taken["assignee_id"], json!(bob.host_id));
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn next_task_and_claims_respect_dependencies_closed_tasks_and_assignments() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let add_task = hub_with_docs_area(&base);
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+    let done_first = add_task(json!({"title": "schema"}));
+    let later = add_task(json!({"title": "endpoint", "depends_on": [done_first]}));
+    let urgent = add_task(json!({"title": "hotfix", "priority": "P0"}));
+
+    let next = ann.call("next_task", json!({})).unwrap();
+    assert_eq!(ann.next_ids(), [urgent.clone(), done_first.clone()], "{next:?}");
+    assert_eq!(next["waiting_tasks"][0]["task_id"], json!(later));
+    let early = ann.call("claim_task", json!({"task_id": later})).unwrap_err();
+    assert!(early.contains(&format!("{done_first} (queued)")), "{early}");
+
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{done_first}/transition"),
+        Some(json!({"status": "done", "actor": "human"})),
+        None,
+    );
+    assert_eq!(s, 200);
+    let closed = ann.call("claim_task", json!({"task_id": done_first})).unwrap_err();
+    assert!(closed.contains("is closed (done)"), "{closed}");
+
+    // A person can assign work to a zero-install agent, and it stays with that agent.
+    let (s, assigned) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{later}/assign"),
+        Some(json!({"assignee_id": bob.host_id, "actor": "human"})),
+        None,
+    );
+    assert_eq!(s, 200, "{assigned:?}");
+    assert_eq!(bob.next_ids(), [later.clone(), urgent.clone()]);
+    assert_eq!(ann.next_ids(), [urgent.clone()]);
+    let taken = ann.call("claim_task", json!({"task_id": later})).unwrap_err();
+    assert!(taken.contains("is assigned to bob"), "{taken}");
+    bob.call("claim_task", json!({"task_id": later})).unwrap();
+
+    let one = bob.call("next_task", json!({"limit": 1})).unwrap();
+    assert_eq!(one["actionable_tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(one["actionable_total"], 2);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn zero_install_agents_can_register_their_role_and_keep_broker_assignments() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+    let ann = McpAgent::connect(&base, "ann");
+
+    // The server instructions tell every new agent to make this call.
+    let entry = ann
+        .call(
+            "assign_project_member",
+            json!({"peer_id": ann.host_id, "project_role": "implementer", "owned_area_ids": ["docs"]}),
+        )
+        .expect("a new agent can join the roster");
+    assert_eq!(entry["peer_id"], json!(ann.host_id), "{entry:?}");
+
+    // The same agent may also be known as a broker peer: its assignment is not overwritten.
+    let (s, task) = http_json(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({"title": "given to a1", "area_id": "docs", "assignee_id": "a1-coder"})),
+        None,
+    );
+    assert_eq!(s, 201, "{task:?}");
+    let claimed = ann.call("claim_task", json!({"task_id": task["task_id"]})).unwrap();
+    assert_eq!(claimed["assignee_id"], "a1-coder");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

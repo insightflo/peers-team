@@ -57,27 +57,25 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                 Ok(t) => t,
                 Err(e) => return tool_result_err(e.to_string()),
             };
-            let actionable: Vec<Value> = all_tasks
-                .into_iter()
-                .filter(|t| {
-                    matches!(
-                        t.get("status").and_then(Value::as_str),
-                        Some("queued" | "dispatched" | "accepted" | "running")
-                    )
-                })
-                .collect();
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map_or(claim::DEFAULT_NEXT_TASKS, |n| (n as usize).clamp(1, claim::MAX_NEXT_TASKS));
+            let mut next =
+                match claim::next_tasks(&conn, all_tasks, caller.device_host_id.as_deref(), limit) {
+                    Ok(n) => n,
+                    Err(e) => return tool_result_err(e.to_string()),
+                };
             let inbox = db::list_inbox(&conn, pid).unwrap_or_default();
             let resolved_adrs: Vec<Value> = db::list_threads(&conn, pid, area, None, Some("resolved"))
                 .unwrap_or_default()
                 .into_iter()
                 .take(10)
                 .collect();
-            tool_result_ok(json!({
-                "caller": caller.actor_label,
-                "actionable_tasks": actionable,
-                "open_inbox": inbox,
-                "recent_resolved_adrs": resolved_adrs,
-            }))
+            next["caller"] = json!(caller.actor_label);
+            next["open_inbox"] = json!(inbox);
+            next["recent_resolved_adrs"] = json!(resolved_adrs);
+            tool_result_ok(next)
         }
         "claim_task" => {
             let Some(task_id) = opt_nonempty(args, "task_id") else {
@@ -89,7 +87,14 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
 
             let updated = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-                match db::transition_task(&conn, task_id, status, actor, close_reason, None, None) {
+                match claim::claim_or_transition(
+                    &conn,
+                    task_id,
+                    status,
+                    actor,
+                    close_reason,
+                    caller.device_host_id.as_deref(),
+                ) {
                     Ok(u) => u,
                     Err(e) => return tool_result_err(e.to_string()),
                 }
@@ -1230,6 +1235,12 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                                 "Device tokens may only manage project roster entries for their own host.",
                             );
                         }
+                    }
+                }
+                if !remove && caller.device_host_id.as_deref() == Some(peer_id) {
+                    // Tokens issued before agents joined the roster get their member here.
+                    if let Err(e) = claim::ensure_device_member(&conn, peer_id) {
+                        return tool_result_err(e.to_string());
                     }
                 }
                 let result = if remove {
