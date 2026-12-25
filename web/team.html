@@ -5563,6 +5563,40 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .uxi-join-row input{min-height:44px;font-size:12px;min-width:0;flex:1 1 200px}
   .uxi-join-row .btn{min-height:44px}
 }
+
+.uxi-proposal-bar {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent, #60a5fa) 35%, transparent);
+  background: color-mix(in srgb, var(--accent, #60a5fa) 10%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.uxi-proposal-bar-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg, #e2e8f0);
+}
+.uxi-proposal-bar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.uxi-proposal-bar-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.uxi-proposal-bar-title {
+  font-size: 12.5px;
+  min-width: 0;
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+}
 /* === KLIC DESIGN SYSTEM RSI LAYER (Lap 1) === */
 body{letter-spacing:-.02em}
 h1,h2,h3,.insp-title,.sec-title{text-wrap:balance;line-height:1.35}
@@ -16967,6 +17001,19 @@ p,.onb-helper{text-wrap:pretty}
         ctaLabel: '+ 새 논의 열기',
         guideTab: 'glossary'
       }) : ''}
+      ${state.threadViewMode === 'room' ? (() => {
+        const proposals = (state.inbox || []).filter(ib => ib.kind === 'task_proposal');
+        if (!proposals.length) return '';
+        return `<div class="uxi-proposal-bar" role="region" aria-label="제안 승인 대기">
+          <div class="uxi-proposal-bar-head">제안 승인 대기 <b>${proposals.length}건</b></div>
+          <div class="uxi-proposal-bar-list">${proposals.map(ib => `
+            <div class="uxi-proposal-bar-item">
+              <span class="uxi-proposal-bar-title">${esc(ib.title || ib.ref_id)}</span>
+              <button type="button" class="btn xs primary" data-proposal-approve="${esc(ib.ref_id)}">제안 승인</button>
+            </div>`).join('')}
+          </div>
+        </div>`;
+      })() : ''}
       ${bodyHtml}
     `;
 
@@ -18133,7 +18180,7 @@ p,.onb-helper{text-wrap:pretty}
     const online = devs.filter(d => d.status === 'active').length;
     const latest = devs[0];
     const nameTxt = online ? ` · ${esc(latest && (latest.display_name || latest.host_id) || '')}` : '';
-    return `<span class="badge ${online ? 'ok' : ''}" title="참여 장치 ${devs.length}대 중 온라인 ${online}대">장치 ${devs.length}대 · 온라인 ${online}${nameTxt}</span>`;
+    return `<span class="badge ${online ? 'ok' : ''}" title="참여 장치 ${devs.length}대 중 연결된 장치 ${online}대">장치 ${devs.length}대 · 연결됨 ${online}${nameTxt}</span>`;
   }
 
   function renderInvitedPeopleHtml(mobDevPane) {
@@ -18217,7 +18264,7 @@ p,.onb-helper{text-wrap:pretty}
             <button type="button" class="btn sm primary" id="btnPeopleInvite"${inviteBtnAttrs}>${icoSvg('link', 12)} 초대 링크 만들기</button>
           </div>
           <div class="uxi-people-proj-list">${inviteProjChecks}</div>
-          <span class="uxi-people-form-note">체크한 프로젝트에만 접근할 수 있는 1회용 링크가 만들어집니다. 체크를 비우면 프로젝트 접근 없이 초대됩니다.</span>
+          <span class="uxi-people-form-note">체크한 프로젝트에만 접근할 수 있는 1회용 링크가 만들어집니다. 최소 1개 프로젝트를 선택해야 합니다.</span>
         </div>
         ${people.length ? `<div class="uxi-member-grid">${cards}</div>` : `
           <div class="uxi-roster-emptybox">

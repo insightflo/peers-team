@@ -296,7 +296,7 @@
     const online = devs.filter(d => d.status === 'active').length;
     const latest = devs[0];
     const nameTxt = online ? ` · ${esc(latest && (latest.display_name || latest.host_id) || '')}` : '';
-    return `<span class="badge ${online ? 'ok' : ''}" title="참여 장치 ${devs.length}대 중 온라인 ${online}대">장치 ${devs.length}대 · 온라인 ${online}${nameTxt}</span>`;
+    return `<span class="badge ${online ? 'ok' : ''}" title="참여 장치 ${devs.length}대 중 연결된 장치 ${online}대">장치 ${devs.length}대 · 연결됨 ${online}${nameTxt}</span>`;
   }
 
   function renderInvitedPeopleHtml(mobDevPane) {
@@ -380,7 +380,7 @@
             <button type="button" class="btn sm primary" id="btnPeopleInvite"${inviteBtnAttrs}>${icoSvg('link', 12)} 초대 링크 만들기</button>
           </div>
           <div class="uxi-people-proj-list">${inviteProjChecks}</div>
-          <span class="uxi-people-form-note">체크한 프로젝트에만 접근할 수 있는 1회용 링크가 만들어집니다. 체크를 비우면 프로젝트 접근 없이 초대됩니다.</span>
+          <span class="uxi-people-form-note">체크한 프로젝트에만 접근할 수 있는 1회용 링크가 만들어집니다. 최소 1개 프로젝트를 선택해야 합니다.</span>
         </div>
         ${people.length ? `<div class="uxi-member-grid">${cards}</div>` : `
           <div class="uxi-roster-emptybox">

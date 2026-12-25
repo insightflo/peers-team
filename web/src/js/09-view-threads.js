@@ -1303,6 +1303,19 @@
         ctaLabel: '+ 새 논의 열기',
         guideTab: 'glossary'
       }) : ''}
+      ${state.threadViewMode === 'room' ? (() => {
+        const proposals = (state.inbox || []).filter(ib => ib.kind === 'task_proposal');
+        if (!proposals.length) return '';
+        return `<div class="uxi-proposal-bar" role="region" aria-label="제안 승인 대기">
+          <div class="uxi-proposal-bar-head">제안 승인 대기 <b>${proposals.length}건</b></div>
+          <div class="uxi-proposal-bar-list">${proposals.map(ib => `
+            <div class="uxi-proposal-bar-item">
+              <span class="uxi-proposal-bar-title">${esc(ib.title || ib.ref_id)}</span>
+              <button type="button" class="btn xs primary" data-proposal-approve="${esc(ib.ref_id)}">제안 승인</button>
+            </div>`).join('')}
+          </div>
+        </div>`;
+      })() : ''}
       ${bodyHtml}
     `;
 
