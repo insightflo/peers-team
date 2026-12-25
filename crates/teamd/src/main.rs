@@ -35,6 +35,9 @@ fn print_help() {
            --broker-token <TOKEN>         peers-bridge broker hub token (default: PEERS_BROKER_TOKEN env)\n\
            --watchdog-sec <SECS>          Lease watchdog interval in seconds, 0 disables (default: 15)\n\
            --web-dir <DIR>                Optional directory containing team.html override\n\
+           --trust-proxy-headers          Count login failures by the last X-Forwarded-For address from any\n\
+                                          peer; set it when a reverse proxy runs in another container or host\n\
+                                          (default: TEAMD_TRUST_PROXY_HEADERS=1; a local proxy needs no setting)\n\
          \n\
          RELAY OPTIONS (Zero-VPN Blind E2EE Uplink):\n\
            --relay-url <WS_URL>           Outbound peers-relay URL (default: TEAMD_RELAY_URL env)\n\
@@ -103,6 +106,8 @@ where
         broker_token: env_non_empty("PEERS_BROKER_TOKEN"),
         relay_url: env_non_empty("TEAMD_RELAY_URL"),
         relay_key_file: env_non_empty("TEAMD_RELAY_KEY_FILE").map(PathBuf::from),
+        trust_proxy_headers: env_non_empty("TEAMD_TRUST_PROXY_HEADERS")
+            .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes")),
         auth: auth_cfg,
         ..ServerConfig::default()
     };
@@ -131,6 +136,7 @@ where
                 return Ok(ParseOutcome::HashPassword(pw));
             }
             "--hash-password-stdin" => return Ok(ParseOutcome::HashPasswordStdin),
+            "--trust-proxy-headers" => cfg.trust_proxy_headers = true,
             "--host" => cfg.host = take_val("--host")?,
             "--port" => {
                 let raw = take_val("--port")?;

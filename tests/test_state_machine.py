@@ -416,6 +416,35 @@ class LeaseSweepAndWatchdogTest(unittest.TestCase):
         ).fetchall()
         self.assertEqual(len(threads_after), 1)
 
+    def test_manual_restart_does_not_inherit_the_expired_lease(self) -> None:
+        _insert_task(self.conn, "T-MANUAL", attempt=1, ts=self.base_ts)
+        # Dispatched long ago, so this lease has expired by wall-clock time.
+        assign_task(self.conn, "T-MANUAL", assignee_id="coder-1", broker_msg_id=401, now=self.base_ts)
+
+        parked = db.transition_task(self.conn, "T-MANUAL", "queued")
+        self.assertIsNone(parked["lease_until"])
+
+        restarted = db.transition_task(self.conn, "T-MANUAL", "running")
+        self.assertIsNone(restarted["lease_until"])
+        self.assertEqual(sweep_expired_leases(self.conn), [])
+        kept = db.get_task(self.conn, "T-MANUAL")
+        assert kept is not None
+        self.assertEqual(kept["status"], "running")
+        self.assertEqual(kept["attempt"], 1)
+        self.assertEqual(kept["assignee_id"], "coder-1")
+
+    def test_moving_between_active_statuses_renews_the_lease(self) -> None:
+        _insert_task(self.conn, "T-VERIFY", attempt=1, ts=self.base_ts)
+        assign_task(self.conn, "T-VERIFY", assignee_id="coder-1", broker_msg_id=402, now=self.base_ts)
+
+        before = db.now_ms()
+        verifying = db.transition_task(self.conn, "T-VERIFY", "verifying")
+        self.assertGreaterEqual(verifying["lease_until"], before + TTL_VERIFYING_MS)
+
+        # Editing priority without changing status is not a sign of life.
+        same = db.transition_task(self.conn, "T-VERIFY", "verifying", priority="P0")
+        self.assertEqual(same["lease_until"], verifying["lease_until"])
+
     def test_lease_watchdog_start_sweep_and_stop(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "watchdog.db"

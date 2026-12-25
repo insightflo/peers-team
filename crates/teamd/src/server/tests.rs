@@ -34,6 +34,7 @@ fn start_test_server_with_auth(seed: bool, auth: AuthConfig) -> (ServerHandle, P
         watchdog_sec: 0,
         require_cross_device: false,
         sse_keepalive_sec: 2,
+        trust_proxy_headers: false,
         auth,
         relay_url: None,
         relay_key_file: None,
@@ -466,6 +467,73 @@ fn web_dir_override_serves_custom_html() {
     assert_eq!(resp.status(), 200);
     assert_eq!(resp.into_string().unwrap(), "<html>override-ui</html>");
 
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn slow_github_sync_does_not_block_other_requests() {
+    let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "teamd_github_stall_{}_{}",
+        std::process::id(),
+        id
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Hold the first GitHub request open until the hub has been probed.
+    let github = TcpListener::bind("127.0.0.1:0").unwrap();
+    let github_url = format!("http://{}", github.local_addr().unwrap());
+    let (reached_tx, reached_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let github_thread = thread::spawn(move || {
+        let (mut stream, _) = github.accept().unwrap();
+        let _ = HttpRequest::parse(&mut stream);
+        reached_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+        let _ = HttpResponse::json(404, json!({"message": "Branch not found"})).write_to(&mut stream);
+    });
+
+    let mut server = TeamServer::bind(ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: true,
+        evidence_dir: dir.join("evidence"),
+        watchdog_sec: 0,
+        ..ServerConfig::default()
+    })
+    .expect("bind test server");
+    Arc::get_mut(&mut server.state)
+        .expect("server not started yet")
+        .github_client = Some(GitHubClient::new("ghp_test", github_url, 30));
+    let handle = server.serve_in_background();
+    let base = format!("http://{}", handle.addr());
+
+    let sync_url = format!("{base}/api/projects/peers-bridge/sync-github");
+    let sync = thread::spawn(move || http_json("POST", &sync_url, Some(json!({})), None));
+    reached_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("sync reached GitHub");
+    let probes: Vec<bool> = ["/health", "/api/team/overview"]
+        .iter()
+        .map(|path| {
+            ureq::get(&format!("{base}{path}"))
+                .timeout(Duration::from_secs(5))
+                .call()
+                .is_ok()
+        })
+        .collect();
+    release_tx.send(()).unwrap();
+    assert_eq!(probes, [true, true], "hub stalled while GitHub was slow");
+
+    // The sync itself still finishes and saves through its own connection.
+    let (status, synced) = sync.join().unwrap();
+    assert_eq!(status, 200, "{synced:?}");
+    assert!(synced["synced_areas"].as_i64().unwrap_or(0) >= 1, "{synced:?}");
+
+    github_thread.join().unwrap();
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1086,6 +1154,126 @@ fn dual_auth_both_mode_password_cloudflare_rate_limit_and_device_exemptions() {
         &[("X-Forwarded-For", "203.0.113.77")],
     );
     assert_eq!(s, 429, "expected 429 rate limit, got {limited:?}");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn login_limit_cannot_be_reset_by_client_supplied_proxy_headers() {
+    let auth = AuthConfig {
+        mode: AuthMode::Password,
+        admin_password_hash: Some(crate::auth::hash_password_with_iterations("right-pw", 1_000)),
+        ..AuthConfig::default()
+    };
+    let (handle, dir) = start_test_server_with_auth(false, auth);
+    let login_url = format!("http://{}/api/auth/login", handle.addr());
+
+    // The local proxy appends the real client address; everything before it, and
+    // CF-Connecting-IP, is whatever the client sent.
+    let mut statuses = Vec::new();
+    for attempt in 0..6 {
+        let forwarded = format!("10.9.8.{attempt}, 203.0.113.9");
+        let claimed = format!("192.0.2.{attempt}");
+        let (status, _, _) = http_json_with_headers(
+            "POST",
+            &login_url,
+            Some(json!({"username": "admin", "password": "guess"})),
+            &[("X-Forwarded-For", &forwarded), ("CF-Connecting-IP", &claimed)],
+        );
+        statuses.push(status);
+    }
+    assert_eq!(statuses, [401, 401, 401, 401, 401, 429]);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cloudflare_mode_without_team_domain_rejects_unverifiable_tokens() {
+    let auth = AuthConfig {
+        mode: AuthMode::Cloudflare,
+        cf_allowed_emails: vec!["owner@example.com".to_string()],
+        cf_team_domain: None,
+        ..AuthConfig::default()
+    };
+    let (handle, dir) = start_test_server_with_auth(true, auth);
+    let forged = make_cf_jwt(&json!({
+        "email": "owner@example.com",
+        "exp": crate::auth::now_unix_sec() + 600,
+    }));
+    let (status, _, body) = http_json_with_headers(
+        "GET",
+        &format!("http://{}/api/projects", handle.addr()),
+        None,
+        &[("Cf-Access-Jwt-Assertion", &forged)],
+    );
+    assert_eq!(status, 401, "forged token must not sign in: {body:?}");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn other_websites_cannot_use_an_open_hub_through_the_browser() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+    let (s, _, created) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/projects"),
+        Some(json!({"project_id": "keep-me", "repo": "acme/keep-me"})),
+        &[],
+    );
+    assert_eq!(s, 201, "{created:?}");
+
+    // Another origin, an opaque origin (sandboxed iframe) and another local port.
+    let own_port_elsewhere = "http://localhost:1";
+    for origin in ["https://evil.example", "null", own_port_elsewhere] {
+        for (method, path) in [
+            ("POST", "/api/dev/reset-seed"),
+            ("GET", "/api/projects"),
+            ("GET", "/api/team/stream"),
+            ("POST", "/mcp"),
+        ] {
+            let body = (method == "POST").then(|| json!({}));
+            let (s, _, resp) =
+                http_json_with_headers(method, &format!("{base}{path}"), body, &[("Origin", origin)]);
+            assert_eq!(s, 403, "{method} {path} from {origin}: {resp:?}");
+        }
+    }
+    let (s, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/dev/reset-seed"),
+        Some(json!({})),
+        &[("Sec-Fetch-Site", "cross-site")],
+    );
+    assert_eq!(s, 403);
+
+    // The console itself, a console behind a Host-rewriting proxy, and non-browser
+    // clients keep working, and nothing was wiped above.
+    for headers in [
+        vec![("Origin", base.as_str())],
+        vec![("Origin", "https://team.example.com"), ("Sec-Fetch-Site", "same-origin")],
+        vec![],
+    ] {
+        let (s, _, projects) =
+            http_json_with_headers("GET", &format!("{base}/api/projects/keep-me"), None, &headers);
+        assert_eq!(s, 200, "{headers:?}: {projects:?}");
+    }
+    // Following a link to the console from another site is not an attack.
+    let page = ureq::get(&format!("{base}/"))
+        .set("Sec-Fetch-Site", "cross-site")
+        .call()
+        .expect("GET / from a link");
+    assert_eq!(page.status(), 200);
+    // A page that holds a device token was given access on purpose.
+    let (s, _, pong) = http_json_with_headers(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})),
+        &[("Origin", "https://agent.example"), ("Authorization", "Bearer dev-token-a1-demo")],
+    );
+    assert_eq!(s, 200, "{pong:?}");
 
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);

@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fmt;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -32,6 +33,8 @@ pub const MAX_LOGIN_FAILURES: usize = 5;
 
 /// Sliding window (seconds) for failed login attempts.
 pub const LOGIN_RATE_WINDOW_SEC: u64 = 60;
+/// Number of tracked clients at which expired entries are dropped.
+const MAX_LOGIN_RATE_KEYS: usize = 4_096;
 
 /// Maximum accepted Cloudflare Access JWT byte length.
 pub const MAX_CF_JWT_BYTES: usize = 8192;
@@ -638,7 +641,7 @@ impl AuthConfig {
         self.verify_cloudflare_jwt_with_verifier_at(jwt, header_email, now_sec, verifier)
     }
 
-    /// Verify a Cloudflare Access JWT string using RS256 JWKS verification (when `cf_team_domain`
+    /// Verify a Cloudflare Access JWT string using RS256 JWKS verification (rejected unless `cf_team_domain`
     /// is configured) plus `exp`, `nbf`, `aud`, `iss`, email mismatch, and `cf_allowed_emails`.
     pub fn verify_cloudflare_jwt_at(
         &self,
@@ -704,8 +707,8 @@ impl AuthConfig {
             None
         };
 
-        // Enforce RS256 cryptographic signature verification whenever cf_team_domain or an
-        // explicit JWKS verifier is present (fail-closed).
+        // Enforce RS256 cryptographic signature verification. Without cf_team_domain (or an
+        // explicit JWKS verifier) there is no key to check against, so nothing is accepted.
         if expected_issuer.is_some() || verifier.is_some() {
             if alg != "RS256" {
                 return None;
@@ -733,7 +736,7 @@ impl AuthConfig {
             active_verifier
                 .verify_rs256(kid, signing_input.as_bytes(), &sig_bytes)
                 .ok()?;
-        } else if alg.is_empty() || alg.eq_ignore_ascii_case("none") {
+        } else {
             return None;
         }
 
@@ -862,24 +865,25 @@ pub fn is_https_request(req: &HttpRequest) -> bool {
         .unwrap_or(false)
 }
 
-/// Derive a client key for login rate limiting (`CF-Connecting-IP` -> `X-Forwarded-For` -> peer IP).
-pub fn client_rate_key(req: &HttpRequest, peer_ip: &str) -> String {
-    if let Some(ip) = req
-        .header("cf-connecting-ip")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return ip.to_string();
+/// Derive a client key for login rate limiting that the client cannot choose.
+///
+/// `X-Forwarded-For` counts only when it comes from a reverse proxy: a loopback peer, or
+/// any peer when `trust_proxy_headers` is set (proxy in another container or host). Even
+/// then only the rightmost address is used, because the proxy appends it; entries before
+/// it, and `CF-Connecting-IP`, may be passed through from the client. Cloudflare Tunnel
+/// and Caddy both put the client address in the rightmost position.
+pub fn client_rate_key(req: &HttpRequest, peer_ip: &str, trust_proxy_headers: bool) -> String {
+    let from_proxy = trust_proxy_headers
+        || peer_ip
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.to_canonical().is_loopback());
+    if !from_proxy {
+        return peer_ip.to_string();
     }
-    if let Some(xff) = req
-        .header("x-forwarded-for")
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return xff.to_string();
-    }
-    peer_ip.to_string()
+    req.header("x-forwarded-for")
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<IpAddr>().ok())
+        .map_or_else(|| peer_ip.to_string(), |ip| ip.to_string())
 }
 
 /// Sliding-window in-memory brute-force rate limiter for `/api/auth/login`.
@@ -925,6 +929,9 @@ impl LoginRateLimiter {
     pub fn record_failure_at(&self, key: &str, now_sec: u64) {
         let mut guard = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
         let cutoff = now_sec.saturating_sub(self.window_sec);
+        if guard.len() >= MAX_LOGIN_RATE_KEYS {
+            guard.retain(|_, list| list.last().is_some_and(|&ts| ts > cutoff));
+        }
         let entry = guard.entry(key.to_string()).or_default();
         entry.retain(|&ts| ts > cutoff);
         entry.push(now_sec);
@@ -2108,6 +2115,34 @@ mod tests {
                 Some(&failing_verifier)
             )
             .is_none());
+    }
+
+    #[test]
+    fn rate_key_uses_only_addresses_the_client_cannot_choose() {
+        let req = make_req(&[
+            ("CF-Connecting-IP", "192.0.2.1"),
+            ("X-Forwarded-For", "10.0.0.1, 198.51.100.7"),
+        ]);
+        // Reached directly: headers are the client's own words.
+        assert_eq!(client_rate_key(&req, "203.0.113.9", false), "203.0.113.9");
+        // Behind a local proxy, or one the operator vouches for.
+        assert_eq!(client_rate_key(&req, "127.0.0.1", false), "198.51.100.7");
+        assert_eq!(client_rate_key(&req, "::ffff:127.0.0.1", false), "198.51.100.7");
+        assert_eq!(client_rate_key(&req, "172.18.0.3", true), "198.51.100.7");
+
+        let junk = make_req(&[("X-Forwarded-For", "198.51.100.7, not-an-ip")]);
+        assert_eq!(client_rate_key(&junk, "127.0.0.1", false), "127.0.0.1");
+        assert_eq!(client_rate_key(&make_req(&[]), "127.0.0.1", false), "127.0.0.1");
+    }
+
+    #[test]
+    fn rate_limiter_forgets_expired_keys_instead_of_growing() {
+        let limiter = LoginRateLimiter::new(5, 60);
+        for i in 0..MAX_LOGIN_RATE_KEYS {
+            limiter.record_failure_at(&format!("old-{i}"), 1_000);
+        }
+        limiter.record_failure_at("new", 2_000);
+        assert_eq!(limiter.attempts.lock().unwrap().len(), 1);
     }
 
     #[test]

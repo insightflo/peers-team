@@ -12,6 +12,39 @@ pub(super) fn serve_team_html(state: &ServerState) -> HttpResponse {
     HttpResponse::html(200, EMBEDDED_TEAM_HTML.as_bytes())
 }
 
+const REMOTE_TODOS_TTL_MS: i64 = 300_000;
+
+fn remote_todos_stale(cached: Option<&(Value, i64)>) -> bool {
+    match cached {
+        Some((_, synced_at)) => db::now_ms().saturating_sub(*synced_at) > REMOTE_TODOS_TTL_MS,
+        None => true,
+    }
+}
+
+/// Fetch and cache the remote TODO.md summary; `None` when GitHub has nothing to offer.
+fn refresh_remote_todos(
+    state: &ServerState,
+    client: &GitHubClient,
+    project_id: &str,
+    force: bool,
+) -> Option<Value> {
+    state
+        .with_github_db(|conn| {
+            if !force {
+                // Another request may have refreshed it while this one waited its turn.
+                let cached = db::get_project_remote_todos(conn, project_id).ok().flatten();
+                if !remote_todos_stale(cached.as_ref()) {
+                    return cached.map(|(v, _)| v);
+                }
+            }
+            github_sync::sync_project_remote_todos(conn, project_id, client, db::now_ms())
+                .ok()
+                .flatten()
+        })
+        .ok()
+        .flatten()
+}
+
 pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
     let path = req.path.as_str();
     let parts = path_segments(path);
@@ -60,79 +93,72 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
     {
         let project_id = parts[2];
         let force_refresh = parse_bool_query(req, "refresh");
-        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        return match db::get_project(&conn, project_id) {
-            Ok(Some(proj)) => {
-                let local_path = proj
-                    .get("local_path")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let local_scanned = if local_path.is_empty() {
-                    None
-                } else {
-                    teamd_core::todo_scan::scan_repo_todos(std::path::Path::new(&local_path))
-                };
-                if let Some(scanned) = local_scanned {
-                    let mut val = serde_json::to_value(scanned).unwrap_or(Value::Null);
-                    if let Some(obj) = val.as_object_mut() {
-                        obj.insert("source".into(), json!("local"));
-                    }
+        let (local_path, cached) = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::get_project(&conn, project_id) {
+                Ok(Some(proj)) => (
+                    proj.get("local_path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string(),
+                    db::get_project_remote_todos(&conn, project_id)
+                        .ok()
+                        .flatten(),
+                ),
+                Ok(None) => {
                     return HttpResponse::json(
-                        200,
-                        json!({
-                            "project_id": project_id,
-                            "local_path": local_path,
-                            "source": "local",
-                            "repo_todos": val,
-                        }),
-                    );
+                        404,
+                        json!({"error": format!("Project not found: {project_id}")}),
+                    )
                 }
-
-                // Fallback to cached (or live GitHub-synced) remote TODO.md summary.
-                let now = db::now_ms();
-                let cached = db::get_project_remote_todos(&conn, project_id)
-                    .ok()
-                    .flatten();
-                let stale = match &cached {
-                    Some((_, synced_at)) => now.saturating_sub(*synced_at) > 300_000,
-                    None => true,
-                };
-                let remote_val = if (force_refresh || stale) && state.github_client.is_some() {
-                    if let Some(client) = state.github_client.as_ref() {
-                        match github_sync::sync_project_remote_todos(&conn, project_id, client, now) {
-                            Ok(Some(v)) => Some(v),
-                            _ => cached.map(|(v, _)| v),
-                        }
-                    } else {
-                        cached.map(|(v, _)| v)
-                    }
-                } else {
-                    cached.map(|(v, _)| v)
-                };
-
-                let source = if remote_val.is_some() {
-                    json!("github")
-                } else {
-                    Value::Null
-                };
-                HttpResponse::json(
-                    200,
-                    json!({
-                        "project_id": project_id,
-                        "local_path": local_path,
-                        "source": source,
-                        "repo_todos": remote_val,
-                    }),
-                )
+                Err(e) => return db_err_response(e),
             }
-            Ok(None) => HttpResponse::json(
-                404,
-                json!({"error": format!("Project not found: {project_id}")}),
-            ),
-            Err(e) => db_err_response(e),
         };
+
+        let local_scanned = if local_path.is_empty() {
+            None
+        } else {
+            teamd_core::todo_scan::scan_repo_todos(std::path::Path::new(&local_path))
+        };
+        if let Some(scanned) = local_scanned {
+            let mut val = serde_json::to_value(scanned).unwrap_or(Value::Null);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("source".into(), json!("local"));
+            }
+            return HttpResponse::json(
+                200,
+                json!({
+                    "project_id": project_id,
+                    "local_path": local_path,
+                    "source": "local",
+                    "repo_todos": val,
+                }),
+            );
+        }
+
+        // Fallback to cached (or live GitHub-synced) remote TODO.md summary.
+        let refreshed = match state.github_client.as_ref() {
+            Some(client) if force_refresh || remote_todos_stale(cached.as_ref()) => {
+                refresh_remote_todos(state, client, project_id, force_refresh)
+            }
+            _ => None,
+        };
+        let remote_val = refreshed.or_else(|| cached.map(|(v, _)| v));
+        let source = if remote_val.is_some() {
+            json!("github")
+        } else {
+            Value::Null
+        };
+        return HttpResponse::json(
+            200,
+            json!({
+                "project_id": project_id,
+                "local_path": local_path,
+                "source": source,
+                "repo_todos": remote_val,
+            }),
+        );
     }
 
     if parts.as_slice() == ["api", "projects", parts.get(2).copied().unwrap_or("")]

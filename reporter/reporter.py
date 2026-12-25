@@ -26,7 +26,10 @@ from typing import Any
 
 DEFAULT_OUTBOX_DIR = Path.home() / ".peers-team" / "outbox"
 DEFAULT_MAX_FILES = 500
-PERMANENT_REJECT_STATUSES: frozenset[int] = frozenset({400, 401, 403, 409, 422})
+# The bundle itself is refused, so resending the same bytes cannot succeed.
+# 401/403 are deliberately absent: they describe the device token, not the evidence,
+# and the queued bundle must survive until the token is reissued.
+PERMANENT_REJECT_STATUSES: frozenset[int] = frozenset({400, 409, 422})
 
 
 class OutboxFullError(RuntimeError):
@@ -84,6 +87,7 @@ class FileOutbox:
 
     _SENT_FILE = ".sent_keys.json"
     _REJECTED_FILE = ".rejected_log.json"
+    _REJECTED_KEYS_FILE = ".rejected_keys.json"
 
     def __init__(
         self,
@@ -95,7 +99,8 @@ class FileOutbox:
         self.max_files = max(1, int(max_files))
         self.dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._sent_keys: set[str] = self._load_sent_keys()
+        self._sent_keys: set[str] = self._load_keys(self._sent_path())
+        self._rejected_keys: set[str] = self._load_keys(self._rejected_keys_path())
         self._rejected: list[dict[str, Any]] = self._load_rejected()
 
     def _sent_path(self) -> Path:
@@ -104,8 +109,11 @@ class FileOutbox:
     def _rejected_path(self) -> Path:
         return self.dir / self._REJECTED_FILE
 
-    def _load_sent_keys(self) -> set[str]:
-        path = self._sent_path()
+    def _rejected_keys_path(self) -> Path:
+        return self.dir / self._REJECTED_KEYS_FILE
+
+    @staticmethod
+    def _load_keys(path: Path) -> set[str]:
         if not path.is_file():
             return set()
         try:
@@ -133,7 +141,8 @@ class FileOutbox:
 
     def _save_rejected(self) -> None:
         # Keep the most recent 500 rejection records to bound metadata growth.
-        _atomic_write_json(self._rejected_path(), self._rejected[-500:])
+        del self._rejected[:-500]
+        _atomic_write_json(self._rejected_path(), self._rejected)
 
     def path_for_key(self, idempotency_key: str) -> Path:
         return self.dir / f"{_safe_key(idempotency_key)}.json"
@@ -141,6 +150,11 @@ class FileOutbox:
     def is_sent(self, idempotency_key: str) -> bool:
         with self._lock:
             return idempotency_key in self._sent_keys
+
+    def is_rejected(self, idempotency_key: str) -> bool:
+        """Return True when teamd already refused this exact bundle for good."""
+        with self._lock:
+            return idempotency_key in self._rejected_keys
 
     def is_pending(self, idempotency_key: str) -> bool:
         with self._lock:
@@ -226,6 +240,13 @@ class FileOutbox:
             self._sent_keys.add(idempotency_key)
             self._save_sent_keys()
             Path(path).unlink(missing_ok=True)
+
+    def remember_rejected_key(self, idempotency_key: str) -> None:
+        """Persist a refused key so directory rescans do not queue it again."""
+        with self._lock:
+            if idempotency_key not in self._rejected_keys:
+                self._rejected_keys.add(idempotency_key)
+                _atomic_write_json(self._rejected_keys_path(), sorted(self._rejected_keys))
 
     def mark_rejected(self, path: Path, reason: str) -> None:
         """Remove permanently rejected item from outbox and log reason."""
@@ -477,8 +498,8 @@ class ReporterClient:
         """Deliver pending outbox items in creation order.
 
         - 2xx -> mark_sent
-        - 400/401/403/409/422 -> mark_rejected (prevent infinite retry loop)
-        - 5xx / URLError / timeout -> keep in outbox with exponential backoff
+        - 400/409/422 -> mark_rejected and remember the key (prevent infinite retry loop)
+        - 401/403 / 5xx / URLError / timeout -> keep in outbox with exponential backoff
         """
         sent = 0
         rejected = 0
@@ -524,6 +545,7 @@ class ReporterClient:
                 )
             elif status in PERMANENT_REJECT_STATUSES:
                 reason = f"HTTP {status}: {resp_body}"
+                self.outbox.remember_rejected_key(key)
                 self.outbox.mark_rejected(path, reason)
                 rejected += 1
                 results.append(
@@ -617,8 +639,14 @@ def scan_verify_dir(
     dgate_db_path: str | Path | None = None,
     reporter_peer_id: str = "",
     endpoint: str = "/evidence",
+    errors: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Scan ``*-verdict.json`` files and enqueue new verdicts mapped in ``task_map``."""
+    """Scan ``*-verdict.json`` files and enqueue new verdicts mapped in ``task_map``.
+
+    One unreadable verdict must not hold back the others: its error is appended to
+    ``errors`` and the scan moves on. A full outbox ends the scan early so the caller
+    can flush; the remaining verdicts are picked up by the next scan.
+    """
     vdir = Path(verify_dir).expanduser()
     if not vdir.is_dir():
         return []
@@ -661,22 +689,30 @@ def scan_verify_dir(
         if not task_id:
             continue
 
-        bundle = build_evidence_bundle(
-            task_id=task_id,
-            fork_id=fork_id,
-            verdict_path=verdict_file,
-            dgate_db_path=dgate_db_path,
-            branch=branch,
-            head=head,
-            assignee_model=assignee_model,
-            reporter_peer_id=peer_id,
-            evidence_files=evidence_files,
-        )
-        key = bundle["idempotency_key"]
-        if outbox.is_sent(key) or outbox.is_pending(key):
+        try:
+            bundle = build_evidence_bundle(
+                task_id=task_id,
+                fork_id=fork_id,
+                verdict_path=verdict_file,
+                dgate_db_path=dgate_db_path,
+                branch=branch,
+                head=head,
+                assignee_model=assignee_model,
+                reporter_peer_id=peer_id,
+                evidence_files=evidence_files,
+            )
+            key = bundle["idempotency_key"]
+            if outbox.is_sent(key) or outbox.is_pending(key) or outbox.is_rejected(key):
+                continue
+            path = outbox.enqueue(key, endpoint, bundle)
+        except OutboxFullError as exc:
+            if errors is not None:
+                errors.append(str(exc))
+            break
+        except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
+            if errors is not None:
+                errors.append(f"{verdict_file.name}: {type(exc).__name__}: {exc}")
             continue
-
-        path = outbox.enqueue(key, endpoint, bundle)
         enqueued.append(
             {
                 "task_id": task_id,
@@ -707,9 +743,18 @@ class ReporterDaemon:
         self.dgate_db_path = dgate_db_path
         self.reporter_peer_id = reporter_peer_id
         self.poll_interval_sec = max(0.1, float(poll_interval_sec))
+        self._reported_errors: set[str] = set()
+
+    def _report_errors(self, errors: list[str]) -> None:
+        """Log each ongoing problem once instead of on every poll."""
+        for message in errors:
+            if message not in self._reported_errors:
+                print(f"[reporter] {message}", file=sys.stderr, flush=True)
+        self._reported_errors = set(errors)
 
     def run_once(self, *, respect_backoff: bool = False) -> dict[str, Any]:
         enqueued: list[dict[str, Any]] = []
+        scan_errors: list[str] = []
         if self.verify_dir is not None and self.task_map:
             enqueued = scan_verify_dir(
                 self.verify_dir,
@@ -717,14 +762,19 @@ class ReporterDaemon:
                 self.client.outbox,
                 dgate_db_path=self.dgate_db_path,
                 reporter_peer_id=self.reporter_peer_id,
+                errors=scan_errors,
             )
+        self._report_errors(scan_errors)
         flush_result = self.client.flush_outbox(respect_backoff=respect_backoff)
         return {"enqueued": enqueued, "flush": flush_result}
 
     def run_forever(self, stop_event: threading.Event | None = None) -> None:
         event = stop_event or threading.Event()
         while not event.is_set():
-            self.run_once(respect_backoff=True)
+            try:
+                self.run_once(respect_backoff=True)
+            except Exception as exc:  # noqa: BLE001 - the daemon must outlive one bad tick
+                self._report_errors([f"tick failed: {type(exc).__name__}: {exc}"])
             event.wait(self.poll_interval_sec)
 
 

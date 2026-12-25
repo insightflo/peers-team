@@ -10,7 +10,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .db import new_id, now_ms, transaction
+from .db import lease_after_status_change, new_id, now_ms, transaction
+from .state_machine import TERMINAL_STATES
 
 KNOWN_MODEL_FAMILIES = (
     "claude",
@@ -324,8 +325,9 @@ def ingest_evidence(
     evidence_id = new_id("EV-")
     payload_path = _write_payload_atomic(evidence_dir, task_id, evidence_id, payload)
 
-    # 2) Task & commit binding: fork_id check (late evidence must not mutate task)
-    if task["fork_id"] and fork_id != task["fork_id"]:
+    # 2) Task & commit binding: late evidence (old fork or closed task) must not mutate task
+    fork_mismatch = bool(task["fork_id"]) and fork_id != task["fork_id"]
+    if fork_mismatch or task["status"] in TERMINAL_STATES:
         with transaction(conn):
             conn.execute(
                 """
@@ -370,6 +372,7 @@ def ingest_evidence(
                             "evidence_id": evidence_id,
                             "expected_fork_id": task["fork_id"],
                             "got_fork_id": fork_id,
+                            "task_status": task["status"],
                         },
                         ensure_ascii=False,
                     ),
@@ -492,6 +495,9 @@ def ingest_evidence(
         }
 
     auto_thread_id: str | None = None
+    new_lease = lease_after_status_change(
+        task["status"], new_status, task["lease_until"], ts
+    )
 
     # 6) Single atomic SQLite transaction
     with transaction(conn):
@@ -531,10 +537,11 @@ def ingest_evidence(
             UPDATE tasks
             SET status = ?,
                 reworks = ?,
+                lease_until = ?,
                 updated_at = ?
             WHERE task_id = ?
             """,
-            (new_status, new_reworks, ts, task_id),
+            (new_status, new_reworks, new_lease, ts, task_id),
         )
         conn.execute(
             """
