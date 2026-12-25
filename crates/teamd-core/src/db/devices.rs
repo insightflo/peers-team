@@ -662,8 +662,13 @@ pub fn rotate_device_token(conn: &Connection, host_id: &str) -> Result<Value, Db
     )?
     .ok_or_else(|| DbError::NotFound(format!("Device not found: {host_id}")))?;
 
-    let raw_token = generate_urlsafe_token();
-    let token_hash = if map_str(&row, "person_id").is_some_and(|s| !s.is_empty()) {
+    let is_member = map_str(&row, "person_id").is_some_and(|s| !s.is_empty());
+    let raw_token = if is_member {
+        format!("{MEMBER_TOKEN_PREFIX}{}", generate_urlsafe_token())
+    } else {
+        generate_urlsafe_token()
+    };
+    let token_hash = if is_member {
         hash_member_token(&raw_token)
     } else {
         hash_token(&raw_token)

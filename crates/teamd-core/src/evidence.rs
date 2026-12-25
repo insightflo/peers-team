@@ -284,6 +284,16 @@ pub fn resolve_idempotency_key(
     task_id: &str,
     payload: &Value,
 ) -> Result<String, rusqlite::Error> {
+    resolve_idempotency_key_for_reporter(conn, task_id, payload, None)
+}
+
+/// Compute the stored idempotency key with an optional member host prefix.
+pub fn resolve_idempotency_key_for_reporter(
+    conn: &Connection,
+    task_id: &str,
+    payload: &Value,
+    member_host_id: Option<&str>,
+) -> Result<String, rusqlite::Error> {
     let empty_obj = Value::Object(Map::new());
     let verdict = match payload.get("verdict") {
         Some(v) if v.is_object() => v,
@@ -300,6 +310,9 @@ pub fn resolve_idempotency_key(
     let verdict_sha256 = canonical_verdict_sha256(verdict);
     let mut idempotency_key = first_truthy_string(&[payload.get("idempotency_key")])
         .unwrap_or_else(|| format!("{fork_id}:{target_head}:{verdict_sha256}"));
+    if let Some(host_id) = member_host_id {
+        idempotency_key = format!("member:{host_id}:{idempotency_key}");
+    }
     let is_taken: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM evidence WHERE idempotency_key = ?1 AND task_id != ?2)",
         params![idempotency_key, task_id],
@@ -387,8 +400,16 @@ pub fn ingest_evidence(
         payload.get("coder_model"),
         verdict.get("coder_model"),
     ]);
-    let reporter_peer_id = first_truthy_string(&[payload.get("reporter_peer_id")])
-        .unwrap_or_else(|| reporter_host_id.clone());
+    let member_person_id = device
+        .get("person_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let reporter_peer_id = if member_person_id.is_some() {
+        reporter_host_id.clone()
+    } else {
+        first_truthy_string(&[payload.get("reporter_peer_id")])
+            .unwrap_or_else(|| reporter_host_id.clone())
+    };
     let reported_at = payload
         .get("reported_at")
         .and_then(value_as_i64)
@@ -396,7 +417,12 @@ pub fn ingest_evidence(
         .unwrap_or(ts);
 
     let verdict_sha256 = canonical_verdict_sha256(verdict);
-    let idempotency_key = resolve_idempotency_key(conn, &task_id, payload)?;
+    let idempotency_key = resolve_idempotency_key_for_reporter(
+        conn,
+        &task_id,
+        payload,
+        member_person_id.is_some().then_some(reporter_host_id.as_str()),
+    )?;
     let telemetry = extract_telemetry(payload);
 
     // Idempotency check (return cached result with zero duplicate audit/writes)
@@ -468,20 +494,56 @@ pub fn ingest_evidence(
         .optional()?
         .ok_or_else(|| EvidenceError::NotFound(format!("Task not found: {task_id}")))?;
 
-    let evidence_id = db::new_id("EV-");
-    let payload_path = write_payload_atomic(evidence_dir, &task_id, &evidence_id, payload)?;
+    // Validate task_id before any filesystem write.
+    validate_path_segment("task_id", &task_id)?;
 
-    // 1b) Invited-member devices may submit evidence, but it never passes a task on its own.
-    // Scope is verified first so tasks outside shared projects match missing tasks.
-    if let Some(person_id) = device.get("person_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    // 1b) Invited-member devices may submit evidence only for their own active tasks in shared
+    // projects, and their evidence never passes a task on its own.
+    if let Some(person_id) = member_person_id {
         if !db::person_can_access_project(conn, person_id, &task.project_id)? {
             return Err(EvidenceError::NotFound(format!("Task not found: {task_id}")));
         }
-        let next_status = if TERMINAL_STATES.contains(&task.status.as_str()) {
-            task.status.as_str()
-        } else {
-            "verifying"
+        let prop_row: Option<(Option<String>, Option<i64>)> = conn
+            .query_row(
+                "SELECT proposed_by_person_id, approved_at FROM tasks WHERE task_id = ?1",
+                params![task_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((Some(proposer), None)) = prop_row {
+            if !proposer.is_empty() && proposer != person_id {
+                return Err(EvidenceError::NotFound(format!("Task not found: {task_id}")));
+            }
+        }
+        if TERMINAL_STATES.contains(&task.status.as_str()) || task.status == "verified" {
+            return Err(EvidenceError::Db(DbError::Conflict(format!(
+                "Task {task_id} is closed or already verified ({}).",
+                task.status
+            ))));
+        }
+        let owns_task = match task.assignee_id.as_deref().filter(|s| !s.is_empty()) {
+            Some(aid) if aid == reporter_host_id => true,
+            Some(aid) => {
+                let assigned_host: Option<String> = conn
+                    .query_row(
+                        "SELECT host_id FROM members WHERE peer_id = ?1",
+                        params![aid],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                assigned_host.as_deref() == Some(reporter_host_id.as_str())
+            }
+            None => false,
         };
+        if !owns_task {
+            return Err(EvidenceError::forbidden(format!(
+                "Task {task_id} is not assigned to your device."
+            )));
+        }
+
+        let evidence_id = db::new_id("EV-");
+        let payload_path = write_payload_atomic(evidence_dir, &task_id, &evidence_id, payload)?;
+        let next_status = "verifying";
         let audit_detail = json!({
             "evidence_id": evidence_id,
             "person_id": person_id,
@@ -550,6 +612,9 @@ pub fn ingest_evidence(
             "payload_path": payload_path,
         }));
     }
+
+    let evidence_id = db::new_id("EV-");
+    let payload_path = write_payload_atomic(evidence_dir, &task_id, &evidence_id, payload)?;
 
     // 2) Task & commit binding: late evidence (old fork or closed task) must not mutate task
     let expected_fork_id = task.fork_id.as_deref().filter(|s| !s.is_empty());
@@ -1049,12 +1114,31 @@ pub fn canonical_verdict_sha256(verdict: &Value) -> String {
     hex::encode(hasher.finalize())
 }
 
+fn validate_path_segment(label: &str, value: &str) -> Result<(), EvidenceError> {
+    if value.is_empty()
+        || value == "."
+        || value == ".."
+        || value.contains('/')
+        || value.contains('\\')
+        || value.contains('\0')
+        || value.contains(':')
+        || value.contains("..")
+    {
+        return Err(EvidenceError::Validation(format!(
+            "Invalid {label}: must be a single safe path segment."
+        )));
+    }
+    Ok(())
+}
+
 fn write_payload_atomic(
     evidence_dir: &Path,
     task_id: &str,
     evidence_id: &str,
     payload: &Value,
 ) -> Result<String, EvidenceError> {
+    validate_path_segment("task_id", task_id)?;
+    validate_path_segment("evidence_id", evidence_id)?;
     let task_dir = evidence_dir.join(task_id);
     fs::create_dir_all(&task_dir)?;
     let target_path = task_dir.join(format!("{evidence_id}.json"));

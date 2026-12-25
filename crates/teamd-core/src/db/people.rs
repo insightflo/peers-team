@@ -125,6 +125,11 @@ pub fn create_person_and_invite(
     if name.is_empty() {
         return Err(DbError::Validation("display_name is required.".to_string()));
     }
+    if name.chars().count() > 80 {
+        return Err(DbError::Validation(
+            "display_name must be 80 characters or fewer.".to_string(),
+        ));
+    }
     let validated_projects = validate_project_ids(conn, project_ids)?;
     let now = ts.unwrap_or_else(now_ms);
     let person_id = new_id("PER-");
@@ -285,6 +290,11 @@ pub fn redeem_person_invite(
     if comp.is_empty() {
         return Err(DbError::Validation("computer_name is required.".to_string()));
     }
+    if comp.chars().count() > 80 {
+        return Err(DbError::Validation(
+            "computer_name must be 80 characters or fewer.".to_string(),
+        ));
+    }
     let now = ts.unwrap_or_else(now_ms);
     let raw_token = format!("{MEMBER_TOKEN_PREFIX}{}", generate_urlsafe_token());
     let token_hash = hash_member_token(&raw_token);
@@ -436,7 +446,7 @@ pub(crate) fn release_host_tasks_tx(
             )?;
         } else {
             conn.execute(
-                "UPDATE tasks SET status = 'queued', assignee_id = NULL, lease_until = NULL, updated_at = ?1
+                "UPDATE tasks SET status = 'queued', assignee_id = NULL, lease_until = NULL, fork_id = NULL, updated_at = ?1
                  WHERE task_id = ?2",
                 params![ts, task_id],
             )?;
@@ -974,5 +984,127 @@ mod tests {
         assert!(crate::evidence::authenticate_device_token(&conn, raw_tok)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn member_guards_cover_rotate_enroll_disconnect_archive_proposal_and_names() {
+        let conn = super::super::connect(std::path::Path::new(":memory:")).unwrap();
+        super::super::init_db(&conn).unwrap();
+        crate::seed::seed_demo_data(&conn, false).unwrap();
+        conn.execute(
+            "UPDATE areas SET approved_by = 'human', approved_at = 1 WHERE area_id = 'api'",
+            [],
+        )
+        .unwrap();
+
+        // Name length bounds on invite and redeem.
+        let long_name = "a".repeat(81);
+        assert!(create_person_and_invite(&conn, &long_name, &["peers-bridge".into()], Some(10))
+            .is_err());
+        let inv = create_person_and_invite(&conn, "Bob", &["peers-bridge".into()], Some(10)).unwrap();
+        let pid = inv["person_id"].as_str().unwrap();
+        let code = inv["code"].as_str().unwrap();
+        assert!(redeem_person_invite(&conn, code, &long_name, Some(20)).is_err());
+        let dev1 = redeem_person_invite(&conn, code, "bob-laptop", Some(20)).unwrap();
+        let host1 = dev1["host_id"].as_str().unwrap();
+        let tok1 = dev1["token"].as_str().unwrap();
+
+        // Second device for the same person via a fresh invite.
+        let inv2 = regenerate_person_invite(&conn, pid, Some(25)).unwrap();
+        let dev2 = redeem_person_invite(&conn, inv2["code"].as_str().unwrap(), "bob-desk", Some(30)).unwrap();
+        let host2 = dev2["host_id"].as_str().unwrap();
+        let tok2 = dev2["token"].as_str().unwrap();
+
+        // Rotating a member device token keeps the ptm: hash mark and ptm_ token prefix.
+        let rot = super::super::rotate_device_token(&conn, host1).unwrap();
+        let new_tok = rot["token"].as_str().unwrap();
+        assert!(new_tok.starts_with(MEMBER_TOKEN_PREFIX), "{new_tok}");
+        let stored_hash: String = conn
+            .query_row("SELECT token_hash FROM devices WHERE host_id = ?1", [host1], |r| r.get(0))
+            .unwrap();
+        assert!(stored_hash.starts_with(MEMBER_TOKEN_MARK), "{stored_hash}");
+        assert!(crate::evidence::authenticate_device_token(&conn, tok1).unwrap().is_none());
+        assert!(crate::evidence::authenticate_device_token(&conn, new_tok).unwrap().is_some());
+
+        // Enrollment code cannot replace an existing member host_id.
+        let ec = super::super::create_enrollment_code(&conn, "macos", "x", "http://127.0.0.1:8787", 60_000)
+            .unwrap();
+        let enroll_err = super::super::consume_enrollment_code_and_register(
+            &conn,
+            ec["code"].as_str().unwrap(),
+            host1,
+            Some("stolen"),
+            None,
+            None,
+            Some("coder"),
+        );
+        assert!(enroll_err.is_err(), "enrollment must reject member host_id");
+
+        // Disconnecting one device releases only that device's active task and clears fork_id.
+        let t1 = super::super::create_task(
+            &conn,
+            &json!({"project_id": "peers-bridge", "area_id": "api", "title": "on dev1", "fork_id": "fk-old"}),
+        )
+        .unwrap();
+        let t1_id = t1["task_id"].as_str().unwrap();
+        super::super::transition_task(&conn, t1_id, "running", host1, None, Some(host1), None).unwrap();
+        let t2 = super::super::create_task(
+            &conn,
+            &json!({"project_id": "peers-bridge", "area_id": "api", "title": "on dev2"}),
+        )
+        .unwrap();
+        let t2_id = t2["task_id"].as_str().unwrap();
+        super::super::transition_task(&conn, t2_id, "running", host2, None, Some(host2), None).unwrap();
+
+        super::super::unregister_device(&conn, host1, false).unwrap();
+        let after1 = super::super::get_task(&conn, t1_id).unwrap().unwrap();
+        assert_eq!(after1["status"], "queued");
+        assert!(after1["assignee_id"].is_null());
+        assert!(after1["fork_id"].is_null());
+        let after2 = super::super::get_task(&conn, t2_id).unwrap().unwrap();
+        assert_eq!(after2["status"], "running");
+        assert!(crate::evidence::authenticate_device_token(&conn, tok2).unwrap().is_some());
+
+        // Proposal cannot be assigned to another device until approved.
+        let prop = super::super::create_task(
+            &conn,
+            &json!({"project_id": "peers-bridge", "area_id": "api", "title": "member proposal"}),
+        )
+        .unwrap();
+        let prop_id = prop["task_id"].as_str().unwrap();
+        conn.execute(
+            "UPDATE tasks SET proposed_by_person_id = ?1, approved_at = NULL WHERE task_id = ?2",
+            params![pid, prop_id],
+        )
+        .unwrap();
+        assert!(check_not_a_proposal(&conn, prop_id, Some("mac-coder")).is_err());
+        assert!(check_not_a_proposal(&conn, prop_id, None).is_err());
+        assert!(check_not_a_proposal(&conn, prop_id, Some(host2)).is_ok());
+
+        // Deleting a project removes its shares so a new project with the same id stays private.
+        super::super::create_project(
+            &conn,
+            &json!({"project_id": "reused-id", "name": "Old", "repo": "acme/old"}),
+        )
+        .unwrap();
+        set_person_projects(&conn, pid, &["peers-bridge".into(), "reused-id".into()], Some(40)).unwrap();
+        assert!(person_can_access_project(&conn, pid, "reused-id").unwrap());
+        super::super::archive_project(&conn, "reused-id", true).unwrap();
+        super::super::create_project(
+            &conn,
+            &json!({"project_id": "reused-id", "name": "New", "repo": "acme/new"}),
+        )
+        .unwrap();
+        assert!(!person_can_access_project(&conn, pid, "reused-id").unwrap());
+
+        // Unsafe path segments are rejected before filesystem writes.
+        let ev_dir = std::env::temp_dir().join(format!("teamd_path_guard_{}", now_ms()));
+        let bad_payload = json!({
+            "task_id": "../escape",
+            "fork_id": "fk-1",
+            "verdict": {"decision": "pass", "target_head": "abc", "producer_model": "openai/gpt-5"}
+        });
+        assert!(crate::evidence::ingest_evidence(&conn, &bad_payload, tok2, &ev_dir, false, Some(50)).is_err());
+        let _ = std::fs::remove_dir_all(&ev_dir);
     }
 }
