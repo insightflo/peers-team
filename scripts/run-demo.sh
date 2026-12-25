@@ -5,7 +5,7 @@ set -euo pipefail
 # per-user directory that is removed on EXIT/INT/TERM.
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${TEAMD_BIN:-${REPO_DIR}/target/release/teamd}"
-BASE_PORT="${PEERS_TEAM_DEMO_PORT:-8787}"
+BASE_PORT="${PEERS_TEAM_DEMO_PORT:-8788}"
 RUN_DIR="${TMPDIR:-/tmp}/peers-team-demo-$(id -u)"
 DEMO_DB="${RUN_DIR}/demo-playground.db"
 LOG_FILE="${RUN_DIR}/demo-playground.log"
@@ -19,12 +19,12 @@ Usage:
   scripts/run-demo.sh [start|stop|reset] [--dry-run]
   scripts/run-demo.sh -h|--help
 
-Starts a seeded throwaway teamd demo. If the default port 8787 is busy, the
-wrapper scans up to ten higher ports (8788..8797) and picks the first free one.
+Starts a seeded throwaway teamd demo. If the default port 8788 is busy, the
+wrapper scans up to ten higher ports (8789..8798) and picks the first free one.
 The demo runs in the foreground; press Ctrl-C to stop it and delete the temp DB.
 
 Environment:
-  PEERS_TEAM_DEMO_PORT  First port to try (default: 8787)
+  PEERS_TEAM_DEMO_PORT  First port to try (default: 8788)
   TEAMD_BIN             teamd binary path (default: ./target/release/teamd)
 
 Commands:
@@ -72,7 +72,7 @@ port_is_busy() {
     nc -z 127.0.0.1 "${port}" >/dev/null 2>&1
     return
   fi
-  return 1
+  (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null
 }
 
 find_free_port() {
@@ -175,7 +175,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-"${BIN}" "${LAUNCH_ARGS[@]}" >"${LOG_FILE}" 2>&1 &
+# Sample data must not change because a GITHUB_TOKEN happens to be set.
+TEAMD_GITHUB_SYNC_SEC=0 "${BIN}" "${LAUNCH_ARGS[@]}" >"${LOG_FILE}" 2>&1 &
 CHILD_PID=$!
 printf '%s' "${CHILD_PID}" >"${PID_FILE}"
 
