@@ -25,9 +25,13 @@ use sha2::{Digest, Sha256};
 
 pub const DEFAULT_MAX_FILES: usize = 500;
 pub const DEFAULT_WAKE_JUMP_SEC: f64 = 10.0;
-pub const PERMANENT_REJECT_STATUSES: [u16; 5] = [400, 401, 403, 409, 422];
+/// The bundle itself is refused, so resending the same bytes cannot succeed.
+/// 401/403 are deliberately absent: they describe the device token, not the evidence,
+/// and the queued bundle must survive until the token is reissued.
+pub const PERMANENT_REJECT_STATUSES: [u16; 3] = [400, 409, 422];
 const SENT_FILE: &str = ".sent_keys.json";
 const REJECTED_FILE: &str = ".rejected_log.json";
+const REJECTED_KEYS_FILE: &str = ".rejected_keys.json";
 const MAX_REJECTED_LOG: usize = 500;
 
 #[derive(Debug)]
@@ -285,6 +289,7 @@ pub struct RejectedRecord {
 #[derive(Debug, Default)]
 struct OutboxState {
     sent_keys: BTreeSet<String>,
+    rejected_keys: BTreeSet<String>,
     rejected: Vec<RejectedRecord>,
 }
 
@@ -299,13 +304,15 @@ impl FileOutbox {
     pub fn new(outbox_dir: impl Into<PathBuf>, max_files: usize) -> Result<Self> {
         let dir = outbox_dir.into();
         fs::create_dir_all(&dir)?;
-        let sent_keys = Self::load_sent_keys(&dir.join(SENT_FILE));
+        let sent_keys = Self::load_keys(&dir.join(SENT_FILE));
+        let rejected_keys = Self::load_keys(&dir.join(REJECTED_KEYS_FILE));
         let rejected = Self::load_rejected(&dir.join(REJECTED_FILE));
         Ok(Self {
             dir,
             max_files: max_files.max(1),
             state: Mutex::new(OutboxState {
                 sent_keys,
+                rejected_keys,
                 rejected,
             }),
         })
@@ -327,7 +334,7 @@ impl FileOutbox {
         self.dir.join(REJECTED_FILE)
     }
 
-    fn load_sent_keys(path: &Path) -> BTreeSet<String> {
+    fn load_keys(path: &Path) -> BTreeSet<String> {
         if !path.is_file() {
             return BTreeSet::new();
         }
@@ -342,6 +349,15 @@ impl FileOutbox {
     fn save_sent_keys(&self, sent_keys: &BTreeSet<String>) -> Result<()> {
         let sorted: Vec<&String> = sent_keys.iter().collect();
         atomic_write_json(&self.sent_path(), &sorted)
+    }
+
+    /// Persist a refused key so directory rescans do not queue it again.
+    fn remember_rejected_key(&self, idempotency_key: &str) -> Result<()> {
+        let mut guard = self.state.lock().expect("outbox mutex poisoned");
+        if guard.rejected_keys.insert(idempotency_key.to_string()) {
+            atomic_write_json(&self.dir.join(REJECTED_KEYS_FILE), &guard.rejected_keys)?;
+        }
+        Ok(())
     }
 
     fn load_rejected(path: &Path) -> Vec<RejectedRecord> {
@@ -368,6 +384,12 @@ impl FileOutbox {
     pub fn is_sent(&self, idempotency_key: &str) -> bool {
         let guard = self.state.lock().expect("outbox mutex poisoned");
         guard.sent_keys.contains(idempotency_key)
+    }
+
+    /// `true` when teamd already refused this exact bundle for good.
+    pub fn is_rejected(&self, idempotency_key: &str) -> bool {
+        let guard = self.state.lock().expect("outbox mutex poisoned");
+        guard.rejected_keys.contains(idempotency_key)
     }
 
     pub fn is_pending(&self, idempotency_key: &str) -> bool {
@@ -534,6 +556,8 @@ impl FileOutbox {
             reason: reason.to_string(),
             rejected_at: now_ms(),
         });
+        let excess = guard.rejected.len().saturating_sub(MAX_REJECTED_LOG);
+        guard.rejected.drain(..excess);
         self.save_rejected(&guard.rejected)?;
         if path.exists() {
             fs::remove_file(path)?;
@@ -1212,6 +1236,7 @@ impl ReporterClient {
                 });
             } else if PERMANENT_REJECT_STATUSES.contains(&status) {
                 let reason = format!("HTTP {status}: {resp_body}");
+                let _ = self.outbox.remember_rejected_key(&key);
                 let _ = self.outbox.mark_rejected(&path, &reason);
                 rejected += 1;
                 results.push(FlushItemResult {
@@ -1357,6 +1382,10 @@ pub struct EnqueuedRecord {
 }
 
 /// Scan `*-verdict.json` files and enqueue new verdicts mapped in `task_map`.
+///
+/// One unreadable verdict must not hold back the others: its error is appended to
+/// `errors` and the scan moves on. A full outbox ends the scan early so the caller can
+/// flush; the remaining verdicts are picked up by the next scan.
 pub fn scan_verify_dir(
     verify_dir: &Path,
     task_map: &HashMap<String, TaskMapping>,
@@ -1364,6 +1393,7 @@ pub fn scan_verify_dir(
     dgate_db_path: Option<&Path>,
     reporter_peer_id: &str,
     endpoint: &str,
+    errors: &mut Vec<String>,
 ) -> Result<Vec<EnqueuedRecord>> {
     if !verify_dir.is_dir() {
         return Ok(Vec::new());
@@ -1440,23 +1470,34 @@ pub fn scan_verify_dir(
             continue;
         }
 
-        let bundle = build_evidence_bundle(&task_id, &fork_id, &verdict_file, &opts)?;
-        let key = bundle
-            .get("idempotency_key")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        if outbox.is_sent(&key) || outbox.is_pending(&key) {
-            continue;
+        let queued = build_evidence_bundle(&task_id, &fork_id, &verdict_file, &opts).and_then(
+            |bundle| {
+                let key = bundle
+                    .get("idempotency_key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if outbox.is_sent(&key) || outbox.is_pending(&key) || outbox.is_rejected(&key) {
+                    return Ok(None);
+                }
+                let path = outbox.enqueue(&key, endpoint, bundle)?;
+                Ok(Some((key, path)))
+            },
+        );
+        match queued {
+            Ok(Some((key, path))) => enqueued.push(EnqueuedRecord {
+                task_id,
+                fork_id,
+                idempotency_key: key,
+                outbox_path: path.display().to_string(),
+            }),
+            Ok(None) => {}
+            Err(err @ ReporterError::OutboxFull(_)) => {
+                errors.push(err.to_string());
+                break;
+            }
+            Err(err) => errors.push(format!("{}: {err}", verdict_file.display())),
         }
-
-        let path = outbox.enqueue(&key, endpoint, bundle)?;
-        enqueued.push(EnqueuedRecord {
-            task_id,
-            fork_id,
-            idempotency_key: key,
-            outbox_path: path.display().to_string(),
-        });
     }
 
     Ok(enqueued)
@@ -1477,6 +1518,7 @@ pub struct ReporterDaemon {
     reporter_peer_id: String,
     poll_interval: Duration,
     wake_threshold_sec: f64,
+    reported_errors: Mutex<BTreeSet<String>>,
 }
 
 impl ReporterDaemon {
@@ -1496,6 +1538,7 @@ impl ReporterDaemon {
             reporter_peer_id: reporter_peer_id.into(),
             poll_interval: Duration::from_secs_f64(poll_interval_sec.max(0.1)),
             wake_threshold_sec: DEFAULT_WAKE_JUMP_SEC,
+            reported_errors: Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -1508,20 +1551,38 @@ impl ReporterDaemon {
         &self.client
     }
 
+    /// Log each ongoing problem once instead of on every poll.
+    fn report_errors(&self, errors: Vec<String>) {
+        let mut reported = self.reported_errors.lock().expect("error log mutex poisoned");
+        for message in &errors {
+            if !reported.contains(message) {
+                eprintln!("[peers-reporter] {message}");
+            }
+        }
+        *reported = errors.into_iter().collect();
+    }
+
+    /// Scan once, then always flush: a scan problem must never hold back queued evidence.
     pub fn run_once(&self, respect_backoff: bool) -> Result<DaemonRunResult> {
         let mut enqueued = Vec::new();
+        let mut scan_errors = Vec::new();
         if let Some(ref vdir) = self.verify_dir {
             if !self.task_map.is_empty() {
-                enqueued = scan_verify_dir(
+                match scan_verify_dir(
                     vdir,
                     &self.task_map,
                     self.client.outbox(),
                     self.dgate_db_path.as_deref(),
                     &self.reporter_peer_id,
                     "/evidence",
-                )?;
+                    &mut scan_errors,
+                ) {
+                    Ok(records) => enqueued = records,
+                    Err(err) => scan_errors.push(format!("{}: {err}", vdir.display())),
+                }
             }
         }
+        self.report_errors(scan_errors);
         let flush = self.client.flush_outbox(respect_backoff);
         Ok(DaemonRunResult { enqueued, flush })
     }
@@ -1603,7 +1664,10 @@ impl ReporterDaemon {
         let sleep_sec = self.poll_interval.as_secs_f64();
         let mut woke = false;
         while !stop_flag.load(Ordering::Relaxed) {
-            let _ = self.run_tick(woke)?;
+            if let Err(err) = self.run_tick(woke) {
+                // The daemon must outlive one bad tick; the next poll tries again.
+                self.report_errors(vec![format!("tick failed: {err}")]);
+            }
             if stop_flag.load(Ordering::Relaxed) {
                 break;
             }
@@ -1963,6 +2027,135 @@ mod tests {
         assert_eq!(server.evidence_requests.lock().unwrap().len(), 1);
     }
 
+    fn verify_daemon(
+        server_url: &str,
+        verify_dir: &Path,
+        outbox: FileOutbox,
+        task_map: HashMap<String, TaskMapping>,
+    ) -> ReporterDaemon {
+        let client = ReporterClient::new(server_url, "dev-tok-daemon", outbox, 5.0);
+        ReporterDaemon::new(client, Some(verify_dir.to_path_buf()), task_map, None, "", 0.1)
+    }
+
+    fn simple_task_map(fork_ids: &[&str]) -> HashMap<String, TaskMapping> {
+        fork_ids
+            .iter()
+            .map(|f| (f.to_string(), TaskMapping::TaskId(format!("T-{f}"))))
+            .collect()
+    }
+
+    #[test]
+    fn test_daemon_does_not_resend_permanently_rejected_verdict() {
+        let tmp = TempDir::new("daemon_409");
+        let outbox_dir = tmp.path.join("outbox");
+        let verify_dir = tmp.path.join("verify");
+        let verdict_path = verify_dir.join("fk_409-verdict.json");
+        write_sample_verdict(&verdict_path, "fk_409", &"4".repeat(40));
+        let server = MockTeamdServer::start();
+        server.evidence_status.store(409, Ordering::Relaxed);
+
+        let outbox = FileOutbox::new(&outbox_dir, DEFAULT_MAX_FILES).unwrap();
+        let daemon = verify_daemon(&server.url, &verify_dir, outbox, simple_task_map(&["fk_409"]));
+        for _ in 0..3 {
+            daemon.run_once(true).unwrap();
+        }
+        assert_eq!(server.evidence_requests.lock().unwrap().len(), 1);
+        assert!(daemon.client().outbox().list_pending().unwrap().is_empty());
+
+        // The refusal is remembered across a restart.
+        let outbox = FileOutbox::new(&outbox_dir, DEFAULT_MAX_FILES).unwrap();
+        let restarted =
+            verify_daemon(&server.url, &verify_dir, outbox, simple_task_map(&["fk_409"]));
+        restarted.run_once(true).unwrap();
+        assert_eq!(server.evidence_requests.lock().unwrap().len(), 1);
+
+        // A new verdict for the same fork has a new key and is still delivered.
+        server.evidence_status.store(200, Ordering::Relaxed);
+        write_sample_verdict(&verdict_path, "fk_409", &"5".repeat(40));
+        assert_eq!(restarted.run_once(true).unwrap().flush.sent, 1);
+    }
+
+    #[test]
+    fn test_revoked_token_keeps_evidence_until_token_is_reissued() {
+        let tmp = TempDir::new("daemon_401");
+        let verify_dir = tmp.path.join("verify");
+        write_sample_verdict(&verify_dir.join("fk_401-verdict.json"), "fk_401", &"1".repeat(40));
+        let server = MockTeamdServer::start();
+        server.evidence_status.store(401, Ordering::Relaxed);
+
+        let outbox = FileOutbox::new(tmp.path.join("outbox"), DEFAULT_MAX_FILES).unwrap();
+        let daemon = verify_daemon(&server.url, &verify_dir, outbox, simple_task_map(&["fk_401"]));
+        assert_eq!(daemon.run_once(true).unwrap().flush.failed, 1);
+        assert_eq!(daemon.client().outbox().list_pending().unwrap().len(), 1);
+        // Within the backoff window the hub is left alone.
+        daemon.run_once(true).unwrap();
+        assert_eq!(server.evidence_requests.lock().unwrap().len(), 1);
+
+        server.evidence_status.store(200, Ordering::Relaxed);
+        assert_eq!(daemon.run_once(false).unwrap().flush.sent, 1);
+        assert!(daemon.client().outbox().list_pending().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_full_outbox_still_drains_and_catches_up() {
+        let tmp = TempDir::new("daemon_full");
+        let verify_dir = tmp.path.join("verify");
+        let forks = ["fk_full_0", "fk_full_1", "fk_full_2", "fk_full_3"];
+        for fork in forks {
+            write_sample_verdict(
+                &verify_dir.join(format!("{fork}-verdict.json")),
+                fork,
+                &"f".repeat(40),
+            );
+        }
+        let server = MockTeamdServer::start();
+        let outbox = FileOutbox::new(tmp.path.join("outbox"), 2).unwrap();
+        let daemon = verify_daemon(&server.url, &verify_dir, outbox, simple_task_map(&forks));
+
+        assert_eq!(daemon.run_once(true).unwrap().flush.sent, 2);
+        assert_eq!(daemon.run_once(true).unwrap().flush.sent, 2);
+        assert_eq!(server.evidence_requests.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn test_unreadable_evidence_file_does_not_stop_the_daemon() {
+        let tmp = TempDir::new("daemon_missing_file");
+        let verify_dir = tmp.path.join("verify");
+        write_sample_verdict(&verify_dir.join("fk_bad-verdict.json"), "fk_bad", &"b".repeat(40));
+        write_sample_verdict(&verify_dir.join("fk_good-verdict.json"), "fk_good", &"c".repeat(40));
+        let log_path = tmp.path.join("late.log");
+        let mut task_map = simple_task_map(&["fk_good"]);
+        task_map.insert(
+            "fk_bad".to_string(),
+            serde_json::from_value(json!({
+                "task_id": "T-BAD",
+                "evidence_files": [log_path.display().to_string()],
+            }))
+            .unwrap(),
+        );
+        let server = MockTeamdServer::start();
+        let outbox = FileOutbox::new(tmp.path.join("outbox"), DEFAULT_MAX_FILES).unwrap();
+        let daemon = verify_daemon(&server.url, &verify_dir, outbox, task_map);
+
+        // The loop keeps polling past the bad verdict and delivers it once its file exists.
+        let stop = AtomicBool::new(false);
+        let mut polls = 0;
+        daemon
+            .run_forever_with_sleep(&stop, |_| {
+                polls += 1;
+                let delivered = server.evidence_requests.lock().unwrap().len();
+                if polls == 1 {
+                    assert_eq!(delivered, 1);
+                    fs::write(&log_path, b"ok").unwrap();
+                } else {
+                    assert_eq!(delivered, 2);
+                    stop.store(true, Ordering::Relaxed);
+                }
+            })
+            .unwrap();
+        assert_eq!(polls, 2);
+    }
+
     #[test]
     fn test_exponential_backoff_sequence_and_cap() {
         let expected = vec![2u64, 4, 8, 16, 32, 60, 60];
@@ -2147,6 +2340,7 @@ mod tests {
             None,
             "win-coder",
             "/evidence",
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(enqueued.len(), 1);
@@ -2155,8 +2349,16 @@ mod tests {
         // Re-scan must not duplicate pending items
         let mut simple_map = HashMap::new();
         simple_map.insert("fk_scan".to_string(), TaskMapping::TaskId("T-SCAN".to_string()));
-        let enqueued_again =
-            scan_verify_dir(&verify_dir, &simple_map, &outbox, None, "", "/evidence").unwrap();
+        let enqueued_again = scan_verify_dir(
+            &verify_dir,
+            &simple_map,
+            &outbox,
+            None,
+            "",
+            "/evidence",
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert!(enqueued_again.is_empty());
 
         let server = MockTeamdServer::start();
