@@ -44,6 +44,8 @@ mod routes_get;
 mod routes_mutate;
 mod routes_post;
 #[cfg(test)]
+mod people_tests;
+#[cfg(test)]
 mod tests;
 
 use access::*;

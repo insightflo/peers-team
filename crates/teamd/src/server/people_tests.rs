@@ -1,0 +1,1465 @@
+//! Adversarial verification tests for the invited-member surface (TEAM-02).
+//!
+//! A hidden project is filled with a unique sentinel word, so every response a member
+//! device can provoke is scanned for that word: if any tool, route, or error text leaks
+//! hidden content, the scan fails. The tests also pin the remaining member guarantees —
+//! REST route gating, close-status refusals, actor/author spoofing, proposal approval,
+//! removal/unshare requeueing, invite-link lifecycle, and masked cross-project
+//! dependencies.
+
+use super::*;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::OnceLock;
+
+/// Sentinel that appears only inside the hidden project's data.
+const SENTINEL: &str = "SECRET_SENTINEL_94827";
+
+/// IDs that do not exist anywhere in the hub.
+const GHOST_PROJECT: &str = "ghost-project-94827";
+const GHOST_TASK: &str = "T-GHOST-94827";
+const GHOST_THREAD: &str = "THR-GHOST-94827";
+const GHOST_AREA: &str = "ghost-area-94827";
+
+/// `next_task`/`get_task_timeline` masks dependencies with this label, not real IDs.
+const MASKED_DEP: &str = "work outside your projects";
+
+/// Generic join-link error text shared by every failed preview/redeem.
+const GENERIC_INVITE_ERR: &str = "Invalid or expired invite link.";
+
+static PEOPLE_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+fn agent() -> ureq::Agent {
+    AGENT
+        .get_or_init(|| {
+            ureq::AgentBuilder::new()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+        })
+        .clone()
+}
+
+fn pj(method: &str, url: &str, body: Option<Value>, bearer: Option<&str>) -> (u16, Value) {
+    let mut req = agent().request(method, url).set("Accept", "application/json");
+    if let Some(tok) = bearer {
+        req = req.set("Authorization", &format!("Bearer {tok}"));
+    }
+    let resp = match body {
+        Some(b) => req.send_json(b),
+        None => req.call(),
+    };
+    match resp {
+        Ok(r) => (r.status(), r.into_json().unwrap_or(Value::Null)),
+        Err(ureq::Error::Status(status, r)) => (status, r.into_json().unwrap_or(Value::Null)),
+        Err(e) => panic!("HTTP {method} {url} failed: {e}"),
+    }
+}
+
+struct Hub {
+    handle: ServerHandle,
+    base: String,
+    dir: PathBuf,
+    /// Loopback owner credential for owner REST management calls.
+    owner_token: String,
+    /// Machine device token with no `person_id`: an owner's agent.
+    owner_agent_token: String,
+    hidden_project: String,
+    hidden_area: String,
+    hidden_task: String,
+    hidden_thread: String,
+}
+
+struct Member {
+    token: String,
+    host: String,
+    person_id: String,
+}
+
+fn spawn_hub() -> (ServerHandle, PathBuf) {
+    let id = PEOPLE_TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("teamd_p2_test_{}_{}", std::process::id(), id));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let server = TeamServer::bind(ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: true,
+        evidence_dir: dir.join("evidence"),
+        watchdog_sec: 0,
+        github_sync_sec: 0,
+        ..ServerConfig::default()
+    })
+    .expect("bind member test server");
+    (server.serve_in_background(), dir)
+}
+
+/// Insert a project with one pre-approved area straight into the hub database.
+fn insert_project(
+    hub: &Hub,
+    project_id: &str,
+    name: &str,
+    repo: &str,
+    description: &str,
+    area_id: &str,
+) {
+    let conn = db::connect(&hub.dir.join("teamd.db")).expect("open hub db");
+    conn.execute(
+        "INSERT INTO projects (project_id, name, repo, description, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![project_id, name, repo, description, db::now_ms()],
+    )
+    .expect("insert project");
+    conn.execute(
+        "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, approved_by, approved_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'human', 1, 1)",
+        rusqlite::params![area_id, project_id, "secret area", "[\"src/**\"]", "area/secret"],
+    )
+    .expect("insert area");
+}
+
+fn create_task_in(hub: &Hub, project_id: &str, area_id: &str, title: &str) -> String {
+    let conn = db::connect(&hub.dir.join("teamd.db")).expect("open hub db");
+    let task = db::create_task(
+        &conn,
+        &json!({"project_id": project_id, "area_id": area_id, "title": title}),
+    )
+    .expect("create test task");
+    task["task_id"].as_str().unwrap().to_string()
+}
+
+/// Start the hub with the sentinel-filled hidden project, an owner agent device, and
+/// the owner credential — all while sign-in is still off.
+fn setup_hub() -> Hub {
+    let (handle, dir) = spawn_hub();
+    let base = format!("http://{}", handle.addr());
+
+    let hidden_project = "secret-sentinel-94827".to_string();
+    let hidden_area = "sec-sentinel-94827".to_string();
+    let hidden_task;
+    let hidden_thread;
+    {
+        let conn = db::connect(&dir.join("teamd.db")).expect("open hub db");
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, description, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                &hidden_project,
+                format!("{SENTINEL} hidden project"),
+                "acme/secret-94827",
+                format!("Everything in here mentions {SENTINEL}."),
+                db::now_ms()
+            ],
+        )
+        .expect("insert hidden project");
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, approved_by, approved_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'human', 1, 1)",
+            rusqlite::params![
+                &hidden_area,
+                &hidden_project,
+                "secret area",
+                "[\"src/**\"]",
+                "area/secret"
+            ],
+        )
+        .expect("insert hidden area");
+        hidden_task = db::create_task(
+            &conn,
+            &json!({
+                "project_id": &hidden_project,
+                "area_id": &hidden_area,
+                "title": format!("{SENTINEL} hidden task"),
+                "description": format!("{SENTINEL} work item"),
+            }),
+        )
+        .expect("create hidden task")["task_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        hidden_thread = db::create_thread(
+            &conn,
+            &json!({
+                "project_id": &hidden_project,
+                "title": format!("{SENTINEL} hidden decision"),
+                "created_by": "owner-agent",
+            }),
+        )
+        .expect("create hidden thread")["thread_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    }
+
+    // The owner's agent device must be enrolled before sign-in is turned on.
+    let (s, issued) = pj(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"display_name": "owner-agent-94827"})),
+        None,
+    );
+    assert_eq!(s, 201, "mcp-token enrollment failed: {issued:?}");
+    let owner_agent_token = issued["token"].as_str().unwrap().to_string();
+
+    let owner_token = std::fs::read_to_string(dir.join(crate::auth::LOCAL_ACCESS_TOKEN_FILE))
+        .expect("read local access token")
+        .trim()
+        .to_string();
+
+    Hub {
+        handle,
+        base,
+        dir,
+        owner_token,
+        owner_agent_token,
+        hidden_project,
+        hidden_area,
+        hidden_task,
+        hidden_thread,
+    }
+}
+
+fn enable_sign_in(hub: &Hub) {
+    let (s, body) = pj(
+        "PUT",
+        &format!("{}/api/access/require-sign-in", hub.base),
+        Some(json!({"enabled": true})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 200, "enable sign-in failed: {body:?}");
+}
+
+/// Invite a person (via the owner credential) and redeem the join link.
+fn invite_member(hub: &Hub, display_name: &str, projects: &[&str]) -> Member {
+    let (s, inv) = pj(
+        "POST",
+        &format!("{}/api/people/invite", hub.base),
+        Some(json!({"display_name": display_name, "project_ids": projects})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 201, "invite {display_name} failed: {inv:?}");
+    let (s, joined) = pj(
+        "POST",
+        &format!("{}/join/redeem", hub.base),
+        Some(json!({
+            "code": inv["code"].as_str().unwrap_or(""),
+            "computer_name": display_name,
+        })),
+        None,
+    );
+    assert_eq!(s, 201, "redeem for {display_name} failed: {joined:?}");
+    Member {
+        token: joined["token"].as_str().unwrap().to_string(),
+        host: joined["host_id"].as_str().unwrap().to_string(),
+        person_id: joined["person_id"].as_str().unwrap().to_string(),
+    }
+}
+
+fn setup_member_hub(projects: &[&str]) -> (Hub, Member) {
+    let hub = setup_hub();
+    enable_sign_in(&hub);
+    let member = invite_member(&hub, "Mia Member", projects);
+    (hub, member)
+}
+
+// ---------------------------------------------------------------------------
+// MCP call helpers
+// ---------------------------------------------------------------------------
+
+fn mcp_call(base: &str, bearer: &str, params: Value) -> (u16, Value) {
+    pj(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": params,
+        })),
+        Some(bearer),
+    )
+}
+
+fn mcp_tool(base: &str, bearer: &str, tool: &str, args: Value) -> Value {
+    let (s, resp) = mcp_call(base, bearer, json!({"name": tool, "arguments": args}));
+    assert_eq!(s, 200, "tools/call {tool} returned HTTP {s}: {resp:?}");
+    resp
+}
+
+fn mcp_meta(base: &str, bearer: &str, tool: &str, args: Value) -> Value {
+    let (s, resp) = mcp_call(
+        base,
+        bearer,
+        json!({"name": "team_call_tool", "arguments": {"name": tool, "arguments": args}}),
+    );
+    assert_eq!(s, 200, "team_call_tool → {tool} returned HTTP {s}: {resp:?}");
+    resp
+}
+
+/// Assert the call produced a tool error and return its text.
+fn tool_err(resp: &Value, label: &str) -> String {
+    assert_eq!(
+        resp["result"]["isError"],
+        json!(true),
+        "{label}: expected an error result, got {resp:?}"
+    );
+    resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Assert the tool call succeeded.
+fn tool_ok(resp: &Value, label: &str) {
+    assert_eq!(
+        resp["result"]["isError"],
+        json!(false),
+        "{label}: expected success, got {resp:?}"
+    );
+}
+
+/// Scan a serialized response for content the member must never see.
+fn assert_no_leak(label: &str, resp: &Value, forbidden: &[&str]) {
+    let text = serde_json::to_string(resp).unwrap_or_default();
+    for word in forbidden {
+        assert!(
+            !text.contains(word),
+            "{label}: leaked forbidden content {word:?}: {text}"
+        );
+    }
+}
+
+/// Replace each caller-known ID with a placeholder so error texts can be compared
+/// byte-for-byte: a hidden real ID must produce exactly the same error as a missing one,
+/// apart from echoing back the very string the caller sent.
+fn mask_ids(text: &str, ids: &[&str]) -> String {
+    let mut out = text.to_string();
+    for &id in ids {
+        out = out.replace(id, "<ID>");
+    }
+    out
+}
+
+/// Arguments that aim every tool at the given resource IDs.
+fn sweep_args(name: &str, project: &str, task: &str, thread: &str, area: &str) -> Value {
+    match name {
+        "team_overview" | "next_task" | "check_decisions" | "list_project_members"
+        | "update_project" => json!({"project_id": project}),
+        "list_tasks" => json!({"project_id": project, "status": "queued"}),
+        "claim_task" | "heartbeat" | "update_task" | "log_task_entry" | "get_task_timeline" => {
+            json!({"task_id": task, "status": "running", "title": "x", "body": "x"})
+        }
+        "submit_evidence" => json!({"task_id": task, "decision": "pass", "reason": "x"}),
+        "open_decision" | "ask_user_question" => json!({"project_id": project, "title": "x"}),
+        "create_task" => json!({"project_id": project, "area_id": "api", "title": "x"}),
+        "update_decision" => json!({"thread_id": thread, "title": "x"}),
+        "gateway_list_connections" => json!({}),
+        "gateway_call_tool" => {
+            json!({"name": "team_overview", "arguments": {"project_id": project}})
+        }
+        "list_area_commits" => json!({"area_id": area}),
+        "update_area" => json!({"area_id": area, "description": "x"}),
+        "assign_project_member" => json!({"project_id": project, "peer_id": "some-peer"}),
+        other => panic!("unmapped tool in sentinel sweep: {other}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// (1) Every MCP tool must hide the sentinel project and treat hidden real IDs
+//     exactly like missing IDs — both directly and via team_call_tool.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn member_tools_hide_sentinel_project_and_match_missing_id_errors() {
+    let hub = setup_hub();
+    enable_sign_in(&hub);
+    let mia = invite_member(&hub, "Mia Member", &["peers-bridge"]);
+    let base = hub.base.clone();
+
+    let hidden_ids = [
+        hub.hidden_project.as_str(),
+        hub.hidden_task.as_str(),
+        hub.hidden_thread.as_str(),
+        hub.hidden_area.as_str(),
+    ];
+    let ghost_ids = [GHOST_PROJECT, GHOST_TASK, GHOST_THREAD, GHOST_AREA];
+
+    for &tool in crate::mcp::MCP_TOOL_NAMES {
+        let hidden_args =
+            sweep_args(tool, hidden_ids[0], hidden_ids[1], hidden_ids[2], hidden_ids[3]);
+        let ghost_args = sweep_args(tool, ghost_ids[0], ghost_ids[1], ghost_ids[2], ghost_ids[3]);
+
+        // Direct tools/call with the hidden project's real IDs: error, no sentinel.
+        let resp = mcp_tool(&base, &mia.token, tool, hidden_args.clone());
+        let err_hidden = tool_err(&resp, &format!("{tool} (hidden)"));
+        assert_no_leak(&format!("{tool} hidden"), &resp, &[SENTINEL]);
+
+        // Direct tools/call with nonexistent IDs: the same kind of error.
+        let resp = mcp_tool(&base, &mia.token, tool, ghost_args.clone());
+        let err_ghost = tool_err(&resp, &format!("{tool} (missing)"));
+        assert_no_leak(&format!("{tool} missing"), &resp, &[SENTINEL]);
+
+        // Masking only the ID the caller itself supplied, the two errors are identical.
+        assert_eq!(
+            mask_ids(&err_hidden, &hidden_ids),
+            mask_ids(&err_ghost, &ghost_ids),
+            "{tool}: error for a hidden real ID differs from a missing ID"
+        );
+
+        // The same two probes through the team_call_tool meta-tool.
+        let resp = mcp_meta(&base, &mia.token, tool, hidden_args);
+        let meta_err_hidden = tool_err(&resp, &format!("{tool} via meta (hidden)"));
+        assert_no_leak(&format!("{tool} meta hidden"), &resp, &[SENTINEL]);
+
+        let resp = mcp_meta(&base, &mia.token, tool, ghost_args);
+        let meta_err_ghost = tool_err(&resp, &format!("{tool} via meta (missing)"));
+        assert_no_leak(&format!("{tool} meta missing"), &resp, &[SENTINEL]);
+        assert_eq!(
+            mask_ids(&meta_err_hidden, &hidden_ids),
+            mask_ids(&meta_err_ghost, &ghost_ids),
+            "{tool} via meta: error for a hidden real ID differs from a missing ID"
+        );
+    }
+
+    // Unscoped listing calls succeed for the shared project but never mention the
+    // hidden project, its tasks, or its threads.
+    let unscoped_forbidden = [
+        SENTINEL,
+        hub.hidden_project.as_str(),
+        hub.hidden_task.as_str(),
+        hub.hidden_thread.as_str(),
+        "acme/secret-94827",
+    ];
+    for (tool, args) in [
+        ("team_overview", json!({})),
+        ("list_tasks", json!({})),
+        ("next_task", json!({})),
+        ("check_decisions", json!({})),
+    ] {
+        let resp = mcp_tool(&base, &mia.token, tool, args);
+        tool_ok(&resp, tool);
+        assert_no_leak(tool, &resp, &unscoped_forbidden);
+    }
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+// ---------------------------------------------------------------------------
+// (2) Member devices only reach /mcp, /heartbeat, /evidence, and /join;
+//     everything else answers 403 member_route_forbidden. Heartbeats about
+//     hidden tasks are 404, exactly like missing tasks.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn member_rest_routes_forbidden_and_heartbeat_scoped_to_shared_tasks() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let member = mia.token.clone();
+
+    let forbidden_routes: &[(&str, &str)] = &[
+        ("GET", "/api/team/stream"),
+        ("GET", "/api/projects"),
+        ("GET", "/api/tasks"),
+        ("GET", "/api/tasks/T-01"),
+        ("GET", "/api/threads"),
+        ("GET", "/api/inbox"),
+        ("GET", "/api/wbs"),
+        ("GET", "/api/areas"),
+        ("GET", "/api/people"),
+        ("GET", "/api/auth/me"),
+        ("GET", "/api/devices/installer"),
+        ("GET", "/health"),
+        ("POST", "/api/tasks"),
+        ("POST", "/api/people/invite"),
+        ("POST", "/api/tasks/T-01/approve-proposal"),
+        ("PUT", "/api/people/PER-NOT-REAL/projects"),
+        ("PUT", "/api/access/require-sign-in"),
+        ("PATCH", "/api/tasks/T-01"),
+        ("DELETE", "/api/people/PER-NOT-REAL"),
+    ];
+    for (method, path) in forbidden_routes {
+        let (s, body) = pj(method, &format!("{base}{path}"), None, Some(&member));
+        assert_eq!(s, 403, "{method} {path} for a member returned {s}: {body:?}");
+        assert_eq!(
+            body["code"], "member_route_forbidden",
+            "{method} {path}: {body:?}"
+        );
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Invited member devices"),
+            "{method} {path}: {body:?}"
+        );
+    }
+
+    // The member's own routes stay open.
+    let resp = agent()
+        .get(&format!("{base}/join"))
+        .set("Authorization", &format!("Bearer {member}"))
+        .call()
+        .expect("GET /join for member");
+    assert_eq!(resp.status(), 200);
+    assert!(
+        resp.header("Content-Type")
+            .unwrap_or("")
+            .starts_with("text/html")
+    );
+    let (s, hb) = pj(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({})),
+        Some(&member),
+    );
+    assert_eq!(s, 200, "member heartbeat ping failed: {hb:?}");
+    assert_eq!(hb["ok"], true);
+
+    // A heartbeat about a hidden task is 404 with the same body as for a missing task.
+    let (s, hidden_body) = pj(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": hub.hidden_task})),
+        Some(&member),
+    );
+    assert_eq!(s, 404, "heartbeat for hidden task: {hidden_body:?}");
+    let (s, ghost_body) = pj(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": GHOST_TASK})),
+        Some(&member),
+    );
+    assert_eq!(s, 404, "heartbeat for missing task: {ghost_body:?}");
+    assert_eq!(
+        mask_ids(hidden_body["error"].as_str().unwrap_or(""), &[hub.hidden_task.as_str()]),
+        mask_ids(ghost_body["error"].as_str().unwrap_or(""), &[GHOST_TASK]),
+        "heartbeat error for a hidden task differs from a missing task"
+    );
+    assert!(!format!("{hidden_body:?}").contains(SENTINEL));
+
+    // A heartbeat about a shared task works.
+    let t = create_task_in(&hub, "peers-bridge", "api", "heartbeat target");
+    let (s, hb) = pj(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": t})),
+        Some(&member),
+    );
+    assert_eq!(s, 200, "member heartbeat for shared task failed: {hb:?}");
+    assert_eq!(hb["task_id"], t.as_str());
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+// ---------------------------------------------------------------------------
+// (3) Members can never close tasks (verified/done/cancelled/human_closed),
+//     and their evidence always parks a task in verifying, never verified.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn member_cannot_close_tasks_and_evidence_stays_verifying() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let ty = invite_member(&hub, "Ty Member", &["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+
+    let t_mia = create_task_in(&hub, "peers-bridge", "api", "mia own work");
+    let t_ty = create_task_in(&hub, "peers-bridge", "api", "ty own work");
+
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "claim_task",
+        json!({"task_id": t_mia, "status": "running"}),
+    );
+    tool_ok(&resp, "mia claim");
+    assert_eq!(resp["result"]["structuredContent"]["status"], "running");
+    assert_eq!(
+        resp["result"]["structuredContent"]["assignee_id"],
+        mia.host.as_str()
+    );
+
+    let resp = mcp_tool(
+        &base,
+        &ty.token,
+        "claim_task",
+        json!({"task_id": t_ty, "status": "running"}),
+    );
+    tool_ok(&resp, "ty claim");
+
+    // Taking over another member's task is refused.
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "claim_task",
+        json!({"task_id": t_ty, "status": "running"}),
+    );
+    let err = tool_err(&resp, "mia claims ty's task");
+    assert!(err.contains("belongs to another member"), "{err}");
+
+    // No closing status is accepted — on their own task or another member's.
+    for tid in [&t_mia, &t_ty] {
+        for status in ["verified", "done", "cancelled", "human_closed"] {
+            let resp = mcp_tool(
+                &base,
+                &mia.token,
+                "claim_task",
+                json!({"task_id": tid, "status": status}),
+            );
+            let err = tool_err(&resp, &format!("claim {status} on {tid}"));
+            assert!(
+                err.contains("Invited members cannot set status"),
+                "claim {status} on {tid}: {err}"
+            );
+
+            let resp = mcp_meta(
+                &base,
+                &mia.token,
+                "claim_task",
+                json!({"task_id": tid, "status": status}),
+            );
+            let err = tool_err(&resp, &format!("team_call_tool claim {status} on {tid}"));
+            assert!(
+                err.contains("Invited members cannot set status"),
+                "team_call_tool claim {status} on {tid}: {err}"
+            );
+        }
+    }
+
+    // REST mutation routes are blocked at the gate before any task logic.
+    let (s, body) = pj(
+        "PATCH",
+        &format!("{base}/api/tasks/{t_mia}"),
+        Some(json!({"status": "done"})),
+        Some(&mia.token),
+    );
+    assert_eq!(s, 403, "member PATCH task returned {s}: {body:?}");
+    assert_eq!(body["code"], "member_route_forbidden");
+
+    // Member submit_evidence stores the evidence but parks the task in verifying.
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "submit_evidence",
+        json!({
+            "task_id": t_mia,
+            "decision": "pass",
+            "reason": "mia re-checked her work",
+            "producer_model": "zai/glm-5",
+            "fork_id": "fk-mia-own",
+        }),
+    );
+    tool_ok(&resp, "member submit_evidence");
+    let sc = &resp["result"]["structuredContent"];
+    assert_eq!(sc["task_status"], "verifying", "{resp:?}");
+    assert_eq!(sc["reject_reason"], "member_check_pending");
+    assert_eq!(sc["pending_owner_check"], true);
+
+    // The REST evidence route behaves the same way.
+    let (s, body) = pj(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_mia,
+            "fork_id": "fk-mia-rest",
+            "verdict": {
+                "decision": "pass",
+                "reason": "mia second check over REST",
+                "producer_model": "zai/glm-5",
+            },
+        })),
+        Some(&mia.token),
+    );
+    assert_eq!(s, 422, "member REST evidence returned {s}: {body:?}");
+    assert_eq!(body["task_status"], "verifying", "{body:?}");
+    assert_eq!(body["reject_reason"], "member_check_pending");
+
+    // The task is never verified, and the evidence is archived for the owner.
+    let (_, task) = pj(
+        "GET",
+        &format!("{base}/api/tasks/{t_mia}"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(task["status"], "verifying", "{task:?}");
+    let (_, ev) = pj(
+        "GET",
+        &format!("{base}/api/tasks/{t_mia}/evidence"),
+        None,
+        Some(&owner),
+    );
+    let count = ev["evidence"].as_array().map(Vec::len).unwrap_or(0);
+    assert_eq!(count, 2, "expected both member evidence rows: {ev:?}");
+
+    // Members are never asked to verify anyone's work.
+    let resp = mcp_tool(&base, &mia.token, "next_task", json!({"project_id": "peers-bridge"}));
+    tool_ok(&resp, "member next_task");
+    assert_eq!(
+        resp["result"]["structuredContent"]["tasks_to_check"],
+        json!([]),
+        "member next_task must never offer check work: {resp:?}"
+    );
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+// ---------------------------------------------------------------------------
+// (4) Spoofed actor/author/created_by are ignored; members cannot edit
+//     other people's tasks, decisions, or already-decided threads.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn member_cannot_spoof_actor_or_edit_others_work() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let ty = invite_member(&hub, "Ty Member", &["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+
+    // claim_task ignores a spoofed `actor`.
+    let t_mia = create_task_in(&hub, "peers-bridge", "api", "mia claimed work");
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "claim_task",
+        json!({"task_id": t_mia, "status": "running", "actor": "mac-coder"}),
+    );
+    tool_ok(&resp, "mia claim with spoofed actor");
+    let (_, audit) = pj(
+        "GET",
+        &format!("{base}/api/tasks/{t_mia}/audit"),
+        None,
+        Some(&owner),
+    );
+    let entries = audit["audit"].as_array().unwrap();
+    assert!(
+        !entries.iter().any(|e| e["actor"] == "mac-coder"),
+        "spoofed actor recorded in audit: {entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["actor"] == mia.host.as_str() && e["event"] == "transition"),
+        "claim not recorded under the member's host: {entries:?}"
+    );
+
+    // log_task_entry ignores a spoofed `author`.
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "log_task_entry",
+        json!({"task_id": t_mia, "body": "progress note", "author": "human"}),
+    );
+    tool_ok(&resp, "mia worklog with spoofed author");
+    let (_, timeline) = pj(
+        "GET",
+        &format!("{base}/api/tasks/{t_mia}/timeline"),
+        None,
+        Some(&owner),
+    );
+    let entries = timeline["entries"].as_array().unwrap();
+    assert!(
+        !entries.iter().any(|c| c["author"] == "human" || c["author"] == "mac-coder"),
+        "spoofed author recorded in timeline: {entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|c| c["author"] == mia.host.as_str() && c["type"] == "worklog"),
+        "worklog not recorded under the member's host: {entries:?}"
+    );
+
+    // create_task ignores spoofed created_by/assignee/verifier/status.
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "create_task",
+        json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "mia proposal",
+            "created_by": "mac-coder",
+            "assignee_id": "mac-coder",
+            "verifier_id": "mac-coder",
+            "status": "done",
+        }),
+    );
+    tool_ok(&resp, "member create_task");
+    let sc = &resp["result"]["structuredContent"];
+    assert_eq!(sc["created_by"], mia.host.as_str(), "{resp:?}");
+    assert_eq!(sc["status"], "queued", "{resp:?}");
+    assert!(sc["assignee_id"].is_null(), "{resp:?}");
+    assert!(sc["verifier_id"].is_null(), "{resp:?}");
+    assert_eq!(sc["proposed_by_person_id"], mia.person_id.as_str(), "{resp:?}");
+    assert!(sc["approved_at"].is_null(), "{resp:?}");
+
+    // open_decision ignores a spoofed created_by.
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "open_decision",
+        json!({
+            "project_id": "peers-bridge",
+            "title": "mia decision",
+            "created_by": "human",
+        }),
+    );
+    tool_ok(&resp, "member open_decision");
+    let mia_thread = resp["result"]["structuredContent"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (_, threads) = pj(
+        "GET",
+        &format!("{base}/api/threads?project_id=peers-bridge"),
+        None,
+        Some(&owner),
+    );
+    let th = threads["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["thread_id"] == json!(mia_thread))
+        .unwrap_or_else(|| panic!("mia thread missing from owner list: {threads:?}"));
+    assert_eq!(th["created_by"], mia.host.as_str(), "{th:?}");
+
+    // Members cannot edit another member's task or an owner's task.
+    let t_ty = create_task_in(&hub, "peers-bridge", "api", "ty work");
+    let resp = mcp_tool(
+        &base,
+        &ty.token,
+        "claim_task",
+        json!({"task_id": t_ty, "status": "running"}),
+    );
+    tool_ok(&resp, "ty claim");
+    for tid in [&t_ty, "T-01"] {
+        let resp = mcp_tool(
+            &base,
+            &mia.token,
+            "update_task",
+            json!({"task_id": tid, "title": "hijacked"}),
+        );
+        let err = tool_err(&resp, &format!("mia updates {tid}"));
+        assert!(
+            err.contains("You can only edit your own unapproved proposal"),
+            "update {tid}: {err}"
+        );
+    }
+
+    // Members cannot edit other people's decisions.
+    let resp = mcp_tool(
+        &base,
+        &ty.token,
+        "open_decision",
+        json!({"project_id": "peers-bridge", "title": "ty decision"}),
+    );
+    tool_ok(&resp, "ty open_decision");
+    let ty_thread = resp["result"]["structuredContent"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "update_decision",
+        json!({"thread_id": ty_thread, "title": "hijacked"}),
+    );
+    let err = tool_err(&resp, "mia updates ty's decision");
+    assert!(err.contains("You can only update your own decisions"), "{err}");
+
+    // The owner decides mia's thread; after that mia cannot touch it anymore.
+    let (s, body) = pj(
+        "POST",
+        &format!("{base}/api/threads/{mia_thread}/resolve"),
+        Some(json!({"resolution": "approved", "decided_by": "human"})),
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "resolve mia thread failed: {body:?}");
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "update_decision",
+        json!({"thread_id": mia_thread, "title": "after the decision"}),
+    );
+    let err = tool_err(&resp, "mia updates her decided thread");
+    assert!(
+        err.contains("Cannot modify a decision that the owner already decided"),
+        "{err}"
+    );
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+// ---------------------------------------------------------------------------
+// (5) A member's task proposal is invisible and unclaimable for the owner's
+//     agents until the owner approves it.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn member_proposal_hidden_from_owner_agent_until_approved() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner_agent = hub.owner_agent_token.clone();
+    let owner = hub.owner_token.clone();
+
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "create_task",
+        json!({"project_id": "peers-bridge", "area_id": "api", "title": "mia proposal"}),
+    );
+    tool_ok(&resp, "member proposal");
+    let proposal = resp["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        resp["result"]["structuredContent"]["status"],
+        "queued"
+    );
+    assert!(resp["result"]["structuredContent"]["approved_at"].is_null());
+
+    // Mia sees her own proposal as work she can pick up.
+    let resp = mcp_tool(&base, &mia.token, "next_task", json!({}));
+    tool_ok(&resp, "mia next_task");
+    assert!(
+        resp.to_string().contains(&proposal),
+        "mia cannot see her own proposal: {resp:?}"
+    );
+
+    // The owner's agent is neither offered the proposal nor allowed to claim it.
+    let resp = mcp_tool(
+        &base,
+        &owner_agent,
+        "next_task",
+        json!({"project_id": "peers-bridge"}),
+    );
+    tool_ok(&resp, "owner agent next_task");
+    let sc = &resp["result"]["structuredContent"];
+    for key in ["actionable_tasks", "tasks_to_check", "waiting_tasks"] {
+        let arr = sc[key].as_array().unwrap();
+        assert!(
+            !arr.iter().any(|t| t["task_id"] == json!(proposal)),
+            "{key} exposes the unapproved proposal {proposal}: {sc:?}"
+        );
+    }
+
+    let resp = mcp_tool(
+        &base,
+        &owner_agent,
+        "claim_task",
+        json!({"task_id": proposal, "status": "running"}),
+    );
+    let err = tool_err(&resp, "owner agent claims proposal");
+    assert!(
+        err.contains("proposal awaiting owner approval"),
+        "claim before approval: {err}"
+    );
+
+    // The owner approves; from then on it is normal, claimable work.
+    let (s, task) = pj(
+        "POST",
+        &format!("{base}/api/tasks/{proposal}/approve-proposal"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "approve-proposal failed: {task:?}");
+    assert!(task["approved_at"].as_i64().is_some(), "{task:?}");
+
+    let resp = mcp_tool(
+        &base,
+        &owner_agent,
+        "next_task",
+        json!({"project_id": "peers-bridge"}),
+    );
+    tool_ok(&resp, "owner agent next_task after approval");
+    let sc = &resp["result"]["structuredContent"];
+    assert!(
+        sc["actionable_tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == json!(proposal)),
+        "approved proposal not actionable: {sc:?}"
+    );
+
+    let resp = mcp_tool(
+        &base,
+        &owner_agent,
+        "claim_task",
+        json!({"task_id": proposal, "status": "running"}),
+    );
+    tool_ok(&resp, "owner agent claims approved proposal");
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+// ---------------------------------------------------------------------------
+// (6) Removing a person or unsharing a project takes effect immediately:
+//     tokens die with 401, active tasks requeue, history and audit stay.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn person_removal_and_unshare_requeue_and_revoke_access() {
+    let hub = setup_hub();
+    insert_project(
+        &hub,
+        "unshare-proj-94827",
+        "Unshare target",
+        "acme/unshare-94827",
+        "Project that will be unshared.",
+        "uns-api-94827",
+    );
+    enable_sign_in(&hub);
+    let mia = invite_member(&hub, "Mia Member", &["peers-bridge", "unshare-proj-94827"]);
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+    let member = mia.token.clone();
+    let person_id = mia.person_id.clone();
+
+    let t_pb_run = create_task_in(&hub, "peers-bridge", "api", "pb running work");
+    let t_pb_blk = create_task_in(&hub, "peers-bridge", "api", "pb blocked work");
+    let t_pb_done = create_task_in(&hub, "peers-bridge", "api", "pb done work");
+    let t_un_run = create_task_in(&hub, "unshare-proj-94827", "uns-api-94827", "unshared work");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).expect("open hub db");
+        for (tid, status, actor) in [
+            (&t_pb_run, "running", mia.host.as_str()),
+            (&t_pb_blk, "blocked", mia.host.as_str()),
+            (&t_un_run, "running", mia.host.as_str()),
+            (&t_pb_done, "done", "human"),
+        ] {
+            db::transition_task(
+                &conn,
+                tid,
+                status,
+                actor,
+                None,
+                Some(mia.host.as_str()),
+                None,
+            )
+            .unwrap();
+        }
+    }
+
+    // Before the change, the member sees the soon-to-be-unshared project.
+    let resp = mcp_tool(&base, &member, "list_tasks", json!({}));
+    tool_ok(&resp, "member list_tasks before unshare");
+    assert!(resp.to_string().contains(&t_un_run), "{resp:?}");
+
+    // Unsharing hides the project and requeues its active task.
+    let (s, body) = pj(
+        "PUT",
+        &format!("{base}/api/people/{person_id}/projects"),
+        Some(json!({"project_ids": ["peers-bridge"]})),
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "unshare failed: {body:?}");
+    assert_eq!(body["released_tasks"], 1, "{body:?}");
+
+    let resp = mcp_tool(&base, &member, "list_tasks", json!({}));
+    tool_ok(&resp, "member list_tasks after unshare");
+    assert!(
+        !resp.to_string().contains(&t_un_run),
+        "unshared task still visible: {resp:?}"
+    );
+    let resp = mcp_tool(
+        &base,
+        &member,
+        "team_overview",
+        json!({"project_id": "unshare-proj-94827"}),
+    );
+    let err = tool_err(&resp, "member overview of unshared project");
+    assert!(err.contains("Project not found"), "{err}");
+    let (s, hb) = pj(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": t_un_run})),
+        Some(&member),
+    );
+    assert_eq!(s, 404, "heartbeat for unshared task: {hb:?}");
+    let (_, task) = pj(
+        "GET",
+        &format!("{base}/api/tasks/{t_un_run}"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(task["status"], "queued", "{task:?}");
+    let (_, task) = pj(
+        "GET",
+        &format!("{base}/api/tasks/{t_pb_run}"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(task["status"], "running", "{task:?}");
+
+    // Removing the person kills the token immediately.
+    let (s, body) = pj(
+        "DELETE",
+        &format!("{base}/api/people/{person_id}"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "remove person failed: {body:?}");
+    assert_eq!(body["revoked_devices"], 1, "{body:?}");
+    assert_eq!(body["released_tasks"], 2, "{body:?}");
+
+    let (s, resp) = mcp_call(&base, &member, json!({"name": "team_overview", "arguments": {}}));
+    assert_eq!(s, 401, "removed member MCP call returned {s}: {resp:?}");
+    assert!(
+        resp["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Invalid or revoked MCP device Bearer token"),
+        "{resp:?}"
+    );
+    let (s, hb) = pj("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&member));
+    assert_eq!(s, 401, "removed member heartbeat returned {s}: {hb:?}");
+    assert!(
+        hb["error"].as_str().unwrap_or("").contains("Invalid or revoked device token"),
+        "{hb:?}"
+    );
+
+    // Running work went back to the queue; blocked work stays blocked without an
+    // assignee; finished work and its audit trail are untouched.
+    let (_, task) = pj(
+        "GET",
+        &format!("{base}/api/tasks/{t_pb_run}"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(task["status"], "queued", "{task:?}");
+    assert!(task["assignee_id"].is_null(), "{task:?}");
+    let (_, task) = pj(
+        "GET",
+        &format!("{base}/api/tasks/{t_pb_blk}"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(task["status"], "blocked", "{task:?}");
+    assert!(task["assignee_id"].is_null(), "{task:?}");
+    let (_, task) = pj(
+        "GET",
+        &format!("{base}/api/tasks/{t_pb_done}"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(task["status"], "done", "{task:?}");
+    assert_eq!(task["assignee_id"], mia.host.as_str(), "{task:?}");
+
+    // The requeue decisions are audited, and earlier audit names survive.
+    for (tid, event) in [(&t_un_run, "unshared_requeued"), (&t_pb_run, "person_removed_requeued"), (&t_pb_blk, "person_removed_requeued")] {
+        let (_, audit) = pj(
+            "GET",
+            &format!("{base}/api/tasks/{tid}/audit"),
+            None,
+            Some(&owner),
+        );
+        let entries = audit["audit"].as_array().unwrap();
+        assert!(
+            entries.iter().any(|e| e["event"] == event),
+            "{tid} missing {event} audit: {entries:?}"
+        );
+    }
+    let (_, audit) = pj(
+        "GET",
+        &format!("{base}/api/tasks/{t_pb_done}/audit"),
+        None,
+        Some(&owner),
+    );
+    let entries = audit["audit"].as_array().unwrap();
+    assert!(
+        !entries.iter().any(|e| e["event"] == "person_removed_requeued"),
+        "done task was touched by removal: {entries:?}"
+    );
+    assert!(
+        entries.iter().any(|e| e["actor"] == mia.host.as_str()),
+        "original audit names were lost: {entries:?}"
+    );
+
+    // The person shows up as removed, their invite is gone, and with no active
+    // people left, sign-in can be turned off again.
+    let (_, people) = pj("GET", &format!("{base}/api/people"), None, Some(&owner));
+    let entry = people["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["person_id"] == json!(person_id))
+        .unwrap_or_else(|| panic!("removed person missing from list: {people:?}"));
+    assert_eq!(entry["status"], "removed", "{entry:?}");
+    let (s, body) = pj(
+        "POST",
+        &format!("{base}/api/people/{person_id}/invite"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(s, 409, "invite for removed person returned {s}: {body:?}");
+    let (s, body) = pj(
+        "PUT",
+        &format!("{base}/api/access/require-sign-in"),
+        Some(json!({"enabled": false})),
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "disabling sign-in after removal: {body:?}");
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+// ---------------------------------------------------------------------------
+// (7) Invite links are single-use, revoked on regeneration, expiring after
+//     7 days, indistinguishable in every failure, and rate-limited.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn invite_lifecycle_single_use_revoked_expired_and_rate_limited() {
+    let hub = setup_hub();
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+
+    // Inviting people requires sign-in to be on first.
+    let (s, body) = pj(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({"display_name": "Early Bird", "project_ids": ["peers-bridge"]})),
+        Some(&owner),
+    );
+    assert_eq!(s, 409, "invite with sign-in off returned {s}: {body:?}");
+    assert_eq!(body["code"], "turn_on_sign_in_first", "{body:?}");
+
+    enable_sign_in(&hub);
+
+    // Invite validation: unknown project and empty name are rejected.
+    let (s, body) = pj(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({"display_name": "Ghost Hunter", "project_ids": [GHOST_PROJECT]})),
+        Some(&owner),
+    );
+    assert_eq!(s, 404, "invite with unknown project returned {s}: {body:?}");
+    let (s, body) = pj(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({"display_name": "   ", "project_ids": ["peers-bridge"]})),
+        Some(&owner),
+    );
+    assert_eq!(s, 400, "invite with empty name returned {s}: {body:?}");
+
+    // A real invite.
+    let (s, inv) = pj(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({"display_name": "Mia Member", "project_ids": ["peers-bridge"]})),
+        Some(&owner),
+    );
+    assert_eq!(s, 201, "invite failed: {inv:?}");
+    let code1 = inv["code"].as_str().unwrap().to_string();
+    let person_id = inv["person_id"].as_str().unwrap().to_string();
+    assert!(inv["join_url"].as_str().unwrap().contains("/join#"), "{inv:?}");
+    assert!(
+        inv["expires_at"].as_i64().unwrap() > db::now_ms(),
+        "invite must expire 7 days out: {inv:?}"
+    );
+
+    // Sign-in cannot be turned off while an invited person is active.
+    let (s, body) = pj(
+        "PUT",
+        &format!("{base}/api/access/require-sign-in"),
+        Some(json!({"enabled": false})),
+        Some(&owner),
+    );
+    assert_eq!(s, 409, "disable sign-in with people returned {s}: {body:?}");
+    assert_eq!(body["code"], "people_need_sign_in", "{body:?}");
+
+    // Redeem once, successfully.
+    let (s, joined) = pj(
+        "POST",
+        &format!("{base}/join/redeem"),
+        Some(json!({"code": code1, "computer_name": "mia-laptop"})),
+        None,
+    );
+    assert_eq!(s, 201, "redeem failed: {joined:?}");
+    assert!(joined["token"].as_str().unwrap().starts_with("ptm_"), "{joined:?}");
+    assert_eq!(joined["person_id"], person_id.as_str(), "{joined:?}");
+    assert!(
+        joined["mcp_url"].as_str().unwrap().ends_with("/mcp"),
+        "{joined:?}"
+    );
+    assert!(
+        joined["mcp_config"]["mcpServers"]["peers-team"]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/mcp"),
+        "{joined:?}"
+    );
+
+    // The person list reflects the member and the used invite.
+    let (_, people) = pj("GET", &format!("{base}/api/people"), None, Some(&owner));
+    let entry = people["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["person_id"] == json!(person_id))
+        .unwrap_or_else(|| panic!("person missing from list: {people:?}"));
+    assert_eq!(entry["status"], "active", "{entry:?}");
+    assert_eq!(entry["invite"]["status"], "used", "{entry:?}");
+    assert_eq!(entry["devices"].as_array().map(Vec::len), Some(1), "{entry:?}");
+
+    // The code is single-use: a second redeem fails like an unknown code.
+    let (s, used_body) = pj(
+        "POST",
+        &format!("{base}/join/redeem"),
+        Some(json!({"code": code1, "computer_name": "second-laptop"})),
+        None,
+    );
+    assert_eq!(s, 404, "used code redeem returned {s}: {used_body:?}");
+    assert_eq!(used_body["error"], GENERIC_INVITE_ERR, "{used_body:?}");
+
+    let (s, bad_body) = pj(
+        "POST",
+        &format!("{base}/join/preview"),
+        Some(json!({"code": "not-a-real-code"})),
+        None,
+    );
+    assert_eq!(s, 404, "unknown code preview returned {s}: {bad_body:?}");
+    assert_eq!(bad_body["error"], GENERIC_INVITE_ERR, "{bad_body:?}");
+
+    // Regenerating revokes the old code.
+    let (s, regen) = pj(
+        "POST",
+        &format!("{base}/api/people/{person_id}/invite"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(s, 201, "regenerate invite failed: {regen:?}");
+    let code2 = regen["code"].as_str().unwrap().to_string();
+    assert_ne!(code1, code2, "{regen:?}");
+    let (s, revoked_body) = pj(
+        "POST",
+        &format!("{base}/join/preview"),
+        Some(json!({"code": code1})),
+        None,
+    );
+    assert_eq!(s, 404, "revoked code preview returned {s}: {revoked_body:?}");
+    assert_eq!(revoked_body["error"], GENERIC_INVITE_ERR, "{revoked_body:?}");
+
+    // Expiry after 7 days fails identically.
+    let invite_id = regen["invite_id"].as_str().unwrap().to_string();
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).expect("open hub db");
+        conn.execute(
+            "UPDATE person_invites SET expires_at = ?1 WHERE invite_id = ?2",
+            rusqlite::params![db::now_ms() - 1, invite_id],
+        )
+        .expect("expire invite");
+    }
+    let (s, expired_body) = pj(
+        "POST",
+        &format!("{base}/join/preview"),
+        Some(json!({"code": code2})),
+        None,
+    );
+    assert_eq!(s, 404, "expired code preview returned {s}: {expired_body:?}");
+    assert_eq!(expired_body["error"], GENERIC_INVITE_ERR, "{expired_body:?}");
+    let (s, expired_redeem) = pj(
+        "POST",
+        &format!("{base}/join/redeem"),
+        Some(json!({"code": code2, "computer_name": "late-laptop"})),
+        None,
+    );
+    assert_eq!(s, 404, "expired code redeem returned {s}: {expired_redeem:?}");
+    assert_eq!(expired_redeem["error"], GENERIC_INVITE_ERR, "{expired_redeem:?}");
+
+    // After enough failed attempts, the join endpoints rate-limit with 429.
+    let (s, body) = pj(
+        "POST",
+        &format!("{base}/join/preview"),
+        Some(json!({"code": "yet-another-bad-code"})),
+        None,
+    );
+    assert_eq!(s, 429, "join rate limit returned {s}: {body:?}");
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Too many failed attempts"),
+        "{body:?}"
+    );
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+// ---------------------------------------------------------------------------
+// (8) A dependency outside the member's projects is masked, never shown by ID.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn hidden_dependency_masked_in_member_views() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+
+    // A shared task that depends on the hidden project's task.
+    let t_main = {
+        let conn = db::connect(&hub.dir.join("teamd.db")).expect("open hub db");
+        let task = db::create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "member main work",
+                "depends_on": [hub.hidden_task.as_str()],
+            }),
+        )
+        .expect("create task with hidden dep");
+        task["task_id"].as_str().unwrap().to_string()
+    };
+
+    // get_task_timeline masks the hidden dependency.
+    let resp = mcp_tool(&base, &mia.token, "get_task_timeline", json!({"task_id": t_main}));
+    tool_ok(&resp, "member timeline");
+    assert_eq!(
+        resp["result"]["structuredContent"]["task"]["depends_on"],
+        json!([MASKED_DEP]),
+        "{resp:?}"
+    );
+    let text = resp.to_string();
+    assert!(!text.contains(&hub.hidden_task), "raw hidden dep leaked: {text}");
+    assert!(!text.contains(SENTINEL), "{text}");
+
+    // next_task describes the wait without naming the hidden task.
+    let resp = mcp_tool(&base, &mia.token, "next_task", json!({}));
+    tool_ok(&resp, "member next_task");
+    let text = resp.to_string();
+    assert!(!text.contains(&hub.hidden_task), "raw hidden dep leaked: {text}");
+    assert!(!text.contains(SENTINEL), "{text}");
+    let waiting = resp["result"]["structuredContent"]["waiting_tasks"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let entry = waiting
+        .iter()
+        .find(|w| w["task_id"] == json!(t_main))
+        .unwrap_or_else(|| panic!("task {t_main} missing from waiting_tasks: {waiting:?}"));
+    assert_eq!(entry["waiting_for"], json!([MASKED_DEP]), "{entry:?}");
+
+    // The owner still sees the real dependency.
+    let (_, task) = pj(
+        "GET",
+        &format!("{base}/api/tasks/{t_main}"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(
+        task["depends_on"],
+        json!([hub.hidden_task.as_str()]),
+        "{task:?}"
+    );
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
