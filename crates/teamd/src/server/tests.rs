@@ -1333,6 +1333,50 @@ fn other_websites_cannot_use_an_open_hub_through_the_browser() {
 }
 
 #[test]
+fn a_heartbeat_without_a_task_keeps_the_device_online() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+    let (s, dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "idle-box", "display_name": "Idle box"})),
+        None,
+    );
+    assert_eq!(s, 201);
+    let token = dev["token"].as_str().unwrap();
+    let last_seen = || {
+        let (_, all) = http_json("GET", &format!("{base}/api/devices"), None, None);
+        let devices = all["devices"].as_array().unwrap().clone();
+        devices.iter().find(|d| d["host_id"] == "idle-box").unwrap()["last_seen_at"].clone()
+    };
+    assert!(last_seen().is_null());
+
+    // An idle machine has no task to report, only itself.
+    let beat = Some(json!({"peer_id": "idle-box-reporter", "phase": "online"}));
+    let (s, resp) = http_json("POST", &format!("{base}/heartbeat"), beat.clone(), Some(token));
+    assert_eq!(s, 200, "{resp:?}");
+    assert_eq!(resp["host_id"], "idle-box");
+    let first = last_seen().as_i64().expect("the device is online now");
+
+    // A report about a task the hub does not know still shows that the machine is up.
+    std::thread::sleep(Duration::from_millis(5));
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": "no-such-task"})),
+        Some(token),
+    );
+    assert_eq!(s, 404);
+    assert!(last_seen().as_i64().unwrap() > first);
+
+    let (s, _) = http_json("POST", &format!("{base}/heartbeat"), beat, Some("pt_wrong"));
+    assert_eq!(s, 401);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn auth_mode_none_me_endpoint_returns_local_authenticated() {
     let (handle, dir) = start_test_server(false);
     let base = format!("http://{}", handle.addr());
