@@ -127,7 +127,7 @@ HEALTH_OUT="$(curl -sS -w '\n%{http_code}' --max-time "$TIMEOUT_SEC" \
 HEALTH_CODE="${HEALTH_OUT##*$'\n'}"
 HEALTH_BODY="${HEALTH_OUT%$'\n'*}"
 
-if [[ "$HEALTH_CODE" == "200" ]] && printf '%s' "$HEALTH_BODY" | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
+if [[ "$HEALTH_CODE" == "200" ]] && grep -q '"ok"[[:space:]]*:[[:space:]]*true' <<<"$HEALTH_BODY"; then
   ok "GET /health -> HTTP 200 (ok:true)"
 else
   fail "GET /health -> HTTP ${HEALTH_CODE} (expected 200 with \"ok\":true)"
@@ -142,7 +142,7 @@ ROOT_OUT="$(curl -sS -w '\n%{http_code}' --max-time "$TIMEOUT_SEC" \
 ROOT_CODE="${ROOT_OUT##*$'\n'}"
 ROOT_BODY="${ROOT_OUT%$'\n'*}"
 
-if [[ "$ROOT_CODE" == "200" ]] && printf '%s' "$ROOT_BODY" | grep -qiE '<!doctype html|<html'; then
+if [[ "$ROOT_CODE" == "200" ]] && grep -qiE '<!doctype html|<html' <<<"$ROOT_BODY"; then
   ok "GET / -> HTTP 200 (HTML console served)"
 else
   fail "GET / -> HTTP ${ROOT_CODE} (expected 200 HTML console)"
@@ -158,7 +158,7 @@ SSE_HEADERS="$(curl -sS -D - -o /dev/null --connect-timeout "$TIMEOUT_SEC" --max
   "${TEAMD_URL}/api/team/stream" 2>/dev/null || true)"
 SSE_STATUS="$(printf '%s\n' "$SSE_HEADERS" | awk 'toupper($1) ~ /^HTTP\// { code=$2 } END { print code }')"
 
-if [[ "$SSE_STATUS" == "200" ]] && printf '%s\n' "$SSE_HEADERS" | grep -qi 'content-type:.*text/event-stream'; then
+if [[ "$SSE_STATUS" == "200" ]] && grep -qi 'content-type:.*text/event-stream' <<<"$SSE_HEADERS"; then
   ok "GET /api/team/stream -> HTTP 200 (Content-Type: text/event-stream)"
 elif [[ "$SSE_STATUS" == "401" ]]; then
   ok "GET /api/team/stream -> HTTP 401 (console auth enabled; SSE endpoint reachable)"
@@ -198,9 +198,9 @@ MCP_AUTH_HEADER=()
 MCP_CODE="${MCP_OUT##*$'\n'}"
 MCP_RESP="${MCP_OUT%$'\n'*}"
 
-if [[ "$MCP_CODE" == "200" ]] && printf '%s' "$MCP_RESP" | grep -q '"peers-team"'; then
+if [[ "$MCP_CODE" == "200" ]] && grep -q '"peers-team"' <<<"$MCP_RESP"; then
   ok "POST /mcp (initialize) -> HTTP 200 (peers-team MCP server ready)"
-elif [[ "$MCP_CODE" == "401" && "$MCP_WITH_TOKEN" -eq 0 ]] && printf '%s' "$MCP_RESP" | grep -q '"jsonrpc"'; then
+elif [[ "$MCP_CODE" == "401" && "$MCP_WITH_TOKEN" -eq 0 ]] && grep -q '"jsonrpc"' <<<"$MCP_RESP"; then
   ok "POST /mcp (initialize) -> HTTP 401 JSON-RPC (endpoint reachable & enforcing Bearer auth)"
 elif [[ "$MCP_CODE" == "302" || "$MCP_CODE" == "403" ]]; then
   fail "POST /mcp (initialize) -> HTTP ${MCP_CODE} (proxy/Cloudflare Access may be blocking /mcp; see deploy/cloudflare-access-guide.md)"
@@ -230,7 +230,7 @@ if [[ -n "$RELAY_URL" ]]; then
     RELAY_CODE="${RELAY_OUT##*$'\n'}"
     RELAY_RESP="${RELAY_OUT%$'\n'*}"
 
-    if [[ "$RELAY_CODE" == "200" ]] && printf '%s' "$RELAY_RESP" | grep -q '"peers-relay"'; then
+    if [[ "$RELAY_CODE" == "200" ]] && grep -q '"peers-relay"' <<<"$RELAY_RESP"; then
       ok "GET ${RELAY_HTTP}/healthz -> HTTP 200 (peers-relay healthy)"
     else
       fail "GET ${RELAY_HTTP}/healthz -> HTTP ${RELAY_CODE} (expected 200 with \"peers-relay\")"
