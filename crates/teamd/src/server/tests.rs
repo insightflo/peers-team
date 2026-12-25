@@ -32,6 +32,7 @@ fn start_test_server_with_auth(seed: bool, auth: AuthConfig) -> (ServerHandle, P
         broker_url: None,
         broker_token: None,
         watchdog_sec: 0,
+        github_sync_sec: 0,
         require_cross_device: false,
         sse_keepalive_sec: 2,
         trust_proxy_headers: false,
@@ -555,6 +556,7 @@ fn slow_github_sync_does_not_block_other_requests() {
         seed: true,
         evidence_dir: dir.join("evidence"),
         watchdog_sec: 0,
+        github_sync_sec: 0,
         ..ServerConfig::default()
     })
     .expect("bind test server");
@@ -587,6 +589,63 @@ fn slow_github_sync_does_not_block_other_requests() {
     assert!(synced["synced_areas"].as_i64().unwrap_or(0) >= 1, "{synced:?}");
 
     github_thread.join().unwrap();
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn github_is_synced_without_anyone_asking() {
+    let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("teamd_github_auto_{}_{id}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Knows one open pull request, whose body names a task of the demo project.
+    let github = TcpListener::bind("127.0.0.1:0").unwrap();
+    let github_url = format!("http://{}", github.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in github.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let Ok(req) = HttpRequest::parse(&mut stream) else { continue };
+            let is_list = req.path.ends_with("/pulls") && req.query_param("head").is_none();
+            let (status, body) = if is_list {
+                let repo = req.path.trim_start_matches("/repos/").trim_end_matches("/pulls");
+                let head = json!({"ref": "fix/x", "repo": {"full_name": repo}});
+                let pull = json!({"number": 77, "state": "open", "body": "task_id: T-05", "head": head});
+                (200, json!([pull]))
+            } else {
+                (404, json!({"message": "Not Found"}))
+            };
+            let _ = HttpResponse::json(status, body).write_to(&mut stream);
+        }
+    });
+
+    let mut server = TeamServer::bind(ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: true,
+        evidence_dir: dir.join("evidence"),
+        watchdog_sec: 0,
+        ..ServerConfig::default()
+    })
+    .expect("bind test server");
+    Arc::get_mut(&mut server.state)
+        .expect("server not started yet")
+        .github_client = Some(GitHubClient::new("ghp_test", github_url, 5));
+    let handle = server.serve_in_background();
+    let url = format!("http://{}/api/tasks/T-05", handle.addr());
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut pr_number = Value::Null;
+    while pr_number != 77 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
+        let (status, task) = http_json("GET", &url, None, None);
+        assert_eq!(status, 200, "{task:?}");
+        pr_number = task["pr_number"].clone();
+    }
+    assert_eq!(pr_number, 77);
+
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }

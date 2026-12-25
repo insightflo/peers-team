@@ -34,6 +34,8 @@ fn print_help() {
            --broker-url <URL>             peers-bridge broker base URL (default: PEERS_BROKER_URL env)\n\
            --broker-token <TOKEN>         peers-bridge broker hub token (default: PEERS_BROKER_TOKEN env)\n\
            --watchdog-sec <SECS>          Lease watchdog interval in seconds, 0 disables (default: 15)\n\
+           --github-sync-sec <SECS>       Sync branches and pull requests this often when a GitHub token is\n\
+                                          set, 0 disables (default: TEAMD_GITHUB_SYNC_SEC or 300)\n\
            --web-dir <DIR>                Optional directory containing team.html override\n\
            --trust-proxy-headers          Count login failures by the last X-Forwarded-For address from any\n\
                                           peer; set it when a reverse proxy runs in another container or host\n\
@@ -73,6 +75,14 @@ fn env_non_empty(key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// `0` turns the automatic sync off; short intervals would use up GitHub's hourly limit.
+fn parse_sync_interval(raw: &str) -> Result<u64, String> {
+    match raw.trim().parse::<u64>() {
+        Ok(sec) if sec == 0 || sec >= 60 => Ok(sec),
+        _ => Err(format!("invalid GitHub sync interval: {raw} (0, or 60 seconds and more)")),
+    }
+}
+
 fn parse_args<I>(args: I) -> Result<ParseOutcome, String>
 where
     I: IntoIterator<Item = String>,
@@ -106,6 +116,10 @@ where
         broker_token: env_non_empty("PEERS_BROKER_TOKEN"),
         relay_url: env_non_empty("TEAMD_RELAY_URL"),
         relay_key_file: env_non_empty("TEAMD_RELAY_KEY_FILE").map(PathBuf::from),
+        github_sync_sec: match env_non_empty("TEAMD_GITHUB_SYNC_SEC") {
+            Some(raw) => parse_sync_interval(&raw)?,
+            None => ServerConfig::default().github_sync_sec,
+        },
         trust_proxy_headers: env_non_empty("TEAMD_TRUST_PROXY_HEADERS")
             .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes")),
         auth: auth_cfg,
@@ -164,6 +178,10 @@ where
                 cfg.watchdog_sec = raw
                     .parse::<u64>()
                     .map_err(|_| format!("invalid --watchdog-sec value: {raw}"))?;
+            }
+            "--github-sync-sec" => {
+                let raw = take_val("--github-sync-sec")?;
+                cfg.github_sync_sec = parse_sync_interval(&raw)?;
             }
             "--web-dir" => {
                 let v = take_val("--web-dir")?;
@@ -327,6 +345,7 @@ mod tests {
             "/tmp/ev".to_string(),
             "--watchdog-sec".to_string(),
             "0".to_string(),
+            "--github-sync-sec=0".to_string(),
             "--web-dir".to_string(),
             "/tmp/web".to_string(),
             "--auth-mode".to_string(),
@@ -357,6 +376,7 @@ mod tests {
                 assert!(cfg.seed);
                 assert_eq!(cfg.evidence_dir, PathBuf::from("/tmp/ev"));
                 assert_eq!(cfg.watchdog_sec, 0);
+                assert_eq!(cfg.github_sync_sec, 0);
                 assert_eq!(cfg.web_dir, Some(PathBuf::from("/tmp/web")));
                 assert_eq!(cfg.auth.mode, AuthMode::Both);
                 assert_eq!(cfg.auth.admin_user, "root");
