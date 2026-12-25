@@ -32,6 +32,7 @@ fn start_test_server_with_auth(seed: bool, auth: AuthConfig) -> (ServerHandle, P
         broker_url: None,
         broker_token: None,
         watchdog_sec: 0,
+        github_sync_sec: 0,
         require_cross_device: false,
         sse_keepalive_sec: 2,
         trust_proxy_headers: false,
@@ -471,6 +472,59 @@ fn web_dir_override_serves_custom_html() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The arguments are the example of docs/mcp-guide.md, plus the usage fields.
+#[test]
+fn evidence_sent_as_the_mcp_tool_describes_it_verifies_the_task() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+    let (_, task) = http_json(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({"title": "Docs", "project_id": "peers-bridge", "area_id": "docs", "status": "running"})),
+        None,
+    );
+    let task_id = task["task_id"].as_str().unwrap();
+    let (_, issued) = http_json("POST", &format!("{base}/api/devices/mcp-token"), Some(json!({})), None);
+    let (status, answer) = http_json(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "submit_evidence", "arguments": {
+                "task_id": task_id,
+                "fork_id": "fork-01",
+                "target_head": "abcdef1234567890abcdef1234567890abcdef12",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "coder_model": "cognition/devin-coder",
+                "reason": "Independent verifier reproduced the checks.",
+                "checked_commands": ["cargo test --workspace"],
+                "artifacts": [{"type": "test-log", "path": "artifacts/test.log"}],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+                "input_tokens": 1200,
+                "output_tokens": 300,
+                "cost_usd": 0.25,
+            }},
+        })),
+        issued["token"].as_str(),
+    );
+    assert_eq!(status, 200);
+    let result = &answer["result"]["structuredContent"];
+    assert_eq!(result["reject_reason"], Value::Null, "{answer:?}");
+    assert_eq!(result["task_status"], "verified");
+
+    let (_, stored) = http_json("GET", &format!("{base}/api/tasks/{task_id}/evidence"), None, None);
+    let stored = &stored["evidence"][0];
+    assert_eq!(stored["producer_model"], "google/gemini-verifier");
+    assert_eq!(stored["telemetry"]["input_tokens"], 1200);
+    assert_eq!(stored["telemetry"]["cost_usd"], 0.25);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn slow_github_sync_does_not_block_other_requests() {
     let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
@@ -502,6 +556,7 @@ fn slow_github_sync_does_not_block_other_requests() {
         seed: true,
         evidence_dir: dir.join("evidence"),
         watchdog_sec: 0,
+        github_sync_sec: 0,
         ..ServerConfig::default()
     })
     .expect("bind test server");
@@ -534,6 +589,63 @@ fn slow_github_sync_does_not_block_other_requests() {
     assert!(synced["synced_areas"].as_i64().unwrap_or(0) >= 1, "{synced:?}");
 
     github_thread.join().unwrap();
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn github_is_synced_without_anyone_asking() {
+    let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("teamd_github_auto_{}_{id}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Knows one open pull request, whose body names a task of the demo project.
+    let github = TcpListener::bind("127.0.0.1:0").unwrap();
+    let github_url = format!("http://{}", github.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in github.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let Ok(req) = HttpRequest::parse(&mut stream) else { continue };
+            let is_list = req.path.ends_with("/pulls") && req.query_param("head").is_none();
+            let (status, body) = if is_list {
+                let repo = req.path.trim_start_matches("/repos/").trim_end_matches("/pulls");
+                let head = json!({"ref": "fix/x", "repo": {"full_name": repo}});
+                let pull = json!({"number": 77, "state": "open", "body": "task_id: T-05", "head": head});
+                (200, json!([pull]))
+            } else {
+                (404, json!({"message": "Not Found"}))
+            };
+            let _ = HttpResponse::json(status, body).write_to(&mut stream);
+        }
+    });
+
+    let mut server = TeamServer::bind(ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: true,
+        evidence_dir: dir.join("evidence"),
+        watchdog_sec: 0,
+        ..ServerConfig::default()
+    })
+    .expect("bind test server");
+    Arc::get_mut(&mut server.state)
+        .expect("server not started yet")
+        .github_client = Some(GitHubClient::new("ghp_test", github_url, 5));
+    let handle = server.serve_in_background();
+    let url = format!("http://{}/api/tasks/T-05", handle.addr());
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut pr_number = Value::Null;
+    while pr_number != 77 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
+        let (status, task) = http_json("GET", &url, None, None);
+        assert_eq!(status, 200, "{task:?}");
+        pr_number = task["pr_number"].clone();
+    }
+    assert_eq!(pr_number, 77);
+
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1280,6 +1392,50 @@ fn other_websites_cannot_use_an_open_hub_through_the_browser() {
 }
 
 #[test]
+fn a_heartbeat_without_a_task_keeps_the_device_online() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+    let (s, dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "idle-box", "display_name": "Idle box"})),
+        None,
+    );
+    assert_eq!(s, 201);
+    let token = dev["token"].as_str().unwrap();
+    let last_seen = || {
+        let (_, all) = http_json("GET", &format!("{base}/api/devices"), None, None);
+        let devices = all["devices"].as_array().unwrap().clone();
+        devices.iter().find(|d| d["host_id"] == "idle-box").unwrap()["last_seen_at"].clone()
+    };
+    assert!(last_seen().is_null());
+
+    // An idle machine has no task to report, only itself.
+    let beat = Some(json!({"peer_id": "idle-box-reporter", "phase": "online"}));
+    let (s, resp) = http_json("POST", &format!("{base}/heartbeat"), beat.clone(), Some(token));
+    assert_eq!(s, 200, "{resp:?}");
+    assert_eq!(resp["host_id"], "idle-box");
+    let first = last_seen().as_i64().expect("the device is online now");
+
+    // A report about a task the hub does not know still shows that the machine is up.
+    std::thread::sleep(Duration::from_millis(5));
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": "no-such-task"})),
+        Some(token),
+    );
+    assert_eq!(s, 404);
+    assert!(last_seen().as_i64().unwrap() > first);
+
+    let (s, _) = http_json("POST", &format!("{base}/heartbeat"), beat, Some("pt_wrong"));
+    assert_eq!(s, 401);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn auth_mode_none_me_endpoint_returns_local_authenticated() {
     let (handle, dir) = start_test_server(false);
     let base = format!("http://{}", handle.addr());
@@ -1420,6 +1576,15 @@ fn mcp_streamable_http_and_token_endpoint_and_auth_guards() {
     assert_eq!(s, 200);
     assert_eq!(ov["result"]["isError"], false);
     assert!(ov["result"]["structuredContent"]["kpi"].is_object());
+
+    // The seeded open tasks belong to another agent or wait for one, so add a free one.
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({"title": "free task", "area_id": "docs"})),
+        None,
+    );
+    assert_eq!(s, 201);
 
     let (s, _, next_r) = call_mcp(4, "next_task", json!({}));
     assert_eq!(s, 200);
@@ -1571,6 +1736,188 @@ fn mcp_streamable_http_and_token_endpoint_and_auth_guards() {
 
     ah.shutdown();
     let _ = std::fs::remove_dir_all(&auth_dir);
+}
+
+/// A zero-install agent talking to `/mcp` with its own device token.
+struct McpAgent {
+    base: String,
+    host_id: String,
+    token: String,
+}
+
+impl McpAgent {
+    fn connect(base: &str, name: &str) -> Self {
+        let (status, issued) = http_json(
+            "POST",
+            &format!("{base}/api/devices/mcp-token"),
+            Some(json!({"display_name": name})),
+            None,
+        );
+        assert_eq!(status, 201, "{issued:?}");
+        Self {
+            base: base.to_string(),
+            host_id: issued["host_id"].as_str().unwrap().to_string(),
+            token: issued["token"].as_str().unwrap().to_string(),
+        }
+    }
+
+    /// Call one tool: `Ok` with its structured result or `Err` with the error text.
+    fn call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
+        let (status, resp) = http_json(
+            "POST",
+            &format!("{}/mcp", self.base),
+            Some(json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": tool, "arguments": arguments}
+            })),
+            Some(&self.token),
+        );
+        assert_eq!(status, 200, "{resp:?}");
+        let result = &resp["result"];
+        if result["isError"] == json!(true) {
+            return Err(result["content"][0]["text"].as_str().unwrap_or("").to_string());
+        }
+        Ok(result["structuredContent"].clone())
+    }
+
+    fn next_ids(&self) -> Vec<String> {
+        let next = self.call("next_task", json!({})).unwrap();
+        next["actionable_tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["task_id"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+/// Hub with one approved area `docs`; returns a function that adds a task to it.
+fn hub_with_docs_area(base: &str) -> impl Fn(Value) -> String + '_ {
+    let post = move |path: &str, body: Value| {
+        let (status, resp) = http_json("POST", &format!("{base}{path}"), Some(body), None);
+        assert!(status < 300, "{path}: {status} {resp:?}");
+        resp
+    };
+    post("/api/projects", json!({"project_id": "shop", "repo": "acme/shop"}));
+    post(
+        "/api/areas",
+        json!({"area_id": "docs", "project_id": "shop", "name": "docs", "scope_globs": ["docs/**"]}),
+    );
+    post("/api/areas/docs/approve", json!({"approved_by": "human"}));
+    move |extra: Value| {
+        let mut body = json!({"project_id": "shop", "area_id": "docs", "title": "a task"});
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let task = post("/api/tasks", body);
+        task["task_id"].as_str().unwrap().to_string()
+    }
+}
+
+#[test]
+fn a_task_claimed_by_one_agent_is_not_given_to_another() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let add_task = hub_with_docs_area(&base);
+    let first = add_task(json!({}));
+    let second = add_task(json!({}));
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+
+    let claimed = ann.call("claim_task", json!({"task_id": first})).unwrap();
+    assert_eq!(claimed["status"], "running");
+    assert_eq!(claimed["assignee_id"], json!(ann.host_id), "the board shows who works on it");
+    assert!(claimed["lease_until"].as_i64().is_some(), "a silent agent must not keep it forever");
+
+    let refused = bob.call("claim_task", json!({"task_id": first})).unwrap_err();
+    assert!(refused.contains("already being worked on by ann"), "{refused}");
+    assert_eq!(bob.next_ids(), std::slice::from_ref(&second));
+    assert_eq!(ann.next_ids()[0], first, "own open work comes first");
+    ann.call("claim_task", json!({"task_id": first})).expect("claiming again renews the lease");
+
+    // Once the lease ran out, someone else may take over.
+    let conn = db::connect(&dir.join("teamd.db")).unwrap();
+    conn.execute("UPDATE tasks SET lease_until = 1 WHERE task_id = ?1", [&first]).unwrap();
+    let taken = bob.call("claim_task", json!({"task_id": first})).unwrap();
+    assert_eq!(taken["assignee_id"], json!(bob.host_id));
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn next_task_and_claims_respect_dependencies_closed_tasks_and_assignments() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let add_task = hub_with_docs_area(&base);
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+    let done_first = add_task(json!({"title": "schema"}));
+    let later = add_task(json!({"title": "endpoint", "depends_on": [done_first]}));
+    let urgent = add_task(json!({"title": "hotfix", "priority": "P0"}));
+
+    let next = ann.call("next_task", json!({})).unwrap();
+    assert_eq!(ann.next_ids(), [urgent.clone(), done_first.clone()], "{next:?}");
+    assert_eq!(next["waiting_tasks"][0]["task_id"], json!(later));
+    let early = ann.call("claim_task", json!({"task_id": later})).unwrap_err();
+    assert!(early.contains(&format!("{done_first} (queued)")), "{early}");
+
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{done_first}/transition"),
+        Some(json!({"status": "done", "actor": "human"})),
+        None,
+    );
+    assert_eq!(s, 200);
+    let closed = ann.call("claim_task", json!({"task_id": done_first})).unwrap_err();
+    assert!(closed.contains("is closed (done)"), "{closed}");
+
+    // A person can assign work to a zero-install agent, and it stays with that agent.
+    let (s, assigned) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{later}/assign"),
+        Some(json!({"assignee_id": bob.host_id, "actor": "human"})),
+        None,
+    );
+    assert_eq!(s, 200, "{assigned:?}");
+    assert_eq!(bob.next_ids(), [later.clone(), urgent.clone()]);
+    assert_eq!(ann.next_ids(), std::slice::from_ref(&urgent));
+    let taken = ann.call("claim_task", json!({"task_id": later})).unwrap_err();
+    assert!(taken.contains("is assigned to bob"), "{taken}");
+    bob.call("claim_task", json!({"task_id": later})).unwrap();
+
+    let one = bob.call("next_task", json!({"limit": 1})).unwrap();
+    assert_eq!(one["actionable_tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(one["actionable_total"], 2);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn zero_install_agents_can_register_their_role_and_keep_broker_assignments() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+    let ann = McpAgent::connect(&base, "ann");
+
+    // The server instructions tell every new agent to make this call.
+    let entry = ann
+        .call(
+            "assign_project_member",
+            json!({"peer_id": ann.host_id, "project_role": "implementer", "owned_area_ids": ["docs"]}),
+        )
+        .expect("a new agent can join the roster");
+    assert_eq!(entry["peer_id"], json!(ann.host_id), "{entry:?}");
+
+    // The same agent may also be known as a broker peer: its assignment is not overwritten.
+    let (s, task) = http_json(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({"title": "given to a1", "area_id": "docs", "assignee_id": "a1-coder"})),
+        None,
+    );
+    assert_eq!(s, 201, "{task:?}");
+    let claimed = ann.call("claim_task", json!({"task_id": task["task_id"]})).unwrap();
+    assert_eq!(claimed["assignee_id"], "a1-coder");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -5022,6 +5369,50 @@ fn mcp_update_project_structured_summary_security_and_human_e2e() {
     );
     assert_eq!(s, 200, "{duplicated_status:?}");
     assert_eq!(duplicated_status["result"]["isError"], true, "{duplicated_status:?}");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn github_sync_publishes_only_when_state_changes_or_tasks_move() {
+    let (handle, dir) = start_test_server(true);
+    let conn = db::connect(&dir.join("teamd.db")).unwrap();
+
+    let mut last = HashMap::new();
+    let idle = json!({
+        "synced_areas": 1,
+        "drift_warnings": 0,
+        "violations": 0,
+        "linked_tasks": 0,
+        "merged_tasks": 0,
+        "errors": [],
+        "remote_todos": null,
+    });
+    let snap1 = github_sync_snapshot(&conn, "peers-bridge", &idle);
+    assert!(should_publish_github_sync(&mut last, "peers-bridge", &idle, snap1.clone()));
+    assert!(!should_publish_github_sync(&mut last, "peers-bridge", &idle, snap1.clone()));
+
+    let linked = json!({
+        "synced_areas": 1,
+        "drift_warnings": 0,
+        "violations": 0,
+        "linked_tasks": 1,
+        "merged_tasks": 0,
+        "errors": [],
+        "remote_todos": null,
+    });
+    assert!(should_publish_github_sync(&mut last, "peers-bridge", &linked, snap1.clone()));
+    assert!(!should_publish_github_sync(&mut last, "peers-bridge", &idle, snap1));
+
+    conn.execute(
+        "UPDATE areas SET head_sha = 'new-sha-123456' WHERE project_id = 'peers-bridge'",
+        [],
+    )
+    .unwrap();
+    let snap2 = github_sync_snapshot(&conn, "peers-bridge", &idle);
+    assert!(should_publish_github_sync(&mut last, "peers-bridge", &idle, snap2.clone()));
+    assert!(!should_publish_github_sync(&mut last, "peers-bridge", &idle, snap2));
 
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);

@@ -1,5 +1,9 @@
 use super::*;
 
+/// A device counts as online this long after its last sign of life. The console uses the
+/// same limit (`hbClass` in `web/src/js/10-view-devices.js`).
+const DEVICE_ONLINE_MS: i64 = 120_000;
+
 pub(super) fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpResponse {
     let path = req.path.as_str();
     let parts = path_segments(path);
@@ -159,14 +163,30 @@ pub(super) fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str)
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .unwrap_or("");
-            if task_id.is_empty() {
-                return HttpResponse::json(400, json!({"error": "task_id is required."}));
-            }
             let host_id = device
                 .get("host_id")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
+            // Whatever the report is about, it shows that the device is alive.
+            let now = db::now_ms();
+            if let Err(e) = conn.execute(
+                "UPDATE devices SET last_seen_at = ?1 WHERE host_id = ?2",
+                rusqlite::params![now, host_id],
+            ) {
+                return db_err_response(e.into());
+            }
+            if task_id.is_empty() {
+                let last_seen = device.get("last_seen_at").and_then(Value::as_i64);
+                if last_seen.is_none_or(|seen| now - seen > DEVICE_ONLINE_MS) {
+                    // Consoles reload on every event, so only announce a change.
+                    state.publish("device_online", Some(json!({"host_id": host_id})));
+                }
+                return HttpResponse::json(
+                    200,
+                    json!({"ok": true, "host_id": host_id, "last_seen_at": now}),
+                );
+            }
             let peer_id = body
                 .get("peer_id")
                 .and_then(Value::as_str)

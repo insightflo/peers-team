@@ -19,7 +19,7 @@ from teamd.evidence import (
     normalize_model_family,
 )
 from teamd.seed import seed_demo_data
-from teamd.state_machine import TTL_RUNNING_CODING_MS
+from teamd.state_machine import TTL_RUNNING_CODING_MS, record_heartbeat
 
 
 class EvidenceVerifierTest(unittest.TestCase):
@@ -352,6 +352,70 @@ class EvidenceVerifierTest(unittest.TestCase):
 
         audits = db.list_task_audit(self.conn, self.task_id)
         self.assertEqual(audits[-1]["event"], "late_evidence")
+
+    def test_requeued_task_accepts_evidence_of_its_next_run(self) -> None:
+        def submit(fork_id: str, decision: str) -> dict[str, Any]:
+            return ingest_evidence(
+                self.conn,
+                self._make_payload(
+                    fork_id=fork_id, verdict={"fork_id": fork_id, "decision": decision}
+                ),
+                bearer_token="dev-token-a1-demo",
+                evidence_dir=self.evidence_dir,
+            )
+
+        self.assertEqual(submit(self.fork_id, "fail")["task_status"], "blocked")
+
+        # A person puts the task back in the queue, and the next run starts.
+        queued = db.transition_task(self.conn, self.task_id, "queued")
+        self.assertIsNone(queued["fork_id"])
+        audits = db.list_task_audit(self.conn, self.task_id)
+        self.assertEqual(audits[-1]["detail"]["previous_fork_id"], self.fork_id)
+        db.transition_task(self.conn, self.task_id, "dispatched")
+        beat = record_heartbeat(
+            self.conn, self.task_id, "a1", "a1-coder", fork_id="fk_second"
+        )
+        self.assertEqual(beat["fork_id"], "fk_second")
+
+        self.assertEqual(submit(self.fork_id, "pass")["reject_reason"], "late_evidence")
+        self.assertEqual(submit("fk_second", "pass")["task_status"], "verified")
+
+    def test_restarted_blocked_task_accepts_evidence_of_its_next_run(self) -> None:
+        ingest_evidence(
+            self.conn,
+            self._make_payload(verdict={"decision": "fail"}),
+            bearer_token="dev-token-a1-demo",
+            evidence_dir=self.evidence_dir,
+        )
+        # A person who overrules the verdict keeps the run, a new start does not.
+        overruled = db.transition_task(self.conn, self.task_id, "verifying")
+        self.assertEqual(overruled["fork_id"], self.fork_id)
+        db.transition_task(self.conn, self.task_id, "blocked")
+        self.assertIsNone(db.transition_task(self.conn, self.task_id, "running")["fork_id"])
+
+    def test_same_verdict_for_another_task_is_not_a_replay(self) -> None:
+        with db.transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO tasks (task_id, project_id, milestone_id, area_id, title, status,"
+                " created_by, created_at, updated_at) VALUES"
+                " ('T-EV-02', 'peers-bridge', 'M1', 'api', 'second', 'verifying', 'human', 1, 1)"
+            )
+        for task_id in (self.task_id, "T-EV-02"):
+            with self.subTest(task_id=task_id):
+                first, replay = (
+                    ingest_evidence(
+                        self.conn,
+                        self._make_payload(task_id=task_id),
+                        bearer_token="dev-token-a1-demo",
+                        evidence_dir=self.evidence_dir,
+                    )
+                    for _ in range(2)
+                )
+                self.assertEqual(first["task_id"], task_id)
+                self.assertFalse(first["idempotent"])
+                self.assertEqual(first["task_status"], "verified")
+                self.assertTrue(replay["idempotent"])
+                self.assertEqual(replay["evidence_id"], first["evidence_id"])
 
     def test_evidence_for_closed_task_is_archived_without_reopening_it(self) -> None:
         for status in ("done", "cancelled", "human_closed"):

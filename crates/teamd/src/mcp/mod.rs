@@ -1,9 +1,11 @@
 //! Embedded Streamable HTTP MCP server (`POST /mcp`, JSON-RPC 2.0) and
 //! zero-install agent onboarding snippet generator (`POST /api/devices/mcp-token`).
 
+mod claim;
 mod definitions;
 mod execute;
 mod helpers;
+mod verdict;
 
 #[cfg(test)]
 mod tests;
@@ -316,6 +318,13 @@ pub(crate) fn handle_issue_mcp_token(
     if token.is_empty() {
         return HttpResponse::json(500, json!({"error": "Failed to issue MCP device token."}));
     }
+    {
+        // From here on a person can assign work to this agent and see it on the roster.
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = claim::ensure_device_member(&conn, &host_id) {
+            eprintln!("[teamd] could not add {host_id} to the team roster: {e}");
+        }
+    }
 
     let mcp_url = format!("{base_url}/mcp");
     let snippets = build_mcp_snippets(&mcp_url, &token);
@@ -531,7 +540,7 @@ fn handle_mcp_post(
                 )
             } else {
                 format!(
-                    "peers-team zero-install MCP server with 21 tools including update_project. On start call team_overview, next_task, and list_project_members; register your role with assign_project_member. Create and enrich WBS tasks with create_task/update_task including description, spec_path/spec_url, issue_url/issue_number, and acceptance_criteria. Log progress, blockers, and decisions with log_task_entry (worklog|comment|blocker|decision), then inspect get_task_timeline and list_area_commits for timeline and branch/PR/CI context. Keep open_decision/ask_user_question titles concise for Focused TL;DR mode. Submit independent verification with submit_evidence. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
+                    "peers-team zero-install MCP server with 21 tools including update_project. On start call team_overview, next_task, and list_project_members; register your role with assign_project_member. claim_task makes you the owner of a task for 60 minutes; call heartbeat with its task_id to keep it, or it goes back to the queue. Create and enrich WBS tasks with create_task/update_task including description, spec_path/spec_url, issue_url/issue_number, and acceptance_criteria. Log progress, blockers, and decisions with log_task_entry (worklog|comment|blocker|decision), then inspect get_task_timeline and list_area_commits for timeline and branch/PR/CI context. Keep open_decision/ask_user_question titles concise for Focused TL;DR mode. Submit independent verification with submit_evidence. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
                 )
             };
             jsonrpc_ok(

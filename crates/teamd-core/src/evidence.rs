@@ -338,8 +338,17 @@ pub fn ingest_evidence(
         .unwrap_or(ts);
 
     let verdict_sha256 = canonical_verdict_sha256(verdict);
-    let idempotency_key = first_truthy_string(&[payload.get("idempotency_key")])
+    let mut idempotency_key = first_truthy_string(&[payload.get("idempotency_key")])
         .unwrap_or_else(|| format!("{fork_id}:{target_head}:{verdict_sha256}"));
+    let is_taken: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM evidence WHERE idempotency_key = ?1 AND task_id != ?2)",
+        params![idempotency_key, task_id],
+        |row| row.get(0),
+    )?;
+    if is_taken {
+        // Two tasks can share a commit and a verdict; each still needs its own evidence.
+        idempotency_key = format!("{task_id}:{idempotency_key}");
+    }
     let telemetry = extract_telemetry(payload);
 
     // Idempotency check (return cached result with zero duplicate audit/writes)
@@ -1545,6 +1554,82 @@ mod tests {
 
         let audits = db::list_task_audit(&env.conn, &env.task_id).unwrap();
         assert_eq!(audits.last().unwrap()["event"], json!("late_evidence"));
+    }
+
+    #[test]
+    fn test_same_verdict_for_another_task_is_not_a_replay() {
+        let env = TestEnv::new("two_tasks");
+        env.conn
+            .execute(
+                "INSERT INTO tasks (task_id, project_id, milestone_id, area_id, title, status,
+                                    created_by, created_at, updated_at)
+                 VALUES ('T-EV-02', 'peers-bridge', 'M1', 'api', 'second', 'verifying', 'human', 1, 1)",
+                [],
+            )
+            .unwrap();
+        let submit = |task_id: &str| {
+            let mut payload = env.make_payload();
+            payload["task_id"] = json!(task_id);
+            let token = "dev-token-a1-demo";
+            ingest_evidence(&env.conn, &payload, token, &env.evidence_dir, false, None).unwrap()
+        };
+        for task_id in [env.task_id.as_str(), "T-EV-02"] {
+            let first = submit(task_id);
+            assert_eq!(first["task_id"], json!(task_id));
+            assert_eq!(first["idempotent"], json!(false));
+            assert_eq!(first["task_status"], json!("verified"));
+            let replay = submit(task_id);
+            assert_eq!(replay["idempotent"], json!(true));
+            assert_eq!(replay["evidence_id"], first["evidence_id"]);
+        }
+    }
+
+    #[test]
+    fn test_restarted_blocked_task_accepts_evidence_of_its_next_run() {
+        let env = TestEnv::new("restart");
+        let mut payload = env.make_payload();
+        payload["verdict"]["decision"] = json!("fail");
+        let token = "dev-token-a1-demo";
+        ingest_evidence(&env.conn, &payload, token, &env.evidence_dir, false, None).unwrap();
+
+        let to = |status: &str| {
+            db::transition_task(&env.conn, &env.task_id, status, "a1-coder", None, None, None).unwrap()
+        };
+        // A person who overrules the verdict keeps the run, a new start does not.
+        assert_eq!(to("verifying")["fork_id"], json!(env.fork_id));
+        to("blocked");
+        assert_eq!(to("running")["fork_id"], Value::Null);
+    }
+
+    #[test]
+    fn test_requeued_task_accepts_evidence_of_its_next_run() {
+        let env = TestEnv::new("next_run");
+        let submit = |fork_id: &str, decision: &str| {
+            let mut payload = env.make_payload();
+            payload["fork_id"] = json!(fork_id);
+            payload["verdict"]["fork_id"] = json!(fork_id);
+            payload["verdict"]["decision"] = json!(decision);
+            let token = "dev-token-a1-demo";
+            ingest_evidence(&env.conn, &payload, token, &env.evidence_dir, false, None).unwrap()
+        };
+        assert_eq!(submit(&env.fork_id, "fail")["task_status"], json!("blocked"));
+
+        // A person puts the task back in the queue, and the next run starts.
+        let transition = |status: &str| {
+            db::transition_task(&env.conn, &env.task_id, status, "human", None, None, None).unwrap()
+        };
+        assert_eq!(transition("queued")["fork_id"], Value::Null);
+        let audits = db::list_task_audit(&env.conn, &env.task_id).unwrap();
+        assert_eq!(audits.last().unwrap()["detail"]["previous_fork_id"], json!(env.fork_id));
+        transition("dispatched");
+        let beat = crate::state_machine::record_heartbeat(
+            &env.conn, &env.task_id, "a1", "a1-coder", Some("fk_second"), None, "coding", None,
+        )
+        .unwrap();
+        assert_eq!(beat["fork_id"], json!("fk_second"));
+
+        assert_eq!(submit(&env.fork_id, "pass")["reject_reason"], json!("late_evidence"));
+        assert_eq!(submit("fk_second", "pass")["task_status"], json!("verified"));
     }
 
     #[test]

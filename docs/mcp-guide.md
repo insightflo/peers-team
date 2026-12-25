@@ -15,7 +15,7 @@ A device Bearer token is required outside local no-auth development mode. No loc
 ```mermaid
 flowchart LR
   A["MCP client<br/>Claude / Codex / Cursor / Windsurf / Antigravity / Gemini"] -->|"POST /mcp<br/>Authorization: Bearer <token>"| B["teamd"]
-  B --> C["20 MCP tools"]
+  B --> C["21 MCP tools"]
   C --> D["tasks · evidence · decisions"]
   E["peers-reporter<br/>optional always-on daemon"] -->|"heartbeat/evidence<br/>direct or blind E2EE relay"| B
 ```
@@ -39,7 +39,7 @@ MCP and `peers-reporter` are complementary:
 6. Click **무설치 MCP 키 발급 & 1줄 설정 생성**.
 7. Copy the snippet for your client and run the shown curl probe.
 
-Visible success check: **무설치 MCP 키 발급됨**, **도구 20종 활성**, an endpoint ending in `/mcp`, and a fingerprint.
+Visible success check: **무설치 MCP 키 발급됨**, **도구 21종 활성**, an endpoint ending in `/mcp`, and a fingerprint.
 
 ### API path
 
@@ -114,7 +114,7 @@ Also verify the tool inventory:
 curl -fsS -X POST "<TEAM_URL>/mcp" -H "Content-Type: application/json" -H "Authorization: Bearer <DEVICE_TOKEN>" -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 ```
 
-Expected success checkpoint: `result.tools` contains exactly these 20 tool names:
+Expected success checkpoint: `result.tools` contains exactly these 21 tool names:
 
 ```text
 team_overview
@@ -127,6 +127,7 @@ log_task_entry
 get_task_timeline
 list_area_commits
 update_area
+update_project
 list_project_members
 assign_project_member
 heartbeat
@@ -164,7 +165,7 @@ Verify registration:
 claude mcp list
 ```
 
-Expected success checkpoint: `peers-team` is listed as an HTTP MCP server. Inside Claude Code, `/mcp` or the client's MCP panel should show the 20 peers-team tools.
+Expected success checkpoint: `peers-team` is listed as an HTTP MCP server. Inside Claude Code, `/mcp` or the client's MCP panel should show the 21 peers-team tools.
 
 To replace a stale token, remove/re-add or update the entry according to your installed Claude Code version:
 
@@ -236,7 +237,7 @@ Cursor supports environment interpolation in MCP configuration. To keep the secr
 
 Restart Cursor after editing the file.
 
-Expected success checkpoint: Cursor's MCP/tools panel shows `peers-team` and exposes the 20 tools.
+Expected success checkpoint: Cursor's MCP/tools panel shows `peers-team` and exposes the 21 tools.
 
 ### 4.4 Windsurf / Devin Desktop
 
@@ -277,7 +278,7 @@ If your version accepts environment interpolation, keep the secret outside the f
 
 Press the MCP refresh button after saving.
 
-Expected success checkpoint: `peers-team` is connected rather than permanently `loading` or `disconnected`, and the 20 tools appear in Cascade/Devin.
+Expected success checkpoint: `peers-team` is connected rather than permanently `loading` or `disconnected`, and the 21 tools appear in Cascade/Devin.
 
 ### 4.5 Google Antigravity
 
@@ -298,7 +299,7 @@ Use `serverUrl` for a remote Streamable HTTP server:
 }
 ```
 
-Expected success checkpoint: Antigravity's MCP manager shows `peers-team` connected and lists the 20 tools.
+Expected success checkpoint: Antigravity's MCP manager shows `peers-team` connected and lists the 21 tools.
 
 ### 4.6 Gemini CLI
 
@@ -319,7 +320,7 @@ Gemini CLI uses `~/.gemini/settings.json` for user-level MCP configuration. Its 
 
 If your Gemini CLI version supports environment expansion, prefer a secret reference such as `Bearer $PEERS_TEAM_DEVICE_TOKEN` or `Bearer ${PEERS_TEAM_DEVICE_TOKEN}` according to that version's settings syntax.
 
-Expected success checkpoint: `/mcp` inside Gemini CLI shows `peers-team` and the 20 tools.
+Expected success checkpoint: `/mcp` inside Gemini CLI shows `peers-team` and the 21 tools.
 
 > **Do not mix remote keys blindly:** Cursor commonly uses `url`; Windsurf/Antigravity use `serverUrl`; Gemini CLI uses `httpUrl`; Codex uses TOML `url`; Claude Code uses the CLI command. If one key is ignored, verify the exact key for the client/version instead of adding all three keys at once.
 
@@ -352,7 +353,7 @@ Transport requirements:
 
 ## 5. MCP tool reference
 
-The default catalog contains **20 MCP tools**. All tool calls use the same JSON-RPC envelope:
+The default catalog contains **21 MCP tools**. All tool calls use the same JSON-RPC envelope:
 
 ```json
 {
@@ -370,9 +371,9 @@ Successful tool calls return both `result.structuredContent` and a pretty-printe
 
 ### Compact catalog mode (`compact_tools=1`)
 
-Clients with a small tool-use context can expose two meta-tools instead of all 20 full definitions. Enable compact mode either by using `<TEAM_URL>/mcp?compact_tools=1` as the MCP endpoint or by sending the `X-MCP-Compact-Tools: 1` header. In compact mode `tools/list` returns only:
+Clients with a small tool-use context can expose two meta-tools instead of all 21 full definitions. Enable compact mode either by using `<TEAM_URL>/mcp?compact_tools=1` as the MCP endpoint or by sending the `X-MCP-Compact-Tools: 1` header. In compact mode `tools/list` returns only:
 
-- `team_search_tools` — search the 20-tool catalog by keyword and optionally include input schemas.
+- `team_search_tools` — search the 21-tool catalog by keyword and optionally include input schemas.
 - `team_call_tool` — invoke one underlying catalog tool by exact name with a JSON `arguments` object.
 
 Compact examples:
@@ -385,7 +386,7 @@ Compact examples:
 {"name":"team_call_tool","arguments":{"name":"get_task_timeline","arguments":{"task_id":"T-abc123","entry_kind":"worklog","limit":20}}}
 ```
 
-`team_call_tool` cannot recursively call `team_call_tool` or `team_search_tools`. In normal mode those two meta-tools are not a replacement for the full 20-tool inventory; they are a compact discovery/proxy surface.
+`team_call_tool` cannot recursively call `team_call_tool` or `team_search_tools`. In normal mode those two meta-tools are not a replacement for the full 21-tool inventory; they are a compact discovery/proxy surface.
 
 ### How the tools feed the UXI 6-tab dashboard
 
@@ -435,19 +436,19 @@ Use it when inspecting the board before choosing work. `status` may be a comma-s
 
 ### 5.3 `next_task`
 
-Purpose: return actionable queued/dispatched/accepted/running tasks, open human inbox items, and recent resolved ADR decisions.
+Purpose: return what the caller can work on now, open human inbox items, and recent resolved ADR decisions.
 
-Arguments: optional `project_id`, `area_id`, `host_id`.
+Arguments: optional `project_id`, `area_id`, `host_id`, `limit` (default 10, at most 50).
 
 ```json
 {"name":"next_task","arguments":{}}
 ```
 
-`structuredContent` contains `caller`, `actionable_tasks`, `open_inbox`, and `recent_resolved_adrs`. Always inspect the inbox and recent ADRs before selecting implementation work.
+`structuredContent` contains `caller`, `actionable_tasks`, `actionable_total`, `waiting_tasks`, `open_inbox`, and `recent_resolved_adrs`. `actionable_tasks` lists the caller's own open tasks first and then free tasks by priority. `waiting_tasks` names the tasks that wait for others. Always inspect the inbox and recent ADRs before selecting implementation work.
 
 ### 5.4 `claim_task`
 
-Purpose: claim or transition a task status and broadcast a live console update.
+Purpose: take a task as its owner, or report a status change. The console updates live.
 
 Required: `task_id`.
 
@@ -462,6 +463,13 @@ queued, dispatched, accepted, running, verifying, verified, done, blocked, cance
 ```json
 {"name":"claim_task","arguments":{"task_id":"T-abc123","status":"running"}}
 ```
+
+`running` is the default. With it, or with `dispatched` or `accepted`, the calling device becomes the owner of the task for 60 minutes. A task that a person or the broker gave to a named peer keeps that owner. The claim fails with a reason when:
+
+- another agent holds the task, or it is assigned to another agent
+- the task waits for a task that is not `done`
+- no person has approved the area of the task yet
+- the task is closed
 
 Do not use this as a self-approved completion mechanism; completion still requires independent evidence.
 
@@ -488,7 +496,7 @@ Concise full-shape example:
     "issue_url":"https://github.com/org/repo/issues/123",
     "issue_number":123,
     "acceptance_criteria":[
-      {"text":"20 tools documented","done":false},
+      {"text":"21 tools documented","done":false},
       {"text":"node --check passes","done":false}
     ]
   }
@@ -512,7 +520,7 @@ Optional: `title`, `description`, `spec_url`, `spec_path`, `issue_url`, `issue_n
     "task_id":"T-abc123",
     "description":"Updated scope after the ADR ruling.",
     "acceptance_criteria":[
-      {"text":"20 tools documented","done":true},
+      {"text":"21 tools documented","done":true},
       {"text":"node --check passes","done":false}
     ]
   }
@@ -590,7 +598,19 @@ Optional: `description`, `scope_globs` (array of glob strings, replaces the curr
 
 Only keys provided in `arguments` are patched. Per the 6-menu contract, `description` should be a one-line role explanation a human can read at a glance — it is what the **④ 영역·브랜치** tab shows under the area name. CLI equivalent: `pt area update <area> --desc "..."`.
 
-### 5.11 `list_project_members`
+### 5.11 `update_project`
+
+Purpose: update a project's description, portfolio summary, or deploy URL.
+
+Arguments: optional `project_id` (inferred when omitted), `description`, `overview`, `work`, `submission_id`, `deploy_note`, `team`, `deploy_url`. Only a signed-in person can change `name`, `status`, and `deploy_env`.
+
+```json
+{"name":"update_project","arguments":{"overview":"Control tower for a team of AI agents","deploy_url":"https://team.example.com"}}
+```
+
+The structured fields become the `[개요]`, `[작품]`, `[신청 ID]`, `[배포]`, and `[팀원]` lines of the project card. An empty string removes a line.
+
+### 5.12 `list_project_members`
 
 Purpose: read the project-scoped participant roster: explicit member assignments plus participants inferred from owned areas, active tasks, and discussions.
 
@@ -602,7 +622,7 @@ Arguments: optional `project_id` (if omitted, the server infers the first active
 
 The result contains `project_id`, `explicit_members`, `participants`, and `count`. Use it before assigning work or claiming that a device/agent belongs to a project.
 
-### 5.12 `assign_project_member`
+### 5.13 `assign_project_member`
 
 Purpose: assign a project participant role and owned areas, or remove the explicit assignment.
 
@@ -632,7 +652,7 @@ Remove example:
 
 This updates the project roster shown in **⑥ 팀원·장치**; it does not revoke the underlying device token.
 
-### 5.13 `heartbeat`
+### 5.14 `heartbeat`
 
 Purpose: refresh device online status and optionally refresh the active task lease.
 
@@ -642,9 +662,13 @@ Arguments: optional `host_id`, `display_name`, `task_id`, `fork_id`, `phase`, `t
 {"name":"heartbeat","arguments":{"task_id":"T-abc123","fork_id":"fork-01","phase":"coding"}}
 ```
 
+A heartbeat with `task_id` starts the 60 minutes of the claim again. Without one the task goes back to the queue, and after three attempts it is `blocked` for a person to look at. A heartbeat without `task_id` only shows that the device is online.
+
+`fork_id` names one run of the task. The first heartbeat that carries it binds the run, and evidence has to name the same `fork_id`. When the task goes back to the queue or is started again after a block, choose a new `fork_id`.
+
 Security behavior: when the call is authenticated by a device Bearer token, the server binds `host_id` to that token's device and ignores attempts to spoof another device. Every authenticated MCP call also updates the device's `last_seen_at`, so an active MCP session is already a lightweight liveness signal; explicit heartbeats are still important for task lease state.
 
-### 5.14 `submit_evidence`
+### 5.15 `submit_evidence`
 
 Purpose: submit structured independent verification evidence to the 6-stage validator.
 
@@ -680,12 +704,12 @@ Validation boundaries to understand:
 - `merge_danger.door` must be `two-way` or `one-way`; `blast_radius` is required.
 - A `pass` verdict needs non-empty `checked_commands` and non-empty `artifacts`.
 - `fork_id` and `target_head` must match the task's current execution binding; stale evidence is recorded as late evidence and must not mutate task state.
-- The verifier model family must differ from the implementer model family. Include `assignee_model` when the verifier knows the implementer model; `coder_model` is accepted by the MCP schema as a client-facing label, but the validator's compatibility path is `assignee_model`.
-- If cross-device verification is required server-side, the verifier cannot be the same device as the assignee.
+- The verifier model family must differ from the implementer model family. Name the implementer's model in `coder_model` (or `assignee_model`, which means the same).
+- If the hub runs with `--require-cross-device`, the verifier cannot be the same device as the assignee.
 - `one-way` evidence opens or reuses a blocking risk/decision thread for human review instead of silently treating the change as safe.
 - Use a stable `idempotency_key` for retries. Replaying the same key returns the cached result instead of duplicating audit/evidence rows.
 
-### 5.15 `open_decision`
+### 5.16 `open_decision`
 
 Purpose: open a decision, risk, blocker, agreement, or note thread for the human operator.
 
@@ -745,7 +769,7 @@ Registration contract rules:
 
 CLI equivalent: `pt decide "제목" --question "..." --option "*1안|설명" --option "2안|설명"`.
 
-### 5.16 `update_decision`
+### 5.17 `update_decision`
 
 Purpose: patch an existing decision thread's brief fields, status, or waiting state — most commonly to move a thread out of the human inbox once it becomes an external wait, or to enrich a thin brief after `data_quality_warnings`.
 
@@ -766,7 +790,7 @@ Optional: `status`, `title`, `severity`, and any of the decision-brief fields do
 
 Only keys provided in `arguments` are patched. CLI equivalent: `pt decide update <THR_ID> --waiting-on external --waiting-reason "..."`.
 
-### 5.17 `check_decisions`
+### 5.18 `check_decisions`
 
 Purpose: inspect inbox items, decision/ADR threads, and structured question-card answers so agents follow human rulings.
 
@@ -780,7 +804,7 @@ Allowed `status` values: `open`, `needs_human`, `resolved`, `all`.
 
 Use it before starting new work, after opening a decision, and before retrying a blocked task.
 
-### 5.18 `ask_user_question`
+### 5.19 `ask_user_question`
 
 Purpose: send the human a structured question card with multiple-choice options and optional free text, then later pick up the answer through `check_decisions`.
 
@@ -811,7 +835,7 @@ Optional: `thread_id`, `project_id`, `task_id`, `title`, `timeout_sec` (60..6048
 
 If `thread_id` is omitted, the server auto-creates a `needs_human` thread. Keep the prompt short enough to remain useful in Focused TL;DR mode.
 
-### 5.19 `gateway_list_connections`
+### 5.20 `gateway_list_connections`
 
 Purpose: list enabled central MCP gateway upstream connections and the effective 3-tier ACL summary without exposing secrets.
 
@@ -823,7 +847,7 @@ Arguments: none.
 
 The response includes enabled `connections`, `acl_rules`, and policy metadata. The policy is default-deny, deny wins over allow, and tier precedence is `(project_id, scope_id)` → `(project_id, "*")` → `("*", "*")`. Secrets are encrypted at rest and never returned.
 
-### 5.20 `gateway_call_tool`
+### 5.21 `gateway_call_tool`
 
 Purpose: invoke a tool on a registered upstream MCP connection through the central gateway after 3-tier ACL evaluation.
 
@@ -1149,9 +1173,9 @@ Before saying an MCP setup is complete, verify:
 
 - [ ] `curl <TEAM_URL>/health` returns `{"ok":true,"engine":"rust",...}`
 - [ ] `initialize` returns JSON-RPC `200`, not HTML
-- [ ] `tools/list` shows exactly 20 tools
+- [ ] `tools/list` shows exactly 21 tools
 - [ ] `team_overview` succeeds
-- [ ] `next_task` returns `actionable_tasks`, `open_inbox`, and `recent_resolved_adrs`
+- [ ] `next_task` returns `actionable_tasks`, `waiting_tasks`, `open_inbox`, and `recent_resolved_adrs`
 - [ ] the client config file does not commit the raw token to git
 - [ ] Cloudflare Access negative test returns JSON `401`, not an HTML login page
 - [ ] the agent prompt includes the one-way-door escalation rule
