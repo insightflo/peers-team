@@ -486,7 +486,7 @@ pub(super) fn handle_access_exchange(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    let rate_key = client_rate_key(req, peer_ip);
+    let rate_key = client_rate_key(req, peer_ip, state.trust_proxy_headers);
     if state.rate_limiter.is_limited(&rate_key) {
         return HttpResponse::json(
             429,

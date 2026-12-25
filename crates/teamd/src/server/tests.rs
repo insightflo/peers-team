@@ -34,6 +34,7 @@ fn start_test_server_with_auth(seed: bool, auth: AuthConfig) -> (ServerHandle, P
         watchdog_sec: 0,
         require_cross_device: false,
         sse_keepalive_sec: 2,
+        trust_proxy_headers: false,
         auth,
         relay_url: None,
         relay_key_file: None,
