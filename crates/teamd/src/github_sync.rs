@@ -3,6 +3,7 @@
 use rand::Rng;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::time::Duration;
 
 pub const AREA_VIOLATION_TITLE_PREFIX: &str = "[area-violation]";
@@ -20,6 +21,8 @@ const DRIFT_CONFLICT_STATES: &[&str] = &["dirty", "conflicting"];
 const MAX_REPO_FILE_BYTES: usize = 64 * 1024;
 const LIST_PAGE_SIZE: usize = 100;
 const MAX_LIST_PAGES: usize = 30;
+/// How long a settled drift or violation thread keeps the sync from asking the same again.
+const AUTO_THREAD_QUIET_MS: i64 = 24 * 60 * 60 * 1000;
 
 const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -445,6 +448,18 @@ impl GitHubClient {
         Ok(v.as_array().cloned().unwrap_or_default())
     }
 
+    /// The 100 pull requests of `repo` that changed last, open and closed.
+    pub fn list_recent_pulls(&self, repo: &str) -> Result<Vec<Value>, GitHubError> {
+        let query = [
+            ("state", "all".to_string()),
+            ("sort", "updated".to_string()),
+            ("direction", "desc".to_string()),
+            ("per_page", LIST_PAGE_SIZE.to_string()),
+        ];
+        let v = self.get_json(&format!("/repos/{repo}/pulls"), &query)?;
+        Ok(v.as_array().cloned().unwrap_or_default())
+    }
+
     /// `GET /repos/{repo}/pulls/{pr_number}`.
     pub fn get_pull(&self, repo: &str, pr_number: i64) -> Result<Value, GitHubError> {
         let path = format!("/repos/{repo}/pulls/{pr_number}");
@@ -665,16 +680,22 @@ fn ensure_auto_thread(
     ts: i64,
 ) -> Result<Option<String>, rusqlite::Error> {
     let like_pattern = format!("{title_prefix}%");
+    // A person who just settled this very pull request must not be asked again by the next sync.
+    let quiet_since = ts - AUTO_THREAD_QUIET_MS;
     let existing: Option<String> = conn
         .query_row(
             "SELECT thread_id FROM threads
              WHERE project_id = ?1
                AND area_id = ?2
                AND kind = ?3
-               AND status IN ('open', 'needs_human')
+               AND (status IN ('open', 'needs_human')
+                    OR (updated_at > ?5 AND EXISTS (
+                        SELECT 1 FROM thread_comments c
+                        WHERE c.thread_id = threads.thread_id
+                          AND c.author = 'teamd' AND c.evidence_ref IS ?6)))
                AND title LIKE ?4
              LIMIT 1",
-            params![project_id, area_id, kind, like_pattern],
+            params![project_id, area_id, kind, like_pattern, quiet_since, evidence_ref],
             |row| row.get(0),
         )
         .optional()?;
@@ -714,6 +735,143 @@ fn ensure_auto_thread(
     }
 
     Ok(Some(thread_id))
+}
+
+/// The `task_id:` line of a pull request body, as `teamd-area-check` reads it.
+fn task_id_from_body(body: &str) -> Option<&str> {
+    body.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        if !key.trim().eq_ignore_ascii_case("task_id") {
+            return None;
+        }
+        let value = value.trim_start();
+        let end = value
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-')))
+            .unwrap_or(value.len());
+        Some(&value[..end]).filter(|id| !id.is_empty())
+    })
+}
+
+/// Connect tasks with the pull requests that carry their work, and close the merged ones.
+///
+/// A pull request belongs to a task when its body names the task (`task_id:`) or its branch
+/// is the task's own branch. Forks are ignored: anyone can open one and name any task.
+/// Returns how many tasks were connected and how many were closed.
+fn sync_task_pulls(
+    conn: &Connection,
+    project_id: &str,
+    repo: &str,
+    client: &GitHubClient,
+    now_ms: i64,
+) -> Result<(i64, i64), String> {
+    let pulls = client.list_recent_pulls(repo).map_err(|e| e.to_string())?;
+    let db_err = |e: rusqlite::Error| format!("DB error connecting pull requests: {e}");
+
+    // Newest first; for one task an open pull request counts more than a merged one.
+    let mut chosen: HashMap<String, (bool, &Value)> = HashMap::new();
+    for pull in &pulls {
+        let head_repo = pull["head"]["repo"]["full_name"].as_str().unwrap_or("");
+        let is_open = pull["state"] == "open";
+        if !head_repo.eq_ignore_ascii_case(repo) || !(is_open || pull["merged_at"].is_string()) {
+            continue;
+        }
+        let named = task_id_from_body(pull["body"].as_str().unwrap_or(""));
+        let branch = pull["head"]["ref"].as_str().unwrap_or("");
+        let task_id: Option<String> = conn
+            .query_row(
+                "SELECT task_id FROM tasks
+                 WHERE project_id = ?1
+                   AND (task_id = ?2
+                        OR (branch = ?3 AND branch NOT IN
+                            (SELECT branch FROM areas WHERE project_id = ?1)))
+                 ORDER BY task_id = ?2 DESC, created_at DESC LIMIT 1",
+                params![project_id, named, branch],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some(task_id) = task_id else { continue };
+        let replaces = chosen.get(&task_id).is_none_or(|(open, _)| is_open && !open);
+        if replaces {
+            chosen.insert(task_id, (is_open, pull));
+        }
+    }
+
+    let (mut linked, mut merged) = (0, 0);
+    for (task_id, (is_open, pull)) in chosen {
+        let Some(number) = pull["number"].as_i64() else { continue };
+        let tx = conn.unchecked_transaction().map_err(db_err)?;
+        let newly_linked = tx
+            .execute(
+                "UPDATE tasks SET pr_number = ?1, updated_at = ?2
+                 WHERE task_id = ?3 AND pr_number IS NOT ?1
+                   AND (pr_number IS NULL OR status NOT IN ('done', 'cancelled', 'human_closed'))",
+                params![number, now_ms, task_id],
+            )
+            .map_err(db_err)?;
+        if newly_linked > 0 {
+            linked += 1;
+            add_audit(&tx, &task_id, now_ms, "pr_linked", &json!({"pr_number": number}))
+                .map_err(db_err)?;
+        }
+        if let (false, Some(sha)) = (is_open, pull["merge_commit_sha"].as_str()) {
+            let closed = tx
+                .execute(
+                    "UPDATE tasks SET status = 'done', merge_sha = ?1, updated_at = ?2
+                     WHERE task_id = ?3 AND status = 'verified'",
+                    params![sha, now_ms, task_id],
+                )
+                .map_err(db_err)?;
+            if closed > 0 {
+                merged += 1;
+                let detail = json!({
+                    "from": "verified",
+                    "to": "done",
+                    "pr_number": number,
+                    "merge_sha": sha,
+                    "branch": pull["head"]["ref"],
+                });
+                add_audit(&tx, &task_id, now_ms, "merged", &detail).map_err(db_err)?;
+            }
+        }
+        tx.commit().map_err(db_err)?;
+    }
+    Ok((linked, merged))
+}
+
+fn add_audit(
+    conn: &Connection,
+    task_id: &str,
+    now_ms: i64,
+    event: &str,
+    detail: &Value,
+) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO task_audit (task_id, at, actor, event, detail)
+         VALUES (?1, ?2, 'teamd', ?3, ?4)",
+        params![task_id, now_ms, event, detail.to_string()],
+    )?;
+    Ok(())
+}
+
+/// A project id with its [`sync_project_branches`] result.
+pub type ProjectSync = (String, Result<Value, String>);
+
+/// Synchronize every active project.
+pub fn sync_all_projects(
+    conn: &Connection,
+    client: &GitHubClient,
+) -> Result<Vec<ProjectSync>, rusqlite::Error> {
+    let mut stmt =
+        conn.prepare("SELECT project_id FROM projects WHERE status = 'active' ORDER BY project_id")?;
+    let ids: Vec<String> = stmt.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    Ok(ids
+        .into_iter()
+        .map(|id| {
+            let result = sync_project_branches(conn, &id, client, teamd_core::db::now_ms());
+            (id, result)
+        })
+        .collect())
 }
 
 /// Fetch and persist the remote `TODO.md` checkbox summary for a project.
@@ -934,7 +1092,7 @@ fn build_pr_file_entries(pr_files: &[Value], scope_globs: &[String], max: usize)
 
 /// Synchronize all area branches of `project_id` against the GitHub REST API and update SQLite.
 ///
-/// Returns `{project_id, synced_areas, drift_warnings, violations, merged_tasks, errors}`.
+/// Returns `{project_id, synced_areas, drift_warnings, violations, linked_tasks, merged_tasks, errors}`.
 pub fn sync_project_branches(
     conn: &Connection,
     project_id: &str,
@@ -1388,6 +1546,15 @@ pub fn sync_project_branches(
         }
     }
 
+    let mut linked_tasks: i64 = 0;
+    match sync_task_pulls(conn, project_id, &repo, client, now_ms) {
+        Ok((linked, merged)) => {
+            linked_tasks = linked;
+            merged_tasks += merged;
+        }
+        Err(message) => errors.push(json!({"error": message})),
+    }
+
     let remote_todos = sync_project_remote_todos(conn, project_id, client, now_ms)
         .ok()
         .flatten()
@@ -1398,6 +1565,7 @@ pub fn sync_project_branches(
         "synced_areas": synced_areas,
         "drift_warnings": drift_warnings,
         "violations": violations,
+        "linked_tasks": linked_tasks,
         "merged_tasks": merged_tasks,
         "errors": errors,
         "remote_todos": remote_todos,
@@ -1809,6 +1977,7 @@ mod tests {
             "/repos/acme/demo/branches/area/docs" => {
                 (404, json!({"message": "branch not found"}))
             }
+            "/repos/acme/demo/pulls" | "/repos/acme/missing/pulls" => (200, json!([])),
             "/repos/acme/demo/contents/TODO.md" => (
                 200,
                 json!({
@@ -2068,5 +2237,131 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         let _ = handle.join();
+    }
+
+    #[test]
+    fn task_id_line_is_read_like_the_area_check_reads_it() {
+        assert_eq!(task_id_from_body("Summary\r\nTask_ID:  T-5, done\r\n"), Some("T-5"));
+        assert_eq!(task_id_from_body("about task_id: T-5"), None);
+        assert_eq!(task_id_from_body("task_id:\nfork_id: F-1"), None);
+    }
+
+    #[test]
+    fn sync_links_tasks_to_their_pull_requests_and_closes_merged_ones() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(TEST_SCHEMA).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (project_id, name, repo, default_branch, created_at)
+             VALUES ('P-1', 'Demo', 'acme/demo', 'main', 1000);
+             INSERT INTO areas (area_id, project_id, name, scope_globs, branch, base_commit, created_at)
+             VALUES ('A-1', 'P-1', 'docs', '[\"docs/**\"]', 'area/docs', 'base1', 1001);
+             INSERT INTO tasks (task_id, project_id, area_id, title, status, branch, created_by, created_at, updated_at)
+             VALUES ('T-1', 'P-1', 'A-1', 'named in the PR body', 'verified', NULL, 'lead', 1, 1),
+                    ('T-2', 'P-1', 'A-1', 'own branch, PR open', 'running', 'task/T-2', 'lead', 1, 1),
+                    ('T-3', 'P-1', 'A-1', 'merged without evidence', 'running', 'task/T-3', 'lead', 1, 1),
+                    ('T-4', 'P-1', 'A-1', 'only on the area branch', 'verified', 'area/docs', 'lead', 1, 1),
+                    ('T-5', 'P-1', 'A-1', 'named by a fork', 'verified', NULL, 'lead', 1, 1);",
+        )
+        .unwrap();
+
+        let (base_url, stop, handle) = spawn_mock_github(|req| {
+            if req.path != "/repos/acme/demo/pulls" || req.query_param("head").is_some() {
+                return (404, json!({"message": "Not Found"}));
+            }
+            let pull = |number: i64, head: &str, from: &str, body: &str, merged: bool| {
+                json!({
+                    "number": number,
+                    "state": if merged { "closed" } else { "open" },
+                    "merged_at": if merged { json!("2026-12-01T00:00:00Z") } else { json!(null) },
+                    "merge_commit_sha": format!("sha-{number}"),
+                    "body": body,
+                    "head": {"ref": head, "repo": {"full_name": from}},
+                })
+            };
+            (
+                200,
+                json!([
+                    pull(16, "patch-1", "stranger/demo", "task_id: T-5", true),
+                    pull(15, "area/docs", "acme/demo", "", true),
+                    pull(14, "task/T-3", "acme/demo", "", true),
+                    pull(13, "task/T-2", "acme/demo", "", true),
+                    pull(12, "task/T-2", "acme/demo", "", false),
+                    pull(11, "fix/typo", "Acme/demo", "area: docs\ntask_id: T-1\n", true),
+                ]),
+            )
+        });
+        let client = GitHubClient::new("ghp_test", base_url, 5);
+
+        let summary = sync_project_branches(&conn, "P-1", &client, 50_000).unwrap();
+        assert_eq!(summary["errors"], json!([]));
+        assert_eq!(summary["linked_tasks"], 3);
+        assert_eq!(summary["merged_tasks"], 1);
+
+        let mut stmt = conn
+            .prepare("SELECT status, pr_number, merge_sha FROM tasks ORDER BY task_id")
+            .unwrap();
+        let tasks: Vec<(String, Option<i64>, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            tasks,
+            [
+                ("done".into(), Some(11), Some("sha-11".into())),
+                // An open pull request counts more than an earlier merged one.
+                ("running".into(), Some(12), None),
+                // A merge is not evidence: the task still has to be verified.
+                ("running".into(), Some(14), None),
+                ("verified".into(), None, None),
+                ("verified".into(), None, None),
+            ]
+        );
+
+        // Nothing new on GitHub changes nothing here.
+        let again = sync_project_branches(&conn, "P-1", &client, 60_000).unwrap();
+        assert_eq!((&again["linked_tasks"], &again["merged_tasks"]), (&json!(0), &json!(0)));
+
+        // Once the evidence is accepted, the next sync closes the already merged task.
+        conn.execute("UPDATE tasks SET status = 'verified' WHERE task_id = 'T-3'", []).unwrap();
+        let later = sync_project_branches(&conn, "P-1", &client, 70_000).unwrap();
+        assert_eq!(later["merged_tasks"], 1);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn a_settled_auto_thread_is_not_reopened_by_the_next_sync() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(TEST_SCHEMA).unwrap();
+        let open = |evidence_ref: &str, now: i64| {
+            ensure_auto_thread(
+                &conn,
+                "P-1",
+                "A-1",
+                &[],
+                "blocker",
+                "critical",
+                AREA_VIOLATION_TITLE_PREFIX,
+                "[area-violation] docs",
+                "files",
+                Some(evidence_ref),
+                now,
+            )
+            .unwrap()
+        };
+        let start = 10 * AUTO_THREAD_QUIET_MS;
+        let first = open("pr:11", start).expect("first thread");
+        conn.execute(
+            "UPDATE threads SET status = 'resolved', updated_at = ?1 WHERE thread_id = ?2",
+            params![start + 1000, first],
+        )
+        .unwrap();
+
+        assert_eq!(open("pr:11", start + 300_000), None, "asked again five minutes later");
+        assert!(open("pr:12", start + 300_000).is_some(), "another pull request is new");
+        conn.execute("UPDATE threads SET status = 'resolved'", []).unwrap();
+        assert!(open("pr:11", start + 2 * AUTO_THREAD_QUIET_MS).is_some(), "still there a day later");
     }
 }
