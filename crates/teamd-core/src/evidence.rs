@@ -149,18 +149,38 @@ pub fn authenticate_device_token(
     if bearer_token.is_empty() {
         return Ok(None);
     }
-    let token_digest = hash_token(bearer_token);
-    let row = conn
+    let owner_digest = hash_token(bearer_token);
+    if let Some(row) = conn
         .query_row(
-            "SELECT host_id, display_name, tailscale_ip, token_hash, status, last_seen_at, created_at
-             FROM devices
-             WHERE token_hash = ?1 AND status = 'active'
+            "SELECT d.host_id, d.display_name, d.tailscale_ip, d.token_hash, d.status,
+                    d.last_seen_at, d.created_at, d.person_id
+             FROM devices d
+             WHERE d.token_hash = ?1 AND d.status = 'active' AND d.person_id IS NULL
              LIMIT 1",
-            params![token_digest],
+            params![owner_digest],
             device_row_to_json,
         )
-        .optional()?;
-    Ok(row)
+        .optional()?
+    {
+        return Ok(Some(row));
+    }
+    if bearer_token.starts_with(db::MEMBER_TOKEN_PREFIX) {
+        let member_digest = db::hash_member_token(bearer_token);
+        let row = conn
+            .query_row(
+                "SELECT d.host_id, d.display_name, d.tailscale_ip, d.token_hash, d.status,
+                        d.last_seen_at, d.created_at, d.person_id
+                 FROM devices d
+                 JOIN people p ON p.person_id = d.person_id
+                 WHERE d.token_hash = ?1 AND d.status = 'active' AND p.status = 'active'
+                 LIMIT 1",
+                params![member_digest],
+                device_row_to_json,
+            )
+            .optional()?;
+        return Ok(row);
+    }
+    Ok(None)
 }
 
 /// Authenticate an HTTP `Authorization: Bearer <token>` header against active devices.
@@ -392,13 +412,24 @@ pub fn ingest_evidence(
         .optional()?;
 
     if let Some((existing_id, existing_task_id, existing_valid, existing_reject)) = existing_ev {
-        let task_status: Option<String> = conn
+        let task_meta: Option<(String, String)> = conn
             .query_row(
-                "SELECT status FROM tasks WHERE task_id = ?1",
+                "SELECT project_id, status FROM tasks WHERE task_id = ?1",
                 params![existing_task_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
+        if let Some(person_id) = device.get("person_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            let allowed = task_meta
+                .as_ref()
+                .map(|(pid, _)| db::person_can_access_project(conn, person_id, pid))
+                .transpose()?
+                .unwrap_or(false);
+            if !allowed {
+                return Err(EvidenceError::NotFound(format!("Task not found: {task_id}")));
+            }
+        }
+        let task_status = task_meta.map(|(_, s)| s);
         return Ok(json!({
             "ok": true,
             "idempotent": true,
@@ -439,6 +470,86 @@ pub fn ingest_evidence(
 
     let evidence_id = db::new_id("EV-");
     let payload_path = write_payload_atomic(evidence_dir, &task_id, &evidence_id, payload)?;
+
+    // 1b) Invited-member devices may submit evidence, but it never passes a task on its own.
+    // Scope is verified first so tasks outside shared projects match missing tasks.
+    if let Some(person_id) = device.get("person_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if !db::person_can_access_project(conn, person_id, &task.project_id)? {
+            return Err(EvidenceError::NotFound(format!("Task not found: {task_id}")));
+        }
+        let next_status = if TERMINAL_STATES.contains(&task.status.as_str()) {
+            task.status.as_str()
+        } else {
+            "verifying"
+        };
+        let audit_detail = json!({
+            "evidence_id": evidence_id,
+            "person_id": person_id,
+            "host_id": reporter_host_id,
+            "decision": decision,
+            "from": task.status,
+            "to": next_status,
+        })
+        .to_string();
+        db::with_transaction(conn, |c| {
+            c.execute(
+                "INSERT INTO evidence (
+                    evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                    target_head, decision, producer_model, merge_danger_door,
+                    merge_danger_rad, reporter_host_id, reporter_peer_id,
+                    verdict_sha256, payload_path, valid, reject_reason,
+                    reported_at, received_at,
+                    input_tokens, output_tokens, cache_read_tokens,
+                    cache_write_tokens, cost_usd, cost_status
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?10, ?11, ?12, 0, 'member_check_pending', ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                params![
+                    evidence_id,
+                    idempotency_key,
+                    task_id,
+                    fork_id,
+                    fork_status,
+                    target_head,
+                    decision,
+                    producer_model,
+                    reporter_host_id,
+                    reporter_peer_id,
+                    verdict_sha256,
+                    payload_path,
+                    reported_at,
+                    ts,
+                    telemetry.input_tokens,
+                    telemetry.output_tokens,
+                    telemetry.cache_read_tokens,
+                    telemetry.cache_write_tokens,
+                    telemetry.cost_usd,
+                    telemetry.cost_status,
+                ],
+            )?;
+            if next_status != task.status {
+                c.execute(
+                    "UPDATE tasks SET status = 'verifying', updated_at = ?1 WHERE task_id = ?2",
+                    params![ts, task_id],
+                )?;
+            }
+            c.execute(
+                "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                 VALUES (?1, ?2, ?3, 'member_evidence', ?4)",
+                params![task_id, ts, reporter_peer_id, audit_detail],
+            )?;
+            Ok(())
+        })?;
+        return Ok(json!({
+            "ok": true,
+            "idempotent": false,
+            "pending_owner_check": true,
+            "evidence_id": evidence_id,
+            "task_id": task_id,
+            "task_status": next_status,
+            "valid": false,
+            "reject_reason": "member_check_pending",
+            "payload_path": payload_path,
+        }));
+    }
 
     // 2) Task & commit binding: late evidence (old fork or closed task) must not mutate task
     let expected_fork_id = task.fork_id.as_deref().filter(|s| !s.is_empty());
@@ -798,6 +909,7 @@ fn device_row_to_json(row: &Row<'_>) -> rusqlite::Result<Value> {
         "status": row.get::<_, String>(4)?,
         "last_seen_at": row.get::<_, Option<i64>>(5)?,
         "created_at": row.get::<_, i64>(6)?,
+        "person_id": row.get::<_, Option<String>>(7)?,
     }))
 }
 

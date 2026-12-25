@@ -2083,7 +2083,107 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         }));
     }
 
-    // 5. check_task (finished work whose check is overdue)
+    // 5. member_check (verifying tasks carrying evidence from an invited member device)
+    let member_check_rows = query_maps(
+        conn,
+        &format!(
+            "SELECT t.*,
+                    a.name AS area_name,
+                    m.display_name AS assignee_name,
+                    ms.title AS milestone_title
+             FROM tasks t
+             LEFT JOIN areas a ON a.area_id = t.area_id
+             LEFT JOIN members m ON m.peer_id = t.assignee_id
+             LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+             WHERE t.status = 'verifying'
+               AND EXISTS (
+                   SELECT 1 FROM evidence e
+                   JOIN devices d ON d.host_id = e.reporter_host_id
+                   WHERE e.task_id = t.task_id
+                     AND e.reject_reason = 'member_check_pending'
+                     AND d.person_id IS NOT NULL
+               ) {proj_filter_t}",
+        ),
+        &params,
+    )?;
+    for t in member_check_rows {
+        let tid = map_str(&t, "task_id").unwrap_or("");
+        let aid = map_str(&t, "area_id").unwrap_or("");
+        let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
+        let title = map_str(&t, "title").unwrap_or("");
+        let assignee = map_str(&t, "assignee_name")
+            .filter(|s| !s.is_empty())
+            .unwrap_or("미배정");
+        items.push(json!({
+            "id": format!("inbox-member-check-{tid}"),
+            "kind": "member_check",
+            "severity": "warn",
+            "title": format!("팀원 검증 확인 대기: {title}"),
+            "subtitle": format!("영역: {area_label} · 담당: {assignee} · 주인 컴퓨터의 검증 또는 확인이 필요합니다"),
+            "ref_id": tid,
+            "area_id": aid,
+            "area_name": area_label,
+            "created_at": map_i64(&t, "updated_at").or_else(|| map_i64(&t, "created_at")),
+            "meta": {
+                "milestone_id": t.get("milestone_id").cloned().unwrap_or(Value::Null),
+                "milestone_title": t.get("milestone_title").cloned().unwrap_or(Value::Null),
+                "affected_areas": if area_label.is_empty() { Vec::new() } else { vec![area_label] },
+                "task_id": tid,
+                "task_title": title,
+                "pr_number": t.get("pr_number").cloned().unwrap_or(Value::Null),
+                "branch": t.get("branch").cloned().unwrap_or(Value::Null),
+            },
+        }));
+    }
+
+    // 6. task_proposal (unapproved tasks proposed by invited people)
+    let proposal_rows = query_maps(
+        conn,
+        &format!(
+            "SELECT t.*,
+                    a.name AS area_name,
+                    p.display_name AS proposer_name,
+                    ms.title AS milestone_title
+             FROM tasks t
+             LEFT JOIN areas a ON a.area_id = t.area_id
+             LEFT JOIN people p ON p.person_id = t.proposed_by_person_id
+             LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+             WHERE t.proposed_by_person_id IS NOT NULL
+               AND t.approved_at IS NULL
+               AND t.status NOT IN ('done', 'cancelled', 'human_closed') {proj_filter_t}",
+        ),
+        &params,
+    )?;
+    for t in proposal_rows {
+        let tid = map_str(&t, "task_id").unwrap_or("");
+        let aid = map_str(&t, "area_id").unwrap_or("");
+        let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
+        let title = map_str(&t, "title").unwrap_or("");
+        let proposer = map_str(&t, "proposer_name")
+            .filter(|s| !s.is_empty())
+            .unwrap_or("팀원");
+        items.push(json!({
+            "id": format!("inbox-proposal-{tid}"),
+            "kind": "task_proposal",
+            "severity": "info",
+            "title": format!("작업 제안 승인 대기: {title}"),
+            "subtitle": format!("제안: {proposer} · 영역: {area_label}"),
+            "ref_id": tid,
+            "area_id": aid,
+            "area_name": area_label,
+            "created_at": map_i64(&t, "created_at"),
+            "meta": {
+                "milestone_id": t.get("milestone_id").cloned().unwrap_or(Value::Null),
+                "milestone_title": t.get("milestone_title").cloned().unwrap_or(Value::Null),
+                "affected_areas": if area_label.is_empty() { Vec::new() } else { vec![area_label] },
+                "task_id": tid,
+                "task_title": title,
+                "proposed_by_person_id": t.get("proposed_by_person_id").cloned().unwrap_or(Value::Null),
+            },
+        }));
+    }
+
+    // 7. check_task (finished work whose check is overdue, excluding member_check items)
     let overdue_rows = query_maps(
         conn,
         &format!(
@@ -2096,6 +2196,13 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
              LEFT JOIN members m ON m.peer_id = t.assignee_id
              LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
              WHERE t.status = 'verifying'
+               AND NOT EXISTS (
+                   SELECT 1 FROM evidence e
+                   JOIN devices d ON d.host_id = e.reporter_host_id
+                   WHERE e.task_id = t.task_id
+                     AND e.reject_reason = 'member_check_pending'
+                     AND d.person_id IS NOT NULL
+               )
                AND COALESCE(t.lease_until, t.updated_at + {TTL_VERIFYING_MS}) <= {now} {proj_filter_t}",
             now = now_ms(),
         ),

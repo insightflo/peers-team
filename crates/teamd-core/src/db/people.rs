@@ -1,0 +1,928 @@
+//! Invited people, single-use join links, project-scoped sharing, and removal.
+//!
+//! Devices with `person_id IS NULL` belong to the hub owner. Invited people receive
+//! project-scoped credentials stored with the [`MEMBER_TOKEN_MARK`] hash prefix.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use super::{generate_urlsafe_token, new_id, now_ms, with_transaction, DbError};
+
+/// Prefix on raw bearer tokens issued to invited-member devices.
+pub const MEMBER_TOKEN_PREFIX: &str = "ptm_";
+
+/// Hash-storage prefix separating member device token hashes from owner device hashes.
+pub const MEMBER_TOKEN_MARK: &str = "ptm:";
+
+/// Lifetime of a single-use person invite link (7 days).
+pub const PERSON_INVITE_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+const GENERIC_INVITE_ERR: &str = "Invalid or expired invite link.";
+
+/// Hash a member device token with the [`MEMBER_TOKEN_MARK`] prefix.
+pub fn hash_member_token(raw_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw_token.as_bytes());
+    format!("{MEMBER_TOKEN_MARK}{}", hex::encode(hasher.finalize()))
+}
+
+fn hash_invite_code(raw_code: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw_code.trim().as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn generate_member_host_id(display_name: &str) -> String {
+    let slug: String = display_name
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = slug.trim_matches('-');
+    let prefix = if trimmed.is_empty() {
+        "member".to_string()
+    } else {
+        trimmed.chars().take(18).collect()
+    };
+    let suffix: String = generate_urlsafe_token()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(6)
+        .collect();
+    format!("m-{prefix}-{suffix}")
+}
+
+fn validate_project_ids(conn: &Connection, project_ids: &[String]) -> Result<Vec<String>, DbError> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in project_ids {
+        let pid = raw.trim();
+        if pid.is_empty() {
+            continue;
+        }
+        let exists: Option<String> = conn
+            .query_row(
+                "SELECT project_id FROM projects WHERE project_id = ?1",
+                [pid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(DbError::NotFound(format!("Project not found: {pid}")));
+        }
+        if !out.iter().any(|existing| existing == pid) {
+            out.push(pid.to_string());
+        }
+    }
+    if out.is_empty() {
+        return Err(DbError::Validation(
+            "Select at least one project to share.".to_string(),
+        ));
+    }
+    Ok(out)
+}
+
+fn insert_invite_tx(
+    conn: &Connection,
+    person_id: &str,
+    ts: i64,
+) -> Result<(String, String, i64), DbError> {
+    conn.execute(
+        "UPDATE person_invites
+         SET revoked_at = ?1
+         WHERE person_id = ?2 AND used_at IS NULL AND revoked_at IS NULL",
+        params![ts, person_id],
+    )?;
+    let invite_id = new_id("INV-");
+    let raw_code = generate_urlsafe_token();
+    let code_hash = hash_invite_code(&raw_code);
+    let expires_at = ts.saturating_add(PERSON_INVITE_TTL_MS);
+    conn.execute(
+        "INSERT INTO person_invites (
+            invite_id, person_id, code_hash, expires_at, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![invite_id, person_id, code_hash, expires_at, ts],
+    )?;
+    Ok((invite_id, raw_code, expires_at))
+}
+
+/// Create an invited person, grant initial projects, and issue a 7-day single-use invite code.
+pub fn create_person_and_invite(
+    conn: &Connection,
+    display_name: &str,
+    project_ids: &[String],
+    ts: Option<i64>,
+) -> Result<Value, DbError> {
+    let name = display_name.trim();
+    if name.is_empty() {
+        return Err(DbError::Validation("display_name is required.".to_string()));
+    }
+    let validated_projects = validate_project_ids(conn, project_ids)?;
+    let now = ts.unwrap_or_else(now_ms);
+    let person_id = new_id("PER-");
+
+    let (invite_id, code, expires_at) = with_transaction(conn, |tx| {
+        tx.execute(
+            "INSERT INTO people (person_id, display_name, status, created_at)
+             VALUES (?1, ?2, 'active', ?3)",
+            params![person_id, name, now],
+        )?;
+        for pid in &validated_projects {
+            tx.execute(
+                "INSERT INTO person_projects (person_id, project_id, granted_at)
+                 VALUES (?1, ?2, ?3)",
+                params![person_id, pid, now],
+            )?;
+        }
+        insert_invite_tx(tx, &person_id, now)
+    })?;
+
+    Ok(json!({
+        "person_id": person_id,
+        "display_name": name,
+        "status": "active",
+        "project_ids": validated_projects,
+        "invite_id": invite_id,
+        "code": code,
+        "expires_at": expires_at,
+    }))
+}
+
+/// Revoke any unused invite for `person_id` and issue a fresh 7-day single-use link.
+pub fn regenerate_person_invite(
+    conn: &Connection,
+    person_id: &str,
+    ts: Option<i64>,
+) -> Result<Value, DbError> {
+    let now = ts.unwrap_or_else(now_ms);
+    let status: Option<String> = conn
+        .query_row(
+            "SELECT status FROM people WHERE person_id = ?1",
+            [person_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match status.as_deref() {
+        None => return Err(DbError::NotFound(format!("Person not found: {person_id}"))),
+        Some("active") => {}
+        Some(_) => {
+            return Err(DbError::Conflict(
+                "Cannot create an invite for a removed person.".to_string(),
+            ))
+        }
+    }
+    let (invite_id, code, expires_at) =
+        with_transaction(conn, |tx| insert_invite_tx(tx, person_id, now))?;
+    Ok(json!({
+        "invite_id": invite_id,
+        "person_id": person_id,
+        "code": code,
+        "expires_at": expires_at,
+    }))
+}
+
+type InviteRow = (String, String, String, i64, Option<i64>, Option<i64>, String);
+
+fn load_valid_invite(
+    conn: &Connection,
+    raw_code: &str,
+    now: i64,
+) -> Result<(String, String, String, i64), DbError> {
+    let code = raw_code.trim();
+    if code.is_empty() {
+        return Err(DbError::NotFound(GENERIC_INVITE_ERR.to_string()));
+    }
+    let code_hash = hash_invite_code(code);
+    let row: Option<InviteRow> = conn
+        .query_row(
+            "SELECT i.invite_id, i.person_id, p.display_name, i.expires_at,
+                    i.used_at, i.revoked_at, p.status
+             FROM person_invites i
+             JOIN people p ON p.person_id = i.person_id
+             WHERE i.code_hash = ?1
+             LIMIT 1",
+            [code_hash],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((invite_id, person_id, display_name, expires_at, used_at, revoked_at, status)) = row
+    else {
+        return Err(DbError::NotFound(GENERIC_INVITE_ERR.to_string()));
+    };
+    if status != "active" || used_at.is_some() || revoked_at.is_some() || expires_at <= now {
+        return Err(DbError::NotFound(GENERIC_INVITE_ERR.to_string()));
+    }
+    Ok((invite_id, person_id, display_name, expires_at))
+}
+
+fn list_person_project_summaries(conn: &Connection, person_id: &str) -> Result<Vec<Value>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT pr.project_id, pr.name, pr.repo
+         FROM person_projects pp
+         JOIN projects pr ON pr.project_id = pp.project_id
+         WHERE pp.person_id = ?1
+         ORDER BY pr.project_id",
+    )?;
+    let rows = stmt
+        .query_map([person_id], |r| {
+            Ok(json!({
+                "project_id": r.get::<_, String>(0)?,
+                "name": r.get::<_, String>(1)?,
+                "repo": r.get::<_, String>(2)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Preview the person and shared projects for a valid invite code.
+///
+/// Returns the same generic error for unknown, used, expired, or revoked codes.
+pub fn preview_person_invite(
+    conn: &Connection,
+    raw_code: &str,
+    ts: Option<i64>,
+) -> Result<Value, DbError> {
+    let now = ts.unwrap_or_else(now_ms);
+    let (_invite_id, person_id, display_name, expires_at) = load_valid_invite(conn, raw_code, now)?;
+    let projects = list_person_project_summaries(conn, &person_id)?;
+    Ok(json!({
+        "person_id": person_id,
+        "display_name": display_name,
+        "projects": projects,
+        "expires_at": expires_at,
+    }))
+}
+
+/// Consume a single-use invite code and register a project-scoped member device.
+///
+/// Returns the same generic error for unknown, used, expired, or revoked codes.
+pub fn redeem_person_invite(
+    conn: &Connection,
+    raw_code: &str,
+    computer_name: &str,
+    ts: Option<i64>,
+) -> Result<Value, DbError> {
+    let comp = computer_name.trim();
+    if comp.is_empty() {
+        return Err(DbError::Validation("computer_name is required.".to_string()));
+    }
+    let now = ts.unwrap_or_else(now_ms);
+    let raw_token = format!("{MEMBER_TOKEN_PREFIX}{}", generate_urlsafe_token());
+    let token_hash = hash_member_token(&raw_token);
+
+    with_transaction(conn, |tx| {
+        let (invite_id, person_id, person_name, _expires_at) =
+            load_valid_invite(tx, raw_code, now)?;
+        let mut host_id = generate_member_host_id(comp);
+        while tx
+            .query_row(
+                "SELECT 1 FROM devices WHERE host_id = ?1",
+                [&host_id],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        {
+            host_id = generate_member_host_id(comp);
+        }
+        tx.execute(
+            "INSERT INTO devices (
+                host_id, display_name, tailscale_ip, token_hash, status, last_seen_at, created_at, person_id
+             ) VALUES (?1, ?2, NULL, ?3, 'active', ?4, ?4, ?5)",
+            params![host_id, comp, token_hash, now, person_id],
+        )?;
+        tx.execute(
+            "INSERT INTO members (
+                peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at
+             ) VALUES (?1, ?1, ?1, ?2, 'coder', '[]', 1, 1, ?3)",
+            params![host_id, comp, now],
+        )?;
+        let changed = tx.execute(
+            "UPDATE person_invites
+             SET used_at = ?1, used_by_host = ?2
+             WHERE invite_id = ?3 AND used_at IS NULL AND revoked_at IS NULL",
+            params![now, host_id, invite_id],
+        )?;
+        if changed == 0 {
+            return Err(DbError::NotFound(GENERIC_INVITE_ERR.to_string()));
+        }
+        let projects = list_person_project_summaries(tx, &person_id)?;
+        Ok(json!({
+            "person_id": person_id,
+            "person_name": person_name,
+            "host_id": host_id,
+            "display_name": comp,
+            "token": raw_token,
+            "projects": projects,
+        }))
+    })
+}
+
+/// Return true when at least one active invited person exists.
+pub fn has_active_people(conn: &Connection) -> Result<bool, DbError> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM people WHERE status = 'active')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(exists)
+}
+
+/// Return true when `person_id` is active and has access to `project_id`.
+pub fn person_can_access_project(
+    conn: &Connection,
+    person_id: &str,
+    project_id: &str,
+) -> Result<bool, DbError> {
+    let ok: bool = conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1
+            FROM people p
+            JOIN person_projects pp ON pp.person_id = p.person_id
+            WHERE p.person_id = ?1 AND p.status = 'active' AND pp.project_id = ?2
+         )",
+        params![person_id, project_id],
+        |r| r.get(0),
+    )?;
+    Ok(ok)
+}
+
+/// Return all project IDs shared with an active `person_id`.
+pub fn person_allowed_projects(conn: &Connection, person_id: &str) -> Result<Vec<String>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT pp.project_id
+         FROM people p
+         JOIN person_projects pp ON pp.person_id = p.person_id
+         WHERE p.person_id = ?1 AND p.status = 'active'
+         ORDER BY pp.project_id",
+    )?;
+    let rows = stmt
+        .query_map([person_id], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+fn release_person_tasks_tx(
+    conn: &Connection,
+    person_id: &str,
+    only_projects: Option<&[String]>,
+    audit_event: &str,
+    ts: i64,
+) -> Result<usize, DbError> {
+    let mut stmt = conn.prepare("SELECT host_id FROM devices WHERE person_id = ?1")?;
+    let hosts: Vec<String> = stmt
+        .query_map([person_id], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if hosts.is_empty() {
+        return Ok(0);
+    }
+
+    let mut affected = 0usize;
+    for host in hosts {
+        let mut tstmt = conn.prepare(
+            "SELECT t.task_id, t.project_id, t.status
+             FROM tasks t
+             LEFT JOIN members m ON m.peer_id = t.assignee_id
+             WHERE (t.assignee_id = ?1 OR m.host_id = ?1)
+               AND t.status IN ('dispatched', 'accepted', 'running', 'blocked')",
+        )?;
+        let rows: Vec<(String, String, String)> = tstmt
+            .query_map([&host], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (task_id, proj_id, status) in rows {
+            if let Some(filter) = only_projects {
+                if !filter.iter().any(|p| p == &proj_id) {
+                    continue;
+                }
+            }
+            if status == "blocked" {
+                conn.execute(
+                    "UPDATE tasks SET assignee_id = NULL, lease_until = NULL, updated_at = ?1
+                     WHERE task_id = ?2",
+                    params![ts, task_id],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE tasks SET status = 'queued', assignee_id = NULL, lease_until = NULL, updated_at = ?1
+                     WHERE task_id = ?2",
+                    params![ts, task_id],
+                )?;
+            }
+            let detail = json!({
+                "from": status,
+                "to": if status == "blocked" { "blocked" } else { "queued" },
+                "person_id": person_id,
+                "host_id": host,
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                 VALUES (?1, ?2, 'teamd', ?3, ?4)",
+                params![task_id, ts, audit_event, detail],
+            )?;
+            affected += 1;
+        }
+    }
+    Ok(affected)
+}
+
+/// Replace the shared project list for `person_id`, immediately releasing active tasks in unshared projects.
+pub fn set_person_projects(
+    conn: &Connection,
+    person_id: &str,
+    project_ids: &[String],
+    ts: Option<i64>,
+) -> Result<Value, DbError> {
+    let now = ts.unwrap_or_else(now_ms);
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT status FROM people WHERE person_id = ?1",
+            [person_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match exists.as_deref() {
+        None => return Err(DbError::NotFound(format!("Person not found: {person_id}"))),
+        Some("active") => {}
+        Some(_) => {
+            return Err(DbError::Conflict(
+                "Cannot change projects for a removed person.".to_string(),
+            ))
+        }
+    }
+    let validated = validate_project_ids(conn, project_ids)?;
+    let (removed_projects, released_tasks) = with_transaction(conn, |tx| {
+        let current = person_allowed_projects(tx, person_id)?;
+        let removed: Vec<String> = current
+            .into_iter()
+            .filter(|pid| !validated.iter().any(|v| v == pid))
+            .collect();
+        tx.execute("DELETE FROM person_projects WHERE person_id = ?1", [person_id])?;
+        for pid in &validated {
+            tx.execute(
+                "INSERT INTO person_projects (person_id, project_id, granted_at)
+                 VALUES (?1, ?2, ?3)",
+                params![person_id, pid, now],
+            )?;
+        }
+        let released = if removed.is_empty() {
+            0
+        } else {
+            release_person_tasks_tx(tx, person_id, Some(&removed), "unshared_requeued", now)?
+        };
+        Ok((removed, released))
+    })?;
+    Ok(json!({
+        "person_id": person_id,
+        "project_ids": validated,
+        "removed_project_ids": removed_projects,
+        "released_tasks": released_tasks,
+    }))
+}
+
+/// Remove a person: revoke all devices and unused invites, release active tasks, keep history intact.
+pub fn remove_person(
+    conn: &Connection,
+    person_id: &str,
+    ts: Option<i64>,
+) -> Result<Value, DbError> {
+    let now = ts.unwrap_or_else(now_ms);
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT status FROM people WHERE person_id = ?1",
+            [person_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(DbError::NotFound(format!("Person not found: {person_id}")));
+    }
+
+    let (revoked_devices, revoked_invites, released_tasks) = with_transaction(conn, |tx| {
+        tx.execute(
+            "UPDATE people SET status = 'removed', removed_at = ?1 WHERE person_id = ?2",
+            params![now, person_id],
+        )?;
+        let dev_n = tx.execute(
+            "UPDATE devices SET status = 'revoked' WHERE person_id = ?1 AND status != 'revoked'",
+            [person_id],
+        )?;
+        tx.execute(
+            "UPDATE members SET active = 0 WHERE host_id IN (SELECT host_id FROM devices WHERE person_id = ?1)",
+            [person_id],
+        )?;
+        let inv_n = tx.execute(
+            "UPDATE person_invites
+             SET revoked_at = ?1
+             WHERE person_id = ?2 AND used_at IS NULL AND revoked_at IS NULL",
+            params![now, person_id],
+        )?;
+        let released = release_person_tasks_tx(tx, person_id, None, "person_removed_requeued", now)?;
+        Ok((dev_n, inv_n, released))
+    })?;
+
+    Ok(json!({
+        "person_id": person_id,
+        "status": "removed",
+        "revoked_devices": revoked_devices,
+        "revoked_invites": revoked_invites,
+        "released_tasks": released_tasks,
+    }))
+}
+
+/// List all people (active and removed) with shared projects, devices, and latest invite status.
+pub fn list_people(conn: &Connection, ts: Option<i64>) -> Result<Vec<Value>, DbError> {
+    let now = ts.unwrap_or_else(now_ms);
+    let mut stmt = conn.prepare(
+        "SELECT person_id, display_name, status, created_at, removed_at
+         FROM people
+         ORDER BY status = 'removed', created_at DESC",
+    )?;
+    let rows: Vec<(String, String, String, i64, Option<i64>)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for (person_id, display_name, status, created_at, removed_at) in rows {
+        let projects = list_person_project_summaries(conn, &person_id)?;
+        let mut dstmt = conn.prepare(
+            "SELECT host_id, display_name, status, last_seen_at, created_at
+             FROM devices
+             WHERE person_id = ?1
+             ORDER BY created_at DESC",
+        )?;
+        let devices: Vec<Value> = dstmt
+            .query_map([&person_id], |r| {
+                Ok(json!({
+                    "host_id": r.get::<_, String>(0)?,
+                    "display_name": r.get::<_, String>(1)?,
+                    "status": r.get::<_, String>(2)?,
+                    "last_seen_at": r.get::<_, Option<i64>>(3)?,
+                    "created_at": r.get::<_, i64>(4)?,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let invite: Option<Value> = conn
+            .query_row(
+                "SELECT invite_id, expires_at, used_at, used_by_host, revoked_at, created_at
+                 FROM person_invites
+                 WHERE person_id = ?1
+                 ORDER BY created_at DESC
+                 LIMIT 1",
+                [&person_id],
+                |r| {
+                    let invite_id: String = r.get(0)?;
+                    let expires_at: i64 = r.get(1)?;
+                    let used_at: Option<i64> = r.get(2)?;
+                    let used_by_host: Option<String> = r.get(3)?;
+                    let revoked_at: Option<i64> = r.get(4)?;
+                    let inv_created_at: i64 = r.get(5)?;
+                    let state = if used_at.is_some() {
+                        "used"
+                    } else if revoked_at.is_some() {
+                        "revoked"
+                    } else if expires_at <= now {
+                        "expired"
+                    } else {
+                        "pending"
+                    };
+                    Ok(json!({
+                        "invite_id": invite_id,
+                        "status": state,
+                        "expires_at": expires_at,
+                        "used_at": used_at,
+                        "used_by_host": used_by_host,
+                        "revoked_at": revoked_at,
+                        "created_at": inv_created_at,
+                    }))
+                },
+            )
+            .optional()?;
+
+        out.push(json!({
+            "person_id": person_id,
+            "display_name": display_name,
+            "status": status,
+            "created_at": created_at,
+            "removed_at": removed_at,
+            "projects": projects,
+            "devices": devices,
+            "invite": invite,
+        }));
+    }
+    Ok(out)
+}
+
+/// Return true when `task` is an unapproved proposal created by an invited person.
+pub fn is_unapproved_proposal(task: &Value) -> bool {
+    let proposed = task
+        .get("proposed_by_person_id")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty());
+    let approved = task.get("approved_at").and_then(Value::as_i64).is_some();
+    proposed && !approved
+}
+
+/// Approve a member-proposed task so it enters normal team visibility and assignment.
+pub fn approve_task_proposal(
+    conn: &Connection,
+    task_id: &str,
+    actor: &str,
+    ts: Option<i64>,
+) -> Result<Value, DbError> {
+    let now = ts.unwrap_or_else(now_ms);
+    with_transaction(conn, |tx| {
+        let row: Option<(Option<String>, Option<i64>)> = tx
+            .query_row(
+                "SELECT proposed_by_person_id, approved_at FROM tasks WHERE task_id = ?1",
+                [task_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((proposed_by, approved_at)) = row else {
+            return Err(DbError::NotFound(format!("Task not found: {task_id}")));
+        };
+        if proposed_by.is_none() || approved_at.is_some() {
+            return super::get_task(tx, task_id)?
+                .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")));
+        }
+        tx.execute(
+            "UPDATE tasks SET approved_at = ?1, updated_at = ?1 WHERE task_id = ?2",
+            params![now, task_id],
+        )?;
+        let detail = json!({"proposed_by_person_id": proposed_by}).to_string();
+        tx.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail)
+             VALUES (?1, ?2, ?3, 'proposal_approved', ?4)",
+            params![task_id, now, actor, detail],
+        )?;
+        super::get_task(tx, task_id)?
+            .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{connect, create_task, init_db, transition_task};
+    use crate::seed::seed_demo_data;
+
+    fn setup() -> Connection {
+        let conn = connect(std::path::Path::new(":memory:")).unwrap();
+        init_db(&conn).unwrap();
+        seed_demo_data(&conn, false).unwrap();
+        conn
+    }
+
+    #[test]
+    fn invite_lifecycle_single_use_expiry_and_regeneration() {
+        let conn = setup();
+        let t0 = 1_700_000_000_000i64;
+        let created =
+            create_person_and_invite(&conn, "Alice", &["peers-bridge".to_string()], Some(t0))
+                .unwrap();
+        let pid = created["person_id"].as_str().unwrap();
+        let code1 = created["code"].as_str().unwrap();
+
+        let prev = preview_person_invite(&conn, code1, Some(t0 + 1000)).unwrap();
+        assert_eq!(prev["display_name"], "Alice");
+        assert_eq!(prev["projects"].as_array().unwrap().len(), 1);
+
+        // Regenerating invalidates previous code.
+        let regen = regenerate_person_invite(&conn, pid, Some(t0 + 2000)).unwrap();
+        let code2 = regen["code"].as_str().unwrap();
+        assert_ne!(code1, code2);
+        let e_old = preview_person_invite(&conn, code1, Some(t0 + 3000)).unwrap_err();
+        let e_bad = preview_person_invite(&conn, "wrong-code", Some(t0 + 3000)).unwrap_err();
+        assert_eq!(e_old.to_string(), e_bad.to_string());
+
+        // Expired code returns same generic error.
+        let e_exp =
+            preview_person_invite(&conn, code2, Some(t0 + 2000 + PERSON_INVITE_TTL_MS + 1))
+                .unwrap_err();
+        assert_eq!(e_exp.to_string(), e_bad.to_string());
+
+        // Redeem once works; second redeem returns same generic error.
+        let joined = redeem_person_invite(&conn, code2, "Alice MacBook", Some(t0 + 5000)).unwrap();
+        let tok = joined["token"].as_str().unwrap();
+        assert!(tok.starts_with(MEMBER_TOKEN_PREFIX));
+        let e_used =
+            redeem_person_invite(&conn, code2, "Second Laptop", Some(t0 + 6000)).unwrap_err();
+        assert_eq!(e_used.to_string(), e_bad.to_string());
+    }
+
+    #[test]
+    fn remove_person_and_unshare_release_tasks_and_keep_history() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, created_at)
+             VALUES ('secret-proj', 'Secret', 'acme/secret', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, approved_by, approved_at, created_at)
+             VALUES ('sec-api', 'secret-proj', 'api', '[\"src/**\"]', 'area/api', 'human', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        let inv = create_person_and_invite(
+            &conn,
+            "Bob",
+            &["peers-bridge".to_string(), "secret-proj".to_string()],
+            Some(100),
+        )
+        .unwrap();
+        let pid = inv["person_id"].as_str().unwrap();
+        let joined =
+            redeem_person_invite(&conn, inv["code"].as_str().unwrap(), "Bob PC", Some(200))
+                .unwrap();
+        let host = joined["host_id"].as_str().unwrap();
+
+        let t_run = create_task(
+            &conn,
+            &json!({"project_id": "peers-bridge", "area_id": "api", "title": "run"}),
+        )
+        .unwrap()["task_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let t_blk = create_task(
+            &conn,
+            &json!({"project_id": "peers-bridge", "area_id": "api", "title": "blk"}),
+        )
+        .unwrap()["task_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let t_sec = create_task(
+            &conn,
+            &json!({"project_id": "secret-proj", "area_id": "sec-api", "title": "sec"}),
+        )
+        .unwrap()["task_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let t_done = create_task(
+            &conn,
+            &json!({"project_id": "peers-bridge", "area_id": "api", "title": "done"}),
+        )
+        .unwrap()["task_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        transition_task(&conn, &t_run, "running", host, None, Some(host), None).unwrap();
+        transition_task(&conn, &t_blk, "blocked", host, None, Some(host), None).unwrap();
+        transition_task(&conn, &t_sec, "running", host, None, Some(host), None).unwrap();
+        transition_task(&conn, &t_done, "done", "human", None, Some(host), None).unwrap();
+
+        // Unshare secret-proj -> t_sec immediately requeued, t_run stays running.
+        let un = set_person_projects(&conn, pid, &["peers-bridge".to_string()], Some(300)).unwrap();
+        assert_eq!(un["released_tasks"], 1);
+        assert_eq!(
+            super::super::get_task(&conn, &t_sec).unwrap().unwrap()["status"],
+            "queued"
+        );
+        assert_eq!(
+            super::super::get_task(&conn, &t_run).unwrap().unwrap()["status"],
+            "running"
+        );
+
+        // Remove person -> running requeued, blocked stays blocked with empty assignee, done untouched.
+        assert!(has_active_people(&conn).unwrap());
+        let rm = remove_person(&conn, pid, Some(400)).unwrap();
+        assert_eq!(rm["revoked_devices"], 1);
+        assert!(!has_active_people(&conn).unwrap());
+        assert_eq!(
+            super::super::get_task(&conn, &t_run).unwrap().unwrap()["status"],
+            "queued"
+        );
+        let blk = super::super::get_task(&conn, &t_blk).unwrap().unwrap();
+        assert_eq!(blk["status"], "blocked");
+        assert!(blk["assignee_id"].is_null());
+        let done = super::super::get_task(&conn, &t_done).unwrap().unwrap();
+        assert_eq!(done["status"], "done");
+        assert_eq!(done["assignee_id"], host);
+    }
+
+    #[test]
+    fn member_token_hash_uses_prefix_and_is_distinct_from_owner_hash() {
+        let raw = "ptm_example_token";
+        assert_ne!(hash_member_token(raw), crate::evidence::hash_token(raw));
+        assert!(hash_member_token(raw).starts_with(MEMBER_TOKEN_MARK));
+    }
+
+    #[test]
+    fn member_evidence_stays_verifying_and_inbox_separates_member_check_and_proposal() {
+        let conn = setup();
+        let inv = create_person_and_invite(&conn, "Cara", &["peers-bridge".to_string()], Some(10))
+            .unwrap();
+        let joined =
+            redeem_person_invite(&conn, inv["code"].as_str().unwrap(), "Cara Mac", Some(20))
+                .unwrap();
+        let raw_tok = joined["token"].as_str().unwrap();
+        let host = joined["host_id"].as_str().unwrap();
+        let person_id = joined["person_id"].as_str().unwrap();
+
+        let authed = crate::evidence::authenticate_device_token(&conn, raw_tok)
+            .unwrap()
+            .expect("member token authenticates");
+        assert_eq!(authed["person_id"], person_id);
+
+        // Propose a task and verify it surfaces as task_proposal in inbox.
+        let t_prop = create_task(
+            &conn,
+            &json!({"project_id": "peers-bridge", "area_id": "api", "title": "Cara 제안"}),
+        )
+        .unwrap()["task_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        conn.execute(
+            "UPDATE tasks SET proposed_by_person_id = ?1 WHERE task_id = ?2",
+            params![person_id, t_prop],
+        )
+        .unwrap();
+
+        // Submit member pass evidence -> archived, task stays verifying, surfaced as member_check (NOT check_task).
+        let t_ver = create_task(
+            &conn,
+            &json!({"project_id": "peers-bridge", "area_id": "api", "title": "Cara 검증 대기"}),
+        )
+        .unwrap()["task_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        conn.execute(
+            "UPDATE tasks SET status = 'verifying', assignee_id = ?1, lease_until = 1 WHERE task_id = ?2",
+            params![host, t_ver],
+        )
+        .unwrap();
+
+        let ev_dir = std::env::temp_dir().join(format!("teamd_core_member_ev_{}", std::process::id()));
+        let payload = json!({
+            "schema_version": 2,
+            "task_id": t_ver,
+            "fork_id": "fk_cara_1",
+            "idempotency_key": "cara-ev-1",
+            "verdict": {
+                "fork_id": "fk_cara_1",
+                "target_head": "a".repeat(40),
+                "decision": "pass",
+                "reason": "looks good",
+                "producer_model": "openai/gpt-5",
+                "merge_danger": {"door": "two-way", "blast_radius": "low"},
+                "checked_commands": [{"cmd": "cargo test", "exit_code": 0}],
+                "artifacts": [{"path": "out.log", "sha256": "b".repeat(64)}]
+            },
+            "reporter": {"host_id": host, "peer_id": host}
+        });
+        let res = crate::evidence::ingest_evidence(&conn, &payload, raw_tok, &ev_dir, false, Some(100))
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&ev_dir);
+        assert_eq!(res["pending_owner_check"], true);
+        assert_eq!(res["task_status"], "verifying");
+        assert_eq!(
+            super::super::get_task(&conn, &t_ver).unwrap().unwrap()["status"],
+            "verifying"
+        );
+
+        let inbox = super::super::list_inbox(&conn, Some("peers-bridge")).unwrap();
+        assert!(inbox.iter().any(|i| i["kind"] == "task_proposal" && i["ref_id"] == t_prop));
+        assert!(inbox.iter().any(|i| i["kind"] == "member_check" && i["ref_id"] == t_ver));
+        assert!(!inbox.iter().any(|i| i["kind"] == "check_task" && i["ref_id"] == t_ver));
+
+        // After approval, task_proposal disappears from inbox.
+        approve_task_proposal(&conn, &t_prop, "human", Some(200)).unwrap();
+        let inbox2 = super::super::list_inbox(&conn, Some("peers-bridge")).unwrap();
+        assert!(!inbox2.iter().any(|i| i["kind"] == "task_proposal" && i["ref_id"] == t_prop));
+
+        // After removal, member token immediately fails authentication.
+        remove_person(&conn, person_id, Some(300)).unwrap();
+        assert!(crate::evidence::authenticate_device_token(&conn, raw_tok)
+            .unwrap()
+            .is_none());
+    }
+}
