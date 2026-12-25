@@ -189,6 +189,27 @@ class GlobAndCheckRunsUnitTest(unittest.TestCase):
         )
 
 
+class GitHubPaginationTest(unittest.TestCase):
+    def test_pull_files_and_check_runs_are_read_past_the_first_page(self) -> None:
+        def transport(method: str, url: str, headers: Any, timeout: float) -> tuple[int, Any]:
+            parsed = urllib.parse.urlparse(url)
+            query = urllib.parse.parse_qs(parsed.query)
+            self.assertEqual(query["per_page"], ["100"])
+            first_page = query["page"] == ["1"]
+            if parsed.path.endswith("/pulls/7/files"):
+                names = [f"web/file_{i}.js" for i in range(100)] if first_page else ["Cargo.toml"]
+                return 200, [{"filename": name} for name in names]
+            conclusions = ["success"] * 100 if first_page else ["failure"]
+            runs = [{"status": "completed", "conclusion": c} for c in conclusions]
+            return 200, {"total_count": 101, "check_runs": runs}
+
+        client = GitHubClient(token="t", transport=transport)
+        files = client.list_pull_files("acme/demo", 7)
+        self.assertEqual(len(files), 101)
+        self.assertEqual(files[-1]["filename"], "Cargo.toml")
+        self.assertEqual(client.list_check_runs("acme/demo", "sha-7"), "failing")
+
+
 class GitHubSyncIntegrationTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
