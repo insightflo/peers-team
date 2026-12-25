@@ -242,11 +242,18 @@ impl TeamServer {
             .map_err(|e| format!("failed to provision local access token: {e}"))?;
         let gateway_key = mcp_gateway_registry::GatewayKey::load_or_create(&config.db_path)
             .map_err(|e| format!("failed to provision MCP gateway master key: {e}"))?;
-        if auth.mode.cloudflare_enabled() && auth.cf_team_domain.is_some() {
-            let auth_warm = auth.clone();
-            thread::spawn(move || {
-                let _ = auth_warm.warm_up_cf_jwks();
-            });
+        if auth.mode.cloudflare_enabled() {
+            if auth.cf_team_domain.is_some() {
+                let auth_warm = auth.clone();
+                thread::spawn(move || {
+                    let _ = auth_warm.warm_up_cf_jwks();
+                });
+            } else {
+                eprintln!(
+                    "[teamd] WARNING: Cloudflare Access sign-in is off until TEAMD_CF_TEAM_DOMAIN \
+                     (or --cf-team-domain) is set; without it tokens cannot be verified."
+                );
+            }
         }
 
         let relay_uplink = if let Some(ref raw_relay_url) = config.relay_url {

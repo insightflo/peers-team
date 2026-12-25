@@ -641,7 +641,7 @@ impl AuthConfig {
         self.verify_cloudflare_jwt_with_verifier_at(jwt, header_email, now_sec, verifier)
     }
 
-    /// Verify a Cloudflare Access JWT string using RS256 JWKS verification (when `cf_team_domain`
+    /// Verify a Cloudflare Access JWT string using RS256 JWKS verification (rejected unless `cf_team_domain`
     /// is configured) plus `exp`, `nbf`, `aud`, `iss`, email mismatch, and `cf_allowed_emails`.
     pub fn verify_cloudflare_jwt_at(
         &self,
@@ -707,8 +707,8 @@ impl AuthConfig {
             None
         };
 
-        // Enforce RS256 cryptographic signature verification whenever cf_team_domain or an
-        // explicit JWKS verifier is present (fail-closed).
+        // Enforce RS256 cryptographic signature verification. Without cf_team_domain (or an
+        // explicit JWKS verifier) there is no key to check against, so nothing is accepted.
         if expected_issuer.is_some() || verifier.is_some() {
             if alg != "RS256" {
                 return None;
@@ -736,7 +736,7 @@ impl AuthConfig {
             active_verifier
                 .verify_rs256(kid, signing_input.as_bytes(), &sig_bytes)
                 .ok()?;
-        } else if alg.is_empty() || alg.eq_ignore_ascii_case("none") {
+        } else {
             return None;
         }
 
