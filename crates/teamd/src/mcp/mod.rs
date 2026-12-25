@@ -11,7 +11,10 @@ mod verdict;
 #[cfg(test)]
 mod tests;
 
-use definitions::{compact_tools_enabled, meta_tool_definitions, mcp_tool_definitions, search_mcp_tools};
+use definitions::{
+    compact_tools_enabled, mcp_tool_definitions, meta_tool_definitions, search_mcp_tools,
+    search_tools_in,
+};
 use execute::execute_tool;
 
 use crate::http_proto::{HttpRequest, HttpResponse};
@@ -572,7 +575,16 @@ fn handle_mcp_post(
             )
         }
         "ping" => jsonrpc_ok(id, json!({}), &session_id),
-        "tools/list" => jsonrpc_ok(id, json!({ "tools": if compact_tools_enabled(req) { meta_tool_definitions() } else { mcp_tool_definitions() } }), &session_id),
+        "tools/list" => {
+            let tools = if compact_tools_enabled(req) {
+                meta_tool_definitions()
+            } else if caller.person_id.is_some() {
+                member::member_tool_definitions()
+            } else {
+                mcp_tool_definitions()
+            };
+            jsonrpc_ok(id, json!({ "tools": tools }), &session_id)
+        }
         "tools/call" => {
             let tool_name = params
                 .get("name")
@@ -598,11 +610,12 @@ fn handle_mcp_post(
                     .and_then(|a| a.get("include_schemas"))
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                return jsonrpc_ok(
-                    id,
-                    tool_result_ok(search_mcp_tools(query, include)),
-                    &session_id,
-                );
+                let result = if caller.person_id.is_some() {
+                    search_tools_in(member::member_tool_definitions(), query, include)
+                } else {
+                    search_mcp_tools(query, include)
+                };
+                return jsonrpc_ok(id, tool_result_ok(result), &session_id);
             }
             if tool_name == "team_call_tool" {
                 let args = match params.get("arguments") {

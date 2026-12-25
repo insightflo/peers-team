@@ -537,15 +537,24 @@ fn member_rest_routes_forbidden_and_heartbeat_scoped_to_shared_tasks() {
     );
     assert!(!format!("{hidden_body:?}").contains(SENTINEL));
 
-    // A heartbeat about a shared task works.
+    // A heartbeat about an unassigned shared task is rejected; once claimed it succeeds.
     let t = create_task_in(&hub, "peers-bridge", "api", "heartbeat target");
-    let (s, hb) = pj(
+    let (s, hb_unowned) = pj(
         "POST",
         &format!("{base}/heartbeat"),
         Some(json!({"task_id": t})),
         Some(&member),
     );
-    assert_eq!(s, 200, "member heartbeat for shared task failed: {hb:?}");
+    assert_eq!(s, 403, "member heartbeat for unassigned task should fail: {hb_unowned:?}");
+    let resp = mcp_tool(&base, &member, "claim_task", json!({"task_id": t, "status": "running"}));
+    tool_ok(&resp, "member claim shared task for heartbeat");
+    let (s, hb) = pj(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": t, "peer_id": "spoofed-owner"})),
+        Some(&member),
+    );
+    assert_eq!(s, 200, "member heartbeat for own shared task failed: {hb:?}");
     assert_eq!(hb["task_id"], t.as_str());
 
     hub.handle.shutdown();
@@ -1030,6 +1039,7 @@ fn person_removal_and_unshare_requeue_and_revoke_access() {
             (&t_pb_run, "running", mia.host.as_str()),
             (&t_pb_blk, "blocked", mia.host.as_str()),
             (&t_un_run, "running", mia.host.as_str()),
+            (&t_pb_done, "running", mia.host.as_str()),
             (&t_pb_done, "done", "human"),
         ] {
             db::transition_task(

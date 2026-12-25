@@ -1000,6 +1000,10 @@ impl BrokerClient {
             return Err(BrokerError::new(format!("Task not found: {task_id}"), None));
         };
 
+        // Check proposal state before delivering any message to an agent.
+        teamd_core::db::check_not_a_proposal(conn, task_id, None)
+            .map_err(|e| BrokerError::new(e.to_string(), Some(409)))?;
+
         let fork_id_opt: Option<String> = conn
             .query_row(
                 "SELECT fork_id FROM tasks WHERE task_id = ?1",
@@ -1507,10 +1511,11 @@ pub fn broadcast_milestone_to_broker(
     let members: Vec<(String, String)> = {
         let mut stmt = conn
             .prepare(
-                "SELECT peer_id, display_name
-                 FROM members
-                 WHERE active = 1
-                 ORDER BY created_at ASC",
+                "SELECT m.peer_id, m.display_name
+                 FROM members m
+                 JOIN devices d ON d.host_id = m.host_id
+                 WHERE m.active = 1 AND d.person_id IS NULL
+                 ORDER BY m.created_at ASC",
             )
             .map_err(|e| BrokerError::new(format!("DB prepare members failed: {e}"), None))?;
         let rows = stmt
@@ -1622,6 +1627,7 @@ mod tests {
             tailscale_ip TEXT,
             token_hash TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'active',
+            person_id TEXT,
             last_seen_at INTEGER,
             created_at INTEGER NOT NULL
         );
@@ -1659,6 +1665,8 @@ mod tests {
             branch TEXT,
             lease_until INTEGER,
             created_by TEXT NOT NULL,
+            proposed_by_person_id TEXT,
+            approved_at INTEGER,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );

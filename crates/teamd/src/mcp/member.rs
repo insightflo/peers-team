@@ -22,6 +22,37 @@ const MEMBER_DENIED_TOOLS: &[&str] = &[
 ];
 const MEMBER_FORBIDDEN_STATUSES: &[&str] = &["verified", "done", "cancelled", "human_closed"];
 
+pub(super) fn member_tool_definitions() -> Value {
+    let tools = mcp_tool_definitions();
+    let filtered: Vec<Value> = tools
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|t| {
+            let name = t.get("name").and_then(Value::as_str).unwrap_or("");
+            !MEMBER_DENIED_TOOLS.contains(&name)
+        })
+        .collect();
+    Value::Array(filtered)
+}
+
+fn scope_overview_value(mut ov: Value, allowed: &HashSet<String>) -> Value {
+    if let Some(obj) = ov.as_object_mut() {
+        if let Some(Value::Array(projects)) = obj.get_mut("projects") {
+            projects.retain(|p| {
+                let pid = p.get("project_id").and_then(Value::as_str).unwrap_or("");
+                allowed.contains(pid)
+            });
+        }
+        if let Some(Value::Object(kpi)) = obj.get_mut("kpi") {
+            kpi.remove("online_devices");
+            kpi.remove("total_devices");
+        }
+    }
+    ov
+}
+
 fn allowed_set(conn: &Connection, person_id: &str) -> Result<HashSet<String>, String> {
     db::person_allowed_projects(conn, person_id)
         .map(|v| v.into_iter().collect())
@@ -147,14 +178,14 @@ pub(super) fn execute_member_tool(
                     return tool_result_err(e);
                 }
                 return match db::get_overview(&conn, Some(pid), opt_nonempty(args, "milestone_id")) {
-                    Ok(v) => tool_result_ok(v),
+                    Ok(v) => tool_result_ok(scope_overview_value(v, &allowed)),
                     Err(e) => tool_result_err(e.to_string()),
                 };
             }
             let mut projects = Vec::new();
             for pid in &allowed {
                 if let Ok(ov) = db::get_overview(&conn, Some(pid), None) {
-                    projects.push(ov);
+                    projects.push(scope_overview_value(ov, &allowed));
                 }
             }
             tool_result_ok(json!({ "projects": projects }))
@@ -301,8 +332,15 @@ pub(super) fn execute_member_tool(
             let Some(task_id) = opt_nonempty(args, "task_id") else {
                 return tool_result_err("task_id is required.");
             };
-            if let Err(e) = require_task(&conn, &allowed, task_id) {
-                return tool_result_err(e);
+            let task = match require_task(&conn, &allowed, task_id) {
+                Ok(t) => t,
+                Err(e) => return tool_result_err(e),
+            };
+            if !task_visible_to_member(&task, person_id) {
+                return tool_result_err(format!("Task not found: {task_id}"));
+            }
+            if !is_own_host(&task, host_id) {
+                return tool_result_err(format!("Task {task_id} belongs to another member."));
             }
             let phase = opt_nonempty(args, "phase");
             let fork_id = opt_nonempty(args, "fork_id");

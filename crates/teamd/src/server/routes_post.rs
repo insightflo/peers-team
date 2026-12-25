@@ -200,16 +200,30 @@ pub(super) fn handle_post(
                 .filter(|s| !s.is_empty());
             if let Some(person_id) = member_person_id {
                 if !task_id.is_empty() {
-                    let allowed = db::get_task(&conn, task_id)
-                        .ok()
-                        .flatten()
-                        .and_then(|t| t.get("project_id").and_then(Value::as_str).map(str::to_string))
-                        .and_then(|pid| db::person_can_access_project(&conn, person_id, &pid).ok())
+                    let task = db::get_task(&conn, task_id).ok().flatten();
+                    let allowed = task
+                        .as_ref()
+                        .and_then(|t| t.get("project_id").and_then(Value::as_str))
+                        .and_then(|pid| db::person_can_access_project(&conn, person_id, pid).ok())
                         .unwrap_or(false);
                     if !allowed {
                         return HttpResponse::json(
                             404,
                             json!({"error": format!("Task not found: {task_id}")}),
+                        );
+                    }
+                    let assigned_host = task
+                        .as_ref()
+                        .and_then(|t| t.get("assignee_host").and_then(Value::as_str))
+                        .unwrap_or("");
+                    let assigned_id = task
+                        .as_ref()
+                        .and_then(|t| t.get("assignee_id").and_then(Value::as_str))
+                        .unwrap_or("");
+                    if assigned_host != host_id && assigned_id != host_id {
+                        return HttpResponse::json(
+                            403,
+                            json!({"error": format!("Task {task_id} belongs to another member.")}),
                         );
                     }
                 }
@@ -233,11 +247,14 @@ pub(super) fn handle_post(
                     json!({"ok": true, "host_id": host_id, "last_seen_at": now}),
                 );
             }
-            let peer_id = body
-                .get("peer_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&host_id);
+            let peer_id = if member_person_id.is_some() {
+                host_id.as_str()
+            } else {
+                body.get("peer_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&host_id)
+            };
             let fork_id = body.get("fork_id").and_then(Value::as_str);
             let phase = body.get("phase").and_then(Value::as_str);
             let task_kind = body
