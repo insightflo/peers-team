@@ -471,6 +471,59 @@ fn web_dir_override_serves_custom_html() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The arguments are the example of docs/mcp-guide.md, plus the usage fields.
+#[test]
+fn evidence_sent_as_the_mcp_tool_describes_it_verifies_the_task() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+    let (_, task) = http_json(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({"title": "Docs", "project_id": "peers-bridge", "area_id": "docs", "status": "running"})),
+        None,
+    );
+    let task_id = task["task_id"].as_str().unwrap();
+    let (_, issued) = http_json("POST", &format!("{base}/api/devices/mcp-token"), Some(json!({})), None);
+    let (status, answer) = http_json(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "submit_evidence", "arguments": {
+                "task_id": task_id,
+                "fork_id": "fork-01",
+                "target_head": "abcdef1234567890abcdef1234567890abcdef12",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "coder_model": "cognition/devin-coder",
+                "reason": "Independent verifier reproduced the checks.",
+                "checked_commands": ["cargo test --workspace"],
+                "artifacts": [{"type": "test-log", "path": "artifacts/test.log"}],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+                "input_tokens": 1200,
+                "output_tokens": 300,
+                "cost_usd": 0.25,
+            }},
+        })),
+        issued["token"].as_str(),
+    );
+    assert_eq!(status, 200);
+    let result = &answer["result"]["structuredContent"];
+    assert_eq!(result["reject_reason"], Value::Null, "{answer:?}");
+    assert_eq!(result["task_status"], "verified");
+
+    let (_, stored) = http_json("GET", &format!("{base}/api/tasks/{task_id}/evidence"), None, None);
+    let stored = &stored["evidence"][0];
+    assert_eq!(stored["producer_model"], "google/gemini-verifier");
+    assert_eq!(stored["telemetry"]["input_tokens"], 1200);
+    assert_eq!(stored["telemetry"]["cost_usd"], 0.25);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn slow_github_sync_does_not_block_other_requests() {
     let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
