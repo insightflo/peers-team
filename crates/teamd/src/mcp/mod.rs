@@ -5,6 +5,7 @@ pub(crate) mod claim;
 mod definitions;
 mod execute;
 mod helpers;
+mod member;
 mod verdict;
 
 #[cfg(test)]
@@ -55,6 +56,7 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
 struct McpCaller {
     device_host_id: Option<String>,
     raw_device_token: Option<String>,
+    person_id: Option<String>,
     actor_label: String,
     is_human: bool,
 }
@@ -370,10 +372,16 @@ fn authenticate_mcp_caller(
                     "UPDATE devices SET last_seen_at = ?1, status = 'active' WHERE host_id = ?2",
                     params![ts, host_id],
                 );
+                let person_id = dev
+                    .get("person_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 return Ok(McpCaller {
                     actor_label: host_id.clone(),
                     device_host_id: Some(host_id),
                     raw_device_token: Some(raw_tok.to_string()),
+                    person_id,
                     is_human: false,
                 });
             }
@@ -382,6 +390,7 @@ fn authenticate_mcp_caller(
                     return Ok(McpCaller {
                         device_host_id: None,
                         raw_device_token: None,
+                        person_id: None,
                         actor_label: owner.to_string(),
                         is_human: true,
                     });
@@ -410,6 +419,7 @@ fn authenticate_mcp_caller(
         return Ok(McpCaller {
             device_host_id: None,
             raw_device_token: None,
+            person_id: None,
             actor_label: owner.to_string(),
             is_human: true,
         });
@@ -420,6 +430,7 @@ fn authenticate_mcp_caller(
             return Ok(McpCaller {
                 device_host_id: None,
                 raw_device_token: None,
+                person_id: None,
                 actor_label: human.user,
                 is_human: true,
             });
@@ -436,6 +447,7 @@ fn authenticate_mcp_caller(
     Ok(McpCaller {
         device_host_id: None,
         raw_device_token: None,
+        person_id: None,
         actor_label: "mcp-local".to_string(),
         is_human: false,
     })

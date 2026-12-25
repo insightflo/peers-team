@@ -194,6 +194,26 @@ pub(super) fn handle_post(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
+            let member_person_id = device
+                .get("person_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            if let Some(person_id) = member_person_id {
+                if !task_id.is_empty() {
+                    let allowed = db::get_task(&conn, task_id)
+                        .ok()
+                        .flatten()
+                        .and_then(|t| t.get("project_id").and_then(Value::as_str).map(str::to_string))
+                        .and_then(|pid| db::person_can_access_project(&conn, person_id, &pid).ok())
+                        .unwrap_or(false);
+                    if !allowed {
+                        return HttpResponse::json(
+                            404,
+                            json!({"error": format!("Task not found: {task_id}")}),
+                        );
+                    }
+                }
+            }
             // Whatever the report is about, it shows that the device is alive.
             let now = db::now_ms();
             if let Err(e) = conn.execute(

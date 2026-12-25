@@ -39,6 +39,7 @@ use teamd_core::state_machine::{self, LeaseWatchdog};
 mod access;
 mod interactions;
 mod mcp_gateway;
+mod people;
 mod routes_get;
 mod routes_mutate;
 mod routes_post;
@@ -592,6 +593,27 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
         return;
     }
 
+    if access.member_person_id().is_some() {
+        let member_allowed = matches!(
+            (req.method.as_str(), req.path.as_str()),
+            ("OPTIONS", _)
+                | ("POST", "/heartbeat" | "/evidence" | "/join/preview" | "/join/redeem")
+                | ("GET", "/join")
+                | ("POST" | "GET" | "DELETE", "/mcp")
+        );
+        if !member_allowed {
+            let resp = HttpResponse::json(
+                403,
+                json!({
+                    "code": "member_route_forbidden",
+                    "error": "Invited member devices may only access /mcp, /heartbeat, and /evidence.",
+                }),
+            );
+            let _ = resp.write_to(&mut stream);
+            return;
+        }
+    }
+
     if effective_required && !is_auth_exempt(&req.method, &req.path) {
         // Machine callers reaching `/api/access/*` or the MCP gateway registry
         // get an explicit 403 from the handler instead of the generic 401.
@@ -747,6 +769,9 @@ fn dispatch_request(
         return HttpResponse::empty(204);
     }
     if let Some(resp) = handle_access_route(req, state, peer_ip, access, effective_required) {
+        return resp;
+    }
+    if let Some(resp) = people::handle_people_route(req, state, peer_ip, access, effective_required) {
         return resp;
     }
     if let Some(resp) = handle_mcp_gateway_route(req, state, access, effective_required) {

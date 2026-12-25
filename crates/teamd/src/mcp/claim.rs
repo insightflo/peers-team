@@ -132,6 +132,11 @@ fn check_claimable(
             "Task {task_id} is closed ({status}). Call next_task for open work."
         )));
     }
+    if db::is_unapproved_proposal(task) {
+        return Err(DbError::Conflict(format!(
+            "Task {task_id} is a proposal awaiting owner approval."
+        )));
+    }
     let reserved_for = match text(task, "assignee_id") {
         Some(assignee) => zero_install_device(conn, assignee)?,
         None => None,
@@ -348,6 +353,9 @@ pub(super) fn next_tasks(
     let mut to_check: Vec<Value> = Vec::new();
     let mut waiting: Vec<Value> = Vec::new();
     for task in tasks {
+        if db::is_unapproved_proposal(&task) {
+            continue;
+        }
         let status = text(&task, "status").unwrap_or("").to_string();
         if status == "verifying" {
             if host_id.is_none() || worker(conn, &task)?.as_deref() != host_id {
