@@ -13,7 +13,7 @@ import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import __version__, broker_client as broker_mod, db, evidence, github_sync, inflight, state_machine
@@ -69,8 +69,57 @@ class EventBus:
             self._subscribers.clear()
 
 
+def _without_default_port(authority: str) -> str:
+    return authority.removesuffix(":80").removesuffix(":443").lower()
+
+
+def is_cross_site_request(method: str, headers: Mapping[str, str]) -> bool:
+    """Return True when a browser sent this request on behalf of another website.
+
+    This server has no sign-in and trusts whoever can reach it, and any page the user
+    visits can reach ``localhost`` through their browser. Browsers set
+    ``Sec-Fetch-Site`` and ``Origin`` themselves and page scripts cannot change them;
+    clients that are not browsers send neither and are unaffected. Following a link to
+    the console is a GET without ``Origin`` and stays allowed.
+    """
+    fetch_site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if fetch_site in ("same-origin", "none"):
+        return False
+    if fetch_site and method not in ("GET", "HEAD"):
+        return True
+    origin = (headers.get("Origin") or "").strip()
+    if not origin:
+        return False
+    _, sep, authority = origin.partition("://")
+    host = (headers.get("Host") or "").strip()
+    # ``Origin: null`` (sandboxed iframe, local file) names no site we could trust.
+    if not sep or not host:
+        return True
+    return _without_default_port(authority) != _without_default_port(host)
+
+
 class TeamdRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        if self.command == "OPTIONS" or not is_cross_site_request(self.command, self.headers):
+            return True
+        # Read a small body first: closing on unread data can discard the answer.
+        length = self.headers.get("Content-Length") or "0"
+        if length.isdigit():
+            self.rfile.read(min(int(length), 65_536))
+        self.close_connection = True
+        self._send_json(
+            HTTPStatus.FORBIDDEN,
+            {
+                "code": "cross_site_request_blocked",
+                "error": "Requests from another website are not allowed. "
+                "Open the console at the teamd address itself.",
+            },
+        )
+        return False
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         if getattr(self.server, "quiet", False):
