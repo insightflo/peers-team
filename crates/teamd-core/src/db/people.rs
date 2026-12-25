@@ -398,49 +398,62 @@ fn release_person_tasks_tx(
 
     let mut affected = 0usize;
     for host in hosts {
-        let mut tstmt = conn.prepare(
-            "SELECT t.task_id, t.project_id, t.status
-             FROM tasks t
-             LEFT JOIN members m ON m.peer_id = t.assignee_id
-             WHERE (t.assignee_id = ?1 OR m.host_id = ?1)
-               AND t.status IN ('dispatched', 'accepted', 'running', 'blocked')",
-        )?;
-        let rows: Vec<(String, String, String)> = tstmt
-            .query_map([&host], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
-        for (task_id, proj_id, status) in rows {
-            if let Some(filter) = only_projects {
-                if !filter.iter().any(|p| p == &proj_id) {
-                    continue;
-                }
+        affected += release_host_tasks_tx(conn, &host, person_id, only_projects, audit_event, ts)?;
+    }
+    Ok(affected)
+}
+
+pub(crate) fn release_host_tasks_tx(
+    conn: &Connection,
+    host_id: &str,
+    person_id: &str,
+    only_projects: Option<&[String]>,
+    audit_event: &str,
+    ts: i64,
+) -> Result<usize, DbError> {
+    let mut affected = 0usize;
+    let mut tstmt = conn.prepare(
+        "SELECT t.task_id, t.project_id, t.status
+         FROM tasks t
+         LEFT JOIN members m ON m.peer_id = t.assignee_id
+         WHERE (t.assignee_id = ?1 OR m.host_id = ?1)
+           AND t.status IN ('dispatched', 'accepted', 'running', 'blocked')",
+    )?;
+    let rows: Vec<(String, String, String)> = tstmt
+        .query_map([host_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (task_id, proj_id, status) in rows {
+        if let Some(filter) = only_projects {
+            if !filter.iter().any(|p| p == &proj_id) {
+                continue;
             }
-            if status == "blocked" {
-                conn.execute(
-                    "UPDATE tasks SET assignee_id = NULL, lease_until = NULL, updated_at = ?1
-                     WHERE task_id = ?2",
-                    params![ts, task_id],
-                )?;
-            } else {
-                conn.execute(
-                    "UPDATE tasks SET status = 'queued', assignee_id = NULL, lease_until = NULL, updated_at = ?1
-                     WHERE task_id = ?2",
-                    params![ts, task_id],
-                )?;
-            }
-            let detail = json!({
-                "from": status,
-                "to": if status == "blocked" { "blocked" } else { "queued" },
-                "person_id": person_id,
-                "host_id": host,
-            })
-            .to_string();
-            conn.execute(
-                "INSERT INTO task_audit (task_id, at, actor, event, detail)
-                 VALUES (?1, ?2, 'teamd', ?3, ?4)",
-                params![task_id, ts, audit_event, detail],
-            )?;
-            affected += 1;
         }
+        if status == "blocked" {
+            conn.execute(
+                "UPDATE tasks SET assignee_id = NULL, lease_until = NULL, updated_at = ?1
+                 WHERE task_id = ?2",
+                params![ts, task_id],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE tasks SET status = 'queued', assignee_id = NULL, lease_until = NULL, updated_at = ?1
+                 WHERE task_id = ?2",
+                params![ts, task_id],
+            )?;
+        }
+        let detail = json!({
+            "from": status,
+            "to": if status == "blocked" { "blocked" } else { "queued" },
+            "person_id": person_id,
+            "host_id": host_id,
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail)
+             VALUES (?1, ?2, 'teamd', ?3, ?4)",
+            params![task_id, ts, audit_event, detail],
+        )?;
+        affected += 1;
     }
     Ok(affected)
 }
@@ -523,7 +536,7 @@ pub fn remove_person(
             params![now, person_id],
         )?;
         let dev_n = tx.execute(
-            "UPDATE devices SET status = 'revoked' WHERE person_id = ?1 AND status != 'revoked'",
+            "UPDATE devices SET token_hash = '', status = 'revoked' WHERE person_id = ?1 AND status != 'revoked'",
             [person_id],
         )?;
         tx.execute(
@@ -641,6 +654,43 @@ pub fn is_unapproved_proposal(task: &Value) -> bool {
         .is_some_and(|s| !s.is_empty());
     let approved = task.get("approved_at").and_then(Value::as_i64).is_some();
     proposed && !approved
+}
+
+/// Reject assignment or dispatch of an unapproved member task proposal unless assigned to the proposer.
+pub fn check_not_a_proposal(
+    conn: &Connection,
+    task_id: &str,
+    assignee_host: Option<&str>,
+) -> Result<(), DbError> {
+    let row: Option<(Option<String>, Option<i64>)> = conn
+        .query_row(
+            "SELECT proposed_by_person_id, approved_at FROM tasks WHERE task_id = ?1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((Some(proposer), None)) = row else {
+        return Ok(());
+    };
+    if proposer.is_empty() {
+        return Ok(());
+    }
+    if let Some(host) = assignee_host {
+        let host_person: Option<String> = conn
+            .query_row(
+                "SELECT person_id FROM devices WHERE host_id = ?1",
+                [host],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if host_person.as_deref() == Some(proposer.as_str()) {
+            return Ok(());
+        }
+    }
+    Err(DbError::Conflict(format!(
+        "Task {task_id} is an unapproved proposal. Approve it before assigning or dispatching."
+    )))
 }
 
 /// Approve a member-proposed task so it enters normal team visibility and assignment.

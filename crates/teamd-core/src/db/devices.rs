@@ -1,12 +1,15 @@
 //! Devices, project members, participants, enrollment, and overview aggregation.
 
 use super::*;
+use rusqlite::OptionalExtension;
 
 pub fn list_devices(conn: &Connection) -> Result<Vec<Value>, DbError> {
     let dev_rows = query_maps(
         conn,
-        "SELECT host_id, display_name, tailscale_ip, status, last_seen_at, created_at
-         FROM devices ORDER BY created_at ASC",
+        "SELECT d.host_id, d.display_name, d.tailscale_ip, d.status, d.last_seen_at, d.created_at,
+                d.person_id, p.display_name AS person_name
+         FROM devices d LEFT JOIN people p ON p.person_id = d.person_id
+         ORDER BY d.created_at ASC",
         &[],
     )?;
 
@@ -654,13 +657,17 @@ pub fn create_device(conn: &Connection, data: &Value) -> Result<Value, DbError> 
 pub fn rotate_device_token(conn: &Connection, host_id: &str) -> Result<Value, DbError> {
     let row = query_one_map(
         conn,
-        "SELECT host_id, display_name, tailscale_ip, created_at FROM devices WHERE host_id = ?",
+        "SELECT host_id, display_name, tailscale_ip, created_at, person_id FROM devices WHERE host_id = ?",
         &[SqlValue::Text(host_id.to_string())],
     )?
     .ok_or_else(|| DbError::NotFound(format!("Device not found: {host_id}")))?;
 
     let raw_token = generate_urlsafe_token();
-    let token_hash = hash_token(&raw_token);
+    let token_hash = if map_str(&row, "person_id").is_some_and(|s| !s.is_empty()) {
+        hash_member_token(&raw_token)
+    } else {
+        hash_token(&raw_token)
+    };
 
     with_transaction(conn, |c| {
         c.execute(
@@ -814,6 +821,19 @@ pub fn consume_enrollment_code_and_register(
         .unwrap_or("coder");
 
     with_transaction(conn, |c| {
+        let existing_person: Option<String> = c
+            .query_row(
+                "SELECT person_id FROM devices WHERE host_id = ?1",
+                [host_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        if existing_person.is_some_and(|p| !p.is_empty()) {
+            return Err(DbError::Conflict(format!(
+                "'{host_id}' is a team member's computer. Invite them again to replace it."
+            )));
+        }
         let now = now_ms();
         let row = query_one_map(
             c,
@@ -933,14 +953,25 @@ pub fn unregister_device(
     }
 
     with_transaction(conn, |c| {
-        if query_one_map(
-            c,
-            "SELECT 1 AS x FROM devices WHERE host_id = ?1",
-            &[SqlValue::Text(host_id.to_string())],
-        )?
-        .is_none()
-        {
+        let existing_person: Option<Option<String>> = c
+            .query_row(
+                "SELECT person_id FROM devices WHERE host_id = ?1",
+                [host_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(person_opt) = existing_person else {
             return Err(DbError::NotFound(format!("Device not found: {host_id}")));
+        };
+        if let Some(person_id) = person_opt.filter(|s| !s.is_empty()) {
+            super::people::release_host_tasks_tx(
+                c,
+                host_id,
+                &person_id,
+                None,
+                "computer_disconnected",
+                now_ms(),
+            )?;
         }
 
         c.execute(
