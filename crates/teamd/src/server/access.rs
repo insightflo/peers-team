@@ -352,7 +352,7 @@ pub(super) fn machine_forbidden_response(action: &str) -> HttpResponse {
 }
 
 pub(super) fn require_sign_in_response(conn: &Connection) -> bool {
-    db::get_require_sign_in(conn).unwrap_or(false)
+    db::get_require_sign_in(conn).unwrap_or(false) || db::has_active_people(conn).unwrap_or(false)
 }
 
 pub(super) fn current_require_sign_in(state: &ServerState) -> bool {

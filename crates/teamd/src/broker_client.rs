@@ -1946,7 +1946,19 @@ mod tests {
             .unwrap();
         assert_eq!(status_after, "accepted");
 
-        // 3. Broadcast milestone -> sends to 2 active members (not peer-off)
+        // 3. Broadcast milestone -> sends to 2 active owner members (excludes peer-off and invited members)
+        conn.execute(
+            "INSERT INTO devices (host_id, display_name, token_hash, status, person_id, created_at)
+             VALUES ('member-host', 'Member', 'ptm:test', 'active', 'PER-1', 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, active, created_at)
+             VALUES ('peer-member', 'member-host', 'member-host', 'Member', 'coder', 1, 1000)",
+            [],
+        )
+        .unwrap();
         let bcast = broadcast_milestone_to_broker(&conn, "M-1", Some(&client), 30_000)
             .expect("broadcast M-1");
         assert_eq!(bcast["mode"], "broker");

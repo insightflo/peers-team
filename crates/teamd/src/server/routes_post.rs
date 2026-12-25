@@ -74,21 +74,29 @@ pub(super) fn handle_post(
         {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(Some(dev)) = evidence::authenticate_device_token(&conn, token) {
-                let host_id = dev.get("host_id").and_then(Value::as_str).unwrap_or("");
-                if let Err(e) =
-                    crate::mcp::claim::check_independent(&conn, &body, (!host_id.is_empty()).then_some(host_id))
-                {
-                    let msg = e.to_string();
-                    if matches!(e, DbError::Validation(_)) && msg.contains("coder_model") {
-                        return HttpResponse::json(
-                            400,
-                            json!({
-                                "code": "missing_coder_model",
-                                "error": msg,
-                            }),
-                        );
+                let is_member = dev
+                    .get("person_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty());
+                if !is_member {
+                    let host_id = dev.get("host_id").and_then(Value::as_str).unwrap_or("");
+                    if let Err(e) = crate::mcp::claim::check_independent(
+                        &conn,
+                        &body,
+                        (!host_id.is_empty()).then_some(host_id),
+                    ) {
+                        let msg = e.to_string();
+                        if matches!(e, DbError::Validation(_)) && msg.contains("coder_model") {
+                            return HttpResponse::json(
+                                400,
+                                json!({
+                                    "code": "missing_coder_model",
+                                    "error": msg,
+                                }),
+                            );
+                        }
+                        return db_err_response(e);
                     }
-                    return db_err_response(e);
                 }
             }
         }

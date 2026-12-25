@@ -24,13 +24,13 @@ fn string_vec_field(body: &Value, key: &str) -> Vec<String> {
 }
 
 fn invalid_invite_response() -> HttpResponse {
-    HttpResponse::json(404, json!({"error": "Invalid or expired invite link."}))
+    HttpResponse::json(404, json!({"error": "유효하지 않거나 만료된 초대 링크입니다."}))
 }
 
 fn too_many_attempts_response() -> HttpResponse {
     HttpResponse::json(
         429,
-        json!({"error": "Too many failed attempts. Please wait and try again."}),
+        json!({"error": "시도 횟수가 너무 많습니다. 잠시 후 다시 시도해 주세요."}),
     )
 }
 
@@ -45,7 +45,12 @@ pub(super) fn handle_people_route(
     let method = req.method.as_str();
 
     if method == "GET" && path == "/join" {
-        return Some(HttpResponse::html(200, JOIN_PAGE_HTML.as_bytes()));
+        return Some(
+            HttpResponse::html(200, JOIN_PAGE_HTML.as_bytes())
+                .with_header("Cache-Control", "no-store")
+                .with_header("Referrer-Policy", "no-referrer")
+                .with_header("X-Frame-Options", "DENY"),
+        );
     }
 
     if method == "POST" && (path == "/join/preview" || path == "/join/redeem") {
@@ -79,7 +84,13 @@ pub(super) fn handle_people_route(
         if computer_name.is_empty() {
             return Some(HttpResponse::json(
                 400,
-                json!({"error": "computer_name is required."}),
+                json!({"error": "컴퓨터 이름을 입력해 주세요."}),
+            ));
+        }
+        if computer_name.chars().count() > 80 {
+            return Some(HttpResponse::json(
+                400,
+                json!({"error": "컴퓨터 이름은 80자 이내로 입력해 주세요."}),
             ));
         }
         let res = {

@@ -101,6 +101,55 @@ fn task_visible_to_member(task: &Value, person_id: &str) -> bool {
     task.get("proposed_by_person_id").and_then(Value::as_str) == Some(person_id)
 }
 
+fn area_project_id(conn: &Connection, area_id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT project_id FROM areas WHERE area_id = ?1",
+        [area_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+fn milestone_project_id(conn: &Connection, milestone_id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT project_id FROM milestones WHERE milestone_id = ?1",
+        [milestone_id],
+        |r| r.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+fn require_area(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    area_id: &str,
+) -> Result<(), String> {
+    match area_project_id(conn, area_id) {
+        Some(pid) if allowed.contains(&pid) => Ok(()),
+        _ => Err(format!("Area not found: {area_id}")),
+    }
+}
+
+fn require_milestone(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    milestone_id: &str,
+) -> Result<(), String> {
+    match milestone_project_id(conn, milestone_id) {
+        Some(pid) if allowed.contains(&pid) => Ok(()),
+        _ => Err(format!("Milestone not found: {milestone_id}")),
+    }
+}
+
+fn is_safe_http_url(url: &str) -> bool {
+    let trimmed = url.trim().to_ascii_lowercase();
+    trimmed.starts_with("http://") || trimmed.starts_with("https://")
+}
+
 fn mask_hidden_deps(conn: &Connection, allowed: &HashSet<String>, mut task: Value) -> Value {
     if let Some(deps) = task.get("depends_on").and_then(Value::as_array).cloned() {
         let masked: Vec<Value> = deps
@@ -119,7 +168,158 @@ fn mask_hidden_deps(conn: &Connection, allowed: &HashSet<String>, mut task: Valu
             obj.insert("depends_on".into(), Value::Array(masked));
         }
     }
+    if let Some(parent_id) = task
+        .get("parent_task_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        let visible = matches!(task_project_id(conn, parent_id), Some(pid) if allowed.contains(&pid));
+        if !visible {
+            if let Some(obj) = task.as_object_mut() {
+                obj.insert("parent_task_id".into(), Value::String(HIDDEN_DEP_LABEL.to_string()));
+            }
+        }
+    }
     task
+}
+
+fn check_only_criteria_toggles(existing: &Value, incoming: &Value) -> Result<(), String> {
+    let parsed_existing;
+    let old_arr = match existing {
+        Value::Array(arr) => arr,
+        Value::String(s) => {
+            parsed_existing = serde_json::from_str::<Value>(s).unwrap_or(Value::Null);
+            match parsed_existing.as_array() {
+                Some(arr) => arr,
+                None => {
+                    return Err(
+                        "Only toggling existing acceptance_criteria checkboxes is allowed."
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        _ => {
+            return Err(
+                "Only toggling existing acceptance_criteria checkboxes is allowed.".to_string(),
+            );
+        }
+    };
+    let Some(new_arr) = incoming.as_array() else {
+        return Err("acceptance_criteria must be an array.".to_string());
+    };
+    if old_arr.len() != new_arr.len() {
+        return Err("Cannot add or remove acceptance_criteria items on an approved task.".to_string());
+    }
+    for (old_item, new_item) in old_arr.iter().zip(new_arr.iter()) {
+        match (old_item, new_item) {
+            (Value::Object(o), Value::Object(n)) => {
+                let old_text = o.get("text").and_then(Value::as_str).map(str::trim);
+                let new_text = n.get("text").and_then(Value::as_str).map(str::trim);
+                if old_text != new_text {
+                    return Err(
+                        "Cannot change acceptance_criteria text on an approved task; only toggle done/checked.".to_string(),
+                    );
+                }
+                if let Some(new_id) = n.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    if o.get("id").and_then(Value::as_str) != Some(new_id) {
+                        return Err(
+                            "Cannot change acceptance_criteria item id on an approved task."
+                                .to_string(),
+                        );
+                    }
+                }
+                for key in n.keys() {
+                    if !matches!(key.as_str(), "id" | "text" | "done" | "checked") {
+                        return Err(
+                            "Cannot add extra fields to acceptance_criteria on an approved task."
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+            (o, n) if o == n => {}
+            _ => {
+                return Err(
+                    "Cannot change acceptance_criteria text on an approved task; only toggle done/checked.".to_string(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn strip_sensitive_evidence(mut ev: Value) -> Value {
+    if let Some(obj) = ev.as_object_mut() {
+        for key in [
+            "payload_path",
+            "telemetry",
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+            "cost_usd",
+            "cost_status",
+        ] {
+            obj.remove(key);
+        }
+    }
+    ev
+}
+
+fn thread_visible_to_member(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    person_id: &str,
+    thread: &Value,
+) -> bool {
+    let pid = thread.get("project_id").and_then(Value::as_str).unwrap_or("");
+    if !allowed.contains(pid) {
+        return false;
+    }
+    if let Some(tid) = thread.get("task_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        match db::get_task(conn, tid).ok().flatten() {
+            Some(t) => {
+                let tpid = t.get("project_id").and_then(Value::as_str).unwrap_or("");
+                if !allowed.contains(tpid) || !task_visible_to_member(&t, person_id) {
+                    return false;
+                }
+            }
+            None => return false,
+        }
+    }
+    if let Some(aid) = thread.get("area_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if !matches!(area_project_id(conn, aid), Some(apid) if allowed.contains(&apid)) {
+            return false;
+        }
+    }
+    if let Some(mid) = thread.get("milestone_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        if !matches!(milestone_project_id(conn, mid), Some(mpid) if allowed.contains(&mpid)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn sanitize_thread_related_areas(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    mut thread: Value,
+) -> Value {
+    if let Some(Value::Array(rel)) = thread.get("related_areas").cloned() {
+        let kept: Vec<Value> = rel
+            .into_iter()
+            .filter(|v| {
+                v.as_str()
+                    .and_then(|aid| area_project_id(conn, aid))
+                    .is_some_and(|apid| allowed.contains(&apid))
+            })
+            .collect();
+        if let Some(obj) = thread.as_object_mut() {
+            obj.insert("related_areas".into(), Value::Array(kept));
+        }
+    }
+    thread
 }
 
 fn is_own_host(task: &Value, host_id: &str) -> bool {
@@ -291,6 +491,20 @@ pub(super) fn execute_member_tool(
             if matches!(cur, "verified" | "done" | "cancelled" | "human_closed") {
                 return tool_result_err(format!("Task {task_id} is closed ({cur})."));
             }
+            if cur == "blocked" && new_status != "blocked" {
+                return tool_result_err(format!(
+                    "Task {task_id} is blocked and waits for the owner to unblock it."
+                ));
+            }
+            let assigned_to_other = task
+                .get("assignee_id")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty() && !is_own_host(&task, host_id));
+            if assigned_to_other && matches!(cur, "queued" | "requeued") {
+                return tool_result_err(format!(
+                    "Task {task_id} is already assigned to another agent."
+                ));
+            }
             if !is_own_host(&task, host_id)
                 && matches!(cur, "dispatched" | "accepted" | "running" | "verifying" | "blocked")
             {
@@ -343,20 +557,39 @@ pub(super) fn execute_member_tool(
                 return tool_result_err(format!("Task {task_id} belongs to another member."));
             }
             let phase = opt_nonempty(args, "phase");
-            let fork_id = opt_nonempty(args, "fork_id");
             let task_kind = opt_nonempty(args, "task_kind").unwrap_or("coding");
             match state_machine::record_heartbeat(
-                &conn, task_id, host_id, host_id, fork_id, phase, task_kind, None,
+                &conn, task_id, host_id, host_id, None, phase, task_kind, None,
             ) {
                 Ok(v) => tool_result_ok(v),
                 Err(e) => tool_result_err(e.to_string()),
             }
         }
         "submit_evidence" => {
-            let payload = super::verdict::evidence_payload(args);
-            let task_id = payload.get("task_id").and_then(Value::as_str).unwrap_or("");
-            if let Err(e) = require_task(&conn, &allowed, task_id) {
-                return tool_result_err(e);
+            let mut payload = super::verdict::evidence_payload(args);
+            let task_id = payload
+                .get("task_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            let task = match require_task(&conn, &allowed, &task_id) {
+                Ok(t) => t,
+                Err(e) => return tool_result_err(e),
+            };
+            if !task_visible_to_member(&task, person_id) {
+                return tool_result_err(format!("Task not found: {task_id}"));
+            }
+            let cur = task.get("status").and_then(Value::as_str).unwrap_or("");
+            if matches!(cur, "verified" | "done" | "cancelled" | "human_closed") {
+                return tool_result_err(format!("Task {task_id} is closed or already verified ({cur})."));
+            }
+            if !is_own_host(&task, host_id) {
+                return tool_result_err(format!("Task {task_id} is not assigned to your device."));
+            }
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("task_id".into(), Value::String(task_id.clone()));
+                obj.insert("reporter_peer_id".into(), Value::String(host_id.to_string()));
             }
             let raw_tok = caller.raw_device_token.as_deref().unwrap_or("");
             match evidence::ingest_evidence(
@@ -370,7 +603,7 @@ pub(super) fn execute_member_tool(
                 Ok(res) => {
                     drop(conn);
                     state.publish("evidence_submitted", Some(json!({"task_id": task_id})));
-                    tool_result_ok(res)
+                    tool_result_ok(strip_sensitive_evidence(res))
                 }
                 Err(e) => tool_result_err(e.to_string()),
             }
@@ -382,11 +615,65 @@ pub(super) fn execute_member_tool(
             if let Err(e) = require_project(&allowed, pid) {
                 return tool_result_err(e);
             }
-            let mut body = args.as_object().cloned().unwrap_or_default();
+            if let Some(aid) = opt_nonempty(args, "area_id") {
+                if let Err(e) = require_area(&conn, &allowed, aid) {
+                    return tool_result_err(e);
+                }
+            }
+            if let Some(mid) = opt_nonempty(args, "milestone_id") {
+                if let Err(e) = require_milestone(&conn, &allowed, mid) {
+                    return tool_result_err(e);
+                }
+            }
+            if let Some(parent_id) = opt_nonempty(args, "parent_task_id") {
+                let parent = match require_task(&conn, &allowed, parent_id) {
+                    Ok(t) => t,
+                    Err(e) => return tool_result_err(e),
+                };
+                if !task_visible_to_member(&parent, person_id) {
+                    return tool_result_err(format!("Task not found: {parent_id}"));
+                }
+            }
+            if let Some(deps) = args.get("depends_on").and_then(Value::as_array) {
+                for dep in deps.iter().filter_map(Value::as_str) {
+                    let dep_t = match require_task(&conn, &allowed, dep) {
+                        Ok(t) => t,
+                        Err(e) => return tool_result_err(e),
+                    };
+                    if !task_visible_to_member(&dep_t, person_id) {
+                        return tool_result_err(format!("Task not found: {dep}"));
+                    }
+                }
+            }
+            for url_key in ["spec_url", "issue_url"] {
+                if let Some(u) = opt_nonempty(args, url_key) {
+                    if !is_safe_http_url(u) {
+                        return tool_result_err(format!("{url_key} must use http:// or https://."));
+                    }
+                }
+            }
+            let mut body = serde_json::Map::new();
+            for key in [
+                "project_id",
+                "area_id",
+                "milestone_id",
+                "parent_task_id",
+                "title",
+                "description",
+                "priority",
+                "acceptance_criteria",
+                "depends_on",
+                "spec_path",
+                "spec_url",
+                "issue_url",
+                "issue_number",
+            ] {
+                if let Some(v) = args.get(key) {
+                    body.insert(key.to_string(), v.clone());
+                }
+            }
             body.insert("status".into(), Value::String("queued".to_string()));
             body.insert("created_by".into(), Value::String(host_id.to_string()));
-            body.remove("assignee_id");
-            body.remove("verifier_id");
             let created = match db::create_task(&conn, &Value::Object(body)) {
                 Ok(t) => t,
                 Err(e) => return tool_result_err(e.to_string()),
@@ -427,6 +714,10 @@ pub(super) fn execute_member_tool(
                     }
                 }
             } else if let Some(v) = args.get("acceptance_criteria") {
+                let existing = task.get("acceptance_criteria").unwrap_or(&Value::Null);
+                if let Err(e) = check_only_criteria_toggles(existing, v) {
+                    return tool_result_err(e);
+                }
                 filtered.insert("acceptance_criteria".to_string(), v.clone());
             } else {
                 return tool_result_err(
@@ -456,7 +747,12 @@ pub(super) fn execute_member_tool(
             let body = opt_nonempty(args, "body")
                 .or_else(|| opt_nonempty(args, "text"))
                 .unwrap_or("");
-            let entry_kind = opt_nonempty(args, "entry_kind").unwrap_or("worklog");
+            let requested_kind = opt_nonempty(args, "entry_kind").unwrap_or("worklog");
+            let entry_kind = if requested_kind == "worklog" && !is_own_host(&task, host_id) {
+                "comment"
+            } else {
+                requested_kind
+            };
             match db::add_task_comment(&conn, task_id, host_id, body, None, None, Some(entry_kind)) {
                 Ok(v) => tool_result_ok(v),
                 Err(e) => tool_result_err(e.to_string()),
@@ -495,7 +791,11 @@ pub(super) fn execute_member_tool(
                     rows.collect::<Result<Vec<_>, _>>()
                 })
                 .unwrap_or_default();
-            let ev = evidence::list_task_evidence(&conn, task_id).unwrap_or_default();
+            let ev: Vec<Value> = evidence::list_task_evidence(&conn, task_id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(strip_sensitive_evidence)
+                .collect();
             tool_result_ok(json!({
                 "task": mask_hidden_deps(&conn, &allowed, task),
                 "audit": audit,
@@ -503,28 +803,204 @@ pub(super) fn execute_member_tool(
                 "evidence": ev,
             }))
         }
-        "open_decision" | "ask_user_question" => {
+        "open_decision" => {
             let Some(pid) = opt_nonempty(args, "project_id") else {
                 return tool_result_err("project_id is required.");
             };
             if let Err(e) = require_project(&allowed, pid) {
                 return tool_result_err(e);
             }
-            let mut body = args.as_object().cloned().unwrap_or_default();
+            let Some(title) = opt_nonempty(args, "title") else {
+                return tool_result_err("title is required.");
+            };
+            if let Some(aid) = opt_nonempty(args, "area_id") {
+                if let Err(e) = require_area(&conn, &allowed, aid) {
+                    return tool_result_err(e);
+                }
+            }
+            if let Some(mid) = opt_nonempty(args, "milestone_id") {
+                if let Err(e) = require_milestone(&conn, &allowed, mid) {
+                    return tool_result_err(e);
+                }
+            }
+            if let Some(tid) = opt_nonempty(args, "task_id") {
+                let t = match require_task(&conn, &allowed, tid) {
+                    Ok(t) => t,
+                    Err(e) => return tool_result_err(e),
+                };
+                if !task_visible_to_member(&t, person_id) {
+                    return tool_result_err(format!("Task not found: {tid}"));
+                }
+            }
+            if let Some(rel) = args.get("related_areas").and_then(Value::as_array) {
+                for aid in rel.iter().filter_map(Value::as_str) {
+                    if let Err(e) = require_area(&conn, &allowed, aid) {
+                        return tool_result_err(e);
+                    }
+                }
+            }
+            let needs_human = args
+                .get("needs_human")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let mut body = serde_json::Map::new();
+            for key in [
+                "project_id",
+                "area_id",
+                "milestone_id",
+                "task_id",
+                "related_areas",
+                "body",
+                "kind",
+                "severity",
+                "decision_question",
+                "context_summary",
+                "options",
+                "recommendation",
+                "approve_effect",
+                "reject_effect",
+                "waiting_on",
+                "waiting_reason",
+            ] {
+                if let Some(v) = args.get(key) {
+                    body.insert(key.to_string(), v.clone());
+                }
+            }
+            body.insert("title".into(), Value::String(title.to_string()));
+            body.insert(
+                "status".into(),
+                Value::String(if needs_human { "needs_human" } else { "open" }.to_string()),
+            );
             body.insert("created_by".into(), Value::String(host_id.to_string()));
-            if name == "ask_user_question" {
-                body.entry("kind").or_insert_with(|| Value::String("decision".into()));
-                body.entry("waiting_on").or_insert_with(|| Value::String("human".into()));
+            if needs_human {
+                body.entry("waiting_on")
+                    .or_insert_with(|| Value::String("human".to_string()));
             }
             match db::create_thread(&conn, &Value::Object(body)) {
                 Ok(t) => {
                     let tid = t["thread_id"].as_str().unwrap_or("").to_string();
+                    let safe = sanitize_thread_related_areas(&conn, &allowed, t);
                     drop(conn);
                     state.publish("thread_created", Some(json!({"thread_id": tid})));
-                    tool_result_ok(t)
+                    tool_result_ok(safe)
                 }
                 Err(e) => tool_result_err(e.to_string()),
             }
+        }
+        "ask_user_question" => {
+            let questions = args.get("questions").cloned().unwrap_or(Value::Null);
+            if let Err(e) = db::validate_interaction_questions(&questions) {
+                return tool_result_err(e.to_string());
+            }
+            let questions_arr = match questions {
+                Value::Array(items) if !items.is_empty() => items,
+                _ => return tool_result_err("questions must be a non-empty array."),
+            };
+            let Some(pid) = opt_nonempty(args, "project_id") else {
+                return tool_result_err("project_id is required.");
+            };
+            if let Err(e) = require_project(&allowed, pid) {
+                return tool_result_err(e);
+            }
+            let task_id = opt_nonempty(args, "task_id");
+            if let Some(tid) = task_id {
+                let t = match require_task(&conn, &allowed, tid) {
+                    Ok(t) => t,
+                    Err(e) => return tool_result_err(e),
+                };
+                if !task_visible_to_member(&t, person_id) {
+                    return tool_result_err(format!("Task not found: {tid}"));
+                }
+            }
+            if let Some(aid) = opt_nonempty(args, "area_id") {
+                if let Err(e) = require_area(&conn, &allowed, aid) {
+                    return tool_result_err(e);
+                }
+            }
+            if let Some(mid) = opt_nonempty(args, "milestone_id") {
+                if let Err(e) = require_milestone(&conn, &allowed, mid) {
+                    return tool_result_err(e);
+                }
+            }
+            let timeout_sec = args
+                .get("timeout_sec")
+                .and_then(Value::as_i64)
+                .unwrap_or(db::INTERACTION_TIMEOUT_DEFAULT_SEC);
+
+            let (thread_id, created_thread) = match opt_nonempty(args, "thread_id") {
+                Some(existing) => {
+                    let detail = match db::get_thread_detail(&conn, existing) {
+                        Ok(d) => d,
+                        Err(_) => return tool_result_err(format!("Thread not found: {existing}")),
+                    };
+                    let th = detail.get("thread").unwrap_or(&detail);
+                    if !thread_visible_to_member(&conn, &allowed, person_id, th) {
+                        return tool_result_err(format!("Thread not found: {existing}"));
+                    }
+                    (existing.to_string(), None)
+                }
+                None => {
+                    let fallback_title = questions_arr
+                        .first()
+                        .and_then(|q| q.get("header").and_then(Value::as_str))
+                        .unwrap_or("팀원 질문");
+                    let title = opt_nonempty(args, "title").unwrap_or(fallback_title);
+                    let body_summary = questions_arr
+                        .iter()
+                        .filter_map(|q| q.get("prompt").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let mut create_obj = json!({
+                        "project_id": pid,
+                        "title": title,
+                        "body": body_summary,
+                        "kind": "decision",
+                        "severity": "warn",
+                        "status": "needs_human",
+                        "waiting_on": "human",
+                        "created_by": host_id,
+                    });
+                    if let Some(tk) = task_id {
+                        create_obj["task_id"] = json!(tk);
+                    }
+                    if let Some(aid) = opt_nonempty(args, "area_id") {
+                        create_obj["area_id"] = json!(aid);
+                    }
+                    if let Some(mid) = opt_nonempty(args, "milestone_id") {
+                        create_obj["milestone_id"] = json!(mid);
+                    }
+                    let created = match db::create_thread(&conn, &create_obj) {
+                        Ok(t) => t,
+                        Err(e) => return tool_result_err(e.to_string()),
+                    };
+                    let tid = created["thread_id"].as_str().unwrap_or("").to_string();
+                    (tid, Some(created))
+                }
+            };
+            let payload_json = serde_json::to_string(&json!({ "questions": questions_arr }))
+                .unwrap_or_else(|_| "{\"questions\":[]}".to_string());
+            let interaction = match db::create_thread_interaction(
+                &conn,
+                &thread_id,
+                task_id,
+                None,
+                &payload_json,
+                Some(host_id),
+                timeout_sec,
+            ) {
+                Ok(v) => v,
+                Err(e) => return tool_result_err(e.to_string()),
+            };
+            drop(conn);
+            state.publish(
+                "thread_created",
+                Some(json!({"thread_id": thread_id, "reason": "ask_user_question"})),
+            );
+            tool_result_ok(json!({
+                "thread_id": thread_id,
+                "thread": created_thread,
+                "interaction": interaction,
+            }))
         }
         "update_decision" => {
             let Some(thread_id) = opt_nonempty(args, "thread_id") else {
@@ -535,8 +1011,7 @@ pub(super) fn execute_member_tool(
                 Err(_) => return tool_result_err(format!("Thread not found: {thread_id}")),
             };
             let thread = detail.get("thread").unwrap_or(&detail);
-            let pid = thread.get("project_id").and_then(Value::as_str).unwrap_or("");
-            if !allowed.contains(pid) {
+            if !thread_visible_to_member(&conn, &allowed, person_id, thread) {
                 return tool_result_err(format!("Thread not found: {thread_id}"));
             }
             if thread.get("created_by").and_then(Value::as_str) != Some(host_id) {
@@ -547,10 +1022,22 @@ pub(super) fn execute_member_tool(
             {
                 return tool_result_err("Cannot modify a decision that the owner already decided.");
             }
-            let mut filtered = args.as_object().cloned().unwrap_or_default();
-            filtered.remove("status");
-            filtered.remove("resolution");
-            filtered.remove("decided_by");
+            let mut filtered = serde_json::Map::new();
+            for key in [
+                "title",
+                "body",
+                "decision_question",
+                "context_summary",
+                "options",
+                "recommendation",
+                "approve_effect",
+                "reject_effect",
+                "waiting_reason",
+            ] {
+                if let Some(v) = args.get(key) {
+                    filtered.insert(key.to_string(), v.clone());
+                }
+            }
             match db::update_thread(&conn, thread_id, &Value::Object(filtered)) {
                 Ok(t) => tool_result_ok(t),
                 Err(e) => tool_result_err(e.to_string()),
@@ -566,10 +1053,8 @@ pub(super) fn execute_member_tool(
             let threads = db::list_threads(&conn, pid, None, None, None).unwrap_or_default();
             let scoped: Vec<Value> = threads
                 .into_iter()
-                .filter(|t| {
-                    let tp = t.get("project_id").and_then(Value::as_str).unwrap_or("");
-                    allowed.contains(tp)
-                })
+                .filter(|t| thread_visible_to_member(&conn, &allowed, person_id, t))
+                .map(|t| sanitize_thread_related_areas(&conn, &allowed, t))
                 .collect();
             tool_result_ok(json!({ "threads": scoped }))
         }

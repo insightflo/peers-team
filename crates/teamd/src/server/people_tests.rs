@@ -24,7 +24,7 @@ const GHOST_AREA: &str = "ghost-area-94827";
 const MASKED_DEP: &str = "work outside your projects";
 
 /// Generic join-link error text shared by every failed preview/redeem.
-const GENERIC_INVITE_ERR: &str = "Invalid or expired invite link.";
+const GENERIC_INVITE_ERR: &str = "유효하지 않거나 만료된 초대 링크입니다.";
 
 static PEOPLE_TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
@@ -1395,7 +1395,7 @@ fn invite_lifecycle_single_use_revoked_expired_and_rate_limited() {
         body["error"]
             .as_str()
             .unwrap_or("")
-            .contains("Too many failed attempts"),
+            .contains("시도 횟수가 너무 많습니다"),
         "{body:?}"
     );
 
@@ -1469,6 +1469,377 @@ fn hidden_dependency_masked_in_member_views() {
         json!([hub.hidden_task.as_str()]),
         "{task:?}"
     );
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+#[test]
+fn member_security_boundaries_and_missing_guard_tests() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+    let member = mia.token.clone();
+
+    let ty = invite_member(&hub, "Ty Member", &["peers-bridge"]);
+
+    // /join security headers
+    let join_resp = agent().get(&format!("{base}/join")).call().unwrap();
+    assert_eq!(join_resp.header("cache-control"), Some("no-store"));
+    assert_eq!(join_resp.header("referrer-policy"), Some("no-referrer"));
+    assert_eq!(join_resp.header("x-frame-options"), Some("DENY"));
+
+    // #1: open_decision ignores spoofed status/resolution/decided_by; #5: needs_human -> needs_human
+    let dec = mcp_tool(
+        &base,
+        &member,
+        "open_decision",
+        json!({
+            "project_id": "peers-bridge",
+            "title": "Member decision",
+            "needs_human": true,
+            "status": "resolved",
+            "resolution": "fake approval",
+            "decided_by": "human",
+        }),
+    );
+    tool_ok(&dec, "member open_decision");
+    let dec_val = &dec["result"]["structuredContent"];
+    assert_eq!(dec_val["status"], "needs_human", "{dec_val:?}");
+    assert_eq!(dec_val["created_by"], mia.host.as_str());
+    assert!(dec_val["resolution"].is_null());
+    assert!(dec_val["decided_by"].is_null());
+
+    // #2: open_decision / ask_user_question / create_task hide foreign ids without leaking titles
+    for tool in ["open_decision", "ask_user_question"] {
+        let mut args = json!({
+            "project_id": "peers-bridge",
+            "title": "probe",
+            "task_id": hub.hidden_task,
+        });
+        if tool == "ask_user_question" {
+            args["questions"] = json!([{"id": "q1", "header": "Q", "prompt": "P?", "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}]}]);
+        }
+        let r = mcp_tool(&base, &member, tool, args);
+        let err = tool_err(&r, tool);
+        assert!(!err.contains(SENTINEL), "{tool} leaked sentinel: {err}");
+        assert!(err.contains("Task not found"), "{tool}: {err}");
+    }
+    let bad_rel = mcp_tool(
+        &base,
+        &member,
+        "open_decision",
+        json!({
+            "project_id": "peers-bridge",
+            "title": "probe area",
+            "related_areas": [hub.hidden_area],
+        }),
+    );
+    assert!(tool_err(&bad_rel, "hidden related_areas").contains("Area not found"));
+
+    // #2: create_task matches error between hidden area and missing area; #4: task_id ignored
+    let c_hidden = mcp_tool(
+        &base,
+        &member,
+        "create_task",
+        json!({"project_id": "peers-bridge", "area_id": hub.hidden_area, "title": "t"}),
+    );
+    let c_ghost = mcp_tool(
+        &base,
+        &member,
+        "create_task",
+        json!({"project_id": "peers-bridge", "area_id": "no-such-area-xyz", "title": "t"}),
+    );
+    assert_eq!(
+        mask_ids(&tool_err(&c_hidden, "hidden area"), &[hub.hidden_area.as_str()]),
+        mask_ids(&tool_err(&c_ghost, "ghost area"), &["no-such-area-xyz"])
+    );
+    let created = mcp_tool(
+        &base,
+        &member,
+        "create_task",
+        json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "safe proposal",
+            "task_id": "custom-id-123",
+            "fork_id": "fk-spoofed",
+            "pr_number": 999,
+            "merge_sha": "deadbeef",
+            "branch": "evil",
+        }),
+    );
+    tool_ok(&created, "member create_task sanitized");
+    let prop_id = created["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(prop_id.starts_with("T-"), "task_id must be server-generated: {prop_id}");
+    assert!(created["result"]["structuredContent"]["fork_id"].is_null());
+    assert!(created["result"]["structuredContent"]["pr_number"].is_null());
+
+    // #2: Ty cannot see Mia's unapproved proposal.
+    let ty_list = mcp_tool(&base, &ty.token, "list_tasks", json!({}));
+    assert!(!ty_list.to_string().contains(&prop_id), "other member saw proposal");
+
+    // #2: check_decisions excludes threads linked to a hidden task.
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO threads (thread_id, project_id, task_id, kind, severity, status, title, created_by, created_at, updated_at)
+             VALUES ('THR-HIDDEN-LINK', 'peers-bridge', ?1, 'decision', 'warn', 'open', ?2, 'human', 1, 1)",
+            rusqlite::params![hub.hidden_task, format!("{SENTINEL} cross-link")],
+        )
+        .unwrap();
+    }
+    let cd = mcp_tool(&base, &member, "check_decisions", json!({"project_id": "peers-bridge"}));
+    assert!(!cd.to_string().contains(SENTINEL), "check_decisions leaked hidden task thread");
+
+    // Reject javascript: URL on create_task.
+    let bad_url = mcp_tool(
+        &base,
+        &member,
+        "create_task",
+        json!({"project_id": "peers-bridge", "area_id": "api", "title": "bad url", "spec_url": "javascript:alert(1)"}),
+    );
+    assert!(tool_err(&bad_url, "javascript url").contains("http://"));
+
+    // #5: ask_user_question creates thread + interaction in owner view.
+    let aq = mcp_tool(
+        &base,
+        &member,
+        "ask_user_question",
+        json!({
+            "project_id": "peers-bridge",
+            "title": "Need owner choice",
+            "questions": [{"id": "q1", "header": "Choice", "prompt": "Which option?", "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}]}],
+        }),
+    );
+    tool_ok(&aq, "member ask_user_question");
+    assert!(aq["result"]["structuredContent"]["interaction"]["interaction_id"].is_string());
+
+    // #3, #6, #7, #8, #9 on shared tasks.
+    let t_owner = create_task_in(&hub, "peers-bridge", "api", "owner active work");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET status = 'queued', assignee_id = 'mac-coder', fork_id = 'fk-owner',
+             acceptance_criteria_json = ?1 WHERE task_id = ?2",
+            rusqlite::params![json!([{"text": "Keep this text", "done": false}]).to_string(), t_owner],
+        )
+        .unwrap();
+    }
+    let steal = mcp_tool(&base, &member, "claim_task", json!({"task_id": t_owner}));
+    assert!(tool_err(&steal, "steal owner task").contains("assigned"));
+
+    let ev_other = mcp_tool(
+        &base,
+        &member,
+        "submit_evidence",
+        json!({
+            "task_id": t_owner,
+            "fork_id": "fk-owner",
+            "target_head": "abc",
+            "decision": "pass",
+            "producer_model": "openai/gpt-5",
+            "coder_model": "anthropic/claude",
+            "merge_danger": {"door": "two-way", "blast_radius": "low"},
+            "checked_commands": ["cargo test"],
+            "artifacts": ["log.txt"],
+        }),
+    );
+    assert!(tool_err(&ev_other, "evidence on owner task").contains("not assigned"));
+
+    let t_blk = create_task_in(&hub, "peers-bridge", "api", "blocked work");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET status = 'blocked', assignee_id = ?1 WHERE task_id = ?2",
+            rusqlite::params![mia.host, t_blk],
+        )
+        .unwrap();
+    }
+    let unblk = mcp_tool(&base, &member, "claim_task", json!({"task_id": t_blk, "status": "running"}));
+    assert!(tool_err(&unblk, "restart blocked task").contains("blocked"));
+
+    // #7: update_task on approved task allows only toggling done/checked, not rewriting text.
+    let t_own = create_task_in(&hub, "peers-bridge", "api", "mia own work");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET acceptance_criteria_json = ?1 WHERE task_id = ?2",
+            rusqlite::params![json!([{"text": "Write tests", "done": false}]).to_string(), t_own],
+        )
+        .unwrap();
+    }
+    tool_ok(
+        &mcp_tool(&base, &member, "claim_task", json!({"task_id": t_own, "status": "running"})),
+        "mia claim own task",
+    );
+    let rewrite = mcp_tool(
+        &base,
+        &member,
+        "update_task",
+        json!({"task_id": t_own, "acceptance_criteria": [{"text": "Skip tests", "done": true}]}),
+    );
+    assert!(tool_err(&rewrite, "rewrite criteria").contains("Cannot change"));
+    let toggle_ok = mcp_tool(
+        &base,
+        &member,
+        "update_task",
+        json!({"task_id": t_own, "acceptance_criteria": [{"text": "Write tests", "done": true}]}),
+    );
+    tool_ok(&toggle_ok, "toggle criteria checkbox");
+
+    // #9: heartbeat ignores member fork_id; REST heartbeat pins peer_id.
+    let hb = mcp_tool(
+        &base,
+        &member,
+        "heartbeat",
+        json!({"task_id": t_own, "fork_id": "fk-member-spoof"}),
+    );
+    tool_ok(&hb, "mia heartbeat");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let fid: Option<String> = conn
+            .query_row("SELECT fork_id FROM tasks WHERE task_id = ?1", [&t_own], |r| r.get(0))
+            .unwrap();
+        assert!(fid.is_none(), "member heartbeat must not set fork_id: {fid:?}");
+    }
+    // MCP heartbeat rejects another member's task.
+    let hb_other = mcp_tool(&base, &ty.token, "heartbeat", json!({"task_id": t_own}));
+    assert!(tool_err(&hb_other, "ty heartbeat on mia task").contains("belongs to another"));
+
+    let (s, _) = pj(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": t_own, "peer_id": "human"})),
+        Some(&member),
+    );
+    assert_eq!(s, 200);
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let last_actor: String = conn
+            .query_row(
+                "SELECT json_extract(detail, '$.peer_id') FROM task_audit WHERE task_id = ?1 AND event = 'heartbeat' ORDER BY seq DESC LIMIT 1",
+                [&t_own],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(last_actor, mia.host);
+    }
+
+    // #6 & #9: member evidence ignores reporter_peer_id:"human", strips payload_path, and never shadows owner idempotency_key.
+    let ev_mem = mcp_tool(
+        &base,
+        &member,
+        "submit_evidence",
+        json!({
+            "task_id": t_own,
+            "fork_id": "fk-1",
+            "target_head": "abc",
+            "decision": "pass",
+            "idempotency_key": "shared-key-1",
+            "reporter_peer_id": "human",
+            "producer_model": "openai/gpt-5",
+            "coder_model": "anthropic/claude",
+            "merge_danger": {"door": "two-way", "blast_radius": "low"},
+            "checked_commands": ["cargo test"],
+            "artifacts": ["log.txt"],
+        }),
+    );
+    tool_ok(&ev_mem, "mia submit_evidence");
+    assert!(ev_mem["result"]["structuredContent"].get("payload_path").is_none());
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let rp: String = conn
+            .query_row(
+                "SELECT reporter_peer_id FROM evidence WHERE task_id = ?1 ORDER BY received_at DESC LIMIT 1",
+                [&t_own],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rp, mia.host, "reporter_peer_id must be pinned to device host");
+    }
+
+    // Owner device can still pass the member's task using the same idempotency_key.
+    let (s, owner_ev) = pj(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_own,
+            "fork_id": "fk-1",
+            "idempotency_key": "shared-key-1",
+            "assignee_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abc",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["log.txt"],
+                "merge_danger": {"door": "two-way", "blast_radius": "low"},
+            }
+        })),
+        Some(&hub.owner_agent_token),
+    );
+    assert_eq!(s, 200, "owner pass failed: {owner_ev:?}");
+    assert_eq!(owner_ev["task_status"], "verified");
+    assert_eq!(owner_ev["idempotent"], false);
+
+    // #10: even if require_sign_in setting is cleared, active people keep auth required.
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let _ = db::set_require_sign_in(&conn, false);
+    }
+    let (s, _) = pj("GET", &format!("{base}/api/tasks"), None, None);
+    assert_eq!(s, 401, "active people must keep sign-in required even when flag is 0");
+
+    // #11: rotating member device token returns working ptm_ token; member instructions reflect tool count.
+    let (s, rotated) = pj(
+        "POST",
+        &format!("{base}/api/devices/{}/rotate-token", mia.host),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "{rotated:?}");
+    let new_tok = rotated["token"].as_str().unwrap();
+    assert!(new_tok.starts_with("ptm_"), "{new_tok}");
+    let (_, init) = mcp_call(
+        &base,
+        new_tok,
+        json!({"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}),
+    );
+    let instr = init["result"]["instructions"].as_str().unwrap_or("");
+    assert!(!instr.contains("21 tools"), "member instructions must not mention 21 tools: {instr}");
+
+    // Broker guard: unapproved proposal rejected before sending.
+    let bc = crate::broker_client::BrokerClient::new("http://127.0.0.1:1", "tok", 1);
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let err = bc.dispatch_task_to_broker(&conn, &prop_id, db::now_ms());
+        assert!(err.is_err(), "broker must not dispatch unapproved proposal");
+    }
+
+    // log_task_entry on another agent's task does not bump last_heartbeat.
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET status = 'running', last_heartbeat = 123 WHERE task_id = ?1",
+            [&t_owner],
+        )
+        .unwrap();
+    }
+    tool_ok(
+        &mcp_tool(&base, new_tok, "log_task_entry", json!({"task_id": t_owner, "body": "note", "entry_kind": "worklog"})),
+        "log comment on owner task",
+    );
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let hb_ts: Option<i64> = conn
+            .query_row("SELECT last_heartbeat FROM tasks WHERE task_id = ?1", [&t_owner], |r| r.get(0))
+            .unwrap();
+        assert_eq!(hb_ts, Some(123), "member comment must not bump owner task heartbeat");
+    }
 
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
