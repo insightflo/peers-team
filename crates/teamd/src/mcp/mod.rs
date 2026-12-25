@@ -4,6 +4,7 @@
 mod definitions;
 mod execute;
 mod helpers;
+mod verdict;
 
 #[cfg(test)]
 mod tests;

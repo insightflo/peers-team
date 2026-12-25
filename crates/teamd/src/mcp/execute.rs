@@ -166,12 +166,7 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
             tool_result_ok(result)
         }
         "submit_evidence" => {
-            let mut payload = args.clone();
-            if let Some(obj) = payload.as_object_mut() {
-                if !obj.contains_key("schema_version") {
-                    obj.insert("schema_version".into(), json!(2));
-                }
-            }
+            let payload = super::verdict::evidence_payload(args);
 
             let raw_token = match &caller.raw_device_token {
                 Some(tok) => tok.clone(),
