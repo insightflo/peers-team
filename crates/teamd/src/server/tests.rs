@@ -1828,7 +1828,7 @@ fn a_task_claimed_by_one_agent_is_not_given_to_another() {
 
     let refused = bob.call("claim_task", json!({"task_id": first})).unwrap_err();
     assert!(refused.contains("already being worked on by ann"), "{refused}");
-    assert_eq!(bob.next_ids(), [second.clone()]);
+    assert_eq!(bob.next_ids(), std::slice::from_ref(&second));
     assert_eq!(ann.next_ids()[0], first, "own open work comes first");
     ann.call("claim_task", json!({"task_id": first})).expect("claiming again renews the lease");
 
@@ -1877,7 +1877,7 @@ fn next_task_and_claims_respect_dependencies_closed_tasks_and_assignments() {
     );
     assert_eq!(s, 200, "{assigned:?}");
     assert_eq!(bob.next_ids(), [later.clone(), urgent.clone()]);
-    assert_eq!(ann.next_ids(), [urgent.clone()]);
+    assert_eq!(ann.next_ids(), std::slice::from_ref(&urgent));
     let taken = ann.call("claim_task", json!({"task_id": later})).unwrap_err();
     assert!(taken.contains("is assigned to bob"), "{taken}");
     bob.call("claim_task", json!({"task_id": later})).unwrap();
@@ -5369,6 +5369,50 @@ fn mcp_update_project_structured_summary_security_and_human_e2e() {
     );
     assert_eq!(s, 200, "{duplicated_status:?}");
     assert_eq!(duplicated_status["result"]["isError"], true, "{duplicated_status:?}");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn github_sync_publishes_only_when_state_changes_or_tasks_move() {
+    let (handle, dir) = start_test_server(true);
+    let conn = db::connect(&dir.join("teamd.db")).unwrap();
+
+    let mut last = HashMap::new();
+    let idle = json!({
+        "synced_areas": 1,
+        "drift_warnings": 0,
+        "violations": 0,
+        "linked_tasks": 0,
+        "merged_tasks": 0,
+        "errors": [],
+        "remote_todos": null,
+    });
+    let snap1 = github_sync_snapshot(&conn, "peers-bridge", &idle);
+    assert!(should_publish_github_sync(&mut last, "peers-bridge", &idle, snap1.clone()));
+    assert!(!should_publish_github_sync(&mut last, "peers-bridge", &idle, snap1.clone()));
+
+    let linked = json!({
+        "synced_areas": 1,
+        "drift_warnings": 0,
+        "violations": 0,
+        "linked_tasks": 1,
+        "merged_tasks": 0,
+        "errors": [],
+        "remote_todos": null,
+    });
+    assert!(should_publish_github_sync(&mut last, "peers-bridge", &linked, snap1.clone()));
+    assert!(!should_publish_github_sync(&mut last, "peers-bridge", &idle, snap1));
+
+    conn.execute(
+        "UPDATE areas SET head_sha = 'new-sha-123456' WHERE project_id = 'peers-bridge'",
+        [],
+    )
+    .unwrap();
+    let snap2 = github_sync_snapshot(&conn, "peers-bridge", &idle);
+    assert!(should_publish_github_sync(&mut last, "peers-bridge", &idle, snap2.clone()));
+    assert!(!should_publish_github_sync(&mut last, "peers-bridge", &idle, snap2));
 
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
