@@ -24,6 +24,8 @@ def agent_refusal(
     ``github_connected`` tells whether this hub can see merges at all.
     """
     task_id, status = task["task_id"], task["status"]
+    if status in TERMINAL_STATES and status != new_status:
+        return f"Task {task_id} is closed ({status}). Only a person can change that, in the console."
     if new_status not in FINISHED_STATUSES or status == new_status:
         return None
     if github_connected:
@@ -36,8 +38,6 @@ def agent_refusal(
             "After a passing check a person closes the task in the console: this hub has no "
             "GitHub token, so it does not see merges."
         )
-    if status in TERMINAL_STATES:
-        return f"Task {task_id} is closed ({status}). Only a person can change that, in the console."
     if new_status == "human_closed":
         return (
             "Only a person closes a task as `human_closed`, in the console. If you cannot go on "

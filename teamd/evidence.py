@@ -273,13 +273,20 @@ def ingest_evidence(
         or payload.get("head")
         or ""
     )
-    decision = str(verdict.get("decision") or "")
+    decision = str(verdict.get("decision") or "").strip()
     producer_model = (
-        str(verdict["producer_model"])
+        str(verdict["producer_model"]).strip() or None
         if verdict.get("producer_model") is not None
         else None
     )
-    assignee_model = payload.get("assignee_model") or verdict.get("assignee_model")
+    raw_assignee = payload.get("assignee_model")
+    if not (isinstance(raw_assignee, str) and raw_assignee.strip()):
+        raw_assignee = verdict.get("assignee_model")
+    assignee_model = (
+        raw_assignee.strip()
+        if isinstance(raw_assignee, str) and raw_assignee.strip()
+        else None
+    )
     reporter_peer_id = str(payload.get("reporter_peer_id") or reporter_host_id)
     reported_at = int(payload.get("reported_at") or ts)
 

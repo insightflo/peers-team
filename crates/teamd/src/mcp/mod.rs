@@ -1,7 +1,7 @@
 //! Embedded Streamable HTTP MCP server (`POST /mcp`, JSON-RPC 2.0) and
 //! zero-install agent onboarding snippet generator (`POST /api/devices/mcp-token`).
 
-mod claim;
+pub(crate) mod claim;
 mod definitions;
 mod execute;
 mod helpers;

@@ -405,8 +405,8 @@ pub(super) fn mcp_tool_definitions() -> Value {
                 "required": ["task_id", "fork_id", "target_head", "decision", "producer_model", "merge_danger"],
                 "properties": {
                     "task_id": { "type": "string" },
-                    "fork_id": { "type": "string" },
-                    "target_head": { "type": "string" },
+                    "fork_id": { "type": "string", "description": "Fork or work-item identifier. For work without code, reuse the task's fork_id or task_id." },
+                    "target_head": { "type": "string", "description": "Commit SHA being checked. For work without code or git commits, use \"no-code\"." },
                     "decision": { "type": "string", "enum": ["pass", "rework", "fail", "human"] },
                     "producer_model": { "type": "string" },
                     "coder_model": { "type": "string", "description": "Model that wrote the change. Its family must differ from producer_model." },

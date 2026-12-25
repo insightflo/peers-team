@@ -18,6 +18,11 @@ pub const FINISHED_STATUSES: &[&str] = &["verified", "done", "human_closed"];
 pub fn agent_refusal(task: &Value, new_status: &str, github_connected: bool) -> Option<String> {
     let text = |key: &str| task.get(key).and_then(Value::as_str).unwrap_or("");
     let (id, status) = (text("task_id"), text("status"));
+    if TERMINAL_STATES.contains(&status) && status != new_status {
+        return Some(format!(
+            "Task {id} is closed ({status}). Only a person can change that, in the console."
+        ));
+    }
     if !FINISHED_STATUSES.contains(&new_status) || status == new_status {
         return None;
     }
@@ -28,9 +33,7 @@ pub fn agent_refusal(task: &Value, new_status: &str, github_connected: bool) -> 
         "After a passing check a person closes the task in the console: this hub has no \
          GitHub token, so it does not see merges."
     };
-    Some(if TERMINAL_STATES.contains(&status) {
-        format!("Task {id} is closed ({status}). Only a person can change that, in the console.")
-    } else if new_status == "human_closed" {
+    Some(if new_status == "human_closed" {
         format!(
             "Only a person closes a task as `human_closed`, in the console. If you cannot go on \
              with task {id}, set it to `blocked` with a reason."
@@ -96,7 +99,8 @@ mod tests {
             for to in crate::db::VALID_TASK_STATUSES {
                 let refused = refusal(from, to, None, true).is_some();
                 let claims_finished = matches!(*to, "verified" | "done" | "human_closed");
-                assert_eq!(refused, claims_finished && from != to, "{from} -> {to}");
+                let changes_closed = TERMINAL_STATES.contains(from) && from != to;
+                assert_eq!(refused, (claims_finished && from != to) || changes_closed, "{from} -> {to}");
             }
         }
         for status in crate::db::VALID_TASK_STATUSES {
@@ -120,5 +124,11 @@ mod tests {
 
         let closed = refusal("cancelled", "done", None, true).unwrap();
         assert!(closed.contains("Only a person can change that"), "{closed}");
+        for from in crate::state_machine::TERMINAL_STATES {
+            for to in ["queued", "verifying", "blocked"] {
+                let r = refusal(from, to, None, true).unwrap();
+                assert!(r.contains("Only a person can change that"), "{from} -> {to}: {r}");
+            }
+        }
     }
 }

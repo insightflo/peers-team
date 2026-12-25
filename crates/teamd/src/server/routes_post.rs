@@ -71,6 +71,17 @@ pub(super) fn handle_post(
     // POST /evidence
     if path == "/evidence" {
         let token = req.bearer_token().unwrap_or("");
+        {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(Some(dev)) = evidence::authenticate_device_token(&conn, token) {
+                let host_id = dev.get("host_id").and_then(Value::as_str).unwrap_or("");
+                if let Err(e) =
+                    crate::mcp::claim::check_independent(&conn, &body, (!host_id.is_empty()).then_some(host_id))
+                {
+                    return db_err_response(e);
+                }
+            }
+        }
         let result = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             evidence::ingest_evidence(

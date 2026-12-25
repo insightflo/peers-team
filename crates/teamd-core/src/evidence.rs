@@ -1074,8 +1074,8 @@ fn first_truthy_string(candidates: &[Option<&Value>]) -> Option<String> {
         match val {
             Value::Null => continue,
             Value::Bool(false) => continue,
-            Value::String(s) if s.is_empty() => continue,
-            Value::String(s) => return Some(s.clone()),
+            Value::String(s) if s.trim().is_empty() => continue,
+            Value::String(s) => return Some(s.trim().to_string()),
             Value::Number(n) if n.as_i64() == Some(0) => continue,
             other => return Some(other.to_string()),
         }

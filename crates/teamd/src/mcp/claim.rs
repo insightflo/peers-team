@@ -186,25 +186,32 @@ fn worker(conn: &Connection, task: &Value) -> Result<Option<String>, DbError> {
     }
 }
 
-/// Refuse a passing check that comes from the agent that did the work.
-///
-/// A device token stands for one agent. Where the caller or the worker has none, the hub
-/// cannot tell them apart, so the check has to name the model that did the work; the
-/// validator then compares the two models.
-pub(super) fn check_independent(
+fn trimmed_text<'a>(obj: &'a Value, key: &str) -> Option<&'a str> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Refuse a passing check that cannot prove an independent verifier on a different model.
+pub(crate) fn check_independent(
     conn: &Connection,
     evidence: &Value,
     host_id: Option<&str>,
 ) -> Result<(), DbError> {
     let verdict = &evidence["verdict"];
-    if text(verdict, "decision") != Some("pass") {
+    let decision = trimmed_text(verdict, "decision")
+        .or_else(|| trimmed_text(evidence, "decision"))
+        .unwrap_or("");
+    if decision != "pass" {
         return Ok(());
     }
-    let task_id = text(evidence, "task_id").unwrap_or("");
-    let worker = match db::get_task(conn, task_id)? {
-        Some(task) => worker(conn, &task)?,
+    let task_id = trimmed_text(evidence, "task_id").unwrap_or("");
+    let task = match db::get_task(conn, task_id)? {
+        Some(task) => task,
         None => return Ok(()),
     };
+    let worker = worker(conn, &task)?;
     if host_id.is_some() && worker.as_deref() == host_id {
         return Err(DbError::Conflict(format!(
             "You did the work of task {task_id}, so you cannot pass it yourself. Set it to \
@@ -212,9 +219,19 @@ pub(super) fn check_independent(
              different model, checks it and calls submit_evidence."
         )));
     }
-    let names_model =
-        text(evidence, "assignee_model").or_else(|| text(verdict, "assignee_model")).is_some();
-    if names_model || (host_id.is_some() && worker.is_some()) {
+    let status = text(&task, "status").unwrap_or("");
+    if worker.is_none() && text(&task, "assignee_id").is_none() && status != "verifying" {
+        return Err(DbError::Conflict(format!(
+            "Task {task_id} has no recorded worker yet ({status}). Claim it or move it to \
+             `verifying` before submitting a passing check."
+        )));
+    }
+    let names_model = trimmed_text(evidence, "assignee_model")
+        .or_else(|| trimmed_text(verdict, "assignee_model"))
+        .or_else(|| trimmed_text(evidence, "coder_model"))
+        .or_else(|| trimmed_text(verdict, "coder_model"))
+        .is_some();
+    if names_model {
         return Ok(());
     }
     Err(DbError::Validation(format!(

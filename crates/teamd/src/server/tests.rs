@@ -313,6 +313,7 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
             "task_id": task_id,
             "idempotency_key": "r5-ev-reject-1",
             "fork_id": "fork-r5-1",
+            "assignee_model": "anthropic/claude-sonnet-4",
             "verdict": {
                 "decision": "pass",
                 "target_head": "def5678",
@@ -332,6 +333,7 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
             "task_id": task_id,
             "idempotency_key": "r5-ev-accept-1",
             "fork_id": "fork-r5-2",
+            "assignee_model": "anthropic/claude-sonnet-4",
             "verdict": {
                 "decision": "pass",
                 "target_head": "def5678",
@@ -480,7 +482,7 @@ fn evidence_sent_as_the_mcp_tool_describes_it_verifies_the_task() {
     let (_, task) = http_json(
         "POST",
         &format!("{base}/api/tasks"),
-        Some(json!({"title": "Docs", "project_id": "peers-bridge", "area_id": "docs", "status": "running"})),
+        Some(json!({"title": "Docs", "project_id": "peers-bridge", "area_id": "docs", "status": "verifying"})),
         None,
     );
     let task_id = task["task_id"].as_str().unwrap();
@@ -5629,6 +5631,95 @@ fn github_sync_publishes_only_when_state_changes_or_tasks_move() {
     let snap2 = github_sync_snapshot(&conn, "peers-bridge", &idle);
     assert!(should_publish_github_sync(&mut last, "peers-bridge", &idle, snap2.clone()));
     assert!(!should_publish_github_sync(&mut last, "peers-bridge", &idle, snap2));
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn passing_evidence_requires_independent_verifier_and_coder_model() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let make_task = hub_with_docs_area(&base);
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+
+    // 1a) Direct HTTP POST /evidence by the agent that claimed/handed over the task must fail.
+    let t_http = make_task(json!({}));
+    ann.call("claim_task", json!({"task_id": t_http})).unwrap();
+    ann.call("claim_task", json!({"task_id": t_http, "status": "verifying"})).unwrap();
+    let (code, body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_http,
+            "fork_id": format!("fork-{t_http}"),
+            "assignee_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&ann.token),
+    );
+    assert!(code >= 400, "POST /evidence from worker must fail: {code} {body:?}");
+
+    // 1b) Passing check on an unclaimed queued/running task must be rejected.
+    let t_unclaimed = make_task(json!({"status": "queued"}));
+    let err_q = bob.call("submit_evidence", passing_check(&t_unclaimed)).unwrap_err();
+    assert!(!err_q.is_empty(), "expected rejection for unclaimed queued task");
+    let t_unclaimed_run = make_task(json!({"status": "running"}));
+    let err_r = bob.call("submit_evidence", passing_check(&t_unclaimed_run)).unwrap_err();
+    assert!(!err_r.is_empty(), "expected rejection for unclaimed running task");
+
+    // 1c) Whitespace around task_id must not skip the worker check.
+    let mut padded = passing_check(&t_http);
+    padded["task_id"] = json!(format!("{t_http} "));
+    let err_ws = ann.call("submit_evidence", padded).unwrap_err();
+    assert!(!err_ws.is_empty(), "expected rejection for padded task_id");
+
+    // 1d) Whitespace-only coder_model without token must be rejected.
+    let t_blank = make_task(json!({"status": "verifying"}));
+    let mut blank = passing_check(&t_blank);
+    blank["coder_model"] = json!("   ");
+    let (_, resp) = http_json(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "submit_evidence", "arguments": blank},
+        })),
+        None,
+    );
+    assert_eq!(resp["result"]["isError"], true, "{resp:?}");
+
+    // 2) Separate-token verifier omitting coder_model on pass must be rejected.
+    let mut missing_model = passing_check(&t_http);
+    missing_model.as_object_mut().unwrap().remove("coder_model");
+    let err_mm = bob.call("submit_evidence", missing_model).unwrap_err();
+    assert!(err_mm.contains("coder_model"), "{err_mm}");
+
+    // Independent verifier with distinct model succeeds.
+    let ok = bob.call("submit_evidence", passing_check(&t_http)).unwrap();
+    assert_eq!(ok["task_status"], "verified");
+
+    // 3) Closed tasks cannot be reopened or moved by an agent via claim_task.
+    let (c, _) = set_status(&base, &t_http, "done", &[("Origin", &base)]);
+    assert_eq!(c, 200);
+    for target in ["verifying", "blocked", "queued"] {
+        let err = ann.call("claim_task", json!({"task_id": t_http, "status": target})).unwrap_err();
+        assert!(err.contains("closed"), "done -> {target} must fail: {err}");
+    }
+    let t_cancelled = make_task(json!({}));
+    let (c, _) = set_status(&base, &t_cancelled, "cancelled", &[("Origin", &base)]);
+    assert_eq!(c, 200);
+    let err = ann.call("claim_task", json!({"task_id": t_cancelled, "status": "queued"})).unwrap_err();
+    assert!(err.contains("closed"), "cancelled -> queued must fail: {err}");
 
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
