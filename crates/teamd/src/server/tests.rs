@@ -471,6 +471,73 @@ fn web_dir_override_serves_custom_html() {
 }
 
 #[test]
+fn slow_github_sync_does_not_block_other_requests() {
+    let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "teamd_github_stall_{}_{}",
+        std::process::id(),
+        id
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Hold the first GitHub request open until the hub has been probed.
+    let github = TcpListener::bind("127.0.0.1:0").unwrap();
+    let github_url = format!("http://{}", github.local_addr().unwrap());
+    let (reached_tx, reached_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let github_thread = thread::spawn(move || {
+        let (mut stream, _) = github.accept().unwrap();
+        let _ = HttpRequest::parse(&mut stream);
+        reached_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+        let _ = HttpResponse::json(404, json!({"message": "Branch not found"})).write_to(&mut stream);
+    });
+
+    let mut server = TeamServer::bind(ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: true,
+        evidence_dir: dir.join("evidence"),
+        watchdog_sec: 0,
+        ..ServerConfig::default()
+    })
+    .expect("bind test server");
+    Arc::get_mut(&mut server.state)
+        .expect("server not started yet")
+        .github_client = Some(GitHubClient::new("ghp_test", github_url, 30));
+    let handle = server.serve_in_background();
+    let base = format!("http://{}", handle.addr());
+
+    let sync_url = format!("{base}/api/projects/peers-bridge/sync-github");
+    let sync = thread::spawn(move || http_json("POST", &sync_url, Some(json!({})), None));
+    reached_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("sync reached GitHub");
+    let probes: Vec<bool> = ["/health", "/api/team/overview"]
+        .iter()
+        .map(|path| {
+            ureq::get(&format!("{base}{path}"))
+                .timeout(Duration::from_secs(5))
+                .call()
+                .is_ok()
+        })
+        .collect();
+    release_tx.send(()).unwrap();
+    assert_eq!(probes, [true, true], "hub stalled while GitHub was slow");
+
+    // The sync itself still finishes and saves through its own connection.
+    let (status, synced) = sync.join().unwrap();
+    assert_eq!(status, 200, "{synced:?}");
+    assert!(synced["synced_areas"].as_i64().unwrap_or(0) >= 1, "{synced:?}");
+
+    github_thread.join().unwrap();
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn broker_sync_endpoint_unconfigured_configured_and_error() {
     // 1. Unconfigured broker_url -> 400 {"error": "broker_url not configured"}
     let (handle, dir) = start_test_server(false);

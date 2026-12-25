@@ -18,6 +18,8 @@ const FAILING_CHECK_CONCLUSIONS: &[&str] = &[
 const PASSING_CHECK_CONCLUSIONS: &[&str] = &["success", "neutral", "skipped"];
 const DRIFT_CONFLICT_STATES: &[&str] = &["dirty", "conflicting"];
 const MAX_REPO_FILE_BYTES: usize = 64 * 1024;
+const LIST_PAGE_SIZE: usize = 100;
+const MAX_LIST_PAGES: usize = 30;
 
 const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -453,9 +455,34 @@ impl GitHubClient {
     /// `GET /repos/{repo}/pulls/{pr_number}/files`.
     pub fn list_pull_files(&self, repo: &str, pr_number: i64) -> Result<Vec<Value>, GitHubError> {
         let path = format!("/repos/{repo}/pulls/{pr_number}/files");
-        let query = vec![("per_page", "100".to_string())];
-        let v = self.get_json(&path, &query)?;
-        Ok(v.as_array().cloned().unwrap_or_default())
+        self.get_all_pages(&path, None)
+    }
+
+    /// Collect a paginated GitHub list. `list_key` names the array inside an object response.
+    ///
+    /// Stops at the first short page, or at [`MAX_LIST_PAGES`] (GitHub itself lists at most
+    /// 3,000 files per pull request).
+    fn get_all_pages(&self, path: &str, list_key: Option<&str>) -> Result<Vec<Value>, GitHubError> {
+        let mut items: Vec<Value> = Vec::new();
+        for page in 1..=MAX_LIST_PAGES {
+            let query = [
+                ("per_page", LIST_PAGE_SIZE.to_string()),
+                ("page", page.to_string()),
+            ];
+            let data = self.get_json(path, &query)?;
+            let batch = list_key
+                .and_then(|key| data.get(key))
+                .unwrap_or(&data)
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let last_page = batch.len() < LIST_PAGE_SIZE;
+            items.extend(batch);
+            if last_page {
+                break;
+            }
+        }
+        Ok(items)
     }
 
     /// `GET /repos/{repo}/commits/{ref}/check-runs` -> `passing|failing|pending|unknown`.
@@ -474,17 +501,10 @@ impl GitHubClient {
     ) -> Result<(String, Vec<Value>), GitHubError> {
         let enc_ref = percent_encode_path(git_ref, false);
         let path = format!("/repos/{repo}/commits/{enc_ref}/check-runs");
-        let data = match self.get_json(&path, &[]) {
+        let runs = match self.get_all_pages(&path, Some("check_runs")) {
             Ok(v) => v,
             Err(e) if e.status_code == 404 => return Ok(("unknown".to_string(), Vec::new())),
             Err(e) => return Err(e),
-        };
-        let runs: Vec<Value> = if let Some(arr) = data.get("check_runs").and_then(Value::as_array) {
-            arr.clone()
-        } else if let Some(arr) = data.as_array() {
-            arr.clone()
-        } else {
-            Vec::new()
         };
         let status = summarize_check_runs(&runs);
         let detailed: Vec<Value> = runs
@@ -1816,6 +1836,46 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         let _ = handle.join();
+    }
+
+    #[test]
+    fn pull_files_and_check_runs_are_read_past_the_first_page() {
+        let (base_url, stop, handle) = spawn_mock_github(|req| {
+            assert_eq!(req.query_param("per_page"), Some("100"));
+            let first_page = req.query_param("page") == Some("1");
+            match req.path.as_str() {
+                "/repos/acme/demo/pulls/7/files" if first_page => {
+                    let files: Vec<Value> = (0..100)
+                        .map(|i| json!({"filename": format!("web/file_{i}.js")}))
+                        .collect();
+                    (200, Value::Array(files))
+                }
+                "/repos/acme/demo/pulls/7/files" => (200, json!([{"filename": "Cargo.toml"}])),
+                "/repos/acme/demo/commits/sha-7/check-runs" if first_page => {
+                    let run = json!({"name": "ok", "status": "completed", "conclusion": "success"});
+                    (200, json!({"total_count": 101, "check_runs": vec![run; 100]}))
+                }
+                "/repos/acme/demo/commits/sha-7/check-runs" => (
+                    200,
+                    json!({"total_count": 101, "check_runs": [
+                        {"name": "late", "status": "completed", "conclusion": "failure"}
+                    ]}),
+                ),
+                _ => (404, json!({"message": "not found"})),
+            }
+        });
+        let client = GitHubClient::new("ghp_test", base_url, 5);
+
+        let files = client.list_pull_files("acme/demo", 7).unwrap();
+        assert_eq!(files.len(), 101);
+        assert_eq!(files[100]["filename"], "Cargo.toml");
+
+        let (status, runs) = client.list_check_runs_detailed("acme/demo", "sha-7").unwrap();
+        assert_eq!(status, "failing");
+        assert_eq!(runs.len(), 101);
+
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
     }
 
     #[test]

@@ -756,19 +756,20 @@ pub(super) fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str)
                 json!({"error": "GitHub 토큰이 설정되지 않았습니다 (GITHUB_TOKEN 환경변수 필요)"}),
             );
         };
-        let result = {
-            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            match github_sync::sync_project_branches(&conn, project_id, client, db::now_ms()) {
-                Ok(r) => r,
-                Err(msg) => {
-                    let status = if msg.starts_with("Project not found:") {
-                        404
-                    } else {
-                        400
-                    };
-                    return HttpResponse::json(status, json!({"error": msg}));
-                }
+        let synced = state.with_github_db(|conn| {
+            github_sync::sync_project_branches(conn, project_id, client, db::now_ms())
+        });
+        let result = match synced {
+            Ok(Ok(r)) => r,
+            Ok(Err(msg)) => {
+                let status = if msg.starts_with("Project not found:") {
+                    404
+                } else {
+                    400
+                };
+                return HttpResponse::json(status, json!({"error": msg}));
             }
+            Err(e) => return db_err_response(e),
         };
         state.publish(
             "github_synced",

@@ -97,6 +97,9 @@ impl Default for ServerConfig {
 
 pub(crate) struct ServerState {
     pub(crate) db: Mutex<Connection>,
+    pub(crate) db_path: PathBuf,
+    /// Serializes GitHub syncs, which run on their own DB connection.
+    pub(crate) github_sync_lock: Mutex<()>,
     pub(crate) bus: EventBus,
     pub(crate) web_dir: Option<PathBuf>,
     pub(crate) evidence_dir: PathBuf,
@@ -119,6 +122,24 @@ impl ServerState {
             Some(Value::Object(map)) => self.bus.broadcast_with_extra(reason, Some(&map)),
             _ => self.bus.broadcast(reason),
         }
+    }
+
+    /// Run `work`, which waits on GitHub, without blocking other requests.
+    ///
+    /// Every request takes the `db` lock, so holding it across GitHub calls (up to 15 s
+    /// each, several per area) would stall the whole hub. WAL mode lets the sync write
+    /// through a second connection instead. A `:memory:` DB has only the shared one.
+    pub(crate) fn with_github_db<T>(
+        &self,
+        work: impl FnOnce(&Connection) -> T,
+    ) -> Result<T, db::DbError> {
+        if self.db_path.as_os_str() == ":memory:" {
+            let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(work(&conn));
+        }
+        let _sync = self.github_sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = db::connect(&self.db_path)?;
+        Ok(work(&conn))
     }
 }
 
@@ -268,6 +289,8 @@ impl TeamServer {
 
         let state = Arc::new(ServerState {
             db: Mutex::new(conn),
+            db_path: config.db_path,
+            github_sync_lock: Mutex::new(()),
             bus,
             web_dir: config.web_dir,
             evidence_dir: config.evidence_dir,
