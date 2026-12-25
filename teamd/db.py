@@ -1284,6 +1284,12 @@ def transition_task(
     effective_lease = lease_after_status_change(
         old_status, new_status, existing["lease_until"], ts
     )
+    # Back in the queue, or restarted after a block, the task gets a new run; evidence of
+    # the old one comes too late.
+    ends_run = new_status in ("queued", "requeued") or (
+        old_status == "blocked" and new_status in ("dispatched", "accepted", "running")
+    )
+    effective_fork_id = None if ends_run else existing["fork_id"]
     auto_thread_id: str | None = None
 
     with transaction(conn):
@@ -1296,6 +1302,7 @@ def transition_task(
                 assignee_id = ?,
                 priority = ?,
                 lease_until = ?,
+                fork_id = ?,
                 updated_at = ?
             WHERE task_id = ?
             """,
@@ -1306,6 +1313,7 @@ def transition_task(
                 effective_assignee,
                 effective_priority,
                 effective_lease,
+                effective_fork_id,
                 ts,
                 task_id,
             ),
@@ -1321,6 +1329,8 @@ def transition_task(
             audit_detail["assignee_id"] = assignee_id
         if priority is not None and priority != existing["priority"]:
             audit_detail["priority"] = priority
+        if existing["fork_id"] and ends_run:
+            audit_detail["previous_fork_id"] = existing["fork_id"]
 
         conn.execute(
             """
