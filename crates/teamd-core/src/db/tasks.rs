@@ -760,6 +760,24 @@ pub fn update_task(
     get_task(conn, task_id)?.ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))
 }
 
+/// Return the lease a task should carry after moving to `new_status`.
+///
+/// A lease belongs to the status it was issued for. Carrying it over would let the
+/// watchdog requeue a task that a human or a rework verdict has just restarted.
+/// Tasks without a lease (never picked up by an agent) stay without one.
+pub(crate) fn lease_after_status_change(
+    old_status: &str,
+    new_status: &str,
+    lease_until: Option<i64>,
+    now: i64,
+) -> Option<i64> {
+    if old_status == new_status {
+        return lease_until;
+    }
+    lease_until
+        .and_then(|_| crate::state_machine::compute_lease_until(new_status, now, "coding"))
+}
+
 pub fn transition_task(
     conn: &Connection,
     task_id: &str,
@@ -811,6 +829,8 @@ pub fn transition_task(
     let effective_priority = priority
         .map(|s| s.to_string())
         .unwrap_or_else(|| existing_priority.clone());
+    let effective_lease =
+        lease_after_status_change(&old_status, new_status, map_i64(&existing, "lease_until"), ts);
 
     let mut audit_detail = Map::new();
     audit_detail.insert("from".into(), Value::from(old_status.clone()));
@@ -840,14 +860,16 @@ pub fn transition_task(
                  close_reason = ?3,
                  assignee_id = ?4,
                  priority = ?5,
-                 updated_at = ?6
-             WHERE task_id = ?7",
+                 lease_until = ?6,
+                 updated_at = ?7
+             WHERE task_id = ?8",
             rusqlite::params![
                 new_status,
                 new_attempt,
                 effective_close_reason,
                 effective_assignee,
                 effective_priority,
+                effective_lease,
                 ts,
                 task_id,
             ],
