@@ -10,7 +10,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -243,6 +243,115 @@ class ReporterTest(unittest.TestCase):
         self.assertEqual(res2["sent"], 0)
         self.assertEqual(res2["rejected"], 0)
         self.assertEqual(len(self.server.evidence_requests), 1)
+
+    def _daemon(self, verify_dir: Path, task_map: dict[str, Any], outbox: FileOutbox) -> ReporterDaemon:
+        client = ReporterClient(self.base_url, "dev-tok-daemon", outbox, timeout=5.0)
+        return ReporterDaemon(
+            client, verify_dir=verify_dir, task_map=task_map, poll_interval_sec=0.1
+        )
+
+    def test_daemon_does_not_resend_permanently_rejected_verdict(self) -> None:
+        verify_dir = self.tmp / "verify"
+        _write_sample_verdict(verify_dir / "fk_409-verdict.json", "fk_409", "4" * 40)
+        outbox = FileOutbox(self.outbox_dir)
+        daemon = self._daemon(verify_dir, {"fk_409": "T-409"}, outbox)
+
+        self.server.evidence_status = 409
+        for _ in range(3):
+            daemon.run_once(respect_backoff=True)
+        self.assertEqual(len(self.server.evidence_requests), 1)
+        self.assertEqual(outbox.list_pending(), [])
+
+        # The refusal is remembered across a restart.
+        restarted = self._daemon(verify_dir, {"fk_409": "T-409"}, FileOutbox(self.outbox_dir))
+        restarted.run_once(respect_backoff=True)
+        self.assertEqual(len(self.server.evidence_requests), 1)
+
+        # A new verdict for the same fork has a new key and is still delivered.
+        self.server.evidence_status = 200
+        _write_sample_verdict(verify_dir / "fk_409-verdict.json", "fk_409", "5" * 40)
+        result = restarted.run_once(respect_backoff=True)
+        self.assertEqual(result["flush"]["sent"], 1)
+
+    def test_revoked_token_keeps_evidence_until_token_is_reissued(self) -> None:
+        verify_dir = self.tmp / "verify"
+        _write_sample_verdict(verify_dir / "fk_401-verdict.json", "fk_401", "1" * 40)
+        outbox = FileOutbox(self.outbox_dir)
+        daemon = self._daemon(verify_dir, {"fk_401": "T-401"}, outbox)
+
+        self.server.evidence_status = 401
+        first = daemon.run_once(respect_backoff=True)
+        self.assertEqual(first["flush"]["failed"], 1)
+        self.assertEqual(len(outbox.list_pending()), 1)
+        # Within the backoff window the hub is left alone.
+        daemon.run_once(respect_backoff=True)
+        self.assertEqual(len(self.server.evidence_requests), 1)
+
+        self.server.evidence_status = 200
+        reissued = daemon.run_once(respect_backoff=False)
+        self.assertEqual(reissued["flush"]["sent"], 1)
+        self.assertEqual(outbox.list_pending(), [])
+
+    def test_full_outbox_still_drains_and_catches_up(self) -> None:
+        verify_dir = self.tmp / "verify"
+        task_map: dict[str, Any] = {}
+        for idx in range(4):
+            fork_id = f"fk_full_{idx}"
+            _write_sample_verdict(verify_dir / f"{fork_id}-verdict.json", fork_id, str(idx) * 40)
+            task_map[fork_id] = f"T-FULL-{idx}"
+        outbox = FileOutbox(self.outbox_dir, max_files=2)
+        daemon = self._daemon(verify_dir, task_map, outbox)
+
+        with redirect_stderr(io.StringIO()) as err:
+            first = daemon.run_once(respect_backoff=True)
+            second = daemon.run_once(respect_backoff=True)
+        self.assertEqual(first["flush"]["sent"], 2)
+        self.assertEqual(second["flush"]["sent"], 2)
+        self.assertIn("max_files=2", err.getvalue())
+        self.assertEqual(len(self.server.evidence_requests), 4)
+
+    def test_unreadable_evidence_file_does_not_block_other_verdicts(self) -> None:
+        verify_dir = self.tmp / "verify"
+        _write_sample_verdict(verify_dir / "fk_bad-verdict.json", "fk_bad", "b" * 40)
+        _write_sample_verdict(verify_dir / "fk_good-verdict.json", "fk_good", "c" * 40)
+        log_path = self.tmp / "late.log"
+        outbox = FileOutbox(self.outbox_dir)
+        daemon = self._daemon(
+            verify_dir,
+            {"fk_bad": {"task_id": "T-BAD", "evidence_files": [str(log_path)]}, "fk_good": "T-GOOD"},
+            outbox,
+        )
+
+        with redirect_stderr(io.StringIO()) as err:
+            first = daemon.run_once(respect_backoff=True)
+            daemon.run_once(respect_backoff=True)
+        self.assertEqual([e["fork_id"] for e in first["enqueued"]], ["fk_good"])
+        self.assertEqual(first["flush"]["sent"], 1)
+        self.assertEqual(err.getvalue().count("fk_bad-verdict.json"), 1)
+
+        # Once the file appears the held-back verdict goes out too.
+        log_path.write_text("ok", encoding="utf-8")
+        recovered = daemon.run_once(respect_backoff=True)
+        self.assertEqual([e["fork_id"] for e in recovered["enqueued"]], ["fk_bad"])
+        self.assertEqual(recovered["flush"]["sent"], 1)
+
+    def test_daemon_loop_survives_a_failing_tick(self) -> None:
+        daemon = self._daemon(self.tmp / "verify", {}, FileOutbox(self.outbox_dir))
+        stop = threading.Event()
+        ticks: list[int] = []
+
+        def flaky_run_once(*, respect_backoff: bool = False) -> dict[str, Any]:
+            ticks.append(1)
+            if len(ticks) == 1:
+                raise OSError("disk hiccup")
+            stop.set()
+            return {}
+
+        daemon.run_once = flaky_run_once  # type: ignore[method-assign]
+        with redirect_stderr(io.StringIO()) as err:
+            daemon.run_forever(stop)
+        self.assertEqual(len(ticks), 2)
+        self.assertIn("disk hiccup", err.getvalue())
 
     def test_exponential_backoff_sequence_and_cap(self) -> None:
         expected = [2, 4, 8, 16, 32, 60, 60]
