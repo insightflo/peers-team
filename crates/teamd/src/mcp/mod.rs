@@ -536,7 +536,7 @@ fn handle_mcp_post(
             };
             let instructions = if compact_tools_enabled(req) {
                 format!(
-                    "peers-team MCP server. compact_tools=1 enables team_search_tools and team_call_tool meta-tools exposing all 21 tools: project summaries via update_project, tasks/WBS details, worklog timeline, branch commits, project roster, decisions, evidence, and gateway. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
+                    "peers-team MCP server. compact_tools=1 enables team_search_tools and team_call_tool meta-tools exposing all 21 tools: project summaries via update_project, tasks/WBS details, worklog timeline, branch commits, project roster, decisions, evidence, and gateway. When your work is ready, log what to check and set the task to verifying; an agent cannot mark a task verified or done. Check other agents' work from tasks_to_check with submit_evidence. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
                 )
             } else {
                 format!(
