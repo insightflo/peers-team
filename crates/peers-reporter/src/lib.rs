@@ -25,6 +25,9 @@ use sha2::{Digest, Sha256};
 
 pub const DEFAULT_MAX_FILES: usize = 500;
 pub const DEFAULT_WAKE_JUMP_SEC: f64 = 10.0;
+/// How often the daemon reports the device as alive. The console shows a device as slow to
+/// answer after two minutes, so one lost report does not raise an alarm.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(50);
 /// The bundle itself is refused, so resending the same bytes cannot succeed.
 /// 401/403 are deliberately absent: they describe the device token, not the evidence,
 /// and the queued bundle must survive until the token is reissued.
@@ -1331,17 +1334,26 @@ impl ReporterClient {
         phase: &str,
         extra: Option<Map<String, Value>>,
     ) -> HeartbeatResult {
-        let mut payload = Map::new();
+        let mut payload = extra.unwrap_or_default();
         payload.insert("task_id".to_string(), Value::String(task_id.to_string()));
         payload.insert("fork_id".to_string(), Value::String(fork_id.to_string()));
+        self.post_heartbeat(payload, peer_id, phase)
+    }
+
+    /// Tell teamd that this device is alive, whether or not it works on anything.
+    pub fn send_device_heartbeat(&self, peer_id: &str, phase: &str) -> HeartbeatResult {
+        self.post_heartbeat(Map::new(), peer_id, phase)
+    }
+
+    fn post_heartbeat(
+        &self,
+        mut payload: Map<String, Value>,
+        peer_id: &str,
+        phase: &str,
+    ) -> HeartbeatResult {
         payload.insert("peer_id".to_string(), Value::String(peer_id.to_string()));
         payload.insert("phase".to_string(), Value::String(phase.to_string()));
         payload.insert("reported_at".to_string(), Value::from(now_ms()));
-        if let Some(extra_map) = extra {
-            for (k, v) in extra_map {
-                payload.insert(k, v);
-            }
-        }
         let (status, response) = self.post_json("/heartbeat", &Value::Object(payload));
         HeartbeatResult {
             ok: (200..300).contains(&status),
@@ -1587,54 +1599,63 @@ impl ReporterDaemon {
         Ok(DaemonRunResult { enqueued, flush })
     }
 
-    fn send_wake_heartbeat(&self) -> Vec<HeartbeatResult> {
+    /// Mapped work as `(fork_id, task_id, peer_id)`, in a stable order.
+    fn mapped_tasks(&self) -> Vec<(&str, &str, &str)> {
+        let mut tasks: Vec<(&str, &str, &str)> = self
+            .task_map
+            .iter()
+            .map(|(fork_id, mapping)| match mapping {
+                TaskMapping::TaskId(tid) => {
+                    (fork_id.as_str(), tid.as_str(), self.reporter_peer_id.as_str())
+                }
+                TaskMapping::Detailed(det) if det.reporter_peer_id.is_empty() => (
+                    fork_id.as_str(),
+                    det.task_id.as_str(),
+                    self.reporter_peer_id.as_str(),
+                ),
+                TaskMapping::Detailed(det) => (
+                    fork_id.as_str(),
+                    det.task_id.as_str(),
+                    det.reporter_peer_id.as_str(),
+                ),
+            })
+            .filter(|(_, task_id, _)| !task_id.is_empty())
+            .collect();
+        tasks.sort_unstable();
+        tasks
+    }
+
+    fn send_wake_heartbeat(&self) {
         let mut extra = Map::new();
         extra.insert(
             "reason".to_string(),
             Value::String("system_wake".to_string()),
         );
+        let tasks = self.mapped_tasks();
+        for (fork_id, task_id, peer_id) in &tasks {
+            self.client
+                .send_heartbeat(task_id, fork_id, peer_id, "wake", Some(extra.clone()));
+        }
+        if tasks.is_empty() {
+            self.client.send_device_heartbeat(&self.reporter_peer_id, "wake");
+        }
+    }
 
-        let mut fork_ids: Vec<&String> = self.task_map.keys().collect();
-        fork_ids.sort();
-
-        let mut results = Vec::new();
-        for fork_id in fork_ids {
-            let Some(mapping) = self.task_map.get(fork_id) else {
-                continue;
-            };
-            let (task_id, peer_id) = match mapping {
-                TaskMapping::TaskId(tid) => (tid.as_str(), self.reporter_peer_id.as_str()),
-                TaskMapping::Detailed(det) => (
-                    det.task_id.as_str(),
-                    if det.reporter_peer_id.is_empty() {
-                        self.reporter_peer_id.as_str()
-                    } else {
-                        det.reporter_peer_id.as_str()
-                    },
-                ),
-            };
-            if task_id.is_empty() {
-                continue;
+    /// Report the device as alive and renew the lease of every task whose fork still runs.
+    ///
+    /// Only dgate knows whether a fork is still open. Without its database no lease is
+    /// renewed, so that finished or dead work is not kept alive by accident.
+    pub fn send_heartbeats(&self) -> HeartbeatResult {
+        if let Some(db_path) = &self.dgate_db_path {
+            for (fork_id, task_id, peer_id) in self.mapped_tasks() {
+                let open = read_dgate_fork(db_path, fork_id)
+                    .is_ok_and(|info| info.fork_status == "open");
+                if open {
+                    self.client.send_heartbeat(task_id, fork_id, peer_id, "exec", None);
+                }
             }
-            results.push(self.client.send_heartbeat(
-                task_id,
-                fork_id,
-                peer_id,
-                "wake",
-                Some(extra.clone()),
-            ));
         }
-
-        if results.is_empty() {
-            results.push(self.client.send_heartbeat(
-                "wake-probe",
-                "",
-                &self.reporter_peer_id,
-                "wake",
-                Some(extra),
-            ));
-        }
-        results
+        self.client.send_device_heartbeat(&self.reporter_peer_id, "online")
     }
 
     /// React to a detected system wake: log notice, reset outbox exponential backoff
@@ -1643,7 +1664,7 @@ impl ReporterDaemon {
     pub fn handle_wake(&self) -> Result<DaemonRunResult> {
         eprintln!("[peers-reporter] system wake detected; resetting backoff and probing teamd");
         let _ = self.client.reset_backoff()?;
-        let _ = self.send_wake_heartbeat();
+        self.send_wake_heartbeat();
         self.run_once(false)
     }
 
@@ -1663,7 +1684,25 @@ impl ReporterDaemon {
         let mut wake_watch = WakeWatch::new(self.wake_threshold_sec);
         let sleep_sec = self.poll_interval.as_secs_f64();
         let mut woke = false;
+        let mut last_heartbeat: Option<Instant> = None;
+        let mut hub_answer: Option<u16> = None;
         while !stop_flag.load(Ordering::Relaxed) {
+            if last_heartbeat.is_none_or(|sent| sent.elapsed() >= HEARTBEAT_INTERVAL) {
+                last_heartbeat = Some(Instant::now());
+                let beat = self.send_heartbeats();
+                if hub_answer.replace(beat.status) != Some(beat.status) {
+                    match (beat.ok, beat.status) {
+                        (true, _) => eprintln!("[peers-reporter] connected to the hub"),
+                        (false, 0) => {
+                            eprintln!("[peers-reporter] cannot reach the hub: {}", beat.response)
+                        }
+                        (false, status) => eprintln!(
+                            "[peers-reporter] the hub refused the heartbeat (HTTP {status}): {}",
+                            beat.response
+                        ),
+                    }
+                }
+            }
             if let Err(err) = self.run_tick(woke) {
                 // The daemon must outlive one bad tick; the next poll tries again.
                 self.report_errors(vec![format!("tick failed: {err}")]);
@@ -2660,7 +2699,7 @@ mod tests {
 
         let outbox = FileOutbox::new(&outbox_dir, DEFAULT_MAX_FILES).unwrap();
         let client = ReporterClient::new(&server.url, "dev-tok-loop", outbox, 5.0);
-        // Empty task_map exercises fallback "wake-probe" heartbeat
+        // Without mapped tasks the wake heartbeat reports the device alone
         let daemon = ReporterDaemon::new(client, None, HashMap::new(), None, "mac-loop", 0.1)
             .with_wake_threshold(0.02);
 
@@ -2691,12 +2730,12 @@ mod tests {
             .run_forever_with_sleep(&stop, |_dur| {
                 sleep_calls += 1;
                 if sleep_calls == 1 {
-                    // Tick 1 respected 60s backoff -> still no retry sent and no wake heartbeat yet
+                    // Tick 1 respected 60s backoff -> still no retry sent, only the regular heartbeat
                     assert_eq!(
                         server.evidence_requests.lock().unwrap().len(),
                         pre_loop_evidence_count
                     );
-                    assert!(server.heartbeat_requests.lock().unwrap().is_empty());
+                    assert_eq!(server.heartbeat_requests.lock().unwrap().len(), 1);
                     // Simulate suspend/wake exceeding poll_interval (0.1s) + threshold (0.02s)
                     thread::sleep(Duration::from_millis(180));
                 } else {
@@ -2714,10 +2753,55 @@ mod tests {
         );
 
         let hbs = server.heartbeat_requests.lock().unwrap();
-        assert_eq!(hbs.len(), 1);
-        assert_eq!(hbs[0].payload["task_id"], "wake-probe");
-        assert_eq!(hbs[0].payload["peer_id"], "mac-loop");
-        assert_eq!(hbs[0].payload["phase"], "wake");
+        let phases: Vec<&Value> = hbs.iter().map(|hb| &hb.payload["phase"]).collect();
+        assert_eq!(phases, ["online", "wake"]);
+        assert!(hbs[1].payload.get("task_id").is_none());
+        assert_eq!(hbs[1].payload["peer_id"], "mac-loop");
+    }
+
+    #[test]
+    fn test_heartbeats_keep_the_device_online_and_running_forks_leased() {
+        let tmp = TempDir::new("regular_heartbeat");
+        let server = MockTeamdServer::start();
+        let db_path = tmp.path.join("dgate.db");
+        create_sample_dgate_db(&db_path, "fk_finished");
+        let dgate = Connection::open(&db_path).unwrap();
+        dgate
+            .execute_batch(
+                "CREATE TEMP TABLE copy AS SELECT * FROM forks;
+                 UPDATE copy SET fork_id = 'fk_running', status = 'open';
+                 INSERT INTO forks SELECT * FROM copy;",
+            )
+            .unwrap();
+        let task_map = HashMap::from([
+            ("fk_running".to_string(), TaskMapping::TaskId("T-RUN".to_string())),
+            ("fk_finished".to_string(), TaskMapping::TaskId("T-FIN".to_string())),
+        ]);
+
+        // An installed reporter that watches nothing still reports the device.
+        let new_client = |dir: &str| {
+            let outbox = FileOutbox::new(tmp.path.join(dir), DEFAULT_MAX_FILES).unwrap();
+            ReporterClient::new(&server.url, "dev-tok", outbox, 5.0)
+        };
+        let idle = ReporterDaemon::new(new_client("a"), None, HashMap::new(), None, "box", 0.1);
+        let stop = AtomicBool::new(false);
+        idle.run_forever_with_sleep(&stop, |_| stop.store(true, Ordering::Relaxed)).unwrap();
+        {
+            let hbs = server.heartbeat_requests.lock().unwrap();
+            assert_eq!(hbs.len(), 1, "sent at start, not only after a wake-up");
+            assert_eq!(hbs[0].payload["peer_id"], "box");
+            assert!(hbs[0].payload.get("task_id").is_none());
+        }
+        server.heartbeat_requests.lock().unwrap().clear();
+
+        let busy =
+            ReporterDaemon::new(new_client("b"), None, task_map, Some(db_path), "box", 0.1);
+        assert!(busy.send_heartbeats().ok);
+        let hbs = server.heartbeat_requests.lock().unwrap();
+        let tasks: Vec<Option<&str>> =
+            hbs.iter().map(|hb| hb.payload.get("task_id").and_then(Value::as_str)).collect();
+        assert_eq!(tasks, [Some("T-RUN"), None], "finished work gets no new lease");
+        assert_eq!(hbs[0].payload["fork_id"], "fk_running");
     }
 
     #[test]
