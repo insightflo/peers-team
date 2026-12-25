@@ -390,6 +390,14 @@
 - [x] **OPS-02** `web/src/js/08-view-inflight.js`, `web/src/js/03-api-sse-chrome.js`, `web/src/js/02-mobile-layers-undo.js`, `web/src/css/03-views-desktop.css`: **`PR·배포` 중복 필터 알약 바 정리 + 닫힌 인스펙터 선택 하이라이트 제거** — 데스크톱(≥821×481)에서 필터 없을 때 중복 알약 바 숨김·필터 활성 시 `표시 중: N/M건` + `필터 해제` 1줄 노출(모바일 알약 유지), `.inf-item.selected`는 인스펙터 열림 시에만 중립 표면(`var(--surface-2)`) 표시 및 데스크톱/모바일 닫힘 시 즉시 해제 (`8bba664` / `2b79edb`)
 - [x] **MOB-01** `web/src/css/05-mobile.css`: **모바일 390px 포트폴리오 헤더 순서 교정 + 결정 목록 초기 파란 테두리 제거** — 모바일 포트폴리오 카드 `pf-mob-pct` `order:3`, `traffic-pill`·`badge.danger/warn` `order:4` 정렬(`☆ 제목 25%` 1행 + 상태·차단 2행), 모바일 결정 목록 `.room-sub-row .ch-btn.active` 중립 카드 테두리 통일 → `build_team_html.py`·Chrome 6대 게이트(12/12)·전후 실캡처·DeepSeek max 독립 검증 `pass`(`fk_fd571b9b9d3b`) 후 `main` 병합 및 A1 배포 (`8bba664` / `2b79edb`)
 
+---
+
+## Repository Review Fixes (`PR #69` · `#63`~`#68` 통합 · 완료 ✅)
+
+- [x] **REV-01** `PR #69` (`23e7ecf`): **코드 검토 · 테스트 · `clippy` 검증 완료** — Rust 워크스페이스 215/215 PASS(`RUSTFLAGS="-D warnings"`), Python 125/125 PASS, `clippy` 신규 경고 0건(기존 `main` 52건 + 동결 `peers-relay-invariants` 5건), GitHub `ci-full`·`anneal-verify` PASS
+- [x] **REV-02** `PR #69` (`#63`~`#68`): **대표님 승인(`0`) 후 merge commit 일괄 병합 완료 (`08d2419`)** — `gh pr ready 69` + `gh pr merge 69 --merge --admin` (개별 PR `#63`~`#68` 전부 `MERGED` 자동 전환, `protect-main-peers-team` ruleset 무변경 유지)
+- [x] **REV-03** **A1 실운영 배포 완료 (`08d2419`)** — DB 백업(`/var/backups/peers-team/teamd-20261225-110700.db`) 후 3종 바이너리(`teamd`·`peers-reporter` 신규 빌드 + `peers-relay` 유지) 원자적 교체(`/opt/peers-team/releases/08d2419`), `peers-teamd`·`peers-relay` `active`, `relay.connected=true`, 교차 사이트 차단(`Origin: https://evil.example` → `HTTP 403`) 실측 확인
+
 
 
 
