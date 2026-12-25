@@ -38,6 +38,8 @@ fn print_help() {
            --trust-proxy-headers          Count login failures by the last X-Forwarded-For address from any\n\
                                           peer; set it when a reverse proxy runs in another container or host\n\
                                           (default: TEAMD_TRUST_PROXY_HEADERS=1; a local proxy needs no setting)\n\
+           --require-cross-device         Accept evidence only from another device than the assignee's\n\
+                                          (default: TEAMD_REQUIRE_CROSS_DEVICE or off)\n\
          \n\
          RELAY OPTIONS (Zero-VPN Blind E2EE Uplink):\n\
            --relay-url <WS_URL>           Outbound peers-relay URL (default: TEAMD_RELAY_URL env)\n\
@@ -104,6 +106,8 @@ where
         github_token: env_non_empty("GITHUB_TOKEN"),
         broker_url: env_non_empty("PEERS_BROKER_URL"),
         broker_token: env_non_empty("PEERS_BROKER_TOKEN"),
+        require_cross_device: env_non_empty("TEAMD_REQUIRE_CROSS_DEVICE")
+            .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes")),
         relay_url: env_non_empty("TEAMD_RELAY_URL"),
         relay_key_file: env_non_empty("TEAMD_RELAY_KEY_FILE").map(PathBuf::from),
         trust_proxy_headers: env_non_empty("TEAMD_TRUST_PROXY_HEADERS")
@@ -137,6 +141,7 @@ where
             }
             "--hash-password-stdin" => return Ok(ParseOutcome::HashPasswordStdin),
             "--trust-proxy-headers" => cfg.trust_proxy_headers = true,
+            "--require-cross-device" => cfg.require_cross_device = true,
             "--host" => cfg.host = take_val("--host")?,
             "--port" => {
                 let raw = take_val("--port")?;
@@ -237,6 +242,34 @@ where
     Ok(ParseOutcome::Run(Box::new(cfg)))
 }
 
+/// Settings the hub accepts but that most likely are not what the operator wants.
+fn startup_warnings(cfg: &ServerConfig) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let mode = cfg.auth.mode;
+    if matches!(mode, AuthMode::Password | AuthMode::Both) && cfg.auth.admin_password_hash.is_none()
+    {
+        warnings.push(
+            "nobody can sign in with a password: set TEAMD_ADMIN_PASSWORD_HASH \
+             (`teamd --hash-password-stdin` prints the value)"
+                .to_string(),
+        );
+    }
+    if matches!(mode, AuthMode::Cloudflare | AuthMode::Both) && cfg.auth.cf_team_domain.is_none() {
+        warnings.push(
+            "nobody can sign in through Cloudflare Access: set TEAMD_CF_TEAM_DOMAIN".to_string(),
+        );
+    }
+    let is_local = cfg.host == "localhost"
+        || cfg.host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if mode == AuthMode::None && !is_local {
+        warnings.push(format!(
+            "sign-in is off, so everyone who can reach {} can use this hub: set TEAMD_AUTH_MODE",
+            cfg.host
+        ));
+    }
+    warnings
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let cfg = match parse_args(args) {
@@ -272,6 +305,9 @@ fn main() {
 
     let db_display = cfg.db_path.display().to_string();
     let auth_mode_display = cfg.auth.mode.as_str();
+    for warning in startup_warnings(&cfg) {
+        eprintln!("warning: {warning}");
+    }
     let server = match TeamServer::bind(cfg) {
         Ok(s) => s,
         Err(msg) => {
@@ -346,6 +382,7 @@ mod tests {
             "--relay-url".to_string(),
             "wss://relay.example.com".to_string(),
             "--relay-key-file=/tmp/relay-host-key.json".to_string(),
+            "--require-cross-device".to_string(),
         ])
         .unwrap();
 
@@ -353,6 +390,7 @@ mod tests {
             ParseOutcome::Run(cfg) => {
                 assert_eq!(cfg.host, "0.0.0.0");
                 assert_eq!(cfg.port, 9090);
+                assert!(cfg.require_cross_device);
                 assert_eq!(cfg.db_path, PathBuf::from("/tmp/test.db"));
                 assert!(cfg.seed);
                 assert_eq!(cfg.evidence_dir, PathBuf::from("/tmp/ev"));
@@ -382,5 +420,21 @@ mod tests {
             }
             other => panic!("expected Run, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn warns_about_settings_that_lock_everyone_out_or_let_everyone_in() {
+        let warnings = |args: &[&str]| match parse_args(args.iter().map(|a| a.to_string())) {
+            Ok(ParseOutcome::Run(cfg)) => startup_warnings(&cfg),
+            other => panic!("{other:?}"),
+        };
+        assert!(warnings(&["--auth-mode", "none"]).is_empty());
+        assert!(warnings(&["--auth-mode", "none", "--host", "::1"]).is_empty());
+        assert!(warnings(&["--auth-mode", "none", "--host", "0.0.0.0"])[0].contains("sign-in is off"));
+        assert!(warnings(&["--auth-mode=password"])[0].contains("TEAMD_ADMIN_PASSWORD_HASH"));
+        assert!(warnings(&["--auth-mode=cloudflare"])[0].contains("TEAMD_CF_TEAM_DOMAIN"));
+        assert_eq!(warnings(&["--auth-mode=both"]).len(), 2);
+        let ready = ["--auth-mode=password", "--admin-password-hash=x", "--host=0.0.0.0"];
+        assert!(warnings(&ready).is_empty());
     }
 }
