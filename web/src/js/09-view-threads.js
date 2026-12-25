@@ -13,6 +13,22 @@
     return Array.from(tags).map(t => `<span class="badge ${t === '승인 필수' ? 'danger' : ''}">${esc(t)}</span>`).join('');
   }
 
+  // TEAM-03: 결정 카드 유형 배지(한글 라벨) + 신규 인박스 관문 카드의 액션/안내
+  function decisionKindBadgeHtml(it) {
+    const cls = it.severity === 'critical' ? 'danger' : it.lane === 'resolved' ? 'ok' : 'warn';
+    return `<span class="badge ${cls}">${esc(uxiThreadKindLabel(it.kind))}</span>`;
+  }
+
+  function decisionCardInboxActionsHtml(it) {
+    if (it.kind === 'task_proposal') {
+      return `<div class="thr-card-acts"><button type="button" class="btn xs primary" data-proposal-approve="${esc(it.refId)}" title="제안된 과제를 승인해 프로젝트에 반영합니다">제안 승인</button></div>`;
+    }
+    if (it.kind === 'member_check') {
+      return `<div class="thr-card-hint" role="note">${icoSvg('shield', 11)} 주인 컴퓨터의 검증·확인이 필요합니다 — 카드를 누르면 과제 상세가 열립니다.</div>`;
+    }
+    return '';
+  }
+
   function buildDecisionItems() {
     const thrMap = new Map();
     state.threads.forEach(t => thrMap.set(t.thread_id, t));
@@ -133,12 +149,32 @@
         waitingOn
       };
     }
-    // 3) 연결된 차단/머지 대기 과제 또는 inbox 항목
+    // 3) 연결된 차단/머지 대기 과제 또는 inbox 항목 (TEAM-03: 제안 승인 · 팀원 검증 관문 추가)
     const relInbox = (state.inbox || []).find(ib =>
       (thread.task_id && ib.ref_id === thread.task_id) ||
       (thread.area_id && ib.area_id === thread.area_id && ib.kind !== 'thread')
     );
-    if (relInbox && (relInbox.kind === 'merge_pr' || relInbox.kind === 'blocked_task')) {
+    if (relInbox && ['merge_pr', 'blocked_task', 'task_proposal', 'member_check'].includes(relInbox.kind)) {
+      if (relInbox.kind === 'task_proposal') {
+        return {
+          kind: 'task_proposal',
+          targetId: relInbox.ref_id,
+          headline: `${relInbox.meta?.proposer_name || '초대된 팀원'}가 [${relInbox.meta?.task_title || thread.title}] 작업 제안을 올렸습니다 — 승인이 필요합니다`,
+          code: `task: ${relInbox.ref_id} · proposed_by: ${relInbox.meta?.proposed_by_person_id || '-'}\n승인하면 제안된 과제가 프로젝트에 반영됩니다`,
+          approveLabel: '제안 승인',
+          waitingOn
+        };
+      }
+      if (relInbox.kind === 'member_check') {
+        return {
+          kind: 'member_check',
+          targetId: relInbox.ref_id,
+          headline: `[${relInbox.meta?.task_title || thread.title}] 초대된 팀원 작업의 검증 확인이 필요합니다`,
+          code: `task: ${relInbox.ref_id} · 상태: verifying\n팀원 장치가 제출한 증거(evidence)를 주인 컴퓨터에서 확인해야 합니다`,
+          approveLabel: '확인 · 과제 상세 열기',
+          waitingOn
+        };
+      }
       const prTxt = linkedTask?.pr_number ? `PR #${linkedTask.pr_number}` : relInbox.ref_id;
       const danger = linkedTask?.merge_danger_door || (relInbox.severity === 'critical' ? 'one-way' : 'two-way');
       const dangerLbl = String(danger).replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능');
@@ -529,15 +565,19 @@
       ? `<span class="badge cyan db-area-pill">영역 ${esc(linkedArea.name || linkedArea.area_id)}</span>`
       : (areaNames.length ? `<span class="badge cyan db-area-pill">영역 ${esc(areaNames[0])}</span>` : '');
     const calmWait = gate.kind === 'thread_resolve' && (gate.waitingOn === 'external' || gate.waitingOn === 'agent');
-    const waitBadge = calmWait
-      ? (gate.waitingOn === 'external'
-        ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
-        : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>')
-      : prof.waitingKind === 'human'
-        ? '<span class="db-badge db-human">' + icoSvg('user', 12) + ' 대표 결단 필요</span>'
-        : prof.waitingKind === 'external'
-          ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
-          : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>';
+    const waitBadge = gate.kind === 'task_proposal'
+      ? '<span class="db-badge">' + icoSvg('user', 12) + ' 작업 제안 승인 대기</span>'
+      : gate.kind === 'member_check'
+        ? '<span class="db-badge db-human">' + icoSvg('shield', 12) + ' 팀원 검증 확인 필요</span>'
+        : calmWait
+          ? (gate.waitingOn === 'external'
+            ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
+            : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>')
+          : prof.waitingKind === 'human'
+            ? '<span class="db-badge db-human">' + icoSvg('user', 12) + ' 대표 결단 필요</span>'
+            : prof.waitingKind === 'external'
+              ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
+              : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>';
     const impacts = areaNames.length ? areaNames : ['공통 영역'];
     const defaultOptIdx = Math.max(0, prof.options.findIndex(o => o.recommended));
     const optionHtml = prof.options.length ? `
@@ -555,9 +595,11 @@
       <div class="db-section-label">최근 보고 내용</div>
       <div class="db-body">${esc(truncText(latestReport, 240))}</div>
       <div class="db-missing-warn" role="note">에이전트가 구체적인 결정 질문·선택지를 아직 등록하지 않았습니다.</div>` : '';
-    const approveEffectText = unstructuredHuman && !thr?.approve_effect && !thr?.approval_effect
-      ? '미등록 — 아래 버튼으로 에이전트에 선택지·효과 정리를 요청하거나 직접 결론을 입력하세요.'
-      : prof.approveEffect;
+    const approveEffectText = gate.kind === 'member_check'
+      ? '확인 버튼으로 과제 상세를 열어 증거를 검토하고, 문제가 없으면 과제를 완료로 전환할 수 있습니다.'
+      : unstructuredHuman && !thr?.approve_effect && !thr?.approval_effect
+        ? '미등록 — 아래 버튼으로 에이전트에 선택지·효과 정리를 요청하거나 직접 결론을 입력하세요.'
+        : prof.approveEffect;
     const waitReason = String(prof.waitingReason || prof.summary || prof.question || gate.headline || '').trim();
     const waitBox = calmWait
       ? `<div class="db-wait-box"><b>대기 사유:</b> ${esc(truncText(waitReason, 240) || '외부 응답·승인 대기 중')}</div>`
@@ -1148,7 +1190,7 @@
               ${activeQuad.items.length ? activeQuad.items.map(it => `
                 <article class="thread-card" data-dec-uid="${esc(it.uid)}">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                    <span class="badge ${it.severity === 'critical' ? 'danger' : it.lane === 'resolved' ? 'ok' : 'warn'}">${esc(it.kind)}</span>
+                    ${decisionKindBadgeHtml(it)}
                     <span class="mono muted" style="font-size:12px">${esc(it.refId)} · ${it.ageHrs}h</span>
                   </div>
                   <div class="thread-card-title">${esc(it.title)}</div>
@@ -1156,6 +1198,7 @@
                     ${it.areas.map(a => areaColorBadge(a)).join('')}
                     ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
                   </div>
+                  ${decisionCardInboxActionsHtml(it)}
                 </article>
               `).join('') : '<div class="muted" style="padding:14px;text-align:center;font-size:13px">이 사분면에 해당하는 항목이 없습니다.</div>'}
             </div>
@@ -1206,7 +1249,7 @@
                   return `
                     <article class="thread-card ${isSel ? 'selected' : ''}" data-dec-uid="${esc(it.uid)}">
                       <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
-                        <span class="badge ${it.severity === 'critical' ? 'danger' : it.lane === 'resolved' ? 'ok' : 'warn'}">${esc(it.kind)}</span>
+                        ${decisionKindBadgeHtml(it)}
                         <span class="mono muted" style="font-size:10px">${esc(it.refId)} · ${it.ageHrs}h</span>
                       </div>
                       <div class="thread-card-title">${esc(it.title)}</div>
@@ -1214,6 +1257,7 @@
                         ${it.areas.map(a => areaColorBadge(a)).join('')}
                         ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
                       </div>
+                      ${decisionCardInboxActionsHtml(it)}
                       <div class="wait-age-track" title="대기 ${it.ageHrs}시간"><div class="wait-age-fill ${it.severity === 'critical' ? 'crit' : ''}" style="width:${agePct}%"></div></div>
                       ${it.resolution ? `<div style="font-size:10.5px;color:var(--emerald-dark);background:var(--emerald-bg);padding:4px 7px;border-radius:6px"><b>ADR:</b> ${esc(it.resolution)}</div>` : ''}
                     </article>
@@ -1321,7 +1365,7 @@
         } else {
           await openThreadInspector(it.refId);
         }
-      } else if (['blocked_task', 'merge_pr', 'check_task'].includes(it.kind)) {
+      } else if (['blocked_task', 'merge_pr', 'check_task', 'task_proposal', 'member_check'].includes(it.kind)) {
         const t = state.tasks.find(x => x.task_id === it.refId);
         if (t) await openTaskInspector(t);
         const relThr = state.threads.find(x => x.task_id === it.refId);
@@ -1335,6 +1379,19 @@
         if (a) openAreaInspector(a);
       }
       renderThreadsView(el);
+    }));
+
+    // TEAM-03: 작업 제안 승인 (카드 인라인 액션 → POST /api/tasks/<id>/approve-proposal)
+    el.querySelectorAll('[data-proposal-approve]').forEach(btn => btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const tid = btn.dataset.proposalApprove;
+      if (!tid) return;
+      btn.disabled = true;
+      try {
+        await api(`/api/tasks/${encodeURIComponent(tid)}/approve-proposal`, { method: 'POST', body: JSON.stringify({}) });
+        toast(`${fmtHumanId(tid, 'task')} 작업 제안을 승인했습니다.`, 'ok');
+        await refreshAll();
+      } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
     }));
 
     // 회의실 이벤트 바인딩
@@ -1806,6 +1863,16 @@
             const nextSt = kind === 'merge_pr' ? 'done' : 'running';
             const r = await api(`/api/tasks/${encodeURIComponent(target)}/transition`, { method: 'POST', body: JSON.stringify({ status: nextSt, actor: 'human' }) });
             toast(`${fmtHumanId(target, 'task')} 승인 처리되었습니다 (${nextSt}).`, 'ok', undoToastAction(r?._undoEntryId));
+          } else if (kind === 'task_proposal') {
+            await api(`/api/tasks/${encodeURIComponent(target)}/approve-proposal`, { method: 'POST', body: JSON.stringify({}) });
+            toast(`${fmtHumanId(target, 'task')} 작업 제안을 승인했습니다.`, 'ok');
+          } else if (kind === 'member_check') {
+            toast('검증 확인을 위해 과제 상세를 엽니다. 주인 컴퓨터에서 증거를 확인해 주세요.', 'info');
+            await ensureThreadDetail(state.activeThreadId, true);
+            await refreshAll();
+            const mt = (state.tasks || []).find(x => x.task_id === target);
+            if (mt) await openTaskInspector(mt);
+            return;
           } else if (kind === 'thread_resolve') {
             const selectedOpt = el.querySelector('#inlineWaitCard input[name="dbriefOpt"]:checked');
             const payload = selectedOpt

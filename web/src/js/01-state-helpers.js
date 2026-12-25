@@ -34,6 +34,8 @@
     threads: [],
     devices: [],
     projectParticipants: [],
+    people: [],
+    peopleSignInEnabled: false, // TEAM-03: GET /api/people sign_in_enabled (owner-only when sign-in required)
     feedEvents: [],
     // 뷰 상태
     wbsViewMode: 'gantt', // gantt | calendar
