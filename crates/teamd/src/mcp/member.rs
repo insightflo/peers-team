@@ -610,6 +610,17 @@ pub(super) fn execute_member_tool(
                             "UPDATE tasks SET assignee_id = NULL, lease_until = NULL WHERE task_id = ?1",
                             [task_id],
                         );
+                    } else if matches!(new_status, "dispatched" | "accepted" | "running") {
+                        let _ = state_machine::record_heartbeat(
+                            &conn,
+                            task_id,
+                            host_id,
+                            host_id,
+                            None,
+                            Some("claimed"),
+                            "coding",
+                            None,
+                        );
                     }
                     let refreshed = db::get_task(&conn, task_id).ok().flatten().unwrap_or(updated);
                     drop(conn);

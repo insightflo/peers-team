@@ -1951,6 +1951,20 @@ fn member_security_boundaries_and_missing_guard_tests() {
         .unwrap();
     assert_eq!(redeem_resp.header("cache-control"), Some("no-store"));
 
+    // 가-5: owner agent cannot steal an active task being worked on by an invited member.
+    let t_mem_active = create_task_in(&hub, "peers-bridge", "api", "member active task");
+    tool_ok(
+        &mcp_tool(&base, new_tok, "claim_task", json!({"task_id": t_mem_active, "status": "running"})),
+        "member claims task",
+    );
+    let steal_by_owner = mcp_tool(
+        &base,
+        &hub.owner_agent_token,
+        "claim_task",
+        json!({"task_id": t_mem_active, "status": "running"}),
+    );
+    assert!(tool_err(&steal_by_owner, "owner agent steal member task").contains("already being worked"));
+
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
 }

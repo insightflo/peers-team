@@ -67,7 +67,11 @@ pub(super) fn ensure_device_member(conn: &Connection, host_id: &str) -> Result<S
 fn zero_install_device(conn: &Connection, peer_id: &str) -> Result<Option<String>, DbError> {
     Ok(conn
         .query_row(
-            "SELECT host_id FROM members WHERE peer_id = ?1 AND peer_id = host_id",
+            "SELECT m.host_id
+             FROM members m
+             LEFT JOIN devices d ON d.host_id = m.host_id
+             WHERE m.peer_id = ?1
+               AND (m.peer_id = m.host_id OR d.person_id IS NOT NULL)",
             [peer_id],
             |r| r.get(0),
         )
