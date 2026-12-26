@@ -85,11 +85,11 @@
     return items;
   }
 
-  function getReactions(msgKey, seedIdx = 0) {
+  function getReactions(msgKey) {
     if (!state.reactions[msgKey]) {
       state.reactions[msgKey] = {
-        agree: (seedIdx % 2) + 1,
-        review: seedIdx % 2 === 0 ? 1 : 0,
+        agree: 0,
+        review: 0,
         risk: 0,
         mine: new Set()
       };
@@ -100,24 +100,14 @@
   function buildWorkReceiptSteps(author, thread, linkedTask, audits) {
     const low = String(author || '').toLowerCase();
     if (low === 'human' || low === '대표' || low === 'pm') return null;
-    const areaName = thread?.area_name || thread?.area_id || 'shared';
-    const steps = [];
-    if (Array.isArray(audits) && audits.length) {
-      audits.slice(0, 4).forEach(a => {
-        steps.push({ label: `${a.event || 'step'} · ${a.actor || author}`, ms: a.at });
-      });
-    } else {
-      const modelHint = low.includes('verif') ? 'Claude Sonnet' : low.includes('win') ? 'Gemini Pro' : 'Claude / Gemini';
-      steps.push({ label: `Thought · ${modelHint}` });
-      steps.push({ label: `Read /src/${areaName}/** (scope check)` });
-      if (linkedTask?.pr_number) {
-        steps.push({ label: `Checked PR #${linkedTask.pr_number} · ${String(linkedTask.merge_danger_door || 'two-way').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능')}` });
-      } else {
-        steps.push({ label: `Ran area boundary & contract verification` });
-      }
-      steps.push({ label: thread?.status === 'needs_human' ? 'Asked for human approval' : `Posted to #${areaName}` });
-    }
-    const secs = 8 + (steps.length * 4) + (String(author || '').length % 7);
+    if (!Array.isArray(audits) || !audits.length) return null;
+    const steps = audits.slice(0, 4).map(a => ({
+      label: `${a.event || 'step'} · ${a.actor || author}`,
+      ms: a.at
+    }));
+    const firstMs = Number(steps[0]?.ms || 0);
+    const lastMs = Number(steps[steps.length - 1]?.ms || 0);
+    const secs = firstMs > 0 && lastMs >= firstMs ? Math.round((lastMs - firstMs) / 1000) : 0;
     return { count: steps.length, secs, steps };
   }
 
@@ -321,9 +311,10 @@
       const label = String(opt.label || '');
       const desc = opt.description ? String(opt.description) : '';
       const preview = opt.preview ? String(opt.preview) : '';
+      const optVal = String((opt && opt.value !== undefined && opt.value !== null && opt.value !== '') ? opt.value : label);
       return `
         <div class="qcard-opt-wrap">
-          <button type="button" class="qcard-opt ${on ? 'on' : ''}" role="${role}" aria-checked="${on ? 'true' : 'false'}" data-q-inter="${esc(inter.interaction_id)}" data-q-idx="${qi}" data-q-opt="${oi}" aria-label="${esc(label)}">
+          <button type="button" class="qcard-opt ${on ? 'on' : ''}" role="${role}" aria-checked="${on ? 'true' : 'false'}" data-q-inter="${esc(inter.interaction_id)}" data-q-idx="${qi}" data-q-opt="${oi}" data-q-val="${esc(optVal)}" aria-label="${esc(label)}">
             <span class="qcard-opt-radio" aria-hidden="true"></span>
             <span class="qcard-opt-body">
               <span class="qcard-opt-label">${esc(label)}</span>
@@ -376,7 +367,9 @@
     const rawAnswers = Array.isArray(inter.answers) ? inter.answers
       : (inter.answer && Array.isArray(inter.answer.answers) ? inter.answer.answers : []);
     const rows = rawAnswers.slice(0, 10).map((a, i) => {
-      const labels = Array.isArray(a && a.selected_labels) ? a.selected_labels.filter(Boolean) : [];
+      const labels = Array.isArray(a && a.selected_labels) && a.selected_labels.length
+        ? a.selected_labels.filter(Boolean)
+        : (Array.isArray(a && a.selected) ? a.selected.filter(Boolean) : []);
       const free = a && typeof a.free_text === 'string' ? a.free_text.trim() : '';
       const txt = [labels.join(', '), free].filter(Boolean).join(labels.length && free ? ' · ' : '') || '-';
       const hdr = (a && a.header) || `Q${(typeof a && a.question_index === 'number' ? a.question_index : i) + 1}`;
@@ -1578,14 +1571,18 @@
           const cur = state.qcardSel[qcardSelKey(interId, qi)] || { opts: new Set(), free: '' };
           const freeVal = (el.querySelector(`.qcard-free-input[data-q-inter="${CSS.escape(interId)}"][data-q-idx="${qi}"]`)?.value || cur.free || '').trim();
           const optEls = [...(card.querySelectorAll(`.qcard-q[data-qcard-q="${qi}"] .qcard-opt:not(.qcard-opt-free)[data-q-inter="${CSS.escape(interId)}"][data-q-idx="${qi}"]`) || [])];
-          const selectedLabels = optEls.filter(ob => ob.getAttribute('aria-checked') === 'true').map(ob => String(ob.querySelector('.qcard-opt-label')?.textContent || '').trim()).filter(Boolean);
-          if (!selectedLabels.length && !freeVal) {
+          const checkedEls = optEls.filter(ob => ob.getAttribute('aria-checked') === 'true');
+          const selected = checkedEls.map(ob => String(ob.dataset.qVal || '').trim()).filter(Boolean);
+          const selectedLabels = checkedEls.map(ob => String(ob.querySelector('.qcard-opt-label')?.textContent || '').trim()).filter(Boolean);
+          if (!selected.length && !freeVal) {
             toast(`Q${qi + 1}: 항목을 선택하거나 직접 입력해주세요. (공백만 입력은 제출되지 않습니다)`, 'err');
             return;
           }
           answers.push({
+            question_id: String((q && q.id) || `q${qi + 1}`),
             question_index: qi,
             header: String((q && q.header) || ''),
+            selected,
             selected_labels: selectedLabels,
             free_text: freeVal
           });
