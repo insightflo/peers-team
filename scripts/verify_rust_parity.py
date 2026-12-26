@@ -464,6 +464,12 @@ def run_parity_suite(teamd_bin: Path, reporter_bin: Path) -> int:
             f"/api/tasks/{urllib.parse.quote(e2e_tid)}/assign",
             {"assignee_id": "mac-coder", "actor": "parity-test"},
         )
+        http_json(
+            base_url,
+            "POST",
+            f"/api/tasks/{urllib.parse.quote(e2e_tid)}/transition",
+            {"status": "verifying", "actor": "mac-coder"},
+        )
 
         dgate_db = tmp_dir / "dgate.db"
         create_dgate_db(dgate_db, fork_id, target_head, assignee_model="anthropic/claude-opus-4")
