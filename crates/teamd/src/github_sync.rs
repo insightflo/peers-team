@@ -1221,6 +1221,7 @@ pub fn sync_project_branches(
             let mut ci_status: Option<String> = None;
             let mut pr_merged = false;
             let mut merge_commit_sha: Option<String> = None;
+            let mut pr_head_sha: Option<String> = None;
             let mut pr_number: Option<i64> = None;
             let mut pr_title: Option<String> = None;
             let mut pr_summary: Option<String> = None;
@@ -1265,6 +1266,12 @@ pub fn sync_project_branches(
                         .unwrap_or(false);
                     merge_commit_sha = pr_detail
                         .get("merge_commit_sha")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    pr_head_sha = pr_detail
+                        .get("head")
+                        .and_then(|h| h.get("sha"))
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                         .map(String::from);
@@ -1518,7 +1525,7 @@ pub fn sync_project_branches(
                         annotate_merge_head_check(
                             &tx,
                             &tid,
-                            None,
+                            pr_head_sha.as_deref(),
                             &msha,
                             now_ms,
                             &mut detail_val,
@@ -1622,8 +1629,8 @@ fn annotate_merge_head_check(
         return;
     }
     let merged_ref = pr_head_sha.filter(|s| !s.is_empty()).unwrap_or(merge_sha);
-    let short_vh = &vh[..vh.len().min(7)];
-    let short_merged = &merged_ref[..merged_ref.len().min(7)];
+    let short_vh: String = vh.chars().take(7).collect();
+    let short_merged: String = merged_ref.chars().take(7).collect();
     if let Some(obj) = detail.as_object_mut() {
         obj.insert("verified_head".into(), json!(vh));
         obj.insert("merged_head".into(), json!(merged_ref));
@@ -2458,10 +2465,10 @@ mod tests {
         assert_eq!(warn_cnt_same, 0);
 
         let mut diff_detail = json!({"from": "verified", "to": "done"});
-        annotate_merge_head_check(&conn, "T-03", Some("2222222deadbeef"), "3333333", 200, &mut diff_detail);
+        annotate_merge_head_check(&conn, "T-03", Some("한글커밋테스트1234"), "3333333", 200, &mut diff_detail);
         assert_eq!(diff_detail["code_changed_after_verify"], true);
         assert_eq!(diff_detail["verified_head"], "1111111abcdef");
-        assert_eq!(diff_detail["merged_head"], "2222222deadbeef");
+        assert_eq!(diff_detail["merged_head"], "한글커밋테스트1234");
         let warn_cnt_diff: i64 = conn
             .query_row("SELECT COUNT(*) FROM task_comments WHERE task_id = 'T-03' AND body LIKE '경고:%'", [], |r| r.get(0))
             .unwrap();

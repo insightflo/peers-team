@@ -1238,23 +1238,18 @@ impl ReporterClient {
                     response: Some(resp_body),
                 });
             } else if status == 400 && resp_body.to_string().contains("missing_coder_model") {
-                // Keep queued with backoff so fixing task_map or dgate.db metadata can retry.
-                let attempts = item.attempts + 1;
-                let delay = backoff_sec(attempts);
-                item.attempts = attempts;
-                item.next_retry_at = now_sec_f64() + delay as f64;
+                // Remove stale bundle without blacklisting the key so fixing task_map/dgate.db
+                // and restarting re-builds and re-delivers it with the coder model populated.
+                let _ = fs::remove_file(&path);
                 let err_msg = format!("HTTP {status}: {resp_body}");
-                item.last_error = Some(err_msg.clone());
-                let _ = self.outbox.update_item(&path, &item);
                 failed += 1;
-                next_backoff_sec = next_backoff_sec.max(delay);
                 results.push(FlushItemResult {
                     idempotency_key: Some(key),
                     path: None,
                     outcome: "retry".to_string(),
                     status: Some(status),
-                    attempts: Some(attempts),
-                    backoff_sec: Some(delay),
+                    attempts: Some(item.attempts + 1),
+                    backoff_sec: Some(0),
                     reason: None,
                     error: Some(err_msg),
                     response: None,

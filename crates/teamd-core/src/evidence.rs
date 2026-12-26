@@ -905,7 +905,7 @@ fn canonicalize_json(value: &Value) -> Value {
     }
 }
 
-fn canonical_verdict_sha256(verdict: &Value) -> String {
+pub fn canonical_verdict_sha256(verdict: &Value) -> String {
     let canonical = canonicalize_json(verdict);
     let encoded = serde_json::to_string(&canonical).unwrap_or_else(|_| "{}".to_string());
     let mut hasher = Sha256::new();

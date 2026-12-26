@@ -5747,7 +5747,7 @@ fn passing_evidence_requires_independent_verifier_and_coder_model() {
         &format!("{base}/evidence"),
         Some(json!({
             "task_id": t_http,
-            "fork_id": format!("fork-{t_http}"),
+            "fork_id": format!("fork-mc-{t_http}"),
             "verdict": {
                 "target_head": "abcdef1234567890",
                 "decision": "pass",
@@ -5762,14 +5762,31 @@ fn passing_evidence_requires_independent_verifier_and_coder_model() {
     assert_eq!(code_mc, 400, "{body_mc:?}");
     assert_eq!(body_mc["code"], "missing_coder_model");
 
-    // Task created by ann (assigned to someone else or no one) cannot be passed by ann.
+    // Task created by ann (unclaimed) cannot be passed by ann,
+    // but once bob claims and hands it over, ann CAN verify bob's work.
     let t_created = ann.call("create_task", json!({"area_id": "docs", "title": "Authored by ann", "status": "queued"})).unwrap();
     let t_created_id = t_created["task_id"].as_str().unwrap();
-    // Move to verifying without claiming as ann, then ensure ann still cannot pass it.
     let (cv, _) = set_status(&base, t_created_id, "verifying", &[("Origin", &base)]);
     assert_eq!(cv, 200);
     let self_created = ann.call("submit_evidence", passing_check(t_created_id)).unwrap_err();
-    assert!(!self_created.is_empty(), "creator must not pass own task");
+    assert!(!self_created.is_empty(), "creator must not pass own unclaimed task");
+
+    let t_two = ann.call("create_task", json!({"area_id": "docs", "title": "Bob implements", "status": "queued"})).unwrap();
+    let t_two_id = t_two["task_id"].as_str().unwrap();
+    bob.call("claim_task", json!({"task_id": t_two_id})).unwrap();
+    bob.call("claim_task", json!({"task_id": t_two_id, "status": "verifying"})).unwrap();
+    let ann_checks_bob = ann.call("submit_evidence", passing_check(t_two_id)).unwrap();
+    assert_eq!(ann_checks_bob["task_status"], "verified");
+
+    // After rework evidence on the same fork_id/target_head, worker still cannot self-pass.
+    let t_rw = make_task(json!({}));
+    ann.call("claim_task", json!({"task_id": t_rw})).unwrap();
+    ann.call("claim_task", json!({"task_id": t_rw, "status": "verifying"})).unwrap();
+    let mut rw = passing_check(&t_rw);
+    rw["decision"] = json!("rework");
+    let _ = bob.call("submit_evidence", rw);
+    let self_after_rw = ann.call("submit_evidence", passing_check(&t_rw)).unwrap_err();
+    assert!(!self_after_rw.is_empty(), "worker must not pass after rework on same fork/head");
 
     // Independent verifier with distinct model succeeds, and idempotent resend returns 200.
     let ok_ev = json!({

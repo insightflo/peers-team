@@ -374,9 +374,15 @@ def ingest_evidence(
             ).fetchone()
             if mem_row is not None:
                 worker_hosts.add(str(mem_row["host_id"]))
-        if reporter_host_id in worker_hosts or reporter_host_id == created_by or (
-            handover_row is not None and handover_row["actor"] == reporter_host_id
-        ):
+        is_self = (
+            reporter_host_id in worker_hosts
+            if worker_hosts
+            else (
+                reporter_host_id == created_by
+                or (handover_row is not None and handover_row["actor"] == reporter_host_id)
+            )
+        )
+        if is_self:
             raise ConflictError(
                 f"You did the work of task {task_id}, so you cannot pass it yourself. "
                 "Set it to `verifying` and leave it there; another agent checks it."
