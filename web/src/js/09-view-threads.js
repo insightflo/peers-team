@@ -370,7 +370,9 @@
       const labels = Array.isArray(a && a.selected_labels) && a.selected_labels.length
         ? a.selected_labels.filter(Boolean)
         : (Array.isArray(a && a.selected) ? a.selected.filter(Boolean) : []);
-      const free = a && typeof a.free_text === 'string' ? a.free_text.trim() : '';
+      const free = a && typeof a.other_text === 'string'
+        ? a.other_text.trim()
+        : (a && typeof a.free_text === 'string' ? a.free_text.trim() : '');
       const txt = [labels.join(', '), free].filter(Boolean).join(labels.length && free ? ' · ' : '') || '-';
       const hdr = (a && a.header) || `Q${(typeof a && a.question_index === 'number' ? a.question_index : i) + 1}`;
       return `<div class="qcard-receipt-row"><span class="qcard-chip">${esc(String(hdr))}</span><span class="qcard-receipt-txt">${esc(txt)}</span></div>`;
@@ -1584,7 +1586,7 @@
             header: String((q && q.header) || ''),
             selected,
             selected_labels: selectedLabels,
-            free_text: freeVal
+            other_text: freeVal
           });
         }
         const orig = btn.textContent;
