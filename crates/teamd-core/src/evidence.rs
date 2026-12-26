@@ -1131,7 +1131,7 @@ fn validate_path_segment(label: &str, value: &str) -> Result<(), EvidenceError> 
     Ok(())
 }
 
-fn write_payload_atomic(
+pub fn write_payload_atomic(
     evidence_dir: &Path,
     task_id: &str,
     evidence_id: &str,

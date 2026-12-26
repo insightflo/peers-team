@@ -130,6 +130,11 @@ pub fn create_person_and_invite(
             "display_name must be 80 characters or fewer.".to_string(),
         ));
     }
+    if name.chars().any(char::is_control) {
+        return Err(DbError::Validation(
+            "display_name cannot contain control characters.".to_string(),
+        ));
+    }
     let validated_projects = validate_project_ids(conn, project_ids)?;
     let now = ts.unwrap_or_else(now_ms);
     let person_id = new_id("PER-");
@@ -293,6 +298,11 @@ pub fn redeem_person_invite(
     if comp.chars().count() > 80 {
         return Err(DbError::Validation(
             "computer_name must be 80 characters or fewer.".to_string(),
+        ));
+    }
+    if comp.chars().any(char::is_control) {
+        return Err(DbError::Validation(
+            "computer_name cannot contain control characters.".to_string(),
         ));
     }
     let now = ts.unwrap_or_else(now_ms);
@@ -1080,6 +1090,22 @@ mod tests {
         assert!(check_not_a_proposal(&conn, prop_id, Some("mac-coder")).is_err());
         assert!(check_not_a_proposal(&conn, prop_id, None).is_err());
         assert!(check_not_a_proposal(&conn, prop_id, Some(host2)).is_ok());
+        // Direct assign_task guard (state_machine.rs) must also refuse unapproved proposal.
+        assert!(crate::state_machine::assign_task(
+            &conn,
+            prop_id,
+            "mac-coder",
+            None,
+            "human",
+            None,
+            Some(45),
+        )
+        .is_err());
+
+        // Control characters rejected in names.
+        assert!(create_person_and_invite(&conn, "Bad\nName", &["peers-bridge".into()], Some(46)).is_err());
+        let inv_ctl = create_person_and_invite(&conn, "CtlTest", &["peers-bridge".into()], Some(47)).unwrap();
+        assert!(redeem_person_invite(&conn, inv_ctl["code"].as_str().unwrap(), "pc\x07one", Some(48)).is_err());
 
         // Deleting a project removes its shares so a new project with the same id stays private.
         super::super::create_project(
@@ -1097,14 +1123,10 @@ mod tests {
         .unwrap();
         assert!(!person_can_access_project(&conn, pid, "reused-id").unwrap());
 
-        // Unsafe path segments are rejected before filesystem writes.
+        // Unsafe path segments are rejected with validation error before lookup/writes.
         let ev_dir = std::env::temp_dir().join(format!("teamd_path_guard_{}", now_ms()));
-        let bad_payload = json!({
-            "task_id": "../escape",
-            "fork_id": "fk-1",
-            "verdict": {"decision": "pass", "target_head": "abc", "producer_model": "openai/gpt-5"}
-        });
-        assert!(crate::evidence::ingest_evidence(&conn, &bad_payload, tok2, &ev_dir, false, Some(50)).is_err());
+        let err = crate::evidence::write_payload_atomic(&ev_dir, "../bad", "EV-1", &json!({})).unwrap_err();
+        assert!(err.to_string().contains("single safe path segment"), "{err}");
         let _ = std::fs::remove_dir_all(&ev_dir);
     }
 }
