@@ -8,6 +8,7 @@ Use it together with:
 - [MCP Guide](./mcp-guide.md) — agent client configuration and tool contracts
 - [Deployment Guide](./deploy.md) — production relay/hub operations
 - [Troubleshooting](./troubleshooting.md) — symptom-first diagnosis
+- [Team Join](./team-join.md) — inviting team members and project-scoped access
 
 ---
 
