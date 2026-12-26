@@ -74,13 +74,24 @@ fn zero_install_device(conn: &Connection, peer_id: &str) -> Result<Option<String
         .optional()?)
 }
 
-/// Device that claimed the task over MCP, unless the task changed hands since.
+/// Device that holds the current active claim for `task_id`, if any.
 fn claimed_by(conn: &Connection, task_id: &str) -> Result<Option<String>, DbError> {
+    let status: Option<String> = conn
+        .query_row("SELECT status FROM tasks WHERE task_id = ?1", [task_id], |r| r.get(0))
+        .optional()?;
+    if matches!(status.as_deref(), Some("queued" | "requeued")) {
+        return Ok(None);
+    }
     let last: Option<(String, Option<String>)> = conn
         .query_row(
             "SELECT event, json_extract(detail, '$.host_id') FROM task_audit
              WHERE task_id = ?1
-               AND (event IN ('requeued', 'lease_expired', 'dispatched', 'assigned')
+               AND (event IN (
+                        'requeued', 'lease_expired', 'dispatched', 'assigned',
+                        'unshared_requeued', 'person_removed_requeued',
+                        'released', 'unassigned'
+                    )
+                    OR json_extract(detail, '$.to') IN ('queued', 'requeued')
                     OR (event = 'heartbeat' AND json_extract(detail, '$.phase') = ?2))
              ORDER BY seq DESC LIMIT 1",
             params![task_id, CLAIM_PHASE],
@@ -175,15 +186,9 @@ fn check_claimable(
     Ok(())
 }
 
-/// Zero-install device that does or did the work of `task`, when the hub knows it.
+/// Device holding the current active claim for `task`, when one exists.
 fn worker(conn: &Connection, task: &Value) -> Result<Option<String>, DbError> {
-    if let Some(host) = claimed_by(conn, text(task, "task_id").unwrap_or(""))? {
-        return Ok(Some(host));
-    }
-    match text(task, "assignee_id") {
-        Some(assignee) => zero_install_device(conn, assignee),
-        None => Ok(None),
-    }
+    claimed_by(conn, text(task, "task_id").unwrap_or(""))
 }
 
 fn trimmed_text<'a>(obj: &'a Value, key: &str) -> Option<&'a str> {
@@ -194,34 +199,13 @@ fn trimmed_text<'a>(obj: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 fn is_already_ingested(conn: &Connection, task_id: &str, evidence: &Value) -> bool {
-    let verdict = &evidence["verdict"];
-    if let Some(key) = trimmed_text(evidence, "idempotency_key") {
-        let prefixed = format!("{task_id}:{key}");
-        let exists: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM evidence WHERE task_id = ?1 AND idempotency_key IN (?2, ?3))",
-                params![task_id, key, prefixed],
-                |r| r.get(0),
-            )
-            .unwrap_or(false);
-        if exists {
-            return true;
-        }
+    let Ok(resolved_key) = teamd_core::evidence::resolve_idempotency_key(conn, task_id, evidence)
+    else {
         return false;
-    }
-    let fork_id = trimmed_text(verdict, "fork_id")
-        .or_else(|| trimmed_text(evidence, "fork_id"))
-        .unwrap_or("");
-    let target_head = trimmed_text(verdict, "target_head")
-        .or_else(|| trimmed_text(evidence, "target_head"))
-        .or_else(|| trimmed_text(evidence, "head"))
-        .unwrap_or("");
-    let verdict_sha = teamd_core::evidence::canonical_verdict_sha256(verdict);
-    let derived_key = format!("{fork_id}:{target_head}:{verdict_sha}");
-    let prefixed = format!("{task_id}:{derived_key}");
+    };
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM evidence WHERE task_id = ?1 AND idempotency_key IN (?2, ?3))",
-        params![task_id, derived_key, prefixed],
+        "SELECT EXISTS(SELECT 1 FROM evidence WHERE task_id = ?1 AND idempotency_key = ?2)",
+        params![task_id, resolved_key],
         |r| r.get(0),
     )
     .unwrap_or(false)
@@ -282,7 +266,7 @@ pub(crate) fn check_independent(
         )));
     }
     let status = text(&task, "status").unwrap_or("");
-    if worker.is_none() && text(&task, "assignee_id").is_none() && status != "verifying" {
+    if worker.is_none() && status != "verifying" {
         return Err(DbError::Conflict(format!(
             "Task {task_id} has no recorded worker yet ({status}). Claim it or move it to \
              `verifying` before submitting a passing check."

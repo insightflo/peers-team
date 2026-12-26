@@ -258,6 +258,40 @@ pub fn submit_evidence(
     )
 }
 
+/// Compute the stored idempotency key for an evidence payload, matching `ingest_evidence`.
+pub fn resolve_idempotency_key(
+    conn: &Connection,
+    task_id: &str,
+    payload: &Value,
+) -> Result<String, rusqlite::Error> {
+    let empty_obj = Value::Object(Map::new());
+    let verdict = match payload.get("verdict") {
+        Some(v) if v.is_object() => v,
+        _ => &empty_obj,
+    };
+    let fork_id = first_truthy_string(&[verdict.get("fork_id"), payload.get("fork_id")])
+        .unwrap_or_default();
+    let target_head = first_truthy_string(&[
+        verdict.get("target_head"),
+        payload.get("target_head"),
+        payload.get("head"),
+    ])
+    .unwrap_or_default();
+    let verdict_sha256 = canonical_verdict_sha256(verdict);
+    let mut idempotency_key = first_truthy_string(&[payload.get("idempotency_key")])
+        .unwrap_or_else(|| format!("{fork_id}:{target_head}:{verdict_sha256}"));
+    let is_taken: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM evidence WHERE idempotency_key = ?1 AND task_id != ?2)",
+        params![idempotency_key, task_id],
+        |row| row.get(0),
+    )?;
+    if is_taken {
+        // Two tasks can share a commit and a verdict; each still needs its own evidence.
+        idempotency_key = format!("{task_id}:{idempotency_key}");
+    }
+    Ok(idempotency_key)
+}
+
 /// Authenticate (via raw bearer token), persist, verify (6-point rules), and commit an evidence bundle.
 ///
 /// Matches Python `teamd.evidence.ingest_evidence` 100%.
@@ -342,17 +376,7 @@ pub fn ingest_evidence(
         .unwrap_or(ts);
 
     let verdict_sha256 = canonical_verdict_sha256(verdict);
-    let mut idempotency_key = first_truthy_string(&[payload.get("idempotency_key")])
-        .unwrap_or_else(|| format!("{fork_id}:{target_head}:{verdict_sha256}"));
-    let is_taken: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM evidence WHERE idempotency_key = ?1 AND task_id != ?2)",
-        params![idempotency_key, task_id],
-        |row| row.get(0),
-    )?;
-    if is_taken {
-        // Two tasks can share a commit and a verdict; each still needs its own evidence.
-        idempotency_key = format!("{task_id}:{idempotency_key}");
-    }
+    let idempotency_key = resolve_idempotency_key(conn, &task_id, payload)?;
     let telemetry = extract_telemetry(payload);
 
     // Idempotency check (return cached result with zero duplicate audit/writes)

@@ -305,6 +305,15 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
     assert_eq!(s, 200);
     assert_eq!(hb["status"], "running");
 
+    // Hand off to verifying before submitting passing checks.
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/transition"),
+        Some(json!({"status": "verifying", "actor": "a1-coder"})),
+        None,
+    );
+    assert_eq!(s, 200);
+
     // 4. Evidence ingestion (422 missing merge_danger, 200 valid)
     let (s, rejected) = http_json(
         "POST",
@@ -325,6 +334,15 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
     assert_eq!(s, 422);
     assert_eq!(rejected["valid"], false);
     assert_eq!(rejected["reject_reason"], "missing_or_invalid_merge_danger");
+
+    // First invalid verdict blocked the task; move it back to verifying for the valid pass check.
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/transition"),
+        Some(json!({"status": "verifying", "actor": "a1-coder"})),
+        None,
+    );
+    assert_eq!(s, 200);
 
     let (s, accepted) = http_json(
         "POST",
@@ -2257,6 +2275,15 @@ fn three_party_blind_e2ee_relay_tunnel_delivers_heartbeat_evidence_and_mcp() {
     )
     .expect("relay heartbeat");
     assert_eq!(hb_resp.status, 200, "relay heartbeat failed: {}", hb_resp.body);
+
+    // Move task to verifying before submitting passing check over the relay.
+    let (st_v, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/transition"),
+        Some(json!({"status": "verifying", "actor": "relay-coder"})),
+        &[("Cookie", &cookie)],
+    );
+    assert_eq!(st_v, 200);
 
     let ev_resp = relay_http_request_blocking(
         &rcfg,
@@ -5808,6 +5835,50 @@ fn passing_evidence_requires_independent_verifier_and_coder_model() {
     assert_eq!(r1["task_status"], "verified");
     let (c2, r2) = http_json("POST", &format!("{base}/evidence"), Some(ok_ev), Some(&bob.token));
     assert_eq!(c2, 200, "idempotent resend must return 200: {r2:?}");
+
+    // A named assignee without an active claim leaves the task without a recorded worker.
+    let t_named = ann
+        .call(
+            "create_task",
+            json!({
+                "area_id": "docs",
+                "title": "Assigned to idle bob",
+                "assignee_id": bob.host_id,
+                "status": "queued",
+            }),
+        )
+        .unwrap();
+    let t_named_id = t_named["task_id"].as_str().unwrap();
+    let named_err = ann.call("submit_evidence", passing_check(t_named_id)).unwrap_err();
+    assert!(!named_err.is_empty(), "author must not pass task assigned to idle peer");
+
+    // Exact stored idempotency_key matching applies independently per key.
+    let t_key = make_task(json!({}));
+    ann.call("claim_task", json!({"task_id": t_key})).unwrap();
+    ann.call("claim_task", json!({"task_id": t_key, "status": "verifying"})).unwrap();
+    let mut rw_prefixed = passing_check(&t_key);
+    rw_prefixed["decision"] = json!("rework");
+    rw_prefixed["idempotency_key"] = json!(format!("{t_key}:rk-1"));
+    let _ = ann.call("submit_evidence", rw_prefixed);
+    let mut pass_raw = passing_check(&t_key);
+    pass_raw["idempotency_key"] = json!("rk-1");
+    let raw_err = ann.call("submit_evidence", pass_raw).unwrap_err();
+    assert!(!raw_err.is_empty(), "distinct idempotency_key must still enforce independent check");
+
+    // Returning a claimed task to queued clears the active worker record.
+    let t_ret = ann
+        .call("create_task", json!({"area_id": "docs", "title": "Claimed then returned", "status": "queued"}))
+        .unwrap();
+    let t_ret_id = t_ret["task_id"].as_str().unwrap();
+    bob.call("claim_task", json!({"task_id": t_ret_id})).unwrap();
+    let (cr, _) = set_status(&base, t_ret_id, "queued", &[("Origin", &base)]);
+    assert_eq!(cr, 200);
+    let ret_q_err = ann.call("submit_evidence", passing_check(t_ret_id)).unwrap_err();
+    assert!(!ret_q_err.is_empty(), "author must not pass task returned to queued");
+    let (cv2, _) = set_status(&base, t_ret_id, "verifying", &[("Origin", &base)]);
+    assert_eq!(cv2, 200);
+    let ret_v_err = ann.call("submit_evidence", passing_check(t_ret_id)).unwrap_err();
+    assert!(!ret_v_err.is_empty(), "author must not pass verifying task with no active claim");
     assert_eq!(r2["idempotent"], true);
 
     // 3) Closed tasks cannot be reopened or moved by an agent via claim_task.
