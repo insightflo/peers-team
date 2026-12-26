@@ -68,6 +68,9 @@ pub fn seed_demo_data(conn: &Connection, force: bool) -> Result<(), DbError> {
                 "areas",
                 "members",
                 "devices",
+                "person_invites",
+                "person_projects",
+                "people",
                 "milestones",
                 "projects",
             ] {

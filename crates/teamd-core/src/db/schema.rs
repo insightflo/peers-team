@@ -45,6 +45,33 @@ CREATE TABLE IF NOT EXISTS devices (
   token_hash     TEXT NOT NULL,
   status         TEXT NOT NULL DEFAULT 'active',
   last_seen_at   INTEGER,
+  created_at     INTEGER NOT NULL,
+  person_id      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS people (
+  person_id      TEXT PRIMARY KEY,
+  display_name   TEXT NOT NULL,
+  status         TEXT NOT NULL DEFAULT 'active',
+  created_at     INTEGER NOT NULL,
+  removed_at     INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS person_projects (
+  person_id      TEXT NOT NULL REFERENCES people(person_id),
+  project_id     TEXT NOT NULL REFERENCES projects(project_id),
+  granted_at     INTEGER NOT NULL,
+  PRIMARY KEY (person_id, project_id)
+);
+
+CREATE TABLE IF NOT EXISTS person_invites (
+  invite_id      TEXT PRIMARY KEY,
+  person_id      TEXT NOT NULL REFERENCES people(person_id),
+  code_hash      TEXT NOT NULL UNIQUE,
+  expires_at     INTEGER NOT NULL,
+  used_at        INTEGER,
+  used_by_host   TEXT,
+  revoked_at     INTEGER,
   created_at     INTEGER NOT NULL
 );
 
@@ -128,7 +155,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   spec_path      TEXT,
   issue_url      TEXT,
   issue_number   INTEGER,
-  acceptance_criteria_json TEXT
+  acceptance_criteria_json TEXT,
+  proposed_by_person_id TEXT,
+  approved_at    INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS evidence (
@@ -505,6 +534,39 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
         &task_cols,
         "acceptance_criteria_json",
         "TEXT",
+    )?;
+    ensure_column(conn, "tasks", &task_cols, "proposed_by_person_id", "TEXT")?;
+    ensure_column(conn, "tasks", &task_cols, "approved_at", "INTEGER")?;
+
+    let dev_cols = table_columns(conn, "devices")?;
+    ensure_column(conn, "devices", &dev_cols, "person_id", "TEXT")?;
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS people (
+           person_id      TEXT PRIMARY KEY,
+           display_name   TEXT NOT NULL,
+           status         TEXT NOT NULL DEFAULT 'active',
+           created_at     INTEGER NOT NULL,
+           removed_at     INTEGER
+         );
+         CREATE TABLE IF NOT EXISTS person_projects (
+           person_id      TEXT NOT NULL REFERENCES people(person_id),
+           project_id     TEXT NOT NULL REFERENCES projects(project_id),
+           granted_at     INTEGER NOT NULL,
+           PRIMARY KEY (person_id, project_id)
+         );
+         CREATE TABLE IF NOT EXISTS person_invites (
+           invite_id      TEXT PRIMARY KEY,
+           person_id      TEXT NOT NULL REFERENCES people(person_id),
+           code_hash      TEXT NOT NULL UNIQUE,
+           expires_at     INTEGER NOT NULL,
+           used_at        INTEGER,
+           used_by_host   TEXT,
+           revoked_at     INTEGER,
+           created_at     INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_devices_person ON devices(person_id);
+         CREATE INDEX IF NOT EXISTS idx_person_invites_person ON person_invites(person_id);",
     )?;
 
     let ev_cols = table_columns(conn, "evidence")?;

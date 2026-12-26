@@ -144,10 +144,15 @@ pub fn list_tasks(
             m.host_id AS assignee_host,
             COALESCE(ms.title, t.milestone_id) AS milestone_title,
             (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count,
-            (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count
+            (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count,
+            pr.display_name AS proposed_by_name,
+            ap.display_name AS assignee_person
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN devices ad ON ad.host_id = m.host_id
+        LEFT JOIN people ap ON ap.person_id = ad.person_id
+        LEFT JOIN people pr ON pr.person_id = t.proposed_by_person_id
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         {where_sql}
         ORDER BY
@@ -166,10 +171,15 @@ pub fn get_task(conn: &Connection, task_id: &str) -> Result<Option<Value>, DbErr
             m.host_id AS assignee_host,
             COALESCE(ms.title, t.milestone_id) AS milestone_title,
             (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count,
-            (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count
+            (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count,
+            pr.display_name AS proposed_by_name,
+            ap.display_name AS assignee_person
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN devices ad ON ad.host_id = m.host_id
+        LEFT JOIN people ap ON ap.person_id = ad.person_id
+        LEFT JOIN people pr ON pr.person_id = t.proposed_by_person_id
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         WHERE t.task_id = ?";
     let row = query_one_map(conn, sql, &[SqlValue::Text(task_id.to_string())])?;
