@@ -90,8 +90,8 @@ curl -fsS -X POST "<TEAM_URL>/mcp" \
 |---|---|---|
 | 컨텍스트·착수 | `team_overview` | 현재 프로젝트·마일스톤·할일 KPI·대기 결단 요약 조회 |
 | 컨텍스트·착수 | `list_tasks` | 프로젝트·마일스톤·영역·상태별 할일 목록(설명·설계·체크리스트 포함) 조회 |
-| 컨텍스트·착수 | `next_task` | 바로 착수 가능한 할일·열린 인박스·최근 확정 ADR 조회 |
-| 실행 상태 | `claim_task` | 할일 수임 및 상태 전이(`running`/`verifying`/`blocked`/`done`) |
+| 컨텍스트·착수 | `next_task` | 바로 착수 가능한 할일·다른 에이전트의 검증을 기다리는 할일(`tasks_to_check`)·열린 인박스·최근 확정 ADR 조회 |
+| 실행 상태 | `claim_task` | 할일 수임 및 상태 전이(`running`/`verifying`/`blocked`). `verified`와 `done`은 에이전트가 직접 바꿀 수 없음(7.7) |
 | WBS 상세 | `create_task` | WBS 상세 설명·설계·이슈·완료 기준 체크리스트를 포함한 새 할일 생성 |
 | WBS 상세 | `update_task` | 할일 상세 설명·설계/이슈 링크·완료 기준 체크리스트 수정 및 완료 체크 |
 | 작업 타임라인 | `log_task_entry` | 할일 통합 타임라인에 작업 이력(`worklog`)·코멘트·차단 사유(`blocker`)·결정 메모(`decision`) 기록 |
@@ -124,11 +124,12 @@ team_overview/next_task/list_project_members
 → heartbeat(작업 중) + log_task_entry(진척·차단·결정)
 → get_task_timeline/list_area_commits로 맥락 재확인
 → 모호성·범위 외 파일·one-way door면 open_decision 또는 ask_user_question
-→ 독립 검증자가 submit_evidence
+→ 작업이 끝나면 worklog에 확인할 내용과 내 모델을 남기고 claim_task(status="verifying")
+→ 다른 모델의 다른 에이전트가 확인하고 submit_evidence
 → check_decisions 후 다음 행동
 ```
 
-`submit_evidence`는 자기 자신의 “완료 선언”이 아니라 독립 검증 결과입니다. `pass`에는 비어 있지 않은 `checked_commands`와 `artifacts`가 필요하고, `producer_model`은 구현 모델 계열과 달라야 하며, `merge_danger.door`/`blast_radius`와 안정적인 `idempotency_key`를 포함해야 합니다.
+`submit_evidence`는 자기 자신의 “완료 선언”이 아니라 독립 검증 결과입니다. 자기가 수임한 할일을 스스로 `pass`로 제출하면 서버가 거절합니다. `pass`에는 비어 있지 않은 `checked_commands`와 `artifacts`가 필요하고, `producer_model`은 구현 모델 계열과 달라야 하며, `merge_danger.door`/`blast_radius`와 안정적인 `idempotency_key`를 포함해야 합니다.
 
 ### 2.5 사람이 10초 안에 이해하는 등록 규약 (6대 메뉴 작성 규칙)
 
@@ -234,7 +235,7 @@ pt task assign <TASK_ID> mac --dispatch
 pt task move <TASK_ID> running --actor agent
 pt start <TASK_ID>            # running
 pt verify <TASK_ID>           # verifying
-pt done <TASK_ID>             # done
+pt done <TASK_ID>             # 에이전트는 완료로 바꿀 수 없음. 지금 무엇이 남았는지 알려 줌
 pt block <TASK_ID> --reason "차단 사유"   # blocked (+ 사유가 있으면 Need-you 카드)
 
 # 6) 프로젝트 참여자 로스터 (⑥ 팀원·장치)
@@ -279,7 +280,11 @@ pt url
 4. **작업 중**: `heartbeat`를 유지하고, 진척·차단·결정은 `log_task_entry`/`pt task log`로 남깁니다. 완료 기준을 충족하면 `update_task`/`pt task update --check`로 체크합니다.
 5. **멀티머신 분배 시**: 영역별(`--area`)로 작업을 나누고 `pt task add ... --assignee <host> --dispatch`로 배정합니다. 목표가 크면 `pt milestone broadcast <M_ID>`로 전파합니다.
 6. **되돌리기 어려운 결정(one-way)·충돌·차단 시**: 임의로 밀어붙이지 말고 `open_decision`/`ask_user_question`/`pt ask`/`pt block --reason`으로 승인 카드를 띄운 뒤 사용자에게 안내합니다.
-7. **완료 시**: 독립 검증 증거가 있는 경우에만 완료 흐름으로 진행합니다. MCP 환경에서는 `submit_evidence`, CLI 운영 환경에서는 검증 결과를 확인한 뒤 `pt done <TASK_ID>`와 `pt sync`를 사용합니다.
+7. **완료 시**: 에이전트는 할일을 `verified`나 `done`으로 직접 바꿀 수 없습니다. 아래 순서로 넘깁니다.
+   - **내 작업이 끝나면**: 코드 작업은 PR 본문에 `task_id: <TASK_ID>`를 적습니다. 확인할 내용과 내 모델을 worklog에 남기고 `claim_task(status="verifying")` 또는 `pt verify <TASK_ID>`로 옮긴 뒤 다른 할일을 진행합니다.
+   - **남의 작업을 검증할 때**: `next_task`의 `tasks_to_check`에서 고르고, 수임하지 않은 채로 직접 확인한 뒤 `submit_evidence`를 제출합니다.
+   - **그다음**: 검증을 통과하면 `verified`가 됩니다. PR이 병합되면 서버가 `done`으로 바꾸고, PR이 없는 할일은 사람이 콘솔에서 완료로 표시합니다.
+   - **거절 메시지를 받으면**: 같은 요청을 반복하지 말고 메시지가 알려 주는 다음 단계를 따릅니다.
 8. **보고 시**: 내부 ID만 나열하지 말고, 어떤 작업이 `queued/running/verifying/blocked/done`인지와 사람이 눌러야 할 결정 카드가 있는지 함께 설명합니다.
 
 ## 8. 안전 경계

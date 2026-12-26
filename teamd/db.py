@@ -2429,7 +2429,7 @@ def list_inbox(
             }
         )
 
-    # 4. merge_pr (verified tasks awaiting merge)
+    # 4. merge_pr (verified tasks awaiting their merge, or a person when there is no PR)
     ver_rows = conn.execute(
         f"""
         SELECT t.*,
@@ -2447,14 +2447,17 @@ def list_inbox(
     cutoff_24h = now_ms() - 24 * 3600 * 1000
     for t in ver_rows:
         sla_breached = (t["updated_at"] or t["created_at"]) < cutoff_24h
-        pr_label = f"PR #{t['pr_number']}" if t["pr_number"] else (t["branch"] or "브랜치")
         area_label = t["area_name"] or t["area_id"]
         items.append(
             {
                 "id": f"inbox-merge-{t['task_id']}",
                 "kind": "merge_pr",
                 "severity": "warn" if sla_breached else "info",
-                "title": f"머지 승인 대기: {t['title']} ({pr_label})",
+                "title": (
+                    f"머지 승인 대기: {t['title']} (PR #{t['pr_number']})"
+                    if t["pr_number"]
+                    else f"완료 확인 대기: {t['title']} (연결된 PR 없음)"
+                ),
                 "subtitle": f"영역: {area_label} · 담당: {t['assignee_name'] or '미배정'}",
                 "ref_id": t["task_id"],
                 "area_id": t["area_id"],
@@ -2469,6 +2472,53 @@ def list_inbox(
                     "pr_number": t["pr_number"],
                     "branch": t["branch"],
                     "sla_breached": sla_breached,
+                },
+            }
+        )
+
+    # 5. check_task (finished work whose check is overdue)
+    # Imported here because state_machine imports this module at load time.
+    from .state_machine import TTL_VERIFYING_MS
+
+    overdue_rows = conn.execute(
+        f"""
+        SELECT t.*,
+               a.name AS area_name,
+               m.display_name AS assignee_name,
+               ms.title AS milestone_title
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+        WHERE t.status = 'verifying'
+          AND COALESCE(t.lease_until, t.updated_at + {TTL_VERIFYING_MS}) <= {now_ms()} {proj_filter_t}
+        """,
+        params,
+    ).fetchall()
+    for t in overdue_rows:
+        area_label = t["area_name"] or t["area_id"]
+        items.append(
+            {
+                "id": f"inbox-check-{t['task_id']}",
+                "kind": "check_task",
+                "severity": "warn",
+                "title": f"검증 기다림: {t['title']}",
+                "subtitle": (
+                    f"영역: {area_label} · 담당: {t['assignee_name'] or '미배정'}"
+                    " · 다른 에이전트의 검증이 필요합니다"
+                ),
+                "ref_id": t["task_id"],
+                "area_id": t["area_id"],
+                "area_name": area_label,
+                "created_at": t["updated_at"] or t["created_at"],
+                "meta": {
+                    "milestone_id": t["milestone_id"],
+                    "milestone_title": t["milestone_title"],
+                    "affected_areas": [area_label] if area_label else [],
+                    "task_id": t["task_id"],
+                    "task_title": t["title"],
+                    "pr_number": t["pr_number"],
+                    "branch": t["branch"],
                 },
             }
         )
@@ -2563,6 +2613,7 @@ def get_overview(
         "thread": sum(1 for i in inbox if i["kind"] == "thread"),
         "blocked_task": sum(1 for i in inbox if i["kind"] == "blocked_task"),
         "merge_pr": sum(1 for i in inbox if i["kind"] == "merge_pr"),
+        "check_task": sum(1 for i in inbox if i["kind"] == "check_task"),
     }
 
     online_devices = sum(1 for d in devices if d["status"] == "active")

@@ -4,7 +4,12 @@ use super::*;
 /// same limit (`hbClass` in `web/src/js/10-view-devices.js`).
 const DEVICE_ONLINE_MS: i64 = 120_000;
 
-pub(super) fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str) -> HttpResponse {
+pub(super) fn handle_post(
+    req: &HttpRequest,
+    state: &ServerState,
+    peer_ip: &str,
+    access: &RequestAccess,
+) -> HttpResponse {
     let path = req.path.as_str();
     let parts = path_segments(path);
 
@@ -66,6 +71,27 @@ pub(super) fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str)
     // POST /evidence
     if path == "/evidence" {
         let token = req.bearer_token().unwrap_or("");
+        {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(Some(dev)) = evidence::authenticate_device_token(&conn, token) {
+                let host_id = dev.get("host_id").and_then(Value::as_str).unwrap_or("");
+                if let Err(e) =
+                    crate::mcp::claim::check_independent(&conn, &body, (!host_id.is_empty()).then_some(host_id))
+                {
+                    let msg = e.to_string();
+                    if matches!(e, DbError::Validation(_)) && msg.contains("coder_model") {
+                        return HttpResponse::json(
+                            400,
+                            json!({
+                                "code": "missing_coder_model",
+                                "error": msg,
+                            }),
+                        );
+                    }
+                    return db_err_response(e);
+                }
+            }
+        }
         let result = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             evidence::ingest_evidence(
@@ -324,6 +350,12 @@ pub(super) fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str)
 
     // POST /api/tasks
     if path == "/api/tasks" {
+        let status = body.get("status").and_then(Value::as_str).unwrap_or("");
+        if !is_person_at_console(req, access) {
+            if let Some(refusal) = completion::agent_new_task_refusal(status) {
+                return agent_cannot_finish_response(refusal);
+            }
+        }
         let created = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             match db::create_task(&conn, &body) {
@@ -521,6 +553,20 @@ pub(super) fn handle_post(req: &HttpRequest, state: &ServerState, peer_ip: &str)
 
         let updated = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            if !is_person_at_console(req, access) {
+                let task = match db::get_task(&conn, task_id) {
+                    Ok(Some(task)) => task,
+                    Ok(None) => {
+                        let msg = format!("Task not found: {task_id}");
+                        return HttpResponse::json(404, json!({"error": msg}));
+                    }
+                    Err(e) => return db_err_response(e),
+                };
+                let github = state.github_client.is_some();
+                if let Some(refusal) = completion::agent_refusal(&task, new_status, github) {
+                    return agent_cannot_finish_response(refusal);
+                }
+            }
             match db::transition_task(
                 &conn,
                 task_id,

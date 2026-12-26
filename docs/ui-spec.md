@@ -107,11 +107,12 @@ infra     area/infra(직결)   .github/**        provisioned  —             �
 화면은 **좌/우 2단(또는 상단 대기함 + 하단 전체 스레드)**으로 구성한다.
 
 #### 상단: 대표 결정 대기함 (Needs Human)
-네 가지 출처의 승인·결정 대기 건을 우선순위(`critical → warn → info`) 순으로 단일 큐에 모은다:
+다섯 가지 출처의 승인·결정 대기 건을 우선순위(`critical → warn → info`) 순으로 단일 큐에 모은다:
 1. **영역 승인 대기** (`areas.approved_by IS NULL`) → `[승인]` / `[범위 수정]`
 2. **리스크·협의 스레드** (`threads.status = 'needs_human'`, 예: `one-way` 변경, `area-violation`, 영역 간 스펙 충돌) → `[결론 확정]`
 3. **`blocked` 과제** (rework 한도 초과, attempt ≥ 3) → `[재배정]` / `[취소]` / `[수동 종료]`
 4. **머지 승인 대기 PR** (`tasks.status = 'verified'`, 특히 SLA 24h 초과 강조) → `[GitHub PR 열기 ↗]`
+5. **검증 기다림** (`tasks.status = 'verifying'`인데 30분 넘게 검증이 없는 과제) → 다른 에이전트에게 검증을 맡기거나 직접 확인해 완료 처리. PR이 없는 `verified` 과제는 `완료 확인 대기`로 표시
 
 #### 하단: 영역별 리스크·협의 공간 (Threads & Agreements)
 - **필터**: `영역(전체 | 공용 | api | web | docs | shared)` · `유형(risk | agreement | blocker | decision)` · `상태(open | needs_human | resolved | deferred)`

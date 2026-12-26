@@ -10,7 +10,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .db import lease_after_status_change, new_id, now_ms, transaction
+from .db import ConflictError, lease_after_status_change, new_id, now_ms, transaction
 from .state_machine import TERMINAL_STATES
 
 KNOWN_MODEL_FAMILIES = (
@@ -273,13 +273,22 @@ def ingest_evidence(
         or payload.get("head")
         or ""
     )
-    decision = str(verdict.get("decision") or "")
+    decision = str(verdict.get("decision") or "").strip()
     producer_model = (
-        str(verdict["producer_model"])
+        str(verdict["producer_model"]).strip() or None
         if verdict.get("producer_model") is not None
         else None
     )
-    assignee_model = payload.get("assignee_model") or verdict.get("assignee_model")
+    assignee_model = None
+    for candidate in (
+        payload.get("assignee_model"),
+        verdict.get("assignee_model"),
+        payload.get("coder_model"),
+        verdict.get("coder_model"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            assignee_model = candidate.strip()
+            break
     reporter_peer_id = str(payload.get("reporter_peer_id") or reporter_host_id)
     reported_at = int(payload.get("reported_at") or ts)
 
@@ -328,6 +337,64 @@ def ingest_evidence(
     ).fetchone()
     if task is None:
         raise LookupError(f"Task not found: {task_id}")
+
+    # 1b) Independent-verifier check on passing verdicts for active, matching-fork tasks
+    # (late evidence for an old fork or closed task is archived as invalid below without mutating state)
+    fork_mismatch = bool(task["fork_id"]) and fork_id != task["fork_id"]
+    if decision == "pass" and not fork_mismatch and task["status"] not in TERMINAL_STATES:
+        created_by = str(task["created_by"] or "")
+        handover_row = conn.execute(
+            """
+            SELECT actor FROM task_audit
+            WHERE task_id = ? AND event = 'transition'
+              AND json_extract(detail, '$.to') = 'verifying'
+            ORDER BY seq DESC LIMIT 1
+            """,
+            (task_id,),
+        ).fetchone()
+        claimed_host = None
+        if str(task["status"] or "") not in ("queued", "requeued"):
+            claim_row = conn.execute(
+                """
+                SELECT event, json_extract(detail, '$.host_id') AS host_id FROM task_audit
+                WHERE task_id = ?
+                  AND (event IN (
+                           'requeued', 'lease_expired', 'dispatched', 'assigned',
+                           'unshared_requeued', 'person_removed_requeued',
+                           'released', 'unassigned'
+                       )
+                       OR json_extract(detail, '$.to') IN ('queued', 'requeued')
+                       OR (event = 'heartbeat' AND json_extract(detail, '$.phase') = 'claimed'))
+                ORDER BY seq DESC LIMIT 1
+                """,
+                (task_id,),
+            ).fetchone()
+            if claim_row is not None and claim_row["event"] == "heartbeat":
+                claimed_host = claim_row["host_id"]
+        worker_hosts = {h for h in (claimed_host,) if h}
+        is_self = (
+            reporter_host_id in worker_hosts
+            if worker_hosts
+            else (
+                reporter_host_id == created_by
+                or (handover_row is not None and handover_row["actor"] == reporter_host_id)
+            )
+        )
+        if is_self:
+            raise ConflictError(
+                f"You did the work of task {task_id}, so you cannot pass it yourself. "
+                "Set it to `verifying` and leave it there; another agent checks it."
+            )
+        if not worker_hosts and str(task["status"] or "") != "verifying":
+            raise ConflictError(
+                f"Task {task_id} has no recorded worker yet ({task['status']}). "
+                "Claim it or move it to `verifying` before submitting a passing check."
+            )
+        if not assignee_model:
+            raise ValueError(
+                f"Say in coder_model which model did the work of task {task_id}. "
+                "It has to be a different model than yours."
+            )
 
     evidence_id = new_id("EV-")
     payload_path = _write_payload_atomic(evidence_dir, task_id, evidence_id, payload)

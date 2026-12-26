@@ -357,7 +357,7 @@ pub(super) fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "next_task",
-            "description": "Return what you can work on now (your own open tasks first, then free tasks by priority), tasks that still wait for others, open human inbox items, and recent resolved ADR decisions.",
+            "description": "Return what you can work on now (your own open tasks first, then free tasks by priority), other agents' finished work that you can check with submit_evidence (tasks_to_check), tasks that still wait for others, open human inbox items, and recent resolved ADR decisions.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -370,13 +370,13 @@ pub(super) fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "claim_task",
-            "description": "Take a task: you become its owner and hold it for 60 minutes; heartbeat with the task_id renews that. Fails when another agent holds the task or it waits for other tasks. Also reports a status change (verifying, blocked, done) and updates the live console.",
+            "description": "Take a task: you become its owner and hold it for 60 minutes; heartbeat with the task_id renews that. Fails when another agent holds the task or it waits for other tasks. Also reports a status change: `verifying` when your work is ready for another agent's check, `blocked` with a reason. You cannot set verified or done: a passing submit_evidence and the merge do that, or a person.",
             "inputSchema": {
                 "type": "object",
                 "required": ["task_id"],
                 "properties": {
                     "task_id": { "type": "string" },
-                    "status": { "type": "string", "enum": ["queued", "dispatched", "accepted", "running", "verifying", "verified", "done", "blocked", "cancelled"] },
+                    "status": { "type": "string", "enum": ["queued", "dispatched", "accepted", "running", "verifying", "blocked", "cancelled"] },
                     "actor": { "type": "string" },
                     "close_reason": { "type": "string" }
                 }
@@ -399,14 +399,14 @@ pub(super) fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "submit_evidence",
-            "description": "Submit structured verification evidence through peers-team's 6-stage validator (commit binding, cross-model family, merge_danger one-way risk auto-thread, telemetry).",
+            "description": "Submit the result of checking another agent's work, without claiming the task; you cannot pass your own. Goes through peers-team's 6-stage validator (commit binding, cross-model family, merge_danger one-way risk auto-thread, telemetry).",
             "inputSchema": {
                 "type": "object",
                 "required": ["task_id", "fork_id", "target_head", "decision", "producer_model", "merge_danger"],
                 "properties": {
                     "task_id": { "type": "string" },
-                    "fork_id": { "type": "string" },
-                    "target_head": { "type": "string" },
+                    "fork_id": { "type": "string", "description": "Fork or work-item identifier. For work without code, reuse the task's fork_id or task_id." },
+                    "target_head": { "type": "string", "description": "Commit SHA being checked. For work without code or git commits, use \"no-code\"." },
                     "decision": { "type": "string", "enum": ["pass", "rework", "fail", "human"] },
                     "producer_model": { "type": "string" },
                     "coder_model": { "type": "string", "description": "Model that wrote the change. Its family must differ from producer_model." },

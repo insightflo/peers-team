@@ -258,6 +258,40 @@ pub fn submit_evidence(
     )
 }
 
+/// Compute the stored idempotency key for an evidence payload, matching `ingest_evidence`.
+pub fn resolve_idempotency_key(
+    conn: &Connection,
+    task_id: &str,
+    payload: &Value,
+) -> Result<String, rusqlite::Error> {
+    let empty_obj = Value::Object(Map::new());
+    let verdict = match payload.get("verdict") {
+        Some(v) if v.is_object() => v,
+        _ => &empty_obj,
+    };
+    let fork_id = first_truthy_string(&[verdict.get("fork_id"), payload.get("fork_id")])
+        .unwrap_or_default();
+    let target_head = first_truthy_string(&[
+        verdict.get("target_head"),
+        payload.get("target_head"),
+        payload.get("head"),
+    ])
+    .unwrap_or_default();
+    let verdict_sha256 = canonical_verdict_sha256(verdict);
+    let mut idempotency_key = first_truthy_string(&[payload.get("idempotency_key")])
+        .unwrap_or_else(|| format!("{fork_id}:{target_head}:{verdict_sha256}"));
+    let is_taken: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM evidence WHERE idempotency_key = ?1 AND task_id != ?2)",
+        params![idempotency_key, task_id],
+        |row| row.get(0),
+    )?;
+    if is_taken {
+        // Two tasks can share a commit and a verdict; each still needs its own evidence.
+        idempotency_key = format!("{task_id}:{idempotency_key}");
+    }
+    Ok(idempotency_key)
+}
+
 /// Authenticate (via raw bearer token), persist, verify (6-point rules), and commit an evidence bundle.
 ///
 /// Matches Python `teamd.evidence.ingest_evidence` 100%.
@@ -327,8 +361,12 @@ pub fn ingest_evidence(
         .get("producer_model")
         .filter(|v| !v.is_null())
         .map(value_to_string);
-    let assignee_model =
-        first_truthy_string(&[payload.get("assignee_model"), verdict.get("assignee_model")]);
+    let assignee_model = first_truthy_string(&[
+        payload.get("assignee_model"),
+        verdict.get("assignee_model"),
+        payload.get("coder_model"),
+        verdict.get("coder_model"),
+    ]);
     let reporter_peer_id = first_truthy_string(&[payload.get("reporter_peer_id")])
         .unwrap_or_else(|| reporter_host_id.clone());
     let reported_at = payload
@@ -338,17 +376,7 @@ pub fn ingest_evidence(
         .unwrap_or(ts);
 
     let verdict_sha256 = canonical_verdict_sha256(verdict);
-    let mut idempotency_key = first_truthy_string(&[payload.get("idempotency_key")])
-        .unwrap_or_else(|| format!("{fork_id}:{target_head}:{verdict_sha256}"));
-    let is_taken: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM evidence WHERE idempotency_key = ?1 AND task_id != ?2)",
-        params![idempotency_key, task_id],
-        |row| row.get(0),
-    )?;
-    if is_taken {
-        // Two tasks can share a commit and a verdict; each still needs its own evidence.
-        idempotency_key = format!("{task_id}:{idempotency_key}");
-    }
+    let idempotency_key = resolve_idempotency_key(conn, &task_id, payload)?;
     let telemetry = extract_telemetry(payload);
 
     // Idempotency check (return cached result with zero duplicate audit/writes)
@@ -901,7 +929,7 @@ fn canonicalize_json(value: &Value) -> Value {
     }
 }
 
-fn canonical_verdict_sha256(verdict: &Value) -> String {
+pub fn canonical_verdict_sha256(verdict: &Value) -> String {
     let canonical = canonicalize_json(verdict);
     let encoded = serde_json::to_string(&canonical).unwrap_or_else(|_| "{}".to_string());
     let mut hasher = Sha256::new();
@@ -1074,8 +1102,8 @@ fn first_truthy_string(candidates: &[Option<&Value>]) -> Option<String> {
         match val {
             Value::Null => continue,
             Value::Bool(false) => continue,
-            Value::String(s) if s.is_empty() => continue,
-            Value::String(s) => return Some(s.clone()),
+            Value::String(s) if s.trim().is_empty() => continue,
+            Value::String(s) => return Some(s.trim().to_string()),
             Value::Number(n) if n.as_i64() == Some(0) => continue,
             other => return Some(other.to_string()),
         }

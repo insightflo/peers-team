@@ -305,6 +305,15 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
     assert_eq!(s, 200);
     assert_eq!(hb["status"], "running");
 
+    // Hand off to verifying before submitting passing checks.
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/transition"),
+        Some(json!({"status": "verifying", "actor": "a1-coder"})),
+        None,
+    );
+    assert_eq!(s, 200);
+
     // 4. Evidence ingestion (422 missing merge_danger, 200 valid)
     let (s, rejected) = http_json(
         "POST",
@@ -313,6 +322,7 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
             "task_id": task_id,
             "idempotency_key": "r5-ev-reject-1",
             "fork_id": "fork-r5-1",
+            "assignee_model": "anthropic/claude-sonnet-4",
             "verdict": {
                 "decision": "pass",
                 "target_head": "def5678",
@@ -325,6 +335,15 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
     assert_eq!(rejected["valid"], false);
     assert_eq!(rejected["reject_reason"], "missing_or_invalid_merge_danger");
 
+    // First invalid verdict blocked the task; move it back to verifying for the valid pass check.
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/transition"),
+        Some(json!({"status": "verifying", "actor": "a1-coder"})),
+        None,
+    );
+    assert_eq!(s, 200);
+
     let (s, accepted) = http_json(
         "POST",
         &format!("{base}/evidence"),
@@ -332,6 +351,7 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
             "task_id": task_id,
             "idempotency_key": "r5-ev-accept-1",
             "fork_id": "fork-r5-2",
+            "assignee_model": "anthropic/claude-sonnet-4",
             "verdict": {
                 "decision": "pass",
                 "target_head": "def5678",
@@ -480,7 +500,7 @@ fn evidence_sent_as_the_mcp_tool_describes_it_verifies_the_task() {
     let (_, task) = http_json(
         "POST",
         &format!("{base}/api/tasks"),
-        Some(json!({"title": "Docs", "project_id": "peers-bridge", "area_id": "docs", "status": "running"})),
+        Some(json!({"title": "Docs", "project_id": "peers-bridge", "area_id": "docs", "status": "verifying"})),
         None,
     );
     let task_id = task["task_id"].as_str().unwrap();
@@ -593,14 +613,13 @@ fn slow_github_sync_does_not_block_other_requests() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn github_is_synced_without_anyone_asking() {
+/// Demo hub connected to a stand-in for GitHub that lists `pulls` for every repository.
+fn hub_with_github(pulls: Arc<Mutex<Vec<Value>>>) -> (ServerHandle, PathBuf) {
     let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("teamd_github_auto_{}_{id}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("teamd_github_{}_{id}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
-    // Knows one open pull request, whose body names a task of the demo project.
     let github = TcpListener::bind("127.0.0.1:0").unwrap();
     let github_url = format!("http://{}", github.local_addr().unwrap());
     thread::spawn(move || {
@@ -610,9 +629,11 @@ fn github_is_synced_without_anyone_asking() {
             let is_list = req.path.ends_with("/pulls") && req.query_param("head").is_none();
             let (status, body) = if is_list {
                 let repo = req.path.trim_start_matches("/repos/").trim_end_matches("/pulls");
-                let head = json!({"ref": "fix/x", "repo": {"full_name": repo}});
-                let pull = json!({"number": 77, "state": "open", "body": "task_id: T-05", "head": head});
-                (200, json!([pull]))
+                let mut listed = pulls.lock().unwrap().clone();
+                for pull in &mut listed {
+                    pull["head"] = json!({"ref": "fix/x", "repo": {"full_name": repo}});
+                }
+                (200, json!(listed))
             } else {
                 (404, json!({"message": "Not Found"}))
             };
@@ -633,7 +654,13 @@ fn github_is_synced_without_anyone_asking() {
     Arc::get_mut(&mut server.state)
         .expect("server not started yet")
         .github_client = Some(GitHubClient::new("ghp_test", github_url, 5));
-    let handle = server.serve_in_background();
+    (server.serve_in_background(), dir)
+}
+
+#[test]
+fn github_is_synced_without_anyone_asking() {
+    let open_pull = json!({"number": 77, "state": "open", "body": "task_id: T-05"});
+    let (handle, dir) = hub_with_github(Arc::new(Mutex::new(vec![open_pull])));
     let url = format!("http://{}/api/tasks/T-05", handle.addr());
 
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -645,6 +672,42 @@ fn github_is_synced_without_anyone_asking() {
         pr_number = task["pr_number"].clone();
     }
     assert_eq!(pr_number, 77);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_task_is_done_only_with_a_passing_check_and_its_merge() {
+    let pulls = Arc::new(Mutex::new(Vec::new()));
+    let (handle, dir) = hub_with_github(Arc::clone(&pulls));
+    let base = format!("http://{}", handle.addr());
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+    let work = json!({"title": "Prices", "project_id": "peers-bridge", "area_id": "docs"});
+    let task = ann.call("create_task", work).unwrap()["task_id"].as_str().unwrap().to_string();
+    let after_sync = || {
+        let url = format!("{base}/api/projects/peers-bridge/sync-github");
+        let (code, synced) = http_json("POST", &url, Some(json!({})), None);
+        assert_eq!(code, 200, "{synced:?}");
+        let (_, stored) = http_json("GET", &format!("{base}/api/tasks/{task}"), None, None);
+        stored["status"].as_str().unwrap().to_string()
+    };
+    let try_done = || {
+        ann.call("claim_task", json!({"task_id": task, "status": "done"})).unwrap_err()
+    };
+
+    ann.call("claim_task", json!({"task_id": task})).unwrap();
+    assert!(try_done().contains("when its pull request is merged"));
+    ann.call("claim_task", json!({"task_id": task, "status": "verifying"})).unwrap();
+    pulls.lock().unwrap().push(json!({
+        "number": 12, "state": "closed", "body": format!("task_id: {task}"),
+        "merged_at": "2026-01-01T00:00:00Z", "merge_commit_sha": "abcdef1234567890",
+    }));
+    assert_eq!(after_sync(), "verifying", "a merge does not replace the check");
+
+    bob.call("submit_evidence", passing_check(&task)).unwrap();
+    assert!(try_done().contains("done when PR #12 is merged"));
+    assert_eq!(after_sync(), "done");
 
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1636,7 +1699,7 @@ fn mcp_streamable_http_and_token_endpoint_and_auth_guards() {
             "task_id": target_tid,
             "fork_id": "fk_mcp_test",
             "target_head": "abcdef1234567890",
-            "decision": "pass",
+            "decision": "rework",
             "producer_model": "agy/gemini-4-neon-high",
             "coder_model": "devin/swe-2-1-max",
             "reason": "MCP evidence ok",
@@ -1791,6 +1854,34 @@ impl McpAgent {
     }
 }
 
+/// What a browser adds to a request from the console page itself.
+const CONSOLE: &[(&str, &str)] = &[("Sec-Fetch-Site", "same-origin")];
+
+fn set_status(base: &str, task_id: &str, status: &str, headers: &[(&str, &str)]) -> (u16, Value) {
+    let (code, _, resp) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/transition"),
+        Some(json!({"status": status, "actor": "human"})),
+        headers,
+    );
+    (code, resp)
+}
+
+/// Arguments of a passing `submit_evidence` for `task_id`.
+fn passing_check(task_id: &str) -> Value {
+    json!({
+        "task_id": task_id,
+        "fork_id": format!("fork-{task_id}"),
+        "target_head": "abcdef1234567890",
+        "decision": "pass",
+        "producer_model": "google/gemini-verifier",
+        "coder_model": "anthropic/claude-coder",
+        "checked_commands": ["make test"],
+        "artifacts": ["test.log"],
+        "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+    })
+}
+
 /// Hub with one approved area `docs`; returns a function that adds a task to it.
 fn hub_with_docs_area(base: &str) -> impl Fn(Value) -> String + '_ {
     let post = move |path: &str, body: Value| {
@@ -1858,12 +1949,7 @@ fn next_task_and_claims_respect_dependencies_closed_tasks_and_assignments() {
     let early = ann.call("claim_task", json!({"task_id": later})).unwrap_err();
     assert!(early.contains(&format!("{done_first} (queued)")), "{early}");
 
-    let (s, _) = http_json(
-        "POST",
-        &format!("{base}/api/tasks/{done_first}/transition"),
-        Some(json!({"status": "done", "actor": "human"})),
-        None,
-    );
+    let (s, _) = set_status(&base, &done_first, "done", CONSOLE);
     assert_eq!(s, 200);
     let closed = ann.call("claim_task", json!({"task_id": done_first})).unwrap_err();
     assert!(closed.contains("is closed (done)"), "{closed}");
@@ -1885,6 +1971,156 @@ fn next_task_and_claims_respect_dependencies_closed_tasks_and_assignments() {
     let one = bob.call("next_task", json!({"limit": 1})).unwrap();
     assert_eq!(one["actionable_tasks"].as_array().unwrap().len(), 1);
     assert_eq!(one["actionable_total"], 2);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_agent_cannot_finish_its_own_task_by_any_route() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let task = hub_with_docs_area(&base)(json!({}));
+    let ann = McpAgent::connect(&base, "ann");
+    ann.call("claim_task", json!({"task_id": task})).unwrap();
+    let status = || {
+        let (_, stored) = http_json("GET", &format!("{base}/api/tasks/{task}"), None, None);
+        stored["status"].as_str().unwrap().to_string()
+    };
+
+    for finished in ["done", "verified", "human_closed"] {
+        let args = json!({"task_id": task, "status": finished, "actor": "human"});
+        let refused = ann.call("claim_task", args.clone()).expect_err(finished);
+        let compact = json!({"name": "claim_task", "arguments": args});
+        assert_eq!(ann.call("team_call_tool", compact), Err(refused));
+
+        let bearer = format!("Bearer {}", ann.token);
+        let local = format!("Bearer {}", read_local_token(&dir));
+        let callers: [&[(&str, &str)]; 4] = [
+            &[],
+            &[("Authorization", &bearer)],
+            &[("Authorization", &local)],
+            &[("Authorization", &local), ("Sec-Fetch-Site", "same-origin")],
+        ];
+        for headers in callers {
+            let (code, refused) = set_status(&base, &task, finished, headers);
+            assert_eq!((code, &refused["code"]), (403, &json!("agent_cannot_finish")), "{headers:?}");
+        }
+        let (code, refused) = http_json(
+            "POST",
+            &format!("{base}/api/tasks"),
+            Some(json!({"area_id": "docs", "title": "made up", "status": finished})),
+            None,
+        );
+        assert_eq!((code, &refused["code"]), (403, &json!("agent_cannot_finish")));
+    }
+    let own_pass = ann.call("submit_evidence", passing_check(&task)).unwrap_err();
+    assert!(own_pass.contains("You did the work"), "{own_pass}");
+    assert_eq!(status(), "running", "a refusal leaves the task as it was");
+
+    let told = ann.call("claim_task", json!({"task_id": task, "status": "done"})).unwrap_err();
+    assert!(told.contains("`verifying`") && told.contains("submit_evidence"), "{told}");
+
+    // Skipping the claim does not hide who did the work.
+    let unclaimed = json!({"title": "started at once", "area_id": "docs", "status": "running"});
+    let unclaimed = ann.call("create_task", unclaimed).unwrap()["task_id"].clone();
+    let handed = ann.call("claim_task", json!({"task_id": unclaimed, "status": "verifying"}));
+    assert_eq!(handed.unwrap()["assignee_id"], json!(ann.host_id));
+    ann.call("submit_evidence", passing_check(unclaimed.as_str().unwrap())).unwrap_err();
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn finished_work_is_checked_by_another_agent_and_closed_by_a_person() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let task = hub_with_docs_area(&base)(json!({}));
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+    ann.call("claim_task", json!({"task_id": task})).unwrap();
+    ann.call("claim_task", json!({"task_id": task, "status": "verifying"})).unwrap();
+
+    let to_check = |agent: &McpAgent| {
+        agent.call("next_task", json!({})).unwrap()["tasks_to_check"].as_array().unwrap().len()
+    };
+    assert_eq!((to_check(&ann), to_check(&bob)), (0, 1), "nobody checks their own work");
+    // However late the check is, the work is not handed out to be done again.
+    let conn = db::connect(&dir.join("teamd.db")).unwrap();
+    conn.execute("UPDATE tasks SET lease_until = 1 WHERE task_id = ?1", [&task]).unwrap();
+    let again = bob.call("claim_task", json!({"task_id": task})).unwrap_err();
+    assert!(again.contains("waits for its check"), "{again}");
+
+    let checked = bob.call("submit_evidence", passing_check(&task)).unwrap();
+    assert_eq!(checked["task_status"], "verified");
+    let told = ann.call("claim_task", json!({"task_id": task, "status": "done"})).unwrap_err();
+    assert!(told.contains("passed its check") && told.contains("A person closes it"), "{told}");
+
+    // On plain http a browser sends only `Origin`.
+    let (code, closed) = set_status(&base, &task, "done", &[("Origin", &base)]);
+    assert_eq!((code, &closed["status"]), (200, &json!("done")), "{closed:?}");
+    ann.call("claim_task", json!({"task_id": task, "status": "done"}))
+        .expect("repeating what already happened is fine");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_check_names_the_model_when_the_hub_cannot_tell_agents_apart() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let task = hub_with_docs_area(&base)(json!({"status": "verifying"}));
+    let submit = |arguments: Value| {
+        let (_, resp) = http_json(
+            "POST",
+            &format!("{base}/mcp"),
+            Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "submit_evidence", "arguments": arguments}})),
+            None,
+        );
+        resp["result"].clone()
+    };
+    let mut check = passing_check(&task);
+    check.as_object_mut().unwrap().remove("coder_model");
+    let unnamed = submit(check.clone());
+    assert_eq!(unnamed["isError"], true);
+    assert!(unnamed["content"][0]["text"].as_str().unwrap().contains("coder_model"), "{unnamed:?}");
+    // The same when only the worker is unknown: the caller could be checking itself.
+    let unknown = McpAgent::connect(&base, "ann").call("submit_evidence", check).unwrap_err();
+    assert!(unknown.contains("coder_model"), "{unknown}");
+    assert_eq!(submit(passing_check(&task))["structuredContent"]["task_status"], "verified");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn with_sign_in_on_only_the_owners_browser_finishes_a_task() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let task = hub_with_docs_area(&base)(json!({"status": "running"}));
+    let (code, _) = issue_pairing_code(&base, &[]);
+    let (_, cookie, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/access/exchange"),
+        Some(json!({"code": code, "label": "owner", "mode": "browser"})),
+        &[],
+    );
+    let cookie = cookie.unwrap().split(';').next().unwrap().to_string();
+    let (status, _, _) = http_json_with_headers(
+        "PUT",
+        &format!("{base}/api/access/require-sign-in"),
+        Some(json!({"enabled": true})),
+        &[("Cookie", &cookie)],
+    );
+    assert_eq!(status, 200);
+
+    assert_eq!(set_status(&base, &task, "done", CONSOLE).0, 401, "page headers alone prove nothing");
+    let local = format!("Bearer {}", read_local_token(&dir));
+    assert_eq!(set_status(&base, &task, "done", &[("Authorization", &local)]).0, 403);
+    let page = [("Cookie", cookie.as_str()), ("Sec-Fetch-Site", "same-origin")];
+    assert_eq!(set_status(&base, &task, "done", &page).0, 200);
 
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
@@ -2039,6 +2275,15 @@ fn three_party_blind_e2ee_relay_tunnel_delivers_heartbeat_evidence_and_mcp() {
     )
     .expect("relay heartbeat");
     assert_eq!(hb_resp.status, 200, "relay heartbeat failed: {}", hb_resp.body);
+
+    // Move task to verifying before submitting passing check over the relay.
+    let (st_v, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/transition"),
+        Some(json!({"status": "verifying", "actor": "relay-coder"})),
+        &[("Cookie", &cookie)],
+    );
+    assert_eq!(st_v, 200);
 
     let ev_resp = relay_http_request_blocking(
         &rcfg,
@@ -5413,6 +5658,241 @@ fn github_sync_publishes_only_when_state_changes_or_tasks_move() {
     let snap2 = github_sync_snapshot(&conn, "peers-bridge", &idle);
     assert!(should_publish_github_sync(&mut last, "peers-bridge", &idle, snap2.clone()));
     assert!(!should_publish_github_sync(&mut last, "peers-bridge", &idle, snap2));
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn passing_evidence_requires_independent_verifier_and_coder_model() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let make_task = hub_with_docs_area(&base);
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+
+    // 1a) Direct HTTP POST /evidence by the agent that claimed/handed over the task must fail.
+    let t_http = make_task(json!({}));
+    ann.call("claim_task", json!({"task_id": t_http})).unwrap();
+    ann.call("claim_task", json!({"task_id": t_http, "status": "verifying"})).unwrap();
+    let (code, body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_http,
+            "fork_id": format!("fork-{t_http}"),
+            "assignee_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&ann.token),
+    );
+    assert!(code >= 400, "POST /evidence from worker must fail: {code} {body:?}");
+
+    // 1b) Passing check on an unclaimed queued/running task must be rejected.
+    let t_unclaimed = make_task(json!({"status": "queued"}));
+    let err_q = bob.call("submit_evidence", passing_check(&t_unclaimed)).unwrap_err();
+    assert!(!err_q.is_empty(), "expected rejection for unclaimed queued task");
+    let t_unclaimed_run = make_task(json!({"status": "running"}));
+    let err_r = bob.call("submit_evidence", passing_check(&t_unclaimed_run)).unwrap_err();
+    assert!(!err_r.is_empty(), "expected rejection for unclaimed running task");
+
+    // 1c) Whitespace around task_id must not skip the worker check.
+    let mut padded = passing_check(&t_http);
+    padded["task_id"] = json!(format!("{t_http} "));
+    let err_ws = ann.call("submit_evidence", padded).unwrap_err();
+    assert!(!err_ws.is_empty(), "expected rejection for padded task_id");
+
+    // 1d) Whitespace-only coder_model without token must be rejected.
+    let t_blank = make_task(json!({"status": "verifying"}));
+    let mut blank = passing_check(&t_blank);
+    blank["coder_model"] = json!("   ");
+    let (_, resp) = http_json(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "submit_evidence", "arguments": blank},
+        })),
+        None,
+    );
+    assert_eq!(resp["result"]["isError"], true, "{resp:?}");
+
+    // 2) Separate-token verifier omitting coder_model on pass must be rejected.
+    let mut missing_model = passing_check(&t_http);
+    missing_model.as_object_mut().unwrap().remove("coder_model");
+    let err_mm = bob.call("submit_evidence", missing_model).unwrap_err();
+    assert!(err_mm.contains("coder_model"), "{err_mm}");
+
+    // Same-model via coder_model (both top-level REST and inside MCP verdict) must be rejected.
+    let (code_cm, body_cm) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_http,
+            "fork_id": format!("fork-{t_http}"),
+            "coder_model": "google/gemini-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(code_cm, 422, "{body_cm:?}");
+    assert_eq!(body_cm["reject_reason"], "same_model_family");
+
+    let mut nested_same = passing_check(&t_http);
+    nested_same.as_object_mut().unwrap().remove("coder_model");
+    nested_same["verdict"] = json!({
+        "fork_id": format!("fork-{t_http}"),
+        "target_head": "abcdef1234567890",
+        "decision": "pass",
+        "producer_model": "google/gemini-verifier",
+        "coder_model": "google/gemini-coder",
+        "checked_commands": ["make test"],
+        "artifacts": ["test.log"],
+        "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+    });
+    let nested_res = bob.call("submit_evidence", nested_same).unwrap();
+    assert_eq!(nested_res["reject_reason"], "same_model_family");
+
+    // Missing coder_model on POST /evidence returns structured missing_coder_model code.
+    let (code_mc, body_mc) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_http,
+            "fork_id": format!("fork-mc-{t_http}"),
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(code_mc, 400, "{body_mc:?}");
+    assert_eq!(body_mc["code"], "missing_coder_model");
+
+    // Task created by ann (unclaimed) cannot be passed by ann,
+    // but once bob claims and hands it over, ann CAN verify bob's work.
+    let t_created = ann.call("create_task", json!({"area_id": "docs", "title": "Authored by ann", "status": "queued"})).unwrap();
+    let t_created_id = t_created["task_id"].as_str().unwrap();
+    let (cv, _) = set_status(&base, t_created_id, "verifying", &[("Origin", &base)]);
+    assert_eq!(cv, 200);
+    let self_created = ann.call("submit_evidence", passing_check(t_created_id)).unwrap_err();
+    assert!(!self_created.is_empty(), "creator must not pass own unclaimed task");
+
+    let t_two = ann.call("create_task", json!({"area_id": "docs", "title": "Bob implements", "status": "queued"})).unwrap();
+    let t_two_id = t_two["task_id"].as_str().unwrap();
+    bob.call("claim_task", json!({"task_id": t_two_id})).unwrap();
+    bob.call("claim_task", json!({"task_id": t_two_id, "status": "verifying"})).unwrap();
+    let ann_checks_bob = ann.call("submit_evidence", passing_check(t_two_id)).unwrap();
+    assert_eq!(ann_checks_bob["task_status"], "verified");
+
+    // After rework evidence on the same fork_id/target_head, worker still cannot self-pass.
+    let t_rw = make_task(json!({}));
+    ann.call("claim_task", json!({"task_id": t_rw})).unwrap();
+    ann.call("claim_task", json!({"task_id": t_rw, "status": "verifying"})).unwrap();
+    let mut rw = passing_check(&t_rw);
+    rw["decision"] = json!("rework");
+    let _ = bob.call("submit_evidence", rw);
+    let self_after_rw = ann.call("submit_evidence", passing_check(&t_rw)).unwrap_err();
+    assert!(!self_after_rw.is_empty(), "worker must not pass after rework on same fork/head");
+
+    // Independent verifier with distinct model succeeds, and idempotent resend returns 200.
+    let ok_ev = json!({
+        "task_id": t_http,
+        "idempotency_key": "idem-check-83",
+        "fork_id": format!("fork-{t_http}"),
+        "assignee_model": "anthropic/claude-coder",
+        "verdict": {
+            "target_head": "abcdef1234567890",
+            "decision": "pass",
+            "producer_model": "google/gemini-verifier",
+            "checked_commands": ["cargo test"],
+            "artifacts": ["test.log"],
+            "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+        }
+    });
+    let (c1, r1) = http_json("POST", &format!("{base}/evidence"), Some(ok_ev.clone()), Some(&bob.token));
+    assert_eq!(c1, 200, "{r1:?}");
+    assert_eq!(r1["task_status"], "verified");
+    let (c2, r2) = http_json("POST", &format!("{base}/evidence"), Some(ok_ev), Some(&bob.token));
+    assert_eq!(c2, 200, "idempotent resend must return 200: {r2:?}");
+
+    // A named assignee without an active claim leaves the task without a recorded worker.
+    let t_named = ann
+        .call(
+            "create_task",
+            json!({
+                "area_id": "docs",
+                "title": "Assigned to idle bob",
+                "assignee_id": bob.host_id,
+                "status": "queued",
+            }),
+        )
+        .unwrap();
+    let t_named_id = t_named["task_id"].as_str().unwrap();
+    let named_err = ann.call("submit_evidence", passing_check(t_named_id)).unwrap_err();
+    assert!(!named_err.is_empty(), "author must not pass task assigned to idle peer");
+
+    // Exact stored idempotency_key matching applies independently per key.
+    let t_key = make_task(json!({}));
+    ann.call("claim_task", json!({"task_id": t_key})).unwrap();
+    ann.call("claim_task", json!({"task_id": t_key, "status": "verifying"})).unwrap();
+    let mut rw_prefixed = passing_check(&t_key);
+    rw_prefixed["decision"] = json!("rework");
+    rw_prefixed["idempotency_key"] = json!(format!("{t_key}:rk-1"));
+    let _ = ann.call("submit_evidence", rw_prefixed);
+    let mut pass_raw = passing_check(&t_key);
+    pass_raw["idempotency_key"] = json!("rk-1");
+    let raw_err = ann.call("submit_evidence", pass_raw).unwrap_err();
+    assert!(!raw_err.is_empty(), "distinct idempotency_key must still enforce independent check");
+
+    // Returning a claimed task to queued clears the active worker record.
+    let t_ret = ann
+        .call("create_task", json!({"area_id": "docs", "title": "Claimed then returned", "status": "queued"}))
+        .unwrap();
+    let t_ret_id = t_ret["task_id"].as_str().unwrap();
+    bob.call("claim_task", json!({"task_id": t_ret_id})).unwrap();
+    let (cr, _) = set_status(&base, t_ret_id, "queued", &[("Origin", &base)]);
+    assert_eq!(cr, 200);
+    let ret_q_err = ann.call("submit_evidence", passing_check(t_ret_id)).unwrap_err();
+    assert!(!ret_q_err.is_empty(), "author must not pass task returned to queued");
+    let (cv2, _) = set_status(&base, t_ret_id, "verifying", &[("Origin", &base)]);
+    assert_eq!(cv2, 200);
+    let ret_v_err = ann.call("submit_evidence", passing_check(t_ret_id)).unwrap_err();
+    assert!(!ret_v_err.is_empty(), "author must not pass verifying task with no active claim");
+    assert_eq!(r2["idempotent"], true);
+
+    // 3) Closed tasks cannot be reopened or moved by an agent via claim_task.
+    let (c, _) = set_status(&base, &t_http, "done", &[("Origin", &base)]);
+    assert_eq!(c, 200);
+    for target in ["verifying", "blocked", "queued"] {
+        let err = ann.call("claim_task", json!({"task_id": t_http, "status": target})).unwrap_err();
+        assert!(err.contains("closed"), "done -> {target} must fail: {err}");
+    }
+    let t_cancelled = make_task(json!({}));
+    let (c, _) = set_status(&base, &t_cancelled, "cancelled", &[("Origin", &base)]);
+    assert_eq!(c, 200);
+    let err = ann.call("claim_task", json!({"task_id": t_cancelled, "status": "queued"})).unwrap_err();
+    assert!(err.contains("closed"), "cancelled -> queued must fail: {err}");
 
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);

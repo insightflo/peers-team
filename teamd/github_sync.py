@@ -665,6 +665,32 @@ def sync_project_branches(
                             """,
                             (merge_commit_sha, ts, tid),
                         )
+                        ev_row = conn.execute(
+                            """
+                            SELECT target_head FROM evidence
+                            WHERE task_id = ? AND valid = 1 AND decision = 'pass'
+                              AND target_head IS NOT NULL AND TRIM(target_head) != ''
+                            ORDER BY received_at DESC LIMIT 1
+                            """,
+                            (tid,),
+                        ).fetchone()
+                        verified_head = str(ev_row["target_head"]) if ev_row else ""
+                        if verified_head and not (
+                            verified_head.lower().startswith(str(merge_commit_sha).lower()[:7])
+                            or str(merge_commit_sha).lower().startswith(verified_head.lower()[:7])
+                        ):
+                            conn.execute(
+                                """
+                                INSERT INTO task_comments (comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind)
+                                VALUES (?, ?, 'teamd', ?, '[]', NULL, ?, 'comment')
+                                """,
+                                (
+                                    db.new_id("CMT-"),
+                                    tid,
+                                    f"경고: 검증한 코드({verified_head[:7]})와 병합된 코드({str(merge_commit_sha)[:7]})가 다릅니다. 완료로 처리했지만 변경된 커밋을 확인해 주세요.",
+                                    ts,
+                                ),
+                            )
                         conn.execute(
                             """
                             INSERT INTO task_audit (task_id, at, actor, event, detail)

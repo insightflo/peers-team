@@ -147,7 +147,8 @@
         targetId: relInbox.ref_id,
         headline: `${linkedTask?.assignee_id || 'mac-verifier'}가 ${prTxt} (${dangerLbl}) 진행 승인을 요청했습니다`,
         code: `task: ${relInbox.ref_id} · merge_danger: ${danger}\nblast_radius: ${(relInbox.meta?.affected_areas || [thread.area_name || 'core']).join(', ')}`,
-        approveLabel: relInbox.kind === 'merge_pr' ? '승인 · 병합 진행' : '승인 · 차단 해제',
+        approveLabel: relInbox.kind !== 'merge_pr' ? '승인 · 차단 해제'
+          : relInbox.meta?.pr_number ? '승인 · 병합 진행' : '확인 · 완료로 표시',
         waitingOn
       };
     }
@@ -1320,7 +1321,7 @@
         } else {
           await openThreadInspector(it.refId);
         }
-      } else if (it.kind === 'blocked_task' || it.kind === 'merge_pr') {
+      } else if (['blocked_task', 'merge_pr', 'check_task'].includes(it.kind)) {
         const t = state.tasks.find(x => x.task_id === it.refId);
         if (t) await openTaskInspector(t);
         const relThr = state.threads.find(x => x.task_id === it.refId);
