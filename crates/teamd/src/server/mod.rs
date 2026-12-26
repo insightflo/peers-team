@@ -580,8 +580,8 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
 
     let require_sign_in = {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        db::get_require_sign_in(&conn).unwrap_or(false)
-            || db::has_active_people(&conn).unwrap_or(false)
+        db::get_require_sign_in(&conn).unwrap_or(true)
+            || db::has_active_people(&conn).unwrap_or(true)
     };
     let effective_required = state.auth.mode.is_enabled() || require_sign_in;
     let access = resolve_access(&req, state, &peer_ip);

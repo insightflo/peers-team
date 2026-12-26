@@ -1820,7 +1820,7 @@ fn member_security_boundaries_and_missing_guard_tests() {
         assert!(err.is_err(), "broker must not dispatch unapproved proposal");
     }
 
-    // log_task_entry on another agent's task does not bump last_heartbeat.
+    // log_task_entry on another agent's task does not bump last_heartbeat and downgrades decision -> comment.
     {
         let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
         conn.execute(
@@ -1833,6 +1833,9 @@ fn member_security_boundaries_and_missing_guard_tests() {
         &mcp_tool(&base, new_tok, "log_task_entry", json!({"task_id": t_owner, "body": "note", "entry_kind": "worklog"})),
         "log comment on owner task",
     );
+    let dec_log = mcp_tool(&base, new_tok, "log_task_entry", json!({"task_id": t_owner, "body": "fake decision", "entry_kind": "decision"}));
+    tool_ok(&dec_log, "decision downgraded on owner task");
+    assert_eq!(dec_log["result"]["structuredContent"]["entry_kind"], "comment");
     {
         let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
         let hb_ts: Option<i64> = conn
@@ -1840,6 +1843,113 @@ fn member_security_boundaries_and_missing_guard_tests() {
             .unwrap();
         assert_eq!(hb_ts, Some(123), "member comment must not bump owner task heartbeat");
     }
+
+    // 가-1: related_areas / related_area_names / impact.areas must NOT leak hidden area names.
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE areas SET name = ?1 WHERE area_id = ?2",
+            rusqlite::params![format!("{SENTINEL} AreaName"), hub.hidden_area],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads (thread_id, project_id, related_areas, kind, severity, status, title, created_by, created_at, updated_at)
+             VALUES ('THR-MIXED-REL', 'peers-bridge', ?1, 'decision', 'warn', 'open', 'Shared decision', ?2, 1, 1)",
+            rusqlite::params![json!([hub.hidden_area, "api"]).to_string(), mia.host],
+        )
+        .unwrap();
+    }
+    let cd_mixed = mcp_tool(&base, new_tok, "check_decisions", json!({"project_id": "peers-bridge"}));
+    assert!(!cd_mixed.to_string().contains(SENTINEL), "impact.areas leaked hidden area: {cd_mixed}");
+    let upd_mixed = mcp_tool(&base, new_tok, "update_decision", json!({"thread_id": "THR-MIXED-REL", "body": "edited"}));
+    assert!(!upd_mixed.to_string().contains(SENTINEL), "update_decision leaked hidden area: {upd_mixed}");
+
+    // 가-2: answered_interactions returned in check_decisions; attaching question to other/resolved thread blocked.
+    let aq_id = aq["result"]["structuredContent"]["interaction"]["interaction_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let aq_thread = aq["result"]["structuredContent"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        db::answer_thread_interaction(
+            &conn,
+            &aq_id,
+            &json!([{"question_id": "q1", "selected": ["a"]}]).to_string(),
+            "human",
+            db::now_ms(),
+        )
+        .unwrap();
+    }
+    let cd_ans = mcp_tool(&base, new_tok, "check_decisions", json!({"project_id": "peers-bridge"}));
+    let ans_list = cd_ans["result"]["structuredContent"]["answered_interactions"]
+        .as_array()
+        .unwrap();
+    assert!(
+        ans_list.iter().any(|i| i["interaction_id"] == aq_id),
+        "member check_decisions missing answered_interactions: {ans_list:?}"
+    );
+    let attach_other = mcp_tool(
+        &base,
+        &ty.token,
+        "ask_user_question",
+        json!({
+            "project_id": "peers-bridge",
+            "thread_id": aq_thread,
+            "questions": [{"id": "q2", "header": "Q", "prompt": "P?", "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}]}],
+        }),
+    );
+    assert!(tool_err(&attach_other, "attach to other's thread").contains("your own"));
+
+    // 다: unassigned queued task cannot jump straight to verifying/blocked.
+    let t_unassigned = create_task_in(&hub, "peers-bridge", "api", "unassigned queued");
+    for st in ["verifying", "blocked"] {
+        let e = mcp_tool(&base, new_tok, "claim_task", json!({"task_id": t_unassigned, "status": st}));
+        assert!(tool_err(&e, "jump unassigned task").contains("Claim task"));
+    }
+
+    // 다: member tool definitions mark ask_user_question.project_id and create_task.area_id required.
+    let (_, list_resp) = pj(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})),
+        Some(new_tok),
+    );
+    let tools = list_resp["result"]["tools"].as_array().unwrap();
+    for (name, field) in [("ask_user_question", "project_id"), ("create_task", "area_id")] {
+        let t = tools.iter().find(|x| x["name"] == name).unwrap();
+        let req = t["inputSchema"]["required"].as_array().unwrap();
+        assert!(req.iter().any(|v| v == field), "{name} missing required {field}: {req:?}");
+    }
+
+    // 다: parent_task_id pointing to hidden task is masked.
+    let t_child = create_task_in(&hub, "peers-bridge", "api", "child of hidden");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET parent_task_id = ?1 WHERE task_id = ?2",
+            rusqlite::params![hub.hidden_task, t_child],
+        )
+        .unwrap();
+    }
+    let child_list = mcp_tool(&base, new_tok, "list_tasks", json!({"project_id": "peers-bridge"}));
+    assert!(!child_list.to_string().contains(&hub.hidden_task), "parent_task_id leaked!");
+
+    // 다: /join/redeem returns Cache-Control: no-store.
+    let (_, inv_hdr) = pj(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({"display_name": "NoStore Test", "project_ids": ["peers-bridge"]})),
+        Some(&owner),
+    );
+    let redeem_resp = agent()
+        .post(&format!("{base}/join/redeem"))
+        .send_json(json!({"code": inv_hdr["code"], "computer_name": "ns-pc"}))
+        .unwrap();
+    assert_eq!(redeem_resp.header("cache-control"), Some("no-store"));
 
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);

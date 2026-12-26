@@ -33,6 +33,25 @@ pub(super) fn member_tool_definitions() -> Value {
             let name = t.get("name").and_then(Value::as_str).unwrap_or("");
             !MEMBER_DENIED_TOOLS.contains(&name)
         })
+        .map(|mut t| {
+            let name = t.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let req_field = match name.as_str() {
+                "ask_user_question" => Some("project_id"),
+                "create_task" => Some("area_id"),
+                _ => None,
+            };
+            if let Some(field) = req_field {
+                if let Some(req) = t
+                    .pointer_mut("/inputSchema/required")
+                    .and_then(Value::as_array_mut)
+                {
+                    if !req.iter().any(|v| v.as_str() == Some(field)) {
+                        req.push(Value::String(field.to_string()));
+                    }
+                }
+            }
+            t
+        })
         .collect();
     Value::Array(filtered)
 }
@@ -306,20 +325,74 @@ fn sanitize_thread_related_areas(
     allowed: &HashSet<String>,
     mut thread: Value,
 ) -> Value {
+    let area_name_if_allowed = |aid: &str| -> Option<String> {
+        let (pid, name): (String, String) = conn
+            .query_row(
+                "SELECT project_id, name FROM areas WHERE area_id = ?1",
+                [aid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        allowed.contains(&pid).then_some(name)
+    };
+    let mut kept_ids = Vec::new();
+    let mut kept_names = Vec::new();
     if let Some(Value::Array(rel)) = thread.get("related_areas").cloned() {
-        let kept: Vec<Value> = rel
-            .into_iter()
-            .filter(|v| {
-                v.as_str()
-                    .and_then(|aid| area_project_id(conn, aid))
-                    .is_some_and(|apid| allowed.contains(&apid))
-            })
-            .collect();
-        if let Some(obj) = thread.as_object_mut() {
-            obj.insert("related_areas".into(), Value::Array(kept));
+        for v in rel {
+            if let Some(aid) = v.as_str() {
+                if let Some(name) = area_name_if_allowed(aid) {
+                    kept_ids.push(Value::String(aid.to_string()));
+                    kept_names.push(Value::String(name));
+                }
+            }
+        }
+    }
+    let fallback_name = thread
+        .get("area_id")
+        .and_then(Value::as_str)
+        .and_then(area_name_if_allowed);
+    if let Some(obj) = thread.as_object_mut() {
+        if obj.contains_key("related_areas") {
+            obj.insert("related_areas".into(), Value::Array(kept_ids));
+        }
+        if obj.contains_key("related_area_names") {
+            obj.insert("related_area_names".into(), Value::Array(kept_names.clone()));
+        }
+        if let Some(Value::Object(mut impact)) = obj.get("impact").cloned() {
+            let safe_areas = if !kept_names.is_empty() {
+                kept_names
+            } else if let Some(n) = fallback_name {
+                vec![Value::String(n)]
+            } else {
+                Vec::new()
+            };
+            impact.insert("areas".into(), Value::Array(safe_areas));
+            obj.insert("impact".into(), Value::Object(impact));
         }
     }
     thread
+}
+
+fn notify_owner_member_thread(
+    state: &ServerState,
+    title: &str,
+    kind: &str,
+    severity: &str,
+    area_id: Option<&str>,
+    body: &str,
+    thread_id: &str,
+) {
+    let Some(client) = state.broker_client.clone() else {
+        return;
+    };
+    let (push_text, choices) = crate::broker_client::format_need_you_push_message(
+        title, kind, severity, area_id, body, thread_id, None,
+    );
+    std::thread::spawn(move || {
+        let _ = client.notify_human(&push_text, &choices);
+    });
 }
 
 fn is_own_host(task: &Value, host_id: &str) -> bool {
@@ -494,6 +567,14 @@ pub(super) fn execute_member_tool(
             if cur == "blocked" && new_status != "blocked" {
                 return tool_result_err(format!(
                     "Task {task_id} is blocked and waits for the owner to unblock it."
+                ));
+            }
+            if matches!(cur, "queued" | "requeued")
+                && matches!(new_status, "verifying" | "blocked")
+                && !is_own_host(&task, host_id)
+            {
+                return tool_result_err(format!(
+                    "Claim task {task_id} first before moving it to '{new_status}'."
                 ));
             }
             let assigned_to_other = task
@@ -748,7 +829,9 @@ pub(super) fn execute_member_tool(
                 .or_else(|| opt_nonempty(args, "text"))
                 .unwrap_or("");
             let requested_kind = opt_nonempty(args, "entry_kind").unwrap_or("worklog");
-            let entry_kind = if requested_kind == "worklog" && !is_own_host(&task, host_id) {
+            let entry_kind = if matches!(requested_kind, "worklog" | "decision")
+                && !is_own_host(&task, host_id)
+            {
                 "comment"
             } else {
                 requested_kind
@@ -880,8 +963,23 @@ pub(super) fn execute_member_tool(
                 Ok(t) => {
                     let tid = t["thread_id"].as_str().unwrap_or("").to_string();
                     let safe = sanitize_thread_related_areas(&conn, &allowed, t);
+                    let notify_kind = safe["kind"].as_str().unwrap_or("decision").to_string();
+                    let notify_sev = safe["severity"].as_str().unwrap_or("warn").to_string();
+                    let notify_area = safe["area_id"].as_str().map(String::from);
+                    let notify_body = safe["body"].as_str().unwrap_or("").to_string();
                     drop(conn);
                     state.publish("thread_created", Some(json!({"thread_id": tid})));
+                    if needs_human {
+                        notify_owner_member_thread(
+                            state,
+                            title,
+                            &notify_kind,
+                            &notify_sev,
+                            notify_area.as_deref(),
+                            &notify_body,
+                            &tid,
+                        );
+                    }
                     tool_result_ok(safe)
                 }
                 Err(e) => tool_result_err(e.to_string()),
@@ -937,6 +1035,14 @@ pub(super) fn execute_member_tool(
                     if !thread_visible_to_member(&conn, &allowed, person_id, th) {
                         return tool_result_err(format!("Thread not found: {existing}"));
                     }
+                    if th.get("created_by").and_then(Value::as_str) != Some(host_id) {
+                        return tool_result_err("You can only attach questions to your own decisions.");
+                    }
+                    if th.get("status").and_then(Value::as_str) == Some("resolved")
+                        || th.get("decided_at").is_some_and(|v| !v.is_null())
+                    {
+                        return tool_result_err("Cannot attach questions to a resolved decision.");
+                    }
                     (existing.to_string(), None)
                 }
                 None => {
@@ -991,10 +1097,32 @@ pub(super) fn execute_member_tool(
                 Ok(v) => v,
                 Err(e) => return tool_result_err(e.to_string()),
             };
+            let created_thread = created_thread.map(|t| sanitize_thread_related_areas(&conn, &allowed, t));
+            let notify_title = created_thread
+                .as_ref()
+                .and_then(|t| t.get("title").and_then(Value::as_str))
+                .or_else(|| opt_nonempty(args, "title"))
+                .unwrap_or("팀원 질문")
+                .to_string();
+            let notify_area = opt_nonempty(args, "area_id").map(String::from);
+            let notify_body = questions_arr
+                .iter()
+                .filter_map(|q| q.get("prompt").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n");
             drop(conn);
             state.publish(
                 "thread_created",
                 Some(json!({"thread_id": thread_id, "reason": "ask_user_question"})),
+            );
+            notify_owner_member_thread(
+                state,
+                &notify_title,
+                "decision",
+                "warn",
+                notify_area.as_deref(),
+                &notify_body,
+                &thread_id,
             );
             tool_result_ok(json!({
                 "thread_id": thread_id,
@@ -1039,7 +1167,7 @@ pub(super) fn execute_member_tool(
                 }
             }
             match db::update_thread(&conn, thread_id, &Value::Object(filtered)) {
-                Ok(t) => tool_result_ok(t),
+                Ok(t) => tool_result_ok(sanitize_thread_related_areas(&conn, &allowed, t)),
                 Err(e) => tool_result_err(e.to_string()),
             }
         }
@@ -1056,7 +1184,24 @@ pub(super) fn execute_member_tool(
                 .filter(|t| thread_visible_to_member(&conn, &allowed, person_id, t))
                 .map(|t| sanitize_thread_related_areas(&conn, &allowed, t))
                 .collect();
-            tool_result_ok(json!({ "threads": scoped }))
+            let allowed_tids: HashSet<String> = scoped
+                .iter()
+                .filter_map(|t| t.get("thread_id").and_then(Value::as_str).map(String::from))
+                .collect();
+            let answered_interactions: Vec<Value> =
+                db::list_thread_interactions(&conn, None, Some("answered"), db::now_ms())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|i| {
+                        i.get("thread_id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|tid| allowed_tids.contains(tid))
+                    })
+                    .collect();
+            tool_result_ok(json!({
+                "threads": scoped,
+                "answered_interactions": answered_interactions,
+            }))
         }
         "list_project_members" => {
             let Some(pid) = opt_nonempty(args, "project_id") else {

@@ -120,7 +120,7 @@ pub(super) fn handle_people_route(
                     );
                 }
                 state.publish("person_joined", Some(json!({"person_id": val["person_id"]})));
-                HttpResponse::json(201, val)
+                HttpResponse::json(201, val).with_header("Cache-Control", "no-store")
             }
             Err(DbError::Validation(msg)) => HttpResponse::json(400, json!({"error": msg})),
             Err(_) => {
