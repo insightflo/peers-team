@@ -5,7 +5,8 @@ pub(super) fn is_auth_exempt(method: &str, path: &str) -> bool {
         return true;
     }
     match (method, path) {
-        ("GET", "/health" | "/" | "/team.html" | "/web/team.html") => true,
+        ("GET", "/health" | "/" | "/team.html" | "/web/team.html" | "/join") => true,
+        ("POST", "/join/preview" | "/join/redeem") => true,
         ("GET", "/api/auth/me") => true,
         ("GET", "/api/access/session") => true,
         ("POST", "/api/access/exchange") => true,
@@ -128,8 +129,10 @@ pub(super) enum RequestAccess {
         provider: String,
     },
     /// Machine caller holding an active `devices.token_hash` Bearer token.
+    /// `person_id` is `Some` for invited team-member devices.
     Machine {
         host_id: String,
+        person_id: Option<String>,
     },
 }
 
@@ -140,6 +143,16 @@ impl RequestAccess {
             self,
             RequestAccess::OwnerCredential { .. } | RequestAccess::OwnerSession { .. }
         )
+    }
+
+    pub(super) fn member_person_id(&self) -> Option<&str> {
+        match self {
+            RequestAccess::Machine {
+                person_id: Some(pid),
+                ..
+            } if !pid.is_empty() => Some(pid.as_str()),
+            _ => None,
+        }
     }
 
     /// `teamd_access_invariants` caller kind, used at every authorization decision.
@@ -313,8 +326,14 @@ pub(super) fn resolve_access(req: &HttpRequest, state: &ServerState, _peer_ip: &
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(Some(dev)) = evidence::authenticate_device_token(&conn, raw_tok) {
             if let Some(host_id) = dev.get("host_id").and_then(Value::as_str) {
+                let person_id = dev
+                    .get("person_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 return RequestAccess::Machine {
                     host_id: host_id.to_string(),
+                    person_id,
                 };
             }
         }
@@ -333,7 +352,7 @@ pub(super) fn machine_forbidden_response(action: &str) -> HttpResponse {
 }
 
 pub(super) fn require_sign_in_response(conn: &Connection) -> bool {
-    db::get_require_sign_in(conn).unwrap_or(false)
+    db::get_require_sign_in(conn).unwrap_or(true) || db::has_active_people(conn).unwrap_or(true)
 }
 
 pub(super) fn current_require_sign_in(state: &ServerState) -> bool {
@@ -407,7 +426,7 @@ pub(super) fn handle_auth_me(state: &ServerState, access: &RequestAccess) -> Htt
             payload["user"] = json!(user);
             payload["provider"] = json!(provider);
         }
-        RequestAccess::Machine { host_id } => {
+        RequestAccess::Machine { host_id, .. } => {
             payload["authenticated"] = json!(false);
             payload["user"] = json!(host_id);
             payload["provider"] = json!("machine");
@@ -816,6 +835,21 @@ pub(super) fn handle_access_require_sign_in(
     }
     if !enabled && effective_required && !inv::can_manage_access(access.caller_kind()) {
         return unauthorized_response(&state.auth);
+    }
+    if !enabled {
+        let has_people = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            db::has_active_people(&conn).unwrap_or(false)
+        };
+        if has_people {
+            return HttpResponse::json(
+                409,
+                json!({
+                    "code": "people_need_sign_in",
+                    "error": "Remove all invited people before turning off sign-in.",
+                }),
+            );
+        }
     }
     let persisted = {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
