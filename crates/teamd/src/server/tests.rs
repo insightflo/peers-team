@@ -5704,9 +5704,94 @@ fn passing_evidence_requires_independent_verifier_and_coder_model() {
     let err_mm = bob.call("submit_evidence", missing_model).unwrap_err();
     assert!(err_mm.contains("coder_model"), "{err_mm}");
 
-    // Independent verifier with distinct model succeeds.
-    let ok = bob.call("submit_evidence", passing_check(&t_http)).unwrap();
-    assert_eq!(ok["task_status"], "verified");
+    // Same-model via coder_model (both top-level REST and inside MCP verdict) must be rejected.
+    let (code_cm, body_cm) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_http,
+            "fork_id": format!("fork-{t_http}"),
+            "coder_model": "google/gemini-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(code_cm, 422, "{body_cm:?}");
+    assert_eq!(body_cm["reject_reason"], "same_model_family");
+
+    let mut nested_same = passing_check(&t_http);
+    nested_same.as_object_mut().unwrap().remove("coder_model");
+    nested_same["verdict"] = json!({
+        "fork_id": format!("fork-{t_http}"),
+        "target_head": "abcdef1234567890",
+        "decision": "pass",
+        "producer_model": "google/gemini-verifier",
+        "coder_model": "google/gemini-coder",
+        "checked_commands": ["make test"],
+        "artifacts": ["test.log"],
+        "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+    });
+    let nested_res = bob.call("submit_evidence", nested_same).unwrap();
+    assert_eq!(nested_res["reject_reason"], "same_model_family");
+
+    // Missing coder_model on POST /evidence returns structured missing_coder_model code.
+    let (code_mc, body_mc) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_http,
+            "fork_id": format!("fork-{t_http}"),
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(code_mc, 400, "{body_mc:?}");
+    assert_eq!(body_mc["code"], "missing_coder_model");
+
+    // Task created by ann (assigned to someone else or no one) cannot be passed by ann.
+    let t_created = ann.call("create_task", json!({"area_id": "docs", "title": "Authored by ann", "status": "queued"})).unwrap();
+    let t_created_id = t_created["task_id"].as_str().unwrap();
+    // Move to verifying without claiming as ann, then ensure ann still cannot pass it.
+    let (cv, _) = set_status(&base, t_created_id, "verifying", &[("Origin", &base)]);
+    assert_eq!(cv, 200);
+    let self_created = ann.call("submit_evidence", passing_check(t_created_id)).unwrap_err();
+    assert!(!self_created.is_empty(), "creator must not pass own task");
+
+    // Independent verifier with distinct model succeeds, and idempotent resend returns 200.
+    let ok_ev = json!({
+        "task_id": t_http,
+        "idempotency_key": "idem-check-83",
+        "fork_id": format!("fork-{t_http}"),
+        "assignee_model": "anthropic/claude-coder",
+        "verdict": {
+            "target_head": "abcdef1234567890",
+            "decision": "pass",
+            "producer_model": "google/gemini-verifier",
+            "checked_commands": ["cargo test"],
+            "artifacts": ["test.log"],
+            "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+        }
+    });
+    let (c1, r1) = http_json("POST", &format!("{base}/evidence"), Some(ok_ev.clone()), Some(&bob.token));
+    assert_eq!(c1, 200, "{r1:?}");
+    assert_eq!(r1["task_status"], "verified");
+    let (c2, r2) = http_json("POST", &format!("{base}/evidence"), Some(ok_ev), Some(&bob.token));
+    assert_eq!(c2, 200, "idempotent resend must return 200: {r2:?}");
+    assert_eq!(r2["idempotent"], true);
 
     // 3) Closed tasks cannot be reopened or moved by an agent via claim_task.
     let (c, _) = set_status(&base, &t_http, "done", &[("Origin", &base)]);

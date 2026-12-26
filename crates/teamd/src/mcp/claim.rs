@@ -193,6 +193,61 @@ fn trimmed_text<'a>(obj: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+fn is_already_ingested(conn: &Connection, task_id: &str, evidence: &Value) -> bool {
+    let verdict = &evidence["verdict"];
+    if let Some(key) = trimmed_text(evidence, "idempotency_key") {
+        let prefixed = format!("{task_id}:{key}");
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM evidence WHERE task_id = ?1 AND idempotency_key IN (?2, ?3))",
+                params![task_id, key, prefixed],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if exists {
+            return true;
+        }
+    }
+    let fork_id = trimmed_text(verdict, "fork_id")
+        .or_else(|| trimmed_text(evidence, "fork_id"))
+        .unwrap_or("");
+    let target_head = trimmed_text(verdict, "target_head")
+        .or_else(|| trimmed_text(evidence, "target_head"))
+        .or_else(|| trimmed_text(evidence, "head"))
+        .unwrap_or("");
+    if !fork_id.is_empty() && !target_head.is_empty() {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM evidence WHERE task_id = ?1 AND fork_id = ?2 AND target_head = ?3 AND valid = 1)",
+                params![task_id, fork_id, target_head],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if exists {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_task_author_or_submitter(conn: &Connection, task: &Value, host_id: &str) -> Result<bool, DbError> {
+    if text(task, "created_by") == Some(host_id) {
+        return Ok(true);
+    }
+    let task_id = text(task, "task_id").unwrap_or("");
+    let verifier_handover: Option<String> = conn
+        .query_row(
+            "SELECT actor FROM task_audit
+             WHERE task_id = ?1 AND event = 'transition'
+               AND json_extract(detail, '$.to') = 'verifying'
+             ORDER BY seq DESC LIMIT 1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(verifier_handover.as_deref() == Some(host_id))
+}
+
 /// Refuse a passing check that cannot prove an independent verifier on a different model.
 pub(crate) fn check_independent(
     conn: &Connection,
@@ -211,8 +266,15 @@ pub(crate) fn check_independent(
         Some(task) => task,
         None => return Ok(()),
     };
+    if is_already_ingested(conn, task_id, evidence) {
+        return Ok(());
+    }
     let worker = worker(conn, &task)?;
-    if host_id.is_some() && worker.as_deref() == host_id {
+    let same_host = match host_id {
+        Some(h) => worker.as_deref() == Some(h) || is_task_author_or_submitter(conn, &task, h)?,
+        None => false,
+    };
+    if same_host {
         return Err(DbError::Conflict(format!(
             "You did the work of task {task_id}, so you cannot pass it yourself. Set it to \
              `verifying` and leave it there; another agent, with its own token and on a \

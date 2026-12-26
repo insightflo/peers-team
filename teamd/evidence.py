@@ -10,7 +10,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .db import lease_after_status_change, new_id, now_ms, transaction
+from .db import ConflictError, lease_after_status_change, new_id, now_ms, transaction
 from .state_machine import TERMINAL_STATES
 
 KNOWN_MODEL_FAMILIES = (
@@ -279,14 +279,16 @@ def ingest_evidence(
         if verdict.get("producer_model") is not None
         else None
     )
-    raw_assignee = payload.get("assignee_model")
-    if not (isinstance(raw_assignee, str) and raw_assignee.strip()):
-        raw_assignee = verdict.get("assignee_model")
-    assignee_model = (
-        raw_assignee.strip()
-        if isinstance(raw_assignee, str) and raw_assignee.strip()
-        else None
-    )
+    assignee_model = None
+    for candidate in (
+        payload.get("assignee_model"),
+        verdict.get("assignee_model"),
+        payload.get("coder_model"),
+        verdict.get("coder_model"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            assignee_model = candidate.strip()
+            break
     reporter_peer_id = str(payload.get("reporter_peer_id") or reporter_host_id)
     reported_at = int(payload.get("reported_at") or ts)
 
@@ -335,6 +337,60 @@ def ingest_evidence(
     ).fetchone()
     if task is None:
         raise LookupError(f"Task not found: {task_id}")
+
+    # 1b) Independent-verifier check on passing verdicts (mirrors Rust check_independent)
+    if decision == "pass":
+        created_by = str(task["created_by"] or "")
+        handover_row = conn.execute(
+            """
+            SELECT actor FROM task_audit
+            WHERE task_id = ? AND event = 'transition'
+              AND json_extract(detail, '$.to') = 'verifying'
+            ORDER BY seq DESC LIMIT 1
+            """,
+            (task_id,),
+        ).fetchone()
+        claim_row = conn.execute(
+            """
+            SELECT event, json_extract(detail, '$.host_id') AS host_id FROM task_audit
+            WHERE task_id = ?
+              AND (event IN ('requeued', 'lease_expired', 'dispatched', 'assigned')
+                   OR (event = 'heartbeat' AND json_extract(detail, '$.phase') = 'claimed'))
+            ORDER BY seq DESC LIMIT 1
+            """,
+            (task_id,),
+        ).fetchone()
+        claimed_host = (
+            claim_row["host_id"]
+            if claim_row is not None and claim_row["event"] == "heartbeat"
+            else None
+        )
+        worker_hosts = {h for h in (claimed_host,) if h}
+        assignee_id = str(task["assignee_id"] or "")
+        if assignee_id:
+            mem_row = conn.execute(
+                "SELECT host_id FROM members WHERE peer_id = ? AND peer_id = host_id",
+                (assignee_id,),
+            ).fetchone()
+            if mem_row is not None:
+                worker_hosts.add(str(mem_row["host_id"]))
+        if reporter_host_id in worker_hosts or reporter_host_id == created_by or (
+            handover_row is not None and handover_row["actor"] == reporter_host_id
+        ):
+            raise ConflictError(
+                f"You did the work of task {task_id}, so you cannot pass it yourself. "
+                "Set it to `verifying` and leave it there; another agent checks it."
+            )
+        if not worker_hosts and not assignee_id and str(task["status"] or "") != "verifying":
+            raise ConflictError(
+                f"Task {task_id} has no recorded worker yet ({task['status']}). "
+                "Claim it or move it to `verifying` before submitting a passing check."
+            )
+        if not assignee_model:
+            raise ValueError(
+                f"Say in coder_model which model did the work of task {task_id}. "
+                "It has to be a different model than yours."
+            )
 
     evidence_id = new_id("EV-")
     payload_path = _write_payload_atomic(evidence_dir, task_id, evidence_id, payload)

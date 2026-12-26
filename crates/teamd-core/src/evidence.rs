@@ -327,8 +327,12 @@ pub fn ingest_evidence(
         .get("producer_model")
         .filter(|v| !v.is_null())
         .map(value_to_string);
-    let assignee_model =
-        first_truthy_string(&[payload.get("assignee_model"), verdict.get("assignee_model")]);
+    let assignee_model = first_truthy_string(&[
+        payload.get("assignee_model"),
+        verdict.get("assignee_model"),
+        payload.get("coder_model"),
+        verdict.get("coder_model"),
+    ]);
     let reporter_peer_id = first_truthy_string(&[payload.get("reporter_peer_id")])
         .unwrap_or_else(|| reporter_host_id.clone());
     let reported_at = payload

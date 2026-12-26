@@ -410,7 +410,13 @@ def run_parity_suite(teamd_bin: Path, reporter_bin: Path) -> int:
         )
         runner.check("POST /heartbeat with Bearer -> 200", st == 200 and hb_resp.get("task_id") == neg_tid, f"status={st}, body={hb_resp}")
 
-        # POST /evidence missing merge_danger -> 422
+        # POST /evidence missing merge_danger -> 422 (move task to verifying and name coder model)
+        http_json(
+            base_url,
+            "POST",
+            f"/api/tasks/{urllib.parse.quote(neg_tid)}/transition",
+            {"status": "verifying", "actor": "parity-test"},
+        )
         st, _, ev_missing = http_json(
             base_url,
             "POST",
@@ -418,6 +424,7 @@ def run_parity_suite(teamd_bin: Path, reporter_bin: Path) -> int:
             {
                 "task_id": neg_tid,
                 "fork_id": "fk_missing_md",
+                "assignee_model": "anthropic/claude-sonnet-4",
                 "verdict": {
                     "schema_version": 1,
                     "fork_id": "fk_missing_md",

@@ -78,6 +78,16 @@ pub(super) fn handle_post(
                 if let Err(e) =
                     crate::mcp::claim::check_independent(&conn, &body, (!host_id.is_empty()).then_some(host_id))
                 {
+                    let msg = e.to_string();
+                    if matches!(e, DbError::Validation(_)) && msg.contains("coder_model") {
+                        return HttpResponse::json(
+                            400,
+                            json!({
+                                "code": "missing_coder_model",
+                                "error": msg,
+                            }),
+                        );
+                    }
                     return db_err_response(e);
                 }
             }
