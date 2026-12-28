@@ -10,7 +10,7 @@
   <code>Rust v0.2.0</code> &nbsp;·&nbsp;
   <code>단일 바이너리 + SQLite WAL + 실시간 SSE</code> &nbsp;·&nbsp;
   <code>macOS · Linux · Windows</code> &nbsp;·&nbsp;
-  <code>Rust 75 + Oracle 72 테스트</code> &nbsp;·&nbsp;
+  <code>Rust + Python 오라클 테스트</code> &nbsp;·&nbsp;
   <a href="./LICENSE"><code>AGPL-3.0-only</code></a> + <a href="./LICENSE-COMMERCIAL.md"><code>상용 별도</code></a>
 </p>
 
@@ -290,6 +290,8 @@ cargo build --release --workspace
 | `--web-dir <DIR>` | 내장 | 외부 `team.html` 오버라이드 경로 |
 | `--relay-url` / `--relay-key-file` | 환경변수 | `TEAMD_RELAY_URL`, `TEAMD_RELAY_KEY_FILE` |
 | `--github-token` / `--broker-url` / `--broker-token` | 환경변수 | `GITHUB_TOKEN`, `PEERS_BROKER_URL`, `PEERS_BROKER_TOKEN` |
+| `--github-sync-sec <SECS>` | `300` | GitHub 토큰이 있으면 이 주기로 브랜치·PR을 동기화하고, PR이 머지된 검증 완료 할일을 닫음 (`0`이면 비활성, `TEAMD_GITHUB_SYNC_SEC`) |
+| `--require-cross-device` | 꺼짐 | 담당 장치가 아닌 다른 장치가 낸 증거만 인정 (`TEAMD_REQUIRE_CROSS_DEVICE`) |
 | `--auth-mode` | `none` | `none`, `password`, `cloudflare`, `both` |
 | `--hash-password-stdin` | — | `TEAMD_ADMIN_PASSWORD_HASH` 용 PBKDF2-HMAC-SHA256 해시 출력 |
 
@@ -327,20 +329,20 @@ cargo build --release --workspace
 ## 검증 및 테스트
 
 ```bash
-# Rust 워크스페이스 테스트 (총 75건: teamd-core 39, teamd 27, peers-reporter 9)
+# Rust 워크스페이스 테스트
 cargo test --workspace
 
-# Python 레퍼런스 오라클 테스트 (총 72건)
+# Python 레퍼런스 오라클 테스트
 python3 -m unittest discover -s tests
 
 # 온보딩 변경용 문서/보안 격리 게이트
-./scripts/onboarding_gate.sh --skip-chrome
+./scripts/onboarding_gate.sh --baseline origin/main --skip-chrome
 ```
 
 ### 상세 문서
 
 - [docs/quickstart.md](./docs/quickstart.md) — 기대 출력 체크포인트가 있는 첫 실행 완주 매뉴얼
-- [docs/mcp-guide.md](./docs/mcp-guide.md) — MCP 클라이언트 쿡북, 8도구 레퍼런스, 보안, 릴레이 설정
+- [docs/mcp-guide.md](./docs/mcp-guide.md) — MCP 클라이언트 쿡북, 21도구 레퍼런스, 보안, 릴레이 설정
 - [docs/onboarding.md](./docs/onboarding.md) — 역할별 도입 플레이북과 `.peers-team/areas.json` 작성 가이드
 - [docs/deploy.md](./docs/deploy.md) — 운영 배포, 이전, 업그레이드, 롤백
 - [docs/troubleshooting.md](./docs/troubleshooting.md) — 증상 우선 진단 백과사전

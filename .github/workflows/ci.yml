@@ -37,6 +37,18 @@ jobs:
       - name: Verify Rust/Python parity
         run: python3 scripts/verify_rust_parity.py --teamd-bin target/release/teamd --reporter-bin target/release/peers-reporter
 
+      - name: Start the demo hub and run the post-deploy check
+        env:
+          PEERS_TEAM_DEMO_PORT: "8788"
+        run: |
+          scripts/run-demo.sh > demo.log 2>&1 &
+          for _ in $(seq 1 50); do
+            curl -fsS http://127.0.0.1:8788/health > /dev/null 2>&1 && break
+            sleep 0.2
+          done
+          bash deploy/quickstart-check.sh --url http://127.0.0.1:8788 || { cat demo.log; exit 1; }
+          scripts/run-demo.sh stop
+
       - name: Check inline script syntax in web/team.html
         run: |
           python3 - <<'PY'

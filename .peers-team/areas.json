@@ -36,7 +36,7 @@
     },
     "shared": {
       "branch": "area/shared",
-      "scope_globs": [".github/**", ".peers-team/**", ".gitignore", "Cargo.toml", "Cargo.lock"]
+      "scope_globs": [".github/**", ".peers-team/**", ".gitignore", "Cargo.toml", "Cargo.lock", "deploy/**"]
     }
   }
 }

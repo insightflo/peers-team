@@ -165,7 +165,10 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env \
 sudo groupadd --system peers-teamd
 sudo useradd --system --gid peers-teamd --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin peers-teamd
 sudo install -d -o root -g peers-teamd -m 0750 /etc/peers-team
-sudo install -o root -g root -m 0755 ./teamd /opt/peers-team/current/teamd
+RELEASE_ID="v0.2.0" # or a git short SHA
+sudo install -d -m 0755 "/opt/peers-team/releases/${RELEASE_ID}"
+sudo install -o root -g root -m 0755 ./teamd "/opt/peers-team/releases/${RELEASE_ID}/teamd"
+sudo ln -sfn "/opt/peers-team/releases/${RELEASE_ID}" /opt/peers-team/current
 sudo install -o root -g peers-teamd -m 0640 deploy/systemd/peers-teamd.env.example /etc/peers-team/teamd.env
 # Edit /etc/peers-team/teamd.env (set TEAMD_RELAY_URL, TEAMD_RELAY_KEY_FILE, TEAMD_AUTH_MODE, TEAMD_ADMIN_PASSWORD_HASH, TEAMD_SESSION_SECRET)
 # Note: peers-teamd.service and Docker Compose teamd configure relay key paths via the TEAMD_RELAY_KEY_FILE environment variable.
@@ -173,6 +176,10 @@ sudo install -o root -g root -m 0644 deploy/systemd/peers-teamd.service /etc/sys
 sudo systemctl daemon-reload
 sudo systemctl enable --now peers-teamd.service
 ```
+
+If `peers-relay` already runs from `/opt/peers-team/current` on this host, install `teamd` into that same release directory instead of moving the link.
+
+Before you upgrade, make a backup. [The systemd guide](../deploy/systemd/README.md) has the steps for an upgrade and rollback of `teamd` (section 4) and for a database backup and restore (section 5).
 
 Check `teamd` relay status & public identity (`host_id` + `sign_pub`):
 ```bash

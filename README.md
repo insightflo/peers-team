@@ -10,7 +10,7 @@
   <code>Rust v0.2.0</code> &nbsp;·&nbsp;
   <code>Single Binary + SQLite WAL + SSE</code> &nbsp;·&nbsp;
   <code>macOS · Linux · Windows</code> &nbsp;·&nbsp;
-  <code>75 Rust + 72 Oracle Tests</code> &nbsp;·&nbsp;
+  <code>Rust + Python Oracle Test Suites</code> &nbsp;·&nbsp;
   <a href="./LICENSE"><code>AGPL-3.0-only</code></a> + <a href="./LICENSE-COMMERCIAL.md"><code>Commercial</code></a>
 </p>
 
@@ -290,6 +290,8 @@ Open **`http://127.0.0.1:8787`** in your browser. For a non-destructive populate
 | `--web-dir <DIR>` | embedded | Optional override directory for `team.html` |
 | `--relay-url` / `--relay-key-file` | env | `TEAMD_RELAY_URL`, `TEAMD_RELAY_KEY_FILE` |
 | `--github-token` / `--broker-url` / `--broker-token` | env | `GITHUB_TOKEN`, `PEERS_BROKER_URL`, `PEERS_BROKER_TOKEN` |
+| `--github-sync-sec <SECS>` | `300` | With a GitHub token, sync branches and pull requests this often and close verified tasks whose pull request was merged (`0` disables; `TEAMD_GITHUB_SYNC_SEC`) |
+| `--require-cross-device` | off | Accept evidence only from another device than the assignee's (`TEAMD_REQUIRE_CROSS_DEVICE`) |
 | `--auth-mode` | `none` | `none`, `password`, `cloudflare`, or `both` |
 | `--hash-password-stdin` | — | Print PBKDF2-HMAC-SHA256 password hash for `TEAMD_ADMIN_PASSWORD_HASH` |
 
@@ -327,20 +329,20 @@ For blind E2EE relay mode, use `--relay-url`, `--relay-host-id`, and `--relay-ho
 ## Verification & Reference Suite
 
 ```bash
-# Rust workspace test suite (75 tests: teamd-core 39, teamd 27, peers-reporter 9)
+# Rust workspace test suite
 cargo test --workspace
 
-# Python reference oracle suite (72 tests)
+# Python reference oracle suite
 python3 -m unittest discover -s tests
 
 # Documentation/security isolation gate used for onboarding changes
-./scripts/onboarding_gate.sh --skip-chrome
+./scripts/onboarding_gate.sh --baseline origin/main --skip-chrome
 ```
 
 ### Further Documentation
 
 - [docs/quickstart.md](./docs/quickstart.md) — Complete first-run walkthrough with expected output checkpoints
-- [docs/mcp-guide.md](./docs/mcp-guide.md) — MCP client cookbook, 8-tool reference, security, and relay setup
+- [docs/mcp-guide.md](./docs/mcp-guide.md) — MCP client cookbook, 21-tool reference, security, and relay setup
 - [docs/onboarding.md](./docs/onboarding.md) — Role-based adoption playbook and `.peers-team/areas.json` authoring guide
 - [docs/deploy.md](./docs/deploy.md) — Production deployment, migration, upgrade, and rollback
 - [docs/troubleshooting.md](./docs/troubleshooting.md) — Symptom-first diagnostic encyclopedia

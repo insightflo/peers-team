@@ -21,13 +21,13 @@ use crate::mcp_gateway as mcp_gateway_registry;
 use peers_relay::tunnel::{default_relay_key_path, HostUplinkHandle, HostUplinkStatus};
 use rusqlite::{Connection, ErrorCode};
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use teamd_access_invariants as inv;
 use teamd_core::db::{self, DbError};
 use teamd_core::evidence::{self, EvidenceError};
@@ -66,6 +66,8 @@ pub struct ServerConfig {
     pub broker_url: Option<String>,
     pub broker_token: Option<String>,
     pub watchdog_sec: u64,
+    /// Seconds between automatic GitHub syncs (`0` disables them; needs `github_token`).
+    pub github_sync_sec: u64,
     pub require_cross_device: bool,
     pub sse_keepalive_sec: u64,
     /// Believe `X-Forwarded-For` from any peer, not only from a proxy on this machine.
@@ -88,6 +90,7 @@ impl Default for ServerConfig {
             broker_url: None,
             broker_token: None,
             watchdog_sec: 15,
+            github_sync_sec: 300,
             require_cross_device: false,
             sse_keepalive_sec: DEFAULT_SSE_KEEPALIVE_SEC,
             trust_proxy_headers: false,
@@ -107,6 +110,7 @@ pub(crate) struct ServerState {
     pub(crate) web_dir: Option<PathBuf>,
     pub(crate) evidence_dir: PathBuf,
     pub(crate) github_client: Option<GitHubClient>,
+    pub(crate) github_sync_every: Option<Duration>,
     pub(crate) broker_client: Option<BrokerClient>,
     pub(crate) require_cross_device: bool,
     pub(crate) sse_keepalive: Duration,
@@ -306,6 +310,8 @@ impl TeamServer {
             web_dir: config.web_dir,
             evidence_dir: config.evidence_dir,
             github_client,
+            github_sync_every: (config.github_sync_sec > 0)
+                .then(|| Duration::from_secs(config.github_sync_sec)),
             broker_client,
             require_cross_device: config.require_cross_device,
             sse_keepalive: Duration::from_secs(config.sse_keepalive_sec.max(1)),
@@ -392,7 +398,129 @@ impl TeamServer {
     }
 }
 
+/// Compact fingerprint of a project's GitHub-synced state, excluding sync timestamps,
+/// so idle 5-minute polls do not force every open console to reload unchanged data.
+fn github_sync_snapshot(conn: &Connection, project_id: &str, result: &Value) -> String {
+    let areas: Vec<Value> = conn
+        .prepare(
+            "SELECT area_id, head_sha, ahead_by, behind_by, open_pr_number,
+                    ci_status, mergeable_state, area_violation, pr_title, pr_summary
+             FROM areas
+             WHERE project_id = ?1
+             ORDER BY area_id",
+        )
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map([project_id], |r| {
+                Ok(json!([
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                    r.get::<_, Option<String>>(9)?,
+                ]))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap_or_default();
+    json!({
+        "areas": areas,
+        "synced_areas": result["synced_areas"],
+        "drift_warnings": result["drift_warnings"],
+        "violations": result["violations"],
+        "remote_todos": result["remote_todos"],
+        "errors": result["errors"],
+    })
+    .to_string()
+}
+
+fn should_publish_github_sync(
+    last_snapshots: &mut HashMap<String, String>,
+    project_id: &str,
+    result: &Value,
+    snapshot: String,
+) -> bool {
+    let linked = result["linked_tasks"].as_i64().unwrap_or(0);
+    let merged = result["merged_tasks"].as_i64().unwrap_or(0);
+    let prev = last_snapshots.insert(project_id.to_string(), snapshot.clone());
+    // Publish on first observation, or whenever any synced field, area row, task link, or merge changed.
+    linked > 0 || merged > 0 || prev.as_deref() != Some(snapshot.as_str())
+}
+
+/// Keep branches, pull requests and merged tasks up to date without anyone pressing sync.
+fn start_github_sync(state: &Arc<ServerState>, stop: &Arc<AtomicBool>) {
+    let (Some(client), Some(every)) = (state.github_client.clone(), state.github_sync_every) else {
+        return;
+    };
+    let (state, stop) = (state.clone(), stop.clone());
+    let run = move || {
+        let mut last_problems: HashMap<String, String> = HashMap::new();
+        let mut last_snapshots: HashMap<String, String> = HashMap::new();
+        while !stop.load(Ordering::SeqCst) {
+            let results = state
+                .with_github_db(|conn| {
+                    let synced = github_sync::sync_all_projects(conn, &client)?;
+                    Ok::<_, rusqlite::Error>(
+                        synced
+                            .into_iter()
+                            .map(|(project_id, result)| {
+                                let snapshot = result
+                                    .as_ref()
+                                    .ok()
+                                    .map(|r| github_sync_snapshot(conn, &project_id, r));
+                                (project_id, result, snapshot)
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .and_then(|synced| synced.map_err(db::DbError::from));
+            match results {
+                Ok(results) => {
+                    for (project_id, result, snapshot) in results {
+                        let problem = match &result {
+                            Ok(r) => r["errors"][0]["error"].as_str().map(String::from),
+                            Err(message) => Some(message.clone()),
+                        };
+                        // An ongoing problem is worth one line, not one every few minutes.
+                        if let Some(message) = &problem {
+                            if last_problems.get(&project_id) != Some(message) {
+                                eprintln!("[teamd] GitHub sync of {project_id}: {message}");
+                            }
+                        }
+                        match problem {
+                            Some(message) => last_problems.insert(project_id.clone(), message),
+                            None => last_problems.remove(&project_id),
+                        };
+                        if let (Ok(r), Some(snap)) = (result, snapshot) {
+                            if should_publish_github_sync(&mut last_snapshots, &project_id, &r, snap)
+                            {
+                                state.publish(
+                                    "github_synced",
+                                    Some(json!({"project_id": project_id})),
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(e) => eprintln!("[teamd] GitHub sync could not use the database: {e}"),
+            }
+            let next = Instant::now() + every;
+            while Instant::now() < next && !stop.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(500).min(every));
+            }
+        }
+    };
+    if let Err(e) = thread::Builder::new().name("teamd-github-sync".to_string()).spawn(run) {
+        eprintln!("[teamd] automatic GitHub sync is off: {e}");
+    }
+}
+
 fn run_accept_loop(listener: TcpListener, state: Arc<ServerState>, stop: Arc<AtomicBool>) {
+    start_github_sync(&state, &stop);
     for incoming in listener.incoming() {
         if stop.load(Ordering::SeqCst) {
             break;

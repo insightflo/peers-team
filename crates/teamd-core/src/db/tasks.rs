@@ -814,6 +814,11 @@ pub fn transition_task(
     let existing_area_id = map_str(&existing, "area_id").unwrap_or("").to_string();
     let existing_milestone_id = map_str(&existing, "milestone_id").map(|s| s.to_string());
     let existing_title = map_str(&existing, "title").unwrap_or("").to_string();
+    // Back in the queue, or restarted after a block, the task gets a new run; evidence of
+    // the old one comes too late.
+    let ends_run = matches!(new_status, "queued" | "requeued")
+        || (old_status == "blocked" && matches!(new_status, "dispatched" | "accepted" | "running"));
+    let ended_fork_id = map_str(&existing, "fork_id").filter(|_| ends_run);
 
     let ts = now_ms();
     let new_attempt = existing_attempt + if new_status == "requeued" { 1 } else { 0 };
@@ -848,6 +853,9 @@ pub fn transition_task(
             audit_detail.insert("priority".into(), Value::from(p));
         }
     }
+    if let Some(fork_id) = ended_fork_id {
+        audit_detail.insert("previous_fork_id".into(), Value::from(fork_id));
+    }
     let audit_detail_str = Value::Object(audit_detail).to_string();
 
     let mut auto_thread_id: Option<String> = None;
@@ -861,8 +869,9 @@ pub fn transition_task(
                  assignee_id = ?4,
                  priority = ?5,
                  lease_until = ?6,
-                 updated_at = ?7
-             WHERE task_id = ?8",
+                 fork_id = CASE WHEN ?7 THEN NULL ELSE fork_id END,
+                 updated_at = ?8
+             WHERE task_id = ?9",
             rusqlite::params![
                 new_status,
                 new_attempt,
@@ -870,6 +879,7 @@ pub fn transition_task(
                 effective_assignee,
                 effective_priority,
                 effective_lease,
+                ends_run,
                 ts,
                 task_id,
             ],

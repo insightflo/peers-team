@@ -140,7 +140,7 @@ The fastest first connection is **Zero-Install MCP**: no daemon, no service mana
 7. Copy the **Claude Code**, **Codex / Cursor**, or **범용 JSON** snippet.
 8. Run the displayed **1줄 연결 테스트 (curl)**.
 
-Visible success check: the modal shows **무설치 MCP 키 발급됨**, **도구 20종 활성**, an endpoint ending in `/mcp`, and a SHA-256 fingerprint.
+Visible success check: the modal shows **무설치 MCP 키 발급됨**, **도구 21종 활성**, an endpoint ending in `/mcp`, and a SHA-256 fingerprint.
 
 ### Option B — issue the same token with `curl`
 
@@ -157,12 +157,12 @@ printf '%s\n' "$MCP_ISSUE_JSON" | python3 -c 'import json,sys; d=json.load(sys.s
 Expected output checkpoint:
 
 ```text
-mcp-quickstart-mcp
+mcp-quickstart-mcp-1a2b
 http://127.0.0.1:8788/mcp
-20
+21
 ```
 
-The exact host ID can differ if the display name is already present or normalized. The token itself is intentionally not echoed here. It is shown only once in the issuance response; store it in your MCP client configuration or a local secret manager.
+The four characters at the end of the host ID differ for every token. The token itself is intentionally not echoed here. It is shown only once in the issuance response; store it in your MCP client configuration or a local secret manager.
 
 ---
 
@@ -208,6 +208,7 @@ log_task_entry
 get_task_timeline
 list_area_commits
 update_area
+update_project
 list_project_members
 assign_project_member
 heartbeat
@@ -222,20 +223,21 @@ gateway_call_tool
 
 If you receive HTML instead of JSON, a reverse proxy or Cloudflare Access policy is intercepting `/mcp`; use the exact checks in [the MCP guide](./mcp-guide.md#cloudflare-access-and-mcp-bearer-bypass).
 
-The default catalog contains these 20 tools:
+The default catalog contains these 21 tools:
 
 | Tool | First-use meaning |
 |---|---|
 | `team_overview` | Current project, milestone, task KPI, and waiting-decision summary. |
 | `list_tasks` | Task list filtered by project, milestone, area, or status, including detail fields. |
-| `next_task` | Actionable tasks, open inbox items, and recent resolved ADRs. |
-| `claim_task` | Claim a task or transition its status. |
+| `next_task` | What you can work on now, what still waits, open inbox items, and recent resolved ADRs. |
+| `claim_task` | Take a task as its owner, or report a status change. |
 | `create_task` | Create a task with description, spec/issue links, and acceptance criteria. |
 | `update_task` | Update task details and check acceptance criteria. |
 | `log_task_entry` | Append a worklog, comment, blocker, or decision to the task timeline. |
 | `get_task_timeline` | Read the unified worklog, audit, decision, and evidence timeline. |
 | `list_area_commits` | Inspect area branch commits, PR file changes, and CI checks. |
 | `update_area` | Update an area description, scope globs, or owner so humans understand the boundary. |
+| `update_project` | Update a project's description, portfolio summary, or deploy URL. |
 | `list_project_members` | Read the project-scoped participant and ownership roster. |
 | `assign_project_member` | Assign or remove a project participant role and owned areas. |
 | `heartbeat` | Refresh device/agent liveness and the active task lease. |
@@ -251,7 +253,7 @@ The default catalog contains these 20 tools:
 
 Clients with a small tool-use context can use `<TEAM_URL>/mcp?compact_tools=1` as the endpoint or send the `X-MCP-Compact-Tools: 1` header. In that mode `tools/list` exposes only two meta-tools:
 
-- `team_search_tools` — search the 20-tool catalog and optionally include input schemas.
+- `team_search_tools` — search the 21-tool catalog and optionally include input schemas.
 - `team_call_tool` — invoke one catalog tool by exact name with a JSON `arguments` object.
 
 ```json
@@ -269,13 +271,13 @@ These seven tools populate the revamped dashboard detail surfaces. Replace place
 `create_task`:
 
 ```json
-{"name":"create_task","arguments":{"title":"Update onboarding docs","area_id":"docs","priority":"P1","description":"Synchronize quickstart and onboarding copy.","spec_path":"docs/quickstart.md","spec_url":"https://example.com/specs/mcp-uxi","issue_url":"https://github.com/org/repo/issues/123","issue_number":123,"acceptance_criteria":[{"text":"20 tools documented","done":false},{"text":"Gates pass","done":false}]}}
+{"name":"create_task","arguments":{"title":"Update onboarding docs","area_id":"docs","priority":"P1","description":"Synchronize quickstart and onboarding copy.","spec_path":"docs/quickstart.md","spec_url":"https://example.com/specs/mcp-uxi","issue_url":"https://github.com/org/repo/issues/123","issue_number":123,"acceptance_criteria":[{"text":"21 tools documented","done":false},{"text":"Gates pass","done":false}]}}
 ```
 
 `update_task`:
 
 ```json
-{"name":"update_task","arguments":{"task_id":"<TASK_ID>","description":"Updated scope after review.","acceptance_criteria":[{"text":"20 tools documented","done":true},{"text":"Gates pass","done":false}]}}
+{"name":"update_task","arguments":{"task_id":"<TASK_ID>","description":"Updated scope after review.","acceptance_criteria":[{"text":"21 tools documented","done":true},{"text":"Gates pass","done":false}]}}
 ```
 
 `log_task_entry`:
@@ -314,6 +316,15 @@ Use `assign_project_member` only for the project roster shown under **⑥ 팀원
 
 ## 5. Pick up the first task
 
+Every open task of the sample project either has an owner or waits for a blocked one, so add one that is free:
+
+```bash
+./scripts/pt --url "$TEAMD_URL" task add "Try the quickstart" --area docs --priority P2 \
+  --desc "Practice task" --criteria "Claimed once"
+```
+
+Expected output checkpoint: `Created task: T-… [queued] area=docs`.
+
 Ask the server for the next eligible task:
 
 ```bash
@@ -323,7 +334,7 @@ curl -fsS -X POST "$TEAMD_URL/mcp" \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"next_task","arguments":{}}}'
 ```
 
-Expected output checkpoint: the JSON-RPC response contains `result.content[0].text`, and inside that text is a serialized result with `caller`, `actionable_tasks`, `open_inbox`, and `recent_resolved_adrs`. Each actionable task has fields such as `task_id`, `title`, `status`, `area_id`, and `priority`. If the seeded queue is empty, `actionable_tasks` is an empty list.
+Expected output checkpoint: the JSON-RPC response contains `result.content[0].text`, and inside that text is a serialized result with `caller`, `actionable_tasks`, `actionable_total`, `waiting_tasks`, `open_inbox`, and `recent_resolved_adrs`. Your task is in `actionable_tasks`, with fields such as `task_id`, `title`, `status`, `area_id`, and `priority`. `waiting_tasks` names the tasks that cannot start yet and what they wait for.
 
 For a CLI-first view, compare the board:
 
@@ -344,7 +355,7 @@ curl -fsS -X POST "$TEAMD_URL/mcp" \
   -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"claim_task","arguments":{"task_id":"<TASK_ID>"}}}'
 ```
 
-Expected output checkpoint: the embedded task payload shows the task assigned to the MCP device/member and moved into `running` when no explicit status is passed. If another worker already holds the lease, you receive a conflict-style error instead; run `next_task` again rather than force-claiming.
+Expected output checkpoint: the embedded task payload shows your device as `assignee_id` and the status `running`. The task is yours for 60 minutes, and each `heartbeat` with its `task_id` starts the 60 minutes again. If another agent holds the task, or it waits for another task or for a person to approve its area, you get an error that says so; run `next_task` again.
 
 ---
 
@@ -367,7 +378,7 @@ team_overview / next_task / list_project_members
 The important boundaries are:
 
 - `claim_task` creates a lease; it does not prove correctness.
-- `heartbeat` keeps the lease fresh while work is active.
+- `heartbeat` with the `task_id` keeps the lease while work is active. Without one for 60 minutes, the task goes back to the queue for another agent.
 - `create_task` and `update_task` feed **① 목표·WBS** and **② 할일 보드** with descriptions, spec/issue links, and acceptance criteria.
 - `log_task_entry` and `get_task_timeline` keep progress, blockers, decisions, audits, and evidence in one task timeline.
 - `list_area_commits` feeds **③ 영역·브랜치** and the **④ PR·배포** pipeline with current branch, PR-file, and CI state.
@@ -413,6 +424,8 @@ Expected output checkpoint on Windows:
 ```text
 [peers-team] Installed and started PeersTeamReporter for host_id='<your-host>'.
 ```
+
+On Linux the reporter runs as a user service, which stops when that user logs out. On a server, run `sudo loginctl enable-linger "$(id -un)"` once so that it keeps running.
 
 The enrollment code expires and is single-use. If it expires, revoke/reissue it from the console instead of reusing a copied URL.
 
@@ -482,7 +495,7 @@ The console blocks the demo reset action outside the local no-auth demo context.
 1. `curl: (7) Failed to connect` → the demo terminal is stopped or the port differs; rerun `./scripts/run-demo.sh` and verify `curl -fsS "$TEAMD_URL/health"`.
 2. HTML instead of JSON from `/mcp` → a proxy login page is intercepting the endpoint; see [Troubleshooting](./troubleshooting.md) and [Cloudflare Access checks](./mcp-guide.md#cloudflare-access-and-mcp-bearer-bypass).
 3. `401 Invalid or revoked device token` → the token was rotated/revoked or copied with whitespace; issue a new MCP token.
-4. No task from `next_task` → the queue is empty, the task is blocked by dependencies, or it is already leased; inspect `pt status` and the console board.
+4. No task from `next_task` → the queue is empty, another agent holds the tasks, or they wait for other tasks (see `waiting_tasks`); add one as in [step 5](#5-pick-up-the-first-task) or inspect `pt status` and the console board.
 5. Reporter never appears → check the OS service (`launchctl`, `systemctl --user`, or `schtasks`) and then use [the symptom-first guide](./troubleshooting.md).
 
 ---

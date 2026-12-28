@@ -288,6 +288,13 @@ def ingest_evidence(
         payload.get("idempotency_key")
         or f"{fork_id}:{target_head}:{verdict_sha256}"
     )
+    is_taken = conn.execute(
+        "SELECT 1 FROM evidence WHERE idempotency_key = ? AND task_id != ?",
+        (idempotency_key, task_id),
+    ).fetchone()
+    if is_taken:
+        # Two tasks can share a commit and a verdict; each still needs its own evidence.
+        idempotency_key = f"{task_id}:{idempotency_key}"
 
     # Idempotency check (return cached result with zero duplicate audit/writes)
     existing_ev = conn.execute(
