@@ -816,6 +816,11 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
 .thread-card:hover{border-color:var(--border-2)}
 .thread-card.selected{border-color:var(--cyan);background:var(--cyan-bg)}
 
+/* TEAM-03: 결정 카드 인박스 관문 액션/안내 (제안 승인 · 팀원 검증) */
+.thr-card-acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.thr-card-hint{display:flex;align-items:flex-start;gap:5px;font-size:11.5px;line-height:1.5;color:var(--amber);background:var(--amber-bg);border:1px solid var(--amber-bd);border-radius:7px;padding:5px 8px;word-break:keep-all;overflow-wrap:anywhere}
+@media(max-width:820px),(max-height:480px) and (orientation:landscape){.thr-card-acts .btn{min-height:44px}.thr-card-hint{font-size:12px}}
+
 .topo-box{
   background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);
   overflow:hidden;display:flex;flex-direction:column;
@@ -5501,6 +5506,97 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .uxi-member-card{padding:10px 11px}
   .uxi-roster-chip{min-height:32px;font-size:12px}
 }
+
+/* =========================================================
+   TEAM-03: 초대된 팀원 · 1회용 초대 링크 관리 섹션
+   (기존 uxi-proj-roster/uxi-member-card 토큰 재사용, 신규 색상 없음)
+   ========================================================= */
+.uxi-people-warn{
+  display:flex;flex-direction:column;align-items:flex-start;gap:5px;
+  padding:9px 11px;margin-bottom:10px;border:1px solid var(--amber-bd);
+  border-radius:9px;background:var(--amber-bg);color:var(--text);font-size:12.5px;
+}
+.uxi-people-warn b{display:flex;align-items:center;gap:5px;color:var(--amber)}
+.uxi-people-warn span{color:var(--soft);line-height:1.5;word-break:keep-all}
+.uxi-people-warn-acts{margin-top:2px}
+.uxi-join-result{
+  display:flex;flex-direction:column;align-items:flex-start;gap:6px;
+  padding:10px 11px;margin-bottom:10px;border:1px solid var(--emerald-bd);
+  border-radius:9px;background:var(--emerald-bg);font-size:12.5px;color:var(--text);
+}
+.uxi-join-result>b{display:flex;align-items:center;gap:5px;color:var(--emerald-dark);word-break:keep-all}
+.uxi-join-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%;min-width:0}
+.uxi-join-row input{
+  flex:1;min-width:220px;min-height:30px;padding:4px 9px;border:1px solid var(--border-2);
+  border-radius:7px;background:var(--surface);color:var(--text);
+  font-family:var(--mono);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;
+}
+.uxi-join-row input:hover{border-color:var(--klic-control-border-hover)}
+.uxi-people-form{
+  display:flex;flex-direction:column;gap:7px;align-items:flex-start;
+  padding:10px 11px;margin-bottom:12px;border:1px solid var(--border);
+  border-radius:9px;background:var(--surface-2);
+}
+.uxi-people-form-fields{display:flex;align-items:center;gap:7px;flex-wrap:wrap;width:100%;min-width:0}
+.uxi-people-form-fields input[type="text"]{
+  flex:1;min-width:180px;min-height:30px;padding:4px 10px;border:1px solid var(--border-2);
+  border-radius:7px;background:var(--surface);color:var(--text);font-size:12.5px;
+}
+.uxi-people-form-fields input[type="text"]:focus{border-color:var(--cyan)}
+.uxi-people-form-fields input[type="text"]::placeholder{color:var(--muted)}
+.uxi-people-proj-list{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.uxi-people-proj{
+  display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 10px;
+  border:1px solid var(--border-2);border-radius:999px;background:var(--surface);
+  color:var(--text);font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;
+}
+.uxi-people-proj:hover{border-color:var(--cyan);color:var(--cyan)}
+.uxi-people-proj input{margin:0;accent-color:var(--cyan);width:14px;height:14px;cursor:pointer;flex-shrink:0}
+.uxi-people-proj span{max-width:180px;overflow:hidden;text-overflow:ellipsis}
+.uxi-people-form-note{font-size:11.5px;color:var(--muted);line-height:1.5;word-break:keep-all}
+.uxi-person-dev-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--soft);min-width:0}
+.uxi-person-card.is-removed{opacity:.62}
+@media (max-width:820px),(max-height:480px) and (orientation:landscape){
+  .uxi-people-form-fields input[type="text"]{min-height:44px;font-size:13px}
+  .uxi-people-proj{min-height:40px;font-size:12.5px}
+  .uxi-people-proj input{width:18px;height:18px}
+  .uxi-join-row input{min-height:44px;font-size:12px;min-width:0;flex:1 1 200px}
+  .uxi-join-row .btn{min-height:44px}
+}
+
+.uxi-proposal-bar {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent, #60a5fa) 35%, transparent);
+  background: color-mix(in srgb, var(--accent, #60a5fa) 10%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.uxi-proposal-bar-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg, #e2e8f0);
+}
+.uxi-proposal-bar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.uxi-proposal-bar-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.uxi-proposal-bar-title {
+  font-size: 12.5px;
+  min-width: 0;
+  flex: 1 1 180px;
+  overflow-wrap: anywhere;
+}
 /* === KLIC DESIGN SYSTEM RSI LAYER (Lap 1) === */
 body{letter-spacing:-.02em}
 h1,h2,h3,.insp-title,.sec-title{text-wrap:balance;line-height:1.35}
@@ -6647,6 +6743,8 @@ p,.onb-helper{text-wrap:pretty}
     threads: [],
     devices: [],
     projectParticipants: [],
+    people: [],
+    peopleSignInEnabled: false, // TEAM-03: GET /api/people sign_in_enabled (owner-only when sign-in required)
     feedEvents: [],
     // 뷰 상태
     wbsViewMode: 'gantt', // gantt | calendar
@@ -7972,7 +8070,12 @@ p,.onb-helper{text-wrap:pretty}
   // MOB3-R02: 전용 통합 액션 센터 바텀시트 (#mobInboxSheet) & 원탭 복귀 플로팅 필
   // =========================================================
   const MOB3_KIND_LABELS = { blocker: '차단', risk: '리스크', decision: '결단', discussion: '논의', agreement: '합의' };
-  const UXI_THREAD_KIND_LABELS = { blocker: '막힘', risk: '위험', agreement: '협의', decision: '확정', discussion: '논의' };
+  const UXI_THREAD_KIND_LABELS = {
+    blocker: '막힘', risk: '위험', agreement: '협의', decision: '확정', discussion: '논의',
+    // TEAM-03: 인박스 관문 유형 한글 라벨 (결정 보드·표 공통)
+    blocked_task: '차단 해제', merge_pr: 'PR 병합', check_task: '검증 확인',
+    task_proposal: '제안 승인', member_check: '팀원 검증', area_approval: '영역 승인', thread: '스레드'
+  };
   function uxiThreadKindLabel(kind) {
     return UXI_THREAD_KIND_LABELS[String(kind || 'discussion')] || '논의';
   }
@@ -8870,13 +8973,19 @@ p,.onb-helper{text-wrap:pretty}
         await ensureThreadDetail(targetId, true);
       }
     } else if (state.tab === 'devices') {
-      const [dv, tk] = await Promise.all([
+      const [dv, tk, pplRes] = await Promise.all([
         api(`/api/devices${qs({ project_id: pid })}`),
-        api(`/api/tasks${qs({ project_id: pid })}`)
+        api(`/api/tasks${qs({ project_id: pid })}`),
+        // TEAM-03: 초대된 팀원 목록 (owner 전용일 수 있어 실패 시 뷰는 유지)
+        api(`/api/people`).catch(() => null)
       ]);
       state.devices = dv.devices || [];
       state.projectParticipants = Array.isArray(dv.project_participants) ? dv.project_participants : [];
       state.tasks = tk.tasks || [];
+      if (pplRes) {
+        state.people = Array.isArray(pplRes.people) ? pplRes.people : [];
+        state.peopleSignInEnabled = Boolean(pplRes.sign_in_enabled);
+      }
     }
   }
 
@@ -15602,6 +15711,22 @@ p,.onb-helper{text-wrap:pretty}
     return Array.from(tags).map(t => `<span class="badge ${t === '승인 필수' ? 'danger' : ''}">${esc(t)}</span>`).join('');
   }
 
+  // TEAM-03: 결정 카드 유형 배지(한글 라벨) + 신규 인박스 관문 카드의 액션/안내
+  function decisionKindBadgeHtml(it) {
+    const cls = it.severity === 'critical' ? 'danger' : it.lane === 'resolved' ? 'ok' : 'warn';
+    return `<span class="badge ${cls}">${esc(uxiThreadKindLabel(it.kind))}</span>`;
+  }
+
+  function decisionCardInboxActionsHtml(it) {
+    if (it.kind === 'task_proposal') {
+      return `<div class="thr-card-acts"><button type="button" class="btn xs primary" data-proposal-approve="${esc(it.refId)}" title="제안된 과제를 승인해 프로젝트에 반영합니다">제안 승인</button></div>`;
+    }
+    if (it.kind === 'member_check') {
+      return `<div class="thr-card-hint" role="note">${icoSvg('shield', 11)} 주인 컴퓨터의 검증·확인이 필요합니다 — 카드를 누르면 과제 상세가 열립니다.</div>`;
+    }
+    return '';
+  }
+
   function buildDecisionItems() {
     const thrMap = new Map();
     state.threads.forEach(t => thrMap.set(t.thread_id, t));
@@ -15658,11 +15783,11 @@ p,.onb-helper{text-wrap:pretty}
     return items;
   }
 
-  function getReactions(msgKey, seedIdx = 0) {
+  function getReactions(msgKey) {
     if (!state.reactions[msgKey]) {
       state.reactions[msgKey] = {
-        agree: (seedIdx % 2) + 1,
-        review: seedIdx % 2 === 0 ? 1 : 0,
+        agree: 0,
+        review: 0,
         risk: 0,
         mine: new Set()
       };
@@ -15673,24 +15798,14 @@ p,.onb-helper{text-wrap:pretty}
   function buildWorkReceiptSteps(author, thread, linkedTask, audits) {
     const low = String(author || '').toLowerCase();
     if (low === 'human' || low === '대표' || low === 'pm') return null;
-    const areaName = thread?.area_name || thread?.area_id || 'shared';
-    const steps = [];
-    if (Array.isArray(audits) && audits.length) {
-      audits.slice(0, 4).forEach(a => {
-        steps.push({ label: `${a.event || 'step'} · ${a.actor || author}`, ms: a.at });
-      });
-    } else {
-      const modelHint = low.includes('verif') ? 'Claude Sonnet' : low.includes('win') ? 'Gemini Pro' : 'Claude / Gemini';
-      steps.push({ label: `Thought · ${modelHint}` });
-      steps.push({ label: `Read /src/${areaName}/** (scope check)` });
-      if (linkedTask?.pr_number) {
-        steps.push({ label: `Checked PR #${linkedTask.pr_number} · ${String(linkedTask.merge_danger_door || 'two-way').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능')}` });
-      } else {
-        steps.push({ label: `Ran area boundary & contract verification` });
-      }
-      steps.push({ label: thread?.status === 'needs_human' ? 'Asked for human approval' : `Posted to #${areaName}` });
-    }
-    const secs = 8 + (steps.length * 4) + (String(author || '').length % 7);
+    if (!Array.isArray(audits) || !audits.length) return null;
+    const steps = audits.slice(0, 4).map(a => ({
+      label: `${a.event || 'step'} · ${a.actor || author}`,
+      ms: a.at
+    }));
+    const firstMs = Number(steps[0]?.ms || 0);
+    const lastMs = Number(steps[steps.length - 1]?.ms || 0);
+    const secs = firstMs > 0 && lastMs >= firstMs ? Math.round((lastMs - firstMs) / 1000) : 0;
     return { count: steps.length, secs, steps };
   }
 
@@ -15722,12 +15837,32 @@ p,.onb-helper{text-wrap:pretty}
         waitingOn
       };
     }
-    // 3) 연결된 차단/머지 대기 과제 또는 inbox 항목
+    // 3) 연결된 차단/머지 대기 과제 또는 inbox 항목 (TEAM-03: 제안 승인 · 팀원 검증 관문 추가)
     const relInbox = (state.inbox || []).find(ib =>
       (thread.task_id && ib.ref_id === thread.task_id) ||
       (thread.area_id && ib.area_id === thread.area_id && ib.kind !== 'thread')
     );
-    if (relInbox && (relInbox.kind === 'merge_pr' || relInbox.kind === 'blocked_task')) {
+    if (relInbox && ['merge_pr', 'blocked_task', 'task_proposal', 'member_check'].includes(relInbox.kind)) {
+      if (relInbox.kind === 'task_proposal') {
+        return {
+          kind: 'task_proposal',
+          targetId: relInbox.ref_id,
+          headline: `${relInbox.meta?.proposer_name || '초대된 팀원'}가 [${relInbox.meta?.task_title || thread.title}] 작업 제안을 올렸습니다 — 승인이 필요합니다`,
+          code: `task: ${relInbox.ref_id} · proposed_by: ${relInbox.meta?.proposed_by_person_id || '-'}\n승인하면 제안된 과제가 프로젝트에 반영됩니다`,
+          approveLabel: '제안 승인',
+          waitingOn
+        };
+      }
+      if (relInbox.kind === 'member_check') {
+        return {
+          kind: 'member_check',
+          targetId: relInbox.ref_id,
+          headline: `[${relInbox.meta?.task_title || thread.title}] 초대된 팀원 작업의 검증 확인이 필요합니다`,
+          code: `task: ${relInbox.ref_id} · 상태: verifying\n팀원 장치가 제출한 증거(evidence)를 주인 컴퓨터에서 확인해야 합니다`,
+          approveLabel: '확인 · 과제 상세 열기',
+          waitingOn
+        };
+      }
       const prTxt = linkedTask?.pr_number ? `PR #${linkedTask.pr_number}` : relInbox.ref_id;
       const danger = linkedTask?.merge_danger_door || (relInbox.severity === 'critical' ? 'one-way' : 'two-way');
       const dangerLbl = String(danger).replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능');
@@ -15874,9 +16009,10 @@ p,.onb-helper{text-wrap:pretty}
       const label = String(opt.label || '');
       const desc = opt.description ? String(opt.description) : '';
       const preview = opt.preview ? String(opt.preview) : '';
+      const optVal = String((opt && opt.value !== undefined && opt.value !== null && opt.value !== '') ? opt.value : label);
       return `
         <div class="qcard-opt-wrap">
-          <button type="button" class="qcard-opt ${on ? 'on' : ''}" role="${role}" aria-checked="${on ? 'true' : 'false'}" data-q-inter="${esc(inter.interaction_id)}" data-q-idx="${qi}" data-q-opt="${oi}" aria-label="${esc(label)}">
+          <button type="button" class="qcard-opt ${on ? 'on' : ''}" role="${role}" aria-checked="${on ? 'true' : 'false'}" data-q-inter="${esc(inter.interaction_id)}" data-q-idx="${qi}" data-q-opt="${oi}" data-q-val="${esc(optVal)}" aria-label="${esc(label)}">
             <span class="qcard-opt-radio" aria-hidden="true"></span>
             <span class="qcard-opt-body">
               <span class="qcard-opt-label">${esc(label)}</span>
@@ -15929,8 +16065,12 @@ p,.onb-helper{text-wrap:pretty}
     const rawAnswers = Array.isArray(inter.answers) ? inter.answers
       : (inter.answer && Array.isArray(inter.answer.answers) ? inter.answer.answers : []);
     const rows = rawAnswers.slice(0, 10).map((a, i) => {
-      const labels = Array.isArray(a && a.selected_labels) ? a.selected_labels.filter(Boolean) : [];
-      const free = a && typeof a.free_text === 'string' ? a.free_text.trim() : '';
+      const labels = Array.isArray(a && a.selected_labels) && a.selected_labels.length
+        ? a.selected_labels.filter(Boolean)
+        : (Array.isArray(a && a.selected) ? a.selected.filter(Boolean) : []);
+      const free = a && typeof a.other_text === 'string'
+        ? a.other_text.trim()
+        : (a && typeof a.free_text === 'string' ? a.free_text.trim() : '');
       const txt = [labels.join(', '), free].filter(Boolean).join(labels.length && free ? ' · ' : '') || '-';
       const hdr = (a && a.header) || `Q${(typeof a && a.question_index === 'number' ? a.question_index : i) + 1}`;
       return `<div class="qcard-receipt-row"><span class="qcard-chip">${esc(String(hdr))}</span><span class="qcard-receipt-txt">${esc(txt)}</span></div>`;
@@ -16118,15 +16258,19 @@ p,.onb-helper{text-wrap:pretty}
       ? `<span class="badge cyan db-area-pill">영역 ${esc(linkedArea.name || linkedArea.area_id)}</span>`
       : (areaNames.length ? `<span class="badge cyan db-area-pill">영역 ${esc(areaNames[0])}</span>` : '');
     const calmWait = gate.kind === 'thread_resolve' && (gate.waitingOn === 'external' || gate.waitingOn === 'agent');
-    const waitBadge = calmWait
-      ? (gate.waitingOn === 'external'
-        ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
-        : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>')
-      : prof.waitingKind === 'human'
-        ? '<span class="db-badge db-human">' + icoSvg('user', 12) + ' 대표 결단 필요</span>'
-        : prof.waitingKind === 'external'
-          ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
-          : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>';
+    const waitBadge = gate.kind === 'task_proposal'
+      ? '<span class="db-badge">' + icoSvg('user', 12) + ' 작업 제안 승인 대기</span>'
+      : gate.kind === 'member_check'
+        ? '<span class="db-badge db-human">' + icoSvg('shield', 12) + ' 팀원 검증 확인 필요</span>'
+        : calmWait
+          ? (gate.waitingOn === 'external'
+            ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
+            : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>')
+          : prof.waitingKind === 'human'
+            ? '<span class="db-badge db-human">' + icoSvg('user', 12) + ' 대표 결단 필요</span>'
+            : prof.waitingKind === 'external'
+              ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
+              : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>';
     const impacts = areaNames.length ? areaNames : ['공통 영역'];
     const defaultOptIdx = Math.max(0, prof.options.findIndex(o => o.recommended));
     const optionHtml = prof.options.length ? `
@@ -16144,9 +16288,11 @@ p,.onb-helper{text-wrap:pretty}
       <div class="db-section-label">최근 보고 내용</div>
       <div class="db-body">${esc(truncText(latestReport, 240))}</div>
       <div class="db-missing-warn" role="note">에이전트가 구체적인 결정 질문·선택지를 아직 등록하지 않았습니다.</div>` : '';
-    const approveEffectText = unstructuredHuman && !thr?.approve_effect && !thr?.approval_effect
-      ? '미등록 — 아래 버튼으로 에이전트에 선택지·효과 정리를 요청하거나 직접 결론을 입력하세요.'
-      : prof.approveEffect;
+    const approveEffectText = gate.kind === 'member_check'
+      ? '확인 버튼으로 과제 상세를 열어 증거를 검토하고, 문제가 없으면 과제를 완료로 전환할 수 있습니다.'
+      : unstructuredHuman && !thr?.approve_effect && !thr?.approval_effect
+        ? '미등록 — 아래 버튼으로 에이전트에 선택지·효과 정리를 요청하거나 직접 결론을 입력하세요.'
+        : prof.approveEffect;
     const waitReason = String(prof.waitingReason || prof.summary || prof.question || gate.headline || '').trim();
     const waitBox = calmWait
       ? `<div class="db-wait-box"><b>대기 사유:</b> ${esc(truncText(waitReason, 240) || '외부 응답·승인 대기 중')}</div>`
@@ -16737,7 +16883,7 @@ p,.onb-helper{text-wrap:pretty}
               ${activeQuad.items.length ? activeQuad.items.map(it => `
                 <article class="thread-card" data-dec-uid="${esc(it.uid)}">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                    <span class="badge ${it.severity === 'critical' ? 'danger' : it.lane === 'resolved' ? 'ok' : 'warn'}">${esc(it.kind)}</span>
+                    ${decisionKindBadgeHtml(it)}
                     <span class="mono muted" style="font-size:12px">${esc(it.refId)} · ${it.ageHrs}h</span>
                   </div>
                   <div class="thread-card-title">${esc(it.title)}</div>
@@ -16745,6 +16891,7 @@ p,.onb-helper{text-wrap:pretty}
                     ${it.areas.map(a => areaColorBadge(a)).join('')}
                     ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
                   </div>
+                  ${decisionCardInboxActionsHtml(it)}
                 </article>
               `).join('') : '<div class="muted" style="padding:14px;text-align:center;font-size:13px">이 사분면에 해당하는 항목이 없습니다.</div>'}
             </div>
@@ -16795,7 +16942,7 @@ p,.onb-helper{text-wrap:pretty}
                   return `
                     <article class="thread-card ${isSel ? 'selected' : ''}" data-dec-uid="${esc(it.uid)}">
                       <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
-                        <span class="badge ${it.severity === 'critical' ? 'danger' : it.lane === 'resolved' ? 'ok' : 'warn'}">${esc(it.kind)}</span>
+                        ${decisionKindBadgeHtml(it)}
                         <span class="mono muted" style="font-size:10px">${esc(it.refId)} · ${it.ageHrs}h</span>
                       </div>
                       <div class="thread-card-title">${esc(it.title)}</div>
@@ -16803,6 +16950,7 @@ p,.onb-helper{text-wrap:pretty}
                         ${it.areas.map(a => areaColorBadge(a)).join('')}
                         ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
                       </div>
+                      ${decisionCardInboxActionsHtml(it)}
                       <div class="wait-age-track" title="대기 ${it.ageHrs}시간"><div class="wait-age-fill ${it.severity === 'critical' ? 'crit' : ''}" style="width:${agePct}%"></div></div>
                       ${it.resolution ? `<div style="font-size:10.5px;color:var(--emerald-dark);background:var(--emerald-bg);padding:4px 7px;border-radius:6px"><b>ADR:</b> ${esc(it.resolution)}</div>` : ''}
                     </article>
@@ -16848,6 +16996,19 @@ p,.onb-helper{text-wrap:pretty}
         ctaLabel: '+ 새 논의 열기',
         guideTab: 'glossary'
       }) : ''}
+      ${state.threadViewMode === 'room' ? (() => {
+        const proposals = (state.inbox || []).filter(ib => ib.kind === 'task_proposal');
+        if (!proposals.length) return '';
+        return `<div class="uxi-proposal-bar" role="region" aria-label="제안 승인 대기">
+          <div class="uxi-proposal-bar-head">제안 승인 대기 <b>${proposals.length}건</b></div>
+          <div class="uxi-proposal-bar-list">${proposals.map(ib => `
+            <div class="uxi-proposal-bar-item">
+              <span class="uxi-proposal-bar-title">${esc(ib.title || ib.ref_id)}</span>
+              <button type="button" class="btn xs primary" data-proposal-approve="${esc(ib.ref_id)}">제안 승인</button>
+            </div>`).join('')}
+          </div>
+        </div>`;
+      })() : ''}
       ${bodyHtml}
     `;
 
@@ -16910,7 +17071,7 @@ p,.onb-helper{text-wrap:pretty}
         } else {
           await openThreadInspector(it.refId);
         }
-      } else if (['blocked_task', 'merge_pr', 'check_task'].includes(it.kind)) {
+      } else if (['blocked_task', 'merge_pr', 'check_task', 'task_proposal', 'member_check'].includes(it.kind)) {
         const t = state.tasks.find(x => x.task_id === it.refId);
         if (t) await openTaskInspector(t);
         const relThr = state.threads.find(x => x.task_id === it.refId);
@@ -16924,6 +17085,19 @@ p,.onb-helper{text-wrap:pretty}
         if (a) openAreaInspector(a);
       }
       renderThreadsView(el);
+    }));
+
+    // TEAM-03: 작업 제안 승인 (카드 인라인 액션 → POST /api/tasks/<id>/approve-proposal)
+    el.querySelectorAll('[data-proposal-approve]').forEach(btn => btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const tid = btn.dataset.proposalApprove;
+      if (!tid) return;
+      btn.disabled = true;
+      try {
+        await api(`/api/tasks/${encodeURIComponent(tid)}/approve-proposal`, { method: 'POST', body: JSON.stringify({}) });
+        toast(`${fmtHumanId(tid, 'task')} 작업 제안을 승인했습니다.`, 'ok');
+        await refreshAll();
+      } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
     }));
 
     // 회의실 이벤트 바인딩
@@ -17097,16 +17271,20 @@ p,.onb-helper{text-wrap:pretty}
           const cur = state.qcardSel[qcardSelKey(interId, qi)] || { opts: new Set(), free: '' };
           const freeVal = (el.querySelector(`.qcard-free-input[data-q-inter="${CSS.escape(interId)}"][data-q-idx="${qi}"]`)?.value || cur.free || '').trim();
           const optEls = [...(card.querySelectorAll(`.qcard-q[data-qcard-q="${qi}"] .qcard-opt:not(.qcard-opt-free)[data-q-inter="${CSS.escape(interId)}"][data-q-idx="${qi}"]`) || [])];
-          const selectedLabels = optEls.filter(ob => ob.getAttribute('aria-checked') === 'true').map(ob => String(ob.querySelector('.qcard-opt-label')?.textContent || '').trim()).filter(Boolean);
-          if (!selectedLabels.length && !freeVal) {
+          const checkedEls = optEls.filter(ob => ob.getAttribute('aria-checked') === 'true');
+          const selected = checkedEls.map(ob => String(ob.dataset.qVal || '').trim()).filter(Boolean);
+          const selectedLabels = checkedEls.map(ob => String(ob.querySelector('.qcard-opt-label')?.textContent || '').trim()).filter(Boolean);
+          if (!selected.length && !freeVal) {
             toast(`Q${qi + 1}: 항목을 선택하거나 직접 입력해주세요. (공백만 입력은 제출되지 않습니다)`, 'err');
             return;
           }
           answers.push({
+            question_id: String((q && q.id) || `q${qi + 1}`),
             question_index: qi,
             header: String((q && q.header) || ''),
+            selected,
             selected_labels: selectedLabels,
-            free_text: freeVal
+            other_text: freeVal
           });
         }
         const orig = btn.textContent;
@@ -17395,6 +17573,16 @@ p,.onb-helper{text-wrap:pretty}
             const nextSt = kind === 'merge_pr' ? 'done' : 'running';
             const r = await api(`/api/tasks/${encodeURIComponent(target)}/transition`, { method: 'POST', body: JSON.stringify({ status: nextSt, actor: 'human' }) });
             toast(`${fmtHumanId(target, 'task')} 승인 처리되었습니다 (${nextSt}).`, 'ok', undoToastAction(r?._undoEntryId));
+          } else if (kind === 'task_proposal') {
+            await api(`/api/tasks/${encodeURIComponent(target)}/approve-proposal`, { method: 'POST', body: JSON.stringify({}) });
+            toast(`${fmtHumanId(target, 'task')} 작업 제안을 승인했습니다.`, 'ok');
+          } else if (kind === 'member_check') {
+            toast('검증 확인을 위해 과제 상세를 엽니다. 주인 컴퓨터에서 증거를 확인해 주세요.', 'info');
+            await ensureThreadDetail(state.activeThreadId, true);
+            await refreshAll();
+            const mt = (state.tasks || []).find(x => x.task_id === target);
+            if (mt) await openTaskInspector(mt);
+            return;
           } else if (kind === 'thread_resolve') {
             const selectedOpt = el.querySelector('#inlineWaitCard input[name="dbriefOpt"]:checked');
             const payload = selectedOpt
@@ -17955,6 +18143,225 @@ p,.onb-helper{text-wrap:pretty}
     if (subBtn) { subBtn.textContent = '제외하기'; subBtn.classList.remove('primary'); subBtn.classList.add('danger'); }
   }
 
+  // =========================================================
+  // TEAM-03: 초대된 팀원 (invited people) — 1회용 초대 링크 · 프로젝트 접근 · 내보내기
+  // =========================================================
+  function invitedPeopleList() {
+    return Array.isArray(state.people) ? state.people : [];
+  }
+
+  async function refreshPeopleData() {
+    try {
+      const r = await api('/api/people');
+      state.people = Array.isArray(r.people) ? r.people : [];
+      state.peopleSignInEnabled = Boolean(r.sign_in_enabled);
+    } catch { /* owner 전용 등 실패 시 기존 데이터 유지 */ }
+  }
+
+  function rememberJoinUrl(label, url, expiresAt) {
+    state._lastJoinUrl = { label: String(label || '팀원'), url: String(url || ''), expiresAt: Number(expiresAt || 0) };
+  }
+
+  function personInviteBadgeHtml(invite) {
+    const map = {
+      pending: { cls: 'warn', lbl: '대기' },
+      used: { cls: 'ok', lbl: '사용됨' },
+      expired: { cls: '', lbl: '만료' },
+      revoked: { cls: 'danger', lbl: '취소됨' }
+    };
+    const m = map[String(invite && invite.status || '')] || null;
+    return m ? `<span class="badge ${m.cls}" title="초대 링크 상태">${m.lbl}</span>` : '<span class="badge">링크 없음</span>';
+  }
+
+  function personDeviceSummaryHtml(p) {
+    const devs = Array.isArray(p.devices) ? p.devices : [];
+    if (!devs.length) return '<span class="badge">연결 장치 없음</span>';
+    const online = devs.filter(d => d.status === 'active').length;
+    const latest = devs[0];
+    const nameTxt = online ? ` · ${esc(latest && (latest.display_name || latest.host_id) || '')}` : '';
+    return `<span class="badge ${online ? 'ok' : ''}" title="참여 장치 ${devs.length}대 중 연결된 장치 ${online}대">장치 ${devs.length}대 · 연결됨 ${online}${nameTxt}</span>`;
+  }
+
+  function renderInvitedPeopleHtml(mobDevPane) {
+    const people = invitedPeopleList();
+    const scoped = Boolean(state.projectId);
+    const hiddenOnMobile = !scoped && mobDevPane !== 'roster';
+    const signOn = Boolean(state.peopleSignInEnabled);
+    const join = state._lastJoinUrl && state._lastJoinUrl.url ? state._lastJoinUrl : null;
+    const projects = state.projects || [];
+    const warnHtml = signOn ? '' : `
+      <div class="uxi-people-warn" role="alert">
+        <b>${icoSvg('lock', 13)} 초대 링크를 만들려면 먼저 로그인 필수(Require Sign-In)를 켜야 합니다</b>
+        <span>로그인 요구가 꺼져 있으면 사람 팀원 초대가 만들어지지 않습니다. 기기 로그인 설정에서 켠 뒤 다시 시도해 주세요.</span>
+        <div class="uxi-people-warn-acts">
+          <button type="button" class="btn xs" data-people-open-access>${icoSvg('gear', 12)} 로그인 기기 · QR 설정 열기</button>
+        </div>
+      </div>`;
+    const joinHtml = join ? `
+      <div class="uxi-join-result" role="status">
+        <b>${icoSvg('check', 12)} ${esc(join.label)} 초대 링크가 만들어졌습니다 (1회용)</b>
+        <div class="uxi-join-row">
+          <input type="text" class="mono" readonly value="${esc(join.url)}" aria-label="1회용 초대 링크" onclick="this.select()">
+          <button type="button" class="btn sm" data-people-copy-join>${icoSvg('clipboard', 12)} 복사</button>
+        </div>
+        <span class="muted">만료: ${fmtCompactDate(join.expiresAt)} · 링크는 한 번만 사용할 수 있고 새 링크를 발급하면 기존 링크는 무효화됩니다.</span>
+      </div>` : '';
+    const inviteProjChecks = projects.length ? projects.map(pr => `
+      <label class="uxi-people-proj">
+        <input type="checkbox" data-people-invite-proj value="${esc(pr.project_id)}" ${state.projectId === pr.project_id ? 'checked' : ''}>
+        <span>${esc(pr.name || pr.project_id)}</span>
+      </label>`).join('') : '<span class="uxi-roster-empty">등록된 프로젝트가 없습니다.</span>';
+    const inviteBtnAttrs = signOn ? '' : ' disabled title="로그인 필수를 먼저 켜야 합니다" aria-disabled="true"';
+    const cards = people.map(p => {
+      const pid = String(p.person_id || '');
+      const active = String(p.status || '') !== 'removed';
+      const col = peerColor(pid);
+      const projIds = new Set((Array.isArray(p.projects) ? p.projects : []).map(x => x.project_id));
+      const projToggles = projects.length ? projects.map(pr => `
+        <label class="uxi-people-proj sm">
+          <input type="checkbox" data-person-proj="${esc(pid)}" value="${esc(pr.project_id)}" ${projIds.has(pr.project_id) ? 'checked' : ''}>
+          <span>${esc(pr.name || pr.project_id)}</span>
+        </label>`).join('') : '<span class="uxi-roster-empty">프로젝트가 아직 없습니다.</span>';
+      return `
+        <article class="uxi-member-card uxi-person-card${active ? '' : ' is-removed'}" data-person-card="${esc(pid)}">
+          <div class="uxi-member-head">
+            <span class="uxi-member-avatar" style="background:${col.bg}" aria-hidden="true">${esc(peerInitials(pid))}</span>
+            <div class="uxi-member-idbox">
+              <b>${esc(p.display_name || pid)}</b>
+              <span class="mono">${esc(pid)} · 초대 ${fmtTimeAgo(p.created_at)}</span>
+            </div>
+            <div class="uxi-member-statuses">
+              <span class="badge ${active ? 'ok' : 'danger'}">${active ? '활성' : '내보냄'}</span>
+              ${personInviteBadgeHtml(p.invite)}
+            </div>
+          </div>
+          <div class="uxi-person-dev-row">${personDeviceSummaryHtml(p)}</div>
+          ${active ? `
+          <div class="uxi-roster-block uxi-person-projects">
+            <div class="uxi-roster-block-head"><span>프로젝트 접근</span><button type="button" class="btn xs" data-person-save="${esc(pid)}" disabled>저장</button></div>
+            <div class="uxi-people-proj-list">${projToggles}</div>
+          </div>
+          <div class="uxi-member-actions">
+            <button type="button" class="btn xs" data-person-newlink="${esc(pid)}" data-person-name="${esc(p.display_name || pid)}" title="기존 링크를 무효화하고 새 1회용 링크를 발급합니다">${icoSvg('link', 11)} 새 링크</button>
+            <button type="button" class="btn xs danger-outline" data-person-remove="${esc(pid)}" data-person-name="${esc(p.display_name || pid)}">내보내기</button>
+          </div>` : ''}
+        </article>`;
+    }).join('');
+    return `
+      <section class="uxi-proj-roster uxi-roster-sec uxi-people-sec" data-mob-hidden="${hiddenOnMobile ? '1' : '0'}" aria-label="초대된 팀원 관리">
+        <div class="uxi-roster-head">
+          <div class="uxi-roster-titlebox">
+            <h2 class="sec-title">초대된 팀원 <span class="badge cyan">${people.length}명</span></h2>
+            <p>1회용 초대 링크로 사람 팀원을 콘솔에 합류시키고, 프로젝트 접근 범위와 참여 장치를 관리합니다.</p>
+          </div>
+        </div>
+        ${warnHtml}
+        ${joinHtml}
+        <div class="uxi-people-form" role="group" aria-label="팀원 초대 링크 만들기">
+          <div class="uxi-people-form-fields">
+            <input type="text" id="peopleInviteName" maxlength="40" placeholder="표시 이름 (예: 홍길동)" autocomplete="off" aria-label="초대할 팀원 표시 이름">
+            <button type="button" class="btn sm primary" id="btnPeopleInvite"${inviteBtnAttrs}>${icoSvg('link', 12)} 초대 링크 만들기</button>
+          </div>
+          <div class="uxi-people-proj-list">${inviteProjChecks}</div>
+          <span class="uxi-people-form-note">체크한 프로젝트에만 접근할 수 있는 1회용 링크가 만들어집니다. 최소 1개 프로젝트를 선택해야 합니다.</span>
+        </div>
+        ${people.length ? `<div class="uxi-member-grid">${cards}</div>` : `
+          <div class="uxi-roster-emptybox">
+            <b>아직 초대된 팀원이 없습니다.</b>
+            <span>위 폼에서 표시 이름을 입력하고 "초대 링크 만들기"를 누르면 1회용 참여 링크가 만들어집니다.</span>
+          </div>`}
+      </section>`;
+  }
+
+  function bindInvitedPeopleEvents(el) {
+    el.querySelector('#btnPeopleInvite')?.addEventListener('click', async () => {
+      const nameInput = el.querySelector('#peopleInviteName');
+      const displayName = String(nameInput && nameInput.value || '').trim();
+      if (!displayName) {
+        toast('초대할 팀원의 표시 이름을 입력해 주세요.', 'err');
+        if (nameInput) nameInput.focus();
+        return;
+      }
+      const projectIds = [...el.querySelectorAll('[data-people-invite-proj]:checked')].map(x => x.value);
+      const btn = el.querySelector('#btnPeopleInvite');
+      if (btn) { btn.disabled = true; btn.textContent = '만드는 중...'; }
+      try {
+        const r = await api('/api/people/invite', { method: 'POST', body: JSON.stringify({ display_name: displayName, project_ids: projectIds }) });
+        rememberJoinUrl(r.display_name || displayName, r.join_url, r.expires_at);
+        toast(`${displayName} 팀원 초대 링크가 만들어졌습니다. 링크를 복사해 전달해 주세요.`, 'ok');
+        if (nameInput) nameInput.value = '';
+        await refreshPeopleData();
+        renderDevicesView(el);
+      } catch (err) {
+        toast(err.status === 409 ? '초대를 만들려면 먼저 로그인 필수(Require Sign-In)를 켜야 합니다.' : err.message, 'err');
+        if (btn) { btn.disabled = false; btn.textContent = '초대 링크 만들기'; }
+      }
+    });
+    el.querySelector('[data-people-open-access]')?.addEventListener('click', () => openDeviceAccessModal());
+    el.querySelectorAll('[data-people-copy-join]').forEach(btn => btn.addEventListener('click', async () => {
+      const url = String(state._lastJoinUrl && state._lastJoinUrl.url || '');
+      if (!url) return;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(url);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = url;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        toast('초대 링크가 클립보드에 복사되었습니다.', 'ok');
+      } catch { toast('복사에 실패했습니다. 링크를 직접 선택해 복사해 주세요.', 'err'); }
+    }));
+    el.querySelectorAll('[data-person-proj]').forEach(inp => inp.addEventListener('change', () => {
+      const card = inp.closest('[data-person-card]');
+      const saveBtn = card && card.querySelector('[data-person-save]');
+      if (saveBtn) saveBtn.disabled = false;
+    }));
+    el.querySelectorAll('[data-person-save]').forEach(btn => btn.addEventListener('click', async () => {
+      const pid = btn.dataset.personSave;
+      const card = btn.closest('[data-person-card]');
+      if (!pid || !card) return;
+      const projectIds = [...card.querySelectorAll('[data-person-proj]:checked')].map(x => x.value);
+      btn.disabled = true;
+      try {
+        await api(`/api/people/${encodeURIComponent(pid)}/projects`, { method: 'PUT', body: JSON.stringify({ project_ids: projectIds }) });
+        toast(`${btn.dataset.personName || pid} 팀원의 프로젝트 접근을 저장했습니다.`, 'ok');
+        await refreshPeopleData();
+        renderDevicesView(el);
+      } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
+    }));
+    el.querySelectorAll('[data-person-newlink]').forEach(btn => btn.addEventListener('click', async () => {
+      const pid = btn.dataset.personNewlink;
+      if (!pid) return;
+      btn.disabled = true;
+      try {
+        const r = await api(`/api/people/${encodeURIComponent(pid)}/invite`, { method: 'POST', body: JSON.stringify({}) });
+        rememberJoinUrl(btn.dataset.personName || pid, r.join_url, r.expires_at);
+        toast('새 1회용 초대 링크가 만들어졌습니다. 기존 링크는 무효화됩니다.', 'ok');
+        await refreshPeopleData();
+        renderDevicesView(el);
+      } catch (err) {
+        toast(err.status === 409 ? '새 링크를 만들려면 먼저 로그인 필수(Require Sign-In)를 켜야 합니다.' : err.message, 'err');
+        btn.disabled = false;
+      }
+    }));
+    el.querySelectorAll('[data-person-remove]').forEach(btn => btn.addEventListener('click', async () => {
+      const pid = btn.dataset.personRemove;
+      const name = btn.dataset.personName || pid;
+      if (!pid) return;
+      if (!confirm(`${name} 팀원을 콘솔에서 내보낼까요?\n\n· 이 팀원의 장치 연결이 해지되어 더 이상 접근할 수 없습니다.\n· 배정된 과제는 해제되며 작업 이력은 남습니다.`)) return;
+      try {
+        await api(`/api/people/${encodeURIComponent(pid)}`, { method: 'DELETE' });
+        toast(`${name} 팀원을 내보냈습니다.`, 'ok');
+        await refreshPeopleData();
+        renderDevicesView(el);
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+  }
+
   function renderDevicesView(el) {
     el.setAttribute('data-dev-desk', state.devDeskView || 'all');
     if (state._topoPrefsLoaded !== true) {
@@ -18238,9 +18645,12 @@ p,.onb-helper{text-wrap:pretty}
     };
 
     const rosterHtml = renderProjectRosterHtml(mobDevPane);
+    const peopleHtml = renderInvitedPeopleHtml(mobDevPane);
     const showRosterPaneBtn = !projectScoped;
     el.innerHTML = `
       ${rosterHtml}
+
+      ${peopleHtml}
 
       <div class="mob-dev-seg ${showRosterPaneBtn ? 'has-roster' : ''}" role="tablist" aria-label="모바일 장치 보기 전환">
         <button type="button" role="tab" aria-selected="${mobDevPane === 'cards' ? 'true' : 'false'}" class="${mobDevPane === 'cards' ? 'active' : ''}" data-mob-dev-pane="cards">장치 목록 (${devs.length})</button>
@@ -18438,6 +18848,7 @@ p,.onb-helper{text-wrap:pretty}
     }));
     el.querySelector('#btnOpenDeviceAccess')?.addEventListener('click', openDeviceAccessModal);
     el.querySelector('#btnAssignProjMember')?.addEventListener('click', () => openProjectMemberModal());
+    bindInvitedPeopleEvents(el);
     el.querySelector('#btnDevProjectOnly')?.addEventListener('click', () => {
       state.devShowProjectOnly = !state.devShowProjectOnly;
       renderDevicesView(el);

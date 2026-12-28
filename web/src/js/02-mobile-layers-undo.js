@@ -555,7 +555,12 @@
   // MOB3-R02: 전용 통합 액션 센터 바텀시트 (#mobInboxSheet) & 원탭 복귀 플로팅 필
   // =========================================================
   const MOB3_KIND_LABELS = { blocker: '차단', risk: '리스크', decision: '결단', discussion: '논의', agreement: '합의' };
-  const UXI_THREAD_KIND_LABELS = { blocker: '막힘', risk: '위험', agreement: '협의', decision: '확정', discussion: '논의' };
+  const UXI_THREAD_KIND_LABELS = {
+    blocker: '막힘', risk: '위험', agreement: '협의', decision: '확정', discussion: '논의',
+    // TEAM-03: 인박스 관문 유형 한글 라벨 (결정 보드·표 공통)
+    blocked_task: '차단 해제', merge_pr: 'PR 병합', check_task: '검증 확인',
+    task_proposal: '제안 승인', member_check: '팀원 검증', area_approval: '영역 승인', thread: '스레드'
+  };
   function uxiThreadKindLabel(kind) {
     return UXI_THREAD_KIND_LABELS[String(kind || 'discussion')] || '논의';
   }

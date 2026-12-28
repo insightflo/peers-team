@@ -260,6 +260,225 @@
     if (subBtn) { subBtn.textContent = '제외하기'; subBtn.classList.remove('primary'); subBtn.classList.add('danger'); }
   }
 
+  // =========================================================
+  // TEAM-03: 초대된 팀원 (invited people) — 1회용 초대 링크 · 프로젝트 접근 · 내보내기
+  // =========================================================
+  function invitedPeopleList() {
+    return Array.isArray(state.people) ? state.people : [];
+  }
+
+  async function refreshPeopleData() {
+    try {
+      const r = await api('/api/people');
+      state.people = Array.isArray(r.people) ? r.people : [];
+      state.peopleSignInEnabled = Boolean(r.sign_in_enabled);
+    } catch { /* owner 전용 등 실패 시 기존 데이터 유지 */ }
+  }
+
+  function rememberJoinUrl(label, url, expiresAt) {
+    state._lastJoinUrl = { label: String(label || '팀원'), url: String(url || ''), expiresAt: Number(expiresAt || 0) };
+  }
+
+  function personInviteBadgeHtml(invite) {
+    const map = {
+      pending: { cls: 'warn', lbl: '대기' },
+      used: { cls: 'ok', lbl: '사용됨' },
+      expired: { cls: '', lbl: '만료' },
+      revoked: { cls: 'danger', lbl: '취소됨' }
+    };
+    const m = map[String(invite && invite.status || '')] || null;
+    return m ? `<span class="badge ${m.cls}" title="초대 링크 상태">${m.lbl}</span>` : '<span class="badge">링크 없음</span>';
+  }
+
+  function personDeviceSummaryHtml(p) {
+    const devs = Array.isArray(p.devices) ? p.devices : [];
+    if (!devs.length) return '<span class="badge">연결 장치 없음</span>';
+    const online = devs.filter(d => d.status === 'active').length;
+    const latest = devs[0];
+    const nameTxt = online ? ` · ${esc(latest && (latest.display_name || latest.host_id) || '')}` : '';
+    return `<span class="badge ${online ? 'ok' : ''}" title="참여 장치 ${devs.length}대 중 연결된 장치 ${online}대">장치 ${devs.length}대 · 연결됨 ${online}${nameTxt}</span>`;
+  }
+
+  function renderInvitedPeopleHtml(mobDevPane) {
+    const people = invitedPeopleList();
+    const scoped = Boolean(state.projectId);
+    const hiddenOnMobile = !scoped && mobDevPane !== 'roster';
+    const signOn = Boolean(state.peopleSignInEnabled);
+    const join = state._lastJoinUrl && state._lastJoinUrl.url ? state._lastJoinUrl : null;
+    const projects = state.projects || [];
+    const warnHtml = signOn ? '' : `
+      <div class="uxi-people-warn" role="alert">
+        <b>${icoSvg('lock', 13)} 초대 링크를 만들려면 먼저 로그인 필수(Require Sign-In)를 켜야 합니다</b>
+        <span>로그인 요구가 꺼져 있으면 사람 팀원 초대가 만들어지지 않습니다. 기기 로그인 설정에서 켠 뒤 다시 시도해 주세요.</span>
+        <div class="uxi-people-warn-acts">
+          <button type="button" class="btn xs" data-people-open-access>${icoSvg('gear', 12)} 로그인 기기 · QR 설정 열기</button>
+        </div>
+      </div>`;
+    const joinHtml = join ? `
+      <div class="uxi-join-result" role="status">
+        <b>${icoSvg('check', 12)} ${esc(join.label)} 초대 링크가 만들어졌습니다 (1회용)</b>
+        <div class="uxi-join-row">
+          <input type="text" class="mono" readonly value="${esc(join.url)}" aria-label="1회용 초대 링크" onclick="this.select()">
+          <button type="button" class="btn sm" data-people-copy-join>${icoSvg('clipboard', 12)} 복사</button>
+        </div>
+        <span class="muted">만료: ${fmtCompactDate(join.expiresAt)} · 링크는 한 번만 사용할 수 있고 새 링크를 발급하면 기존 링크는 무효화됩니다.</span>
+      </div>` : '';
+    const inviteProjChecks = projects.length ? projects.map(pr => `
+      <label class="uxi-people-proj">
+        <input type="checkbox" data-people-invite-proj value="${esc(pr.project_id)}" ${state.projectId === pr.project_id ? 'checked' : ''}>
+        <span>${esc(pr.name || pr.project_id)}</span>
+      </label>`).join('') : '<span class="uxi-roster-empty">등록된 프로젝트가 없습니다.</span>';
+    const inviteBtnAttrs = signOn ? '' : ' disabled title="로그인 필수를 먼저 켜야 합니다" aria-disabled="true"';
+    const cards = people.map(p => {
+      const pid = String(p.person_id || '');
+      const active = String(p.status || '') !== 'removed';
+      const col = peerColor(pid);
+      const projIds = new Set((Array.isArray(p.projects) ? p.projects : []).map(x => x.project_id));
+      const projToggles = projects.length ? projects.map(pr => `
+        <label class="uxi-people-proj sm">
+          <input type="checkbox" data-person-proj="${esc(pid)}" value="${esc(pr.project_id)}" ${projIds.has(pr.project_id) ? 'checked' : ''}>
+          <span>${esc(pr.name || pr.project_id)}</span>
+        </label>`).join('') : '<span class="uxi-roster-empty">프로젝트가 아직 없습니다.</span>';
+      return `
+        <article class="uxi-member-card uxi-person-card${active ? '' : ' is-removed'}" data-person-card="${esc(pid)}">
+          <div class="uxi-member-head">
+            <span class="uxi-member-avatar" style="background:${col.bg}" aria-hidden="true">${esc(peerInitials(pid))}</span>
+            <div class="uxi-member-idbox">
+              <b>${esc(p.display_name || pid)}</b>
+              <span class="mono">${esc(pid)} · 초대 ${fmtTimeAgo(p.created_at)}</span>
+            </div>
+            <div class="uxi-member-statuses">
+              <span class="badge ${active ? 'ok' : 'danger'}">${active ? '활성' : '내보냄'}</span>
+              ${personInviteBadgeHtml(p.invite)}
+            </div>
+          </div>
+          <div class="uxi-person-dev-row">${personDeviceSummaryHtml(p)}</div>
+          ${active ? `
+          <div class="uxi-roster-block uxi-person-projects">
+            <div class="uxi-roster-block-head"><span>프로젝트 접근</span><button type="button" class="btn xs" data-person-save="${esc(pid)}" disabled>저장</button></div>
+            <div class="uxi-people-proj-list">${projToggles}</div>
+          </div>
+          <div class="uxi-member-actions">
+            <button type="button" class="btn xs" data-person-newlink="${esc(pid)}" data-person-name="${esc(p.display_name || pid)}" title="기존 링크를 무효화하고 새 1회용 링크를 발급합니다">${icoSvg('link', 11)} 새 링크</button>
+            <button type="button" class="btn xs danger-outline" data-person-remove="${esc(pid)}" data-person-name="${esc(p.display_name || pid)}">내보내기</button>
+          </div>` : ''}
+        </article>`;
+    }).join('');
+    return `
+      <section class="uxi-proj-roster uxi-roster-sec uxi-people-sec" data-mob-hidden="${hiddenOnMobile ? '1' : '0'}" aria-label="초대된 팀원 관리">
+        <div class="uxi-roster-head">
+          <div class="uxi-roster-titlebox">
+            <h2 class="sec-title">초대된 팀원 <span class="badge cyan">${people.length}명</span></h2>
+            <p>1회용 초대 링크로 사람 팀원을 콘솔에 합류시키고, 프로젝트 접근 범위와 참여 장치를 관리합니다.</p>
+          </div>
+        </div>
+        ${warnHtml}
+        ${joinHtml}
+        <div class="uxi-people-form" role="group" aria-label="팀원 초대 링크 만들기">
+          <div class="uxi-people-form-fields">
+            <input type="text" id="peopleInviteName" maxlength="40" placeholder="표시 이름 (예: 홍길동)" autocomplete="off" aria-label="초대할 팀원 표시 이름">
+            <button type="button" class="btn sm primary" id="btnPeopleInvite"${inviteBtnAttrs}>${icoSvg('link', 12)} 초대 링크 만들기</button>
+          </div>
+          <div class="uxi-people-proj-list">${inviteProjChecks}</div>
+          <span class="uxi-people-form-note">체크한 프로젝트에만 접근할 수 있는 1회용 링크가 만들어집니다. 최소 1개 프로젝트를 선택해야 합니다.</span>
+        </div>
+        ${people.length ? `<div class="uxi-member-grid">${cards}</div>` : `
+          <div class="uxi-roster-emptybox">
+            <b>아직 초대된 팀원이 없습니다.</b>
+            <span>위 폼에서 표시 이름을 입력하고 "초대 링크 만들기"를 누르면 1회용 참여 링크가 만들어집니다.</span>
+          </div>`}
+      </section>`;
+  }
+
+  function bindInvitedPeopleEvents(el) {
+    el.querySelector('#btnPeopleInvite')?.addEventListener('click', async () => {
+      const nameInput = el.querySelector('#peopleInviteName');
+      const displayName = String(nameInput && nameInput.value || '').trim();
+      if (!displayName) {
+        toast('초대할 팀원의 표시 이름을 입력해 주세요.', 'err');
+        if (nameInput) nameInput.focus();
+        return;
+      }
+      const projectIds = [...el.querySelectorAll('[data-people-invite-proj]:checked')].map(x => x.value);
+      const btn = el.querySelector('#btnPeopleInvite');
+      if (btn) { btn.disabled = true; btn.textContent = '만드는 중...'; }
+      try {
+        const r = await api('/api/people/invite', { method: 'POST', body: JSON.stringify({ display_name: displayName, project_ids: projectIds }) });
+        rememberJoinUrl(r.display_name || displayName, r.join_url, r.expires_at);
+        toast(`${displayName} 팀원 초대 링크가 만들어졌습니다. 링크를 복사해 전달해 주세요.`, 'ok');
+        if (nameInput) nameInput.value = '';
+        await refreshPeopleData();
+        renderDevicesView(el);
+      } catch (err) {
+        toast(err.status === 409 ? '초대를 만들려면 먼저 로그인 필수(Require Sign-In)를 켜야 합니다.' : err.message, 'err');
+        if (btn) { btn.disabled = false; btn.textContent = '초대 링크 만들기'; }
+      }
+    });
+    el.querySelector('[data-people-open-access]')?.addEventListener('click', () => openDeviceAccessModal());
+    el.querySelectorAll('[data-people-copy-join]').forEach(btn => btn.addEventListener('click', async () => {
+      const url = String(state._lastJoinUrl && state._lastJoinUrl.url || '');
+      if (!url) return;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(url);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = url;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        toast('초대 링크가 클립보드에 복사되었습니다.', 'ok');
+      } catch { toast('복사에 실패했습니다. 링크를 직접 선택해 복사해 주세요.', 'err'); }
+    }));
+    el.querySelectorAll('[data-person-proj]').forEach(inp => inp.addEventListener('change', () => {
+      const card = inp.closest('[data-person-card]');
+      const saveBtn = card && card.querySelector('[data-person-save]');
+      if (saveBtn) saveBtn.disabled = false;
+    }));
+    el.querySelectorAll('[data-person-save]').forEach(btn => btn.addEventListener('click', async () => {
+      const pid = btn.dataset.personSave;
+      const card = btn.closest('[data-person-card]');
+      if (!pid || !card) return;
+      const projectIds = [...card.querySelectorAll('[data-person-proj]:checked')].map(x => x.value);
+      btn.disabled = true;
+      try {
+        await api(`/api/people/${encodeURIComponent(pid)}/projects`, { method: 'PUT', body: JSON.stringify({ project_ids: projectIds }) });
+        toast(`${btn.dataset.personName || pid} 팀원의 프로젝트 접근을 저장했습니다.`, 'ok');
+        await refreshPeopleData();
+        renderDevicesView(el);
+      } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
+    }));
+    el.querySelectorAll('[data-person-newlink]').forEach(btn => btn.addEventListener('click', async () => {
+      const pid = btn.dataset.personNewlink;
+      if (!pid) return;
+      btn.disabled = true;
+      try {
+        const r = await api(`/api/people/${encodeURIComponent(pid)}/invite`, { method: 'POST', body: JSON.stringify({}) });
+        rememberJoinUrl(btn.dataset.personName || pid, r.join_url, r.expires_at);
+        toast('새 1회용 초대 링크가 만들어졌습니다. 기존 링크는 무효화됩니다.', 'ok');
+        await refreshPeopleData();
+        renderDevicesView(el);
+      } catch (err) {
+        toast(err.status === 409 ? '새 링크를 만들려면 먼저 로그인 필수(Require Sign-In)를 켜야 합니다.' : err.message, 'err');
+        btn.disabled = false;
+      }
+    }));
+    el.querySelectorAll('[data-person-remove]').forEach(btn => btn.addEventListener('click', async () => {
+      const pid = btn.dataset.personRemove;
+      const name = btn.dataset.personName || pid;
+      if (!pid) return;
+      if (!confirm(`${name} 팀원을 콘솔에서 내보낼까요?\n\n· 이 팀원의 장치 연결이 해지되어 더 이상 접근할 수 없습니다.\n· 배정된 과제는 해제되며 작업 이력은 남습니다.`)) return;
+      try {
+        await api(`/api/people/${encodeURIComponent(pid)}`, { method: 'DELETE' });
+        toast(`${name} 팀원을 내보냈습니다.`, 'ok');
+        await refreshPeopleData();
+        renderDevicesView(el);
+      } catch (err) { toast(err.message, 'err'); }
+    }));
+  }
+
   function renderDevicesView(el) {
     el.setAttribute('data-dev-desk', state.devDeskView || 'all');
     if (state._topoPrefsLoaded !== true) {
@@ -543,9 +762,12 @@
     };
 
     const rosterHtml = renderProjectRosterHtml(mobDevPane);
+    const peopleHtml = renderInvitedPeopleHtml(mobDevPane);
     const showRosterPaneBtn = !projectScoped;
     el.innerHTML = `
       ${rosterHtml}
+
+      ${peopleHtml}
 
       <div class="mob-dev-seg ${showRosterPaneBtn ? 'has-roster' : ''}" role="tablist" aria-label="모바일 장치 보기 전환">
         <button type="button" role="tab" aria-selected="${mobDevPane === 'cards' ? 'true' : 'false'}" class="${mobDevPane === 'cards' ? 'active' : ''}" data-mob-dev-pane="cards">장치 목록 (${devs.length})</button>
@@ -743,6 +965,7 @@
     }));
     el.querySelector('#btnOpenDeviceAccess')?.addEventListener('click', openDeviceAccessModal);
     el.querySelector('#btnAssignProjMember')?.addEventListener('click', () => openProjectMemberModal());
+    bindInvitedPeopleEvents(el);
     el.querySelector('#btnDevProjectOnly')?.addEventListener('click', () => {
       state.devShowProjectOnly = !state.devShowProjectOnly;
       renderDevicesView(el);

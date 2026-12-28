@@ -173,13 +173,19 @@
         await ensureThreadDetail(targetId, true);
       }
     } else if (state.tab === 'devices') {
-      const [dv, tk] = await Promise.all([
+      const [dv, tk, pplRes] = await Promise.all([
         api(`/api/devices${qs({ project_id: pid })}`),
-        api(`/api/tasks${qs({ project_id: pid })}`)
+        api(`/api/tasks${qs({ project_id: pid })}`),
+        // TEAM-03: 초대된 팀원 목록 (owner 전용일 수 있어 실패 시 뷰는 유지)
+        api(`/api/people`).catch(() => null)
       ]);
       state.devices = dv.devices || [];
       state.projectParticipants = Array.isArray(dv.project_participants) ? dv.project_participants : [];
       state.tasks = tk.tasks || [];
+      if (pplRes) {
+        state.people = Array.isArray(pplRes.people) ? pplRes.people : [];
+        state.peopleSignInEnabled = Boolean(pplRes.sign_in_enabled);
+      }
     }
   }
 
