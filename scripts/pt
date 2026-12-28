@@ -7,6 +7,7 @@ Environment variables:
   TEAMD_ACTOR      Default actor name (default: agent)
   TEAMD_USER       Optional console login username when auth mode is password/both
   TEAMD_PASSWORD   Optional console login password when auth mode is password/both
+  DGATE_FORK_ID    Optional fork_id sent by `pt start` / `pt verify` (fallback: FORK_ID)
 """
 
 from __future__ import annotations
@@ -1004,20 +1005,142 @@ def resolve_actor_assignee_id(client: TeamdClient, actor: str | None) -> str | N
     return None
 
 
-def cmd_task_move(client: TeamdClient, task_id: str, status: str, actor: str, reason: str | None, as_json: bool) -> None:
+def resolve_fork_id(explicit: str | None) -> str | None:
+    for raw in (explicit, os.environ.get("DGATE_FORK_ID"), os.environ.get("FORK_ID")):
+        if raw:
+            cleaned = str(raw).strip()
+            if cleaned:
+                return cleaned
+    return None
+
+
+def send_task_fork_id(
+    client: TeamdClient,
+    task_id: str,
+    fork_id: str,
+    actor: str,
+    phase: str,
+) -> dict[str, Any] | None:
+    args: dict[str, Any] = {
+        "task_id": task_id,
+        "fork_id": fork_id,
+        "phase": phase,
+    }
+    if actor:
+        args["host_id"] = actor
+    resp = client.request("POST", "/mcp", {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "heartbeat",
+            "arguments": args,
+        },
+    })
+    if not isinstance(resp, dict):
+        raise RuntimeError(f"Unexpected MCP heartbeat response: {resp!r}")
+    if "error" in resp:
+        err = resp["error"]
+        msg = err.get("message") if isinstance(err, dict) else str(err)
+        raise RuntimeError(f"MCP heartbeat error: {msg}")
+    result = resp.get("result")
+    if isinstance(result, dict):
+        if result.get("isError"):
+            content = result.get("content") or []
+            msg = (
+                content[0].get("text")
+                if content and isinstance(content[0], dict)
+                else "heartbeat tool returned error"
+            )
+            raise RuntimeError(f"MCP heartbeat error: {msg}")
+        sc = result.get("structuredContent")
+        if isinstance(sc, dict) and isinstance(sc.get("task"), dict):
+            return sc["task"]
+    return None
+
+
+def cmd_task_move(
+    client: TeamdClient,
+    task_id: str,
+    status: str,
+    actor: str,
+    reason: str | None,
+    as_json: bool,
+    fork_id: str | None = None,
+) -> None:
     payload: dict[str, Any] = {"status": status, "actor": actor}
     if reason:
         payload["close_reason"] = reason
-    if status == "running":
+    resolved_fork_id = resolve_fork_id(fork_id) if status in ("running", "verifying") else None
+    prefetched_task: dict[str, Any] | None = None
+    existing_fork_id = ""
+    can_check_fork_id = False
+
+    if resolved_fork_id:
+        conflict_task_id: str | None = None
         try:
-            task = client.request("GET", f"/api/tasks/{path_quote(task_id)}")
-        except RuntimeError:
-            task = None
+            tasks_resp = client.request("GET", "/api/tasks")
+            tasks_list = tasks_resp.get("tasks", []) if isinstance(tasks_resp, dict) else []
+            for t in tasks_list:
+                if not isinstance(t, dict):
+                    continue
+                tid = str(t.get("task_id") or "")
+                t_fork = str(t.get("fork_id") or "").strip()
+                if tid == task_id:
+                    prefetched_task = t
+                    existing_fork_id = t_fork
+                elif t_fork == resolved_fork_id:
+                    conflict_task_id = tid
+                    break
+            can_check_fork_id = True
+        except RuntimeError as exc:
+            print(
+                f"warning: skipping fork_id={resolved_fork_id} (could not check existing tasks: {exc})",
+                file=sys.stderr,
+            )
+        if conflict_task_id is not None:
+            raise RuntimeError(
+                f"fork_id '{resolved_fork_id}' is already assigned to task {conflict_task_id}"
+            )
+
+    if status == "running":
+        task = prefetched_task
+        if task is None:
+            try:
+                task = client.request("GET", f"/api/tasks/{path_quote(task_id)}")
+            except RuntimeError:
+                task = None
         if isinstance(task, dict) and not str(task.get("assignee_id") or "").strip():
             resolved_assignee = resolve_actor_assignee_id(client, actor)
             if resolved_assignee:
                 payload["assignee_id"] = resolved_assignee
     res = client.request("POST", f"/api/tasks/{path_quote(task_id)}/transition", payload)
+
+    if resolved_fork_id and can_check_fork_id:
+        if isinstance(res, dict) and "fork_id" in res:
+            current_fork_id = str(res.get("fork_id") or "").strip()
+        else:
+            current_fork_id = existing_fork_id
+        if current_fork_id and current_fork_id != resolved_fork_id:
+            print(
+                f"warning: task {task_id} already has fork_id={current_fork_id}; "
+                f"skipping fork_id={resolved_fork_id}",
+                file=sys.stderr,
+            )
+        elif not current_fork_id:
+            phase = "start" if status == "running" else "verify"
+            try:
+                updated_task = send_task_fork_id(
+                    client, task_id, resolved_fork_id, actor, phase
+                )
+                if updated_task is not None:
+                    res = updated_task
+            except RuntimeError as exc:
+                raise RuntimeError(
+                    f"Task {task_id} moved to [{res.get('status')}], "
+                    f"but failed to record fork_id={resolved_fork_id}: {exc}"
+                ) from exc
+
     if status == "blocked" and reason:
         # Also open a visible blocker decision thread in tab 5 so human can act on it
         try:
@@ -1041,7 +1164,9 @@ def cmd_task_move(client: TeamdClient, task_id: str, status: str, actor: str, re
         return
     assignee = res.get("assignee_id")
     assignee_suffix = f" assignee={assignee}" if assignee else ""
-    print(f"Task {task_id} -> [{res.get('status')}]{assignee_suffix}")
+    fk = res.get("fork_id")
+    fork_suffix = f" fork_id={fk}" if fk else ""
+    print(f"Task {task_id} -> [{res.get('status')}]{assignee_suffix}{fork_suffix}")
 
 
 def parse_decision_options(raw_options: list[str] | None) -> list[dict[str, Any]] | None:
@@ -1584,6 +1709,8 @@ def build_parser() -> argparse.ArgumentParser:
         sc.add_argument("task_id")
         sc.add_argument("--actor", default=DEFAULT_ACTOR)
         sc.add_argument("--reason", help="Reason / note")
+        if name in ("start", "verify"):
+            sc.add_argument("--fork-id", help="Optional fork_id to record on the task (env: DGATE_FORK_ID, FORK_ID)")
 
     # Decision threads
     dec = sub.add_parser("decide", help="Open a decision brief, or update one with: pt decide update <THREAD_ID>")
@@ -1727,7 +1854,15 @@ def main() -> int:
                 cmd_task_move(client, args.task_id, args.status, args.actor, args.reason, args.json)
         elif args.cmd in ("start", "verify", "done", "block"):
             status_map = {"start": "running", "verify": "verifying", "done": "done", "block": "blocked"}
-            cmd_task_move(client, args.task_id, status_map[args.cmd], args.actor, args.reason, args.json)
+            cmd_task_move(
+                client,
+                args.task_id,
+                status_map[args.cmd],
+                args.actor,
+                args.reason,
+                args.json,
+                fork_id=getattr(args, "fork_id", None),
+            )
         elif args.cmd == "decide":
             cmd_decide(client, args)
         elif args.cmd == "thread":
