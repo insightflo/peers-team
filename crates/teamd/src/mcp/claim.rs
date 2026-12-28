@@ -78,8 +78,13 @@ fn zero_install_device(conn: &Connection, peer_id: &str) -> Result<Option<String
         .optional()?)
 }
 
-/// Device that holds the current active claim for `task_id`, if any.
-fn claimed_by(conn: &Connection, task_id: &str) -> Result<Option<String>, DbError> {
+/// Latest worker heartbeat host for `task_id` since the last queue/assignment reset.
+/// When `claimed_only` is true, only MCP claim heartbeats (`phase = 'claimed'`) count.
+fn active_heartbeat_host(
+    conn: &Connection,
+    task_id: &str,
+    claimed_only: bool,
+) -> Result<Option<String>, DbError> {
     let status: Option<String> = conn
         .query_row("SELECT status FROM tasks WHERE task_id = ?1", [task_id], |r| r.get(0))
         .optional()?;
@@ -96,13 +101,20 @@ fn claimed_by(conn: &Connection, task_id: &str) -> Result<Option<String>, DbErro
                         'released', 'unassigned'
                     )
                     OR json_extract(detail, '$.to') IN ('queued', 'requeued')
-                    OR (event = 'heartbeat' AND json_extract(detail, '$.phase') = ?2))
+                    OR (event = 'heartbeat' AND (?2 = 0 OR json_extract(detail, '$.phase') = ?3)))
              ORDER BY seq DESC LIMIT 1",
-            params![task_id, CLAIM_PHASE],
+            params![task_id, i32::from(claimed_only), CLAIM_PHASE],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(last.and_then(|(event, host)| host.filter(|_| event == "heartbeat")))
+    Ok(last.and_then(|(event, host)| {
+        host.filter(|h| event == "heartbeat" && !h.trim().is_empty())
+    }))
+}
+
+/// Device that holds the current active claim for `task_id`, if any.
+fn claimed_by(conn: &Connection, task_id: &str) -> Result<Option<String>, DbError> {
+    active_heartbeat_host(conn, task_id, true)
 }
 
 /// Tasks this one still waits for, as `T-04 (blocked)`.
@@ -297,7 +309,10 @@ pub(crate) fn check_independent(
         )));
     }
     let status = text(&task, "status").unwrap_or("");
-    if worker.is_none() && status != "verifying" {
+    if worker.is_none()
+        && status != "verifying"
+        && active_heartbeat_host(conn, task_id, false)?.is_none()
+    {
         return Err(DbError::Conflict(format!(
             "Task {task_id} has no recorded worker yet ({status}). Claim it or move it to \
              `verifying` before submitting a passing check."
