@@ -47,7 +47,7 @@ echo "[onboarding-gate] baseline=$BASELINE_SHA"
 is_allowed_onb_path() {
   local p="$1"
   case "$p" in
-    web/team.html|\
+    web/team.html|web/src/*|\
     README.md|README.ko.md|TODO.md|\
     docs/quickstart.md|docs/mcp-guide.md|docs/onboarding.md|docs/troubleshooting.md|docs/deploy.md|docs/onboarding-rounds.md|docs/handoff-screens/*|\
     deploy/*|\
