@@ -1934,6 +1934,240 @@ fn a_task_claimed_by_one_agent_is_not_given_to_another() {
 }
 
 #[test]
+fn returning_a_claimed_task_to_queued_or_requeued_clears_assignee() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let add_task = hub_with_docs_area(&base);
+    let task_id = add_task(json!({}));
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+
+    let claimed = ann.call("claim_task", json!({"task_id": task_id})).unwrap();
+    assert_eq!(claimed["status"], "running");
+    assert_eq!(claimed["assignee_id"], json!(ann.host_id));
+    assert!(claimed["lease_until"].as_i64().is_some());
+
+    let conn = db::connect(&dir.join("teamd.db")).unwrap();
+    conn.execute("UPDATE tasks SET fork_id = 'fk-prev-run' WHERE task_id = ?1", [&task_id])
+        .unwrap();
+
+    // Returning to queued clears assignee_id, lease_until, and fork_id so another agent can claim it.
+    let queued = ann
+        .call("claim_task", json!({"task_id": task_id, "status": "queued"}))
+        .unwrap();
+    assert_eq!(queued["status"], "queued");
+    assert!(queued["assignee_id"].is_null(), "assignee_id must be cleared: {queued:?}");
+    assert!(queued["lease_until"].is_null(), "lease_until must be cleared: {queued:?}");
+    assert!(queued["fork_id"].is_null(), "fork_id must be cleared: {queued:?}");
+
+    let row: (Option<String>, Option<i64>, Option<String>) = conn
+        .query_row(
+            "SELECT assignee_id, lease_until, fork_id FROM tasks WHERE task_id = ?1",
+            [&task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (None, None, None));
+    assert_eq!(bob.next_ids(), std::slice::from_ref(&task_id));
+
+    let bob_claimed = bob.call("claim_task", json!({"task_id": task_id})).unwrap();
+    assert_eq!(bob_claimed["status"], "running");
+    assert_eq!(bob_claimed["assignee_id"], json!(bob.host_id));
+
+    // Returning to requeued also clears assignee_id, lease_until, and fork_id.
+    conn.execute("UPDATE tasks SET fork_id = 'fk-second-run' WHERE task_id = ?1", [&task_id])
+        .unwrap();
+    let requeued = bob
+        .call("claim_task", json!({"task_id": task_id, "status": "requeued"}))
+        .unwrap();
+    assert_eq!(requeued["status"], "requeued");
+    assert!(requeued["assignee_id"].is_null(), "assignee_id must be cleared: {requeued:?}");
+    assert!(requeued["lease_until"].is_null(), "lease_until must be cleared: {requeued:?}");
+    assert!(requeued["fork_id"].is_null(), "fork_id must be cleared: {requeued:?}");
+
+    let row: (Option<String>, Option<i64>, Option<String>) = conn
+        .query_row(
+            "SELECT assignee_id, lease_until, fork_id FROM tasks WHERE task_id = ?1",
+            [&task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (None, None, None));
+
+    let ann_reclaimed = ann.call("claim_task", json!({"task_id": task_id})).unwrap();
+    assert_eq!(ann_reclaimed["status"], "running");
+    assert_eq!(ann_reclaimed["assignee_id"], json!(ann.host_id));
+
+    // Another agent cannot return a task to queued/requeued in any of:
+    // (a) actively running / claimed by another agent
+    let err_other_active = bob
+        .call("claim_task", json!({"task_id": task_id, "status": "queued"}))
+        .unwrap_err();
+    assert!(
+        err_other_active.contains("assigned or claiming"),
+        "expected ownership refusal on running task: {err_other_active}"
+    );
+    let err_other_requeue = bob
+        .call("claim_task", json!({"task_id": task_id, "status": "requeued"}))
+        .unwrap_err();
+    assert!(
+        err_other_requeue.contains("assigned or claiming"),
+        "expected ownership refusal on requeued request: {err_other_requeue}"
+    );
+
+    // (b) already moved past active work (verifying)
+    ann.call("claim_task", json!({"task_id": task_id, "status": "verifying"}))
+        .unwrap();
+    let err_other_verifying = bob
+        .call("claim_task", json!({"task_id": task_id, "status": "queued"}))
+        .unwrap_err();
+    assert!(
+        err_other_verifying.contains("assigned or claiming"),
+        "expected ownership refusal on verifying task: {err_other_verifying}"
+    );
+
+    // No-op verifying request by another agent does not overwrite the handover marker,
+    // so bob remains eligible to verify ann's work.
+    let audit_before: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM task_audit WHERE task_id = ?1 AND event = 'transition' AND json_extract(detail, '$.to') = 'verifying'",
+            [&task_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let noop = bob
+        .call("claim_task", json!({"task_id": task_id, "status": "verifying"}))
+        .unwrap();
+    assert_eq!(noop["status"], "verifying");
+    let audit_after: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM task_audit WHERE task_id = ?1 AND event = 'transition' AND json_extract(detail, '$.to') = 'verifying'",
+            [&task_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audit_after, audit_before, "no-op verifying must not append a new handover event");
+    let bob_check = bob
+        .call(
+            "submit_evidence",
+            json!({
+                "task_id": task_id,
+                "fork_id": format!("fork-{task_id}"),
+                "coder_model": "anthropic/claude-coder",
+                "verdict": {
+                    "target_head": "abcdef1234567890",
+                    "decision": "pass",
+                    "producer_model": "google/gemini-verifier",
+                    "checked_commands": ["cargo test"],
+                    "artifacts": ["test.log"],
+                    "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+                }
+            }),
+        )
+        .unwrap();
+    assert_eq!(bob_check["task_status"], "verified");
+
+    // (c) human-assigned task to a dedicated computer cannot be queued by another agent
+    let (s_dev, dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "human-assigned-host", "display_name": "Human Assigned Host"})),
+        None,
+    );
+    assert_eq!(s_dev, 201, "{dev:?}");
+    conn.execute(
+        "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+         VALUES ('ha-coder', 'human-assigned-host', 'ha-coder', 'HA Coder', 'coder', '[]', 2, 1, ?1)",
+        [db::now_ms()],
+    )
+    .unwrap();
+    let t_human = add_task(json!({"status": "queued"}));
+    let (sa, sa_body) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_human}/assign"),
+        Some(json!({"assignee_id": "ha-coder"})),
+        None,
+    );
+    assert_eq!(sa, 200, "{sa_body:?}");
+    let err_human_assigned = ann
+        .call("claim_task", json!({"task_id": t_human, "status": "queued"}))
+        .unwrap_err();
+    assert!(
+        err_human_assigned.contains("assigned or claiming"),
+        "expected ownership refusal on human-assigned task: {err_human_assigned}"
+    );
+
+    // Handover without claiming does not clear the prior worker's disqualification.
+    let carol = McpAgent::connect(&base, "carol");
+    let t_no_claim_ho = add_task(json!({"status": "queued"}));
+    ann.call("claim_task", json!({"task_id": t_no_claim_ho})).unwrap();
+    ann.call("claim_task", json!({"task_id": t_no_claim_ho, "status": "queued"}))
+        .unwrap();
+    // bob moves it to verifying without claiming/working on it.
+    bob.call("claim_task", json!({"task_id": t_no_claim_ho, "status": "verifying"}))
+        .unwrap();
+    let ann_err = ann
+        .call(
+            "submit_evidence",
+            json!({
+                "task_id": t_no_claim_ho,
+                "fork_id": format!("fork-{t_no_claim_ho}"),
+                "coder_model": "anthropic/claude-coder",
+                "verdict": {
+                    "target_head": "abcdef1234567890",
+                    "decision": "pass",
+                    "producer_model": "google/gemini-verifier",
+                    "checked_commands": ["cargo test"],
+                    "artifacts": ["test.log"],
+                    "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+                }
+            }),
+        )
+        .unwrap_err();
+    assert!(!ann_err.is_empty(), "prior worker must stay disqualified after handover without claim");
+    let bob_err = bob
+        .call(
+            "submit_evidence",
+            json!({
+                "task_id": t_no_claim_ho,
+                "fork_id": format!("fork-{t_no_claim_ho}"),
+                "coder_model": "anthropic/claude-coder",
+                "verdict": {
+                    "target_head": "abcdef1234567890",
+                    "decision": "pass",
+                    "producer_model": "google/gemini-verifier",
+                    "checked_commands": ["cargo test"],
+                    "artifacts": ["test.log"],
+                    "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+                }
+            }),
+        )
+        .unwrap_err();
+    assert!(!bob_err.is_empty(), "handover actor must remain disqualified");
+    let carol_ok = carol
+        .call(
+            "submit_evidence",
+            json!({
+                "task_id": t_no_claim_ho,
+                "fork_id": format!("fork-{t_no_claim_ho}"),
+                "coder_model": "anthropic/claude-coder",
+                "verdict": {
+                    "target_head": "abcdef1234567890",
+                    "decision": "pass",
+                    "producer_model": "google/gemini-verifier",
+                    "checked_commands": ["cargo test"],
+                    "artifacts": ["test.log"],
+                    "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+                }
+            }),
+        )
+        .unwrap();
+    assert_eq!(carol_ok["task_status"], "verified");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn next_task_and_claims_respect_dependencies_closed_tasks_and_assignments() {
     let (handle, dir) = start_test_server(false);
     let base = format!("http://{}", handle.addr());
