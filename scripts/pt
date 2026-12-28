@@ -943,10 +943,80 @@ def cmd_task_assign(client: TeamdClient, args: argparse.Namespace) -> None:
     print(f"Assigned {args.task_id} -> {res.get('assignee_id')} [{res.get('status')}]")
 
 
+def resolve_actor_assignee_id(client: TeamdClient, actor: str | None) -> str | None:
+    """Resolve a transition actor to a valid member peer_id without failing on non-member labels."""
+    if not actor:
+        return None
+    q_low = actor.strip().lower()
+    if not q_low:
+        return None
+    try:
+        members = list_all_members(client)
+    except RuntimeError:
+        return None
+
+    # 1. Exact peer_id match
+    for m in members:
+        peer_id = str(m.get("peer_id") or "")
+        if peer_id and peer_id.lower() == q_low:
+            return peer_id
+
+    # 2. Unique exact display_name / agent_id match
+    for field in ("display_name", "agent_id"):
+        matches = [
+            str(m["peer_id"])
+            for m in members
+            if m.get("peer_id") and str(m.get(field) or "").strip().lower() == q_low
+        ]
+        if len(matches) == 1:
+            return matches[0]
+
+    # 3. Exact host_id / device name match (prefer a single non-reporter, non-verifier worker)
+    host_matches = [
+        m
+        for m in members
+        if m.get("peer_id")
+        and q_low in (
+            str(m.get("host_id") or "").strip().lower(),
+            str(m.get("_device_name") or "").strip().lower(),
+        )
+    ]
+    if len(host_matches) == 1:
+        return str(host_matches[0]["peer_id"])
+    if len(host_matches) > 1:
+        active_workers = [
+            str(m["peer_id"])
+            for m in host_matches
+            if str(m.get("role") or "").lower() not in ("reporter", "verifier")
+            and m.get("active")
+            and m.get("_device_status") == "active"
+        ]
+        if len(active_workers) == 1:
+            return active_workers[0]
+        workers = [
+            str(m["peer_id"])
+            for m in host_matches
+            if str(m.get("role") or "").lower() not in ("reporter", "verifier")
+        ]
+        if len(workers) == 1:
+            return workers[0]
+
+    return None
+
+
 def cmd_task_move(client: TeamdClient, task_id: str, status: str, actor: str, reason: str | None, as_json: bool) -> None:
     payload: dict[str, Any] = {"status": status, "actor": actor}
     if reason:
         payload["close_reason"] = reason
+    if status == "running":
+        try:
+            task = client.request("GET", f"/api/tasks/{path_quote(task_id)}")
+        except RuntimeError:
+            task = None
+        if isinstance(task, dict) and not str(task.get("assignee_id") or "").strip():
+            resolved_assignee = resolve_actor_assignee_id(client, actor)
+            if resolved_assignee:
+                payload["assignee_id"] = resolved_assignee
     res = client.request("POST", f"/api/tasks/{path_quote(task_id)}/transition", payload)
     if status == "blocked" and reason:
         # Also open a visible blocker decision thread in tab 5 so human can act on it
@@ -969,7 +1039,9 @@ def cmd_task_move(client: TeamdClient, task_id: str, status: str, actor: str, re
     if as_json:
         print_json(res)
         return
-    print(f"Task {task_id} -> [{res.get('status')}]")
+    assignee = res.get("assignee_id")
+    assignee_suffix = f" assignee={assignee}" if assignee else ""
+    print(f"Task {task_id} -> [{res.get('status')}]{assignee_suffix}")
 
 
 def parse_decision_options(raw_options: list[str] | None) -> list[dict[str, Any]] | None:
