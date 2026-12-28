@@ -114,17 +114,51 @@ fn insert_invite_tx(
     Ok((invite_id, raw_code, expires_at))
 }
 
+fn is_blank_name_char(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{115F}'
+                | '\u{1160}'
+                | '\u{200C}'
+                | '\u{200D}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+        )
+}
+
 fn has_forbidden_name_char(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
             '\u{061C}'
                 | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
+                | '\u{200B}'
+                | '\u{200E}'
+                | '\u{200F}'
                 | '\u{202A}'..='\u{202E}'
                 | '\u{2060}'..='\u{206F}'
                 | '\u{FEFF}'
         )
+}
+
+fn validate_person_name<'a>(raw: &'a str, label: &str) -> Result<&'a str, DbError> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().all(is_blank_name_char) {
+        return Err(DbError::Validation(format!("{label}을 입력해 주세요.")));
+    }
+    if name.chars().count() > 80 {
+        return Err(DbError::Validation(format!(
+            "{label}은 80자 이하로 입력해 주세요."
+        )));
+    }
+    if name.chars().any(has_forbidden_name_char) {
+        return Err(DbError::Validation(format!(
+            "{label}에 제어 문자나 보이지 않는 서식 문자를 포함할 수 없습니다."
+        )));
+    }
+    Ok(name)
 }
 
 /// Create an invited person, grant initial projects, and issue a 7-day single-use invite code.
@@ -134,20 +168,7 @@ pub fn create_person_and_invite(
     project_ids: &[String],
     ts: Option<i64>,
 ) -> Result<Value, DbError> {
-    let name = display_name.trim();
-    if name.is_empty() {
-        return Err(DbError::Validation("display_name is required.".to_string()));
-    }
-    if name.chars().count() > 80 {
-        return Err(DbError::Validation(
-            "display_name must be 80 characters or fewer.".to_string(),
-        ));
-    }
-    if name.chars().any(has_forbidden_name_char) {
-        return Err(DbError::Validation(
-            "display_name cannot contain control or invisible formatting characters.".to_string(),
-        ));
-    }
+    let name = validate_person_name(display_name, "표시 이름")?;
     let validated_projects = validate_project_ids(conn, project_ids)?;
     let now = ts.unwrap_or_else(now_ms);
     let person_id = new_id("PER-");
@@ -304,20 +325,7 @@ pub fn redeem_person_invite(
     computer_name: &str,
     ts: Option<i64>,
 ) -> Result<Value, DbError> {
-    let comp = computer_name.trim();
-    if comp.is_empty() {
-        return Err(DbError::Validation("computer_name is required.".to_string()));
-    }
-    if comp.chars().count() > 80 {
-        return Err(DbError::Validation(
-            "computer_name must be 80 characters or fewer.".to_string(),
-        ));
-    }
-    if comp.chars().any(has_forbidden_name_char) {
-        return Err(DbError::Validation(
-            "computer_name cannot contain control or invisible formatting characters.".to_string(),
-        ));
-    }
+    let comp = validate_person_name(computer_name, "컴퓨터 이름")?;
     let now = ts.unwrap_or_else(now_ms);
     let raw_token = format!("{MEMBER_TOKEN_PREFIX}{}", generate_urlsafe_token());
     let token_hash = hash_member_token(&raw_token);
@@ -1144,19 +1152,69 @@ mod tests {
     }
 
     #[test]
-    fn names_reject_bidi_and_zero_width_characters() {
+    fn names_reject_bidi_zero_width_and_filler_only_but_allow_zwj_and_zwnj() {
         let conn = setup();
-        for bad in ["alice\u{202E}bob", "alice\u{200B}bob", "\u{FEFF}alice"] {
+
+        // Invisible filler-only / whitespace-only names rejected as empty (Korean UX error).
+        for empty in [
+            "   ",
+            "\u{3164}\u{3164}",
+            "\u{115F}\u{1160}\u{FFA0}\u{2800}",
+            " \u{3164} ",
+            "\u{200D}",
+            "\u{200C}",
+        ] {
+            let err = create_person_and_invite(&conn, empty, &["peers-bridge".into()], Some(10))
+                .unwrap_err();
+            assert!(err.to_string().contains("입력해 주세요"), "{empty:?} -> {err}");
+        }
+
+        // Bidi, ZWSP, BOM, ALM, MVS, and word-joiner range remain rejected (Korean UX error).
+        for bad in [
+            "alice\u{202E}bob",
+            "alice\u{200B}bob",
+            "alice\u{200E}bob",
+            "alice\u{200F}bob",
+            "alice\u{061C}bob",
+            "alice\u{180E}bob",
+            "alice\u{2060}bob",
+            "\u{FEFF}alice",
+        ] {
             let err = create_person_and_invite(&conn, bad, &["peers-bridge".into()], Some(10))
                 .unwrap_err();
-            assert!(err.to_string().contains("formatting"), "{bad:?} -> {err}");
+            assert!(err.to_string().contains("서식 문자"), "{bad:?} -> {err}");
         }
-        let inv = create_person_and_invite(&conn, "Alice", &["peers-bridge".into()], Some(10))
-            .unwrap();
-        let code = inv["code"].as_str().unwrap();
-        for bad_pc in ["pc\u{202E}1", "pc\u{200B}1", "pc\u{FEFF}1"] {
+
+        // Over-length name returns Korean validation message.
+        let long_err =
+            create_person_and_invite(&conn, &"가".repeat(81), &["peers-bridge".into()], Some(10))
+                .unwrap_err();
+        assert!(long_err.to_string().contains("80자 이하"), "{long_err}");
+
+        // ZWJ emoji sequence and Persian name with ZWNJ are accepted on both invite and redeem.
+        let emoji_inv =
+            create_person_and_invite(&conn, "👩‍💻", &["peers-bridge".into()], Some(10)).unwrap();
+        assert_eq!(emoji_inv["display_name"], "👩‍💻");
+        let emoji_dev =
+            redeem_person_invite(&conn, emoji_inv["code"].as_str().unwrap(), "👩‍💻", Some(20))
+                .unwrap();
+        assert_eq!(emoji_dev["display_name"], "👩‍💻");
+
+        let persian = "علی\u{200C}رضا";
+        let persian_inv =
+            create_person_and_invite(&conn, persian, &["peers-bridge".into()], Some(10)).unwrap();
+        assert_eq!(persian_inv["display_name"], persian);
+        let code = persian_inv["code"].as_str().unwrap();
+
+        for bad_pc in ["\u{3164}\u{3164}", "\u{2800}"] {
             let err = redeem_person_invite(&conn, code, bad_pc, Some(20)).unwrap_err();
-            assert!(err.to_string().contains("formatting"), "{bad_pc:?} -> {err}");
+            assert!(err.to_string().contains("입력해 주세요"), "{bad_pc:?} -> {err}");
         }
+        for bad_pc in ["pc\u{202E}1", "pc\u{200B}1", "\u{FEFF}pc1"] {
+            let err = redeem_person_invite(&conn, code, bad_pc, Some(20)).unwrap_err();
+            assert!(err.to_string().contains("서식 문자"), "{bad_pc:?} -> {err}");
+        }
+        let persian_dev = redeem_person_invite(&conn, code, persian, Some(20)).unwrap();
+        assert_eq!(persian_dev["display_name"], persian);
     }
 }
