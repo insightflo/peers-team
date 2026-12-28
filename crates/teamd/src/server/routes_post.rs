@@ -723,8 +723,32 @@ pub(super) fn handle_post(
                                 return db_err_response(e);
                             }
                         }
-                        Ok(true) => {}
+                        Ok(true) => {
+                            if let Err(e) = crate::mcp::claim::stamp_verifying_handover_via(
+                                &conn,
+                                task_id,
+                                "rest_reporter",
+                            ) {
+                                return db_err_response(e);
+                            }
+                        }
                         Err(e) => return db_err_response(e),
+                    }
+                } else if is_person_at_console(req, access) {
+                    if let Err(e) = crate::mcp::claim::stamp_verifying_handover_via(
+                        &conn,
+                        task_id,
+                        "console",
+                    ) {
+                        return db_err_response(e);
+                    }
+                } else if access.is_owner() {
+                    if let Err(e) = crate::mcp::claim::stamp_verifying_handover_via(
+                        &conn,
+                        task_id,
+                        "owner",
+                    ) {
+                        return db_err_response(e);
                     }
                 }
             }

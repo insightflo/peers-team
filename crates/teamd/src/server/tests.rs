@@ -537,27 +537,10 @@ fn evidence_sent_as_the_mcp_tool_describes_it_verifies_the_task() {
     let (_, task) = http_json(
         "POST",
         &format!("{base}/api/tasks"),
-        Some(json!({"title": "Docs", "project_id": "peers-bridge", "area_id": "docs", "status": "queued"})),
+        Some(json!({"title": "Docs", "project_id": "peers-bridge", "area_id": "docs", "status": "verifying"})),
         None,
     );
     let task_id = task["task_id"].as_str().unwrap();
-    let (_, worker) = http_json(
-        "POST",
-        &format!("{base}/api/devices/mcp-token"),
-        Some(json!({"host_id": "docs-worker"})),
-        None,
-    );
-    let _ = http_json(
-        "POST",
-        &format!("{base}/mcp"),
-        Some(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": "claim_task", "arguments": {"task_id": task_id, "status": "verifying"}},
-        })),
-        worker["token"].as_str(),
-    );
     let (_, issued) = http_json("POST", &format!("{base}/api/devices/mcp-token"), Some(json!({})), None);
     let (status, answer) = http_json(
         "POST",
@@ -6951,25 +6934,6 @@ fn rest_heartbeat_unattributed_verifying_and_assigned_computer_guards() {
     );
     let unattr_mcp_err = bob.call("submit_evidence", passing_check(&t_unattr)).unwrap_err();
     assert!(unattr_mcp_err.contains("human review"), "{unattr_mcp_err}");
-    let (unattr_http_code, unattr_http_body) = http_json(
-        "POST",
-        &format!("{base}/evidence"),
-        Some(json!({
-            "task_id": t_unattr,
-            "fork_id": format!("fork-{t_unattr}"),
-            "coder_model": "anthropic/claude-coder",
-            "verdict": {
-                "target_head": "abcdef1234567890",
-                "decision": "pass",
-                "producer_model": "google/gemini-verifier",
-                "checked_commands": ["cargo test"],
-                "artifacts": ["test.log"],
-                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
-            }
-        })),
-        Some(&bob.token),
-    );
-    assert_eq!(unattr_http_code, 409, "{unattr_http_body:?}");
     let (inbox_code, inbox_body) = http_json("GET", &format!("{base}/api/inbox"), None, None);
     assert_eq!(inbox_code, 200);
     assert!(
@@ -6985,6 +6949,173 @@ fn rest_heartbeat_unattributed_verifying_and_assigned_computer_guards() {
     assert_eq!(task_code, 200);
     assert_eq!(task_body["needs_human_review"], true);
     assert_eq!(task_body["review_reason"], "no_authenticated_worker");
+
+    // Non-MCP HTTP /evidence is not blocked by the unattributed MCP rule (e.g. validation still returns 422).
+    let t_unattr_http = make_task(json!({"status": "queued"}));
+    assert_eq!(
+        http_json(
+            "POST",
+            &format!("{base}/api/tasks/{t_unattr_http}/transition"),
+            Some(json!({"status": "verifying", "actor": "parity-test"})),
+            None,
+        )
+        .0,
+        200
+    );
+    let (unattr_http_code, unattr_http_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_unattr_http,
+            "fork_id": format!("fork-{t_unattr_http}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(unattr_http_code, 422, "{unattr_http_body:?}");
+    assert_eq!(unattr_http_body["reject_reason"], "missing_or_invalid_merge_danger");
+
+    // (2b) Dedicated reporter device can submit passing evidence even when it is NOT the assigned computer.
+    let (s_other_rep, other_rep_dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "other-ded-rep", "display_name": "Other Dedicated Reporter"})),
+        None,
+    );
+    assert_eq!(s_other_rep, 201, "{other_rep_dev:?}");
+    let other_rep_token = other_rep_dev["token"].as_str().unwrap().to_string();
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('other-ded-coder', 'other-ded-rep', 'other-ded-coder', 'Other Dedicated Coder', 'coder', '[]', 2, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+        let ev = json!({
+            "task_id": t_unattr,
+            "fork_id": format!("fork-{t_unattr}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        });
+        // Even on the MCP check path (allow_reporter_fallback = false), a dedicated reporter is allowed.
+        crate::mcp::claim::check_independent(&conn, &ev, Some("other-ded-rep"), false)
+            .expect("dedicated reporter must be allowed even when not assigned computer");
+    }
+    let (other_rep_code, other_rep_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_unattr,
+            "fork_id": format!("fork-{t_unattr}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&other_rep_token),
+    );
+    assert_eq!(other_rep_code, 200, "dedicated reporter must pass unassigned task: {other_rep_body:?}");
+    assert_eq!(other_rep_body["task_status"], "verified");
+
+    // (2c) Human console handover to verifying accepts another agent's MCP check.
+    let t_console = make_task(json!({"status": "queued"}));
+    let (c_run, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_console}/transition"),
+        Some(json!({"status": "running", "actor": "human"})),
+        None,
+    );
+    assert_eq!(c_run, 200);
+    let (c_ver, _) = set_status(&base, &t_console, "verifying", &[("Sec-Fetch-Site", "same-origin")]);
+    assert_eq!(c_ver, 200);
+    let (c_get, c_task) = http_json("GET", &format!("{base}/api/tasks/{t_console}"), None, None);
+    assert_eq!(c_get, 200);
+    assert_ne!(c_task["needs_human_review"], true);
+    let bob_next_c = bob.call("next_task", json!({"limit": 50})).unwrap();
+    assert!(
+        bob_next_c["tasks_to_check"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == t_console),
+        "console-handed verifying task must appear in tasks_to_check"
+    );
+    let bob_pass_c = bob.call("submit_evidence", passing_check(&t_console)).unwrap();
+    assert_eq!(bob_pass_c["task_status"], "verified");
+
+    // (2d) Lease-expired task handed to verifying via unauthenticated `pt verify` accepts
+    // another agent's check while still blocking the prior claimant.
+    let t_lease = make_task(json!({"status": "queued"}));
+    ann.call("claim_task", json!({"task_id": t_lease})).unwrap();
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET status = 'queued', assignee_id = NULL, lease_until = NULL WHERE task_id = ?1",
+            [&t_lease],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail) VALUES (?1, ?2, 'watchdog', 'lease_expired', '{}')",
+            rusqlite::params![&t_lease, db::now_ms()],
+        )
+        .unwrap();
+    }
+    let (lv_code, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_lease}/transition"),
+        Some(json!({"status": "verifying", "actor": "pt-cli"})),
+        None,
+    );
+    assert_eq!(lv_code, 200);
+    let ann_lease_err = ann.call("submit_evidence", passing_check(&t_lease)).unwrap_err();
+    assert!(ann_lease_err.contains("You did the work"), "{ann_lease_err}");
+    let bob_lease_pass = bob.call("submit_evidence", passing_check(&t_lease)).unwrap();
+    assert_eq!(bob_lease_pass["task_status"], "verified");
+
+    // (2e) Console-assigned task handed to verifying via `pt` blocks the assigned computer on MCP
+    // while allowing another agent to verify it.
+    let comp_assigned = McpAgent::connect(&base, "comp-pt");
+    let t_pt_assigned = make_task(json!({"status": "queued"}));
+    let (pa_code, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_pt_assigned}/assign"),
+        Some(json!({"assignee_id": comp_assigned.host_id, "actor": "human"})),
+        None,
+    );
+    assert_eq!(pa_code, 200);
+    let (pv_code, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_pt_assigned}/transition"),
+        Some(json!({"status": "verifying", "actor": "pt-cli"})),
+        None,
+    );
+    assert_eq!(pv_code, 200);
+    let self_pt_err = comp_assigned
+        .call("submit_evidence", passing_check(&t_pt_assigned))
+        .unwrap_err();
+    assert!(self_pt_err.contains("You did the work"), "{self_pt_err}");
+    let bob_pt_pass = bob.call("submit_evidence", passing_check(&t_pt_assigned)).unwrap();
+    assert_eq!(bob_pt_pass["task_status"], "verified");
 
     // (3) Task assigned by a human to computer A is excluded from computer B's next_task and
     // rejected on B's claim_task across queued, dispatched, and running (even without a lease).
@@ -7062,6 +7193,79 @@ fn rest_heartbeat_unattributed_verifying_and_assigned_computer_guards() {
     assert!(
         b_claim_bare.contains("assigned to"),
         "bob claim_task on running task assigned to comp_a must be rejected: {b_claim_bare}"
+    );
+
+    // (4) Installed device/member names with `-reporter` suffix match their base computer name
+    // in both directions so other agents cannot see or claim those tasks.
+    // Case A: device `lap-reporter` registered, task assigned with default `pt` name `lap`.
+    let (s_lap_rep, _) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "lap-reporter", "display_name": "Lap Reporter"})),
+        None,
+    );
+    assert_eq!(s_lap_rep, 201);
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('lap', 'lap-reporter', 'lap', 'Lap', 'coder', '[]', 1, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+    }
+    let t_lap_base = make_task(json!({"status": "queued", "assignee_id": "lap"}));
+    let b_next_lap_base = bob.call("next_task", json!({"limit": 50})).unwrap();
+    assert!(
+        !b_next_lap_base["actionable_tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == t_lap_base),
+        "task assigned to `lap` when `lap-reporter` is registered must not be offered to bob"
+    );
+    let b_claim_lap_base = bob
+        .call("claim_task", json!({"task_id": t_lap_base, "status": "running"}))
+        .unwrap_err();
+    assert!(
+        b_claim_lap_base.contains("assigned to"),
+        "bob claim_task on `lap` task must be rejected: {b_claim_lap_base}"
+    );
+
+    // Case B: device `desk` registered with installer member `desk-reporter` (role='reporter'),
+    // task assigned to `desk-reporter`.
+    let (s_desk, _) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "desk", "display_name": "Desk"})),
+        None,
+    );
+    assert_eq!(s_desk, 201);
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('desk-reporter', 'desk', 'desk-reporter', 'Desk Reporter', 'reporter', '[]', 1, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+    }
+    let t_desk_rep = make_task(json!({"status": "running", "assignee_id": "desk-reporter"}));
+    let b_next_desk = bob.call("next_task", json!({"limit": 50})).unwrap();
+    assert!(
+        !b_next_desk["actionable_tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == t_desk_rep),
+        "task assigned to `desk-reporter` must not be offered to bob"
+    );
+    let b_claim_desk = bob
+        .call("claim_task", json!({"task_id": t_desk_rep, "status": "running"}))
+        .unwrap_err();
+    assert!(
+        b_claim_desk.contains("assigned to"),
+        "bob claim_task on `desk-reporter` task must be rejected: {b_claim_desk}"
     );
 
     handle.shutdown();
