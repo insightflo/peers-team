@@ -572,6 +572,34 @@ impl FileOutbox {
         let guard = self.state.lock().expect("outbox mutex poisoned");
         guard.rejected.clone()
     }
+
+    /// Remove previously blacklisted keys whose rejection reason is retryable so a subsequent
+    /// scan re-enqueues and delivers the verdict file, while preserving `.rejected_log.json`.
+    pub fn release_retryable_rejections(&self) -> usize {
+        let mut guard = self.state.lock().expect("outbox mutex poisoned");
+        let retryable: BTreeSet<String> = guard
+            .rejected
+            .iter()
+            .filter(|rec| {
+                rec.reason.contains("no recorded worker yet")
+                    || rec.reason.contains("missing_coder_model")
+            })
+            .map(|rec| rec.idempotency_key.clone())
+            .collect();
+        let mut released = Vec::new();
+        for key in retryable {
+            if !guard.sent_keys.contains(&key) && guard.rejected_keys.remove(&key) {
+                released.push(key);
+            }
+        }
+        if !released.is_empty() {
+            let _ = atomic_write_json(&self.dir.join(REJECTED_KEYS_FILE), &guard.rejected_keys);
+            for key in &released {
+                eprintln!("[peers-reporter] released retryable rejected key {key} for re-delivery");
+            }
+        }
+        released.len()
+    }
 }
 
 fn default_cost_status() -> String {
@@ -1732,6 +1760,7 @@ impl ReporterDaemon {
     pub fn run_once(&self, respect_backoff: bool) -> Result<DaemonRunResult> {
         let mut enqueued = Vec::new();
         let mut scan_errors = Vec::new();
+        self.client.outbox().release_retryable_rejections();
         if let Some(ref vdir) = self.verify_dir {
             if !self.task_map.is_empty() {
                 match scan_verify_dir(
@@ -3266,5 +3295,41 @@ mod tests {
         assert_eq!(r2.sent, 1, "{r2:?}");
         assert!(client.outbox().list_pending().unwrap().is_empty());
         server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn previously_rejected_no_worker_key_is_released_without_deleting_log() {
+        let dir = TempDir::new("reporter_release_rejected");
+        let outbox = FileOutbox::new(dir.path.join("outbox"), 10).unwrap();
+        let p = outbox
+            .enqueue("k-prev-409", "/evidence", json!({"task_id": "T-1"}))
+            .unwrap();
+        outbox.remember_rejected_key("k-prev-409").unwrap();
+        outbox
+            .mark_rejected(
+                &p,
+                "HTTP 409: {\"error\":\"Task T-1 has no recorded worker yet (running).\"}",
+            )
+            .unwrap();
+        // Permanent non-retryable rejection must stay blocked.
+        let p2 = outbox
+            .enqueue("k-perm-422", "/evidence", json!({"task_id": "T-2"}))
+            .unwrap();
+        outbox.remember_rejected_key("k-perm-422").unwrap();
+        outbox
+            .mark_rejected(&p2, "HTTP 422: {\"reject_reason\":\"same_model_family\"}")
+            .unwrap();
+
+        assert!(outbox.is_rejected("k-prev-409"));
+        assert!(outbox.is_rejected("k-perm-422"));
+
+        let released = outbox.release_retryable_rejections();
+        assert_eq!(released, 1);
+        assert!(!outbox.is_rejected("k-prev-409"));
+        assert!(outbox.is_rejected("k-perm-422"));
+        // Rejection audit log must be preserved verbatim.
+        assert_eq!(outbox.rejected_log().len(), 2);
+        // Calling again is a clean no-op.
+        assert_eq!(outbox.release_retryable_rejections(), 0);
     }
 }
