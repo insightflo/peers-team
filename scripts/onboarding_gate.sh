@@ -47,7 +47,7 @@ echo "[onboarding-gate] baseline=$BASELINE_SHA"
 is_allowed_onb_path() {
   local p="$1"
   case "$p" in
-    web/team.html|\
+    web/team.html|web/src/*|\
     README.md|README.ko.md|TODO.md|\
     docs/quickstart.md|docs/mcp-guide.md|docs/onboarding.md|docs/troubleshooting.md|docs/deploy.md|docs/onboarding-rounds.md|docs/handoff-screens/*|\
     deploy/*|\
@@ -112,7 +112,7 @@ ALLOWED_PATTERNS = [
     r"^/api/wbs(\?.*|\$\{.*\})?$",
     r"^/api/inflight(\?.*|\$\{.*\})?$",
     r"^/api/tasks(\?.*|\$\{.*\})?$",
-    r"^/api/tasks/[^/?]+(/(transition|audit|evidence|assign|dispatch|comments|timeline))?(\?.*|\$\{.*\})?$",
+    r"^/api/tasks/[^/?]+(/(transition|audit|evidence|assign|dispatch|comments|timeline|approve-proposal))?(\?.*|\$\{.*\})?$",
     r"^/api/areas(\?.*|\$\{.*\})?$",
     r"^/api/areas/[^/?]+(/(approve|commits))?(\?.*|\$\{.*\})?$",
     r"^/api/inbox(\?.*|\$\{.*\})?$",
@@ -121,6 +121,9 @@ ALLOWED_PATTERNS = [
     r"^/api/devices(\?.*|\$\{.*\})?$",
     r"^/api/devices/(enroll-token|mcp-token|enroll|installer|uninstaller)(\?.*|\$\{.*\})?$",
     r"^/api/devices/[^/?]+(/(rotate-token|unregister))?(\?.*|\$\{.*\})?$",
+    r"^/api/people(\?.*|\$\{.*\})?$",
+    r"^/api/people/(invite)(\?.*|\$\{.*\})?$",
+    r"^/api/people/[^/?]+(/(projects|invite|remove))?(\?.*|\$\{.*\})?$",
     r"^/api/broker/sync(\?.*|\$\{.*\})?$",
     r"^/api/dev/reset-seed(\?.*|\$\{.*\})?$",
 ]
