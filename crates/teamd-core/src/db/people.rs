@@ -114,6 +114,19 @@ fn insert_invite_tx(
     Ok((invite_id, raw_code, expires_at))
 }
 
+fn has_forbidden_name_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+        )
+}
+
 /// Create an invited person, grant initial projects, and issue a 7-day single-use invite code.
 pub fn create_person_and_invite(
     conn: &Connection,
@@ -130,9 +143,9 @@ pub fn create_person_and_invite(
             "display_name must be 80 characters or fewer.".to_string(),
         ));
     }
-    if name.chars().any(char::is_control) {
+    if name.chars().any(has_forbidden_name_char) {
         return Err(DbError::Validation(
-            "display_name cannot contain control characters.".to_string(),
+            "display_name cannot contain control or invisible formatting characters.".to_string(),
         ));
     }
     let validated_projects = validate_project_ids(conn, project_ids)?;
@@ -300,9 +313,9 @@ pub fn redeem_person_invite(
             "computer_name must be 80 characters or fewer.".to_string(),
         ));
     }
-    if comp.chars().any(char::is_control) {
+    if comp.chars().any(has_forbidden_name_char) {
         return Err(DbError::Validation(
-            "computer_name cannot contain control characters.".to_string(),
+            "computer_name cannot contain control or invisible formatting characters.".to_string(),
         ));
     }
     let now = ts.unwrap_or_else(now_ms);
@@ -1128,5 +1141,22 @@ mod tests {
         let err = crate::evidence::write_payload_atomic(&ev_dir, "../bad", "EV-1", &json!({})).unwrap_err();
         assert!(err.to_string().contains("single safe path segment"), "{err}");
         let _ = std::fs::remove_dir_all(&ev_dir);
+    }
+
+    #[test]
+    fn names_reject_bidi_and_zero_width_characters() {
+        let conn = setup();
+        for bad in ["alice\u{202E}bob", "alice\u{200B}bob", "\u{FEFF}alice"] {
+            let err = create_person_and_invite(&conn, bad, &["peers-bridge".into()], Some(10))
+                .unwrap_err();
+            assert!(err.to_string().contains("formatting"), "{bad:?} -> {err}");
+        }
+        let inv = create_person_and_invite(&conn, "Alice", &["peers-bridge".into()], Some(10))
+            .unwrap();
+        let code = inv["code"].as_str().unwrap();
+        for bad_pc in ["pc\u{202E}1", "pc\u{200B}1", "pc\u{FEFF}1"] {
+            let err = redeem_person_invite(&conn, code, bad_pc, Some(20)).unwrap_err();
+            assert!(err.to_string().contains("formatting"), "{bad_pc:?} -> {err}");
+        }
     }
 }
