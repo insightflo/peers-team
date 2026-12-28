@@ -138,6 +138,25 @@ strip_flag_with_value() {
   fi
 }
 
+normalize_flag_eq() {
+  local wanted="$1"
+  local normalized=()
+  local arg
+  if (( ${#PASS_ARGS[@]} )); then
+    for arg in "${PASS_ARGS[@]}"; do
+      if [[ "${arg}" == "${wanted}="* ]]; then
+        normalized+=("${wanted}" "${arg#*=}")
+      else
+        normalized+=("${arg}")
+      fi
+    done
+  fi
+  PASS_ARGS=()
+  if (( ${#normalized[@]} )); then
+    PASS_ARGS=("${normalized[@]}")
+  fi
+}
+
 read_token_file_value() {
   local path="$1"
   if [[ ! -f "${path}" || ! -r "${path}" ]]; then
@@ -251,31 +270,44 @@ if [[ "${SUPPORTS_TOKEN_FILE}" == "1" ]]; then
   if has_flag --token; then
     echo "[run-reporter] WARNING: --token exposes credentials in argv; prefer --token-file or PEERS_DEVICE_TOKEN." >&2
   elif has_flag --token-file; then
-    :
+    normalize_flag_eq --token-file
+    unset PEERS_TEAM_TOKEN PEERS_DEVICE_TOKEN
   elif [[ -n "${PEERS_DEVICE_TOKEN_FILE}" ]]; then
     ARGS+=(--token-file "${PEERS_DEVICE_TOKEN_FILE}")
+    unset PEERS_TEAM_TOKEN PEERS_DEVICE_TOKEN
   elif [[ -n "${PEERS_DEVICE_TOKEN}" ]]; then
+    unset PEERS_TEAM_TOKEN
     export PEERS_DEVICE_TOKEN
   fi
 else
   echo "[run-reporter] WARNING: ${REPORTER_BIN} does not support --token-file; using legacy --token argv fallback. Upgrade peers-reporter to avoid exposing credentials in argv." >&2
   if ! has_flag --token; then
     TOKEN_FILE_SRC=""
+    TOKEN_FILE_SPECIFIED=0
     if has_flag --token-file; then
+      TOKEN_FILE_SPECIFIED=1
       TOKEN_FILE_SRC="$(get_flag_value --token-file || true)"
       strip_flag_with_value --token-file
     elif [[ -n "${PEERS_DEVICE_TOKEN_FILE}" ]]; then
+      TOKEN_FILE_SPECIFIED=1
       TOKEN_FILE_SRC="${PEERS_DEVICE_TOKEN_FILE}"
     fi
 
-    if [[ -n "${PEERS_DEVICE_TOKEN}" ]]; then
-      ARGS+=(--token "${PEERS_DEVICE_TOKEN}")
-    elif [[ -n "${TOKEN_FILE_SRC}" ]]; then
-      if TOKEN_VAL="$(read_token_file_value "${TOKEN_FILE_SRC}")"; then
+    if [[ "${TOKEN_FILE_SPECIFIED}" == "1" ]]; then
+      unset PEERS_TEAM_TOKEN PEERS_DEVICE_TOKEN
+      if [[ -z "${TOKEN_FILE_SRC}" ]]; then
+        echo "[run-reporter] Missing path for --token-file." >&2
+        if [[ "${DRY_RUN}" == "0" ]]; then
+          exit 1
+        fi
+      elif TOKEN_VAL="$(read_token_file_value "${TOKEN_FILE_SRC}")"; then
         ARGS+=(--token "${TOKEN_VAL}")
       elif [[ "${DRY_RUN}" == "0" ]]; then
         exit 1
       fi
+    elif [[ -n "${PEERS_DEVICE_TOKEN}" ]]; then
+      unset PEERS_TEAM_TOKEN
+      ARGS+=(--token "${PEERS_DEVICE_TOKEN}")
     fi
   fi
 fi
