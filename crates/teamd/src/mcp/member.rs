@@ -8,8 +8,46 @@ use super::*;
 use crate::server::ServerState;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use teamd_core::{db, evidence, state_machine};
+
+const MEMBER_NOTIFY_WINDOW: Duration = Duration::from_secs(600);
+const MEMBER_NOTIFY_MAX_PER_WINDOW: usize = 5;
+
+fn allow_member_notify_at(
+    history: &mut HashMap<String, Vec<Instant>>,
+    person_id: &str,
+    now: Instant,
+    window: Duration,
+    limit: usize,
+) -> bool {
+    let entries = history.entry(person_id.to_string()).or_default();
+    entries.retain(|t| now.saturating_duration_since(*t) < window);
+    if entries.len() >= limit {
+        return false;
+    }
+    entries.push(now);
+    true
+}
+
+fn check_member_notify_rate_limit(person_id: &str) -> bool {
+    static LIMITER: OnceLock<Mutex<HashMap<String, Vec<Instant>>>> = OnceLock::new();
+    let mutex = LIMITER.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+    allow_member_notify_at(
+        &mut guard,
+        person_id,
+        Instant::now(),
+        MEMBER_NOTIFY_WINDOW,
+        MEMBER_NOTIFY_MAX_PER_WINDOW,
+    )
+}
+
+fn format_member_notify_title(title: &str) -> String {
+    format!("[팀원] {title}")
+}
 
 const HIDDEN_DEP_LABEL: &str = "work outside your projects";
 const MEMBER_DENIED_TOOLS: &[&str] = &[
@@ -377,6 +415,7 @@ fn sanitize_thread_related_areas(
 
 fn notify_owner_member_thread(
     state: &ServerState,
+    person_id: &str,
     title: &str,
     kind: &str,
     severity: &str,
@@ -387,8 +426,12 @@ fn notify_owner_member_thread(
     let Some(client) = state.broker_client.clone() else {
         return;
     };
+    if !check_member_notify_rate_limit(person_id) {
+        return;
+    }
+    let tagged_title = format_member_notify_title(title);
     let (push_text, choices) = crate::broker_client::format_need_you_push_message(
-        title, kind, severity, area_id, body, thread_id, None,
+        &tagged_title, kind, severity, area_id, body, thread_id, None,
     );
     std::thread::spawn(move || {
         let _ = client.notify_human(&push_text, &choices);
@@ -983,6 +1026,7 @@ pub(super) fn execute_member_tool(
                     if needs_human {
                         notify_owner_member_thread(
                             state,
+                            person_id,
                             title,
                             &notify_kind,
                             &notify_sev,
@@ -1128,6 +1172,7 @@ pub(super) fn execute_member_tool(
             );
             notify_owner_member_thread(
                 state,
+                person_id,
                 &notify_title,
                 "decision",
                 "warn",
@@ -1227,5 +1272,24 @@ pub(super) fn execute_member_tool(
             }
         }
         _ => tool_result_err(format!("Unknown or restricted tool: {name}")),
+    }
+}
+
+#[cfg(test)]
+mod notify_rate_tests {
+    use super::*;
+
+    #[test]
+    fn member_notify_title_is_tagged_and_rate_capped_per_person() {
+        assert_eq!(format_member_notify_title("Need review"), "[팀원] Need review");
+        let mut history = HashMap::new();
+        let t0 = Instant::now();
+        let win = Duration::from_secs(600);
+        for _ in 0..5 {
+            assert!(allow_member_notify_at(&mut history, "per-a", t0, win, 5));
+        }
+        assert!(!allow_member_notify_at(&mut history, "per-a", t0, win, 5));
+        assert!(allow_member_notify_at(&mut history, "per-b", t0, win, 5));
+        assert!(allow_member_notify_at(&mut history, "per-a", t0 + win, win, 5));
     }
 }

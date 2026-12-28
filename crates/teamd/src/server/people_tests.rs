@@ -1968,3 +1968,132 @@ fn member_security_boundaries_and_missing_guard_tests() {
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
+
+#[test]
+fn member_extra_guard_and_visibility_tests() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+
+    // Hidden thread answered interaction must not appear in member check_decisions.
+    let (hidden_tid, hidden_iid) = {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let t = db::create_thread(
+            &conn,
+            &json!({
+                "project_id": &hub.hidden_project,
+                "kind": "decision",
+                "title": "Hidden secret question",
+                "body": "secret",
+                "status": "needs_human",
+                "created_by": "human",
+            }),
+        )
+        .unwrap();
+        let tid = t["thread_id"].as_str().unwrap().to_string();
+        let inter = db::create_thread_interaction(
+            &conn,
+            &tid,
+            None,
+            None,
+            &json!({"questions": [{"id": "q1", "header": "Secret", "prompt": "Hidden?", "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}]}]}).to_string(),
+            Some("human"),
+            300,
+        )
+        .unwrap();
+        let iid = inter["interaction_id"].as_str().unwrap().to_string();
+        db::answer_thread_interaction(
+            &conn,
+            &iid,
+            &json!([{"question_id": "q1", "selected": ["a"]}]).to_string(),
+            "human",
+            db::now_ms(),
+        )
+        .unwrap();
+        (tid, iid)
+    };
+    let cd = mcp_tool(&base, &mia.token, "check_decisions", json!({"project_id": "peers-bridge"}));
+    assert!(!cd.to_string().contains(&hidden_iid), "hidden answered interaction leaked: {cd}");
+    assert!(!cd.to_string().contains(&hidden_tid), "hidden thread leaked: {cd}");
+
+    // Attaching a question to a hidden or resolved thread must be rejected.
+    let q_payload = json!([{"id": "q1", "header": "Q", "prompt": "P?", "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}]}]);
+    let attach_hidden = mcp_tool(
+        &base,
+        &mia.token,
+        "ask_user_question",
+        json!({"project_id": "peers-bridge", "thread_id": hidden_tid, "questions": q_payload}),
+    );
+    let _ = tool_err(&attach_hidden, "attach question to hidden thread");
+
+    let resolved_open = mcp_tool(
+        &base,
+        &mia.token,
+        "open_decision",
+        json!({"project_id": "peers-bridge", "title": "Will resolve", "body": "ok"}),
+    );
+    tool_ok(&resolved_open, "open member decision");
+    let resolved_tid = resolved_open["result"]["structuredContent"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        db::resolve_thread(&conn, &resolved_tid, "done", "human", false, None, None).unwrap();
+    }
+    let attach_resolved = mcp_tool(
+        &base,
+        &mia.token,
+        "ask_user_question",
+        json!({"project_id": "peers-bridge", "thread_id": resolved_tid, "questions": q_payload}),
+    );
+    let _ = tool_err(&attach_resolved, "attach question to resolved thread");
+
+    // Opening a decision referencing a hidden task must be rejected without leaking its title.
+    let hidden_ref = mcp_tool(
+        &base,
+        &mia.token,
+        "open_decision",
+        json!({"project_id": "peers-bridge", "task_id": hub.hidden_task, "title": "Ref hidden"}),
+    );
+    let err_ht = tool_err(&hidden_ref, "open decision with hidden task");
+    assert!(!err_ht.contains(SENTINEL), "hidden project leaked: {err_ht}");
+
+    // Hidden milestone must be rejected when creating a task.
+    let hidden_ms = {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let ms = db::create_milestone(
+            &conn,
+            &json!({"project_id": &hub.hidden_project, "title": "Secret Milestone"}),
+        )
+        .unwrap();
+        ms["milestone_id"].as_str().unwrap().to_string()
+    };
+    let ms_ref = mcp_tool(
+        &base,
+        &mia.token,
+        "create_task",
+        json!({"project_id": "peers-bridge", "area_id": "api", "milestone_id": hidden_ms, "title": "Sneaky"}),
+    );
+    let err_ms = tool_err(&ms_ref, "create task with hidden milestone");
+    assert!(!err_ms.contains("Secret Milestone"), "hidden milestone leaked: {err_ms}");
+
+    // Submitting evidence on another person's task must be rejected.
+    let other_task = create_task_in(&hub, "peers-bridge", "api", "owner task");
+    let ev_other = mcp_tool(
+        &base,
+        &mia.token,
+        "submit_evidence",
+        json!({
+            "task_id": other_task,
+            "fork_id": "fk-other-1",
+            "target_head": "abcdef12",
+            "decision": "pass",
+            "coder_model": "anthropic/claude-opus-4",
+            "producer_model": "google/gemini-2.5-pro",
+        }),
+    );
+    let _ = tool_err(&ev_other, "evidence on another task");
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
