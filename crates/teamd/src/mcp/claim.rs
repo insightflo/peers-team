@@ -249,6 +249,20 @@ fn is_last_verifying_actor(conn: &Connection, task_id: &str, host_id: &str) -> R
     Ok(verifier_handover.as_deref() == Some(host_id))
 }
 
+fn is_disqualified_verifier(
+    conn: &Connection,
+    task: &Value,
+    host_id: &str,
+) -> Result<bool, DbError> {
+    let task_id = text(task, "task_id").unwrap_or("");
+    let worker = worker(conn, task)?;
+    Ok(worker.as_deref() == Some(host_id)
+        || is_last_verifying_actor(conn, task_id, host_id)?
+        || (worker.is_none()
+            && (has_worked_on_task(conn, task_id, host_id)?
+                || text(task, "created_by") == Some(host_id))))
+}
+
 /// Refuse a passing check that cannot prove an independent verifier on a different model.
 pub(crate) fn check_independent(
     conn: &Connection,
@@ -272,12 +286,7 @@ pub(crate) fn check_independent(
     }
     let worker = worker(conn, &task)?;
     let same_host = match host_id {
-        Some(h) => {
-            worker.as_deref() == Some(h)
-                || has_worked_on_task(conn, task_id, h)?
-                || is_last_verifying_actor(conn, task_id, h)?
-                || (worker.is_none() && text(&task, "created_by") == Some(h))
-        }
+        Some(h) => is_disqualified_verifier(conn, &task, h)?,
         None => false,
     };
     if same_host {
@@ -375,7 +384,11 @@ pub(super) fn next_tasks(
         }
         let status = text(&task, "status").unwrap_or("").to_string();
         if status == "verifying" {
-            if host_id.is_none() || worker(conn, &task)?.as_deref() != host_id {
+            let excluded = match host_id {
+                Some(h) => is_disqualified_verifier(conn, &task, h)?,
+                None => false,
+            };
+            if !excluded {
                 to_check.push(task);
             }
             continue;
