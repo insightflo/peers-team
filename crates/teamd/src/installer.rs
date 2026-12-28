@@ -241,15 +241,145 @@ const UNIX_CHECK_CONNECTION: &str = r#"(
   set -a
   . "$ENV_FILE"
   set +a
-  HTTP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$TEAMD_URL/heartbeat" \
-    -H "Authorization: Bearer $DEVICE_TOKEN" \
-    -H "Content-Type: application/json" \
-    -d "{\"peer_id\":\"$PEER_ID\",\"phase\":\"online\"}" 2>/dev/null || true)"
-  case "$HTTP_CODE" in
-    2??|400|404) ;;
-    *) echo "[peers-team] WARNING: the hub at $TEAMD_URL did not accept this device (HTTP ${HTTP_CODE:-000})." >&2 ;;
-  esac
+  CHECK_TOKEN=""
+  if [ -n "${TOKEN_FILE:-}" ] && [ -f "$TOKEN_FILE" ]; then
+    CHECK_TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
+  fi
+  if [ -z "$CHECK_TOKEN" ]; then
+    echo "[peers-team] WARNING: could not read device token from ${TOKEN_FILE:-<unset>} to check the hub connection." >&2
+  else
+    ESCAPED_TOKEN="$(printf '%s' "$CHECK_TOKEN" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    HTTP_CODE="$(printf 'header = "Authorization: Bearer %s"\n' "$ESCAPED_TOKEN" | curl -sS -o /dev/null -w '%{http_code}' -K - -X POST "$TEAMD_URL/heartbeat" \
+      -H "Content-Type: application/json" \
+      -d "{\"peer_id\":\"$PEER_ID\",\"phase\":\"online\"}" 2>/dev/null || true)"
+    unset CHECK_TOKEN ESCAPED_TOKEN
+    case "$HTTP_CODE" in
+      2??|400|404) ;;
+      *) echo "[peers-team] WARNING: the hub at $TEAMD_URL did not accept this device (HTTP ${HTTP_CODE:-000})." >&2 ;;
+    esac
+  fi
 )
+"#;
+
+/// Shell step that posts enrollment and turns HTTP 409 into an actionable message.
+const UNIX_ENROLL_REQUEST: &str = r#"ENROLL_BODY_FILE="$(mktemp)"
+ENROLL_HTTP_CODE="$(curl -sSL -o "$ENROLL_BODY_FILE" -w '%{http_code}' -X POST "$TEAMD_URL/api/devices/enroll" \
+  -H "Content-Type: application/json" \
+  -d "$ENROLL_PAYLOAD")" || {
+  CURL_RC=$?
+  rm -f "$ENROLL_BODY_FILE"
+  echo "[peers-team] ERROR: failed to reach $TEAMD_URL/api/devices/enroll (curl exit $CURL_RC)." >&2
+  exit "$CURL_RC"
+}
+ENROLL_RESP="$(cat "$ENROLL_BODY_FILE")"
+rm -f "$ENROLL_BODY_FILE"
+if [ "$ENROLL_HTTP_CODE" = "409" ]; then
+  echo "[peers-team] ERROR: enrollment failed (HTTP 409 Conflict)." >&2
+  echo "[peers-team] Device '$HOST_ID' is already registered (or this enrollment code was already used)." >&2
+  echo "[peers-team] Unregister the existing device in the peers-team console, then re-run this same command." >&2
+  if [ -n "$ENROLL_RESP" ]; then
+    echo "[peers-team] Server response: $ENROLL_RESP" >&2
+  fi
+  exit 1
+fi
+case "$ENROLL_HTTP_CODE" in
+  2??) ;;
+  *)
+    echo "[peers-team] ERROR: enrollment failed (HTTP ${ENROLL_HTTP_CODE:-000})." >&2
+    if [ -n "$ENROLL_RESP" ]; then
+      echo "[peers-team] Server response: $ENROLL_RESP" >&2
+    fi
+    exit 1
+    ;;
+esac
+"#;
+
+/// Shell step that checks the revoke HTTP response and reports failure explicitly.
+const UNIX_REVOKE_DEVICE: &str = r#"REVOKE_FAILED=0
+if [ -n "$TEAMD_URL" ] && [ -n "$HOST_ID" ]; then
+  REVOKE_BODY_FILE="$(mktemp)"
+  REVOKE_HTTP_CODE="$(curl -sSL -o "$REVOKE_BODY_FILE" -w '%{http_code}' -X DELETE "$TEAMD_URL/api/devices/$HOST_ID?purge=1")" || {
+    REVOKE_RC=$?
+    rm -f "$REVOKE_BODY_FILE"
+    echo "[peers-team] ERROR: failed to revoke device '$HOST_ID' at $TEAMD_URL (curl exit $REVOKE_RC)." >&2
+    REVOKE_FAILED=1
+    REVOKE_HTTP_CODE=""
+  }
+  if [ "$REVOKE_FAILED" -eq 0 ]; then
+    REVOKE_BODY="$(cat "$REVOKE_BODY_FILE")"
+    rm -f "$REVOKE_BODY_FILE"
+    case "$REVOKE_HTTP_CODE" in
+      2??|404) ;;
+      *)
+        echo "[peers-team] ERROR: failed to revoke device '$HOST_ID' at $TEAMD_URL (HTTP ${REVOKE_HTTP_CODE:-000})." >&2
+        if [ -n "$REVOKE_BODY" ]; then
+          echo "[peers-team] Server response: $REVOKE_BODY" >&2
+        fi
+        REVOKE_FAILED=1
+        ;;
+    esac
+  fi
+fi
+if [ "$REVOKE_FAILED" -ne 0 ]; then
+  echo "[peers-team] Local reporter files were removed, but server-side revoke FAILED for '$HOST_ID'. Remove it manually in the peers-team console." >&2
+  exit 1
+fi
+"#;
+
+/// Runner script body for Unix (`macos`, `linux`) that passes the token via `--token-file`
+/// or `PEERS_DEVICE_TOKEN` when supported, and falls back with a warning for older binaries.
+const UNIX_RUNNER_BODY: &str = r#"ARGS=(--teamd-url "$TEAMD_URL" --peer-id "$PEER_ID")
+HELP_OUT="$("$BIN_PATH" --help 2>&1 || true)"
+if [ -n "${DGATE_DB:-}" ] && [ -f "$DGATE_DB" ]; then
+  ARGS+=(--dgate-db "$DGATE_DB")
+fi
+if [ -n "${VERIFY_DIR:-}" ]; then
+  ARGS+=(--verify-dir "$VERIFY_DIR")
+fi
+if [ -n "${TASK_MAP:-}" ]; then
+  if [ -f "$TASK_MAP" ]; then
+    ARGS+=(--task-map "$TASK_MAP")
+  else
+    while IFS= read -r help_line; do
+      case "$help_line" in
+        *"--task-map"*"(hot-reloaded)"*)
+          ARGS+=(--task-map "$TASK_MAP")
+          break
+          ;;
+      esac
+    done <<< "$HELP_OUT"
+  fi
+fi
+case "$HELP_OUT" in
+  *--token-file*)
+    if [ -n "${TOKEN_FILE:-}" ] && [ -f "$TOKEN_FILE" ]; then
+      ARGS+=(--token-file "$TOKEN_FILE")
+      unset DEVICE_TOKEN
+    elif [ -n "${DEVICE_TOKEN:-}" ]; then
+      export PEERS_DEVICE_TOKEN="$DEVICE_TOKEN"
+      unset DEVICE_TOKEN
+    else
+      echo "[peers-team] ERROR: device token file is missing (${TOKEN_FILE:-<unset>})." >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "[peers-team] WARNING: $BIN_PATH does not support --token-file; falling back to legacy --token flag. Upgrade peers-reporter to avoid passing the token in argv." >&2
+    LEGACY_TOKEN=""
+    if [ -n "${TOKEN_FILE:-}" ] && [ -f "$TOKEN_FILE" ]; then
+      LEGACY_TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
+    elif [ -n "${DEVICE_TOKEN:-}" ]; then
+      LEGACY_TOKEN="$DEVICE_TOKEN"
+    fi
+    if [ -z "$LEGACY_TOKEN" ]; then
+      echo "[peers-team] ERROR: device token file is missing (${TOKEN_FILE:-<unset>})." >&2
+      exit 1
+    fi
+    ARGS+=(--token "$LEGACY_TOKEN")
+    unset DEVICE_TOKEN
+    ;;
+esac
+exec "$BIN_PATH" "${ARGS[@]}"
 "#;
 
 fn render_macos_installer(
@@ -310,9 +440,7 @@ else
   ENROLL_PAYLOAD="{{\"code\":\"$ENROLL_CODE\",\"host_id\":\"$HOST_ID\",\"display_name\":\"$DISPLAY_NAME\",\"tailscale_ip\":\"$TS_IP\",\"peer_id\":\"$PEER_ID\",\"role\":\"reporter\"}}"
 fi
 
-ENROLL_RESP="$(curl -fsSL -X POST "$TEAMD_URL/api/devices/enroll" \
-  -H "Content-Type: application/json" \
-  -d "$ENROLL_PAYLOAD")"
+{UNIX_ENROLL_REQUEST}
 
 if command -v python3 >/dev/null 2>&1; then
   DEVICE_TOKEN="$(printf '%s' "$ENROLL_RESP" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("token",""))')"
@@ -331,6 +459,13 @@ CONF_DIR="$HOME/.config/peers-team"
 mkdir -p "$CONF_DIR"
 chmod 700 "$CONF_DIR"
 
+TOKEN_FILE="$CONF_DIR/device.token"
+(
+  umask 077
+  printf '%s\n' "$DEVICE_TOKEN" > "$TOKEN_FILE"
+)
+chmod 600 "$TOKEN_FILE"
+
 ENV_FILE="$CONF_DIR/reporter.env"
 (
   umask 077
@@ -338,7 +473,9 @@ ENV_FILE="$CONF_DIR/reporter.env"
     printf "TEAMD_URL='%s'\n" "$TEAMD_URL"
     printf "HOST_ID='%s'\n" "$HOST_ID"
     printf "PEER_ID='%s'\n" "$PEER_ID"
-    printf "DEVICE_TOKEN='%s'\n" "$DEVICE_TOKEN"
+    printf "TOKEN_FILE='"
+    printf '%s' "$TOKEN_FILE" | sed "s/'/'\\\\''/g"
+    printf "'\n"
     printf "DGATE_DB='%s'\n" "$DGATE_DB"
     if [ -n "$VERIFY_DIR" ]; then
       printf "VERIFY_DIR='"
@@ -356,36 +493,18 @@ chmod 600 "$ENV_FILE"
 unset DEVICE_TOKEN ENROLL_RESP
 
 RUN_SCRIPT="$CONF_DIR/run-reporter.sh"
-cat > "$RUN_SCRIPT" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-set -a
-. "$ENV_FILE"
-set +a
-ARGS=(--teamd-url "\$TEAMD_URL" --token "\$DEVICE_TOKEN" --peer-id "\$PEER_ID")
-if [ -n "\${{DGATE_DB:-}}" ] && [ -f "\$DGATE_DB" ]; then
-  ARGS+=(--dgate-db "\$DGATE_DB")
-fi
-if [ -n "\${{VERIFY_DIR:-}}" ]; then
-  ARGS+=(--verify-dir "\$VERIFY_DIR")
-fi
-if [ -n "\${{TASK_MAP:-}}" ]; then
-  if [ -f "\$TASK_MAP" ]; then
-    ARGS+=(--task-map "\$TASK_MAP")
-  else
-    HELP_OUT="\$("$BIN_PATH" --help 2>&1 || true)"
-    while IFS= read -r help_line; do
-      case "\$help_line" in
-        *"--task-map"*"(hot-reloaded)"*)
-          ARGS+=(--task-map "\$TASK_MAP")
-          break
-          ;;
-      esac
-    done <<< "\$HELP_OUT"
-  fi
-fi
-exec "$BIN_PATH" "\${{ARGS[@]}}"
-EOF
+(
+  printf '#!/usr/bin/env bash\n'
+  printf 'set -euo pipefail\n'
+  printf 'set -a\n'
+  printf ". '%s'\n" "$(printf '%s' "$ENV_FILE" | sed "s/'/'\\\\''/g")"
+  printf 'set +a\n'
+  printf "BIN_PATH='"
+  printf '%s' "$BIN_PATH" | sed "s/'/'\\\\''/g"
+  printf "'\n"
+  cat <<'EOF'
+{UNIX_RUNNER_BODY}EOF
+) > "$RUN_SCRIPT"
 chmod 700 "$RUN_SCRIPT"
 
 PLIST_DIR="$HOME/Library/LaunchAgents"
@@ -416,16 +535,21 @@ cat > "$PLIST_PATH" <<EOF
 EOF
 
 UNINSTALL_SCRIPT="$CONF_DIR/uninstall.sh"
-cat > "$UNINSTALL_SCRIPT" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-PLIST_PATH="\$HOME/Library/LaunchAgents/si.insightflo.peers-team-reporter.plist"
-CONF_DIR="\$HOME/.config/peers-team"
-launchctl bootout "gui/\$(id -u)/si.insightflo.peers-team-reporter" >/dev/null 2>&1 || launchctl unload "\$PLIST_PATH" >/dev/null 2>&1 || true
-rm -f "\$PLIST_PATH" "\$CONF_DIR/reporter.env" "\$CONF_DIR/run-reporter.sh" "\$CONF_DIR/uninstall.sh"
-curl -fsSL -X DELETE "$TEAMD_URL/api/devices/$HOST_ID?purge=1" >/dev/null 2>&1 || true
-echo "[peers-team] Uninstalled reporter for $HOST_ID."
+(
+  printf '#!/usr/bin/env bash\n'
+  printf 'set -euo pipefail\n'
+  printf "HOST_ID='%s'\n" "$HOST_ID"
+  printf "TEAMD_URL='"
+  printf '%s' "$TEAMD_URL" | sed "s/'/'\\\\''/g"
+  printf "'\n"
+  cat <<'EOF'
+PLIST_PATH="$HOME/Library/LaunchAgents/si.insightflo.peers-team-reporter.plist"
+CONF_DIR="$HOME/.config/peers-team"
+launchctl bootout "gui/$(id -u)/si.insightflo.peers-team-reporter" >/dev/null 2>&1 || launchctl unload "$PLIST_PATH" >/dev/null 2>&1 || true
+rm -f "$PLIST_PATH" "$CONF_DIR/reporter.env" "$CONF_DIR/device.token" "$CONF_DIR/run-reporter.sh" "$CONF_DIR/uninstall.sh"
+{UNIX_REVOKE_DEVICE}echo "[peers-team] Uninstalled reporter for $HOST_ID."
 EOF
+) > "$UNINSTALL_SCRIPT"
 chmod 700 "$UNINSTALL_SCRIPT"
 
 launchctl bootout "gui/$(id -u)/si.insightflo.peers-team-reporter" >/dev/null 2>&1 || launchctl unload "$PLIST_PATH" >/dev/null 2>&1 || true
@@ -502,9 +626,7 @@ else
   ENROLL_PAYLOAD="{{\"code\":\"$ENROLL_CODE\",\"host_id\":\"$HOST_ID\",\"display_name\":\"$DISPLAY_NAME\",\"tailscale_ip\":\"$TS_IP\",\"peer_id\":\"$PEER_ID\",\"role\":\"reporter\"}}"
 fi
 
-ENROLL_RESP="$(curl -fsSL -X POST "$TEAMD_URL/api/devices/enroll" \
-  -H "Content-Type: application/json" \
-  -d "$ENROLL_PAYLOAD")"
+{UNIX_ENROLL_REQUEST}
 
 if command -v python3 >/dev/null 2>&1; then
   DEVICE_TOKEN="$(printf '%s' "$ENROLL_RESP" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("token",""))')"
@@ -523,6 +645,13 @@ CONF_DIR="$HOME/.config/peers-team"
 mkdir -p "$CONF_DIR"
 chmod 700 "$CONF_DIR"
 
+TOKEN_FILE="$CONF_DIR/device.token"
+(
+  umask 077
+  printf '%s\n' "$DEVICE_TOKEN" > "$TOKEN_FILE"
+)
+chmod 600 "$TOKEN_FILE"
+
 ENV_FILE="$CONF_DIR/reporter.env"
 (
   umask 077
@@ -530,7 +659,9 @@ ENV_FILE="$CONF_DIR/reporter.env"
     printf "TEAMD_URL='%s'\n" "$TEAMD_URL"
     printf "HOST_ID='%s'\n" "$HOST_ID"
     printf "PEER_ID='%s'\n" "$PEER_ID"
-    printf "DEVICE_TOKEN='%s'\n" "$DEVICE_TOKEN"
+    printf "TOKEN_FILE='"
+    printf '%s' "$TOKEN_FILE" | sed "s/'/'\\\\''/g"
+    printf "'\n"
     printf "DGATE_DB='%s'\n" "$DGATE_DB"
     if [ -n "$VERIFY_DIR" ]; then
       printf "VERIFY_DIR='"
@@ -548,36 +679,18 @@ chmod 600 "$ENV_FILE"
 unset DEVICE_TOKEN ENROLL_RESP
 
 RUN_SCRIPT="$CONF_DIR/run-reporter.sh"
-cat > "$RUN_SCRIPT" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-set -a
-. "$ENV_FILE"
-set +a
-ARGS=(--teamd-url "\$TEAMD_URL" --token "\$DEVICE_TOKEN" --peer-id "\$PEER_ID")
-if [ -n "\${{DGATE_DB:-}}" ] && [ -f "\$DGATE_DB" ]; then
-  ARGS+=(--dgate-db "\$DGATE_DB")
-fi
-if [ -n "\${{VERIFY_DIR:-}}" ]; then
-  ARGS+=(--verify-dir "\$VERIFY_DIR")
-fi
-if [ -n "\${{TASK_MAP:-}}" ]; then
-  if [ -f "\$TASK_MAP" ]; then
-    ARGS+=(--task-map "\$TASK_MAP")
-  else
-    HELP_OUT="\$("$BIN_PATH" --help 2>&1 || true)"
-    while IFS= read -r help_line; do
-      case "\$help_line" in
-        *"--task-map"*"(hot-reloaded)"*)
-          ARGS+=(--task-map "\$TASK_MAP")
-          break
-          ;;
-      esac
-    done <<< "\$HELP_OUT"
-  fi
-fi
-exec "$BIN_PATH" "\${{ARGS[@]}}"
-EOF
+(
+  printf '#!/usr/bin/env bash\n'
+  printf 'set -euo pipefail\n'
+  printf 'set -a\n'
+  printf ". '%s'\n" "$(printf '%s' "$ENV_FILE" | sed "s/'/'\\\\''/g")"
+  printf 'set +a\n'
+  printf "BIN_PATH='"
+  printf '%s' "$BIN_PATH" | sed "s/'/'\\\\''/g"
+  printf "'\n"
+  cat <<'EOF'
+{UNIX_RUNNER_BODY}EOF
+) > "$RUN_SCRIPT"
 chmod 700 "$RUN_SCRIPT"
 
 UNIT_DIR="$HOME/.config/systemd/user"
@@ -600,17 +713,22 @@ WantedBy=default.target
 EOF
 
 UNINSTALL_SCRIPT="$CONF_DIR/uninstall.sh"
-cat > "$UNINSTALL_SCRIPT" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-UNIT_PATH="\$HOME/.config/systemd/user/peers-team-reporter.service"
-CONF_DIR="\$HOME/.config/peers-team"
+(
+  printf '#!/usr/bin/env bash\n'
+  printf 'set -euo pipefail\n'
+  printf "HOST_ID='%s'\n" "$HOST_ID"
+  printf "TEAMD_URL='"
+  printf '%s' "$TEAMD_URL" | sed "s/'/'\\\\''/g"
+  printf "'\n"
+  cat <<'EOF'
+UNIT_PATH="$HOME/.config/systemd/user/peers-team-reporter.service"
+CONF_DIR="$HOME/.config/peers-team"
 systemctl --user disable --now peers-team-reporter.service >/dev/null 2>&1 || true
-rm -f "\$UNIT_PATH" "\$CONF_DIR/reporter.env" "\$CONF_DIR/run-reporter.sh" "\$CONF_DIR/uninstall.sh"
+rm -f "$UNIT_PATH" "$CONF_DIR/reporter.env" "$CONF_DIR/device.token" "$CONF_DIR/run-reporter.sh" "$CONF_DIR/uninstall.sh"
 systemctl --user daemon-reload >/dev/null 2>&1 || true
-curl -fsSL -X DELETE "$TEAMD_URL/api/devices/$HOST_ID?purge=1" >/dev/null 2>&1 || true
-echo "[peers-team] Uninstalled reporter for $HOST_ID."
+{UNIX_REVOKE_DEVICE}echo "[peers-team] Uninstalled reporter for $HOST_ID."
 EOF
+) > "$UNINSTALL_SCRIPT"
 chmod 700 "$UNINSTALL_SCRIPT"
 
 systemctl --user daemon-reload
@@ -732,7 +850,18 @@ $EnrollBody = @{{
   role = 'reporter'
 }} | ConvertTo-Json -Compress
 
-$EnrollResp = Invoke-RestMethod -Method Post -Uri "$TeamdUrl/api/devices/enroll" -ContentType 'application/json' -Body $EnrollBody
+try {{
+  $EnrollResp = Invoke-RestMethod -Method Post -Uri "$TeamdUrl/api/devices/enroll" -ContentType 'application/json' -Body $EnrollBody
+}} catch {{
+  $StatusCode = $null
+  if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {{
+    $StatusCode = [int]$_.Exception.Response.StatusCode
+  }}
+  if ($StatusCode -eq 409) {{
+    throw "[peers-team] ERROR: enrollment failed (HTTP 409 Conflict). Device '$HostId' is already registered (or this enrollment code was already used). Unregister the existing device in the peers-team console, then re-run this same command."
+  }}
+  throw
+}}
 $DeviceToken = [string]$EnrollResp.token
 if ([string]::IsNullOrWhiteSpace($DeviceToken)) {{
   throw '[peers-team] Enrollment did not return a device token.'
@@ -741,12 +870,16 @@ if ([string]::IsNullOrWhiteSpace($DeviceToken)) {{
 $BaseDir = Join-Path $env:USERPROFILE '.peers-team'
 New-Item -ItemType Directory -Force -Path $BaseDir | Out-Null
 
+$TokenFile = Join-Path $BaseDir 'device.token'
+Set-Content -Path $TokenFile -Value $DeviceToken -Encoding ASCII -NoNewline
+& icacls $TokenFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
+
 $EnvFile = Join-Path $BaseDir 'reporter.env'
 $EnvLines = @(
   "TEAMD_URL=$TeamdUrl"
   "HOST_ID=$HostId"
   "PEER_ID=$PeerId"
-  "DEVICE_TOKEN=$DeviceToken"
+  "TOKEN_FILE=$TokenFile"
 )
 if (-not [string]::IsNullOrWhiteSpace($VerifyDir)) {{
   $EnvLines += "VERIFY_DIR=$VerifyDir"
@@ -762,6 +895,34 @@ $RunCmdBody = @"
 @echo off
 setlocal
 for /f "usebackq tokens=1,* delims==" %%A in ("$EnvFile") do set "%%A=%%B"
+set "TOKEN_ARGS="
+"$BinPath" --help 2>&1 | findstr /C:"--token-file" >nul 2>&1
+if not errorlevel 1 goto :use_token_file
+echo [peers-team] WARNING: "$BinPath" does not support --token-file; falling back to legacy --token flag. Upgrade peers-reporter to avoid passing the token in argv. 1>&2
+set "LEGACY_TOKEN="
+if defined TOKEN_FILE if exist "%TOKEN_FILE%" set /p LEGACY_TOKEN=<"%TOKEN_FILE%"
+if not defined LEGACY_TOKEN if defined DEVICE_TOKEN set "LEGACY_TOKEN=%DEVICE_TOKEN%"
+if not defined LEGACY_TOKEN (
+  echo [peers-team] ERROR: device token file is missing at "%TOKEN_FILE%". 1>&2
+  exit /b 1
+)
+set "TOKEN_ARGS=--token "%LEGACY_TOKEN%""
+set "LEGACY_TOKEN="
+set "DEVICE_TOKEN="
+goto :dispatch
+:use_token_file
+if defined TOKEN_FILE if exist "%TOKEN_FILE%" goto :use_token_file_flag
+if defined DEVICE_TOKEN (
+  set "PEERS_DEVICE_TOKEN=%DEVICE_TOKEN%"
+  set "DEVICE_TOKEN="
+  goto :dispatch
+)
+echo [peers-team] ERROR: device token file is missing at "%TOKEN_FILE%". 1>&2
+exit /b 1
+:use_token_file_flag
+set "TOKEN_ARGS=--token-file "%TOKEN_FILE%""
+set "DEVICE_TOKEN="
+:dispatch
 if not defined VERIFY_DIR goto :run_base
 if not defined TASK_MAP goto :run_verify
 if exist "%TASK_MAP%" goto :run_verify_and_map
@@ -769,13 +930,13 @@ if exist "%TASK_MAP%" goto :run_verify_and_map
 if not errorlevel 1 goto :run_verify_and_map
 goto :run_verify
 :run_verify_and_map
-"$BinPath" --teamd-url "%TEAMD_URL%" --token "%DEVICE_TOKEN%" --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%" --task-map "%TASK_MAP%"
+"$BinPath" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%" --task-map "%TASK_MAP%"
 exit /b %ERRORLEVEL%
 :run_verify
-"$BinPath" --teamd-url "%TEAMD_URL%" --token "%DEVICE_TOKEN%" --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%"
+"$BinPath" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%"
 exit /b %ERRORLEVEL%
 :run_base
-"$BinPath" --teamd-url "%TEAMD_URL%" --token "%DEVICE_TOKEN%" --peer-id "%PEER_ID%"
+"$BinPath" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%"
 "@
 Set-Content -Path $RunCmd -Value $RunCmdBody -Encoding ASCII
 
@@ -784,10 +945,29 @@ $UninstallBody = @"
 `$ErrorActionPreference = 'SilentlyContinue'
 & schtasks /end /tn PeersTeamReporter | Out-Null
 & schtasks /delete /f /tn PeersTeamReporter | Out-Null
-Remove-Item -Force -Path '$EnvFile', '$RunCmd', '$UninstallPs1'
+Remove-Item -Force -Path '$EnvFile', '$TokenFile', '$RunCmd', '$UninstallPs1'
+`$RevokeFailed = `$false
 try {{
-  Invoke-RestMethod -Method Delete -Uri '$TeamdUrl/api/devices/$HostId?purge=1' | Out-Null
-}} catch {{}}
+  Invoke-RestMethod -Method Delete -Uri '$TeamdUrl/api/devices/${{HostId}}?purge=1' -ErrorAction Stop | Out-Null
+}} catch {{
+  `$StatusCode = `$null
+  if (`$_.Exception.Response -and `$_.Exception.Response.StatusCode) {{
+    `$StatusCode = [int]`$_.Exception.Response.StatusCode
+  }}
+  if (`$StatusCode -eq 404) {{
+    # Device is already absent/revoked on the server.
+  }} elseif (`$StatusCode) {{
+    [Console]::Error.WriteLine("[peers-team] ERROR: failed to revoke device '$HostId' at '$TeamdUrl' (HTTP `$StatusCode).")
+    `$RevokeFailed = `$true
+  }} else {{
+    [Console]::Error.WriteLine("[peers-team] ERROR: failed to revoke device '$HostId' at '$TeamdUrl' (`$(`$_.Exception.Message)).")
+    `$RevokeFailed = `$true
+  }}
+}}
+if (`$RevokeFailed) {{
+  [Console]::Error.WriteLine("[peers-team] Local reporter files were removed, but server-side revoke FAILED for '$HostId'. Remove it manually in the peers-team console.")
+  exit 1
+}}
 Write-Host '[peers-team] Uninstalled reporter for $HostId.'
 "@
 Set-Content -Path $UninstallPs1 -Value $UninstallBody -Encoding UTF8
@@ -828,12 +1008,9 @@ if [ -z "$HOST_ID" ]; then
 fi
 
 launchctl bootout "gui/$(id -u)/si.insightflo.peers-team-reporter" >/dev/null 2>&1 || launchctl unload "$PLIST_PATH" >/dev/null 2>&1 || true
-rm -f "$PLIST_PATH" "$CONF_DIR/reporter.env" "$CONF_DIR/run-reporter.sh" "$CONF_DIR/uninstall.sh"
+rm -f "$PLIST_PATH" "$CONF_DIR/reporter.env" "$CONF_DIR/device.token" "$CONF_DIR/run-reporter.sh" "$CONF_DIR/uninstall.sh"
 
-if [ -n "$TEAMD_URL" ] && [ -n "$HOST_ID" ]; then
-  curl -fsSL -X DELETE "$TEAMD_URL/api/devices/$HOST_ID?purge=1" >/dev/null 2>&1 || true
-fi
-
+{UNIX_REVOKE_DEVICE}
 echo "[peers-team] Uninstalled macOS reporter for '$HOST_ID'."
 "#
     )
@@ -859,13 +1036,10 @@ if [ -z "$HOST_ID" ]; then
 fi
 
 systemctl --user disable --now peers-team-reporter.service >/dev/null 2>&1 || true
-rm -f "$UNIT_PATH" "$CONF_DIR/reporter.env" "$CONF_DIR/run-reporter.sh" "$CONF_DIR/uninstall.sh"
+rm -f "$UNIT_PATH" "$CONF_DIR/reporter.env" "$CONF_DIR/device.token" "$CONF_DIR/run-reporter.sh" "$CONF_DIR/uninstall.sh"
 systemctl --user daemon-reload >/dev/null 2>&1 || true
 
-if [ -n "$TEAMD_URL" ] && [ -n "$HOST_ID" ]; then
-  curl -fsSL -X DELETE "$TEAMD_URL/api/devices/$HOST_ID?purge=1" >/dev/null 2>&1 || true
-fi
-
+{UNIX_REVOKE_DEVICE}
 echo "[peers-team] Uninstalled Linux reporter for '$HOST_ID'."
 "#
     )
@@ -881,6 +1055,7 @@ $HostId = {q_host}
 $TeamdUrl = {q_url}
 $BaseDir = Join-Path $env:USERPROFILE '.peers-team'
 $EnvFile = Join-Path $BaseDir 'reporter.env'
+$TokenFile = Join-Path $BaseDir 'device.token'
 $RunCmd = Join-Path $BaseDir 'run-reporter-windows.cmd'
 $UninstallPs1 = Join-Path $BaseDir 'uninstall-windows.ps1'
 
@@ -890,12 +1065,32 @@ if ([string]::IsNullOrWhiteSpace($HostId)) {{
 
 & schtasks /end /tn PeersTeamReporter | Out-Null
 & schtasks /delete /f /tn PeersTeamReporter | Out-Null
-Remove-Item -Force -Path $EnvFile, $RunCmd, $UninstallPs1
+Remove-Item -Force -Path $EnvFile, $TokenFile, $RunCmd, $UninstallPs1
 
+$RevokeFailed = $false
 if (-not [string]::IsNullOrWhiteSpace($TeamdUrl) -and -not [string]::IsNullOrWhiteSpace($HostId)) {{
   try {{
-    Invoke-RestMethod -Method Delete -Uri "$TeamdUrl/api/devices/$HostId?purge=1" | Out-Null
-  }} catch {{}}
+    Invoke-RestMethod -Method Delete -Uri "$TeamdUrl/api/devices/${{HostId}}?purge=1" -ErrorAction Stop | Out-Null
+  }} catch {{
+    $StatusCode = $null
+    if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {{
+      $StatusCode = [int]$_.Exception.Response.StatusCode
+    }}
+    if ($StatusCode -eq 404) {{
+      # Device is already absent/revoked on the server.
+    }} elseif ($StatusCode) {{
+      [Console]::Error.WriteLine("[peers-team] ERROR: failed to revoke device '$HostId' at $TeamdUrl (HTTP $StatusCode).")
+      $RevokeFailed = $true
+    }} else {{
+      [Console]::Error.WriteLine("[peers-team] ERROR: failed to revoke device '$HostId' at $TeamdUrl ($($_.Exception.Message)).")
+      $RevokeFailed = $true
+    }}
+  }}
+}}
+
+if ($RevokeFailed) {{
+  [Console]::Error.WriteLine("[peers-team] Local reporter files were removed, but server-side revoke FAILED for '$HostId'. Remove it manually in the peers-team console.")
+  exit 1
 }}
 
 Write-Host "[peers-team] Uninstalled Windows reporter for '$HostId'."
@@ -924,9 +1119,10 @@ mod tests {
             fs::create_dir_all(root.join("bin")).unwrap();
             fs::create_dir_all(root.join("home")).unwrap();
             let machine = Self { root };
-            for tool in
-                ["bash", "sh", "sed", "tr", "hostname", "head", "cat", "chmod", "mkdir", "id"]
-            {
+            for tool in [
+                "bash", "sh", "sed", "tr", "hostname", "head", "cat", "chmod", "mkdir", "id",
+                "mktemp", "rm",
+            ] {
                 let path = Command::new("sh").args(["-c", &format!("command -v {tool}")]).output();
                 let path = String::from_utf8(path.unwrap().stdout).unwrap();
                 if Path::new(path.trim()).is_absolute() {
@@ -934,15 +1130,66 @@ mod tests {
                         .unwrap();
                 }
             }
-            // Answers enrollment, and logs every address that is asked for.
+            // Answers enrollment, revoke, and heartbeat while honoring `-o`, `-w`, and `-K -`.
             machine.add_program(
                 "curl",
                 r#"echo "$*" >> "$HOME/curl.log"
-                case "$*" in
-                  */api/devices/enroll*) echo '{"token":"dev-token"}' ;;
-                  */heartbeat*) printf 200 ;;
-                  *) exit 22 ;;
-                esac"#,
+OUT=""
+WRITE_OUT=""
+URL=""
+READ_STDIN_CFG=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) OUT="$2"; shift 2 ;;
+    -w) WRITE_OUT="$2"; shift 2 ;;
+    -K)
+      if [ "$2" = "-" ]; then READ_STDIN_CFG=1; fi
+      shift 2
+      ;;
+    http://*|https://*) URL="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+if [ "$READ_STDIN_CFG" -eq 1 ]; then
+  cat >> "$HOME/curl_stdin.log"
+fi
+STATUS="404"
+BODY=""
+case "$URL" in
+  */api/devices/enroll*)
+    STATUS="${MOCK_ENROLL_STATUS:-200}"
+    if [ "$STATUS" = "200" ] || [ "$STATUS" = "201" ]; then
+      BODY='{"token":"dev-token"}'
+    else
+      BODY='{"error":"conflict"}'
+    fi
+    ;;
+  */api/devices/*)
+    STATUS="${MOCK_REVOKE_STATUS:-200}"
+    BODY='{"ok":true}'
+    if [ "$STATUS" != "200" ] && [ "$STATUS" != "404" ]; then
+      BODY='{"error":"revoke failed"}'
+    elif [ "$STATUS" = "404" ]; then
+      BODY='{"error":"not found"}'
+    fi
+    ;;
+  */heartbeat*)
+    STATUS="200"
+    BODY=""
+    ;;
+  *)
+    exit 22
+    ;;
+esac
+if [ -n "$OUT" ]; then
+  printf '%s' "$BODY" > "$OUT"
+else
+  printf '%s' "$BODY"
+fi
+if [ -n "$WRITE_OUT" ]; then
+  printf '%s' "$STATUS"
+fi
+exit 0"#,
             );
             machine.add_program("systemctl", "exit 0");
             machine.add_program("loginctl", "echo no");
@@ -979,6 +1226,10 @@ mod tests {
         }
 
         fn run_reporter(&self) -> Vec<String> {
+            self.run_reporter_output().0
+        }
+
+        fn run_reporter_output(&self) -> (Vec<String>, String) {
             let log = self.root.join("home/args.log");
             let _ = fs::remove_file(&log);
             let runner = self.root.join("home/.config/peers-team/run-reporter.sh");
@@ -995,11 +1246,27 @@ mod tests {
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr)
             );
-            fs::read_to_string(&log)
+            let args = fs::read_to_string(&log)
                 .unwrap_or_default()
                 .lines()
                 .map(|s| s.to_string())
-                .collect()
+                .collect();
+            (args, String::from_utf8_lossy(&out.stderr).to_string())
+        }
+
+        fn run_shell_script(&self, script: &str, extra_env: &[(&str, &str)]) -> Output {
+            let file = self.root.join("tmp_script.sh");
+            fs::write(&file, script).unwrap();
+            let mut cmd = Command::new(self.root.join("bin/bash"));
+            cmd.arg(&file)
+                .current_dir(&self.root)
+                .env_clear()
+                .env("HOME", self.root.join("home"))
+                .env("PATH", self.root.join("bin"));
+            for (k, v) in extra_env {
+                cmd.env(k, v);
+            }
+            cmd.output().unwrap()
         }
 
         fn enrolled(&self) -> bool {
@@ -1046,9 +1313,26 @@ mod tests {
         assert!(text.contains("Installed and started peers-reporter"), "{text}");
         assert!(text.contains("stops when you log out"), "{text}");
         assert!(ready.enrolled());
+        let token_file = ready.root.join("home/.config/peers-team/device.token");
+        assert_eq!(fs::read_to_string(&token_file).unwrap().trim(), "dev-token");
+        assert_eq!(fs::metadata(&token_file).unwrap().permissions().mode() & 0o777, 0o600);
         let env_file = ready.root.join("home/.config/peers-team/reporter.env");
-        assert!(fs::read_to_string(&env_file).unwrap().contains("DEVICE_TOKEN='dev-token'"));
+        let env_text = fs::read_to_string(&env_file).unwrap();
+        assert!(!env_text.contains("DEVICE_TOKEN"), "{env_text}");
+        assert!(!env_text.contains("dev-token"), "{env_text}");
+        assert!(env_text.contains("TOKEN_FILE="), "{env_text}");
         assert_eq!(fs::metadata(&env_file).unwrap().permissions().mode() & 0o777, 0o600);
+        let curl_argv = fs::read_to_string(ready.root.join("home/curl.log")).unwrap();
+        assert!(!curl_argv.contains("dev-token"), "token leaked into curl argv: {curl_argv}");
+        assert!(
+            !curl_argv.contains("Authorization: Bearer"),
+            "Authorization header leaked into curl argv: {curl_argv}"
+        );
+        let curl_stdin = fs::read_to_string(ready.root.join("home/curl_stdin.log")).unwrap();
+        assert!(
+            curl_stdin.contains(r#"header = "Authorization: Bearer dev-token""#),
+            "expected bearer header via stdin config, got: {curl_stdin}"
+        );
     }
 
     #[test]
@@ -1314,5 +1598,421 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
             args.contains(&auto_repo.join(".herdr/task_map.json").to_str().unwrap().to_string()),
             "{args:?}"
         );
+    }
+
+    fn assert_bash_syntax_ok(label: &str, script: &str) {
+        let check = Command::new("bash")
+            .args(["-n"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .and_then(|mut child| {
+                use std::io::Write;
+                child.stdin.take().unwrap().write_all(script.as_bytes())?;
+                child.wait_with_output()
+            })
+            .unwrap();
+        assert!(
+            check.status.success(),
+            "{label} bash -n failed: {}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
+
+    #[test]
+    fn all_three_os_scripts_pass_syntax_and_contain_token_file_and_409_guidance() {
+        for os in [TargetOs::Macos, TargetOs::Linux] {
+            let (_, inst) = render_installer(os, "enr_once", "http://hub.test:8787", "box");
+            assert_bash_syntax_ok(&format!("{os:?} installer"), &inst);
+            assert!(inst.contains("--token-file"), "{os:?} missing --token-file probe");
+            assert!(inst.contains("PEERS_DEVICE_TOKEN"), "{os:?} missing env fallback");
+            assert!(inst.contains("device.token"), "{os:?} missing device.token");
+            assert!(inst.contains("HTTP 409 Conflict"), "{os:?} missing 409 message");
+            assert!(
+                inst.contains("Unregister the existing device in the peers-team console"),
+                "{os:?} missing unregister guidance"
+            );
+            assert!(
+                inst.contains("server-side revoke FAILED"),
+                "{os:?} embedded uninstaller missing revoke failure message"
+            );
+            assert!(
+                !inst.contains(r#"-H "Authorization: Bearer"#),
+                "{os:?} passes Authorization header on curl argv"
+            );
+            assert!(inst.contains("-K -"), "{os:?} connection check should use curl -K -");
+            assert!(
+                !inst.contains(r#"printf "DEVICE_TOKEN="#),
+                "{os:?} must not duplicate DEVICE_TOKEN in reporter.env"
+            );
+            assert!(inst.contains("2??|404)"), "{os:?} uninstaller must treat 404 as success");
+
+            let (_, uninst) = render_uninstaller(os, "box-1", "http://hub.test:8787");
+            assert_bash_syntax_ok(&format!("{os:?} uninstaller"), &uninst);
+            assert!(
+                uninst.contains("server-side revoke FAILED"),
+                "{os:?} standalone uninstaller missing revoke failure message"
+            );
+            assert!(uninst.contains("device.token"), "{os:?} uninstaller misses device.token");
+            assert!(uninst.contains("2??|404)"), "{os:?} uninstaller must treat 404 as success");
+        }
+
+        let (_, win_inst) =
+            render_installer(TargetOs::Windows, "enr_once", "http://hub.test:8787", "box");
+        assert!(win_inst.contains("--token-file"), "windows missing --token-file probe");
+        assert!(win_inst.contains("PEERS_DEVICE_TOKEN"), "windows missing env fallback");
+        assert!(win_inst.contains("device.token"), "windows missing device.token");
+        assert!(
+            !win_inst.contains(r#""DEVICE_TOKEN=$DeviceToken""#),
+            "windows must not duplicate DEVICE_TOKEN in reporter.env"
+        );
+        assert!(
+            win_inst.contains(
+                r#""$BinPath" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%""#
+            ),
+            "windows launch line should not embed --token directly"
+        );
+        assert!(win_inst.contains("HTTP 409 Conflict"), "windows missing 409 message");
+        assert!(
+            win_inst.contains("Unregister the existing device in the peers-team console"),
+            "windows missing unregister guidance"
+        );
+        let conflict_start = win_inst.find("if ($StatusCode -eq 409)").expect("windows 409 branch");
+        let conflict_end = conflict_start + win_inst[conflict_start..].find('}').unwrap();
+        let conflict_block = &win_inst[conflict_start..conflict_end];
+        assert!(conflict_block.contains("throw "), "windows 409 branch must use throw: {conflict_block}");
+        assert!(
+            !conflict_block.contains("exit 1"),
+            "windows 409 branch must not exit 1: {conflict_block}"
+        );
+        assert!(
+            win_inst.contains("server-side revoke FAILED"),
+            "windows embedded uninstaller missing revoke failure message"
+        );
+        assert!(
+            win_inst.contains("-ErrorAction Stop"),
+            "windows embedded uninstaller needs -ErrorAction Stop"
+        );
+        assert!(
+            win_inst.contains("${HostId}?purge=1"),
+            "windows embedded uninstaller must brace HostId before ?purge=1"
+        );
+        assert!(
+            !win_inst.contains("$HostId?purge"),
+            "windows embedded uninstaller must not use unbraced $HostId?purge"
+        );
+        assert!(
+            win_inst.contains("$StatusCode -eq 404"),
+            "windows embedded uninstaller must treat 404 as success"
+        );
+
+        let (_, win_uninst) =
+            render_uninstaller(TargetOs::Windows, "win-box", "http://hub.test:8787");
+        assert!(
+            win_uninst.contains("server-side revoke FAILED"),
+            "windows standalone uninstaller missing revoke failure message"
+        );
+        assert!(
+            win_uninst.contains("-ErrorAction Stop"),
+            "windows standalone uninstaller needs -ErrorAction Stop"
+        );
+        assert!(win_uninst.contains("device.token"), "windows uninstaller misses device.token");
+        assert!(
+            win_uninst.contains("${HostId}?purge=1"),
+            "windows standalone uninstaller must brace HostId before ?purge=1"
+        );
+        assert!(
+            !win_uninst.contains("$HostId?purge"),
+            "windows standalone uninstaller must not use unbraced $HostId?purge"
+        );
+        assert!(
+            win_uninst.contains("$StatusCode -eq 404"),
+            "windows standalone uninstaller must treat 404 as success"
+        );
+    }
+
+    fn extract_windows_run_cmd_body(win_installer: &str) -> &str {
+        let marker = "$RunCmdBody = @\"\n";
+        let start = win_installer
+            .find(marker)
+            .expect("windows installer should define $RunCmdBody")
+            + marker.len();
+        let rest = &win_installer[start..];
+        let end = rest
+            .find("\n\"@")
+            .expect("windows installer should terminate $RunCmdBody here-string");
+        &rest[..end]
+    }
+
+    fn has_unescaped_paren(line: &str) -> bool {
+        let mut caret_run = 0usize;
+        for ch in line.chars() {
+            if ch == '^' {
+                caret_run += 1;
+                continue;
+            }
+            if (ch == '(' || ch == ')') && caret_run % 2 == 0 {
+                return true;
+            }
+            caret_run = 0;
+        }
+        false
+    }
+
+    fn find_unescaped_parens_in_if_blocks(cmd_body: &str) -> (usize, Vec<(usize, String)>) {
+        let mut depth = 0usize;
+        let mut blocks_seen = 0usize;
+        let mut offenders = Vec::new();
+        for (idx, raw_line) in cmd_body.lines().enumerate() {
+            let trimmed = raw_line.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if depth == 0 {
+                if lower.starts_with("if ") && trimmed.ends_with('(') {
+                    depth = 1;
+                    blocks_seen += 1;
+                }
+                continue;
+            }
+            if trimmed == ")" {
+                depth -= 1;
+                continue;
+            }
+            if lower.starts_with(")") && lower.ends_with('(') {
+                blocks_seen += 1;
+                continue;
+            }
+            if lower.starts_with("if ") && trimmed.ends_with('(') {
+                depth += 1;
+                blocks_seen += 1;
+                continue;
+            }
+            if has_unescaped_paren(trimmed) {
+                offenders.push((idx + 1, raw_line.to_string()));
+            }
+        }
+        assert_eq!(depth, 0, "unclosed if (...) block in run-reporter-windows.cmd:\n{cmd_body}");
+        (blocks_seen, offenders)
+    }
+
+    #[test]
+    fn windows_run_cmd_if_blocks_have_no_unescaped_parens() {
+        let (_, win_inst) =
+            render_installer(TargetOs::Windows, "enr_once", "http://hub.test:8787", "box");
+        let cmd_body = extract_windows_run_cmd_body(&win_inst);
+        assert!(
+            cmd_body.contains("if not defined LEGACY_TOKEN ("),
+            "expected LEGACY_TOKEN block:\n{cmd_body}"
+        );
+        assert!(
+            cmd_body.contains("if defined DEVICE_TOKEN ("),
+            "expected DEVICE_TOKEN block:\n{cmd_body}"
+        );
+        assert!(
+            !cmd_body.contains("(%TOKEN_FILE%)"),
+            "run-reporter-windows.cmd must not wrap %TOKEN_FILE% in parens:\n{cmd_body}"
+        );
+
+        let (blocks_seen, offenders) = find_unescaped_parens_in_if_blocks(cmd_body);
+        assert!(
+            blocks_seen >= 2,
+            "expected to inspect at least 2 if (...) blocks, got {blocks_seen}"
+        );
+        assert!(
+            offenders.is_empty(),
+            "found unescaped parentheses inside cmd if (...) blocks: {offenders:?}"
+        );
+
+        // Sanity-check that the scanner catches unescaped parens and accepts escaped ones.
+        let bad = "if not defined LEGACY_TOKEN (\n  echo ERROR (%TOKEN_FILE%). 1>&2\n  exit /b 1\n)";
+        let (bad_blocks, bad_offenders) = find_unescaped_parens_in_if_blocks(bad);
+        assert_eq!(bad_blocks, 1);
+        assert_eq!(bad_offenders.len(), 1);
+
+        let escaped =
+            "if not defined LEGACY_TOKEN (\n  echo ERROR ^(%TOKEN_FILE%^). 1>&2\n  exit /b 1\n)";
+        let (esc_blocks, esc_offenders) = find_unescaped_parens_in_if_blocks(escaped);
+        assert_eq!(esc_blocks, 1);
+        assert!(esc_offenders.is_empty());
+    }
+
+    #[test]
+    fn unix_runner_uses_token_file_or_env_when_supported_and_omits_argv_token() {
+        let machine = Machine::new("token_file_supported");
+        machine.add_program(
+            "peers-reporter",
+            r#"if [ "${1:-}" = "--help" ]; then
+  echo "  --token-file <PATH>  Read device Bearer token from file"
+  exit 0
+fi
+printf '%s\n' "$@" > "$HOME/args.log"
+printf 'PEERS_DEVICE_TOKEN=%s\nDEVICE_TOKEN=%s\n' "${PEERS_DEVICE_TOKEN:-}" "${DEVICE_TOKEN:-}" > "$HOME/env.log""#,
+        );
+        let out = machine.install();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+        let token_file = machine.root.join("home/.config/peers-team/device.token");
+        assert_eq!(fs::read_to_string(&token_file).unwrap().trim(), "dev-token");
+        assert_eq!(fs::metadata(&token_file).unwrap().permissions().mode() & 0o777, 0o600);
+
+        let runner_text =
+            fs::read_to_string(machine.root.join("home/.config/peers-team/run-reporter.sh"))
+                .unwrap();
+        assert_bash_syntax_ok("generated run-reporter.sh", &runner_text);
+        let uninstall_text =
+            fs::read_to_string(machine.root.join("home/.config/peers-team/uninstall.sh")).unwrap();
+        assert_bash_syntax_ok("generated uninstall.sh", &uninstall_text);
+
+        let env_text =
+            fs::read_to_string(machine.root.join("home/.config/peers-team/reporter.env")).unwrap();
+        assert!(!env_text.contains("DEVICE_TOKEN"), "{env_text}");
+        assert!(!env_text.contains("dev-token"), "{env_text}");
+
+        // With device.token present: uses --token-file, omits --token, unsets DEVICE_TOKEN.
+        let (args, stderr) = machine.run_reporter_output();
+        assert!(!args.iter().any(|a| a == "--token"), "unexpected --token in argv: {args:?}");
+        let idx = args.iter().position(|a| a == "--token-file").expect("--token-file present");
+        assert_eq!(args[idx + 1], token_file.to_str().unwrap());
+        let env_log = fs::read_to_string(machine.root.join("home/env.log")).unwrap();
+        assert!(env_log.contains("DEVICE_TOKEN=\n"), "{env_log}");
+        assert!(!stderr.contains("WARNING"), "{stderr}");
+
+        // Without device.token and without legacy env var: fails clearly.
+        fs::remove_file(&token_file).unwrap();
+        let runner = machine.root.join("home/.config/peers-team/run-reporter.sh");
+        let missing = Command::new(machine.root.join("bin/bash"))
+            .arg(&runner)
+            .env_clear()
+            .env("HOME", machine.root.join("home"))
+            .env("PATH", machine.root.join("bin"))
+            .output()
+            .unwrap();
+        assert!(!missing.status.success());
+        assert!(
+            String::from_utf8_lossy(&missing.stderr).contains("device token file is missing"),
+            "{}",
+            String::from_utf8_lossy(&missing.stderr)
+        );
+
+        // Without device.token but with legacy DEVICE_TOKEN in env: exports PEERS_DEVICE_TOKEN.
+        let legacy_env_out = Command::new(machine.root.join("bin/bash"))
+            .arg(&runner)
+            .env_clear()
+            .env("HOME", machine.root.join("home"))
+            .env("PATH", machine.root.join("bin"))
+            .env("DEVICE_TOKEN", "legacy-env-tok")
+            .output()
+            .unwrap();
+        assert!(
+            legacy_env_out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&legacy_env_out.stderr)
+        );
+        let args: Vec<String> = fs::read_to_string(machine.root.join("home/args.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(!args.iter().any(|a| a == "--token"), "unexpected --token in argv: {args:?}");
+        assert!(!args.iter().any(|a| a == "--token-file"), "{args:?}");
+        let env_log = fs::read_to_string(machine.root.join("home/env.log")).unwrap();
+        assert!(env_log.contains("PEERS_DEVICE_TOKEN=legacy-env-tok\n"), "{env_log}");
+        assert!(env_log.contains("DEVICE_TOKEN=\n"), "{env_log}");
+    }
+
+    #[test]
+    fn unix_runner_falls_back_cleanly_for_older_reporter_without_token_file() {
+        let machine = Machine::new("legacy_reporter");
+        machine.add_program(
+            "peers-reporter",
+            r#"if [ "${1:-}" = "--help" ]; then
+  echo "  --token <TOKEN>  Device Bearer token"
+  exit 0
+fi
+printf '%s\n' "$@" > "$HOME/args.log""#,
+        );
+        let out = machine.install();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+        let (args, stderr) = machine.run_reporter_output();
+        let idx = args.iter().position(|a| a == "--token").expect("legacy --token fallback");
+        assert_eq!(args[idx + 1], "dev-token");
+        assert!(!args.iter().any(|a| a == "--token-file"), "{args:?}");
+        assert!(stderr.contains("does not support --token-file"), "{stderr}");
+        assert!(stderr.contains("falling back to legacy --token"), "{stderr}");
+    }
+
+    #[test]
+    fn linux_installer_reports_actionable_409_message_on_conflict() {
+        let machine = Machine::new("enroll_409");
+        machine.add_program("peers-reporter", "exit 0");
+        let (_, script) =
+            render_installer(TargetOs::Linux, "enr_once", "http://hub.test:8787/", "box");
+        let out = machine.install_script(script, &[("MOCK_ENROLL_STATUS", "409")]);
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("HTTP 409 Conflict"), "{err}");
+        assert!(
+            err.contains("Unregister the existing device in the peers-team console"),
+            "{err}"
+        );
+        assert!(!err.contains("curl: (22)"), "{err}");
+    }
+
+    #[test]
+    fn unix_uninstallers_report_revoke_failure_explicitly_and_succeed_on_200_or_404() {
+        let machine = Machine::new("uninst_revoke");
+        machine.add_program("peers-reporter", "exit 0");
+        machine.add_program("launchctl", "exit 0");
+
+        // Standalone Linux and macOS uninstallers fail loudly on 500 and succeed on 200 or 404.
+        for os in [TargetOs::Linux, TargetOs::Macos] {
+            let (_, script) = render_uninstaller(os, "box-1", "http://hub.test:8787");
+            let fail_out = machine.run_shell_script(&script, &[("MOCK_REVOKE_STATUS", "500")]);
+            assert!(!fail_out.status.success(), "{os:?} should fail on HTTP 500");
+            let stdout = String::from_utf8_lossy(&fail_out.stdout);
+            let stderr = String::from_utf8_lossy(&fail_out.stderr);
+            assert!(!stdout.contains("Uninstalled"), "{os:?} falsely reported success: {stdout}");
+            assert!(stderr.contains("failed to revoke device"), "{os:?} stderr: {stderr}");
+            assert!(stderr.contains("HTTP 500"), "{os:?} stderr: {stderr}");
+            assert!(stderr.contains("server-side revoke FAILED"), "{os:?} stderr: {stderr}");
+
+            for ok_status in ["200", "404"] {
+                let ok_out =
+                    machine.run_shell_script(&script, &[("MOCK_REVOKE_STATUS", ok_status)]);
+                assert!(
+                    ok_out.status.success(),
+                    "{os:?} failed on HTTP {ok_status}: {}",
+                    String::from_utf8_lossy(&ok_out.stderr)
+                );
+                assert!(
+                    String::from_utf8_lossy(&ok_out.stdout).contains("Uninstalled"),
+                    "{os:?} missing Uninstalled confirmation on HTTP {ok_status}"
+                );
+            }
+        }
+
+        // Embedded uninstall.sh treats 404 as success and fails loudly on 403.
+        let out = machine.install();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let embedded_path = machine.root.join("home/.config/peers-team/uninstall.sh");
+        let embedded_script = fs::read_to_string(&embedded_path).unwrap();
+        let ok_404 =
+            machine.run_shell_script(&embedded_script, &[("MOCK_REVOKE_STATUS", "404")]);
+        assert!(
+            ok_404.status.success(),
+            "embedded uninstall.sh failed on HTTP 404: {}",
+            String::from_utf8_lossy(&ok_404.stderr)
+        );
+        assert!(String::from_utf8_lossy(&ok_404.stdout).contains("Uninstalled"));
+        assert!(!machine.root.join("home/.config/peers-team/device.token").exists());
+
+        let fail_out =
+            machine.run_shell_script(&embedded_script, &[("MOCK_REVOKE_STATUS", "403")]);
+        assert!(!fail_out.status.success());
+        assert!(!String::from_utf8_lossy(&fail_out.stdout).contains("Uninstalled"));
+        let stderr = String::from_utf8_lossy(&fail_out.stderr);
+        assert!(stderr.contains("HTTP 403"), "{stderr}");
+        assert!(stderr.contains("server-side revoke FAILED"), "{stderr}");
     }
 }
