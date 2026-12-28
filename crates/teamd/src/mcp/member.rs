@@ -607,6 +607,11 @@ pub(super) fn execute_member_tool(
             if matches!(cur, "verified" | "done" | "cancelled" | "human_closed") {
                 return tool_result_err(format!("Task {task_id} is closed ({cur})."));
             }
+            if db::is_unapproved_proposal(&task) {
+                return tool_result_err(format!(
+                    "Task {task_id} is a proposal awaiting owner approval before it can be claimed or transitioned."
+                ));
+            }
             if cur == "blocked" && new_status != "blocked" {
                 return tool_result_err(format!(
                     "Task {task_id} is blocked and waits for the owner to unblock it."
@@ -718,6 +723,11 @@ pub(super) fn execute_member_tool(
             let cur = task.get("status").and_then(Value::as_str).unwrap_or("");
             if matches!(cur, "verified" | "done" | "cancelled" | "human_closed") {
                 return tool_result_err(format!("Task {task_id} is closed or already verified ({cur})."));
+            }
+            if db::is_unapproved_proposal(&task) {
+                return tool_result_err(format!(
+                    "Task {task_id} is an unapproved proposal. Approve it via /api/tasks/{task_id}/approve-proposal before submitting evidence."
+                ));
             }
             if !is_own_host(&task, host_id) {
                 return tool_result_err(format!("Task {task_id} is not assigned to your device."));

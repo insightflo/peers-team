@@ -74,10 +74,32 @@ pub(super) fn handle_post(
         {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(Some(dev)) = evidence::authenticate_device_token(&conn, token) {
-                let is_member = dev
+                let person_id = dev
                     .get("person_id")
                     .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty());
+                    .filter(|s| !s.is_empty());
+                let is_member = person_id.is_some();
+                if let Some(pid) = person_id {
+                    let task_id = body
+                        .get("task_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if let Ok(Some(task)) = db::get_task(&conn, task_id) {
+                        let task_pid = task.get("project_id").and_then(Value::as_str).unwrap_or("");
+                        let same_proposer =
+                            task.get("proposed_by_person_id").and_then(Value::as_str) == Some(pid);
+                        if same_proposer
+                            && db::person_can_access_project(&conn, pid, task_pid).unwrap_or(false)
+                        {
+                            if let Err(e) =
+                                crate::mcp::claim::check_not_unapproved_proposal(&conn, task_id)
+                            {
+                                return db_err_response(e);
+                            }
+                        }
+                    }
+                }
                 if !is_member {
                     let host_id = dev.get("host_id").and_then(Value::as_str).unwrap_or("");
                     if let Err(e) = crate::mcp::claim::check_independent(

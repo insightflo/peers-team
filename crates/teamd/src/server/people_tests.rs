@@ -1081,6 +1081,144 @@ fn unapproved_proposal_rejects_direct_non_cancel_transitions() {
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
 
+#[test]
+fn unapproved_proposal_rejected_in_member_claim_tasks_to_check_and_evidence() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner_agent = hub.owner_agent_token.clone();
+
+    // Create an unapproved member proposal.
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "create_task",
+        json!({"project_id": "peers-bridge", "area_id": "api", "title": "proposal gating check"}),
+    );
+    tool_ok(&resp, "create proposal");
+    let proposal = resp["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // (1) Member MCP claim_task rejects running and verifying on an unapproved proposal.
+    for status in ["running", "verifying"] {
+        let resp = mcp_tool(
+            &base,
+            &mia.token,
+            "claim_task",
+            json!({"task_id": proposal, "status": status}),
+        );
+        let err = tool_err(&resp, &format!("member claim_task {status}"));
+        assert!(
+            err.contains("approval"),
+            "expected approval error for member claim_task {status}, got: {err}"
+        );
+    }
+
+    // Place the unapproved proposal in verifying directly in SQLite for tasks_to_check coverage.
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET status = 'verifying', assignee_id = ?1 WHERE task_id = ?2",
+            rusqlite::params![mia.host, proposal],
+        )
+        .unwrap();
+    }
+
+    // (2) Owner next_task excludes unapproved proposals from tasks_to_check.
+    let resp = mcp_tool(
+        &base,
+        &owner_agent,
+        "next_task",
+        json!({"project_id": "peers-bridge"}),
+    );
+    tool_ok(&resp, "owner next_task");
+    let to_check = resp["result"]["structuredContent"]["tasks_to_check"]
+        .as_array()
+        .unwrap();
+    assert!(
+        !to_check.iter().any(|t| t["task_id"] == json!(proposal)),
+        "tasks_to_check must exclude unapproved proposal {proposal}: {to_check:?}"
+    );
+
+    // (3a) Member MCP submit_evidence rejects unapproved proposals (pass and fail).
+    for decision in ["pass", "fail"] {
+        let resp = mcp_tool(
+            &base,
+            &mia.token,
+            "submit_evidence",
+            json!({
+                "task_id": proposal,
+                "decision": decision,
+                "reason": "proposal check",
+                "producer_model": "zai/glm-5",
+                "coder_model": "anthropic/claude",
+                "fork_id": format!("fk-mem-{decision}"),
+            }),
+        );
+        let err = tool_err(&resp, &format!("member submit_evidence {decision}"));
+        assert!(
+            err.contains("approve-proposal"),
+            "expected approve-proposal error for member submit_evidence {decision}, got: {err}"
+        );
+    }
+
+    // (3b) Owner MCP submit_evidence rejects unapproved proposals (pass and fail).
+    for decision in ["pass", "fail"] {
+        let resp = mcp_tool(
+            &base,
+            &owner_agent,
+            "submit_evidence",
+            json!({
+                "task_id": proposal,
+                "decision": decision,
+                "reason": "owner proposal check",
+                "producer_model": "google/gemini",
+                "coder_model": "anthropic/claude",
+                "fork_id": format!("fk-own-{decision}"),
+            }),
+        );
+        let err = tool_err(&resp, &format!("owner submit_evidence {decision}"));
+        assert!(
+            err.contains("approve-proposal"),
+            "expected approve-proposal error for owner submit_evidence {decision}, got: {err}"
+        );
+    }
+
+    // (3c) REST POST /evidence rejects unapproved proposals with 409 for both owner and member.
+    for (label, tok) in [("owner", &owner_agent), ("member", &mia.token)] {
+        for decision in ["pass", "fail"] {
+            let (code, body) = pj(
+                "POST",
+                &format!("{base}/evidence"),
+                Some(json!({
+                    "task_id": proposal,
+                    "fork_id": format!("fk-rest-{label}-{decision}"),
+                    "verdict": {
+                        "decision": decision,
+                        "reason": "rest proposal check",
+                        "producer_model": "google/gemini",
+                        "coder_model": "anthropic/claude",
+                    },
+                })),
+                Some(tok),
+            );
+            assert_eq!(
+                code, 409,
+                "expected 409 for {label} POST /evidence {decision}, got {code}: {body:?}"
+            );
+            let err = body["error"].as_str().unwrap_or("");
+            assert!(
+                err.contains("approve-proposal"),
+                "expected approve-proposal guidance for {label} POST /evidence {decision}, got: {body:?}"
+            );
+        }
+    }
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
 // ---------------------------------------------------------------------------
 // (6) Removing a person or unsharing a project takes effect immediately:
 //     tokens die with 401, active tasks requeue, history and audit stay.
