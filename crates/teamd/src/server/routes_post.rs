@@ -4,13 +4,85 @@ use super::*;
 /// same limit (`hbClass` in `web/src/js/10-view-devices.js`).
 const DEVICE_ONLINE_MS: i64 = 120_000;
 
+/// Max characters of an idempotency key shown in waiting-evidence 409 blocker notes.
+const EVIDENCE_KEY_DISPLAY_MAX_CHARS: usize = 24;
+
+struct WaitingEvidenceAlert {
+    task_id: String,
+    task_title: String,
+    note: String,
+    area_id: Option<String>,
+}
+
+/// Truncate `value` to at most `max_chars` Unicode scalar values, appending `"..."` if cut.
+fn truncate_key(value: &str, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+/// Build a Korean informational push message without `[선택지]` quick-reply buttons.
+fn format_waiting_evidence_push_message(
+    task_id: &str,
+    task_title: &str,
+    area_id: Option<&str>,
+    note: &str,
+) -> String {
+    let title_clean = task_title.trim();
+    let header_title = if title_clean.is_empty() {
+        task_id
+    } else {
+        title_clean
+    };
+    let mut lines = vec![format!("[peers-team · 증빙 대기 안내] {header_title}")];
+    let mut meta = vec![format!("태스크: {task_id}")];
+    if let Some(area) = area_id.map(str::trim).filter(|s| !s.is_empty()) {
+        meta.push(format!("영역: {area}"));
+    }
+    lines.push(meta.join(" · "));
+    lines.push(note.to_string());
+    lines.join("\n")
+}
+
+/// Return the latest `task_audit.seq` representing a task creation or status transition.
+///
+/// Using `seq` avoids same-millisecond collisions between a status transition and an
+/// immediately following waiting-evidence 409 rejection.
+fn last_status_transition_seq(conn: &rusqlite::Connection, task_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0)
+           FROM task_audit
+          WHERE task_id = ?1
+            AND (
+              event IN ('created', 'dispatched', 'merged')
+              OR CASE
+                   WHEN json_valid(detail) THEN
+                     json_extract(detail, '$.to') IS NOT NULL
+                     AND COALESCE(json_extract(detail, '$.from'), '') != json_extract(detail, '$.to')
+                   ELSE 0
+                 END
+            )",
+        [task_id],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
 /// Record a deduplicated human-visible blocker note when `POST /evidence` hits a
 /// 409 `"no recorded worker yet"` rejection while a task is waiting without a worker.
+///
+/// Deduplicates per `(task_id, status)` within the current status stay (keyed by the
+/// latest status-transition `task_audit.seq`), so retries with new idempotency keys do
+/// not spam alerts until the task transitions status again.
 fn record_waiting_evidence_alert(
     conn: &rusqlite::Connection,
     body: &Value,
     host_id: &str,
-) -> Option<(String, String, Option<String>)> {
+) -> Option<WaitingEvidenceAlert> {
     let task_id = body
         .get("task_id")
         .and_then(Value::as_str)
@@ -21,13 +93,20 @@ fn record_waiting_evidence_alert(
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
+    let task_title = task
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(task_id)
+        .to_string();
     let area_id = task
         .get("area_id")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let idem_key = evidence::resolve_idempotency_key(conn, task_id, body).ok()?;
-    let dedup_ref = format!("evidence-409:{idem_key}");
+    let transition_seq = last_status_transition_seq(conn, task_id);
+    let dedup_ref = format!("evidence-409-status:{status}:seq:{transition_seq}");
     let exists: bool = conn
         .query_row(
             "SELECT EXISTS(
@@ -49,8 +128,14 @@ fn record_waiting_evidence_alert(
     } else {
         reporter
     };
+    let key_clause = evidence::resolve_idempotency_key(conn, task_id, body)
+        .ok()
+        .map(|k| truncate_key(&k, EVIDENCE_KEY_DISPLAY_MAX_CHARS))
+        .filter(|k| !k.is_empty())
+        .map(|k| format!(" (키: `{k}`)"))
+        .unwrap_or_default();
     let note = format!(
-        "Evidence submission from `{reporter}` was rejected (409) while `{task_id}` is `{status}` with no recorded worker yet. Claim the task or move it to `verifying` before retrying."
+        "`{task_title}` ({task_id}) 작업이 현재 `{status}` 상태로 기록된 작업자가 없어, `{reporter}`의 증빙 제출{key_clause} 요청이 409로 거절되었습니다. 작업을 클레임하거나 `verifying` 상태로 옮긴 뒤 다시 제출해 주세요."
     );
     db::add_task_comment(
         conn,
@@ -62,7 +147,12 @@ fn record_waiting_evidence_alert(
         Some("blocker"),
     )
     .ok()?;
-    Some((task_id.to_string(), note, area_id))
+    Some(WaitingEvidenceAlert {
+        task_id: task_id.to_string(),
+        task_title,
+        note,
+        area_id,
+    })
 }
 
 pub(super) fn handle_post(
@@ -161,22 +251,20 @@ pub(super) fn handle_post(
                         {
                             let alert = record_waiting_evidence_alert(&conn, &body, host_id);
                             drop(conn);
-                            if let Some((task_id, note, area_id)) = alert {
-                                state.publish("task_comment", Some(json!({"task_id": task_id})));
+                            if let Some(alert) = alert {
+                                state.publish(
+                                    "task_comment",
+                                    Some(json!({"task_id": alert.task_id})),
+                                );
                                 if let Some(client) = state.broker_client.clone() {
-                                    let title = format!("Evidence waiting on {task_id}");
-                                    let (push_text, choices) =
-                                        broker_client::format_need_you_push_message(
-                                            &title,
-                                            "blocker",
-                                            "warn",
-                                            area_id.as_deref(),
-                                            &note,
-                                            &task_id,
-                                            None,
-                                        );
+                                    let push_text = format_waiting_evidence_push_message(
+                                        &alert.task_id,
+                                        &alert.task_title,
+                                        alert.area_id.as_deref(),
+                                        &alert.note,
+                                    );
                                     thread::spawn(move || {
-                                        let _ = client.notify_human(&push_text, &choices);
+                                        let _ = client.notify_human(&push_text, &[]);
                                     });
                                 }
                             }
