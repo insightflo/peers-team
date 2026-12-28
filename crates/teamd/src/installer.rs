@@ -261,6 +261,16 @@ const UNIX_CHECK_CONNECTION: &str = r#"(
 )
 "#;
 
+/// Shell step that explains missing `--verify-dir` / `--task-map` configuration after install.
+const UNIX_VERIFY_CONFIG_NOTICE: &str = r#"if [ -z "$VERIFY_DIR" ]; then
+  echo "[peers-team] NOTICE: heartbeats are active, but .herdr/verify and .herdr/task_map.json were not detected automatically (--verify-dir/--task-map not configured)."
+  echo "[peers-team] Set PEERS_TEAM_REPO_DIR=<project_dir> and re-run (or set VERIFY_DIR/TASK_MAP in $ENV_FILE), or rely on hub fork_id resolution once enabled; with hot-reload, a task_map.json created later is picked up without restart."
+elif [ -z "$TASK_MAP" ] || [ ! -f "$TASK_MAP" ]; then
+  echo "[peers-team] NOTICE: heartbeats and --verify-dir are active ($VERIFY_DIR), but .herdr/task_map.json was not found (${TASK_MAP:-unset}); --task-map was omitted."
+  echo "[peers-team] Create ${TASK_MAP:-task_map.json} (hot-reload picks it up without restart once enabled), set PEERS_TEAM_REPO_DIR=<project_dir> / edit $ENV_FILE, or rely on hub fork_id resolution once enabled."
+fi
+"#;
+
 /// Shell step that posts enrollment and turns HTTP 409 into an actionable message.
 const UNIX_ENROLL_REQUEST: &str = r#"ENROLL_BODY_FILE="$(mktemp)"
 ENROLL_HTTP_CODE="$(curl -sSL -o "$ENROLL_BODY_FILE" -w '%{http_code}' -X POST "$TEAMD_URL/api/devices/enroll" \
@@ -557,7 +567,7 @@ launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH" >/dev/null 2>&1 || launchctl lo
 
 {UNIX_CHECK_CONNECTION}
 echo "[peers-team] Installed and started peers-reporter for host_id='$HOST_ID'."
-echo "[peers-team] Uninstall anytime via: $UNINSTALL_SCRIPT"
+{UNIX_VERIFY_CONFIG_NOTICE}echo "[peers-team] Uninstall anytime via: $UNINSTALL_SCRIPT"
 "#
     )
 }
@@ -740,7 +750,7 @@ echo "[peers-team] Installed and started peers-reporter for host_id='$HOST_ID'."
 if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" = "no" ]; then
   echo "[peers-team] It stops when you log out. To keep it running: sudo loginctl enable-linger $(id -un)"
 fi
-echo "[peers-team] Uninstall anytime via: $UNINSTALL_SCRIPT"
+{UNIX_VERIFY_CONFIG_NOTICE}echo "[peers-team] Uninstall anytime via: $UNINSTALL_SCRIPT"
 "#
     )
 }
@@ -983,6 +993,14 @@ try {{
 
 $DeviceToken = $null
 Write-Host "[peers-team] Installed and started PeersTeamReporter for host_id='$HostId'."
+if ([string]::IsNullOrWhiteSpace($VerifyDir)) {{
+  Write-Host '[peers-team] NOTICE: heartbeats are active, but .herdr\verify and .herdr\task_map.json were not detected automatically (--verify-dir/--task-map not configured).'
+  Write-Host "[peers-team] Set PEERS_TEAM_REPO_DIR=<project_dir> and re-run (or set VERIFY_DIR/TASK_MAP in $EnvFile), or rely on hub fork_id resolution once enabled; with hot-reload, a task_map.json created later is picked up without restart."
+}} elseif ([string]::IsNullOrWhiteSpace($TaskMap) -or -not (Test-Path $TaskMap -PathType Leaf)) {{
+  $TaskMapDisplay = if ([string]::IsNullOrWhiteSpace($TaskMap)) {{ 'unset' }} else {{ $TaskMap }}
+  Write-Host "[peers-team] NOTICE: heartbeats and --verify-dir are active ($VerifyDir), but .herdr\task_map.json was not found ($TaskMapDisplay); --task-map was omitted."
+  Write-Host "[peers-team] Create $TaskMapDisplay (hot-reload picks it up without restart once enabled), set PEERS_TEAM_REPO_DIR=<project_dir> / edit $EnvFile, or rely on hub fork_id resolution once enabled."
+}}
 Write-Host "[peers-team] Uninstall anytime via: powershell -ExecutionPolicy Bypass -File `"$UninstallPs1`""
 "#
     )
@@ -2014,5 +2032,98 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
         let stderr = String::from_utf8_lossy(&fail_out.stderr);
         assert!(stderr.contains("HTTP 403"), "{stderr}");
         assert!(stderr.contains("server-side revoke FAILED"), "{stderr}");
+    }
+
+    #[test]
+    fn all_three_os_installers_include_missing_verify_config_notice() {
+        for os in [TargetOs::Macos, TargetOs::Linux] {
+            let (_, script) = render_installer(os, "enr_once", "http://hub.test:8787", "box");
+            assert_bash_syntax_ok(&format!("{os:?} installer notice"), &script);
+            assert!(script.contains("NOTICE: heartbeats are active"), "{os:?}");
+            assert!(script.contains(".herdr/verify and .herdr/task_map.json"), "{os:?}");
+            assert!(script.contains("PEERS_TEAM_REPO_DIR"), "{os:?}");
+            assert!(script.contains("fork_id resolution"), "{os:?}");
+            assert!(script.contains("hot-reload"), "{os:?}");
+            assert!(script.contains("--task-map was omitted"), "{os:?}");
+        }
+
+        let (_, win) =
+            render_installer(TargetOs::Windows, "enr_once", "http://hub.test:8787", "box");
+        assert!(win.contains("if ([string]::IsNullOrWhiteSpace($VerifyDir))"), "windows missing branch");
+        assert!(
+            win.contains("elseif ([string]::IsNullOrWhiteSpace($TaskMap) -or -not (Test-Path $TaskMap -PathType Leaf))"),
+            "windows task_map missing branch"
+        );
+        assert!(win.contains("NOTICE: heartbeats are active"));
+        assert!(win.contains(r".herdr\verify and .herdr\task_map.json"));
+        assert!(win.contains("PEERS_TEAM_REPO_DIR"));
+        assert!(win.contains("fork_id resolution"));
+        assert!(win.contains("hot-reload"));
+        assert!(win.contains("--task-map was omitted"));
+    }
+
+    #[test]
+    fn unix_installer_prints_verify_notice_only_when_verify_or_task_map_missing() {
+        // 1. Neither verify_dir nor task_map configured/detected.
+        let missing_both = Machine::new("notice_missing_both");
+        missing_both.add_program("peers-reporter", "exit 0");
+        let out = missing_both.install();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(stdout.contains("NOTICE: heartbeats are active"), "{stdout}");
+        assert!(stdout.contains(".herdr/verify and .herdr/task_map.json"), "{stdout}");
+        assert!(stdout.contains("PEERS_TEAM_REPO_DIR"), "{stdout}");
+        assert!(stdout.contains("fork_id resolution"), "{stdout}");
+        assert!(stdout.contains("hot-reload"), "{stdout}");
+
+        // 2. verify_dir configured via repo_dir, task_map.json absent.
+        let missing_map = Machine::new("notice_missing_map");
+        missing_map.add_program("peers-reporter", "exit 0");
+        let repo = missing_map.root.join("repo-only-verify");
+        fs::create_dir_all(repo.join(".herdr/verify")).unwrap();
+        let (_, script) = render_installer_with_repo(
+            TargetOs::Linux,
+            "enr_once",
+            "http://hub.test:8787",
+            "box",
+            Some(repo.to_str().unwrap()),
+        );
+        let out = missing_map.install_script(script, &[]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(stdout.contains("heartbeats and --verify-dir are active"), "{stdout}");
+        assert!(stdout.contains("--task-map was omitted"), "{stdout}");
+        assert!(stdout.contains("fork_id resolution"), "{stdout}");
+        assert!(stdout.contains("hot-reload"), "{stdout}");
+
+        // 3. Both verify_dir and task_map.json present -> no missing-config NOTICE.
+        let configured = Machine::new("notice_both_configured");
+        configured.add_program("peers-reporter", "exit 0");
+        let repo = configured.root.join("repo-full");
+        fs::create_dir_all(repo.join(".herdr/verify")).unwrap();
+        fs::write(repo.join(".herdr/task_map.json"), "{}").unwrap();
+        let (_, script) = render_installer_with_repo(
+            TargetOs::Linux,
+            "enr_once",
+            "http://hub.test:8787",
+            "box",
+            Some(repo.to_str().unwrap()),
+        );
+        let out = configured.install_script(script, &[]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(!stdout.contains("NOTICE:"), "unexpected notice when both configured: {stdout}");
+        assert!(!stdout.contains("--task-map was omitted"), "{stdout}");
+
+        // 4. Both auto-detected -> no missing-config NOTICE.
+        let autodetect = Machine::new("notice_autodetect");
+        autodetect.add_program("peers-reporter", "exit 0");
+        let auto_repo = autodetect.root.join("home/peers_team");
+        fs::create_dir_all(auto_repo.join(".herdr/verify")).unwrap();
+        fs::write(auto_repo.join(".herdr/task_map.json"), "{}").unwrap();
+        let out = autodetect.install();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(!stdout.contains("NOTICE:"), "unexpected notice when auto-detected: {stdout}");
     }
 }
