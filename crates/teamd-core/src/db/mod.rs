@@ -22,6 +22,7 @@ mod areas;
 mod threads;
 mod devices;
 mod auth_mcp;
+mod people;
 
 pub use schema::*;
 pub use projects::*;
@@ -31,6 +32,7 @@ pub use areas::*;
 pub use threads::*;
 pub use devices::*;
 pub use auth_mcp::*;
+pub use people::*;
 
 #[cfg(test)]
 mod onboarding_tests;

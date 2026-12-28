@@ -16,7 +16,8 @@ use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, O
 use serde_json::{json, Value};
 
 use crate::db::{
-    connect, create_thread, get_task, now_ms, with_transaction, DbError, ACTIVE_TASK_STATUSES,
+    check_not_a_proposal, connect, create_thread, get_task, now_ms, with_transaction, DbError,
+    ACTIVE_TASK_STATUSES,
 };
 
 pub const TERMINAL_STATES: &[&str] = &["done", "cancelled", "human_closed"];
@@ -189,6 +190,15 @@ pub fn assign_task(
                 "Cannot assign task {task_id} in terminal state '{cur_status}'."
             )));
         }
+
+        let assignee_host: Option<String> = c
+            .query_row(
+                "SELECT host_id FROM members WHERE peer_id = ?1",
+                [assignee_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        check_not_a_proposal(c, task_id, assignee_host.as_deref())?;
 
         let (new_status, lease_until) = if broker_msg_id.is_some() {
             assert_transition(&cur_status, "dispatched")?;
