@@ -118,12 +118,15 @@ fn is_blank_name_char(c: char) -> bool {
     c.is_whitespace()
         || matches!(
             c,
-            '\u{115F}'
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'
                 | '\u{1160}'
                 | '\u{200C}'
                 | '\u{200D}'
                 | '\u{2800}'
                 | '\u{3164}'
+                | '\u{FE0F}'
                 | '\u{FFA0}'
         )
 }
@@ -1163,6 +1166,10 @@ mod tests {
             " \u{3164} ",
             "\u{200D}",
             "\u{200C}",
+            "\u{00AD}",
+            "\u{034F}",
+            "\u{FE0F}",
+            "\u{00AD}\u{034F}\u{FE0F}",
         ] {
             let err = create_person_and_invite(&conn, empty, &["peers-bridge".into()], Some(10))
                 .unwrap_err();
@@ -1206,7 +1213,7 @@ mod tests {
         assert_eq!(persian_inv["display_name"], persian);
         let code = persian_inv["code"].as_str().unwrap();
 
-        for bad_pc in ["\u{3164}\u{3164}", "\u{2800}"] {
+        for bad_pc in ["\u{3164}\u{3164}", "\u{2800}", "\u{00AD}", "\u{034F}", "\u{FE0F}"] {
             let err = redeem_person_invite(&conn, code, bad_pc, Some(20)).unwrap_err();
             assert!(err.to_string().contains("입력해 주세요"), "{bad_pc:?} -> {err}");
         }

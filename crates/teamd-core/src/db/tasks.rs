@@ -128,14 +128,15 @@ fn has_any_dependencies(tasks: &[Value]) -> bool {
 fn notify_cancelled_dependency_dependents(
     conn: &Connection,
     cancelled_task_id: &str,
-    cancelled_title: &str,
+    cancelled_project_id: &str,
+    cancelled_is_unapproved: bool,
     actor: &str,
     close_reason: Option<&str>,
     ts: i64,
 ) -> Result<(), DbError> {
     let open_rows = query_maps(
         conn,
-        "SELECT task_id, depends_on
+        "SELECT task_id, project_id, depends_on
          FROM tasks
          WHERE task_id != ?
            AND status NOT IN ('done', 'cancelled', 'human_closed')
@@ -144,7 +145,11 @@ fn notify_cancelled_dependency_dependents(
     )?;
 
     let reason_clean = close_reason.map(str::trim).filter(|s| !s.is_empty());
-    let body = match reason_clean {
+    let neutral_body =
+        "선행 과제 1건이 취소되었습니다. 이 과제의 의존성(depends_on)을 조정하거나 함께 취소해 주세요."
+            .to_string();
+    let neutral_audit_detail = json!({ "hidden": true }).to_string();
+    let full_body = match reason_clean {
         Some(reason) => format!(
             "선행 과제 {cancelled_task_id}가 취소되었습니다(사유: {reason}). 이 과제의 의존성(depends_on)을 조정하거나 함께 취소해 주세요."
         ),
@@ -152,10 +157,9 @@ fn notify_cancelled_dependency_dependents(
             "선행 과제 {cancelled_task_id}가 취소되었습니다. 이 과제의 의존성(depends_on)을 조정하거나 함께 취소해 주세요."
         ),
     };
-    let evidence_ref = format!("task:{cancelled_task_id}");
-    let audit_detail = json!({
+    let full_evidence_ref = format!("task:{cancelled_task_id}");
+    let full_audit_detail = json!({
         "dependency_task_id": cancelled_task_id,
-        "dependency_title": cancelled_title,
         "cancelled_by": actor,
         "close_reason": reason_clean,
     })
@@ -172,6 +176,17 @@ fn notify_cancelled_dependency_dependents(
         if !depends_on_cancelled {
             continue;
         }
+        let dep_project_id = map_str(&row, "project_id").unwrap_or("");
+        let omit_dep_details = cancelled_is_unapproved || dep_project_id != cancelled_project_id;
+        let (body, evidence_ref, audit_detail) = if omit_dep_details {
+            (neutral_body.as_str(), None, neutral_audit_detail.as_str())
+        } else {
+            (
+                full_body.as_str(),
+                Some(full_evidence_ref.as_str()),
+                full_audit_detail.as_str(),
+            )
+        };
         conn.execute(
             "INSERT INTO task_comments (
                 comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind
@@ -943,6 +958,7 @@ pub fn transition_task(
     let existing_area_id = map_str(&existing, "area_id").unwrap_or("").to_string();
     let existing_milestone_id = map_str(&existing, "milestone_id").map(|s| s.to_string());
     let existing_title = map_str(&existing, "title").unwrap_or("").to_string();
+    let existing_is_unapproved = is_unapproved_proposal(&Value::Object(existing.clone()));
     // Back in the queue, or restarted after a block, the task gets a new run; evidence of
     // the old one comes too late.
     let ends_run = matches!(new_status, "queued" | "requeued")
@@ -1084,7 +1100,8 @@ pub fn transition_task(
             notify_cancelled_dependency_dependents(
                 c,
                 task_id,
-                &existing_title,
+                &existing_project_id,
+                existing_is_unapproved,
                 actor,
                 close_reason,
                 ts,
@@ -1303,6 +1320,7 @@ mod tests {
         assert_eq!(dep_cancel_audits.len(), 1);
         assert_eq!(dep_cancel_audits[0]["detail"]["dependency_task_id"], dep_id);
         assert_eq!(dep_cancel_audits[0]["detail"]["close_reason"], "범위 축소");
+        assert!(dep_cancel_audits[0]["detail"].get("dependency_title").is_none());
 
         // Closed and prefix-only unrelated tasks receive no comment.
         for skip_id in [&closed_child_id, &unrelated_id] {
@@ -1330,5 +1348,146 @@ mod tests {
             .find(|t| t["task_id"] == unrelated_id)
             .expect("unrelated task in list_tasks");
         assert_eq!(listed_unrelated["cancelled_dependencies"], json!([]));
+    }
+
+    #[test]
+    fn cancelling_cross_project_dependency_records_neutral_notice() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, created_at)
+             VALUES ('other-proj', 'Other Project', 'acme/other', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, approved_by, approved_at, created_at)
+             VALUES ('other-api', 'other-proj', 'api', '[]', 'area/api', 'human', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        let dep_title = "내부 일정 검토";
+        let dep_reason = "우선순위 조정";
+        let dep = create_task(
+            &conn,
+            &json!({"project_id": "other-proj", "area_id": "other-api", "title": dep_title}),
+        )
+        .unwrap();
+        let dep_id = dep["task_id"].as_str().unwrap().to_string();
+
+        let child = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "공유 과제",
+                "depends_on": [dep_id]
+            }),
+        )
+        .unwrap();
+        let child_id = child["task_id"].as_str().unwrap().to_string();
+
+        transition_task(&conn, &dep_id, "cancelled", "human", Some(dep_reason), None, None)
+            .unwrap();
+
+        let comments = query_maps(
+            &conn,
+            "SELECT author, body, evidence_ref, entry_kind FROM task_comments WHERE task_id = ?",
+            &[SqlValue::Text(child_id.clone())],
+        )
+        .unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0]["entry_kind"], "blocker");
+        assert_eq!(comments[0]["evidence_ref"], Value::Null);
+        let body = comments[0]["body"].as_str().unwrap();
+        assert!(body.contains("선행 과제 1건이 취소되었습니다"), "{body}");
+        assert!(!body.contains(&dep_id) && !body.contains(dep_title) && !body.contains(dep_reason));
+
+        let audits = list_task_audit(&conn, &child_id).unwrap();
+        let dep_cancel_audits: Vec<&Value> = audits
+            .iter()
+            .filter(|a| a.get("event").and_then(Value::as_str) == Some("dependency_cancelled"))
+            .collect();
+        assert_eq!(dep_cancel_audits.len(), 1);
+        assert_eq!(dep_cancel_audits[0]["detail"], json!({ "hidden": true }));
+
+        let timeline_json = serde_json::to_string(&get_task_timeline(&conn, &child_id).unwrap()).unwrap();
+        assert!(!timeline_json.contains(&dep_id));
+        assert!(!timeline_json.contains(dep_title));
+        assert!(!timeline_json.contains(dep_reason));
+        assert!(!timeline_json.contains("dependency_title"));
+    }
+
+    #[test]
+    fn cancelling_unapproved_proposal_dependency_records_neutral_notice() {
+        let conn = setup();
+        let person =
+            create_person_and_invite(&conn, "Alice", &["peers-bridge".into()], Some(10)).unwrap();
+        let person_id = person["person_id"].as_str().unwrap().to_string();
+
+        let prop_title = "초안 과제 제목";
+        let prop_reason = "제안 철회";
+        let prop = create_task(
+            &conn,
+            &json!({"project_id": "peers-bridge", "area_id": "api", "title": prop_title}),
+        )
+        .unwrap();
+        let prop_id = prop["task_id"].as_str().unwrap().to_string();
+        conn.execute(
+            "UPDATE tasks SET proposed_by_person_id = ?1, approved_at = NULL WHERE task_id = ?2",
+            rusqlite::params![person_id, prop_id],
+        )
+        .unwrap();
+
+        let shared = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "공유 과제",
+                "depends_on": [prop_id]
+            }),
+        )
+        .unwrap();
+        let shared_id = shared["task_id"].as_str().unwrap().to_string();
+
+        transition_task(
+            &conn,
+            &prop_id,
+            "cancelled",
+            "human",
+            Some(prop_reason),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let comments = query_maps(
+            &conn,
+            "SELECT author, body, evidence_ref, entry_kind FROM task_comments WHERE task_id = ?",
+            &[SqlValue::Text(shared_id.clone())],
+        )
+        .unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0]["entry_kind"], "blocker");
+        assert_eq!(comments[0]["evidence_ref"], Value::Null);
+        let body = comments[0]["body"].as_str().unwrap();
+        assert!(body.contains("선행 과제 1건이 취소되었습니다"), "{body}");
+        assert!(!body.contains(&prop_id) && !body.contains(prop_title) && !body.contains(prop_reason));
+
+        let audits = list_task_audit(&conn, &shared_id).unwrap();
+        let dep_cancel_audits: Vec<&Value> = audits
+            .iter()
+            .filter(|a| a.get("event").and_then(Value::as_str) == Some("dependency_cancelled"))
+            .collect();
+        assert_eq!(dep_cancel_audits.len(), 1);
+        assert_eq!(dep_cancel_audits[0]["detail"], json!({ "hidden": true }));
+
+        let timeline_json =
+            serde_json::to_string(&get_task_timeline(&conn, &shared_id).unwrap()).unwrap();
+        assert!(!timeline_json.contains(&prop_id));
+        assert!(!timeline_json.contains(prop_title));
+        assert!(!timeline_json.contains(prop_reason));
+        assert!(!timeline_json.contains("dependency_title"));
     }
 }
