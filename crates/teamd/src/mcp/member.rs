@@ -15,28 +15,54 @@ use teamd_core::{db, evidence, state_machine};
 
 const MEMBER_NOTIFY_WINDOW: Duration = Duration::from_secs(600);
 const MEMBER_NOTIFY_MAX_PER_WINDOW: usize = 5;
+const MEMBER_NOTIFY_SUMMARY_MSG: &str = "추가 팀원 알림이 있습니다 — 콘솔에서 확인해 주세요.";
 
-fn allow_member_notify_at(
-    history: &mut HashMap<String, Vec<Instant>>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemberNotifyDecision {
+    Send,
+    SendSummary,
+    Suppress,
+}
+
+#[derive(Default)]
+struct MemberNotifyWindowState {
+    sent_at: Vec<Instant>,
+    summary_sent_at: Option<Instant>,
+}
+
+fn decide_member_notify_at(
+    history: &mut HashMap<String, MemberNotifyWindowState>,
     person_id: &str,
     now: Instant,
     window: Duration,
     limit: usize,
-) -> bool {
-    let entries = history.entry(person_id.to_string()).or_default();
-    entries.retain(|t| now.saturating_duration_since(*t) < window);
-    if entries.len() >= limit {
-        return false;
+) -> MemberNotifyDecision {
+    let state = history.entry(person_id.to_string()).or_default();
+    state
+        .sent_at
+        .retain(|t| now.saturating_duration_since(*t) < window);
+    if state
+        .summary_sent_at
+        .is_some_and(|t| now.saturating_duration_since(t) >= window)
+    {
+        state.summary_sent_at = None;
     }
-    entries.push(now);
-    true
+    if state.sent_at.len() < limit {
+        state.sent_at.push(now);
+        return MemberNotifyDecision::Send;
+    }
+    if state.summary_sent_at.is_none() {
+        state.summary_sent_at = Some(now);
+        return MemberNotifyDecision::SendSummary;
+    }
+    MemberNotifyDecision::Suppress
 }
 
-fn check_member_notify_rate_limit(person_id: &str) -> bool {
-    static LIMITER: OnceLock<Mutex<HashMap<String, Vec<Instant>>>> = OnceLock::new();
+fn check_member_notify_rate_limit(person_id: &str) -> MemberNotifyDecision {
+    static LIMITER: OnceLock<Mutex<HashMap<String, MemberNotifyWindowState>>> = OnceLock::new();
     let mutex = LIMITER.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
-    allow_member_notify_at(
+    decide_member_notify_at(
         &mut guard,
         person_id,
         Instant::now(),
@@ -426,16 +452,24 @@ fn notify_owner_member_thread(
     let Some(client) = state.broker_client.clone() else {
         return;
     };
-    if !check_member_notify_rate_limit(person_id) {
-        return;
+    match check_member_notify_rate_limit(person_id) {
+        MemberNotifyDecision::Send => {
+            let tagged_title = format_member_notify_title(title);
+            let (push_text, choices) = crate::broker_client::format_need_you_push_message(
+                &tagged_title, kind, severity, area_id, body, thread_id, None,
+            );
+            std::thread::spawn(move || {
+                let _ = client.notify_human(&push_text, &choices);
+            });
+        }
+        MemberNotifyDecision::SendSummary => {
+            let summary_text = format_member_notify_title(MEMBER_NOTIFY_SUMMARY_MSG);
+            std::thread::spawn(move || {
+                let _ = client.notify_human(&summary_text, &[]);
+            });
+        }
+        MemberNotifyDecision::Suppress => {}
     }
-    let tagged_title = format_member_notify_title(title);
-    let (push_text, choices) = crate::broker_client::format_need_you_push_message(
-        &tagged_title, kind, severity, area_id, body, thread_id, None,
-    );
-    std::thread::spawn(move || {
-        let _ = client.notify_human(&push_text, &choices);
-    });
 }
 
 fn is_own_host(task: &Value, host_id: &str) -> bool {
@@ -1286,10 +1320,36 @@ mod notify_rate_tests {
         let t0 = Instant::now();
         let win = Duration::from_secs(600);
         for _ in 0..5 {
-            assert!(allow_member_notify_at(&mut history, "per-a", t0, win, 5));
+            assert_eq!(
+                decide_member_notify_at(&mut history, "per-a", t0, win, 5),
+                MemberNotifyDecision::Send
+            );
         }
-        assert!(!allow_member_notify_at(&mut history, "per-a", t0, win, 5));
-        assert!(allow_member_notify_at(&mut history, "per-b", t0, win, 5));
-        assert!(allow_member_notify_at(&mut history, "per-a", t0 + win, win, 5));
+        assert_eq!(
+            decide_member_notify_at(&mut history, "per-a", t0, win, 5),
+            MemberNotifyDecision::SendSummary
+        );
+        assert_eq!(
+            decide_member_notify_at(&mut history, "per-a", t0, win, 5),
+            MemberNotifyDecision::Suppress
+        );
+        assert_eq!(
+            decide_member_notify_at(&mut history, "per-b", t0, win, 5),
+            MemberNotifyDecision::Send
+        );
+        for _ in 0..5 {
+            assert_eq!(
+                decide_member_notify_at(&mut history, "per-a", t0 + win, win, 5),
+                MemberNotifyDecision::Send
+            );
+        }
+        assert_eq!(
+            decide_member_notify_at(&mut history, "per-a", t0 + win, win, 5),
+            MemberNotifyDecision::SendSummary
+        );
+        assert_eq!(
+            decide_member_notify_at(&mut history, "per-a", t0 + win, win, 5),
+            MemberNotifyDecision::Suppress
+        );
     }
 }
