@@ -120,7 +120,16 @@ fn active_heartbeat_record(
                         'released', 'unassigned'
                     )
                     OR json_extract(detail, '$.to') IN ('queued', 'requeued')
-                    OR (event = 'heartbeat' AND (?2 = 0 OR json_extract(detail, '$.phase') = ?3)))
+                    OR (
+                        event = 'heartbeat'
+                        AND (
+                            ?2 = 0
+                            OR (
+                                json_extract(detail, '$.phase') = ?3
+                                AND COALESCE(json_extract(detail, '$.via'), '') != 'handover'
+                            )
+                        )
+                    ))
              ORDER BY seq DESC LIMIT 1",
             params![task_id, i32::from(claimed_only), CLAIM_PHASE],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -398,6 +407,34 @@ pub(super) fn claim_or_transition(
     if let Some(refusal) = completion::agent_refusal(&task, status, github_connected) {
         return Err(DbError::Conflict(refusal));
     }
+    if status == "verifying" && text(&task, "status") == Some("verifying") {
+        // Already verifying; preserve the existing handover marker.
+        return Ok(task);
+    }
+    if matches!(status, "queued" | "requeued") {
+        let cur_status = text(&task, "status").unwrap_or("");
+        if state_machine::TERMINAL_STATES.contains(&cur_status) {
+            return Err(DbError::Conflict(format!(
+                "Task {task_id} is closed ({cur_status}). Call next_task for open work."
+            )));
+        }
+        // Only the currently assigned or claiming device may return a task to the queue.
+        let holder = claimed_by(conn, task_id)?;
+        let assignee_host = text(&task, "assignee_host");
+        let caller_owns = match host_id {
+            Some(h) => match (&holder, assignee_host) {
+                (Some(owner), _) => owner == h,
+                (None, Some(ah)) => ah == h,
+                (None, None) => false,
+            },
+            None => false,
+        };
+        if !caller_owns {
+            return Err(DbError::Conflict(format!(
+                "Task {task_id} can only be returned to `{status}` by its assigned or claiming agent."
+            )));
+        }
+    }
     let hands_over = status == "verifying"
         && text(&task, "status") != Some("verifying")
         && worker(conn, &task)?.is_none();
@@ -427,7 +464,7 @@ pub(super) fn claim_or_transition(
     };
     let new_assignee = (!keeps_assignee).then_some(me.as_str());
     db::transition_task(conn, task_id, status, actor, close_reason, new_assignee, None)?;
-    state_machine::record_heartbeat(
+    let updated = state_machine::record_heartbeat(
         conn,
         task_id,
         host_id,
@@ -436,7 +473,11 @@ pub(super) fn claim_or_transition(
         Some(CLAIM_PHASE),
         "coding",
         None,
-    )
+    )?;
+    if hands_over {
+        stamp_heartbeat_via(conn, task_id, host_id, "handover")?;
+    }
+    Ok(updated)
 }
 
 /// Pick what the caller can work on now: its own open tasks first, then free ones by
