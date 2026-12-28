@@ -5963,3 +5963,69 @@ fn passing_evidence_requires_independent_verifier_and_coder_model() {
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn oversized_request_headers_and_too_many_headers_return_431() {
+    use std::io::Read;
+    let (handle, dir) = start_test_server(false);
+    let addr = handle.addr();
+
+    let send_raw = |raw: &[u8]| -> String {
+        let mut stream = TcpStream::connect(addr).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let _ = stream.write_all(raw);
+        let _ = stream.flush();
+        let mut resp = String::new();
+        let _ = stream.read_to_string(&mut resp);
+        resp
+    };
+
+    // Header block exceeding 32 KiB.
+    let big_val = "a".repeat(33 * 1024);
+    let big_hdr = format!("GET /health HTTP/1.1\r\nHost: localhost\r\nX-Big: {big_val}\r\n\r\n");
+    let resp_big = send_raw(big_hdr.as_bytes());
+    assert!(
+        resp_big.starts_with("HTTP/1.1 431 "),
+        "expected 431 for oversized header block, got: {}",
+        resp_big.lines().next().unwrap_or("<empty>")
+    );
+
+    // Header count exceeding 128 (including repeated header names).
+    let mut many_hdr = String::from("GET /health HTTP/1.1\r\nHost: localhost\r\n");
+    for _ in 0..128 {
+        many_hdr.push_str("X-Dup: a\r\n");
+    }
+    many_hdr.push_str("\r\n");
+    let resp_many = send_raw(many_hdr.as_bytes());
+    assert!(
+        resp_many.starts_with("HTTP/1.1 431 "),
+        "expected 431 for too many headers, got: {}",
+        resp_many.lines().next().unwrap_or("<empty>")
+    );
+
+    // Request line exceeding 32 KiB.
+    let big_path = "p".repeat(33 * 1024);
+    let big_req_line = format!("GET /{big_path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let resp_line = send_raw(big_req_line.as_bytes());
+    assert!(
+        resp_line.starts_with("HTTP/1.1 431 "),
+        "expected 431 for oversized request line, got: {}",
+        resp_line.lines().next().unwrap_or("<empty>")
+    );
+
+    // Normal request still succeeds.
+    let resp_ok = send_raw(b"GET /health HTTP/1.1\r\nHost: localhost\r\nX-Ok: 1\r\n\r\n");
+    assert!(
+        resp_ok.starts_with("HTTP/1.1 200 "),
+        "expected 200 for normal request, got: {}",
+        resp_ok.lines().next().unwrap_or("<empty>")
+    );
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
