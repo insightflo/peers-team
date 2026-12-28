@@ -7,6 +7,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use teamd_core::db::{self, DbError};
+use teamd_core::evidence::{self, EvidenceError};
 use teamd_core::{completion, state_machine};
 
 /// Statuses that mean "I am taking this on", as opposed to reporting progress.
@@ -263,6 +264,54 @@ fn is_disqualified_verifier(
                 || text(task, "created_by") == Some(host_id))))
 }
 
+fn truthy_string(val: Option<&Value>) -> Option<String> {
+    match val? {
+        Value::Null | Value::Bool(false) => None,
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Number(n) if n.as_i64() == Some(0) => None,
+        other => Some(other.to_string()),
+    }
+}
+
+fn value_string(val: &Value) -> String {
+    match val {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn resolve_evidence_task_id(
+    conn: &Connection,
+    evidence: &Value,
+) -> Result<Option<String>, DbError> {
+    let raw_task_id = evidence
+        .get("task_id")
+        .map(value_string)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if !raw_task_id.is_empty() {
+        return Ok(Some(raw_task_id));
+    }
+    let verdict = evidence.get("verdict").filter(|v| v.is_object());
+    let Some(fork_id) = truthy_string(verdict.and_then(|v| v.get("fork_id")))
+        .or_else(|| truthy_string(evidence.get("fork_id")))
+    else {
+        return Ok(None);
+    };
+    match evidence::resolve_task_id_by_fork(conn, &fork_id) {
+        Ok(task_id) => Ok(Some(task_id)),
+        Err(EvidenceError::Db(err)) => Err(err),
+        Err(EvidenceError::NotFound(msg)) => Err(DbError::NotFound(msg)),
+        Err(EvidenceError::Validation(msg)) => Err(DbError::Validation(msg)),
+        Err(err) => Err(DbError::Conflict(err.to_string())),
+    }
+}
+
 /// Refuse a passing check that cannot prove an independent verifier on a different model.
 pub(crate) fn check_independent(
     conn: &Connection,
@@ -276,7 +325,10 @@ pub(crate) fn check_independent(
     if decision != "pass" {
         return Ok(());
     }
-    let task_id = trimmed_text(evidence, "task_id").unwrap_or("");
+    let Some(task_id) = resolve_evidence_task_id(conn, evidence)? else {
+        return Ok(());
+    };
+    let task_id = task_id.as_str();
     let task = match db::get_task(conn, task_id)? {
         Some(task) => task,
         None => return Ok(()),
