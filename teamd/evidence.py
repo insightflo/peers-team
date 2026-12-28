@@ -388,9 +388,11 @@ def ingest_evidence(
         )
         is_self = (
             reporter_host_id in worker_hosts
-            or prior_worker_row is not None
             or is_handover_actor
-            or (not worker_hosts and reporter_host_id == created_by)
+            or (
+                not worker_hosts
+                and (prior_worker_row is not None or reporter_host_id == created_by)
+            )
         )
         if is_self:
             raise ConflictError(
