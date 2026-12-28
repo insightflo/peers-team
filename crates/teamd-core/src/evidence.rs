@@ -139,9 +139,11 @@ pub fn extract_bearer_token(auth_header: Option<&str>) -> Option<&str> {
     }
 }
 
-/// Look up an active device matching the given raw bearer token.
+/// Look up a non-revoked (`active` or `offline`) device matching the given raw bearer token.
 ///
-/// Mirrors Python `teamd.evidence.authenticate_device(conn, bearer_token)`.
+/// Mirrors Python `teamd.evidence.authenticate_device(conn, bearer_token)`, allowing
+/// devices marked `offline` by broker sync to keep authenticating with their valid key
+/// while keeping revoked keys, empty hashes, and removed people's devices rejected.
 pub fn authenticate_device_token(
     conn: &Connection,
     bearer_token: &str,
@@ -155,7 +157,10 @@ pub fn authenticate_device_token(
             "SELECT d.host_id, d.display_name, d.tailscale_ip, d.token_hash, d.status,
                     d.last_seen_at, d.created_at, d.person_id
              FROM devices d
-             WHERE d.token_hash = ?1 AND d.status = 'active' AND d.person_id IS NULL
+             WHERE d.token_hash = ?1
+               AND d.token_hash != ''
+               AND d.status IN ('active', 'offline')
+               AND d.person_id IS NULL
              LIMIT 1",
             params![owner_digest],
             device_row_to_json,
@@ -172,7 +177,10 @@ pub fn authenticate_device_token(
                         d.last_seen_at, d.created_at, d.person_id
                  FROM devices d
                  JOIN people p ON p.person_id = d.person_id
-                 WHERE d.token_hash = ?1 AND d.status = 'active' AND p.status = 'active'
+                 WHERE d.token_hash = ?1
+                   AND d.token_hash != ''
+                   AND d.status IN ('active', 'offline')
+                   AND p.status = 'active'
                  LIMIT 1",
                 params![member_digest],
                 device_row_to_json,
@@ -183,9 +191,10 @@ pub fn authenticate_device_token(
     Ok(None)
 }
 
-/// Authenticate an HTTP `Authorization: Bearer <token>` header against active devices.
+/// Authenticate an HTTP `Authorization: Bearer <token>` header against non-revoked
+/// (`active` or `offline`) devices.
 ///
-/// Returns the active device JSON object or `401 Unauthorized`.
+/// Returns the matched device JSON object or `401 Unauthorized`.
 pub fn authenticate_device(
     conn: &Connection,
     auth_header: Option<&str>,
@@ -1980,6 +1989,144 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err3.status_code(), 403);
+    }
+
+    #[test]
+    fn test_offline_device_accepts_valid_key_and_rejects_invalid_or_revoked() {
+        let env = TestEnv::new("offline_key_auth");
+
+        // Owner device marked offline with valid non-revoked key -> accepted.
+        env.conn
+            .execute("UPDATE devices SET status = 'offline' WHERE host_id = 'a1'", [])
+            .unwrap();
+        let dev = authenticate_device(&env.conn, Some("Bearer dev-token-a1-demo"))
+            .expect("offline device with valid key must authenticate");
+        assert_eq!(dev["host_id"], json!("a1"));
+        assert_eq!(dev["status"], json!("offline"));
+
+        // Wrong or empty token for offline device -> 401.
+        let err_wrong = authenticate_device(&env.conn, Some("Bearer wrong-token")).unwrap_err();
+        assert_eq!(err_wrong.status_code(), 401);
+        let err_empty = authenticate_device(&env.conn, Some("Bearer ")).unwrap_err();
+        assert_eq!(err_empty.status_code(), 401);
+
+        // Unknown non-active/non-offline status -> 401 (fail closed).
+        env.conn
+            .execute(
+                "UPDATE devices SET status = 'suspended' WHERE host_id = 'a1'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            authenticate_device(&env.conn, Some("Bearer dev-token-a1-demo"))
+                .unwrap_err()
+                .status_code(),
+            401
+        );
+
+        // Offline device with empty token_hash -> 401.
+        env.conn
+            .execute(
+                "UPDATE devices SET status = 'offline', token_hash = '' WHERE host_id = 'a1'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            authenticate_device(&env.conn, Some("Bearer dev-token-a1-demo"))
+                .unwrap_err()
+                .status_code(),
+            401
+        );
+
+        // Revoked device with old token hash still present -> 401.
+        let a1_hash = hash_token("dev-token-a1-demo");
+        env.conn
+            .execute(
+                "UPDATE devices SET status = 'revoked', token_hash = ?1 WHERE host_id = 'a1'",
+                params![a1_hash],
+            )
+            .unwrap();
+        assert_eq!(
+            authenticate_device(&env.conn, Some("Bearer dev-token-a1-demo"))
+                .unwrap_err()
+                .status_code(),
+            401
+        );
+
+        // Member device marked offline with active person and valid member token -> accepted.
+        let inv = db::create_person_and_invite(
+            &env.conn,
+            "Alex",
+            &["peers-bridge".to_string()],
+            Some(10),
+        )
+        .unwrap();
+        let joined = db::redeem_person_invite(
+            &env.conn,
+            inv["code"].as_str().unwrap(),
+            "Alex Laptop",
+            Some(20),
+        )
+        .unwrap();
+        let member_tok = joined["token"].as_str().unwrap();
+        let member_host = joined["host_id"].as_str().unwrap();
+        let member_person = joined["person_id"].as_str().unwrap();
+
+        env.conn
+            .execute(
+                "UPDATE devices SET status = 'offline' WHERE host_id = ?1",
+                params![member_host],
+            )
+            .unwrap();
+        let member_dev = authenticate_device(&env.conn, Some(&format!("Bearer {member_tok}")))
+            .expect("offline member device with valid key must authenticate");
+        assert_eq!(member_dev["host_id"], json!(member_host));
+        assert_eq!(member_dev["status"], json!("offline"));
+
+        // Wrong token for offline member device -> 401.
+        assert_eq!(
+            authenticate_device(
+                &env.conn,
+                Some(&format!("Bearer {}wrong", db::MEMBER_TOKEN_PREFIX))
+            )
+            .unwrap_err()
+            .status_code(),
+            401
+        );
+
+        // Removed person's offline device -> 401.
+        env.conn
+            .execute(
+                "UPDATE people SET status = 'removed' WHERE person_id = ?1",
+                params![member_person],
+            )
+            .unwrap();
+        assert_eq!(
+            authenticate_device(&env.conn, Some(&format!("Bearer {member_tok}")))
+                .unwrap_err()
+                .status_code(),
+            401
+        );
+
+        // Active person but revoked member device -> 401.
+        env.conn
+            .execute(
+                "UPDATE people SET status = 'active' WHERE person_id = ?1",
+                params![member_person],
+            )
+            .unwrap();
+        env.conn
+            .execute(
+                "UPDATE devices SET status = 'revoked' WHERE host_id = ?1",
+                params![member_host],
+            )
+            .unwrap();
+        assert_eq!(
+            authenticate_device(&env.conn, Some(&format!("Bearer {member_tok}")))
+                .unwrap_err()
+                .status_code(),
+            401
+        );
     }
 
     #[test]
