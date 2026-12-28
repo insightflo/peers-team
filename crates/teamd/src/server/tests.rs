@@ -5963,3 +5963,109 @@ fn passing_evidence_requires_independent_verifier_and_coder_model() {
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn waiting_evidence_409_records_deduplicated_blocker_note() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let make_task = hub_with_docs_area(&base);
+    let bob = McpAgent::connect(&base, "bob");
+
+    let task_id = make_task(json!({"status": "queued"}));
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET status = 'requeued', assignee_id = NULL, lease_until = NULL WHERE task_id = ?1",
+            [&task_id],
+        )
+        .unwrap();
+    }
+
+    let payload = |idem_key: Option<&str>| {
+        let mut v = json!({
+            "task_id": task_id,
+            "fork_id": format!("fork-{task_id}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        });
+        if let Some(k) = idem_key {
+            v["idempotency_key"] = json!(k);
+        }
+        v
+    };
+
+    let blocker_notes = || -> Vec<Value> {
+        let (code, tl) = http_json(
+            "GET",
+            &format!("{base}/api/tasks/{task_id}/timeline"),
+            None,
+            None,
+        );
+        assert_eq!(code, 200, "timeline failed: {tl:?}");
+        tl["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "blocker")
+            .cloned()
+            .collect()
+    };
+
+    // 1st 409 for key A emits one human-visible blocker note.
+    let (c1, b1) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(payload(Some("idem-req-1"))),
+        Some(&bob.token),
+    );
+    assert_eq!(c1, 409, "expected 409: {b1:?}");
+    assert!(
+        b1["error"].as_str().unwrap_or("").contains("no recorded worker yet"),
+        "unexpected error body: {b1:?}"
+    );
+    let notes1 = blocker_notes();
+    assert_eq!(notes1.len(), 1, "expected 1 blocker note: {notes1:?}");
+    assert_eq!(notes1[0]["author"], "teamd");
+    assert_eq!(notes1[0]["evidence_ref"], "evidence-409:idem-req-1");
+    let body_text = notes1[0]["body"].as_str().unwrap_or("");
+    assert!(body_text.contains("requeued"), "{body_text}");
+    assert!(body_text.contains("bob"), "{body_text}");
+
+    // Repeated retry for the same key does NOT spam a duplicate note.
+    let (c2, b2) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(payload(Some("idem-req-1"))),
+        Some(&bob.token),
+    );
+    assert_eq!(c2, 409, "expected 409: {b2:?}");
+    assert_eq!(blocker_notes().len(), 1, "duplicate retry must not emit second note");
+
+    // Repeated retry with no explicit idempotency_key deduplicates by canonical payload hash.
+    let (c3, _) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(payload(None)),
+        Some(&bob.token),
+    );
+    assert_eq!(c3, 409);
+    assert_eq!(blocker_notes().len(), 2, "distinct canonical key should emit one note");
+    let (c4, _) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(payload(None)),
+        Some(&bob.token),
+    );
+    assert_eq!(c4, 409);
+    assert_eq!(blocker_notes().len(), 2, "repeated canonical retry must not duplicate");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

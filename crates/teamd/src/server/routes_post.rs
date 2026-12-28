@@ -4,6 +4,67 @@ use super::*;
 /// same limit (`hbClass` in `web/src/js/10-view-devices.js`).
 const DEVICE_ONLINE_MS: i64 = 120_000;
 
+/// Record a deduplicated human-visible blocker note when `POST /evidence` hits a
+/// 409 `"no recorded worker yet"` rejection while a task is waiting without a worker.
+fn record_waiting_evidence_alert(
+    conn: &rusqlite::Connection,
+    body: &Value,
+    host_id: &str,
+) -> Option<(String, String, Option<String>)> {
+    let task_id = body
+        .get("task_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let task = db::get_task(conn, task_id).ok().flatten()?;
+    let status = task
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let area_id = task
+        .get("area_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let idem_key = evidence::resolve_idempotency_key(conn, task_id, body).ok()?;
+    let dedup_ref = format!("evidence-409:{idem_key}");
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM task_comments
+                 WHERE task_id = ?1
+                   AND entry_kind = 'blocker'
+                   AND evidence_ref = ?2
+             )",
+            rusqlite::params![task_id, dedup_ref],
+            |r| r.get(0),
+        )
+        .ok()?;
+    if exists {
+        return None;
+    }
+    let reporter = host_id.trim();
+    let reporter = if reporter.is_empty() {
+        "unknown"
+    } else {
+        reporter
+    };
+    let note = format!(
+        "Evidence submission from `{reporter}` was rejected (409) while `{task_id}` is `{status}` with no recorded worker yet. Claim the task or move it to `verifying` before retrying."
+    );
+    db::add_task_comment(
+        conn,
+        task_id,
+        "teamd",
+        &note,
+        None,
+        Some(&dedup_ref),
+        Some("blocker"),
+    )
+    .ok()?;
+    Some((task_id.to_string(), note, area_id))
+}
+
 pub(super) fn handle_post(
     req: &HttpRequest,
     state: &ServerState,
@@ -94,6 +155,32 @@ pub(super) fn handle_post(
                                     "error": msg,
                                 }),
                             );
+                        }
+                        if matches!(e, DbError::Conflict(_))
+                            && msg.contains("no recorded worker yet")
+                        {
+                            let alert = record_waiting_evidence_alert(&conn, &body, host_id);
+                            drop(conn);
+                            if let Some((task_id, note, area_id)) = alert {
+                                state.publish("task_comment", Some(json!({"task_id": task_id})));
+                                if let Some(client) = state.broker_client.clone() {
+                                    let title = format!("Evidence waiting on {task_id}");
+                                    let (push_text, choices) =
+                                        broker_client::format_need_you_push_message(
+                                            &title,
+                                            "blocker",
+                                            "warn",
+                                            area_id.as_deref(),
+                                            &note,
+                                            &task_id,
+                                            None,
+                                        );
+                                    thread::spawn(move || {
+                                        let _ = client.notify_human(&push_text, &choices);
+                                    });
+                                }
+                            }
+                            return db_err_response(e);
                         }
                         return db_err_response(e);
                     }
