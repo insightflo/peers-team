@@ -271,6 +271,52 @@ pub(super) fn handle_post(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("coding");
 
+            if let Ok(Some(task)) = db::get_task(&conn, task_id) {
+                let status = task.get("status").and_then(Value::as_str).unwrap_or("");
+                let assignee_id = task
+                    .get("assignee_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let assignee_host = task
+                    .get("assignee_host")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let matches_assignee = assignee_id.is_some()
+                    && match assignee_host {
+                        Some(ah) => ah == host_id,
+                        None => assignee_id == Some(host_id.as_str()),
+                    };
+                if status == "queued" && matches_assignee && !db::is_unapproved_proposal(&task) {
+                    if let Err(e) = state_machine::assert_transition("queued", "dispatched")
+                        .and_then(|()| {
+                            db::transition_task(
+                                &conn,
+                                task_id,
+                                "dispatched",
+                                peer_id,
+                                None,
+                                None,
+                                None,
+                            )
+                        })
+                        .and_then(|_| state_machine::assert_transition("dispatched", "running"))
+                        .and_then(|()| {
+                            db::transition_task(
+                                &conn,
+                                task_id,
+                                "running",
+                                peer_id,
+                                None,
+                                None,
+                                None,
+                            )
+                        })
+                    {
+                        return db_err_response(e);
+                    }
+                }
+            }
+
             match state_machine::record_heartbeat(
                 &conn, task_id, &host_id, peer_id, fork_id, phase, task_kind, None,
             ) {

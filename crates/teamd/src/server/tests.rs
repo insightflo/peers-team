@@ -305,6 +305,15 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
     assert_eq!(s, 200);
     assert_eq!(hb["status"], "running");
 
+    // Hand off to verifying before submitting passing checks from another device.
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/transition"),
+        Some(json!({"status": "verifying", "actor": "a1-coder"})),
+        None,
+    );
+    assert_eq!(s, 200);
+
     // 4. Evidence ingestion (422 missing merge_danger, 200 valid)
     let (s, rejected) = http_json(
         "POST",
@@ -325,6 +334,15 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
     assert_eq!(s, 422);
     assert_eq!(rejected["valid"], false);
     assert_eq!(rejected["reject_reason"], "missing_or_invalid_merge_danger");
+
+    // First invalid verdict blocked the task; move it back to verifying for the valid pass check.
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/transition"),
+        Some(json!({"status": "verifying", "actor": "a1-coder"})),
+        None,
+    );
+    assert_eq!(s, 200);
 
     let (s, accepted) = http_json(
         "POST",
@@ -2260,6 +2278,15 @@ fn three_party_blind_e2ee_relay_tunnel_delivers_heartbeat_evidence_and_mcp() {
     )
     .expect("relay heartbeat");
     assert_eq!(hb_resp.status, 200, "relay heartbeat failed: {}", hb_resp.body);
+
+    // Move task to verifying before submitting passing check over the relay.
+    let (st_v, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/transition"),
+        Some(json!({"status": "verifying", "actor": "relay-coder"})),
+        &[("Cookie", &cookie)],
+    );
+    assert_eq!(st_v, 200);
 
     let ev_resp = relay_http_request_blocking(
         &rcfg,
@@ -6036,6 +6063,173 @@ fn passing_evidence_requires_independent_verifier_and_coder_model() {
     assert_eq!(c_chb, 200);
     let self_claimed_err = ann.call("submit_evidence", passing_check(&t_claimed_hb)).unwrap_err();
     assert!(!self_claimed_err.is_empty(), "claim holder must remain blocked after coding heartbeat");
+
+    // Direct HTTP heartbeat on an unclaimed running task does not qualify as a recorded worker.
+    let t_http_hb = make_task(json!({"status": "running"}));
+    let (c_uncl_hb, _) = http_json(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": t_http_hb, "phase": "coding"})),
+        Some(&bob.token),
+    );
+    assert_eq!(c_uncl_hb, 200);
+    let (uncl_http_ev, _) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(passing_check(&t_http_hb)),
+        Some(&bob.token),
+    );
+    assert_eq!(uncl_http_ev, 409, "direct HTTP heartbeat on unclaimed running task must be rejected");
+    let uncl_mcp_err = bob.call("submit_evidence", passing_check(&t_http_hb)).unwrap_err();
+    assert!(!uncl_mcp_err.is_empty(), "unclaimed running task must stay rejected after HTTP heartbeat");
+
+    // MCP heartbeat on an unclaimed running task does not qualify, and counts as sender's work record.
+    let t_mcp_hb = make_task(json!({"status": "running"}));
+    bob.call("heartbeat", json!({"task_id": t_mcp_hb, "phase": "coding"})).unwrap();
+    let mcp_hb_self = bob.call("submit_evidence", passing_check(&t_mcp_hb)).unwrap_err();
+    assert!(!mcp_hb_self.is_empty(), "MCP heartbeat sender must not pass unclaimed running task");
+    let (mcp_hb_http, _) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(passing_check(&t_mcp_hb)),
+        Some(&bob.token),
+    );
+    assert_eq!(mcp_hb_http, 409, "MCP heartbeat sender must be rejected on HTTP evidence too");
+    let (cv_mcp, _) = set_status(&base, &t_mcp_hb, "verifying", &[("Origin", &base)]);
+    assert_eq!(cv_mcp, 200);
+    let mcp_hb_verifying = bob.call("submit_evidence", passing_check(&t_mcp_hb)).unwrap_err();
+    assert!(!mcp_hb_verifying.is_empty(), "MCP heartbeat counts as sender work record on verifying task");
+
+    // Assigned task heartbeat from a different host does not satisfy the recorded-worker check,
+    // and passing evidence from a different host while running is also rejected.
+    let t_mismatch = ann
+        .call("create_task", json!({"area_id": "docs", "title": "Assigned mismatch", "status": "queued"}))
+        .unwrap();
+    let t_mismatch_id = t_mismatch["task_id"].as_str().unwrap();
+    let (cm, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_mismatch_id}/assign"),
+        Some(json!({"assignee_id": "rep-coder", "broker_msg_id": 902})),
+        None,
+    );
+    assert_eq!(cm, 200);
+    let (cm_hb, _) = http_json(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": t_mismatch_id, "fork_id": "fk-mm", "phase": "coding"})),
+        Some(&bob.token),
+    );
+    assert_eq!(cm_hb, 200);
+    let (cm_ev_bob, _) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_mismatch_id,
+            "fork_id": "fk-mm",
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(cm_ev_bob, 409, "wrong host cannot pass assigned task");
+    let (cm_ev_rep, _) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_mismatch_id,
+            "fork_id": "fk-mm",
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&rep_token),
+    );
+    assert_eq!(cm_ev_rep, 409, "reporter cannot pass when latest heartbeat came from another host");
+
+    // Console assign without broker_msg_id stays queued until the assigned computer sends a heartbeat,
+    // which promotes it to running and allows matching passing evidence -> 200 verified.
+    let t_no_msg = ann
+        .call("create_task", json!({"area_id": "docs", "title": "Console assign no broker msg", "status": "queued"}))
+        .unwrap();
+    let t_no_msg_id = t_no_msg["task_id"].as_str().unwrap();
+    let (cnm, cnm_body) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_no_msg_id}/assign"),
+        Some(json!({"assignee_id": "rep-coder"})),
+        None,
+    );
+    assert_eq!(cnm, 200, "{cnm_body:?}");
+    assert_eq!(cnm_body["status"], "queued");
+    // Unrelated host heartbeat must not promote the assigned queued task.
+    let (cnm_wrong_hb, cnm_wrong_body) = http_json(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": t_no_msg_id, "phase": "coding"})),
+        Some(&bob.token),
+    );
+    assert_eq!(cnm_wrong_hb, 200);
+    assert_eq!(cnm_wrong_body["status"], "queued");
+    // Assigned host heartbeat promotes queued -> running.
+    let (cnm_hb, cnm_hb_body) = http_json(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": t_no_msg_id, "fork_id": "fk-no-msg", "phase": "coding"})),
+        Some(&rep_token),
+    );
+    assert_eq!(cnm_hb, 200, "{cnm_hb_body:?}");
+    assert_eq!(cnm_hb_body["status"], "running");
+    let (cnm_other_ev, _) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_no_msg_id,
+            "fork_id": "fk-no-msg",
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(cnm_other_ev, 409, "other host cannot pass assigned running task");
+    let (cnm_pass, cnm_pass_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_no_msg_id,
+            "fork_id": "fk-no-msg",
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&rep_token),
+    );
+    assert_eq!(cnm_pass, 200, "{cnm_pass_body:?}");
+    assert_eq!(cnm_pass_body["task_status"], "verified");
 
     // Requeued task with no work heartbeat stays rejected.
     let t_requeued = make_task(json!({"status": "requeued"}));
