@@ -122,7 +122,7 @@ printf '============================================================\n'
 # 1. GET /health
 # ---------------------------------------------------------------------------
 HEALTH_OUT="$(curl -sS -w '\n%{http_code}' --max-time "$TIMEOUT_SEC" \
-  -H 'User-Agent: peers-quickstart-check/0.2.0' \
+  -H 'User-Agent: peers-quickstart-check/0.2.2' \
   "${TEAMD_URL}/health" 2>/dev/null || printf '\n000')"
 HEALTH_CODE="${HEALTH_OUT##*$'\n'}"
 HEALTH_BODY="${HEALTH_OUT%$'\n'*}"
@@ -137,7 +137,7 @@ fi
 # 2. GET / (embedded web console HTML)
 # ---------------------------------------------------------------------------
 ROOT_OUT="$(curl -sS -w '\n%{http_code}' --max-time "$TIMEOUT_SEC" \
-  -H 'User-Agent: peers-quickstart-check/0.2.0' \
+  -H 'User-Agent: peers-quickstart-check/0.2.2' \
   "${TEAMD_URL}/" 2>/dev/null || printf '\n000')"
 ROOT_CODE="${ROOT_OUT##*$'\n'}"
 ROOT_BODY="${ROOT_OUT%$'\n'*}"
@@ -154,7 +154,7 @@ fi
 # SSE streams stay open indefinitely; cap total time at 2s and inspect headers only.
 SSE_HEADERS="$(curl -sS -D - -o /dev/null --connect-timeout "$TIMEOUT_SEC" --max-time 2 \
   -H 'Accept: text/event-stream' \
-  -H 'User-Agent: peers-quickstart-check/0.2.0' \
+  -H 'User-Agent: peers-quickstart-check/0.2.2' \
   "${TEAMD_URL}/api/team/stream" 2>/dev/null || true)"
 SSE_STATUS="$(printf '%s\n' "$SSE_HEADERS" | awk 'toupper($1) ~ /^HTTP\// { code=$2 } END { print code }')"
 
@@ -169,7 +169,7 @@ fi
 # ---------------------------------------------------------------------------
 # 4. POST /mcp JSON-RPC `initialize` reachability (read-only)
 # ---------------------------------------------------------------------------
-MCP_BODY='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"quickstart-check","version":"0.2.0"}}}'
+MCP_BODY='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"quickstart-check","version":"0.2.2"}}}'
 MCP_AUTH_HEADER=()
 MCP_WITH_TOKEN=0
 
@@ -191,7 +191,7 @@ fi
 MCP_OUT="$(curl -sS -w '\n%{http_code}' --max-time "$TIMEOUT_SEC" \
   -X POST "${TEAMD_URL}/mcp" \
   -H 'Content-Type: application/json' \
-  -H 'User-Agent: peers-quickstart-check/0.2.0' \
+  -H 'User-Agent: peers-quickstart-check/0.2.2' \
   ${MCP_AUTH_HEADER[@]+"${MCP_AUTH_HEADER[@]}"} \
   --data "$MCP_BODY" 2>/dev/null || printf '\n000')"
 MCP_AUTH_HEADER=()
@@ -225,7 +225,7 @@ if [[ -n "$RELAY_URL" ]]; then
 
   if [[ -n "$RELAY_HTTP" ]]; then
     RELAY_OUT="$(curl -sS -w '\n%{http_code}' --max-time "$TIMEOUT_SEC" \
-      -H 'User-Agent: peers-quickstart-check/0.2.0' \
+      -H 'User-Agent: peers-quickstart-check/0.2.2' \
       "${RELAY_HTTP}/healthz" 2>/dev/null || printf '\n000')"
     RELAY_CODE="${RELAY_OUT##*$'\n'}"
     RELAY_RESP="${RELAY_OUT%$'\n'*}"
