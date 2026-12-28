@@ -193,7 +193,6 @@ Every client pins `teamd`'s Ed25519 identity (`--relay-host-id` and `--relay-hos
 # Create the token file (mode 0600) without putting the token in shell history:
 mkdir -p ~/.config/peers-team && chmod 700 ~/.config/peers-team
 (umask 077 && trap 'stty echo' EXIT && printf 'Token: ' >&2 && stty -echo && IFS= read -r tok && printf '\n' >&2 && printf '%s' "$tok" > ~/.config/peers-team/device.token)
-chmod 600 ~/.config/peers-team/device.token
 
 peers-reporter \
   --relay-url wss://relay.example.com \

@@ -301,7 +301,6 @@ cargo build --release --workspace
 # 셸 히스토리에 남기지 않고 토큰 파일(권한 0600) 생성:
 mkdir -p ~/.config/peers-team && chmod 700 ~/.config/peers-team
 (umask 077 && trap 'stty echo' EXIT && printf 'Token: ' >&2 && stty -echo && IFS= read -r tok && printf '\n' >&2 && printf '%s' "$tok" > ~/.config/peers-team/device.token)
-chmod 600 ~/.config/peers-team/device.token
 
 ./target/release/peers-reporter \
   --teamd-url http://127.0.0.1:8787 \
