@@ -496,7 +496,7 @@ The console blocks the demo reset action outside the local no-auth demo context.
 
 1. `curl: (7) Failed to connect` → the demo terminal is stopped or the port differs; rerun `./scripts/run-demo.sh` and verify `curl -fsS "$TEAMD_URL/health"`.
 2. HTML instead of JSON from `/mcp` → a proxy login page is intercepting the endpoint; see [Troubleshooting](./troubleshooting.md) and [Cloudflare Access checks](./mcp-guide.md#cloudflare-access-and-mcp-bearer-bypass).
-3. `401 Invalid or revoked device token` → the token was rotated/revoked or copied with whitespace; issue a new MCP token.
+3. `401 Invalid or revoked device token` → the token was rotated/revoked or copied with whitespace; rotate it via `POST /api/devices/<host_id>/rotate-token` (calling `POST /api/devices/mcp-token` with an already-registered `host_id` returns HTTP `409 Conflict` unless unregistered first).
 4. No task from `next_task` → the queue is empty, another agent holds the tasks, or they wait for other tasks (see `waiting_tasks`); add one as in [step 5](#5-pick-up-the-first-task) or inspect `pt status` and the console board.
 5. Reporter never appears → check the OS service (`launchctl`, `systemctl --user`, or `schtasks`) and then use [the symptom-first guide](./troubleshooting.md).
 

@@ -1064,11 +1064,16 @@ Copy `<HOST_ID>` and `<SIGN_PUB>` into the reporter configuration. Do not confus
 Direct manual command shape on every OS:
 
 ```bash
+# Create the token file (mode 0600) without putting the token in shell history:
+mkdir -p ~/.config/peers-team && chmod 700 ~/.config/peers-team
+(umask 077 && trap 'stty echo' EXIT && printf 'Token: ' >&2 && stty -echo && IFS= read -r tok && printf '\n' >&2 && printf '%s' "$tok" > ~/.config/peers-team/device.token)
+chmod 600 ~/.config/peers-team/device.token
+
 peers-reporter \
   --relay-url wss://relay.example.com \
   --relay-host-id <HOST_ID> \
   --relay-host-pub <SIGN_PUB> \
-  --token-file ~/.peers-team/device.token \
+  --token-file ~/.config/peers-team/device.token \
   --peer-id <DEVICE_PEER_ID> \
   --outbox ~/.peers-team/outbox \
   --max-files 500 \
@@ -1169,7 +1174,7 @@ Expected success checkpoint: HTTP `200` plus a JSON-RPC body containing `"result
 
 | Symptom | Most likely cause | Exact one-line fix |
 |---|---|---|
-| `401 Invalid or revoked MCP device Bearer token` | token revoked, rotated, truncated, or extra whitespace | Reissue/re-copy the token, then run `curl -fsS -X POST "<TEAM_URL>/mcp" -H "Authorization: Bearer <DEVICE_TOKEN>" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"ping"}'`. |
+| `401 Invalid or revoked MCP device Bearer token` | token revoked, rotated, truncated, or extra whitespace | Rotate via `POST /api/devices/<host_id>/rotate-token` (duplicate `POST /api/devices/mcp-token` returns HTTP `409`) or re-copy the token, then run `curl -fsS -X POST "<TEAM_URL>/mcp" -H "Authorization: Bearer <DEVICE_TOKEN>" -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"ping"}'`. |
 | `401 Authorization required: supply Bearer device token or authenticated session` | no `Authorization` header reached teamd | Add `-H "Authorization: Bearer <DEVICE_TOKEN>"` to the exact `/mcp` POST or configure the client header. |
 | `403` or HTML from Cloudflare Access | interactive Access policy intercepts `/mcp` before teamd | Create/verify a Cloudflare Access bypass scoped only to `/mcp`, then confirm no-token requests return JSON `401`, not HTML. |
 | `404` | wrong path, wrong port, or reverse proxy route missing | Use `<TEAM_URL>/mcp` exactly — not `/`, `/sse`, or `/api/mcp` — and verify `curl -fsS <TEAM_URL>/health`. |

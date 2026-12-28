@@ -190,11 +190,16 @@ curl -fsS http://127.0.0.1:8787/health
 Every client pins `teamd`'s Ed25519 identity (`--relay-host-id` and `--relay-host-pub`) so the relay remains strictly untrusted/blind:
 
 ```bash
+# Create the token file (mode 0600) without putting the token in shell history:
+mkdir -p ~/.config/peers-team && chmod 700 ~/.config/peers-team
+(umask 077 && trap 'stty echo' EXIT && printf 'Token: ' >&2 && stty -echo && IFS= read -r tok && printf '\n' >&2 && printf '%s' "$tok" > ~/.config/peers-team/device.token)
+chmod 600 ~/.config/peers-team/device.token
+
 peers-reporter \
   --relay-url wss://relay.example.com \
   --relay-host-id <HOST_ID> \
   --relay-host-pub <SIGN_PUB_B64URL> \
-  --token-file ~/.peers-team/device.token \
+  --token-file ~/.config/peers-team/device.token \
   --peer-id worker-01
 ```
 *(Pass credentials with `--token-file <PATH>` (`0600` recommended) or `PEERS_DEVICE_TOKEN` (env fallback order: `PEERS_TEAM_TOKEN`, `PEERS_DEVICE_TOKEN`, `TEAMD_DEVICE_TOKEN`) instead of `--token` on argv. Optional flags: `--verify-dir <DIR>` for `.herdr/verify` artifacts and `--task-map <PATH>` for `fork_id` → `task_id` JSON mapping. Relay environment equivalents: `PEERS_RELAY_URL`, `PEERS_RELAY_HOST_ID`, `PEERS_RELAY_HOST_PUB`.)*
