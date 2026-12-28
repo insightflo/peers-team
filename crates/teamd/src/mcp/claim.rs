@@ -220,11 +220,22 @@ fn is_already_ingested(conn: &Connection, task_id: &str, evidence: &Value) -> bo
     .unwrap_or(false)
 }
 
-fn is_task_author_or_submitter(conn: &Connection, task: &Value, host_id: &str) -> Result<bool, DbError> {
-    if text(task, "created_by") == Some(host_id) {
-        return Ok(true);
-    }
-    let task_id = text(task, "task_id").unwrap_or("");
+fn has_worked_on_task(conn: &Connection, task_id: &str, host_id: &str) -> Result<bool, DbError> {
+    let worked: bool = conn.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM task_audit
+             WHERE task_id = ?1
+               AND event = 'heartbeat'
+               AND json_extract(detail, '$.phase') = ?3
+               AND json_extract(detail, '$.host_id') = ?2
+         )",
+        params![task_id, host_id, CLAIM_PHASE],
+        |r| r.get(0),
+    )?;
+    Ok(worked)
+}
+
+fn is_last_verifying_actor(conn: &Connection, task_id: &str, host_id: &str) -> Result<bool, DbError> {
     let verifier_handover: Option<String> = conn
         .query_row(
             "SELECT actor FROM task_audit
@@ -260,12 +271,14 @@ pub(crate) fn check_independent(
         return Ok(());
     }
     let worker = worker(conn, &task)?;
-    // When another agent actually worked on the task, only that worker is barred from passing it.
-    // The author/submitter guard applies only when no worker device is recorded.
-    let same_host = match (host_id, &worker) {
-        (Some(h), Some(w)) => w == h,
-        (Some(h), None) => is_task_author_or_submitter(conn, &task, h)?,
-        (None, _) => false,
+    let same_host = match host_id {
+        Some(h) => {
+            worker.as_deref() == Some(h)
+                || has_worked_on_task(conn, task_id, h)?
+                || is_last_verifying_actor(conn, task_id, h)?
+                || (worker.is_none() && text(&task, "created_by") == Some(h))
+        }
+        None => false,
     };
     if same_host {
         return Err(DbError::Conflict(format!(

@@ -5879,6 +5879,23 @@ fn passing_evidence_requires_independent_verifier_and_coder_model() {
     assert_eq!(cv2, 200);
     let ret_v_err = ann.call("submit_evidence", passing_check(t_ret_id)).unwrap_err();
     assert!(!ret_v_err.is_empty(), "author must not pass verifying task with no active claim");
+
+    // Verifier that handed over another device's claimed task cannot pass it.
+    let t_ho = make_task(json!({"status": "queued"}));
+    bob.call("claim_task", json!({"task_id": t_ho})).unwrap();
+    ann.call("claim_task", json!({"task_id": t_ho, "status": "verifying"})).unwrap();
+    let ho_err = ann.call("submit_evidence", passing_check(&t_ho)).unwrap_err();
+    assert!(!ho_err.is_empty(), "handover actor must not pass the task");
+
+    // Device that previously claimed and returned a task cannot pass it after someone else moves it to verifying.
+    let t_prev = make_task(json!({"status": "queued"}));
+    ann.call("claim_task", json!({"task_id": t_prev})).unwrap();
+    let (cp_q, _) = set_status(&base, &t_prev, "queued", &[("Origin", &base)]);
+    assert_eq!(cp_q, 200);
+    let (cp_v, _) = set_status(&base, &t_prev, "verifying", &[("Origin", &base)]);
+    assert_eq!(cp_v, 200);
+    let prev_err = ann.call("submit_evidence", passing_check(&t_prev)).unwrap_err();
+    assert!(!prev_err.is_empty(), "previous worker must not pass the task");
     assert_eq!(r2["idempotent"], true);
 
     // 3) Closed tasks cannot be reopened or moved by an agent via claim_task.
