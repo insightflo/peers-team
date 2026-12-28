@@ -2558,7 +2558,7 @@ mod tests {
             parsed,
             serde_json::json!({
                 "ok": true,
-                "version": "0.2.0",
+                "version": env!("CARGO_PKG_VERSION"),
                 "relay": "peers-relay",
                 "contract": "1.13",
                 "passes": "off"
