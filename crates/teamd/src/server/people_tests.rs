@@ -1006,6 +1006,81 @@ fn member_proposal_hidden_from_owner_agent_until_approved() {
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
 
+#[test]
+fn unapproved_proposal_rejects_direct_non_cancel_transitions() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "create_task",
+        json!({"project_id": "peers-bridge", "area_id": "api", "title": "proposal transition check"}),
+    );
+    tool_ok(&resp, "create proposal");
+    let proposal = resp["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    for status in ["queued", "running", "verifying", "verified", "done", "human_closed"] {
+        let (code, body) = pj(
+            "POST",
+            &format!("{base}/api/tasks/{proposal}/transition"),
+            Some(json!({"status": status, "actor": "human"})),
+            Some(&owner),
+        );
+        assert_eq!(code, 409, "expected 409 for {status}, got {code}: {body:?}");
+        let err = body["error"].as_str().unwrap_or("");
+        assert!(
+            err.contains("approve-proposal"),
+            "expected approve-proposal guidance for {status}, got: {body:?}"
+        );
+    }
+
+    // Approving enables normal transitions.
+    let (code, approved) = pj(
+        "POST",
+        &format!("{base}/api/tasks/{proposal}/approve-proposal"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(code, 200, "approve-proposal failed: {approved:?}");
+    let (code, moved) = pj(
+        "POST",
+        &format!("{base}/api/tasks/{proposal}/transition"),
+        Some(json!({"status": "running", "actor": "human"})),
+        Some(&owner),
+    );
+    assert_eq!(code, 200, "transition after approval failed: {moved:?}");
+    assert_eq!(moved["status"], "running");
+
+    // Cancelling an unapproved proposal remains allowed so owners can dismiss it.
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "create_task",
+        json!({"project_id": "peers-bridge", "area_id": "api", "title": "proposal to cancel"}),
+    );
+    tool_ok(&resp, "create second proposal");
+    let to_cancel = resp["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (code, cancelled) = pj(
+        "POST",
+        &format!("{base}/api/tasks/{to_cancel}/transition"),
+        Some(json!({"status": "cancelled", "actor": "human"})),
+        Some(&owner),
+    );
+    assert_eq!(code, 200, "cancel unapproved proposal failed: {cancelled:?}");
+    assert_eq!(cancelled["status"], "cancelled");
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
 // ---------------------------------------------------------------------------
 // (6) Removing a person or unsharing a project takes effect immediately:
 //     tokens die with 401, active tasks requeue, history and audit stay.

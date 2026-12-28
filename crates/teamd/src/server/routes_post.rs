@@ -598,15 +598,27 @@ pub(super) fn handle_post(
 
         let updated = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let task = match db::get_task(&conn, task_id) {
+                Ok(Some(task)) => task,
+                Ok(None) => {
+                    let msg = format!("Task not found: {task_id}");
+                    return HttpResponse::json(404, json!({"error": msg}));
+                }
+                Err(e) => return db_err_response(e),
+            };
+            // Reject direct status transitions on unapproved member proposals until approved;
+            // cancelling remains allowed so owners can dismiss a proposal without approving it.
+            if db::is_unapproved_proposal(&task) && new_status != "cancelled" {
+                return HttpResponse::json(
+                    409,
+                    json!({
+                        "error": format!(
+                            "Task {task_id} is an unapproved proposal. Approve it via /api/tasks/{task_id}/approve-proposal before transitioning."
+                        )
+                    }),
+                );
+            }
             if !is_person_at_console(req, access) {
-                let task = match db::get_task(&conn, task_id) {
-                    Ok(Some(task)) => task,
-                    Ok(None) => {
-                        let msg = format!("Task not found: {task_id}");
-                        return HttpResponse::json(404, json!({"error": msg}));
-                    }
-                    Err(e) => return db_err_response(e),
-                };
                 let github = state.github_client.is_some();
                 if let Some(refusal) = completion::agent_refusal(&task, new_status, github) {
                     return agent_cannot_finish_response(refusal);
