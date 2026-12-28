@@ -2097,3 +2097,271 @@ fn member_extra_guard_and_visibility_tests() {
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
+
+#[test]
+fn cancelled_hidden_deps_and_proposals_masked_in_member_views() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let ty = invite_member(&hub, "Ty Member", &["peers-bridge"]);
+    let base = hub.base.clone();
+
+    let hidden_reason = "hidden-scope-reason-771";
+    let prop_title = "mia-proposal-title-772";
+    let prop_reason = "mia-proposal-reason-773";
+    let visible_reason = "shared-approved-reason-774";
+
+    let created_prop = mcp_tool(
+        &base,
+        &mia.token,
+        "create_task",
+        json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": prop_title,
+        }),
+    );
+    tool_ok(&created_prop, "mia creates proposal");
+    let prop_id = created_prop["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (visible_dep_id, shared_id) = {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let vis = db::create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "shared cancelled dependency",
+            }),
+        )
+        .unwrap();
+        let vis_id = vis["task_id"].as_str().unwrap().to_string();
+        db::transition_task(
+            &conn,
+            &vis_id,
+            "cancelled",
+            "human",
+            Some(visible_reason),
+            None,
+            None,
+        )
+        .unwrap();
+        db::transition_task(
+            &conn,
+            &hub.hidden_task,
+            "cancelled",
+            "human",
+            Some(hidden_reason),
+            None,
+            None,
+        )
+        .unwrap();
+        db::transition_task(
+            &conn,
+            &prop_id,
+            "cancelled",
+            "human",
+            Some(prop_reason),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let shared = db::create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "shared dependent task",
+                "depends_on": [hub.hidden_task.as_str(), prop_id.as_str(), vis_id.as_str()],
+            }),
+        )
+        .unwrap();
+        let sid = shared["task_id"].as_str().unwrap().to_string();
+        conn.execute(
+            "UPDATE tasks SET parent_task_id = ?1 WHERE task_id = ?2",
+            rusqlite::params![prop_id, sid],
+        )
+        .unwrap();
+
+        let ts = db::now_ms();
+        // Audit events matching pre-existing and scoped dependency_cancelled rows.
+        for (offset, dep_id, title, reason) in [
+            (0_i64, hub.hidden_task.as_str(), SENTINEL, hidden_reason),
+            (1_i64, prop_id.as_str(), prop_title, prop_reason),
+            (2_i64, vis_id.as_str(), "shared cancelled dependency", visible_reason),
+        ] {
+            conn.execute(
+                "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                 VALUES (?1, ?2, 'teamd', 'dependency_cancelled', ?3)",
+                rusqlite::params![
+                    sid,
+                    ts + offset,
+                    json!({
+                        "dependency_task_id": dep_id,
+                        "dependency_title": title,
+                        "cancelled_by": "human",
+                        "close_reason": reason,
+                    })
+                    .to_string(),
+                ],
+            )
+            .unwrap();
+        }
+        // System blocker comments (one with evidence_ref, one without) plus a regular comment.
+        conn.execute(
+            "INSERT INTO task_comments (comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind)
+             VALUES ('CMT-HID-1', ?1, 'teamd', ?2, '[]', ?3, ?4, 'blocker')",
+            rusqlite::params![
+                sid,
+                format!("선행 과제 {}가 취소되었습니다(사유: {hidden_reason}). 이 과제의 의존성(depends_on)을 조정하거나 함께 취소해 주세요.", hub.hidden_task),
+                format!("task:{}", hub.hidden_task),
+                ts,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_comments (comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind)
+             VALUES ('CMT-PROP-1', ?1, 'teamd', ?2, '[]', NULL, ?3, 'blocker')",
+            rusqlite::params![
+                sid,
+                format!("선행 과제 {prop_id}가 취소되었습니다(사유: {prop_reason}). 이 과제의 의존성(depends_on)을 조정하거나 함께 취소해 주세요."),
+                ts + 1,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_comments (comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind)
+             VALUES ('CMT-PROP-REF', ?1, 'human', ?2, '[]', ?3, ?4, 'comment')",
+            rusqlite::params![
+                sid,
+                format!("note referencing {prop_title}"),
+                format!("task:{prop_id}"),
+                ts + 2,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_comments (comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind)
+             VALUES ('CMT-VIS-1', ?1, 'teamd', ?2, '[]', ?3, ?4, 'blocker')",
+            rusqlite::params![
+                sid,
+                format!("선행 과제 {vis_id}가 취소되었습니다(사유: {visible_reason}). 이 과제의 의존성(depends_on)을 조정하거나 함께 취소해 주세요."),
+                format!("task:{vis_id}"),
+                ts + 3,
+            ],
+        )
+        .unwrap();
+
+        (vis_id, sid)
+    };
+
+    let hidden_for_ty = [
+        hub.hidden_task.as_str(),
+        SENTINEL,
+        hidden_reason,
+        prop_id.as_str(),
+        prop_title,
+        prop_reason,
+    ];
+
+    // list_tasks for another member masks non-shared project task and unapproved proposal.
+    let ty_list = mcp_tool(&base, &ty.token, "list_tasks", json!({"project_id": "peers-bridge"}));
+    tool_ok(&ty_list, "ty list_tasks");
+    let ty_shared = ty_list["result"]["structuredContent"]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["task_id"] == json!(shared_id))
+        .expect("shared task in ty list_tasks");
+    assert_eq!(
+        ty_shared["depends_on"],
+        json!([MASKED_DEP, MASKED_DEP, visible_dep_id.as_str()])
+    );
+    assert_eq!(ty_shared["parent_task_id"], json!(MASKED_DEP));
+    assert_no_leak("ty list_tasks", &ty_list, &hidden_for_ty);
+
+    // next_task masks waiting_for entries for non-shared project and other member's proposal.
+    let ty_next = mcp_tool(&base, &ty.token, "next_task", json!({"project_id": "peers-bridge"}));
+    tool_ok(&ty_next, "ty next_task");
+    let ty_waiting = ty_next["result"]["structuredContent"]["waiting_tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["task_id"] == json!(shared_id))
+        .expect("shared task in ty waiting_tasks");
+    assert_eq!(
+        ty_waiting["waiting_for"],
+        json!([MASKED_DEP, MASKED_DEP, format!("{visible_dep_id} (cancelled)")])
+    );
+    assert_no_leak("ty next_task", &ty_next, &hidden_for_ty);
+
+    // get_task_timeline masks dependency fields, audit details, and comments for hidden deps.
+    let ty_tl = mcp_tool(&base, &ty.token, "get_task_timeline", json!({"task_id": shared_id}));
+    tool_ok(&ty_tl, "ty get_task_timeline");
+    let ty_sc = &ty_tl["result"]["structuredContent"];
+    assert_eq!(
+        ty_sc["task"]["depends_on"],
+        json!([MASKED_DEP, MASKED_DEP, visible_dep_id.as_str()])
+    );
+    assert_eq!(ty_sc["task"]["parent_task_id"], json!(MASKED_DEP));
+    let ty_audits: Vec<&Value> = ty_sc["audit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["event"] == "dependency_cancelled")
+        .collect();
+    assert_eq!(ty_audits.len(), 3);
+    assert_eq!(ty_audits[0]["detail"], json!({ "hidden": true }));
+    assert_eq!(ty_audits[1]["detail"], json!({ "hidden": true }));
+    assert_eq!(ty_audits[2]["detail"]["dependency_task_id"], json!(visible_dep_id));
+    let ty_comments = ty_sc["comments"].as_array().unwrap();
+    let neutral_notice =
+        "선행 과제 1건이 취소되었습니다. 이 과제의 의존성(depends_on)을 조정하거나 함께 취소해 주세요.";
+    let cmt_hid = ty_comments
+        .iter()
+        .find(|c| c["comment_id"] == "CMT-HID-1")
+        .expect("neutralized hidden dependency comment");
+    assert_eq!(cmt_hid["body"], json!(neutral_notice));
+    let cmt_prop = ty_comments
+        .iter()
+        .find(|c| c["comment_id"] == "CMT-PROP-1")
+        .expect("neutralized proposal dependency comment");
+    assert_eq!(cmt_prop["body"], json!(neutral_notice));
+    assert!(
+        !ty_comments.iter().any(|c| c["comment_id"] == "CMT-PROP-REF"),
+        "non-blocker comment referencing hidden task should be omitted: {ty_comments:?}"
+    );
+    assert!(
+        ty_comments.iter().any(|c| c["comment_id"] == "CMT-VIS-1"),
+        "visible dependency comment should remain: {ty_comments:?}"
+    );
+    assert_no_leak("ty get_task_timeline", &ty_tl, &hidden_for_ty);
+
+    // Proposer still sees her own unapproved proposal, while non-shared project task stays masked.
+    let mia_tl = mcp_tool(&base, &mia.token, "get_task_timeline", json!({"task_id": shared_id}));
+    tool_ok(&mia_tl, "mia get_task_timeline");
+    let mia_sc = &mia_tl["result"]["structuredContent"];
+    assert_eq!(
+        mia_sc["task"]["depends_on"],
+        json!([MASKED_DEP, prop_id.as_str(), visible_dep_id.as_str()])
+    );
+    assert_eq!(mia_sc["task"]["parent_task_id"], json!(prop_id.as_str()));
+    assert_no_leak(
+        "mia get_task_timeline",
+        &mia_tl,
+        &[hub.hidden_task.as_str(), SENTINEL, hidden_reason],
+    );
+    let mia_audits: Vec<&Value> = mia_sc["audit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["event"] == "dependency_cancelled")
+        .collect();
+    assert_eq!(mia_audits[0]["detail"], json!({ "hidden": true }));
+    assert_eq!(mia_audits[1]["detail"]["dependency_task_id"], json!(prop_id));
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}

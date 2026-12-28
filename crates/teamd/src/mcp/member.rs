@@ -50,6 +50,8 @@ fn format_member_notify_title(title: &str) -> String {
 }
 
 const HIDDEN_DEP_LABEL: &str = "work outside your projects";
+const NEUTRAL_CANCELLED_DEP_BODY: &str =
+    "선행 과제 1건이 취소되었습니다. 이 과제의 의존성(depends_on)을 조정하거나 함께 취소해 주세요.";
 const MEMBER_DENIED_TOOLS: &[&str] = &[
     "gateway_list_connections",
     "gateway_call_tool",
@@ -124,15 +126,43 @@ fn require_project(allowed: &HashSet<String>, project_id: &str) -> Result<(), St
     }
 }
 
-fn task_project_id(conn: &Connection, task_id: &str) -> Option<String> {
-    conn.query_row(
-        "SELECT project_id FROM tasks WHERE task_id = ?1",
-        [task_id],
-        |r| r.get(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
+fn task_row_visible_to_member(
+    allowed: &HashSet<String>,
+    person_id: &str,
+    project_id: &str,
+    proposed_by_person_id: Option<&str>,
+    approved_at: Option<i64>,
+) -> bool {
+    if !allowed.contains(project_id) {
+        return false;
+    }
+    let is_unapproved =
+        proposed_by_person_id.is_some_and(|s| !s.is_empty()) && approved_at.is_none();
+    if is_unapproved {
+        proposed_by_person_id == Some(person_id)
+    } else {
+        true
+    }
+}
+
+fn visible_task_status(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    person_id: &str,
+    task_id: &str,
+) -> Option<String> {
+    let row: Option<(String, String, Option<String>, Option<i64>)> = conn
+        .query_row(
+            "SELECT project_id, status, proposed_by_person_id, approved_at FROM tasks WHERE task_id = ?1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let (pid, status, proposer, approved_at) = row?;
+    task_row_visible_to_member(allowed, person_id, &pid, proposer.as_deref(), approved_at)
+        .then_some(status)
 }
 
 fn require_task(
@@ -207,22 +237,66 @@ fn is_safe_http_url(url: &str) -> bool {
     trimmed.starts_with("http://") || trimmed.starts_with("https://")
 }
 
-fn mask_hidden_deps(conn: &Connection, allowed: &HashSet<String>, mut task: Value) -> Value {
-    if let Some(deps) = task.get("depends_on").and_then(Value::as_array).cloned() {
-        let masked: Vec<Value> = deps
-            .into_iter()
-            .map(|dep| {
-                let Some(dep_id) = dep.as_str() else {
-                    return dep;
-                };
-                match task_project_id(conn, dep_id) {
-                    Some(pid) if allowed.contains(&pid) => Value::String(dep_id.to_string()),
-                    _ => Value::String(HIDDEN_DEP_LABEL.to_string()),
+fn mask_hidden_deps(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    person_id: &str,
+    mut task: Value,
+) -> Value {
+    let mask_id_array = |task: &mut Value, key: &str| {
+        if let Some(deps) = task.get(key).and_then(Value::as_array).cloned() {
+            let masked: Vec<Value> = deps
+                .into_iter()
+                .map(|dep| {
+                    let Some(dep_id) = dep.as_str() else {
+                        return dep;
+                    };
+                    if visible_task_status(conn, allowed, person_id, dep_id).is_some() {
+                        Value::String(dep_id.to_string())
+                    } else {
+                        Value::String(HIDDEN_DEP_LABEL.to_string())
+                    }
+                })
+                .collect();
+            if let Some(obj) = task.as_object_mut() {
+                obj.insert(key.into(), Value::Array(masked));
+            }
+        }
+    };
+    mask_id_array(&mut task, "depends_on");
+    mask_id_array(&mut task, "cancelled_dependencies");
+    if let Some(parent_id) = task
+        .get("parent_task_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        let visible = visible_task_status(conn, allowed, person_id, parent_id).is_some();
+        if !visible {
+            if let Some(obj) = task.as_object_mut() {
+                obj.insert(
+                    "parent_task_id".into(),
+                    Value::String(HIDDEN_DEP_LABEL.to_string()),
+                );
+            }
+        }
+    }
+    task
+}
+
+fn collect_hidden_dep_ids(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    person_id: &str,
+    task: &Value,
+) -> HashSet<String> {
+    let mut hidden = HashSet::new();
+    for key in ["depends_on", "cancelled_dependencies"] {
+        for dep in task.get(key).and_then(Value::as_array).into_iter().flatten() {
+            if let Some(dep_id) = dep.as_str().filter(|s| !s.is_empty()) {
+                if visible_task_status(conn, allowed, person_id, dep_id).is_none() {
+                    hidden.insert(dep_id.to_string());
                 }
-            })
-            .collect();
-        if let Some(obj) = task.as_object_mut() {
-            obj.insert("depends_on".into(), Value::Array(masked));
+            }
         }
     }
     if let Some(parent_id) = task
@@ -230,14 +304,74 @@ fn mask_hidden_deps(conn: &Connection, allowed: &HashSet<String>, mut task: Valu
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     {
-        let visible = matches!(task_project_id(conn, parent_id), Some(pid) if allowed.contains(&pid));
-        if !visible {
-            if let Some(obj) = task.as_object_mut() {
-                obj.insert("parent_task_id".into(), Value::String(HIDDEN_DEP_LABEL.to_string()));
+        if visible_task_status(conn, allowed, person_id, parent_id).is_none() {
+            hidden.insert(parent_id.to_string());
+        }
+    }
+    hidden
+}
+
+fn sanitize_member_audit_event(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    person_id: &str,
+    mut ev: Value,
+) -> Value {
+    if ev.get("event").and_then(Value::as_str) != Some("dependency_cancelled") {
+        return ev;
+    }
+    let visible = ev
+        .get("detail")
+        .and_then(|d| d.get("dependency_task_id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|dep_id| visible_task_status(conn, allowed, person_id, dep_id).is_some());
+    if !visible {
+        if let Some(obj) = ev.as_object_mut() {
+            obj.insert("detail".into(), json!({ "hidden": true }));
+        }
+    }
+    ev
+}
+
+fn hidden_task_ref_id(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    person_id: &str,
+    evidence_ref: Option<&str>,
+) -> Option<bool> {
+    let rest = evidence_ref?.trim().strip_prefix("task:")?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    Some(visible_task_status(conn, allowed, person_id, rest).is_none())
+}
+
+fn cancelled_dep_body_references_hidden(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    person_id: &str,
+    body: &str,
+    hidden_dep_ids: &HashSet<String>,
+) -> bool {
+    if body == NEUTRAL_CANCELLED_DEP_BODY {
+        return false;
+    }
+    if hidden_dep_ids.iter().any(|id| body.contains(id.as_str())) {
+        return true;
+    }
+    if let Some(rest) = body.strip_prefix("선행 과제 ") {
+        if let Some((dep_id, _)) = rest.split_once("가 취소되었습니다") {
+            let dep_id = dep_id.trim();
+            if !dep_id.is_empty()
+                && dep_id != "1건이"
+                && visible_task_status(conn, allowed, person_id, dep_id).is_none()
+            {
+                return true;
             }
         }
     }
-    task
+    false
 }
 
 fn check_only_criteria_toggles(existing: &Value, incoming: &Value) -> Result<(), String> {
@@ -443,22 +577,35 @@ fn is_own_host(task: &Value, host_id: &str) -> bool {
         || task.get("assignee_host").and_then(Value::as_str) == Some(host_id)
 }
 
-fn member_waiting_deps(conn: &Connection, allowed: &HashSet<String>, task: &Value) -> Vec<String> {
+fn member_waiting_deps(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    person_id: &str,
+    task: &Value,
+) -> Vec<String> {
     let mut out = Vec::new();
     for dep in task.get("depends_on").and_then(Value::as_array).into_iter().flatten() {
         let Some(dep_id) = dep.as_str() else { continue };
-        let row: Option<(String, String)> = conn
+        let row: Option<(String, String, Option<String>, Option<i64>)> = conn
             .query_row(
-                "SELECT project_id, status FROM tasks WHERE task_id = ?1",
+                "SELECT project_id, status, proposed_by_person_id, approved_at FROM tasks WHERE task_id = ?1",
                 [dep_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .ok()
             .flatten();
         match row {
-            Some((_, status)) if status == "done" => {}
-            Some((pid, status)) if allowed.contains(&pid) => {
+            Some((_, status, _, _)) if status == "done" => {}
+            Some((pid, status, proposer, approved_at))
+                if task_row_visible_to_member(
+                    allowed,
+                    person_id,
+                    &pid,
+                    proposer.as_deref(),
+                    approved_at,
+                ) =>
+            {
                 out.push(format!("{dep_id} ({status})"));
             }
             _ => out.push(HIDDEN_DEP_LABEL.to_string()),
@@ -529,7 +676,7 @@ pub(super) fn execute_member_tool(
                     let tp = t.get("project_id").and_then(Value::as_str).unwrap_or("");
                     allowed.contains(tp) && task_visible_to_member(t, person_id)
                 })
-                .map(|t| mask_hidden_deps(&conn, &allowed, t))
+                .map(|t| mask_hidden_deps(&conn, &allowed, person_id, t))
                 .collect();
             tool_result_ok(json!({ "tasks": tasks }))
         }
@@ -559,7 +706,7 @@ pub(super) fn execute_member_tool(
                 if matches!(status, "dispatched" | "accepted" | "running") && !own {
                     continue;
                 }
-                let blockers = member_waiting_deps(&conn, &allowed, &t);
+                let blockers = member_waiting_deps(&conn, &allowed, person_id, &t);
                 if !blockers.is_empty() && !own {
                     waiting.push(json!({
                         "task_id": t["task_id"],
@@ -568,7 +715,7 @@ pub(super) fn execute_member_tool(
                     }));
                     continue;
                 }
-                ready.push(mask_hidden_deps(&conn, &allowed, t));
+                ready.push(mask_hidden_deps(&conn, &allowed, person_id, t));
             }
             let total = ready.len();
             let limit = args
@@ -634,7 +781,7 @@ pub(super) fn execute_member_tool(
             {
                 return tool_result_err(format!("Task {task_id} belongs to another member."));
             }
-            let blockers = member_waiting_deps(&conn, &allowed, &task);
+            let blockers = member_waiting_deps(&conn, &allowed, person_id, &task);
             if !blockers.is_empty() && matches!(new_status, "dispatched" | "accepted" | "running") {
                 return tool_result_err(format!(
                     "Task {task_id} has to wait for {}.",
@@ -671,6 +818,7 @@ pub(super) fn execute_member_tool(
                     tool_result_ok(mask_hidden_deps(
                         &state.db.lock().unwrap_or_else(|e| e.into_inner()),
                         &allowed,
+                        person_id,
                         refreshed,
                     ))
                 }
@@ -906,35 +1054,78 @@ pub(super) fn execute_member_tool(
             if !task_visible_to_member(&task, person_id) {
                 return tool_result_err(format!("Task not found: {task_id}"));
             }
-            let audit = db::list_task_audit(&conn, task_id).unwrap_or_default();
+            let hidden_dep_ids = collect_hidden_dep_ids(&conn, &allowed, person_id, &task);
+            let audit: Vec<Value> = db::list_task_audit(&conn, task_id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|ev| sanitize_member_audit_event(&conn, &allowed, person_id, ev))
+                .collect();
             let comments: Vec<Value> = conn
                 .prepare(
-                    "SELECT comment_id, task_id, author, body, entry_kind, created_at
+                    "SELECT comment_id, task_id, author, body, entry_kind, created_at, evidence_ref
                      FROM task_comments
                      WHERE task_id = ?1
                      ORDER BY created_at ASC",
                 )
                 .and_then(|mut stmt| {
                     let rows = stmt.query_map([task_id], |r| {
-                        Ok(json!({
-                            "comment_id": r.get::<_, String>(0)?,
-                            "task_id": r.get::<_, String>(1)?,
-                            "author": r.get::<_, String>(2)?,
-                            "body": r.get::<_, String>(3)?,
-                            "entry_kind": r.get::<_, String>(4)?,
-                            "created_at": r.get::<_, i64>(5)?,
-                        }))
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, i64>(5)?,
+                            r.get::<_, Option<String>>(6)?,
+                        ))
                     })?;
                     rows.collect::<Result<Vec<_>, _>>()
                 })
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(
+                    |(comment_id, task_id, author, body, entry_kind, created_at, evidence_ref)| {
+                        let ref_is_hidden = hidden_task_ref_id(
+                            &conn,
+                            &allowed,
+                            person_id,
+                            evidence_ref.as_deref(),
+                        ) == Some(true);
+                        let is_system_blocker = author == "teamd" && entry_kind == "blocker";
+                        let body = if is_system_blocker
+                            && (ref_is_hidden
+                                || cancelled_dep_body_references_hidden(
+                                    &conn,
+                                    &allowed,
+                                    person_id,
+                                    &body,
+                                    &hidden_dep_ids,
+                                ))
+                        {
+                            NEUTRAL_CANCELLED_DEP_BODY.to_string()
+                        } else if ref_is_hidden {
+                            return None;
+                        } else {
+                            body
+                        };
+                        Some(json!({
+                            "comment_id": comment_id,
+                            "task_id": task_id,
+                            "author": author,
+                            "body": body,
+                            "entry_kind": entry_kind,
+                            "created_at": created_at,
+                        }))
+                    },
+                )
+                .collect();
             let ev: Vec<Value> = evidence::list_task_evidence(&conn, task_id)
                 .unwrap_or_default()
                 .into_iter()
                 .map(strip_sensitive_evidence)
                 .collect();
             tool_result_ok(json!({
-                "task": mask_hidden_deps(&conn, &allowed, task),
+                "task": mask_hidden_deps(&conn, &allowed, person_id, task),
                 "audit": audit,
                 "comments": comments,
                 "evidence": ev,
@@ -1291,5 +1482,70 @@ mod notify_rate_tests {
         assert!(!allow_member_notify_at(&mut history, "per-a", t0, win, 5));
         assert!(allow_member_notify_at(&mut history, "per-b", t0, win, 5));
         assert!(allow_member_notify_at(&mut history, "per-a", t0 + win, win, 5));
+    }
+
+    #[test]
+    fn mask_hidden_deps_covers_cancelled_dependencies_and_proposals() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tasks (
+                task_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                proposed_by_person_id TEXT,
+                approved_at INTEGER
+            );
+            INSERT INTO tasks VALUES ('T-VIS', 'shared', 'cancelled', NULL, NULL);
+            INSERT INTO tasks VALUES ('T-HID-PROJ', 'other', 'cancelled', NULL, NULL);
+            INSERT INTO tasks VALUES ('T-PROP-A', 'shared', 'cancelled', 'per-a', NULL);
+            INSERT INTO tasks VALUES ('T-PROP-APP', 'shared', 'cancelled', 'per-a', 123);",
+        )
+        .unwrap();
+        let allowed: HashSet<String> = ["shared".to_string()].into_iter().collect();
+        let task = json!({
+            "depends_on": ["T-VIS", "T-HID-PROJ", "T-PROP-A", "T-PROP-APP"],
+            "cancelled_dependencies": ["T-VIS", "T-HID-PROJ", "T-PROP-A", "T-PROP-APP"],
+            "parent_task_id": "T-PROP-A",
+        });
+
+        let for_b = mask_hidden_deps(&conn, &allowed, "per-b", task.clone());
+        assert_eq!(
+            for_b["depends_on"],
+            json!(["T-VIS", HIDDEN_DEP_LABEL, HIDDEN_DEP_LABEL, "T-PROP-APP"])
+        );
+        assert_eq!(
+            for_b["cancelled_dependencies"],
+            json!(["T-VIS", HIDDEN_DEP_LABEL, HIDDEN_DEP_LABEL, "T-PROP-APP"])
+        );
+        assert_eq!(for_b["parent_task_id"], json!(HIDDEN_DEP_LABEL));
+
+        let for_a = mask_hidden_deps(&conn, &allowed, "per-a", task);
+        assert_eq!(
+            for_a["depends_on"],
+            json!(["T-VIS", HIDDEN_DEP_LABEL, "T-PROP-A", "T-PROP-APP"])
+        );
+        assert_eq!(
+            for_a["cancelled_dependencies"],
+            json!(["T-VIS", HIDDEN_DEP_LABEL, "T-PROP-A", "T-PROP-APP"])
+        );
+        assert_eq!(for_a["parent_task_id"], json!("T-PROP-A"));
+
+        let waiting_b = member_waiting_deps(
+            &conn,
+            &allowed,
+            "per-b",
+            &json!({"depends_on": ["T-VIS", "T-HID-PROJ", "T-PROP-A"]}),
+        );
+        assert_eq!(
+            waiting_b,
+            vec!["T-VIS (cancelled)", HIDDEN_DEP_LABEL, HIDDEN_DEP_LABEL]
+        );
+        let waiting_a = member_waiting_deps(
+            &conn,
+            &allowed,
+            "per-a",
+            &json!({"depends_on": ["T-PROP-A"]}),
+        );
+        assert_eq!(waiting_a, vec!["T-PROP-A (cancelled)"]);
     }
 }
