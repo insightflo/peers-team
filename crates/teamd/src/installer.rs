@@ -263,17 +263,44 @@ const UNIX_CHECK_CONNECTION: &str = r#"(
 
 /// Shell step that explains missing `--verify-dir` / `--task-map` configuration after install.
 ///
-/// The runner omits `--task-map` when the file does not exist because older `peers-reporter`
-/// builds fail fatally on a missing `--task-map` path, so creating the file later requires
-/// restarting the reporter.
-const UNIX_VERIFY_CONFIG_NOTICE: &str = r#"if [ -z "$VERIFY_DIR" ]; then
+/// Matches the runner's `--help` probe: hot-reload `peers-reporter` builds already receive
+/// `--task-map` and pick up the file without restart, while older builds omit it when absent
+/// and require a service restart after creating the file.
+fn unix_verify_config_notice(restart_cmd: &str) -> String {
+    format!(
+        r#"if [ -z "$VERIFY_DIR" ]; then
   echo "[peers-team] NOTICE: heartbeats are active, but .herdr/verify and .herdr/task_map.json were not detected automatically (--verify-dir/--task-map not configured)."
-  echo "[peers-team] To enable them, either edit VERIFY_DIR/TASK_MAP in $ENV_FILE and restart the reporter, or unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>."
+  echo "[peers-team] Option A (edit config): add these lines to $ENV_FILE, then run: {restart_cmd}"
+  echo "[peers-team]   VERIFY_DIR='<project_dir>/.herdr/verify'"
+  echo "[peers-team]   TASK_MAP='<project_dir>/.herdr/task_map.json'"
+  echo '[peers-team]   Example task_map.json: {{"<fork_id>":{{"task_id":"<task_id>","assignee_model":"<model>"}}}}'
+  echo "[peers-team] Option B (re-enroll): unregister this device in the console, get a new install command (codes are single-use), cd <project_dir>, and run the new command there."
 elif [ -z "$TASK_MAP" ] || [ ! -f "$TASK_MAP" ]; then
-  echo "[peers-team] NOTICE: heartbeats and --verify-dir are active ($VERIFY_DIR), but .herdr/task_map.json was not found (${TASK_MAP:-unset}); --task-map was omitted for compatibility with reporters that fail on a missing file."
-  echo "[peers-team] To enable it, create ${TASK_MAP:-task_map.json} and restart the reporter (or edit TASK_MAP in $ENV_FILE and restart, or unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>)."
+  TASK_MAP_HOT_RELOAD=0
+  if [ -n "$TASK_MAP" ]; then
+    HELP_OUT="$("$BIN_PATH" --help 2>&1 || true)"
+    while IFS= read -r help_line; do
+      case "$help_line" in
+        *"--task-map"*"(hot-reloaded)"*)
+          TASK_MAP_HOT_RELOAD=1
+          break
+          ;;
+      esac
+    done <<< "$HELP_OUT"
+  fi
+  if [ "$TASK_MAP_HOT_RELOAD" -eq 1 ]; then
+    echo "[peers-team] NOTICE: heartbeats and --verify-dir are active ($VERIFY_DIR), and --task-map ($TASK_MAP) is already wired; .herdr/task_map.json was not found yet."
+    echo "[peers-team] Create $TASK_MAP — this peers-reporter supports hot-reload and will pick it up automatically without restart."
+  else
+    echo "[peers-team] NOTICE: heartbeats and --verify-dir are active ($VERIFY_DIR), but .herdr/task_map.json was not found (${{TASK_MAP:-unset}}); --task-map was omitted for compatibility with older reporters."
+    echo "[peers-team] Create ${{TASK_MAP:-<project_dir>/.herdr/task_map.json}} (or add TASK_MAP='<project_dir>/.herdr/task_map.json' to $ENV_FILE), then run: {restart_cmd}"
+  fi
+  echo '[peers-team]   Example task_map.json: {{"<fork_id>":{{"task_id":"<task_id>","assignee_model":"<model>"}}}}'
+  echo "[peers-team] Or unregister this device in the console, get a new install command (codes are single-use), cd <project_dir>, and run the new command there."
 fi
-"#;
+"#
+    )
+}
 
 /// Shell step that posts enrollment and turns HTTP 409 into an actionable message.
 const UNIX_ENROLL_REQUEST: &str = r#"ENROLL_BODY_FILE="$(mktemp)"
@@ -407,6 +434,8 @@ fn render_macos_installer(
     let q_name = sh_single_quote(default_display_name);
     let q_repo = sh_single_quote(default_repo_dir);
     let find_reporter = unix_find_reporter();
+    let verify_notice =
+        unix_verify_config_notice(r#"launchctl kickstart -k gui/\$(id -u)/si.insightflo.peers-team-reporter"#);
 
     format!(
         r#"#!/usr/bin/env bash
@@ -571,7 +600,7 @@ launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH" >/dev/null 2>&1 || launchctl lo
 
 {UNIX_CHECK_CONNECTION}
 echo "[peers-team] Installed and started peers-reporter for host_id='$HOST_ID'."
-{UNIX_VERIFY_CONFIG_NOTICE}echo "[peers-team] Uninstall anytime via: $UNINSTALL_SCRIPT"
+{verify_notice}echo "[peers-team] Uninstall anytime via: $UNINSTALL_SCRIPT"
 "#
     )
 }
@@ -587,6 +616,8 @@ fn render_linux_installer(
     let q_name = sh_single_quote(default_display_name);
     let q_repo = sh_single_quote(default_repo_dir);
     let find_reporter = unix_find_reporter();
+    let verify_notice =
+        unix_verify_config_notice("systemctl --user restart peers-team-reporter.service");
 
     format!(
         r#"#!/usr/bin/env bash
@@ -754,7 +785,7 @@ echo "[peers-team] Installed and started peers-reporter for host_id='$HOST_ID'."
 if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" = "no" ]; then
   echo "[peers-team] It stops when you log out. To keep it running: sudo loginctl enable-linger $(id -un)"
 fi
-{UNIX_VERIFY_CONFIG_NOTICE}echo "[peers-team] Uninstall anytime via: $UNINSTALL_SCRIPT"
+{verify_notice}echo "[peers-team] Uninstall anytime via: $UNINSTALL_SCRIPT"
 "#
     )
 }
@@ -999,11 +1030,40 @@ $DeviceToken = $null
 Write-Host "[peers-team] Installed and started PeersTeamReporter for host_id='$HostId'."
 if ([string]::IsNullOrWhiteSpace($VerifyDir)) {{
   Write-Host '[peers-team] NOTICE: heartbeats are active, but .herdr\verify and .herdr\task_map.json were not detected automatically (--verify-dir/--task-map not configured).'
-  Write-Host "[peers-team] To enable them, either edit VERIFY_DIR/TASK_MAP in $EnvFile and restart the reporter, or unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>."
+  Write-Host "[peers-team] Option A (edit config): add these lines to $EnvFile, then run: schtasks /end /tn PeersTeamReporter; schtasks /run /tn PeersTeamReporter"
+  Write-Host '[peers-team]   VERIFY_DIR=<project_dir>\.herdr\verify'
+  Write-Host '[peers-team]   TASK_MAP=<project_dir>\.herdr\task_map.json'
+  Write-Host '[peers-team]   Example task_map.json: {{"<fork_id>":{{"task_id":"<task_id>","assignee_model":"<model>"}}}}'
+  Write-Host "[peers-team] Option B (re-enroll): unregister this device in the console, get a new install command (codes are single-use), run `$env:PEERS_TEAM_REPO_DIR='<project_dir>', then run the new command."
 }} elseif ([string]::IsNullOrWhiteSpace($TaskMap) -or -not (Test-Path $TaskMap -PathType Leaf)) {{
-  $TaskMapDisplay = if ([string]::IsNullOrWhiteSpace($TaskMap)) {{ 'unset' }} else {{ $TaskMap }}
-  Write-Host "[peers-team] NOTICE: heartbeats and --verify-dir are active ($VerifyDir), but .herdr\task_map.json was not found ($TaskMapDisplay); --task-map was omitted for compatibility with reporters that fail on a missing file."
-  Write-Host "[peers-team] To enable it, create $TaskMapDisplay and restart the reporter (or edit TASK_MAP in $EnvFile and restart, or unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>)."
+  $TaskMapHotReload = $false
+  if (-not [string]::IsNullOrWhiteSpace($TaskMap)) {{
+    $PrevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {{
+      $HelpOut = (& $BinPath --help 2>&1 | Out-String)
+    }} catch {{
+      $HelpOut = ''
+    }} finally {{
+      $ErrorActionPreference = $PrevEap
+    }}
+    foreach ($HelpLine in ($HelpOut -split "`r?`n")) {{
+      if ($HelpLine -like '*--task-map*(hot-reloaded)*') {{
+        $TaskMapHotReload = $true
+        break
+      }}
+    }}
+  }}
+  if ($TaskMapHotReload) {{
+    Write-Host "[peers-team] NOTICE: heartbeats and --verify-dir are active ($VerifyDir), and --task-map ($TaskMap) is already wired; .herdr\task_map.json was not found yet."
+    Write-Host "[peers-team] Create $TaskMap - this peers-reporter supports hot-reload and will pick it up automatically without restart."
+  }} else {{
+    $TaskMapDisplay = if ([string]::IsNullOrWhiteSpace($TaskMap)) {{ 'unset' }} else {{ $TaskMap }}
+    Write-Host "[peers-team] NOTICE: heartbeats and --verify-dir are active ($VerifyDir), but .herdr\task_map.json was not found ($TaskMapDisplay); --task-map was omitted for compatibility with older reporters."
+    Write-Host "[peers-team] Create $TaskMapDisplay (or add TASK_MAP=<project_dir>\.herdr\task_map.json to $EnvFile), then run: schtasks /end /tn PeersTeamReporter; schtasks /run /tn PeersTeamReporter"
+  }}
+  Write-Host '[peers-team]   Example task_map.json: {{"<fork_id>":{{"task_id":"<task_id>","assignee_model":"<model>"}}}}'
+  Write-Host "[peers-team] Or unregister this device in the console, get a new install command (codes are single-use), run `$env:PEERS_TEAM_REPO_DIR='<project_dir>', then run the new command."
 }}
 Write-Host "[peers-team] Uninstall anytime via: powershell -ExecutionPolicy Bypass -File `"$UninstallPs1`""
 "#
@@ -2040,26 +2100,40 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
 
     #[test]
     fn all_three_os_installers_include_missing_verify_config_notice() {
-        for os in [TargetOs::Macos, TargetOs::Linux] {
+        let expected_json = r#"{"<fork_id>":{"task_id":"<task_id>","assignee_model":"<model>"}}"#;
+        for (os, restart_cmd) in [
+            (
+                TargetOs::Macos,
+                r#"launchctl kickstart -k gui/\$(id -u)/si.insightflo.peers-team-reporter"#,
+            ),
+            (
+                TargetOs::Linux,
+                "systemctl --user restart peers-team-reporter.service",
+            ),
+        ] {
             let (_, script) = render_installer(os, "enr_once", "http://hub.test:8787", "box");
             assert_bash_syntax_ok(&format!("{os:?} installer notice"), &script);
             assert!(script.contains("NOTICE: heartbeats are active"), "{os:?}");
             assert!(script.contains(".herdr/verify and .herdr/task_map.json"), "{os:?}");
+            assert!(script.contains("VERIFY_DIR='<project_dir>/.herdr/verify'"), "{os:?}");
+            assert!(script.contains("TASK_MAP='<project_dir>/.herdr/task_map.json'"), "{os:?}");
+            assert!(script.contains(restart_cmd), "{os:?} missing restart cmd");
+            assert!(script.contains(expected_json), "{os:?} missing task_map.json format");
+            assert!(script.contains("get a new install command (codes are single-use)"), "{os:?}");
+            assert!(script.contains("cd <project_dir>, and run the new command there"), "{os:?}");
+            assert!(script.contains("supports hot-reload and will pick it up automatically without restart"), "{os:?}");
+            assert!(script.contains("--task-map was omitted for compatibility with older reporters"), "{os:?}");
+            let notice_start = script
+                .find("if [ -z \"$VERIFY_DIR\" ]; then")
+                .expect("unix verify notice block");
+            let notice_block = &script[notice_start..];
             assert!(
-                script.contains("edit VERIFY_DIR/TASK_MAP in $ENV_FILE and restart the reporter"),
-                "{os:?}"
+                !notice_block.contains("re-run with PEERS_TEAM_REPO_DIR"),
+                "{os:?} must not advise passing PEERS_TEAM_REPO_DIR to curl | bash"
             );
             assert!(
-                script.contains("unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>"),
-                "{os:?}"
-            );
-            assert!(script.contains("--task-map was omitted for compatibility"), "{os:?}");
-            assert!(script.contains("and restart the reporter"), "{os:?}");
-            assert!(!script.contains("fork_id"), "{os:?} must not mention fork_id");
-            assert!(!script.contains("without restart"), "{os:?} must not claim no-restart pickup");
-            assert!(
-                !script.contains("Set PEERS_TEAM_REPO_DIR=<project_dir> and re-run"),
-                "{os:?} must not advise bare re-run"
+                !notice_block.contains("re-run this same command"),
+                "{os:?} notice must not advise re-running a single-use code"
             );
         }
 
@@ -2072,12 +2146,19 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
         );
         assert!(win.contains("NOTICE: heartbeats are active"));
         assert!(win.contains(r".herdr\verify and .herdr\task_map.json"));
-        assert!(win.contains("edit VERIFY_DIR/TASK_MAP in $EnvFile and restart the reporter"));
-        assert!(win.contains("unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>"));
-        assert!(win.contains("--task-map was omitted for compatibility"));
-        assert!(win.contains("and restart the reporter"));
-        assert!(!win.contains("fork_id"), "windows must not mention fork_id");
-        assert!(!win.contains("without restart"), "windows must not claim no-restart pickup");
+        assert!(win.contains(r"VERIFY_DIR=<project_dir>\.herdr\verify"));
+        assert!(win.contains(r"TASK_MAP=<project_dir>\.herdr\task_map.json"));
+        assert!(win.contains("schtasks /end /tn PeersTeamReporter; schtasks /run /tn PeersTeamReporter"));
+        assert!(win.contains(expected_json), "windows missing task_map.json format");
+        assert!(win.contains("get a new install command (codes are single-use)"));
+        assert!(win.contains("`$env:PEERS_TEAM_REPO_DIR='<project_dir>'"));
+        assert!(win.contains("supports hot-reload and will pick it up automatically without restart"));
+        assert!(win.contains("--task-map was omitted for compatibility with older reporters"));
+        assert!(win.contains("$ErrorActionPreference = 'Continue'"), "windows probe must guard PS 5.1 stderr");
+        assert!(
+            !win.contains("re-run with PEERS_TEAM_REPO_DIR"),
+            "windows must advise PowerShell env syntax"
+        );
         assert!(
             !win.contains("Set PEERS_TEAM_REPO_DIR=<project_dir> and re-run"),
             "windows must not advise bare re-run"
@@ -2086,6 +2167,8 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
 
     #[test]
     fn unix_installer_prints_verify_notice_only_when_verify_or_task_map_missing() {
+        let expected_json = r#"{"<fork_id>":{"task_id":"<task_id>","assignee_model":"<model>"}}"#;
+
         // 1. Neither verify_dir nor task_map configured/detected.
         let missing_both = Machine::new("notice_missing_both");
         missing_both.add_program("peers-reporter", "exit 0");
@@ -2093,20 +2176,24 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
         assert!(stdout.contains("NOTICE: heartbeats are active"), "{stdout}");
-        assert!(stdout.contains(".herdr/verify and .herdr/task_map.json"), "{stdout}");
-        assert!(stdout.contains("edit VERIFY_DIR/TASK_MAP in"), "{stdout}");
-        assert!(stdout.contains("restart the reporter"), "{stdout}");
-        assert!(
-            stdout.contains("unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>"),
-            "{stdout}"
-        );
-        assert!(!stdout.contains("fork_id"), "{stdout}");
-        assert!(!stdout.contains("without restart"), "{stdout}");
+        assert!(stdout.contains("VERIFY_DIR='<project_dir>/.herdr/verify'"), "{stdout}");
+        assert!(stdout.contains("TASK_MAP='<project_dir>/.herdr/task_map.json'"), "{stdout}");
+        assert!(stdout.contains("systemctl --user restart peers-team-reporter.service"), "{stdout}");
+        assert!(stdout.contains(expected_json), "{stdout}");
+        assert!(stdout.contains("get a new install command (codes are single-use)"), "{stdout}");
+        assert!(stdout.contains("cd <project_dir>, and run the new command there"), "{stdout}");
+        assert!(!stdout.contains("PEERS_TEAM_REPO_DIR"), "{stdout}");
 
-        // 2. verify_dir configured via repo_dir, task_map.json absent.
-        let missing_map = Machine::new("notice_missing_map");
-        missing_map.add_program("peers-reporter", "exit 0");
-        let repo = missing_map.root.join("repo-only-verify");
+        // 2a. verify_dir configured, task_map.json absent, OLD reporter -> omitted + restart required.
+        let missing_map_old = Machine::new("notice_missing_map_old");
+        missing_map_old.add_program(
+            "peers-reporter",
+            r#"if [ "${1:-}" = "--help" ]; then
+  echo "    --task-map <PATH>          Optional JSON file mapping fork_id -> task_id" >&2
+  exit 0
+fi"#,
+        );
+        let repo = missing_map_old.root.join("repo-only-verify-old");
         fs::create_dir_all(repo.join(".herdr/verify")).unwrap();
         let (_, script) = render_installer_with_repo(
             TargetOs::Linux,
@@ -2115,18 +2202,40 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
             "box",
             Some(repo.to_str().unwrap()),
         );
-        let out = missing_map.install_script(script, &[]);
+        let out = missing_map_old.install_script(script, &[]);
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
         assert!(stdout.contains("heartbeats and --verify-dir are active"), "{stdout}");
-        assert!(stdout.contains("--task-map was omitted for compatibility"), "{stdout}");
-        assert!(stdout.contains("and restart the reporter"), "{stdout}");
-        assert!(
-            stdout.contains("unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>"),
-            "{stdout}"
-        );
-        assert!(!stdout.contains("fork_id"), "{stdout}");
+        assert!(stdout.contains("--task-map was omitted for compatibility with older reporters"), "{stdout}");
+        assert!(stdout.contains("systemctl --user restart peers-team-reporter.service"), "{stdout}");
+        assert!(stdout.contains(expected_json), "{stdout}");
         assert!(!stdout.contains("without restart"), "{stdout}");
+
+        // 2b. verify_dir configured, task_map.json absent, NEW hot-reload reporter -> already wired, no restart.
+        let missing_map_new = Machine::new("notice_missing_map_new");
+        missing_map_new.add_program(
+            "peers-reporter",
+            r#"if [ "${1:-}" = "--help" ]; then
+  echo "    --task-map <PATH>          Optional JSON file mapping fork_id -> task_id (hot-reloaded)" >&2
+  exit 0
+fi"#,
+        );
+        let repo = missing_map_new.root.join("repo-only-verify-new");
+        fs::create_dir_all(repo.join(".herdr/verify")).unwrap();
+        let (_, script) = render_installer_with_repo(
+            TargetOs::Linux,
+            "enr_once",
+            "http://hub.test:8787",
+            "box",
+            Some(repo.to_str().unwrap()),
+        );
+        let out = missing_map_new.install_script(script, &[]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(stdout.contains("is already wired"), "{stdout}");
+        assert!(stdout.contains("supports hot-reload and will pick it up automatically without restart"), "{stdout}");
+        assert!(stdout.contains(expected_json), "{stdout}");
+        assert!(!stdout.contains("--task-map was omitted"), "{stdout}");
 
         // 3. Both verify_dir and task_map.json present -> no missing-config NOTICE.
         let configured = Machine::new("notice_both_configured");
