@@ -903,7 +903,7 @@ set "LEGACY_TOKEN="
 if defined TOKEN_FILE if exist "%TOKEN_FILE%" set /p LEGACY_TOKEN=<"%TOKEN_FILE%"
 if not defined LEGACY_TOKEN if defined DEVICE_TOKEN set "LEGACY_TOKEN=%DEVICE_TOKEN%"
 if not defined LEGACY_TOKEN (
-  echo [peers-team] ERROR: device token file is missing (%TOKEN_FILE%). 1>&2
+  echo [peers-team] ERROR: device token file is missing at "%TOKEN_FILE%". 1>&2
   exit /b 1
 )
 set "TOKEN_ARGS=--token "%LEGACY_TOKEN%""
@@ -917,7 +917,7 @@ if defined DEVICE_TOKEN (
   set "DEVICE_TOKEN="
   goto :dispatch
 )
-echo [peers-team] ERROR: device token file is missing (%TOKEN_FILE%). 1>&2
+echo [peers-team] ERROR: device token file is missing at "%TOKEN_FILE%". 1>&2
 exit /b 1
 :use_token_file_flag
 set "TOKEN_ARGS=--token-file "%TOKEN_FILE%""
@@ -1730,6 +1730,110 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
             win_uninst.contains("$StatusCode -eq 404"),
             "windows standalone uninstaller must treat 404 as success"
         );
+    }
+
+    fn extract_windows_run_cmd_body(win_installer: &str) -> &str {
+        let marker = "$RunCmdBody = @\"\n";
+        let start = win_installer
+            .find(marker)
+            .expect("windows installer should define $RunCmdBody")
+            + marker.len();
+        let rest = &win_installer[start..];
+        let end = rest
+            .find("\n\"@")
+            .expect("windows installer should terminate $RunCmdBody here-string");
+        &rest[..end]
+    }
+
+    fn has_unescaped_paren(line: &str) -> bool {
+        let mut caret_run = 0usize;
+        for ch in line.chars() {
+            if ch == '^' {
+                caret_run += 1;
+                continue;
+            }
+            if (ch == '(' || ch == ')') && caret_run % 2 == 0 {
+                return true;
+            }
+            caret_run = 0;
+        }
+        false
+    }
+
+    fn find_unescaped_parens_in_if_blocks(cmd_body: &str) -> (usize, Vec<(usize, String)>) {
+        let mut depth = 0usize;
+        let mut blocks_seen = 0usize;
+        let mut offenders = Vec::new();
+        for (idx, raw_line) in cmd_body.lines().enumerate() {
+            let trimmed = raw_line.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if depth == 0 {
+                if lower.starts_with("if ") && trimmed.ends_with('(') {
+                    depth = 1;
+                    blocks_seen += 1;
+                }
+                continue;
+            }
+            if trimmed == ")" {
+                depth -= 1;
+                continue;
+            }
+            if lower.starts_with(")") && lower.ends_with('(') {
+                blocks_seen += 1;
+                continue;
+            }
+            if lower.starts_with("if ") && trimmed.ends_with('(') {
+                depth += 1;
+                blocks_seen += 1;
+                continue;
+            }
+            if has_unescaped_paren(trimmed) {
+                offenders.push((idx + 1, raw_line.to_string()));
+            }
+        }
+        assert_eq!(depth, 0, "unclosed if (...) block in run-reporter-windows.cmd:\n{cmd_body}");
+        (blocks_seen, offenders)
+    }
+
+    #[test]
+    fn windows_run_cmd_if_blocks_have_no_unescaped_parens() {
+        let (_, win_inst) =
+            render_installer(TargetOs::Windows, "enr_once", "http://hub.test:8787", "box");
+        let cmd_body = extract_windows_run_cmd_body(&win_inst);
+        assert!(
+            cmd_body.contains("if not defined LEGACY_TOKEN ("),
+            "expected LEGACY_TOKEN block:\n{cmd_body}"
+        );
+        assert!(
+            cmd_body.contains("if defined DEVICE_TOKEN ("),
+            "expected DEVICE_TOKEN block:\n{cmd_body}"
+        );
+        assert!(
+            !cmd_body.contains("(%TOKEN_FILE%)"),
+            "run-reporter-windows.cmd must not wrap %TOKEN_FILE% in parens:\n{cmd_body}"
+        );
+
+        let (blocks_seen, offenders) = find_unescaped_parens_in_if_blocks(cmd_body);
+        assert!(
+            blocks_seen >= 2,
+            "expected to inspect at least 2 if (...) blocks, got {blocks_seen}"
+        );
+        assert!(
+            offenders.is_empty(),
+            "found unescaped parentheses inside cmd if (...) blocks: {offenders:?}"
+        );
+
+        // Sanity-check that the scanner catches unescaped parens and accepts escaped ones.
+        let bad = "if not defined LEGACY_TOKEN (\n  echo ERROR (%TOKEN_FILE%). 1>&2\n  exit /b 1\n)";
+        let (bad_blocks, bad_offenders) = find_unescaped_parens_in_if_blocks(bad);
+        assert_eq!(bad_blocks, 1);
+        assert_eq!(bad_offenders.len(), 1);
+
+        let escaped =
+            "if not defined LEGACY_TOKEN (\n  echo ERROR ^(%TOKEN_FILE%^). 1>&2\n  exit /b 1\n)";
+        let (esc_blocks, esc_offenders) = find_unescaped_parens_in_if_blocks(escaped);
+        assert_eq!(esc_blocks, 1);
+        assert!(esc_offenders.is_empty());
     }
 
     #[test]
