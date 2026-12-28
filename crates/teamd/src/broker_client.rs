@@ -312,10 +312,15 @@ pub fn format_agent_wake_message(
     lines.join("\n")
 }
 
-/// Normalize line breaks to single spaces so notification header and summary stay single-line.
+/// Normalize line and direction separators to spaces so notification header and summary stay single-line.
 fn flatten_newlines(text: &str) -> String {
     text.replace("\r\n", " ")
-        .replace(['\r', '\n'], " ")
+        .replace(
+            [
+                '\r', '\n', '\u{000B}', '\u{000C}', '\u{0085}', '\u{2028}', '\u{2029}', '\u{202E}',
+            ],
+            " ",
+        )
         .trim()
         .to_string()
 }
@@ -2334,6 +2339,46 @@ mod tests {
         let fb_lines: Vec<&str> = fallback_msg.lines().collect();
         assert_eq!(fb_lines.len(), 2, "expected 2 lines with empty body, got {fb_lines:?}");
         assert_eq!(fb_lines[0], "[peers-team · 결단 필요] THR-78");
+    }
+
+    #[test]
+    fn format_need_you_push_flattens_unicode_line_and_direction_separators() {
+        let extra = [
+            '\u{2028}', '\u{2029}', '\u{0085}', '\u{000B}', '\u{000C}', '\u{202E}',
+        ];
+        let (msg, _) = format_need_you_push_message(
+            "a\u{2028}b\u{2029}c\u{0085}d\u{000B}e\u{000C}f\u{202E}g",
+            "decision",
+            "warn",
+            Some("server"),
+            "1\u{2028}2\u{2029}3\u{0085}4\u{000B}5\u{000C}6\u{202E}7",
+            "THR-79",
+            Some("https://team.insightflo.si/#thread=THR-79"),
+        );
+        for ch in extra {
+            assert!(
+                !msg.contains(ch),
+                "unexpected separator {ch:?} in push message: {msg:?}"
+            );
+        }
+        let lines: Vec<&str> = msg.lines().collect();
+        assert_eq!(lines.len(), 4, "expected exactly 4 lines, got {lines:?}");
+        assert_eq!(lines[0], "[peers-team · 결단 필요] a b c d e f g");
+        assert_eq!(lines[2], "요약: 1 2 3 4 5 6 7");
+
+        // Separator-only inputs trim to empty and trigger title fallback / omitted body
+        let (fallback_msg, _) = format_need_you_push_message(
+            "\u{2028}\u{2029}\u{0085}\u{000B}\u{000C}\u{202E}",
+            "decision",
+            "info",
+            None,
+            "\u{202E}\u{0085}\u{2028}",
+            "THR-80",
+            None,
+        );
+        let fb_lines: Vec<&str> = fallback_msg.lines().collect();
+        assert_eq!(fb_lines.len(), 2, "expected 2 lines with empty body, got {fb_lines:?}");
+        assert_eq!(fb_lines[0], "[peers-team · 결단 필요] THR-80");
     }
 
     #[test]
