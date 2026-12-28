@@ -10,6 +10,7 @@ PEERS_RELAY_HOST_ID="${PEERS_RELAY_HOST_ID:-}"
 PEERS_RELAY_HOST_PUB="${PEERS_RELAY_HOST_PUB:-}"
 PEERS_HOST_ID="${PEERS_HOST_ID:-$(hostname -s 2>/dev/null || hostname)}"
 PEERS_DEVICE_TOKEN="${PEERS_DEVICE_TOKEN:-}"
+PEERS_DEVICE_TOKEN_FILE="${PEERS_DEVICE_TOKEN_FILE:-}"
 PEERS_OUTBOX="${PEERS_OUTBOX:-}"
 PEERS_VERIFY_DIR="${PEERS_VERIFY_DIR:-}"
 PEERS_TASK_MAP="${PEERS_TASK_MAP:-}"
@@ -24,18 +25,22 @@ usage() {
 Usage:
   scripts/run-reporter.sh [--dry-run] [-- peers-reporter flags...]
 
-Direct local/remote teamd mode:
+Direct local/remote teamd mode (recommended: token file):
+  PEERS_DEVICE_TOKEN_FILE=/path/to/token TEAMD_URL=http://127.0.0.1:8787 scripts/run-reporter.sh
+
+Direct local/remote teamd mode (env):
   PEERS_DEVICE_TOKEN=<TOKEN> TEAMD_URL=http://127.0.0.1:8787 scripts/run-reporter.sh
 
 Blind E2EE relay mode:
-  PEERS_DEVICE_TOKEN=<TOKEN> \
+  PEERS_DEVICE_TOKEN_FILE=/path/to/token \
   PEERS_RELAY_URL=wss://relay.example.com \
   PEERS_RELAY_HOST_ID=<TEAMD_HOST_ID> \
   PEERS_RELAY_HOST_PUB=<TEAMD_SIGN_PUB> \
   scripts/run-reporter.sh
 
 Environment:
-  PEERS_DEVICE_TOKEN   Required device Bearer token (never printed)
+  PEERS_DEVICE_TOKEN_FILE  Path to file containing device Bearer token (recommended)
+  PEERS_DEVICE_TOKEN       Device Bearer token (never printed; passed via env when supported)
   TEAMD_URL            Direct teamd URL (default: http://127.0.0.1:8787 when relay is unset)
   PEERS_RELAY_URL      Blind E2EE relay WebSocket URL
   PEERS_RELAY_HOST_ID  Target teamd relay host_id (not the same as PEERS_HOST_ID)
@@ -60,6 +65,13 @@ while [[ $# -gt 0 ]]; do
       DRY_RUN=1
       shift
       ;;
+    --)
+      shift
+      while [[ $# -gt 0 ]]; do
+        PASS_ARGS+=("$1")
+        shift
+      done
+      ;;
     *)
       PASS_ARGS+=("$1")
       shift
@@ -78,24 +90,89 @@ has_flag() {
   return 1
 }
 
+get_flag_value() {
+  local wanted="$1"
+  local i=0
+  local count="${#PASS_ARGS[@]}"
+  while (( i < count )); do
+    local arg="${PASS_ARGS[$i]}"
+    if [[ "${arg}" == "${wanted}" ]]; then
+      if (( i + 1 < count )); then
+        printf '%s' "${PASS_ARGS[$((i + 1))]}"
+        return 0
+      fi
+      return 1
+    elif [[ "${arg}" == "${wanted}="* ]]; then
+      printf '%s' "${arg#*=}"
+      return 0
+    fi
+    (( i += 1 ))
+  done
+  return 1
+}
+
+strip_flag_with_value() {
+  local wanted="$1"
+  local filtered=()
+  local skip_next=0
+  local arg
+  if (( ${#PASS_ARGS[@]} )); then
+    for arg in "${PASS_ARGS[@]}"; do
+      if [[ "${skip_next}" == "1" ]]; then
+        skip_next=0
+        continue
+      fi
+      if [[ "${arg}" == "${wanted}" ]]; then
+        skip_next=1
+        continue
+      fi
+      if [[ "${arg}" == "${wanted}="* ]]; then
+        continue
+      fi
+      filtered+=("${arg}")
+    done
+  fi
+  PASS_ARGS=()
+  if (( ${#filtered[@]} )); then
+    PASS_ARGS=("${filtered[@]}")
+  fi
+}
+
+read_token_file_value() {
+  local path="$1"
+  if [[ ! -f "${path}" || ! -r "${path}" ]]; then
+    echo "[run-reporter] Token file is missing or unreadable: ${path}" >&2
+    return 1
+  fi
+  local raw trimmed
+  raw="$(<"${path}")"
+  trimmed="${raw#"${raw%%[![:space:]]*}"}"
+  trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+  if [[ -z "${trimmed}" ]]; then
+    echo "[run-reporter] Token file is empty: ${path}" >&2
+    return 1
+  fi
+  printf '%s' "${trimmed}"
+}
+
 first_run_guidance() {
   local console_url="${TEAMD_URL_INPUT:-http://127.0.0.1:8787}"
   cat >&2 <<EOF
 [run-reporter] First-run setup is incomplete.
 [run-reporter] Open the Console: ${console_url} -> ⑥ 팀원·장치 -> + 새 장치 연결
-[run-reporter] Copy the issued device token, then run one of these exact forms:
+[run-reporter] Copy the issued device token into a chmod 600 file (recommended) or env var, then run:
 
   Direct teamd:
-    PEERS_DEVICE_TOKEN='<PASTE_DEVICE_TOKEN>' TEAMD_URL='http://127.0.0.1:8787' scripts/run-reporter.sh
+    PEERS_DEVICE_TOKEN_FILE='/path/to/token' TEAMD_URL='http://127.0.0.1:8787' scripts/run-reporter.sh
 
   Blind E2EE relay:
-    PEERS_DEVICE_TOKEN='<PASTE_DEVICE_TOKEN>' PEERS_RELAY_URL='wss://relay.example.com' PEERS_RELAY_HOST_ID='<TEAMD_HOST_ID>' PEERS_RELAY_HOST_PUB='<TEAMD_SIGN_PUB>' scripts/run-reporter.sh
+    PEERS_DEVICE_TOKEN_FILE='/path/to/token' PEERS_RELAY_URL='wss://relay.example.com' PEERS_RELAY_HOST_ID='<TEAMD_HOST_ID>' PEERS_RELAY_HOST_PUB='<TEAMD_SIGN_PUB>' scripts/run-reporter.sh
 EOF
 }
 
 missing=()
-if ! has_flag --token && [[ -z "${PEERS_DEVICE_TOKEN}" ]]; then
-  missing+=("PEERS_DEVICE_TOKEN")
+if ! has_flag --token && ! has_flag --token-file && [[ -z "${PEERS_DEVICE_TOKEN}" && -z "${PEERS_DEVICE_TOKEN_FILE}" ]]; then
+  missing+=("PEERS_DEVICE_TOKEN_FILE or PEERS_DEVICE_TOKEN")
 fi
 if ! has_flag --teamd-url && ! has_flag --relay-url && [[ -z "${TEAMD_URL_INPUT}" && -z "${PEERS_RELAY_URL}" ]]; then
   # The local default is convenient, but a first-time remote worker should make an explicit choice.
@@ -160,8 +237,47 @@ else
   fi
 fi
 
-if [[ -n "${PEERS_DEVICE_TOKEN}" ]] && ! has_flag --token; then
-  ARGS+=(--token "${PEERS_DEVICE_TOKEN}")
+SUPPORTS_TOKEN_FILE=0
+if [[ -x "${REPORTER_BIN}" ]]; then
+  HELP_OUT="$("${REPORTER_BIN}" --help 2>&1 || true)"
+  if grep -q -- '--token-file' <<<"${HELP_OUT}"; then
+    SUPPORTS_TOKEN_FILE=1
+  fi
+elif [[ "${DRY_RUN}" == "1" ]]; then
+  SUPPORTS_TOKEN_FILE=1
+fi
+
+if [[ "${SUPPORTS_TOKEN_FILE}" == "1" ]]; then
+  if has_flag --token; then
+    echo "[run-reporter] WARNING: --token exposes credentials in argv; prefer --token-file or PEERS_DEVICE_TOKEN." >&2
+  elif has_flag --token-file; then
+    :
+  elif [[ -n "${PEERS_DEVICE_TOKEN_FILE}" ]]; then
+    ARGS+=(--token-file "${PEERS_DEVICE_TOKEN_FILE}")
+  elif [[ -n "${PEERS_DEVICE_TOKEN}" ]]; then
+    export PEERS_DEVICE_TOKEN
+  fi
+else
+  echo "[run-reporter] WARNING: ${REPORTER_BIN} does not support --token-file; using legacy --token argv fallback. Upgrade peers-reporter to avoid exposing credentials in argv." >&2
+  if ! has_flag --token; then
+    TOKEN_FILE_SRC=""
+    if has_flag --token-file; then
+      TOKEN_FILE_SRC="$(get_flag_value --token-file || true)"
+      strip_flag_with_value --token-file
+    elif [[ -n "${PEERS_DEVICE_TOKEN_FILE}" ]]; then
+      TOKEN_FILE_SRC="${PEERS_DEVICE_TOKEN_FILE}"
+    fi
+
+    if [[ -n "${PEERS_DEVICE_TOKEN}" ]]; then
+      ARGS+=(--token "${PEERS_DEVICE_TOKEN}")
+    elif [[ -n "${TOKEN_FILE_SRC}" ]]; then
+      if TOKEN_VAL="$(read_token_file_value "${TOKEN_FILE_SRC}")"; then
+        ARGS+=(--token "${TOKEN_VAL}")
+      elif [[ "${DRY_RUN}" == "0" ]]; then
+        exit 1
+      fi
+    fi
+  fi
 fi
 if [[ -n "${PEERS_OUTBOX}" ]] && ! has_flag --outbox; then
   ARGS+=(--outbox "${PEERS_OUTBOX}")
