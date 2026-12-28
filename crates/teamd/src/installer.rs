@@ -262,12 +262,16 @@ const UNIX_CHECK_CONNECTION: &str = r#"(
 "#;
 
 /// Shell step that explains missing `--verify-dir` / `--task-map` configuration after install.
+///
+/// The runner omits `--task-map` when the file does not exist because older `peers-reporter`
+/// builds fail fatally on a missing `--task-map` path, so creating the file later requires
+/// restarting the reporter.
 const UNIX_VERIFY_CONFIG_NOTICE: &str = r#"if [ -z "$VERIFY_DIR" ]; then
   echo "[peers-team] NOTICE: heartbeats are active, but .herdr/verify and .herdr/task_map.json were not detected automatically (--verify-dir/--task-map not configured)."
-  echo "[peers-team] Set PEERS_TEAM_REPO_DIR=<project_dir> and re-run (or set VERIFY_DIR/TASK_MAP in $ENV_FILE), or rely on hub fork_id resolution once enabled; with hot-reload, a task_map.json created later is picked up without restart."
+  echo "[peers-team] To enable them, either edit VERIFY_DIR/TASK_MAP in $ENV_FILE and restart the reporter, or unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>."
 elif [ -z "$TASK_MAP" ] || [ ! -f "$TASK_MAP" ]; then
-  echo "[peers-team] NOTICE: heartbeats and --verify-dir are active ($VERIFY_DIR), but .herdr/task_map.json was not found (${TASK_MAP:-unset}); --task-map was omitted."
-  echo "[peers-team] Create ${TASK_MAP:-task_map.json} (hot-reload picks it up without restart once enabled), set PEERS_TEAM_REPO_DIR=<project_dir> / edit $ENV_FILE, or rely on hub fork_id resolution once enabled."
+  echo "[peers-team] NOTICE: heartbeats and --verify-dir are active ($VERIFY_DIR), but .herdr/task_map.json was not found (${TASK_MAP:-unset}); --task-map was omitted for compatibility with reporters that fail on a missing file."
+  echo "[peers-team] To enable it, create ${TASK_MAP:-task_map.json} and restart the reporter (or edit TASK_MAP in $ENV_FILE and restart, or unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>)."
 fi
 "#;
 
@@ -995,11 +999,11 @@ $DeviceToken = $null
 Write-Host "[peers-team] Installed and started PeersTeamReporter for host_id='$HostId'."
 if ([string]::IsNullOrWhiteSpace($VerifyDir)) {{
   Write-Host '[peers-team] NOTICE: heartbeats are active, but .herdr\verify and .herdr\task_map.json were not detected automatically (--verify-dir/--task-map not configured).'
-  Write-Host "[peers-team] Set PEERS_TEAM_REPO_DIR=<project_dir> and re-run (or set VERIFY_DIR/TASK_MAP in $EnvFile), or rely on hub fork_id resolution once enabled; with hot-reload, a task_map.json created later is picked up without restart."
+  Write-Host "[peers-team] To enable them, either edit VERIFY_DIR/TASK_MAP in $EnvFile and restart the reporter, or unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>."
 }} elseif ([string]::IsNullOrWhiteSpace($TaskMap) -or -not (Test-Path $TaskMap -PathType Leaf)) {{
   $TaskMapDisplay = if ([string]::IsNullOrWhiteSpace($TaskMap)) {{ 'unset' }} else {{ $TaskMap }}
-  Write-Host "[peers-team] NOTICE: heartbeats and --verify-dir are active ($VerifyDir), but .herdr\task_map.json was not found ($TaskMapDisplay); --task-map was omitted."
-  Write-Host "[peers-team] Create $TaskMapDisplay (hot-reload picks it up without restart once enabled), set PEERS_TEAM_REPO_DIR=<project_dir> / edit $EnvFile, or rely on hub fork_id resolution once enabled."
+  Write-Host "[peers-team] NOTICE: heartbeats and --verify-dir are active ($VerifyDir), but .herdr\task_map.json was not found ($TaskMapDisplay); --task-map was omitted for compatibility with reporters that fail on a missing file."
+  Write-Host "[peers-team] To enable it, create $TaskMapDisplay and restart the reporter (or edit TASK_MAP in $EnvFile and restart, or unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>)."
 }}
 Write-Host "[peers-team] Uninstall anytime via: powershell -ExecutionPolicy Bypass -File `"$UninstallPs1`""
 "#
@@ -2041,10 +2045,22 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
             assert_bash_syntax_ok(&format!("{os:?} installer notice"), &script);
             assert!(script.contains("NOTICE: heartbeats are active"), "{os:?}");
             assert!(script.contains(".herdr/verify and .herdr/task_map.json"), "{os:?}");
-            assert!(script.contains("PEERS_TEAM_REPO_DIR"), "{os:?}");
-            assert!(script.contains("fork_id resolution"), "{os:?}");
-            assert!(script.contains("hot-reload"), "{os:?}");
-            assert!(script.contains("--task-map was omitted"), "{os:?}");
+            assert!(
+                script.contains("edit VERIFY_DIR/TASK_MAP in $ENV_FILE and restart the reporter"),
+                "{os:?}"
+            );
+            assert!(
+                script.contains("unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>"),
+                "{os:?}"
+            );
+            assert!(script.contains("--task-map was omitted for compatibility"), "{os:?}");
+            assert!(script.contains("and restart the reporter"), "{os:?}");
+            assert!(!script.contains("fork_id"), "{os:?} must not mention fork_id");
+            assert!(!script.contains("without restart"), "{os:?} must not claim no-restart pickup");
+            assert!(
+                !script.contains("Set PEERS_TEAM_REPO_DIR=<project_dir> and re-run"),
+                "{os:?} must not advise bare re-run"
+            );
         }
 
         let (_, win) =
@@ -2056,10 +2072,16 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
         );
         assert!(win.contains("NOTICE: heartbeats are active"));
         assert!(win.contains(r".herdr\verify and .herdr\task_map.json"));
-        assert!(win.contains("PEERS_TEAM_REPO_DIR"));
-        assert!(win.contains("fork_id resolution"));
-        assert!(win.contains("hot-reload"));
-        assert!(win.contains("--task-map was omitted"));
+        assert!(win.contains("edit VERIFY_DIR/TASK_MAP in $EnvFile and restart the reporter"));
+        assert!(win.contains("unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>"));
+        assert!(win.contains("--task-map was omitted for compatibility"));
+        assert!(win.contains("and restart the reporter"));
+        assert!(!win.contains("fork_id"), "windows must not mention fork_id");
+        assert!(!win.contains("without restart"), "windows must not claim no-restart pickup");
+        assert!(
+            !win.contains("Set PEERS_TEAM_REPO_DIR=<project_dir> and re-run"),
+            "windows must not advise bare re-run"
+        );
     }
 
     #[test]
@@ -2072,9 +2094,14 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
         assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
         assert!(stdout.contains("NOTICE: heartbeats are active"), "{stdout}");
         assert!(stdout.contains(".herdr/verify and .herdr/task_map.json"), "{stdout}");
-        assert!(stdout.contains("PEERS_TEAM_REPO_DIR"), "{stdout}");
-        assert!(stdout.contains("fork_id resolution"), "{stdout}");
-        assert!(stdout.contains("hot-reload"), "{stdout}");
+        assert!(stdout.contains("edit VERIFY_DIR/TASK_MAP in"), "{stdout}");
+        assert!(stdout.contains("restart the reporter"), "{stdout}");
+        assert!(
+            stdout.contains("unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("fork_id"), "{stdout}");
+        assert!(!stdout.contains("without restart"), "{stdout}");
 
         // 2. verify_dir configured via repo_dir, task_map.json absent.
         let missing_map = Machine::new("notice_missing_map");
@@ -2092,9 +2119,14 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
         assert!(stdout.contains("heartbeats and --verify-dir are active"), "{stdout}");
-        assert!(stdout.contains("--task-map was omitted"), "{stdout}");
-        assert!(stdout.contains("fork_id resolution"), "{stdout}");
-        assert!(stdout.contains("hot-reload"), "{stdout}");
+        assert!(stdout.contains("--task-map was omitted for compatibility"), "{stdout}");
+        assert!(stdout.contains("and restart the reporter"), "{stdout}");
+        assert!(
+            stdout.contains("unregister this device in the console and re-run with PEERS_TEAM_REPO_DIR=<project_dir>"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("fork_id"), "{stdout}");
+        assert!(!stdout.contains("without restart"), "{stdout}");
 
         // 3. Both verify_dir and task_map.json present -> no missing-config NOTICE.
         let configured = Machine::new("notice_both_configured");
