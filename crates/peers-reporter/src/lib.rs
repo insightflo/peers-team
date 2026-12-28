@@ -1237,9 +1237,11 @@ impl ReporterClient {
                     error: None,
                     response: Some(resp_body),
                 });
-            } else if status == 400 && resp_body.to_string().contains("missing_coder_model") {
-                // Retain the pending bundle (neither deleting nor blacklisting) so fixing
-                // task_map/dgate.db and restarting or rescanning refreshes and delivers it.
+            } else if (status == 400 && resp_body.to_string().contains("missing_coder_model"))
+                || (status == 409 && resp_body.to_string().contains("no recorded worker yet"))
+            {
+                // Retain pending bundles (neither deleting nor blacklisting) so fixing
+                // task_map/dgate.db or moving the task to verifying allows delivery.
                 let attempts = item.attempts + 1;
                 let delay = backoff_sec(attempts);
                 let err_msg = format!("HTTP {status}: {resp_body}");
@@ -1407,6 +1409,100 @@ pub struct DetailedTaskMapping {
 pub enum TaskMapping {
     TaskId(String),
     Detailed(DetailedTaskMapping),
+}
+
+/// Backfill `assignee_model` on pending outbox bundles even when verdict files are gone.
+pub fn refresh_pending_missing_models(
+    outbox: &FileOutbox,
+    task_map: &HashMap<String, TaskMapping>,
+    dgate_db_path: Option<&Path>,
+) -> usize {
+    let Ok(pending_paths) = outbox.list_pending() else {
+        return 0;
+    };
+    let mut updated = 0usize;
+    for path in pending_paths {
+        let Ok(mut item) = outbox.read_item(&path) else {
+            continue;
+        };
+        let has_model = item
+            .payload
+            .get("assignee_model")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+            || item
+                .payload
+                .get("coder_model")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+            || item
+                .payload
+                .get("verdict")
+                .and_then(|v| v.get("assignee_model"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+            || item
+                .payload
+                .get("verdict")
+                .and_then(|v| v.get("coder_model"))
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+        let needs_refresh = !has_model
+            || item
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("missing_coder_model"));
+        if !needs_refresh {
+            continue;
+        }
+        let fork_id = item
+            .payload
+            .get("fork_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                item.payload
+                    .get("verdict")
+                    .and_then(|v| v.get("fork_id"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or("")
+            .to_string();
+        if fork_id.is_empty() {
+            continue;
+        }
+        let mapped_model = match task_map.get(&fork_id) {
+            Some(TaskMapping::Detailed(det)) if !det.assignee_model.trim().is_empty() => {
+                Some(det.assignee_model.trim().to_string())
+            }
+            _ => None,
+        };
+        let resolved_model = mapped_model.or_else(|| {
+            dgate_db_path
+                .and_then(|db_path| read_dgate_fork(db_path, &fork_id).ok())
+                .and_then(|meta| meta.fork)
+                .and_then(|f| non_empty_str(f.get("assignee_model")).map(str::to_string))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+        let Some(model) = resolved_model else {
+            continue;
+        };
+        if let Some(obj) = item.payload.as_object_mut() {
+            obj.insert("assignee_model".to_string(), Value::String(model));
+            item.next_retry_at = 0.0;
+            item.last_error = None;
+            if outbox.update_item(&path, &item).is_ok() {
+                eprintln!(
+                    "[peers-reporter] backfilled coder model for pending evidence {}",
+                    item.idempotency_key
+                );
+                updated += 1;
+            }
+        }
+    }
+    updated
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1653,6 +1749,13 @@ impl ReporterDaemon {
             }
         }
         self.report_errors(scan_errors);
+        if !self.task_map.is_empty() || self.dgate_db_path.is_some() {
+            refresh_pending_missing_models(
+                self.client.outbox(),
+                &self.task_map,
+                self.dgate_db_path.as_deref(),
+            );
+        }
         let flush = self.client.flush_outbox(respect_backoff);
         Ok(DaemonRunResult { enqueued, flush })
     }
@@ -3058,6 +3161,109 @@ mod tests {
         .unwrap();
         let second = client.flush_outbox(true);
         assert_eq!(second.sent, 1, "{second:?}");
+        assert!(client.outbox().list_pending().unwrap().is_empty());
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn no_recorded_worker_409_retries_and_missing_verdict_file_backfills_model() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_thread = thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            for line in String::from_utf8_lossy(&raw[..pos]).lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if raw.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&raw).to_string();
+                let (code, body) = if idx == 0 {
+                    (
+                        "409 Conflict",
+                        r#"{"error":"Task T-NRW-1 has no recorded worker yet (running). Claim it or move it to `verifying` before submitting a passing check."}"#,
+                    )
+                } else {
+                    assert!(
+                        req.contains("anthropic/claude-opus-4"),
+                        "backfilled model expected on retry: {req}"
+                    );
+                    ("200 OK", r#"{"ok":true,"task_status":"verified"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let dir = TempDir::new("reporter_nrw_backfill");
+        let outbox = FileOutbox::new(dir.path.join("outbox"), 10).unwrap();
+        // Enqueue a pending bundle WITHOUT any verdict file on disk and WITHOUT assignee_model.
+        outbox
+            .enqueue(
+                "fk_nrw1:abc1234:deadbeef",
+                "/evidence",
+                json!({
+                    "task_id": "T-NRW-1",
+                    "fork_id": "fk_nrw1",
+                    "idempotency_key": "fk_nrw1:abc1234:deadbeef",
+                    "verdict": {"decision": "pass", "target_head": "abc1234", "producer_model": "google/gemini-2.5-pro"}
+                }),
+            )
+            .unwrap();
+        let client = ReporterClient::new(&format!("http://{addr}"), "tok", outbox, 5.0);
+        let r1 = client.flush_outbox(false);
+        assert_eq!(r1.rejected, 0, "409 no recorded worker must NOT be permanently rejected: {r1:?}");
+        assert_eq!(r1.failed, 1);
+        assert_eq!(client.outbox().list_pending().unwrap().len(), 1);
+        assert!(!client.outbox().is_rejected("fk_nrw1:abc1234:deadbeef"));
+
+        // Operator populates assignee_model in task_map while verdict file is absent.
+        let mut task_map = HashMap::new();
+        task_map.insert(
+            "fk_nrw1".to_string(),
+            TaskMapping::Detailed(DetailedTaskMapping {
+                task_id: "T-NRW-1".to_string(),
+                branch: String::new(),
+                head: String::new(),
+                assignee_model: "anthropic/claude-opus-4".to_string(),
+                reporter_peer_id: "mac-rep".to_string(),
+                evidence_files: Vec::new(),
+            }),
+        );
+        let updated = refresh_pending_missing_models(client.outbox(), &task_map, None);
+        assert_eq!(updated, 1, "expected pending outbox item to be backfilled without verdict file");
+        let r2 = client.flush_outbox(true);
+        assert_eq!(r2.sent, 1, "{r2:?}");
         assert!(client.outbox().list_pending().unwrap().is_empty());
         server_thread.join().unwrap();
     }
