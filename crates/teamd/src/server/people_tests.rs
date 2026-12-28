@@ -2097,3 +2097,119 @@ fn member_extra_guard_and_visibility_tests() {
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
+
+#[test]
+fn schedule_updated_audit_filters_non_visible_task_refs() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let ty = invite_member(&hub, "Ty Member", &["peers-bridge"]);
+    let base = hub.base.clone();
+
+    let t_visible = create_task_in(&hub, "peers-bridge", "api", "visible peer task");
+    let t_shared = create_task_in(&hub, "peers-bridge", "api", "shared task");
+
+    // Ty submits an unapproved proposal in the shared project.
+    let prop_resp = mcp_tool(
+        &base,
+        &ty.token,
+        "create_task",
+        json!({"project_id": "peers-bridge", "area_id": "api", "title": "ty draft proposal"}),
+    );
+    tool_ok(&prop_resp, "ty proposal");
+    let ty_proposal = prop_resp["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Update schedule fields so both `to` and `from` audit entries reference:
+    // a visible task, another project's task, and another member's unapproved proposal.
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).expect("open hub db");
+        db::update_task(
+            &conn,
+            &t_shared,
+            &json!({
+                "depends_on": [t_visible.as_str(), hub.hidden_task.as_str(), ty_proposal.as_str()],
+                "parent_task_id": ty_proposal.as_str(),
+                "sort_order": 42,
+            }),
+            "human",
+        )
+        .expect("first schedule update");
+        db::update_task(
+            &conn,
+            &t_shared,
+            &json!({
+                "depends_on": [t_visible.as_str()],
+                "parent_task_id": t_visible.as_str(),
+            }),
+            "human",
+        )
+        .expect("second schedule update");
+    }
+
+    // Mia sees the visible task ID and non-ID schedule field, but not non-visible task IDs.
+    let mia_resp = mcp_tool(&base, &mia.token, "get_task_timeline", json!({"task_id": t_shared}));
+    tool_ok(&mia_resp, "mia timeline");
+    let mia_audit: Vec<Value> = mia_resp["result"]["structuredContent"]["audit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "schedule_updated")
+        .cloned()
+        .collect();
+    assert_eq!(mia_audit.len(), 2, "{mia_audit:?}");
+
+    let first_changes = &mia_audit[0]["detail"]["changes"];
+    assert_eq!(
+        first_changes["depends_on"]["to"],
+        json!([t_visible.as_str(), MASKED_DEP, MASKED_DEP]),
+        "{first_changes:?}"
+    );
+    assert_eq!(first_changes["parent_task_id"]["from"], Value::Null, "{first_changes:?}");
+    assert_eq!(first_changes["parent_task_id"]["to"], json!(MASKED_DEP), "{first_changes:?}");
+    assert_eq!(first_changes["sort_order"]["to"], json!(42), "{first_changes:?}");
+
+    let second_changes = &mia_audit[1]["detail"]["changes"];
+    assert_eq!(
+        second_changes["depends_on"]["from"],
+        json!([t_visible.as_str(), MASKED_DEP, MASKED_DEP]),
+        "{second_changes:?}"
+    );
+    assert_eq!(second_changes["depends_on"]["to"], json!([t_visible.as_str()]), "{second_changes:?}");
+    assert_eq!(second_changes["parent_task_id"]["from"], json!(MASKED_DEP), "{second_changes:?}");
+    assert_eq!(
+        second_changes["parent_task_id"]["to"],
+        json!(t_visible.as_str()),
+        "{second_changes:?}"
+    );
+
+    let mia_audit_text = serde_json::to_string(&mia_audit).unwrap();
+    assert!(!mia_audit_text.contains(&hub.hidden_task), "{mia_audit_text}");
+    assert!(!mia_audit_text.contains(&ty_proposal), "{mia_audit_text}");
+    assert!(!mia_audit_text.contains(SENTINEL), "{mia_audit_text}");
+
+    // Ty still sees their own proposal ID, while the other project's task ID stays masked.
+    let ty_resp = mcp_tool(&base, &ty.token, "get_task_timeline", json!({"task_id": t_shared}));
+    tool_ok(&ty_resp, "ty timeline");
+    let ty_audit: Vec<Value> = ty_resp["result"]["structuredContent"]["audit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "schedule_updated")
+        .cloned()
+        .collect();
+    assert_eq!(ty_audit.len(), 2, "{ty_audit:?}");
+    assert_eq!(
+        ty_audit[0]["detail"]["changes"]["depends_on"]["to"],
+        json!([t_visible.as_str(), MASKED_DEP, ty_proposal.as_str()]),
+        "{ty_audit:?}"
+    );
+    assert_eq!(
+        ty_audit[0]["detail"]["changes"]["parent_task_id"]["to"],
+        json!(ty_proposal.as_str()),
+        "{ty_audit:?}"
+    );
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
