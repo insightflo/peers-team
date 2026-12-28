@@ -16,7 +16,16 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import __version__, broker_client as broker_mod, db, evidence, github_sync, inflight, state_machine
+from . import (
+    __version__,
+    broker_client as broker_mod,
+    completion,
+    db,
+    evidence,
+    github_sync,
+    inflight,
+    state_machine,
+)
 from .seed import seed_demo_data
 
 logger = logging.getLogger(__name__)
@@ -98,6 +107,19 @@ def is_cross_site_request(method: str, headers: Mapping[str, str]) -> bool:
     return _without_default_port(authority) != _without_default_port(host)
 
 
+def is_person_at_console(headers: Mapping[str, str]) -> bool:
+    """Return True when the console page sent this request, not an agent or a script.
+
+    This server has no sign-in, so nothing proves who is asking. This keeps agents from
+    finishing work by mistake; it does not stop someone who forges browser headers.
+    """
+    fetch_site = headers.get("Sec-Fetch-Site")
+    if fetch_site is not None:
+        return fetch_site.strip().lower() == "same-origin"
+    # Browsers leave it out on plain http; is_cross_site_request checked Origin already.
+    return bool((headers.get("Origin") or "").strip())
+
+
 class TeamdRequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -129,6 +151,11 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
     @property
     def teamd(self) -> "TeamdServer":
         return self.server  # type: ignore[return-value]
+
+    def _send_agent_cannot_finish(self, refusal: str) -> None:
+        self._send_json(
+            HTTPStatus.FORBIDDEN, {"code": "agent_cannot_finish", "error": refusal}
+        )
 
     def _send_cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -481,6 +508,11 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/tasks":
+                if not is_person_at_console(self.headers):
+                    refusal = completion.agent_new_task_refusal(str(body.get("status") or ""))
+                    if refusal is not None:
+                        self._send_agent_cannot_finish(refusal)
+                        return
                 with self.teamd.db_lock:
                     created = db.create_task(self.teamd.conn, body)
                 self.teamd.bus.publish("task_created", {"task_id": created["task_id"]})
@@ -529,6 +561,18 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 if not new_status:
                     raise ValueError("status is required.")
                 with self.teamd.db_lock:
+                    if not is_person_at_console(self.headers):
+                        task = db.get_task(self.teamd.conn, task_id)
+                        if task is None:
+                            raise LookupError(f"Task not found: {task_id}")
+                        refusal = completion.agent_refusal(
+                            task,
+                            str(new_status),
+                            github_connected=self.teamd.github_client is not None,
+                        )
+                        if refusal is not None:
+                            self._send_agent_cannot_finish(refusal)
+                            return
                     updated = db.transition_task(
                         self.teamd.conn,
                         task_id=task_id,

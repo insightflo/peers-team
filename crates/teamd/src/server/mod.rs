@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use teamd_access_invariants as inv;
+use teamd_core::completion;
 use teamd_core::db::{self, DbError};
 use teamd_core::evidence::{self, EvidenceError};
 use teamd_core::inflight;
@@ -761,7 +762,7 @@ fn dispatch_request(
     }
     match req.method.as_str() {
         "GET" => handle_get(req, state),
-        "POST" => handle_post(req, state, peer_ip),
+        "POST" => handle_post(req, state, peer_ip, access),
         "PATCH" => handle_patch(req, state),
         "DELETE" => handle_delete(req, state),
         other => HttpResponse::json(405, json!({"error": format!("Method not allowed: {other}")})),

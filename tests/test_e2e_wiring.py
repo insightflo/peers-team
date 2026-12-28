@@ -434,7 +434,9 @@ class E2EWiringTest(unittest.TestCase):
         self.assertEqual(hb["response"]["status"], "running")
         self.assertEqual(hb["response"]["fork_id"], "fk-wire-1")
 
-        # 4) Reporter submits valid two-way pass verdict
+        # 4) Hand off task to verifying, then reporter submits valid two-way pass verdict
+        with server.db_lock:
+            db.transition_task(server.conn, task_id, "verifying", actor=ids["peer_id"])
         verdict_path = _write_verdict(
             self.verdict_dir / "fk-wire-1-verdict.json",
             {
@@ -523,6 +525,8 @@ class E2EWiringTest(unittest.TestCase):
             outbox=FileOutbox(self.outbox_dir),
         )
         reporter.send_heartbeat(task_id=task_id, fork_id="fk-oneway", peer_id=ids["peer_id"])
+        with server.db_lock:
+            db.transition_task(server.conn, task_id, "verifying", actor=ids["peer_id"])
 
         verdict_path = _write_verdict(
             self.verdict_dir / "fk-oneway-verdict.json",
@@ -595,6 +599,8 @@ class E2EWiringTest(unittest.TestCase):
         outbox = FileOutbox(self.outbox_dir)
         reporter = ReporterClient(teamd_url=base_url, device_token=token, outbox=outbox)
         reporter.send_heartbeat(task_id=task_id, fork_id="fk-samefam", peer_id=ids["peer_id"])
+        with server.db_lock:
+            db.transition_task(server.conn, task_id, "verifying", actor=ids["peer_id"])
 
         verdict_path = _write_verdict(
             self.verdict_dir / "fk-samefam-verdict.json",

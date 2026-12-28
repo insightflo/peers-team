@@ -401,6 +401,12 @@ def record_heartbeat(
     return updated
 
 
+# Statuses whose expired lease means that an agent went silent before finishing.
+# ``verifying`` is left out: the work exists and only its check is missing, so handing the
+# task on would have it done again. It stays, and the inbox shows the check as overdue.
+REQUEUED_ON_EXPIRY = ("dispatched", "accepted", "running")
+
+
 def sweep_expired_leases(
     conn: sqlite3.Connection,
     now: int | None = None,
@@ -415,7 +421,7 @@ def sweep_expired_leases(
     """
     ts = now if now is not None else now_ms()
     events: list[dict[str, Any]] = []
-    placeholders = ",".join("?" for _ in ACTIVE_TASK_STATUSES)
+    placeholders = ",".join("?" for _ in REQUEUED_ON_EXPIRY)
 
     with transaction(conn):
         expired_rows = conn.execute(
@@ -426,7 +432,7 @@ def sweep_expired_leases(
               AND lease_until <= ?
             ORDER BY lease_until ASC, task_id ASC
             """,
-            (*ACTIVE_TASK_STATUSES, ts),
+            (*REQUEUED_ON_EXPIRY, ts),
         ).fetchall()
 
         for row in expired_rows:

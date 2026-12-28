@@ -67,6 +67,30 @@ pub(super) fn cross_site_response() -> HttpResponse {
     )
 }
 
+/// Whether a person sent this from the console page, as opposed to an agent or a script.
+///
+/// With sign-in on, the page also carries the owner's session. An open hub has nothing
+/// that proves who is asking, so there this only keeps agents from finishing work by
+/// mistake; it does not stop someone who forges the headers a browser sets.
+pub(super) fn is_person_at_console(req: &HttpRequest, access: &RequestAccess) -> bool {
+    let from_page = match req.header("sec-fetch-site").map(str::trim) {
+        Some(site) => site.eq_ignore_ascii_case("same-origin"),
+        // Browsers leave it out on plain http; `is_cross_site_request` checked `Origin`.
+        None => req.header("origin").is_some_and(|origin| !origin.trim().is_empty()),
+    };
+    from_page
+        && match access {
+            RequestAccess::Anonymous | RequestAccess::OwnerSession { .. } => true,
+            // The command line's credentials are what agents on that machine use.
+            RequestAccess::OwnerCredential { kind, .. } => *kind == "browser_session",
+            RequestAccess::Machine { .. } => false,
+        }
+}
+
+pub(super) fn agent_cannot_finish_response(refusal: String) -> HttpResponse {
+    HttpResponse::json(403, json!({"code": "agent_cannot_finish", "error": refusal}))
+}
+
 pub(super) fn unauthorized_response(auth: &AuthConfig) -> HttpResponse {
     HttpResponse::json(
         401,

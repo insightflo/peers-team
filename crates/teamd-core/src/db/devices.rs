@@ -1071,6 +1071,7 @@ pub fn get_overview(
         "thread": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("thread")).count(),
         "blocked_task": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("blocked_task")).count(),
         "merge_pr": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("merge_pr")).count(),
+        "check_task": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("check_task")).count(),
     });
 
     let online_devices = devices

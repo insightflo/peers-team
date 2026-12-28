@@ -518,6 +518,12 @@ struct ExpiredTaskRow {
     lease_until: Option<i64>,
 }
 
+/// Statuses whose expired lease means that an agent went silent before finishing.
+///
+/// `verifying` is left out: the work exists and only its check is missing, so handing the
+/// task on would have it done again. It stays, and the inbox shows the check as overdue.
+const REQUEUED_ON_EXPIRY: &[&str] = &["dispatched", "accepted", "running"];
+
 /// Sweep tasks whose active lease has expired.
 ///
 /// - If `attempt + 1 < MAX_ATTEMPTS`: transitions through `requeued` back to `queued`,
@@ -533,7 +539,7 @@ pub fn sweep_expired_leases(
     let mut events: Vec<Value> = Vec::new();
 
     with_transaction(conn, |c| {
-        let placeholders: Vec<String> = (2..2 + ACTIVE_TASK_STATUSES.len())
+        let placeholders: Vec<String> = (2..2 + REQUEUED_ON_EXPIRY.len())
             .map(|i| format!("?{i}"))
             .collect();
         let sql = format!(
@@ -545,9 +551,9 @@ pub fn sweep_expired_leases(
              ORDER BY lease_until ASC, task_id ASC",
             placeholders.join(",")
         );
-        let mut query_params: Vec<SqlValue> = Vec::with_capacity(ACTIVE_TASK_STATUSES.len() + 1);
+        let mut query_params: Vec<SqlValue> = Vec::with_capacity(REQUEUED_ON_EXPIRY.len() + 1);
         query_params.push(SqlValue::Integer(ts));
-        for s in ACTIVE_TASK_STATUSES {
+        for s in REQUEUED_ON_EXPIRY {
             query_params.push(SqlValue::Text((*s).to_string()));
         }
 

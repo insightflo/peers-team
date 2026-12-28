@@ -1237,6 +1237,30 @@ impl ReporterClient {
                     error: None,
                     response: Some(resp_body),
                 });
+            } else if status == 400 && resp_body.to_string().contains("missing_coder_model") {
+                // Retain the pending bundle (neither deleting nor blacklisting) so fixing
+                // task_map/dgate.db and restarting or rescanning refreshes and delivers it.
+                let attempts = item.attempts + 1;
+                let delay = backoff_sec(attempts);
+                let err_msg = format!("HTTP {status}: {resp_body}");
+                item.attempts = attempts;
+                item.next_retry_at = now_sec_f64() + delay as f64;
+                item.last_error = Some(err_msg.clone());
+                let _ = self.outbox.update_item(&path, &item);
+                eprintln!("[peers-reporter] retaining pending evidence {key} ({err_msg})");
+                failed += 1;
+                next_backoff_sec = next_backoff_sec.max(delay);
+                results.push(FlushItemResult {
+                    idempotency_key: Some(key),
+                    path: None,
+                    outcome: "retry".to_string(),
+                    status: Some(status),
+                    attempts: Some(attempts),
+                    backoff_sec: Some(delay),
+                    reason: None,
+                    error: Some(err_msg),
+                    response: None,
+                });
             } else if PERMANENT_REJECT_STATUSES.contains(&status) {
                 let reason = format!("HTTP {status}: {resp_body}");
                 let _ = self.outbox.remember_rejected_key(&key);
@@ -1489,7 +1513,41 @@ pub fn scan_verify_dir(
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                if outbox.is_sent(&key) || outbox.is_pending(&key) || outbox.is_rejected(&key) {
+                if outbox.is_sent(&key) || outbox.is_rejected(&key) {
+                    return Ok(None);
+                }
+                if outbox.is_pending(&key) {
+                    let pending_path = outbox.path_for_key(&key);
+                    let new_model = bundle
+                        .get("assignee_model")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if !new_model.is_empty() {
+                        if let Ok(mut existing) = outbox.read_item(&pending_path) {
+                            let existing_model = existing
+                                .payload
+                                .get("assignee_model")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .unwrap_or("");
+                            let needs_model = existing_model.is_empty()
+                                || existing
+                                    .last_error
+                                    .as_deref()
+                                    .is_some_and(|e| e.contains("missing_coder_model"));
+                            if needs_model {
+                                existing.payload = bundle;
+                                existing.next_retry_at = 0.0;
+                                existing.last_error = None;
+                                outbox.update_item(&pending_path, &existing)?;
+                                eprintln!(
+                                    "[peers-reporter] refreshed pending evidence {key} with coder model"
+                                );
+                                return Ok(Some((key, pending_path)));
+                            }
+                        }
+                    }
                     return Ok(None);
                 }
                 let path = outbox.enqueue(&key, endpoint, bundle)?;
@@ -2872,5 +2930,135 @@ mod tests {
 
         uplink.shutdown();
         relay.shutdown();
+    }
+
+    #[test]
+    fn missing_coder_model_retains_outbox_item_and_refreshes_on_rescan() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_thread = thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if raw.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&raw).to_string();
+                let (code, body) = if idx == 0 {
+                    assert!(
+                        !req.contains("anthropic/claude-opus-4"),
+                        "first attempt should lack coder model"
+                    );
+                    (
+                        "400 Bad Request",
+                        r#"{"error":"missing coder_model","code":"missing_coder_model"}"#,
+                    )
+                } else {
+                    assert!(
+                        req.contains("anthropic/claude-opus-4"),
+                        "second attempt should carry refreshed model: {req}"
+                    );
+                    ("200 OK", r#"{"ok":true,"task_status":"verified"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let dir = TempDir::new("reporter_missing_model");
+        let vdir = dir.path.join("verify");
+        fs::create_dir_all(&vdir).unwrap();
+        let verdict_file = vdir.join("fk_mm1-verdict.json");
+        fs::write(
+            &verdict_file,
+            serde_json::to_string(&json!({
+                "fork_id": "fk_mm1",
+                "target_head": "abc1234",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let outbox = FileOutbox::new(dir.path.join("outbox"), 10).unwrap();
+        let mut task_map = HashMap::new();
+        task_map.insert(
+            "fk_mm1".to_string(),
+            TaskMapping::TaskId("T-MM-1".to_string()),
+        );
+        let mut errs = Vec::new();
+        let enq = scan_verify_dir(&vdir, &task_map, &outbox, None, "mac-rep", "/evidence", &mut errs)
+            .unwrap();
+        assert_eq!(enq.len(), 1);
+        let client = ReporterClient::new(&format!("http://{addr}"), "tok", outbox, 5.0);
+        let first = client.flush_outbox(false);
+        assert_eq!(first.failed, 1);
+        assert_eq!(first.results[0].status, Some(400), "{first:?}");
+        assert_eq!(
+            client.outbox().list_pending().unwrap().len(),
+            1,
+            "missing_coder_model must keep pending outbox item on disk"
+        );
+
+        // Operator populates assignee_model in task_map; rescan refreshes pending item in place.
+        task_map.insert(
+            "fk_mm1".to_string(),
+            TaskMapping::Detailed(DetailedTaskMapping {
+                task_id: "T-MM-1".to_string(),
+                branch: String::new(),
+                head: String::new(),
+                assignee_model: "anthropic/claude-opus-4".to_string(),
+                reporter_peer_id: "mac-rep".to_string(),
+                evidence_files: Vec::new(),
+            }),
+        );
+        let mut errs2 = Vec::new();
+        let _ = scan_verify_dir(
+            &vdir,
+            &task_map,
+            client.outbox(),
+            None,
+            "mac-rep",
+            "/evidence",
+            &mut errs2,
+        )
+        .unwrap();
+        let second = client.flush_outbox(true);
+        assert_eq!(second.sent, 1, "{second:?}");
+        assert!(client.outbox().list_pending().unwrap().is_empty());
+        server_thread.join().unwrap();
     }
 }

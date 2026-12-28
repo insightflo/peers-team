@@ -445,6 +445,29 @@ class LeaseSweepAndWatchdogTest(unittest.TestCase):
         same = db.transition_task(self.conn, "T-VERIFY", "verifying", priority="P0")
         self.assertEqual(same["lease_until"], verifying["lease_until"])
 
+    def test_finished_work_waits_for_its_check_instead_of_being_done_again(self) -> None:
+        _insert_task(self.conn, "T-CHECK", attempt=1, ts=self.base_ts)
+        assign_task(self.conn, "T-CHECK", assignee_id="coder-1", broker_msg_id=403, now=self.base_ts)
+        db.transition_task(self.conn, "T-CHECK", "verifying")
+        self.conn.execute("UPDATE tasks SET lease_until = 1 WHERE task_id = 'T-CHECK'")
+
+        def overdue() -> list[str]:
+            return [i["ref_id"] for i in db.list_inbox(self.conn) if i["kind"] == "check_task"]
+
+        self.assertEqual(sweep_expired_leases(self.conn), [])
+        kept = db.get_task(self.conn, "T-CHECK")
+        assert kept is not None
+        self.assertEqual(
+            (kept["status"], kept["assignee_id"], kept["attempt"]), ("verifying", "coder-1", 1)
+        )
+        self.assertEqual(overdue(), ["T-CHECK"], "the person sees that the check is missing")
+
+        # A task nobody holds a lease on counts from its last change.
+        self.conn.execute("UPDATE tasks SET lease_until = NULL WHERE task_id = 'T-CHECK'")
+        self.assertEqual(overdue(), [])
+        self.conn.execute("UPDATE tasks SET updated_at = 1 WHERE task_id = 'T-CHECK'")
+        self.assertEqual(overdue(), ["T-CHECK"])
+
     def test_lease_watchdog_start_sweep_and_stop(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "watchdog.db"

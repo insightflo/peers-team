@@ -824,13 +824,21 @@ fn sync_task_pulls(
                 .map_err(db_err)?;
             if closed > 0 {
                 merged += 1;
-                let detail = json!({
+                let mut detail = json!({
                     "from": "verified",
                     "to": "done",
                     "pr_number": number,
                     "merge_sha": sha,
                     "branch": pull["head"]["ref"],
                 });
+                annotate_merge_head_check(
+                    &tx,
+                    &task_id,
+                    pull["head"]["sha"].as_str(),
+                    sha,
+                    now_ms,
+                    &mut detail,
+                );
                 add_audit(&tx, &task_id, now_ms, "merged", &detail).map_err(db_err)?;
             }
         }
@@ -1213,6 +1221,7 @@ pub fn sync_project_branches(
             let mut ci_status: Option<String> = None;
             let mut pr_merged = false;
             let mut merge_commit_sha: Option<String> = None;
+            let mut pr_head_sha: Option<String> = None;
             let mut pr_number: Option<i64> = None;
             let mut pr_title: Option<String> = None;
             let mut pr_summary: Option<String> = None;
@@ -1257,6 +1266,12 @@ pub fn sync_project_branches(
                         .unwrap_or(false);
                     merge_commit_sha = pr_detail
                         .get("merge_commit_sha")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    pr_head_sha = pr_detail
+                        .get("head")
+                        .and_then(|h| h.get("sha"))
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                         .map(String::from);
@@ -1499,15 +1514,23 @@ pub fn sync_project_branches(
                         )
                         .map_err(|e| format!("DB update task done failed: {e}"))?;
 
-                        let detail = json!({
+                        let mut detail_val = json!({
                             "from": "verified",
                             "to": "done",
                             "pr_number": pnum,
                             "merge_sha": msha,
                             "branch": area.branch,
                             "area_id": area.area_id,
-                        })
-                        .to_string();
+                        });
+                        annotate_merge_head_check(
+                            &tx,
+                            &tid,
+                            pr_head_sha.as_deref(),
+                            &msha,
+                            now_ms,
+                            &mut detail_val,
+                        );
+                        let detail = detail_val.to_string();
 
                         tx.execute(
                             "INSERT INTO task_audit (task_id, at, actor, event, detail)
@@ -1570,6 +1593,58 @@ pub fn sync_project_branches(
         "errors": errors,
         "remote_todos": remote_todos,
     }))
+}
+
+fn annotate_merge_head_check(
+    tx: &rusqlite::Connection,
+    task_id: &str,
+    pr_head_sha: Option<&str>,
+    merge_sha: &str,
+    now_ms: i64,
+    detail: &mut Value,
+) {
+    let verified_head: Option<String> = tx
+        .query_row(
+            "SELECT target_head FROM evidence
+             WHERE task_id = ?1 AND valid = 1 AND decision = 'pass'
+               AND target_head IS NOT NULL AND TRIM(target_head) != ''
+             ORDER BY received_at DESC LIMIT 1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let Some(vh) = verified_head else {
+        return;
+    };
+    let matches_pr_head = pr_head_sha
+        .is_some_and(|h| teamd_core::evidence::heads_match(Some(&vh), Some(h)));
+    let matches_merge_sha = teamd_core::evidence::heads_match(Some(&vh), Some(merge_sha));
+    if matches_pr_head || matches_merge_sha {
+        if let Some(obj) = detail.as_object_mut() {
+            obj.insert("verified_head".into(), json!(vh));
+            obj.insert("code_changed_after_verify".into(), json!(false));
+        }
+        return;
+    }
+    let merged_ref = pr_head_sha.filter(|s| !s.is_empty()).unwrap_or(merge_sha);
+    let short_vh: String = vh.chars().take(7).collect();
+    let short_merged: String = merged_ref.chars().take(7).collect();
+    if let Some(obj) = detail.as_object_mut() {
+        obj.insert("verified_head".into(), json!(vh));
+        obj.insert("merged_head".into(), json!(merged_ref));
+        obj.insert("code_changed_after_verify".into(), json!(true));
+    }
+    let warn_text = format!(
+        "경고: 검증한 코드({short_vh})와 병합된 코드({short_merged})가 다릅니다. 완료로 처리했지만 변경된 커밋을 확인해 주세요."
+    );
+    let comment_id = teamd_core::db::new_id("CMT-");
+    let _ = tx.execute(
+        "INSERT INTO task_comments (comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind)
+         VALUES (?1, ?2, 'teamd', ?3, '[]', NULL, ?4, 'comment')",
+        params![comment_id, task_id, warn_text, now_ms],
+    );
 }
 
 #[cfg(test)]
@@ -2363,5 +2438,40 @@ mod tests {
         assert!(open("pr:12", start + 300_000).is_some(), "another pull request is new");
         conn.execute("UPDATE threads SET status = 'resolved'", []).unwrap();
         assert!(open("pr:11", start + 2 * AUTO_THREAD_QUIET_MS).is_some(), "still there a day later");
+    }
+
+    #[test]
+    fn merge_head_check_warns_only_when_merged_commit_differs() {
+        let conn = teamd_core::db::connect(std::path::Path::new(":memory:")).unwrap();
+        teamd_core::db::init_db(&conn).unwrap();
+        teamd_core::seed::seed_demo_data(&conn, false).unwrap();
+        let host: String = conn.query_row("SELECT host_id FROM devices LIMIT 1", [], |r| r.get(0)).unwrap();
+        conn.execute(
+            "INSERT INTO evidence (
+                evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                target_head, decision, producer_model, reporter_host_id, reporter_peer_id,
+                verdict_sha256, payload_path, valid, reported_at, received_at
+             ) VALUES ('EV-M1', 'k-m1', 'T-03', 'fk-1', 'ok', '1111111abcdef', 'pass', 'gpt', ?1, ?1, 's', '/tmp/x', 1, 1, 10)",
+            [&host],
+        )
+        .unwrap();
+
+        let mut same_detail = json!({"from": "verified", "to": "done"});
+        annotate_merge_head_check(&conn, "T-03", Some("1111111abcdef999"), "9999999", 100, &mut same_detail);
+        assert_eq!(same_detail["code_changed_after_verify"], false);
+        let warn_cnt_same: i64 = conn
+            .query_row("SELECT COUNT(*) FROM task_comments WHERE task_id = 'T-03' AND body LIKE '경고:%'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(warn_cnt_same, 0);
+
+        let mut diff_detail = json!({"from": "verified", "to": "done"});
+        annotate_merge_head_check(&conn, "T-03", Some("한글커밋테스트1234"), "3333333", 200, &mut diff_detail);
+        assert_eq!(diff_detail["code_changed_after_verify"], true);
+        assert_eq!(diff_detail["verified_head"], "1111111abcdef");
+        assert_eq!(diff_detail["merged_head"], "한글커밋테스트1234");
+        let warn_cnt_diff: i64 = conn
+            .query_row("SELECT COUNT(*) FROM task_comments WHERE task_id = 'T-03' AND body LIKE '경고:%'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(warn_cnt_diff, 1);
     }
 }

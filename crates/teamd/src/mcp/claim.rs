@@ -7,7 +7,7 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use teamd_core::db::{self, DbError};
-use teamd_core::state_machine;
+use teamd_core::{completion, state_machine};
 
 /// Statuses that mean "I am taking this on", as opposed to reporting progress.
 const CLAIM_STATUSES: &[&str] = &["dispatched", "accepted", "running"];
@@ -74,13 +74,24 @@ fn zero_install_device(conn: &Connection, peer_id: &str) -> Result<Option<String
         .optional()?)
 }
 
-/// Device that claimed the task over MCP, unless the task changed hands since.
+/// Device that holds the current active claim for `task_id`, if any.
 fn claimed_by(conn: &Connection, task_id: &str) -> Result<Option<String>, DbError> {
+    let status: Option<String> = conn
+        .query_row("SELECT status FROM tasks WHERE task_id = ?1", [task_id], |r| r.get(0))
+        .optional()?;
+    if matches!(status.as_deref(), Some("queued" | "requeued")) {
+        return Ok(None);
+    }
     let last: Option<(String, Option<String>)> = conn
         .query_row(
             "SELECT event, json_extract(detail, '$.host_id') FROM task_audit
              WHERE task_id = ?1
-               AND (event IN ('requeued', 'lease_expired', 'dispatched', 'assigned')
+               AND (event IN (
+                        'requeued', 'lease_expired', 'dispatched', 'assigned',
+                        'unshared_requeued', 'person_removed_requeued',
+                        'released', 'unassigned'
+                    )
+                    OR json_extract(detail, '$.to') IN ('queued', 'requeued')
                     OR (event = 'heartbeat' AND json_extract(detail, '$.phase') = ?2))
              ORDER BY seq DESC LIMIT 1",
             params![task_id, CLAIM_PHASE],
@@ -126,9 +137,15 @@ fn check_claimable(
         None => None,
     };
     if is_in_progress(status) {
-        if has_live_lease(task, now)
-            && (is_other(&reserved_for) || is_other(&claimed_by(conn, task_id)?))
-        {
+        let is_others_work = is_other(&reserved_for) || is_other(&claimed_by(conn, task_id)?);
+        if is_others_work && status == "verifying" {
+            // Finished work must not be done a second time while its check is missing.
+            return Err(DbError::Conflict(format!(
+                "Task {task_id} is finished and waits for its check, which needs no claim. Look \
+                 at the result and call submit_evidence, or call next_task for other work."
+            )));
+        }
+        if is_others_work && has_live_lease(task, now) {
             let who = text(task, "assignee_name")
                 .or_else(|| text(task, "assignee_id"))
                 .unwrap_or("another agent");
@@ -169,8 +186,109 @@ fn check_claimable(
     Ok(())
 }
 
+/// Device holding the current active claim for `task`, when one exists.
+fn worker(conn: &Connection, task: &Value) -> Result<Option<String>, DbError> {
+    claimed_by(conn, text(task, "task_id").unwrap_or(""))
+}
+
+fn trimmed_text<'a>(obj: &'a Value, key: &str) -> Option<&'a str> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn is_already_ingested(conn: &Connection, task_id: &str, evidence: &Value) -> bool {
+    let Ok(resolved_key) = teamd_core::evidence::resolve_idempotency_key(conn, task_id, evidence)
+    else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM evidence WHERE task_id = ?1 AND idempotency_key = ?2)",
+        params![task_id, resolved_key],
+        |r| r.get(0),
+    )
+    .unwrap_or(false)
+}
+
+fn is_task_author_or_submitter(conn: &Connection, task: &Value, host_id: &str) -> Result<bool, DbError> {
+    if text(task, "created_by") == Some(host_id) {
+        return Ok(true);
+    }
+    let task_id = text(task, "task_id").unwrap_or("");
+    let verifier_handover: Option<String> = conn
+        .query_row(
+            "SELECT actor FROM task_audit
+             WHERE task_id = ?1 AND event = 'transition'
+               AND json_extract(detail, '$.to') = 'verifying'
+             ORDER BY seq DESC LIMIT 1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(verifier_handover.as_deref() == Some(host_id))
+}
+
+/// Refuse a passing check that cannot prove an independent verifier on a different model.
+pub(crate) fn check_independent(
+    conn: &Connection,
+    evidence: &Value,
+    host_id: Option<&str>,
+) -> Result<(), DbError> {
+    let verdict = &evidence["verdict"];
+    let decision = trimmed_text(verdict, "decision")
+        .or_else(|| trimmed_text(evidence, "decision"))
+        .unwrap_or("");
+    if decision != "pass" {
+        return Ok(());
+    }
+    let task_id = trimmed_text(evidence, "task_id").unwrap_or("");
+    let task = match db::get_task(conn, task_id)? {
+        Some(task) => task,
+        None => return Ok(()),
+    };
+    if is_already_ingested(conn, task_id, evidence) {
+        return Ok(());
+    }
+    let worker = worker(conn, &task)?;
+    // When another agent actually worked on the task, only that worker is barred from passing it.
+    // The author/submitter guard applies only when no worker device is recorded.
+    let same_host = match (host_id, &worker) {
+        (Some(h), Some(w)) => w == h,
+        (Some(h), None) => is_task_author_or_submitter(conn, &task, h)?,
+        (None, _) => false,
+    };
+    if same_host {
+        return Err(DbError::Conflict(format!(
+            "You did the work of task {task_id}, so you cannot pass it yourself. Set it to \
+             `verifying` and leave it there; another agent, with its own token and on a \
+             different model, checks it and calls submit_evidence."
+        )));
+    }
+    let status = text(&task, "status").unwrap_or("");
+    if worker.is_none() && status != "verifying" {
+        return Err(DbError::Conflict(format!(
+            "Task {task_id} has no recorded worker yet ({status}). Claim it or move it to \
+             `verifying` before submitting a passing check."
+        )));
+    }
+    let names_model = trimmed_text(evidence, "assignee_model")
+        .or_else(|| trimmed_text(verdict, "assignee_model"))
+        .or_else(|| trimmed_text(evidence, "coder_model"))
+        .or_else(|| trimmed_text(verdict, "coder_model"))
+        .is_some();
+    if names_model {
+        return Ok(());
+    }
+    Err(DbError::Validation(format!(
+        "Say in coder_model which model did the work of task {task_id}. It has to be a \
+         different model than yours, because an agent cannot pass its own work."
+    )))
+}
+
 /// Move a task to `status`; for a claim, also make the calling device its owner and start
-/// the lease that lets the watchdog hand the task on if the agent goes silent.
+/// the lease that lets the watchdog hand the task on if the agent goes silent. Handing over
+/// work that nobody claimed counts as a claim, so that the hub knows who did it.
 pub(super) fn claim_or_transition(
     conn: &Connection,
     task_id: &str,
@@ -178,12 +296,19 @@ pub(super) fn claim_or_transition(
     actor: &str,
     close_reason: Option<&str>,
     host_id: Option<&str>,
+    github_connected: bool,
 ) -> Result<Value, DbError> {
-    if !CLAIM_STATUSES.contains(&status) {
-        return db::transition_task(conn, task_id, status, actor, close_reason, None, None);
-    }
     let task = db::get_task(conn, task_id)?
         .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))?;
+    if let Some(refusal) = completion::agent_refusal(&task, status, github_connected) {
+        return Err(DbError::Conflict(refusal));
+    }
+    let hands_over = status == "verifying"
+        && text(&task, "status") != Some("verifying")
+        && worker(conn, &task)?.is_none();
+    if !hands_over && !CLAIM_STATUSES.contains(&status) {
+        return db::transition_task(conn, task_id, status, actor, close_reason, None, None);
+    }
     check_claimable(conn, &task, host_id, db::now_ms())?;
 
     let Some(host_id) = host_id else {
@@ -210,7 +335,8 @@ pub(super) fn claim_or_transition(
 }
 
 /// Pick what the caller can work on now: its own open tasks first, then free ones by
-/// priority. Tasks that only wait for others are returned separately, by name.
+/// priority. Finished work of other agents that still needs a check, and tasks that only
+/// wait for others, are returned separately.
 pub(super) fn next_tasks(
     conn: &Connection,
     tasks: Vec<Value>,
@@ -219,9 +345,16 @@ pub(super) fn next_tasks(
 ) -> Result<Value, DbError> {
     let now = db::now_ms();
     let mut ready: Vec<(bool, Value)> = Vec::new();
+    let mut to_check: Vec<Value> = Vec::new();
     let mut waiting: Vec<Value> = Vec::new();
     for task in tasks {
         let status = text(&task, "status").unwrap_or("").to_string();
+        if status == "verifying" {
+            if host_id.is_none() || worker(conn, &task)?.as_deref() != host_id {
+                to_check.push(task);
+            }
+            continue;
+        }
         if !matches!(
             status.as_str(),
             "queued" | "requeued" | "dispatched" | "accepted" | "running"
@@ -261,10 +394,12 @@ pub(super) fn next_tasks(
     });
     let total = ready.len();
     let shown: Vec<Value> = ready.into_iter().take(limit).map(|(_, task)| task).collect();
+    to_check.truncate(limit);
     waiting.truncate(limit);
     Ok(json!({
         "actionable_tasks": shown,
         "actionable_total": total,
+        "tasks_to_check": to_check,
         "waiting_tasks": waiting,
     }))
 }

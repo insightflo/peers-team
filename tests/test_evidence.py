@@ -378,6 +378,7 @@ class EvidenceVerifierTest(unittest.TestCase):
         self.assertEqual(beat["fork_id"], "fk_second")
 
         self.assertEqual(submit(self.fork_id, "pass")["reject_reason"], "late_evidence")
+        db.transition_task(self.conn, self.task_id, "verifying")
         self.assertEqual(submit("fk_second", "pass")["task_status"], "verified")
 
     def test_restarted_blocked_task_accepts_evidence_of_its_next_run(self) -> None:
@@ -520,6 +521,7 @@ class EvidenceVerifierTest(unittest.TestCase):
             idempotency_key="empty-cmds",
             verdict={"checked_commands": []},
         )
+        db.transition_task(self.conn, self.task_id, "verifying")
         r2 = ingest_evidence(
             self.conn,
             empty_cmds_payload,
@@ -529,6 +531,53 @@ class EvidenceVerifierTest(unittest.TestCase):
         self.assertFalse(r2["valid"])
         self.assertEqual(r2["reject_reason"], "missing_pass_evidence")
         self.assertEqual(r2["task_status"], "blocked")
+
+    def test_returned_claim_and_named_assignee_require_active_claim(self) -> None:
+        from teamd.db import ConflictError
+
+        # Author creates a task naming another device as assignee without an active claim.
+        with db.transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO tasks (task_id, project_id, milestone_id, area_id, title, status,"
+                " created_by, assignee_id, created_at, updated_at) VALUES"
+                " ('T-NAMED', 'peers-bridge', 'M1', 'api', 'named', 'queued', 'a1', 'mac-coder', 1, 1)"
+            )
+            self.conn.execute(
+                "INSERT OR IGNORE INTO devices (host_id, display_name, token_hash, status, created_at)"
+                " VALUES ('mac-coder', 'mac-coder', 'hash-mac-coder', 'active', 1)"
+            )
+            self.conn.execute(
+                "INSERT OR IGNORE INTO members (peer_id, host_id, agent_id, display_name, created_at)"
+                " VALUES ('mac-coder', 'mac-coder', 'mac-coder', 'mac-coder', 1)"
+            )
+        with self.assertRaises(ConflictError):
+            ingest_evidence(
+                self.conn,
+                self._make_payload(task_id="T-NAMED", idempotency_key="named-self"),
+                bearer_token="dev-token-a1-demo",
+                evidence_dir=self.evidence_dir,
+            )
+
+        # Claim then return to queued: prior claim must not act as active worker.
+        record_heartbeat(
+            self.conn, "T-NAMED", "mac-coder", "mac-coder", phase="claimed"
+        )
+        db.transition_task(self.conn, "T-NAMED", "queued")
+        with self.assertRaises(ConflictError):
+            ingest_evidence(
+                self.conn,
+                self._make_payload(task_id="T-NAMED", idempotency_key="returned-q"),
+                bearer_token="dev-token-a1-demo",
+                evidence_dir=self.evidence_dir,
+            )
+        db.transition_task(self.conn, "T-NAMED", "verifying")
+        with self.assertRaises(ConflictError):
+            ingest_evidence(
+                self.conn,
+                self._make_payload(task_id="T-NAMED", idempotency_key="returned-v"),
+                bearer_token="dev-token-a1-demo",
+                evidence_dir=self.evidence_dir,
+            )
 
 
 if __name__ == "__main__":

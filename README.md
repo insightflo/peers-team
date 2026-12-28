@@ -137,7 +137,7 @@ flowchart LR
 2. **Project:** register `OWNER/REPO` and approve at least one area before creating tasks.
 3. **MCP/Reporter:** connect an agent through zero-install MCP for interactive work, or install `peers-reporter` for unattended device evidence.
 4. **Claim task:** the agent uses `next_task` → `claim_task` (or `pt start <TASK_ID>` for CLI workflows).
-5. **Verify evidence:** the verifier submits `submit_evidence`; `one-way` risk opens a human decision card instead of silently merging.
+5. **Verify evidence:** the agent moves finished work to `verifying`, and a different agent submits `submit_evidence`; `one-way` risk opens a human decision card instead of silently merging. No agent can mark a task done: the merge of its pull request does, or a person in the console.
 
 ### First 5 commands cheat-sheet
 
@@ -216,7 +216,7 @@ Running multiple autonomous agents across laptops, cloud ARM boxes, and desktop 
 |---|---|
 | **Agents silently stall or drop leases** | Lease-watched 7-stage state machine automatically recovers expired leases and escalates `attempt >= 3` into the human `Need you` inbox. |
 | **Parallel agents edit overlapping files** | Each area owns explicit `scope_globs` (`area/*` branches); both the 6-point evidence verifier and GitHub `teamd-area-check` flag out-of-scope diffs. |
-| **Unverified "done" claims** | `POST /evidence` enforces SHA-256 Bearer device auth, `fork_id` / commit binding, scope checks, and auto-opens a blocking risk thread on `one-way` changes. |
+| **Unverified "done" claims** | `POST /evidence` enforces SHA-256 Bearer device auth, `fork_id` / commit binding, scope checks, and auto-opens a blocking risk thread on `one-way` changes. Agents cannot set `verified` or `done` themselves. |
 | **Manual daemon & credential setup per host** | Built-in 3-OS self-service installer downloads (`macOS launchd`, `Linux systemd --user`, `Windows Scheduled Task`) auto-enroll with one-time codes and support one-click revocation. |
 
 ---

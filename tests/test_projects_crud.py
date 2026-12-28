@@ -220,6 +220,7 @@ class ProjectsCrudTest(unittest.TestCase):
                     "title": "projects CRUD 구현",
                     "status": "done",
                 },
+                {"Sec-Fetch-Site": "same-origin"},
             )
             self.assertEqual(st, 201)
             assert isinstance(t1, dict)

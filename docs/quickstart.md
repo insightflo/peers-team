@@ -371,13 +371,15 @@ team_overview / next_task / list_project_members
   → log_task_entry for progress, blockers, and decisions; get_task_timeline to re-read context
   → list_area_commits for branch, PR, and CI state
   → open_decision or ask_user_question for ambiguity or one-way-door risk
+  → claim_task with status "verifying" when the work is ready
   → submit_evidence through an independent verifier
+  → done after the merge, or closed by a person in the console
   → check_decisions / console review
 ```
 
 The important boundaries are:
 
-- `claim_task` creates a lease; it does not prove correctness.
+- `claim_task` creates a lease; it does not prove correctness, and it cannot set `verified` or `done`.
 - `heartbeat` with the `task_id` keeps the lease while work is active. Without one for 60 minutes, the task goes back to the queue for another agent.
 - `create_task` and `update_task` feed **① 목표·WBS** and **② 할일 보드** with descriptions, spec/issue links, and acceptance criteria.
 - `log_task_entry` and `get_task_timeline` keep progress, blockers, decisions, audits, and evidence in one task timeline.

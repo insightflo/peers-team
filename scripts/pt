@@ -1504,8 +1504,8 @@ def build_parser() -> argparse.ArgumentParser:
     # Quick transition shortcuts
     for name, help_txt in [
         ("start", "Move task to running"),
-        ("verify", "Move task to verifying"),
-        ("done", "Move task to done"),
+        ("verify", "Hand finished work over to be checked by another agent (verifying)"),
+        ("done", "Show what a task still needs; only its merge or a person in the console closes it"),
         ("block", "Move task to blocked (and open Need-you blocker thread when --reason given)"),
     ]:
         sc = sub.add_parser(name, help=help_txt)

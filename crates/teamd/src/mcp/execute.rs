@@ -94,6 +94,7 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                     actor,
                     close_reason,
                     caller.device_host_id.as_deref(),
+                    state.github_client.is_some(),
                 ) {
                     Ok(u) => u,
                     Err(e) => return tool_result_err(e.to_string()),
@@ -172,6 +173,14 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
         }
         "submit_evidence" => {
             let payload = super::verdict::evidence_payload(args);
+            {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(e) =
+                    claim::check_independent(&conn, &payload, caller.device_host_id.as_deref())
+                {
+                    return tool_result_err(e.to_string());
+                }
+            }
 
             let raw_token = match &caller.raw_device_token {
                 Some(tok) => tok.clone(),

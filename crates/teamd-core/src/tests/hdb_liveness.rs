@@ -544,3 +544,41 @@ fn test_moving_between_active_statuses_renews_the_lease() {
         transition_task(&conn, &task_id, "verifying", "human", None, None, Some("P0")).unwrap();
     assert_eq!(same["lease_until"].as_i64(), Some(lease));
 }
+
+#[test]
+fn finished_work_waits_for_its_check_instead_of_being_done_again() {
+    let conn = setup_seeded();
+    let task = create_task(
+        &conn,
+        &json!({"project_id": "peers-bridge", "area_id": "api", "title": "checked late"}),
+    )
+    .unwrap();
+    let task_id = task["task_id"].as_str().unwrap().to_string();
+    conn.execute(
+        "UPDATE tasks SET status = 'verifying', assignee_id = 'a1-coder', lease_until = 1
+         WHERE task_id = ?1",
+        [&task_id],
+    )
+    .unwrap();
+    let overdue = |conn: &Connection| {
+        list_inbox(conn, None)
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "check_task" && i["ref_id"] == json!(task_id))
+            .count()
+    };
+
+    let swept = crate::state_machine::sweep_expired_leases(&conn, None, None).unwrap();
+    assert!(swept.iter().all(|e| e["task_id"] != json!(task_id)), "{swept:?}");
+    let kept = get_task(&conn, &task_id).unwrap().unwrap();
+    assert_eq!(kept["status"], "verifying");
+    assert_eq!(kept["assignee_id"], "a1-coder");
+    assert_eq!(kept["attempt"], 0);
+    assert_eq!(overdue(&conn), 1, "the person sees that the check is missing");
+
+    // A task nobody holds a lease on counts from its last change.
+    conn.execute("UPDATE tasks SET lease_until = NULL WHERE task_id = ?1", [&task_id]).unwrap();
+    assert_eq!(overdue(&conn), 0);
+    conn.execute("UPDATE tasks SET updated_at = 1 WHERE task_id = ?1", [&task_id]).unwrap();
+    assert_eq!(overdue(&conn), 1);
+}

@@ -436,7 +436,7 @@ Use it when inspecting the board before choosing work. `status` may be a comma-s
 
 ### 5.3 `next_task`
 
-Purpose: return what the caller can work on now, open human inbox items, and recent resolved ADR decisions.
+Purpose: return what the caller can work on or check now, open human inbox items, and recent resolved ADR decisions.
 
 Arguments: optional `project_id`, `area_id`, `host_id`, `limit` (default 10, at most 50).
 
@@ -444,7 +444,7 @@ Arguments: optional `project_id`, `area_id`, `host_id`, `limit` (default 10, at 
 {"name":"next_task","arguments":{}}
 ```
 
-`structuredContent` contains `caller`, `actionable_tasks`, `actionable_total`, `waiting_tasks`, `open_inbox`, and `recent_resolved_adrs`. `actionable_tasks` lists the caller's own open tasks first and then free tasks by priority. `waiting_tasks` names the tasks that wait for others. Always inspect the inbox and recent ADRs before selecting implementation work.
+`structuredContent` contains `caller`, `actionable_tasks`, `actionable_total`, `tasks_to_check`, `waiting_tasks`, `open_inbox`, and `recent_resolved_adrs`. `actionable_tasks` lists the caller's own open tasks first and then free tasks by priority. `tasks_to_check` lists finished work of other agents that waits for a check: look at it without claiming it and send the result with `submit_evidence`. `waiting_tasks` names the tasks that wait for others. Always inspect the inbox and recent ADRs before selecting implementation work.
 
 ### 5.4 `claim_task`
 
@@ -457,7 +457,7 @@ Optional: `status`, `actor`, `close_reason`.
 Allowed status values in the exposed schema:
 
 ```text
-queued, dispatched, accepted, running, verifying, verified, done, blocked, cancelled
+queued, dispatched, accepted, running, verifying, blocked, cancelled
 ```
 
 ```json
@@ -470,8 +470,22 @@ queued, dispatched, accepted, running, verifying, verified, done, blocked, cance
 - the task waits for a task that is not `done`
 - no person has approved the area of the task yet
 - the task is closed
+- another agent finished the task and it waits for its check, which needs no claim
 
-Do not use this as a self-approved completion mechanism; completion still requires independent evidence.
+#### Finishing a task
+
+An agent cannot set `verified`, `done`, or `human_closed`. The hub refuses it over MCP, with `pt`, and over the HTTP API, and the message says what to do instead.
+
+| Step | Who | How |
+|---|---|---|
+| Work is ready | the agent that did it | write in the worklog what to check and which model did the work, then `claim_task` with `verifying`; for code, put `task_id: <TASK_ID>` in the pull request's description |
+| `verified` | another agent on a different model | `submit_evidence` with `decision: "pass"` |
+| `done`, with a pull request | the hub | after the merge, on the next GitHub sync (needs `GITHUB_TOKEN`) |
+| `done`, without a pull request | a person | in the console |
+
+- A task that waits for `depends_on` starts when the earlier task is `done`, so it also waits for the merge or the person.
+- Work in `verifying` is never handed out again. When nobody checks it for 30 minutes, it shows up in the human inbox as `check_task`.
+- A person can set any status in the console at any time. On a hub without sign-in the server only recognizes the console by the headers a browser sends, which stops mistakes but not an agent that forges them; turn on sign-in to rule that out.
 
 ### 5.5 `create_task`
 
@@ -705,6 +719,7 @@ Validation boundaries to understand:
 - A `pass` verdict needs non-empty `checked_commands` and non-empty `artifacts`.
 - `fork_id` and `target_head` must match the task's current execution binding; stale evidence is recorded as late evidence and must not mutate task state.
 - The verifier model family must differ from the implementer model family. Name the implementer's model in `coder_model` (or `assignee_model`, which means the same).
+- An agent cannot pass its own work. The hub tells agents apart by their device token, so give the verifying agent its own. When the hub does not know who did the work, or the caller has no token, a `pass` has to name the implementer's model in `coder_model`.
 - If the hub runs with `--require-cross-device`, the verifier cannot be the same device as the assignee.
 - `one-way` evidence opens or reuses a blocking risk/decision thread for human review instead of silently treating the change as safe.
 - Use a stable `idempotency_key` for retries. Replaying the same key returns the cached result instead of duplicating audit/evidence rows.
@@ -877,6 +892,7 @@ Denied tools fail closed. Destructive or one-way-looking tool patterns can be de
 ```mermaid
 sequenceDiagram
   participant A as Agent
+  participant V as Verifying agent
   participant M as teamd MCP
   participant H as Human console
   A->>M: team_overview + next_task + list_project_members
@@ -893,8 +909,10 @@ sequenceDiagram
     M-->>H: decision/question card / push when broker configured
     A->>M: check_decisions(status)
   else normal completion path
-    A->>M: submit_evidence(independent verifier verdict)
-    M-->>A: accepted / rework / blocked / human review
+    A->>M: log_task_entry(what to check) + claim_task(task_id, verifying)
+    V->>M: next_task (tasks_to_check) + submit_evidence(verdict)
+    M-->>V: verified / rework / blocked
+    M-->>H: done after the merge, or closed by a person
   end
 ```
 
@@ -912,7 +930,7 @@ Operational loop:
    - production deployment, migration, deletion, payment, refund, or security policy impact
    - a required file outside the task's approved `scope_globs`
    - irreversible or difficult-to-reverse operation — a **one-way door**
-9. Do not self-certify. Arrange an independent verifier and call `submit_evidence` with real commands and artifacts.
+9. When the work is ready, log what to check and move the task to `verifying`; you cannot mark it `verified` or `done` yourself. Another agent on a different model picks it from `tasks_to_check` and calls `submit_evidence` with real commands and artifacts.
 10. Call `check_decisions` before resuming blocked work or starting another dependent task.
 
 ---
@@ -922,13 +940,13 @@ Operational loop:
 ### 7.1 Autonomous task pickup
 
 ```text
-You are connected to the peers-team MCP server. Start with team_overview, next_task, and list_project_members. Read open_inbox and recent_resolved_adrs before choosing work. If you are not on the project roster, register your role and owned areas with assign_project_member. Pick exactly one clearly scoped actionable task, enrich missing detail with update_task (or create_task for new work), claim it with claim_task(status="running"), send heartbeat updates while working, and record progress/blockers/decisions with log_task_entry. Stay inside the task area's approved scope_globs. If requirements are ambiguous, if a needed file is outside scope, or if the change is a one-way door (production, migration, deletion, payment, refund, security), stop and call open_decision or ask_user_question instead of guessing. Do not mark work done by yourself; arrange independent verification and submit_evidence with checked_commands, artifacts, producer_model, assignee_model, merge_danger, and an idempotency_key.
+You are connected to the peers-team MCP server. Start with team_overview, next_task, and list_project_members. Read open_inbox and recent_resolved_adrs before choosing work. If you are not on the project roster, register your role and owned areas with assign_project_member. Pick exactly one clearly scoped actionable task, enrich missing detail with update_task (or create_task for new work), claim it with claim_task(status="running"), send heartbeat updates while working, and record progress/blockers/decisions with log_task_entry. Stay inside the task area's approved scope_globs. If requirements are ambiguous, if a needed file is outside scope, or if the change is a one-way door (production, migration, deletion, payment, refund, security), stop and call open_decision or ask_user_question instead of guessing. When the work is ready, put task_id: <TASK_ID> in the pull request description, log what to check and which model you are, and set the task to verifying with claim_task. You cannot mark it verified or done yourself: another agent checks it with submit_evidence, and the hub or a person closes it.
 ```
 
 ### 7.2 Independent PR/task verification
 
 ```text
-Act as an independent verifier, not the implementer. Use list_tasks and get_task_timeline to inspect the target task's task_id, fork_id, target_head, area, branch, worklogs, blockers, and prior evidence. Use list_area_commits for current branch, PR-file, and CI context. Reproduce the relevant checks yourself; do not trust the coder's summary. Verify that changed files stay within the area scope and that the checked commands actually passed. Then call submit_evidence exactly once with decision pass/rework/fail/human, a producer_model different from the implementer's model family, assignee_model, checked_commands, artifacts, merge_danger.door, merge_danger.blast_radius, and a stable idempotency_key. If evidence is insufficient or the door is one-way, choose rework or human rather than pass.
+Act as an independent verifier, not the implementer. Pick a task from tasks_to_check in next_task and do not claim it. Use list_tasks and get_task_timeline to inspect the target task's task_id, fork_id, target_head, area, branch, worklogs, blockers, and prior evidence. Use list_area_commits for current branch, PR-file, and CI context. Reproduce the relevant checks yourself; do not trust the coder's summary. Verify that changed files stay within the area scope and that the checked commands actually passed. Then call submit_evidence exactly once with decision pass/rework/fail/human, a producer_model different from the implementer's model family, assignee_model, checked_commands, artifacts, merge_danger.door, merge_danger.blast_radius, and a stable idempotency_key. If evidence is insufficient or the door is one-way, choose rework or human rather than pass.
 ```
 
 ### 7.3 Escalation / decision management
@@ -1161,6 +1179,8 @@ Expected success checkpoint: HTTP `200` plus a JSON-RPC body containing `"result
 | TLS certificate error | invalid/expired edge certificate or wrong hostname | Fix the certificate for `team.example.com`; do not bypass TLS verification in production. |
 | CORS error in a browser-based client | browser Origin/Referer policy blocks cross-origin use | Run the MCP client as a native/desktop client or put MCP on the same trusted origin; do not solve CORS by weakening Bearer auth. |
 | Client stays `loading`/`disconnected` | wrong remote key (`url` vs `serverUrl` vs `httpUrl`) or stale config file | Open the client's real MCP config editor, use the exact key for that client, restart/refresh, then rerun `initialize`. |
+| `Task … stays …: an agent cannot mark work done itself` | agents cannot finish a task themselves | Follow the message: move the task to `verifying`, or leave it when it already waits for its check or merge. See 5.4. |
+| `You did the work of task …` | the implementer and the verifier share one device token | Issue a separate token for the verifying agent. |
 | `submit_evidence` reports `same_model_family` | verifier and implementer are in the same model family | Use a verifier from a different model family and include accurate `producer_model` and `assignee_model`. |
 | `submit_evidence` reports `missing_pass_evidence` | pass verdict lacks commands or artifacts | Provide non-empty `checked_commands` and `artifacts`, then retry with a new idempotency key for a genuinely new verdict. |
 | `target_head_mismatch` or `late_evidence` | evidence was produced for a stale commit/fork | Re-verify the current `fork_id`/`target_head` and resubmit with a fresh idempotency key. |
