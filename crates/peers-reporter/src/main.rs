@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 
 use peers_relay::tunnel::RelayClientConfig;
 use peers_reporter::{
-    default_outbox_dir, FileOutbox, ReporterClient, ReporterDaemon, TaskMapping, DEFAULT_MAX_FILES,
+    default_outbox_dir, FileOutbox, ReporterClient, ReporterDaemon, DEFAULT_MAX_FILES,
 };
 
 const TOKEN_ENV_VARS: [&str; 3] = [
@@ -54,7 +54,7 @@ OPTIONS:
     --max-files <N>            Max pending outbox files (default: 500)
     --timeout <SEC>            HTTP/relay timeout seconds (default: 10.0)
     --verify-dir <DIR>         Optional .herdr/verify directory to scan
-    --task-map <PATH>          Optional JSON file mapping fork_id -> task_id
+    --task-map <PATH>          Optional JSON file mapping fork_id -> task_id (hot-reloaded)
     --dgate-db <PATH>          Optional dgate SQLite path (opened read-only)
     --peer-id <ID>             Reporter peer_id
     --interval-sec <N>         Daemon poll interval seconds (default: 5.0)
@@ -271,15 +271,6 @@ fn run() -> Result<(), String> {
         eprintln!("warning: {warning}");
     }
 
-    let task_map: HashMap<String, TaskMapping> = if let Some(ref map_path) = parsed.task_map {
-        let raw = fs::read_to_string(map_path)
-            .map_err(|e| format!("Failed to read --task-map {}: {e}", map_path.display()))?;
-        serde_json::from_str(&raw)
-            .map_err(|e| format!("Invalid --task-map JSON: {e}"))?
-    } else {
-        HashMap::new()
-    };
-
     let outbox = FileOutbox::new(&parsed.outbox, parsed.max_files)
         .map_err(|e| format!("Failed to initialize outbox: {e}"))?;
     let mut client = ReporterClient::new(&parsed.teamd_url, &parsed.token, outbox, parsed.timeout);
@@ -292,14 +283,18 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("Invalid relay configuration: {e}"))?;
         client = client.with_relay(relay_cfg);
     }
-    let daemon = ReporterDaemon::new(
+    let mut daemon = ReporterDaemon::new(
         client,
         parsed.verify_dir,
-        task_map,
+        HashMap::new(),
         parsed.dgate_db,
         parsed.peer_id,
         parsed.interval_sec,
     );
+    if let Some(map_path) = parsed.task_map {
+        daemon = daemon.with_task_map_path(map_path);
+    }
+    daemon.log_config_warnings();
 
     if parsed.flush_once {
         let res = daemon
