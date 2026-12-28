@@ -325,6 +325,36 @@ pub fn resolve_idempotency_key_for_reporter(
     Ok(idempotency_key)
 }
 
+/// Resolve a unique `task_id` from `tasks.fork_id`.
+///
+/// Returns `400` if `fork_id` is blank, `404` if no task matches, and `409`
+/// if multiple tasks share the same `fork_id` (fail closed).
+pub fn resolve_task_id_by_fork(
+    conn: &Connection,
+    fork_id: &str,
+) -> Result<String, EvidenceError> {
+    let trimmed = fork_id.trim();
+    if trimmed.is_empty() {
+        return Err(EvidenceError::Validation(
+            "task_id is required.".to_string(),
+        ));
+    }
+    let mut stmt =
+        conn.prepare("SELECT task_id FROM tasks WHERE fork_id = ?1 ORDER BY task_id ASC LIMIT 2")?;
+    let matches = stmt
+        .query_map(params![trimmed], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    match matches.as_slice() {
+        [task_id] => Ok(task_id.clone()),
+        [] => Err(EvidenceError::NotFound(format!(
+            "Task not found for fork_id: {trimmed}"
+        ))),
+        _ => Err(EvidenceError::Db(DbError::Conflict(format!(
+            "Ambiguous fork_id '{trimmed}': matches multiple tasks; task_id is required."
+        )))),
+    }
+}
+
 /// Authenticate (via raw bearer token), persist, verify (6-point rules), and commit an evidence bundle.
 ///
 /// Matches Python `teamd.evidence.ingest_evidence` 100%.
@@ -361,26 +391,53 @@ pub fn ingest_evidence(
     }
 
     let ts = now.unwrap_or_else(db::now_ms);
-    let task_id = payload
+    let empty_obj = Value::Object(Map::new());
+    let fork_id = {
+        let verdict = match payload.get("verdict") {
+            Some(v) if v.is_object() => v,
+            _ => &empty_obj,
+        };
+        first_truthy_string(&[verdict.get("fork_id"), payload.get("fork_id")]).unwrap_or_default()
+    };
+    let raw_task_id = payload
         .get("task_id")
         .map(value_to_string)
         .unwrap_or_default()
         .trim()
         .to_string();
-    if task_id.is_empty() {
-        return Err(EvidenceError::Validation(
-            "task_id is required.".to_string(),
-        ));
-    }
+    let owned_payload = if raw_task_id.is_empty() {
+        if fork_id.is_empty() {
+            return Err(EvidenceError::Validation(
+                "task_id is required.".to_string(),
+            ));
+        }
+        let resolved = resolve_task_id_by_fork(conn, &fork_id)?;
+        let mut normalized = payload.clone();
+        if let Some(obj) = normalized.as_object_mut() {
+            obj.insert("task_id".to_string(), json!(resolved));
+        }
+        Some((resolved, normalized))
+    } else {
+        None
+    };
+    let resolved_from_fork = owned_payload.is_some();
+    let (task_id, payload) = match &owned_payload {
+        Some((resolved, normalized)) => (resolved.clone(), normalized),
+        None => (raw_task_id, payload),
+    };
+    let not_found_error = || {
+        if resolved_from_fork {
+            EvidenceError::NotFound(format!("Task not found for fork_id: {fork_id}"))
+        } else {
+            EvidenceError::NotFound(format!("Task not found: {task_id}"))
+        }
+    };
 
-    let empty_obj = Value::Object(Map::new());
     let verdict = match payload.get("verdict") {
         Some(v) if v.is_object() => v,
         _ => &empty_obj,
     };
 
-    let fork_id = first_truthy_string(&[verdict.get("fork_id"), payload.get("fork_id")])
-        .unwrap_or_default();
     let fork_status =
         first_truthy_string(&[payload.get("fork_status")]).unwrap_or_else(|| "ok".to_string());
     let target_head = first_truthy_string(&[
@@ -452,7 +509,7 @@ pub fn ingest_evidence(
                 .transpose()?
                 .unwrap_or(false);
             if !allowed {
-                return Err(EvidenceError::NotFound(format!("Task not found: {task_id}")));
+                return Err(not_found_error());
             }
         }
         let task_status = task_meta.map(|(_, s)| s);
@@ -501,7 +558,7 @@ pub fn ingest_evidence(
     // projects, and their evidence never passes a task on its own.
     if let Some(person_id) = member_person_id {
         if !db::person_can_access_project(conn, person_id, &task.project_id)? {
-            return Err(EvidenceError::NotFound(format!("Task not found: {task_id}")));
+            return Err(not_found_error());
         }
         let prop_row: Option<(Option<String>, Option<i64>)> = conn
             .query_row(
@@ -512,7 +569,7 @@ pub fn ingest_evidence(
             .optional()?;
         if let Some((Some(proposer), None)) = prop_row {
             if !proposer.is_empty() && proposer != person_id {
-                return Err(EvidenceError::NotFound(format!("Task not found: {task_id}")));
+                return Err(not_found_error());
             }
         }
         if TERMINAL_STATES.contains(&task.status.as_str()) || task.status == "verified" {
@@ -2028,9 +2085,11 @@ mod tests {
     fn test_validation_not_found_and_blocker_thread_deduplication() {
         let env = TestEnv::new("edge_cases");
 
-        // 400 on missing task_id
+        // 400 on missing task_id (with no fork_id fallback)
         let mut missing_tid = env.make_payload();
         missing_tid["task_id"] = json!("   ");
+        missing_tid["fork_id"] = json!("");
+        missing_tid["verdict"]["fork_id"] = json!("");
         let err_400 = submit_evidence(
             &env.conn,
             &missing_tid,
@@ -2221,5 +2280,141 @@ mod tests {
         assert_eq!(empty["evidence_count"], json!(0));
         assert_eq!(empty["total_input_tokens"], json!(0));
         assert_eq!(empty["total_cost_usd"], json!(0.0));
+    }
+
+    #[test]
+    fn test_resolve_task_id_by_fork_single_match_and_normalized_payload() {
+        let env = TestEnv::new("fork_lookup_single");
+        assert_eq!(
+            resolve_task_id_by_fork(&env.conn, &env.fork_id).unwrap(),
+            env.task_id
+        );
+
+        // Empty task_id resolves via top-level fork_id and writes normalized task_id to disk
+        let mut empty_tid = env.make_payload();
+        empty_tid["task_id"] = json!("");
+        let res = submit_evidence(
+            &env.conn,
+            &empty_tid,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_002_000),
+        )
+        .unwrap();
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["valid"], json!(true));
+        assert_eq!(res["idempotent"], json!(false));
+        assert_eq!(res["task_id"], json!(env.task_id));
+        assert_eq!(res["task_status"], json!("verified"));
+
+        let disk_path = PathBuf::from(res["payload_path"].as_str().unwrap());
+        assert_eq!(
+            disk_path.parent().unwrap().file_name().unwrap(),
+            env.task_id.as_str()
+        );
+        let saved: Value =
+            serde_json::from_str(&fs::read_to_string(&disk_path).unwrap()).unwrap();
+        assert_eq!(saved["task_id"], json!(env.task_id));
+
+        // Omitted task_id with verdict.fork_id only hits the same idempotent record
+        let mut omitted_tid = env.make_payload();
+        omitted_tid.as_object_mut().unwrap().remove("task_id");
+        omitted_tid.as_object_mut().unwrap().remove("fork_id");
+        let replay = submit_evidence(
+            &env.conn,
+            &omitted_tid,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_003_000),
+        )
+        .unwrap();
+        assert_eq!(replay["ok"], json!(true));
+        assert_eq!(replay["idempotent"], json!(true));
+        assert_eq!(replay["evidence_id"], res["evidence_id"]);
+        assert_eq!(replay["task_id"], json!(env.task_id));
+        assert_eq!(list_task_evidence(&env.conn, &env.task_id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_resolve_task_id_by_fork_not_found_and_empty_both() {
+        let env = TestEnv::new("fork_lookup_missing");
+
+        // Zero matching fork_id -> 404
+        let err_missing_fork = resolve_task_id_by_fork(&env.conn, "fk_no_such_task").unwrap_err();
+        assert_eq!(err_missing_fork.status_code(), 404);
+
+        let mut unknown_fork = env.make_payload();
+        unknown_fork.as_object_mut().unwrap().remove("task_id");
+        unknown_fork["fork_id"] = json!("fk_no_such_task");
+        unknown_fork["verdict"]["fork_id"] = json!("fk_no_such_task");
+        let err_ingest_404 = submit_evidence(
+            &env.conn,
+            &unknown_fork,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err_ingest_404.status_code(), 404);
+
+        // Both task_id and fork_id empty -> exact existing 400 error
+        let mut both_empty = env.make_payload();
+        both_empty["task_id"] = json!("   ");
+        both_empty["fork_id"] = json!("");
+        both_empty["verdict"]["fork_id"] = json!("");
+        let err_400 = submit_evidence(
+            &env.conn,
+            &both_empty,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err_400.status_code(), 400);
+        assert_eq!(err_400.to_string(), "task_id is required.");
+    }
+
+    #[test]
+    fn test_resolve_task_id_by_fork_ambiguous_fails_closed() {
+        let env = TestEnv::new("fork_lookup_ambiguous");
+        env.conn
+            .execute(
+                "INSERT INTO tasks (
+                    task_id, project_id, milestone_id, area_id, title,
+                    status, fork_id, created_by, created_at, updated_at
+                ) VALUES (
+                    'T-EV-DUP', 'peers-bridge', 'M1', 'api', 'duplicate fork task',
+                    'verifying', ?1, 'human', 1, 1
+                )",
+                params![env.fork_id],
+            )
+            .unwrap();
+
+        let err_helper = resolve_task_id_by_fork(&env.conn, &env.fork_id).unwrap_err();
+        assert_eq!(err_helper.status_code(), 409);
+        assert!(err_helper.to_string().contains("ambiguous") || err_helper.to_string().contains("Ambiguous"));
+        assert!(err_helper.to_string().contains("task_id is required"));
+
+        let mut payload = env.make_payload();
+        payload.as_object_mut().unwrap().remove("task_id");
+        let err_ingest = submit_evidence(
+            &env.conn,
+            &payload,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err_ingest.status_code(), 409);
+
+        // Neither task was mutated and no evidence was persisted
+        assert!(list_task_evidence(&env.conn, &env.task_id).unwrap().is_empty());
+        assert!(list_task_evidence(&env.conn, "T-EV-DUP").unwrap().is_empty());
+        assert!(!env.evidence_dir.exists());
     }
 }
