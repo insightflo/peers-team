@@ -67,7 +67,11 @@ pub(super) fn ensure_device_member(conn: &Connection, host_id: &str) -> Result<S
 fn zero_install_device(conn: &Connection, peer_id: &str) -> Result<Option<String>, DbError> {
     Ok(conn
         .query_row(
-            "SELECT host_id FROM members WHERE peer_id = ?1 AND peer_id = host_id",
+            "SELECT m.host_id
+             FROM members m
+             LEFT JOIN devices d ON d.host_id = m.host_id
+             WHERE m.peer_id = ?1
+               AND (m.peer_id = m.host_id OR d.person_id IS NOT NULL)",
             [peer_id],
             |r| r.get(0),
         )
@@ -130,6 +134,11 @@ fn check_claimable(
     if state_machine::TERMINAL_STATES.contains(&status) {
         return Err(DbError::Conflict(format!(
             "Task {task_id} is closed ({status}). Call next_task for open work."
+        )));
+    }
+    if db::is_unapproved_proposal(task) {
+        return Err(DbError::Conflict(format!(
+            "Task {task_id} is a proposal awaiting owner approval."
         )));
     }
     let reserved_for = match text(task, "assignee_id") {
@@ -348,6 +357,9 @@ pub(super) fn next_tasks(
     let mut to_check: Vec<Value> = Vec::new();
     let mut waiting: Vec<Value> = Vec::new();
     for task in tasks {
+        if db::is_unapproved_proposal(&task) {
+            continue;
+        }
         let status = text(&task, "status").unwrap_or("").to_string();
         if status == "verifying" {
             if host_id.is_none() || worker(conn, &task)?.as_deref() != host_id {

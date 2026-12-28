@@ -5,12 +5,16 @@ pub(crate) mod claim;
 mod definitions;
 mod execute;
 mod helpers;
+mod member;
 mod verdict;
 
 #[cfg(test)]
 mod tests;
 
-use definitions::{compact_tools_enabled, meta_tool_definitions, mcp_tool_definitions, search_mcp_tools};
+use definitions::{
+    compact_tools_enabled, mcp_tool_definitions, meta_tool_definitions, search_mcp_tools,
+    search_tools_in,
+};
 use execute::execute_tool;
 
 use crate::http_proto::{HttpRequest, HttpResponse};
@@ -55,6 +59,7 @@ pub const MCP_TOOL_NAMES: &[&str] = &[
 struct McpCaller {
     device_host_id: Option<String>,
     raw_device_token: Option<String>,
+    person_id: Option<String>,
     actor_label: String,
     is_human: bool,
 }
@@ -370,10 +375,16 @@ fn authenticate_mcp_caller(
                     "UPDATE devices SET last_seen_at = ?1, status = 'active' WHERE host_id = ?2",
                     params![ts, host_id],
                 );
+                let person_id = dev
+                    .get("person_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 return Ok(McpCaller {
                     actor_label: host_id.clone(),
                     device_host_id: Some(host_id),
                     raw_device_token: Some(raw_tok.to_string()),
+                    person_id,
                     is_human: false,
                 });
             }
@@ -382,6 +393,7 @@ fn authenticate_mcp_caller(
                     return Ok(McpCaller {
                         device_host_id: None,
                         raw_device_token: None,
+                        person_id: None,
                         actor_label: owner.to_string(),
                         is_human: true,
                     });
@@ -410,6 +422,7 @@ fn authenticate_mcp_caller(
         return Ok(McpCaller {
             device_host_id: None,
             raw_device_token: None,
+            person_id: None,
             actor_label: owner.to_string(),
             is_human: true,
         });
@@ -420,6 +433,7 @@ fn authenticate_mcp_caller(
             return Ok(McpCaller {
                 device_host_id: None,
                 raw_device_token: None,
+                person_id: None,
                 actor_label: human.user,
                 is_human: true,
             });
@@ -436,6 +450,7 @@ fn authenticate_mcp_caller(
     Ok(McpCaller {
         device_host_id: None,
         raw_device_token: None,
+        person_id: None,
         actor_label: "mcp-local".to_string(),
         is_human: false,
     })
@@ -534,7 +549,15 @@ fn handle_mcp_post(
             } else {
                 MCP_PROTOCOL_DEFAULT
             };
-            let instructions = if compact_tools_enabled(req) {
+            let instructions = if caller.person_id.is_some() {
+                let member_tool_count = member::member_tool_definitions()
+                    .as_array()
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                format!(
+                    "peers-team invited-member MCP server with {member_tool_count} project-scoped tools. You can view and claim work only inside projects shared with you. New tasks become proposals waiting for owner approval. When your work is ready, set the task to verifying; your evidence waits for owner review and never marks a task verified or done. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
+                )
+            } else if compact_tools_enabled(req) {
                 format!(
                     "peers-team MCP server. compact_tools=1 enables team_search_tools and team_call_tool meta-tools exposing all 21 tools: project summaries via update_project, tasks/WBS details, worklog timeline, branch commits, project roster, decisions, evidence, and gateway. When your work is ready, log what to check and set the task to verifying; an agent cannot mark a task verified or done. Check other agents' work from tasks_to_check with submit_evidence. {HUMAN_READABLE_REGISTRATION_CONTRACT}"
                 )
@@ -560,7 +583,16 @@ fn handle_mcp_post(
             )
         }
         "ping" => jsonrpc_ok(id, json!({}), &session_id),
-        "tools/list" => jsonrpc_ok(id, json!({ "tools": if compact_tools_enabled(req) { meta_tool_definitions() } else { mcp_tool_definitions() } }), &session_id),
+        "tools/list" => {
+            let tools = if compact_tools_enabled(req) {
+                meta_tool_definitions()
+            } else if caller.person_id.is_some() {
+                member::member_tool_definitions()
+            } else {
+                mcp_tool_definitions()
+            };
+            jsonrpc_ok(id, json!({ "tools": tools }), &session_id)
+        }
         "tools/call" => {
             let tool_name = params
                 .get("name")
@@ -586,11 +618,12 @@ fn handle_mcp_post(
                     .and_then(|a| a.get("include_schemas"))
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                return jsonrpc_ok(
-                    id,
-                    tool_result_ok(search_mcp_tools(query, include)),
-                    &session_id,
-                );
+                let result = if caller.person_id.is_some() {
+                    search_tools_in(member::member_tool_definitions(), query, include)
+                } else {
+                    search_mcp_tools(query, include)
+                };
+                return jsonrpc_ok(id, tool_result_ok(result), &session_id);
             }
             if tool_name == "team_call_tool" {
                 let args = match params.get("arguments") {

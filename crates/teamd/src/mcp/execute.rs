@@ -28,6 +28,9 @@ fn infer_project_id(
 }
 
 pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: &ServerState) -> Value {
+    if let Some(person_id) = caller.person_id.as_deref() {
+        return super::member::execute_member_tool(name, args, caller, person_id, state);
+    }
     match name {
         "team_overview" => {
             let pid = opt_nonempty(args, "project_id");

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>peers-team 합류</title>
+<style>
+  :root{--bg:#0f172a;--card:#1e293b;--border:#334155;--text:#f1f5f9;--muted:#94a3b8;--accent:#38bdf8;--danger:#f87171;--ok:#4ade80}
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:var(--bg);color:var(--text);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  main{width:100%;max-width:540px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:28px}
+  h1{margin:0 0 8px;font-size:22px}
+  p{margin:0 0 16px;color:var(--muted)}
+  .err{padding:12px;border-radius:8px;border:1px solid var(--danger);color:var(--danger);margin-bottom:16px}
+  .ok{padding:12px;border-radius:8px;border:1px solid var(--ok);color:var(--ok);margin-bottom:16px}
+  ul{margin:8px 0 16px;padding-left:20px}
+  label{display:block;font-weight:600;margin-bottom:6px}
+  input{width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#0f172a;color:var(--text);font-size:15px;margin-bottom:14px}
+  button{padding:10px 16px;border:0;border-radius:8px;background:var(--accent);color:#0f172a;font-weight:700;cursor:pointer;font-size:14px}
+  button:disabled{opacity:.6;cursor:default}
+  pre{background:#0f172a;border:1px solid var(--border);border-radius:8px;padding:12px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-all}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<main>
+  <h1>peers-team 팀 합류</h1>
+  <div id="status" class="err hidden"></div>
+  <section id="loading"><p>초대 링크를 확인하고 있습니다...</p></section>
+  <section id="preview" class="hidden">
+    <p><strong id="personName"></strong>님, 아래 프로젝트에 초대되었습니다.</p>
+    <ul id="projectList"></ul>
+    <form id="joinForm">
+      <label for="computerName">연결할 컴퓨터 이름</label>
+      <input id="computerName" name="computerName" placeholder="예: Alice MacBook" required maxlength="80">
+      <button id="joinBtn" type="submit">합류하고 MCP 설정 받기</button>
+    </form>
+  </section>
+  <section id="done" class="hidden">
+    <div class="ok">합류 완료! 이 토큰은 다시 보여드리지 않으니 지금 복사해 두세요.</div>
+    <p>에이전트 MCP 설정 (JSON):</p>
+    <pre id="mcpSnippet"></pre>
+    <button id="copyBtn" type="button">설정 복사</button>
+  </section>
+</main>
+<script>
+(() => {
+  const code = (location.hash || '').replace(/^#/, '').trim();
+  const $ = id => document.getElementById(id);
+  const showErr = msg => { const el = $('status'); el.textContent = msg; el.classList.remove('hidden'); };
+  if (!code) {
+    $('loading').classList.add('hidden');
+    showErr('초대 코드가 없습니다. 받은 초대 링크 전체로 다시 열어주세요.');
+    return;
+  }
+  fetch('/join/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code })
+  }).then(async r => {
+    $('loading').classList.add('hidden');
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      showErr(data.error || '유효하지 않거나 만료된 초대 링크입니다.');
+      return;
+    }
+    $('personName').textContent = data.display_name || '';
+    const ul = $('projectList');
+    (data.projects || []).forEach(p => {
+      const li = document.createElement('li');
+      li.textContent = `${p.name || p.project_id} (${p.project_id})`;
+      ul.appendChild(li);
+    });
+    $('preview').classList.remove('hidden');
+  }).catch(() => {
+    $('loading').classList.add('hidden');
+    showErr('허브에 연결하지 못했습니다.');
+  });
+
+  $('joinForm').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    $('status').classList.add('hidden');
+    const computer_name = $('computerName').value.trim();
+    if (!computer_name) return;
+    $('joinBtn').disabled = true;
+    try {
+      const r = await fetch('/join/redeem', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, computer_name })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        showErr(data.error || '합류 처리에 실패했습니다.');
+        $('joinBtn').disabled = false;
+        return;
+      }
+      $('preview').classList.add('hidden');
+      $('mcpSnippet').textContent = JSON.stringify(data.mcp_config, null, 2);
+      $('done').classList.remove('hidden');
+      history.replaceState(null, '', '/join');
+    } catch {
+      showErr('허브에 연결하지 못했습니다.');
+      $('joinBtn').disabled = false;
+    }
+  });
+
+  $('copyBtn').addEventListener('click', () => {
+    navigator.clipboard?.writeText($('mcpSnippet').textContent || '');
+    $('copyBtn').textContent = '복사됨';
+  });
+})();
+</script>
+</body>
+</html>

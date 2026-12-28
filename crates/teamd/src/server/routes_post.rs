@@ -74,21 +74,29 @@ pub(super) fn handle_post(
         {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(Some(dev)) = evidence::authenticate_device_token(&conn, token) {
-                let host_id = dev.get("host_id").and_then(Value::as_str).unwrap_or("");
-                if let Err(e) =
-                    crate::mcp::claim::check_independent(&conn, &body, (!host_id.is_empty()).then_some(host_id))
-                {
-                    let msg = e.to_string();
-                    if matches!(e, DbError::Validation(_)) && msg.contains("coder_model") {
-                        return HttpResponse::json(
-                            400,
-                            json!({
-                                "code": "missing_coder_model",
-                                "error": msg,
-                            }),
-                        );
+                let is_member = dev
+                    .get("person_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty());
+                if !is_member {
+                    let host_id = dev.get("host_id").and_then(Value::as_str).unwrap_or("");
+                    if let Err(e) = crate::mcp::claim::check_independent(
+                        &conn,
+                        &body,
+                        (!host_id.is_empty()).then_some(host_id),
+                    ) {
+                        let msg = e.to_string();
+                        if matches!(e, DbError::Validation(_)) && msg.contains("coder_model") {
+                            return HttpResponse::json(
+                                400,
+                                json!({
+                                    "code": "missing_coder_model",
+                                    "error": msg,
+                                }),
+                            );
+                        }
+                        return db_err_response(e);
                     }
-                    return db_err_response(e);
                 }
             }
         }
@@ -194,6 +202,40 @@ pub(super) fn handle_post(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
+            let member_person_id = device
+                .get("person_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty());
+            if let Some(person_id) = member_person_id {
+                if !task_id.is_empty() {
+                    let task = db::get_task(&conn, task_id).ok().flatten();
+                    let allowed = task
+                        .as_ref()
+                        .and_then(|t| t.get("project_id").and_then(Value::as_str))
+                        .and_then(|pid| db::person_can_access_project(&conn, person_id, pid).ok())
+                        .unwrap_or(false);
+                    if !allowed {
+                        return HttpResponse::json(
+                            404,
+                            json!({"error": format!("Task not found: {task_id}")}),
+                        );
+                    }
+                    let assigned_host = task
+                        .as_ref()
+                        .and_then(|t| t.get("assignee_host").and_then(Value::as_str))
+                        .unwrap_or("");
+                    let assigned_id = task
+                        .as_ref()
+                        .and_then(|t| t.get("assignee_id").and_then(Value::as_str))
+                        .unwrap_or("");
+                    if assigned_host != host_id && assigned_id != host_id {
+                        return HttpResponse::json(
+                            403,
+                            json!({"error": format!("Task {task_id} belongs to another member.")}),
+                        );
+                    }
+                }
+            }
             // Whatever the report is about, it shows that the device is alive.
             let now = db::now_ms();
             if let Err(e) = conn.execute(
@@ -213,11 +255,14 @@ pub(super) fn handle_post(
                     json!({"ok": true, "host_id": host_id, "last_seen_at": now}),
                 );
             }
-            let peer_id = body
-                .get("peer_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&host_id);
+            let peer_id = if member_person_id.is_some() {
+                host_id.as_str()
+            } else {
+                body.get("peer_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&host_id)
+            };
             let fork_id = body.get("fork_id").and_then(Value::as_str);
             let phase = body.get("phase").and_then(Value::as_str);
             let task_kind = body

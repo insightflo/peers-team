@@ -39,9 +39,12 @@ use teamd_core::state_machine::{self, LeaseWatchdog};
 mod access;
 mod interactions;
 mod mcp_gateway;
+mod people;
 mod routes_get;
 mod routes_mutate;
 mod routes_post;
+#[cfg(test)]
+mod people_tests;
 #[cfg(test)]
 mod tests;
 
@@ -577,7 +580,8 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
 
     let require_sign_in = {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        db::get_require_sign_in(&conn).unwrap_or(false)
+        db::get_require_sign_in(&conn).unwrap_or(true)
+            || db::has_active_people(&conn).unwrap_or(true)
     };
     let effective_required = state.auth.mode.is_enabled() || require_sign_in;
     let access = resolve_access(&req, state, &peer_ip);
@@ -590,6 +594,27 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
     {
         let _ = cross_site_response().write_to(&mut stream);
         return;
+    }
+
+    if access.member_person_id().is_some() {
+        let member_allowed = matches!(
+            (req.method.as_str(), req.path.as_str()),
+            ("OPTIONS", _)
+                | ("POST", "/heartbeat" | "/evidence" | "/join/preview" | "/join/redeem")
+                | ("GET", "/join")
+                | ("POST" | "GET" | "DELETE", "/mcp")
+        );
+        if !member_allowed {
+            let resp = HttpResponse::json(
+                403,
+                json!({
+                    "code": "member_route_forbidden",
+                    "error": "Invited member devices may only access /mcp, /heartbeat, and /evidence.",
+                }),
+            );
+            let _ = resp.write_to(&mut stream);
+            return;
+        }
     }
 
     if effective_required && !is_auth_exempt(&req.method, &req.path) {
@@ -747,6 +772,9 @@ fn dispatch_request(
         return HttpResponse::empty(204);
     }
     if let Some(resp) = handle_access_route(req, state, peer_ip, access, effective_required) {
+        return resp;
+    }
+    if let Some(resp) = people::handle_people_route(req, state, peer_ip, access, effective_required) {
         return resp;
     }
     if let Some(resp) = handle_mcp_gateway_route(req, state, access, effective_required) {

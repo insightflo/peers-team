@@ -1,4 +1,3 @@
-use super::*;
 use crate::http_proto::HttpRequest;
 use serde_json::{json, Value};
 pub(super) fn compact_tools_enabled(req: &HttpRequest) -> bool {
@@ -15,15 +14,17 @@ pub(super) fn compact_tools_enabled(req: &HttpRequest) -> bool {
 }
 
 pub(super) fn search_mcp_tools(query: &str, include_schemas: bool) -> Value {
+    search_tools_in(mcp_tool_definitions(), query, include_schemas)
+}
+
+pub(super) fn search_tools_in(tools: Value, query: &str, include_schemas: bool) -> Value {
     let tokens: Vec<String> = query
         .split_whitespace()
         .map(|s| s.to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
-    let tools = mcp_tool_definitions()
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let tools = tools.as_array().cloned().unwrap_or_default();
+    let total = tools.len();
     let matched: Vec<Value> = tools
         .into_iter()
         .filter(|t| {
@@ -55,7 +56,7 @@ pub(super) fn search_mcp_tools(query: &str, include_schemas: bool) -> Value {
     let count = matched.len();
     json!({
         "compact_mode": true,
-        "total_tools": MCP_TOOL_NAMES.len(),
+        "total_tools": total,
         "matched_count": count,
         "tools": matched,
     })
