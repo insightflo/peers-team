@@ -402,7 +402,17 @@ pub(super) fn claim_or_transition(
         && text(&task, "status") != Some("verifying")
         && worker(conn, &task)?.is_none();
     if !hands_over && !CLAIM_STATUSES.contains(&status) {
-        return db::transition_task(conn, task_id, status, actor, close_reason, None, None);
+        let updated = db::transition_task(conn, task_id, status, actor, close_reason, None, None)?;
+        if matches!(status, "queued" | "requeued") {
+            // Returning a task to the queue releases its claim so another agent can take it.
+            conn.execute(
+                "UPDATE tasks SET assignee_id = NULL, lease_until = NULL, fork_id = NULL WHERE task_id = ?1",
+                [task_id],
+            )?;
+            return db::get_task(conn, task_id)?
+                .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")));
+        }
+        return Ok(updated);
     }
     check_claimable(conn, &task, host_id, db::now_ms())?;
 

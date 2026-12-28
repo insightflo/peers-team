@@ -1934,6 +1934,74 @@ fn a_task_claimed_by_one_agent_is_not_given_to_another() {
 }
 
 #[test]
+fn returning_a_claimed_task_to_queued_or_requeued_clears_assignee() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let add_task = hub_with_docs_area(&base);
+    let task_id = add_task(json!({}));
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+
+    let claimed = ann.call("claim_task", json!({"task_id": task_id})).unwrap();
+    assert_eq!(claimed["status"], "running");
+    assert_eq!(claimed["assignee_id"], json!(ann.host_id));
+    assert!(claimed["lease_until"].as_i64().is_some());
+
+    let conn = db::connect(&dir.join("teamd.db")).unwrap();
+    conn.execute("UPDATE tasks SET fork_id = 'fk-prev-run' WHERE task_id = ?1", [&task_id])
+        .unwrap();
+
+    // Returning to queued clears assignee_id, lease_until, and fork_id so another agent can claim it.
+    let queued = ann
+        .call("claim_task", json!({"task_id": task_id, "status": "queued"}))
+        .unwrap();
+    assert_eq!(queued["status"], "queued");
+    assert!(queued["assignee_id"].is_null(), "assignee_id must be cleared: {queued:?}");
+    assert!(queued["lease_until"].is_null(), "lease_until must be cleared: {queued:?}");
+    assert!(queued["fork_id"].is_null(), "fork_id must be cleared: {queued:?}");
+
+    let row: (Option<String>, Option<i64>, Option<String>) = conn
+        .query_row(
+            "SELECT assignee_id, lease_until, fork_id FROM tasks WHERE task_id = ?1",
+            [&task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (None, None, None));
+    assert_eq!(bob.next_ids(), std::slice::from_ref(&task_id));
+
+    let bob_claimed = bob.call("claim_task", json!({"task_id": task_id})).unwrap();
+    assert_eq!(bob_claimed["status"], "running");
+    assert_eq!(bob_claimed["assignee_id"], json!(bob.host_id));
+
+    // Returning to requeued also clears assignee_id, lease_until, and fork_id.
+    conn.execute("UPDATE tasks SET fork_id = 'fk-second-run' WHERE task_id = ?1", [&task_id])
+        .unwrap();
+    let requeued = bob
+        .call("claim_task", json!({"task_id": task_id, "status": "requeued"}))
+        .unwrap();
+    assert_eq!(requeued["status"], "requeued");
+    assert!(requeued["assignee_id"].is_null(), "assignee_id must be cleared: {requeued:?}");
+    assert!(requeued["lease_until"].is_null(), "lease_until must be cleared: {requeued:?}");
+    assert!(requeued["fork_id"].is_null(), "fork_id must be cleared: {requeued:?}");
+
+    let row: (Option<String>, Option<i64>, Option<String>) = conn
+        .query_row(
+            "SELECT assignee_id, lease_until, fork_id FROM tasks WHERE task_id = ?1",
+            [&task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (None, None, None));
+
+    let ann_reclaimed = ann.call("claim_task", json!({"task_id": task_id})).unwrap();
+    assert_eq!(ann_reclaimed["status"], "running");
+    assert_eq!(ann_reclaimed["assignee_id"], json!(ann.host_id));
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn next_task_and_claims_respect_dependencies_closed_tasks_and_assignments() {
     let (handle, dir) = start_test_server(false);
     let base = format!("http://{}", handle.addr());
