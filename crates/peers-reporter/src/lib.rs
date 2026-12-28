@@ -1002,7 +1002,6 @@ pub fn build_evidence_bundle(
 
     let mut bundle = json!({
         "schema": 2,
-        "task_id": task_id,
         "fork_id": fork_id,
         "fork_status": fork_status,
         "target_head": target_head,
@@ -1018,6 +1017,11 @@ pub fn build_evidence_bundle(
         "verdict_sha256": verdict_sha256,
         "idempotency_key": idempotency_key,
     });
+    if !task_id.trim().is_empty() {
+        if let Some(obj) = bundle.as_object_mut() {
+            obj.insert("task_id".to_string(), Value::String(task_id.to_string()));
+        }
+    }
     if let Some(t) = telemetry {
         let has_tokens = t.input_tokens > 0
             || t.output_tokens > 0
@@ -1541,7 +1545,9 @@ pub struct EnqueuedRecord {
     pub outbox_path: String,
 }
 
-/// Scan `*-verdict.json` files and enqueue new verdicts mapped in `task_map`.
+/// Scan `*-verdict.json` files and enqueue mapped verdicts, or forward unmapped verdicts
+/// that carry a non-empty `fork_id` with `task_id` omitted (relying on hub-side
+/// `tasks.fork_id` resolution).
 ///
 /// One unreadable verdict must not hold back the others: its error is appended to
 /// `errors` and the scan moves on. A full outbox ends the scan early so the caller can
@@ -1607,54 +1613,67 @@ fn scan_verify_dir_inner(
         let mut fork_id = verdict
             .get("fork_id")
             .and_then(|v| v.as_str())
+            .map(str::trim)
             .unwrap_or("")
             .to_string();
         if fork_id.is_empty() {
             if let Some(name) = verdict_file.file_name().and_then(|s| s.to_str()) {
                 if let Some(stripped) = name.strip_suffix("-verdict.json") {
-                    fork_id = stripped.to_string();
+                    fork_id = stripped.trim().to_string();
                 }
             }
         }
         if fork_id.is_empty() {
             continue;
         }
-        let Some(mapping) = task_map.get(&fork_id) else {
-            if let Some(unmapped) = seen_unmapped.as_deref_mut() {
-                unmapped.insert(fork_id);
-            }
-            continue;
-        };
-
-        let (task_id, opts) = match mapping {
-            TaskMapping::TaskId(tid) => (
-                tid.clone(),
-                BundleOptions {
-                    dgate_db_path: dgate_db_path.map(|p| p.to_path_buf()),
-                    reporter_peer_id: reporter_peer_id.to_string(),
-                    ..Default::default()
-                },
-            ),
-            TaskMapping::Detailed(det) => (
-                det.task_id.clone(),
-                BundleOptions {
-                    dgate_db_path: dgate_db_path.map(|p| p.to_path_buf()),
-                    branch: det.branch.clone(),
-                    head: det.head.clone(),
-                    assignee_model: det.assignee_model.clone(),
-                    reporter_peer_id: if det.reporter_peer_id.is_empty() {
-                        reporter_peer_id.to_string()
-                    } else {
-                        det.reporter_peer_id.clone()
+        let (task_id, opts) = match task_map.get(&fork_id) {
+            Some(TaskMapping::TaskId(tid)) => {
+                if tid.is_empty() {
+                    continue;
+                }
+                (
+                    tid.clone(),
+                    BundleOptions {
+                        dgate_db_path: dgate_db_path.map(|p| p.to_path_buf()),
+                        reporter_peer_id: reporter_peer_id.to_string(),
+                        ..Default::default()
                     },
-                    evidence_files: det.evidence_files.clone(),
-                },
-            ),
+                )
+            }
+            Some(TaskMapping::Detailed(det)) => {
+                if det.task_id.is_empty() {
+                    continue;
+                }
+                (
+                    det.task_id.clone(),
+                    BundleOptions {
+                        dgate_db_path: dgate_db_path.map(|p| p.to_path_buf()),
+                        branch: det.branch.clone(),
+                        head: det.head.clone(),
+                        assignee_model: det.assignee_model.clone(),
+                        reporter_peer_id: if det.reporter_peer_id.is_empty() {
+                            reporter_peer_id.to_string()
+                        } else {
+                            det.reporter_peer_id.clone()
+                        },
+                        evidence_files: det.evidence_files.clone(),
+                    },
+                )
+            }
+            None => {
+                if let Some(unmapped) = seen_unmapped.as_deref_mut() {
+                    unmapped.insert(fork_id.clone());
+                }
+                (
+                    String::new(),
+                    BundleOptions {
+                        dgate_db_path: dgate_db_path.map(|p| p.to_path_buf()),
+                        reporter_peer_id: reporter_peer_id.to_string(),
+                        ..Default::default()
+                    },
+                )
+            }
         };
-
-        if task_id.is_empty() {
-            continue;
-        }
 
         let queued = build_evidence_bundle(&task_id, &fork_id, &verdict_file, &opts).and_then(
             |bundle| {
@@ -1927,7 +1946,7 @@ impl ReporterDaemon {
         if self.task_map_path.is_none() {
             if guard.entries.is_empty() {
                 warnings.push(
-                    "--task-map is not configured; fork_id-to-task_id lookup is disabled and unmapped verdicts will be skipped".to_string(),
+                    "--task-map is not configured; unmapped verdicts will be forwarded by fork_id and rely on hub-side tasks.fork_id resolution".to_string(),
                 );
             }
         } else if let Some(ref msg) = guard.last_warning {
@@ -1968,7 +1987,7 @@ impl ReporterDaemon {
         for fork_id in &seen_unmapped {
             if !warned.contains(fork_id) {
                 eprintln!(
-                    "[peers-reporter] warning: skipping verdict for unmapped fork_id '{fork_id}' (no entry in task_map)"
+                    "[peers-reporter] warning: forwarding verdict for unmapped fork_id '{fork_id}' without task_map entry (relies on hub-side tasks.fork_id resolution)"
                 );
             }
         }
@@ -2809,8 +2828,17 @@ mod tests {
             &mut Vec::new(),
         )
         .unwrap();
-        assert_eq!(enqueued.len(), 1);
-        assert_eq!(enqueued[0].task_id, "T-SCAN");
+        assert_eq!(enqueued.len(), 2);
+        let mapped_rec = enqueued
+            .iter()
+            .find(|r| r.fork_id == "fk_scan")
+            .expect("expected fk_scan");
+        assert_eq!(mapped_rec.task_id, "T-SCAN");
+        let unmapped_rec = enqueued
+            .iter()
+            .find(|r| r.fork_id == "fk_unmapped")
+            .expect("expected fk_unmapped forwarded by fork_id");
+        assert!(unmapped_rec.task_id.is_empty());
 
         // Re-scan must not duplicate pending items
         let mut simple_map = HashMap::new();
@@ -2832,12 +2860,15 @@ mod tests {
         let client = ReporterClient::new(&server.url, "cli-token", outbox_cli, 5.0);
         let daemon = ReporterDaemon::new(client, None, HashMap::new(), None, "", 5.0);
         let res = daemon.run_once(false).unwrap();
-        assert_eq!(res.flush.sent, 1);
+        assert_eq!(res.flush.sent, 2);
         assert_eq!(res.flush.pending, 0);
-        assert_eq!(
-            server.evidence_requests.lock().unwrap()[0].authorization,
-            "Bearer cli-token"
-        );
+        let reqs = server.evidence_requests.lock().unwrap();
+        assert_eq!(reqs[0].authorization, "Bearer cli-token");
+        let unmapped_req = reqs
+            .iter()
+            .find(|r| r.payload["fork_id"] == "fk_unmapped")
+            .expect("expected forwarded unmapped request");
+        assert!(unmapped_req.payload.get("task_id").is_none());
     }
 
     #[test]
@@ -3580,7 +3611,7 @@ mod tests {
         let server = MockTeamdServer::start();
         let outbox = FileOutbox::new(tmp.path.join("outbox"), DEFAULT_MAX_FILES).unwrap();
         let client = ReporterClient::new(&server.url, "dev-tok-late", outbox, 5.0);
-        let daemon = ReporterDaemon::new(client, Some(verify_dir), HashMap::new(), None, "mac-1", 0.1)
+        let daemon = ReporterDaemon::new(client, Some(verify_dir.clone()), HashMap::new(), None, "mac-1", 0.1)
             .with_task_map_path(map_path.clone());
 
         assert!(daemon.task_map_snapshot().is_empty());
@@ -3592,23 +3623,32 @@ mod tests {
         );
 
         let r1 = daemon.run_once(false).unwrap();
-        assert_eq!(r1.enqueued.len(), 0);
-        assert_eq!(r1.flush.sent, 0);
+        assert_eq!(r1.enqueued.len(), 1);
+        assert!(r1.enqueued[0].task_id.is_empty());
+        assert_eq!(r1.enqueued[0].fork_id, "fk_late");
+        assert_eq!(r1.flush.sent, 1);
         assert_eq!(daemon.warned_unmapped_forks(), vec!["fk_late".to_string()]);
-        assert_eq!(server.evidence_requests.lock().unwrap().len(), 0);
+        {
+            let reqs = server.evidence_requests.lock().unwrap();
+            assert_eq!(reqs.len(), 1);
+            assert_eq!(reqs[0].payload["fork_id"], "fk_late");
+            assert!(reqs[0].payload.get("task_id").is_none());
+        }
 
-        // Create the task map after startup; the next scan reloads it automatically.
-        fs::write(&map_path, r#"{"fk_late":"T-LATE"}"#).unwrap();
+        // Create the task map after startup; the next scan reloads it automatically
+        // and maps subsequent verdicts by task_id.
+        fs::write(&map_path, r#"{"fk_late":"T-LATE","fk_mapped":"T-MAPPED"}"#).unwrap();
+        write_sample_verdict(&verify_dir.join("fk_mapped-verdict.json"), "fk_mapped", &"b".repeat(40));
         let r2 = daemon.run_once(false).unwrap();
         assert_eq!(r2.enqueued.len(), 1);
-        assert_eq!(r2.enqueued[0].task_id, "T-LATE");
+        assert_eq!(r2.enqueued[0].task_id, "T-MAPPED");
         assert_eq!(r2.flush.sent, 1);
         assert!(daemon.last_task_map_warning().is_none());
         assert!(daemon.warned_unmapped_forks().is_empty());
-        assert_eq!(server.evidence_requests.lock().unwrap().len(), 1);
+        assert_eq!(server.evidence_requests.lock().unwrap().len(), 2);
         assert_eq!(
-            server.evidence_requests.lock().unwrap()[0].payload["task_id"],
-            "T-LATE"
+            server.evidence_requests.lock().unwrap()[1].payload["task_id"],
+            "T-MAPPED"
         );
     }
 
@@ -3747,5 +3787,188 @@ mod tests {
         );
         assert!(daemon_b.run_once(false).is_ok());
         assert!(daemon_b.send_heartbeats().ok);
+    }
+
+    #[test]
+    fn unmapped_verdict_with_fork_id_enqueues_without_task_id() {
+        let tmp = TempDir::new("unmapped_fork_forward");
+        let verify_dir = tmp.path.join("verify");
+        let head = "9".repeat(40);
+        let verdict_path = verify_dir.join("fk_only-verdict.json");
+        let raw_verdict = write_sample_verdict(&verdict_path, "fk_only", &head);
+        let expected_sha = sha256_hex(&raw_verdict);
+        let expected_key = make_idempotency_key("fk_only", &head, &expected_sha);
+
+        let server = MockTeamdServer::start();
+        let outbox = FileOutbox::new(tmp.path.join("outbox"), DEFAULT_MAX_FILES).unwrap();
+        let client = ReporterClient::new(&server.url, "dev-tok-unmap", outbox, 5.0);
+        let daemon = ReporterDaemon::new(client, Some(verify_dir), HashMap::new(), None, "mac-1", 0.1);
+
+        let res = daemon.run_once(false).unwrap();
+        assert_eq!(res.enqueued.len(), 1);
+        assert_eq!(res.enqueued[0].fork_id, "fk_only");
+        assert!(res.enqueued[0].task_id.is_empty());
+        assert_eq!(res.enqueued[0].idempotency_key, expected_key);
+        assert_eq!(res.flush.sent, 1);
+        assert_eq!(daemon.warned_unmapped_forks(), vec!["fk_only".to_string()]);
+
+        let reqs = server.evidence_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].payload["fork_id"], "fk_only");
+        assert_eq!(reqs[0].payload["idempotency_key"], expected_key);
+        assert!(
+            reqs[0].payload.get("task_id").is_none(),
+            "task_id must be omitted when forwarding unmapped fork_id: {}",
+            reqs[0].payload
+        );
+    }
+
+    #[test]
+    fn mapped_verdict_keeps_existing_task_id_and_empty_map_entry_skips() {
+        let tmp = TempDir::new("mapped_keeps_task_id");
+        let verify_dir = tmp.path.join("verify");
+        let head = "8".repeat(40);
+        write_sample_verdict(&verify_dir.join("fk_mapped-verdict.json"), "fk_mapped", &head);
+        write_sample_verdict(&verify_dir.join("fk_blank_map-verdict.json"), "fk_blank_map", &head);
+
+        let mut task_map = HashMap::new();
+        task_map.insert(
+            "fk_mapped".to_string(),
+            TaskMapping::TaskId("T-MAP-1".to_string()),
+        );
+        task_map.insert(
+            "fk_blank_map".to_string(),
+            TaskMapping::TaskId(String::new()),
+        );
+
+        let server = MockTeamdServer::start();
+        let outbox = FileOutbox::new(tmp.path.join("outbox"), DEFAULT_MAX_FILES).unwrap();
+        let client = ReporterClient::new(&server.url, "dev-tok-map", outbox, 5.0);
+        let daemon = ReporterDaemon::new(client, Some(verify_dir), task_map, None, "mac-1", 0.1);
+
+        let res = daemon.run_once(false).unwrap();
+        assert_eq!(res.enqueued.len(), 1);
+        assert_eq!(res.enqueued[0].task_id, "T-MAP-1");
+        assert_eq!(res.enqueued[0].fork_id, "fk_mapped");
+        assert_eq!(res.flush.sent, 1);
+        assert!(daemon.warned_unmapped_forks().is_empty());
+
+        let reqs = server.evidence_requests.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].payload["task_id"], "T-MAP-1");
+        assert_eq!(reqs[0].payload["fork_id"], "fk_mapped");
+    }
+
+    #[test]
+    fn empty_fork_id_without_task_map_is_skipped() {
+        let tmp = TempDir::new("empty_fork_skipped");
+        let verify_dir = tmp.path.join("verify");
+        let head = "7".repeat(40);
+        // Filename stem is also empty so neither verdict.fork_id nor filename supplies one.
+        write_sample_verdict(&verify_dir.join("-verdict.json"), "", &head);
+
+        let outbox = FileOutbox::new(tmp.path.join("outbox"), DEFAULT_MAX_FILES).unwrap();
+        let mut seen_unmapped = BTreeSet::new();
+        let mut errs = Vec::new();
+        let enqueued = scan_verify_dir_inner(
+            &verify_dir,
+            &HashMap::new(),
+            &outbox,
+            None,
+            "mac-1",
+            "/evidence",
+            &mut errs,
+            Some(&mut seen_unmapped),
+        )
+        .unwrap();
+        assert!(enqueued.is_empty());
+        assert!(errs.is_empty());
+        assert!(seen_unmapped.is_empty());
+        assert!(outbox.list_pending().unwrap().is_empty());
+
+        // Whitespace-only fork_id with empty filename stem is also skipped cleanly.
+        write_sample_verdict(&verify_dir.join("-verdict.json"), "   ", &head);
+        let enqueued_ws = scan_verify_dir_inner(
+            &verify_dir,
+            &HashMap::new(),
+            &outbox,
+            None,
+            "mac-1",
+            "/evidence",
+            &mut errs,
+            Some(&mut seen_unmapped),
+        )
+        .unwrap();
+        assert!(enqueued_ws.is_empty());
+        assert!(seen_unmapped.is_empty());
+        assert!(outbox.list_pending().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unmapped_fork_rejects_400_and_409_without_looping_and_retries_404() {
+        let tmp = TempDir::new("unmapped_status_handling");
+        let verify_dir = tmp.path.join("verify");
+        let head = "6".repeat(40);
+        let v_400 = verify_dir.join("fk_old_hub-verdict.json");
+        let v_409 = verify_dir.join("fk_ambiguous-verdict.json");
+        let v_404 = verify_dir.join("fk_missing_task-verdict.json");
+
+        // 1) Older hub returning 400 "task_id is required." is permanently rejected (no loop).
+        write_sample_verdict(&v_400, "fk_old_hub", &head);
+        let server_400 = MockTeamdServer::start();
+        server_400.evidence_status.store(400, Ordering::Relaxed);
+        let outbox_400 = FileOutbox::new(tmp.path.join("ob_400"), DEFAULT_MAX_FILES).unwrap();
+        let d_400 = ReporterDaemon::new(
+            ReporterClient::new(&server_400.url, "tok", outbox_400, 5.0),
+            Some(verify_dir.clone()),
+            HashMap::new(),
+            None,
+            "mac-1",
+            0.1,
+        );
+        let r1 = d_400.run_once(false).unwrap();
+        assert_eq!(r1.flush.rejected, 1);
+        assert_eq!(r1.flush.pending, 0);
+        let _ = d_400.run_once(false).unwrap();
+        assert_eq!(server_400.evidence_requests.lock().unwrap().len(), 1);
+        let _ = fs::remove_file(&v_400);
+
+        // 2) Hub returning 409 on ambiguous fork_id is permanently rejected (fail closed).
+        write_sample_verdict(&v_409, "fk_ambiguous", &head);
+        let server_409 = MockTeamdServer::start();
+        server_409.evidence_status.store(409, Ordering::Relaxed);
+        let outbox_409 = FileOutbox::new(tmp.path.join("ob_409"), DEFAULT_MAX_FILES).unwrap();
+        let d_409 = ReporterDaemon::new(
+            ReporterClient::new(&server_409.url, "tok", outbox_409, 5.0),
+            Some(verify_dir.clone()),
+            HashMap::new(),
+            None,
+            "mac-1",
+            0.1,
+        );
+        let r2 = d_409.run_once(false).unwrap();
+        assert_eq!(r2.flush.rejected, 1);
+        assert_eq!(r2.flush.pending, 0);
+        let _ = d_409.run_once(false).unwrap();
+        assert_eq!(server_409.evidence_requests.lock().unwrap().len(), 1);
+        let _ = fs::remove_file(&v_409);
+
+        // 3) Hub returning 404 (task not yet linked to fork_id) stays queued for retry.
+        write_sample_verdict(&v_404, "fk_missing_task", &head);
+        let server_404 = MockTeamdServer::start();
+        server_404.evidence_status.store(404, Ordering::Relaxed);
+        let outbox_404 = FileOutbox::new(tmp.path.join("ob_404"), DEFAULT_MAX_FILES).unwrap();
+        let d_404 = ReporterDaemon::new(
+            ReporterClient::new(&server_404.url, "tok", outbox_404, 5.0),
+            Some(verify_dir),
+            HashMap::new(),
+            None,
+            "mac-1",
+            0.1,
+        );
+        let r3 = d_404.run_once(false).unwrap();
+        assert_eq!(r3.flush.rejected, 0);
+        assert_eq!(r3.flush.failed, 1);
+        assert_eq!(r3.flush.pending, 1);
     }
 }
