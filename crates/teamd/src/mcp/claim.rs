@@ -305,18 +305,63 @@ fn has_worked_on_task(conn: &Connection, task_id: &str, host_id: &str) -> Result
     Ok(worked)
 }
 
+/// Record the authenticated device `host_id` on the latest verifying transition audit row.
+pub(crate) fn stamp_verifying_handover_host(
+    conn: &Connection,
+    task_id: &str,
+    host_id: &str,
+    via: &str,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE task_audit
+         SET detail = json_set(COALESCE(detail, '{}'), '$.host_id', ?1, '$.via', ?2)
+         WHERE seq = (
+             SELECT seq FROM task_audit
+             WHERE task_id = ?3 AND event = 'transition'
+               AND json_extract(detail, '$.to') = 'verifying'
+             ORDER BY seq DESC LIMIT 1
+         )",
+        params![host_id, via, task_id],
+    )?;
+    Ok(())
+}
+
+/// Return true when `host_id` represents a dedicated broker/reporter computer rather than
+/// a zero-install or member device credential.
+pub(crate) fn is_dedicated_reporter_device(
+    conn: &Connection,
+    host_id: &str,
+    person_id: Option<&str>,
+) -> Result<bool, DbError> {
+    if person_id.is_some_and(|p| !p.is_empty()) {
+        return Ok(false);
+    }
+    let has_broker_member: bool = conn.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM members
+             WHERE host_id = ?1 AND peer_id != ?1 AND active = 1
+         )",
+        [host_id],
+        |r| r.get(0),
+    )?;
+    Ok(has_broker_member)
+}
+
 fn is_last_verifying_actor(conn: &Connection, task_id: &str, host_id: &str) -> Result<bool, DbError> {
-    let verifier_handover: Option<String> = conn
+    // Only authenticated MCP/device handovers record detail.host_id; unauthenticated CLI/REST
+    // actor strings must not collide with a computer's host_id.
+    let verifier_host: Option<String> = conn
         .query_row(
-            "SELECT actor FROM task_audit
+            "SELECT json_extract(detail, '$.host_id') FROM task_audit
              WHERE task_id = ?1 AND event = 'transition'
                AND json_extract(detail, '$.to') = 'verifying'
              ORDER BY seq DESC LIMIT 1",
             [task_id],
-            |r| r.get(0),
+            |r| r.get::<_, Option<String>>(0),
         )
-        .optional()?;
-    Ok(verifier_handover.as_deref() == Some(host_id))
+        .optional()?
+        .flatten();
+    Ok(verifier_host.as_deref() == Some(host_id))
 }
 
 fn is_disqualified_verifier(
@@ -440,6 +485,11 @@ pub(super) fn claim_or_transition(
         && worker(conn, &task)?.is_none();
     if !hands_over && !CLAIM_STATUSES.contains(&status) {
         let updated = db::transition_task(conn, task_id, status, actor, close_reason, None, None)?;
+        if status == "verifying" {
+            if let Some(host_id) = host_id {
+                stamp_verifying_handover_host(conn, task_id, host_id, "mcp")?;
+            }
+        }
         if matches!(status, "queued" | "requeued") {
             // Returning a task to the queue releases its claim so another agent can take it.
             conn.execute(
@@ -464,6 +514,9 @@ pub(super) fn claim_or_transition(
     };
     let new_assignee = (!keeps_assignee).then_some(me.as_str());
     db::transition_task(conn, task_id, status, actor, close_reason, new_assignee, None)?;
+    if status == "verifying" {
+        stamp_verifying_handover_host(conn, task_id, host_id, "mcp")?;
+    }
     let updated = state_machine::record_heartbeat(
         conn,
         task_id,
