@@ -69,7 +69,8 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                     Ok(n) => n,
                     Err(e) => return tool_result_err(e.to_string()),
                 };
-            let inbox = db::list_inbox(&conn, pid).unwrap_or_default();
+            let mut inbox = db::list_inbox(&conn, pid).unwrap_or_default();
+            let _ = claim::merge_unattributed_review_inbox(&conn, pid, &mut inbox);
             let resolved_adrs: Vec<Value> = db::list_threads(&conn, pid, area, None, Some("resolved"))
                 .unwrap_or_default()
                 .into_iter()
@@ -181,9 +182,12 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
             let payload = super::verdict::evidence_payload(args);
             {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-                if let Err(e) =
-                    claim::check_independent(&conn, &payload, caller.device_host_id.as_deref())
-                {
+                if let Err(e) = claim::check_independent(
+                    &conn,
+                    &payload,
+                    caller.device_host_id.as_deref(),
+                    false,
+                ) {
                     return tool_result_err(e.to_string());
                 }
             }
@@ -452,10 +456,13 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                 }
             };
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            let inbox = match db::list_inbox(&conn, pid) {
+            let mut inbox = match db::list_inbox(&conn, pid) {
                 Ok(v) => v,
                 Err(e) => return tool_result_err(e.to_string()),
             };
+            if let Err(e) = claim::merge_unattributed_review_inbox(&conn, pid, &mut inbox) {
+                return tool_result_err(e.to_string());
+            }
             let threads = match db::list_threads(&conn, pid, None, None, db_status) {
                 Ok(v) => v,
                 Err(e) => return tool_result_err(e.to_string()),

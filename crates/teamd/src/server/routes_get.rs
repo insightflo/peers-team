@@ -249,6 +249,11 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
                                 .unwrap_or(false)
                     });
                 }
+                for task in &mut data {
+                    if let Err(e) = crate::mcp::claim::annotate_human_review_task(&conn, task) {
+                        return db_err_response(e);
+                    }
+                }
                 HttpResponse::json(200, json!({"tasks": data}))
             }
             Err(e) => db_err_response(e),
@@ -260,7 +265,12 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
         let task_id = parts[2];
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
         return match db::get_task(&conn, task_id) {
-            Ok(Some(task)) => HttpResponse::json(200, task),
+            Ok(Some(mut task)) => {
+                if let Err(e) = crate::mcp::claim::annotate_human_review_task(&conn, &mut task) {
+                    return db_err_response(e);
+                }
+                HttpResponse::json(200, task)
+            }
             Ok(None) => HttpResponse::json(404, json!({"error": format!("Task not found: {task_id}")})),
             Err(e) => db_err_response(e),
         };
@@ -380,8 +390,14 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
 
     if path == "/api/inbox" {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        return match db::list_inbox(&conn, req.query_param("project_id")) {
-            Ok(data) => {
+        let project_id = req.query_param("project_id");
+        return match db::list_inbox(&conn, project_id) {
+            Ok(mut data) => {
+                if let Err(e) =
+                    crate::mcp::claim::merge_unattributed_review_inbox(&conn, project_id, &mut data)
+                {
+                    return db_err_response(e);
+                }
                 let total = data.len();
                 HttpResponse::json(200, json!({"items": data, "total": total}))
             }

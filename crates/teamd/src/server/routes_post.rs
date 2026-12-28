@@ -84,6 +84,7 @@ pub(super) fn handle_post(
                         &conn,
                         &body,
                         (!host_id.is_empty()).then_some(host_id),
+                        true,
                     ) {
                         let msg = e.to_string();
                         if matches!(e, DbError::Validation(_)) && msg.contains("coder_model") {
@@ -320,7 +321,27 @@ pub(super) fn handle_post(
             match state_machine::record_heartbeat(
                 &conn, task_id, &host_id, peer_id, fork_id, phase, task_kind, None,
             ) {
-                Ok(u) => (host_id, u),
+                Ok(u) => {
+                    match crate::mcp::claim::is_dedicated_reporter_device(
+                        &conn,
+                        &host_id,
+                        member_person_id,
+                    ) {
+                        Ok(false) => {
+                            if let Err(e) = crate::mcp::claim::stamp_heartbeat_via(
+                                &conn,
+                                task_id,
+                                &host_id,
+                                "rest_device",
+                            ) {
+                                return db_err_response(e);
+                            }
+                        }
+                        Ok(true) => {}
+                        Err(e) => return db_err_response(e),
+                    }
+                    (host_id, u)
+                }
                 Err(e) => return db_err_response(e),
             }
         };
