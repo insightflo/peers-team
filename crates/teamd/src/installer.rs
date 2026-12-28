@@ -84,6 +84,31 @@ fn ps_single_quote(s: &str) -> String {
     format!("'{escaped}'")
 }
 
+fn normalize_repo_dir(raw: Option<&str>) -> String {
+    let cleaned = raw
+        .map(|s| strip_control_chars(s).trim().to_string())
+        .unwrap_or_default();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    let bytes = cleaned.as_bytes();
+    let is_win_drive_root = matches!(
+        bytes,
+        [d, b':'] | [d, b':', b'\\' | b'/'] if d.is_ascii_alphabetic()
+    );
+    if is_win_drive_root {
+        return cleaned;
+    }
+    let trimmed = cleaned.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        if cleaned.starts_with('/') {
+            return "/".to_string();
+        }
+        return String::new();
+    }
+    trimmed.to_string()
+}
+
 /// Generate a complete, self-contained, idempotent installer script for `os`.
 pub fn render_installer(
     os: TargetOs,
@@ -91,10 +116,29 @@ pub fn render_installer(
     teamd_url: &str,
     default_display_name: &str,
 ) -> (&'static str, String) {
+    render_installer_with_repo(os, code, teamd_url, default_display_name, None)
+}
+
+/// Generate an installer script for `os` with an optional repository directory whose
+/// `.herdr/verify` and `.herdr/task_map.json` paths are wired into the reporter runner.
+pub fn render_installer_with_repo(
+    os: TargetOs,
+    code: &str,
+    teamd_url: &str,
+    default_display_name: &str,
+    repo_dir: Option<&str>,
+) -> (&'static str, String) {
+    let repo_dir = normalize_repo_dir(repo_dir);
     let body = match os {
-        TargetOs::Macos => render_macos_installer(code, teamd_url, default_display_name),
-        TargetOs::Linux => render_linux_installer(code, teamd_url, default_display_name),
-        TargetOs::Windows => render_windows_installer(code, teamd_url, default_display_name),
+        TargetOs::Macos => {
+            render_macos_installer(code, teamd_url, default_display_name, &repo_dir)
+        }
+        TargetOs::Linux => {
+            render_linux_installer(code, teamd_url, default_display_name, &repo_dir)
+        }
+        TargetOs::Windows => {
+            render_windows_installer(code, teamd_url, default_display_name, &repo_dir)
+        }
     };
     (os.installer_filename(), body)
 }
@@ -162,6 +206,36 @@ fi
     )
 }
 
+/// Shell step that resolves optional `VERIFY_DIR` and `TASK_MAP` from `PEERS_TEAM_REPO_DIR`,
+/// `DEFAULT_REPO_DIR`, or an existing `.herdr` checkout.
+const UNIX_DETECT_VERIFY_PATHS: &str = r#"REPO_DIR="${PEERS_TEAM_REPO_DIR:-$DEFAULT_REPO_DIR}"
+if [ -z "$REPO_DIR" ]; then
+  for candidate in \
+    "$PWD" \
+    "$HOME/Projects/skills/peers_team" \
+    "$HOME/peers_team"; do
+    if [ -n "$candidate" ] && { [ -d "$candidate/.herdr/verify" ] || [ -f "$candidate/.herdr/task_map.json" ]; }; then
+      REPO_DIR="$candidate"
+      break
+    fi
+  done
+fi
+VERIFY_DIR=""
+TASK_MAP=""
+if [ -n "$REPO_DIR" ]; then
+  while [ "${#REPO_DIR}" -gt 1 ] && [ "${REPO_DIR%/}" != "$REPO_DIR" ]; do
+    REPO_DIR="${REPO_DIR%/}"
+  done
+  if [ "$REPO_DIR" = "/" ]; then
+    VERIFY_DIR="/.herdr/verify"
+    TASK_MAP="/.herdr/task_map.json"
+  else
+    VERIFY_DIR="$REPO_DIR/.herdr/verify"
+    TASK_MAP="$REPO_DIR/.herdr/task_map.json"
+  fi
+fi
+"#;
+
 /// Shell step that asks the hub whether it accepts this device, instead of assuming so.
 const UNIX_CHECK_CONNECTION: &str = r#"(
   set -a
@@ -178,10 +252,16 @@ const UNIX_CHECK_CONNECTION: &str = r#"(
 )
 "#;
 
-fn render_macos_installer(code: &str, teamd_url: &str, default_display_name: &str) -> String {
+fn render_macos_installer(
+    code: &str,
+    teamd_url: &str,
+    default_display_name: &str,
+    default_repo_dir: &str,
+) -> String {
     let q_url = sh_single_quote(teamd_url.trim_end_matches('/'));
     let q_code = sh_single_quote(code);
     let q_name = sh_single_quote(default_display_name);
+    let q_repo = sh_single_quote(default_repo_dir);
     let find_reporter = unix_find_reporter();
 
     format!(
@@ -191,6 +271,7 @@ set -euo pipefail
 TEAMD_URL={q_url}
 ENROLL_CODE={q_code}
 DEFAULT_DISPLAY_NAME={q_name}
+DEFAULT_REPO_DIR={q_repo}
 
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
@@ -208,6 +289,7 @@ if [ -f "$HOME/.local/state/dgate/decision.db" ]; then
   DGATE_DB="$HOME/.local/state/dgate/decision.db"
 fi
 
+{UNIX_DETECT_VERIFY_PATHS}
 {find_reporter}
 echo "[peers-team] Enrolling device '$HOST_ID' with $TEAMD_URL ..."
 
@@ -252,13 +334,23 @@ chmod 700 "$CONF_DIR"
 ENV_FILE="$CONF_DIR/reporter.env"
 (
   umask 077
-  cat > "$ENV_FILE" <<EOF
-TEAMD_URL='$TEAMD_URL'
-HOST_ID='$HOST_ID'
-PEER_ID='$PEER_ID'
-DEVICE_TOKEN='$DEVICE_TOKEN'
-DGATE_DB='$DGATE_DB'
-EOF
+  {{
+    printf "TEAMD_URL='%s'\n" "$TEAMD_URL"
+    printf "HOST_ID='%s'\n" "$HOST_ID"
+    printf "PEER_ID='%s'\n" "$PEER_ID"
+    printf "DEVICE_TOKEN='%s'\n" "$DEVICE_TOKEN"
+    printf "DGATE_DB='%s'\n" "$DGATE_DB"
+    if [ -n "$VERIFY_DIR" ]; then
+      printf "VERIFY_DIR='"
+      printf '%s' "$VERIFY_DIR" | sed "s/'/'\\\\''/g"
+      printf "'\n"
+    fi
+    if [ -n "$TASK_MAP" ]; then
+      printf "TASK_MAP='"
+      printf '%s' "$TASK_MAP" | sed "s/'/'\\\\''/g"
+      printf "'\n"
+    fi
+  }} > "$ENV_FILE"
 )
 chmod 600 "$ENV_FILE"
 unset DEVICE_TOKEN ENROLL_RESP
@@ -273,6 +365,12 @@ set +a
 ARGS=(--teamd-url "\$TEAMD_URL" --token "\$DEVICE_TOKEN" --peer-id "\$PEER_ID")
 if [ -n "\${{DGATE_DB:-}}" ] && [ -f "\$DGATE_DB" ]; then
   ARGS+=(--dgate-db "\$DGATE_DB")
+fi
+if [ -n "\${{VERIFY_DIR:-}}" ]; then
+  ARGS+=(--verify-dir "\$VERIFY_DIR")
+fi
+if [ -n "\${{TASK_MAP:-}}" ] && [ -f "\$TASK_MAP" ]; then
+  ARGS+=(--task-map "\$TASK_MAP")
 fi
 exec "$BIN_PATH" "\${{ARGS[@]}}"
 EOF
@@ -328,10 +426,16 @@ echo "[peers-team] Uninstall anytime via: $UNINSTALL_SCRIPT"
     )
 }
 
-fn render_linux_installer(code: &str, teamd_url: &str, default_display_name: &str) -> String {
+fn render_linux_installer(
+    code: &str,
+    teamd_url: &str,
+    default_display_name: &str,
+    default_repo_dir: &str,
+) -> String {
     let q_url = sh_single_quote(teamd_url.trim_end_matches('/'));
     let q_code = sh_single_quote(code);
     let q_name = sh_single_quote(default_display_name);
+    let q_repo = sh_single_quote(default_repo_dir);
     let find_reporter = unix_find_reporter();
 
     format!(
@@ -341,6 +445,7 @@ set -euo pipefail
 TEAMD_URL={q_url}
 ENROLL_CODE={q_code}
 DEFAULT_DISPLAY_NAME={q_name}
+DEFAULT_REPO_DIR={q_repo}
 
 export PATH="$HOME/.cargo/bin:/usr/local/bin:$PATH"
 
@@ -364,6 +469,7 @@ if [ -f "$HOME/.local/state/dgate/decision.db" ]; then
   DGATE_DB="$HOME/.local/state/dgate/decision.db"
 fi
 
+{UNIX_DETECT_VERIFY_PATHS}
 {find_reporter}
 echo "[peers-team] Enrolling device '$HOST_ID' with $TEAMD_URL ..."
 
@@ -408,13 +514,23 @@ chmod 700 "$CONF_DIR"
 ENV_FILE="$CONF_DIR/reporter.env"
 (
   umask 077
-  cat > "$ENV_FILE" <<EOF
-TEAMD_URL='$TEAMD_URL'
-HOST_ID='$HOST_ID'
-PEER_ID='$PEER_ID'
-DEVICE_TOKEN='$DEVICE_TOKEN'
-DGATE_DB='$DGATE_DB'
-EOF
+  {{
+    printf "TEAMD_URL='%s'\n" "$TEAMD_URL"
+    printf "HOST_ID='%s'\n" "$HOST_ID"
+    printf "PEER_ID='%s'\n" "$PEER_ID"
+    printf "DEVICE_TOKEN='%s'\n" "$DEVICE_TOKEN"
+    printf "DGATE_DB='%s'\n" "$DGATE_DB"
+    if [ -n "$VERIFY_DIR" ]; then
+      printf "VERIFY_DIR='"
+      printf '%s' "$VERIFY_DIR" | sed "s/'/'\\\\''/g"
+      printf "'\n"
+    fi
+    if [ -n "$TASK_MAP" ]; then
+      printf "TASK_MAP='"
+      printf '%s' "$TASK_MAP" | sed "s/'/'\\\\''/g"
+      printf "'\n"
+    fi
+  }} > "$ENV_FILE"
 )
 chmod 600 "$ENV_FILE"
 unset DEVICE_TOKEN ENROLL_RESP
@@ -429,6 +545,12 @@ set +a
 ARGS=(--teamd-url "\$TEAMD_URL" --token "\$DEVICE_TOKEN" --peer-id "\$PEER_ID")
 if [ -n "\${{DGATE_DB:-}}" ] && [ -f "\$DGATE_DB" ]; then
   ARGS+=(--dgate-db "\$DGATE_DB")
+fi
+if [ -n "\${{VERIFY_DIR:-}}" ]; then
+  ARGS+=(--verify-dir "\$VERIFY_DIR")
+fi
+if [ -n "\${{TASK_MAP:-}}" ] && [ -f "\$TASK_MAP" ]; then
+  ARGS+=(--task-map "\$TASK_MAP")
 fi
 exec "$BIN_PATH" "\${{ARGS[@]}}"
 EOF
@@ -481,10 +603,16 @@ echo "[peers-team] Uninstall anytime via: $UNINSTALL_SCRIPT"
     )
 }
 
-fn render_windows_installer(code: &str, teamd_url: &str, default_display_name: &str) -> String {
+fn render_windows_installer(
+    code: &str,
+    teamd_url: &str,
+    default_display_name: &str,
+    default_repo_dir: &str,
+) -> String {
     let q_url = ps_single_quote(teamd_url.trim_end_matches('/'));
     let q_code = ps_single_quote(code);
     let q_name = ps_single_quote(default_display_name);
+    let q_repo = ps_single_quote(default_repo_dir);
 
     format!(
         r#"$ErrorActionPreference = 'Stop'
@@ -492,6 +620,7 @@ fn render_windows_installer(code: &str, teamd_url: &str, default_display_name: &
 $TeamdUrl = {q_url}
 $EnrollCode = {q_code}
 $DefaultDisplayName = {q_name}
+$DefaultRepoDir = {q_repo}
 
 $RawHost = $env:COMPUTERNAME
 $HostId = ($RawHost.ToLower() -replace '[^a-z0-9._-]+', '-').Trim('-')
@@ -504,6 +633,29 @@ try {{
 }}
 $DisplayName = if ([string]::IsNullOrWhiteSpace($DefaultDisplayName)) {{ $RawHost }} else {{ $DefaultDisplayName }}
 $PeerId = "$HostId-reporter"
+
+$TargetRepoDir = if (-not [string]::IsNullOrWhiteSpace($env:PEERS_TEAM_REPO_DIR)) {{ $env:PEERS_TEAM_REPO_DIR.Trim() }} else {{ $DefaultRepoDir }}
+if ([string]::IsNullOrWhiteSpace($TargetRepoDir)) {{
+  $RepoCandidates = @(
+    $PWD.Path,
+    (Join-Path $env:USERPROFILE 'Projects\peers_team'),
+    (Join-Path $env:USERPROFILE 'peers_team')
+  )
+  foreach ($rc in $RepoCandidates) {{
+    if (-not [string]::IsNullOrWhiteSpace($rc)) {{
+      if ((Test-Path (Join-Path $rc '.herdr\verify') -PathType Container) -or (Test-Path (Join-Path $rc '.herdr\task_map.json') -PathType Leaf)) {{
+        $TargetRepoDir = $rc
+        break
+      }}
+    }}
+  }}
+}}
+$VerifyDir = ''
+$TaskMap = ''
+if (-not [string]::IsNullOrWhiteSpace($TargetRepoDir)) {{
+  $VerifyDir = Join-Path $TargetRepoDir '.herdr\verify'
+  $TaskMap = Join-Path $TargetRepoDir '.herdr\task_map.json'
+}}
 
 $BinPath = $null
 $Candidates = @(
@@ -572,13 +724,29 @@ $EnvLines = @(
   "PEER_ID=$PeerId"
   "DEVICE_TOKEN=$DeviceToken"
 )
+if (-not [string]::IsNullOrWhiteSpace($VerifyDir)) {{
+  $EnvLines += "VERIFY_DIR=$VerifyDir"
+}}
+if (-not [string]::IsNullOrWhiteSpace($TaskMap)) {{
+  $EnvLines += "TASK_MAP=$TaskMap"
+}}
 Set-Content -Path $EnvFile -Value $EnvLines -Encoding UTF8
 & icacls $EnvFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
 
 $RunCmd = Join-Path $BaseDir 'run-reporter-windows.cmd'
 $RunCmdBody = @"
 @echo off
+setlocal
 for /f "usebackq tokens=1,* delims==" %%A in ("$EnvFile") do set "%%A=%%B"
+if not defined VERIFY_DIR goto :run_base
+if not defined TASK_MAP goto :run_verify
+if not exist "%TASK_MAP%" goto :run_verify
+"$BinPath" --teamd-url "%TEAMD_URL%" --token "%DEVICE_TOKEN%" --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%" --task-map "%TASK_MAP%"
+exit /b %ERRORLEVEL%
+:run_verify
+"$BinPath" --teamd-url "%TEAMD_URL%" --token "%DEVICE_TOKEN%" --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%"
+exit /b %ERRORLEVEL%
+:run_base
 "$BinPath" --teamd-url "%TEAMD_URL%" --token "%DEVICE_TOKEN%" --peer-id "%PEER_ID%"
 "@
 Set-Content -Path $RunCmd -Value $RunCmdBody -Encoding ASCII
@@ -762,17 +930,48 @@ mod tests {
         fn install(&self) -> Output {
             let (_, script) =
                 render_installer(TargetOs::Linux, "enr_once", "http://hub.test:8787/", "box one");
+            self.install_script(script, &[])
+        }
+
+        fn install_script(&self, script: String, extra_env: &[(&str, &str)]) -> Output {
             // The script adds /usr/local/bin itself; keep a developer's own tools out.
             let script = script.replace("/usr/local/bin:", "");
             let file = self.root.join("install.sh");
             fs::write(&file, script).unwrap();
-            Command::new(self.root.join("bin/bash"))
-                .arg(&file)
+            let mut cmd = Command::new(self.root.join("bin/bash"));
+            cmd.arg(&file)
+                .current_dir(&self.root)
+                .env_clear()
+                .env("HOME", self.root.join("home"))
+                .env("PATH", self.root.join("bin"));
+            for (k, v) in extra_env {
+                cmd.env(k, v);
+            }
+            cmd.output().unwrap()
+        }
+
+        fn run_reporter(&self) -> Vec<String> {
+            let log = self.root.join("home/args.log");
+            let _ = fs::remove_file(&log);
+            let runner = self.root.join("home/.config/peers-team/run-reporter.sh");
+            let out = Command::new(self.root.join("bin/bash"))
+                .arg(&runner)
                 .env_clear()
                 .env("HOME", self.root.join("home"))
                 .env("PATH", self.root.join("bin"))
                 .output()
-                .unwrap()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "run-reporter.sh failed: {}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .map(|s| s.to_string())
+                .collect()
         }
 
         fn enrolled(&self) -> bool {
@@ -832,5 +1031,167 @@ mod tests {
             let enroll = script.find("/api/devices/enroll").unwrap();
             assert!(ready < enroll, "{os:?} spends the code before it knows it can go on");
         }
+    }
+
+    #[test]
+    fn normalize_repo_dir_handles_edge_cases() {
+        assert_eq!(normalize_repo_dir(None), "");
+        assert_eq!(normalize_repo_dir(Some("   \r\n")), "");
+        assert_eq!(normalize_repo_dir(Some("/Users/dev/repo///")), "/Users/dev/repo");
+        assert_eq!(normalize_repo_dir(Some("/")), "/");
+        assert_eq!(normalize_repo_dir(Some("///")), "/");
+        assert_eq!(normalize_repo_dir(Some(r"C:\work\repo\\")), r"C:\work\repo");
+        assert_eq!(normalize_repo_dir(Some(r"C:\")), r"C:\");
+        assert_eq!(normalize_repo_dir(Some("/tmp/a\nb")), "/tmp/ab");
+    }
+
+    #[test]
+    fn scripts_support_optional_repo_dir_across_all_oses() {
+        for os in [TargetOs::Macos, TargetOs::Linux] {
+            let (_, without) = render_installer(os, "enr_once", "http://hub.test:8787", "box");
+            assert!(without.contains("DEFAULT_REPO_DIR=''"));
+            assert!(without.contains("PEERS_TEAM_REPO_DIR"));
+            assert!(without.contains(".herdr/verify"));
+            assert!(without.contains(".herdr/task_map.json"));
+            assert!(without.contains("--verify-dir"));
+            assert!(without.contains("--task-map"));
+
+            let (_, with_repo) = render_installer_with_repo(
+                os,
+                "enr_once",
+                "http://hub.test:8787",
+                "box",
+                Some("/opt/my repo's/peers_team/"),
+            );
+            assert!(with_repo.contains("DEFAULT_REPO_DIR='/opt/my repo'\\''s/peers_team'"));
+            let check = Command::new("bash")
+                .args(["-n"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .and_then(|mut child| {
+                    use std::io::Write;
+                    child.stdin.take().unwrap().write_all(with_repo.as_bytes())?;
+                    child.wait_with_output()
+                })
+                .unwrap();
+            assert!(
+                check.status.success(),
+                "{os:?} bash -n failed: {}",
+                String::from_utf8_lossy(&check.stderr)
+            );
+        }
+
+        let (_, win_without) =
+            render_installer(TargetOs::Windows, "enr_once", "http://hub.test:8787", "box");
+        assert!(win_without.contains("$DefaultRepoDir = ''"));
+        assert!(win_without.contains("PEERS_TEAM_REPO_DIR"));
+        assert!(win_without.contains(r".herdr\verify"));
+        assert!(win_without.contains(r".herdr\task_map.json"));
+        assert!(win_without.contains("--verify-dir"));
+        assert!(win_without.contains("--task-map"));
+        assert!(win_without.contains("if not defined VERIFY_DIR goto :run_base"));
+        assert!(win_without.contains("if not exist \"%TASK_MAP%\" goto :run_verify"));
+
+        let (_, win_with) = render_installer_with_repo(
+            TargetOs::Windows,
+            "enr_once",
+            "http://hub.test:8787",
+            "box",
+            Some(r"C:\Users\o'brien\peers_team\"),
+        );
+        assert!(win_with.contains(r"$DefaultRepoDir = 'C:\Users\o''brien\peers_team'"));
+        assert!(win_with.contains("$TargetRepoDir"));
+        assert!(win_with.contains("VERIFY_DIR=$VerifyDir"));
+        assert!(win_with.contains("TASK_MAP=$TaskMap"));
+    }
+
+    #[test]
+    fn unix_runner_omits_verify_flags_when_repo_dir_is_unset_and_undetected() {
+        let machine = Machine::new("no_repo");
+        machine.add_program("peers-reporter", r#"printf '%s\n' "$@" > "$HOME/args.log""#);
+        let out = machine.install();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+        let env_text =
+            fs::read_to_string(machine.root.join("home/.config/peers-team/reporter.env")).unwrap();
+        assert!(!env_text.contains("VERIFY_DIR="), "{env_text}");
+        assert!(!env_text.contains("TASK_MAP="), "{env_text}");
+
+        let args = machine.run_reporter();
+        assert!(!args.iter().any(|a| a == "--verify-dir"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--task-map"), "{args:?}");
+        assert!(args.iter().any(|a| a == "--teamd-url"), "{args:?}");
+    }
+
+    #[test]
+    fn unix_runner_populates_verify_flags_for_explicit_repo_dir_with_special_chars() {
+        let machine = Machine::new("explicit_repo");
+        machine.add_program("peers-reporter", r#"printf '%s\n' "$@" > "$HOME/args.log""#);
+        let repo = machine.root.join("my repo's checkout");
+        let verify_dir = repo.join(".herdr/verify");
+        let task_map = repo.join(".herdr/task_map.json");
+        fs::create_dir_all(&verify_dir).unwrap();
+
+        let (_, script) = render_installer_with_repo(
+            TargetOs::Linux,
+            "enr_once",
+            "http://hub.test:8787",
+            "box",
+            Some(repo.to_str().unwrap()),
+        );
+        let out = machine.install_script(script, &[]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+        // Before task_map.json exists: --verify-dir is passed, --task-map is skipped.
+        let args = machine.run_reporter();
+        let v_idx = args.iter().position(|a| a == "--verify-dir").expect("--verify-dir present");
+        assert_eq!(args[v_idx + 1], verify_dir.to_str().unwrap());
+        assert!(!args.iter().any(|a| a == "--task-map"), "{args:?}");
+
+        // Once task_map.json exists: both flags are passed with exact unmangled paths.
+        fs::write(&task_map, "{}").unwrap();
+        let args = machine.run_reporter();
+        let v_idx = args.iter().position(|a| a == "--verify-dir").expect("--verify-dir present");
+        assert_eq!(args[v_idx + 1], verify_dir.to_str().unwrap());
+        let m_idx = args.iter().position(|a| a == "--task-map").expect("--task-map present");
+        assert_eq!(args[m_idx + 1], task_map.to_str().unwrap());
+    }
+
+    #[test]
+    fn unix_runner_supports_env_override_and_checkout_autodetect() {
+        let env_machine = Machine::new("env_override");
+        env_machine.add_program("peers-reporter", r#"printf '%s\n' "$@" > "$HOME/args.log""#);
+        let repo = env_machine.root.join("env-repo");
+        fs::create_dir_all(repo.join(".herdr/verify")).unwrap();
+        fs::write(repo.join(".herdr/task_map.json"), "{}").unwrap();
+        let (_, script) =
+            render_installer(TargetOs::Linux, "enr_once", "http://hub.test:8787", "box");
+        let out = env_machine.install_script(script, &[("PEERS_TEAM_REPO_DIR", repo.to_str().unwrap())]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let args = env_machine.run_reporter();
+        assert!(args.contains(&repo.join(".herdr/verify").to_str().unwrap().to_string()), "{args:?}");
+        assert!(
+            args.contains(&repo.join(".herdr/task_map.json").to_str().unwrap().to_string()),
+            "{args:?}"
+        );
+
+        let auto_machine = Machine::new("autodetect");
+        auto_machine.add_program("peers-reporter", r#"printf '%s\n' "$@" > "$HOME/args.log""#);
+        let auto_repo = auto_machine.root.join("home/peers_team");
+        fs::create_dir_all(auto_repo.join(".herdr/verify")).unwrap();
+        fs::write(auto_repo.join(".herdr/task_map.json"), "{}").unwrap();
+        let out = auto_machine.install();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let args = auto_machine.run_reporter();
+        assert!(
+            args.contains(&auto_repo.join(".herdr/verify").to_str().unwrap().to_string()),
+            "{args:?}"
+        );
+        assert!(
+            args.contains(&auto_repo.join(".herdr/task_map.json").to_str().unwrap().to_string()),
+            "{args:?}"
+        );
     }
 }
