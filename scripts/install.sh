@@ -14,7 +14,7 @@ if (set -o pipefail) 2>/dev/null; then
 fi
 
 REPO="insightflo/peers-team"
-VERSION="${PEERS_TEAM_VERSION:-v0.2.0}"
+VERSION="${PEERS_TEAM_VERSION:-v0.2.2}"
 PREFIX="${PREFIX:-$HOME/.local/bin}"
 DRY_RUN=0
 UNINSTALL=0
@@ -29,7 +29,7 @@ Usage:
 
 Options:
   --dry-run          Print exact URLs and planned writes; performs zero downloads/writes
-  --version <tag>    Release tag to install (default: v0.2.0)
+  --version <tag>    Release tag to install (default: v0.2.2)
   --prefix <dir>     Binary install directory (default: $HOME/.local/bin)
   --uninstall        Remove teamd, peers-relay, and peers-reporter from prefix
   --yes              Non-interactive yes for uninstall confirmation
@@ -37,7 +37,7 @@ Options:
 
 Examples:
   curl -fsSL https://raw.githubusercontent.com/insightflo/peers-team/main/scripts/install.sh | sh
-  sh scripts/install.sh --dry-run --version v0.2.0 --prefix "$HOME/.local/bin"
+  sh scripts/install.sh --dry-run --version v0.2.2 --prefix "$HOME/.local/bin"
   sh scripts/install.sh --uninstall --yes
 EOF
 }
