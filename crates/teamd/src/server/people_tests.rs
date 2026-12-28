@@ -930,13 +930,27 @@ fn member_proposal_hidden_from_owner_agent_until_approved() {
     );
     assert!(resp["result"]["structuredContent"]["approved_at"].is_null());
 
-    // Mia sees her own proposal as work she can pick up.
+    // Mia sees her own pending proposal in list_tasks, not as actionable work in next_task.
+    let resp = mcp_tool(&base, &mia.token, "list_tasks", json!({}));
+    tool_ok(&resp, "mia list_tasks");
+    assert!(
+        resp["result"]["structuredContent"]["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == json!(proposal)),
+        "mia cannot see her own proposal in list_tasks: {resp:?}"
+    );
     let resp = mcp_tool(&base, &mia.token, "next_task", json!({}));
     tool_ok(&resp, "mia next_task");
-    assert!(
-        resp.to_string().contains(&proposal),
-        "mia cannot see her own proposal: {resp:?}"
-    );
+    let sc = &resp["result"]["structuredContent"];
+    for key in ["actionable_tasks", "tasks_to_check", "waiting_tasks"] {
+        let arr = sc[key].as_array().unwrap();
+        assert!(
+            !arr.iter().any(|t| t["task_id"] == json!(proposal)),
+            "{key} exposes the unapproved proposal {proposal} to proposer: {sc:?}"
+        );
+    }
 
     // The owner's agent is neither offered the proposal nor allowed to claim it.
     let resp = mcp_tool(
@@ -1001,6 +1015,93 @@ fn member_proposal_hidden_from_owner_agent_until_approved() {
         json!({"task_id": proposal, "status": "running"}),
     );
     tool_ok(&resp, "owner agent claims approved proposal");
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+#[test]
+fn member_next_task_excludes_unapproved_proposal_until_approved() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "create_task",
+        json!({"project_id": "peers-bridge", "area_id": "api", "title": "pending proposal"}),
+    );
+    tool_ok(&resp, "member creates proposal");
+    let proposal = resp["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(resp["result"]["structuredContent"]["approved_at"].is_null());
+
+    // Proposer can still inspect the pending proposal in list_tasks.
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "list_tasks",
+        json!({"project_id": "peers-bridge"}),
+    );
+    tool_ok(&resp, "member list_tasks before approval");
+    assert!(
+        resp["result"]["structuredContent"]["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == json!(proposal)),
+        "proposer should still see unapproved proposal in list_tasks: {resp:?}"
+    );
+
+    // Unapproved proposal must not be offered as actionable work in next_task.
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "next_task",
+        json!({"project_id": "peers-bridge"}),
+    );
+    tool_ok(&resp, "member next_task before approval");
+    let sc = &resp["result"]["structuredContent"];
+    for key in ["actionable_tasks", "tasks_to_check", "waiting_tasks"] {
+        assert!(
+            !sc[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["task_id"] == json!(proposal)),
+            "{key} must exclude unapproved proposal {proposal}: {sc:?}"
+        );
+    }
+
+    // Once approved by the owner, the member sees it as actionable work in next_task.
+    let (s, approved) = pj(
+        "POST",
+        &format!("{base}/api/tasks/{proposal}/approve-proposal"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "approve-proposal failed: {approved:?}");
+    assert!(approved["approved_at"].as_i64().is_some(), "{approved:?}");
+
+    let resp = mcp_tool(
+        &base,
+        &mia.token,
+        "next_task",
+        json!({"project_id": "peers-bridge"}),
+    );
+    tool_ok(&resp, "member next_task after approval");
+    let sc = &resp["result"]["structuredContent"];
+    assert!(
+        sc["actionable_tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == json!(proposal)),
+        "approved proposal must be actionable in member next_task: {sc:?}"
+    );
 
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
