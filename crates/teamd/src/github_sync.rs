@@ -46,6 +46,62 @@ impl std::fmt::Display for GitHubError {
 
 impl std::error::Error for GitHubError {}
 
+enum StepError {
+    GitHub(GitHubError),
+    Other(String),
+}
+
+impl StepError {
+    fn status_code(&self) -> Option<u16> {
+        match self {
+            Self::GitHub(e) => Some(e.status_code),
+            Self::Other(_) => None,
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::GitHub(e) => e.to_string(),
+            Self::Other(s) => s.clone(),
+        }
+    }
+
+    fn is_repo_access_error(&self) -> bool {
+        matches!(self, Self::GitHub(e) if matches!(e.status_code, 401 | 403 | 404))
+    }
+
+    fn to_json_entry(&self, repo: &str, scope: Option<&str>, area: Option<&AreaRow>) -> Value {
+        let mut obj = serde_json::Map::new();
+        if let Some(a) = area {
+            obj.insert("area_id".into(), json!(a.area_id));
+            obj.insert("branch".into(), json!(a.branch));
+        }
+        if let Some(sc) = scope {
+            obj.insert("scope".into(), json!(sc));
+        }
+        obj.insert("repo".into(), json!(repo));
+        if let Some(code) = self.status_code() {
+            obj.insert("status_code".into(), json!(code));
+        }
+        obj.insert("error".into(), json!(self.message()));
+        Value::Object(obj)
+    }
+}
+
+impl From<GitHubError> for StepError {
+    fn from(e: GitHubError) -> Self {
+        Self::GitHub(e)
+    }
+}
+
+enum BranchLookup {
+    Found(Value),
+    /// GitHub explicitly reported only the branch is missing (`"Branch not found"`).
+    BranchMissing,
+    /// HTTP 404 with a generic message (e.g., `"Not Found"`), which may mean repo 404.
+    AmbiguousNotFound,
+}
+
 fn normalize_posix_path(value: &str) -> String {
     let mut p = value.trim().replace('\\', "/");
     while let Some(rest) = p.strip_prefix("./") {
@@ -403,15 +459,28 @@ impl GitHubClient {
         }
     }
 
-    /// `GET /repos/{repo}/branches/{branch}` — returns `Ok(None)` on HTTP 404.
-    pub fn get_branch(&self, repo: &str, branch: &str) -> Result<Option<Value>, GitHubError> {
+    fn lookup_branch(&self, repo: &str, branch: &str) -> Result<BranchLookup, GitHubError> {
         let enc_branch = percent_encode_path(branch, true);
         let path = format!("/repos/{repo}/branches/{enc_branch}");
         match self.get_json(&path, &[]) {
-            Ok(v) if v.is_object() => Ok(Some(v)),
-            Ok(_) => Ok(None),
-            Err(e) if e.status_code == 404 => Ok(None),
+            Ok(v) if v.is_object() => Ok(BranchLookup::Found(v)),
+            Ok(_) => Ok(BranchLookup::BranchMissing),
+            Err(e) if e.status_code == 404 => {
+                if e.message.to_ascii_lowercase().contains("branch not found") {
+                    Ok(BranchLookup::BranchMissing)
+                } else {
+                    Ok(BranchLookup::AmbiguousNotFound)
+                }
+            }
             Err(e) => Err(e),
+        }
+    }
+
+    /// `GET /repos/{repo}/branches/{branch}` — returns `Ok(None)` on HTTP 404.
+    pub fn get_branch(&self, repo: &str, branch: &str) -> Result<Option<Value>, GitHubError> {
+        match self.lookup_branch(repo, branch)? {
+            BranchLookup::Found(v) => Ok(Some(v)),
+            BranchLookup::BranchMissing | BranchLookup::AmbiguousNotFound => Ok(None),
         }
     }
 
@@ -763,9 +832,9 @@ fn sync_task_pulls(
     repo: &str,
     client: &GitHubClient,
     now_ms: i64,
-) -> Result<(i64, i64), String> {
-    let pulls = client.list_recent_pulls(repo).map_err(|e| e.to_string())?;
-    let db_err = |e: rusqlite::Error| format!("DB error connecting pull requests: {e}");
+) -> Result<(i64, i64), StepError> {
+    let pulls = client.list_recent_pulls(repo)?;
+    let db_err = |e: rusqlite::Error| StepError::Other(format!("DB error connecting pull requests: {e}"));
 
     // Newest first; for one task an open pull request counts more than a merged one.
     let mut chosen: HashMap<String, (bool, &Value)> = HashMap::new();
@@ -891,6 +960,15 @@ pub fn sync_project_remote_todos(
     client: &GitHubClient,
     now_ms: i64,
 ) -> Result<Option<Value>, String> {
+    sync_project_remote_todos_inner(conn, project_id, client, now_ms).map_err(|e| e.message())
+}
+
+fn sync_project_remote_todos_inner(
+    conn: &Connection,
+    project_id: &str,
+    client: &GitHubClient,
+    now_ms: i64,
+) -> Result<Option<Value>, StepError> {
     let repo_opt: Option<String> = conn
         .query_row(
             "SELECT repo FROM projects WHERE project_id = ?1",
@@ -898,32 +976,29 @@ pub fn sync_project_remote_todos(
             |row| row.get(0),
         )
         .optional()
-        .map_err(|e| format!("DB error loading project {project_id}: {e}"))?;
+        .map_err(|e| StepError::Other(format!("DB error loading project {project_id}: {e}")))?;
     let Some(raw_repo) = repo_opt else {
-        return Err(format!("Project not found: {project_id}"));
+        return Err(StepError::Other(format!("Project not found: {project_id}")));
     };
     let repo = raw_repo.trim();
     if repo.is_empty() {
         return Ok(None);
     }
 
-    let Some(markdown) = client
-        .get_repo_file_text(repo, "TODO.md")
-        .map_err(|e| e.to_string())?
-    else {
+    let Some(markdown) = client.get_repo_file_text(repo, "TODO.md")? else {
         return Ok(None);
     };
 
     let parsed = teamd_core::todo_scan::parse_markdown_todo_summary("github:TODO.md", &markdown);
     let mut value = serde_json::to_value(parsed)
-        .map_err(|e| format!("failed serializing remote TODO summary: {e}"))?;
+        .map_err(|e| StepError::Other(format!("failed serializing remote TODO summary: {e}")))?;
     if let Some(obj) = value.as_object_mut() {
         obj.insert("source".into(), Value::from("github"));
     }
     let raw_json = serde_json::to_string(&value)
-        .map_err(|e| format!("failed encoding remote TODO summary: {e}"))?;
+        .map_err(|e| StepError::Other(format!("failed encoding remote TODO summary: {e}")))?;
     teamd_core::db::save_project_remote_todos(conn, project_id, &raw_json, now_ms)
-        .map_err(|e| format!("DB error saving remote TODO summary: {e}"))?;
+        .map_err(|e| StepError::Other(format!("DB error saving remote TODO summary: {e}")))?;
 
     Ok(Some(value))
 }
@@ -1100,7 +1175,7 @@ fn build_pr_file_entries(pr_files: &[Value], scope_globs: &[String], max: usize)
 
 /// Synchronize all area branches of `project_id` against the GitHub REST API and update SQLite.
 ///
-/// Returns `{project_id, synced_areas, drift_warnings, violations, linked_tasks, merged_tasks, errors}`.
+/// Returns `{project_id, ok, sync_error, synced_areas, drift_warnings, violations, linked_tasks, merged_tasks, errors, remote_todos}`.
 pub fn sync_project_branches(
     conn: &Connection,
     project_id: &str,
@@ -1166,24 +1241,26 @@ pub fn sync_project_branches(
     let mut violations: i64 = 0;
     let mut merged_tasks: i64 = 0;
     let mut errors: Vec<Value> = Vec::new();
+    let mut missing_branch_areas: Vec<&AreaRow> = Vec::new();
 
     for area in &areas {
-        let area_res: Result<(bool, bool, i64), String> = (|| {
-            // 1. Check branch existence
-            let branch_info = client
-                .get_branch(&repo, &area.branch)
-                .map_err(|e| e.to_string())?;
-
-            let Some(branch_info) = branch_info else {
-                conn.execute(
-                    "UPDATE areas
-                     SET branch_state = 'provisioned',
-                         last_synced_at = ?1
-                     WHERE area_id = ?2",
-                    params![now_ms, area.area_id],
-                )
-                .map_err(|e| format!("DB update failed: {e}"))?;
-                return Ok((false, false, 0));
+        let area_res: Result<Option<(bool, bool, i64)>, StepError> = (|| {
+            // 1. Check branch existence. Generic 404 ("Not Found") may mean the repo itself is
+            // missing/inaccessible, so defer its DB update until `/pulls` confirms reachability.
+            let branch_info = match client.lookup_branch(&repo, &area.branch)? {
+                BranchLookup::Found(v) => v,
+                BranchLookup::BranchMissing => {
+                    conn.execute(
+                        "UPDATE areas
+                         SET branch_state = 'provisioned',
+                             last_synced_at = ?1
+                         WHERE area_id = ?2",
+                        params![now_ms, area.area_id],
+                    )
+                    .map_err(|e| StepError::Other(format!("DB update failed: {e}")))?;
+                    return Ok(Some((false, false, 0)));
+                }
+                BranchLookup::AmbiguousNotFound => return Ok(None),
             };
 
             let mut head_sha = branch_info
@@ -1194,9 +1271,7 @@ pub fn sync_project_branches(
                 .or_else(|| area.head_sha.clone());
 
             // 2. Compare against default branch (also yields recent commits)
-            let cmp_data = client
-                .compare(&repo, &default_branch, &area.branch)
-                .map_err(|e| e.to_string())?;
+            let cmp_data = client.compare(&repo, &default_branch, &area.branch)?;
             let ahead_by = cmp_data.get("ahead_by").and_then(Value::as_i64).unwrap_or(0);
             let behind_by = cmp_data
                 .get("behind_by")
@@ -1211,9 +1286,7 @@ pub fn sync_project_branches(
             }
 
             // 3. Inspect PRs for this branch
-            let pulls = client
-                .list_pulls(&repo, Some(&area.branch), "all")
-                .map_err(|e| e.to_string())?;
+            let pulls = client.list_pulls(&repo, Some(&area.branch), "all")?;
             let selected_pr = select_area_pr(&pulls, &area.branch);
 
             let mut open_pr_number: Option<i64> = None;
@@ -1234,7 +1307,7 @@ pub fn sync_project_branches(
             if let Some(sel) = selected_pr {
                 if let Some(num) = sel.get("number").and_then(Value::as_i64) {
                     pr_number = Some(num);
-                    let pr_detail = client.get_pull(&repo, num).map_err(|e| e.to_string())?;
+                    let pr_detail = client.get_pull(&repo, num)?;
                     let pr_state = pr_detail
                         .get("state")
                         .and_then(Value::as_str)
@@ -1299,9 +1372,7 @@ pub fn sync_project_branches(
             // 4. Check CI runs for open PR (aggregate + detailed checks)
             if open_pr_number.is_some() {
                 if let Some(ref sha) = head_sha {
-                    let (agg, detailed) = client
-                        .list_check_runs_detailed(&repo, sha)
-                        .map_err(|e| e.to_string())?;
+                    let (agg, detailed) = client.list_check_runs_detailed(&repo, sha)?;
                     ci_status = Some(agg);
                     ci_checks = detailed;
                 }
@@ -1311,9 +1382,7 @@ pub fn sync_project_branches(
             let mut violation_files: Vec<String> = Vec::new();
             let mut area_violation: i64 = 0;
             if let Some(open_num) = open_pr_number {
-                let pr_files = client
-                    .list_pull_files(&repo, open_num)
-                    .map_err(|e| e.to_string())?;
+                let pr_files = client.list_pull_files(&repo, open_num)?;
                 pr_file_entries = build_pr_file_entries(&pr_files, &area.scope_globs, 20);
                 let changed_files: Vec<String> = pr_files
                     .iter()
@@ -1359,7 +1428,7 @@ pub fn sync_project_branches(
             let mut merged_count_for_area: i64 = 0;
             let tx = conn
                 .unchecked_transaction()
-                .map_err(|e| format!("DB tx start failed: {e}"))?;
+                .map_err(|e| StepError::Other(format!("DB tx start failed: {e}")))?;
 
             tx.execute(
                 "UPDATE areas
@@ -1386,7 +1455,7 @@ pub fn sync_project_branches(
                     area.area_id,
                 ],
             )
-            .map_err(|e| format!("DB update area failed: {e}"))?;
+            .map_err(|e| StepError::Other(format!("DB update area failed: {e}")))?;
 
             // UXI-R01/R02: persist commit / PR / CI context (separate safe UPDATE)
             teamd_core::db::update_area_git_context(
@@ -1401,7 +1470,7 @@ pub fn sync_project_branches(
                 Some(&pr_file_entries),
                 Some(&ci_checks),
             )
-            .map_err(|e| format!("DB update area git context failed: {e}"))?;
+            .map_err(|e| StepError::Other(format!("DB update area git context failed: {e}")))?;
 
             if area_violation == 1 {
                 let mut related = vec![area.area_id.clone()];
@@ -1442,7 +1511,7 @@ pub fn sync_project_branches(
                     Some(&ev_ref),
                     now_ms,
                 )
-                .map_err(|e| format!("DB create violation thread failed: {e}"))?;
+                .map_err(|e| StepError::Other(format!("DB create violation thread failed: {e}")))?;
             }
 
             if is_drift {
@@ -1482,7 +1551,7 @@ pub fn sync_project_branches(
                     Some(&ev_ref),
                     now_ms,
                 )
-                .map_err(|e| format!("DB create drift thread failed: {e}"))?;
+                .map_err(|e| StepError::Other(format!("DB create drift thread failed: {e}")))?;
             }
 
             if is_merged {
@@ -1495,12 +1564,18 @@ pub fn sync_project_branches(
                                    AND pr_number = ?2
                                    AND status = 'verified'",
                             )
-                            .map_err(|e| format!("DB prepare verified tasks failed: {e}"))?;
+                            .map_err(|e| {
+                                StepError::Other(format!("DB prepare verified tasks failed: {e}"))
+                            })?;
                         let rows = tstmt
                             .query_map(params![project_id, pnum], |r| r.get::<_, String>(0))
-                            .map_err(|e| format!("DB query verified tasks failed: {e}"))?;
+                            .map_err(|e| {
+                                StepError::Other(format!("DB query verified tasks failed: {e}"))
+                            })?;
                         rows.collect::<Result<Vec<_>, _>>()
-                            .map_err(|e| format!("DB collect verified tasks failed: {e}"))?
+                            .map_err(|e| {
+                                StepError::Other(format!("DB collect verified tasks failed: {e}"))
+                            })?
                     };
 
                     for tid in task_ids {
@@ -1512,7 +1587,9 @@ pub fn sync_project_branches(
                              WHERE task_id = ?3",
                             params![msha, now_ms, tid],
                         )
-                        .map_err(|e| format!("DB update task done failed: {e}"))?;
+                        .map_err(|e| {
+                            StepError::Other(format!("DB update task done failed: {e}"))
+                        })?;
 
                         let mut detail_val = json!({
                             "from": "verified",
@@ -1537,19 +1614,23 @@ pub fn sync_project_branches(
                              VALUES (?1, ?2, 'teamd', 'merged', ?3)",
                             params![tid, now_ms, detail],
                         )
-                        .map_err(|e| format!("DB insert task_audit failed: {e}"))?;
+                        .map_err(|e| {
+                            StepError::Other(format!("DB insert task_audit failed: {e}"))
+                        })?;
 
                         merged_count_for_area += 1;
                     }
                 }
             }
 
-            tx.commit().map_err(|e| format!("DB commit failed: {e}"))?;
-            Ok((area_violation == 1, is_drift, merged_count_for_area))
+            tx.commit()
+                .map_err(|e| StepError::Other(format!("DB commit failed: {e}")))?;
+            Ok(Some((area_violation == 1, is_drift, merged_count_for_area)))
         })();
 
         match area_res {
-            Ok((has_violation, has_drift, merged_cnt)) => {
+            Ok(None) => missing_branch_areas.push(area),
+            Ok(Some((has_violation, has_drift, merged_cnt))) => {
                 synced_areas += 1;
                 if has_violation {
                     violations += 1;
@@ -1559,32 +1640,75 @@ pub fn sync_project_branches(
                 }
                 merged_tasks += merged_cnt;
             }
-            Err(err_msg) => {
-                errors.push(json!({
-                    "area_id": area.area_id,
-                    "branch": area.branch,
-                    "error": err_msg,
-                }));
+            Err(step_err) => {
+                errors.push(step_err.to_json_entry(&repo, None, Some(area)));
             }
         }
     }
 
     let mut linked_tasks: i64 = 0;
+    let mut skip_remote_todos = false;
     match sync_task_pulls(conn, project_id, &repo, client, now_ms) {
         Ok((linked, merged)) => {
             linked_tasks = linked;
             merged_tasks += merged;
+            for area in missing_branch_areas {
+                match conn.execute(
+                    "UPDATE areas
+                     SET branch_state = 'provisioned',
+                         last_synced_at = ?1
+                     WHERE area_id = ?2",
+                    params![now_ms, area.area_id],
+                ) {
+                    Ok(_) => synced_areas += 1,
+                    Err(e) => {
+                        errors.push(
+                            StepError::Other(format!("DB update failed: {e}"))
+                                .to_json_entry(&repo, None, Some(area)),
+                        );
+                    }
+                }
+            }
         }
-        Err(message) => errors.push(json!({"error": message})),
+        Err(step_err) => {
+            skip_remote_todos = step_err.is_repo_access_error();
+            errors.push(step_err.to_json_entry(&repo, Some("pulls"), None));
+            for area in missing_branch_areas {
+                errors.push(step_err.to_json_entry(&repo, None, Some(area)));
+            }
+        }
     }
 
-    let remote_todos = sync_project_remote_todos(conn, project_id, client, now_ms)
-        .ok()
-        .flatten()
-        .unwrap_or(Value::Null);
+    let remote_todos = if skip_remote_todos {
+        Value::Null
+    } else {
+        match sync_project_remote_todos_inner(conn, project_id, client, now_ms) {
+            Ok(opt) => opt.unwrap_or(Value::Null),
+            Err(step_err) => {
+                errors.push(step_err.to_json_entry(&repo, Some("remote_todos"), None));
+                Value::Null
+            }
+        }
+    };
+
+    let ok = errors.is_empty();
+    let sync_error = if ok {
+        Value::Null
+    } else {
+        let first = errors[0]["error"]
+            .as_str()
+            .unwrap_or("GitHub sync failed");
+        if errors.len() > 1 {
+            json!(format!("{first} (+{} more)", errors.len() - 1))
+        } else {
+            json!(first)
+        }
+    };
 
     Ok(json!({
         "project_id": project_id,
+        "ok": ok,
+        "sync_error": sync_error,
         "synced_areas": synced_areas,
         "drift_warnings": drift_warnings,
         "violations": violations,
@@ -2473,5 +2597,170 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM task_comments WHERE task_id = 'T-03' AND body LIKE '경고:%'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(warn_cnt_diff, 1);
+    }
+
+    #[test]
+    fn sync_project_branches_reports_visible_error_on_401_403_and_repo_404() {
+        for (status_code, msg) in [
+            (401u16, "Bad credentials"),
+            (403u16, "API rate limit exceeded"),
+            (404u16, "Not Found"),
+        ] {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(TEST_SCHEMA).unwrap();
+            conn.execute(
+                "INSERT INTO projects (project_id, name, repo, default_branch, created_at)
+                 VALUES ('P-ERR', 'Err Demo', 'acme/missing', 'main', 1000)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, base_commit, branch_state, last_synced_at, created_at)
+                 VALUES ('A-ERR', 'P-ERR', 'server', '[\"crates/teamd/**\"]', 'area/server', 'base1', 'active', 1234, 1001)",
+                [],
+            )
+            .unwrap();
+
+            let err_body = json!({"message": msg});
+            let (base_url, stop, handle) = spawn_mock_github(move |_req| (status_code, err_body.clone()));
+            let client = GitHubClient::new("bad_token", base_url, 5);
+
+            let summary = sync_project_branches(&conn, "P-ERR", &client, 99_000)
+                .expect("sync returns status payload instead of panicking");
+
+            assert_eq!(
+                summary["ok"], false,
+                "status {status_code} must set ok=false, got {summary}"
+            );
+            let sync_error = summary["sync_error"]
+                .as_str()
+                .expect("sync_error must be a string on error");
+            assert!(
+                sync_error.contains(&status_code.to_string()),
+                "status {status_code} sync_error should include code: {sync_error}"
+            );
+            assert_eq!(
+                summary["synced_areas"], 0,
+                "status {status_code} must not count failed area as synced"
+            );
+
+            let errors = summary["errors"].as_array().expect("errors array");
+            assert!(!errors.is_empty(), "status {status_code} must populate errors");
+            assert!(
+                errors.iter().any(|e| {
+                    e["repo"] == "acme/missing"
+                        && e["status_code"] == status_code
+                        && e["area_id"] == "A-ERR"
+                        && e["branch"] == "area/server"
+                }),
+                "status {status_code} errors missing per-area detail: {errors:?}"
+            );
+
+            let (state, last_synced): (String, Option<i64>) = conn
+                .query_row(
+                    "SELECT branch_state, last_synced_at FROM areas WHERE area_id = 'A-ERR'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                state, "active",
+                "status {status_code} must not overwrite branch_state to provisioned"
+            );
+            assert_eq!(
+                last_synced,
+                Some(1234),
+                "status {status_code} must not bump last_synced_at"
+            );
+
+            stop.store(true, Ordering::Relaxed);
+            let _ = handle.join();
+        }
+    }
+
+    #[test]
+    fn sync_project_branches_records_remote_todos_403_as_sync_error() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(TEST_SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, default_branch, created_at)
+             VALUES ('P-TODO', 'Todo Err', 'acme/demo', 'main', 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, base_commit, created_at)
+             VALUES ('A-TODO', 'P-TODO', 'docs', '[\"docs/**\"]', 'area/docs', 'base1', 1001)",
+            [],
+        )
+        .unwrap();
+
+        let (base_url, stop, handle) = spawn_mock_github(|req| match req.path.as_str() {
+            "/repos/acme/demo/branches/area/docs" => {
+                (404, json!({"message": "Branch not found"}))
+            }
+            "/repos/acme/demo/pulls" => (200, json!([])),
+            "/repos/acme/demo/contents/TODO.md" => {
+                (403, json!({"message": "Resource not accessible by integration"}))
+            }
+            _ => (404, json!({"message": "Not Found"})),
+        });
+        let client = GitHubClient::new("ghp_test", base_url, 5);
+
+        let summary = sync_project_branches(&conn, "P-TODO", &client, 55_000).expect("sync");
+        assert_eq!(summary["ok"], false, "remote_todos 403 must set ok=false: {summary}");
+        let sync_error = summary["sync_error"].as_str().expect("sync_error string");
+        assert!(sync_error.contains("403"), "expected 403 in sync_error: {sync_error}");
+        assert!(summary["remote_todos"].is_null());
+        let errors = summary["errors"].as_array().expect("errors array");
+        assert!(
+            errors.iter().any(|e| {
+                e["scope"] == "remote_todos"
+                    && e["repo"] == "acme/demo"
+                    && e["status_code"] == 403
+            }),
+            "expected remote_todos 403 error entry, got {errors:?}"
+        );
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn sync_project_branches_sets_ok_true_and_null_sync_error_on_clean_sync() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(TEST_SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, default_branch, created_at)
+             VALUES ('P-OK', 'OK Demo', 'acme/demo', 'main', 1000)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, base_commit, created_at)
+             VALUES ('A-OK', 'P-OK', 'docs', '[\"docs/**\"]', 'area/docs', 'base1', 1001)",
+            [],
+        )
+        .unwrap();
+
+        let (base_url, stop, handle) = spawn_mock_github(|req| match req.path.as_str() {
+            "/repos/acme/demo/branches/area/docs" => {
+                (404, json!({"message": "Branch not found"}))
+            }
+            "/repos/acme/demo/pulls" => (200, json!([])),
+            "/repos/acme/demo/contents/TODO.md" => (404, json!({"message": "Not Found"})),
+            _ => (404, json!({"message": "Not Found"})),
+        });
+        let client = GitHubClient::new("ghp_test", base_url, 5);
+
+        let summary = sync_project_branches(&conn, "P-OK", &client, 55_000).expect("sync");
+        assert_eq!(summary["ok"], true);
+        assert!(summary["sync_error"].is_null());
+        assert_eq!(summary["synced_areas"], 1);
+        assert_eq!(summary["errors"], json!([]));
+        assert!(summary["remote_todos"].is_null());
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
     }
 }
