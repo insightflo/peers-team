@@ -301,10 +301,12 @@ cargo build --release --workspace
 ./target/release/peers-reporter \
   --teamd-url http://127.0.0.1:8787 \
   --peer-id mac-coder \
-  --token <DEVICE_TOKEN> \
+  --token-file ~/.peers-team/device.token \
   --dgate-db /path/to/.dgate/dgate.db \
   --verify-dir /path/to/.herdr/verify
 ```
+
+토큰이 프로세스 인자(argv)에 노출되지 않도록 `--token` 대신 `--token-file <PATH>`(`0600` 권한 파일 권장) 또는 `PEERS_DEVICE_TOKEN` 환경변수(검사 순서: `PEERS_TEAM_TOKEN` → `PEERS_DEVICE_TOKEN` → `TEAMD_DEVICE_TOKEN`)를 사용하세요(`--token`은 하위 호환으로 유지되며 stderr 경고를 출력합니다). 선택 옵션 `--verify-dir <DIR>`은 `.herdr/verify` 산출물을 스캔하고, `--task-map <PATH>`는 `fork_id → task_id` JSON 매핑 파일을 지정합니다.
 
 블라인드 E2EE 릴레이 모드에서는 `--relay-url`, `--relay-host-id`, `--relay-host-pub`를 사용합니다. 이 릴레이 고정 변수들을 [`scripts/run-reporter.sh`](./scripts/run-reporter.sh)가 리포터 로컬 `--peer-id`로 매핑하는 `PEERS_HOST_ID`와 혼동하지 마세요.
 

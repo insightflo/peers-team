@@ -434,11 +434,13 @@ A growing backlog means delivery is failing, not merely delayed. Run a one-shot 
 ```bash
 peers-reporter \
   --teamd-url "<TEAM_URL>" \
-  --token "<DEVICE_TOKEN>" \
+  --token-file "$HOME/.peers-team/device.token" \
   --peer-id "<PEER_ID>" \
   --outbox "$HOME/.peers-team/outbox" \
   --flush-once
 ```
+
+Pass credentials via `--token-file <PATH>` (`0600` recommended) or the `PEERS_DEVICE_TOKEN` environment variable (env fallback order: `PEERS_TEAM_TOKEN`, `PEERS_DEVICE_TOKEN`, `TEAMD_DEVICE_TOKEN`) rather than `--token` on argv so tokens are not exposed in process listings. Optional flags: `--verify-dir <DIR>` scans `.herdr/verify` artifacts and `--task-map <PATH>` maps `fork_id` to `task_id` via JSON.
 
 For relay mode, include `--relay-url`, `--relay-host-id`, and `--relay-host-pub` instead of relying on direct `<TEAM_URL>` access.
 

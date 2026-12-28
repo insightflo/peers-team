@@ -301,10 +301,12 @@ Open **`http://127.0.0.1:8787`** in your browser. For a non-destructive populate
 ./target/release/peers-reporter \
   --teamd-url http://127.0.0.1:8787 \
   --peer-id mac-coder \
-  --token <DEVICE_TOKEN> \
+  --token-file ~/.peers-team/device.token \
   --dgate-db /path/to/.dgate/dgate.db \
   --verify-dir /path/to/.herdr/verify
 ```
+
+Pass credentials via `--token-file <PATH>` (recommended, e.g., a `0600` file) or the `PEERS_DEVICE_TOKEN` environment variable (env fallback order: `PEERS_TEAM_TOKEN`, `PEERS_DEVICE_TOKEN`, `TEAMD_DEVICE_TOKEN`) rather than `--token` on argv so tokens are not exposed in process listings (`--token` remains backwards-compatible with a stderr warning). Optional `--verify-dir <DIR>` scans `.herdr/verify` artifacts and `--task-map <PATH>` maps `fork_id` to `task_id` via JSON.
 
 For blind E2EE relay mode, use `--relay-url`, `--relay-host-id`, and `--relay-host-pub`. Do not confuse those relay-pinning variables with `PEERS_HOST_ID`, which [`scripts/run-reporter.sh`](./scripts/run-reporter.sh) maps to the reporter's local `--peer-id`.
 

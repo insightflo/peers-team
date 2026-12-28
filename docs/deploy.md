@@ -16,7 +16,7 @@
   │    wss://relay.example.com ─── WSS ────▶ │  Option B: Dedicated CF Tunnel │ ◀─WSS─│    wss://relay.example.com  │
   │  --relay-host-id <ID>    │   (E2EE)      │            (0 inbound ports)   │(E2EE) │  --relay-key-file           │
   │  --relay-host-pub <PUB>  │               │               │                │       │    relay-host-key.json      │
-  │  --token <DEVICE_TOKEN>  │               │               ▼                │       │  --db teamd.db              │
+  │  --token-file <PATH>     │               │               ▼                │       │  --db teamd.db              │
   └──────────────────────────┘               │  peers-relay (127.0.0.1:7788)  │       │  --evidence-dir evidence/   │
                                              │   • Zero disk state / no DB    │       │                             │
                                              │   • Zero plaintext / no keys   │       │ Owns: host_id & Ed25519 key │
@@ -194,10 +194,10 @@ peers-reporter \
   --relay-url wss://relay.example.com \
   --relay-host-id <HOST_ID> \
   --relay-host-pub <SIGN_PUB_B64URL> \
-  --token <DEVICE_TOKEN> \
+  --token-file ~/.peers-team/device.token \
   --peer-id worker-01
 ```
-*(Environment equivalents: `PEERS_RELAY_URL`, `PEERS_RELAY_HOST_ID`, `PEERS_RELAY_HOST_PUB`.)*
+*(Pass credentials with `--token-file <PATH>` (`0600` recommended) or `PEERS_DEVICE_TOKEN` (env fallback order: `PEERS_TEAM_TOKEN`, `PEERS_DEVICE_TOKEN`, `TEAMD_DEVICE_TOKEN`) instead of `--token` on argv. Optional flags: `--verify-dir <DIR>` for `.herdr/verify` artifacts and `--task-map <PATH>` for `fork_id` → `task_id` JSON mapping. Relay environment equivalents: `PEERS_RELAY_URL`, `PEERS_RELAY_HOST_ID`, `PEERS_RELAY_HOST_PUB`.)*
 
 ---
 

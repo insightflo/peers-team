@@ -90,7 +90,7 @@ A successful `201` response has this shape:
 }
 ```
 
-The raw token is returned only at issuance/rotation time. The database stores a SHA-256 hash, not the plaintext token. If the same explicit `host_id` is reused, the endpoint rotates that device's token.
+The raw token is returned only at issuance/rotation time. The database stores a SHA-256 hash, not the plaintext token. Calling `POST /api/devices/mcp-token` for an already-registered `host_id` returns HTTP `409 Conflict` instead of replacing its token; unregister the existing device in the console first to re-issue, or use `POST /api/devices/<host_id>/rotate-token` for an explicit rotation.
 
 ---
 
@@ -968,7 +968,7 @@ Best practices:
 1. Issue one token per device/agent identity; do not reuse one token across laptops and servers.
 2. Prefer environment-variable interpolation in client configuration files.
 3. Revoke the device in **⑥ 팀원·장치** when a machine is retired or a token may have leaked.
-4. Rotate by reissuing an MCP token with the same explicit `host_id`; the old raw token is replaced by a new hash.
+4. Rotate explicitly via `POST /api/devices/<host_id>/rotate-token` (the old raw token is replaced by a new hash). Calling `POST /api/devices/mcp-token` for an already-registered `host_id` returns HTTP `409 Conflict` unless the existing device is unregistered in the console first.
 5. Keep config files user-private (`0600` where the OS supports it).
 
 ### `#fragment` zero-log pairing links
@@ -990,7 +990,7 @@ A matching fingerprint does not replace revocation hygiene, but it detects accid
 
 ### Token rotation and revocation
 
-- **Rotation:** issue a new token for the same `host_id`; update all client configs; verify with `initialize`.
+- **Rotation:** call `POST /api/devices/<host_id>/rotate-token` (or unregister the existing device in the console first, then call `POST /api/devices/mcp-token`); update all client configs; verify with `initialize`.
 - **Revocation:** use the device inspector's revocation action; verify that the old token now returns `401`.
 - **Forensics boundary:** because only hashes are stored, a lost plaintext token cannot be recovered from the database. Rotate rather than searching backups for plaintext.
 
@@ -1068,7 +1068,7 @@ peers-reporter \
   --relay-url wss://relay.example.com \
   --relay-host-id <HOST_ID> \
   --relay-host-pub <SIGN_PUB> \
-  --token <DEVICE_TOKEN> \
+  --token-file ~/.peers-team/device.token \
   --peer-id <DEVICE_PEER_ID> \
   --outbox ~/.peers-team/outbox \
   --max-files 500 \
@@ -1082,17 +1082,18 @@ peers-reporter.exe `
   --relay-url "wss://relay.example.com" `
   --relay-host-id "<HOST_ID>" `
   --relay-host-pub "<SIGN_PUB>" `
-  --token "<DEVICE_TOKEN>" `
+  --token-file "$env:USERPROFILE\.peers-team\device.token" `
   --peer-id "<DEVICE_PEER_ID>" `
   --outbox "$env:USERPROFILE\.peers-team\outbox"
 ```
 
-Environment-variable equivalents:
+Environment-variable equivalents (prefer `--token-file` or `PEERS_DEVICE_TOKEN` — checked in order `PEERS_TEAM_TOKEN`, `PEERS_DEVICE_TOKEN`, `TEAMD_DEVICE_TOKEN` — over passing `--token` on argv; optional `--verify-dir <DIR>` scans `.herdr/verify` and `--task-map <PATH>` maps `fork_id` to `task_id`):
 
 ```bash
 export PEERS_RELAY_URL="wss://relay.example.com"
 export PEERS_RELAY_HOST_ID="<HOST_ID>"
 export PEERS_RELAY_HOST_PUB="<SIGN_PUB>"
+export PEERS_DEVICE_TOKEN="<DEVICE_TOKEN>"
 ```
 
 Expected success checkpoint: the device appears in **⑥ 팀원·장치**, `last_seen_at` updates, and evidence/heartbeat delivery continues after temporarily interrupting direct teamd access. The relay itself remains blind; successful delivery is proven at the teamd device/task state, not by inspecting plaintext on the relay.
