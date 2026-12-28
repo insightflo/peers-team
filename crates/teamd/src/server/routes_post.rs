@@ -7,11 +7,25 @@ const DEVICE_ONLINE_MS: i64 = 120_000;
 /// Max characters of an idempotency key shown in waiting-evidence 409 blocker notes.
 const EVIDENCE_KEY_DISPLAY_MAX_CHARS: usize = 24;
 
-struct WaitingEvidenceAlert {
-    task_id: String,
-    task_title: String,
-    note: String,
-    area_id: Option<String>,
+pub(super) struct WaitingEvidenceAlert {
+    pub(super) task_id: String,
+    pub(super) task_title: String,
+    pub(super) note: String,
+    pub(super) area_id: Option<String>,
+}
+
+/// Normalize line and direction separators to spaces so alert headers and single-line fields
+/// stay single-line (matching `broker_client::flatten_newlines`).
+fn flatten_newlines(text: &str) -> String {
+    text.replace("\r\n", " ")
+        .replace(
+            [
+                '\r', '\n', '\u{000B}', '\u{000C}', '\u{0085}', '\u{2028}', '\u{2029}', '\u{202E}',
+            ],
+            " ",
+        )
+        .trim()
+        .to_string()
 }
 
 /// Truncate `value` to at most `max_chars` Unicode scalar values, appending `"..."` if cut.
@@ -26,26 +40,67 @@ fn truncate_key(value: &str, max_chars: usize) -> String {
 }
 
 /// Build a Korean informational push message without `[선택지]` quick-reply buttons.
-fn format_waiting_evidence_push_message(
+pub(super) fn format_waiting_evidence_push_message(
     task_id: &str,
     task_title: &str,
     area_id: Option<&str>,
     note: &str,
 ) -> String {
-    let title_clean = task_title.trim();
+    let task_id_clean = flatten_newlines(task_id);
+    let title_clean = flatten_newlines(task_title);
     let header_title = if title_clean.is_empty() {
-        task_id
+        task_id_clean.as_str()
     } else {
-        title_clean
+        title_clean.as_str()
     };
     let mut lines = vec![format!("[peers-team · 증빙 대기 안내] {header_title}")];
-    let mut meta = vec![format!("태스크: {task_id}")];
-    if let Some(area) = area_id.map(str::trim).filter(|s| !s.is_empty()) {
+    let mut meta = vec![format!("태스크: {task_id_clean}")];
+    if let Some(area) = area_id.map(flatten_newlines).filter(|s| !s.is_empty()) {
         meta.push(format!("영역: {area}"));
     }
     lines.push(meta.join(" · "));
-    lines.push(note.to_string());
+    lines.push(flatten_newlines(note));
     lines.join("\n")
+}
+
+/// Resolve the target `task_id` for a waiting-evidence 409 alert.
+///
+/// Prefers explicit `task_id`. When omitted or blank, resolves via `tasks.fork_id`
+/// (preferring `verdict.fork_id` over top-level `fork_id`) only if exactly one task matches.
+fn resolve_alert_task_id(conn: &rusqlite::Connection, body: &Value) -> Option<String> {
+    let explicit = body
+        .get("task_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(task_id) = explicit {
+        return Some(task_id.to_string());
+    }
+    let verdict_fork = body
+        .get("verdict")
+        .and_then(Value::as_object)
+        .and_then(|v| v.get("fork_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let fork_id = verdict_fork.or_else(|| {
+        body.get("fork_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })?;
+    let mut stmt = conn
+        .prepare("SELECT task_id FROM tasks WHERE fork_id = ?1 LIMIT 2")
+        .ok()?;
+    let matches: Vec<String> = stmt
+        .query_map([fork_id], |r| r.get::<_, String>(0))
+        .ok()?
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    match matches.as_slice() {
+        [task_id] => Some(task_id.clone()),
+        _ => None,
+    }
 }
 
 /// Return the latest `task_audit.seq` representing a task creation or status transition.
@@ -78,34 +133,31 @@ fn last_status_transition_seq(conn: &rusqlite::Connection, task_id: &str) -> i64
 /// Deduplicates per `(task_id, status)` within the current status stay (keyed by the
 /// latest status-transition `task_audit.seq`), so retries with new idempotency keys do
 /// not spam alerts until the task transitions status again.
-fn record_waiting_evidence_alert(
+pub(super) fn record_waiting_evidence_alert(
     conn: &rusqlite::Connection,
     body: &Value,
     host_id: &str,
 ) -> Option<WaitingEvidenceAlert> {
-    let task_id = body
-        .get("task_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let task = db::get_task(conn, task_id).ok().flatten()?;
+    let task_id = resolve_alert_task_id(conn, body)?;
+    let task = db::get_task(conn, &task_id).ok().flatten()?;
     let status = task
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
+    let task_id_clean = flatten_newlines(&task_id);
+    let status_clean = flatten_newlines(status);
     let task_title = task
         .get("title")
         .and_then(Value::as_str)
-        .map(str::trim)
+        .map(flatten_newlines)
         .filter(|s| !s.is_empty())
-        .unwrap_or(task_id)
-        .to_string();
+        .unwrap_or_else(|| task_id_clean.clone());
     let area_id = task
         .get("area_id")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    let transition_seq = last_status_transition_seq(conn, task_id);
+        .map(flatten_newlines)
+        .filter(|s| !s.is_empty());
+    let transition_seq = last_status_transition_seq(conn, &task_id);
     let dedup_ref = format!("evidence-409-status:{status}:seq:{transition_seq}");
     let exists: bool = conn
         .query_row(
@@ -115,31 +167,32 @@ fn record_waiting_evidence_alert(
                    AND entry_kind = 'blocker'
                    AND evidence_ref = ?2
              )",
-            rusqlite::params![task_id, dedup_ref],
+            rusqlite::params![&task_id, dedup_ref],
             |r| r.get(0),
         )
         .ok()?;
     if exists {
         return None;
     }
-    let reporter = host_id.trim();
+    let reporter = flatten_newlines(host_id);
     let reporter = if reporter.is_empty() {
         "unknown"
     } else {
-        reporter
+        reporter.as_str()
     };
-    let key_clause = evidence::resolve_idempotency_key(conn, task_id, body)
+    let key_clause = evidence::resolve_idempotency_key(conn, &task_id, body)
         .ok()
-        .map(|k| truncate_key(&k, EVIDENCE_KEY_DISPLAY_MAX_CHARS))
+        .map(|k| flatten_newlines(&k))
         .filter(|k| !k.is_empty())
+        .map(|k| truncate_key(&k, EVIDENCE_KEY_DISPLAY_MAX_CHARS))
         .map(|k| format!(" (키: `{k}`)"))
         .unwrap_or_default();
     let note = format!(
-        "`{task_title}` ({task_id}) 작업이 현재 `{status}` 상태로 기록된 작업자가 없어, `{reporter}`의 증빙 제출{key_clause} 요청이 409로 거절되었습니다. 작업을 클레임하거나 `verifying` 상태로 옮긴 뒤 다시 제출해 주세요."
+        "`{task_title}` ({task_id_clean}) 작업이 현재 `{status_clean}` 상태로 기록된 작업자가 없어, `{reporter}`의 증빙 제출{key_clause} 요청이 409로 거절되었습니다. 작업을 클레임하거나 `verifying` 상태로 옮긴 뒤 다시 제출해 주세요."
     );
     db::add_task_comment(
         conn,
-        task_id,
+        &task_id,
         "teamd",
         &note,
         None,
@@ -148,7 +201,7 @@ fn record_waiting_evidence_alert(
     )
     .ok()?;
     Some(WaitingEvidenceAlert {
-        task_id: task_id.to_string(),
+        task_id,
         task_title,
         note,
         area_id,

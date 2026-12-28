@@ -6233,3 +6233,172 @@ fn waiting_evidence_409_records_deduplicated_blocker_note() {
     let _ = mock_thread.join();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn waiting_evidence_alert_flattens_separators_and_resolves_unique_fork_id() {
+    let separators = [
+        '\r', '\n', '\u{000B}', '\u{000C}', '\u{0085}', '\u{2028}', '\u{2029}', '\u{202E}',
+    ];
+
+    // 1. Push formatter keeps exactly 3 lines and strips all line/direction separators.
+    let push = format_waiting_evidence_push_message(
+        "T-1\r\nX",
+        "a\r\nb\u{2028}c\u{2029}d\u{0085}e\u{000B}f\u{000C}g\u{202E}h",
+        Some("area\n1\u{202E}2"),
+        "본문\r\n줄1\u{2028}줄2\u{2029}줄3\u{0085}줄4\u{000B}줄5\u{000C}줄6\u{202E}끝",
+    );
+    let lines: Vec<&str> = push.lines().collect();
+    assert_eq!(lines.len(), 3, "push must stay strictly 3 lines: {lines:?}");
+    for line in &lines {
+        for ch in separators {
+            assert!(
+                !line.contains(ch),
+                "separator {ch:?} leaked into push line {line:?}"
+            );
+        }
+    }
+    assert_eq!(lines[0], "[peers-team · 증빙 대기 안내] a b c d e f g h");
+    assert_eq!(lines[1], "태스크: T-1 X · 영역: area 1 2");
+    assert_eq!(lines[2], "본문 줄1 줄2 줄3 줄4 줄5 줄6 끝");
+
+    // 2. Separator-only title falls back to flattened task_id.
+    let fallback_push = format_waiting_evidence_push_message(
+        "T-2",
+        "\r\n\u{2028}\u{2029}\u{0085}\u{000B}\u{000C}\u{202E}",
+        None,
+        "안내",
+    );
+    assert_eq!(
+        fallback_push.lines().next(),
+        Some("[peers-team · 증빙 대기 안내] T-2")
+    );
+
+    // 3. DB test for fork_id-only resolution, deduplication, ambiguity fail-closed,
+    //    and separator flattening inside the recorded blocker note.
+    let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "teamd_waiting_ev_fork_test_{}_{}",
+        std::process::id(),
+        id
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("teamd.db");
+    let conn = db::connect(&db_path).expect("open db");
+    db::init_db(&conn).expect("init db");
+    db::create_project(&conn, &json!({"project_id": "shop", "repo": "acme/shop"})).unwrap();
+    db::create_area(
+        &conn,
+        &json!({
+            "area_id": "server",
+            "project_id": "shop",
+            "name": "server",
+            "scope_globs": ["crates/**"]
+        }),
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE areas SET approved_by = 'human', approved_at = ?1 WHERE area_id = 'server'",
+        [db::now_ms()],
+    )
+    .unwrap();
+    let insert_task = |task_id: &str, title: &str, status: &str, fork_id: &str| {
+        db::create_task(
+            &conn,
+            &json!({
+                "task_id": task_id,
+                "project_id": "shop",
+                "area_id": "server",
+                "title": title,
+                "status": status
+            }),
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tasks SET fork_id = ?1, status = ?2 WHERE task_id = ?3",
+            rusqlite::params![fork_id, status, task_id],
+        )
+        .unwrap();
+    };
+
+    insert_task(
+        "T-FORK-UNIQ",
+        "알림\r\n제목\u{2028}테스트\u{2029}A\u{0085}B\u{000B}C\u{000C}D\u{202E}E",
+        "requeued",
+        "fk-unique-122f",
+    );
+    let dirty_key = "k1\r\nk2\u{2028}k3\u{2029}k4\u{0085}k5\u{000B}k6\u{000C}k7\u{202E}k8-extra-tail";
+    let body_top_fork = json!({
+        "fork_id": "fk-unique-122f",
+        "idempotency_key": dirty_key,
+        "verdict": {
+            "target_head": "abcdef1234567890",
+            "decision": "pass"
+        }
+    });
+    let alert = record_waiting_evidence_alert(&conn, &body_top_fork, "bob\nworker\u{202E}")
+        .expect("unique fork_id without task_id must emit alert");
+    assert_eq!(alert.task_id, "T-FORK-UNIQ");
+    for ch in separators {
+        assert!(
+            !alert.task_title.contains(ch),
+            "separator {ch:?} leaked into alert.task_title: {:?}",
+            alert.task_title
+        );
+        assert!(
+            !alert.note.contains(ch),
+            "separator {ch:?} leaked into alert.note: {:?}",
+            alert.note
+        );
+    }
+    assert!(alert.note.contains("알림 제목 테스트 A B C D E"));
+    assert!(alert.note.contains("bob worker"));
+    assert!(alert.note.contains("k1 k2 k3 k4 k5 k6 k7 k8-..."));
+
+    // Subsequent fork_id-only call (via verdict.fork_id) in the same status stay deduplicates.
+    let body_verdict_fork = json!({
+        "verdict": {
+            "fork_id": "fk-unique-122f",
+            "target_head": "abcdef1234567890",
+            "decision": "pass"
+        },
+        "idempotency_key": "second-distinct-key"
+    });
+    assert!(
+        record_waiting_evidence_alert(&conn, &body_verdict_fork, "bob").is_none(),
+        "repeated fork_id-only 409 in same status stay must deduplicate"
+    );
+
+    // Ambiguous fork_id (2 tasks share the same fork_id) must fail closed (None).
+    insert_task("T-FORK-DUP-1", "dup1", "requeued", "fk-dup-122f");
+    insert_task("T-FORK-DUP-2", "dup2", "requeued", "fk-dup-122f");
+    let body_dup = json!({
+        "fork_id": "fk-dup-122f",
+        "idempotency_key": "dup-key"
+    });
+    assert!(
+        record_waiting_evidence_alert(&conn, &body_dup, "bob").is_none(),
+        "ambiguous fork_id must not emit an alert"
+    );
+
+    // Unknown fork_id must also return None.
+    let body_missing = json!({
+        "fork_id": "fk-does-not-exist",
+        "idempotency_key": "missing-key"
+    });
+    assert!(record_waiting_evidence_alert(&conn, &body_missing, "bob").is_none());
+
+    // verdict.fork_id takes precedence over top-level fork_id.
+    insert_task("T-FORK-VERDICT", "verdict task", "requeued", "fk-verdict-only");
+    let body_precedence = json!({
+        "fork_id": "fk-does-not-exist",
+        "verdict": { "fork_id": "fk-verdict-only" },
+        "idempotency_key": "prec-key"
+    });
+    let prec_alert = record_waiting_evidence_alert(&conn, &body_precedence, "alice")
+        .expect("verdict.fork_id should take precedence over top-level fork_id");
+    assert_eq!(prec_alert.task_id, "T-FORK-VERDICT");
+
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
