@@ -1048,6 +1048,22 @@ pub(super) fn handle_post(
 
         let enrolled = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = db::validate_enrollment_code(&conn, code) {
+                return db_err_response(e);
+            }
+            let host_id_trimmed = host_id.trim();
+            if !host_id_trimmed.is_empty() {
+                match mcp::device_has_active_registration(&conn, host_id_trimmed) {
+                    Ok(true) => {
+                        return HttpResponse::json(
+                            409,
+                            json!({"error": mcp::DEVICE_ALREADY_REGISTERED_ERROR}),
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(e) => return db_err_response(e.into()),
+                }
+            }
             match db::consume_enrollment_code_and_register(
                 &conn,
                 code,
