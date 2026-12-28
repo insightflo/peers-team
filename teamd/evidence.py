@@ -372,12 +372,26 @@ def ingest_evidence(
             if claim_row is not None and claim_row["event"] == "heartbeat":
                 claimed_host = claim_row["host_id"]
         worker_hosts = {h for h in (claimed_host,) if h}
+        prior_worker_row = conn.execute(
+            """
+            SELECT 1 FROM task_audit
+            WHERE task_id = ?
+              AND event = 'heartbeat'
+              AND json_extract(detail, '$.phase') = 'claimed'
+              AND json_extract(detail, '$.host_id') = ?
+            LIMIT 1
+            """,
+            (task_id, reporter_host_id),
+        ).fetchone()
+        is_handover_actor = (
+            handover_row is not None and handover_row["actor"] == reporter_host_id
+        )
         is_self = (
             reporter_host_id in worker_hosts
-            if worker_hosts
-            else (
-                reporter_host_id == created_by
-                or (handover_row is not None and handover_row["actor"] == reporter_host_id)
+            or is_handover_actor
+            or (
+                not worker_hosts
+                and (prior_worker_row is not None or reporter_host_id == created_by)
             )
         )
         if is_self:
