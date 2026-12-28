@@ -47,12 +47,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Restore Cargo cache
-        uses: Swatinem/rust-cache@v2
-
       - name: Resolve release tag
         id: meta
         shell: bash
@@ -68,6 +62,101 @@ jobs:
             tag="dev-${GITHUB_SHA:0:7}"
           fi
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify release version alignment
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          should_check=0
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${RELEASE_TAG}" == v* ]]; then
+            should_check=1
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${INPUT_TAG}" && "${INPUT_TAG}" == v* ]]; then
+            should_check=1
+          fi
+
+          if [[ "${should_check}" -eq 0 ]]; then
+            echo "Skipping strict version alignment check (event=${GITHUB_EVENT_NAME}, tag=${RELEASE_TAG})."
+            exit 0
+          fi
+
+          expected_ver="${RELEASE_TAG#v}"
+
+          cargo_ver="$(
+            tr -d '\r' < Cargo.toml | awk '
+              /^\[workspace\.package\][[:space:]]*$/ { in_section=1; next }
+              /^\[/ { in_section=0 }
+              in_section && !found && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"/ {
+                val = $0
+                sub(/^[[:space:]]*version[[:space:]]*=[[:space:]]*"/, "", val)
+                sub(/".*$/, "", val)
+                print val
+                found=1
+              }
+            '
+          )"
+
+          install_sh_ver="$(
+            tr -d '\r' < scripts/install.sh | awk '
+              !found && index($0, "VERSION=\"${PEERS_TEAM_VERSION:-") == 1 {
+                val = substr($0, length("VERSION=\"${PEERS_TEAM_VERSION:-") + 1)
+                sub(/\}"[[:space:]]*$/, "", val)
+                print val
+                found=1
+              }
+            '
+          )"
+
+          install_ps1_ver="$(
+            tr -d '\r' < scripts/install.ps1 | awk '
+              !found && /^[[:space:]]*\[string\]\$Version[[:space:]]*=[[:space:]]*'\''/ {
+                val = $0
+                sub(/^[[:space:]]*\[string\]\$Version[[:space:]]*=[[:space:]]*'\''/, "", val)
+                sub(/'\''.*$/, "", val)
+                print val
+                found=1
+              }
+            '
+          )"
+
+          mismatches=()
+          if [[ -z "${cargo_ver}" ]]; then
+            mismatches+=("Cargo.toml [workspace.package].version: <missing> (expected ${expected_ver})")
+          elif [[ "${cargo_ver}" != "${expected_ver}" ]]; then
+            mismatches+=("Cargo.toml [workspace.package].version=${cargo_ver} (expected ${expected_ver})")
+          fi
+
+          if [[ -z "${install_sh_ver}" ]]; then
+            mismatches+=("scripts/install.sh VERSION default: <missing> (expected ${RELEASE_TAG})")
+          elif [[ "${install_sh_ver}" != "${RELEASE_TAG}" ]]; then
+            mismatches+=("scripts/install.sh VERSION default=${install_sh_ver} (expected ${RELEASE_TAG})")
+          fi
+
+          if [[ -z "${install_ps1_ver}" ]]; then
+            mismatches+=("scripts/install.ps1 \$Version default: <missing> (expected ${RELEASE_TAG})")
+          elif [[ "${install_ps1_ver}" != "${RELEASE_TAG}" ]]; then
+            mismatches+=("scripts/install.ps1 \$Version default=${install_ps1_ver} (expected ${RELEASE_TAG})")
+          fi
+
+          if [[ "${#mismatches[@]}" -gt 0 ]]; then
+            echo "::error::Release version mismatch for tag '${RELEASE_TAG}':" >&2
+            for msg in "${mismatches[@]}"; do
+              echo "  - ${msg}" >&2
+            done
+            echo "Update Cargo.toml, scripts/install.sh, and scripts/install.ps1 to match '${RELEASE_TAG}' before releasing." >&2
+            exit 1
+          fi
+
+          echo "Release version alignment verified: tag=${RELEASE_TAG}, Cargo.toml=${cargo_ver}, scripts/install.sh=${install_sh_ver}, scripts/install.ps1=${install_ps1_ver}"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
 
       - name: Build release binaries
         shell: bash
