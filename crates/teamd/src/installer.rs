@@ -369,8 +369,20 @@ fi
 if [ -n "\${{VERIFY_DIR:-}}" ]; then
   ARGS+=(--verify-dir "\$VERIFY_DIR")
 fi
-if [ -n "\${{TASK_MAP:-}}" ] && [ -f "\$TASK_MAP" ]; then
-  ARGS+=(--task-map "\$TASK_MAP")
+if [ -n "\${{TASK_MAP:-}}" ]; then
+  if [ -f "\$TASK_MAP" ]; then
+    ARGS+=(--task-map "\$TASK_MAP")
+  else
+    HELP_OUT="\$("$BIN_PATH" --help 2>&1 || true)"
+    while IFS= read -r help_line; do
+      case "\$help_line" in
+        *"--task-map"*"(hot-reloaded)"*)
+          ARGS+=(--task-map "\$TASK_MAP")
+          break
+          ;;
+      esac
+    done <<< "\$HELP_OUT"
+  fi
 fi
 exec "$BIN_PATH" "\${{ARGS[@]}}"
 EOF
@@ -549,8 +561,20 @@ fi
 if [ -n "\${{VERIFY_DIR:-}}" ]; then
   ARGS+=(--verify-dir "\$VERIFY_DIR")
 fi
-if [ -n "\${{TASK_MAP:-}}" ] && [ -f "\$TASK_MAP" ]; then
-  ARGS+=(--task-map "\$TASK_MAP")
+if [ -n "\${{TASK_MAP:-}}" ]; then
+  if [ -f "\$TASK_MAP" ]; then
+    ARGS+=(--task-map "\$TASK_MAP")
+  else
+    HELP_OUT="\$("$BIN_PATH" --help 2>&1 || true)"
+    while IFS= read -r help_line; do
+      case "\$help_line" in
+        *"--task-map"*"(hot-reloaded)"*)
+          ARGS+=(--task-map "\$TASK_MAP")
+          break
+          ;;
+      esac
+    done <<< "\$HELP_OUT"
+  fi
 fi
 exec "$BIN_PATH" "\${{ARGS[@]}}"
 EOF
@@ -740,7 +764,11 @@ setlocal
 for /f "usebackq tokens=1,* delims==" %%A in ("$EnvFile") do set "%%A=%%B"
 if not defined VERIFY_DIR goto :run_base
 if not defined TASK_MAP goto :run_verify
-if not exist "%TASK_MAP%" goto :run_verify
+if exist "%TASK_MAP%" goto :run_verify_and_map
+"$BinPath" --help 2>&1 | findstr /C:"--task-map" | findstr /C:"(hot-reloaded)" >nul 2>&1
+if not errorlevel 1 goto :run_verify_and_map
+goto :run_verify
+:run_verify_and_map
 "$BinPath" --teamd-url "%TEAMD_URL%" --token "%DEVICE_TOKEN%" --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%" --task-map "%TASK_MAP%"
 exit /b %ERRORLEVEL%
 :run_verify
@@ -1092,7 +1120,11 @@ mod tests {
         assert!(win_without.contains("--verify-dir"));
         assert!(win_without.contains("--task-map"));
         assert!(win_without.contains("if not defined VERIFY_DIR goto :run_base"));
-        assert!(win_without.contains("if not exist \"%TASK_MAP%\" goto :run_verify"));
+        assert!(win_without.contains(r#"if exist "%TASK_MAP%" goto :run_verify_and_map"#));
+        assert!(win_without.contains(
+            r#"findstr /C:"--task-map" | findstr /C:"(hot-reloaded)""#
+        ));
+        assert!(win_without.contains(":run_verify_and_map"));
 
         let (_, win_with) = render_installer_with_repo(
             TargetOs::Windows,
@@ -1157,6 +1189,95 @@ mod tests {
         assert_eq!(args[v_idx + 1], verify_dir.to_str().unwrap());
         let m_idx = args.iter().position(|a| a == "--task-map").expect("--task-map present");
         assert_eq!(args[m_idx + 1], task_map.to_str().unwrap());
+    }
+
+    #[test]
+    fn unix_runner_passes_missing_task_map_for_hot_reload_reporter_only() {
+        let new_machine = Machine::new("task_map_hot_reload");
+        new_machine.add_program(
+            "peers-reporter",
+            r#"if [ "${1:-}" = "--help" ]; then
+  echo "    --task-map <PATH>          Optional JSON file mapping fork_id -> task_id (hot-reloaded)" >&2
+  exit 0
+fi
+printf '%s\n' "$@" > "$HOME/args.log""#,
+        );
+        let repo = new_machine.root.join("repo-new");
+        let verify_dir = repo.join(".herdr/verify");
+        let task_map = repo.join(".herdr/task_map.json");
+        fs::create_dir_all(&verify_dir).unwrap();
+        let (_, script) = render_installer_with_repo(
+            TargetOs::Linux,
+            "enr_once",
+            "http://hub.test:8787",
+            "box",
+            Some(repo.to_str().unwrap()),
+        );
+        let out = new_machine.install_script(script, &[]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        // File does not exist yet, but hot-reload reporter still receives --task-map.
+        assert!(!task_map.exists());
+        let args = new_machine.run_reporter();
+        let v_idx = args.iter().position(|a| a == "--verify-dir").expect("--verify-dir present");
+        assert_eq!(args[v_idx + 1], verify_dir.to_str().unwrap());
+        let m_idx = args.iter().position(|a| a == "--task-map").expect("--task-map present");
+        assert_eq!(args[m_idx + 1], task_map.to_str().unwrap());
+
+        // Old reporter (without hot-reloaded marker): omits --task-map when absent, passes when present.
+        let old_machine = Machine::new("task_map_legacy");
+        old_machine.add_program(
+            "peers-reporter",
+            r#"if [ "${1:-}" = "--help" ]; then
+  echo "    --task-map <PATH>          Optional JSON file mapping fork_id -> task_id" >&2
+  exit 0
+fi
+printf '%s\n' "$@" > "$HOME/args.log""#,
+        );
+        let old_repo = old_machine.root.join("repo-old");
+        let old_verify = old_repo.join(".herdr/verify");
+        let old_map = old_repo.join(".herdr/task_map.json");
+        fs::create_dir_all(&old_verify).unwrap();
+        let (_, script) = render_installer_with_repo(
+            TargetOs::Linux,
+            "enr_once",
+            "http://hub.test:8787",
+            "box",
+            Some(old_repo.to_str().unwrap()),
+        );
+        let out = old_machine.install_script(script, &[]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let args = old_machine.run_reporter();
+        assert!(args.iter().any(|a| a == "--verify-dir"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--task-map"), "{args:?}");
+        fs::write(&old_map, "{}").unwrap();
+        let args = old_machine.run_reporter();
+        let m_idx = args.iter().position(|a| a == "--task-map").expect("--task-map present");
+        assert_eq!(args[m_idx + 1], old_map.to_str().unwrap());
+
+        // Marker on a separate line from --task-map must not trigger hot-reload detection.
+        let split_machine = Machine::new("task_map_split_line");
+        split_machine.add_program(
+            "peers-reporter",
+            r#"if [ "${1:-}" = "--help" ]; then
+  echo "    --task-map <PATH>          Optional JSON file mapping fork_id -> task_id" >&2
+  echo "    --other <X>                (hot-reloaded)" >&2
+  exit 0
+fi
+printf '%s\n' "$@" > "$HOME/args.log""#,
+        );
+        let split_repo = split_machine.root.join("repo-split");
+        fs::create_dir_all(split_repo.join(".herdr/verify")).unwrap();
+        let (_, script) = render_installer_with_repo(
+            TargetOs::Linux,
+            "enr_once",
+            "http://hub.test:8787",
+            "box",
+            Some(split_repo.to_str().unwrap()),
+        );
+        let out = split_machine.install_script(script, &[]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let args = split_machine.run_reporter();
+        assert!(!args.iter().any(|a| a == "--task-map"), "{args:?}");
     }
 
     #[test]
