@@ -129,6 +129,11 @@ fn next_val(args: &[String], idx: &mut usize, flag: &str) -> Result<String, Stri
         .ok_or_else(|| format!("Missing value for {flag}"))
 }
 
+fn format_unknown_arg(arg: &str) -> String {
+    let name = arg.split_once('=').map(|(k, _)| k).unwrap_or(arg);
+    format!("Unknown argument: {name}")
+}
+
 fn parse_args(args: &[String]) -> Result<Option<CliArgs>, String> {
     parse_args_with_env(args, env_opt)
 }
@@ -196,7 +201,7 @@ fn parse_args_with_env(
                     .map_err(|_| format!("Invalid {arg}: {raw}"))?;
             }
             "--flush-once" => flush_once = true,
-            other => return Err(format!("Unknown argument: {other}")),
+            other => return Err(format_unknown_arg(other)),
         }
         i += 1;
     }
@@ -626,5 +631,49 @@ mod tests {
             .unwrap();
         assert_eq!(cfg.token, "cli-override");
         assert!(cfg.token_from_argv);
+    }
+
+    #[test]
+    fn test_unknown_argument_omits_value_after_equals() {
+        let with_val = args(&["peers-reporter", "--unknown=sentinel-value"]);
+        let err = parse_args_with_env(&with_val, env_from(&[]))
+            .err()
+            .expect("expected unknown argument error");
+        assert_eq!(err, "Unknown argument: --unknown");
+        assert!(!err.contains("sentinel-value"));
+
+        let multi_eq = args(&["peers-reporter", "--unknown=first=second"]);
+        let err = parse_args_with_env(&multi_eq, env_from(&[]))
+            .err()
+            .expect("expected unknown argument error");
+        assert_eq!(err, "Unknown argument: --unknown");
+        assert!(!err.contains("first"));
+        assert!(!err.contains("second"));
+
+        let no_val = args(&["peers-reporter", "--unknown"]);
+        let err = parse_args_with_env(&no_val, env_from(&[]))
+            .err()
+            .expect("expected unknown argument error");
+        assert_eq!(err, "Unknown argument: --unknown");
+
+        let positional = args(&["peers-reporter", "unexpected"]);
+        let err = parse_args_with_env(&positional, env_from(&[]))
+            .err()
+            .expect("expected unknown argument error");
+        assert_eq!(err, "Unknown argument: unexpected");
+
+        let positional_eq = args(&["peers-reporter", "key=sentinel-value"]);
+        let err = parse_args_with_env(&positional_eq, env_from(&[]))
+            .err()
+            .expect("expected unknown argument error");
+        assert_eq!(err, "Unknown argument: key");
+        assert!(!err.contains("sentinel-value"));
+
+        let leading_eq = args(&["peers-reporter", "=sentinel-value"]);
+        let err = parse_args_with_env(&leading_eq, env_from(&[]))
+            .err()
+            .expect("expected unknown argument error");
+        assert_eq!(err, "Unknown argument: ");
+        assert!(!err.contains("sentinel-value"));
     }
 }
