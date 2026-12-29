@@ -15581,11 +15581,36 @@ p,.onb-helper{text-wrap:pretty}
       </div>
     `;
 
+    const runInflightGithubSync = async () => {
+      const targetPid = activeProjectIdFallback();
+      if (!targetPid) {
+        toast('프로젝트를 선택하세요.', 'err');
+        return false;
+      }
+      try {
+        const r = await api(`/api/projects/${encodeURIComponent(targetPid)}/sync-github`, { method: 'POST', body: '{}' });
+        const errCount = Array.isArray(r?.errors) ? r.errors.length : 0;
+        const syncErr = r?.sync_error ? String(r.sync_error).trim() : '';
+        const succeeded = r?.ok !== false && !syncErr;
+        if (!succeeded) {
+          const detail = syncErr || (errCount > 0 ? `오류 ${errCount}건` : '알 수 없는 오류');
+          toast(`GitHub 동기화 실패: ${detail}`, 'err');
+        } else {
+          state._lastGhSyncAt = Date.now();
+          toast(`GitHub 동기화 완료 (${r?.synced_areas || 0}개 영역)`, 'ok');
+        }
+        await refreshAll();
+        return succeeded;
+      } catch (err) {
+        toast(err.message, 'err');
+        return false;
+      }
+    };
     el.querySelector('#btnRefreshInflight').addEventListener('click', refreshAll);
     el.querySelector('#btnInfSyncGh')?.addEventListener('click', async e => {
       const b = e.currentTarget;
       b.disabled = true; b.textContent = '⟳ 동기화 중...';
-      try { await syncGithub(); state._lastGhSyncAt = Date.now(); } finally { b.disabled = false; renderInflightView(el); }
+      try { await runInflightGithubSync(); } finally { b.disabled = false; renderInflightView(el); }
     });
     el.querySelector('#btnInfExpandAll')?.addEventListener('click', () => { state.inflightCollapsed.clear(); renderInflightView(el); });
     el.querySelector('#btnInfCollapseAll')?.addEventListener('click', () => { rawSections.forEach(s => state.inflightCollapsed.add(s.key)); renderInflightView(el); });
@@ -15661,7 +15686,7 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelector('#btnMobInfSync')?.addEventListener('click', async e => {
       const b = e.currentTarget;
       b.disabled = true; b.textContent = '⟳ 동기화...';
-      try { await syncGithub(); state._lastGhSyncAt = Date.now(); } finally { b.disabled = false; renderInflightView(el); }
+      try { await runInflightGithubSync(); } finally { b.disabled = false; renderInflightView(el); }
     });
     el.querySelectorAll('[data-inf-stage]').forEach(b => b.addEventListener('click', () => {
       const st = b.dataset.infStage;
