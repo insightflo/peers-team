@@ -400,6 +400,72 @@ fn cancelled_dep_body_references_hidden(
     false
 }
 
+fn task_ref_visible_to_member(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    person_id: &str,
+    task_id: &str,
+) -> bool {
+    let Some(task) = db::get_task(conn, task_id).ok().flatten() else {
+        return false;
+    };
+    let pid = task.get("project_id").and_then(Value::as_str).unwrap_or("");
+    allowed.contains(pid) && task_visible_to_member(&task, person_id)
+}
+
+fn mask_task_id_value(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    person_id: &str,
+    value: &mut Value,
+) {
+    let Some(tid) = value.as_str().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    if !task_ref_visible_to_member(conn, allowed, person_id, tid) {
+        *value = Value::String(HIDDEN_DEP_LABEL.to_string());
+    }
+}
+
+/// Filter non-visible task references from `schedule_updated` audit entries.
+fn mask_schedule_updated_audit(
+    conn: &Connection,
+    allowed: &HashSet<String>,
+    person_id: &str,
+    mut entry: Value,
+) -> Value {
+    if entry.get("event").and_then(Value::as_str) != Some("schedule_updated") {
+        return entry;
+    }
+    let Some(changes) = entry
+        .get_mut("detail")
+        .and_then(|d| d.get_mut("changes"))
+        .and_then(Value::as_object_mut)
+    else {
+        return entry;
+    };
+    if let Some(deps_change) = changes.get_mut("depends_on").and_then(Value::as_object_mut) {
+        for side in ["from", "to"] {
+            if let Some(arr) = deps_change.get_mut(side).and_then(Value::as_array_mut) {
+                for item in arr.iter_mut() {
+                    mask_task_id_value(conn, allowed, person_id, item);
+                }
+            }
+        }
+    }
+    if let Some(parent_change) = changes
+        .get_mut("parent_task_id")
+        .and_then(Value::as_object_mut)
+    {
+        for side in ["from", "to"] {
+            if let Some(val) = parent_change.get_mut(side) {
+                mask_task_id_value(conn, allowed, person_id, val);
+            }
+        }
+    }
+    entry
+}
+
 fn check_only_criteria_toggles(existing: &Value, incoming: &Value) -> Result<(), String> {
     let parsed_existing;
     let old_arr = match existing {
@@ -1092,7 +1158,10 @@ pub(super) fn execute_member_tool(
             let audit: Vec<Value> = db::list_task_audit(&conn, task_id)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|ev| sanitize_member_audit_event(&conn, &allowed, person_id, ev))
+                .map(|ev| {
+                    let ev = sanitize_member_audit_event(&conn, &allowed, person_id, ev);
+                    mask_schedule_updated_audit(&conn, &allowed, person_id, ev)
+                })
                 .collect();
             let comments: Vec<Value> = conn
                 .prepare(
