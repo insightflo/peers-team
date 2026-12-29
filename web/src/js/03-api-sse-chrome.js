@@ -271,20 +271,21 @@
     pSel.innerHTML = pOpts.join('');
     pSel.value = state.projectId;
 
-    // 마일스톤 필터
+    // 마일스톤 필터 (목표)
     const mSel = document.getElementById('globalMilestoneSel');
     const msList = (state.overview && state.overview.milestones) || [];
-    mSel.innerHTML = `<option value="">전체 마일스톤</option>` +
-      msList.map(m => `<option value="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${esc(m.title)}</option>`).join('');
+    mSel.innerHTML = `<option value="">전체 목표</option>` +
+      msList.map(m => `<option value="${esc(m.milestone_id)}">${esc(m.title || fmtHumanId(m.milestone_id, 'milestone'))}</option>`).join('');
     mSel.value = state.milestoneId;
 
-    // 배지 수치 (외부/에이전트 대기는 사람 확인 건수에서 제외해 홈·사이드바와 일관 유지)
-    const needYou = state.inflight?.summary?.need_you_count || 0;
-    const openThreads = state.threads.filter(t =>
-      (t.status === 'open' || t.status === 'needs_human') &&
-      t.waiting_on !== 'external' && t.waiting_on !== 'agent'
-    ).length;
-    const alertTotal = needYou + openThreads;
+    // v0.2.8 item 3: "확인할 일" 단일 집계 — 홈·위쪽 배지·결정 메뉴·옆 메뉴·카드·요약 창·휴대폰 알림 7자리 통일
+    const unifiedHomeModel = (typeof buildCurrentHomeModel === 'function')
+      ? buildCurrentHomeModel(Date.now())
+      : null;
+    const inboxList = unifiedHomeModel ? unifiedHomeModel.inboxItems : [];
+    const alertTotal = unifiedHomeModel
+      ? (unifiedHomeModel.kpiMap.inboxCount ?? inboxList.length)
+      : (state.inbox || []).length;
 
     document.getElementById('topAlertCount').textContent = alertTotal;
     const alertChip = document.getElementById('topAlertChip');
@@ -292,8 +293,8 @@
 
     const tThr = document.getElementById('tabThreadBadge');
     if (tThr) {
-      tThr.textContent = openThreads;
-      tThr.className = `ft-badge ${openThreads === 0 ? 'zero' : ''}`;
+      tThr.textContent = alertTotal;
+      tThr.className = `ft-badge ${alertTotal === 0 ? 'zero' : ''}`;
     }
 
     syncContextualTopChrome();
@@ -312,12 +313,11 @@
     if (mobProjBadge) mobProjBadge.textContent = curProj ? `${curProj.summary?.task_done || 0}/${curProj.summary?.task_total || 0}` : `${state.projects.length}`;
     const mobAlertBadge = document.getElementById('mobAlertBadge');
     if (mobAlertBadge) {
-      // MOB3-R02-2: 모바일 알림 벨 배지는 통합 액션 센터(#mobInboxSheet) 급건 항목 수와 동기화
-      state._mobInboxCount = collectMobUrgentActions().length;
+      state._mobInboxCount = alertTotal;
       syncMobAlertBadge();
     }
     const mobThrBadge = document.getElementById('mobThreadBadge');
-    if (mobThrBadge) { mobThrBadge.textContent = openThreads; mobThrBadge.hidden = openThreads === 0; }
+    if (mobThrBadge) { mobThrBadge.textContent = alertTotal; mobThrBadge.hidden = alertTotal === 0; }
     const mobMoreSseTxt = document.getElementById('mobMoreSseTxt');
     if (mobMoreSseTxt) mobMoreSseTxt.textContent = state.sseConnected ? 'SSE 실시간 연결됨' : 'API 연결됨';
 
@@ -384,7 +384,7 @@
       pf: state.pfFilter || 'all',
       istg: state.infStageFilter || 'all',
       rkind: state.roomKindFilter || 'all',
-      threadViewMode: state.threadViewMode || 'lanes',
+      threadViewMode: state.threadViewMode === 'room' ? 'room' : 'inbox',
       mine: Boolean(f.mineOnly),
       host: f.host || '',
       blockedOnly: Boolean(f.blockedOnly),
@@ -392,7 +392,9 @@
       wbsQf: state.wbsQuickFilter || 'all',
       areaFilter: state.areaFilter || 'all',
       roomCategory: state.roomCategory || 'all',
+      roomAreaFilter: state.roomAreaFilter || '',
       roomPeerFilter: state.roomPeerFilter || '',
+      teamStatusFilter: state.teamStatusFilter || '',
       infOneWayOnly: Boolean(state.infOneWayOnly),
       devDeskView: state.devDeskView || 'all',
       mobDevPane: state.mobDevPane || 'cards',
@@ -484,11 +486,13 @@
       state.infStageFilter = ['all', 'need_you', 'failing', 'review', 'shipping', 'landed', 'coding'].includes(snap.istg) ? snap.istg : 'all';
       state.infOneWayOnly = Boolean(snap.infOneWayOnly);
       state.roomKindFilter = ['all', 'blocker', 'risk', 'decision', 'discussion'].includes(snap.rkind) ? snap.rkind : 'all';
-      state.roomCategory = ['all', 'immediate', 'gate', 'cross', 'resolved'].includes(snap.roomCategory) ? snap.roomCategory : 'all';
+      const snapCatMap = { immediate: 'needs_reply', gate: 'needs_reply', cross: 'discussing' };
+      const rawSnapCat = snapCatMap[snap.roomCategory] || snap.roomCategory;
+      state.roomCategory = ['all', 'needs_reply', 'discussing', 'resolved'].includes(rawSnapCat) ? rawSnapCat : 'all';
+      state.roomAreaFilter = String(snap.roomAreaFilter || '');
+      state.teamStatusFilter = String(snap.teamStatusFilter || '');
       if (state.tab === 'threads') {
-        state.threadViewMode = ['lanes', 'room', 'quadrant', 'table'].includes(snap.threadViewMode)
-          ? snap.threadViewMode
-          : (state.roomKindFilter !== 'all' ? 'room' : 'lanes');
+        state.threadViewMode = (snap.threadViewMode === 'room' || state.roomKindFilter !== 'all') ? 'room' : 'inbox';
       }
       state.roomPeerFilter = String(snap.roomPeerFilter || '');
       state.devDeskView = ['all', 'roster', 'topo'].includes(snap.devDeskView) ? snap.devDeskView : 'all';
@@ -567,15 +571,17 @@
       : (state.tab === 'inflight' && ['all', 'need_you', 'failing', 'review', 'shipping', 'landed', 'coding'].includes(statusClean) ? statusClean : 'all');
     const rkind = getParam('rkind');
     state.roomKindFilter = ['all', 'blocker', 'risk', 'decision', 'discussion'].includes(rkind) ? rkind : 'all';
-    state.roomCategory = (state.tab === 'threads' && ['all', 'immediate', 'gate', 'cross', 'resolved'].includes(statusClean)) ? statusClean : 'all';
+    const legacyCatMap = { immediate: 'needs_reply', gate: 'needs_reply', cross: 'discussing' };
+    const mappedCat = legacyCatMap[statusClean] || statusClean;
+    state.roomCategory = (state.tab === 'threads' && ['all', 'needs_reply', 'discussing', 'resolved'].includes(mappedCat)) ? mappedCat : 'all';
+    state.roomAreaFilter = (state.tab === 'threads' && areaVal) ? areaVal : '';
+    state.teamStatusFilter = (state.tab === 'devices' && statusClean) ? statusClean : '';
     if (state.tab === 'threads') {
       const modeParam = getParam('mode') || getParam('view');
-      if (state.roomKindFilter !== 'all') {
+      if (state.roomKindFilter !== 'all' || modeParam === 'room' || (state.roomCategory !== 'all')) {
         state.threadViewMode = 'room';
-      } else if (['lanes', 'room', 'quadrant', 'table'].includes(modeParam)) {
-        state.threadViewMode = modeParam;
       } else {
-        state.threadViewMode = 'lanes';
+        state.threadViewMode = 'inbox';
       }
     }
     if (state.tab === 'threads' && assigneeVal) state.roomPeerFilter = assigneeVal;
@@ -841,13 +847,15 @@
       if (st && st !== 'all') filter.status = st;
       await openList({ kind: 'area', filter });
     } else if (canonicalTab === 'threads') {
-      const st = ['all', 'immediate', 'gate', 'cross', 'resolved'].includes(roomCat) ? roomCat : status;
-      if (st && st !== 'all') filter.status = st;
-      if (hasRkindFilter) {
-        filter.rkind = rkind;
+      const legacyCatMap = { immediate: 'needs_reply', gate: 'needs_reply', cross: 'discussing' };
+      const rawCat = ['all', 'needs_reply', 'discussing', 'resolved', 'immediate', 'gate', 'cross'].includes(roomCat) ? roomCat : status;
+      const st = legacyCatMap[rawCat] || rawCat;
+      if (st && st !== 'all' && ['needs_reply', 'discussing', 'resolved'].includes(st)) filter.status = st;
+      if (hasRkindFilter || sv.threadViewMode === 'room' || (filter.status && filter.status !== 'all')) {
+        if (hasRkindFilter) filter.rkind = rkind;
         filter.view = 'room';
       } else {
-        filter.view = 'lanes';
+        filter.view = 'inbox';
       }
       await openList({ kind: 'decision', filter });
     } else {
@@ -864,15 +872,12 @@
     const el = document.getElementById('subSidebarTree');
     const msList = (state.overview && state.overview.milestones) || [];
     const arList = state.areas || [];
-    const needThreads = (state.threads || []).filter(t => t.waiting_on !== 'external' && t.waiting_on !== 'agent' && (t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision'))) && !isHubAutoBlockerForBlockedTask(t, state.tasks));
-    const blockedTasks = (state.tasks || []).filter(t => t.status === 'blocked');
     const activeTasks = (state.tasks || []).filter(t => (t.status === 'running' || t.status === 'verifying') && !isTaskQuietOrStuck(t));
     const sidebarHomeModel = (typeof buildCurrentHomeModel === 'function')
       ? buildCurrentHomeModel(Date.now())
       : null;
-    const needCount = (sidebarHomeModel && sidebarHomeModel.kpiMap.inboxCount !== null)
-      ? sidebarHomeModel.kpiMap.inboxCount
-      : resolveHubInboxCount(state.overview, state.inbox, needThreads.length + blockedTasks.length);
+    const sidebarInboxItems = sidebarHomeModel ? sidebarHomeModel.inboxItems : [];
+    const needCount = sidebarHomeModel ? (sidebarHomeModel.kpiMap.inboxCount ?? sidebarInboxItems.length) : 0;
     const opsNeedYou = state.inflight?.summary?.need_you_count || 0;
     const onlineDevsList = (state.devices || []).filter(d => isDeviceOnline(d));
     const activeDeviceCount = onlineDevsList.length;
@@ -921,41 +926,33 @@
         </div>
       </div>
       <div class="tree-sec ${collapsed.has('need') ? 'collapsed' : ''}">
-        ${secHdr('need', `지금 결단 필요 (${needCount})`, needCount > 0 ? '<span class="dot warn pulse"></span>' : '', '차단·위험·승인 필수 결정(ADR) 등 사람의 확인이 필요한 대기 항목입니다')}
+        ${secHdr('need', `확인할 일 (${needCount})`, needCount > 0 ? '<span class="dot warn pulse"></span>' : '', '홈·결정 화면과 동일한 확인할 일 목록입니다')}
         <div class="tree-sec-body">
-        ${needCount > 0 ? `
-          ${needThreads.slice(0, 4).map(th => {
-            const cleanLbl = String(th.title || '').replace(/^\[(?:area-violation|one-way|two-way|blocker|risk|decision|need[-_ ]?human)\]\s*/i, '').trim() || th.title;
-            return `
-            <button class="tree-item" data-side-need-thread="${esc(th.thread_id)}" title="${esc(th.title)}">
-              <span class="t-left"><span class="dot ${th.severity === 'critical' || th.kind === 'blocker' ? 'danger' : 'warn'} pulse"></span><span class="t-txt">${esc(truncText(cleanLbl, 24))}</span></span>
-              <span class="t-cnt">${esc(th.kind === 'blocker' ? '차단' : th.kind === 'risk' ? '위험' : '결단')}</span>
-            </button>`;
-          }).join('')}
-          ${blockedTasks.slice(0, 3).map(tk => `
-            <button class="tree-item" data-side-task="${esc(tk.task_id)}" title="${esc(tk.title)}">
-              <span class="t-left"><span class="dot danger"></span><span class="t-txt">${esc(truncText(tk.title, 24))}</span></span>
-              <span class="t-cnt">차단</span>
+        ${sidebarInboxItems.length > 0 ? `
+          ${sidebarInboxItems.map(it => `
+            <button type="button" class="tree-item" data-side-inbox-type="${esc(it.targetType === 'inflight' ? 'pr' : it.targetType)}" data-side-inbox-id="${esc(it.targetId)}" title="${esc(it.reason || it.title)}">
+              <span class="t-left"><span class="dot ${it.tone === 'danger' ? 'danger' : (it.tone === 'warn' ? 'warn' : (it.tone === 'info' ? 'ok' : ''))}"></span><span class="t-txt">${esc(truncText(it.title, 24))}</span></span>
+              <span class="t-cnt">${esc(it.kindLabel)}</span>
             </button>
           `).join('')}
-        ` : '<div class="muted" style="padding:3px 8px;font-size:11px;color:var(--emerald)">✓ 대기 중인 결단 없음</div>'}
+        ` : '<div class="muted" style="padding:3px 8px;font-size:11px;color:var(--emerald)">✓ 확인할 일이 없어요</div>'}
         </div>
       </div>
       ${activeTasks.length ? `
       <div class="tree-sec ${collapsed.has('active') ? 'collapsed' : ''}">
-        ${secHdr('active', `가동 중 (${activeTasks.length})`)}
+        ${secHdr('active', `하는 중 (${activeTasks.length})`)}
         <div class="tree-sec-body">
         ${activeTasks.slice(0, 5).map(tk => `
           <button class="tree-item" data-side-task="${esc(tk.task_id)}" title="${esc(tk.title)}">
             <span class="t-left"><span class="dot ${tk.status === 'verifying' ? 'warn' : 'ok'} pulse"></span><span class="t-txt">${esc(truncText(tk.title, 24))}</span></span>
-            <span class="t-cnt">${tk.status === 'verifying' ? '검증' : '실행'}</span>
+            <span class="t-cnt">${tk.status === 'verifying' ? '검증 기다림' : '하는 중'}</span>
           </button>
         `).join('')}
         </div>
       </div>
       ` : ''}
       <div class="tree-sec ${collapsed.has('milestones') ? 'collapsed' : ''}">
-        ${secHdr('milestones', `마일스톤 (${msList.length})`)}
+        ${secHdr('milestones', `목표 (${msList.length})`)}
         <div class="tree-sec-body">
         ${msList.length ? msList.map(m => {
           const msSideLbl = fmtMilestoneLabel(m, 28);
@@ -1029,7 +1026,8 @@
           areaFilter: state.areaFilter || 'all',
           rkind: state.roomKindFilter || 'all',
           roomCategory: state.roomCategory || 'all',
-          threadViewMode: state.threadViewMode || 'lanes'
+          roomAreaFilter: state.roomAreaFilter || '',
+          threadViewMode: state.threadViewMode === 'room' ? 'room' : 'inbox'
         });
         saveSavedViews(list);
         closeModal();
@@ -1054,6 +1052,11 @@
       await setIncludeArchived(!state.includeArchived);
     });
 
+    el.querySelectorAll('[data-side-inbox-id]').forEach(b => b.addEventListener('click', () => {
+      const k = b.dataset.sideInboxType || 'task';
+      const id = b.dataset.sideInboxId || '';
+      if (id) openRef({ kind: k, id });
+    }));
     el.querySelectorAll('[data-side-need-thread]').forEach(b => b.addEventListener('click', () => {
       openRef({ kind: 'thread', id: b.dataset.sideNeedThread });
     }));
@@ -1442,14 +1445,23 @@
         state.infOneWayOnly = false;
         state.pfFilter = 'all';
         state.roomCategory = 'all';
+        state.roomAreaFilter = '';
         state.roomPeerFilter = '';
         state.roomKindFilter = 'all';
+        state.teamStatusFilter = '';
       }
 
       state.taskFacets.area = areaVal;
       state.taskFacets.assignee = assigneeVal;
       state.taskFacets.priority = prioVal;
       state.taskFacets.late = lateVal;
+      if (filter.ids !== undefined) {
+        state.taskFacets.ids = Array.isArray(filter.ids)
+          ? filter.ids.map(x => String(x || '').trim()).filter(Boolean)
+          : String(filter.ids || '').split(',').map(x => x.trim()).filter(Boolean);
+      } else if (opts.resetFilters !== false) {
+        state.taskFacets.ids = [];
+      }
       if (filter.host !== undefined) state.taskFacets.host = String(filter.host || '');
       if (filter.mine !== undefined || filter.mineOnly !== undefined) state.taskFacets.mineOnly = Boolean(filter.mine || filter.mineOnly);
       if (filter.blockedOnly !== undefined) state.taskFacets.blockedOnly = Boolean(filter.blockedOnly);
@@ -1466,16 +1478,22 @@
         if (['all', 'need_you', 'failing', 'review', 'shipping', 'landed', 'coding'].includes(statusVal)) state.infStageFilter = statusVal;
         if (filter.oneWayOnly !== undefined) state.infOneWayOnly = Boolean(filter.oneWayOnly);
       } else if (targetTab === 'threads') {
-        if (['all', 'immediate', 'gate', 'cross', 'resolved'].includes(statusVal)) state.roomCategory = statusVal;
+        const legacyCatMap = { immediate: 'needs_reply', gate: 'needs_reply', cross: 'discussing' };
+        const mappedCat = legacyCatMap[statusVal] || statusVal;
+        if (['all', 'needs_reply', 'discussing', 'resolved'].includes(mappedCat)) state.roomCategory = mappedCat;
+        if (areaVal) state.roomAreaFilter = areaVal;
         const rk = String(filter.rkind || filter.threadKind || '').trim();
         if (['all', 'blocker', 'risk', 'decision', 'discussion'].includes(rk)) state.roomKindFilter = rk;
-        if (['blocker', 'risk', 'decision', 'discussion'].includes(rk)) state.threadViewMode = 'room';
-        else if (filter.view === 'room' || filter.mode === 'room') state.threadViewMode = 'room';
-        else if (opts.resetFilters !== false) state.threadViewMode = 'lanes';
+        if (['blocker', 'risk', 'decision', 'discussion'].includes(rk) || filter.view === 'room' || filter.mode === 'room') {
+          state.threadViewMode = 'room';
+        } else if (opts.resetFilters !== false || filter.view === 'inbox' || filter.mode === 'inbox') {
+          state.threadViewMode = 'inbox';
+        }
         if (assigneeVal) state.roomPeerFilter = assigneeVal;
       } else if (targetTab === 'devices') {
         state.devDeskView = kind === 'person' ? 'roster' : (filter.pane === 'topo' ? 'topo' : 'all');
         state.mobDevPane = kind === 'person' ? 'roster' : (filter.pane === 'topo' ? 'topo' : 'cards');
+        if (statusVal) state.teamStatusFilter = statusVal;
       } else if (targetTab === 'portfolio') {
         if (['all', 'risk', 'active', 'done'].includes(statusVal)) state.pfFilter = statusVal;
       }
@@ -1483,6 +1501,20 @@
       state.tab = targetTab;
       syncTabUi();
       await loadActiveViewData();
+      // v0.2.8 item 2: 목록 개수가 1개면 그 상세도 함께 열기 (늦은 목표)
+      if (targetTab === 'wbs' && state.wbsQuickFilter === 'overdue') {
+        const hm = (typeof buildCurrentHomeModel === 'function') ? buildCurrentHomeModel(Date.now()) : null;
+        const lateIds = (hm && hm.kpiMap && Array.isArray(hm.kpiMap.lateMilestoneIds)) ? hm.kpiMap.lateMilestoneIds : [];
+        if (lateIds.length === 1) {
+          const singleMs = (state.wbs?.milestones || []).find(m => m.milestone_id === lateIds[0])
+            || (state.overview?.milestones || []).find(m => m.milestone_id === lateIds[0])
+            || (state.milestones || []).find(m => m.milestone_id === lateIds[0]);
+          if (singleMs) {
+            state.wbsCollapsed.delete(`M:${singleMs.milestone_id}`);
+            openMilestoneInspector(singleMs);
+          }
+        }
+      }
       renderMainView();
       renderSidebarTree();
       return true;

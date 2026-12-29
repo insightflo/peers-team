@@ -573,106 +573,26 @@
   }
 
   function collectMobUrgentActions() {
-    const acts = [];
-    // (a) 결단·CI실패 PR (need_you / failing)
-    const infSections = (state.inflight && state.inflight.sections) || [];
-    infSections.forEach(sec => {
-      (sec.items || []).forEach(it => {
-        const failing = String(it.ci_status || '') === 'failing';
-        const needYou = Boolean(it.need_you);
-        if (!needYou && !failing) return;
-        const who = (it.assignee && (it.assignee.display_name || it.assignee.peer_id)) || '에이전트';
-        acts.push({
-          kind: 'pr', cls: 'danger', type: failing ? 'CI 실패' : '결단 필요',
-          title: `PR #${it.pr_number || it.id} · ${it.area_name || it.area_id || ''}`.replace(/\s+$/, ''),
-          meta: `${who} · ${plainMergeStateLabel(it.mergeable_state || it.ci_status || '-')}`,
-          jumpTab: 'inflight', jumpId: String(it.id || ''), jumpKind: 'pr'
-        });
-      });
+    // v0.2.8 item 3: 휴대폰 알림 시트도 buildHomeModel 단일 목록과 동일한 수·동일한 항목·동일한 순서
+    const hm = (typeof buildCurrentHomeModel === 'function')
+      ? buildCurrentHomeModel(Date.now())
+      : null;
+    const rows = (hm && Array.isArray(hm.inboxItems)) ? hm.inboxItems : [];
+    return rows.map(row => {
+      const refKind = row.targetType === 'inflight' ? 'pr' : (row.targetType || 'task');
+      const jumpTab = refKind === 'pr' ? 'inflight' : (refKind === 'area' ? 'areas' : (refKind === 'thread' ? 'threads' : 'tasks'));
+      const cls = row.tone === 'danger' ? 'danger' : (row.tone === 'info' ? 'indigo' : 'warn');
+      return {
+        kind: row.category || 'task',
+        cls,
+        type: row.kindLabel || '확인할 일',
+        title: row.title || '확인할 일',
+        meta: row.reason || row.waitAgeLabel || '',
+        jumpTab,
+        jumpId: String(row.targetId || ''),
+        jumpKind: refKind,
+      };
     });
-    // (b) 미승인 영역
-    (state.areas || []).forEach(a => {
-      if (a.approved_by) return;
-      acts.push({
-        kind: 'area', cls: 'warn', type: '영역 승인',
-        title: `영역 ${a.name || a.area_id} 승인 대기`,
-        meta: `브랜치 ${a.branch || '-'} · CI ${a.ci_status || '-'}`,
-        jumpTab: 'areas', jumpId: String(a.area_id || ''), jumpKind: 'area'
-      });
-    });
-    // (c) 차단된 할일
-    (state.tasks || []).forEach(t => {
-      if (t.status !== 'blocked' && t.status !== 'failed') return;
-      acts.push({
-        kind: 'task', cls: 'danger', type: '차단',
-        title: t.title || t.task_id,
-        meta: `${fmtHumanId(t.task_id, 'task')} · ${t.assignee_id || t.assignee_host || '미할당'}`,
-        jumpTab: 'tasks', jumpId: String(t.task_id), jumpKind: 'task'
-      });
-    });
-    // (d) 긴급·결단 스레드 (미응답 질문 카드 포함)
-    (state.threads || []).forEach(t => {
-      if (t.status === 'resolved' || t.status === 'deferred') return;
-      if (isHubAutoBlockerForBlockedTask(t, state.tasks)) return;
-      const urgent = t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker' || t.kind === 'decision';
-      if (!urgent) return;
-      acts.push({
-        kind: 'thread', cls: t.kind === 'blocker' || t.severity === 'critical' ? 'danger' : 'warn',
-        type: MOB3_KIND_LABELS[t.kind] || '결단',
-        title: t.title || t.thread_id,
-        meta: `${fmtHumanId(t.thread_id, 'thread')} · ${t.area_name || t.area_id || 'core'} · 코멘트 ${t.comment_count || 0}`,
-        jumpTab: 'threads', jumpId: String(t.thread_id), jumpKind: 'thread'
-      });
-    });
-    // (d-2) 증거 연결 확인·fork_id 충돌 인박스 항목
-    (state.inbox || []).forEach(ib => {
-      if (!ib) return;
-      if (ib.kind !== 'link_unconfirmed' && ib.kind !== 'link_conflict') return;
-      const meta = (ib.meta && typeof ib.meta === 'object') ? ib.meta : {};
-      const isConflict = ib.kind === 'link_conflict';
-      const tid = String(meta.task_id || ib.ref_id || '').trim();
-      const forkId = String(meta.fork_id || '').trim();
-      const shortHead = String(meta.target_head || '').trim().slice(0, 7);
-      const parts = [];
-      if (isConflict) {
-        if (forkId) parts.push(`fork_id ${forkId}`);
-        const cids = Array.isArray(meta.conflicting_task_ids) ? meta.conflicting_task_ids.filter(Boolean) : [];
-        if (cids.length) parts.push(`할일 ${cids.join(', ')}`);
-      } else {
-        if (meta.reporter_host_id) parts.push(String(meta.reporter_host_id));
-        if (shortHead) parts.push(shortHead);
-        if (forkId) parts.push(`fork_id ${forkId}`);
-      }
-      acts.push({
-        kind: 'thread', cls: 'warn',
-        type: isConflict ? 'fork_id 충돌' : '연결 확인',
-        title: ib.title || (isConflict ? '같은 fork_id가 여러 할일에 적혀 있어요' : '통과가 왔는데 이 할일의 것인지 확실하지 않아요'),
-        meta: parts.join(' · ') || tid || '-',
-        jumpTab: 'threads', jumpId: tid || String(ib.id || ''), jumpKind: 'task'
-      });
-    });
-    // (e) 폴백: 위 항목이 진짜 0개일 때만 최근 우선 과제/스레드로 명확한 카드 보장
-    if (!acts.length) {
-      const openTask = (state.tasks || []).find(t => t.status !== 'done' && t.status !== 'human_closed' && t.status !== 'cancelled');
-      if (openTask) {
-        acts.push({
-          kind: 'task', cls: 'warn', type: '진행',
-          title: openTask.title || openTask.task_id,
-          meta: `${fmtHumanId(openTask.task_id, 'task')} · ${openTask.status}`,
-          jumpTab: 'tasks', jumpId: String(openTask.task_id), jumpKind: 'task'
-        });
-      }
-      const openThr = (state.threads || []).find(t => t.status !== 'resolved');
-      if (openThr) {
-        acts.push({
-          kind: 'thread', cls: 'warn', type: MOB3_KIND_LABELS[openThr.kind] || '논의',
-          title: openThr.title || openThr.thread_id,
-          meta: `${fmtHumanId(openThr.thread_id, 'thread')} · ${openThr.area_name || 'core'}`,
-          jumpTab: 'threads', jumpId: String(openThr.thread_id), jumpKind: 'thread'
-        });
-      }
-    }
-    return acts.slice(0, 12);
   }
 
   function renderMobInboxSheet() {
@@ -684,33 +604,40 @@
       body.innerHTML = `
         <div class="mob-inbox-empty">
           <div class="mob-inbox-empty-ico" aria-hidden="true">✓</div>
-          <b>지금 처리할 일이 없습니다</b>
-          <p>결단 대기 · 차단 · 미승인 항목이 생기면 이곳에 자동으로 모입니다.</p>
+          <b>지금 확인할 일이 없어요</b>
+          <p>막힘 · 결정 · 승인 대기가 생기면 이곳에 자동으로 모입니다.</p>
           <div class="mob-inbox-empty-acts">
             <button type="button" class="btn sm primary" data-act-jump data-jump-tab="tasks" data-jump-kind="tab">할일 보드 가기</button>
-            <button type="button" class="btn sm" data-act-jump data-jump-tab="portfolio" data-jump-kind="tab">포트폴리오 가기</button>
+            <button type="button" class="btn sm" data-act-jump data-jump-tab="portfolio" data-jump-kind="tab">홈 가기</button>
           </div>
         </div>`;
     } else {
-      const cnt = k => acts.filter(a => a.kind === k).length;
+      const cnt = cats => acts.filter(a => cats.includes(a.kind)).length;
       body.innerHTML = `
         <div class="mob-inbox-sum" role="status">
-          <span class="badge danger">결단 ${cnt('pr') + cnt('thread')}</span>
-          <span class="badge warn">차단 ${cnt('task')}</span>
-          <span class="badge indigo">승인 ${cnt('area')}</span>
-          <span class="mono muted">총 ${acts.length}건</span>
+          <span class="badge danger">막힘 ${cnt(['blocked'])}</span>
+          <span class="badge warn">결정 ${cnt(['decision'])}</span>
+          <span class="badge indigo">승인 ${cnt(['approval'])}</span>
+          <span class="mono muted tabular-nums">총 ${acts.length}건</span>
         </div>
         ${acts.map(a => `
           <button type="button" class="mob-act-item" data-act-jump data-jump-tab="${esc(a.jumpTab)}" data-jump-id="${esc(a.jumpId)}" data-jump-kind="${esc(a.jumpKind)}">
             <span class="mob-act-main">
-              <span class="mob-act-top"><span class="badge ${a.cls}">${esc(a.type)}</span><span class="mono muted mob-act-id">${esc(fmtHumanId(a.jumpId, a.jumpKind))}</span></span>
+              <span class="mob-act-top"><span class="badge ${a.cls}">${esc(a.type)}</span></span>
               <b class="mob-act-title">${esc(a.title)}</b>
               <span class="mob-act-meta">${esc(a.meta)}</span>
             </span>
             <span class="mob-act-chev" aria-hidden="true">›</span>
           </button>`).join('')}
+        <div style="padding:8px 0 2px;display:flex;justify-content:center">
+          <button type="button" class="btn sm ghost" id="btnMobInboxOpenAll">결정 화면에서 전체 보기 (${acts.length}) →</button>
+        </div>
       `;
     }
+    body.querySelector('#btnMobInboxOpenAll')?.addEventListener('click', () => {
+      closeMobInboxSheet();
+      openList({ kind: 'decision', filter: { view: 'inbox', ...(state.projectId ? { project: state.projectId } : {}) } });
+    });
     body.querySelectorAll('[data-act-jump]').forEach(b => b.addEventListener('click', () => {
       closeMobInboxSheet();
       mobNavigateWithReturn(b.dataset.jumpTab, { id: b.dataset.jumpId || '', kind: b.dataset.jumpKind || 'tab' });
@@ -797,9 +724,9 @@
     await switchTab(targetTab);
     if (jumpId && opts.kind === 'thread') {
       state.activeThreadId = jumpId;
-      state.threadViewMode = 'room';
+      state.threadViewMode = opts.openRoom ? 'room' : 'inbox';
       state.adrDrawerOpen = false;
-      if (isMobileViewport()) {
+      if (isMobileViewport() && state.threadViewMode === 'room') {
         state.mobRoomPane = 'detail';
         MobLayerStack.pushLayer('room-detail', () => {
           state.mobRoomPane = 'list';
@@ -809,7 +736,7 @@
       }
       await ensureThreadDetail(jumpId);
       if (state.tab === 'threads') renderThreadsView(document.getElementById('mainView'));
-      if (!isMobileViewport()) await openThreadInspector(jumpId);
+      if (!isMobileViewport() || state.threadViewMode === 'inbox') await openThreadInspector(jumpId);
     } else if (jumpId && opts.kind === 'task') {
       const t = state.tasks.find(x => x.task_id === jumpId);
       if (t) await openTaskInspector(t);

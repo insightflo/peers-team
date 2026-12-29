@@ -78,62 +78,11 @@
   }
 
   function buildDecisionItems() {
-    const thrMap = new Map();
-    state.threads.forEach(t => thrMap.set(t.thread_id, t));
-    const items = [];
-    const seen = new Set();
-
-    // 스레드 기반 항목
-    state.threads.forEach(t => {
-      if (!matchSearch(t.thread_id, t.title, t.area_name, t.task_id)) return;
-      seen.add(`thread:${t.thread_id}`);
-      const isCrit = t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker';
-      const isResolved = t.status === 'resolved' || t.status === 'deferred';
-      const lane = isResolved ? 'resolved' : isCrit ? 'immediate' : 'cross';
-      const areas = [...new Set([t.area_name || t.area_id, ...parseList(t.related_areas)].filter(Boolean))];
-      const ageHrs = Math.max(0, Math.round((Date.now() - Number(t.updated_at || t.created_at || Date.now())) / 3600000));
-      items.push({
-        uid: `THR:${t.thread_id}`,
-        kind: 'thread',
-        refId: t.thread_id,
-        title: t.title,
-        lane,
-        severity: t.severity || 'warn',
-        status: t.status,
-        areas,
-        ageHrs,
-        commentCount: t.comment_count || 0,
-        resolution: t.resolution,
-        raw: t
-      });
-    });
-
-    // 인박스 관문/차단 항목 (중복 제거)
-    (state.inbox || []).forEach(ib => {
-      if (ib.kind === 'thread' && seen.has(`thread:${ib.ref_id}`)) return;
-      const meta = (ib.meta && typeof ib.meta === 'object') ? ib.meta : {};
-      const conflictIdsTxt = Array.isArray(meta.conflicting_task_ids) ? meta.conflicting_task_ids.join(' ') : '';
-      if (!matchSearch(ib.id, ib.title, ib.area_name, ib.ref_id, meta.fork_id, meta.reporter_host_id, meta.target_head, meta.task_title, conflictIdsTxt)) return;
-      const areas = [...new Set([ib.area_name || ib.area_id, ...(ib.meta?.affected_areas || [])].filter(Boolean))];
-      const ageHrs = Math.max(0, Math.round((Date.now() - Number(ib.created_at || Date.now())) / 3600000));
-      const lane = (ib.severity === 'critical' || ib.kind === 'blocked_task') ? 'immediate' : 'gate';
-      items.push({
-        uid: `IB:${ib.id}`,
-        kind: ib.kind,
-        refId: ib.ref_id,
-        title: ib.title,
-        lane,
-        severity: ib.severity || 'warn',
-        status: ib.kind,
-        areas,
-        ageHrs,
-        commentCount: ib.meta?.comment_count || 0,
-        blockReason: ib.kind === 'blocked_task' ? resolveBlockReasonLabel(ib) : '',
-        resolution: null,
-        raw: ib
-      });
-    });
-    return items;
+    if (typeof buildCurrentHomeModel === 'function') {
+      const hm = buildCurrentHomeModel(Date.now());
+      return Array.isArray(hm && hm.inboxItems) ? hm.inboxItems : [];
+    }
+    return [];
   }
 
   function getReactions(msgKey) {
@@ -686,37 +635,47 @@
       </div>`;
   }
 
-  function renderThreadsRoomHtml(items) {
+  function renderThreadsRoomHtml() {
     const triage = loadThreadTriagePrefs();
+    const legacyCatMap = { immediate: 'needs_reply', gate: 'needs_reply', cross: 'discussing' };
+    const rawCat = legacyCatMap[state.roomCategory] || state.roomCategory || 'all';
+    state.roomCategory = ['all', 'needs_reply', 'discussing', 'resolved'].includes(rawCat) ? rawCat : 'all';
+    state.roomAreaFilter = state.roomAreaFilter || '';
     state.roomKindFilter = state.roomKindFilter || 'all';
     const threads = state.threads.filter(t => matchSearch(t.thread_id, t.title, t.area_name, t.task_id));
+    const roomAreaOptions = Array.from(new Set(
+      threads.flatMap(t => resolveAreaNames(t)).concat((state.areas || []).map(a => a.name).filter(Boolean))
+    )).sort();
+
+    const isNeedsReply = t => {
+      if (t.status === 'resolved' || t.status === 'deferred') return false;
+      return t.status === 'needs_human' || t.severity === 'critical' || t.kind === 'blocker'
+        || (state.inbox || []).some(ib => ib.ref_id === t.thread_id || (t.task_id && ib.ref_id === t.task_id));
+    };
+    const isResolvedThr = t => t.status === 'resolved' || t.status === 'deferred';
+    const matchRoomCategory = t => {
+      if (state.roomCategory === 'needs_reply') return isNeedsReply(t);
+      if (state.roomCategory === 'discussing') return !isResolvedThr(t) && !isNeedsReply(t);
+      if (state.roomCategory === 'resolved') return isResolvedThr(t);
+      return true;
+    };
+    const matchRoomArea = t => {
+      if (!state.roomAreaFilter) return true;
+      return resolveAreaNames(t).includes(state.roomAreaFilter) || String(t.area_id || '') === state.roomAreaFilter;
+    };
+    const matchRoomKind = t => {
+      if (state.roomKindFilter === 'all') return true;
+      return String(t.kind || 'discussion') === state.roomKindFilter;
+    };
+
     const catCounts = {
-      immediate: items.filter(i => i.lane === 'immediate').length,
-      gate: items.filter(i => i.lane === 'gate').length,
-      cross: items.filter(i => i.lane === 'cross').length,
-      resolved: items.filter(i => i.lane === 'resolved').length,
-      pinned: threads.filter(t => triage.pinned.has(t.thread_id)).length,
-      snoozed: threads.filter(t => Boolean(triage.snoozed[t.thread_id])).length,
+      all: threads.filter(t => matchRoomArea(t) && matchRoomKind(t)).length,
+      needs_reply: threads.filter(t => isNeedsReply(t) && matchRoomArea(t) && matchRoomKind(t)).length,
+      discussing: threads.filter(t => !isResolvedThr(t) && !isNeedsReply(t) && matchRoomArea(t) && matchRoomKind(t)).length,
+      resolved: threads.filter(t => isResolvedThr(t) && matchRoomArea(t) && matchRoomKind(t)).length,
     };
 
-    const laneOfThread = t => {
-      if (t.status === 'resolved' || t.status === 'deferred') return 'resolved';
-      if (t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker') return 'immediate';
-      return 'cross';
-    };
-
-    let filteredThreads = state.roomCategory === 'all'
-      ? threads.filter(t => !triage.snoozed[t.thread_id])
-      : state.roomCategory === 'pinned'
-        ? threads.filter(t => triage.pinned.has(t.thread_id))
-        : state.roomCategory === 'snoozed'
-          ? threads.filter(t => Boolean(triage.snoozed[t.thread_id]))
-          : state.roomCategory === 'gate'
-            ? threads.filter(t => (state.inbox || []).some(ib => ib.ref_id === t.thread_id || (t.task_id && ib.ref_id === t.task_id) || (t.area_id && ib.area_id === t.area_id)))
-            : threads.filter(t => laneOfThread(t) === state.roomCategory);
-    if (state.roomKindFilter !== 'all') {
-      filteredThreads = filteredThreads.filter(t => String(t.kind || 'discussion') === state.roomKindFilter);
-    }
+    const baseFiltered = threads.filter(t => matchRoomCategory(t) && matchRoomArea(t) && matchRoomKind(t));
     const decisionWeight = t => {
       if (t.status === 'needs_human' || t.kind === 'blocker') return 0;
       if (t.kind === 'risk' || t.severity === 'critical') return 1;
@@ -724,15 +683,18 @@
       if (t.status === 'resolved' || t.status === 'deferred') return 5;
       return 3;
     };
-    filteredThreads = [...filteredThreads].sort((a, b) => {
+    const sortThreads = arr => [...arr].sort((a, b) => {
       const pinDiff = Number(triage.pinned.has(b.thread_id)) - Number(triage.pinned.has(a.thread_id));
       if (pinDiff !== 0) return pinDiff;
       const urgencyDiff = decisionWeight(a) - decisionWeight(b);
       if (urgencyDiff !== 0) return urgencyDiff;
       return Number(b.updated_at || b.created_at || 0) - Number(a.updated_at || a.created_at || 0);
     });
+    const activeThreadsList = sortThreads(baseFiltered.filter(t => !triage.snoozed[t.thread_id]));
+    const snoozedThreadsList = sortThreads(baseFiltered.filter(t => Boolean(triage.snoozed[t.thread_id])));
+    const filteredThreads = [...activeThreadsList, ...snoozedThreadsList];
 
-    let activeThr = threads.find(t => t.thread_id === state.activeThreadId) || filteredThreads[0] || threads[0] || null;
+    let activeThr = threads.find(t => t.thread_id === state.activeThreadId) || activeThreadsList[0] || snoozedThreadsList[0] || threads[0] || null;
     if (activeThr && state.activeThreadId !== activeThr.thread_id) {
       state.activeThreadId = activeThr.thread_id;
     }
@@ -745,13 +707,8 @@
     const linkedArea = thrObj?.area_id ? state.areas.find(x => x.area_id === thrObj.area_id || x.name === thrObj.area_name) : null;
     const audits = thrObj?.task_id ? (state.taskAudits[thrObj.task_id] || []) : [];
 
-    const peers = allPeerMembers();
-    const displayPeers = peers.length ? peers : [
-      { peer_id: 'a1-coder', role: 'coder', host_name: 'A1', host_status: 'active', host_presence: 'online' },
-      { peer_id: 'mac-coder', role: 'coder', host_name: 'Mac', host_status: 'active', host_presence: 'online' },
-      { peer_id: 'mac-verifier', role: 'verifier', host_name: 'Mac', host_status: 'active', host_presence: 'online' },
-      { peer_id: 'win-coder', role: 'coder', host_name: 'Win', host_status: 'active', host_presence: 'online' }
-    ];
+    // v0.2.8 item 14: 지어낸 가짜 팀원(a1-coder, mac-coder 등) 제거
+    const displayPeers = allPeerMembers();
 
     const impactAreas = thrObj ? resolveAreaNames(thrObj) : [];
     const waitingOn = String(thrObj?.waiting_on || '').toLowerCase() || (thrObj?.status === 'needs_human' ? 'human' : 'none');
@@ -762,43 +719,46 @@
     const waitingStatusText = waitingIsExternal
       ? `⏳ 외부 대기${waitingReason ? ` — ${truncText(waitingReason, 42)}` : ''}`
       : waitingIsAgent
-        ? `에이전트 진행 중${waitingReason ? ` — ${truncText(waitingReason, 42)}` : ''}`
+        ? `에이전트 하는 중${waitingReason ? ` — ${truncText(waitingReason, 42)}` : ''}`
         : '';
     const statusPill = !thrObj ? ''
-      : (thrObj.status === 'resolved' || thrObj.status === 'deferred') ? `<span class="badge ok">${icoSvg('check', 11)} ADR 확정</span>`
+      : (thrObj.status === 'resolved' || thrObj.status === 'deferred') ? `<span class="badge ok">${icoSvg('check', 11)} 결정 확정</span>`
       : waitingIsExternal ? `<span class="badge warn" title="${esc(waitingReason || '외부 응답·승인 대기 중')}">${esc(waitingStatusText)}</span>`
-      : waitingIsAgent ? `<span class="badge indigo" title="${esc(waitingReason || '에이전트 작업 진행 중')}">${esc(waitingStatusText)}</span>`
-      : (thrObj.severity === 'critical' || thrObj.status === 'needs_human') ? `<span class="badge danger">${icoSvg('alert', 11)} 즉시 결단</span>`
-      : `<span class="badge indigo">${icoSvg('chat', 11)} 협의 중</span>`;
-    // MOB3-R03-2: 상세바에는 전체 제목 대신 컴팩트 상태 칩 (제목은 바로 아래 .room-head .room-title 에서 래핑 노출)
-    const mobStatusChip = !thrObj ? { cls: 'indigo', txt: icoSvg('chat', 11) + ' 협의 중' }
-      : (thrObj.status === 'resolved' || thrObj.status === 'deferred') ? { cls: 'ok', txt: icoSvg('check', 11) + ' ADR 확정' }
+      : waitingIsAgent ? `<span class="badge indigo" title="${esc(waitingReason || '에이전트 작업 하는 중')}">${esc(waitingStatusText)}</span>`
+      : (thrObj.severity === 'critical' || thrObj.status === 'needs_human') ? `<span class="badge danger">${icoSvg('alert', 11)} 답이 필요함</span>`
+      : `<span class="badge indigo">${icoSvg('chat', 11)} 이야기 중</span>`;
+    const mobStatusChip = !thrObj ? { cls: 'indigo', txt: icoSvg('chat', 11) + ' 이야기 중' }
+      : (thrObj.status === 'resolved' || thrObj.status === 'deferred') ? { cls: 'ok', txt: icoSvg('check', 11) + ' 결정 확정' }
       : waitingIsExternal ? { cls: 'warn', txt: waitingStatusText }
       : waitingIsAgent ? { cls: 'indigo', txt: waitingStatusText }
-      : (thrObj.severity === 'critical' || thrObj.status === 'needs_human') ? { cls: 'danger', txt: icoSvg('alert', 11) + ' 즉시 결단' }
-      : { cls: 'indigo', txt: icoSvg('chat', 11) + ' 협의 중' };
+      : (thrObj.severity === 'critical' || thrObj.status === 'needs_human') ? { cls: 'danger', txt: icoSvg('alert', 11) + ' 답이 필요함' }
+      : { cls: 'indigo', txt: icoSvg('chat', 11) + ' 이야기 중' };
 
-    // 스트림 메시지 목록 (원글 + 코멘트)
+    // v0.2.8 item 14: 내용 없는 결정에 지어낸 문장·가짜 작성자 제거 → "내용이 없어요"
     const streamMsgs = [];
     if (thrObj) {
+      const rootBody = String(thrObj.description || thrObj.body || '').trim();
+      const rootAuthorRaw = String(thrObj.created_by || '').trim();
       streamMsgs.push({
         key: `${thrObj.thread_id}:root`,
-        author: thrObj.created_by || linkedTask?.assignee_id || 'a1-coder',
-        role: `${thrObj.area_name || thrObj.area_id || 'core'} · 발제`,
+        author: rootAuthorRaw || '작성자 없음',
+        rawAuthor: rootAuthorRaw || 'system',
+        role: `${thrObj.area_name || thrObj.area_id || '공통'} · 발제`,
         at: thrObj.created_at,
-        body: thrObj.description || thrObj.body || `[${thrObj.title}] 안건 논의를 시작합니다. ${impactAreas.map(a => `@${a}`).join(' ')} 확인 부탁드립니다.`,
-        isRoot: true
+        body: rootBody || '내용이 없어요',
+        isRoot: true,
+        isEmptyBody: !rootBody
       });
       comments.forEach((c, idx) => {
         const isHuman = String(c.author || '').toLowerCase() === 'human' || c.author === '대표';
         const peerInfo = displayPeers.find(p => p.peer_id === c.author);
         streamMsgs.push({
           key: `${thrObj.thread_id}:c:${c.comment_id || idx}`,
-          author: isHuman ? '대표 (PM)' : (c.author || 'agent'),
+          author: isHuman ? '대표' : (c.author || '에이전트'),
           rawAuthor: c.author || 'agent',
-          role: isHuman ? 'PM · 의사결정' : `${peerInfo?.host_name || 'agent'} · ${humanRoleLabel(peerInfo?.role || 'coder')}`,
+          role: isHuman ? '사람 · 결정' : `${peerInfo?.host_name || '컴퓨터'} · ${humanRoleLabel(peerInfo?.role || 'coder')}`,
           at: c.created_at,
-          body: c.body || '',
+          body: c.body || '내용이 없어요',
           isHuman
         });
       });
@@ -810,140 +770,144 @@
 
     const approvalGate = findInlineApprovalGate(thrObj, linkedTask, linkedArea);
     const showDecisionCard = Boolean(approvalGate);
-    const mentionAreas = [...new Set([...state.areas.map(a => a.name).filter(Boolean), 'api', 'web', 'shared', 'docs', 'infra'])].slice(0, 7);
+    const mentionAreas = [...new Set([...state.areas.map(a => a.name).filter(Boolean)])].slice(0, 7);
 
     const mobRoomPane = thrObj && state.mobRoomPane === 'detail' ? 'detail' : 'list';
     const isActPin = thrObj ? triage.pinned.has(thrObj.thread_id) : false;
     const isActSnoozed = thrObj ? Boolean(triage.snoozed[thrObj.thread_id]) : false;
-    const tldrSummary = String(thrObj?.resolution || thrObj?.description || thrObj?.body || thrObj?.title || '').replace(/\s+/g, ' ').trim();
+    const tldrSummary = String(thrObj?.resolution || thrObj?.description || thrObj?.body || '').replace(/\s+/g, ' ').trim();
     const tldrImpact = [
-      impactAreas.length ? impactAreas.join(' ↔ ') : '',
-      linkedTask ? linkedTask.task_id : '',
+      impactAreas.length ? impactAreas.join(', ') : '',
+      linkedTask ? (linkedTask.title || '관련 할일') : '',
       linkedTask?.pr_number ? `PR #${linkedTask.pr_number}` : ''
     ].filter(Boolean).join(' · ') || '공통 영역';
-    const tldrNeed = !thrObj ? '안건 선택 대기'
-      : (thrObj.status === 'resolved' || thrObj.status === 'deferred') ? '확정 완료 — 전파된 결정 확인'
+    const tldrNeed = !thrObj ? '결정 선택 대기'
+      : (thrObj.status === 'resolved' || thrObj.status === 'deferred') ? '결정 끝남'
       : (waitingIsExternal || waitingIsAgent) ? waitingStatusText
-      : (thrObj.status === 'needs_human' || thrObj.severity === 'critical' || thrObj.kind === 'blocker') ? '즉시 결단 필요 — 대표 승인/보류 대기'
-      : '협의 진행 중 — 의견 수렴 후 확정';
-    const tldrCompact = `${thrObj?.title || '안건'} · ${tldrNeed}`;
+      : (thrObj.status === 'needs_human' || thrObj.severity === 'critical' || thrObj.kind === 'blocker') ? '답이 필요함'
+      : '이야기 중';
+    const tldrCompact = `${thrObj?.title || '결정'} · ${tldrNeed}`;
+
+    const renderRoomThreadRow = t => {
+      const isAct = activeThr && activeThr.thread_id === t.thread_id;
+      const isCrit = t.severity === 'critical' || t.status === 'needs_human';
+      const isRes = t.status === 'resolved' || t.status === 'deferred';
+      const isPin = triage.pinned.has(t.thread_id);
+      const isSnoozed = Boolean(triage.snoozed[t.thread_id]);
+      const isUnread = !isAct && Number(t.updated_at || t.created_at || 0) > Number(triage.read[t.thread_id] || 0);
+      const areasArr = resolveAreaNames(t);
+      const areaLbl = areasArr[0] || '';
+      const kindLbl = uxiThreadKindLabel(t.kind);
+      const snippet = isRes && t.resolution
+        ? `정한 내용: ${String(t.resolution).replace(/\s+/g, ' ').trim()}`
+        : String(t.description || t.body || '').replace(/\s+/g, ' ').trim();
+      const timeLbl = fmtTimeAgo(t.updated_at || t.created_at);
+      const isBulkChecked = state.bulkThreadIds.has(t.thread_id);
+      return `
+        <div class="room-sub-row ${state.bulkThreadMode ? 'bulk-on' : ''}">
+          ${state.bulkThreadMode ? `<label class="bulk-thr-check" title="${esc(t.title)} 일괄 선택"><input type="checkbox" data-bulk-thread="${esc(t.thread_id)}" ${isBulkChecked ? 'checked' : ''} aria-label="${esc(truncText(t.title, 30))} 선택"></label>` : ''}
+          <div class="room-quick-tri">
+            <button type="button" class="tri-mini-btn ${isPin ? 'on' : ''}" data-tri-pin="${esc(t.thread_id)}" title="${isPin ? '고정 해제' : '위에 고정'}" aria-label="결정 고정 토글">${isPin ? '★' : '☆'}</button>
+            <button type="button" class="tri-mini-btn ${isSnoozed ? 'on' : ''}" data-tri-snooze="${esc(t.thread_id)}" title="${isSnoozed ? '미루기 해제' : '1시간 미루기'}" aria-label="결정 미루기">${icoSvg('snooze', 12)}</button>
+          </div>
+          <button type="button" class="ch-btn ${isAct ? 'active' : ''}" data-room-thread="${esc(t.thread_id)}" data-thread-id="${esc(t.thread_id)}">
+            <span class="room-thr-row-top">
+              <span class="ch-left">
+                ${isUnread ? '<span class="unread-dot" title="새 업데이트"></span>' : `<span class="dot ${isRes ? 'ok' : isCrit ? 'danger' : 'warn'}" style="width:7px;height:7px;flex-shrink:0"></span>`}
+                <span class="ch-title">${isPin ? '★ ' : ''}${esc(t.title)}</span>
+              </span>
+              <span class="ch-cnt tabular-nums">${t.comment_count || 0}</span>
+            </span>
+            <span class="mob-thr-meta">
+              <span class="badge ${isCrit ? 'danger' : isRes ? 'ok' : 'indigo'}">${esc(kindLbl)}</span>
+              ${areaLbl ? `<span class="mob-thr-area-pill">${esc(areasArr.length >= 2 ? `영향: ${areasArr.join(', ')}` : areaLbl)}</span>` : ''}
+              ${snippet ? `<span class="mob-thr-snip">${esc(truncText(snippet, 48))}</span>` : ''}
+              <span class="mob-thr-time tabular-nums">${esc(timeLbl)}</span>
+            </span>
+          </button>
+        </div>
+      `;
+    };
 
     return `
       <div class="room-shell" data-mob-room="${mobRoomPane}">
         <aside class="room-rail">
           <div class="room-rail-scroll">
             <div class="room-rail-sec room-ch-sec">
-              <div class="room-rail-hdr"><span>안건 채널</span><span class="mono">${threads.length}</span></div>
-              <div class="room-ch-list mob-scroll-strip" role="tablist" aria-label="논의 채널 필터">
+              <div class="room-rail-hdr"><span>거르기</span><span class="mono tabular-nums">${filteredThreads.length}</span></div>
+              <div class="room-ch-list mob-scroll-strip" role="tablist" aria-label="대화 거르기" style="display:flex;flex-wrap:wrap;gap:4px">
                 <button type="button" class="ch-btn ${state.roomCategory === 'all' ? 'active' : ''}" data-room-cat="all">
-                  <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">전체</span></span>
-                  <span class="ch-cnt">${threads.length}</span>
+                  <span class="ch-left"><span class="ch-title">전체</span></span>
+                  <span class="ch-cnt tabular-nums">${catCounts.all}</span>
                 </button>
-                <button type="button" class="ch-btn ${state.roomCategory === 'immediate' ? 'active' : ''}" data-room-cat="immediate">
-                  <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">긴급</span></span>
-                  <span class="ch-cnt ${catCounts.immediate ? 'crit' : ''}">${catCounts.immediate}</span>
+                <button type="button" class="ch-btn ${state.roomCategory === 'needs_reply' ? 'active' : ''}" data-room-cat="needs_reply">
+                  <span class="ch-left"><span class="ch-title">답이 필요함</span></span>
+                  <span class="ch-cnt tabular-nums ${catCounts.needs_reply ? 'crit' : ''}">${catCounts.needs_reply}</span>
                 </button>
-                <button type="button" class="ch-btn ${state.roomCategory === 'gate' ? 'active' : ''}" data-room-cat="gate">
-                  <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">승인</span></span>
-                  <span class="ch-cnt ${catCounts.gate ? 'warn' : ''}">${catCounts.gate}</span>
-                </button>
-                <button type="button" class="ch-btn ${state.roomCategory === 'cross' ? 'active' : ''}" data-room-cat="cross">
-                  <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">영역</span></span>
-                  <span class="ch-cnt">${catCounts.cross}</span>
+                <button type="button" class="ch-btn ${state.roomCategory === 'discussing' ? 'active' : ''}" data-room-cat="discussing">
+                  <span class="ch-left"><span class="ch-title">이야기 중</span></span>
+                  <span class="ch-cnt tabular-nums">${catCounts.discussing}</span>
                 </button>
                 <button type="button" class="ch-btn ${state.roomCategory === 'resolved' ? 'active' : ''}" data-room-cat="resolved">
-                  <span class="ch-left"><span class="ch-hash">#</span><span class="ch-title">ADR</span></span>
-                  <span class="ch-cnt ${catCounts.resolved ? 'ok' : ''}">${catCounts.resolved}</span>
+                  <span class="ch-left"><span class="ch-title">끝난 결정</span></span>
+                  <span class="ch-cnt tabular-nums ${catCounts.resolved ? 'ok' : ''}">${catCounts.resolved}</span>
                 </button>
-                <button type="button" class="ch-btn ${state.roomCategory === 'pinned' ? 'active' : ''}" data-room-cat="pinned">
-                  <span class="ch-left"><span class="ch-hash">★</span><span class="ch-title">핀</span></span>
-                  <span class="ch-cnt">${catCounts.pinned}</span>
-                </button>
-                <button type="button" class="ch-btn ${state.roomCategory === 'snoozed' ? 'active' : ''}" data-room-cat="snoozed">
-                  <span class="ch-left"><span class="ch-hash">${icoSvg('snooze', 12)}</span><span class="ch-title">스누즈</span></span>
-                  <span class="ch-cnt">${catCounts.snoozed}</span>
-                </button>
+                <select id="roomAreaFilterSel" class="btn sm" aria-label="영역 고르기" style="width:100%;margin-top:2px">
+                  <option value="">전체 영역</option>
+                  ${roomAreaOptions.map(a => `<option value="${esc(a)}" ${state.roomAreaFilter === a ? 'selected' : ''}>${esc(a)}</option>`).join('')}
+                </select>
               </div>
             </div>
 
             <div class="room-rail-sec room-sub-sec">
-              <div class="room-rail-hdr bulk-hdr"><span>안건 서브룸 (${filteredThreads.length})</span><button type="button" class="btn xs ${state.bulkThreadMode ? 'active' : ''}" id="btnToggleBulkThreads" aria-pressed="${state.bulkThreadMode ? 'true' : 'false'}" title="여러 스레드를 한 번에 선택해 일괄 지시를 보냅니다">${state.bulkThreadMode ? '선택 취소' : '다중 선택'}</button></div>
-              <div class="room-kind-strip mob-scroll-strip${state._mobKindStripOpen || (state.roomKindFilter || 'all') !== 'all' ? ' mob-kind-open' : ''}" id="roomKindStrip" role="group" aria-label="스레드 유형 필터">
-                ${['all', 'blocker', 'risk', 'decision', 'discussion'].map(k => `<button type="button" class="room-kind-pill ${state.roomKindFilter === k ? 'active' : ''}" data-room-kind="${k}">${k === 'all' ? '전체' : k === 'blocker' ? '차단' : k === 'risk' ? '리스크' : k === 'decision' ? '결단' : '논의'}</button>`).join('')}
-              </div>
-              ${filteredThreads.map(t => {
-                const isAct = activeThr && activeThr.thread_id === t.thread_id;
-                const isCrit = t.severity === 'critical' || t.status === 'needs_human';
-                const isRes = t.status === 'resolved' || t.status === 'deferred';
-                const isPin = triage.pinned.has(t.thread_id);
-                const isSnoozed = Boolean(triage.snoozed[t.thread_id]);
-                const isUnread = !isAct && Number(t.updated_at || t.created_at || 0) > Number(triage.read[t.thread_id] || 0);
-                const areaLbl = resolveAreaNames(t)[0] || 'core';
-                const kindLbl = uxiThreadKindLabel(t.kind);
-                const snippet = String(t.resolution || t.description || t.body || '').replace(/\s+/g, ' ').trim();
-                const timeLbl = fmtTimeAgo(t.updated_at || t.created_at);
-                const isBulkChecked = state.bulkThreadIds.has(t.thread_id);
-                return `
-                  <div class="room-sub-row ${state.bulkThreadMode ? 'bulk-on' : ''}">
-                    ${state.bulkThreadMode ? `<label class="bulk-thr-check" title="${esc(t.title)} 일괄 선택"><input type="checkbox" data-bulk-thread="${esc(t.thread_id)}" ${isBulkChecked ? 'checked' : ''} aria-label="${esc(truncText(t.title, 30))} 스레드 일괄 선택에 포함"></label>` : ''}
-                    <div class="room-quick-tri">
-                      <button type="button" class="tri-mini-btn ${isPin ? 'on' : ''}" data-tri-pin="${esc(t.thread_id)}" title="${isPin ? '핀 해제 (P)' : '핀 고정 (P)'}" aria-label="스레드 핀 토글">${isPin ? '★' : '☆'}</button>
-                      <button type="button" class="tri-mini-btn ${isSnoozed ? 'on' : ''}" data-tri-snooze="${esc(t.thread_id)}" title="${isSnoozed ? '스누즈 해제' : '1시간 스누즈'}" aria-label="스레드 스누즈">${icoSvg('snooze', 12)}</button>
-                    </div>
-                    <button type="button" class="ch-btn ${isAct ? 'active' : ''}" data-room-thread="${esc(t.thread_id)}" data-thread-id="${esc(t.thread_id)}">
-                      <span class="room-thr-row-top">
-                        <span class="ch-left">
-                          ${isUnread ? '<span class="unread-dot" title="미확인 업데이트"></span>' : `<span class="dot ${isRes ? 'ok' : isCrit ? 'danger' : 'warn'}" style="width:7px;height:7px;flex-shrink:0"></span>`}
-                          <span class="ch-title"><span class="mob-thr-area-pill">${esc(areaLbl)}</span><span class="desk-thr-area-txt">${isPin ? '★ ' : ''}${esc(areaLbl)} · </span>${isPin ? '<span class="mob-thr-pin-ico">★ </span>' : ''}${esc(t.title)}</span>
-                        </span>
-                        <span class="ch-cnt">${t.comment_count || 0}</span>
-                      </span>
-                      <span class="mob-thr-meta">
-                        <span class="badge ${isCrit ? 'danger' : isRes ? 'ok' : 'indigo'}">${esc(kindLbl)}</span>
-                        ${snippet ? `<span class="mob-thr-snip">${esc(truncText(snippet, 42))}</span>` : ''}
-                        <span class="mob-thr-time">${esc(timeLbl)}</span>
-                      </span>
-                    </button>
+              <div class="room-rail-hdr bulk-hdr"><span>대화 목록 (${activeThreadsList.length})</span><button type="button" class="btn xs ${state.bulkThreadMode ? 'active' : ''}" id="btnToggleBulkThreads" aria-pressed="${state.bulkThreadMode ? 'true' : 'false'}" title="여러 결정을 골라 한 번에 지시를 보냅니다">${state.bulkThreadMode ? '선택 취소' : '여럿 고르기'}</button></div>
+              ${activeThreadsList.map(renderRoomThreadRow).join('') || '<div class="muted" style="font-size:12px;padding:12px;text-align:center">조건에 맞는 대화가 없어요</div>'}
+              ${snoozedThreadsList.length ? `
+                <details class="thr-snoozed-fold" style="margin-top:8px">
+                  <summary style="cursor:pointer;font-size:12px;padding:6px 4px;color:var(--soft)">미룬 결정 ${snoozedThreadsList.length}개</summary>
+                  <div style="display:flex;flex-direction:column;gap:4px;margin-top:4px">
+                    ${snoozedThreadsList.map(renderRoomThreadRow).join('')}
                   </div>
-                `;
-              }).join('') || '<div class="muted" style="font-size:12px;padding:12px;text-align:center">표시할 논의 스레드가 없습니다</div>'}
+                </details>
+              ` : ''}
               ${state.bulkThreadMode ? `
-                <div class="bulk-rail-bar" role="group" aria-label="스레드 일괄 선택 액션">
-                  <span class="bulk-rail-cnt" id="bulkRailCnt">${state.bulkThreadIds.size}개 선택</span>
-                  <button type="button" class="btn sm primary" id="btnBulkCompose" ${state.bulkThreadIds.size ? '' : 'disabled'}>일괄 지시 작성</button>
+                <div class="bulk-rail-bar" role="group" aria-label="여럿 고르기 동작">
+                  <span class="bulk-rail-cnt tabular-nums" id="bulkRailCnt">${state.bulkThreadIds.size}개 선택</span>
+                  <button type="button" class="btn sm primary" id="btnBulkCompose" ${state.bulkThreadIds.size ? '' : 'disabled'}>일괄 지시</button>
                   <button type="button" class="btn sm" id="btnBulkCancel">취소</button>
                 </div>
               ` : ''}
-              ${state.bulkThreadMode ? '' : '<button type="button" class="btn xs" id="btnRailNewChannel" style="margin-top:6px;width:100%">+ 새 안건 열기</button>'}
+              ${state.bulkThreadMode ? '' : '<button type="button" class="btn xs" id="btnRailNewChannel" style="margin-top:6px;width:100%">+ 새 결정 열기</button>'}
             </div>
 
             <div class="room-rail-sec">
               <details class="uxi-dm-collapse">
-                <summary><span>에이전트 1:1 메시지 (${displayPeers.length})</span></summary>
+                <summary><span>에이전트 부르기 (${displayPeers.length})</span></summary>
                 <div style="display:flex;flex-direction:column;gap:3px;padding-top:3px">
-                  ${displayPeers.map(p => {
+                  ${displayPeers.length ? displayPeers.map(p => {
                     const isAct = state.roomPeerFilter === p.peer_id;
                     const mp = resolveMemberHostPresence(p);
                     const online = mp.presence === 'online';
                     const presLbl = mp.presence === 'online'
-                      ? 'online'
+                      ? '연결됨'
                       : mp.presence === 'slow'
-                        ? '응답 지연'
+                        ? '응답 느림'
                         : mp.presence === 'silent'
                           ? (mp.silentMinutes !== null ? `${mp.silentMinutes}분째 신호 없음` : '신호 없음')
                           : mp.presence === 'revoked'
                             ? '해지됨'
-                            : '아직 신호 없음';
+                            : '신호 없음';
+                    const peerLabel = p.display_name || p.peer_id;
                     return `
                       <button type="button" class="peer-dm-btn ${isAct ? 'active' : ''}" data-room-peer="${esc(p.peer_id)}">
                         ${agentAvatarHtml(p.peer_id, 26, true, online)}
                         <div class="peer-dm-meta">
-                          <div class="peer-dm-name"><span>${esc(p.peer_id)}</span><span class="mono muted" style="font-size:9.5px">${esc(p.host_name || '')}</span></div>
+                          <div class="peer-dm-name"><span>${esc(peerLabel)}</span><span class="mono muted" style="font-size:9.5px">${esc(p.host_name || '')}</span></div>
                           <div class="peer-dm-sub">${esc(humanRoleLabel(p.role || 'coder'))} · ${esc(presLbl)}</div>
                         </div>
                       </button>
                     `;
-                  }).join('')}
+                  }).join('') : '<div class="muted" style="font-size:12px;padding:8px 4px">아직 팀원이 없어요</div>'}
                 </div>
               </details>
             </div>
@@ -1146,7 +1110,11 @@
 
   function renderThreadsView(el) {
     const prevPane = state._lastMobRoomPane || 'list';
-    const curPane = (isMobileViewport() && state.threadViewMode === 'room') ? (state.mobRoomPane || 'list') : 'list';
+    const isRoomMode = state.threadViewMode === 'room';
+    if (!isRoomMode && state.threadViewMode !== 'inbox') {
+      state.threadViewMode = 'inbox';
+    }
+    const curPane = (isMobileViewport() && isRoomMode) ? (state.mobRoomPane || 'list') : 'list';
     const enteringDetail = curPane === 'detail' && prevPane !== 'detail';
     const leavingDetail = curPane === 'list' && prevPane === 'detail';
     if (enteringDetail && el) {
@@ -1159,260 +1127,57 @@
         ? { restoreY: state._mobRoomListScrollY }
         : {});
     renderPreservingScroll(el, () => {
-    const items = buildDecisionItems();
-    // MOB3-R03-1: 상세 진입 시 [data-thmode] 스위처 행 숨김 (목록 복귀 시 즉시 복원)
+    const homeModel = (typeof buildCurrentHomeModel === 'function')
+      ? buildCurrentHomeModel(Date.now())
+      : { inboxItems: [], kpiMap: { inboxCount: 0 }, inboxHasData: false };
+    const inboxItems = Array.isArray(homeModel.inboxItems) ? homeModel.inboxItems : [];
+    const inboxCount = (homeModel.kpiMap && homeModel.kpiMap.inboxCount !== null)
+      ? homeModel.kpiMap.inboxCount
+      : inboxItems.length;
     if (el) el.classList.toggle('mob-in-room-detail', curPane === 'detail');
 
-    let bodyHtml = '';
-    if (state.threadViewMode === 'room') {
-      bodyHtml = renderThreadsRoomHtml(items);
-    } else if (state.threadViewMode === 'table') {
-      bodyHtml = `
-        <div class="tbl-wrap">
-          <table>
-            <thead><tr><th>ID</th><th>레인</th><th>유형</th><th>제목</th><th>영향 영역</th><th>대기</th></tr></thead>
-            <tbody>
-              ${items.map(it => `
-                <tr data-dec-uid="${esc(it.uid)}" style="cursor:pointer">
-                  <td class="mono">${esc(it.refId)}</td>
-                  <td><span class="badge ${it.lane === 'immediate' ? 'danger' : it.lane === 'gate' ? 'warn' : it.lane === 'resolved' ? 'ok' : 'indigo'}">${esc(it.lane)}</span></td>
-                  <td class="mono">${esc(uxiThreadKindLabel(it.kind))}</td>
-                  <td><b>${esc(it.title)}</b>${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}${it.kind === 'link_unconfirmed' ? `${renderLinkUnconfirmedMetaHtml(it.raw)}${renderLinkUnconfirmedActionsHtml(it.raw, it.title)}` : ''}${it.kind === 'link_conflict' ? renderLinkConflictMetaHtml(it.raw) : ''}</td>
-                  <td>${it.areas.map(a => `<span class="badge">${esc(a)}</span>`).join(' ')}</td>
-                  <td class="mono">${it.ageHrs}h</td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        </div>
-      `;
-    } else if (state.threadViewMode === 'quadrant') {
-      // 2x2 영향도 × 긴급도 SVG 사분면 버블맵
-      const W = 820, H = 460, padL = 62, padR = 30, padT = 30, padB = 56;
-      const plotW = W - padL - padR, plotH = H - padT - padB;
-      const midX = padL + plotW / 2, midY = padT + plotH / 2;
-
-      const bubbles = items.map((it, idx) => {
-        const urgBase = it.lane === 'immediate' ? 0.78 : it.lane === 'gate' ? 0.62 : it.lane === 'cross' ? 0.35 : 0.18;
-        const impBase = Math.min(0.92, 0.25 + it.areas.length * 0.22 + (it.severity === 'critical' ? 0.25 : 0));
-        const jitterX = ((idx % 5) - 2) * 0.05;
-        const jitterY = ((idx % 3) - 1) * 0.05;
-        const ux = Math.max(0.08, Math.min(0.94, urgBase + jitterX));
-        const uy = Math.max(0.12, Math.min(0.92, impBase + jitterY));
-        const cx = padL + ux * plotW;
-        const cy = padT + (1 - uy) * plotH;
-        const r = Math.min(32, 16 + it.areas.length * 4 + (it.severity === 'critical' ? 4 : 0));
-        const col = it.lane === 'immediate' ? 'var(--red)' : it.lane === 'gate' ? 'var(--amber)' : it.lane === 'resolved' ? 'var(--emerald)' : 'var(--indigo)';
-        const isSel = state.selected?.id === it.refId || state.activeThreadId === it.refId;
-        const lbl = (it.title || '').slice(0, 12);
-        const pillW = Math.max(46, lbl.length * 8 + 14);
-        return `
-          <g class="quad-bubble" data-dec-uid="${esc(it.uid)}">
-            <circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" fill-opacity="0.18" stroke="${col}" stroke-width="${isSel ? 3 : 1.8}"/>
-            <text x="${cx}" y="${cy + 3.5}" text-anchor="middle" font-size="10" font-weight="800" font-family="monospace" fill="var(--text)">${esc(it.refId)}</text>
-            ${lbl ? `
-              <rect x="${cx - pillW / 2}" y="${cy + r + 3}" width="${pillW}" height="15" rx="7.5" fill="var(--surface-2)" fill-opacity="0.95" stroke="var(--border)" stroke-width="0.8"/>
-              <text x="${cx}" y="${cy + r + 13}" text-anchor="middle" font-size="9" font-weight="600" fill="var(--soft)">${esc(lbl)}</text>
-            ` : ''}
-          </g>
-        `;
-      }).join('');
-
-      const quadBuckets = [
-        { key: 'immediate', label: '긴급·중요', items: items.filter(it => it.lane === 'immediate') },
-        { key: 'cross', label: '중요', items: items.filter(it => it.lane === 'cross') },
-        { key: 'gate', label: '긴급', items: items.filter(it => it.lane === 'gate') },
-        { key: 'resolved', label: '일반', items: items.filter(it => it.lane === 'resolved') },
-      ];
-      const activeQuadKey = quadBuckets.some(q => q.key === state.mobQuadTab) ? state.mobQuadTab : 'immediate';
-      const activeQuad = quadBuckets.find(q => q.key === activeQuadKey) || quadBuckets[0];
-
-      bodyHtml = `
-        <div class="quad-box">
-          <div class="box-head">
-            <span>2×2 파급 범위 × 긴급도 결정 사분면</span>
-            <span class="muted" style="font:500 10.5px var(--mono)">버블 크기: 영향 영역 수 · 클릭: 채널 회의실 열기</span>
-          </div>
-          <div class="mob-quad-view">
-            <div class="mob-quad-tabs" role="tablist" aria-label="모바일 4사분면 선택">
-              ${quadBuckets.map(q => `
-                <button type="button" role="tab" aria-selected="${q.key === activeQuadKey ? 'true' : 'false'}" class="mob-quad-tab ${q.key === activeQuadKey ? 'active' : ''}" data-mob-quad-tab="${q.key}">
-                  <span>${q.label}</span>
-                  <span class="badge tabular-nums">${q.items.length}</span>
-                </button>
-              `).join('')}
-            </div>
-            <div style="display:flex;flex-direction:column;gap:8px">
-              ${activeQuad.items.length ? activeQuad.items.map(it => `
-                <article class="thread-card" data-dec-uid="${esc(it.uid)}">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-                    ${decisionKindBadgeHtml(it)}
-                    <span class="mono muted" style="font-size:12px">${esc(it.refId)} · ${it.ageHrs}h</span>
-                  </div>
-                  <div class="thread-card-title">${esc(it.title)}</div>
-                  ${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px;margin-top:2px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}
-                  <div style="display:flex;gap:4px;flex-wrap:wrap">
-                    ${it.areas.map(a => areaColorBadge(a)).join('')}
-                    ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
-                  </div>
-                  ${decisionCardInboxActionsHtml(it)}
-                </article>
-              `).join('') : '<div class="muted" style="padding:14px;text-align:center;font-size:13px">이 사분면에 해당하는 항목이 없습니다.</div>'}
-            </div>
-          </div>
-          <svg class="quad-svg" viewBox="0 0 ${W} ${H}">
-            <rect x="${padL}" y="${padT}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--violet-bg)" fill-opacity="0.7"/>
-            <rect x="${midX}" y="${padT}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--red-bg)" fill-opacity="0.75"/>
-            <rect x="${padL}" y="${midY}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--emerald-bg)" fill-opacity="0.7"/>
-            <rect x="${midX}" y="${midY}" width="${plotW / 2}" height="${plotH / 2}" fill="var(--amber-bg)" fill-opacity="0.75"/>
-            <line x1="${midX}" y1="${padT}" x2="${midX}" y2="${padT + plotH}" stroke="var(--border-2)" stroke-dasharray="5 4" stroke-width="1.5"/>
-            <line x1="${padL}" y1="${midY}" x2="${padL + plotW}" y2="${midY}" stroke="var(--border-2)" stroke-dasharray="5 4" stroke-width="1.5"/>
-            <rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="none" stroke="var(--border)" stroke-width="1.5"/>
-            <text x="${padL + 12}" y="${padT + 20}" font-size="11" font-weight="700" fill="var(--violet)">신중 설계 · ADR</text>
-            <text x="${padL + plotW - 12}" y="${padT + 20}" text-anchor="end" font-size="11" font-weight="700" fill="var(--red)">즉시 결단</text>
-            <text x="${padL + 12}" y="${padT + plotH - 12}" font-size="11" font-weight="700" fill="var(--emerald-dark)">모니터링 · 완료</text>
-            <text x="${padL + plotW - 12}" y="${padT + plotH - 12}" text-anchor="end" font-size="11" font-weight="700" fill="var(--amber)">빠른 처리 · 승인</text>
-            <text x="${padL + plotW / 2}" y="${H - 12}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--soft)">긴급도 (차단 · 대기시간 · 실패 심각도) →</text>
-            <text x="18" y="${padT + plotH / 2}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--soft)" transform="rotate(-90 18 ${padT + plotH / 2})">파급 범위 (승인 필수 · 다중 영역) →</text>
-            ${bubbles}
-          </svg>
-        </div>
-      `;
-    } else {
-      // 4-레인 결정 보드
-      const lanes = [
-        { key: 'immediate', label: icoSvg('alert', 12) + ' 즉시 결단', hint: '승인 필수 · 차단 · 경계위반' },
-        { key: 'gate', label: icoSvg('clock', 12) + ' 관문 · 승인 대기', hint: '영역 승인 · PR 머지' },
-        { key: 'cross', label: icoSvg('handshake', 12) + ' 교차영역 협의 중', hint: 'open 스레드 · @area' },
-        { key: 'resolved', label: icoSvg('check', 12) + ' 확정 ADR', hint: '합의 완료 · 전파됨' }
-      ];
-      bodyHtml = `
-        <div class="mob-lane-pills" role="tablist" aria-label="결정 레일 빠른 이동">
-          ${lanes.map((l, idx) => {
-            const cnt = items.filter(it => it.lane === l.key).length;
-            return `<button type="button" class="mob-lane-pill ${idx === 0 ? 'active' : ''}" data-mob-lane-jump="${l.key}"><span>${l.label}</span><span class="badge tabular-nums">${cnt}</span></button>`;
-          }).join('')}
-        </div>
-        <div class="decision-lanes" id="decisionLanesScroll">
-          ${lanes.map(l => {
-            const laneItems = items.filter(it => it.lane === l.key);
-            return `
-              <div class="decision-lane" data-lane-col="${l.key}">
-                <div class="lane-head"><span>${l.label}</span><span class="badge">${laneItems.length}</span></div>
-                <div class="muted" style="font-size:10px;padding:0 4px">${l.hint}</div>
-                ${laneItems.map(it => {
-                  const isSel = state.selected?.id === it.refId || state.activeThreadId === it.refId;
-                  const agePct = Math.min(100, Math.max(8, it.ageHrs * 4));
-                  return `
-                    <article class="thread-card ${isSel ? 'selected' : ''}" data-dec-uid="${esc(it.uid)}">
-                      <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
-                        ${decisionKindBadgeHtml(it)}
-                        <span class="mono muted" style="font-size:10px">${esc(it.refId)} · ${it.ageHrs}h</span>
-                      </div>
-                      <div class="thread-card-title">${esc(it.title)}</div>
-                  ${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px;margin-top:2px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}
-                      <div style="display:flex;gap:4px;flex-wrap:wrap">
-                        ${it.areas.map(a => areaColorBadge(a)).join('')}
-                        ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
-                      </div>
-                      ${decisionCardInboxActionsHtml(it)}
-                      <div class="wait-age-track" title="대기 ${it.ageHrs}시간"><div class="wait-age-fill ${it.severity === 'critical' ? 'crit' : ''}" style="width:${agePct}%"></div></div>
-                      ${it.resolution ? `<div style="font-size:10.5px;color:var(--emerald-dark);background:var(--emerald-bg);padding:4px 7px;border-radius:6px"><b>ADR:</b> ${esc(it.resolution)}</div>` : ''}
-                    </article>
-                  `;
-                }).join('') || '<div class="muted" style="font-size:11px;padding:6px">항목 없음</div>'}
+    const bodyHtml = isRoomMode
+      ? renderThreadsRoomHtml()
+      : (inboxItems.length > 0
+        ? `<section class="hm-inbox" aria-label="확인할 일 전체 목록">
+            <div class="hm-inbox-head">
+              <div class="hm-inbox-head-left">
+                <h3 class="hm-inbox-heading">확인할 일</h3>
+                <span class="hm-inbox-cnt tabular-nums">${inboxCount}건</span>
               </div>
-            `;
-          }).join('')}
-        </div>
-      `;
-    }
+              <span class="muted" style="font-size:12px">급한 것이 위에 있어요</span>
+            </div>
+            ${renderUnifiedInboxListHtml(inboxItems, { id: 'decisionInboxList', showMeta: true })}
+          </section>`
+        : `<section class="hm-inbox" aria-label="확인할 일">
+            <div class="hm-inbox-empty">
+              <p>지금 확인할 일이 없어요.</p>
+              <button type="button" class="btn sm primary" data-thmode="room">대화 보기</button>
+            </div>
+          </section>`);
 
     const triageAll = loadThreadTriagePrefs();
     const unreadCnt = state.threads.filter(t => Number(t.updated_at || t.created_at || 0) > Number(triageAll.read[t.thread_id] || 0)).length;
-    const pendingAprCnt = items.filter(i => i.lane === 'immediate' || i.lane === 'gate').length;
-    // MOB3-R04-2: 유형 필터 스트립은 기본 접힘 (필터 활성 시에만 펼침 + 활성 배지)
-    const mobKindFilterActive = (state.roomKindFilter || 'all') !== 'all';
 
     el.innerHTML = `
       <div class="toolbar threads-toolbar">
         <div class="toolbar-left mob-threads-tools">
-          <div class="seg-pill" id="threadModeSwitch">
-            <button type="button" data-thmode="room" class="${state.threadViewMode === 'room' ? 'active' : ''}">회의실 · 채널</button>
-            <button type="button" data-thmode="lanes" class="${state.threadViewMode === 'lanes' ? 'active' : ''}">4-레인 결정 보드</button>
-            <button type="button" data-thmode="quadrant" class="${state.threadViewMode === 'quadrant' ? 'active' : ''}">2×2 사분면 맵</button>
-            <button type="button" data-thmode="table" class="${state.threadViewMode === 'table' ? 'active' : ''}">표 보기</button>
+          <div class="seg-pill" id="threadModeSwitch" role="tablist" aria-label="결정 화면 보기">
+            <button type="button" role="tab" aria-selected="${!isRoomMode ? 'true' : 'false'}" data-thmode="inbox" class="${!isRoomMode ? 'active' : ''}">확인할 일${inboxCount ? ` <span class="mob-seg-cnt tabular-nums">${inboxCount}</span>` : ''}</button>
+            <button type="button" role="tab" aria-selected="${isRoomMode ? 'true' : 'false'}" data-thmode="room" class="${isRoomMode ? 'active' : ''}">대화${unreadCnt ? ` <span class="mob-seg-cnt tabular-nums">${unreadCnt}</span>` : ''}</button>
           </div>
-          <div class="mob-thread-seg" role="tablist" aria-label="모바일 논의 보기 전환">
-            <button type="button" role="tab" aria-selected="${state.threadViewMode === 'room' ? 'true' : 'false'}" class="${state.threadViewMode === 'room' ? 'active' : ''}" data-thmode="room">회의실${unreadCnt ? `<span class="mob-seg-cnt">${unreadCnt}</span>` : ''}</button>
-            <button type="button" role="tab" aria-selected="${state.threadViewMode === 'lanes' ? 'true' : 'false'}" class="${state.threadViewMode === 'lanes' ? 'active' : ''}" data-thmode="lanes">4-레인${pendingAprCnt ? `<span class="mob-seg-cnt">${pendingAprCnt}</span>` : ''}</button>
-            <button type="button" role="tab" aria-selected="${state.threadViewMode === 'quadrant' ? 'true' : 'false'}" class="${state.threadViewMode === 'quadrant' ? 'active' : ''}" data-thmode="quadrant">사분면</button>
-          </div>
-          ${state.threadViewMode === 'room' ? `
-          <button type="button" class="btn sm mob-thr-filter-btn ${mobKindFilterActive ? 'primary' : ''}" id="btnMobThrFilter" aria-expanded="${state._mobKindStripOpen || mobKindFilterActive ? 'true' : 'false'}" aria-controls="roomKindStrip" title="스레드 유형 필터 (차단·리스크·결단·논의)">필터${mobKindFilterActive ? ' 1' : ''} ▾</button>
-          <button type="button" class="btn sm mob-thr-bulk-btn ${state.bulkThreadMode ? 'primary' : ''}" id="btnMobThrBulk" aria-pressed="${state.bulkThreadMode ? 'true' : 'false'}" title="여러 스레드를 한 번에 선택해 일괄 지시">${state.bulkThreadMode ? '선택 취소' : '선택'}</button>` : ''}
+          ${isRoomMode ? `<button type="button" class="btn sm mob-thr-bulk-btn ${state.bulkThreadMode ? 'primary' : ''}" id="btnMobThrBulk" aria-pressed="${state.bulkThreadMode ? 'true' : 'false'}" title="여러 결정을 골라 한 번에 지시">${state.bulkThreadMode ? '선택 취소' : '선택'}</button>` : ''}
         </div>
-        <div class="toolbar-right"><button class="btn sm primary" id="btnAddThread">+ 새 논의 열기</button></div>
+        <div class="toolbar-right"><button class="btn sm primary" id="btnAddThread">+ 새 결정 열기</button></div>
       </div>
-      ${items.length === 0 && state.threadViewMode !== 'room' ? renderEmptyCoachingBox({
-        title: '등록된 결정·논의 항목이 없습니다',
-        hint: '새 논의를 열거나 에이전트가 open_decision을 호출하면 이 보드에 자동으로 모입니다.',
-        ctaAttr: 'data-empty-act="new-thread"',
-        ctaLabel: '+ 새 논의 열기',
-        guideTab: 'glossary'
-      }) : ''}
-      ${state.threadViewMode === 'room' ? (() => {
-        const proposals = (state.inbox || []).filter(ib => ib.kind === 'task_proposal');
-        const linkPending = (state.inbox || []).filter(ib => ib.kind === 'link_unconfirmed');
-        const linkConflicts = (state.inbox || []).filter(ib => ib.kind === 'link_conflict');
-        const bars = [];
-        if (linkPending.length) {
-          bars.push(`<div class="uxi-link-bar" role="region" aria-label="통과 연결 확인 대기">
-            <div class="uxi-link-bar-head">통과 연결 확인 대기 <b class="tabular-nums">${linkPending.length}건</b></div>
-            <div class="uxi-link-bar-list">${linkPending.map(ib => `
-              <div class="uxi-link-bar-item" data-link-item="${esc(ib.id || ib.ref_id)}">
-                <div class="uxi-link-bar-copy">
-                  <div class="uxi-link-bar-title">${esc(ib.title || '통과가 왔는데 이 할일의 것인지 확실하지 않아요')}</div>
-                  ${renderLinkUnconfirmedMetaHtml(ib)}
-                </div>
-                ${renderLinkUnconfirmedActionsHtml(ib, ib.title)}
-              </div>`).join('')}
-            </div>
-          </div>`);
-        }
-        if (linkConflicts.length) {
-          bars.push(`<div class="uxi-link-bar uxi-link-bar-warn" role="region" aria-label="fork_id 충돌 경고">
-            <div class="uxi-link-bar-head">fork_id 충돌 경고 <b class="tabular-nums">${linkConflicts.length}건</b></div>
-            <div class="uxi-link-bar-list">${linkConflicts.map(ib => `
-              <div class="uxi-link-bar-item is-readonly">
-                <div class="uxi-link-bar-copy">
-                  <div class="uxi-link-bar-title">${esc(ib.title || '같은 fork_id가 여러 할일에 적혀 있어요')}</div>
-                  ${renderLinkConflictMetaHtml(ib)}
-                </div>
-              </div>`).join('')}
-            </div>
-          </div>`);
-        }
-        if (proposals.length) {
-          bars.push(`<div class="uxi-proposal-bar" role="region" aria-label="제안 승인 대기">
-            <div class="uxi-proposal-bar-head">제안 승인 대기 <b>${proposals.length}건</b></div>
-            <div class="uxi-proposal-bar-list">${proposals.map(ib => `
-              <div class="uxi-proposal-bar-item">
-                <span class="uxi-proposal-bar-title">${esc(ib.title || ib.ref_id)}</span>
-                <button type="button" class="btn xs primary" data-proposal-approve="${esc(ib.ref_id)}">제안 승인</button>
-              </div>`).join('')}
-            </div>
-          </div>`);
-        }
-        return bars.join('');
-      })() : ''}
       ${bodyHtml}
     `;
 
-    el.querySelectorAll('#threadModeSwitch button, .mob-thread-seg button').forEach(b => b.addEventListener('click', async () => {
-      const nextMode = b.dataset.thmode;
+    el.querySelectorAll('[data-thmode]').forEach(b => b.addEventListener('click', async () => {
+      const nextMode = b.dataset.thmode === 'room' ? 'room' : 'inbox';
       const changed = state.threadViewMode !== nextMode;
       state.threadViewMode = nextMode;
+      syncUrlHashState({ mode: 'replace' });
       triggerMobHaptic();
       if (state.threadViewMode === 'room' && state.activeThreadId) {
         await ensureThreadDetail(state.activeThreadId);
@@ -1420,138 +1185,31 @@
       renderThreadsView(el);
       if (changed) el.scrollTop = 0;
     }));
-    // MOB3-R04-2: 유형 필터 스트립 토글 (기본 접힘) / MOB3-R04-1: [선택] 토글을 상단 툴바로 인라인 통합
-    el.querySelector('#btnMobThrFilter')?.addEventListener('click', () => {
-      state._mobKindStripOpen = !(state._mobKindStripOpen || (state.roomKindFilter || 'all') !== 'all');
-      triggerMobHaptic();
-      renderThreadsView(el);
-      if (state._mobKindStripOpen) {
-        requestAnimationFrame(() => el.querySelector('#roomKindStrip')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
-      }
-    });
     el.querySelector('#btnMobThrBulk')?.addEventListener('click', e => {
       e.stopPropagation();
       triggerMobHaptic();
       el.querySelector('#btnToggleBulkThreads')?.click();
     });
-    el.querySelectorAll('[data-mob-quad-tab]').forEach(b => b.addEventListener('click', () => {
-      state.mobQuadTab = b.dataset.mobQuadTab;
-      triggerMobHaptic();
-      renderThreadsView(el);
-    }));
-    el.querySelectorAll('[data-mob-lane-jump]').forEach(b => b.addEventListener('click', () => {
-      const k = b.dataset.mobLaneJump;
-      el.querySelectorAll('[data-mob-lane-jump]').forEach(x => x.classList.toggle('active', x === b));
-      const col = el.querySelector(`.decision-lane[data-lane-col="${k}"]`);
-      if (col) col.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-      triggerMobHaptic();
-    }));
     el.querySelector('#btnAddThread')?.addEventListener('click', openAddThreadModal);
     el.querySelector('#btnRailNewChannel')?.addEventListener('click', openAddThreadModal);
     el.querySelector('#btnEmptyNewChannel')?.addEventListener('click', openAddThreadModal);
 
-    // 4-레인 / 2×2 / 표 클릭 → 채널 회의실 및 인스펙터 열기
-    el.querySelectorAll('[data-dec-uid]').forEach(node => node.addEventListener('click', async () => {
-      const it = items.find(x => x.uid === node.dataset.decUid);
-      if (!it) return;
-      if (it.kind === 'thread') {
-        state.activeThreadId = it.refId;
-        state.threadViewMode = 'room';
-        await ensureThreadDetail(it.refId);
-        if (isMobileViewport()) {
-          state.mobRoomPane = 'detail';
-          MobLayerStack.pushLayer('room-detail', () => {
-            state.mobRoomPane = 'list';
-            MobLayerStack.popLayer('room-detail');
-            if (state.tab === 'threads') renderThreadsView(document.getElementById('mainView'));
-          });
-        } else {
-          await openThreadInspector(it.refId);
-        }
-      } else if (['blocked_task', 'merge_pr', 'check_task', 'unattributed_check', 'task_proposal', 'member_check', 'stalled_assignment', 'link_unconfirmed', 'link_conflict'].includes(it.kind)) {
-        const t = state.tasks.find(x => x.task_id === it.refId);
-        if (t) await openTaskInspector(t);
-        const relThr = state.threads.find(x => x.task_id === it.refId);
-        if (relThr) {
-          state.activeThreadId = relThr.thread_id;
-          state.threadViewMode = 'room';
-          await ensureThreadDetail(relThr.thread_id);
-        }
-      } else if (it.kind === 'area_approval') {
-        const a = state.areas.find(x => x.area_id === it.refId);
-        if (a) openAreaInspector(a);
-      }
-      renderThreadsView(el);
-    }));
+    if (!isRoomMode) {
+      bindUnifiedInboxActions(el, { stayOnInbox: true });
+    }
 
-    // TEAM-03: 작업 제안 승인 (카드 인라인 액션 → POST /api/tasks/<id>/approve-proposal)
-    el.querySelectorAll('[data-proposal-approve]').forEach(btn => btn.addEventListener('click', async e => {
-      e.stopPropagation();
-      const tid = btn.dataset.proposalApprove;
-      if (!tid) return;
-      btn.disabled = true;
-      try {
-        await api(`/api/tasks/${encodeURIComponent(tid)}/approve-proposal`, { method: 'POST', body: JSON.stringify({}) });
-        toast(`${fmtHumanId(tid, 'task')} 작업 제안을 승인했습니다.`, 'ok');
-        await refreshAll();
-      } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
-    }));
-
-    // 증거 연결 확인·제외 (POST /api/tasks/{task_id}/evidence/{evidence_id}/confirm-link | dismiss-link)
-    const handleLinkAction = async (btn, isConfirm) => {
-      const taskId = btn.dataset.taskId || '';
-      const evidenceId = btn.dataset.evidenceId || '';
-      const host = btn.closest('.uxi-link-bar-item, .thread-card, td, tr') || btn.parentElement;
-      const errEl = host ? host.querySelector('.hm-row-err') : null;
-      const siblingBtns = host ? Array.from(host.querySelectorAll('[data-link-confirm], [data-link-dismiss]')) : [btn];
-      if (errEl) {
-        errEl.textContent = '';
-        errEl.hidden = true;
-      }
-      if (!taskId || !evidenceId) {
-        const msg = '할일 ID 또는 증거 ID가 없습니다.';
-        if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
-        toast(msg, 'err');
-        return;
-      }
-      siblingBtns.forEach(b => { b.disabled = true; });
-      const endpoint = isConfirm ? 'confirm-link' : 'dismiss-link';
-      try {
-        await api(`/api/tasks/${encodeURIComponent(taskId)}/evidence/${encodeURIComponent(evidenceId)}/${endpoint}`, {
-          method: 'POST',
-          body: JSON.stringify({}),
-        });
-        toast(isConfirm ? '이 할일의 통과로 연결을 확인했어요.' : '연결 후보를 제외했어요.', 'ok');
-        await refreshAll();
-      } catch (err) {
-        const msg = (err && err.message) ? err.message : '처리에 실패했어요. 잠시 후 다시 시도해 주세요.';
-        if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
-        toast(msg, 'err');
-        siblingBtns.forEach(b => { b.disabled = false; });
-      }
-    };
-    el.querySelectorAll('[data-link-confirm]').forEach(btn => btn.addEventListener('click', e => {
-      e.stopPropagation();
-      handleLinkAction(btn, true);
-    }));
-    el.querySelectorAll('[data-link-dismiss]').forEach(btn => btn.addEventListener('click', e => {
-      e.stopPropagation();
-      handleLinkAction(btn, false);
-    }));
-    el.querySelectorAll('[data-link-jump-task]').forEach(btn => btn.addEventListener('click', async e => {
-      e.stopPropagation();
-      const tid = btn.dataset.linkJumpTask || '';
-      const t = (state.tasks || []).find(x => x && x.task_id === tid);
-      if (t) await openTaskInspector(t);
-      else toast(`할일 ${tid}를 현재 프로젝트에서 찾을 수 없습니다.`, 'info');
-    }));
-
-    // 회의실 이벤트 바인딩
+    // 대화(회의실) 이벤트 바인딩
     if (state.threadViewMode === 'room') {
       el.querySelectorAll('[data-room-cat]').forEach(b => b.addEventListener('click', () => {
         state.roomCategory = b.dataset.roomCat;
+        syncUrlHashState({ mode: 'replace' });
         renderThreadsView(el);
       }));
+      el.querySelector('#roomAreaFilterSel')?.addEventListener('change', e => {
+        state.roomAreaFilter = e.target.value || '';
+        syncUrlHashState({ mode: 'replace' });
+        renderThreadsView(el);
+      });
       el.querySelectorAll('[data-room-kind]').forEach(b => b.addEventListener('click', () => {
         state.roomKindFilter = b.dataset.roomKind;
         syncUrlHashState();
@@ -2223,7 +1881,7 @@
           <div class="f-group full">
             <label>수신 피어</label>
             <select id="inspBridgeTo">
-              ${peerIds.map(pid => `<option value="${esc(pid)}" ${(filterPeerId === pid || pairPeerId === pid) ? 'selected' : ''}>${esc(pid)}</option>`).join('') || '<option value="a1-coder">a1-coder</option>'}
+              ${peerIds.map(pid => `<option value="${esc(pid)}" ${(filterPeerId === pid || pairPeerId === pid) ? 'selected' : ''}>${esc(pid)}</option>`).join('') || '<option value="">아직 팀원이 없어요</option>'}
             </select>
           </div>
           <div class="f-group full">
@@ -2242,7 +1900,8 @@
       reopenFn();
     });
     document.getElementById('btnInspBridgeSend')?.addEventListener('click', () => {
-      const toId = document.getElementById('inspBridgeTo')?.value || 'a1-coder';
+      const toId = document.getElementById('inspBridgeTo')?.value || '';
+      if (!toId) return toast('받는 팀원이 없어요.', 'err');
       const txt = document.getElementById('inspBridgeText')?.value.trim();
       if (!txt) return toast('전송할 메시지를 입력하세요.', 'err');
       const tagMatch = txt.match(/(\[(?:task|milestone|PR)[^\]]+\]|@[a-zA-Z0-9가-힣_-]+)/);
