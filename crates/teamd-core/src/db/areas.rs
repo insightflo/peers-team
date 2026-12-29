@@ -2,6 +2,40 @@
 
 use super::*;
 
+pub const INVALID_AREA_BRANCH_MSG: &str = "브랜치 이름에는 영어, 숫자, -, /만 쓸 수 있어요";
+
+fn derive_area_branch(name: &str, area_id: &str, existing_branches: &HashSet<String>) -> String {
+    let direct = format!("area/{name}");
+    if is_safe_git_branch_ref(&direct) && !existing_branches.contains(&direct) {
+        return direct;
+    }
+    if name.is_ascii() {
+        let mut slug = String::with_capacity(name.len());
+        let mut prev_sep = false;
+        for ch in name.chars() {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '/') {
+                slug.push(ch);
+                prev_sep = false;
+            } else if !prev_sep && !slug.is_empty() {
+                slug.push('-');
+                prev_sep = true;
+            }
+        }
+        let slug = slug.trim_matches(|c| matches!(c, '-' | '.' | '/'));
+        if !slug.is_empty() {
+            let candidate = format!("area/{slug}");
+            if is_safe_git_branch_ref(&candidate) && !existing_branches.contains(&candidate) {
+                return candidate;
+            }
+        }
+    }
+    let fallback = format!("area/{}", area_id.to_ascii_lowercase());
+    if is_safe_git_branch_ref(&fallback) && !existing_branches.contains(&fallback) {
+        return fallback;
+    }
+    format!("area/{}", new_id("AREA-").to_ascii_lowercase())
+}
+
 fn normalize_glob(pattern: &str) -> String {
     let mut p = pattern.trim().replace('\\', "/");
     while let Some(stripped) = p.strip_prefix("./") {
@@ -269,10 +303,14 @@ pub fn create_area(conn: &Connection, data: &Value) -> Result<Value, DbError> {
 
     let existing_areas = query_maps(
         conn,
-        "SELECT area_id, name, scope_globs FROM areas WHERE project_id = ?",
+        "SELECT area_id, name, scope_globs, branch FROM areas WHERE project_id = ?",
         &[SqlValue::Text(project_id.clone())],
     )?;
+    let mut existing_branches: HashSet<String> = HashSet::new();
     for ex in &existing_areas {
+        if let Some(ex_branch) = map_str(ex, "branch") {
+            existing_branches.insert(ex_branch.to_string());
+        }
         let ex_name = map_str(ex, "name").unwrap_or("");
         if ex_name == name {
             return Err(DbError::Validation(format!(
@@ -298,14 +336,15 @@ pub fn create_area(conn: &Connection, data: &Value) -> Result<Value, DbError> {
     let area_id = data_opt_str(obj, "area_id")
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| new_id("AREA-"));
-    let branch = data_opt_str(obj, "branch")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("area/{name}"));
-    if !is_safe_git_branch_ref(&branch) {
-        return Err(DbError::Validation(format!(
-            "Invalid git branch name for area: {branch}"
-        )));
-    }
+    let branch = match data_opt_str(obj, "branch").filter(|s| !s.is_empty()) {
+        Some(explicit) => {
+            if !is_safe_git_branch_ref(&explicit) {
+                return Err(DbError::Validation(INVALID_AREA_BRANCH_MSG.to_string()));
+            }
+            explicit
+        }
+        None => derive_area_branch(&name, &area_id, &existing_branches),
+    };
     let base_commit_nullable = table_column_nullable(conn, "areas", "base_commit")?;
     let base_commit = match data_opt_str(obj, "base_commit").filter(|s| !s.is_empty()) {
         Some(commit) => Some(commit),
@@ -480,9 +519,7 @@ pub fn update_area(conn: &Connection, area_id: &str, data: &Value) -> Result<Val
     if obj.contains_key("branch") {
         let branch = data_str_trimmed(obj, "branch");
         if branch.is_empty() || !is_safe_git_branch_ref(&branch) {
-            return Err(DbError::Validation(format!(
-                "Invalid git branch name for area: {branch}"
-            )));
+            return Err(DbError::Validation(INVALID_AREA_BRANCH_MSG.to_string()));
         }
         push_sql_update(&mut cols, &mut vals, "branch", SqlValue::Text(branch));
     }

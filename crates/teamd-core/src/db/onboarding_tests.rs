@@ -74,7 +74,7 @@
         )
         .unwrap_err();
         assert!(matches!(err, DbError::Validation(_)));
-        assert!(err.to_string().contains("branch"), "{err}");
+        assert_eq!(err.to_string(), "브랜치 이름에는 영어, 숫자, -, /만 쓸 수 있어요");
 
         for branch in ["main", "area/docs", "area/backend", "feat/x"] {
             let created = create_area(
@@ -89,6 +89,95 @@
             .unwrap_or_else(|e| panic!("expected branch {branch} to be accepted: {e}"));
             assert_eq!(created["branch"], branch);
         }
+    }
+
+    #[test]
+    fn test_create_area_unicode_and_space_names_derive_valid_unique_branches() {
+        let conn = setup_db();
+        conn.execute(
+            "INSERT INTO projects (project_id, repo, created_at) VALUES ('P-UNI', 'acme/uni', 1000)",
+            [],
+        )
+        .unwrap();
+
+        let billing = create_area(
+            &conn,
+            &json!({
+                "project_id": "P-UNI",
+                "name": "billing",
+                "scope_globs": ["src/billing/**"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(billing["name"], "billing");
+        assert_eq!(billing["branch"], "area/billing");
+
+        let cases = [
+            ("결제", "src/pay/**"),
+            ("결제2", "src/pay2/**"),
+            ("결제 화면", "src/pay-ui/**"),
+            ("🚀 결제", "src/pay-emoji/**"),
+            ("pay page", "src/pay-page/**"),
+            ("pay  page", "src/pay-page2/**"),
+        ];
+        let mut seen_branches = std::collections::HashSet::new();
+        let mut by_name = std::collections::HashMap::new();
+        for (name, glob) in cases {
+            let created = create_area(
+                &conn,
+                &json!({
+                    "project_id": "P-UNI",
+                    "name": name,
+                    "scope_globs": [glob]
+                }),
+            )
+            .unwrap_or_else(|e| panic!("expected area '{name}' to succeed: {e}"));
+            assert_eq!(created["name"].as_str(), Some(name));
+            let branch = created["branch"].as_str().unwrap().to_string();
+            assert!(is_safe_git_branch_ref(&branch), "unsafe branch derived for '{name}': {branch}");
+            assert!(seen_branches.insert(branch.clone()), "duplicate branch '{branch}' for '{name}'");
+            by_name.insert(name, created);
+        }
+
+        for name in ["결제", "결제2", "결제 화면", "🚀 결제"] {
+            let area = &by_name[name];
+            let expected = format!("area/{}", area["area_id"].as_str().unwrap().to_ascii_lowercase());
+            assert_eq!(area["branch"].as_str(), Some(expected.as_str()));
+        }
+        assert_eq!(by_name["pay page"]["branch"].as_str(), Some("area/pay-page"));
+        let pay2_expected = format!(
+            "area/{}",
+            by_name["pay  page"]["area_id"].as_str().unwrap().to_ascii_lowercase()
+        );
+        assert_eq!(by_name["pay  page"]["branch"].as_str(), Some(pay2_expected.as_str()));
+
+        // Explicit invalid branches fail with the exact Korean validation message.
+        for bad in ["--output=/tmp/pwned", "브랜치", "pay page", "area/bad branch"] {
+            let err = create_area(
+                &conn,
+                &json!({
+                    "project_id": "P-UNI",
+                    "name": "valid-name",
+                    "scope_globs": ["src/bad/**"],
+                    "branch": bad
+                }),
+            )
+            .unwrap_err();
+            assert!(matches!(err, DbError::Validation(_)));
+            assert_eq!(err.to_string(), "브랜치 이름에는 영어, 숫자, -, /만 쓸 수 있어요");
+        }
+
+        // update_area with explicit invalid branch returns the same exact message,
+        // and renaming to Hangul keeps the existing branch intact.
+        let target_id = by_name["결제"]["area_id"].as_str().unwrap();
+        let orig_branch = by_name["결제"]["branch"].as_str().unwrap();
+        let upd_err = update_area(&conn, target_id, &json!({"branch": "한글브랜치"})).unwrap_err();
+        assert!(matches!(upd_err, DbError::Validation(_)));
+        assert_eq!(upd_err.to_string(), "브랜치 이름에는 영어, 숫자, -, /만 쓸 수 있어요");
+
+        let renamed = update_area(&conn, target_id, &json!({"name": "결제 모듈"})).unwrap();
+        assert_eq!(renamed["name"].as_str(), Some("결제 모듈"));
+        assert_eq!(renamed["branch"].as_str(), Some(orig_branch));
     }
 
     #[test]
