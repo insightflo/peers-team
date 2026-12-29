@@ -299,8 +299,19 @@
     return Boolean(sel && sel.rangeCount && !sel.isCollapsed && String(sel).trim().length > 0);
   }
 
+  function hasUnsavedReplyDraft() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
+    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText');
+    if (!els) return false;
+    for (const el of els) {
+      if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) continue;
+      if (typeof el.value === 'string' && el.value.trim().length > 0) return true;
+    }
+    return false;
+  }
+
   function flushPendingSseRefresh() {
-    if (!state.pendingSseRefresh || userHoldsUi()) return;
+    if (!state.pendingSseRefresh || userHoldsUi() || hasUnsavedReplyDraft()) return;
     state.pendingSseRefresh = false;
     refreshAll();
   }

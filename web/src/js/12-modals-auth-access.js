@@ -2764,6 +2764,11 @@
     _presenceRefreshTimer = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       if (!state.auth || !state.auth.authenticated) return;
+      if ((typeof userHoldsUi === 'function' && userHoldsUi()) ||
+          (typeof hasUnsavedReplyDraft === 'function' && hasUnsavedReplyDraft())) {
+        state.pendingSseRefresh = true;
+        return;
+      }
       if (typeof refreshAll === 'function') refreshAll();
     }, PRESENCE_REFRESH_INTERVAL_MS);
   }
