@@ -1386,7 +1386,7 @@
         } else {
           await openThreadInspector(it.refId);
         }
-      } else if (['blocked_task', 'merge_pr', 'check_task', 'unattributed_check', 'task_proposal', 'member_check'].includes(it.kind)) {
+      } else if (['blocked_task', 'merge_pr', 'check_task', 'unattributed_check', 'task_proposal', 'member_check', 'stalled_assignment'].includes(it.kind)) {
         const t = state.tasks.find(x => x.task_id === it.refId);
         if (t) await openTaskInspector(t);
         const relThr = state.threads.find(x => x.task_id === it.refId);
