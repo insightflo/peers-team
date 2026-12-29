@@ -2097,3 +2097,518 @@ fn member_extra_guard_and_visibility_tests() {
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
+
+// ---------------------------------------------------------------------------
+// Dedicated guard tests covering REST evidence scoping, hidden/invisible refs,
+// broker proposal gating, member notification delivery/cap/newlines, and
+// sign-in enforcement while active people exist.
+// ---------------------------------------------------------------------------
+
+fn spawn_local_mock_broker(
+) -> (String, Arc<Mutex<Vec<Value>>>, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind local mock broker");
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let received: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let received_bg = received.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = stop.clone();
+
+    let handle = std::thread::spawn(move || {
+        while !stop_bg.load(AtomicOrdering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    if let Ok(req) = HttpRequest::parse(&mut stream) {
+                        if req.method == "POST"
+                            && (req.path == "/send-message" || req.path == "/api/messages")
+                        {
+                            let body = req.json_body().unwrap_or_else(|_| json!({}));
+                            let mut list = received_bg.lock().unwrap();
+                            list.push(body);
+                            let id = list.len() as i64;
+                            let _ = HttpResponse::json(200, json!({"ok": true, "id": id}))
+                                .write_to(&mut stream);
+                        } else {
+                            let _ = HttpResponse::json(404, json!({"error": "not found"}))
+                                .write_to(&mut stream);
+                        }
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    (format!("http://{addr}"), received, stop, handle)
+}
+
+fn wait_for_broker_count(received: &Arc<Mutex<Vec<Value>>>, expected: usize) -> Vec<Value> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let snapshot = received.lock().unwrap().clone();
+        if snapshot.len() >= expected || std::time::Instant::now() >= deadline {
+            return snapshot;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn rest_evidence_rejects_other_persons_task_and_pins_reporter_peer_id() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let ty = invite_member(&hub, "Ty Member", &["peers-bridge"]);
+    let base = hub.base.clone();
+
+    // Guard 1: REST POST /evidence on another person's task is refused without storing evidence.
+    let ty_task = create_task_in(&hub, "peers-bridge", "api", "ty assigned task");
+    tool_ok(
+        &mcp_tool(&base, &ty.token, "claim_task", json!({"task_id": ty_task, "status": "running"})),
+        "ty claims own task",
+    );
+    let (status, body) = pj(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": ty_task,
+            "fork_id": "fk-rest-other",
+            "verdict": {
+                "decision": "pass",
+                "reason": "attempt on another member task",
+                "producer_model": "zai/glm-5",
+                "coder_model": "anthropic/claude",
+            },
+        })),
+        Some(&mia.token),
+    );
+    assert_eq!(status, 403, "expected 403 for REST evidence on other task: {body:?}");
+    assert!(
+        body["error"].as_str().unwrap_or("").contains("not assigned"),
+        "unexpected error body: {body:?}"
+    );
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM evidence WHERE task_id = ?1",
+                [&ty_task],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "no evidence row should be saved for another person's task");
+    }
+
+    // Guard 4: REST POST /evidence pins reporter_peer_id to the member's host_id.
+    let mia_task = create_task_in(&hub, "peers-bridge", "api", "mia assigned task");
+    tool_ok(
+        &mcp_tool(&base, &mia.token, "claim_task", json!({"task_id": mia_task, "status": "running"})),
+        "mia claims own task",
+    );
+    let (status, body) = pj(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": mia_task,
+            "fork_id": "fk-rest-pin",
+            "reporter_peer_id": "human",
+            "verdict": {
+                "decision": "pass",
+                "reason": "rest reporter check",
+                "producer_model": "zai/glm-5",
+                "coder_model": "anthropic/claude",
+            },
+        })),
+        Some(&mia.token),
+    );
+    assert_eq!(status, 422, "member REST evidence should stay pending owner check: {body:?}");
+    assert_eq!(body["task_status"], "verifying", "{body:?}");
+    assert_eq!(body["reject_reason"], "member_check_pending", "{body:?}");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let stored_reporter: String = conn
+            .query_row(
+                "SELECT reporter_peer_id FROM evidence WHERE task_id = ?1 ORDER BY received_at DESC LIMIT 1",
+                [&mia_task],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            stored_reporter, mia.host,
+            "REST /evidence must store member host_id instead of supplied reporter_peer_id"
+        );
+    }
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+#[test]
+fn open_decision_rejects_hidden_milestone_and_other_members_unapproved_proposal() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let ty = invite_member(&hub, "Ty Member", &["peers-bridge"]);
+    let base = hub.base.clone();
+
+    // Guard 2: open_decision rejects a milestone belonging to a hidden project.
+    let hidden_ms = {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let ms = db::create_milestone(
+            &conn,
+            &json!({"project_id": &hub.hidden_project, "title": "Secret Milestone 94827"}),
+        )
+        .unwrap();
+        ms["milestone_id"].as_str().unwrap().to_string()
+    };
+    let ms_hidden_resp = mcp_tool(
+        &base,
+        &mia.token,
+        "open_decision",
+        json!({
+            "project_id": "peers-bridge",
+            "milestone_id": hidden_ms,
+            "title": "Hidden milestone decision",
+        }),
+    );
+    let err_ms_hidden = tool_err(&ms_hidden_resp, "open_decision with hidden milestone");
+    let ms_ghost_resp = mcp_tool(
+        &base,
+        &mia.token,
+        "open_decision",
+        json!({
+            "project_id": "peers-bridge",
+            "milestone_id": "MS-GHOST-94827",
+            "title": "Ghost milestone decision",
+        }),
+    );
+    let err_ms_ghost = tool_err(&ms_ghost_resp, "open_decision with missing milestone");
+    assert_eq!(
+        mask_ids(&err_ms_hidden, &[hidden_ms.as_str()]),
+        mask_ids(&err_ms_ghost, &["MS-GHOST-94827"]),
+        "open_decision error for hidden milestone should match missing milestone"
+    );
+    assert!(!err_ms_hidden.contains("Secret Milestone 94827"));
+
+    // Guard 3: open_decision rejects another member's unapproved proposal in the same project.
+    let ty_prop = mcp_tool(
+        &base,
+        &ty.token,
+        "create_task",
+        json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "Ty Unapproved Proposal 94827",
+        }),
+    );
+    tool_ok(&ty_prop, "ty creates unapproved proposal");
+    let ty_prop_id = ty_prop["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let prop_ref_resp = mcp_tool(
+        &base,
+        &mia.token,
+        "open_decision",
+        json!({
+            "project_id": "peers-bridge",
+            "task_id": ty_prop_id,
+            "title": "Ref ty proposal",
+        }),
+    );
+    let err_prop = tool_err(&prop_ref_resp, "open_decision with other member proposal");
+    let task_ghost_resp = mcp_tool(
+        &base,
+        &mia.token,
+        "open_decision",
+        json!({
+            "project_id": "peers-bridge",
+            "task_id": GHOST_TASK,
+            "title": "Ref ghost task",
+        }),
+    );
+    let err_ghost = tool_err(&task_ghost_resp, "open_decision with ghost task");
+    assert_eq!(
+        mask_ids(&err_prop, &[ty_prop_id.as_str()]),
+        mask_ids(&err_ghost, &[GHOST_TASK]),
+        "open_decision error for another member's unapproved proposal should match missing task"
+    );
+    assert!(!err_prop.contains("Ty Unapproved Proposal 94827"));
+
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let leaked_threads: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM threads WHERE milestone_id = ?1 OR task_id = ?2",
+                rusqlite::params![hidden_ms, ty_prop_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(leaked_threads, 0, "no decision thread should be created for inaccessible refs");
+    }
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+#[test]
+fn broker_blocks_unapproved_proposal_dispatch_without_sending() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let (mock_url, received, stop, mock_handle) = spawn_local_mock_broker();
+
+    let created = mcp_tool(
+        &base,
+        &mia.token,
+        "create_task",
+        json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "Proposal blocked from broker",
+        }),
+    );
+    tool_ok(&created, "mia creates proposal");
+    let prop_id = created["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Assign a peer so the proposal check itself is the guard rejecting dispatch.
+    let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO devices (host_id, display_name, token_hash, status, created_at)
+         VALUES ('host-mock-broker', 'Mock Broker Host', 'hash-mock-broker', 'active', 1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO members (peer_id, host_id, agent_id, display_name, role, active, created_at)
+         VALUES ('peer-mock-broker', 'host-mock-broker', 'agent-mock-broker', 'Mock Peer', 'coder', 1, 1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE tasks SET assignee_id = 'peer-mock-broker' WHERE task_id = ?1",
+        [&prop_id],
+    )
+    .unwrap();
+
+    let client = crate::broker_client::BrokerClient::new(&mock_url, "mock-tok", 5);
+    let err = client
+        .dispatch_task_to_broker(&conn, &prop_id, db::now_ms())
+        .expect_err("broker must reject unapproved proposal dispatch");
+    assert_eq!(err.status_code, Some(409), "unexpected broker error: {err:?}");
+    assert!(
+        received.lock().unwrap().is_empty(),
+        "mock broker must receive zero requests for an unapproved proposal"
+    );
+
+    stop.store(true, AtomicOrdering::Relaxed);
+    let _ = mock_handle.join();
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+#[test]
+fn member_question_notifications_tag_sanitize_cap_and_summarize() {
+    let (mock_url, received, stop, mock_handle) = spawn_local_mock_broker();
+    let id = PEOPLE_TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("teamd_p2_notify_{}_{}", std::process::id(), id));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let server = TeamServer::bind(ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: true,
+        evidence_dir: dir.join("evidence"),
+        broker_url: Some(mock_url),
+        broker_token: Some("mock-tok".to_string()),
+        watchdog_sec: 0,
+        github_sync_sec: 0,
+        ..ServerConfig::default()
+    })
+    .expect("bind member notify test server");
+    let handle = server.serve_in_background();
+    let base = format!("http://{}", handle.addr());
+    let owner_token = std::fs::read_to_string(dir.join(crate::auth::LOCAL_ACCESS_TOKEN_FILE))
+        .expect("read local access token")
+        .trim()
+        .to_string();
+
+    let (s, _) = pj(
+        "PUT",
+        &format!("{base}/api/access/require-sign-in"),
+        Some(json!({"enabled": true})),
+        Some(&owner_token),
+    );
+    assert_eq!(s, 200);
+    let (s, inv) = pj(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({"display_name": "Notify Member", "project_ids": ["peers-bridge"]})),
+        Some(&owner_token),
+    );
+    assert_eq!(s, 201);
+    let (s, joined) = pj(
+        "POST",
+        &format!("{base}/join/redeem"),
+        Some(json!({
+            "code": inv["code"].as_str().unwrap_or(""),
+            "computer_name": "notify-pc",
+        })),
+        None,
+    );
+    assert_eq!(s, 201);
+    let member_token = joined["token"].as_str().unwrap().to_string();
+
+    // First question uses multi-line title and prompt to verify single-line normalization.
+    let q1 = mcp_tool(
+        &base,
+        &member_token,
+        "ask_user_question",
+        json!({
+            "project_id": "peers-bridge",
+            "title": "Line1\nLine2\r\nLine3",
+            "questions": [{
+                "id": "q1",
+                "header": "Choice",
+                "prompt": "BodyA\nBodyB\r\nBodyC",
+                "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}],
+            }],
+        }),
+    );
+    tool_ok(&q1, "member ask_user_question 1");
+    let payloads = wait_for_broker_count(&received, 1);
+    assert_eq!(payloads.len(), 1, "expected first notification payload: {payloads:?}");
+    let text1 = payloads[0]["text"].as_str().unwrap_or("");
+    assert!(text1.contains("[팀원]"), "notification must be tagged [팀원]: {text1}");
+    assert!(!text1.contains('\r'), "notification must not contain CR: {text1:?}");
+    assert!(
+        text1.contains("[peers-team · 결단 필요] [팀원] Line1 Line2 Line3"),
+        "title newlines must be replaced with single spaces: {text1:?}"
+    );
+    assert!(
+        text1.contains("요약: BodyA BodyB BodyC"),
+        "body newlines must be replaced with single spaces: {text1:?}"
+    );
+
+    // Remaining 4 alerts fit inside the 5-alert window cap.
+    for idx in 2..=5 {
+        let q = mcp_tool(
+            &base,
+            &member_token,
+            "ask_user_question",
+            json!({
+                "project_id": "peers-bridge",
+                "title": format!("Question {idx}"),
+                "questions": [{
+                    "id": "q1",
+                    "header": "Choice",
+                    "prompt": format!("Prompt {idx}"),
+                    "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}],
+                }],
+            }),
+        );
+        tool_ok(&q, &format!("member ask_user_question {idx}"));
+    }
+    let payloads = wait_for_broker_count(&received, 5);
+    assert_eq!(payloads.len(), 5, "expected 5 notification payloads: {payloads:?}");
+    for (i, p) in payloads.iter().enumerate() {
+        let txt = p["text"].as_str().unwrap_or("");
+        assert!(txt.contains("[팀원]"), "payload {i} missing [팀원] tag: {txt}");
+    }
+
+    // 6th alert emits the one-time summary notice.
+    let q6 = mcp_tool(
+        &base,
+        &member_token,
+        "ask_user_question",
+        json!({
+            "project_id": "peers-bridge",
+            "title": "Question 6",
+            "questions": [{
+                "id": "q1",
+                "header": "Choice",
+                "prompt": "Prompt 6",
+                "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}],
+            }],
+        }),
+    );
+    tool_ok(&q6, "member ask_user_question 6");
+    let payloads = wait_for_broker_count(&received, 6);
+    assert_eq!(payloads.len(), 6, "expected 1 summary notification at cap: {payloads:?}");
+    let summary_text = payloads[5]["text"].as_str().unwrap_or("");
+    assert!(summary_text.contains("[팀원]"), "summary missing [팀원] tag: {summary_text}");
+    assert!(
+        summary_text.contains("추가 팀원 알림이 있습니다 — 콘솔에서 확인해 주세요."),
+        "unexpected summary text: {summary_text:?}"
+    );
+
+    // 7th alert in the same window is suppressed.
+    let q7 = mcp_tool(
+        &base,
+        &member_token,
+        "ask_user_question",
+        json!({
+            "project_id": "peers-bridge",
+            "title": "Question 7",
+            "questions": [{
+                "id": "q1",
+                "header": "Choice",
+                "prompt": "Prompt 7",
+                "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}],
+            }],
+        }),
+    );
+    tool_ok(&q7, "member ask_user_question 7");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let final_count = received.lock().unwrap().len();
+    assert_eq!(final_count, 6, "7th alert must be suppressed after one-time summary");
+
+    stop.store(true, AtomicOrdering::Relaxed);
+    let _ = mock_handle.join();
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sign_in_stays_enabled_when_active_people_exist() {
+    // Verify that auth_mode=none with require_sign_in cleared still requires authentication
+    // on /api/tasks while at least one active invited person exists.
+    let hub = setup_hub();
+    let base = hub.base.clone();
+
+    let (s_open, _) = pj("GET", &format!("{base}/api/tasks"), None, None);
+    assert_eq!(s_open, 200, "hub without active people allows local access");
+    let (s_me_open, me_open) = pj("GET", &format!("{base}/api/auth/me"), None, None);
+    assert_eq!(s_me_open, 200);
+    assert_eq!(me_open["auth_mode"], "none");
+    assert_eq!(me_open["require_sign_in"], false);
+
+    enable_sign_in(&hub);
+    let _mia = invite_member(&hub, "Active Member", &["peers-bridge"]);
+
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        db::set_require_sign_in(&conn, false).unwrap();
+    }
+
+    let (s_unauth, _) = pj("GET", &format!("{base}/api/tasks"), None, None);
+    assert_eq!(
+        s_unauth, 401,
+        "/api/tasks must require authentication while active people exist"
+    );
+    let (s_me, me) = pj("GET", &format!("{base}/api/auth/me"), None, None);
+    assert_eq!(s_me, 200);
+    assert_eq!(me["auth_mode"], "none");
+    assert_eq!(me["require_sign_in"], true);
+
+    let (s_owner, _) = pj("GET", &format!("{base}/api/tasks"), None, Some(&hub.owner_token));
+    assert_eq!(s_owner, 200, "owner token remains accepted");
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}

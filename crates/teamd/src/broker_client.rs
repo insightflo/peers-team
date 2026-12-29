@@ -312,6 +312,14 @@ pub fn format_agent_wake_message(
     lines.join("\n")
 }
 
+/// Normalize line breaks to single spaces so notification header and summary stay single-line.
+fn flatten_newlines(text: &str) -> String {
+    text.replace("\r\n", " ")
+        .replace(['\r', '\n'], " ")
+        .trim()
+        .to_string()
+}
+
 /// Build a concise mobile/web push summary and contextual `[선택지]` quick-reply options
 /// for a human-decision ("Need You") thread.
 pub fn format_need_you_push_message(
@@ -325,11 +333,11 @@ pub fn format_need_you_push_message(
 ) -> (String, Vec<&'static str>) {
     let kind_norm = kind.trim().to_ascii_lowercase();
     let sev_norm = severity.trim().to_ascii_lowercase();
-    let title_clean = title.trim();
+    let title_clean = flatten_newlines(title);
     let header_title = if title_clean.is_empty() {
         thread_id
     } else {
-        title_clean
+        title_clean.as_str()
     };
 
     let mut lines = vec![format!("[peers-team · 결단 필요] {header_title}")];
@@ -353,7 +361,7 @@ pub fn format_need_you_push_message(
     }
     lines.push(meta.join(" · "));
 
-    let body_clean = body.trim();
+    let body_clean = flatten_newlines(body);
     if !body_clean.is_empty() {
         let mut chars = body_clean.chars();
         let taken: String = chars.by_ref().take(240).collect();
@@ -2289,6 +2297,43 @@ mod tests {
         // Empty choices leaves text cleanly untouched
         assert_eq!(format_message_with_choices("단순 알림  ", &[]), "단순 알림");
         assert_eq!(format_message_with_choices("단순 알림", &["  ", ""]), "단순 알림");
+    }
+
+    #[test]
+    fn format_need_you_push_flattens_newlines_in_title_and_body() {
+        let (msg, _) = format_need_you_push_message(
+            "첫 줄\n둘째 줄\r\n셋째 줄\r넷째 줄",
+            "decision",
+            "warn",
+            Some("server"),
+            "본문1\n본문2\r\n본문3\r본문4",
+            "THR-77",
+            Some("https://team.insightflo.si/#thread=THR-77"),
+        );
+        assert!(!msg.contains('\r'), "unexpected CR in push message: {msg:?}");
+        let lines: Vec<&str> = msg.lines().collect();
+        assert_eq!(lines.len(), 4, "expected exactly 4 lines, got {lines:?}");
+        assert_eq!(
+            lines[0],
+            "[peers-team · 결단 필요] 첫 줄 둘째 줄 셋째 줄 넷째 줄"
+        );
+        assert!(lines[1].starts_with("유형: decision"));
+        assert_eq!(lines[2], "요약: 본문1 본문2 본문3 본문4");
+        assert_eq!(lines[3], "콘솔: https://team.insightflo.si/#thread=THR-77");
+
+        // Whitespace/newline-only title falls back to thread_id
+        let (fallback_msg, _) = format_need_you_push_message(
+            "\r\n  \n",
+            "decision",
+            "info",
+            None,
+            "\n\r\n",
+            "THR-78",
+            None,
+        );
+        let fb_lines: Vec<&str> = fallback_msg.lines().collect();
+        assert_eq!(fb_lines.len(), 2, "expected 2 lines with empty body, got {fb_lines:?}");
+        assert_eq!(fb_lines[0], "[peers-team · 결단 필요] THR-78");
     }
 
     #[test]
