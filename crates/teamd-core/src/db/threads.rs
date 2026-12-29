@@ -1858,6 +1858,26 @@ fn format_blocked_subtitle(
     format!("{preview} · {base}")
 }
 
+fn resolve_inbox_assignee<'a>(row: &'a Map<String, Value>) -> &'a str {
+    let person_id = map_str(row, "assignee_person_id")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if map_str(row, "assignee_kind") == Some("human") || person_id.is_some() {
+        return match person_id {
+            Some(OWNER_PERSON_ID) => OWNER_DISPLAY_NAME,
+            Some(pid) => map_str(row, "assignee_person_name")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(pid),
+            None => "미배정",
+        };
+    }
+    map_str(row, "assignee_name")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("미배정")
+}
+
 pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Value>, DbError> {
     let mut items: Vec<Value> = Vec::new();
     let params: Vec<SqlValue> = match project_id.filter(|s| !s.is_empty()) {
@@ -1922,10 +1942,12 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
             "SELECT t.*,
                     a.name AS area_name,
                     m.display_name AS assignee_name,
+                    hp.display_name AS assignee_person_name,
                     ms.title AS milestone_title
              FROM tasks t
              LEFT JOIN areas a ON a.area_id = t.area_id
              LEFT JOIN members m ON m.peer_id = t.assignee_id
+             LEFT JOIN people hp ON hp.person_id = t.assignee_person_id
              LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
              WHERE t.status = 'blocked' {proj_filter_t}"
         ),
@@ -2038,9 +2060,7 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         let aid = map_str(&t, "area_id").unwrap_or("");
         let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
         let title = map_str(&t, "title").unwrap_or("");
-        let assignee = map_str(&t, "assignee_name")
-            .filter(|s| !s.is_empty())
-            .unwrap_or("미배정");
+        let assignee = resolve_inbox_assignee(&t);
         let attempt = map_i64(&t, "attempt").unwrap_or(0);
         let reworks = map_i64(&t, "reworks").unwrap_or(0);
         let created_at = map_i64(&t, "updated_at").or_else(|| map_i64(&t, "created_at"));
@@ -2091,10 +2111,12 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
             "SELECT t.*,
                     a.name AS area_name,
                     m.display_name AS assignee_name,
+                    hp.display_name AS assignee_person_name,
                     ms.title AS milestone_title
              FROM tasks t
              LEFT JOIN areas a ON a.area_id = t.area_id
              LEFT JOIN members m ON m.peer_id = t.assignee_id
+             LEFT JOIN people hp ON hp.person_id = t.assignee_person_id
              LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
              WHERE t.status = 'verified' {proj_filter_t}"
         ),
@@ -2114,9 +2136,7 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         let aid = map_str(&t, "area_id").unwrap_or("");
         let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
         let title = map_str(&t, "title").unwrap_or("");
-        let assignee = map_str(&t, "assignee_name")
-            .filter(|s| !s.is_empty())
-            .unwrap_or("미배정");
+        let assignee = resolve_inbox_assignee(&t);
         let affected = if area_label.is_empty() {
             Vec::new()
         } else {
@@ -2155,10 +2175,12 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
             "SELECT t.*,
                     a.name AS area_name,
                     m.display_name AS assignee_name,
+                    hp.display_name AS assignee_person_name,
                     ms.title AS milestone_title
              FROM tasks t
              LEFT JOIN areas a ON a.area_id = t.area_id
              LEFT JOIN members m ON m.peer_id = t.assignee_id
+             LEFT JOIN people hp ON hp.person_id = t.assignee_person_id
              LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
              WHERE t.status = 'verifying'
                AND EXISTS (
@@ -2179,9 +2201,7 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         let aid = map_str(&t, "area_id").unwrap_or("");
         let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
         let title = map_str(&t, "title").unwrap_or("");
-        let assignee = map_str(&t, "assignee_name")
-            .filter(|s| !s.is_empty())
-            .unwrap_or("미배정");
+        let assignee = resolve_inbox_assignee(&t);
         items.push(json!({
             "id": format!("inbox-member-check-{tid}"),
             "kind": "member_check",
@@ -2261,10 +2281,12 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
             "SELECT t.*,
                     a.name AS area_name,
                     m.display_name AS assignee_name,
+                    hp.display_name AS assignee_person_name,
                     ms.title AS milestone_title
              FROM tasks t
              LEFT JOIN areas a ON a.area_id = t.area_id
              LEFT JOIN members m ON m.peer_id = t.assignee_id
+             LEFT JOIN people hp ON hp.person_id = t.assignee_person_id
              LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
              WHERE t.status = 'verifying'
                AND NOT EXISTS (
@@ -2287,9 +2309,7 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         let aid = map_str(&t, "area_id").unwrap_or("");
         let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
         let title = map_str(&t, "title").unwrap_or("");
-        let assignee = map_str(&t, "assignee_name")
-            .filter(|s| !s.is_empty())
-            .unwrap_or("미배정");
+        let assignee = resolve_inbox_assignee(&t);
         items.push(json!({
             "id": format!("inbox-check-{tid}"),
             "kind": "check_task",
