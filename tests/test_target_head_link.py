@@ -601,6 +601,368 @@ class TargetHeadLinkDbTest(unittest.TestCase):
         ):
             self.assertIsNone(expired_task[col])
 
+    def _prepare_verifying_task(
+        self,
+        task_id: str,
+        *,
+        fork_id: str = "fk-stage-1",
+        target_head: str = "aaaaaaa1111111",
+        human_pinned: bool = False,
+    ) -> dict[str, Any]:
+        task = db.create_task(
+            self.conn,
+            {
+                "task_id": task_id,
+                "area_id": "area-py",
+                "title": f"Stage link {task_id}",
+                "created_by": "human",
+                **({"target_head": target_head} if human_pinned else {}),
+            },
+        )
+        state_machine.assign_task(
+            self.conn, task["task_id"], assignee_id="coder-a1", broker_msg_id=300
+        )
+        state_machine.record_heartbeat(
+            self.conn,
+            task["task_id"],
+            host_id="host-a1",
+            peer_id="coder-a1",
+            fork_id=fork_id,
+            phase="claimed",
+            target_head=None if human_pinned else target_head,
+            now=self.base_ts + 1000,
+        )
+        return db.transition_task(
+            self.conn,
+            task["task_id"],
+            "verifying",
+            actor="coder-a1",
+            host_id="host-a1",
+            target_head=target_head,
+            is_human=human_pinned,
+        )
+
+    def _evidence_payload(
+        self,
+        task_id: str,
+        *,
+        fork_id: str,
+        target_head: str,
+        decision: str,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        return {
+            "schema": 2,
+            "task_id": task_id,
+            "fork_id": fork_id,
+            "fork_status": "ok",
+            "target_head": target_head,
+            "idempotency_key": idempotency_key,
+            "assignee_model": "anthropic/claude-opus-4",
+            "reporter_peer_id": "coder-a2",
+            "reported_at": self.base_ts + 2000,
+            "verdict": {
+                "schema_version": 1,
+                "fork_id": fork_id,
+                "target_head": target_head,
+                "decision": decision,
+                "reason": "Verification result recorded.",
+                "findings": [],
+                "checked_commands": ["python3 -m unittest"],
+                "artifacts": ["teamd/db.py"],
+                "merge_danger": {
+                    "door": "two-way",
+                    "blast_radius": "Scoped to task link state.",
+                },
+                "producer_model": "openai/gpt-5.4",
+            },
+        }
+
+    def test_rework_lowers_stage_to_work_and_accepts_new_commit(self) -> None:
+        head_a = "aaaaaaa1111111"
+        head_b = "bbbbbbb2222222"
+        started = self._prepare_verifying_task("T-STAGE-RW", target_head=head_a)
+        self.assertEqual(started["target_head"], head_a)
+        self.assertEqual(started["target_head_source"], "agent")
+        self.assertEqual(started["target_head_stage"], "verifying")
+
+        res = evidence.ingest_evidence(
+            self.conn,
+            self._evidence_payload(
+                "T-STAGE-RW",
+                fork_id="fk-stage-1",
+                target_head=head_a,
+                decision="rework",
+                idempotency_key="rw-1",
+            ),
+            bearer_token="tok-link-test-a2",
+            evidence_dir=self.evidence_dir,
+            now=self.base_ts + 3000,
+        )
+        self.assertTrue(res["valid"])
+        self.assertEqual(res["task_status"], "running")
+
+        after_rework = db.get_task(self.conn, "T-STAGE-RW")
+        assert after_rework is not None
+        self.assertEqual(after_rework["target_head"], head_a)
+        self.assertEqual(after_rework["target_head_stage"], "work")
+
+        # Returning to verifying without a new commit emits the guidance hint.
+        reentered = db.transition_task(
+            self.conn,
+            "T-STAGE-RW",
+            "verifying",
+            actor="coder-a1",
+            host_id="host-a1",
+            is_human=False,
+        )
+        self.assertEqual(reentered["target_head_stage"], "work")
+        self.assertEqual(reentered["target_head_hint"], db.TARGET_HEAD_HINT)
+
+        # Second round with commit B updates target_head and enters verifying stage cleanly.
+        updated_round = state_machine.record_heartbeat(
+            self.conn,
+            "T-STAGE-RW",
+            host_id="host-a1",
+            peer_id="coder-a1",
+            fork_id="fk-stage-1",
+            target_head=head_b,
+            now=self.base_ts + 4000,
+        )
+        self.assertEqual(updated_round["target_head"], head_b)
+        self.assertEqual(updated_round["target_head_stage"], "verifying")
+        self.assertNotIn("target_head_hint", updated_round)
+
+    def test_fail_lowers_stage_and_preserves_human_source(self) -> None:
+        head_a = "aaaaaaa3333333"
+        self._prepare_verifying_task("T-STAGE-FAIL-AG", fork_id="fk-fail-ag", target_head=head_a)
+        res_ag = evidence.ingest_evidence(
+            self.conn,
+            self._evidence_payload(
+                "T-STAGE-FAIL-AG",
+                fork_id="fk-fail-ag",
+                target_head=head_a,
+                decision="fail",
+                idempotency_key="fail-ag-1",
+            ),
+            bearer_token="tok-link-test-a2",
+            evidence_dir=self.evidence_dir,
+            now=self.base_ts + 3000,
+        )
+        self.assertEqual(res_ag["task_status"], "blocked")
+        task_ag = db.get_task(self.conn, "T-STAGE-FAIL-AG")
+        assert task_ag is not None
+        self.assertEqual(task_ag["target_head"], head_a)
+        self.assertEqual(task_ag["target_head_stage"], "work")
+
+        self._prepare_verifying_task(
+            "T-STAGE-FAIL-HU",
+            fork_id="fk-fail-hu",
+            target_head=head_a,
+            human_pinned=True,
+        )
+        res_hu = evidence.ingest_evidence(
+            self.conn,
+            self._evidence_payload(
+                "T-STAGE-FAIL-HU",
+                fork_id="fk-fail-hu",
+                target_head=head_a,
+                decision="fail",
+                idempotency_key="fail-hu-1",
+            ),
+            bearer_token="tok-link-test-a2",
+            evidence_dir=self.evidence_dir,
+            now=self.base_ts + 3100,
+        )
+        self.assertEqual(res_hu["task_status"], "blocked")
+        task_hu = db.get_task(self.conn, "T-STAGE-FAIL-HU")
+        assert task_hu is not None
+        self.assertEqual(task_hu["target_head_source"], "human")
+        self.assertEqual(task_hu["target_head_stage"], "verifying")
+
+    def test_human_transition_verifying_to_running_lowers_stage_unless_human_source(self) -> None:
+        head_a = "aaaaaaa4444444"
+        self._prepare_verifying_task("T-STAGE-TR-AG", fork_id="fk-tr-ag", target_head=head_a)
+        back_ag = db.transition_task(
+            self.conn, "T-STAGE-TR-AG", "running", actor="human", is_human=True
+        )
+        self.assertEqual(back_ag["target_head"], head_a)
+        self.assertEqual(back_ag["target_head_stage"], "work")
+
+        reentered = db.transition_task(
+            self.conn, "T-STAGE-TR-AG", "verifying", actor="coder-a1", host_id="host-a1", is_human=False
+        )
+        self.assertEqual(reentered["target_head_stage"], "work")
+        self.assertEqual(reentered["target_head_hint"], db.TARGET_HEAD_HINT)
+
+        # Returning to queued still clears non-human target_head metadata.
+        queued = db.transition_task(
+            self.conn, "T-STAGE-TR-AG", "queued", actor="human", is_human=True
+        )
+        self.assertIsNone(queued["target_head"])
+        self.assertIsNone(queued["target_head_stage"])
+
+        # Human-pinned target_head keeps its verifying stage on verifying -> running.
+        self._prepare_verifying_task(
+            "T-STAGE-TR-HU",
+            fork_id="fk-tr-hu",
+            target_head=head_a,
+            human_pinned=True,
+        )
+        back_hu = db.transition_task(
+            self.conn, "T-STAGE-TR-HU", "running", actor="human", is_human=True
+        )
+        self.assertEqual(back_hu["target_head"], head_a)
+        self.assertEqual(back_hu["target_head_source"], "human")
+        self.assertEqual(back_hu["target_head_stage"], "verifying")
+
+    def test_late_rework_from_verified_lowers_stage_unless_human_source(self) -> None:
+        head_a = "aaaaaaa5555555"
+        self._prepare_verifying_task("T-STAGE-LV-AG", fork_id="fk-lv-ag", target_head=head_a)
+        pass_ag = evidence.ingest_evidence(
+            self.conn,
+            self._evidence_payload(
+                "T-STAGE-LV-AG",
+                fork_id="fk-lv-ag",
+                target_head=head_a,
+                decision="pass",
+                idempotency_key="lv-ag-pass",
+            ),
+            bearer_token="tok-link-test-a2",
+            evidence_dir=self.evidence_dir,
+            now=self.base_ts + 3000,
+        )
+        self.assertEqual(pass_ag["task_status"], "verified")
+
+        rework_ag = evidence.ingest_evidence(
+            self.conn,
+            self._evidence_payload(
+                "T-STAGE-LV-AG",
+                fork_id="fk-lv-ag",
+                target_head=head_a,
+                decision="rework",
+                idempotency_key="lv-ag-rework",
+            ),
+            bearer_token="tok-link-test-a2",
+            evidence_dir=self.evidence_dir,
+            now=self.base_ts + 3500,
+        )
+        self.assertEqual(rework_ag["task_status"], "running")
+        task_ag = db.get_task(self.conn, "T-STAGE-LV-AG")
+        assert task_ag is not None
+        self.assertEqual(task_ag["target_head"], head_a)
+        self.assertEqual(task_ag["target_head_stage"], "work")
+
+        self._prepare_verifying_task(
+            "T-STAGE-LV-HU",
+            fork_id="fk-lv-hu",
+            target_head=head_a,
+            human_pinned=True,
+        )
+        pass_hu = evidence.ingest_evidence(
+            self.conn,
+            self._evidence_payload(
+                "T-STAGE-LV-HU",
+                fork_id="fk-lv-hu",
+                target_head=head_a,
+                decision="pass",
+                idempotency_key="lv-hu-pass",
+            ),
+            bearer_token="tok-link-test-a2",
+            evidence_dir=self.evidence_dir,
+            now=self.base_ts + 3600,
+        )
+        self.assertEqual(pass_hu["task_status"], "verified")
+        rework_hu = evidence.ingest_evidence(
+            self.conn,
+            self._evidence_payload(
+                "T-STAGE-LV-HU",
+                fork_id="fk-lv-hu",
+                target_head=head_a,
+                decision="rework",
+                idempotency_key="lv-hu-rework",
+            ),
+            bearer_token="tok-link-test-a2",
+            evidence_dir=self.evidence_dir,
+            now=self.base_ts + 3700,
+        )
+        self.assertEqual(rework_hu["task_status"], "running")
+        task_hu = db.get_task(self.conn, "T-STAGE-LV-HU")
+        assert task_hu is not None
+        self.assertEqual(task_hu["target_head_source"], "human")
+        self.assertEqual(task_hu["target_head_stage"], "verifying")
+
+    def test_pass_target_head_mismatch_behavior_by_source(self) -> None:
+        head_a = "aaaaaaa6666666"
+        head_other = "ddddddd9999999"
+
+        # Agent-set target_head mismatch keeps task in verifying with no blocker thread.
+        self._prepare_verifying_task("T-MM-AG", fork_id="fk-mm-ag", target_head=head_a)
+        res_ag = evidence.ingest_evidence(
+            self.conn,
+            self._evidence_payload(
+                "T-MM-AG",
+                fork_id="fk-mm-ag",
+                target_head=head_other,
+                decision="pass",
+                idempotency_key="mm-ag-1",
+            ),
+            bearer_token="tok-link-test-a2",
+            evidence_dir=self.evidence_dir,
+            now=self.base_ts + 3000,
+        )
+        self.assertFalse(res_ag["valid"])
+        self.assertEqual(res_ag["reject_reason"], "target_head_mismatch")
+        self.assertEqual(res_ag["task_status"], "verifying")
+        self.assertIsNone(res_ag["auto_thread_id"])
+        self.assertEqual(
+            res_ag["message"],
+            f"넘긴 커밋은 {head_a}인데 {head_other}를 확인했어요. "
+            f"{head_a}를 확인하거나, 맡은 에이전트에게 새 커밋을 target_head로 알려 달라고 하세요.",
+        )
+        task_ag = db.get_task(self.conn, "T-MM-AG")
+        assert task_ag is not None
+        self.assertEqual(task_ag["status"], "verifying")
+        self.assertEqual(task_ag["target_head_stage"], "verifying")
+        blocker_count_ag = self.conn.execute(
+            "SELECT COUNT(*) FROM threads WHERE task_id = ? AND kind = 'blocker'",
+            ("T-MM-AG",),
+        ).fetchone()[0]
+        self.assertEqual(blocker_count_ag, 0)
+        ev_ag = evidence.list_task_evidence(self.conn, "T-MM-AG")
+        self.assertEqual(len(ev_ag), 1)
+        self.assertFalse(ev_ag[0]["valid"])
+        self.assertEqual(ev_ag[0]["reject_reason"], "target_head_mismatch")
+
+        # Human-set target_head mismatch keeps existing blocked + critical thread behavior.
+        self._prepare_verifying_task(
+            "T-MM-HU",
+            fork_id="fk-mm-hu",
+            target_head=head_a,
+            human_pinned=True,
+        )
+        res_hu = evidence.ingest_evidence(
+            self.conn,
+            self._evidence_payload(
+                "T-MM-HU",
+                fork_id="fk-mm-hu",
+                target_head=head_other,
+                decision="pass",
+                idempotency_key="mm-hu-1",
+            ),
+            bearer_token="tok-link-test-a2",
+            evidence_dir=self.evidence_dir,
+            now=self.base_ts + 3100,
+        )
+        self.assertFalse(res_hu["valid"])
+        self.assertEqual(res_hu["reject_reason"], "target_head_mismatch")
+        self.assertEqual(res_hu["task_status"], "blocked")
+        self.assertIsNotNone(res_hu["auto_thread_id"])
+        self.assertNotIn("message", res_hu)
+        task_hu = db.get_task(self.conn, "T-MM-HU")
+        assert task_hu is not None
+        self.assertEqual(task_hu["target_head_stage"], "verifying")
+
     def test_evidence_without_task_id_is_still_refused(self) -> None:
         with self.assertRaises(ValueError) as ctx:
             evidence.ingest_evidence(

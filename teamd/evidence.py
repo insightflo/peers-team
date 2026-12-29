@@ -10,7 +10,14 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from .db import ConflictError, lease_after_status_change, new_id, now_ms, transaction
+from .db import (
+    ConflictError,
+    downgrade_target_head_stage,
+    lease_after_status_change,
+    new_id,
+    now_ms,
+    transaction,
+)
 from .state_machine import TERMINAL_STATES
 
 KNOWN_MODEL_FAMILIES = (
@@ -532,17 +539,40 @@ def ingest_evidence(
     }
     thread_spec: dict[str, Any] | None = None
 
+    soft_target_head_mismatch = (
+        reject_reason == "target_head_mismatch"
+        and decision == "pass"
+        and task["status"] == "verifying"
+        and task["target_head_source"] != "human"
+    )
+    mismatch_message: str | None = None
+
     if not valid:
-        new_status = "blocked"
-        audit_event = "evidence_rejected"
-        audit_detail["to"] = "blocked"
-        audit_detail["reason"] = reject_reason
-        thread_spec = {
-            "kind": "blocker",
-            "severity": "critical",
-            "title": f"[evidence_rejected:{reject_reason}] {task['title']}",
-            "body": f"증거 검증 거부({reject_reason}). {_format_findings(verdict)}",
-        }
+        if soft_target_head_mismatch:
+            expected_head = str(task["target_head"])
+            got_head = target_head.strip() or "(없음)"
+            mismatch_message = (
+                f"넘긴 커밋은 {expected_head}인데 {got_head}를 확인했어요. "
+                f"{expected_head}를 확인하거나, 맡은 에이전트에게 새 커밋을 target_head로 알려 달라고 하세요."
+            )
+            new_status = task["status"]
+            audit_event = "evidence_rejected"
+            audit_detail["to"] = task["status"]
+            audit_detail["reason"] = reject_reason
+            audit_detail["expected_target_head"] = expected_head
+            audit_detail["got_target_head"] = target_head
+            thread_spec = None
+        else:
+            new_status = "blocked"
+            audit_event = "evidence_rejected"
+            audit_detail["to"] = "blocked"
+            audit_detail["reason"] = reject_reason
+            thread_spec = {
+                "kind": "blocker",
+                "severity": "critical",
+                "title": f"[evidence_rejected:{reject_reason}] {task['title']}",
+                "body": f"증거 검증 거부({reject_reason}). {_format_findings(verdict)}",
+            }
     elif decision == "pass":
         new_status = "verified"
         audit_event = "evidence_verified"
@@ -586,6 +616,12 @@ def ingest_evidence(
     new_lease = lease_after_status_change(
         task["status"], new_status, task["lease_until"], ts
     )
+    new_head_stage = downgrade_target_head_stage(
+        task["status"],
+        new_status,
+        task["target_head_stage"],
+        task["target_head_source"],
+    )
 
     # 6) Single atomic SQLite transaction
     with transaction(conn):
@@ -620,18 +656,20 @@ def ingest_evidence(
                 ts,
             ),
         )
-        conn.execute(
-            """
-            UPDATE tasks
-            SET status = ?,
-                reworks = ?,
-                lease_until = ?,
-                version = version + 1,
-                updated_at = ?
-            WHERE task_id = ?
-            """,
-            (new_status, new_reworks, new_lease, ts, task_id),
-        )
+        if not soft_target_head_mismatch:
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = ?,
+                    reworks = ?,
+                    lease_until = ?,
+                    target_head_stage = ?,
+                    version = version + 1,
+                    updated_at = ?
+                WHERE task_id = ?
+                """,
+                (new_status, new_reworks, new_lease, new_head_stage, ts, task_id),
+            )
         conn.execute(
             """
             INSERT INTO task_audit (task_id, at, actor, event, detail)
@@ -658,7 +696,7 @@ def ingest_evidence(
                 ts=ts,
             )
 
-    return {
+    result: dict[str, Any] = {
         "ok": bool(valid),
         "idempotent": False,
         "late": False,
@@ -671,6 +709,9 @@ def ingest_evidence(
         "auto_thread_id": auto_thread_id,
         "reworks": new_reworks,
     }
+    if mismatch_message is not None:
+        result["message"] = mismatch_message
+    return result
 
 
 def list_task_evidence(conn: sqlite3.Connection, task_id: str) -> list[dict[str, Any]]:

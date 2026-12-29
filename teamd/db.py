@@ -76,6 +76,23 @@ def target_head_stage_for_status(status: str | None) -> str:
     return "verifying" if status == "verifying" else "work"
 
 
+def downgrade_target_head_stage(
+    old_status: str | None,
+    new_status: str | None,
+    existing_stage: str | None,
+    existing_source: str | None,
+) -> str | None:
+    """Lower target_head_stage to 'work' when leaving verifying/verified for a working state."""
+    if (
+        old_status in ("verifying", "verified")
+        and new_status not in ("verifying", *TARGET_HEAD_LOCKED_STATUSES)
+        and existing_source != "human"
+        and existing_stage == "verifying"
+    ):
+        return "work"
+    return existing_stage
+
+
 def is_meaningful_target_head(val: Any) -> str | None:
     """Return trimmed target_head if meaningful; empty or 'no-code' (case-insensitive) -> None."""
     if not isinstance(val, str):
@@ -2852,7 +2869,12 @@ def transition_task(
             effective_target_head_source = existing["target_head_source"]
             effective_target_head_host = existing["target_head_host"]
             effective_target_head_at = existing["target_head_at"]
-            effective_target_head_stage = existing["target_head_stage"]
+            effective_target_head_stage = downgrade_target_head_stage(
+                old_status,
+                new_status,
+                existing["target_head_stage"],
+                existing["target_head_source"],
+            )
 
         resolved_is_human = (
             is_human if isinstance(is_human, bool) else _is_human_actor(actor)
