@@ -170,7 +170,7 @@ sudo install -d -m 0755 "/opt/peers-team/releases/${RELEASE_ID}"
 sudo install -o root -g root -m 0755 ./teamd "/opt/peers-team/releases/${RELEASE_ID}/teamd"
 sudo ln -sfn "/opt/peers-team/releases/${RELEASE_ID}" /opt/peers-team/current
 sudo install -o root -g peers-teamd -m 0640 deploy/systemd/peers-teamd.env.example /etc/peers-team/teamd.env
-# Edit /etc/peers-team/teamd.env (set TEAMD_RELAY_URL, TEAMD_RELAY_KEY_FILE, TEAMD_AUTH_MODE, TEAMD_ADMIN_PASSWORD_HASH, TEAMD_SESSION_SECRET)
+# Edit /etc/peers-team/teamd.env (set TEAMD_RELAY_URL, TEAMD_RELAY_KEY_FILE, TEAMD_PUBLIC_URL, TEAMD_AUTH_MODE, TEAMD_ADMIN_PASSWORD_HASH, TEAMD_SESSION_SECRET)
 # Note: peers-teamd.service and Docker Compose teamd configure relay key paths via the TEAMD_RELAY_KEY_FILE environment variable.
 sudo install -o root -g root -m 0644 deploy/systemd/peers-teamd.service /etc/systemd/system/peers-teamd.service
 sudo systemctl daemon-reload
@@ -180,6 +180,46 @@ sudo systemctl enable --now peers-teamd.service
 If `peers-relay` already runs from `/opt/peers-team/current` on this host, install `teamd` into that same release directory instead of moving the link.
 
 Before you upgrade, make a backup. [The systemd guide](../deploy/systemd/README.md) has the steps for an upgrade and rollback of `teamd` (section 4) and for a database backup and restore (section 5).
+
+#### Public Hub URL for Invite & Join Links (`v0.2.3`) / 초대 · 참여 링크용 공개 허브 주소
+Starting in `v0.2.3`, set `TEAMD_PUBLIC_URL` (or `--public-url`) to the external base URL of your hub before generating `/join` invite links on a loopback-bound `teamd` instance:
+
+```bash
+TEAMD_PUBLIC_URL=https://hub.example.com
+```
+
+- When `teamd` is reached through a loopback address (`127.0.0.1`, `localhost`, or `::1`) and neither `TEAMD_PUBLIC_URL` nor a per-request `public_url` override is provided, invite creation returns **HTTP `400`** (`"code": "public_url_not_configured"`) instead of generating a localhost-only link.
+- Trailing slashes are stripped automatically; query strings, fragments, and userinfo are rejected.
+- If `TEAMD_PUBLIC_URL` itself points to a loopback address, `teamd` logs a startup warning and includes a `warning` field in invite responses.
+
+#### Reverse Proxy, Cloudflare Tunnel & Connection Limits (`v0.2.3`) / 리버스 프록시 · 터널 연결 제한 설정
+When `teamd` runs behind a reverse proxy or a single Cloudflare Tunnel (`cloudflared`), incoming connections can share the proxy's peer IP. Configure proxy trust and connection limits explicitly so client addressing and per-client concurrency remain accurate:
+
+```bash
+# Forwarding header trust (default: false; 1/true/yes enables)
+TEAMD_TRUST_PROXY_HEADERS=1
+# Comma-separated IPv4/IPv6 or CIDR list (default: empty)
+# Empty with TEAMD_TRUST_PROXY_HEADERS enabled trusts loopback peers only;
+# when set, only listed peers are trusted (loopback is not implicitly added).
+TEAMD_TRUSTED_PROXY_IPS=127.0.0.1,::1
+
+# Optional header read deadline and connection concurrency caps (positive integers)
+TEAMD_HEADER_READ_TIMEOUT_SEC=10        # default: 10 (positive integer seconds)
+TEAMD_MAX_CONNECTIONS=256               # default: 256 (global cap)
+TEAMD_MAX_CONNS_PER_IP=64               # default: 64 (unauthenticated connections only)
+TEAMD_MAX_CONNS_PER_ACTOR=192           # default: 192 (authenticated per session/credential/device)
+```
+
+- **Trusted proxy check**:
+  - `TEAMD_TRUST_PROXY_HEADERS` defaults to `false`; setting `1`, `true`, or `yes` enables forwarding-header parsing.
+  - `TEAMD_TRUSTED_PROXY_IPS` defaults to empty and accepts a comma-separated IPv4/IPv6 or CIDR list. When `TEAMD_TRUST_PROXY_HEADERS` is enabled and `TEAMD_TRUSTED_PROXY_IPS` is empty, only loopback peers (`127.0.0.0/8`, `::1`, IPv4-mapped loopback) are trusted. When `TEAMD_TRUSTED_PROXY_IPS` is set, only listed peers are trusted (loopback is not implicitly added).
+  - Only the rightmost valid `X-Forwarded-For` address is used; `CF-Connecting-IP` does not override it.
+- **Connection limits & header timeout**:
+  - `TEAMD_HEADER_READ_TIMEOUT_SEC` (default `10`, positive integer seconds) bounds the total deadline for receiving the request line and headers.
+  - `TEAMD_MAX_CONNECTIONS` (default `256`) sets the global concurrent connection cap.
+  - `TEAMD_MAX_CONNS_PER_IP` (default `64`) applies only to **unauthenticated** connections.
+  - `TEAMD_MAX_CONNS_PER_ACTOR` (default `192`) caps **authenticated** connections per session, credential, or device, allowing multiple authenticated users behind a shared tunnel or NAT to connect independently of the per-IP bucket.
+- **Unauthenticated traffic behind a shared tunnel**: Enable `TEAMD_TRUST_PROXY_HEADERS=1` and ensure `TEAMD_TRUSTED_PROXY_IPS` includes your `cloudflared` or reverse proxy peer address (or leave it empty if the proxy connects from loopback) so unauthenticated requests are grouped by the rightmost valid `X-Forwarded-For` address rather than sharing one tunnel peer bucket. You can also raise `TEAMD_MAX_CONNS_PER_IP` (positive integer) if your environment expects high unauthenticated concurrency from a single shared egress IP.
 
 Check `teamd` relay status & public identity (`host_id` + `sign_pub`):
 ```bash
@@ -239,6 +279,8 @@ peers-reporter \
 ### Common Pitfalls
 - **Host auth fails after switching domains or ports**: `PEERS_RELAY_PUBLIC_ORIGIN` on `peers-relay` must match `TEAMD_RELAY_URL` (`--relay-url`) on `teamd` verbatim (scheme + host + non-default port, no trailing slash).
 - **`peers-relay` refuses to bind `0.0.0.0`**: By design, non-loopback binds require `PEERS_RELAY_PUBLIC_ORIGIN` and/or `PEERS_RELAY_TRUST_PROXY_HEADERS=1` to prevent Host-header spoofing.
+- **Invite link creation returns HTTP `400` (`public_url_not_configured`)**: On `v0.2.3+`, loopback-bound `teamd` instances require `TEAMD_PUBLIC_URL` (or `--public-url`, e.g. `https://hub.example.com`) before generating `/join` links, or a per-request `public_url` field.
+- **Unexpected connection throttling behind Cloudflare Tunnel**: Behind a single tunnel, all requests arrive from one peer IP. Enable `TEAMD_TRUST_PROXY_HEADERS=1` (leave `TEAMD_TRUSTED_PROXY_IPS` empty for loopback-only trust, or list the proxy IP/CIDR explicitly; loopback is not implicitly added when set) so the rightmost valid `X-Forwarded-For` address is used. `TEAMD_MAX_CONNS_PER_IP` (default `64`) caps unauthenticated connections only; authenticated connections use `TEAMD_MAX_CONNS_PER_ACTOR` (default `192`).
 - **Docker `full` profile without external TLS**: If testing locally without Caddy or Cloudflare Tunnel, leave `PEERS_RELAY_PUBLIC_ORIGIN` unset, keep `PEERS_RELAY_TRUST_PROXY_HEADERS=1`, and set `TEAMD_RELAY_URL=ws://peers-relay:7788`.
 
 ---
