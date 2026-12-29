@@ -150,6 +150,19 @@
     mobInstallDismissed: (() => { try { return localStorage.getItem('pt.mob.installDismissed') === '1'; } catch { return false; } })(),
     _mobFocusReturn: new Map(),
     _autoSelecting: false,
+    pfFilter: 'all',
+    wbsQuickFilter: 'all',
+    areaFilter: 'all',
+    infStageFilter: 'all',
+    infOneWayOnly: false,
+    devDeskView: 'all',
+    taskFacets: { status: '', priority: '', area: '', assignee: '', host: '', late: false, blockedOnly: false, withPrOnly: false, mineOnly: false },
+    _pendingRef: null,
+    _suppressHashSync: false,
+    _handlingPopstate: false,
+    _lastPopstateAt: 0,
+    _lastPopstateHash: '',
+    _scrollSaveTimer: null,
     sseConnected: false,
     sseSource: null,
     auth: {
@@ -187,6 +200,129 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  const REF_KIND_ALIASES = Object.freeze({
+    task: 'task',
+    tasks: 'task',
+    milestone: 'milestone',
+    milestones: 'milestone',
+    ms: 'milestone',
+    decision: 'decision',
+    decisions: 'decision',
+    thread: 'thread',
+    threads: 'thread',
+    pr: 'pr',
+    prs: 'pr',
+    inflight: 'pr',
+    device: 'device',
+    devices: 'device',
+    host: 'device',
+    person: 'person',
+    people: 'person',
+    member: 'person',
+    area: 'area',
+    areas: 'area',
+    project: 'project',
+    projects: 'project'
+  });
+
+  function normalizeRefKind(rawKind) {
+    const k = String(rawKind || '').trim().toLowerCase();
+    return REF_KIND_ALIASES[k] || '';
+  }
+
+  function encodeRefFilter(filter) {
+    if (filter === null || filter === undefined || filter === '') return '';
+    if (typeof filter === 'string') return filter.trim();
+    if (typeof filter !== 'object' || Array.isArray(filter)) return '';
+    const cleaned = {};
+    Object.keys(filter).sort().forEach(k => {
+      const v = filter[k];
+      if (v === null || v === undefined || v === '' || v === false) return;
+      cleaned[k] = v;
+    });
+    return Object.keys(cleaned).length ? JSON.stringify(cleaned) : '';
+  }
+
+  function parseRefFilter(raw) {
+    if (!raw) return {};
+    if (typeof raw === 'object' && !Array.isArray(raw)) return { ...raw };
+    const s = String(raw).trim();
+    if (!s) return {};
+    if (s.startsWith('{')) {
+      const parsed = parseJsonSafe(s, null);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    }
+    const out = {};
+    try {
+      const sp = new URLSearchParams(s);
+      sp.forEach((v, k) => {
+        if (k === 'late' || k === 'mine' || k === 'mineOnly' || k === 'blockedOnly' || k === 'withPrOnly' || k === 'oneWayOnly') {
+          out[k] = v === '1' || v === 'true' || v === '';
+        } else {
+          out[k] = v;
+        }
+      });
+    } catch {}
+    return out;
+  }
+
+  function encodeRefExtraAttrs(extraAttrs) {
+    if (!extraAttrs) return '';
+    if (typeof extraAttrs === 'object' && !Array.isArray(extraAttrs)) {
+      return Object.entries(extraAttrs)
+        .filter(([k, v]) => /^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/.test(k) && !/^on/i.test(k) && v !== null && v !== undefined && v !== false)
+        .map(([k, v]) => (v === true ? ` ${k}` : ` ${k}="${esc(v)}"`))
+        .join('');
+    }
+    if (typeof extraAttrs === 'string') {
+      const out = [];
+      const re = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+      let m;
+      while ((m = re.exec(extraAttrs)) !== null) {
+        const k = m[1];
+        if (/^on/i.test(k)) continue;
+        const v = m[2] ?? m[3] ?? m[4];
+        out.push(v === undefined ? ` ${k}` : ` ${k}="${esc(v)}"`);
+      }
+      return out.join('');
+    }
+    return '';
+  }
+
+  function refHtml({ kind, id, label, filter, cls = '', title = '', extraAttrs = null } = {}) {
+    const safeKind = normalizeRefKind(kind);
+    const rawId = (id === null || id === undefined) ? '' : String(id).trim();
+    const displayLabel = (label !== undefined && label !== null && String(label) !== '') ? String(label) : (rawId || safeKind);
+    const baseCls = ['pt-ref', String(cls || '').trim()].filter(Boolean).join(' ');
+    const titleAttr = title ? ` title="${esc(title)}"` : '';
+    const extraStr = encodeRefExtraAttrs(extraAttrs);
+    const encodedFilter = encodeRefFilter(filter);
+    const filterAttr = encodedFilter ? ` data-filter="${esc(encodedFilter)}"` : '';
+    if (!safeKind) {
+      return `<span class="${esc(baseCls)}"${titleAttr}${extraStr}>${esc(displayLabel)}</span>`;
+    }
+    if (rawId) {
+      return `<button type="button" class="${esc(baseCls)}" data-ref="${esc(`${safeKind}:${rawId}`)}"${filterAttr}${titleAttr}${extraStr}>${esc(displayLabel)}</button>`;
+    }
+    return `<button type="button" class="${esc(baseCls)}" data-list="${esc(safeKind)}"${filterAttr}${titleAttr}${extraStr}>${esc(displayLabel)}</button>`;
+  }
+
+  function countHtml({ kind, filter, count, label, cls = '', title = '' } = {}) {
+    const safeKind = normalizeRefKind(kind);
+    const rawNum = Number(count);
+    const n = Number.isFinite(rawNum) ? Math.max(0, Math.floor(rawNum)) : 0;
+    const text = (label !== undefined && label !== null && String(label) !== '') ? String(label) : String(n);
+    const titleAttr = title ? ` title="${esc(title)}"` : '';
+    if (n === 0 || !safeKind) {
+      const zeroCls = ['pt-count', 'is-zero', String(cls || '').trim()].filter(Boolean).join(' ');
+      return `<span class="${esc(zeroCls)}" aria-disabled="true" data-noref="zero"${titleAttr}>${esc(text)}</span>`;
+    }
+    const activeCls = ['pt-count', String(cls || '').trim()].filter(Boolean).join(' ');
+    const encodedFilter = encodeRefFilter(filter);
+    const filterAttr = encodedFilter ? ` data-filter="${esc(encodedFilter)}"` : '';
+    return `<button type="button" class="${esc(activeCls)}" data-list="${esc(safeKind)}"${filterAttr}${titleAttr}>${esc(text)}</button>`;
   }
 
   function safeHttpUrl(raw) {

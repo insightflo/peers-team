@@ -151,8 +151,8 @@
       await loadActiveViewData();
       if (state.inspMode === 'feed') {
         renderFeedInspector();
-      } else {
-        await autoSelectForCurrentTab();
+      } else if (!state.selected && !state._pendingRef && !isMobileViewport() && state.desktopInspOpen) {
+        setDesktopInspOpen(false);
       }
       renderMainView();
     } catch (err) {
@@ -357,24 +357,125 @@
     return 0;
   }
 
-  function syncUrlHashState() {
-    if (location.protocol === 'file:') return;
-    if (location.hash && location.hash.startsWith('#enroll=')) return;
+  function defaultTaskFacets() {
+    return { status: '', priority: '', area: '', assignee: '', host: '', late: false, blockedOnly: false, withPrOnly: false, mineOnly: false };
+  }
+
+  function getCurrentRef() {
+    const sel = state.selected;
+    if (!sel || !sel.type || !sel.id) return { kind: '', id: '' };
+    const isVisible = isMobileViewport()
+      ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
+      : Boolean(state.desktopInspOpen);
+    if (!isVisible && !state._navCommittingRef) return { kind: '', id: '' };
+    const kind = normalizeRefKind(sel.type);
+    if (!kind) return { kind: '', id: '' };
+    return { kind, id: String(sel.id) };
+  }
+
+  function currentCanonicalStatusFilter() {
+    if (state.tab === 'tasks') return (state.taskFacets && state.taskFacets.status) || '';
+    if (state.tab === 'wbs') return (state.wbsQuickFilter && state.wbsQuickFilter !== 'all') ? state.wbsQuickFilter : '';
+    if (state.tab === 'areas') return (state.areaFilter && state.areaFilter !== 'all') ? state.areaFilter : '';
+    if (state.tab === 'inflight') return (state.infStageFilter && state.infStageFilter !== 'all') ? state.infStageFilter : '';
+    if (state.tab === 'portfolio') return (state.pfFilter && state.pfFilter !== 'all') ? state.pfFilter : '';
+    if (state.tab === 'threads') return (state.roomCategory && state.roomCategory !== 'all') ? state.roomCategory : '';
+    return '';
+  }
+
+  function buildNavHistorySnapshot(scrollTopOverride = null) {
+    const mv = document.getElementById('mainView');
+    const st = (typeof scrollTopOverride === 'number' && Number.isFinite(scrollTopOverride))
+      ? Math.max(0, Math.round(scrollTopOverride))
+      : (mv ? Math.max(0, Math.round(mv.scrollTop || 0)) : 0);
+    const ref = getCurrentRef();
+    const f = state.taskFacets || defaultTaskFacets();
+    return {
+      __ptNav: true,
+      tab: state.tab || 'portfolio',
+      project: state.projectId || '',
+      milestone: state.milestoneId || '',
+      area: f.area || '',
+      assignee: f.assignee || '',
+      priority: f.priority || '',
+      late: Boolean(f.late || (state.tab === 'wbs' && state.wbsQuickFilter === 'overdue')),
+      status: currentCanonicalStatusFilter(),
+      q: state.search || '',
+      pf: state.pfFilter || 'all',
+      istg: state.infStageFilter || 'all',
+      rkind: state.roomKindFilter || 'all',
+      mine: Boolean(f.mineOnly),
+      host: f.host || '',
+      blockedOnly: Boolean(f.blockedOnly),
+      withPrOnly: Boolean(f.withPrOnly),
+      wbsQf: state.wbsQuickFilter || 'all',
+      areaFilter: state.areaFilter || 'all',
+      roomCategory: state.roomCategory || 'all',
+      roomPeerFilter: state.roomPeerFilter || '',
+      infOneWayOnly: Boolean(state.infOneWayOnly),
+      devDeskView: state.devDeskView || 'all',
+      mobDevPane: state.mobDevPane || 'cards',
+      ref_kind: ref.kind,
+      ref_id: ref.id,
+      scrollTop: st
+    };
+  }
+
+  function buildUrlHashString() {
     const p = new URLSearchParams();
+    const f = state.taskFacets || defaultTaskFacets();
+    const status = currentCanonicalStatusFilter();
+    const ref = getCurrentRef();
     if (state.tab && state.tab !== 'portfolio') p.set('tab', state.tab);
     if (state.projectId) p.set('project', state.projectId);
     if (state.milestoneId) p.set('milestone', state.milestoneId);
+    if (f.area) p.set('area', f.area);
+    if (f.assignee) p.set('assignee', f.assignee);
+    if (f.priority) p.set('priority', f.priority);
+    if (f.late || (state.tab === 'wbs' && state.wbsQuickFilter === 'overdue')) p.set('late', '1');
+    if (status) p.set('status', status);
+    if (ref.kind && ref.id) {
+      p.set('ref_kind', ref.kind);
+      p.set('ref_id', ref.id);
+    }
     if (state.search.trim()) p.set('q', state.search.trim());
     if (state.pfFilter && state.pfFilter !== 'all') p.set('pf', state.pfFilter);
-    if (state.taskFacets && state.taskFacets.status) p.set('tstat', state.taskFacets.status);
-    if (state.taskFacets && state.taskFacets.mineOnly) p.set('mine', '1');
+    if (f.mineOnly) p.set('mine', '1');
     if (state.infStageFilter && state.infStageFilter !== 'all') p.set('istg', state.infStageFilter);
     if (state.roomKindFilter && state.roomKindFilter !== 'all') p.set('rkind', state.roomKindFilter);
     const qsStr = p.toString();
-    const targetHash = qsStr ? `#${qsStr}` : '';
-    if (location.hash !== targetHash) {
-      try { history.replaceState(null, '', targetHash || location.pathname + location.search); } catch {}
+    return qsStr ? `#${qsStr}` : '';
+  }
+
+  function saveCurrentHistoryScroll() {
+    if (location.protocol === 'file:') return;
+    if (location.hash && (location.hash.startsWith('#enroll=') || location.hash.startsWith('#pair='))) return;
+    const mv = document.getElementById('mainView');
+    const scrollTop = mv ? Math.max(0, Math.round(mv.scrollTop || 0)) : 0;
+    const cur = (history.state && typeof history.state === 'object' && history.state.__ptNav)
+      ? { ...history.state, scrollTop }
+      : buildNavHistorySnapshot(scrollTop);
+    try { history.replaceState(cur, '', location.href); } catch {}
+  }
+
+  function syncUrlHashState(opts = {}) {
+    if (state._suppressHashSync || state._handlingPopstate) return;
+    if (opts.mode === 'none') return;
+    if (location.protocol === 'file:') return;
+    if (location.hash && (location.hash.startsWith('#enroll=') || location.hash.startsWith('#pair='))) return;
+    const mode = opts.mode === 'push' ? 'push' : 'replace';
+    const targetHash = buildUrlHashString();
+    const targetUrl = targetHash || (location.pathname + location.search);
+    const snapshot = buildNavHistorySnapshot(opts.scrollTop);
+    if (mode === 'push') {
+      if (opts.forcePush || location.hash !== targetHash) {
+        try { history.pushState(snapshot, '', targetUrl); } catch {}
+      } else {
+        try { history.replaceState(snapshot, '', targetUrl); } catch {}
+      }
+      return;
     }
+    try { history.replaceState(snapshot, '', targetUrl); } catch {}
   }
 
   function syncSearchInputUi() {
@@ -386,43 +487,119 @@
     if (sKbd) sKbd.hidden = Boolean(state.search);
   }
 
-  function hydrateStateFromUrlHash() {
+  function hydrateStateFromUrlHash(historySnap = null) {
     const raw = (location.hash || '').replace(/^#/, '');
-    if (raw.startsWith('enroll=')) return;
+    if (raw.startsWith('enroll=') || raw.startsWith('pair=')) return;
     const sp = new URLSearchParams(location.search || '');
-    if (!raw && !sp.get('tab')) {
+    const snap = (historySnap && typeof historySnap === 'object' && historySnap.__ptNav) ? historySnap : null;
+    if (snap) {
+      state.tab = resolveLegacyTab(snap.tab);
+      state.projectId = String(snap.project || '');
+      state.milestoneId = String(snap.milestone || '');
+      state.search = String(snap.q || '');
+      state.pfFilter = ['all', 'risk', 'active', 'done'].includes(snap.pf) ? snap.pf : 'all';
+      state.wbsQuickFilter = ['all', 'running', 'blocked', 'overdue', 'spec'].includes(snap.wbsQf) ? snap.wbsQf : (snap.late ? 'overdue' : 'all');
+      state.areaFilter = ['all', 'pending', 'drift', 'approved'].includes(snap.areaFilter) ? snap.areaFilter : 'all';
+      state.infStageFilter = ['all', 'need_you', 'failing', 'review', 'shipping', 'landed', 'coding'].includes(snap.istg) ? snap.istg : 'all';
+      state.infOneWayOnly = Boolean(snap.infOneWayOnly);
+      state.roomKindFilter = ['all', 'blocker', 'risk', 'decision', 'discussion'].includes(snap.rkind) ? snap.rkind : 'all';
+      state.roomCategory = ['all', 'immediate', 'gate', 'cross', 'resolved'].includes(snap.roomCategory) ? snap.roomCategory : 'all';
+      state.roomPeerFilter = String(snap.roomPeerFilter || '');
+      state.devDeskView = ['all', 'roster', 'topo'].includes(snap.devDeskView) ? snap.devDeskView : 'all';
+      state.mobDevPane = ['cards', 'roster', 'topo'].includes(snap.mobDevPane) ? snap.mobDevPane : 'cards';
+      state.taskFacets = {
+        status: state.tab === 'tasks' ? String(snap.status || '') : '',
+        priority: String(snap.priority || ''),
+        area: String(snap.area || ''),
+        assignee: String(snap.assignee || ''),
+        host: String(snap.host || ''),
+        late: Boolean(snap.late),
+        blockedOnly: Boolean(snap.blockedOnly),
+        withPrOnly: Boolean(snap.withPrOnly),
+        mineOnly: Boolean(snap.mine)
+      };
+      const rk = normalizeRefKind(snap.ref_kind);
+      const rid = String(snap.ref_id || '').trim();
+      state._pendingRef = (rk && rid) ? { kind: rk, id: rid } : null;
+      syncSearchInputUi();
+      return;
+    }
+    if (!raw && !sp.get('tab') && !sp.get('ref_kind')) {
       state.tab = 'portfolio';
       state.projectId = '';
       state.milestoneId = '';
       state.search = '';
       state.pfFilter = 'all';
+      state.wbsQuickFilter = 'all';
+      state.areaFilter = 'all';
       state.infStageFilter = 'all';
+      state.infOneWayOnly = false;
+      state.roomCategory = 'all';
       state.roomKindFilter = 'all';
-      if (state.taskFacets) { state.taskFacets.status = ''; state.taskFacets.mineOnly = false; }
+      state.roomPeerFilter = '';
+      state.devDeskView = 'all';
+      state.mobDevPane = 'cards';
+      state.taskFacets = defaultTaskFacets();
+      state._pendingRef = null;
       syncSearchInputUi();
       return;
     }
     const p = new URLSearchParams(raw);
-    const t = p.get('tab') || sp.get('tab');
+    const getParam = k => {
+      const hv = p.get(k);
+      if (hv !== null && hv !== '') return hv;
+      const sv = sp.get(k);
+      return sv !== null ? sv : '';
+    };
+    const t = getParam('tab');
     const tLow = String(t || '').trim().toLowerCase();
     state.tab = resolveLegacyTab(t);
-    if (tLow === 'people') {
-      state.devDeskView = 'roster';
-      state.mobDevPane = 'roster';
-    }
-    state.projectId = p.get('project') || sp.get('project') || '';
-    state.milestoneId = p.get('milestone') || sp.get('milestone') || '';
-    state.search = p.get('q') || sp.get('q') || '';
-    const pf = p.get('pf');
-    state.pfFilter = ['all','risk','active','done'].includes(pf) ? pf : 'all';
-    const rawTstat = p.get('tstat') || '';
-    const tstat = ['queued','running','verifying','verified','blocked','done'].includes(rawTstat) ? rawTstat : '';
-    const mineOnly = p.get('mine') === '1' || sp.get('mine') === '1';
-    state.taskFacets = Object.assign({ status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false, mineOnly: false }, state.taskFacets || {}, { status: tstat, mineOnly });
-    const istg = p.get('istg');
-    state.infStageFilter = ['all','need_you','failing','review','shipping','landed','coding'].includes(istg) ? istg : 'all';
-    const rkind = p.get('rkind');
-    state.roomKindFilter = ['all','blocker','risk','decision','discussion'].includes(rkind) ? rkind : 'all';
+    state.devDeskView = tLow === 'people' ? 'roster' : 'all';
+    state.mobDevPane = tLow === 'people' ? 'roster' : 'cards';
+    state.projectId = getParam('project');
+    state.milestoneId = getParam('milestone');
+    state.search = getParam('q');
+    const pf = getParam('pf');
+    const statusRaw = getParam('status') || getParam('tstat');
+    const statusClean = /^[a-z0-9_-]{1,32}$/i.test(statusRaw.trim()) ? statusRaw.trim() : '';
+    const lateFlag = getParam('late') === '1' || getParam('late') === 'true';
+    const areaVal = getParam('area');
+    const assigneeVal = getParam('assignee');
+    const prioVal = getParam('priority').toUpperCase();
+    const mineOnly = getParam('mine') === '1';
+
+    state.pfFilter = ['all', 'risk', 'active', 'done'].includes(pf)
+      ? pf
+      : (state.tab === 'portfolio' && ['all', 'risk', 'active', 'done'].includes(statusClean) ? statusClean : 'all');
+    state.wbsQuickFilter = (state.tab === 'wbs' && (lateFlag || statusClean === 'late' || statusClean === 'overdue'))
+      ? 'overdue'
+      : (state.tab === 'wbs' && ['all', 'running', 'blocked', 'overdue', 'spec'].includes(statusClean) ? statusClean : 'all');
+    state.areaFilter = (state.tab === 'areas' && ['all', 'pending', 'drift', 'approved'].includes(statusClean)) ? statusClean : 'all';
+    const istg = getParam('istg');
+    state.infStageFilter = ['all', 'need_you', 'failing', 'review', 'shipping', 'landed', 'coding'].includes(istg)
+      ? istg
+      : (state.tab === 'inflight' && ['all', 'need_you', 'failing', 'review', 'shipping', 'landed', 'coding'].includes(statusClean) ? statusClean : 'all');
+    const rkind = getParam('rkind');
+    state.roomKindFilter = ['all', 'blocker', 'risk', 'decision', 'discussion'].includes(rkind) ? rkind : 'all';
+    state.roomCategory = (state.tab === 'threads' && ['all', 'immediate', 'gate', 'cross', 'resolved'].includes(statusClean)) ? statusClean : 'all';
+    if (state.tab === 'threads' && assigneeVal) state.roomPeerFilter = assigneeVal;
+    else state.roomPeerFilter = '';
+
+    const taskStatus = state.tab === 'tasks' ? statusClean : (p.get('tstat') || '');
+    state.taskFacets = {
+      status: taskStatus,
+      priority: prioVal,
+      area: areaVal,
+      assignee: assigneeVal,
+      host: '',
+      late: lateFlag,
+      blockedOnly: false,
+      withPrOnly: false,
+      mineOnly
+    };
+    const rk = normalizeRefKind(getParam('ref_kind'));
+    const rid = getParam('ref_id').trim();
+    state._pendingRef = (rk && rid) ? { kind: rk, id: rid } : null;
     syncSearchInputUi();
   }
 
@@ -832,34 +1009,18 @@
       await setIncludeArchived(!state.includeArchived);
     });
 
-    el.querySelectorAll('[data-side-need-thread]').forEach(b => b.addEventListener('click', async () => {
-      const tid = b.dataset.sideNeedThread;
-      state.activeThreadId = tid;
-      state.tab = 'threads';
-      syncTabUi();
-      await refreshAll();
-      await openThreadInspector(tid);
-      renderMainView();
-      focusMainItem(`[data-room-thread="${cssEsc(tid)}"]`);
+    el.querySelectorAll('[data-side-need-thread]').forEach(b => b.addEventListener('click', () => {
+      openRef({ kind: 'thread', id: b.dataset.sideNeedThread });
     }));
-    el.querySelectorAll('[data-side-task]').forEach(b => b.addEventListener('click', async () => {
-      const tid = b.dataset.sideTask;
-      state.tab = 'tasks';
-      syncTabUi();
-      await refreshAll();
-      const tk = state.tasks.find(x => x.task_id === tid);
-      if (tk) {
-        await openTaskInspector(tk);
-        renderMainView();
-      }
-      focusMainItem(`[data-task-id="${cssEsc(tid)}"]`);
+    el.querySelectorAll('[data-side-task]').forEach(b => b.addEventListener('click', () => {
+      openRef({ kind: 'task', id: b.dataset.sideTask });
     }));
     el.querySelectorAll('[data-side-proj]').forEach(b => b.addEventListener('click', async () => {
-      state.projectId = b.dataset.sideProj;
+      const nextProj = b.dataset.sideProj;
+      const nextTab = !nextProj ? 'portfolio' : (state.tab === 'portfolio' ? 'wbs' : state.tab);
+      state.projectId = nextProj;
       state.milestoneId = '';
-      if (!state.projectId) state.tab = 'portfolio';
-      else if (state.tab === 'portfolio') state.tab = 'wbs';
-      syncTabUi();
+      await switchTab(nextTab);
       await refreshAll();
     }));
     el.querySelectorAll('[data-side-ops]').forEach(b => b.addEventListener('click', () => {
@@ -868,19 +1029,8 @@
     el.querySelectorAll('[data-side-ms]').forEach(b => b.addEventListener('click', () => {
       navigateToMilestone(b.dataset.sideMs);
     }));
-    el.querySelectorAll('[data-side-area]').forEach(b => b.addEventListener('click', async () => {
-      const aid = b.dataset.sideArea;
-      state.tab = 'areas';
-      state.baaldaAreaId = aid;
-      syncTabUi();
-      await refreshAll();
-      const area = state.areas.find(x => x.area_id === aid);
-      if (area) {
-        openAreaInspector(area);
-        renderMainView();
-        renderSidebarTree();
-      }
-      focusMainItem([`[data-aid="${cssEsc(aid)}"]`, `[data-baalda-area="${cssEsc(aid)}"]`, `[data-area-row="${cssEsc(aid)}"]`]);
+    el.querySelectorAll('[data-side-area]').forEach(b => b.addEventListener('click', () => {
+      openRef({ kind: 'area', id: b.dataset.sideArea });
     }));
   }
 
@@ -910,28 +1060,421 @@
 
   async function navigateToMilestone(mid, projectIdHint = '') {
     if (!mid) return;
-    const msHint = (state.overview?.milestones || []).find(m => m.milestone_id === mid)
-      || (state.wbs?.milestones || []).find(m => m.milestone_id === mid);
-    const targetProj = projectIdHint || msHint?.project_id || '';
-    if (targetProj && state.projectId !== targetProj) {
-      state.projectId = targetProj;
+    await openRef({ kind: 'milestone', id: mid }, { projectIdHint });
+  }
+
+  function closeInspectorDrawer() {
+    state.selected = null;
+    if (isMobileViewport() && typeof closeMobInspectorSheet === 'function') {
+      if (document.getElementById('rightInspector')?.classList.contains('mob-open')) {
+        closeMobInspectorSheet();
+      }
     }
-    state.milestoneId = mid;
-    state.tab = 'wbs';
-    state.wbsViewMode = 'gantt';
-    state.mobWbsPane = 'tree';
-    state.wbsQuickFilter = 'all';
-    state.wbsCollapsed.delete(`M:${mid}`);
-    syncTabUi();
-    await refreshAll();
-    const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === mid)
-      || (state.overview?.milestones || []).find(m => m.milestone_id === mid);
-    if (ms) {
-      openMilestoneInspector(ms);
+    setDesktopInspOpen(false);
+  }
+
+  function cleanupTabTransitionOverlays(tabName) {
+    closeCalMorePopover();
+    if (document.getElementById('mobInboxSheet')?.classList.contains('open')) closeMobInboxSheet();
+    if (tabName !== 'devices') {
+      if (state.mobTopoFullscreen) {
+        state.mobTopoFullscreen = false;
+        document.getElementById('topoBox')?.classList.remove('mob-fullscreen');
+      }
+      MobLayerStack.popLayer('topofs');
+    }
+    if (tabName !== 'areas') {
+      if (state.mobGitFullscreen) {
+        state.mobGitFullscreen = false;
+        document.getElementById('gitGraphBox')?.classList.remove('mob-fullscreen');
+      }
+      MobLayerStack.popLayer('gitfs');
+    }
+    if (tabName !== 'threads') {
+      if (state.mobRoomPane === 'detail') state.mobRoomPane = 'list';
+      state._lastMobRoomPane = 'list';
+      state._mobRoomListScrollY = 0;
+      MobLayerStack.popLayer('room-detail');
+    }
+    MobLayerStack.syncChrome();
+  }
+
+  function openPersonInspector(person) {
+    const pid = String((person && (person.person_id || person.id)) || 'owner').trim();
+    const displayName = String((person && (person.display_name || person.name)) || (pid === 'owner' ? '대표' : pid)).trim();
+    const assigned = (state.tasks || []).filter(t => isHumanAssignedTask(t) && String(t.assignee_person_id || '').trim() === pid);
+    const activeAssigned = assigned.filter(t => !isTaskProgressDoneStatus(t.status) && t.status !== 'cancelled');
+    setInspector('팀원', displayName, `
+      <div class="insp-sec">
+        <h4>기본 정보</h4>
+        <div style="font-size:12px"><b>이름:</b> ${esc(displayName)}</div>
+        <div style="font-size:11.5px" class="muted"><b>ID:</b> <code>${esc(pid)}</code> · ${esc((person && person.role) || (pid === 'owner' ? 'owner' : 'member'))}</div>
+        <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
+          ${countHtml({ kind: 'task', filter: { assignee: pid }, count: activeAssigned.length, label: `진행 중 ${activeAssigned.length}건` })}
+          ${countHtml({ kind: 'task', filter: { assignee: pid }, count: assigned.length, label: `전체 ${assigned.length}건` })}
+        </div>
+      </div>
+      <div class="insp-sec">
+        <h4>담당 과제 (${assigned.length})</h4>
+        ${assigned.length ? assigned.map(t => `
+          <div style="font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:6px">
+            ${refHtml({ kind: 'task', id: t.task_id, label: `${fmtHumanId(t.task_id, 'task')} ${t.title}`, cls: 'btn-link' })}
+            ${statusBadge(t.status)}
+          </div>
+        `).join('') : '<div class="muted" style="font-size:11.5px">담당 중인 과제가 없습니다.</div>'}
+      </div>
+    `, { type: 'person', id: pid, title: displayName, data: person || { person_id: pid, display_name: displayName } });
+  }
+
+  async function openRef(ref, opts = {}) {
+    const rawKind = ref && ref.kind;
+    const kind = normalizeRefKind(rawKind);
+    const id = ref && ref.id !== undefined && ref.id !== null ? String(ref.id).trim() : '';
+    if (!kind || !id) return false;
+
+    const fromPopstate = Boolean(opts.fromPopstate);
+    const histMode = fromPopstate ? 'none' : (opts.historyMode === 'replace' ? 'replace' : 'push');
+    if (histMode === 'push') saveCurrentHistoryScroll();
+
+    const prevSuppress = state._suppressHashSync;
+    const prevCommit = state._navCommittingRef;
+    state._suppressHashSync = true;
+    state._navCommittingRef = true;
+    try {
+      let targetTab = state.tab;
+      let focusSelectors = null;
+      let found = false;
+
+      if (kind === 'task') {
+        targetTab = 'tasks';
+        cleanupTabTransitionOverlays(targetTab);
+        state.tab = targetTab;
+        syncTabUi();
+        const findTask = () => (state.tasks || []).find(t => t && t.task_id === id)
+          || ((state.wbs?.milestones || []).flatMap(m => m.tasks || []).find(t => t && t.task_id === id))
+          || ((state.wbs?.unscheduled_tasks || []).find(t => t && t.task_id === id));
+        let task = findTask();
+        if (!task) {
+          await loadActiveViewData();
+          task = findTask();
+        }
+        if (!task) {
+          try {
+            const fetched = await api(`/api/tasks/${encodeURIComponent(id)}`);
+            task = (fetched && fetched.task) || (fetched && fetched.task_id ? fetched : null);
+          } catch {}
+        }
+        if (task) {
+          found = true;
+          await openTaskInspector(task);
+          focusSelectors = `[data-task-id="${cssEsc(task.task_id)}"]`;
+        } else {
+          closeInspectorDrawer();
+          toast(`할일을 찾을 수 없습니다: ${id}`, 'err');
+        }
+      } else if (kind === 'milestone') {
+        targetTab = 'wbs';
+        const msHint = (state.overview?.milestones || []).find(m => m.milestone_id === id)
+          || (state.milestones || []).find(m => m.milestone_id === id)
+          || (state.wbs?.milestones || []).find(m => m.milestone_id === id);
+        const targetProj = opts.projectIdHint || (msHint && msHint.project_id) || '';
+        if (!fromPopstate && targetProj && state.projectId !== targetProj) {
+          state.projectId = targetProj;
+        }
+        cleanupTabTransitionOverlays(targetTab);
+        state.milestoneId = id;
+        state.tab = targetTab;
+        state.wbsViewMode = 'gantt';
+        state.mobWbsPane = 'tree';
+        state.wbsQuickFilter = 'all';
+        state.wbsCollapsed.delete(`M:${id}`);
+        syncTabUi();
+        await loadActiveViewData();
+        const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === id)
+          || (state.overview?.milestones || []).find(m => m.milestone_id === id)
+          || (state.milestones || []).find(m => m.milestone_id === id);
+        if (ms) {
+          found = true;
+          openMilestoneInspector(ms);
+          focusSelectors = `[data-wbs-row="ms"][data-id="${cssEsc(ms.milestone_id)}"]`;
+        } else {
+          closeInspectorDrawer();
+          toast(`마일스톤을 찾을 수 없습니다: ${id}`, 'err');
+        }
+      } else if (kind === 'decision' || kind === 'thread') {
+        targetTab = 'threads';
+        cleanupTabTransitionOverlays(targetTab);
+        state.tab = targetTab;
+        state.activeThreadId = id;
+        syncTabUi();
+        await loadActiveViewData();
+        await ensureThreadDetail(id, true);
+        const exists = (state.threads || []).some(t => t && t.thread_id === id) || Boolean(state.threadDetails[id]);
+        if (exists) {
+          found = true;
+          await openThreadInspector(id);
+          focusSelectors = `[data-room-thread="${cssEsc(id)}"]`;
+        } else {
+          closeInspectorDrawer();
+          toast(`결단·논의를 찾을 수 없습니다: ${id}`, 'err');
+        }
+      } else if (kind === 'pr') {
+        targetTab = 'inflight';
+        cleanupTabTransitionOverlays(targetTab);
+        state.tab = targetTab;
+        syncTabUi();
+        const cleanPrNum = id.replace(/^#/, '');
+        const cleanInfId = id.replace(/^INF:/i, '');
+        const findPr = () => {
+          const items = ((state.inflight && state.inflight.sections) || []).flatMap(s => s.items || []);
+          return items.find(it => it && (
+            String(it.pr_number || '') === cleanPrNum
+            || String(it.id || '') === id
+            || String(it.id || '') === cleanInfId
+          ));
+        };
+        let item = findPr();
+        if (!item) {
+          await loadActiveViewData();
+          item = findPr();
+        }
+        if (item) {
+          found = true;
+          await openInflightInspector(item);
+          focusSelectors = [
+            item.id ? `[data-inf-id="${cssEsc(item.id)}"]` : '',
+            item.pr_number ? `[data-pr-number="${cssEsc(item.pr_number)}"]` : ''
+          ].filter(Boolean);
+        } else {
+          closeInspectorDrawer();
+          toast(`PR을 찾을 수 없습니다: ${id}`, 'err');
+        }
+      } else if (kind === 'device') {
+        targetTab = 'devices';
+        cleanupTabTransitionOverlays(targetTab);
+        state.tab = targetTab;
+        state.devDeskView = 'topo';
+        state.mobDevPane = 'cards';
+        syncTabUi();
+        let dev = (state.devices || []).find(d => d && (d.host_id === id || d.display_name === id));
+        if (!dev) {
+          await loadActiveViewData();
+          dev = (state.devices || []).find(d => d && (d.host_id === id || d.display_name === id));
+        }
+        if (dev) {
+          found = true;
+          openDeviceInspector(dev);
+          focusSelectors = `[data-host-id="${cssEsc(dev.host_id)}"]`;
+        } else {
+          closeInspectorDrawer();
+          toast(`장치를 찾을 수 없습니다: ${id}`, 'err');
+        }
+      } else if (kind === 'person') {
+        targetTab = 'devices';
+        cleanupTabTransitionOverlays(targetTab);
+        state.tab = targetTab;
+        state.devDeskView = 'roster';
+        state.mobDevPane = 'roster';
+        syncTabUi();
+        await loadActiveViewData();
+        const findMember = () => {
+          for (const d of (state.devices || [])) {
+            for (const m of (d.members || [])) {
+              if (m && (m.peer_id === id || m.agent_id === id || m.display_name === id)) return { m, d };
+            }
+          }
+          return null;
+        };
+        const hitMember = findMember();
+        if (hitMember) {
+          found = true;
+          openMemberInspector(hitMember.m, hitMember.d);
+        } else {
+          const hitPerson = (state.people || []).find(p => p && (p.person_id === id || p.id === id || p.display_name === id))
+            || (id === 'owner' ? { person_id: 'owner', display_name: '대표', role: 'owner' } : null);
+          if (hitPerson) {
+            found = true;
+            openPersonInspector(hitPerson);
+          } else {
+            closeInspectorDrawer();
+            toast(`팀원을 찾을 수 없습니다: ${id}`, 'err');
+          }
+        }
+      } else if (kind === 'area') {
+        targetTab = 'areas';
+        cleanupTabTransitionOverlays(targetTab);
+        state.tab = targetTab;
+        syncTabUi();
+        let area = (state.areas || []).find(a => a && (a.area_id === id || a.name === id));
+        if (!area) {
+          await loadActiveViewData();
+          area = (state.areas || []).find(a => a && (a.area_id === id || a.name === id));
+        }
+        if (area) {
+          found = true;
+          state.baaldaAreaId = area.area_id;
+          openAreaInspector(area);
+          focusSelectors = [`[data-aid="${cssEsc(area.area_id)}"]`, `[data-baalda-area="${cssEsc(area.area_id)}"]`, `[data-area-row="${cssEsc(area.area_id)}"]`];
+        } else {
+          closeInspectorDrawer();
+          toast(`영역을 찾을 수 없습니다: ${id}`, 'err');
+        }
+      } else if (kind === 'project') {
+        targetTab = 'portfolio';
+        cleanupTabTransitionOverlays(targetTab);
+        state.tab = targetTab;
+        syncTabUi();
+        const proj = (state.projects || []).find(p => p && p.project_id === id);
+        if (proj && typeof openProjectInspector === 'function') {
+          found = true;
+          openProjectInspector(proj);
+          focusSelectors = `[data-proj-row="${cssEsc(proj.project_id)}"]`;
+        } else {
+          closeInspectorDrawer();
+        }
+      }
+
       renderMainView();
       renderSidebarTree();
+      if (!fromPopstate && focusSelectors) focusMainItem(focusSelectors);
+      return found;
+    } finally {
+      state._navCommittingRef = prevCommit;
+      state._suppressHashSync = prevSuppress;
+      if (!fromPopstate) {
+        syncUrlHashState({ mode: histMode, scrollTop: 0 });
+      }
     }
-    focusMainItem(`[data-wbs-row="ms"][data-id="${cssEsc(mid)}"]`);
+  }
+
+  async function openList(spec, opts = {}) {
+    const kind = normalizeRefKind(spec && spec.kind);
+    if (!kind) return false;
+    const filter = parseRefFilter(spec && spec.filter);
+    const fromPopstate = Boolean(opts.fromPopstate);
+    const histMode = fromPopstate ? 'none' : (opts.historyMode === 'replace' ? 'replace' : 'push');
+    if (histMode === 'push') saveCurrentHistoryScroll();
+
+    const kindToTab = {
+      task: 'tasks',
+      milestone: 'wbs',
+      decision: 'threads',
+      thread: 'threads',
+      pr: 'inflight',
+      device: 'devices',
+      person: 'devices',
+      area: 'areas',
+      project: 'portfolio'
+    };
+    const targetTab = kindToTab[kind] || 'portfolio';
+    const prevSuppress = state._suppressHashSync;
+    state._suppressHashSync = true;
+    try {
+      cleanupTabTransitionOverlays(targetTab);
+      closeInspectorDrawer();
+
+      if (filter.project !== undefined) state.projectId = String(filter.project || '');
+      if (filter.milestone !== undefined) state.milestoneId = String(filter.milestone || '');
+      if (filter.q !== undefined) {
+        state.search = String(filter.q || '');
+        syncSearchInputUi();
+      }
+
+      const lateVal = Boolean(filter.late);
+      const statusVal = filter.status !== undefined ? String(filter.status || '').trim() : '';
+      const areaVal = filter.area !== undefined ? String(filter.area || '').trim() : '';
+      const assigneeVal = filter.assignee !== undefined ? String(filter.assignee || '').trim() : '';
+      const prioVal = filter.priority !== undefined ? String(filter.priority || '').trim().toUpperCase() : '';
+
+      if (opts.resetFilters !== false) {
+        state.taskFacets = defaultTaskFacets();
+        state.wbsQuickFilter = 'all';
+        state.areaFilter = 'all';
+        state.infStageFilter = 'all';
+        state.infOneWayOnly = false;
+        state.pfFilter = 'all';
+        state.roomCategory = 'all';
+        state.roomPeerFilter = '';
+        state.roomKindFilter = 'all';
+      }
+
+      state.taskFacets.area = areaVal;
+      state.taskFacets.assignee = assigneeVal;
+      state.taskFacets.priority = prioVal;
+      state.taskFacets.late = lateVal;
+      if (filter.host !== undefined) state.taskFacets.host = String(filter.host || '');
+      if (filter.mine !== undefined || filter.mineOnly !== undefined) state.taskFacets.mineOnly = Boolean(filter.mine || filter.mineOnly);
+      if (filter.blockedOnly !== undefined) state.taskFacets.blockedOnly = Boolean(filter.blockedOnly);
+      if (filter.withPrOnly !== undefined) state.taskFacets.withPrOnly = Boolean(filter.withPrOnly);
+
+      if (targetTab === 'tasks') {
+        if (statusVal) state.taskFacets.status = statusVal;
+      } else if (targetTab === 'wbs') {
+        if (lateVal || statusVal === 'late' || statusVal === 'overdue') state.wbsQuickFilter = 'overdue';
+        else if (['all', 'running', 'blocked', 'overdue', 'spec'].includes(statusVal)) state.wbsQuickFilter = statusVal;
+      } else if (targetTab === 'areas') {
+        if (['all', 'pending', 'drift', 'approved'].includes(statusVal)) state.areaFilter = statusVal;
+      } else if (targetTab === 'inflight') {
+        if (['all', 'need_you', 'failing', 'review', 'shipping', 'landed', 'coding'].includes(statusVal)) state.infStageFilter = statusVal;
+        if (filter.oneWayOnly !== undefined) state.infOneWayOnly = Boolean(filter.oneWayOnly);
+      } else if (targetTab === 'threads') {
+        if (['all', 'immediate', 'gate', 'cross', 'resolved'].includes(statusVal)) state.roomCategory = statusVal;
+        const rk = String(filter.rkind || filter.threadKind || '').trim();
+        if (['all', 'blocker', 'risk', 'decision', 'discussion'].includes(rk)) state.roomKindFilter = rk;
+        if (assigneeVal) state.roomPeerFilter = assigneeVal;
+      } else if (targetTab === 'devices') {
+        state.devDeskView = kind === 'person' ? 'roster' : (filter.pane === 'topo' ? 'topo' : 'all');
+        state.mobDevPane = kind === 'person' ? 'roster' : (filter.pane === 'topo' ? 'topo' : 'cards');
+      } else if (targetTab === 'portfolio') {
+        if (['all', 'risk', 'active', 'done'].includes(statusVal)) state.pfFilter = statusVal;
+      }
+
+      state.tab = targetTab;
+      syncTabUi();
+      await loadActiveViewData();
+      renderMainView();
+      renderSidebarTree();
+      return true;
+    } finally {
+      state._suppressHashSync = prevSuppress;
+      if (!fromPopstate) {
+        syncUrlHashState({ mode: histMode, scrollTop: 0 });
+      }
+    }
+  }
+
+  async function restoreFromHistoryState(historySnap = null) {
+    if (state._handlingPopstate) return;
+    state._handlingPopstate = true;
+    state._suppressHashSync = true;
+    try {
+      const savedScrollTop = (historySnap && typeof historySnap === 'object' && typeof historySnap.scrollTop === 'number' && Number.isFinite(historySnap.scrollTop))
+        ? Math.max(0, Math.round(historySnap.scrollTop))
+        : 0;
+      hydrateStateFromUrlHash(historySnap);
+      const pendingRef = state._pendingRef;
+      state._pendingRef = null;
+      cleanupTabTransitionOverlays(state.tab);
+      syncTabUi();
+      await loadActiveViewData();
+      if (pendingRef && pendingRef.kind && pendingRef.id) {
+        await openRef(pendingRef, { fromPopstate: true });
+      } else {
+        closeInspectorDrawer();
+        renderMainView();
+        renderSidebarTree();
+      }
+      const mv = document.getElementById('mainView');
+      if (mv) {
+        mv.scrollTop = savedScrollTop;
+        requestAnimationFrame(() => {
+          mv.scrollTop = savedScrollTop;
+        });
+      }
+    } finally {
+      state._suppressHashSync = false;
+      state._handlingPopstate = false;
+    }
   }
 
   function syncContextualTopChrome() {
@@ -986,69 +1529,6 @@
     updateBreadcrumb();
   }
 
-  async function autoSelectForCurrentTab() {
-    if (state.inspMode === 'feed') return;
-    state._autoSelecting = true;
-    try {
-      const sel = state.selected;
-      if (state.tab === 'portfolio') {
-        if (sel && sel.type === 'project') return;
-        const cur = state.projects.find(p => p.project_id === state.projectId) || state.projects[0];
-        if (cur) { openProjectInspector(cur); return; }
-        renderDefaultInspector();
-        return;
-      }
-      if (state.tab === 'wbs') {
-        if (sel && (sel.type === 'milestone' || sel.type === 'task')) return;
-        const firstMs = state.wbs?.milestones?.[0];
-        if (firstMs) { openMilestoneInspector(firstMs); return; }
-        const firstTask = state.wbs?.unscheduled_tasks?.[0];
-        if (firstTask) { await openTaskInspector(firstTask); return; }
-        renderDefaultInspector();
-        return;
-      }
-      if (state.tab === 'tasks') {
-        if (sel && sel.type === 'task') return;
-        const firstTask = state.tasks?.[0];
-        if (firstTask) { await openTaskInspector(firstTask); return; }
-        renderDefaultInspector();
-        return;
-      }
-      if (state.tab === 'areas') {
-        if (sel && sel.type === 'area') return;
-        const firstArea = state.areas?.[0];
-        if (firstArea) { openAreaInspector(firstArea); return; }
-        renderDefaultInspector();
-        return;
-      }
-      if (state.tab === 'inflight') {
-        if (sel && sel.type === 'inflight') return;
-        let firstPr = null;
-        for (const sec of (state.inflight?.sections || [])) {
-          if ((sec.items || []).length) { firstPr = sec.items[0]; break; }
-        }
-        if (firstPr) { await openInflightInspector(firstPr); return; }
-        renderDefaultInspector();
-        return;
-      }
-      if (state.tab === 'threads') {
-        if (sel && sel.type === 'thread') return;
-        const pending = state.threads.find(t => t.status === 'open' || t.status === 'needs_human') || state.threads[0];
-        if (pending) { await openThreadInspector(pending.thread_id); return; }
-        renderDefaultInspector();
-        return;
-      }
-      if (state.tab === 'devices') {
-        if (sel && sel.type === 'device') return;
-        const firstDev = state.devices?.[0];
-        if (firstDev) { openDeviceInspector(firstDev); return; }
-        renderDefaultInspector();
-      }
-    } finally {
-      state._autoSelecting = false;
-    }
-  }
-
   function closeCalMorePopover() {
     if (typeof state._closeCalMore === 'function') {
       const fn = state._closeCalMore;
@@ -1061,53 +1541,47 @@
     MobLayerStack.popLayer('calpop');
   }
 
-  async function switchTab(tabName) {
+  async function switchTab(tabName, opts = {}) {
     const rawKey = String(tabName || '').trim().toLowerCase();
     const canonical = LEGACY_TAB_ALIASES[rawKey] || (TAB_META[tabName] ? tabName : '');
     if (!canonical) return;
-    if (rawKey === 'people') {
-      state.devDeskView = 'roster';
-      state.mobDevPane = 'roster';
-    }
-    tabName = canonical;
-    closeCalMorePopover();
-    // MOB3-R10: 탭 전환 시 통합 액션 센터가 열려 있으면 닫기 (잔여 시트 · mob-scroll-lock 방지)
-    if (document.getElementById('mobInboxSheet')?.classList.contains('open')) closeMobInboxSheet();
-    if (tabName !== 'devices') {
-      if (state.mobTopoFullscreen) {
-        state.mobTopoFullscreen = false;
-        document.getElementById('topoBox')?.classList.remove('mob-fullscreen');
+    const prevTab = state.tab;
+    const prevHadRef = Boolean(state.selected);
+    const fromPopstate = Boolean(opts.fromPopstate);
+    const shouldPush = !fromPopstate && (opts.historyMode === 'push' || (opts.historyMode !== 'replace' && opts.historyMode !== 'none' && (prevTab !== canonical || prevHadRef)));
+    if (shouldPush) saveCurrentHistoryScroll();
+
+    const prevSuppress = state._suppressHashSync;
+    state._suppressHashSync = true;
+    try {
+      if (rawKey === 'people') {
+        state.devDeskView = 'roster';
+        state.mobDevPane = 'roster';
       }
-      MobLayerStack.popLayer('topofs');
-    }
-    if (tabName !== 'areas') {
-      if (state.mobGitFullscreen) {
-        state.mobGitFullscreen = false;
-        document.getElementById('gitGraphBox')?.classList.remove('mob-fullscreen');
+      tabName = canonical;
+      cleanupTabTransitionOverlays(tabName);
+      if (!opts.keepSelection) {
+        closeInspectorDrawer();
       }
-      MobLayerStack.popLayer('gitfs');
+      state.tab = tabName;
+      syncTabUi();
+      await loadActiveViewData();
+      renderMainView();
+    } finally {
+      state._suppressHashSync = prevSuppress;
+      if (!fromPopstate && opts.historyMode !== 'none') {
+        syncUrlHashState({ mode: shouldPush ? 'push' : 'replace', scrollTop: 0 });
+      }
     }
-    if (tabName !== 'threads') {
-      if (state.mobRoomPane === 'detail') state.mobRoomPane = 'list';
-      state._lastMobRoomPane = 'list';
-      state._mobRoomListScrollY = 0;
-      MobLayerStack.popLayer('room-detail');
-    }
-    MobLayerStack.syncChrome();
-    state.tab = tabName;
-    syncTabUi();
-    await loadActiveViewData();
-    await autoSelectForCurrentTab();
-    renderMainView();
   }
 
   function setDesktopInspOpen(open) {
     const prevOpen = Boolean(state.desktopInspOpen);
     state.desktopInspOpen = Boolean(open);
     if (!state.desktopInspOpen) {
-      // WT-01: 과제 인스펙터를 닫을 때 선택 상태도 함께 정리 (카드 잔여 선택 표시 방지)
-      // OPS-02: PR·배포(inflight) 인스펙터도 동일하게 정리 — 닫힌 상태의 카드 하이라이트 방지
-      if (state.selected?.type === 'project' || state.selected?.type === 'task' || state.selected?.type === 'inflight') state.selected = null;
+      if (state.selected && ['project', 'milestone', 'task', 'area', 'inflight', 'thread', 'device', 'person', 'member'].includes(state.selected.type)) {
+        state.selected = null;
+      }
     } else if (!state.selected && state.tab === 'portfolio' && Array.isArray(state.projects) && state.projects.length > 0) {
       const cur = state.projects.find(p => p.project_id === state.projectId) || state.projects[0];
       if (cur) {
@@ -1132,6 +1606,7 @@
       if (state.tab === 'tasks' && mv) renderTasksView(mv);
       // OPS-02: 인스펙터 폐쇄/복원 시 PR·배포 카드 선택 상태를 다시 그린다
       if (state.tab === 'inflight' && mv) renderInflightView(mv);
+      if (!state.desktopInspOpen && !state._suppressHashSync) syncUrlHashState({ mode: 'replace' });
     }
   }
 

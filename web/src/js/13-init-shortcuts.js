@@ -48,6 +48,34 @@
   }
 
   function init() {
+    // v0.2.8: 단일 내비게이션 위임 핸들러 ([data-ref] / [data-list])
+    document.addEventListener('click', e => {
+      const refEl = e.target && e.target.closest ? e.target.closest('[data-ref]') : null;
+      if (refEl) {
+        if (refEl.getAttribute('aria-disabled') === 'true' || refEl.dataset.noref === 'zero' || refEl.disabled) return;
+        const raw = String(refEl.getAttribute('data-ref') || '').trim();
+        const colonIdx = raw.indexOf(':');
+        if (colonIdx <= 0) return;
+        const kind = raw.slice(0, colonIdx).trim();
+        const id = raw.slice(colonIdx + 1).trim();
+        if (!kind || !id) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openRef({ kind, id });
+        return;
+      }
+      const listEl = e.target && e.target.closest ? e.target.closest('[data-list]') : null;
+      if (listEl) {
+        if (listEl.getAttribute('aria-disabled') === 'true' || listEl.dataset.noref === 'zero' || listEl.disabled) return;
+        const kind = String(listEl.getAttribute('data-list') || '').trim();
+        if (!kind) return;
+        const filter = parseRefFilter(listEl.getAttribute('data-filter'));
+        e.preventDefault();
+        e.stopPropagation();
+        openList({ kind, filter });
+      }
+    });
+
     // 레일 & 폴더 탭
     document.querySelectorAll('.rail-btn[data-tab], .folder-tab[data-tab]').forEach(b => {
       b.addEventListener('click', () => {
@@ -909,13 +937,20 @@
       });
     }
 
-    // 메인 뷰 스크롤 탑 플로팅 버튼
+    // 메인 뷰 스크롤 탑 플로팅 버튼 + 히스토리 스크롤 위치 저장
     const mvEl = document.getElementById('mainView');
     const scrollBtn = document.getElementById('btnScrollTop');
     if (mvEl && scrollBtn) {
       mvEl.addEventListener('scroll', () => {
         state._lastMainScrollAt = Date.now();
         scrollBtn.hidden = mvEl.scrollTop < 360;
+        if (state._scrollSaveTimer) clearTimeout(state._scrollSaveTimer);
+        state._scrollSaveTimer = setTimeout(() => {
+          state._scrollSaveTimer = null;
+          if (!state._handlingPopstate && !state._suppressHashSync) {
+            saveCurrentHistoryScroll();
+          }
+        }, 150);
       }, { passive: true });
       scrollBtn.addEventListener('click', () => mvEl.scrollTo({ top: 0, behavior: 'smooth' }));
     }
@@ -994,12 +1029,17 @@
       { id: 'act:reset-prefs', group: '빠른 실행', icon: '↺', title: 'UI 클라이언트 설정(pt.*) 초기화', sub: '테마·밀도·저장 뷰·핀·WIP 로컬 설정 리셋', kbd: '', run: resetAllUiPrefs },
     ];
 
+    window.addEventListener('popstate', async e => {
+      if (location.hash.startsWith('#enroll=') || location.hash.startsWith('#pair=')) return;
+      state._lastPopstateAt = Date.now();
+      state._lastPopstateHash = location.hash;
+      await restoreFromHistoryState(e.state);
+    });
+
     window.addEventListener('hashchange', async () => {
-      if (location.hash.startsWith('#enroll=')) return;
-      hydrateStateFromUrlHash();
-      syncTabUi();
-      await loadActiveViewData();
-      renderMainView();
+      if (location.hash.startsWith('#enroll=') || location.hash.startsWith('#pair=')) return;
+      if (state._handlingPopstate || (Date.now() - (state._lastPopstateAt || 0) < 120 && state._lastPopstateHash === location.hash)) return;
+      await restoreFromHistoryState(null);
     });
 
     // UIX-R10: 폴더 탭 화살표/Home/End roving tabindex, 모달 포커스 트랩 & 하단 UI 설정 초기화
@@ -1464,6 +1504,13 @@
         hideAuthOverlay();
         if (pairRes) toast(pairRes.ok ? '기기가 안전하게 로그인되었습니다.' : pairRes.message, pairRes.ok ? 'ok' : 'err');
         await refreshAll();
+        if (state._pendingRef && state._pendingRef.kind && state._pendingRef.id) {
+          const bootRef = state._pendingRef;
+          state._pendingRef = null;
+          await openRef(bootRef, { historyMode: 'replace' });
+        } else {
+          syncUrlHashState({ mode: 'replace', scrollTop: 0 });
+        }
         connectSse();
         await applyPendingEnroll();
       } else {
