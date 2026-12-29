@@ -6976,3 +6976,181 @@ fn reporter_cross_model_pass_allows_cli_actor_matching_host_id() {
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn post_evidence_fork_id_lookup_enforces_independence_and_fails_closed() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let make_task = hub_with_docs_area(&base);
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+
+    // Unique fork_id attached to task claimed and handed over by ann.
+    let t_unique = make_task(json!({}));
+    let unique_fork = "fork-unique-claim-check";
+    ann.call("claim_task", json!({"task_id": t_unique})).unwrap();
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET fork_id = ?1 WHERE task_id = ?2",
+            rusqlite::params![unique_fork, &t_unique],
+        )
+        .unwrap();
+    }
+    ann.call("claim_task", json!({"task_id": t_unique, "status": "verifying"}))
+        .unwrap();
+
+    // 1) Omitted task_id with unique fork_id STILL rejects self-pass (409).
+    let (c_self, b_self) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "fork_id": unique_fork,
+            "assignee_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&ann.token),
+    );
+    assert_eq!(c_self, 409, "self-pass via omitted task_id + fork_id must fail: {b_self:?}");
+
+    // 2) Whitespace task_id with verdict.fork_id also rejects self-pass (409).
+    let (c_ws, b_ws) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": "   ",
+            "assignee_model": "anthropic/claude-coder",
+            "verdict": {
+                "fork_id": unique_fork,
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&ann.token),
+    );
+    assert_eq!(c_ws, 409, "self-pass via blank task_id + verdict.fork_id must fail: {b_ws:?}");
+
+    // 3) Omitted task_id with verdict.fork_id and missing coder_model returns 400 missing_coder_model.
+    let (c_mc, b_mc) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "verdict": {
+                "fork_id": unique_fork,
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(c_mc, 400, "{b_mc:?}");
+    assert_eq!(b_mc["code"], "missing_coder_model");
+
+    // 4) Omitted task_id with unknown fork_id returns 404.
+    let (c_404, b_404) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "fork_id": "fork-does-not-exist",
+            "assignee_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(c_404, 404, "{b_404:?}");
+
+    // 5) Omitted task_id with unique fork_id and independent verifier succeeds (200 verified).
+    let (c_ok, b_ok) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "fork_id": unique_fork,
+            "assignee_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(c_ok, 200, "{b_ok:?}");
+    assert_eq!(b_ok["task_id"], t_unique);
+    assert_eq!(b_ok["task_status"], "verified");
+
+    // 6) Ambiguous fork_id (2 tasks) fails closed (409) without mutating either task.
+    let t_dup_a = make_task(json!({}));
+    let t_dup_b = make_task(json!({}));
+    let dup_fork = "fork-ambiguous-claim-check";
+    for tid in [&t_dup_a, &t_dup_b] {
+        ann.call("claim_task", json!({"task_id": tid})).unwrap();
+        ann.call("claim_task", json!({"task_id": tid, "status": "verifying"}))
+            .unwrap();
+    }
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        for tid in [&t_dup_a, &t_dup_b] {
+            conn.execute(
+                "UPDATE tasks SET fork_id = ?1 WHERE task_id = ?2",
+                rusqlite::params![dup_fork, tid],
+            )
+            .unwrap();
+        }
+    }
+    let (c_amb, b_amb) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "verdict": {
+                "fork_id": dup_fork,
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            },
+            "assignee_model": "anthropic/claude-coder",
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(c_amb, 409, "ambiguous fork_id must fail closed with 409: {b_amb:?}");
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        for tid in [&t_dup_a, &t_dup_b] {
+            let task = db::get_task(&conn, tid).unwrap().unwrap();
+            assert_eq!(task["status"], "verifying", "{tid} must remain verifying");
+            assert!(
+                evidence::list_task_evidence(&conn, tid).unwrap().is_empty(),
+                "{tid} must have no persisted evidence"
+            );
+        }
+    }
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
