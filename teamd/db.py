@@ -66,7 +66,14 @@ SEVERITY_RANK = {"critical": 0, "warn": 1, "info": 2}
 PRIORITY_RANK = {"P0": 0, "P1": 1, "P2": 2}
 
 TARGET_HEAD_HINT = "git rev-parse HEAD의 커밋을 target_head로 알려 주세요"
+FORK_ID_SKIP_NOTICE = "fork_id를 적지 않았어요. claim_task로 이 할일을 먼저 맡아 주세요"
+TARGET_HEAD_SKIP_NOTICE = "target_head를 적지 않았어요. claim_task로 이 할일을 먼저 맡아 주세요"
 TARGET_HEAD_LOCKED_STATUSES = frozenset({"verified", "done", "cancelled", "human_closed"})
+
+
+def target_head_stage_for_status(status: str | None) -> str:
+    """Return 'verifying' when in verifying stage, otherwise 'work'."""
+    return "verifying" if status == "verifying" else "work"
 
 
 def is_meaningful_target_head(val: Any) -> str | None:
@@ -80,9 +87,15 @@ def is_meaningful_target_head(val: Any) -> str | None:
 
 
 def needs_target_head_hint(task: dict[str, Any]) -> bool:
-    """Return True when fork_id is set without a meaningful target_head."""
-    return bool(_non_empty_trimmed(task.get("fork_id"))) and (
-        is_meaningful_target_head(task.get("target_head")) is None
+    """Return True when fork_id is set without a meaningful (or verifying-stage) target_head."""
+    if not _non_empty_trimmed(task.get("fork_id")):
+        return False
+    if is_meaningful_target_head(task.get("target_head")) is None:
+        return True
+    return (
+        task.get("status") == "verifying"
+        and task.get("target_head_stage") != "verifying"
+        and task.get("target_head_source") != "human"
     )
 
 
@@ -91,11 +104,21 @@ def _cleared_link_fields(
     existing_source: str | None,
     existing_host: str | None,
     existing_at: int | None,
-) -> tuple[None, None, None, str | None, str | None, str | None, int | None]:
+    existing_stage: str | None = None,
+) -> tuple[None, None, None, str | None, str | None, str | None, int | None, str | None]:
     """Return cleared fork_id metadata and target_head metadata preserving human-set values."""
     if existing_source == "human":
-        return None, None, None, existing_head, existing_source, existing_host, existing_at
-    return None, None, None, None, None, None, None
+        return (
+            None,
+            None,
+            None,
+            existing_head,
+            existing_source,
+            existing_host,
+            existing_at,
+            existing_stage,
+        )
+    return None, None, None, None, None, None, None, None
 
 
 def resolve_target_head_update(
@@ -104,13 +127,15 @@ def resolve_target_head_update(
     existing_source: str | None,
     existing_host: str | None,
     existing_at: int | None,
+    existing_stage: str | None = None,
     existing_status: str,
+    target_status: str | None = None,
     incoming_target_head: Any,
     is_human: bool,
     host_id: str | None,
     ts: int,
     allow_human_clear: bool = True,
-) -> tuple[str | None, str | None, str | None, int | None, dict[str, Any] | None]:
+) -> tuple[str | None, str | None, str | None, int | None, str | None, dict[str, Any] | None]:
     """Compute next target_head metadata fields and optional target_head_updated audit detail."""
     new_head = is_meaningful_target_head(incoming_target_head)
     clean_host = _non_empty_trimmed(host_id)
@@ -118,7 +143,11 @@ def resolve_target_head_update(
 
     if new_head is None:
         if is_human and allow_human_clear:
-            if existing_head is not None or existing_source is not None:
+            if (
+                existing_head is not None
+                or existing_source is not None
+                or existing_stage is not None
+            ):
                 audit = (
                     {
                         "previous": existing_head,
@@ -129,28 +158,47 @@ def resolve_target_head_update(
                     if existing_head is not None
                     else None
                 )
-                return None, None, None, None, audit
-        return existing_head, existing_source, existing_host, existing_at, None
+                return None, None, None, None, None, audit
+        return existing_head, existing_source, existing_host, existing_at, existing_stage, None
 
     if not is_human:
         if existing_source == "human":
-            return existing_head, existing_source, existing_host, existing_at, None
+            return existing_head, existing_source, existing_host, existing_at, existing_stage, None
         if existing_status in TARGET_HEAD_LOCKED_STATUSES:
-            return existing_head, existing_source, existing_host, existing_at, None
+            return existing_head, existing_source, existing_host, existing_at, existing_stage, None
         if existing_host and clean_host and existing_host != clean_host:
-            return existing_head, existing_source, existing_host, existing_at, None
+            return existing_head, existing_source, existing_host, existing_at, existing_stage, None
 
-    changed = new_head != existing_head or existing_source != source
+    effective_status = target_status if target_status is not None else existing_status
+    next_stage = target_head_stage_for_status(effective_status)
+    if (
+        new_head == existing_head
+        and existing_source == source
+        and existing_stage == "verifying"
+        and next_stage == "work"
+    ):
+        next_stage = "verifying"
+
+    changed = (
+        new_head != existing_head
+        or existing_source != source
+        or existing_stage != next_stage
+    )
     if not changed:
-        return existing_head, existing_source, existing_host, existing_at, None
+        return existing_head, existing_source, existing_host, existing_at, existing_stage, None
 
-    audit = {
-        "previous": existing_head,
-        "next": new_head,
-        "source": source,
-        "host_id": clean_host,
-    }
-    return new_head, source, clean_host, ts, audit
+    existing_meaningful = is_meaningful_target_head(existing_head)
+    audit = (
+        {
+            "previous": existing_meaningful,
+            "next": new_head,
+            "source": source,
+            "host_id": clean_host,
+        }
+        if existing_meaningful is not None and existing_meaningful != new_head
+        else None
+    )
+    return new_head, source, clean_host, ts, next_stage, audit
 
 
 SCHEMA_SQL = """
@@ -259,6 +307,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   target_head_source TEXT,
   target_head_host TEXT,
   target_head_at INTEGER,
+  target_head_stage TEXT,
   branch         TEXT,
   pr_number      INTEGER,
   merge_sha      TEXT,
@@ -482,6 +531,7 @@ def init_db(conn: sqlite3.Connection) -> None:
         ("target_head_source", "TEXT"),
         ("target_head_host", "TEXT"),
         ("target_head_at", "INTEGER"),
+        ("target_head_stage", "TEXT"),
     ):
         if col_name not in task_cols:
             conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_type}")
@@ -2143,10 +2193,12 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
             _non_empty_trimmed(data.get("target_head_host")) or raw_host_id
         )
         target_head_at: int | None = ts
+        target_head_stage: str | None = "work"
     else:
         target_head_source = None
         target_head_host = None
         target_head_at = None
+        target_head_stage = None
 
     with transaction(conn):
         conn.execute(
@@ -2157,6 +2209,7 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
                 assignee_id, assignee_kind, assignee_person_id, verifier_id,
                 status, attempt, broker_msg_id, fork_id, fork_id_host, fork_id_at,
                 target_head, target_head_source, target_head_host, target_head_at,
+                target_head_stage,
                 branch, pr_number, merge_sha, lease_until, last_heartbeat, reworks,
                 close_reason, created_by, created_at, updated_at
             ) VALUES (
@@ -2164,7 +2217,7 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
                 ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?,
-                ?, ?, ?, ?,
+                ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?
             )
@@ -2195,6 +2248,7 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
                 target_head_source,
                 target_head_host,
                 target_head_at,
+                target_head_stage,
                 branch,
                 data.get("pr_number"),
                 data.get("merge_sha"),
@@ -2508,6 +2562,7 @@ def update_task(
         eff_head_source = existing["target_head_source"]
         eff_head_host = existing["target_head_host"]
         eff_head_at = existing["target_head_at"]
+        eff_head_stage = existing["target_head_stage"]
 
         if "fork_id" in data:
             new_fork = _non_empty_trimmed(data.get("fork_id"))
@@ -2522,13 +2577,19 @@ def update_task(
                         eff_head_source,
                         eff_head_host,
                         eff_head_at,
+                        eff_head_stage,
                     ) = _cleared_link_fields(
-                        eff_head, eff_head_source, eff_head_host, eff_head_at
+                        eff_head,
+                        eff_head_source,
+                        eff_head_host,
+                        eff_head_at,
+                        eff_head_stage,
                     )
                     updates["target_head"] = eff_head
                     updates["target_head_source"] = eff_head_source
                     updates["target_head_host"] = eff_head_host
                     updates["target_head_at"] = eff_head_at
+                    updates["target_head_stage"] = eff_head_stage
                     changes["fork_id"] = {"from": old_fork, "to": None}
                     cleared_fork = True
             elif new_fork != old_fork:
@@ -2545,24 +2606,33 @@ def update_task(
                 eff_head_source,
                 eff_head_host,
                 eff_head_at,
+                eff_head_stage,
             ) = _cleared_link_fields(
-                eff_head, eff_head_source, eff_head_host, eff_head_at
+                eff_head,
+                eff_head_source,
+                eff_head_host,
+                eff_head_at,
+                eff_head_stage,
             )
             updates["target_head"] = eff_head
             updates["target_head_source"] = eff_head_source
             updates["target_head_host"] = eff_head_host
             updates["target_head_at"] = eff_head_at
+            updates["target_head_stage"] = eff_head_stage
             changes["fork_id"] = {"from": existing["fork_id"], "to": None}
             cleared_fork = True
 
+        target_head_changed = False
         if "target_head" in data:
-            next_head, next_source, next_host, next_at, target_head_audit = (
+            next_head, next_source, next_host, next_at, next_stage, target_head_audit = (
                 resolve_target_head_update(
                     existing_head=eff_head,
                     existing_source=eff_head_source,
                     existing_host=eff_head_host,
                     existing_at=eff_head_at,
+                    existing_stage=eff_head_stage,
                     existing_status=existing["status"],
+                    target_status=existing["status"],
                     incoming_target_head=data.get("target_head"),
                     is_human=resolved_is_human,
                     host_id=resolved_host_id,
@@ -2575,13 +2645,16 @@ def update_task(
                 or next_source != eff_head_source
                 or next_host != eff_head_host
                 or next_at != eff_head_at
+                or next_stage != eff_head_stage
             ):
                 updates["target_head"] = next_head
                 updates["target_head_source"] = next_source
                 updates["target_head_host"] = next_host
                 updates["target_head_at"] = next_at
+                updates["target_head_stage"] = next_stage
+                target_head_changed = True
 
-        if changes or target_head_audit is not None or cleared_fork:
+        if changes or target_head_changed or target_head_audit is not None or cleared_fork:
             actor_clean = (actor or "human").strip() or "human"
             set_clauses = [f"{col} = ?" for col in updates]
             set_clauses.append("updated_at = ?")
@@ -2763,11 +2836,13 @@ def transition_task(
                 effective_target_head_source,
                 effective_target_head_host,
                 effective_target_head_at,
+                effective_target_head_stage,
             ) = _cleared_link_fields(
                 existing["target_head"],
                 existing["target_head_source"],
                 existing["target_head_host"],
                 existing["target_head_at"],
+                existing["target_head_stage"],
             )
         else:
             effective_fork_id = existing["fork_id"]
@@ -2777,6 +2852,7 @@ def transition_task(
             effective_target_head_source = existing["target_head_source"]
             effective_target_head_host = existing["target_head_host"]
             effective_target_head_at = existing["target_head_at"]
+            effective_target_head_stage = existing["target_head_stage"]
 
         resolved_is_human = (
             is_human if isinstance(is_human, bool) else _is_human_actor(actor)
@@ -2789,13 +2865,16 @@ def transition_task(
                 effective_target_head_source,
                 effective_target_head_host,
                 effective_target_head_at,
+                effective_target_head_stage,
                 target_head_audit,
             ) = resolve_target_head_update(
                 existing_head=effective_target_head,
                 existing_source=effective_target_head_source,
                 existing_host=effective_target_head_host,
                 existing_at=effective_target_head_at,
+                existing_stage=effective_target_head_stage,
                 existing_status=old_status,
+                target_status=new_status,
                 incoming_target_head=target_head,
                 is_human=resolved_is_human,
                 host_id=resolved_host_id,
@@ -2821,6 +2900,7 @@ def transition_task(
                 target_head_source = ?,
                 target_head_host = ?,
                 target_head_at = ?,
+                target_head_stage = ?,
                 version = version + 1,
                 updated_at = ?
             WHERE task_id = ?
@@ -2841,6 +2921,7 @@ def transition_task(
                 effective_target_head_source,
                 effective_target_head_host,
                 effective_target_head_at,
+                effective_target_head_stage,
                 ts,
                 task_id,
             ),
@@ -2962,6 +3043,8 @@ def transition_task(
     assert updated is not None
     if auto_thread_id is not None:
         updated["auto_thread_id"] = auto_thread_id
+    if needs_target_head_hint(updated):
+        updated["target_head_hint"] = TARGET_HEAD_HINT
     return updated
 
 
@@ -4841,6 +4924,7 @@ def unregister_device(
                         target_head_source = CASE WHEN COALESCE(target_head_source, '') = 'human' THEN target_head_source ELSE NULL END,
                         target_head_host = CASE WHEN COALESCE(target_head_source, '') = 'human' THEN target_head_host ELSE NULL END,
                         target_head_at = CASE WHEN COALESCE(target_head_source, '') = 'human' THEN target_head_at ELSE NULL END,
+                        target_head_stage = CASE WHEN COALESCE(target_head_source, '') = 'human' THEN target_head_stage ELSE NULL END,
                         updated_at = ?, version = version + 1
                     WHERE task_id = ?
                     """,

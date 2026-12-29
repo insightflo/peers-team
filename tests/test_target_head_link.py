@@ -115,6 +115,7 @@ class TargetHeadLinkDbTest(unittest.TestCase):
             "target_head_source",
             "target_head_host",
             "target_head_at",
+            "target_head_stage",
         ):
             self.assertIn(expected, cols)
 
@@ -151,6 +152,7 @@ class TargetHeadLinkDbTest(unittest.TestCase):
                 "target_head_source",
                 "target_head_host",
                 "target_head_at",
+                "target_head_stage",
             ):
                 self.assertIn(expected, migrated_cols)
         finally:
@@ -201,7 +203,7 @@ class TargetHeadLinkDbTest(unittest.TestCase):
         self.assertIsNone(hb1["target_head"])
         self.assertEqual(hb1["target_head_hint"], db.TARGET_HEAD_HINT)
 
-        # Agent sets meaningful target_head -> metadata stored, hint omitted, audit written.
+        # Agent sets meaningful target_head -> metadata stored, stage='work', hint omitted, no audit on initial write.
         hb2 = state_machine.record_heartbeat(
             self.conn,
             task["task_id"],
@@ -216,7 +218,9 @@ class TargetHeadLinkDbTest(unittest.TestCase):
         self.assertEqual(hb2["target_head_source"], "agent")
         self.assertEqual(hb2["target_head_host"], "host-a1")
         self.assertEqual(hb2["target_head_at"], self.base_ts + 3000)
+        self.assertEqual(hb2["target_head_stage"], "work")
         self.assertNotIn("target_head_hint", hb2)
+        self.assertEqual(_audit_events(self.conn, task["task_id"], "target_head_updated"), [])
 
         # Same agent updates target_head before verified -> updated + audit recorded.
         hb3 = state_machine.record_heartbeat(
@@ -231,8 +235,9 @@ class TargetHeadLinkDbTest(unittest.TestCase):
         )
         self.assertEqual(hb3["target_head"], "bbbbbbb2222222")
         self.assertEqual(hb3["target_head_at"], self.base_ts + 4000)
+        self.assertEqual(hb3["target_head_stage"], "work")
 
-        # Another host cannot replace agent target_head.
+        # Another host cannot replace agent target_head and receives skip feedback.
         hb_other = state_machine.record_heartbeat(
             self.conn,
             task["task_id"],
@@ -245,6 +250,8 @@ class TargetHeadLinkDbTest(unittest.TestCase):
         )
         self.assertEqual(hb_other["target_head"], "bbbbbbb2222222")
         self.assertEqual(hb_other["target_head_host"], "host-a1")
+        self.assertTrue(hb_other["link_metadata_skipped"])
+        self.assertEqual(hb_other["target_head_notice"], db.TARGET_HEAD_SKIP_NOTICE)
 
         # Once verified, agent cannot update target_head.
         db.transition_task(self.conn, task["task_id"], "verified", actor="human")
@@ -257,19 +264,11 @@ class TargetHeadLinkDbTest(unittest.TestCase):
         )
         self.assertEqual(hb_after["target_head"], "bbbbbbb2222222")
 
+        # Only changes to an existing non-empty target_head emit target_head_updated.
         audits = _audit_events(self.conn, task["task_id"], "target_head_updated")
-        self.assertEqual(len(audits), 2)
+        self.assertEqual(len(audits), 1)
         self.assertEqual(
             audits[0]["detail"],
-            {
-                "previous": None,
-                "next": "aaaaaaa1111111",
-                "source": "agent",
-                "host_id": "host-a1",
-            },
-        )
-        self.assertEqual(
-            audits[1]["detail"],
             {
                 "previous": "aaaaaaa1111111",
                 "next": "bbbbbbb2222222",
@@ -277,6 +276,169 @@ class TargetHeadLinkDbTest(unittest.TestCase):
                 "host_id": "host-a1",
             },
         )
+
+    def test_target_head_stage_lifecycle_and_verifying_hint(self) -> None:
+        # create_task with target_head sets stage='work' and source='human' for human creator.
+        created = db.create_task(
+            self.conn,
+            {
+                "task_id": "T-STAGE-H",
+                "area_id": "area-py",
+                "title": "Human created head",
+                "target_head": "1111111aaaaaaa",
+                "created_by": "human",
+            },
+        )
+        self.assertEqual(created["target_head_stage"], "work")
+        self.assertEqual(created["target_head_source"], "human")
+
+        # Human-set head does NOT trigger hint even when verifying at stage='work'.
+        self.assertFalse(
+            db.needs_target_head_hint(
+                {
+                    "fork_id": "fk-h",
+                    "target_head": "1111111aaaaaaa",
+                    "target_head_stage": "work",
+                    "target_head_source": "human",
+                    "status": "verifying",
+                }
+            )
+        )
+
+        # Agent workflow: running head -> stage='work', verifying without new head -> hint!
+        task = db.create_task(
+            self.conn,
+            {
+                "task_id": "T-STAGE-A",
+                "area_id": "area-py",
+                "title": "Agent stage lifecycle",
+                "created_by": "human",
+            },
+        )
+        state_machine.assign_task(
+            self.conn,
+            task["task_id"],
+            "coder-a1",
+            broker_msg_id=110,
+            now=self.base_ts + 1000,
+        )
+        hb_work = state_machine.record_heartbeat(
+            self.conn,
+            task["task_id"],
+            host_id="host-a1",
+            peer_id="coder-a1",
+            fork_id="fk-stage-1",
+            target_head="aaaaaaa1111111",
+            now=self.base_ts + 2000,
+        )
+        self.assertEqual(hb_work["target_head_stage"], "work")
+        self.assertNotIn("target_head_hint", hb_work)
+
+        # Transition into verifying without passing target_head keeps stage='work' and hints.
+        verifying = db.transition_task(
+            self.conn, task["task_id"], "verifying", actor="coder-a1", is_human=False
+        )
+        self.assertEqual(verifying["target_head_stage"], "work")
+        self.assertTrue(db.needs_target_head_hint(verifying))
+        self.assertEqual(verifying["target_head_hint"], db.TARGET_HEAD_HINT)
+
+        # Heartbeat while verifying with same target_head promotes stage='verifying' without audit.
+        hb_verify = state_machine.record_heartbeat(
+            self.conn,
+            task["task_id"],
+            host_id="host-a1",
+            peer_id="coder-a1",
+            fork_id="fk-stage-1",
+            target_head="aaaaaaa1111111",
+            now=self.base_ts + 3000,
+        )
+        self.assertEqual(hb_verify["target_head_stage"], "verifying")
+        self.assertFalse(db.needs_target_head_hint(hb_verify))
+        self.assertNotIn("target_head_hint", hb_verify)
+        self.assertEqual(_audit_events(self.conn, task["task_id"], "target_head_updated"), [])
+
+        # transition_task into verifying WITH target_head also sets stage='verifying'.
+        task2 = db.create_task(
+            self.conn,
+            {
+                "task_id": "T-STAGE-A2",
+                "area_id": "area-py",
+                "title": "Direct verifying transition head",
+                "created_by": "human",
+            },
+        )
+        state_machine.assign_task(
+            self.conn,
+            task2["task_id"],
+            "coder-a1",
+            broker_msg_id=111,
+            now=self.base_ts + 4000,
+        )
+        state_machine.record_heartbeat(
+            self.conn,
+            task2["task_id"],
+            host_id="host-a1",
+            peer_id="coder-a1",
+            fork_id="fk-stage-2",
+            now=self.base_ts + 5000,
+        )
+        verifying2 = db.transition_task(
+            self.conn,
+            task2["task_id"],
+            "verifying",
+            actor="coder-a1",
+            is_human=False,
+            target_head="bbbbbbb2222222",
+            host_id="host-a1",
+        )
+        self.assertEqual(verifying2["target_head_stage"], "verifying")
+        self.assertNotIn("target_head_hint", verifying2)
+        self.assertEqual(_audit_events(self.conn, task2["task_id"], "target_head_updated"), [])
+
+    def test_unassigned_agent_heartbeat_skips_link_metadata_with_notice(self) -> None:
+        task = db.create_task(
+            self.conn,
+            {
+                "task_id": "T-UNASSIGNED-HB",
+                "area_id": "area-py",
+                "title": "Unassigned heartbeat",
+                "created_by": "human",
+            },
+        )
+        # Task is queued and unassigned; heartbeat must not save fork_id or target_head.
+        hb = state_machine.record_heartbeat(
+            self.conn,
+            task["task_id"],
+            host_id="host-a1",
+            peer_id="coder-a1",
+            fork_id="fk-unassigned-1",
+            target_head="deadbeef1234567",
+            now=self.base_ts + 1000,
+        )
+        self.assertIsNone(hb["fork_id"])
+        self.assertIsNone(hb["target_head"])
+        self.assertIsNone(hb["target_head_stage"])
+        self.assertTrue(hb["link_metadata_skipped"])
+        self.assertEqual(hb["fork_id_notice"], db.FORK_ID_SKIP_NOTICE)
+        self.assertEqual(hb["target_head_notice"], db.TARGET_HEAD_SKIP_NOTICE)
+
+        # Even if task is dispatched without an assignee, unassigned agent cannot attach link metadata.
+        db.transition_task(self.conn, task["task_id"], "dispatched", actor="human")
+        hb_disp = state_machine.record_heartbeat(
+            self.conn,
+            task["task_id"],
+            host_id="host-a1",
+            peer_id="coder-a1",
+            fork_id="fk-unassigned-2",
+            target_head="deadbeef7654321",
+            now=self.base_ts + 2000,
+        )
+        self.assertEqual(hb_disp["status"], "dispatched")
+        self.assertIsNone(hb_disp["fork_id"])
+        self.assertIsNone(hb_disp["target_head"])
+        self.assertTrue(hb_disp["link_metadata_skipped"])
+        self.assertEqual(hb_disp["fork_id_notice"], db.FORK_ID_SKIP_NOTICE)
+        self.assertEqual(hb_disp["target_head_notice"], db.TARGET_HEAD_SKIP_NOTICE)
 
     def test_human_target_head_preserved_on_agent_update_and_requeue(self) -> None:
         task = db.create_task(
@@ -370,6 +532,7 @@ class TargetHeadLinkDbTest(unittest.TestCase):
             "target_head_source",
             "target_head_host",
             "target_head_at",
+            "target_head_stage",
         ):
             self.assertIsNone(requeued[col])
 
@@ -406,6 +569,7 @@ class TargetHeadLinkDbTest(unittest.TestCase):
             "target_head_source",
             "target_head_host",
             "target_head_at",
+            "target_head_stage",
         ):
             self.assertIsNone(reassigned[col])
 
@@ -433,6 +597,7 @@ class TargetHeadLinkDbTest(unittest.TestCase):
             "target_head_source",
             "target_head_host",
             "target_head_at",
+            "target_head_stage",
         ):
             self.assertIsNone(expired_task[col])
 
@@ -576,6 +741,8 @@ class TargetHeadLinkHttpTest(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertEqual(pinned["target_head"], "1234567abcdef")
         self.assertEqual(pinned["target_head_source"], "human")
+        self.assertEqual(pinned["target_head_stage"], "work")
+        self.assertEqual(_audit_events(self.server.conn, "T-HTTP-PIN", "target_head_updated"), [])
 
         # Non-console PATCH cannot overwrite human target_head even if body passes is_human=True.
         st, after = self._req(
