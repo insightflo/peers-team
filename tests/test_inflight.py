@@ -78,17 +78,16 @@ class InflightBoardTest(unittest.TestCase):
         self.assertEqual(summary["need_you_count"], 2)
         self.assertEqual(
             summary["need_you_breakdown"],
-            {"to_approve": 0, "review_risk": 0, "failing": 2},
+            {"to_approve": 0, "review_risk": 0, "failing": 1, "blocked": 1},
         )
         self.assertEqual(summary["landed_count"], 2)
         self.assertEqual(summary["now_ms"], now)
         self.assertLess(summary["range"]["min_ms"], summary["range"]["max_ms"])
         self.assertEqual(sum(summary["time_breakdown_pct"].values()), 100)
+        self.assertIn("blocked", summary["time_breakdown_pct"])
 
-        # T-03 in merge_queue is fastest to live (23m vs T-05 verifying 28m)
-        self.assertIsNotNone(summary["next_live"])
-        self.assertEqual(summary["next_live"]["task_id"], "T-03")
-        self.assertEqual(summary["next_live"]["pr_number"], 41)
+        # No invented ETA forecasts without historical stage duration data
+        self.assertIsNone(summary["next_live"])
 
         # Stack info on T-05 (area=api, merge_order=['shared'])
         t05 = self._find_item(board, "T-05")
@@ -150,7 +149,7 @@ class InflightBoardTest(unittest.TestCase):
         t04 = self._find_item(board, "T-04")
         self.assertEqual(t04["section"], "failing")
         self.assertTrue(t04["need_you"])
-        self.assertEqual(t04["need_you_reason"], "CI/검증 실패 — 수정 담당자 없음")
+        self.assertEqual(t04["need_you_reason"], "작업 차단됨 — 확인 필요")
 
         t06 = self._find_item(board, "T-06")
         self.assertEqual(t06["section"], "failing")
@@ -180,7 +179,7 @@ class InflightBoardTest(unittest.TestCase):
         t03_shipping = self._find_item(board_shipping, "T-03")
         self.assertEqual(t03_shipping["section"], "shipping")
         self.assertFalse(t03_shipping["need_you"])
-        self.assertIsNotNone(t03_shipping["forecast_live_in_min"])
+        self.assertIsNone(t03_shipping["forecast_live_in_min"])
 
         # Advance `now` past SHIPPING_WINDOW_MS (30m) -> shipped
         later = merge_time + SHIPPING_WINDOW_MS + 60_000
@@ -189,7 +188,7 @@ class InflightBoardTest(unittest.TestCase):
         self.assertEqual(t03_shipped["section"], "shipped")
         self.assertIsNone(t03_shipped["forecast_live_in_min"])
 
-    def test_rail_actual_and_forecast_and_path_to_production(self) -> None:
+    def test_rail_actual_without_fabricated_forecast_and_path_to_production(self) -> None:
         seed_demo_data(self.conn, force=True)
         now = db.now_ms()
         board = build_inflight_board(self.conn, project_id="peers-bridge", now=now)
@@ -199,9 +198,8 @@ class InflightBoardTest(unittest.TestCase):
         actual = [s for s in rail if not s["forecast"]]
         forecast = [s for s in rail if s["forecast"]]
         self.assertGreaterEqual(len(actual), 1)
-        self.assertGreaterEqual(len(forecast), 1)
+        self.assertEqual(len(forecast), 0)
         self.assertTrue(all(s["end_ms"] <= now for s in actual))
-        self.assertTrue(all(s["start_ms"] >= now for s in forecast))
 
         steps = t05["path_to_production"]
         self.assertEqual(
