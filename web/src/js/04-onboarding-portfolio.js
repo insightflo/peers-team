@@ -1098,8 +1098,10 @@
       milestones: homeMilestones,
       devices: Array.isArray(state.devices) ? state.devices : null,
       inbox: Array.isArray(state.inbox) ? state.inbox : null,
-      flow: state.overview?.flow ?? state.flow ?? null,
+      flow: state.flow ?? state.overview?.flow ?? null,
       projects: Array.isArray(state.projects) ? state.projects : [],
+      areas: Array.isArray(state.areas) ? state.areas : [],
+      people: Array.isArray(state.people) ? state.people : [],
       projectId: state.projectId || '',
       now: nowMs !== undefined ? nowMs : Date.now(),
       overview: state.overview || null,
@@ -1269,6 +1271,225 @@
         </div>
         ${hmInboxBodyHtml}
       </section>`;
+
+    const hmMsTone = h => (h === 'late' ? 'danger' : (h === 'at_risk' ? 'warn' : (h === 'done' ? 'ok' : (h === 'on_track' ? 'info' : 'muted'))));
+    const hmMsList = Array.isArray(homeModel.milestones) ? homeModel.milestones : [];
+    const hmMsActive = hmMsList.filter(ms => ms.health !== 'done');
+    const hmMsDone = hmMsList.filter(ms => ms.health === 'done');
+    const hmMsShowAll = Boolean(state.hmShowAllMilestones);
+    const hmMsActiveShown = hmMsShowAll ? hmMsActive : hmMsActive.slice(0, 6);
+    const hmMsHiddenCnt = Math.max(0, hmMsActive.length - hmMsActiveShown.length);
+    const renderHmMsRow = ms => {
+      const barHtml = ms.isEmpty
+        ? `<div class="hm-ms-bar is-empty" role="img" aria-label="${esc(ms.summaryAria)}" title="${esc(ms.summaryAria)}"><span class="hm-ms-empty-txt">할일 없음</span></div>`
+        : `<div class="hm-ms-bar" role="img" aria-label="${esc(ms.summaryAria)}" title="${esc(ms.summaryAria)}">${ms.segmentList.filter(seg => seg.count > 0).map(seg => `<span class="hm-ms-seg seg-${esc(seg.key)}" style="width:${seg.pct.toFixed(2)}%" title="${esc(`${seg.label} ${seg.count}개`)}"></span>`).join('')}</div>`;
+      const timelineHtml = ms.timeline
+        ? `<div class="hm-ms-timeline" aria-label="기간 일정 ${esc(ms.timeline.startLabel)}부터 ${esc(ms.timeline.dueLabel)}까지">
+            <span class="hm-ms-tl-edge">${esc(ms.timeline.startLabel)}</span>
+            <div class="hm-ms-tl-track">
+              <span class="hm-ms-tl-elapsed" style="width:${ms.timeline.todayPct.toFixed(1)}%"></span>
+              <span class="hm-ms-today" style="left:${ms.timeline.todayPct.toFixed(1)}%" title="오늘"><i class="hm-ms-today-lbl">오늘</i></span>
+            </div>
+            <span class="hm-ms-tl-edge">${esc(ms.timeline.dueLabel)}</span>
+          </div>`
+        : '';
+      const countsHtml = ms.isEmpty
+        ? `<span class="hm-ms-meta-empty">할일 없음</span>`
+        : `<div class="hm-ms-legend">${ms.segmentList.map(seg => `<span class="hm-ms-leg-item${seg.count === 0 ? ' is-zero' : ''}"><i class="hm-leg-dot seg-${esc(seg.key)}" aria-hidden="true"></i>${esc(seg.label)} <b class="tabular-nums">${seg.count}</b></span>`).join('')}</div>`;
+      const rightMeta = ms.isEmpty
+        ? `<span class="hm-ms-pct tabular-nums">—</span>`
+        : `<span class="hm-ms-pct tabular-nums">${ms.pct}%</span><span class="hm-ms-frac tabular-nums">${ms.done}/${ms.total}</span>`;
+      return `<button type="button" class="hm-ms-row" data-jump-ms="${esc(ms.milestoneId || '')}" data-jump-ms-proj="${esc(ms.projectId || '')}">
+        <div class="hm-ms-top">
+          <div class="hm-ms-title-grp">
+            <span class="hm-kind-pill sm tone-${esc(hmMsTone(ms.health))}">${esc(ms.healthLabel)}</span>
+            <span class="hm-ms-title" title="${esc(ms.label)}">${esc(ms.label)}</span>
+          </div>
+          <div class="hm-ms-due tabular-nums">
+            <span>${esc(ms.dueLabel)}</span>
+            ${ms.dDayLabel ? `<span class="hm-ms-dday tone-${esc(hmMsTone(ms.health))}">${esc(ms.dDayLabel)}</span>` : ''}
+            ${rightMeta}
+          </div>
+        </div>
+        ${barHtml}
+        ${timelineHtml}
+        ${countsHtml}
+      </button>`;
+    };
+    const hmMilestonesBodyHtml = !homeModel.hasData
+      ? `<div class="hm-inbox-empty"><p>목표 정보를 아직 불러오지 못했어요.</p></div>`
+      : (hmMsList.length === 0
+        ? `<div class="hm-inbox-empty"><p>등록된 목표가 없어요.</p><button type="button" class="btn sm" data-home-jump="wbs">목표·WBS 열기</button></div>`
+        : `<div class="hm-ms-list">
+            ${hmMsActiveShown.map(renderHmMsRow).join('')}
+          </div>
+          ${hmMsHiddenCnt > 0 || (hmMsShowAll && hmMsActive.length > 6) ? `<button type="button" class="btn xs ghost hm-ms-more-btn" id="btnHmToggleMsAll">${hmMsShowAll ? '접기' : `모두 보기 (${hmMsActive.length}개)`}</button>` : ''}
+          ${hmMsDone.length > 0 ? `<details class="hm-ms-done-fold"><summary>끝난 목표 ${hmMsDone.length}개</summary><div class="hm-ms-list">${hmMsDone.map(renderHmMsRow).join('')}</div></details>` : ''}`);
+    const hmMilestonesHtml = `
+      <section class="hm-card hm-milestones" aria-label="목표와 일정">
+        <div class="hm-card-head">
+          <div class="hm-inbox-head-left">
+            <h3 class="hm-inbox-heading">목표와 일정</h3>
+            <span class="hm-inbox-cnt tabular-nums">${homeModel.hasData ? `${hmMsList.length}개` : '집계 없음'}</span>
+          </div>
+          <button type="button" class="btn xs ghost" data-home-jump="wbs">전체 일정 →</button>
+        </div>
+        ${hmMilestonesBodyHtml}
+      </section>`;
+
+    const hmFlow = homeModel.flow;
+    const renderHmFlowSvg = fl => {
+      if (!fl || !fl.hasPoints) return '';
+      const W = 320;
+      const H = 128;
+      const padL = 28;
+      const padR = 10;
+      const padT = 12;
+      const padB = 24;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const n = fl.days.length;
+      const yMax = Math.max(1, fl.maxVal || 1);
+      const xOf = i => (n <= 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW);
+      const yOf = v => padT + plotH - (Math.max(0, v) / yMax) * plotH;
+      const totalPts = fl.days.map((d, i) => `${xOf(i).toFixed(1)},${yOf(d.total).toFixed(1)}`).join(' ');
+      const donePts = fl.days.map((d, i) => `${xOf(i).toFixed(1)},${yOf(d.done).toFixed(1)}`).join(' ');
+      const areaDone = `${xOf(0).toFixed(1)},${(padT + plotH).toFixed(1)} ${donePts} ${xOf(n - 1).toFixed(1)},${(padT + plotH).toFixed(1)}`;
+      const fmtTick = dateStr => {
+        const parts = String(dateStr || '').split('-');
+        if (parts.length === 3) return `${Number(parts[1])}/${Number(parts[2])}`;
+        return String(dateStr || '');
+      };
+      const midIdx = Math.floor((n - 1) / 2);
+      const tickIdxs = n <= 1 ? [0] : (n === 2 ? [0, 1] : [0, midIdx, n - 1]);
+      const midVal = Math.round(yMax / 2);
+      const latest = fl.latest;
+      const aria = latest
+        ? `지난 ${n}일 진척: 전체 ${latest.total}개 중 끝남 ${latest.done}개`
+        : `지난 ${n}일 진척 차트`;
+      return `<svg class="hm-flow-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(aria)}">
+        <title>${esc(aria)}</title>
+        <line x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}" class="hm-flow-grid"/>
+        <line x1="${padL}" y1="${yOf(midVal).toFixed(1)}" x2="${W - padR}" y2="${yOf(midVal).toFixed(1)}" class="hm-flow-grid is-dashed"/>
+        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" class="hm-flow-axis"/>
+        <text x="${padL - 5}" y="${padT + 3}" text-anchor="end" class="hm-flow-tick">${yMax}</text>
+        <text x="${padL - 5}" y="${padT + plotH + 3}" text-anchor="end" class="hm-flow-tick">0</text>
+        <polygon points="${areaDone}" class="hm-flow-done-fill"/>
+        <polyline points="${totalPts}" class="hm-flow-line-total"/>
+        <polyline points="${donePts}" class="hm-flow-line-done"/>
+        ${tickIdxs.map(i => `<text x="${xOf(i).toFixed(1)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : (i === n - 1 ? 'end' : 'middle')}" class="hm-flow-tick">${esc(fmtTick(fl.days[i].date))}</text>`).join('')}
+        ${latest ? `<circle cx="${xOf(n - 1).toFixed(1)}" cy="${yOf(latest.total).toFixed(1)}" r="2.8" class="hm-flow-dot-total"/>` : ''}
+        ${latest ? `<circle cx="${xOf(n - 1).toFixed(1)}" cy="${yOf(latest.done).toFixed(1)}" r="3.2" class="hm-flow-dot-done"/>` : ''}
+      </svg>`;
+    };
+    const hmFlowBodyHtml = !hmFlow
+      ? `<div class="hm-flow-empty">
+          <p>진척 기록을 불러올 수 없어요</p>
+          <button type="button" class="btn sm" id="btnHmRetryFlow">다시 불러오기</button>
+        </div>`
+      : (!hmFlow.hasEnoughHistory
+        ? `<div class="hm-flow-empty">
+            <p>내일부터 흐름이 보여요</p>
+          </div>`
+        : `<div class="hm-flow-stats">
+            <div class="hm-flow-stat">
+              <span>지난 7일 완료</span>
+              <b class="tabular-nums">${hmFlow.last7.done !== null ? `${hmFlow.last7.done}개` : '—'}</b>
+            </div>
+            <div class="hm-flow-stat">
+              <span>새로 생김</span>
+              <b class="tabular-nums">${hmFlow.last7.created !== null ? `${hmFlow.last7.created}개` : '—'}</b>
+            </div>
+            ${hmFlow.latest ? `<div class="hm-flow-stat">
+              <span>현재 끝남</span>
+              <b class="tabular-nums">${hmFlow.latest.done}/${hmFlow.latest.total}</b>
+            </div>` : ''}
+          </div>
+          <div class="hm-flow-chart-wrap">${renderHmFlowSvg(hmFlow)}</div>
+          <div class="hm-flow-legend">
+            <span><i class="hm-leg-line total" aria-hidden="true"></i>전체 할일</span>
+            <span><i class="hm-leg-line done" aria-hidden="true"></i>끝난 할일</span>
+          </div>`);
+    const hmFlowHtml = `
+      <section class="hm-card hm-flow" aria-label="지난 2주 진척">
+        <div class="hm-card-head">
+          <div class="hm-inbox-head-left">
+            <h3 class="hm-inbox-heading">지난 2주 진척</h3>
+            ${hmFlow && hmFlow.hasPoints ? `<span class="hm-inbox-cnt tabular-nums">${hmFlow.days.length}일</span>` : ''}
+          </div>
+        </div>
+        ${hmFlowBodyHtml}
+      </section>`;
+
+    const hmParticipants = Array.isArray(homeModel.participants) ? homeModel.participants : [];
+    const hmOverlaps = Array.isArray(homeModel.possibleOverlaps) ? homeModel.possibleOverlaps : [];
+    const hmUnassignedCnt = homeModel.unassignedReadyCount;
+    const hmUnassignedList = Array.isArray(homeModel.unassignedReadyTasks) ? homeModel.unassignedReadyTasks : [];
+    const hmOverlapHtml = hmOverlaps.length > 0
+      ? `<div class="hm-overlap-list" role="note" aria-label="겹칠 수 있는 작업">
+          ${hmOverlaps.map(ov => `<div class="hm-overlap-note">
+            <span class="hm-kind-pill sm tone-warn">겹칠 수 있어요</span>
+            <span class="hm-overlap-txt">${esc(ov.summary)}</span>
+          </div>`).join('')}
+        </div>`
+      : '';
+    const hmPeopleBodyHtml = hmParticipants.length === 0
+      ? `<div class="hm-inbox-empty"><p>연결된 참여자가 없어요.</p><button type="button" class="btn sm" data-home-jump="devices">팀원·장치 열기</button></div>`
+      : `<div class="hm-people-wrap">
+          <table class="hm-people-table">
+            <thead>
+              <tr>
+                <th>이름</th>
+                <th>컴퓨터 / 초대</th>
+                <th>하는 일</th>
+                <th>상태</th>
+                <th class="num">마지막 신호</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${hmParticipants.map(p => `<tr class="hm-person-row" data-hm-person-kind="${esc(p.kind)}">
+                <td data-label="이름">
+                  <span class="hm-person-name">${esc(p.name)}</span>
+                  ${p.kind === 'human' ? '<span class="hm-person-tag">사람</span>' : ''}
+                </td>
+                <td data-label="컴퓨터 / 초대" class="hm-person-comp">${esc(p.computer)}</td>
+                <td data-label="하는 일" class="hm-person-work">${p.currentTaskId ? `<button type="button" class="hm-work-link" data-hm-jump-task="${esc(p.currentTaskId)}">${esc(p.currentWork)}</button>` : `<span class="muted">${esc(p.currentWork)}</span>`}</td>
+                <td data-label="상태"><span class="hm-kind-pill sm tone-${esc(p.statusTone)}">${esc(p.statusLabel)}</span></td>
+                <td data-label="마지막 신호" class="num hm-person-sig tabular-nums">${esc(p.lastSignal)}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>`;
+    const hmUnassignedHtml = hmUnassignedCnt !== null
+      ? `<div class="hm-unassigned-strip">
+          <div class="hm-unassigned-left">
+            <span class="hm-unassigned-lbl">맡은 쪽 없는 할일</span>
+            <b class="hm-unassigned-cnt tabular-nums">${hmUnassignedCnt}개</b>
+            ${hmUnassignedCnt > 0 ? `<div class="hm-unassigned-chips">${hmUnassignedList.slice(0, 3).map(t => `<button type="button" class="hm-unassigned-chip" data-hm-jump-task="${esc(t.taskId)}">${esc(t.title)}</button>`).join('')}${hmUnassignedCnt > 3 ? `<span class="hm-unassigned-more tabular-nums">+${hmUnassignedCnt - 3}</span>` : ''}</div>` : `<span class="hm-unassigned-none">바로 시작할 수 있는 미배정 할일이 없어요</span>`}
+          </div>
+          ${hmUnassignedCnt > 0 ? `<button type="button" class="btn xs ghost" data-home-jump="tasks">할일 배정 →</button>` : ''}
+        </div>`
+      : '';
+    const hmPeopleHtml = `
+      <section class="hm-card hm-people" aria-label="누가 무엇을">
+        <div class="hm-card-head">
+          <div class="hm-inbox-head-left">
+            <h3 class="hm-inbox-heading">누가 무엇을</h3>
+            <span class="hm-inbox-cnt tabular-nums">${hmParticipants.length}명</span>
+          </div>
+          <button type="button" class="btn xs ghost" data-home-jump="devices">팀원·장치 →</button>
+        </div>
+        ${hmOverlapHtml}
+        ${hmPeopleBodyHtml}
+        ${hmUnassignedHtml}
+      </section>`;
+
+    const hmPr3GridHtml = `
+      <div class="hm-pr3-grid">
+        ${hmMilestonesHtml}
+        ${hmFlowHtml}
+        ${hmPeopleHtml}
+      </div>`;
 
     const sparkBarHtml = s => {
       const tot = Math.max(1, s.task_total || 0);
@@ -1457,6 +1678,8 @@
 
       ${hmInboxHtml}
 
+      ${hmPr3GridHtml}
+
       <div class="pf-filter-bar">
         <div class="pf-pills mob-scroll-strip" role="group" aria-label="포트폴리오 상태 필터">
           <button type="button" class="pf-pill ${prefs.filter === 'all' ? 'active' : ''}" data-pf-filter="all">전체 <span class="cnt">${cntAll}</span></button>
@@ -1528,6 +1751,19 @@
     el.querySelector('#btnHmRetryInbox')?.addEventListener('click', async () => {
       await refreshAll();
     });
+    el.querySelector('#btnHmToggleMsAll')?.addEventListener('click', () => {
+      state.hmShowAllMilestones = !state.hmShowAllMilestones;
+      renderPortfolioView(el);
+    });
+    el.querySelector('#btnHmRetryFlow')?.addEventListener('click', async () => {
+      await refreshAll();
+    });
+    el.querySelectorAll('[data-hm-jump-task]').forEach(b => b.addEventListener('click', async () => {
+      const tid = b.dataset.hmJumpTask;
+      const hit = tid ? (state.tasks || []).find(t => t && t.task_id === tid) : null;
+      await switchTab('tasks');
+      if (hit && typeof openTaskInspector === 'function') await openTaskInspector(hit);
+    }));
     el.querySelectorAll('[data-hm-kpi]').forEach(c => {
       const runKpi = async () => {
         const key = c.dataset.hmKpi;

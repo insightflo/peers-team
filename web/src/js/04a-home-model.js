@@ -1,13 +1,90 @@
   // =========================================================
   // V024-HOME-STATUS: 순수 홈 모델 계산기 (DOM·state 비의존)
-  // buildHomeModel({ tasks, milestones, devices, inbox, flow, projects, projectId, now })
+  // buildHomeModel({ tasks, milestones, devices, inbox, flow, projects, areas, people, projectId, now })
   // =========================================================
   const HOME_DAY_MS = 86400000;
   const HOME_ONLINE_MS = 2 * 60 * 1000;
   const HOME_SLOW_MS = 10 * 60 * 1000;
   const HOME_ACTIVE_TASK_STATUSES = new Set(['dispatched', 'accepted', 'running', 'verifying']);
+  const HOME_OVERLAP_STATUSES = new Set(['running', 'dispatched', 'accepted']);
   const HOME_VALID_HEALTHS = new Set(['done', 'cancelled', 'no_date', 'late', 'at_risk', 'on_track', 'planned']);
   const HOME_VALID_PRESENCES = new Set(['online', 'slow', 'silent', 'never', 'revoked']);
+  const HOME_HEALTH_ORDER = { late: 0, at_risk: 1, on_track: 2, planned: 3, no_date: 4, done: 5 };
+  const HOME_HEALTH_LABEL = {
+    late: '늦음',
+    at_risk: '늦어질 수 있음',
+    on_track: '순조로움',
+    planned: '시작 전',
+    no_date: '마감 없음',
+    done: '끝남',
+  };
+  const HOME_PARTICIPANT_STATUS_ORDER = {
+    '신호 없음': 0,
+    '막힘': 1,
+    '검증 기다림': 2,
+    '일하는 중': 3,
+    '쉬는 중': 4,
+  };
+  const HOME_PARTICIPANT_STATUS_KEYS = ['신호 없음', '막힘', '검증 기다림', '일하는 중', '쉬는 중'];
+
+  function deriveParticipantStatus(participant, tasks) {
+    const p = participant && typeof participant === 'object' ? participant : {};
+    const list = Array.isArray(tasks) ? tasks : [];
+    const activeTasks = list.filter(t => t && !hmTaskDone(t.status) && !hmTaskCancelled(t.status));
+    if (activeTasks.length === 0) {
+      return { statusLabel: '쉬는 중', statusTone: 'muted' };
+    }
+    const isHuman = p.kind === 'human';
+    const pres = String(p.presence || '').trim().toLowerCase();
+    const isSilentDev = !isHuman && (pres === 'silent' || pres === 'never' || Boolean(p.deviceSilent));
+    const hasStuckTask = !isHuman && activeTasks.some(t => {
+      const st = String(t.status || '').trim().toLowerCase();
+      if (st === 'blocked' || st === 'verified') return false;
+      return Boolean(t._stuck || hmTaskMaybeStuck(t));
+    });
+    // 1. Has assigned active task AND device is silent -> "신호 없음"
+    if (isSilentDev || hasStuckTask) {
+      return { statusLabel: '신호 없음', statusTone: 'warn' };
+    }
+    // 2. Has accepted or running task -> "일하는 중"
+    const hasAcceptedOrRunning = activeTasks.some(t => {
+      const st = String(t.status || '').trim().toLowerCase();
+      return st === 'accepted' || st === 'running';
+    });
+    if (hasAcceptedOrRunning) {
+      return { statusLabel: '일하는 중', statusTone: 'ok' };
+    }
+    // 3. Has ONLY blocked tasks (or blocked without accepted/running) -> "막힘"
+    const hasBlocked = activeTasks.some(t => String(t.status || '').trim().toLowerCase() === 'blocked');
+    const allBlocked = activeTasks.every(t => String(t.status || '').trim().toLowerCase() === 'blocked');
+    if (allBlocked || hasBlocked) {
+      return { statusLabel: '막힘', statusTone: 'danger' };
+    }
+    // 4. Has ONLY verifying or verified tasks (or verifying/verified without accepted/running/blocked) -> "검증 기다림"
+    const hasVerify = activeTasks.some(t => {
+      const st = String(t.status || '').trim().toLowerCase();
+      return st === 'verifying' || st === 'verified';
+    });
+    const allVerify = activeTasks.every(t => {
+      const st = String(t.status || '').trim().toLowerCase();
+      return st === 'verifying' || st === 'verified';
+    });
+    if (allVerify || hasVerify) {
+      return { statusLabel: '검증 기다림', statusTone: 'info' };
+    }
+    // 5. No active runnable task (e.g. only queued/idle) -> "쉬는 중"
+    return { statusLabel: '쉬는 중', statusTone: 'muted' };
+  }
+  const HOME_WORK_STATUS_RANK = {
+    running: 0,
+    blocked: 1,
+    verifying: 2,
+    verified: 3,
+    accepted: 4,
+    dispatched: 5,
+    queued: 6,
+    requeued: 7,
+  };
 
   function hmLocalDayIndex(ms) {
     const d = new Date(ms);
@@ -97,8 +174,128 @@
     return String(st || '').trim().toLowerCase() === 'cancelled';
   }
 
+  function hmTaskUnapprovedProposal(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (t.pending_approval === true) return true;
+    if (String(t.proposal_status || '').trim().toLowerCase() === 'pending') return true;
+    const proposer = String(t.proposed_by_person_id || '').trim();
+    if (!proposer) return false;
+    const approvedAt = t.approved_at;
+    const isApproved = approvedAt !== null && approvedAt !== undefined && approvedAt !== '' && Number.isFinite(Number(approvedAt));
+    return !isApproved;
+  }
+
+  function hmTaskCountable(t) {
+    return Boolean(t && !hmTaskCancelled(t.status) && !hmTaskUnapprovedProposal(t));
+  }
+
+  function hmTaskIsHuman(t, humanIds) {
+    if (!t || typeof t !== 'object') return false;
+    if (String(t.assignee_kind || '').trim().toLowerCase() === 'human') return true;
+    if (t.assignee_is_human === true) return true;
+    if (String(t.assignee_person_id || '').trim()) return true;
+    if (humanIds && humanIds.size > 0) {
+      const aid = String(t.assignee_id || '').trim();
+      if (aid && humanIds.has(aid)) return true;
+    }
+    return false;
+  }
+
+  function hmHasHangulBatchim(word) {
+    const s = String(word || '').trim();
+    if (!s) return false;
+    const code = s.charCodeAt(s.length - 1);
+    if (code >= 0xac00 && code <= 0xd7a3) return (code - 0xac00) % 28 !== 0;
+    return false;
+  }
+
+  function hmJoinWithWaGwa(names) {
+    const list = Array.isArray(names) ? names.filter(Boolean) : [];
+    if (list.length === 0) return '';
+    if (list.length === 1) return list[0];
+    const head = list.slice(0, -1);
+    const last = list[list.length - 1];
+    const prev = head[head.length - 1];
+    const particle = hmHasHangulBatchim(prev) ? '과' : '와';
+    return `${head.join(', ')}${particle} ${last}`;
+  }
+
+  function hmFormatSignalAge(d, nowMs, presence) {
+    if (presence === 'never') return '신호 없음';
+    let ageMs = hmFiniteNonNeg(d && d.age_ms);
+    if (ageMs === null) {
+      const ts = hmFiniteNonNeg(d && d.last_seen_at);
+      if (ts !== null && ts > 0) ageMs = Math.max(0, nowMs - ts);
+    }
+    if (ageMs === null) {
+      const sm = hmFiniteNonNeg(d && d.silent_minutes);
+      if (sm !== null) ageMs = sm * 60000;
+    }
+    if (ageMs === null) {
+      return presence === 'online' ? '방금 전' : '신호 없음';
+    }
+    if (ageMs < 60000) return '방금 전';
+    const mins = Math.floor(ageMs / 60000);
+    if (mins < 60) return `${mins}분 전`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return `${hours}시간 전`;
+    const days = Math.floor(hours / 24);
+    return `${days}일 전`;
+  }
+
+  function hmTaskSegmentKey(st) {
+    const s = String(st || '').trim().toLowerCase();
+    if (s === 'done' || s === 'human_closed') return 'done';
+    if (s === 'running' || s === 'dispatched' || s === 'accepted') return 'active';
+    if (s === 'verifying' || s === 'verified') return 'verify';
+    if (s === 'blocked') return 'blocked';
+    return 'todo';
+  }
+
+  function hmLooksLikeRawHostId(str, hostId) {
+    const s = String(str || '').trim();
+    if (!s) return true;
+    if (hostId && s === String(hostId).trim()) return true;
+    return /^(?:dev|host|mac|win|lnx)-[a-f0-9]{8,}$/i.test(s) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+  }
+
+  function hmNormalizeFlow(rawFlow) {
+    if (!rawFlow || typeof rawFlow !== 'object' || !Array.isArray(rawFlow.days)) return null;
+    const days = rawFlow.days
+      .filter(d => d && typeof d === 'object')
+      .map(d => {
+        const total = Math.floor(hmFiniteNonNeg(d.total) ?? 0);
+        const done = Math.floor(hmFiniteNonNeg(d.done) ?? 0);
+        return {
+          date: String(d.date || '').trim(),
+          total,
+          done,
+          remaining: Math.max(0, total - done),
+        };
+      });
+    const last7Raw = (rawFlow.last7 && typeof rawFlow.last7 === 'object') ? rawFlow.last7 : {};
+    const last7Done = hmFiniteNonNeg(last7Raw.done);
+    const last7Created = hmFiniteNonNeg(last7Raw.created);
+    const maxVal = days.reduce((acc, d) => Math.max(acc, d.total, d.done), 0);
+    const activeDayCount = days.filter(d => d.total > 0 || d.done > 0).length;
+    const hasEnoughHistory = days.length >= 2 && activeDayCount >= 2;
+    return {
+      days,
+      last7: {
+        done: last7Done !== null ? Math.floor(last7Done) : null,
+        created: last7Created !== null ? Math.floor(last7Created) : null,
+      },
+      maxVal,
+      activeDayCount,
+      latest: days.length > 0 ? days[days.length - 1] : null,
+      hasPoints: days.length > 0,
+      hasEnoughHistory,
+    };
+  }
+
   function hmTaskMaybeStuck(t) {
     if (!t || typeof t !== 'object') return false;
+    if (hmTaskIsHuman(t)) return false;
     const st = String(t.status || '').trim().toLowerCase();
     if (st === 'blocked' || st === 'done' || st === 'human_closed' || st === 'cancelled' || st === 'verified') return false;
     if (typeof t.maybe_stuck === 'boolean') return t.maybe_stuck;
@@ -309,7 +506,10 @@
     const rawDevices = Array.isArray(opts.devices) ? opts.devices : null;
     const rawInbox = Array.isArray(opts.inbox) ? opts.inbox : null;
     const rawFlow = (opts.flow && typeof opts.flow === 'object') ? opts.flow : null;
+    const flowModel = hmNormalizeFlow(rawFlow);
     const rawProjects = Array.isArray(opts.projects) ? opts.projects : [];
+    const rawAreas = Array.isArray(opts.areas) ? opts.areas : [];
+    const rawPeople = Array.isArray(opts.people) ? opts.people : [];
     const scopePid = String(opts.projectId || '').trim();
     const nowMs = (opts.now !== undefined && opts.now !== null && Number.isFinite(Number(opts.now)))
       ? Number(opts.now)
@@ -322,6 +522,20 @@
     rawProjects.forEach(p => {
       if (p && p.project_id) projectMap.set(String(p.project_id), String(p.name || p.project_id));
     });
+    const areaMap = new Map();
+    rawAreas.forEach(a => {
+      if (a && a.area_id) areaMap.set(String(a.area_id), String(a.name || a.area_name || a.area_id));
+    });
+    const peopleMap = new Map();
+    const humanIds = new Set();
+    rawPeople.forEach(p => {
+      if (!p || typeof p !== 'object') return;
+      if (String(p.status || '').trim().toLowerCase() === 'removed') return;
+      const pid = String(p.person_id || p.id || '').trim();
+      if (!pid) return;
+      humanIds.add(pid);
+      peopleMap.set(pid, p);
+    });
 
     const scopedTasks = rawTasks
       ? rawTasks.filter(t => t && (!scopePid || !t.project_id || String(t.project_id) === scopePid))
@@ -333,7 +547,7 @@
       ? rawInbox.filter(it => it && (!scopePid || !it.project_id || String(it.project_id) === scopePid))
       : null;
 
-    const countableTasks = scopedTasks ? scopedTasks.filter(t => !hmTaskCancelled(t.status)) : null;
+    const countableTasks = scopedTasks ? scopedTasks.filter(t => hmTaskCountable(t)) : null;
     const remainingTasks = countableTasks ? countableTasks.filter(t => !hmTaskDone(t.status)) : null;
     const doneTasksFromList = countableTasks ? countableTasks.filter(t => hmTaskDone(t.status)) : null;
 
@@ -356,6 +570,7 @@
     // Map each task to its effective presence
     const effectiveTaskStuck = t => {
       if (!t || typeof t !== 'object') return false;
+      if (hmTaskIsHuman(t, humanIds)) return false;
       const st = String(t.status || '').trim().toLowerCase();
       if (st === 'blocked' || st === 'done' || st === 'human_closed' || st === 'cancelled' || st === 'verified') return false;
       if (hmTaskMaybeStuck(t)) return true;
@@ -753,47 +968,440 @@
     }
 
     // ---------------------------------------------------------
-    // 4. PR 3-ready derived insights (overlaps & unassigned ready)
+    // 4. PR 3: 목표 막대 다섯 칸 · 참여자 한 줄 · 겹칠 수 있어요 · 맡은 쪽 없는 할일
     // ---------------------------------------------------------
+    const memberNameMap = new Map();
+    if (liveDevices) {
+      liveDevices.forEach(d => {
+        (Array.isArray(d.members) ? d.members : []).forEach(m => {
+          if (!m) return;
+          const mLabel = String(m.display_name || m.name || m.peer_id || m.agent_id || '').trim();
+          if (m.peer_id && mLabel) memberNameMap.set(String(m.peer_id), mLabel);
+          if (m.agent_id && mLabel && !memberNameMap.has(String(m.agent_id))) {
+            memberNameMap.set(String(m.agent_id), mLabel);
+          }
+        });
+      });
+    }
+
+    const resolveTaskAreaName = t => {
+      const explicit = String((t && t.area_name) || '').trim();
+      if (explicit) return explicit;
+      const aid = String((t && t.area_id) || '').trim();
+      if (aid && areaMap.has(aid)) return areaMap.get(aid);
+      return aid || '공통';
+    };
+
+    const resolveTaskAssigneeInfo = t => {
+      if (!t || typeof t !== 'object') return null;
+      if (hmTaskIsHuman(t, humanIds)) {
+        const pid = String(t.assignee_person_id || t.assignee_id || '').trim();
+        const person = pid ? peopleMap.get(pid) : null;
+        const label = String(
+          t.assignee_name
+          || (person && (person.display_name || person.name))
+          || (pid === 'owner' ? '대표' : pid)
+        ).trim();
+        if (!pid && !label) return null;
+        return { key: `human:${pid || label}`, id: pid || label, label: label || pid, kind: 'human' };
+      }
+      const aid = String(t.assignee_id || '').trim();
+      if (!aid) return null;
+      const label = String(t.assignee_name || memberNameMap.get(aid) || aid).trim();
+      return { key: `agent:${aid}`, id: aid, label: label || aid, kind: 'agent' };
+    };
+
+    // 4a. Milestones with 5-segment progress bar (sum invariant: done+active+verify+blocked+todo === total)
+    const milestoneItems = msEntries
+      ? msEntries
+        .map(e => {
+          const m = e.m;
+          const mid = String(m.milestone_id || '').trim();
+          const pid = String(m.project_id || scopePid || '').trim();
+          const title = String(m.title || m.name || mid || '목표').trim();
+          const label = hmMilestoneLabel(m, scopePid, projectMap);
+          const projName = String(m.project_name || (pid && projectMap.get(pid)) || '').trim();
+          const seg = { done: 0, active: 0, verify: 0, blocked: 0, todo: 0 };
+          let total = 0;
+
+          if (e.msTasks !== null) {
+            e.msTasks.forEach(t => {
+              const key = hmTaskSegmentKey(t.status);
+              seg[key] += 1;
+            });
+            total = seg.done + seg.active + seg.verify + seg.blocked + seg.todo;
+          } else {
+            const hubTot = Math.floor(hmFiniteNonNeg(m.total_count) ?? 0);
+            const hubDone = Math.min(hubTot, Math.floor(hmFiniteNonNeg(m.done_count) ?? 0));
+            seg.done = hubDone;
+            seg.todo = Math.max(0, hubTot - hubDone);
+            total = seg.done + seg.active + seg.verify + seg.blocked + seg.todo;
+          }
+
+          const isEmpty = total === 0;
+          const pct = isEmpty ? null : Math.max(0, Math.min(100, Math.round((seg.done / total) * 100)));
+          const segMeta = [
+            { key: 'done', label: '끝남', count: seg.done },
+            { key: 'active', label: '진행', count: seg.active },
+            { key: 'verify', label: '검증 기다림', count: seg.verify },
+            { key: 'blocked', label: '막힘', count: seg.blocked },
+            { key: 'todo', label: '남음', count: seg.todo },
+          ].map(s => ({
+            ...s,
+            pct: isEmpty ? 0 : (s.count / total) * 100,
+          }));
+          const health = HOME_HEALTH_LABEL[e.meta.health] ? e.meta.health : 'on_track';
+          let dDayLabel = '';
+          if (e.meta.hasDue && health !== 'done') {
+            dDayLabel = e.meta.dueBadge || '';
+          }
+          let timeline = null;
+          if (e.meta.hasStart && e.meta.hasDue && e.meta.dueMs > e.meta.startMs) {
+            const startDay = hmLocalDayIndex(e.meta.startMs);
+            const dueDay = hmLocalDayIndex(e.meta.dueMs);
+            const nowDay = hmLocalDayIndex(nowMs);
+            if (startDay !== null && dueDay !== null && nowDay !== null) {
+              const span = Math.max(1, dueDay - startDay);
+              const rawPct = ((nowDay - startDay) / span) * 100;
+              timeline = {
+                startMs: e.meta.startMs,
+                dueMs: e.meta.dueMs,
+                startLabel: hmFormatDueDate(e.meta.startMs, nowMs),
+                dueLabel: hmFormatDueDate(e.meta.dueMs, nowMs),
+                todayPct: Math.max(0, Math.min(100, rawPct)),
+                todayInRange: rawPct >= 0 && rawPct <= 100,
+              };
+            }
+          }
+          const summaryAria = isEmpty
+            ? `${label}: 할일 없음`
+            : `${label}: ${segMeta.map(s => `${s.label} ${s.count}`).join(', ')} (총 ${total}개)`;
+          return {
+            milestoneId: mid || null,
+            projectId: pid || null,
+            projectName: projName,
+            title,
+            label,
+            health,
+            healthLabel: HOME_HEALTH_LABEL[health],
+            startMs: e.meta.startMs,
+            dueMs: e.meta.dueMs,
+            dueLabel: e.meta.hasDue ? hmFormatDueDate(e.meta.dueMs, nowMs) : '마감 없음',
+            daysLeft: e.meta.daysLeft,
+            daysOverdue: e.meta.daysOverdue,
+            dDayLabel,
+            timeline,
+            total,
+            done: seg.done,
+            pct,
+            isEmpty,
+            segments: seg,
+            segmentList: segMeta,
+            summaryAria,
+          };
+        })
+        .sort((a, b) => {
+          const ha = HOME_HEALTH_ORDER[a.health] ?? 3;
+          const hb = HOME_HEALTH_ORDER[b.health] ?? 3;
+          if (ha !== hb) return ha - hb;
+          const aHas = a.dueMs !== null;
+          const bHas = b.dueMs !== null;
+          if (aHas !== bHas) return aHas ? -1 : 1;
+          if (aHas && bHas && a.dueMs !== b.dueMs) return a.dueMs - b.dueMs;
+          return a.label.localeCompare(b.label);
+        })
+      : null;
+
+    // 4b. Overlaps: 2+ active (running/dispatched/accepted) tasks sharing same area_id with different assignees
     const possibleOverlaps = [];
     if (countableTasks) {
       const byArea = new Map();
       countableTasks.forEach(t => {
         const st = String(t.status || '').trim().toLowerCase();
-        if (st !== 'running' && st !== 'verifying') return;
-        const area = String(t.area_id || '').trim();
-        const who = String(t.assignee_id || '').trim();
-        if (!area || !who) return;
-        if (!byArea.has(area)) byArea.set(area, []);
-        byArea.get(area).push(t);
+        if (!HOME_OVERLAP_STATUSES.has(st)) return;
+        const areaId = String(t.area_id || '').trim();
+        const who = resolveTaskAssigneeInfo(t);
+        if (!areaId || !who) return;
+        if (!byArea.has(areaId)) byArea.set(areaId, { areaName: resolveTaskAreaName(t), list: [] });
+        byArea.get(areaId).list.push({ t, who });
       });
-      byArea.forEach((list, areaId) => {
-        const assignees = Array.from(new Set(list.map(t => String(t.assignee_id || '').trim()).filter(Boolean)));
-        if (assignees.length >= 2) {
+      byArea.forEach((bucket, areaId) => {
+        const uniqByKey = new Map();
+        bucket.list.forEach(({ who }) => {
+          if (!uniqByKey.has(who.key)) uniqByKey.set(who.key, who);
+        });
+        if (uniqByKey.size >= 2) {
+          const uniqueWho = Array.from(uniqByKey.values());
+          const assigneeLabels = uniqueWho.map(w => w.label);
           possibleOverlaps.push({
             areaId,
-            assignees,
-            taskIds: list.map(t => String(t.task_id || '')).filter(Boolean),
+            areaName: bucket.areaName,
+            assignees: uniqueWho.map(w => w.id),
+            assigneeLabels,
+            taskIds: bucket.list.map(({ t }) => String(t.task_id || '')).filter(Boolean),
+            summary: `${hmJoinWithWaGwa(assigneeLabels)}, ${bucket.areaName}`,
           });
         }
       });
+      possibleOverlaps.sort((a, b) => a.areaName.localeCompare(b.areaName));
     }
 
-    const doneTaskIds = new Set(doneTasksFromList ? doneTasksFromList.map(t => String(t.task_id || '')).filter(Boolean) : []);
-    const unassignedReadyCount = countableTasks
-      ? countableTasks.filter(t => {
-        const st = String(t.status || '').trim().toLowerCase();
-        if (st !== 'queued' && st !== 'requeued') return false;
-        if (String(t.assignee_id || '').trim()) return false;
-        const startAt = hmFiniteNonNeg(t.start_at);
-        if (startAt !== null && startAt > nowMs) return false;
-        const deps = Array.isArray(t.depends_on)
-          ? t.depends_on
-          : (Array.isArray(t.blocked_by) ? t.blocked_by : []);
-        if (deps.some(d => d && !doneTaskIds.has(String(d)))) return false;
-        return true;
-      }).length
+    // 4c. Participants (1 row per participant, hides raw device IDs, human assignees never show "신호 없음")
+    const pickBestWork = taskList => {
+      if (!taskList || !taskList.length) return { text: '대기 중', count: 0, taskId: null, topStatus: '' };
+      const activePool = taskList.filter(t => !hmTaskDone(t.status));
+      if (!activePool.length) return { text: '대기 중', count: 0, taskId: null, topStatus: '' };
+      activePool.sort((a, b) => {
+        const ra = HOME_WORK_STATUS_RANK[String(a.status || '').trim().toLowerCase()] ?? 9;
+        const rb = HOME_WORK_STATUS_RANK[String(b.status || '').trim().toLowerCase()] ?? 9;
+        if (ra !== rb) return ra - rb;
+        return (hmFiniteNonNeg(b.updated_at) ?? 0) - (hmFiniteNonNeg(a.updated_at) ?? 0);
+      });
+      const top = activePool[0];
+      const title = hmCleanTitle(top.title, top.task_id || '할일');
+      return {
+        text: activePool.length > 1 ? `${title} +${activePool.length - 1}` : title,
+        count: activePool.length,
+        taskId: String(top.task_id || '') || null,
+        topStatus: String(top.status || '').trim().toLowerCase(),
+      };
+    };
+
+    const participants = [];
+    const seenAgentKeys = new Set();
+    const seenHumanKeys = new Set();
+    const peopleByName = new Map();
+    const mergedTasksByHumanKey = new Map();
+
+    rawPeople.forEach(p => {
+      if (!p || typeof p !== 'object') return;
+      if (String(p.status || '').trim().toLowerCase() === 'removed') return;
+      const pid = String(p.person_id || p.id || '').trim();
+      const dispName = String(p.display_name || p.name || (pid === 'owner' ? '대표' : pid)).trim();
+      if (dispName) peopleByName.set(dispName.toLowerCase(), pid || dispName);
+    });
+
+    const addMergedHumanTask = (humanKey, task) => {
+      if (!humanKey || !task) return;
+      if (!mergedTasksByHumanKey.has(humanKey)) mergedTasksByHumanKey.set(humanKey, new Map());
+      const tid = String(task.task_id || `${mergedTasksByHumanKey.get(humanKey).size}`);
+      mergedTasksByHumanKey.get(humanKey).set(tid, task);
+    };
+
+    const formatDeviceLabel = d => {
+      const disp = String((d && d.display_name) || '').trim();
+      const hostId = String((d && d.host_id) || '').trim();
+      const personName = String((d && d.person_name) || '').trim();
+      const cleanComp = (!hmLooksLikeRawHostId(disp, hostId)) ? disp : '연결된 컴퓨터';
+      if (personName && cleanComp && !cleanComp.includes(personName)) {
+        return `${cleanComp} (${personName})`;
+      }
+      return cleanComp;
+    };
+
+    if (liveDevices) {
+      liveDevices.forEach(d => {
+        const pres = hmDevicePresence(d, nowMs);
+        const hostId = String(d.host_id || '').trim();
+        const devPersonId = String(d.person_id || '').trim();
+        const devPersonName = String(d.person_name || '').trim();
+        const compLabel = formatDeviceLabel(d);
+        const sigLabel = hmFormatSignalAge(d, nowMs, pres);
+        const members = Array.isArray(d.members) ? d.members : [];
+        members.forEach(m => {
+          if (!m) return;
+          const peerId = String(m.peer_id || m.agent_id || m.name || '').trim();
+          const dispName = String(m.display_name || m.name || peerId || '에이전트').trim();
+          const dispLow = dispName.toLowerCase();
+          const mPersonId = String(m.person_id || '').trim();
+          const key = peerId || dispName;
+          if (!key || seenAgentKeys.has(key)) return;
+
+          const mTasks = countableTasks
+            ? countableTasks.filter(t => {
+              if (hmTaskIsHuman(t, humanIds)) return false;
+              const aid = String(t.assignee_id || '').trim();
+              return aid && (aid === peerId || (m.agent_id && aid === String(m.agent_id)));
+            })
+            : [];
+
+          // Deduplicate: if this member IS the same person (e.g. 민지), merge into the person row instead of adding twice!
+          const matchedHumanKey = (mPersonId && peopleMap.has(mPersonId) && (m.is_human || m.kind === 'human' || dispLow === String(peopleMap.get(mPersonId).display_name || peopleMap.get(mPersonId).name || '').trim().toLowerCase() || peerId === mPersonId))
+            ? mPersonId
+            : (peopleMap.has(peerId)
+              ? peerId
+              : (peopleByName.has(dispLow) ? peopleByName.get(dispLow) : ''));
+          if (matchedHumanKey) {
+            seenAgentKeys.add(key);
+            mTasks.forEach(t => addMergedHumanTask(matchedHumanKey, t));
+            return;
+          }
+          // Also handle device with person_name matching member display_name even without people list
+          if (devPersonId && devPersonName && dispLow === devPersonName.toLowerCase()) {
+            seenAgentKeys.add(key);
+            mTasks.forEach(t => addMergedHumanTask(devPersonId, t));
+            return;
+          }
+
+          seenAgentKeys.add(key);
+          const annotatedTasks = mTasks.map(t => ({ ...t, _stuck: effectiveTaskStuck(t) }));
+          const work = pickBestWork(mTasks);
+          const st = deriveParticipantStatus({ kind: 'agent', presence: pres }, annotatedTasks);
+
+          participants.push({
+            key: `agent:${key}`,
+            kind: 'agent',
+            name: dispName,
+            computer: compLabel,
+            currentWork: work.text,
+            currentTaskId: work.taskId,
+            activeCount: work.count,
+            statusLabel: st.statusLabel,
+            statusTone: st.statusTone,
+            lastSignal: sigLabel,
+            presence: pres,
+          });
+        });
+      });
+    }
+
+    // Collect humans from `people` and from any human-assigned tasks
+    const pushHumanParticipant = (personId, displayName, invitedByText) => {
+      const pid = String(personId || '').trim();
+      const name = String(displayName || (pid === 'owner' ? '대표' : pid)).trim();
+      const key = pid || name;
+      const nameLow = name.toLowerCase();
+      if (!key || seenHumanKeys.has(key) || seenHumanKeys.has(`name:${nameLow}`)) return;
+      seenHumanKeys.add(key);
+      if (nameLow) seenHumanKeys.add(`name:${nameLow}`);
+
+      const hTaskMap = new Map();
+      if (countableTasks) {
+        countableTasks.forEach(t => {
+          if (!hmTaskIsHuman(t, humanIds)) return;
+          const tPid = String(t.assignee_person_id || t.assignee_id || '').trim();
+          const tName = String(t.assignee_name || '').trim();
+          if ((pid && tPid === pid) || (name && tName === name)) {
+            const tid = String(t.task_id || `${hTaskMap.size}`);
+            hTaskMap.set(tid, t);
+          }
+        });
+      }
+      if (mergedTasksByHumanKey.has(key)) {
+        mergedTasksByHumanKey.get(key).forEach((t, tid) => hTaskMap.set(tid, t));
+      }
+      const hTasks = Array.from(hTaskMap.values());
+      const work = pickBestWork(hTasks);
+      const st = deriveParticipantStatus({ kind: 'human', presence: 'human' }, hTasks);
+
+      participants.push({
+        key: `human:${key}`,
+        kind: 'human',
+        name,
+        computer: invitedByText || (pid === 'owner' ? '직접 참여' : '초대된 팀원'),
+        currentWork: work.text,
+        currentTaskId: work.taskId,
+        activeCount: work.count,
+        statusLabel: st.statusLabel,
+        statusTone: st.statusTone,
+        lastSignal: '사람 담당',
+        presence: 'human',
+      });
+    };
+
+    rawPeople.forEach(p => {
+      if (!p || typeof p !== 'object') return;
+      if (String(p.status || '').trim().toLowerCase() === 'removed') return;
+      const pid = String(p.person_id || p.id || '').trim();
+      const dispName = String(p.display_name || p.name || (pid === 'owner' ? '대표' : pid)).trim();
+      const invBy = String(p.invited_by_name || p.invited_by || '').trim();
+      let sourceLabel = '';
+      if (invBy) {
+        const invPerson = peopleMap.get(invBy);
+        const invName = (invPerson && (invPerson.display_name || invPerson.name)) || (invBy === 'owner' ? '대표' : invBy);
+        sourceLabel = `${invName} 초대`;
+      } else if (Array.isArray(p.devices) && p.devices.length > 0) {
+        const firstDev = p.devices.find(x => x && !hmLooksLikeRawHostId(x.display_name, x.host_id));
+        if (firstDev) sourceLabel = String(firstDev.display_name).trim();
+      }
+      pushHumanParticipant(pid, dispName, sourceLabel);
+    });
+
+    if (countableTasks) {
+      countableTasks.forEach(t => {
+        if (!hmTaskIsHuman(t, humanIds)) return;
+        const pid = String(t.assignee_person_id || t.assignee_id || '').trim();
+        const dispName = String(t.assignee_name || (pid === 'owner' ? '대표' : pid)).trim();
+        const invBy = String(t.invited_by_name || t.invited_by || '').trim();
+        pushHumanParticipant(pid, dispName, invBy ? `${invBy} 초대` : '');
+      });
+    }
+
+    // Sort participant table: "신호 없음" (0) and "막힘" (1) at the very top
+    participants.sort((a, b) => {
+      const sa = HOME_PARTICIPANT_STATUS_ORDER[a.statusLabel] ?? 8;
+      const sb = HOME_PARTICIPANT_STATUS_ORDER[b.statusLabel] ?? 8;
+      if (sa !== sb) return sa - sb;
+      if (a.kind !== b.kind) return a.kind === 'agent' ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    // Derive top KPI working summary DIRECTLY from the deduplicated participants list
+    // Invariant: sum(workingCounts) === participants.length
+    const workingCounts = { '신호 없음': 0, '막힘': 0, '검증 기다림': 0, '일하는 중': 0, '쉬는 중': 0 };
+    if (participants.length > 0) {
+      participants.forEach(p => {
+        if (Object.prototype.hasOwnProperty.call(workingCounts, p.statusLabel)) {
+          workingCounts[p.statusLabel] += 1;
+        } else {
+          workingCounts['쉬는 중'] += 1;
+        }
+      });
+      workingActive = workingCounts['일하는 중'];
+      workingTotal = participants.length;
+      if (liveWorking === null) liveWorking = workingActive;
+      const restParts = [];
+      ['신호 없음', '막힘', '검증 기다림', '쉬는 중'].forEach(label => {
+        if (workingCounts[label] > 0) restParts.push(`${label} ${workingCounts[label]}`);
+      });
+      workingSub = (workingTotal - workingActive === 0) ? '모두 일하는 중' : restParts.join(' · ');
+    }
+
+    // 4d. Ready unassigned tasks: queued/requeued, no assignee, all deps done, start_at passed (or unset)
+    const allDoneTaskIds = new Set(
+      (rawTasks || [])
+        .filter(t => t && hmTaskDone(t.status))
+        .map(t => String(t.task_id || '').trim())
+        .filter(Boolean)
+    );
+    const unassignedReadyList = countableTasks
+      ? countableTasks
+        .filter(t => {
+          const st = String(t.status || '').trim().toLowerCase();
+          if (st !== 'queued' && st !== 'requeued') return false;
+          if (String(t.assignee_id || '').trim()) return false;
+          if (String(t.assignee_person_id || '').trim()) return false;
+          const startAt = hmFiniteNonNeg(t.start_at);
+          if (startAt !== null && startAt > nowMs) return false;
+          const deps = Array.isArray(t.depends_on)
+            ? t.depends_on
+            : (Array.isArray(t.blocked_by) ? t.blocked_by : []);
+          if (deps.some(d => {
+            const depId = (d && typeof d === 'object') ? String(d.task_id || '').trim() : String(d || '').trim();
+            return depId && !allDoneTaskIds.has(depId);
+          })) return false;
+          return true;
+        })
+        .map(t => ({
+          taskId: String(t.task_id || '').trim(),
+          projectId: String(t.project_id || scopePid || '').trim() || null,
+          areaName: resolveTaskAreaName(t),
+          title: hmCleanTitle(t.title, t.task_id || '할일'),
+          priority: String(t.priority || '').trim() || null,
+          startAt: hmFiniteNonNeg(t.start_at),
+        }))
       : null;
+    const unassignedReadyCount = unassignedReadyList ? unassignedReadyList.length : null;
 
     // ---------------------------------------------------------
     // 5. 확인할 일 queue (exact priority order 1..6, top 5)
@@ -1282,8 +1890,13 @@
         workingActive,
         workingTotal,
       },
+      milestones: milestoneItems,
+      participants,
+      workingCounts,
       possibleOverlaps,
       unassignedReadyCount,
+      unassignedReadyTasks: unassignedReadyList,
+      flow: flowModel,
       inboxItems: filteredQueue,
       topInbox,
       inboxOverflowCount,
@@ -1294,6 +1907,7 @@
 
   if (typeof globalThis !== 'undefined') {
     globalThis.buildHomeModel = buildHomeModel;
+    globalThis.deriveParticipantStatus = deriveParticipantStatus;
     globalThis.hmDueCalendarMeta = hmDueCalendarMeta;
     globalThis.hmAssigneeLabel = hmAssigneeLabel;
   }

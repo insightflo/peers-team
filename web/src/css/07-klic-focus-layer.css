@@ -694,3 +694,195 @@ p,.onb-helper{text-wrap:pretty}
   .hm-inline-acts{width:100%;justify-content:flex-end}
   .hm-inline-acts .btn{min-height:40px}
 }
+
+/* =========================================================
+   V024-HOME-PR3: 목표와 일정 · 지난 2주 진척 · 누가 무엇을
+   ========================================================= */
+.hm-pr3-grid{
+  display:grid;
+  grid-template-columns:minmax(0,1.25fr) minmax(0,.75fr);
+  gap:10px;
+  margin-bottom:12px;
+}
+.hm-card{
+  background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);
+  box-shadow:var(--shadow-sm);padding:12px 14px;min-width:0;display:flex;flex-direction:column;gap:10px;
+}
+.hm-people{grid-column:1 / -1}
+.hm-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.hm-kind-pill.sm{min-width:0;padding:2px 7px;font-size:11px;line-height:1.35}
+.hm-kind-pill.tone-ok{background:var(--emerald-bg);border-color:var(--emerald-bd);color:var(--emerald)}
+
+/* 목표와 일정 (5칸 막대) */
+.hm-ms-list{display:flex;flex-direction:column}
+.hm-ms-row{
+  width:100%;display:flex;flex-direction:column;gap:6px;
+  padding:9px 6px;border:0;border-top:1px solid var(--border);border-radius:var(--r-sm);
+  background:transparent;color:inherit;text-align:left;cursor:pointer;
+}
+.hm-ms-row:first-child{border-top:0;padding-top:4px}
+.hm-ms-row:hover{background:var(--surface-2)}
+.hm-ms-top{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+.hm-ms-title-grp{display:flex;align-items:center;gap:7px;min-width:0;flex:1}
+.hm-ms-title{font-size:13px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-ms-due{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums}
+.hm-ms-dday{font-weight:700;font-size:11.5px;color:var(--soft)}
+.hm-ms-dday.tone-danger{color:var(--red)}
+.hm-ms-dday.tone-warn{color:var(--amber)}
+.hm-ms-dday.tone-info{color:var(--cyan)}
+.hm-ms-pct{font-weight:800;color:var(--text);min-width:34px;text-align:right}
+.hm-ms-frac{font-size:11.5px;color:var(--muted)}
+.hm-ms-bar{
+  display:flex;width:100%;height:8px;border-radius:var(--r-pill);
+  overflow:hidden;background:var(--surface-3);border:1px solid var(--border);
+}
+.hm-ms-bar.is-empty{height:20px;align-items:center;justify-content:center;background:var(--surface-2);border-style:dashed;border-color:var(--border-2)}
+.hm-ms-empty-txt{font-size:11.5px;color:var(--muted);font-weight:600}
+.hm-ms-seg{display:block;height:100%;min-width:3px}
+.hm-ms-seg.seg-done,.hm-leg-dot.seg-done{background:var(--emerald)}
+.hm-ms-seg.seg-active,.hm-leg-dot.seg-active{background:var(--klic-accent)}
+.hm-ms-seg.seg-verify,.hm-leg-dot.seg-verify{background:var(--amber)}
+.hm-ms-seg.seg-blocked,.hm-leg-dot.seg-blocked{background:var(--red)}
+.hm-ms-seg.seg-todo,.hm-leg-dot.seg-todo{background:var(--border-2)}
+.hm-ms-legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--soft)}
+.hm-ms-leg-item{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.hm-ms-leg-item.is-zero{opacity:.55}
+.hm-ms-leg-item b{color:var(--text);font-weight:700}
+.hm-leg-dot{display:inline-block;width:7px;height:7px;border-radius:2px;flex-shrink:0}
+.hm-ms-meta-empty{font-size:11.5px;color:var(--muted)}
+.hm-ms-timeline{
+  display:flex;align-items:center;gap:8px;width:100%;
+  margin:4px 0 2px;padding-top:10px;min-width:0;
+}
+.hm-ms-tl-edge{
+  font-size:10.5px;color:var(--muted);white-space:nowrap;flex-shrink:0;font-variant-numeric:tabular-nums;
+}
+.hm-ms-tl-track{
+  position:relative;flex:1;min-width:0;height:4px;
+  border-radius:var(--r-pill);background:var(--surface-3);border:1px solid var(--border);
+}
+.hm-ms-tl-elapsed{
+  position:absolute;left:0;top:-1px;bottom:-1px;border-radius:var(--r-pill);
+  background:var(--border-2);
+}
+.hm-ms-today{
+  position:absolute;top:-5px;bottom:-5px;width:2px;margin-left:-1px;
+  background:var(--klic-accent);border-radius:1px;
+}
+.hm-ms-today-lbl{
+  position:absolute;bottom:calc(100% + 1px);left:50%;transform:translateX(-50%);
+  font-style:normal;font-size:9.5px;font-weight:700;color:var(--klic-accent);white-space:nowrap;
+}
+.hm-ms-more-btn{align-self:flex-start}
+.hm-ms-done-fold{
+  border-top:1px solid var(--border);padding-top:8px;
+}
+.hm-ms-done-fold>summary{
+  cursor:pointer;font-size:12px;font-weight:700;color:var(--soft);padding:2px 4px;
+}
+.hm-ms-done-fold>.hm-ms-list{margin-top:6px}
+
+/* 지난 2주 진척 */
+.hm-flow-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--border);border:1px solid var(--border);border-radius:var(--r-sm);overflow:hidden}
+.hm-flow-stat{background:var(--surface-2);padding:7px 9px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.hm-flow-stat span{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-flow-stat b{font-size:14px;font-weight:800;color:var(--text);font-variant-numeric:tabular-nums}
+.hm-flow-chart-wrap{width:100%;min-width:0}
+.hm-flow-svg{display:block;width:100%;height:auto;max-height:150px}
+.hm-flow-grid{stroke:var(--border);stroke-width:1}
+.hm-flow-grid.is-dashed{stroke-dasharray:3 3}
+.hm-flow-axis{stroke:var(--border-2);stroke-width:1}
+.hm-flow-tick{fill:var(--muted);font-size:9.5px;font-variant-numeric:tabular-nums}
+.hm-flow-done-fill{fill:var(--emerald-bg);opacity:.7}
+.hm-flow-line-total{fill:none;stroke:var(--muted);stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.hm-flow-line-done{fill:none;stroke:var(--emerald);stroke-width:2.1;stroke-linejoin:round;stroke-linecap:round}
+.hm-flow-dot-total{fill:var(--muted)}
+.hm-flow-dot-done{fill:var(--emerald)}
+.hm-flow-legend{display:flex;align-items:center;gap:12px;font-size:11.5px;color:var(--soft)}
+.hm-flow-legend span{display:inline-flex;align-items:center;gap:5px}
+.hm-leg-line{display:inline-block;width:14px;height:2px;border-radius:1px}
+.hm-leg-line.total{background:var(--muted)}
+.hm-leg-line.done{background:var(--emerald)}
+.hm-flow-empty{
+  flex:1;min-height:112px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  padding:14px;border-radius:var(--r-sm);background:var(--surface-2);border:1px dashed var(--border-2);text-align:center;
+}
+.hm-flow-empty p{margin:0;font-size:12.5px;color:var(--soft)}
+
+/* 누가 무엇을 · 겹칠 수 있어요 · 맡은 쪽 없는 할일 */
+.hm-overlap-list{display:flex;flex-direction:column;gap:5px}
+.hm-overlap-note{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:7px 10px;border-radius:var(--r-sm);background:var(--amber-bg);border:1px solid var(--amber-bd);
+  font-size:12px;color:var(--text);
+}
+.hm-overlap-txt{font-weight:600;color:var(--text)}
+.hm-people-wrap{overflow-x:auto}
+.hm-people-table{width:100%;border-collapse:collapse;font-size:12.5px}
+.hm-people-table th{
+  padding:6px 8px;border-bottom:1px solid var(--border);
+  font-size:11px;font-weight:700;color:var(--muted);text-align:left;white-space:nowrap;
+}
+.hm-people-table th.num,.hm-people-table td.num{text-align:right}
+.hm-people-table td{padding:8px;border-bottom:1px solid var(--border);vertical-align:middle}
+.hm-people-table tbody tr:last-child td{border-bottom:0}
+.hm-person-name{font-weight:700;color:var(--text)}
+.hm-person-tag{
+  display:inline-flex;align-items:center;margin-left:6px;padding:1px 5px;
+  border-radius:var(--r-sm);border:1px solid var(--border);background:var(--surface-2);
+  font-size:10.5px;font-weight:700;color:var(--soft);vertical-align:middle;
+}
+.hm-person-comp{color:var(--soft);white-space:nowrap}
+.hm-person-work{max-width:340px;min-width:140px}
+.hm-work-link{
+  appearance:none;border:0;background:transparent;padding:0;margin:0;
+  color:var(--text);font:inherit;font-weight:600;text-align:left;cursor:pointer;
+  display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.hm-work-link:hover{color:var(--klic-accent);text-decoration:underline}
+.hm-person-sig{color:var(--soft);white-space:nowrap;font-variant-numeric:tabular-nums}
+.hm-unassigned-strip{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding:8px 10px;border-radius:var(--r-sm);background:var(--surface-2);border:1px solid var(--border);
+}
+.hm-unassigned-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;flex:1}
+.hm-unassigned-lbl{font-size:12px;font-weight:700;color:var(--soft)}
+.hm-unassigned-cnt{font-size:13px;font-weight:800;color:var(--text);font-variant-numeric:tabular-nums}
+.hm-unassigned-none{font-size:12px;color:var(--muted)}
+.hm-unassigned-chips{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.hm-unassigned-chip{
+  appearance:none;border:1px solid var(--border);background:var(--surface);color:var(--text);
+  border-radius:var(--r-sm);padding:2px 8px;font-size:11.5px;font-weight:600;cursor:pointer;
+  max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.hm-unassigned-chip:hover{border-color:var(--klic-control-border-hover);background:var(--surface-3)}
+.hm-unassigned-more{font-size:11.5px;color:var(--muted);font-weight:700}
+
+:root[data-theme="dark"] .hm-flow-done-fill{fill:rgba(13,122,90,.28)}
+:root[data-theme="dark"] .hm-overlap-note{background:rgba(131,86,0,.18);border-color:rgba(240,212,148,.32)}
+:root[data-theme="dark"] .hm-kind-pill.tone-ok{background:rgba(13,122,90,.18);border-color:rgba(182,227,211,.3);color:#34d399}
+
+@media (max-width:960px){
+  .hm-pr3-grid{grid-template-columns:1fr}
+}
+@media (max-width:820px),(max-height:480px) and (orientation:landscape){
+  .hm-card{padding:11px 12px}
+  .hm-ms-top{flex-direction:column;align-items:flex-start;gap:4px}
+  .hm-ms-due{font-size:11.5px}
+  .hm-ms-legend{gap:8px}
+  .hm-people-table thead{display:none}
+  .hm-people-table,.hm-people-table tbody,.hm-people-table tr,.hm-people-table td{display:block;width:100%}
+  .hm-people-table tr{
+    padding:9px 10px;border:1px solid var(--border);border-radius:var(--r-sm);
+    background:var(--surface-2);margin-bottom:6px;
+  }
+  .hm-people-table tr:last-child{margin-bottom:0}
+  .hm-people-table td{
+    display:flex;align-items:center;justify-content:space-between;gap:8px;
+    padding:3px 0;border:0;text-align:right;white-space:normal;max-width:none;min-width:0;
+  }
+  .hm-people-table td::before{
+    content:attr(data-label);font-size:11.5px;color:var(--muted);font-weight:600;flex-shrink:0;text-align:left;
+  }
+  .hm-work-link{text-align:right}
+}
