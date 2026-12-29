@@ -279,11 +279,32 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
     // GET /api/tasks/<id>/audit
     if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "audit" {
         let task_id = parts[2];
-        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        return match db::list_task_audit(&conn, task_id) {
-            Ok(audit) => HttpResponse::json(200, json!({"task_id": task_id, "audit": audit})),
-            Err(e) => db_err_response(e),
+        let pagination = match parse_query_pagination(
+            req.query_param("limit"),
+            req.query_param("offset"),
+        ) {
+            Ok(p) => p,
+            Err(msg) => return HttpResponse::json(400, json!({"error": msg})),
         };
+        let audit = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::list_task_audit(&conn, task_id) {
+                Ok(a) => a,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        let page = paginate_vec(audit, pagination.limit, pagination.offset);
+        return HttpResponse::json(
+            200,
+            json!({
+                "task_id": task_id,
+                "audit": page.items,
+                "total": page.total,
+                "limit": page.limit,
+                "offset": page.offset,
+                "has_more": page.has_more,
+            }),
+        );
     }
 
     // GET /api/tasks/<id>/evidence
@@ -299,13 +320,32 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
     // GET /api/tasks/<id>/timeline — unified chronological comment/audit/evidence feed (UXI-R01)
     if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "timeline" {
         let task_id = parts[2];
-        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        return match db::get_task_timeline(&conn, task_id) {
-            Ok(entries) => {
-                HttpResponse::json(200, json!({"task_id": task_id, "entries": entries}))
-            }
-            Err(e) => db_err_response(e),
+        let pagination = match parse_query_pagination(
+            req.query_param("limit"),
+            req.query_param("offset"),
+        ) {
+            Ok(p) => p,
+            Err(msg) => return HttpResponse::json(400, json!({"error": msg})),
         };
+        let entries = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            match db::get_task_timeline(&conn, task_id) {
+                Ok(e) => e,
+                Err(e) => return db_err_response(e),
+            }
+        };
+        let page = paginate_vec(entries, pagination.limit, pagination.offset);
+        return HttpResponse::json(
+            200,
+            json!({
+                "task_id": task_id,
+                "entries": page.items,
+                "total": page.total,
+                "limit": page.limit,
+                "offset": page.offset,
+                "has_more": page.has_more,
+            }),
+        );
     }
 
     // GET /api/areas/<id>/commits — persisted recent commits w/ local git fallback (UXI-R01)

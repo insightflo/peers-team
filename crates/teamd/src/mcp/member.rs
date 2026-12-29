@@ -967,6 +967,9 @@ pub(super) fn execute_member_tool(
         }
         "submit_evidence" => {
             let mut payload = super::verdict::evidence_payload(args);
+            if let Err(msg) = crate::server::limits::validate_evidence_payload_json(&payload) {
+                return tool_result_err(msg);
+            }
             let task_id = payload
                 .get("task_id")
                 .and_then(Value::as_str)
@@ -1079,7 +1082,16 @@ pub(super) fn execute_member_tool(
             }
             body.insert("status".into(), Value::String("queued".to_string()));
             body.insert("created_by".into(), Value::String(host_id.to_string()));
-            let created = match db::create_task(&conn, &Value::Object(body)) {
+            let body_obj = Value::Object(body);
+            if let Err(msg) = crate::server::limits::validate_json_str_size(
+                &body_obj,
+                "description",
+                "task description",
+                crate::server::limits::MAX_TASK_DESCRIPTION_BYTES,
+            ) {
+                return tool_result_err(msg);
+            }
+            let created = match db::create_task(&conn, &body_obj) {
                 Ok(t) => t,
                 Err(e) => return tool_result_err(e.to_string()),
             };
@@ -1129,7 +1141,16 @@ pub(super) fn execute_member_tool(
                     "Only acceptance_criteria checklist updates are allowed on an approved task.",
                 );
             }
-            match db::update_task(&conn, task_id, &Value::Object(filtered), host_id) {
+            let filtered_obj = Value::Object(filtered);
+            if let Err(msg) = crate::server::limits::validate_json_str_size(
+                &filtered_obj,
+                "description",
+                "task description",
+                crate::server::limits::MAX_TASK_DESCRIPTION_BYTES,
+            ) {
+                return tool_result_err(msg);
+            }
+            match db::update_task(&conn, task_id, &filtered_obj, host_id) {
                 Ok(u) => {
                     drop(conn);
                     state.publish("task_updated", Some(json!({"task_id": task_id})));
@@ -1152,6 +1173,13 @@ pub(super) fn execute_member_tool(
             let body = opt_nonempty(args, "body")
                 .or_else(|| opt_nonempty(args, "text"))
                 .unwrap_or("");
+            if let Err(msg) = crate::server::limits::validate_byte_size(
+                "comment body",
+                body.len(),
+                crate::server::limits::MAX_COMMENT_BODY_BYTES,
+            ) {
+                return tool_result_err(msg);
+            }
             let requested_kind = opt_nonempty(args, "entry_kind").unwrap_or("worklog");
             let entry_kind = if matches!(requested_kind, "worklog" | "decision")
                 && !is_own_host(&task, host_id)
@@ -1168,6 +1196,19 @@ pub(super) fn execute_member_tool(
         "get_task_timeline" => {
             let Some(task_id) = opt_nonempty(args, "task_id") else {
                 return tool_result_err("task_id is required.");
+            };
+            let limit = match optional_integer_arg(args, "limit") {
+                Ok(v) => v
+                    .map(|n| n.clamp(1, crate::server::limits::MAX_TIMELINE_LIMIT as i64) as usize)
+                    .unwrap_or(crate::server::limits::DEFAULT_TIMELINE_LIMIT),
+                Err(e) => return tool_result_err(e),
+            };
+            let offset = match optional_integer_arg(args, "offset") {
+                Ok(Some(n)) if n < 0 => {
+                    return tool_result_err("offset must be a non-negative integer.");
+                }
+                Ok(v) => v.unwrap_or(0) as usize,
+                Err(e) => return tool_result_err(e),
             };
             let task = match require_task(&conn, &allowed, task_id) {
                 Ok(t) => t,
@@ -1249,11 +1290,20 @@ pub(super) fn execute_member_tool(
                 .into_iter()
                 .map(strip_sensitive_evidence)
                 .collect();
+            let audit_page = crate::server::limits::paginate_vec(audit, limit, offset);
+            let comments_page = crate::server::limits::paginate_vec(comments, limit, offset);
+            let ev_page = crate::server::limits::paginate_vec(ev, limit, offset);
+            let total = audit_page.total + comments_page.total + ev_page.total;
+            let has_more = audit_page.has_more || comments_page.has_more || ev_page.has_more;
             tool_result_ok(json!({
                 "task": mask_hidden_deps(&conn, &allowed, person_id, task),
-                "audit": audit,
-                "comments": comments,
-                "evidence": ev,
+                "audit": audit_page.items,
+                "comments": comments_page.items,
+                "evidence": ev_page.items,
+                "limit": limit,
+                "offset": offset,
+                "total": total,
+                "has_more": has_more,
             }))
         }
         "open_decision" => {

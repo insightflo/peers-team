@@ -8964,6 +8964,157 @@ fn unauthenticated_per_ip_cap_leaves_authenticated_requests_unaffected() {
 }
 
 #[test]
+fn payload_size_limits_reject_oversized_description_comment_and_evidence() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+
+    // Exact task description limit (64 KiB) succeeds; +1 byte returns 413.
+    let desc_ok = "a".repeat(MAX_TASK_DESCRIPTION_BYTES);
+    let desc_over = "a".repeat(MAX_TASK_DESCRIPTION_BYTES + 1);
+    let (s, created) = http_json(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({
+            "project_id": "peers-bridge",
+            "area_id": "web",
+            "title": "size limit task",
+            "description": desc_ok,
+        })),
+        None,
+    );
+    assert_eq!(s, 201, "{created:?}");
+    let task_id = created["task_id"].as_str().unwrap().to_string();
+
+    let (s, err) = http_json(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({
+            "project_id": "peers-bridge",
+            "area_id": "web",
+            "title": "too large desc",
+            "description": desc_over,
+        })),
+        None,
+    );
+    assert_eq!(s, 413, "{err:?}");
+    assert_eq!(err["code"], "payload_too_large");
+
+    let (s, err) = http_json(
+        "PATCH",
+        &format!("{base}/api/tasks/{task_id}"),
+        Some(json!({ "description": desc_over })),
+        None,
+    );
+    assert_eq!(s, 413, "{err:?}");
+    assert_eq!(err["code"], "payload_too_large");
+
+    // Exact comment body limit (16 KiB) succeeds; +1 byte returns 413.
+    let comment_ok = "c".repeat(MAX_COMMENT_BODY_BYTES);
+    let comment_over = "c".repeat(MAX_COMMENT_BODY_BYTES + 1);
+    let (s, ok_cmt) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/comments"),
+        Some(json!({ "author": "human", "body": comment_ok })),
+        None,
+    );
+    assert_eq!(s, 201, "{ok_cmt:?}");
+
+    let (s, err) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/comments"),
+        Some(json!({ "author": "human", "body": comment_over })),
+        None,
+    );
+    assert_eq!(s, 413, "{err:?}");
+    assert_eq!(err["code"], "payload_too_large");
+
+    let (s, th) = http_json(
+        "POST",
+        &format!("{base}/api/threads"),
+        Some(json!({
+            "project_id": "peers-bridge",
+            "title": "comment size thread",
+            "body": "ok",
+        })),
+        None,
+    );
+    assert_eq!(s, 201, "{th:?}");
+    let thread_id = th["thread_id"].as_str().unwrap().to_string();
+    let (s, err) = http_json(
+        "POST",
+        &format!("{base}/api/threads/{thread_id}/comments"),
+        Some(json!({ "author": "human", "body": comment_over })),
+        None,
+    );
+    assert_eq!(s, 413, "{err:?}");
+    assert_eq!(err["code"], "payload_too_large");
+
+    // Oversized POST /evidence (> 256 KiB) returns 413.
+    let big_evidence = "e".repeat(MAX_EVIDENCE_PAYLOAD_BYTES + 10);
+    let (s, err) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({ "task_id": task_id, "notes": big_evidence })),
+        None,
+    );
+    assert_eq!(s, 413, "{err:?}");
+    assert_eq!(err["code"], "payload_too_large");
+
+    // MCP create_task, update_task, log_task_entry, submit_evidence reject oversized inputs.
+    let call_mcp = |id: u64, name: &str, args: Value| {
+        http_json(
+            "POST",
+            &format!("{base}/mcp"),
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            })),
+            None,
+        )
+    };
+    let (s, r) = call_mcp(
+        1,
+        "create_task",
+        json!({
+            "project_id": "peers-bridge",
+            "title": "mcp big desc",
+            "description": desc_over,
+        }),
+    );
+    assert_eq!(s, 200);
+    assert_eq!(r["result"]["isError"], true, "{r:?}");
+
+    let (s, r) = call_mcp(
+        2,
+        "update_task",
+        json!({ "task_id": task_id, "description": desc_over }),
+    );
+    assert_eq!(s, 200);
+    assert_eq!(r["result"]["isError"], true, "{r:?}");
+
+    let (s, r) = call_mcp(
+        3,
+        "log_task_entry",
+        json!({ "task_id": task_id, "body": comment_over }),
+    );
+    assert_eq!(s, 200);
+    assert_eq!(r["result"]["isError"], true, "{r:?}");
+
+    let (s, r) = call_mcp(
+        4,
+        "submit_evidence",
+        json!({ "task_id": task_id, "notes": big_evidence }),
+    );
+    assert_eq!(s, 200);
+    assert_eq!(r["result"]["isError"], true, "{r:?}");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn forwarding_headers_ignored_from_untrusted_peer_and_when_disabled() {
     for (trust_flag, trusted_list) in [
         (false, Vec::<String>::new()),
@@ -9042,4 +9193,330 @@ fn forwarding_headers_ignored_from_untrusted_peer_and_when_disabled() {
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn member_rate_limiter_enforces_windows_and_releases_uncommitted_permits() {
+    let limiter = MemberRateLimiter::new(120, 60, 20, 600);
+    let t0 = Instant::now();
+
+    for _ in 0..120 {
+        assert!(limiter.check_request_at("alice", t0).is_ok());
+    }
+    let err = limiter.check_request_at("alice", t0).unwrap_err();
+    assert_eq!(err.scope, "member_requests");
+    assert_eq!(err.limit, 120);
+    assert!(err.retry_after_sec >= 1 && err.retry_after_sec <= 60);
+    // Different member has an independent bucket.
+    assert!(limiter.check_request_at("bob", t0).is_ok());
+    // Window expiry restores capacity.
+    assert!(limiter
+        .check_request_at("alice", t0 + Duration::from_secs(60))
+        .is_ok());
+
+    for _ in 0..20 {
+        limiter.try_acquire_proposal_at("alice", t0).unwrap().commit();
+    }
+    let err = match limiter.try_acquire_proposal_at("alice", t0) {
+        Ok(_) => panic!("expected proposal rate limit error"),
+        Err(e) => e,
+    };
+    assert_eq!(err.scope, "member_proposals");
+    assert_eq!(err.limit, 20);
+    assert!(err.retry_after_sec >= 1 && err.retry_after_sec <= 600);
+    assert!(limiter.try_acquire_proposal_at("bob", t0).is_ok());
+
+    // Uncommitted proposal permits roll back cleanly on drop.
+    {
+        let _rolled_back = limiter.try_acquire_proposal_at("carol", t0).unwrap();
+    }
+    for _ in 0..20 {
+        limiter.try_acquire_proposal_at("carol", t0).unwrap().commit();
+    }
+    assert!(limiter.try_acquire_proposal_at("carol", t0).is_err());
+    assert!(limiter
+        .try_acquire_proposal_at("alice", t0 + Duration::from_secs(600))
+        .is_ok());
+}
+
+#[test]
+fn member_proposal_and_request_limits_return_http_429_with_retry_after() {
+    let (handle, dir) = start_test_server(true);
+
+    // Enable sign-in via owner token and invite two members via DB helper.
+    let db_path = dir.join("teamd.db");
+    let (alice_tok, bob_tok) = {
+        let conn = db::connect(&db_path).expect("open db");
+        db::set_require_sign_in(&conn, true).unwrap();
+        let alice_inv =
+            db::create_person_and_invite(&conn, "Alice", &["peers-bridge".to_string()], None)
+                .expect("invite alice");
+        let alice_code = alice_inv["code"].as_str().unwrap().to_string();
+        let alice = db::redeem_person_invite(&conn, &alice_code, "alice-mac", None)
+            .expect("redeem alice");
+        let bob_inv =
+            db::create_person_and_invite(&conn, "Bob", &["peers-bridge".to_string()], None)
+                .expect("invite bob");
+        let bob_code = bob_inv["code"].as_str().unwrap().to_string();
+        let bob =
+            db::redeem_person_invite(&conn, &bob_code, "bob-mac", None).expect("redeem bob");
+        (
+            alice["token"].as_str().unwrap().to_string(),
+            bob["token"].as_str().unwrap().to_string(),
+        )
+    };
+
+    let call_member_mcp = |tok: &str, name: &str, args: Value| -> (u16, String, Value) {
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args }
+        })
+        .to_string();
+        let raw = format!(
+            "POST /mcp HTTP/1.1\r\n\
+             Host: localhost\r\n\
+             Authorization: Bearer {tok}\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n\
+             {body}",
+            body.len()
+        );
+        let resp = send_raw_http_with_timeout(handle.addr(), &raw, Duration::from_secs(5));
+        let (head, payload) = resp.split_once("\r\n\r\n").unwrap_or((&resp, ""));
+        let status = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        let parsed = serde_json::from_str(payload).unwrap_or(Value::Null);
+        (status, head.to_string(), parsed)
+    };
+
+    // Invalid create_task does not consume proposal quota.
+    let (s, _, bad) = call_member_mcp(
+        &alice_tok,
+        "create_task",
+        json!({ "project_id": "peers-bridge", "area_id": "web" }),
+    );
+    assert_eq!(s, 200);
+    assert_eq!(bad["result"]["isError"], true);
+
+    // 20 valid proposals succeed; 21st returns HTTP 429 with Retry-After.
+    for i in 0..MEMBER_PROPOSAL_RATE_LIMIT {
+        let (s, _, res) = call_member_mcp(
+            &alice_tok,
+            "create_task",
+            json!({
+                "project_id": "peers-bridge",
+                "area_id": "web",
+                "title": format!("proposal {i}"),
+            }),
+        );
+        assert_eq!(s, 200, "proposal {i} failed: {res:?}");
+        assert_eq!(res["result"]["isError"], false, "proposal {i}: {res:?}");
+    }
+    let (s, head, res) = call_member_mcp(
+        &alice_tok,
+        "create_task",
+        json!({
+            "project_id": "peers-bridge",
+            "area_id": "web",
+            "title": "proposal over cap",
+        }),
+    );
+    assert_eq!(s, 429, "{head}\n{res:?}");
+    assert!(
+        head.lines()
+            .any(|l| l.to_ascii_lowercase().starts_with("retry-after:")),
+        "missing Retry-After header: {head}"
+    );
+    assert!(res["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("member_proposals"));
+
+    // Bob's general request limit: alice already spent 22 requests; test bob up to 120 then 429.
+    let mut hit_429 = false;
+    let mut retry_header_seen = false;
+    for i in 0..(MEMBER_REQUEST_RATE_LIMIT + 1) {
+        let (s, head, _) = call_member_mcp(
+            &bob_tok,
+            "team_overview",
+            json!({ "project_id": "peers-bridge" }),
+        );
+        if i < MEMBER_REQUEST_RATE_LIMIT {
+            assert_eq!(s, 200, "bob request {i} expected 200, got {s}");
+        } else {
+            hit_429 = s == 429;
+            retry_header_seen = head
+                .lines()
+                .any(|l| l.to_ascii_lowercase().starts_with("retry-after:"));
+        }
+    }
+    assert!(hit_429, "expected bob's 121st request to return 429");
+    assert!(retry_header_seen, "expected Retry-After header on 429");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn timeline_and_audit_endpoints_paginate_with_total_and_has_more() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+
+    let (s, created) = http_json(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({
+            "project_id": "peers-bridge",
+            "area_id": "web",
+            "title": "pagination test task",
+        })),
+        None,
+    );
+    assert_eq!(s, 201, "{created:?}");
+    let task_id = created["task_id"].as_str().unwrap().to_string();
+
+    // Add 55 comments so total timeline entries > default cap (50).
+    for i in 0..55 {
+        let (s, _) = http_json(
+            "POST",
+            &format!("{base}/api/tasks/{task_id}/comments"),
+            Some(json!({ "author": "human", "body": format!("entry {i}") })),
+            None,
+        );
+        assert_eq!(s, 201);
+    }
+
+    // Add a couple of transitions to produce multiple audit entries.
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/transition"),
+        Some(json!({ "status": "dispatched", "actor": "human" })),
+        None,
+    );
+    assert_eq!(s, 200);
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/transition"),
+        Some(json!({ "status": "running", "actor": "human" })),
+        None,
+    );
+    assert_eq!(s, 200);
+
+    // Default REST timeline page caps at 50 with total and has_more.
+    let (s, page1) = http_json("GET", &format!("{base}/api/tasks/{task_id}/timeline"), None, None);
+    assert_eq!(s, 200, "{page1:?}");
+    let total = page1["total"].as_u64().unwrap() as usize;
+    assert!(total >= 58, "expected >= 58 entries, got {total}");
+    assert_eq!(page1["limit"], 50);
+    assert_eq!(page1["offset"], 0);
+    assert_eq!(page1["has_more"], true);
+    assert_eq!(page1["entries"].as_array().unwrap().len(), 50);
+
+    let (s, page2) = http_json(
+        "GET",
+        &format!("{base}/api/tasks/{task_id}/timeline?limit=50&offset=50"),
+        None,
+        None,
+    );
+    assert_eq!(s, 200, "{page2:?}");
+    assert_eq!(page2["total"], total);
+    assert_eq!(page2["offset"], 50);
+    assert_eq!(page2["has_more"], false);
+    assert_eq!(page2["entries"].as_array().unwrap().len(), total - 50);
+
+    // Limit above max (200) is clamped; invalid params return 400.
+    let (s, clamped) = http_json(
+        "GET",
+        &format!("{base}/api/tasks/{task_id}/timeline?limit=999"),
+        None,
+        None,
+    );
+    assert_eq!(s, 200);
+    assert_eq!(clamped["limit"], 200);
+
+    let (s, _) = http_json(
+        "GET",
+        &format!("{base}/api/tasks/{task_id}/timeline?offset=-1"),
+        None,
+        None,
+    );
+    assert_eq!(s, 400);
+    let (s, _) = http_json(
+        "GET",
+        &format!("{base}/api/tasks/{task_id}/audit?limit=abc"),
+        None,
+        None,
+    );
+    assert_eq!(s, 400);
+
+    // Audit endpoint paginates cleanly with total and has_more.
+    let (s, audit1) = http_json(
+        "GET",
+        &format!("{base}/api/tasks/{task_id}/audit?limit=1&offset=0"),
+        None,
+        None,
+    );
+    assert_eq!(s, 200, "{audit1:?}");
+    let audit_total = audit1["total"].as_u64().unwrap() as usize;
+    assert!(audit_total >= 3);
+    assert_eq!(audit1["audit"].as_array().unwrap().len(), 1);
+    assert_eq!(audit1["has_more"], true);
+
+    let (s, audit_last) = http_json(
+        "GET",
+        &format!("{base}/api/tasks/{task_id}/audit?limit=50&offset={}", audit_total - 1),
+        None,
+        None,
+    );
+    assert_eq!(s, 200);
+    assert_eq!(audit_last["audit"].as_array().unwrap().len(), 1);
+    assert_eq!(audit_last["has_more"], false);
+
+    // MCP get_task_timeline defaults to 50 (tail when offset omitted) and pages forward with offset.
+    let (s, mcp_default) = http_json(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "get_task_timeline", "arguments": { "task_id": task_id } }
+        })),
+        None,
+    );
+    assert_eq!(s, 200);
+    let sc = &mcp_default["result"]["structuredContent"];
+    assert_eq!(sc["total"], total);
+    assert_eq!(sc["count"], 50);
+    assert_eq!(sc["limit"], 50);
+    assert_eq!(sc["offset"], total - 50);
+    assert_eq!(sc["has_more"], true);
+
+    let (s, mcp_fwd) = http_json(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "get_task_timeline", "arguments": { "task_id": task_id, "limit": 20, "offset": 0 } }
+        })),
+        None,
+    );
+    assert_eq!(s, 200);
+    let sc = &mcp_fwd["result"]["structuredContent"];
+    assert_eq!(sc["total"], total);
+    assert_eq!(sc["count"], 20);
+    assert_eq!(sc["offset"], 0);
+    assert_eq!(sc["limit"], 20);
+    assert_eq!(sc["has_more"], true);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
 }
