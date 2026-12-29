@@ -696,10 +696,10 @@
 
     const peers = allPeerMembers();
     const displayPeers = peers.length ? peers : [
-      { peer_id: 'a1-coder', role: 'coder', host_name: 'A1', host_status: 'active' },
-      { peer_id: 'mac-coder', role: 'coder', host_name: 'Mac', host_status: 'active' },
-      { peer_id: 'mac-verifier', role: 'verifier', host_name: 'Mac', host_status: 'active' },
-      { peer_id: 'win-coder', role: 'coder', host_name: 'Win', host_status: 'active' }
+      { peer_id: 'a1-coder', role: 'coder', host_name: 'A1', host_status: 'active', host_presence: 'online' },
+      { peer_id: 'mac-coder', role: 'coder', host_name: 'Mac', host_status: 'active', host_presence: 'online' },
+      { peer_id: 'mac-verifier', role: 'verifier', host_name: 'Mac', host_status: 'active', host_presence: 'online' },
+      { peer_id: 'win-coder', role: 'coder', host_name: 'Win', host_status: 'active', host_presence: 'online' }
     ];
 
     const impactAreas = thrObj ? resolveAreaNames(thrObj) : [];
@@ -872,13 +872,23 @@
                 <div style="display:flex;flex-direction:column;gap:3px;padding-top:3px">
                   ${displayPeers.map(p => {
                     const isAct = state.roomPeerFilter === p.peer_id;
-                    const online = p.host_status !== 'offline';
+                    const mp = resolveMemberHostPresence(p);
+                    const online = mp.presence === 'online';
+                    const presLbl = mp.presence === 'online'
+                      ? 'online'
+                      : mp.presence === 'slow'
+                        ? '응답 지연'
+                        : mp.presence === 'silent'
+                          ? (mp.silentMinutes !== null ? `${mp.silentMinutes}분째 신호 없음` : '신호 없음')
+                          : mp.presence === 'revoked'
+                            ? '해지됨'
+                            : '아직 신호 없음';
                     return `
                       <button type="button" class="peer-dm-btn ${isAct ? 'active' : ''}" data-room-peer="${esc(p.peer_id)}">
                         ${agentAvatarHtml(p.peer_id, 26, true, online)}
                         <div class="peer-dm-meta">
                           <div class="peer-dm-name"><span>${esc(p.peer_id)}</span><span class="mono muted" style="font-size:9.5px">${esc(p.host_name || '')}</span></div>
-                          <div class="peer-dm-sub">${esc(humanRoleLabel(p.role || 'coder'))} · ${online ? 'online' : 'offline'}</div>
+                          <div class="peer-dm-sub">${esc(humanRoleLabel(p.role || 'coder'))} · ${esc(presLbl)}</div>
                         </div>
                       </button>
                     `;

@@ -139,14 +139,21 @@
       const needNow = Number(kpi.inbox_count || 0) + Number(kpi.drift_count || 0);
       const msLate = Number(kpi.late_milestones || 0);
       const msRisk = Number(kpi.at_risk_milestones ?? kpi.at_risk ?? 0);
+      const hubDev = summarizeDevicePresence(state.devices, kpi);
+      const stuckCntRaw = kpi.stuck_tasks ?? kpi.quiet_tasks ?? state.overview?.counts?.stuck_tasks ?? state.overview?.counts?.quiet_tasks;
+      const hubStuck = (stuckCntRaw !== undefined && stuckCntRaw !== null && Number.isFinite(Number(stuckCntRaw)))
+        ? Math.max(0, Math.floor(Number(stuckCntRaw)))
+        : resolveStuckTasks(state.tasks, state.overview).length;
       setInspector('관제 요약', '지금 확인할 현황', `
         <div class="insp-sec">
           <h4>핵심 지표</h4>
           <div class="mini-4" style="grid-template-columns:repeat(2,1fr)">
             <div class="mini-cell"><b>${kpi.done || 0}/${kpi.total || 0}</b><span>완료 과제 (${kpi.pct || 0}%)</span></div>
             <div class="mini-cell"><b>${kpi.inbox_count || 0}</b><span>확인 필요</span></div>
-            <div class="mini-cell"><b>${kpi.online_devices || 0}/${kpi.total_devices || 0}</b><span>온라인 장치</span></div>
+            <div class="mini-cell"><b>${hubDev.online}/${hubDev.total}</b><span>온라인 장치</span></div>
             <div class="mini-cell"><b>${kpi.drift_count || 0}</b><span>커밋 지연</span></div>
+            ${hubDev.quiet > 0 ? `<div class="mini-cell"><b>${hubDev.quiet}</b><span>조용한 장치</span></div>` : ''}
+            ${hubStuck > 0 ? `<div class="mini-cell"><b>${hubStuck}</b><span>멈춘 것 같음</span></div>` : ''}
             ${(msLate > 0 || msRisk > 0) ? `<div class="mini-cell"><b>${msLate}</b><span>지연 마일스톤</span></div><div class="mini-cell"><b>${msRisk}</b><span>위험 마일스톤</span></div>` : ''}
           </div>
           <button type="button" class="btn sm primary" id="btnOverviewQuickCta" style="width:100%;margin-top:4px">${needNow > 0 ? `확인 필요 항목 보기 (${needNow}건) →` : '+ 새 할일 등록'}</button>
@@ -1182,16 +1189,19 @@
     const firstPeer = (d.members || [])[0]?.peer_id || '';
     const baseUrl = API_BASE || location.origin;
     const uninstUrl = os => `${API_BASE}/api/devices/uninstaller?os=${os}&host_id=${encodeURIComponent(d.host_id)}&teamd_url=${encodeURIComponent(baseUrl)}`;
-    const statusLabel = d.status === 'revoked' ? '<span class="badge danger">해지됨</span>' : `<span class="badge ${d.status === 'active' ? 'ok' : 'warn'}">${esc(d.status)}</span>`;
+    const statusLabel = isDeviceRevoked(d) ? '<span class="badge danger">해지됨</span>' : '<span class="badge ok">등록됨</span>';
+    const dp = devicePresenceMeta(d);
+    const presenceBadge = `<span class="badge ${dp.cls}">${esc(dp.lbl)}</span>`;
     // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
     const rfSummaryHtml = `
       <div class="insp-sec mob-insp-readfirst">
         <h4>핵심 요약</h4>
         <div class="mob-rf-grid">
-          ${mobReadFirstCell('상태', statusLabel)}
+          ${mobReadFirstCell('등록 상태', statusLabel)}
+          ${mobReadFirstCell('신호 상태', presenceBadge)}
           ${mobReadFirstCell('Tailscale IP', `<span class="mono">${esc(d.tailscale_ip || '-')}</span>`)}
           ${mobReadFirstCell('소속 피어', `<span class="badge">${(d.members || []).length}명</span>`)}
-          ${mobReadFirstCell('마지막 신호', esc(fmtTimeAgo(d.last_seen_at)))}
+          ${mobReadFirstCell('마지막 신호', esc(dp.presence === 'never' ? '아직 신호 없음' : fmtTimeAgo(d.last_seen_at)))}
         </div>
       </div>
       ${mobInspJumpChipsHtml([
@@ -1204,7 +1214,7 @@
       <div class="insp-sec">
         <h4>장치 상세</h4>
         <div style="font-size:11.5px"><b>Tailscale IP:</b> <code>${esc(d.tailscale_ip || '-')}</code></div>
-        <div style="font-size:11.5px;display:flex;align-items:center;gap:6px"><b>상태:</b> ${statusLabel} <span>· 소속 피어 ${(d.members || []).length}명</span></div>
+        <div style="font-size:11.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b>등록:</b> ${statusLabel} <b>신호:</b> ${presenceBadge} <span>· 소속 피어 ${(d.members || []).length}명</span></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="btn sm" id="btnInspRotateTok">토큰 재발급</button>
           <button class="btn sm danger-outline" id="btnInspUnregister">장치 등록 해지</button>

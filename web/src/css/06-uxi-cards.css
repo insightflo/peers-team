@@ -225,6 +225,19 @@
 .uxi-signpost .uxi-home-chip{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 .uxi-signpost .uxi-home-chip.danger{border-color:var(--red-bd);color:var(--red)}
 .uxi-signpost .uxi-home-chip.warn{border-color:var(--amber-bd);color:var(--amber)}
+.uxi-stuck-tasks-row{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%;min-width:0;
+  padding-top:4px;border-top:1px dashed var(--amber-bd);
+}
+.uxi-stuck-chip{
+  display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;max-width:100%;
+  background:var(--surface);border:1px solid var(--amber-bd);color:var(--text);
+  border-radius:8px;padding:4px 9px;font-size:12px;line-height:1.35;text-align:left;cursor:pointer;
+}
+.uxi-stuck-chip:hover{background:var(--surface-2)}
+.uxi-stuck-tag{font-size:11px;font-weight:700;color:var(--amber);white-space:nowrap}
+.uxi-stuck-meta{color:var(--soft);font-size:11.5px;white-space:nowrap}
+.uxi-stuck-reason{color:var(--amber);font-size:11.5px;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
 .uxi-ms-health-strip{
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;
   padding:8px 12px;margin-bottom:10px;
