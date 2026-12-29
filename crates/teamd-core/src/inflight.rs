@@ -37,7 +37,14 @@ const STEP_DEFS: &[(&str, &str)] = &[
     ("live_deploy", "Live Deploy"),
 ];
 
-const TIME_BUCKETS: &[&str] = &["agent_work", "verifying", "ready_wait", "failing", "shipping"];
+const TIME_BUCKETS: &[&str] = &[
+    "agent_work",
+    "verifying",
+    "ready_wait",
+    "failing",
+    "blocked",
+    "shipping",
+];
 
 fn kind_to_bucket(kind: &str) -> Option<&'static str> {
     match kind {
@@ -45,9 +52,31 @@ fn kind_to_bucket(kind: &str) -> Option<&'static str> {
         "checks" | "verifying" => Some("verifying"),
         "ready_wait" | "merge_queue" => Some("ready_wait"),
         "failed" => Some("failing"),
+        "blocked" => Some("blocked"),
         "deploying" => Some("shipping"),
         _ => None,
     }
+}
+
+fn has_failure_evidence(
+    task: &TaskRow,
+    area: &AreaRow,
+    accepted_ev: Option<&AcceptedEvidence>,
+    audits: &[AuditRow],
+) -> bool {
+    if area.ci_status.as_deref() == Some("failing") {
+        return true;
+    }
+    if task.reworks > 0 {
+        return true;
+    }
+    if accepted_ev
+        .and_then(|e| e.decision.as_deref())
+        .is_some_and(|d| d != "pass")
+    {
+        return true;
+    }
+    audits.iter().any(|a| a.event == "rework_requested")
 }
 
 #[derive(Debug, Clone)]
@@ -533,6 +562,7 @@ fn make_segment(
 fn build_rail_and_activity(
     task: &TaskRow,
     section: &str,
+    is_failure: bool,
     audits: &[AuditRow],
     done_at: i64,
     now_ms: i64,
@@ -601,7 +631,8 @@ fn build_rail_and_activity(
             segments.push(make_segment("verifying", "Verifying", cursor, va, "done", false));
             cursor = va;
         } else if let Some(fa) = failed_at.filter(|&v| v >= cursor) {
-            segments.push(make_segment("verifying", "Verifying", cursor, fa, "failed", false));
+            let st = if is_failure { "failed" } else { "blocked" };
+            segments.push(make_segment("verifying", "Verifying", cursor, fa, st, false));
             cursor = fa;
         } else if section == "verifying" {
             segments.push(make_segment("verifying", "Verifying", cursor, now_ms, "active", false));
@@ -631,7 +662,11 @@ fn build_rail_and_activity(
             segments.push(make_segment("agent_work", "Agent Work", cursor, fail_start, "done", false));
             cursor = fail_start;
         }
-        segments.push(make_segment("failed", "Failed", cursor, now_ms, "failed", false));
+        if is_failure {
+            segments.push(make_segment("failed", "Failed", cursor, now_ms, "failed", false));
+        } else {
+            segments.push(make_segment("blocked", "Blocked", cursor, now_ms, "blocked", false));
+        }
     } else if section == "shipping" {
         let deploy_start = done_at.min(now_ms);
         segments.push(make_segment("deploying", "Deploying", deploy_start, now_ms, "active", false));
@@ -674,6 +709,7 @@ fn build_path_to_production(
     task: &TaskRow,
     area: &AreaRow,
     section: &str,
+    is_failure: bool,
     accepted_evidence: Option<&AcceptedEvidence>,
     audits: &[AuditRow],
     done_at: i64,
@@ -711,7 +747,7 @@ fn build_path_to_production(
     } else if matches!(status, "running" | "accepted" | "dispatched") {
         "active"
     } else if status == "blocked" {
-        "failed"
+        if is_failure { "failed" } else { "blocked" }
     } else {
         "pending"
     };
@@ -985,6 +1021,7 @@ pub fn build_inflight_board(
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
         let section = classify_section(task, area, merge_danger_door, done_at, current_ms);
+        let is_failure = has_failure_evidence(task, area, accepted_ev, audits);
         let area_violation = area.area_violation;
         let (need_you, need_you_reason) = compute_need_you(
             section,
@@ -996,9 +1033,9 @@ pub fn build_inflight_board(
             has_assignee,
         );
         let (rail, agent_activity, forecast_live_in_min) =
-            build_rail_and_activity(task, section, audits, done_at, current_ms);
+            build_rail_and_activity(task, section, is_failure, audits, done_at, current_ms);
         let path_to_production =
-            build_path_to_production(task, area, section, accepted_ev, audits, done_at);
+            build_path_to_production(task, area, section, is_failure, accepted_ev, audits, done_at);
 
         let member = task
             .assignee_id
@@ -1116,11 +1153,24 @@ pub fn build_inflight_board(
         .iter()
         .filter(|it| it.get("need_you_reason").and_then(Value::as_str) == Some("one-way 리스크 확인"))
         .count();
+    let item_has_failed_rail = |it: &Value| -> bool {
+        it.get("rail")
+            .and_then(Value::as_array)
+            .is_some_and(|r| {
+                r.iter()
+                    .any(|s| s.get("kind").and_then(Value::as_str) == Some("failed"))
+            })
+    };
     let failing = need_you_items
         .iter()
+        .filter(|it| item_has_failed_rail(it))
+        .count();
+    let blocked = need_you_items
+        .iter()
         .filter(|it| {
-            it.get("section").and_then(Value::as_str) == Some("failing")
-                || it.get("area_violation").and_then(Value::as_i64) == Some(1)
+            !item_has_failed_rail(it)
+                && (it.get("section").and_then(Value::as_str) == Some("failing")
+                    || it.get("area_violation").and_then(Value::as_i64) == Some(1))
         })
         .count();
 
@@ -1166,6 +1216,7 @@ pub fn build_inflight_board(
             "to_approve": to_approve,
             "review_risk": review_risk,
             "failing": failing,
+            "blocked": blocked,
         },
         "next_live": next_live,
         "landed_count": landed_count,
@@ -1288,7 +1339,7 @@ mod tests {
         assert_eq!(summary["need_you_count"].as_i64(), Some(2));
         assert_eq!(
             summary["need_you_breakdown"],
-            json!({"to_approve": 0, "review_risk": 0, "failing": 2})
+            json!({"to_approve": 0, "review_risk": 0, "failing": 2, "blocked": 0})
         );
         assert_eq!(summary["landed_count"].as_i64(), Some(2));
         assert_eq!(summary["now_ms"].as_i64(), Some(now));
@@ -1640,8 +1691,114 @@ mod tests {
         );
         assert_eq!(
             board["summary"]["need_you_breakdown"]["failing"].as_i64(),
+            Some(0)
+        );
+        assert_eq!(
+            board["summary"]["need_you_breakdown"]["blocked"].as_i64(),
             Some(2)
         );
+        assert_eq!(
+            board["summary"]["time_breakdown_pct"]["failing"].as_i64(),
+            Some(0)
+        );
+        assert!(
+            board["summary"]["time_breakdown_pct"]["blocked"].as_i64().unwrap() > 0
+        );
+        for id in ["TR-BLK", "TR-BLK-UN"] {
+            let item = find_item(&board, id);
+            let rail = item["rail"].as_array().unwrap();
+            assert!(
+                rail.iter().all(|s| s["kind"] != "failed" && s["label"] != "Failed"),
+                "{id} without CI/rework failure must not show Failed segment"
+            );
+            assert!(
+                rail.iter().any(|s| s["kind"] == "blocked" && s["label"] == "Blocked" && s["status"] == "blocked"),
+                "{id} without CI/rework failure must show Blocked segment"
+            );
+        }
+    }
+
+    #[test]
+    fn test_blocked_without_ci_vs_real_failure_evidence() {
+        let conn = setup_db();
+        let now = 1_700_000_000_000_i64;
+        conn.execute(
+            "INSERT INTO projects (project_id, repo, default_branch, ci_ready, drift_warn_n, created_at) VALUES ('fail-ev', 'insightflo/fail-ev', 'main', 0, 20, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO devices (host_id, display_name, token_hash, status, last_seen_at, created_at) VALUES
+                ('mac', 'Mac', 'tok-mac', 'active', ?1, ?1),
+                ('win', 'Win', 'tok-win', 'active', ?1, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (
+                area_id, project_id, name, scope_globs, branch, branch_mode,
+                owner_host_id, base_commit, merge_order, branch_state,
+                ci_status, mergeable_state, area_violation, created_at
+            ) VALUES
+                ('area-no-ci', 'fail-ev', 'no-ci', '[\"a/**\"]', 'area/no-ci', 'direct', 'mac', 'abc', '[]', 'active', NULL, NULL, 0, ?1),
+                ('area-ci-fail', 'fail-ev', 'ci-fail', '[\"b/**\"]', 'area/ci-fail', 'direct', 'mac', 'abc', '[]', 'active', 'failing', 'clean', 0, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (
+                task_id, project_id, area_id, title, priority, depends_on, sort_order,
+                status, attempt, pr_number, reworks, created_by, created_at, updated_at
+            ) VALUES
+                ('BLK-PLAIN', 'fail-ev', 'area-no-ci', 'Plain blocked no CI', 'P1', '[]', 1, 'blocked', 1, NULL, 0, 'human', ?1, ?2),
+                ('BLK-CI', 'fail-ev', 'area-ci-fail', 'Blocked with CI failing', 'P1', '[]', 2, 'blocked', 1, 401, 0, 'human', ?1, ?2),
+                ('BLK-REWORK', 'fail-ev', 'area-no-ci', 'Blocked with rework', 'P1', '[]', 3, 'blocked', 2, 402, 1, 'human', ?1, ?2),
+                ('BLK-EVFAIL', 'fail-ev', 'area-no-ci', 'Blocked with failing evidence', 'P1', '[]', 4, 'blocked', 1, 403, 0, 'human', ?1, ?2)",
+            params![now - 30 * MIN_MS, now - 5 * MIN_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO evidence (
+                evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                target_head, decision, producer_model, merge_danger_door,
+                merge_danger_rad, reporter_host_id, reporter_peer_id,
+                verdict_sha256, payload_path, valid, reject_reason,
+                reported_at, received_at
+            ) VALUES ('EV-FAIL', 'idem-ev-fail', 'BLK-EVFAIL', 'fk1', 'fail', 'aaa', 'fail', 'claude', 'two-way', 'low', 'win', 'win-ver', '0000', '/tmp/f.json', 1, NULL, ?1, ?1)",
+            params![now - 5 * MIN_MS],
+        )
+        .unwrap();
+
+        let board = build_inflight_board(&conn, Some("fail-ev"), Some(now)).unwrap();
+
+        // Plain blocked task with no CI and no rework/fail evidence -> blocked, NOT failed
+        let plain = find_item(&board, "BLK-PLAIN");
+        let plain_rail = plain["rail"].as_array().unwrap();
+        assert_eq!(plain_rail[0]["kind"].as_str(), Some("blocked"));
+        assert_eq!(plain_rail[0]["label"].as_str(), Some("Blocked"));
+        assert_eq!(plain_rail[0]["status"].as_str(), Some("blocked"));
+        let plain_agent_exec = plain["path_to_production"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["step"] == "agent_exec")
+            .unwrap();
+        assert_eq!(plain_agent_exec["state"].as_str(), Some("blocked"));
+
+        // Tasks with CI failing, reworks > 0, or valid fail evidence -> Failed
+        for id in ["BLK-CI", "BLK-REWORK", "BLK-EVFAIL"] {
+            let item = find_item(&board, id);
+            let rail = item["rail"].as_array().unwrap();
+            assert!(
+                rail.iter().any(|s| s["kind"] == "failed" && s["label"] == "Failed" && s["status"] == "failed"),
+                "{id} with failure evidence must produce Failed segment"
+            );
+        }
+
+        assert_eq!(board["summary"]["need_you_breakdown"]["failing"].as_i64(), Some(3));
+        assert_eq!(board["summary"]["need_you_breakdown"]["blocked"].as_i64(), Some(1));
+        assert!(board["summary"]["time_breakdown_pct"]["failing"].as_i64().unwrap() > 0);
+        assert!(board["summary"]["time_breakdown_pct"]["blocked"].as_i64().unwrap() > 0);
     }
 
     #[test]
