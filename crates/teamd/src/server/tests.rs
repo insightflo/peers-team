@@ -11561,3 +11561,174 @@ fn mcp_update_task_blocks_assignee_hijack_and_allows_creator_and_console() {
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn claim_task_and_heartbeat_report_same_area_overlaps_non_blocking() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let add_task = hub_with_docs_area(&base);
+    // Add a second area to confirm different-area tasks do not overlap.
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/areas"),
+        Some(json!({
+            "project_id": "shop",
+            "area_id": "api",
+            "name": "API",
+            "scope_globs": ["src/**"],
+            "branch": "area/api",
+        })),
+        None,
+    );
+    assert_eq!(s, 201);
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/areas/api/approve"),
+        Some(json!({"approved_by": "human"})),
+        None,
+    );
+    assert_eq!(s, 200);
+
+    let task_a = add_task(json!({"title": "문서 A 정리"}));
+    let task_b = add_task(json!({"title": "문서 B 작성"}));
+    let task_same_owner = add_task(json!({"title": "클로드 다른 작업"}));
+    let task_queued = add_task(json!({"title": "대기 중 문서"}));
+    let task_requeued = add_task(json!({"title": "재대기 문서"}));
+    let task_other_area = add_task(json!({"area_id": "api", "title": "API 작업"}));
+    let task_human = add_task(json!({
+        "title": "대표 검토 작업",
+        "assignee_kind": "human",
+        "assignee_person_id": "owner",
+    }));
+
+    // Seed branch values and requeued state directly where needed.
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute("UPDATE tasks SET branch = 'feat/docs-a' WHERE task_id = ?1", [&task_a]).unwrap();
+        conn.execute("UPDATE tasks SET branch = 'feat/docs-b' WHERE task_id = ?1", [&task_b]).unwrap();
+        conn.execute("UPDATE tasks SET status = 'requeued' WHERE task_id = ?1", [&task_requeued]).unwrap();
+    }
+
+    let claude = McpAgent::connect(&base, "claude");
+    let gemini = McpAgent::connect(&base, "gemini");
+
+    // Claude claims task_a (no overlaps yet) + same_owner task + other-area task.
+    let claimed_a = claude.call("claim_task", json!({"task_id": task_a})).unwrap();
+    assert_eq!(claimed_a["overlaps"], json!([]));
+    assert!(claimed_a.get("overlap_notice").is_none());
+
+    let claimed_same = claude
+        .call("claim_task", json!({"task_id": task_same_owner}))
+        .unwrap();
+    assert_eq!(claimed_same["overlaps"], json!([]), "same assignee must not overlap");
+
+    let claimed_api = claude
+        .call("claim_task", json!({"task_id": task_other_area}))
+        .unwrap();
+    assert_eq!(claimed_api["overlaps"], json!([]), "different area must not overlap");
+
+    // Gemini claims task_b in the same area `docs` -> succeeds (non-blocking) and sees claude's active tasks.
+    let claimed_b = gemini.call("claim_task", json!({"task_id": task_b})).unwrap();
+    assert_eq!(claimed_b["status"], "running");
+    let overlaps_b = claimed_b["overlaps"].as_array().expect("overlaps array on claim_task");
+    let overlap_ids_b: Vec<&str> = overlaps_b
+        .iter()
+        .filter_map(|v| v["task_id"].as_str())
+        .collect();
+    assert!(overlap_ids_b.contains(&task_a.as_str()), "{overlaps_b:?}");
+    assert!(overlap_ids_b.contains(&task_same_owner.as_str()), "{overlaps_b:?}");
+    assert!(!overlap_ids_b.contains(&task_b.as_str()), "self must not appear");
+    assert!(!overlap_ids_b.contains(&task_queued.as_str()), "queued must not appear");
+    assert!(!overlap_ids_b.contains(&task_requeued.as_str()), "requeued must not appear");
+    assert!(!overlap_ids_b.contains(&task_other_area.as_str()), "other area must not appear");
+    let notice_b = claimed_b["overlap_notice"].as_str().expect("overlap_notice on claim_task");
+    assert!(notice_b.contains("claude가 같은 영역에서"), "{notice_b}");
+    assert!(notice_b.contains("외 1건"), "{notice_b}");
+
+    // Move claude's extra task out so only task_a and task_b overlap -> verify exact Duet2 phrasing.
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute("UPDATE tasks SET status = 'done' WHERE task_id = ?1", [&task_same_owner]).unwrap();
+    }
+
+    // Claude's heartbeat reports gemini's task_b with exact notice phrasing.
+    let hb_a = claude.call("heartbeat", json!({"task_id": task_a})).unwrap();
+    assert_eq!(
+        hb_a["overlaps"],
+        json!([{
+            "task_id": task_b,
+            "title": "문서 B 작성",
+            "assignee_name": "gemini",
+            "branch": "feat/docs-b",
+        }])
+    );
+    assert_eq!(
+        hb_a["overlap_notice"],
+        json!("gemini가 같은 영역에서 '문서 B 작성'를 하고 있어요. 고칠 파일이 겹치지 않는지 먼저 확인하세요.")
+    );
+
+    // Gemini's heartbeat reports claude's task_a with exact notice phrasing.
+    let hb_b = gemini.call("heartbeat", json!({"task_id": task_b})).unwrap();
+    assert_eq!(
+        hb_b["overlaps"],
+        json!([{
+            "task_id": task_a,
+            "title": "문서 A 정리",
+            "assignee_name": "claude",
+            "branch": "feat/docs-a",
+        }])
+    );
+    assert_eq!(
+        hb_b["overlap_notice"],
+        json!("claude가 같은 영역에서 '문서 A 정리'를 하고 있어요. 고칠 파일이 겹치지 않는지 먼저 확인하세요.")
+    );
+
+    // Once task_a moves to each non-active status, gemini's heartbeat reports overlaps: [].
+    for terminal_or_queued in ["done", "verified", "cancelled", "queued"] {
+        {
+            let conn = db::connect(&dir.join("teamd.db")).unwrap();
+            conn.execute(
+                "UPDATE tasks SET status = ?1 WHERE task_id = ?2",
+                rusqlite::params![terminal_or_queued, &task_a],
+            )
+            .unwrap();
+        }
+        let hb = gemini.call("heartbeat", json!({"task_id": task_b})).unwrap();
+        assert_eq!(
+            hb["overlaps"],
+            json!([]),
+            "status {terminal_or_queued} must clear overlap"
+        );
+        assert!(
+            hb.get("overlap_notice").is_none(),
+            "status {terminal_or_queued} must omit overlap_notice"
+        );
+    }
+
+    // Human assignee running in the same area resolves to "대표" (never null/empty).
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET status = 'running', branch = 'feat/human-review' WHERE task_id = ?1",
+            [&task_human],
+        )
+        .unwrap();
+    }
+    let hb_with_human = gemini.call("heartbeat", json!({"task_id": task_b})).unwrap();
+    assert_eq!(
+        hb_with_human["overlaps"],
+        json!([{
+            "task_id": task_human,
+            "title": "대표 검토 작업",
+            "assignee_name": "대표",
+            "branch": "feat/human-review",
+        }])
+    );
+    assert_eq!(
+        hb_with_human["overlap_notice"],
+        json!("대표가 같은 영역에서 '대표 검토 작업'를 하고 있어요. 고칠 파일이 겹치지 않는지 먼저 확인하세요.")
+    );
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

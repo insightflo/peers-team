@@ -116,7 +116,17 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                     caller.device_host_id.as_deref(),
                     state.github_client.is_some(),
                 ) {
-                    Ok(u) => u,
+                    Ok(mut u) => {
+                        let task_snapshot = u.clone();
+                        claim::attach_overlaps(
+                            &mut u,
+                            &conn,
+                            &task_snapshot,
+                            caller.device_host_id.as_deref(),
+                            None,
+                        );
+                        u
+                    }
                     Err(e) => return tool_result_err(e.to_string()),
                 }
             };
@@ -185,12 +195,25 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                     ) {
                         Ok(u) => {
                             let _ = claim::stamp_heartbeat_via(&conn, tid, &host_id, hb_via);
-                            json!({ "host_id": host_id, "last_seen_at": ts, "task": u })
+                            let mut resp = json!({
+                                "host_id": host_id,
+                                "last_seen_at": ts,
+                                "task": u,
+                            });
+                            let task_ref = resp["task"].clone();
+                            claim::attach_overlaps(
+                                &mut resp,
+                                &conn,
+                                &task_ref,
+                                Some(&host_id),
+                                None,
+                            );
+                            resp
                         }
                         Err(e) => return tool_result_err(e.to_string()),
                     }
                 } else {
-                    json!({ "host_id": host_id, "status": "active", "last_seen_at": ts })
+                    json!({ "host_id": host_id, "status": "active", "last_seen_at": ts, "overlaps": [] })
                 }
             };
 

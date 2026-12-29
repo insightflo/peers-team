@@ -997,3 +997,225 @@ pub(super) fn next_tasks(
         "waiting_tasks": waiting,
     }))
 }
+
+/// Visibility restriction applied when computing overlaps for an invited member.
+pub(super) struct OverlapScope<'a> {
+    pub(super) allowed_projects: &'a std::collections::HashSet<String>,
+    pub(super) person_id: &'a str,
+}
+
+fn assignee_identity_key(
+    assignee_kind: Option<&str>,
+    assignee_id: Option<&str>,
+    assignee_person_id: Option<&str>,
+    fallback_host_id: Option<&str>,
+) -> Option<String> {
+    let kind = assignee_kind.map(str::trim).unwrap_or("");
+    let pid = assignee_person_id.map(str::trim).filter(|s| !s.is_empty());
+    let aid = assignee_id.map(str::trim).filter(|s| !s.is_empty());
+    if kind.eq_ignore_ascii_case("human") || pid.is_some() {
+        let id = pid.or(aid)?;
+        return Some(format!("human:{id}"));
+    }
+    if let Some(id) = aid {
+        return Some(format!("agent:{id}"));
+    }
+    fallback_host_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|h| format!("agent:{h}"))
+}
+
+pub(super) fn format_overlap_notice(overlaps: &[Value]) -> Option<String> {
+    let first = overlaps.first()?;
+    let assignee_name = first
+        .get("assignee_name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("다른 담당자");
+    let title = first
+        .get("title")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| first.get("task_id").and_then(Value::as_str))
+        .unwrap_or("다른 작업");
+    if overlaps.len() == 1 {
+        Some(format!(
+            "{assignee_name}가 같은 영역에서 '{title}'를 하고 있어요. 고칠 파일이 겹치지 않는지 먼저 확인하세요."
+        ))
+    } else {
+        let extra = overlaps.len() - 1;
+        Some(format!(
+            "{assignee_name}가 같은 영역에서 '{title}' 외 {extra}건을 하고 있어요. 고칠 파일이 겹치지 않는지 먼저 확인하세요."
+        ))
+    }
+}
+
+/// Non-blocking check for other active tasks (`dispatched`/`accepted`/`running`) in the
+/// same `area_id` assigned to someone else — matching the home screen's "겹칠 수 있어요" rule.
+pub(super) fn find_area_overlaps(
+    conn: &Connection,
+    task: &Value,
+    fallback_host_id: Option<&str>,
+    member_scope: Option<&OverlapScope<'_>>,
+) -> Vec<Value> {
+    let Some(task_id) = text(task, "task_id").map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let status = text(task, "status").map(str::trim).unwrap_or("");
+    if !CLAIM_STATUSES.contains(&status) {
+        return Vec::new();
+    }
+    let Some(area_id) = text(task, "area_id").map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    if let Some(scope) = member_scope {
+        if scope.allowed_projects.is_empty() {
+            return Vec::new();
+        }
+    }
+    let caller_key = assignee_identity_key(
+        text(task, "assignee_kind"),
+        text(task, "assignee_id"),
+        text(task, "assignee_person_id"),
+        fallback_host_id,
+    );
+    let sql = "SELECT
+            t.task_id,
+            t.title,
+            t.project_id,
+            t.branch,
+            t.assignee_kind,
+            t.assignee_id,
+            t.assignee_person_id,
+            t.proposed_by_person_id,
+            t.approved_at,
+            CASE
+                WHEN t.assignee_kind = 'human' AND t.assignee_person_id = 'owner' THEN '대표'
+                WHEN t.assignee_kind = 'human' AND t.assignee_person_id IS NOT NULL AND TRIM(t.assignee_person_id) != ''
+                    THEN COALESCE(NULLIF(TRIM(hp.display_name), ''), t.assignee_person_id)
+                WHEN t.assignee_person_id IS NOT NULL AND TRIM(t.assignee_person_id) != ''
+                    THEN COALESCE(NULLIF(TRIM(hp.display_name), ''), t.assignee_person_id)
+                ELSE COALESCE(
+                    NULLIF(TRIM(m.display_name), ''),
+                    NULLIF(TRIM(d.display_name), ''),
+                    NULLIF(TRIM(t.assignee_id), '')
+                )
+            END AS assignee_name
+        FROM tasks t
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN devices d ON d.host_id = COALESCE(NULLIF(TRIM(m.host_id), ''), t.assignee_id)
+        LEFT JOIN people hp ON hp.person_id = t.assignee_person_id
+        WHERE TRIM(COALESCE(t.area_id, '')) = ?1
+          AND t.task_id != ?2
+          AND t.status IN ('dispatched', 'accepted', 'running')
+        ORDER BY t.updated_at DESC, t.created_at ASC";
+    let Ok(mut stmt) = conn.prepare(sql) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map(params![area_id, task_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<String>>(6)?,
+            r.get::<_, Option<String>>(7)?,
+            r.get::<_, Option<i64>>(8)?,
+            r.get::<_, Option<String>>(9)?,
+        ))
+    }) else {
+        return Vec::new();
+    };
+    let mut overlaps = Vec::new();
+    for row in rows.flatten() {
+        let (
+            other_id,
+            other_title,
+            other_project_id,
+            other_branch,
+            other_kind,
+            other_assignee_id,
+            other_person_id,
+            proposed_by,
+            approved_at,
+            resolved_name,
+        ) = row;
+        if let Some(scope) = member_scope {
+            if !scope.allowed_projects.contains(other_project_id.as_str()) {
+                continue;
+            }
+            let is_unapproved =
+                proposed_by.as_deref().is_some_and(|s| !s.is_empty()) && approved_at.is_none();
+            if is_unapproved && proposed_by.as_deref() != Some(scope.person_id) {
+                continue;
+            }
+        }
+        let Some(other_key) = assignee_identity_key(
+            other_kind.as_deref(),
+            other_assignee_id.as_deref(),
+            other_person_id.as_deref(),
+            None,
+        ) else {
+            continue;
+        };
+        if caller_key.as_deref() == Some(other_key.as_str()) {
+            continue;
+        }
+        let assignee_name = resolved_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                other_person_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|pid| {
+                        if pid == "owner" {
+                            "대표".to_string()
+                        } else {
+                            pid.to_string()
+                        }
+                    })
+            })
+            .or_else(|| {
+                other_assignee_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "다른 담당자".to_string());
+        let branch = other_branch
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        overlaps.push(json!({
+            "task_id": other_id,
+            "title": other_title,
+            "assignee_name": assignee_name,
+            "branch": branch,
+        }));
+    }
+    overlaps
+}
+
+pub(super) fn attach_overlaps(
+    target: &mut Value,
+    conn: &Connection,
+    task: &Value,
+    fallback_host_id: Option<&str>,
+    member_scope: Option<&OverlapScope<'_>>,
+) {
+    let overlaps = find_area_overlaps(conn, task, fallback_host_id, member_scope);
+    let notice = format_overlap_notice(&overlaps);
+    if let Some(obj) = target.as_object_mut() {
+        obj.insert("overlaps".to_string(), Value::Array(overlaps));
+        if let Some(msg) = notice {
+            obj.insert("overlap_notice".to_string(), Value::String(msg));
+        } else {
+            obj.remove("overlap_notice");
+        }
+    }
+}
