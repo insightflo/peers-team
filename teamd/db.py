@@ -171,7 +171,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at     INTEGER NOT NULL,
   updated_at     INTEGER NOT NULL,
   proposed_by_person_id TEXT,
-  approved_at    INTEGER
+  approved_at    INTEGER,
+  version        INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS evidence (
@@ -355,6 +356,10 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE tasks ADD COLUMN proposed_by_person_id TEXT")
     if "approved_at" not in task_cols:
         conn.execute("ALTER TABLE tasks ADD COLUMN approved_at INTEGER")
+    if "version" not in task_cols:
+        conn.execute(
+            "ALTER TABLE tasks ADD COLUMN version INTEGER NOT NULL DEFAULT 1"
+        )
     conn.execute("PRAGMA foreign_keys=ON;")
 
 
@@ -983,6 +988,7 @@ def _enrich_task_row(row: sqlite3.Row, now: int | None = None) -> dict[str, Any]
     d["depends_on"] = _parse_json(d.get("depends_on"), [])
     d["start_at"] = d.get("start_at")
     d["sort_order"] = int(d.get("sort_order") or 0)
+    d["version"] = int(d.get("version") or 1)
     current_ms = now_ms() if now is None else int(now)
     pres_info = _task_device_presence_info(
         d.get("status"),
@@ -997,6 +1003,270 @@ def _enrich_task_row(row: sqlite3.Row, now: int | None = None) -> dict[str, Any]
     d["maybe_stuck"] = pres_info["maybe_stuck"]
     d["stuck_reason"] = pres_info["stuck_reason"]
     return d
+
+
+def _non_empty_trimmed(val: Any) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    return s if s else None
+
+
+def _parse_expected_version(raw: Any) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ValueError("expected_version must be an integer >= 1.")
+    if isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return None
+        try:
+            val = int(s)
+        except ValueError as exc:
+            raise ValueError("expected_version must be an integer >= 1.") from exc
+    else:
+        raise ValueError("expected_version must be an integer >= 1.")
+    if val < 1:
+        raise ValueError("expected_version must be an integer >= 1.")
+    return val
+
+
+def _extract_block_reason_from_audit(event: str, detail: Any) -> str | None:
+    parsed = _parse_json(detail, None)
+    if not isinstance(parsed, dict) or parsed.get("to") != "blocked":
+        return None
+    reason = _non_empty_trimmed(parsed.get("close_reason")) or _non_empty_trimmed(
+        parsed.get("reason")
+    )
+    if reason is not None:
+        return reason
+    if event == "attempts_exhausted":
+        attempt = parsed.get("attempt")
+        max_attempts = parsed.get("max_attempts")
+        if isinstance(attempt, int) and isinstance(max_attempts, int):
+            return (
+                f"임대 만료로 최대 시도 횟수({attempt}/{max_attempts}회)에 도달해 차단되었습니다."
+            )
+    return None
+
+
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _load_block_reasons(
+    conn: sqlite3.Connection, task_ids: list[str]
+) -> dict[str, str]:
+    """Resolve current block_reason strictly from current block audit or post-block non-auto records."""
+    reasons: dict[str, str] = {}
+    has_task_comments = _table_exists(conn, "task_comments")
+    seen: set[str] = set()
+    for task_id in task_ids:
+        if not task_id or task_id in seen:
+            continue
+        seen.add(task_id)
+        audit_rows = conn.execute(
+            """
+            SELECT event, at, detail
+            FROM task_audit
+            WHERE task_id = ?
+              AND event IN ('transition', 'evidence_rejected', 'rework', 'evidence_blocked', 'attempts_exhausted')
+            ORDER BY seq DESC
+            """,
+            (task_id,),
+        ).fetchall()
+        found: str | None = None
+        blocked_at: int | None = None
+        for row in audit_rows:
+            parsed = _parse_json(row["detail"], None)
+            if isinstance(parsed, dict) and parsed.get("to") == "blocked":
+                blocked_at = int(row["at"]) if row["at"] is not None else None
+                found = _extract_block_reason_from_audit(row["event"], row["detail"])
+                break
+        if found is None and has_task_comments:
+            if blocked_at is not None:
+                comment = conn.execute(
+                    """
+                    SELECT body FROM task_comments
+                    WHERE task_id = ?
+                      AND entry_kind = 'blocker'
+                      AND created_at > ?
+                    ORDER BY created_at DESC, comment_id DESC
+                    LIMIT 1
+                    """,
+                    (task_id, blocked_at),
+                ).fetchone()
+            else:
+                comment = conn.execute(
+                    """
+                    SELECT body FROM task_comments
+                    WHERE task_id = ?
+                      AND entry_kind = 'blocker'
+                    ORDER BY created_at DESC, comment_id DESC
+                    LIMIT 1
+                    """,
+                    (task_id,),
+                ).fetchone()
+            if comment is not None:
+                found = _non_empty_trimmed(comment["body"])
+        if found is None:
+            if blocked_at is not None:
+                thr = conn.execute(
+                    """
+                    SELECT tc.body AS body, th.title AS title
+                    FROM threads th
+                    LEFT JOIN thread_comments tc ON tc.thread_id = th.thread_id
+                    WHERE th.task_id = ?
+                      AND th.kind = 'blocker'
+                      AND th.created_by != 'teamd'
+                      AND th.status IN ('open', 'needs_human')
+                      AND COALESCE(tc.created_at, th.created_at) > ?
+                    ORDER BY COALESCE(tc.created_at, th.created_at) DESC, th.thread_id DESC
+                    LIMIT 1
+                    """,
+                    (task_id, blocked_at),
+                ).fetchone()
+            else:
+                thr = conn.execute(
+                    """
+                    SELECT tc.body AS body, th.title AS title
+                    FROM threads th
+                    LEFT JOIN thread_comments tc ON tc.thread_id = th.thread_id
+                    WHERE th.task_id = ?
+                      AND th.kind = 'blocker'
+                      AND th.created_by != 'teamd'
+                      AND th.status IN ('open', 'needs_human')
+                    ORDER BY COALESCE(th.updated_at, th.created_at) DESC, th.thread_id DESC, tc.created_at ASC
+                    LIMIT 1
+                    """,
+                    (task_id,),
+                ).fetchone()
+            if thr is not None:
+                found = _non_empty_trimmed(thr["body"]) or _non_empty_trimmed(
+                    thr["title"]
+                )
+        if found is not None:
+            reasons[task_id] = found
+    return reasons
+
+
+def _attach_block_reasons(
+    conn: sqlite3.Connection, tasks: list[dict[str, Any]]
+) -> None:
+    blocked_ids = [
+        t["task_id"] for t in tasks if t.get("status") == "blocked" and t.get("task_id")
+    ]
+    reasons = _load_block_reasons(conn, blocked_ids) if blocked_ids else {}
+    for task in tasks:
+        if task.get("status") == "blocked":
+            task["block_reason"] = reasons.get(task.get("task_id", ""))
+        else:
+            task["block_reason"] = None
+
+
+def _format_blocked_subtitle(
+    block_reason: str | None, assignee: str, attempt: int, reworks: int
+) -> str:
+    base = f"담당: {assignee} · attempt {attempt} · reworks {reworks}"
+    reason = _non_empty_trimmed(block_reason)
+    if reason is None:
+        return base
+    single_line = reason.splitlines()[0].strip() if reason.splitlines() else reason
+    preview = (
+        f"{single_line[:120]}…" if len(single_line) > 120 else single_line
+    )
+    return f"{preview} · {base}"
+
+
+def _notify_cancelled_dependency_dependents(
+    conn: sqlite3.Connection,
+    cancelled_task_id: str,
+    actor: str,
+    reason: str | None,
+    ts: int,
+) -> list[str]:
+    closed_placeholders = ",".join("?" for _ in CLOSED_TASK_STATUSES)
+    rows = conn.execute(
+        f"SELECT task_id, depends_on FROM tasks WHERE status NOT IN ({closed_placeholders})",
+        tuple(CLOSED_TASK_STATUSES),
+    ).fetchall()
+    notified: list[str] = []
+    for row in rows:
+        dep_tid = row["task_id"]
+        if dep_tid == cancelled_task_id:
+            continue
+        deps = _parse_json(row["depends_on"], [])
+        if not isinstance(deps, list):
+            continue
+        if cancelled_task_id not in {
+            d.strip() for d in deps if isinstance(d, str) and d.strip()
+        }:
+            continue
+        detail = {
+            "cancelled_task_id": cancelled_task_id,
+            "reason": _non_empty_trimmed(reason),
+        }
+        conn.execute(
+            """
+            INSERT INTO task_audit (task_id, at, actor, event, detail)
+            VALUES (?, ?, ?, 'dependency_cancelled', ?)
+            """,
+            (dep_tid, ts, actor, json.dumps(detail, ensure_ascii=False)),
+        )
+        notified.append(dep_tid)
+    return notified
+
+
+def _close_auto_blocker_threads(
+    conn: sqlite3.Connection,
+    task_id: str,
+    actor: str,
+    resolution: str,
+    ts: int,
+) -> None:
+    thread_cols = {
+        r["name"] for r in conn.execute("PRAGMA table_info(threads)").fetchall()
+    }
+    if "waiting_on" in thread_cols:
+        conn.execute(
+            """
+            UPDATE threads
+            SET status = 'resolved',
+                resolution = ?,
+                decided_by = ?,
+                decided_at = ?,
+                waiting_on = 'none',
+                updated_at = ?
+            WHERE task_id = ?
+              AND kind = 'blocker'
+              AND created_by = 'teamd'
+              AND status IN ('open', 'needs_human')
+            """,
+            (resolution, actor, ts, ts, task_id),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE threads
+            SET status = 'resolved',
+                resolution = ?,
+                decided_by = ?,
+                decided_at = ?,
+                updated_at = ?
+            WHERE task_id = ?
+              AND kind = 'blocker'
+              AND created_by = 'teamd'
+              AND status IN ('open', 'needs_human')
+            """,
+            (resolution, actor, ts, ts, task_id),
+        )
 
 
 def list_tasks(
@@ -1051,7 +1321,9 @@ def list_tasks(
     """
     rows = conn.execute(sql, params).fetchall()
     current_ms = now_ms() if now is None else int(now)
-    return [_enrich_task_row(r, now=current_ms) for r in rows]
+    tasks = [_enrich_task_row(r, now=current_ms) for r in rows]
+    _attach_block_reasons(conn, tasks)
+    return tasks
 
 
 def get_task(
@@ -1075,7 +1347,11 @@ def get_task(
         WHERE t.task_id = ?
     """
     row = conn.execute(sql, (task_id,)).fetchone()
-    return _enrich_task_row(row, now=now) if row else None
+    if row is None:
+        return None
+    task = _enrich_task_row(row, now=now)
+    _attach_block_reasons(conn, [task])
+    return task
 
 
 _ASCII_LOWER_TRANS = str.maketrans(
@@ -1429,191 +1705,199 @@ def update_task(
     data: dict[str, Any],
     actor: str = "human",
 ) -> dict[str, Any]:
-    existing = conn.execute(
-        "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
-    ).fetchone()
-    if existing is None:
-        raise LookupError(f"Task not found: {task_id}")
-
-    updates: dict[str, Any] = {}
-    changes: dict[str, dict[str, Any]] = {}
-
-    if "title" in data:
-        title = (data.get("title") or "").strip()
-        if not title:
-            raise ValueError("Task title cannot be empty.")
-        updates["title"] = title
-        if title != existing["title"]:
-            changes["title"] = {"from": existing["title"], "to": title}
-
-    if "milestone_id" in data:
-        raw_ms = data.get("milestone_id")
-        if raw_ms is None or raw_ms == "":
-            ms_id = None
-        else:
-            ms_id = str(raw_ms).strip()
-            ms_row = conn.execute(
-                "SELECT project_id FROM milestones WHERE milestone_id = ?", (ms_id,)
-            ).fetchone()
-            if ms_row is None:
-                raise ValueError(f"Unknown milestone_id: {ms_id}")
-            if ms_row["project_id"] != existing["project_id"]:
-                raise ValueError("milestone_id does not belong to the task's project.")
-        updates["milestone_id"] = ms_id
-        if ms_id != existing["milestone_id"]:
-            changes["milestone_id"] = {"from": existing["milestone_id"], "to": ms_id}
-
-    if "parent_task_id" in data:
-        raw_parent = data.get("parent_task_id")
-        if raw_parent is None or raw_parent == "":
-            parent_id = None
-        else:
-            parent_id = str(raw_parent).strip()
-            if parent_id == task_id:
-                raise ValueError("parent_task_id cannot reference the task itself.")
-            cur: str | None = parent_id
-            visited = {task_id}
-            while cur is not None:
-                if cur in visited:
-                    raise ValueError("Cyclic parent_task_id relationship is not allowed.")
-                visited.add(cur)
-                p_row = conn.execute(
-                    "SELECT parent_task_id, project_id FROM tasks WHERE task_id = ?",
-                    (cur,),
-                ).fetchone()
-                if p_row is None:
-                    if cur == parent_id:
-                        raise ValueError(f"Unknown parent_task_id: {parent_id}")
-                    break
-                if cur == parent_id and p_row["project_id"] != existing["project_id"]:
-                    raise ValueError("parent_task_id must belong to the same project.")
-                cur = p_row["parent_task_id"]
-        updates["parent_task_id"] = parent_id
-        if parent_id != existing["parent_task_id"]:
-            changes["parent_task_id"] = {
-                "from": existing["parent_task_id"],
-                "to": parent_id,
-            }
-
-    if "area_id" in data:
-        area_ref = (data.get("area_id") or "").strip()
-        if not area_ref:
-            raise ValueError("area_id cannot be empty.")
-        area = _resolve_area_row(conn, area_ref, project_id=existing["project_id"])
-        if area is None:
-            raise ValueError(f"Unknown area: {area_ref}")
-        if area["approved_by"] is None:
-            raise ValueError(
-                f"Area '{area['name']}' is not approved yet (approved_by IS NULL)."
+    expected_version = _parse_expected_version(data.get("expected_version"))
+    with transaction(conn):
+        existing = conn.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        if existing is None:
+            raise LookupError(f"Task not found: {task_id}")
+        current_version = int(existing["version"] or 1)
+        if expected_version is not None and current_version != expected_version:
+            raise ConflictError(
+                f"Task was updated concurrently (expected version {expected_version}, "
+                f"current {current_version}); please re-read and retry."
             )
-        if area["project_id"] != existing["project_id"]:
-            raise ValueError("area_id does not belong to the task's project.")
-        updates["area_id"] = area["area_id"]
-        if area["area_id"] != existing["area_id"]:
-            changes["area_id"] = {"from": existing["area_id"], "to": area["area_id"]}
 
-    if "assignee_id" in data:
-        raw_assignee = data.get("assignee_id")
-        if raw_assignee is None or raw_assignee == "":
-            assignee_id = None
-        else:
-            assignee_id = str(raw_assignee).strip()
-            mem = conn.execute(
-                "SELECT 1 FROM members WHERE peer_id = ?", (assignee_id,)
-            ).fetchone()
-            if mem is None:
-                raise ValueError(f"Unknown assignee_id: {assignee_id}")
-        updates["assignee_id"] = assignee_id
-        if assignee_id != existing["assignee_id"]:
-            changes["assignee_id"] = {
-                "from": existing["assignee_id"],
-                "to": assignee_id,
+        updates: dict[str, Any] = {}
+        changes: dict[str, dict[str, Any]] = {}
+
+
+        if "title" in data:
+            title = (data.get("title") or "").strip()
+            if not title:
+                raise ValueError("Task title cannot be empty.")
+            updates["title"] = title
+            if title != existing["title"]:
+                changes["title"] = {"from": existing["title"], "to": title}
+
+        if "milestone_id" in data:
+            raw_ms = data.get("milestone_id")
+            if raw_ms is None or raw_ms == "":
+                ms_id = None
+            else:
+                ms_id = str(raw_ms).strip()
+                ms_row = conn.execute(
+                    "SELECT project_id FROM milestones WHERE milestone_id = ?", (ms_id,)
+                ).fetchone()
+                if ms_row is None:
+                    raise ValueError(f"Unknown milestone_id: {ms_id}")
+                if ms_row["project_id"] != existing["project_id"]:
+                    raise ValueError("milestone_id does not belong to the task's project.")
+            updates["milestone_id"] = ms_id
+            if ms_id != existing["milestone_id"]:
+                changes["milestone_id"] = {"from": existing["milestone_id"], "to": ms_id}
+
+        if "parent_task_id" in data:
+            raw_parent = data.get("parent_task_id")
+            if raw_parent is None or raw_parent == "":
+                parent_id = None
+            else:
+                parent_id = str(raw_parent).strip()
+                if parent_id == task_id:
+                    raise ValueError("parent_task_id cannot reference the task itself.")
+                cur: str | None = parent_id
+                visited = {task_id}
+                while cur is not None:
+                    if cur in visited:
+                        raise ValueError("Cyclic parent_task_id relationship is not allowed.")
+                    visited.add(cur)
+                    p_row = conn.execute(
+                        "SELECT parent_task_id, project_id FROM tasks WHERE task_id = ?",
+                        (cur,),
+                    ).fetchone()
+                    if p_row is None:
+                        if cur == parent_id:
+                            raise ValueError(f"Unknown parent_task_id: {parent_id}")
+                        break
+                    if cur == parent_id and p_row["project_id"] != existing["project_id"]:
+                        raise ValueError("parent_task_id must belong to the same project.")
+                    cur = p_row["parent_task_id"]
+            updates["parent_task_id"] = parent_id
+            if parent_id != existing["parent_task_id"]:
+                changes["parent_task_id"] = {
+                    "from": existing["parent_task_id"],
+                    "to": parent_id,
+                }
+
+        if "area_id" in data:
+            area_ref = (data.get("area_id") or "").strip()
+            if not area_ref:
+                raise ValueError("area_id cannot be empty.")
+            area = _resolve_area_row(conn, area_ref, project_id=existing["project_id"])
+            if area is None:
+                raise ValueError(f"Unknown area: {area_ref}")
+            if area["approved_by"] is None:
+                raise ValueError(
+                    f"Area '{area['name']}' is not approved yet (approved_by IS NULL)."
+                )
+            if area["project_id"] != existing["project_id"]:
+                raise ValueError("area_id does not belong to the task's project.")
+            updates["area_id"] = area["area_id"]
+            if area["area_id"] != existing["area_id"]:
+                changes["area_id"] = {"from": existing["area_id"], "to": area["area_id"]}
+
+        if "assignee_id" in data:
+            raw_assignee = data.get("assignee_id")
+            if raw_assignee is None or raw_assignee == "":
+                assignee_id = None
+            else:
+                assignee_id = str(raw_assignee).strip()
+                mem = conn.execute(
+                    "SELECT 1 FROM members WHERE peer_id = ?", (assignee_id,)
+                ).fetchone()
+                if mem is None:
+                    raise ValueError(f"Unknown assignee_id: {assignee_id}")
+            updates["assignee_id"] = assignee_id
+            if assignee_id != existing["assignee_id"]:
+                changes["assignee_id"] = {
+                    "from": existing["assignee_id"],
+                    "to": assignee_id,
+                }
+
+        if "priority" in data:
+            priority = data.get("priority")
+            if priority not in VALID_PRIORITIES:
+                raise ValueError(f"Invalid priority: {priority}")
+            updates["priority"] = priority
+            if priority != existing["priority"]:
+                changes["priority"] = {"from": existing["priority"], "to": priority}
+
+        eff_start = existing["start_at"]
+        eff_due = existing["due_at"]
+        if "start_at" in data:
+            eff_start = _parse_optional_int(data.get("start_at"), "start_at")
+            updates["start_at"] = eff_start
+            if eff_start != existing["start_at"]:
+                changes["start_at"] = {"from": existing["start_at"], "to": eff_start}
+        if "due_at" in data:
+            eff_due = _parse_optional_int(data.get("due_at"), "due_at")
+            updates["due_at"] = eff_due
+            if eff_due != existing["due_at"]:
+                changes["due_at"] = {"from": existing["due_at"], "to": eff_due}
+        _validate_date_range(eff_start, eff_due)
+
+        if "depends_on" in data:
+            old_deps = _parse_json(existing["depends_on"], [])
+            deps = validate_and_resolve_depends_on(
+                conn,
+                task_id,
+                data.get("depends_on"),
+                existing_depends_on=old_deps if isinstance(old_deps, list) else None,
+            )
+            updates["depends_on"] = json.dumps(deps, ensure_ascii=False)
+            if deps != old_deps:
+                changes["depends_on"] = {"from": old_deps, "to": deps}
+
+        if "sort_order" in data:
+            raw_sort = data.get("sort_order")
+            if raw_sort is None or raw_sort == "":
+                raise ValueError("sort_order must be an integer.")
+            sort_order = _parse_sort_order(raw_sort)
+            updates["sort_order"] = sort_order
+            old_sort = int(existing["sort_order"] or 0)
+            if sort_order != old_sort:
+                changes["sort_order"] = {"from": old_sort, "to": sort_order}
+
+        if changes:
+            ts = now_ms()
+            actor_clean = (actor or "human").strip() or "human"
+            set_clauses = [f"{col} = ?" for col in updates]
+            set_clauses.append("updated_at = ?")
+            set_clauses.append("version = version + 1")
+            params = list(updates.values()) + [ts, task_id]
+
+            schedule_fields = {
+                "start_at",
+                "due_at",
+                "sort_order",
+                "parent_task_id",
+                "depends_on",
+                "milestone_id",
             }
+            event_name = (
+                "schedule_updated"
+                if any(k in schedule_fields for k in changes)
+                else "updated"
+            )
 
-    if "priority" in data:
-        priority = data.get("priority")
-        if priority not in VALID_PRIORITIES:
-            raise ValueError(f"Invalid priority: {priority}")
-        updates["priority"] = priority
-        if priority != existing["priority"]:
-            changes["priority"] = {"from": existing["priority"], "to": priority}
-
-    eff_start = existing["start_at"]
-    eff_due = existing["due_at"]
-    if "start_at" in data:
-        eff_start = _parse_optional_int(data.get("start_at"), "start_at")
-        updates["start_at"] = eff_start
-        if eff_start != existing["start_at"]:
-            changes["start_at"] = {"from": existing["start_at"], "to": eff_start}
-    if "due_at" in data:
-        eff_due = _parse_optional_int(data.get("due_at"), "due_at")
-        updates["due_at"] = eff_due
-        if eff_due != existing["due_at"]:
-            changes["due_at"] = {"from": existing["due_at"], "to": eff_due}
-    _validate_date_range(eff_start, eff_due)
-
-    if "depends_on" in data:
-        old_deps = _parse_json(existing["depends_on"], [])
-        deps = validate_and_resolve_depends_on(
-            conn,
-            task_id,
-            data.get("depends_on"),
-            existing_depends_on=old_deps if isinstance(old_deps, list) else None,
-        )
-        updates["depends_on"] = json.dumps(deps, ensure_ascii=False)
-        if deps != old_deps:
-            changes["depends_on"] = {"from": old_deps, "to": deps}
-
-    if "sort_order" in data:
-        raw_sort = data.get("sort_order")
-        if raw_sort is None or raw_sort == "":
-            raise ValueError("sort_order must be an integer.")
-        sort_order = _parse_sort_order(raw_sort)
-        updates["sort_order"] = sort_order
-        old_sort = int(existing["sort_order"] or 0)
-        if sort_order != old_sort:
-            changes["sort_order"] = {"from": old_sort, "to": sort_order}
-
-    if updates:
-        ts = now_ms()
-        actor_clean = (actor or "human").strip() or "human"
-        set_clauses = [f"{col} = ?" for col in updates]
-        set_clauses.append("updated_at = ?")
-        params = list(updates.values()) + [ts, task_id]
-
-        schedule_fields = {
-            "start_at",
-            "due_at",
-            "sort_order",
-            "parent_task_id",
-            "depends_on",
-            "milestone_id",
-        }
-        event_name = (
-            "schedule_updated"
-            if any(k in schedule_fields for k in (changes or updates))
-            else "updated"
-        )
-
-        with transaction(conn):
             conn.execute(
                 f"UPDATE tasks SET {', '.join(set_clauses)} WHERE task_id = ?",
                 params,
             )
-            if changes:
-                conn.execute(
-                    """
-                    INSERT INTO task_audit (task_id, at, actor, event, detail)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (
-                        task_id,
-                        ts,
-                        actor_clean,
-                        event_name,
-                        json.dumps({"changes": changes}, ensure_ascii=False),
-                    ),
-                )
+            conn.execute(
+                """
+                INSERT INTO task_audit (task_id, at, actor, event, detail)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    ts,
+                    actor_clean,
+                    event_name,
+                    json.dumps({"changes": changes}, ensure_ascii=False),
+                ),
+            )
 
     updated = get_task(conn, task_id)
     assert updated is not None
@@ -1645,42 +1929,54 @@ def transition_task(
     close_reason: str | None = None,
     assignee_id: str | None = None,
     priority: str | None = None,
+    expected_version: int | None = None,
 ) -> dict[str, Any]:
     if new_status not in VALID_TASK_STATUSES:
         raise ValueError(f"Invalid task status: {new_status}")
     if priority is not None and priority not in VALID_PRIORITIES:
         raise ValueError(f"Invalid priority: {priority}")
+    parsed_expected_version = _parse_expected_version(expected_version)
 
-    existing = conn.execute(
-        "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
-    ).fetchone()
-    if existing is None:
-        raise LookupError(f"Task not found: {task_id}")
-
-    old_status = existing["status"]
-    ts = now_ms()
-    new_attempt = existing["attempt"] + (1 if new_status == "requeued" else 0)
-    effective_close_reason = (
-        close_reason
-        if new_status in ("cancelled", "human_closed")
-        else existing["close_reason"]
-    )
-    effective_assignee = (
-        assignee_id if assignee_id is not None else existing["assignee_id"]
-    )
-    effective_priority = priority if priority is not None else existing["priority"]
-    effective_lease = lease_after_status_change(
-        old_status, new_status, existing["lease_until"], ts
-    )
-    # Back in the queue, or restarted after a block, the task gets a new run; evidence of
-    # the old one comes too late.
-    ends_run = new_status in ("queued", "requeued") or (
-        old_status == "blocked" and new_status in ("dispatched", "accepted", "running")
-    )
-    effective_fork_id = None if ends_run else existing["fork_id"]
     auto_thread_id: str | None = None
 
     with transaction(conn):
+        existing = conn.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        if existing is None:
+            raise LookupError(f"Task not found: {task_id}")
+        current_version = int(existing["version"] or 1)
+        if (
+            parsed_expected_version is not None
+            and current_version != parsed_expected_version
+        ):
+            raise ConflictError(
+                f"Task was updated concurrently (expected version {parsed_expected_version}, "
+                f"current {current_version}); please re-read and retry."
+            )
+
+        old_status = existing["status"]
+        ts = now_ms()
+        new_attempt = existing["attempt"] + (1 if new_status == "requeued" else 0)
+        effective_close_reason = (
+            close_reason
+            if new_status in ("cancelled", "human_closed")
+            else existing["close_reason"]
+        )
+        effective_assignee = (
+            assignee_id if assignee_id is not None else existing["assignee_id"]
+        )
+        effective_priority = priority if priority is not None else existing["priority"]
+        effective_lease = lease_after_status_change(
+            old_status, new_status, existing["lease_until"], ts
+        )
+        # Back in the queue, or restarted after a block, the task gets a new run; evidence of
+        # the old one comes too late.
+        ends_run = new_status in ("queued", "requeued") or (
+            old_status == "blocked" and new_status in ("dispatched", "accepted", "running")
+        )
+        effective_fork_id = None if ends_run else existing["fork_id"]
+
         conn.execute(
             """
             UPDATE tasks
@@ -1691,6 +1987,7 @@ def transition_task(
                 priority = ?,
                 lease_until = ?,
                 fork_id = ?,
+                version = version + 1,
                 updated_at = ?
             WHERE task_id = ?
             """,
@@ -1733,6 +2030,22 @@ def transition_task(
                 json.dumps(audit_detail, ensure_ascii=False),
             ),
         )
+
+        if old_status == "blocked" and new_status != "blocked":
+            if new_status == "cancelled":
+                unblock_resolution = f"과제 {task_id} 취소로 자동 종료되었습니다."
+            elif close_reason and close_reason.strip():
+                unblock_resolution = f"차단 해제({new_status}): {close_reason.strip()}"
+            else:
+                unblock_resolution = (
+                    f"과제 {task_id}가 'blocked'에서 '{new_status}'로 전이되어 차단 해제되었습니다."
+                )
+            _close_auto_blocker_threads(conn, task_id, actor, unblock_resolution, ts)
+
+        if new_status == "cancelled" and old_status != "cancelled":
+            _notify_cancelled_dependency_dependents(
+                conn, task_id, actor, close_reason, ts
+            )
 
         if new_status == "blocked":
             open_blocker = conn.execute(
@@ -2877,6 +3190,30 @@ def list_inbox(
             }
         )
 
+    # Load blocked tasks first so hub auto-created blocker threads fold into
+    # one canonical `blocked_task` inbox item per task while keeping `decision`
+    # and manual blocker threads separate.
+    blk_rows = conn.execute(
+        f"""
+        SELECT t.*,
+               a.name AS area_name,
+               m.display_name AS assignee_name,
+               ms.title AS milestone_title
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+        WHERE t.status = 'blocked' {proj_filter_t}
+        """,
+        params,
+    ).fetchall()
+    blocked_task_ids = {t["task_id"] for t in blk_rows if t["task_id"]}
+    block_reasons = (
+        _load_block_reasons(conn, list(blocked_task_ids)) if blocked_task_ids else {}
+    )
+    linked_blocker_threads: dict[str, list[str]] = {}
+    critical_blocker_tasks: set[str] = set()
+
     # 2. thread (needs_human)
     th_rows = conn.execute(
         f"""
@@ -2892,10 +3229,22 @@ def list_inbox(
         LEFT JOIN tasks t ON t.task_id = th.task_id
         LEFT JOIN milestones ms ON ms.milestone_id = COALESCE(th.milestone_id, t.milestone_id)
         WHERE th.status = 'needs_human' {proj_filter_th}
+        ORDER BY COALESCE(th.updated_at, th.created_at) DESC, th.thread_id DESC
         """,
         params,
     ).fetchall()
     for th in th_rows:
+        if (
+            th["kind"] == "blocker"
+            and th["created_by"] == "teamd"
+            and th["task_id"] in blocked_task_ids
+        ):
+            tid_task = th["task_id"]
+            if th["thread_id"]:
+                linked_blocker_threads.setdefault(tid_task, []).append(th["thread_id"])
+            if (th["severity"] or "warn") == "critical":
+                critical_blocker_tasks.add(tid_task)
+            continue
         related = _parse_json(th["related_areas"], [])
         related_names = [id_to_name.get(aid, aid) for aid in related]
         if related_names:
@@ -2929,43 +3278,48 @@ def list_inbox(
         )
 
     # 3. blocked_task
-    blk_rows = conn.execute(
-        f"""
-        SELECT t.*,
-               a.name AS area_name,
-               m.display_name AS assignee_name,
-               ms.title AS milestone_title
-        FROM tasks t
-        LEFT JOIN areas a ON a.area_id = t.area_id
-        LEFT JOIN members m ON m.peer_id = t.assignee_id
-        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
-        WHERE t.status = 'blocked' {proj_filter_t}
-        """,
-        params,
-    ).fetchall()
     for t in blk_rows:
-        sev = "critical" if t["priority"] == "P0" else "warn"
+        tid = t["task_id"]
+        sev = (
+            "critical"
+            if (t["priority"] == "P0" or tid in critical_blocker_tasks)
+            else "warn"
+        )
         area_label = t["area_name"] or t["area_id"]
+        assignee = t["assignee_name"] or "미배정"
+        attempt = t["attempt"]
+        reworks = t["reworks"]
+        block_reason = block_reasons.get(tid)
+        linked_threads = linked_blocker_threads.get(tid, [])
+        primary_thread_id = linked_threads[0] if linked_threads else None
+        subtitle = _format_blocked_subtitle(block_reason, assignee, attempt, reworks)
         items.append(
             {
-                "id": f"inbox-blocked-{t['task_id']}",
+                "id": f"inbox-blocked-{tid}",
                 "kind": "blocked_task",
                 "severity": sev,
                 "title": f"[{t['priority']}] 막힘: {t['title']}",
-                "subtitle": f"담당: {t['assignee_name'] or '미배정'} · attempt {t['attempt']} · reworks {t['reworks']}",
-                "ref_id": t["task_id"],
+                "subtitle": subtitle,
+                "ref_id": tid,
                 "area_id": t["area_id"],
                 "area_name": area_label,
                 "created_at": t["updated_at"] or t["created_at"],
+                "task_id": tid,
+                "thread_id": primary_thread_id,
+                "linked_thread_ids": linked_threads,
+                "block_reason": block_reason,
                 "meta": {
                     "priority": t["priority"],
-                    "attempt": t["attempt"],
-                    "reworks": t["reworks"],
+                    "attempt": attempt,
+                    "reworks": reworks,
                     "milestone_id": t["milestone_id"],
                     "milestone_title": t["milestone_title"],
                     "affected_areas": [area_label] if area_label else [],
-                    "task_id": t["task_id"],
+                    "task_id": tid,
                     "task_title": t["title"],
+                    "thread_id": primary_thread_id,
+                    "linked_thread_ids": linked_threads,
+                    "block_reason": block_reason,
                     "pr_number": t["pr_number"],
                 },
             }
@@ -2988,6 +3342,8 @@ def list_inbox(
     ).fetchall()
     cutoff_24h = now_ms() - 24 * 3600 * 1000
     for t in ver_rows:
+        if t["task_id"] in blocked_task_ids:
+            continue
         sla_breached = (t["updated_at"] or t["created_at"]) < cutoff_24h
         area_label = t["area_name"] or t["area_id"]
         items.append(
@@ -3038,6 +3394,8 @@ def list_inbox(
         params,
     ).fetchall()
     for t in overdue_rows:
+        if t["task_id"] in blocked_task_ids:
+            continue
         area_label = t["area_name"] or t["area_id"]
         items.append(
             {

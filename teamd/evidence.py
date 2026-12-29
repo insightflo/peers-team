@@ -626,6 +626,7 @@ def ingest_evidence(
             SET status = ?,
                 reworks = ?,
                 lease_until = ?,
+                version = version + 1,
                 updated_at = ?
             WHERE task_id = ?
             """,
