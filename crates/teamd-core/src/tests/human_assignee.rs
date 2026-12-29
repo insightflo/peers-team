@@ -574,3 +574,238 @@ fn create_task_rejects_agent_kind_with_person_id() {
         "assignee_kind='agent'일 때는 assignee_person_id를 지정할 수 없습니다."
     );
 }
+
+#[test]
+fn inbox_blocked_task_resolves_human_assignee_name() {
+    let conn = setup_seeded();
+    let invited = create_person_and_invite(&conn, "지민", &["peers-bridge".into()], Some(10))
+        .expect("invite person");
+    let jimin_id = invited["person_id"].as_str().unwrap().to_string();
+
+    let t_owner = create_task(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "막힘 대표 확인",
+            "status": "blocked",
+            "assignee_kind": "human",
+            "assignee_person_id": OWNER_PERSON_ID
+        }),
+    )
+    .unwrap();
+    let t_jimin = create_task(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "막힘 지민 확인",
+            "status": "blocked",
+            "assignee_kind": "human",
+            "assignee_person_id": jimin_id
+        }),
+    )
+    .unwrap();
+
+    let inbox = list_inbox(&conn, Some("peers-bridge")).unwrap();
+    let owner_item = inbox
+        .iter()
+        .find(|i| i["kind"] == "blocked_task" && i["ref_id"] == t_owner["task_id"])
+        .expect("owner blocked_task inbox item");
+    let owner_sub = owner_item["subtitle"].as_str().unwrap();
+    assert!(
+        owner_sub.contains(&format!("담당: {OWNER_DISPLAY_NAME}")),
+        "expected owner name in subtitle, got: {owner_sub}"
+    );
+    assert!(!owner_sub.contains("미배정"), "unexpected 미배정 in: {owner_sub}");
+
+    let jimin_item = inbox
+        .iter()
+        .find(|i| i["kind"] == "blocked_task" && i["ref_id"] == t_jimin["task_id"])
+        .expect("jimin blocked_task inbox item");
+    let jimin_sub = jimin_item["subtitle"].as_str().unwrap();
+    assert!(
+        jimin_sub.contains("담당: 지민"),
+        "expected invited person name in subtitle, got: {jimin_sub}"
+    );
+    assert!(!jimin_sub.contains("미배정"), "unexpected 미배정 in: {jimin_sub}");
+}
+
+#[test]
+fn inbox_merge_pr_wait_resolves_human_assignee_name() {
+    let conn = setup_seeded();
+    let invited = create_person_and_invite(&conn, "하늘", &["peers-bridge".into()], Some(10))
+        .expect("invite person");
+    let haneul_id = invited["person_id"].as_str().unwrap().to_string();
+
+    let t_owner = create_task(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "완료 확인 대표",
+            "status": "verified",
+            "assignee_kind": "human",
+            "assignee_person_id": OWNER_PERSON_ID
+        }),
+    )
+    .unwrap();
+    let t_haneul = create_task(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "완료 확인 하늘",
+            "status": "verified",
+            "assignee_kind": "human",
+            "assignee_person_id": haneul_id
+        }),
+    )
+    .unwrap();
+
+    let inbox = list_inbox(&conn, Some("peers-bridge")).unwrap();
+    let owner_item = inbox
+        .iter()
+        .find(|i| i["kind"] == "merge_pr" && i["ref_id"] == t_owner["task_id"])
+        .expect("owner merge_pr inbox item");
+    let owner_sub = owner_item["subtitle"].as_str().unwrap();
+    assert!(
+        owner_sub.contains(&format!("담당: {OWNER_DISPLAY_NAME}")),
+        "expected owner name in subtitle, got: {owner_sub}"
+    );
+    assert!(!owner_sub.contains("미배정"), "unexpected 미배정 in: {owner_sub}");
+
+    let haneul_item = inbox
+        .iter()
+        .find(|i| i["kind"] == "merge_pr" && i["ref_id"] == t_haneul["task_id"])
+        .expect("haneul merge_pr inbox item");
+    let haneul_sub = haneul_item["subtitle"].as_str().unwrap();
+    assert!(
+        haneul_sub.contains("담당: 하늘"),
+        "expected invited person name in subtitle, got: {haneul_sub}"
+    );
+    assert!(!haneul_sub.contains("미배정"), "unexpected 미배정 in: {haneul_sub}");
+}
+
+#[test]
+fn inbox_member_check_resolves_human_assignee_name() {
+    let conn = setup_seeded();
+    let now = crate::db::now_ms();
+    let invited = create_person_and_invite(&conn, "민수", &["peers-bridge".into()], Some(10))
+        .expect("invite person");
+    let minsu_id = invited["person_id"].as_str().unwrap().to_string();
+
+    conn.execute(
+        "INSERT INTO devices (host_id, display_name, token_hash, status, last_seen_at, created_at, person_id)
+         VALUES ('h-member', 'Member Mac', 'hash-m', 'active', ?1, ?1, ?2)",
+        rusqlite::params![now, minsu_id],
+    )
+    .unwrap();
+
+    let t = create_task(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "팀원 확인 민수",
+            "status": "verifying",
+            "assignee_kind": "human",
+            "assignee_person_id": minsu_id
+        }),
+    )
+    .unwrap();
+    let tid = t["task_id"].as_str().unwrap();
+
+    conn.execute(
+        "INSERT INTO evidence (
+            evidence_id, idempotency_key, task_id, fork_id, fork_status, target_head,
+            decision, reporter_host_id, reporter_peer_id, verdict_sha256, payload_path,
+            valid, reject_reason, reported_at, received_at
+         ) VALUES (
+            'EV-MC-1', 'idem-mc-1', ?1, 'fork-1', 'clean', 'head-1',
+            'approve', 'h-member', 'p-member', 'sha-1', '/tmp/ev1.json',
+            0, 'member_check_pending', ?2, ?2
+         )",
+        rusqlite::params![tid, now],
+    )
+    .unwrap();
+
+    let inbox = list_inbox(&conn, Some("peers-bridge")).unwrap();
+    let item = inbox
+        .iter()
+        .find(|i| i["kind"] == "member_check" && i["ref_id"] == tid)
+        .expect("member_check inbox item");
+    let sub = item["subtitle"].as_str().unwrap();
+    assert!(
+        sub.contains("담당: 민수"),
+        "expected invited person name in subtitle, got: {sub}"
+    );
+    assert!(!sub.contains("미배정"), "unexpected 미배정 in: {sub}");
+}
+
+#[test]
+fn inbox_check_task_resolves_human_assignee_name() {
+    let conn = setup_seeded();
+    let old = crate::db::now_ms() - teamd_invariants::TTL_VERIFYING_MS - 60_000;
+
+    let t_owner = create_task(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "검증 기다림 대표",
+            "status": "verifying",
+            "assignee_kind": "human",
+            "assignee_person_id": OWNER_PERSON_ID
+        }),
+    )
+    .unwrap();
+    let t_missing_person = create_task(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "검증 기다림 폴백",
+            "status": "verifying",
+            "assignee_kind": "human",
+            "assignee_person_id": OWNER_PERSON_ID
+        }),
+    )
+    .unwrap();
+    let owner_tid = t_owner["task_id"].as_str().unwrap();
+    let fallback_tid = t_missing_person["task_id"].as_str().unwrap();
+
+    conn.execute(
+        "UPDATE tasks SET updated_at = ?1, lease_until = NULL WHERE task_id = ?2",
+        rusqlite::params![old, owner_tid],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE tasks SET updated_at = ?1, lease_until = NULL, assignee_person_id = 'PER-GHOST' WHERE task_id = ?2",
+        rusqlite::params![old, fallback_tid],
+    )
+    .unwrap();
+
+    let inbox = list_inbox(&conn, Some("peers-bridge")).unwrap();
+    let owner_item = inbox
+        .iter()
+        .find(|i| i["kind"] == "check_task" && i["ref_id"] == owner_tid)
+        .expect("owner check_task inbox item");
+    let owner_sub = owner_item["subtitle"].as_str().unwrap();
+    assert!(
+        owner_sub.contains(&format!("담당: {OWNER_DISPLAY_NAME}")),
+        "expected owner name in subtitle, got: {owner_sub}"
+    );
+    assert!(!owner_sub.contains("미배정"), "unexpected 미배정 in: {owner_sub}");
+
+    let fallback_item = inbox
+        .iter()
+        .find(|i| i["kind"] == "check_task" && i["ref_id"] == fallback_tid)
+        .expect("fallback check_task inbox item");
+    let fallback_sub = fallback_item["subtitle"].as_str().unwrap();
+    assert!(
+        fallback_sub.contains("담당: PER-GHOST"),
+        "expected person_id fallback in subtitle, got: {fallback_sub}"
+    );
+    assert!(!fallback_sub.contains("미배정"), "unexpected 미배정 in: {fallback_sub}");
+}
