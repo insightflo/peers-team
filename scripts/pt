@@ -1005,13 +1005,17 @@ def resolve_actor_assignee_id(client: TeamdClient, actor: str | None) -> str | N
     return None
 
 
-def resolve_fork_id(explicit: str | None) -> str | None:
-    for raw in (explicit, os.environ.get("DGATE_FORK_ID"), os.environ.get("FORK_ID")):
+def resolve_fork_id(explicit: str | None) -> tuple[str | None, str | None]:
+    for source, raw in (
+        ("explicit", explicit),
+        ("env", os.environ.get("DGATE_FORK_ID")),
+        ("env", os.environ.get("FORK_ID")),
+    ):
         if raw:
             cleaned = str(raw).strip()
             if cleaned:
-                return cleaned
-    return None
+                return cleaned, source
+    return None, None
 
 
 def send_task_fork_id(
@@ -1071,7 +1075,9 @@ def cmd_task_move(
     payload: dict[str, Any] = {"status": status, "actor": actor}
     if reason:
         payload["close_reason"] = reason
-    resolved_fork_id = resolve_fork_id(fork_id) if status in ("running", "verifying") else None
+    resolved_fork_id, fork_id_source = (
+        resolve_fork_id(fork_id) if status in ("running", "verifying") else (None, None)
+    )
     prefetched_task: dict[str, Any] | None = None
     existing_fork_id = ""
     can_check_fork_id = False
@@ -1089,9 +1095,8 @@ def cmd_task_move(
                 if tid == task_id:
                     prefetched_task = t
                     existing_fork_id = t_fork
-                elif t_fork == resolved_fork_id:
+                elif t_fork == resolved_fork_id and conflict_task_id is None:
                     conflict_task_id = tid
-                    break
             can_check_fork_id = True
         except RuntimeError as exc:
             print(
@@ -1099,9 +1104,16 @@ def cmd_task_move(
                 file=sys.stderr,
             )
         if conflict_task_id is not None:
-            raise RuntimeError(
-                f"fork_id '{resolved_fork_id}' is already assigned to task {conflict_task_id}"
+            if fork_id_source == "explicit":
+                raise RuntimeError(
+                    f"fork_id '{resolved_fork_id}' is already assigned to task {conflict_task_id}"
+                )
+            print(
+                f"warning: skipping fork_id={resolved_fork_id} from env "
+                f"(already assigned to task {conflict_task_id})",
+                file=sys.stderr,
             )
+            resolved_fork_id = None
 
     if status == "running":
         task = prefetched_task
@@ -1136,10 +1148,11 @@ def cmd_task_move(
                 if updated_task is not None:
                     res = updated_task
             except RuntimeError as exc:
-                raise RuntimeError(
-                    f"Task {task_id} moved to [{res.get('status')}], "
-                    f"but failed to record fork_id={resolved_fork_id}: {exc}"
-                ) from exc
+                print(
+                    f"warning: task {task_id} moved to [{res.get('status')}], "
+                    f"but failed to record fork_id={resolved_fork_id}: {exc}",
+                    file=sys.stderr,
+                )
 
     if status == "blocked" and reason:
         # Also open a visible blocker decision thread in tab 5 so human can act on it
