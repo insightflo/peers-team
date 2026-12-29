@@ -761,13 +761,18 @@ pub fn ingest_evidence(
 
     let pre_verifying_non_human_head = task.target_head_stage.as_deref() == Some("work")
         && task.target_head_source.as_deref() != Some("human");
-    if !pre_verifying_non_human_head
-        && task
-            .target_head
+    let mismatched_expected_head = if !pre_verifying_non_human_head {
+        task.target_head
             .as_deref()
+            .map(str::trim)
             .filter(|s| !s.is_empty())
-            .is_some_and(|expected_head| !heads_match(Some(&target_head), Some(expected_head)))
-    {
+            .filter(|expected_head| !heads_match(Some(&target_head), Some(expected_head)))
+    } else {
+        None
+    };
+    let non_blocking_head_mismatch =
+        mismatched_expected_head.filter(|_| task.target_head_source.as_deref() != Some("human"));
+    if mismatched_expected_head.is_some() {
         reject_reason = Some("target_head_mismatch");
     } else if !md_ok {
         reject_reason = Some("missing_or_invalid_merge_danger");
@@ -823,22 +828,40 @@ pub fn ingest_evidence(
     audit_detail.insert("from".to_string(), json!(task.status));
 
     let mut thread_spec: Option<AutoThreadSpec> = None;
+    let mut non_blocking_mismatch = false;
+    let mut mismatch_message: Option<String> = None;
 
     if valid == 0 {
         let reason_str = reject_reason.unwrap_or("unknown");
-        new_status = "blocked";
-        audit_event = "evidence_rejected";
-        audit_detail.insert("to".to_string(), json!("blocked"));
-        audit_detail.insert("reason".to_string(), json!(reason_str));
-        thread_spec = Some(AutoThreadSpec {
-            kind: "blocker",
-            severity: "critical",
-            title: format!("[evidence_rejected:{reason_str}] {}", task.title),
-            body: format!(
-                "증거 검증 거부({reason_str}). {}",
-                format_findings(verdict)
-            ),
-        });
+        if let Some(expected_head) = non_blocking_head_mismatch {
+            // Non-human target_head mismatch keeps the task in its current state without opening
+            // a blocker thread; surface both commits and next steps to the caller.
+            non_blocking_mismatch = true;
+            new_status = task.status.as_str();
+            audit_event = "evidence_head_mismatch";
+            audit_detail.insert("to".to_string(), json!(new_status));
+            audit_detail.insert("reason".to_string(), json!(reason_str));
+            audit_detail.insert("expected_target_head".to_string(), json!(expected_head));
+            audit_detail.insert("got_target_head".to_string(), json!(target_head));
+            audit_detail.insert("non_blocking".to_string(), json!(true));
+            mismatch_message = Some(format!(
+                "넘긴 커밋은 {expected_head}인데 {target_head}를 확인했어요. {expected_head}를 확인하거나, 맡은 에이전트에게 새 커밋을 target_head로 알려 달라고 하세요."
+            ));
+        } else {
+            new_status = "blocked";
+            audit_event = "evidence_rejected";
+            audit_detail.insert("to".to_string(), json!("blocked"));
+            audit_detail.insert("reason".to_string(), json!(reason_str));
+            thread_spec = Some(AutoThreadSpec {
+                kind: "blocker",
+                severity: "critical",
+                title: format!("[evidence_rejected:{reason_str}] {}", task.title),
+                body: format!(
+                    "증거 검증 거부({reason_str}). {}",
+                    format_findings(verdict)
+                ),
+            });
+        }
     } else if decision == "pass" {
         new_status = "verified";
         audit_event = "evidence_verified";
@@ -890,6 +913,7 @@ pub fn ingest_evidence(
 
     let audit_detail_json = Value::Object(audit_detail).to_string();
     let new_lease = db::lease_after_status_change(&task.status, new_status, task.lease_until, ts);
+    let lowers_target_head_stage = db::should_lower_target_head_stage(&task.status, new_status);
 
     // 6) Single atomic SQLite transaction
     let auto_thread_id = db::with_transaction(conn, |c| {
@@ -930,16 +954,29 @@ pub fn ingest_evidence(
                 telemetry.cost_status,
             ],
         )?;
-        c.execute(
-            "UPDATE tasks
-             SET status = ?1,
-                 reworks = ?2,
-                 lease_until = ?3,
-                 updated_at = ?4,
-                 version = version + 1
-             WHERE task_id = ?5",
-            params![new_status, new_reworks, new_lease, ts, task_id],
-        )?;
+        if !non_blocking_mismatch {
+            c.execute(
+                "UPDATE tasks
+                 SET status = ?1,
+                     reworks = ?2,
+                     lease_until = ?3,
+                     target_head_stage = CASE
+                         WHEN ?4 AND (target_head_source IS NULL OR target_head_source != 'human') AND target_head_stage = 'verifying' THEN 'work'
+                         ELSE target_head_stage
+                     END,
+                     updated_at = ?5,
+                     version = version + 1
+                 WHERE task_id = ?6",
+                params![
+                    new_status,
+                    new_reworks,
+                    new_lease,
+                    lowers_target_head_stage,
+                    ts,
+                    task_id
+                ],
+            )?;
+        }
         c.execute(
             "INSERT INTO task_audit (task_id, at, actor, event, detail)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -961,7 +998,7 @@ pub fn ingest_evidence(
         Ok(tid)
     })?;
 
-    Ok(json!({
+    let mut result = json!({
         "ok": valid != 0,
         "idempotent": false,
         "late": false,
@@ -973,7 +1010,20 @@ pub fn ingest_evidence(
         "payload_path": payload_path,
         "auto_thread_id": auto_thread_id,
         "reworks": new_reworks,
-    }))
+    });
+    if non_blocking_mismatch {
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("non_blocking".to_string(), json!(true));
+            if let Some(msg) = mismatch_message {
+                obj.insert("message".to_string(), json!(msg));
+            }
+            if let Some(expected_head) = non_blocking_head_mismatch {
+                obj.insert("expected_target_head".to_string(), json!(expected_head));
+                obj.insert("got_target_head".to_string(), json!(target_head));
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// Store evidence awaiting task-link confirmation without blocking the task or bumping reworks.
@@ -2557,6 +2607,12 @@ mod tests {
     #[test]
     fn test_target_head_mismatch_and_empty_pass_evidence() {
         let env = TestEnv::new("head_and_empty_pass");
+        env.conn
+            .execute(
+                "UPDATE tasks SET target_head_source = 'human' WHERE task_id = ?1",
+                params![env.task_id],
+            )
+            .unwrap();
 
         let mut bad_head = env.make_payload();
         bad_head["idempotency_key"] = json!("bad-head");

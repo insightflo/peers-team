@@ -1213,22 +1213,60 @@ fn test_ingest_evidence_skips_mismatch_only_for_pre_verifying_non_human_head() {
         assert_eq!(evidence_result_status_code(&res), 200);
     }
 
-    // work + human, verifying + agent, and legacy NULL stage: must still reject 422 target_head_mismatch.
-    for (idx, (stage, source)) in [
-        (Some("work"), Some("human")),
-        (Some("verifying"), Some("agent")),
-        (None, None),
-    ]
-    .iter()
-    .enumerate()
-    {
-        let fork_id = format!("fk-reject-{idx}");
+    // work + human and verifying + human: must still block with 422 target_head_mismatch.
+    for (idx, stage) in [Some("work"), Some("verifying")].iter().enumerate() {
+        let fork_id = format!("fk-reject-human-{idx}");
         let task = create_task(
             &conn,
             &json!({
                 "project_id": "proj-1",
                 "area_id": "area-core",
-                "title": format!("reject {idx}"),
+                "title": format!("reject human {idx}"),
+                "status": "verifying",
+                "assignee_id": "peer-a",
+                "fork_id": fork_id,
+                "target_head": "aaaaaaa1111111"
+            }),
+        )
+        .unwrap();
+        let tid = task["task_id"].as_str().unwrap();
+        conn.execute(
+            "UPDATE tasks SET target_head_stage = ?1, target_head_source = 'human' WHERE task_id = ?2",
+            rusqlite::params![stage, tid],
+        )
+        .unwrap();
+        let res = ingest_evidence(
+            &conn,
+            &make_payload(tid, &fork_id, &format!("idem-reject-human-{idx}")),
+            &token_b,
+            &ev_dir,
+            false,
+            Some(9100 + idx as i64),
+        )
+        .unwrap();
+        assert_eq!(res["valid"], json!(false), "stage={stage:?}: {res}");
+        assert_eq!(
+            res["reject_reason"],
+            json!("target_head_mismatch"),
+            "stage={stage:?}: {res}"
+        );
+        assert_eq!(res["task_status"], json!("blocked"), "stage={stage:?}: {res}");
+        assert!(res["auto_thread_id"].is_string(), "stage={stage:?}: {res}");
+        assert_eq!(evidence_result_status_code(&res), 422);
+    }
+
+    // verifying + non-human ('agent') and legacy (NULL, NULL): non-blocking mismatch keeps verifying.
+    for (idx, (stage, source)) in [(Some("verifying"), Some("agent")), (None, None)]
+        .iter()
+        .enumerate()
+    {
+        let fork_id = format!("fk-nonblock-{idx}");
+        let task = create_task(
+            &conn,
+            &json!({
+                "project_id": "proj-1",
+                "area_id": "area-core",
+                "title": format!("nonblock {idx}"),
                 "status": "verifying",
                 "assignee_id": "peer-a",
                 "fork_id": fork_id,
@@ -1244,11 +1282,11 @@ fn test_ingest_evidence_skips_mismatch_only_for_pre_verifying_non_human_head() {
         .unwrap();
         let res = ingest_evidence(
             &conn,
-            &make_payload(tid, &fork_id, &format!("idem-reject-{idx}")),
+            &make_payload(tid, &fork_id, &format!("idem-nonblock-{idx}")),
             &token_b,
             &ev_dir,
             false,
-            Some(9100 + idx as i64),
+            Some(9150 + idx as i64),
         )
         .unwrap();
         assert_eq!(
@@ -1261,8 +1299,433 @@ fn test_ingest_evidence_skips_mismatch_only_for_pre_verifying_non_human_head() {
             json!("target_head_mismatch"),
             "stage={stage:?} source={source:?}: {res}"
         );
+        assert_eq!(res["non_blocking"], json!(true), "{res}");
+        assert_eq!(res["task_status"], json!("verifying"), "{res}");
+        assert!(res["auto_thread_id"].is_null(), "{res}");
         assert_eq!(evidence_result_status_code(&res), 422);
     }
+
+    let _ = std::fs::remove_dir_all(&ev_dir);
+}
+
+fn make_verdict_payload(tid: &str, fork_id: &str, head: &str, decision: &str, idem: &str) -> Value {
+    json!({
+        "task_id": tid,
+        "idempotency_key": idem,
+        "fork_id": fork_id,
+        "target_head": head,
+        "reporter_peer_id": "peer-b",
+        "verdict": {
+            "fork_id": fork_id,
+            "target_head": head,
+            "decision": decision,
+            "producer_model": "claude-sonnet-4",
+            "merge_danger": {"door": "two-way", "blast_radius": "small"},
+            "checked_commands": ["cargo test"],
+            "artifacts": ["stdout"]
+        }
+    })
+}
+
+fn count_task_threads(conn: &rusqlite::Connection, task_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM threads WHERE task_id = ?1",
+        [task_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn test_rework_from_verifying_lowers_stage_and_second_round_pass_verifies() {
+    let conn = setup_basic();
+    let ev_dir = temp_evidence_dir("rework_stage_downgrade");
+    let dev_b = create_device(
+        &conn,
+        &json!({"host_id": "dev-verifier", "display_name": "Verifier"}),
+    )
+    .unwrap();
+    let token_b = dev_b["token"].as_str().unwrap().to_string();
+
+    let task = create_task(
+        &conn,
+        &json!({
+            "project_id": "proj-1",
+            "area_id": "area-core",
+            "title": "rework stage downgrade",
+            "status": "verifying",
+            "assignee_id": "peer-a",
+            "fork_id": "fk-rework-stage",
+            "target_head": "aaaaaaa1111111"
+        }),
+    )
+    .unwrap();
+    let tid = task["task_id"].as_str().unwrap();
+    conn.execute(
+        "UPDATE tasks
+         SET target_head_source = 'agent',
+             target_head_stage = 'verifying',
+             fork_id_host = 'dev-owner-a',
+             fork_id_at = 1000
+         WHERE task_id = ?1",
+        [tid],
+    )
+    .unwrap();
+
+    // First round: rework on commit A lowers stage to 'work' while keeping target_head = A.
+    let rework_res = ingest_evidence(
+        &conn,
+        &make_verdict_payload(tid, "fk-rework-stage", "aaaaaaa1111111", "rework", "idem-rw-1"),
+        &token_b,
+        &ev_dir,
+        false,
+        Some(9200),
+    )
+    .unwrap();
+    assert_eq!(rework_res["valid"], json!(true));
+    assert_eq!(rework_res["task_status"], json!("running"));
+
+    let after_rework = get_task(&conn, tid).unwrap().unwrap();
+    assert_eq!(after_rework["status"], json!("running"));
+    assert_eq!(after_rework["target_head"], json!("aaaaaaa1111111"));
+    assert_eq!(after_rework["target_head_stage"], json!("work"));
+    assert_eq!(after_rework["target_head_source"], json!("agent"));
+
+    // Returning to verifying without updating target_head emits the hint and allows rule 다.
+    let back_verifying =
+        transition_task(&conn, tid, "verifying", "peer-a", None, None, None).unwrap();
+    assert!(needs_target_head_hint(&back_verifying));
+    assert!(evaluate_fork_id_link_rule(
+        &conn,
+        &back_verifying,
+        "dev-owner-a",
+        "bbbbbbb2222222",
+        None,
+    )
+    .unwrap());
+
+    // Second round: pass on commit B verifies cleanly.
+    let pass_res = ingest_evidence(
+        &conn,
+        &make_verdict_payload(tid, "fk-rework-stage", "bbbbbbb2222222", "pass", "idem-rw-2"),
+        &token_b,
+        &ev_dir,
+        false,
+        Some(9201),
+    )
+    .unwrap();
+    assert_eq!(pass_res["valid"], json!(true), "{pass_res}");
+    assert_eq!(pass_res["task_status"], json!("verified"), "{pass_res}");
+    assert!(pass_res["reject_reason"].is_null());
+
+    let _ = std::fs::remove_dir_all(&ev_dir);
+}
+
+#[test]
+fn test_fail_from_verifying_lowers_stage_only_for_non_human_source() {
+    let conn = setup_basic();
+    let ev_dir = temp_evidence_dir("fail_stage_downgrade");
+    let dev_b = create_device(
+        &conn,
+        &json!({"host_id": "dev-verifier", "display_name": "Verifier"}),
+    )
+    .unwrap();
+    let token_b = dev_b["token"].as_str().unwrap().to_string();
+
+    for (idx, (source, expected_stage)) in [
+        ("agent", "work"),
+        ("pt", "work"),
+        ("human", "verifying"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let fork_id = format!("fk-fail-stage-{idx}");
+        let task = create_task(
+            &conn,
+            &json!({
+                "project_id": "proj-1",
+                "area_id": "area-core",
+                "title": format!("fail stage {source}"),
+                "status": "verifying",
+                "assignee_id": "peer-a",
+                "fork_id": fork_id,
+                "target_head": "aaaaaaa1111111"
+            }),
+        )
+        .unwrap();
+        let tid = task["task_id"].as_str().unwrap();
+        conn.execute(
+            "UPDATE tasks SET target_head_source = ?1, target_head_stage = 'verifying' WHERE task_id = ?2",
+            rusqlite::params![source, tid],
+        )
+        .unwrap();
+
+        let res = ingest_evidence(
+            &conn,
+            &make_verdict_payload(tid, &fork_id, "aaaaaaa1111111", "fail", &format!("idem-fail-{idx}")),
+            &token_b,
+            &ev_dir,
+            false,
+            Some(9300 + idx as i64),
+        )
+        .unwrap();
+        assert_eq!(res["task_status"], json!("blocked"));
+
+        let after = get_task(&conn, tid).unwrap().unwrap();
+        assert_eq!(after["target_head"], json!("aaaaaaa1111111"));
+        assert_eq!(after["target_head_stage"], json!(expected_stage), "source={source}");
+    }
+
+    let _ = std::fs::remove_dir_all(&ev_dir);
+}
+
+#[test]
+fn test_human_transition_verifying_to_running_lowers_stage_only_for_non_human_source() {
+    let conn = setup_basic();
+
+    for (idx, (source, expected_stage)) in [
+        ("agent", "work"),
+        ("pt", "work"),
+        ("human", "verifying"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let task = create_task(
+            &conn,
+            &json!({
+                "project_id": "proj-1",
+                "area_id": "area-core",
+                "title": format!("transition stage {source}"),
+                "status": "verifying",
+                "assignee_id": "peer-a",
+                "fork_id": format!("fk-tr-stage-{idx}"),
+                "target_head": "aaaaaaa1111111"
+            }),
+        )
+        .unwrap();
+        let tid = task["task_id"].as_str().unwrap();
+        conn.execute(
+            "UPDATE tasks SET target_head_source = ?1, target_head_stage = 'verifying' WHERE task_id = ?2",
+            rusqlite::params![source, tid],
+        )
+        .unwrap();
+
+        let after = transition_task(&conn, tid, "running", "human", None, None, None).unwrap();
+        assert_eq!(after["status"], json!("running"));
+        assert_eq!(after["target_head"], json!("aaaaaaa1111111"));
+        assert_eq!(
+            after["target_head_stage"],
+            json!(expected_stage),
+            "source={source}"
+        );
+
+        // Moving back to queued keeps the existing clear rule for non-human sources.
+        let queued = transition_task(&conn, tid, "queued", "human", None, None, None).unwrap();
+        if *source == "human" {
+            assert_eq!(queued["target_head"], json!("aaaaaaa1111111"));
+            assert_eq!(queued["target_head_stage"], json!("verifying"));
+        } else {
+            assert!(queued["target_head"].is_null());
+            assert!(queued["target_head_stage"].is_null());
+        }
+    }
+}
+
+#[test]
+fn test_late_rework_on_verified_task_lowers_stage_for_non_human_source() {
+    let conn = setup_basic();
+    let ev_dir = temp_evidence_dir("late_rework_verified");
+    let dev_b = create_device(
+        &conn,
+        &json!({"host_id": "dev-verifier", "display_name": "Verifier"}),
+    )
+    .unwrap();
+    let token_b = dev_b["token"].as_str().unwrap().to_string();
+
+    for (idx, (source, expected_stage)) in [("agent", "work"), ("human", "verifying")]
+        .iter()
+        .enumerate()
+    {
+        let fork_id = format!("fk-late-rw-{idx}");
+        let task = create_task(
+            &conn,
+            &json!({
+                "project_id": "proj-1",
+                "area_id": "area-core",
+                "title": format!("late rework {source}"),
+                "status": "verified",
+                "assignee_id": "peer-a",
+                "fork_id": fork_id,
+                "target_head": "aaaaaaa1111111"
+            }),
+        )
+        .unwrap();
+        let tid = task["task_id"].as_str().unwrap();
+        conn.execute(
+            "UPDATE tasks SET target_head_source = ?1, target_head_stage = 'verifying' WHERE task_id = ?2",
+            rusqlite::params![source, tid],
+        )
+        .unwrap();
+
+        let res = ingest_evidence(
+            &conn,
+            &make_verdict_payload(tid, &fork_id, "aaaaaaa1111111", "rework", &format!("idem-late-rw-{idx}")),
+            &token_b,
+            &ev_dir,
+            false,
+            Some(9400 + idx as i64),
+        )
+        .unwrap();
+        assert_eq!(res["valid"], json!(true));
+        assert_eq!(res["task_status"], json!("running"));
+
+        let after = get_task(&conn, tid).unwrap().unwrap();
+        assert_eq!(after["status"], json!("running"));
+        assert_eq!(after["target_head"], json!("aaaaaaa1111111"));
+        assert_eq!(after["target_head_stage"], json!(expected_stage), "source={source}");
+    }
+
+    let _ = std::fs::remove_dir_all(&ev_dir);
+}
+
+#[test]
+fn test_ingest_mismatch_non_human_verifying_stays_verifying_without_thread() {
+    let conn = setup_basic();
+    let ev_dir = temp_evidence_dir("mismatch_non_blocking");
+    let dev_b = create_device(
+        &conn,
+        &json!({"host_id": "dev-verifier", "display_name": "Verifier"}),
+    )
+    .unwrap();
+    let token_b = dev_b["token"].as_str().unwrap().to_string();
+
+    let expected_head = "aaaaaaa1111111";
+    let got_head = "bbbbbbb2222222";
+    let expected_msg = format!(
+        "넘긴 커밋은 {expected_head}인데 {got_head}를 확인했어요. {expected_head}를 확인하거나, 맡은 에이전트에게 새 커밋을 target_head로 알려 달라고 하세요."
+    );
+
+    for (idx, source) in ["agent", "pt"].iter().enumerate() {
+        let fork_id = format!("fk-nb-msg-{idx}");
+        let task = create_task(
+            &conn,
+            &json!({
+                "project_id": "proj-1",
+                "area_id": "area-core",
+                "title": format!("non-blocking mismatch {source}"),
+                "status": "verifying",
+                "assignee_id": "peer-a",
+                "fork_id": fork_id,
+                "target_head": expected_head
+            }),
+        )
+        .unwrap();
+        let tid = task["task_id"].as_str().unwrap();
+        conn.execute(
+            "UPDATE tasks SET target_head_source = ?1, target_head_stage = 'verifying' WHERE task_id = ?2",
+            rusqlite::params![source, tid],
+        )
+        .unwrap();
+
+        let res = ingest_evidence(
+            &conn,
+            &make_verdict_payload(tid, &fork_id, got_head, "pass", &format!("idem-nb-{idx}")),
+            &token_b,
+            &ev_dir,
+            false,
+            Some(9500 + idx as i64),
+        )
+        .unwrap();
+
+        assert_eq!(res["ok"], json!(false));
+        assert_eq!(res["valid"], json!(false));
+        assert_eq!(res["reject_reason"], json!("target_head_mismatch"));
+        assert_eq!(res["non_blocking"], json!(true));
+        assert_eq!(res["task_status"], json!("verifying"));
+        assert!(res["auto_thread_id"].is_null());
+        assert_eq!(res["expected_target_head"], json!(expected_head));
+        assert_eq!(res["got_target_head"], json!(got_head));
+        assert_eq!(res["message"], json!(expected_msg));
+        assert_eq!(evidence_result_status_code(&res), 422);
+
+        let after = get_task(&conn, tid).unwrap().unwrap();
+        assert_eq!(after["status"], json!("verifying"));
+        assert_eq!(after["target_head"], json!(expected_head));
+        assert_eq!(after["target_head_stage"], json!("verifying"));
+        assert_eq!(count_task_threads(&conn, tid), 0);
+
+        let ev_id = res["evidence_id"].as_str().unwrap();
+        let stored = get_evidence(&conn, ev_id).unwrap().unwrap();
+        assert_eq!(stored["valid"], json!(false));
+        assert_eq!(stored["reject_reason"], json!("target_head_mismatch"));
+    }
+
+    let _ = std::fs::remove_dir_all(&ev_dir);
+}
+
+#[test]
+fn test_ingest_mismatch_human_source_blocks_with_critical_thread() {
+    let conn = setup_basic();
+    let ev_dir = temp_evidence_dir("mismatch_human_blocking");
+    let dev_b = create_device(
+        &conn,
+        &json!({"host_id": "dev-verifier", "display_name": "Verifier"}),
+    )
+    .unwrap();
+    let token_b = dev_b["token"].as_str().unwrap().to_string();
+
+    let task = create_task(
+        &conn,
+        &json!({
+            "project_id": "proj-1",
+            "area_id": "area-core",
+            "title": "human mismatch blocking",
+            "status": "verifying",
+            "assignee_id": "peer-a",
+            "fork_id": "fk-human-mm",
+            "target_head": "aaaaaaa1111111"
+        }),
+    )
+    .unwrap();
+    let tid = task["task_id"].as_str().unwrap();
+    conn.execute(
+        "UPDATE tasks SET target_head_source = 'human', target_head_stage = 'verifying' WHERE task_id = ?1",
+        [tid],
+    )
+    .unwrap();
+
+    let res = ingest_evidence(
+        &conn,
+        &make_verdict_payload(tid, "fk-human-mm", "bbbbbbb2222222", "pass", "idem-human-mm"),
+        &token_b,
+        &ev_dir,
+        false,
+        Some(9600),
+    )
+    .unwrap();
+
+    assert_eq!(res["ok"], json!(false));
+    assert_eq!(res["valid"], json!(false));
+    assert_eq!(res["reject_reason"], json!("target_head_mismatch"));
+    assert_eq!(res["task_status"], json!("blocked"));
+    assert!(res.get("non_blocking").is_none());
+    let thread_id = res["auto_thread_id"].as_str().expect("blocker thread id");
+    assert_eq!(evidence_result_status_code(&res), 422);
+
+    let after = get_task(&conn, tid).unwrap().unwrap();
+    assert_eq!(after["status"], json!("blocked"));
+
+    let (kind, severity): (String, String) = conn
+        .query_row(
+            "SELECT kind, severity FROM threads WHERE thread_id = ?1",
+            [thread_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(kind, "blocker");
+    assert_eq!(severity, "critical");
 
     let _ = std::fs::remove_dir_all(&ev_dir);
 }

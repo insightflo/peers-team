@@ -1977,6 +1977,20 @@ pub(crate) fn lease_after_status_change(
         .and_then(|_| crate::state_machine::compute_lease_until(new_status, now, "coding"))
 }
 
+/// Return whether moving a task from `old_status` to `new_status` should lower a
+/// verifying-stage non-human `target_head_stage` back to `'work'`.
+///
+/// Leaving `verifying` or `verified` to return to a working/blocked state keeps `target_head`
+/// while marking it pre-verifying so the next round can submit a new commit cleanly.
+/// Queue transitions (`queued`/`requeued`) are excluded because they use the existing clear rule,
+/// and terminal states are excluded because the task is finished.
+pub(crate) fn should_lower_target_head_stage(old_status: &str, new_status: &str) -> bool {
+    matches!(old_status, "verifying" | "verified")
+        && !matches!(new_status, "verifying" | "verified")
+        && !crate::state_machine::TERMINAL_STATES.contains(&new_status)
+        && !matches!(new_status, "queued" | "requeued")
+}
+
 pub fn transition_task(
     conn: &Connection,
     task_id: &str,
@@ -2032,6 +2046,8 @@ pub fn transition_task(
     // the old one comes too late.
     let ends_run = matches!(new_status, "queued" | "requeued")
         || (old_status == "blocked" && matches!(new_status, "dispatched" | "accepted" | "running"));
+    let lowers_target_head_stage =
+        should_lower_target_head_stage(&old_status, new_status) && !ends_run;
     let ended_fork_id = map_str(&existing, "fork_id").filter(|_| ends_run);
 
     let ts = now_ms();
@@ -2117,7 +2133,11 @@ pub fn transition_task(
                  target_head_source = CASE WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL ELSE target_head_source END,
                  target_head_host = CASE WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL ELSE target_head_host END,
                  target_head_at = CASE WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL ELSE target_head_at END,
-                 target_head_stage = CASE WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL ELSE target_head_stage END,
+                 target_head_stage = CASE
+                     WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL
+                     WHEN ?12 AND (target_head_source IS NULL OR target_head_source != 'human') AND target_head_stage = 'verifying' THEN 'work'
+                     ELSE target_head_stage
+                 END,
                  updated_at = ?10,
                  version = version + 1
              WHERE task_id = ?11",
@@ -2133,6 +2153,7 @@ pub fn transition_task(
                 ends_run,
                 ts,
                 task_id,
+                lowers_target_head_stage,
             ],
         )?;
         c.execute(
