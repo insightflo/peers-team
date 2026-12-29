@@ -302,7 +302,11 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
                 Err(e) => return db_err_response(e),
             }
         };
-        let page = paginate_vec(audit, pagination.limit, pagination.offset);
+        let page = if pagination.has_explicit_offset {
+            paginate_vec(audit, pagination.limit, pagination.offset)
+        } else {
+            paginate_tail(audit, pagination.limit)
+        };
         return HttpResponse::json(
             200,
             json!({
@@ -338,7 +342,7 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
         };
         let entries = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            let mut rows = match db::get_task_timeline(&conn, task_id) {
+            let mut entries = match db::get_task_timeline(&conn, task_id) {
                 Ok(e) => e,
                 Err(e) => return db_err_response(e),
             };
@@ -346,11 +350,15 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
                 &conn,
                 &state.evidence_dir,
                 task_id,
-                &mut rows,
+                &mut entries,
             );
-            rows
+            entries
         };
-        let page = paginate_vec(entries, pagination.limit, pagination.offset);
+        let page = if pagination.has_explicit_offset {
+            paginate_vec(entries, pagination.limit, pagination.offset)
+        } else {
+            paginate_tail(entries, pagination.limit)
+        };
         return HttpResponse::json(
             200,
             json!({

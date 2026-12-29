@@ -487,6 +487,7 @@
       ${uxiWorklogHtml}
       <div class="insp-sec">
         <h4>감사 로그 (task_audit)</h4>
+        <div id="taskAuditMoreSlot"></div>
         <div class="term-box" id="taskAuditBox" aria-busy="true"><div class="w4-skel-line" style="height:12px;width:68%;margin-bottom:5px"></div><div class="w4-skel-line" style="height:12px;width:85%"></div></div>
       </div>
     `, { type: 'task', id: t.task_id, title: t.title, data: t });
@@ -509,13 +510,66 @@
         box.hidden = true;
       }
     };
-    const handleTaskConflictReload = async (errSlotId) => {
+    const TASK_FORM_FIELDS = [
+      { key: 'title', id: 'itTitle', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.title ?? '') },
+      { key: 'start_at', id: 'itStart', norm: v => String(v ?? '').trim(), fromTask: tk => fmtIsoInput(tk.start_at) },
+      { key: 'due_at', id: 'itDue', norm: v => String(v ?? '').trim(), fromTask: tk => fmtIsoInput(tk.due_at) },
+      { key: 'depends_on', id: 'itDeps', norm: v => String(v ?? '').split(',').map(s => s.trim()).filter(Boolean).join(','), fromTask: tk => parseList(tk.depends_on).join(', ') },
+      { key: 'parent_task_id', id: 'itParent', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.parent_task_id ?? '') },
+      { key: 'assignee_id', id: 'itAssignee', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.assignee_id ?? '') },
+      { key: 'priority', id: 'itPrio', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.priority ?? 'P1') },
+      { key: 'description', id: 'itDesc', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.description ?? '') },
+      { key: 'spec_path', id: 'itSpecPath', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.spec_path ?? '') },
+      { key: 'spec_url', id: 'itSpecUrl', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.spec_url ?? '') },
+      { key: 'issue_number', id: 'itIssueNum', norm: v => String(v ?? '').trim(), fromTask: tk => (tk.issue_number === null || tk.issue_number === undefined ? '' : String(tk.issue_number)) },
+      { key: 'issue_url', id: 'itIssueUrl', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.issue_url ?? '') }
+    ];
+    const snapshotTaskBaseline = tk => {
+      const snap = {};
+      for (const f of TASK_FORM_FIELDS) snap[f.key] = f.fromTask(tk);
+      return snap;
+    };
+    let formBaseline = snapshotTaskBaseline(t);
+
+    const handleTaskConflictReload = async (errSlotId, pendingCriteria) => {
       const conflictMsg = '그사이 바뀌었어요';
       showInlineTaskErr(errSlotId, conflictMsg);
-      toast(`${conflictMsg} — 최신 내용으로 다시 불러왔습니다.`, 'warn');
+      toast(`${conflictMsg} — 입력한 내용은 유지하고 최신 버전으로 맞췄습니다.`, 'warn');
+      // Capture which fields the user actually edited relative to the opened baseline
+      const dirtyKeys = new Set();
+      for (const f of TASK_FORM_FIELDS) {
+        const el = document.getElementById(f.id);
+        if (!el) continue;
+        if (f.norm(el.value) !== f.norm(formBaseline[f.key])) {
+          dirtyKeys.add(f.key);
+        }
+      }
       await refreshAll();
       const fresh = (state.tasks || []).find(x => x.task_id === t.task_id);
-      if (fresh) await openTaskInspector(fresh, { notice: conflictMsg });
+      if (!fresh) return;
+      // Advance stored task & expected_version to the latest server revision
+      Object.assign(t, fresh);
+      const nextBaseline = snapshotTaskBaseline(fresh);
+      for (const f of TASK_FORM_FIELDS) {
+        const el = document.getElementById(f.id);
+        if (!el || dirtyKeys.has(f.key)) continue;
+        el.value = nextBaseline[f.key];
+      }
+      formBaseline = nextBaseline;
+      // Preserve pending acceptance_criteria attempt when 409 occurred on checklist edit
+      const srcAc = Array.isArray(pendingCriteria)
+        ? pendingCriteria
+        : (Array.isArray(fresh.acceptance_criteria) ? fresh.acceptance_criteria : []);
+      uxiAcItems.length = 0;
+      srcAc.filter(i => i && i.text).forEach(i => uxiAcItems.push({ ...i }));
+      t.checklist_done = uxiAcItems.filter(i => i.done).length;
+      t.checklist_total = uxiAcItems.length;
+      uxiRefreshChecklist();
+      const headTitle = document.getElementById('inspTitle');
+      if (headTitle && !dirtyKeys.has('title')) {
+        headTitle.textContent = `${fmtHumanId(t.task_id, 'task')} · ${t.title}`;
+      }
+      showInlineTaskErr(errSlotId, conflictMsg);
     };
 
     document.getElementById('btnSaveTaskInsp').addEventListener('click', async () => {
@@ -540,7 +594,15 @@
             issue_url: document.getElementById('itIssueUrl').value.trim() || null
           }))
         });
-        if (r && r.version !== undefined && r.version !== null) t.version = r.version;
+        if (r && typeof r === 'object') {
+          if (r.version !== undefined && r.version !== null) t.version = r.version;
+          const savedSnap = {};
+          for (const f of TASK_FORM_FIELDS) {
+            const el = document.getElementById(f.id);
+            savedSnap[f.key] = el ? el.value : f.fromTask(t);
+          }
+          formBaseline = savedSnap;
+        }
         toast('과제가 저장되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
       } catch (err) {
@@ -627,19 +689,20 @@
       const cb = ev.target.closest('input[type="checkbox"][data-uxi-ac-idx]');
       if (!cb) return;
       const idx = Number(cb.dataset.uxiAcIdx);
+      const nextAc = uxiAcItems.map((it, i) => (i === idx ? { ...it, done: cb.checked } : { ...it }));
       showInlineTaskErr('uxiAcInlineErr', '');
       try {
-        const r = await uxiPatchCriteria(uxiAcItems.map((it, i) => (i === idx ? { ...it, done: cb.checked } : { ...it })));
+        const r = await uxiPatchCriteria(nextAc);
         cb.closest('.uxi-check-row')?.classList.toggle('is-done', cb.checked);
         uxiRefreshChecklist();
         toast('완료 기준이 갱신되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         renderMainView();
       } catch (err) {
-        cb.checked = !cb.checked;
         if (err && err.status === 409) {
-          await handleTaskConflictReload('uxiAcInlineErr');
+          await handleTaskConflictReload('uxiAcInlineErr', nextAc);
           return;
         }
+        cb.checked = !cb.checked;
         const msg = String(err?.message || '완료 기준 갱신 실패');
         showInlineTaskErr('uxiAcInlineErr', msg);
         toast(msg, 'err');
@@ -649,16 +712,17 @@
       const inp = document.getElementById('uxiAcNewInp');
       const txt = (inp?.value || '').trim();
       if (!txt) return toast('완료 기준 내용을 입력하세요.', 'err');
+      const nextAc = [...uxiAcItems.map(it => ({ ...it })), { id: `ac-${uxiAcItems.length + 1}`, text: txt, done: false }];
       showInlineTaskErr('uxiAcInlineErr', '');
       try {
-        const r = await uxiPatchCriteria([...uxiAcItems.map(it => ({ ...it })), { id: `ac-${uxiAcItems.length + 1}`, text: txt, done: false }]);
+        const r = await uxiPatchCriteria(nextAc);
         if (inp) inp.value = '';
         uxiRefreshChecklist();
         toast('완료 기준이 추가되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         renderMainView();
       } catch (err) {
         if (err && err.status === 409) {
-          await handleTaskConflictReload('uxiAcInlineErr');
+          await handleTaskConflictReload('uxiAcInlineErr', nextAc);
           return;
         }
         const msg = String(err?.message || '완료 기준 추가 실패');
@@ -683,6 +747,11 @@
     // 통합 타임라인 (댓글·작업이력 / 감사 / 증거)
     let uxiTlEntries = [];
     let uxiTlFilter = 'all';
+    let uxiTlOffset = 0;
+    let uxiTlTotal = 0;
+    let uxiTlHasMore = false;
+    let uxiTlLoadingMore = false;
+    let uxiTlMoreErr = '';
     const uxiTlKindMeta = {
       worklog: { label: '작업 이력', cls: 'k-worklog' },
       comment: { label: '코멘트', cls: 'k-comment' },
@@ -702,29 +771,73 @@
         default: return `${actor} · ${esc(a.event || '')}`;
       }
     };
-    const renderUxiTimeline = () => {
+    const renderUxiTimeline = (preserveScroll) => {
       const tl = document.getElementById('taskUnifiedTimeline');
       if (!tl) return;
+      const prevList = preserveScroll ? tl.querySelector('.uxi-tl-list') : null;
+      const prevScrollTop = prevList ? prevList.scrollTop : 0;
       let entries = uxiTlEntries;
       // 이력·댓글: 사람/에이전트가 남긴 모든 종류 (audit·evidence 제외)
       if (uxiTlFilter === 'entries') entries = entries.filter(e => e.type !== 'audit' && e.type !== 'evidence');
       else if (uxiTlFilter === 'audit') entries = entries.filter(e => e.type === 'audit');
       else if (uxiTlFilter === 'evidence') entries = entries.filter(e => e.type === 'evidence');
+      const moreHtml = buildHistoryMoreBarHtml({
+        offset: uxiTlHasMore ? uxiTlOffset : 0,
+        loading: uxiTlLoadingMore,
+        errMsg: uxiTlMoreErr,
+        barId: 'taskTlMoreBar'
+      });
       if (!entries.length) {
-        tl.innerHTML = '<div class="muted" style="font-size:12px">기록된 활동이 없습니다. 첫 작업 이력을 등록해보세요.</div>';
-        return;
+        const emptyMsg = uxiTlHasMore && uxiTlOffset > 0
+          ? '현재 불러온 기록에는 해당 활동이 없습니다. 이전 기록을 더 불러와보세요.'
+          : '기록된 활동이 없습니다. 첫 작업 이력을 등록해보세요.';
+        tl.innerHTML = `${moreHtml}<div class="muted" style="font-size:12px">${emptyMsg}</div>`;
+      } else {
+        tl.innerHTML = `${moreHtml}${renderTaskUnifiedTimeline(entries)}`;
       }
-      tl.innerHTML = renderTaskUnifiedTimeline(entries);
+      if (preserveScroll) {
+        const nextList = tl.querySelector('.uxi-tl-list');
+        if (nextList) nextList.scrollTop = prevScrollTop;
+      }
+      tl.querySelector('[data-history-more]')?.addEventListener('click', loadOlderUxiTimeline);
       tl.querySelectorAll('[data-uxi-tl-copy]').forEach(b => b.addEventListener('click', async () => {
         try { await navigator.clipboard.writeText(b.dataset.uxiTlCopy || ''); toast(`복사됨: ${b.dataset.uxiTlCopy}`, 'ok'); }
         catch { toast(b.dataset.uxiTlCopy, 'info'); }
       }));
     };
+    const loadOlderUxiTimeline = async () => {
+      if (uxiTlLoadingMore || !uxiTlHasMore || uxiTlOffset <= 0) return;
+      const startTl = document.getElementById('taskUnifiedTimeline');
+      const { prevOffset, prevLimit } = calcPrevHistoryPage(uxiTlOffset);
+      uxiTlLoadingMore = true;
+      uxiTlMoreErr = '';
+      renderUxiTimeline(true);
+      try {
+        const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/timeline?offset=${prevOffset}&limit=${prevLimit}`);
+        const page = parsePagedHistoryResponse(r, 'entries');
+        uxiTlEntries = prependUniqueHistory(page.items, uxiTlEntries, 'timeline');
+        uxiTlTotal = Math.max(uxiTlTotal, page.total);
+        uxiTlOffset = page.hasMore ? Math.min(prevOffset, page.offset) : 0;
+        uxiTlHasMore = uxiTlOffset > 0;
+      } catch (err) {
+        uxiTlMoreErr = String(err?.message || '이전 기록을 불러오지 못했습니다.');
+      } finally {
+        uxiTlLoadingMore = false;
+        const curTl = document.getElementById('taskUnifiedTimeline');
+        if (curTl && curTl === startTl && curTl.isConnected) renderUxiTimeline(true);
+      }
+    };
     const loadUxiTimeline = async () => {
+      uxiTlLoadingMore = false;
+      uxiTlMoreErr = '';
       try {
         const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/timeline`);
-        uxiTlEntries = r.entries || [];
-        renderUxiTimeline();
+        const page = parsePagedHistoryResponse(r, 'entries');
+        uxiTlEntries = prependUniqueHistory(page.items, [], 'timeline');
+        uxiTlTotal = page.total;
+        uxiTlOffset = page.offset;
+        uxiTlHasMore = page.hasMore;
+        renderUxiTimeline(false);
       } catch {
         const tl = document.getElementById('taskUnifiedTimeline');
         if (tl) tl.innerHTML = '<div class="muted" style="font-size:12px">타임라인을 불러올 수 없습니다.</div>';
@@ -777,15 +890,13 @@
       });
     }
 
-    try {
-      const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/audit`);
-      const box = document.getElementById('taskAuditBox');
-      if (box) {
-        box.innerHTML = (r.audit || []).length
-          ? r.audit.map(a => `<div class="term-line"><span style="color:#94a3b8">${fmtDate(a.at)}</span><span>${formatTaskAuditEntry(a)}</span></div>`).join('')
-          : '감사 로그 없음';
-      }
-    } catch { /* ignore */ }
+    await loadPagedAuditLog({
+      taskId: t.task_id,
+      boxId: 'taskAuditBox',
+      slotId: 'taskAuditMoreSlot',
+      emptyText: '감사 로그 없음',
+      renderRow: a => `<div class="term-line"><span style="color:#94a3b8">${fmtDate(a.at)}</span><span>${formatTaskAuditEntry(a)}</span></div>`
+    });
   }
 
   async function openInflightInspector(item) {
@@ -993,6 +1104,7 @@
         ${p2pDetailsHtml}
         <div class="insp-sec">
           <h4>최근 활동 로그</h4>
+          <div id="infAuditMoreSlot"></div>
           <div class="term-box" id="infAuditBox" aria-busy="true"><div class="w4-skel-line" style="height:12px;width:64%;margin-bottom:5px"></div><div class="w4-skel-line" style="height:12px;width:82%"></div></div>
         </div>
         <div class="uxi-pr-actions">
@@ -1045,15 +1157,87 @@
       catch { toast(txt, 'info'); }
     }));
 
-    try {
-      const r = await api(`/api/tasks/${encodeURIComponent(item.id)}/audit`);
-      const box = document.getElementById('infAuditBox');
-      if (box) {
-        box.innerHTML = (r.audit || []).length
-          ? r.audit.map(a => `<div class="term-line"><span style="color:#94a3b8">${fmtDate(a.at)}</span><span style="color:#38bdf8">${esc(a.actor)}</span><span>${esc(a.event)}</span></div>`).join('')
-          : '로그 없음';
+    await loadPagedAuditLog({
+      taskId: item.id,
+      boxId: 'infAuditBox',
+      slotId: 'infAuditMoreSlot',
+      emptyText: '로그 없음',
+      renderRow: a => `<div class="term-line"><span style="color:#94a3b8">${fmtDate(a.at)}</span><span style="color:#38bdf8">${esc(a.actor)}</span><span>${esc(a.event)}</span></div>`
+    });
+  }
+
+  async function loadPagedAuditLog({ taskId, boxId, slotId, emptyText, renderRow }) {
+    let entries = [];
+    let offset = 0;
+    let total = 0;
+    let hasMore = false;
+    let loadingMore = false;
+    let errMsg = '';
+    const renderSlot = () => {
+      const slot = document.getElementById(slotId);
+      if (!slot) return;
+      slot.innerHTML = buildHistoryMoreBarHtml({
+        offset: hasMore ? offset : 0,
+        loading: loadingMore,
+        errMsg,
+        barId: `${slotId}Bar`
+      });
+      slot.querySelector('[data-history-more]')?.addEventListener('click', loadOlder);
+    };
+    const renderBox = (preserveTopPrepend) => {
+      const box = document.getElementById(boxId);
+      if (!box) return;
+      const prevHeight = preserveTopPrepend ? box.scrollHeight : 0;
+      const prevTop = preserveTopPrepend ? box.scrollTop : 0;
+      box.removeAttribute('aria-busy');
+      box.innerHTML = entries.length ? entries.map(renderRow).join('') : emptyText;
+      if (preserveTopPrepend) {
+        box.scrollTop = prevTop + (box.scrollHeight - prevHeight);
       }
-    } catch { /* ignore */ }
+    };
+    const loadOlder = async () => {
+      if (loadingMore || !hasMore || offset <= 0) return;
+      const startBox = document.getElementById(boxId);
+      const { prevOffset, prevLimit } = calcPrevHistoryPage(offset);
+      loadingMore = true;
+      errMsg = '';
+      renderSlot();
+      try {
+        const r = await api(`/api/tasks/${encodeURIComponent(taskId)}/audit?offset=${prevOffset}&limit=${prevLimit}`);
+        const page = parsePagedHistoryResponse(r, 'audit');
+        entries = prependUniqueHistory(page.items, entries, 'audit');
+        total = Math.max(total, page.total);
+        offset = page.hasMore ? Math.min(prevOffset, page.offset) : 0;
+        hasMore = offset > 0;
+        loadingMore = false;
+        const curBox = document.getElementById(boxId);
+        if (curBox && curBox === startBox && curBox.isConnected) {
+          renderSlot();
+          renderBox(true);
+        }
+      } catch (err) {
+        loadingMore = false;
+        errMsg = String(err?.message || '이전 기록을 불러오지 못했습니다.');
+        const curBox = document.getElementById(boxId);
+        if (curBox && curBox === startBox && curBox.isConnected) renderSlot();
+      }
+    };
+    try {
+      const r = await api(`/api/tasks/${encodeURIComponent(taskId)}/audit`);
+      const page = parsePagedHistoryResponse(r, 'audit');
+      entries = prependUniqueHistory(page.items, [], 'audit');
+      total = page.total;
+      offset = page.offset;
+      hasMore = page.hasMore;
+      renderSlot();
+      renderBox(false);
+    } catch {
+      const box = document.getElementById(boxId);
+      if (box) {
+        box.removeAttribute('aria-busy');
+        box.textContent = '감사 로그를 불러올 수 없습니다.';
+      }
+    }
   }
 
   function openAreaInspector(a) {

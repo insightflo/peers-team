@@ -3343,257 +3343,6 @@ fn schedule_updated_audit_filters_non_visible_task_refs() {
 }
 
 #[test]
-fn member_depends_on_scoping_and_version_cas() {
-    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
-    let base = hub.base.clone();
-
-    let hidden_id = "T-HID-9Z7Q";
-    let hidden_mid = "T-HID-MID5";
-    let vis_id = "T-VIS-4K2M";
-    let vis_cyc = "T-VIS-CYC8";
-    {
-        let conn = db::connect(&hub.dir.join("teamd.db")).expect("open hub db");
-        db::create_task(
-            &conn,
-            &json!({
-                "task_id": hidden_id,
-                "project_id": &hub.hidden_project,
-                "area_id": &hub.hidden_area,
-                "title": "hidden dep target",
-            }),
-        )
-        .expect("create hidden_id");
-        db::create_task(
-            &conn,
-            &json!({
-                "task_id": vis_id,
-                "project_id": "peers-bridge",
-                "area_id": "api",
-                "title": "visible dep target",
-            }),
-        )
-        .expect("create vis_id");
-    }
-
-    // create_task returns identical error for hidden full ID and missing full ID.
-    let err_hidden_full = tool_err(
-        &mcp_tool(
-            &base,
-            &mia.token,
-            "create_task",
-            json!({
-                "project_id": "peers-bridge",
-                "area_id": "api",
-                "title": "probe hidden full",
-                "depends_on": [hidden_id],
-            }),
-        ),
-        "create with hidden full dep",
-    );
-    let err_missing_full = tool_err(
-        &mcp_tool(
-            &base,
-            &mia.token,
-            "create_task",
-            json!({
-                "project_id": "peers-bridge",
-                "area_id": "api",
-                "title": "probe missing full",
-                "depends_on": ["T-NOPE-0000"],
-            }),
-        ),
-        "create with missing full dep",
-    );
-    assert_eq!(
-        err_hidden_full.replace(hidden_id, "X"),
-        err_missing_full.replace("T-NOPE-0000", "X"),
-        "hidden and missing errors must match: {err_hidden_full} vs {err_missing_full}"
-    );
-
-    // create_task short ID matching only a hidden task fails identically to missing short ID.
-    let err_hidden_short = tool_err(
-        &mcp_tool(
-            &base,
-            &mia.token,
-            "create_task",
-            json!({
-                "project_id": "peers-bridge",
-                "area_id": "api",
-                "title": "probe hidden short",
-                "depends_on": ["#9Z7Q"],
-            }),
-        ),
-        "create with hidden short dep",
-    );
-    assert!(
-        err_hidden_short.contains("Unknown depends_on task_id: #9Z7Q")
-            && !err_hidden_short.contains(hidden_id),
-        "hidden short ID leaked: {err_hidden_short}"
-    );
-
-    // create_task short ID matching a visible task resolves cleanly and returns version=1.
-    let created = mcp_tool(
-        &base,
-        &mia.token,
-        "create_task",
-        json!({
-            "project_id": "peers-bridge",
-            "area_id": "api",
-            "title": "mia proposal",
-            "depends_on": ["#4K2M"],
-        }),
-    );
-    tool_ok(&created, "create with visible short dep");
-    let proposal = &created["result"]["structuredContent"];
-    let proposal_id = proposal["task_id"].as_str().unwrap().to_string();
-    assert_eq!(proposal["depends_on"], json!([vis_id]), "{proposal:?}");
-    let prop_v1 = proposal["version"].as_i64().expect("proposal must include version");
-    assert_eq!(prop_v1, 1, "{proposal:?}");
-
-    // Build a hidden-bridge cycle: vis_cyc -> hidden_mid -> proposal_id.
-    {
-        let conn = db::connect(&hub.dir.join("teamd.db")).expect("open hub db");
-        db::create_task(
-            &conn,
-            &json!({
-                "task_id": hidden_mid,
-                "project_id": &hub.hidden_project,
-                "area_id": &hub.hidden_area,
-                "title": "hidden bridge",
-                "depends_on": [proposal_id.as_str()],
-            }),
-        )
-        .expect("create hidden_mid");
-        db::create_task(
-            &conn,
-            &json!({
-                "task_id": vis_cyc,
-                "project_id": "peers-bridge",
-                "area_id": "api",
-                "title": "visible cycle entry",
-                "depends_on": [hidden_mid],
-            }),
-        )
-        .expect("create vis_cyc");
-    }
-
-    // update_task on own proposal rejects hidden full ID, hidden short ID, and
-    // cycles through hidden intermediates without leaking hidden task IDs.
-    let upd_hidden = tool_err(
-        &mcp_tool(
-            &base,
-            &mia.token,
-            "update_task",
-            json!({"task_id": proposal_id, "depends_on": [hidden_id]}),
-        ),
-        "update with hidden full dep",
-    );
-    assert!(
-        upd_hidden.contains("Unknown depends_on task_id"),
-        "unexpected error: {upd_hidden}"
-    );
-    let upd_short_hidden = tool_err(
-        &mcp_tool(
-            &base,
-            &mia.token,
-            "update_task",
-            json!({"task_id": proposal_id, "depends_on": ["#9Z7Q"]}),
-        ),
-        "update with hidden short dep",
-    );
-    assert!(
-        upd_short_hidden.contains("Unknown depends_on task_id: #9Z7Q")
-            && !upd_short_hidden.contains(hidden_id),
-        "hidden short ID leaked: {upd_short_hidden}"
-    );
-    let upd_cycle = tool_err(
-        &mcp_tool(
-            &base,
-            &mia.token,
-            "update_task",
-            json!({"task_id": proposal_id, "depends_on": [vis_cyc]}),
-        ),
-        "update creating cycle through hidden task",
-    );
-    assert!(
-        upd_cycle.contains("Cyclic depends_on detected")
-            && !upd_cycle.contains(hidden_mid)
-            && !upd_cycle.contains(hidden_id),
-        "cycle error leaked hidden task ID: {upd_cycle}"
-    );
-
-    // update_task on own proposal forwards expected_version and returns bumped version.
-    let upd_ok = mcp_tool(
-        &base,
-        &mia.token,
-        "update_task",
-        json!({
-            "task_id": proposal_id,
-            "title": "mia proposal v2",
-            "expected_version": prop_v1,
-        }),
-    );
-    tool_ok(&upd_ok, "update proposal with fresh version");
-    let prop_v2 = upd_ok["result"]["structuredContent"]["version"].as_i64().unwrap();
-    assert_eq!(prop_v2, prop_v1 + 1);
-
-    let upd_stale = tool_err(
-        &mcp_tool(
-            &base,
-            &mia.token,
-            "update_task",
-            json!({
-                "task_id": proposal_id,
-                "title": "mia stale overwrite",
-                "expected_version": prop_v1,
-            }),
-        ),
-        "update proposal with stale version",
-    );
-    assert!(
-        upd_stale.contains("expected version") && upd_stale.contains("current"),
-        "expected conflict error: {upd_stale}"
-    );
-
-    // Approved assigned task with a hidden dep: checklist update masks hidden dep,
-    // enforces expected_version, and returns bumped version.
-    let t_own = create_task_in(&hub, "peers-bridge", "api", "mia approved work");
-    let claimed = mcp_tool(&base, &mia.token, "claim_task", json!({"task_id": t_own, "status": "running"}));
-    tool_ok(&claimed, "claim approved work");
-    {
-        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
-        conn.execute(
-            "UPDATE tasks SET acceptance_criteria_json = ?1, depends_on = ?2 WHERE task_id = ?3",
-            rusqlite::params![
-                json!([{"text": "Check", "done": false}]).to_string(),
-                json!([hidden_id]).to_string(),
-                t_own
-            ],
-        )
-        .unwrap();
-    }
-    let claimed_v = claimed["result"]["structuredContent"]["version"].as_i64().unwrap();
-    let toggle = mcp_tool(
-        &base,
-        &mia.token,
-        "update_task",
-        json!({
-            "task_id": t_own,
-            "acceptance_criteria": [{"text": "Check", "done": true}],
-            "expected_version": claimed_v,
-        }),
-    );
-    tool_ok(&toggle, "toggle criteria with version");
-    let toggle_sc = &toggle["result"]["structuredContent"];
-    assert_eq!(toggle_sc["version"], claimed_v + 1, "{toggle_sc:?}");
-    assert_eq!(toggle_sc["depends_on"], json!([MASKED_DEP]), "{toggle_sc:?}");
-    assert!(!toggle.to_string().contains(hidden_id), "hidden dep leaked in update_task: {toggle}");
-
-    hub.handle.shutdown();
-    let _ = std::fs::remove_dir_all(&hub.dir);
-}
-
-#[test]
 fn invite_url_uses_configured_public_url_over_loopback_host() {
     let (handle, dir) = spawn_hub_with_public_url(Some("https://hub.example/".to_string()));
     let base = format!("http://{}", handle.addr());
@@ -4346,6 +4095,338 @@ fn owner_bulk_reply_continue_unblocks_fail_blocked_task() {
     assert_eq!(st["status"], "requeued");
     let audits = db::list_task_audit(&conn, &task_id).unwrap();
     assert!(audits.iter().any(|a| a["event"] == "owner_thread_unblocked"));
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+#[test]
+fn member_get_task_timeline_defaults_to_tail_chronologically() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = format!("http://{}", hub.handle.addr());
+    let task_id = create_task_in(&hub, "peers-bridge", "api", "member tail pagination");
+    let base_at: i64 = 1_900_000_000_000;
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        conn.execute("DELETE FROM task_audit WHERE task_id = ?1", [&task_id])
+            .unwrap();
+        for i in 0..70usize {
+            conn.execute(
+                "INSERT INTO task_comments (comment_id, task_id, author, body, mentions, created_at, entry_kind)
+                 VALUES (?1, ?2, 'mia', ?3, '[]', ?4, 'comment')",
+                rusqlite::params![
+                    format!("MC-{i}"),
+                    task_id,
+                    format!("comment {i}"),
+                    base_at + i as i64
+                ],
+            )
+            .unwrap();
+        }
+        for i in 0..63usize {
+            conn.execute(
+                "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                 VALUES (?1, ?2, 'mia', 'updated', ?3)",
+                rusqlite::params![task_id, base_at + i as i64, json!({ "idx": i }).to_string()],
+            )
+            .unwrap();
+        }
+    }
+
+    let resp = mcp_tool(&base, &mia.token, "get_task_timeline", json!({ "task_id": task_id }));
+    tool_ok(&resp, "member tail timeline");
+    let sc = &resp["result"]["structuredContent"];
+    assert_eq!(sc["total"], 133);
+    assert_eq!(sc["limit"], 50);
+    assert_eq!(sc["offset"], 20);
+    assert_eq!(sc["has_more"], true);
+
+    let comment_ats: Vec<i64> = sc["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["created_at"].as_i64().unwrap() - base_at)
+        .collect();
+    assert_eq!(comment_ats, (20..70i64).collect::<Vec<_>>());
+
+    let audit_idxs: Vec<usize> = sc["audit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["detail"]["idx"].as_u64().unwrap() as usize)
+        .collect();
+    assert_eq!(audit_idxs, (13..63).collect::<Vec<_>>());
+
+    // Explicit offset=0 preserves ascending forward pagination.
+    let fwd = mcp_tool(
+        &base,
+        &mia.token,
+        "get_task_timeline",
+        json!({ "task_id": task_id, "limit": 20, "offset": 0 }),
+    );
+    tool_ok(&fwd, "member forward timeline");
+    let fwd_sc = &fwd["result"]["structuredContent"];
+    assert_eq!(fwd_sc["offset"], 0);
+    assert_eq!(fwd_sc["limit"], 20);
+    assert_eq!(fwd_sc["has_more"], true);
+    let fwd_comment_ats: Vec<i64> = fwd_sc["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["created_at"].as_i64().unwrap() - base_at)
+        .collect();
+    assert_eq!(fwd_comment_ats, (0..20i64).collect::<Vec<_>>());
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+#[test]
+fn member_depends_on_scoping_and_version_cas() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+
+    let hidden_id = "T-HID-9Z7Q";
+    let hidden_mid = "T-HID-MID5";
+    let vis_id = "T-VIS-4K2M";
+    let vis_cyc = "T-VIS-CYC8";
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).expect("open hub db");
+        db::create_task(
+            &conn,
+            &json!({
+                "task_id": hidden_id,
+                "project_id": &hub.hidden_project,
+                "area_id": &hub.hidden_area,
+                "title": "hidden dep target",
+            }),
+        )
+        .expect("create hidden_id");
+        db::create_task(
+            &conn,
+            &json!({
+                "task_id": vis_id,
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "visible dep target",
+            }),
+        )
+        .expect("create vis_id");
+    }
+
+    // create_task returns identical error for hidden full ID and missing full ID.
+    let err_hidden_full = tool_err(
+        &mcp_tool(
+            &base,
+            &mia.token,
+            "create_task",
+            json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "probe hidden full",
+                "depends_on": [hidden_id],
+            }),
+        ),
+        "create with hidden full dep",
+    );
+    let err_missing_full = tool_err(
+        &mcp_tool(
+            &base,
+            &mia.token,
+            "create_task",
+            json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "probe missing full",
+                "depends_on": ["T-NOPE-0000"],
+            }),
+        ),
+        "create with missing full dep",
+    );
+    assert_eq!(
+        err_hidden_full.replace(hidden_id, "X"),
+        err_missing_full.replace("T-NOPE-0000", "X"),
+        "hidden and missing errors must match: {err_hidden_full} vs {err_missing_full}"
+    );
+
+    // create_task short ID matching only a hidden task fails identically to missing short ID.
+    let err_hidden_short = tool_err(
+        &mcp_tool(
+            &base,
+            &mia.token,
+            "create_task",
+            json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "probe hidden short",
+                "depends_on": ["#9Z7Q"],
+            }),
+        ),
+        "create with hidden short dep",
+    );
+    assert!(
+        err_hidden_short.contains("Unknown depends_on task_id: #9Z7Q")
+            && !err_hidden_short.contains(hidden_id),
+        "hidden short ID leaked: {err_hidden_short}"
+    );
+
+    // create_task short ID matching a visible task resolves cleanly and returns version=1.
+    let created = mcp_tool(
+        &base,
+        &mia.token,
+        "create_task",
+        json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "mia proposal",
+            "depends_on": ["#4K2M"],
+        }),
+    );
+    tool_ok(&created, "create with visible short dep");
+    let proposal = &created["result"]["structuredContent"];
+    let proposal_id = proposal["task_id"].as_str().unwrap().to_string();
+    assert_eq!(proposal["depends_on"], json!([vis_id]), "{proposal:?}");
+    let prop_v1 = proposal["version"].as_i64().expect("proposal must include version");
+    assert_eq!(prop_v1, 1, "{proposal:?}");
+
+    // Build a hidden-bridge cycle: vis_cyc -> hidden_mid -> proposal_id.
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).expect("open hub db");
+        db::create_task(
+            &conn,
+            &json!({
+                "task_id": hidden_mid,
+                "project_id": &hub.hidden_project,
+                "area_id": &hub.hidden_area,
+                "title": "hidden bridge",
+                "depends_on": [proposal_id.as_str()],
+            }),
+        )
+        .expect("create hidden_mid");
+        db::create_task(
+            &conn,
+            &json!({
+                "task_id": vis_cyc,
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "visible cycle entry",
+                "depends_on": [hidden_mid],
+            }),
+        )
+        .expect("create vis_cyc");
+    }
+
+    // update_task on own proposal rejects hidden full ID, hidden short ID, and
+    // cycles through hidden intermediates without leaking hidden task IDs.
+    let upd_hidden = tool_err(
+        &mcp_tool(
+            &base,
+            &mia.token,
+            "update_task",
+            json!({"task_id": proposal_id, "depends_on": [hidden_id]}),
+        ),
+        "update with hidden full dep",
+    );
+    assert!(
+        upd_hidden.contains("Unknown depends_on task_id"),
+        "unexpected error: {upd_hidden}"
+    );
+    let upd_short_hidden = tool_err(
+        &mcp_tool(
+            &base,
+            &mia.token,
+            "update_task",
+            json!({"task_id": proposal_id, "depends_on": ["#9Z7Q"]}),
+        ),
+        "update with hidden short dep",
+    );
+    assert!(
+        upd_short_hidden.contains("Unknown depends_on task_id: #9Z7Q")
+            && !upd_short_hidden.contains(hidden_id),
+        "hidden short ID leaked: {upd_short_hidden}"
+    );
+    let upd_cycle = tool_err(
+        &mcp_tool(
+            &base,
+            &mia.token,
+            "update_task",
+            json!({"task_id": proposal_id, "depends_on": [vis_cyc]}),
+        ),
+        "update creating cycle through hidden task",
+    );
+    assert!(
+        upd_cycle.contains("Cyclic depends_on detected")
+            && !upd_cycle.contains(hidden_mid)
+            && !upd_cycle.contains(hidden_id),
+        "cycle error leaked hidden task ID: {upd_cycle}"
+    );
+
+    // update_task on own proposal forwards expected_version and returns bumped version.
+    let upd_ok = mcp_tool(
+        &base,
+        &mia.token,
+        "update_task",
+        json!({
+            "task_id": proposal_id,
+            "title": "mia proposal v2",
+            "expected_version": prop_v1,
+        }),
+    );
+    tool_ok(&upd_ok, "update proposal with fresh version");
+    let prop_v2 = upd_ok["result"]["structuredContent"]["version"].as_i64().unwrap();
+    assert_eq!(prop_v2, prop_v1 + 1);
+
+    let upd_stale = tool_err(
+        &mcp_tool(
+            &base,
+            &mia.token,
+            "update_task",
+            json!({
+                "task_id": proposal_id,
+                "title": "mia stale overwrite",
+                "expected_version": prop_v1,
+            }),
+        ),
+        "update proposal with stale version",
+    );
+    assert!(
+        upd_stale.contains("expected version") && upd_stale.contains("current"),
+        "expected conflict error: {upd_stale}"
+    );
+
+    // Approved assigned task with a hidden dep: checklist update masks hidden dep,
+    // enforces expected_version, and returns bumped version.
+    let t_own = create_task_in(&hub, "peers-bridge", "api", "mia approved work");
+    let claimed = mcp_tool(&base, &mia.token, "claim_task", json!({"task_id": t_own, "status": "running"}));
+    tool_ok(&claimed, "claim approved work");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET acceptance_criteria_json = ?1, depends_on = ?2 WHERE task_id = ?3",
+            rusqlite::params![
+                json!([{"text": "Check", "done": false}]).to_string(),
+                json!([hidden_id]).to_string(),
+                t_own
+            ],
+        )
+        .unwrap();
+    }
+    let claimed_v = claimed["result"]["structuredContent"]["version"].as_i64().unwrap();
+    let toggle = mcp_tool(
+        &base,
+        &mia.token,
+        "update_task",
+        json!({
+            "task_id": t_own,
+            "acceptance_criteria": [{"text": "Check", "done": true}],
+            "expected_version": claimed_v,
+        }),
+    );
+    tool_ok(&toggle, "toggle criteria with version");
+    let toggle_sc = &toggle["result"]["structuredContent"];
+    assert_eq!(toggle_sc["version"], claimed_v + 1, "{toggle_sc:?}");
+    assert_eq!(toggle_sc["depends_on"], json!([MASKED_DEP]), "{toggle_sc:?}");
+    assert!(!toggle.to_string().contains(hidden_id), "hidden dep leaked in update_task: {toggle}");
 
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);

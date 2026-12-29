@@ -151,6 +151,7 @@ where
             Some(raw) => parse_sync_interval(&raw)?,
             None => ServerConfig::default().github_sync_sec,
         },
+        public_url: env_non_empty("TEAMD_PUBLIC_URL"),
         header_read_timeout_sec: match env_non_empty("TEAMD_HEADER_READ_TIMEOUT_SEC") {
             Some(raw) => parse_positive_u64(&raw, "TEAMD_HEADER_READ_TIMEOUT_SEC")?,
             None => ServerConfig::default().header_read_timeout_sec,
@@ -167,7 +168,6 @@ where
             Some(raw) => parse_positive_usize(&raw, "TEAMD_MAX_CONNS_PER_ACTOR")?,
             None => ServerConfig::default().max_conns_per_actor,
         },
-        public_url: env_non_empty("TEAMD_PUBLIC_URL"),
         trust_proxy_headers: env_non_empty("TEAMD_TRUST_PROXY_HEADERS")
             .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes")),
         trusted_proxy_ips: match env_non_empty("TEAMD_TRUSTED_PROXY_IPS") {

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <code>Rust v0.2.2</code> &nbsp;·&nbsp;
+  <code>Rust v0.2.3</code> &nbsp;·&nbsp;
   <code>Single Binary + SQLite WAL + SSE</code> &nbsp;·&nbsp;
   <code>macOS · Linux · Windows</code> &nbsp;·&nbsp;
   <code>Rust + Python Oracle Test Suites</code> &nbsp;·&nbsp;
@@ -101,7 +101,7 @@ curl -fsS http://127.0.0.1:8787/health
 Expected output checkpoint:
 
 ```json
-{"ok":true,"engine":"rust","version":"0.2.2"}
+{"ok":true,"engine":"rust","version":"0.2.3"}
 ```
 
 ### From source — development hub
@@ -115,7 +115,7 @@ Expected output checkpoint in another terminal:
 
 ```bash
 curl -fsS http://127.0.0.1:8787/health
-# {"ok":true,"engine":"rust","version":"0.2.2"}
+# {"ok":true,"engine":"rust","version":"0.2.3"}
 ```
 
 > **Quick install & diagnostics:** use [scripts/install.sh](scripts/install.sh) (macOS/Linux), [scripts/install.ps1](scripts/install.ps1) (Windows), [scripts/peers-doctor.sh](scripts/peers-doctor.sh) (self-diagnostics), or [deploy/docker-compose.quickstart.yml](deploy/docker-compose.quickstart.yml) (single-file Docker quickstart).
@@ -227,7 +227,7 @@ Running multiple autonomous agents across laptops, cloud ARM boxes, and desktop 
   <img src="./assets/readme/architecture.svg" width="100%" alt="peers-team three-layer architecture: macOS, Linux, and Windows peers-reporter daemons sending verified evidence to the single-binary Rust teamd hub synced with peers-bridge and GitHub">
 </p>
 
-### Rust Workspace Crates (`Cargo.toml` v0.2.2)
+### Rust Workspace Crates (`Cargo.toml` v0.2.3)
 
 | Crate | Path | Responsibility |
 |---|---|---|

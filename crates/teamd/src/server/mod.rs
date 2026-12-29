@@ -586,7 +586,6 @@ impl TeamServer {
         };
         let relay_status = relay_uplink.as_ref().map(HostUplinkHandle::status);
 
-        let trusted_proxy_ips = parse_trusted_proxy_list(&config.trusted_proxy_ips)?;
         let public_url = match config
             .public_url
             .as_deref()
@@ -599,6 +598,7 @@ impl TeamServer {
             ),
             None => None,
         };
+        let trusted_proxy_ips = parse_trusted_proxy_list(&config.trusted_proxy_ips)?;
 
         let state = Arc::new(ServerState {
             db: Mutex::new(conn),

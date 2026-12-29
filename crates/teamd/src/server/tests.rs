@@ -8967,280 +8967,315 @@ fn waiting_evidence_alert_flattens_separators_and_resolves_unique_fork_id() {
 }
 
 #[test]
-fn mcp_update_task_expected_version_blocks_stale_overwrite_and_returns_version() {
-    let (handle, dir) = start_test_server(true);
+fn console_html_security_headers_and_csp_compatibility() {
+    use std::collections::BTreeMap;
+
+    fn parse_csp(header: &str) -> BTreeMap<String, Vec<String>> {
+        let mut map = BTreeMap::new();
+        for part in header.split(';') {
+            let mut tokens = part.split_whitespace();
+            if let Some(name) = tokens.next() {
+                map.insert(
+                    name.to_ascii_lowercase(),
+                    tokens.map(ToOwned::to_owned).collect(),
+                );
+            }
+        }
+        map
+    }
+
+    fn directive_tokens<'a>(
+        csp: &'a BTreeMap<String, Vec<String>>,
+        name: &str,
+    ) -> &'a [String] {
+        csp.get(name)
+            .or_else(|| csp.get("default-src"))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    fn allows_value(
+        csp: &BTreeMap<String, Vec<String>>,
+        directive: &str,
+        value: &str,
+    ) -> bool {
+        let v = value.trim();
+        if v.is_empty() || v.starts_with('#') || v.starts_with("${") {
+            return true;
+        }
+        let tokens = directive_tokens(csp, directive);
+        let lower = v.to_ascii_lowercase();
+        if lower.starts_with("data:") {
+            return tokens.iter().any(|t| t == "data:");
+        }
+        if lower.starts_with("blob:") {
+            return tokens.iter().any(|t| t == "blob:");
+        }
+        if let Some(origin) = extract_origin(v) {
+            return tokens.iter().any(|t| t == &origin);
+        }
+        // Relative URL is same-origin.
+        tokens.iter().any(|t| t == "'self'")
+    }
+
+    fn extract_origin(raw: &str) -> Option<String> {
+        let s = raw.trim();
+        let (scheme, rest) = if let Some(r) = s.strip_prefix("https://") {
+            ("https://", r)
+        } else if let Some(r) = s.strip_prefix("http://") {
+            ("http://", r)
+        } else if let Some(r) = s.strip_prefix("//") {
+            ("https://", r)
+        } else {
+            return None;
+        };
+        let host_end = rest.find(&['/', '?', '#'][..]).unwrap_or(rest.len());
+        let host = &rest[..host_end];
+        if host.is_empty() || host.contains('{') {
+            return None;
+        }
+        Some(format!("{scheme}{host}"))
+    }
+
+    fn extract_attr(tag: &str, attr: &str) -> Option<String> {
+        let lower = tag.to_ascii_lowercase();
+        let bytes = tag.as_bytes();
+        let attr_bytes = attr.as_bytes();
+        let mut i = 0;
+        while i + attr_bytes.len() < lower.len() {
+            let prev_ok = i == 0 || lower.as_bytes()[i - 1].is_ascii_whitespace();
+            if prev_ok && lower[i..].starts_with(attr) {
+                let mut j = i + attr_bytes.len();
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'=' {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                        let q = bytes[j];
+                        j += 1;
+                        let start = j;
+                        while j < bytes.len() && bytes[j] != q {
+                            j += 1;
+                        }
+                        return Some(tag[start..j].to_string());
+                    }
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn collect_tags(html: &str, tag_name: &str) -> Vec<String> {
+        let lower = html.to_ascii_lowercase();
+        let needle = format!("<{tag_name}");
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while let Some(rel) = lower[pos..].find(&needle) {
+            let start = pos + rel;
+            let after = start + needle.len();
+            let boundary_ok = lower
+                .as_bytes()
+                .get(after)
+                .map(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+                .unwrap_or(false);
+            if boundary_ok {
+                if let Some(end_rel) = html[start..].find('>') {
+                    let end = start + end_rel + 1;
+                    out.push(html[start..end].to_string());
+                    pos = end;
+                    continue;
+                }
+            }
+            pos = after;
+        }
+        out
+    }
+
+    let (handle, dir) = start_test_server(false);
     let base = format!("http://{}", handle.addr());
 
-    let (s, _, issued1) = http_json_with_headers(
-        "POST",
-        &format!("{base}/api/devices/mcp-token"),
-        Some(json!({"display_name": "AgentOne", "teamd_url": base})),
-        &[],
-    );
-    assert_eq!(s, 201, "{issued1:?}");
-    let auth1 = format!("Bearer {}", issued1["token"].as_str().unwrap());
-
-    let (s, _, issued2) = http_json_with_headers(
-        "POST",
-        &format!("{base}/api/devices/mcp-token"),
-        Some(json!({"display_name": "AgentTwo", "teamd_url": base})),
-        &[],
-    );
-    assert_eq!(s, 201, "{issued2:?}");
-    let auth2 = format!("Bearer {}", issued2["token"].as_str().unwrap());
-
-    let call_mcp = |auth: &str, id: i64, name: &str, arguments: Value| {
-        http_json_with_headers(
-            "POST",
-            &format!("{base}/mcp"),
-            Some(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": "tools/call",
-                "params": {"name": name, "arguments": arguments}
-            })),
-            &[("Authorization", auth)],
-        )
-    };
-
-    // Schema exposes expected_version on update_task.
-    let (s, _, list_resp) = http_json_with_headers(
-        "POST",
-        &format!("{base}/mcp"),
-        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})),
-        &[("Authorization", &auth1)],
-    );
-    assert_eq!(s, 200, "{list_resp:?}");
-    let update_schema = list_resp["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["name"] == "update_task")
-        .expect("update_task tool schema missing");
-    assert_eq!(
-        update_schema["inputSchema"]["properties"]["expected_version"]["type"],
-        "integer",
-        "{update_schema:?}"
-    );
-
-    // Create returns version 1.
-    let (s, _, created_resp) = call_mcp(
-        &auth1,
-        2,
-        "create_task",
-        json!({
-            "project_id": "peers-bridge",
-            "title": "CAS test task",
-            "description": "initial description",
-            "actor": "agent-1"
-        }),
-    );
-    assert_eq!(s, 200, "{created_resp:?}");
-    assert_eq!(created_resp["result"]["isError"], false, "{created_resp:?}");
-    let created = &created_resp["result"]["structuredContent"];
-    let task_id = created["task_id"].as_str().unwrap().to_string();
-    assert_eq!(created["version"], 1, "{created:?}");
-
-    // claim_task returns task object including bumped version.
-    let (s, _, claim_resp) = call_mcp(
-        &auth1,
-        3,
-        "claim_task",
-        json!({"task_id": task_id, "status": "running"}),
-    );
-    assert_eq!(s, 200, "{claim_resp:?}");
-    assert_eq!(claim_resp["result"]["isError"], false, "{claim_resp:?}");
-    let claimed_version = claim_resp["result"]["structuredContent"]["version"]
-        .as_i64()
-        .expect("claim_task response must include integer version");
-    assert!(claimed_version >= 2, "{claim_resp:?}");
-
-    // Agent 1 updates with fresh expected_version -> succeeds and bumps version.
-    let (s, _, ok_resp) = call_mcp(
-        &auth1,
-        4,
-        "update_task",
-        json!({
-            "task_id": task_id,
-            "description": "agent-1 update",
-            "expected_version": claimed_version,
-            "actor": "agent-1"
-        }),
-    );
-    assert_eq!(s, 200, "{ok_resp:?}");
-    assert_eq!(ok_resp["result"]["isError"], false, "{ok_resp:?}");
-    let v_after_first = ok_resp["result"]["structuredContent"]["version"]
-        .as_i64()
-        .expect("update_task response must include version");
-    assert_eq!(v_after_first, claimed_version + 1);
-
-    // Agent 2 updates with stale expected_version -> conflict error, preserves agent-1 change.
-    let (s, _, stale_resp) = call_mcp(
-        &auth2,
-        5,
-        "update_task",
-        json!({
-            "task_id": task_id,
-            "description": "agent-2 stale overwrite",
-            "expected_version": claimed_version,
-            "actor": "agent-2"
-        }),
-    );
-    assert_eq!(s, 200, "{stale_resp:?}");
-    assert_eq!(stale_resp["result"]["isError"], true, "{stale_resp:?}");
-    let err_txt = stale_resp["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap_or("");
-    assert!(
-        err_txt.contains("expected version") && err_txt.contains("current"),
-        "expected conflict message, got: {err_txt}"
-    );
-
-    let (s, _, get_resp) = http_json_with_headers("GET", &format!("{base}/api/tasks/{task_id}"), None, &[]);
-    assert_eq!(s, 200, "{get_resp:?}");
-    assert_eq!(get_resp["description"], "agent-1 update");
-    assert_eq!(get_resp["version"], v_after_first);
-
-    // Invalid expected_version (< 1) fails cleanly.
-    let (s, _, bad_resp) = call_mcp(
-        &auth2,
-        6,
-        "update_task",
-        json!({
-            "task_id": task_id,
-            "description": "invalid version",
-            "expected_version": 0,
-        }),
-    );
-    assert_eq!(s, 200, "{bad_resp:?}");
-    assert_eq!(bad_resp["result"]["isError"], true, "{bad_resp:?}");
-
-    // Agent 2 re-reads and retries with fresh expected_version -> succeeds and bumps version.
-    let (s, _, retry_resp) = call_mcp(
-        &auth2,
-        7,
-        "update_task",
-        json!({
-            "task_id": task_id,
-            "description": "agent-2 merged update",
-            "expected_version": v_after_first,
-            "actor": "agent-2"
-        }),
-    );
-    assert_eq!(s, 200, "{retry_resp:?}");
-    assert_eq!(retry_resp["result"]["isError"], false, "{retry_resp:?}");
-    assert_eq!(
-        retry_resp["result"]["structuredContent"]["version"],
-        v_after_first + 1
-    );
-    assert_eq!(
-        retry_resp["result"]["structuredContent"]["description"],
-        "agent-2 merged update"
-    );
+    let mut observed_csp = String::new();
+    for path in ["/", "/team.html", "/web/team.html"] {
+        let resp = ureq::get(&format!("{base}{path}"))
+            .call()
+            .expect("GET console html");
+        assert_eq!(resp.status(), 200, "path={path}");
+        assert_eq!(resp.header("X-Frame-Options"), Some("DENY"), "path={path}");
+        assert_eq!(
+            resp.header("X-Content-Type-Options"),
+            Some("nosniff"),
+            "path={path}"
+        );
+        assert_eq!(
+            resp.header("Referrer-Policy"),
+            Some("no-referrer"),
+            "path={path}"
+        );
+        let csp_raw = resp
+            .header("Content-Security-Policy")
+            .unwrap_or_else(|| panic!("missing Content-Security-Policy on {path}"))
+            .to_string();
+        assert_eq!(csp_raw, routes_get::CONSOLE_CSP, "path={path}");
+        let csp = parse_csp(&csp_raw);
+        assert!(
+            csp.get("default-src")
+                .is_some_and(|v| v.iter().any(|t| t == "'self'")),
+            "default-src must include 'self': {csp_raw}"
+        );
+        assert_eq!(
+            csp.get("frame-ancestors").map(Vec::as_slice),
+            Some(&["'none'".to_string()][..]),
+            "frame-ancestors must be 'none': {csp_raw}"
+        );
+        assert_eq!(
+            csp.get("object-src").map(Vec::as_slice),
+            Some(&["'none'".to_string()][..]),
+            "object-src must be 'none': {csp_raw}"
+        );
+        assert_eq!(
+            csp.get("base-uri").map(Vec::as_slice),
+            Some(&["'self'".to_string()][..]),
+            "base-uri must be 'self': {csp_raw}"
+        );
+        assert_eq!(
+            csp.get("form-action").map(Vec::as_slice),
+            Some(&["'self'".to_string()][..]),
+            "form-action must be 'self': {csp_raw}"
+        );
+        observed_csp = csp_raw;
+    }
 
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
-}
 
-#[test]
-fn http_patch_task_stale_expected_version_after_claim_returns_409_and_preserves_assignee() {
-    let (handle, dir) = start_test_server(true);
-    let base = format!("http://{}", handle.addr());
+    let csp = parse_csp(&observed_csp);
+    let html = EMBEDDED_TEAM_HTML;
 
-    // Create task via HTTP POST -> version 1.
-    let (s, _, created) = http_json_with_headers(
-        "POST",
-        &format!("{base}/api/tasks"),
-        Some(json!({
-            "project_id": "peers-bridge",
-            "area_id": "api",
-            "title": "Original task title",
-            "description": "Original description"
-        })),
-        &[],
-    );
-    assert_eq!(s, 201, "{created:?}");
-    let task_id = created["task_id"].as_str().unwrap().to_string();
-    assert_eq!(created["version"], 1, "{created:?}");
+    // Inline <script> and external <script src=...>
+    let scripts = collect_tags(html, "script");
+    assert!(!scripts.is_empty(), "expected inline <script> in team.html");
+    for tag in scripts {
+        if let Some(src) = extract_attr(&tag, "src") {
+            assert!(
+                allows_value(&csp, "script-src", &src),
+                "script src incompatible with CSP: {src} ({observed_csp})"
+            );
+        } else {
+            assert!(
+                directive_tokens(&csp, "script-src")
+                    .iter()
+                    .any(|t| t == "'unsafe-inline'"),
+                "inline <script> requires 'unsafe-inline' in script-src: {observed_csp}"
+            );
+        }
+    }
 
-    // Agent claims the task via MCP, bumping version and setting assignee_id.
-    let (s, _, issued) = http_json_with_headers(
-        "POST",
-        &format!("{base}/api/devices/mcp-token"),
-        Some(json!({"display_name": "ClaimAgent", "teamd_url": base})),
-        &[],
-    );
-    assert_eq!(s, 201, "{issued:?}");
-    let auth = format!("Bearer {}", issued["token"].as_str().unwrap());
-    let (s, _, claim_resp) = http_json_with_headers(
-        "POST",
-        &format!("{base}/mcp"),
-        Some(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": "claim_task", "arguments": {"task_id": task_id, "status": "running"}}
-        })),
-        &[("Authorization", &auth)],
-    );
-    assert_eq!(s, 200, "{claim_resp:?}");
-    assert_eq!(claim_resp["result"]["isError"], false, "{claim_resp:?}");
-    let claimed = &claim_resp["result"]["structuredContent"];
-    let assignee = claimed["assignee_id"].as_str().unwrap().to_string();
-    let cur_version = claimed["version"].as_i64().unwrap();
-    assert!(cur_version >= 2, "{claimed:?}");
+    // Inline <style>
+    let styles = collect_tags(html, "style");
+    if !styles.is_empty() {
+        assert!(
+            directive_tokens(&csp, "style-src")
+                .iter()
+                .any(|t| t == "'unsafe-inline'"),
+            "inline <style> requires 'unsafe-inline' in style-src: {observed_csp}"
+        );
+    }
 
-    // Stale PATCH with expected_version=1 returns HTTP 409 and preserves assignee + fields.
-    let (s, _, conflict) = http_json_with_headers(
-        "PATCH",
-        &format!("{base}/api/tasks/{task_id}"),
-        Some(json!({
-            "title": "Stale overwrite",
-            "description": "Should not land",
-            "expected_version": 1
-        })),
-        &[],
-    );
-    assert_eq!(s, 409, "expected 409 conflict, got {s}: {conflict:?}");
-    assert_eq!(conflict["code"], "version_conflict", "{conflict:?}");
-    assert!(
-        conflict["error"].as_str().unwrap_or("").contains("다른 작업자가 먼저 수정했습니다"),
-        "{conflict:?}"
-    );
-    assert!(
-        conflict["detail"].as_str().unwrap_or("").contains("expected version 1"),
-        "{conflict:?}"
-    );
+    // <link> tags (icons, manifest, stylesheets)
+    for tag in collect_tags(html, "link") {
+        let rel = extract_attr(&tag, "rel")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let Some(href) = extract_attr(&tag, "href") else {
+            continue;
+        };
+        let directive = if rel.contains("manifest") {
+            "manifest-src"
+        } else if rel.contains("icon") {
+            "img-src"
+        } else if rel.contains("stylesheet") {
+            "style-src"
+        } else {
+            "default-src"
+        };
+        assert!(
+            allows_value(&csp, directive, &href),
+            "link rel={rel:?} href incompatible with {directive}: {href:.80} ({observed_csp})"
+        );
+    }
 
-    let (s, _, after_conflict) = http_json_with_headers(
-        "GET",
-        &format!("{base}/api/tasks/{task_id}"),
-        None,
-        &[],
-    );
-    assert_eq!(s, 200, "{after_conflict:?}");
-    assert_eq!(after_conflict["assignee_id"], assignee);
-    assert_eq!(after_conflict["title"], "Original task title");
-    assert_eq!(after_conflict["description"], "Original description");
-    assert_eq!(after_conflict["version"], cur_version);
+    // Embedded media, frame, and object tags
+    for (tag_name, attr, directive) in [
+        ("img", "src", "img-src"),
+        ("iframe", "src", "frame-src"),
+        ("object", "data", "object-src"),
+        ("embed", "src", "object-src"),
+        ("source", "src", "media-src"),
+        ("audio", "src", "media-src"),
+        ("video", "src", "media-src"),
+    ] {
+        for tag in collect_tags(html, tag_name) {
+            if let Some(val) = extract_attr(&tag, attr) {
+                assert!(
+                    allows_value(&csp, directive, &val),
+                    "<{tag_name} {attr}=...> incompatible with {directive}: {val:.80}"
+                );
+            }
+        }
+    }
 
-    // Fresh PATCH succeeds and preserves assignee_id while bumping version.
-    let (s, _, updated) = http_json_with_headers(
-        "PATCH",
-        &format!("{base}/api/tasks/{task_id}"),
-        Some(json!({
-            "title": "Updated with fresh version",
-            "expected_version": cur_version
-        })),
-        &[],
-    );
-    assert_eq!(s, 200, "{updated:?}");
-    assert_eq!(updated["assignee_id"], assignee);
-    assert_eq!(updated["title"], "Updated with fresh version");
-    assert_eq!(updated["version"], cur_version + 1);
+    // Inspect CSS <style> block for @import, @font-face, and url(...) resources.
+    let lower_html = html.to_ascii_lowercase();
+    if let (Some(style_open), Some(style_close)) = (
+        lower_html.find("<style>"),
+        lower_html.find("</style>"),
+    ) {
+        let css = &html[style_open + "<style>".len()..style_close];
+        let css_lower = css.to_ascii_lowercase();
+        assert!(
+            !css_lower.contains("@import"),
+            "unexpected CSS @import in team.html; verify style-src compatibility"
+        );
+        assert!(
+            !css_lower.contains("@font-face"),
+            "unexpected CSS @font-face in team.html; verify font-src compatibility"
+        );
+        let mut pos = 0;
+        while let Some(rel) = css_lower[pos..].find("url(") {
+            let start = pos + rel + 4;
+            if let Some(end_rel) = css[start..].find(')') {
+                let target = css[start..start + end_rel]
+                    .trim()
+                    .trim_matches(&['"', '\''][..]);
+                assert!(
+                    allows_value(&csp, "img-src", target),
+                    "CSS url(...) incompatible with img-src: {target:.80} ({observed_csp})"
+                );
+                pos = start + end_rel + 1;
+            } else {
+                break;
+            }
+        }
+    }
 
-    handle.shutdown();
-    let _ = std::fs::remove_dir_all(&dir);
+    // All EventSource and fetch calls must stay same-origin (via ${API_BASE}).
+    for call_prefix in ["new EventSource(", "fetch("] {
+        let mut pos = 0;
+        while let Some(rel) = html[pos..].find(call_prefix) {
+            let start = pos + rel + call_prefix.len();
+            let snippet = html[start..html.len().min(start + 80)].trim_start();
+            assert!(
+                snippet.starts_with("`${API_BASE}"),
+                "unexpected non-API_BASE {call_prefix} target: {snippet}"
+            );
+            pos = start;
+        }
+    }
 }
 
 fn start_test_server_with_limits(
@@ -10278,13 +10313,13 @@ fn timeline_and_audit_endpoints_paginate_with_total_and_has_more() {
     );
     assert_eq!(s, 200);
 
-    // Default REST timeline page caps at 50 with total and has_more.
+    // Default REST timeline page returns the most recent 50 entries (tail) in chronological order.
     let (s, page1) = http_json("GET", &format!("{base}/api/tasks/{task_id}/timeline"), None, None);
     assert_eq!(s, 200, "{page1:?}");
     let total = page1["total"].as_u64().unwrap() as usize;
     assert!(total >= 58, "expected >= 58 entries, got {total}");
     assert_eq!(page1["limit"], 50);
-    assert_eq!(page1["offset"], 0);
+    assert_eq!(page1["offset"], total - 50);
     assert_eq!(page1["has_more"], true);
     assert_eq!(page1["entries"].as_array().unwrap().len(), 50);
 
@@ -10392,313 +10427,545 @@ fn timeline_and_audit_endpoints_paginate_with_total_and_has_more() {
 }
 
 #[test]
-fn console_html_security_headers_and_csp_compatibility() {
-    use std::collections::BTreeMap;
-
-    fn parse_csp(header: &str) -> BTreeMap<String, Vec<String>> {
-        let mut map = BTreeMap::new();
-        for part in header.split(';') {
-            let mut tokens = part.split_whitespace();
-            if let Some(name) = tokens.next() {
-                map.insert(
-                    name.to_ascii_lowercase(),
-                    tokens.map(ToOwned::to_owned).collect(),
-                );
-            }
-        }
-        map
-    }
-
-    fn directive_tokens<'a>(
-        csp: &'a BTreeMap<String, Vec<String>>,
-        name: &str,
-    ) -> &'a [String] {
-        csp.get(name)
-            .or_else(|| csp.get("default-src"))
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-    }
-
-    fn allows_value(
-        csp: &BTreeMap<String, Vec<String>>,
-        directive: &str,
-        value: &str,
-    ) -> bool {
-        let v = value.trim();
-        if v.is_empty() || v.starts_with('#') || v.starts_with("${") {
-            return true;
-        }
-        let tokens = directive_tokens(csp, directive);
-        let lower = v.to_ascii_lowercase();
-        if lower.starts_with("data:") {
-            return tokens.iter().any(|t| t == "data:");
-        }
-        if lower.starts_with("blob:") {
-            return tokens.iter().any(|t| t == "blob:");
-        }
-        if let Some(origin) = extract_origin(v) {
-            return tokens.iter().any(|t| t == &origin);
-        }
-        // Relative URL is same-origin.
-        tokens.iter().any(|t| t == "'self'")
-    }
-
-    fn extract_origin(raw: &str) -> Option<String> {
-        let s = raw.trim();
-        let (scheme, rest) = if let Some(r) = s.strip_prefix("https://") {
-            ("https://", r)
-        } else if let Some(r) = s.strip_prefix("http://") {
-            ("http://", r)
-        } else if let Some(r) = s.strip_prefix("//") {
-            ("https://", r)
-        } else {
-            return None;
-        };
-        let host_end = rest.find(&['/', '?', '#'][..]).unwrap_or(rest.len());
-        let host = &rest[..host_end];
-        if host.is_empty() || host.contains('{') {
-            return None;
-        }
-        Some(format!("{scheme}{host}"))
-    }
-
-    fn extract_attr(tag: &str, attr: &str) -> Option<String> {
-        let lower = tag.to_ascii_lowercase();
-        let bytes = tag.as_bytes();
-        let attr_bytes = attr.as_bytes();
-        let mut i = 0;
-        while i + attr_bytes.len() < lower.len() {
-            let prev_ok = i == 0 || lower.as_bytes()[i - 1].is_ascii_whitespace();
-            if prev_ok && lower[i..].starts_with(attr) {
-                let mut j = i + attr_bytes.len();
-                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if j < bytes.len() && bytes[j] == b'=' {
-                    j += 1;
-                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
-                    if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
-                        let q = bytes[j];
-                        j += 1;
-                        let start = j;
-                        while j < bytes.len() && bytes[j] != q {
-                            j += 1;
-                        }
-                        return Some(tag[start..j].to_string());
-                    }
-                }
-            }
-            i += 1;
-        }
-        None
-    }
-
-    fn collect_tags(html: &str, tag_name: &str) -> Vec<String> {
-        let lower = html.to_ascii_lowercase();
-        let needle = format!("<{tag_name}");
-        let mut out = Vec::new();
-        let mut pos = 0;
-        while let Some(rel) = lower[pos..].find(&needle) {
-            let start = pos + rel;
-            let after = start + needle.len();
-            let boundary_ok = lower
-                .as_bytes()
-                .get(after)
-                .map(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
-                .unwrap_or(false);
-            if boundary_ok {
-                if let Some(end_rel) = html[start..].find('>') {
-                    let end = start + end_rel + 1;
-                    out.push(html[start..end].to_string());
-                    pos = end;
-                    continue;
-                }
-            }
-            pos = after;
-        }
-        out
-    }
-
-    let (handle, dir) = start_test_server(false);
+fn timeline_and_audit_default_to_tail_and_walk_backward_across_sizes() {
+    let (handle, dir) = start_test_server(true);
     let base = format!("http://{}", handle.addr());
 
-    let mut observed_csp = String::new();
-    for path in ["/", "/team.html", "/web/team.html"] {
-        let resp = ureq::get(&format!("{base}{path}"))
-            .call()
-            .expect("GET console html");
-        assert_eq!(resp.status(), 200, "path={path}");
-        assert_eq!(resp.header("X-Frame-Options"), Some("DENY"), "path={path}");
-        assert_eq!(
-            resp.header("X-Content-Type-Options"),
-            Some("nosniff"),
-            "path={path}"
+    let create_empty_task = |label: &str| -> String {
+        let (s, created) = http_json(
+            "POST",
+            &format!("{base}/api/tasks"),
+            Some(json!({
+                "project_id": "peers-bridge",
+                "area_id": "web",
+                "title": label,
+            })),
+            None,
         );
-        assert_eq!(
-            resp.header("Referrer-Policy"),
-            Some("no-referrer"),
-            "path={path}"
-        );
-        let csp_raw = resp
-            .header("Content-Security-Policy")
-            .unwrap_or_else(|| panic!("missing Content-Security-Policy on {path}"))
-            .to_string();
-        assert_eq!(csp_raw, routes_get::CONSOLE_CSP, "path={path}");
-        let csp = parse_csp(&csp_raw);
-        assert!(
-            csp.get("default-src")
-                .is_some_and(|v| v.iter().any(|t| t == "'self'")),
-            "default-src must include 'self': {csp_raw}"
-        );
-        assert_eq!(
-            csp.get("frame-ancestors").map(Vec::as_slice),
-            Some(&["'none'".to_string()][..]),
-            "frame-ancestors must be 'none': {csp_raw}"
-        );
-        assert_eq!(
-            csp.get("object-src").map(Vec::as_slice),
-            Some(&["'none'".to_string()][..]),
-            "object-src must be 'none': {csp_raw}"
-        );
-        assert_eq!(
-            csp.get("base-uri").map(Vec::as_slice),
-            Some(&["'self'".to_string()][..]),
-            "base-uri must be 'self': {csp_raw}"
-        );
-        assert_eq!(
-            csp.get("form-action").map(Vec::as_slice),
-            Some(&["'self'".to_string()][..]),
-            "form-action must be 'self': {csp_raw}"
-        );
-        observed_csp = csp_raw;
+        assert_eq!(s, 201, "{created:?}");
+        let tid = created["task_id"].as_str().unwrap().to_string();
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute("DELETE FROM task_audit WHERE task_id = ?1", [&tid])
+            .unwrap();
+        tid
+    };
+
+    // 1. Audit endpoint: exact sizes 0, 50, 51, 133.
+    let base_at: i64 = 1_700_000_000_000;
+    let mut audit_133_task = String::new();
+    for n in [0usize, 50, 51, 133] {
+        let tid = create_empty_task(&format!("audit size {n}"));
+        {
+            let conn = db::connect(&dir.join("teamd.db")).unwrap();
+            for i in 0..n {
+                conn.execute(
+                    "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                     VALUES (?1, ?2, 'human', 'updated', ?3)",
+                    rusqlite::params![tid, base_at + i as i64, json!({ "idx": i }).to_string()],
+                )
+                .unwrap();
+            }
+        }
+        let expected_start = n.saturating_sub(50);
+        let (s, resp) = http_json("GET", &format!("{base}/api/tasks/{tid}/audit"), None, None);
+        assert_eq!(s, 200, "audit n={n}: {resp:?}");
+        assert_eq!(resp["total"], n);
+        assert_eq!(resp["limit"], 50);
+        assert_eq!(resp["offset"], expected_start);
+        assert_eq!(resp["has_more"], n > 50);
+        let got: Vec<usize> = resp["audit"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["detail"]["idx"].as_u64().unwrap() as usize)
+            .collect();
+        let expected: Vec<usize> = (expected_start..n).collect();
+        assert_eq!(got, expected, "audit default tail mismatch for n={n}");
+        if n == 133 {
+            audit_133_task = tid;
+        }
     }
+
+    // Limit without offset returns the last `limit` audit rows in chronological order.
+    let (s, audit_lim) = http_json(
+        "GET",
+        &format!("{base}/api/tasks/{audit_133_task}/audit?limit=15"),
+        None,
+        None,
+    );
+    assert_eq!(s, 200, "{audit_lim:?}");
+    assert_eq!(audit_lim["total"], 133);
+    assert_eq!(audit_lim["limit"], 15);
+    assert_eq!(audit_lim["offset"], 118);
+    assert_eq!(audit_lim["has_more"], true);
+    let audit_lim_ids: Vec<usize> = audit_lim["audit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["detail"]["idx"].as_u64().unwrap() as usize)
+        .collect();
+    assert_eq!(audit_lim_ids, (118..133).collect::<Vec<_>>());
+
+    // Backward walk from 133 audit records ("이전 기록 더 보기") recovers 0..133 uniquely.
+    {
+        let (s, tail) = http_json(
+            "GET",
+            &format!("{base}/api/tasks/{audit_133_task}/audit"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200);
+        let mut cur_offset = tail["offset"].as_u64().unwrap() as usize;
+        let mut collected: Vec<usize> = tail["audit"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["detail"]["idx"].as_u64().unwrap() as usize)
+            .collect();
+        while cur_offset > 0 {
+            let prev_limit = cur_offset.min(50);
+            let prev_offset = cur_offset - prev_limit;
+            let (s, prev) = http_json(
+                "GET",
+                &format!(
+                    "{base}/api/tasks/{audit_133_task}/audit?limit={prev_limit}&offset={prev_offset}"
+                ),
+                None,
+                None,
+            );
+            assert_eq!(s, 200, "{prev:?}");
+            assert_eq!(prev["total"], 133);
+            assert_eq!(prev["limit"], prev_limit);
+            assert_eq!(prev["offset"], prev_offset);
+            assert_eq!(prev["has_more"], prev_offset + prev_limit < 133);
+            let mut chunk: Vec<usize> = prev["audit"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["detail"]["idx"].as_u64().unwrap() as usize)
+                .collect();
+            chunk.extend(collected);
+            collected = chunk;
+            cur_offset = prev_offset;
+        }
+        assert_eq!(collected, (0..133).collect::<Vec<_>>());
+    }
+
+    // 2. Timeline endpoint: exact sizes 0, 50, 51, 133 (133 = 70 comments + 63 audit entries).
+    let tl_base_at: i64 = 1_800_000_000_000;
+    let mut tl_133_task = String::new();
+    for n in [0usize, 50, 51, 133] {
+        let tid = create_empty_task(&format!("timeline size {n}"));
+        {
+            let conn = db::connect(&dir.join("teamd.db")).unwrap();
+            for i in 0..n {
+                let ts = tl_base_at + i as i64;
+                if i < 70 || (n < 133 && i % 2 == 0) {
+                    conn.execute(
+                        "INSERT INTO task_comments (comment_id, task_id, author, body, mentions, created_at, entry_kind)
+                         VALUES (?1, ?2, 'human', ?3, '[]', ?4, 'comment')",
+                        rusqlite::params![format!("C-{n}-{i}"), tid, format!("msg {i}"), ts],
+                    )
+                    .unwrap();
+                } else {
+                    conn.execute(
+                        "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                         VALUES (?1, ?2, 'human', 'updated', ?3)",
+                        rusqlite::params![tid, ts, json!({ "idx": i }).to_string()],
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let expected_start = n.saturating_sub(50);
+        let (s, resp) = http_json("GET", &format!("{base}/api/tasks/{tid}/timeline"), None, None);
+        assert_eq!(s, 200, "timeline n={n}: {resp:?}");
+        assert_eq!(resp["total"], n);
+        assert_eq!(resp["limit"], 50);
+        assert_eq!(resp["offset"], expected_start);
+        assert_eq!(resp["has_more"], n > 50);
+        let got: Vec<i64> = resp["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["at"].as_i64().unwrap() - tl_base_at)
+            .collect();
+        let expected: Vec<i64> = (expected_start as i64..n as i64).collect();
+        assert_eq!(got, expected, "timeline default tail mismatch for n={n}");
+        if n == 133 {
+            tl_133_task = tid;
+        }
+    }
+
+    // Backward walk from 133 timeline records ("이전 기록 더 보기") recovers 0..133 uniquely.
+    {
+        let (s, tail) = http_json(
+            "GET",
+            &format!("{base}/api/tasks/{tl_133_task}/timeline"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200);
+        let mut cur_offset = tail["offset"].as_u64().unwrap() as usize;
+        let mut collected: Vec<i64> = tail["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["at"].as_i64().unwrap() - tl_base_at)
+            .collect();
+        while cur_offset > 0 {
+            let prev_limit = cur_offset.min(50);
+            let prev_offset = cur_offset - prev_limit;
+            let (s, prev) = http_json(
+                "GET",
+                &format!(
+                    "{base}/api/tasks/{tl_133_task}/timeline?limit={prev_limit}&offset={prev_offset}"
+                ),
+                None,
+                None,
+            );
+            assert_eq!(s, 200, "{prev:?}");
+            assert_eq!(prev["total"], 133);
+            assert_eq!(prev["limit"], prev_limit);
+            assert_eq!(prev["offset"], prev_offset);
+            assert_eq!(prev["has_more"], prev_offset + prev_limit < 133);
+            let mut chunk: Vec<i64> = prev["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["at"].as_i64().unwrap() - tl_base_at)
+                .collect();
+            chunk.extend(collected);
+            collected = chunk;
+            cur_offset = prev_offset;
+        }
+        assert_eq!(collected, (0..133i64).collect::<Vec<_>>());
+    }
+
+    // Limit without offset on timeline returns last 12 entries chronologically.
+    let (s, tl_lim) = http_json(
+        "GET",
+        &format!("{base}/api/tasks/{tl_133_task}/timeline?limit=12"),
+        None,
+        None,
+    );
+    assert_eq!(s, 200, "{tl_lim:?}");
+    assert_eq!(tl_lim["total"], 133);
+    assert_eq!(tl_lim["limit"], 12);
+    assert_eq!(tl_lim["offset"], 121);
+    assert_eq!(tl_lim["has_more"], true);
+    let tl_lim_ids: Vec<i64> = tl_lim["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["at"].as_i64().unwrap() - tl_base_at)
+        .collect();
+    assert_eq!(tl_lim_ids, (121..133i64).collect::<Vec<_>>());
+
+    // 3. MCP get_task_timeline default on 133 records returns [83..133] chronologically.
+    let (s, mcp_tail) = http_json(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "get_task_timeline", "arguments": { "task_id": tl_133_task } }
+        })),
+        None,
+    );
+    assert_eq!(s, 200, "{mcp_tail:?}");
+    let sc = &mcp_tail["result"]["structuredContent"];
+    assert_eq!(sc["total"], 133);
+    assert_eq!(sc["count"], 50);
+    assert_eq!(sc["limit"], 50);
+    assert_eq!(sc["offset"], 83);
+    assert_eq!(sc["has_more"], true);
+    let mcp_ids: Vec<i64> = sc["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["at"].as_i64().unwrap() - tl_base_at)
+        .collect();
+    assert_eq!(mcp_ids, (83..133i64).collect::<Vec<_>>());
 
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
+}
 
-    let csp = parse_csp(&observed_csp);
-    let html = EMBEDDED_TEAM_HTML;
+#[test]
+fn mcp_update_task_expected_version_blocks_stale_overwrite_and_returns_version() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
 
-    // Inline <script> and external <script src=...>
-    let scripts = collect_tags(html, "script");
-    assert!(!scripts.is_empty(), "expected inline <script> in team.html");
-    for tag in scripts {
-        if let Some(src) = extract_attr(&tag, "src") {
-            assert!(
-                allows_value(&csp, "script-src", &src),
-                "script src incompatible with CSP: {src} ({observed_csp})"
-            );
-        } else {
-            assert!(
-                directive_tokens(&csp, "script-src")
-                    .iter()
-                    .any(|t| t == "'unsafe-inline'"),
-                "inline <script> requires 'unsafe-inline' in script-src: {observed_csp}"
-            );
-        }
-    }
+    let (s, _, issued1) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"display_name": "AgentOne", "teamd_url": base})),
+        &[],
+    );
+    assert_eq!(s, 201, "{issued1:?}");
+    let auth1 = format!("Bearer {}", issued1["token"].as_str().unwrap());
 
-    // Inline <style>
-    let styles = collect_tags(html, "style");
-    if !styles.is_empty() {
-        assert!(
-            directive_tokens(&csp, "style-src")
-                .iter()
-                .any(|t| t == "'unsafe-inline'"),
-            "inline <style> requires 'unsafe-inline' in style-src: {observed_csp}"
-        );
-    }
+    let (s, _, issued2) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"display_name": "AgentTwo", "teamd_url": base})),
+        &[],
+    );
+    assert_eq!(s, 201, "{issued2:?}");
+    let auth2 = format!("Bearer {}", issued2["token"].as_str().unwrap());
 
-    // <link> tags (icons, manifest, stylesheets)
-    for tag in collect_tags(html, "link") {
-        let rel = extract_attr(&tag, "rel")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let Some(href) = extract_attr(&tag, "href") else {
-            continue;
-        };
-        let directive = if rel.contains("manifest") {
-            "manifest-src"
-        } else if rel.contains("icon") {
-            "img-src"
-        } else if rel.contains("stylesheet") {
-            "style-src"
-        } else {
-            "default-src"
-        };
-        assert!(
-            allows_value(&csp, directive, &href),
-            "link rel={rel:?} href incompatible with {directive}: {href:.80} ({observed_csp})"
-        );
-    }
+    let call_mcp = |auth: &str, id: i64, name: &str, arguments: Value| {
+        http_json_with_headers(
+            "POST",
+            &format!("{base}/mcp"),
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}
+            })),
+            &[("Authorization", auth)],
+        )
+    };
 
-    // Embedded media, frame, and object tags
-    for (tag_name, attr, directive) in [
-        ("img", "src", "img-src"),
-        ("iframe", "src", "frame-src"),
-        ("object", "data", "object-src"),
-        ("embed", "src", "object-src"),
-        ("source", "src", "media-src"),
-        ("audio", "src", "media-src"),
-        ("video", "src", "media-src"),
-    ] {
-        for tag in collect_tags(html, tag_name) {
-            if let Some(val) = extract_attr(&tag, attr) {
-                assert!(
-                    allows_value(&csp, directive, &val),
-                    "<{tag_name} {attr}=...> incompatible with {directive}: {val:.80}"
-                );
-            }
-        }
-    }
+    // Schema exposes expected_version on update_task.
+    let (s, _, list_resp) = http_json_with_headers(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})),
+        &[("Authorization", &auth1)],
+    );
+    assert_eq!(s, 200, "{list_resp:?}");
+    let update_schema = list_resp["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "update_task")
+        .expect("update_task tool schema missing");
+    assert_eq!(
+        update_schema["inputSchema"]["properties"]["expected_version"]["type"],
+        "integer",
+        "{update_schema:?}"
+    );
 
-    // Inspect CSS <style> block for @import, @font-face, and url(...) resources.
-    let lower_html = html.to_ascii_lowercase();
-    if let (Some(style_open), Some(style_close)) = (
-        lower_html.find("<style>"),
-        lower_html.find("</style>"),
-    ) {
-        let css = &html[style_open + "<style>".len()..style_close];
-        let css_lower = css.to_ascii_lowercase();
-        assert!(
-            !css_lower.contains("@import"),
-            "unexpected CSS @import in team.html; verify style-src compatibility"
-        );
-        assert!(
-            !css_lower.contains("@font-face"),
-            "unexpected CSS @font-face in team.html; verify font-src compatibility"
-        );
-        let mut pos = 0;
-        while let Some(rel) = css_lower[pos..].find("url(") {
-            let start = pos + rel + 4;
-            if let Some(end_rel) = css[start..].find(')') {
-                let target = css[start..start + end_rel]
-                    .trim()
-                    .trim_matches(&['"', '\''][..]);
-                assert!(
-                    allows_value(&csp, "img-src", target),
-                    "CSS url(...) incompatible with img-src: {target:.80} ({observed_csp})"
-                );
-                pos = start + end_rel + 1;
-            } else {
-                break;
-            }
-        }
-    }
+    // Create returns version 1.
+    let (s, _, created_resp) = call_mcp(
+        &auth1,
+        2,
+        "create_task",
+        json!({
+            "project_id": "peers-bridge",
+            "title": "CAS test task",
+            "description": "initial description",
+            "actor": "agent-1"
+        }),
+    );
+    assert_eq!(s, 200, "{created_resp:?}");
+    assert_eq!(created_resp["result"]["isError"], false, "{created_resp:?}");
+    let created = &created_resp["result"]["structuredContent"];
+    let task_id = created["task_id"].as_str().unwrap().to_string();
+    assert_eq!(created["version"], 1, "{created:?}");
 
-    // All EventSource and fetch calls must stay same-origin (via ${API_BASE}).
-    for call_prefix in ["new EventSource(", "fetch("] {
-        let mut pos = 0;
-        while let Some(rel) = html[pos..].find(call_prefix) {
-            let start = pos + rel + call_prefix.len();
-            let snippet = html[start..html.len().min(start + 80)].trim_start();
-            assert!(
-                snippet.starts_with("`${API_BASE}"),
-                "unexpected non-API_BASE {call_prefix} target: {snippet}"
-            );
-            pos = start;
-        }
-    }
+    // claim_task returns task object including bumped version.
+    let (s, _, claim_resp) = call_mcp(
+        &auth1,
+        3,
+        "claim_task",
+        json!({"task_id": task_id, "status": "running"}),
+    );
+    assert_eq!(s, 200, "{claim_resp:?}");
+    assert_eq!(claim_resp["result"]["isError"], false, "{claim_resp:?}");
+    let claimed_version = claim_resp["result"]["structuredContent"]["version"]
+        .as_i64()
+        .expect("claim_task response must include integer version");
+    assert!(claimed_version >= 2, "{claim_resp:?}");
+
+    // Agent 1 updates with fresh expected_version -> succeeds and bumps version.
+    let (s, _, ok_resp) = call_mcp(
+        &auth1,
+        4,
+        "update_task",
+        json!({
+            "task_id": task_id,
+            "description": "agent-1 update",
+            "expected_version": claimed_version,
+            "actor": "agent-1"
+        }),
+    );
+    assert_eq!(s, 200, "{ok_resp:?}");
+    assert_eq!(ok_resp["result"]["isError"], false, "{ok_resp:?}");
+    let v_after_first = ok_resp["result"]["structuredContent"]["version"]
+        .as_i64()
+        .expect("update_task response must include version");
+    assert_eq!(v_after_first, claimed_version + 1);
+
+    // Agent 2 updates with stale expected_version -> conflict error, preserves agent-1 change.
+    let (s, _, stale_resp) = call_mcp(
+        &auth2,
+        5,
+        "update_task",
+        json!({
+            "task_id": task_id,
+            "description": "agent-2 stale overwrite",
+            "expected_version": claimed_version,
+            "actor": "agent-2"
+        }),
+    );
+    assert_eq!(s, 200, "{stale_resp:?}");
+    assert_eq!(stale_resp["result"]["isError"], true, "{stale_resp:?}");
+    let err_txt = stale_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        err_txt.contains("expected version") && err_txt.contains("current"),
+        "expected conflict message, got: {err_txt}"
+    );
+
+    let (s, _, get_resp) = http_json_with_headers("GET", &format!("{base}/api/tasks/{task_id}"), None, &[]);
+    assert_eq!(s, 200, "{get_resp:?}");
+    assert_eq!(get_resp["description"], "agent-1 update");
+    assert_eq!(get_resp["version"], v_after_first);
+
+    // Invalid expected_version (< 1) fails cleanly.
+    let (s, _, bad_resp) = call_mcp(
+        &auth2,
+        6,
+        "update_task",
+        json!({
+            "task_id": task_id,
+            "description": "invalid version",
+            "expected_version": 0,
+        }),
+    );
+    assert_eq!(s, 200, "{bad_resp:?}");
+    assert_eq!(bad_resp["result"]["isError"], true, "{bad_resp:?}");
+
+    // Agent 2 re-reads and retries with fresh expected_version -> succeeds and bumps version.
+    let (s, _, retry_resp) = call_mcp(
+        &auth2,
+        7,
+        "update_task",
+        json!({
+            "task_id": task_id,
+            "description": "agent-2 merged update",
+            "expected_version": v_after_first,
+            "actor": "agent-2"
+        }),
+    );
+    assert_eq!(s, 200, "{retry_resp:?}");
+    assert_eq!(retry_resp["result"]["isError"], false, "{retry_resp:?}");
+    assert_eq!(
+        retry_resp["result"]["structuredContent"]["version"],
+        v_after_first + 1
+    );
+    assert_eq!(
+        retry_resp["result"]["structuredContent"]["description"],
+        "agent-2 merged update"
+    );
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn http_patch_task_stale_expected_version_after_claim_returns_409_and_preserves_assignee() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+
+    // Create task via HTTP POST -> version 1.
+    let (s, _, created) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "Original task title",
+            "description": "Original description"
+        })),
+        &[],
+    );
+    assert_eq!(s, 201, "{created:?}");
+    let task_id = created["task_id"].as_str().unwrap().to_string();
+    assert_eq!(created["version"], 1, "{created:?}");
+
+    // Agent claims the task via MCP, bumping version and setting assignee_id.
+    let (s, _, issued) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"display_name": "ClaimAgent", "teamd_url": base})),
+        &[],
+    );
+    assert_eq!(s, 201, "{issued:?}");
+    let auth = format!("Bearer {}", issued["token"].as_str().unwrap());
+    let (s, _, claim_resp) = http_json_with_headers(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "claim_task", "arguments": {"task_id": task_id, "status": "running"}}
+        })),
+        &[("Authorization", &auth)],
+    );
+    assert_eq!(s, 200, "{claim_resp:?}");
+    assert_eq!(claim_resp["result"]["isError"], false, "{claim_resp:?}");
+    let claimed = &claim_resp["result"]["structuredContent"];
+    let assignee = claimed["assignee_id"].as_str().unwrap().to_string();
+    let cur_version = claimed["version"].as_i64().unwrap();
+    assert!(cur_version >= 2, "{claimed:?}");
+
+    // Stale PATCH with expected_version=1 returns HTTP 409 and preserves assignee + fields.
+    let (s, _, conflict) = http_json_with_headers(
+        "PATCH",
+        &format!("{base}/api/tasks/{task_id}"),
+        Some(json!({
+            "title": "Stale overwrite",
+            "description": "Should not land",
+            "expected_version": 1
+        })),
+        &[],
+    );
+    assert_eq!(s, 409, "expected 409 conflict, got {s}: {conflict:?}");
+    assert_eq!(conflict["code"], "version_conflict", "{conflict:?}");
+    assert!(
+        conflict["error"].as_str().unwrap_or("").contains("다른 작업자가 먼저 수정했습니다"),
+        "{conflict:?}"
+    );
+    assert!(
+        conflict["detail"].as_str().unwrap_or("").contains("expected version 1"),
+        "{conflict:?}"
+    );
+
+    let (s, _, after_conflict) = http_json_with_headers(
+        "GET",
+        &format!("{base}/api/tasks/{task_id}"),
+        None,
+        &[],
+    );
+    assert_eq!(s, 200, "{after_conflict:?}");
+    assert_eq!(after_conflict["assignee_id"], assignee);
+    assert_eq!(after_conflict["title"], "Original task title");
+    assert_eq!(after_conflict["description"], "Original description");
+    assert_eq!(after_conflict["version"], cur_version);
+
+    // Fresh PATCH succeeds and preserves assignee_id while bumping version.
+    let (s, _, updated) = http_json_with_headers(
+        "PATCH",
+        &format!("{base}/api/tasks/{task_id}"),
+        Some(json!({
+            "title": "Updated with fresh version",
+            "expected_version": cur_version
+        })),
+        &[],
+    );
+    assert_eq!(s, 200, "{updated:?}");
+    assert_eq!(updated["assignee_id"], assignee);
+    assert_eq!(updated["title"], "Updated with fresh version");
+    assert_eq!(updated["version"], cur_version + 1);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
 }
