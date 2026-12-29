@@ -1555,6 +1555,29 @@ pub fn scan_verify_dir(
     endpoint: &str,
     errors: &mut Vec<String>,
 ) -> Result<Vec<EnqueuedRecord>> {
+    scan_verify_dir_inner(
+        verify_dir,
+        task_map,
+        outbox,
+        dgate_db_path,
+        reporter_peer_id,
+        endpoint,
+        errors,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_verify_dir_inner(
+    verify_dir: &Path,
+    task_map: &HashMap<String, TaskMapping>,
+    outbox: &FileOutbox,
+    dgate_db_path: Option<&Path>,
+    reporter_peer_id: &str,
+    endpoint: &str,
+    errors: &mut Vec<String>,
+    mut seen_unmapped: Option<&mut BTreeSet<String>>,
+) -> Result<Vec<EnqueuedRecord>> {
     if !verify_dir.is_dir() {
         return Ok(Vec::new());
     }
@@ -1597,6 +1620,9 @@ pub fn scan_verify_dir(
             continue;
         }
         let Some(mapping) = task_map.get(&fork_id) else {
+            if let Some(unmapped) = seen_unmapped.as_deref_mut() {
+                unmapped.insert(fork_id);
+            }
             continue;
         };
 
@@ -1703,16 +1729,120 @@ pub struct DaemonRunResult {
     pub flush: FlushResult,
 }
 
+#[derive(Debug, Default)]
+struct TaskMapState {
+    entries: HashMap<String, TaskMapping>,
+    loaded_sha256: Option<String>,
+    last_bad_sha256: Option<String>,
+    last_warning: Option<String>,
+    has_initialized: bool,
+}
+
+impl TaskMapState {
+    fn from_static(entries: HashMap<String, TaskMapping>) -> Self {
+        Self {
+            entries,
+            loaded_sha256: None,
+            last_bad_sha256: None,
+            last_warning: None,
+            has_initialized: false,
+        }
+    }
+
+    /// Reload task mappings from `path` if the file was created or its contents changed.
+    ///
+    /// On missing/unreadable/malformed JSON, records a warning and preserves the previous
+    /// valid map so daemon scanning and heartbeats never crash.
+    fn reload_from_path(&mut self, path: &Path) -> bool {
+        let bytes = match fs::read(path) {
+            Ok(b) => b,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let msg = if self.entries.is_empty() {
+                    format!(
+                        "--task-map {} does not exist yet; fork_id-to-task_id lookup is limited until it is created",
+                        path.display()
+                    )
+                } else {
+                    format!(
+                        "--task-map {} disappeared; keeping previous valid map ({} entries)",
+                        path.display(),
+                        self.entries.len()
+                    )
+                };
+                self.last_warning = Some(msg);
+                self.last_bad_sha256 = None;
+                self.has_initialized = true;
+                return false;
+            }
+            Err(err) => {
+                self.last_warning = Some(format!(
+                    "failed to read --task-map {}: {err}; keeping previous valid map ({} entries)",
+                    path.display(),
+                    self.entries.len()
+                ));
+                self.last_bad_sha256 = None;
+                self.has_initialized = true;
+                return false;
+            }
+        };
+
+        let sha = sha256_hex(&bytes);
+        if self.loaded_sha256.as_deref() == Some(sha.as_str())
+            && self.last_bad_sha256.is_none()
+            && self.last_warning.is_none()
+        {
+            self.has_initialized = true;
+            return false;
+        }
+        if self.last_bad_sha256.as_deref() == Some(sha.as_str()) {
+            self.has_initialized = true;
+            return false;
+        }
+
+        match serde_json::from_slice::<HashMap<String, TaskMapping>>(&bytes) {
+            Ok(parsed) => {
+                let count = parsed.len();
+                let should_announce = self.has_initialized;
+                self.entries = parsed;
+                self.loaded_sha256 = Some(sha);
+                self.last_bad_sha256 = None;
+                self.last_warning = None;
+                self.has_initialized = true;
+                if should_announce {
+                    eprintln!(
+                        "[peers-reporter] reloaded --task-map {} ({count} entries)",
+                        path.display()
+                    );
+                }
+                true
+            }
+            Err(err) => {
+                self.last_warning = Some(format!(
+                    "invalid JSON in --task-map {}: {err}; keeping previous valid map ({} entries)",
+                    path.display(),
+                    self.entries.len()
+                ));
+                self.last_bad_sha256 = Some(sha);
+                self.has_initialized = true;
+                false
+            }
+        }
+    }
+}
+
 /// Polling daemon that scans `verify_dir` and flushes outbox with backoff and wake-watch recovery.
 pub struct ReporterDaemon {
     client: ReporterClient,
     verify_dir: Option<PathBuf>,
-    task_map: HashMap<String, TaskMapping>,
+    task_map_path: Option<PathBuf>,
+    task_map: Mutex<TaskMapState>,
     dgate_db_path: Option<PathBuf>,
     reporter_peer_id: String,
     poll_interval: Duration,
     wake_threshold_sec: f64,
     reported_errors: Mutex<BTreeSet<String>>,
+    reported_warnings: Mutex<BTreeSet<String>>,
+    warned_unmapped_forks: Mutex<BTreeSet<String>>,
 }
 
 impl ReporterDaemon {
@@ -1727,13 +1857,25 @@ impl ReporterDaemon {
         Self {
             client,
             verify_dir,
-            task_map,
+            task_map_path: None,
+            task_map: Mutex::new(TaskMapState::from_static(task_map)),
             dgate_db_path,
             reporter_peer_id: reporter_peer_id.into(),
             poll_interval: Duration::from_secs_f64(poll_interval_sec.max(0.1)),
             wake_threshold_sec: DEFAULT_WAKE_JUMP_SEC,
             reported_errors: Mutex::new(BTreeSet::new()),
+            reported_warnings: Mutex::new(BTreeSet::new()),
+            warned_unmapped_forks: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    /// Watch `path` for task map creation, updates, or recovery from malformed JSON.
+    ///
+    /// Performs an initial load immediately without failing on missing or invalid files.
+    pub fn with_task_map_path(mut self, path: PathBuf) -> Self {
+        self.task_map_path = Some(path);
+        let _ = self.reload_task_map();
+        self
     }
 
     pub fn with_wake_threshold(mut self, threshold_sec: f64) -> Self {
@@ -1743,6 +1885,94 @@ impl ReporterDaemon {
 
     pub fn client(&self) -> &ReporterClient {
         &self.client
+    }
+
+    /// Return a cloned snapshot of the currently active task map.
+    pub fn task_map_snapshot(&self) -> HashMap<String, TaskMapping> {
+        let guard = self.task_map.lock().expect("task map mutex poisoned");
+        guard.entries.clone()
+    }
+
+    /// Attempt to reload the configured `--task-map` file if it changed.
+    ///
+    /// Returns `true` when a new valid map was loaded.
+    pub fn reload_task_map(&self) -> bool {
+        let Some(ref path) = self.task_map_path else {
+            return false;
+        };
+        let mut guard = self.task_map.lock().expect("task map mutex poisoned");
+        guard.reload_from_path(path)
+    }
+
+    /// Return the latest task-map load/parse warning, if any.
+    pub fn last_task_map_warning(&self) -> Option<String> {
+        let guard = self.task_map.lock().expect("task map mutex poisoned");
+        guard.last_warning.clone()
+    }
+
+    /// Return active configuration/path warnings (missing or nonexistent verify-dir / task-map).
+    pub fn config_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        match &self.verify_dir {
+            None => warnings.push(
+                "--verify-dir is not configured; verdict scanning is disabled (heartbeats and outbox flushing continue)".to_string(),
+            ),
+            Some(vdir) if !vdir.is_dir() => warnings.push(format!(
+                "--verify-dir {} does not exist yet; verdict scanning is limited until it appears",
+                vdir.display()
+            )),
+            Some(_) => {}
+        }
+        let guard = self.task_map.lock().expect("task map mutex poisoned");
+        if self.task_map_path.is_none() {
+            if guard.entries.is_empty() {
+                warnings.push(
+                    "--task-map is not configured; fork_id-to-task_id lookup is disabled and unmapped verdicts will be skipped".to_string(),
+                );
+            }
+        } else if let Some(ref msg) = guard.last_warning {
+            warnings.push(msg.clone());
+        }
+        warnings
+    }
+
+    /// Log each active configuration/map warning once until the condition changes or resolves.
+    pub fn log_config_warnings(&self) {
+        let warnings = self.config_warnings();
+        let mut reported = self
+            .reported_warnings
+            .lock()
+            .expect("warning log mutex poisoned");
+        for message in &warnings {
+            if !reported.contains(message) {
+                eprintln!("[peers-reporter] warning: {message}");
+            }
+        }
+        *reported = warnings.into_iter().collect();
+    }
+
+    /// Return the sorted list of unmapped `fork_id`s seen on the most recent scan.
+    pub fn warned_unmapped_forks(&self) -> Vec<String> {
+        let guard = self
+            .warned_unmapped_forks
+            .lock()
+            .expect("unmapped fork log mutex poisoned");
+        guard.iter().cloned().collect()
+    }
+
+    fn report_unmapped_forks(&self, seen_unmapped: BTreeSet<String>) {
+        let mut warned = self
+            .warned_unmapped_forks
+            .lock()
+            .expect("unmapped fork log mutex poisoned");
+        for fork_id in &seen_unmapped {
+            if !warned.contains(fork_id) {
+                eprintln!(
+                    "[peers-reporter] warning: skipping verdict for unmapped fork_id '{fork_id}' (no entry in task_map)"
+                );
+            }
+        }
+        *warned = seen_unmapped;
     }
 
     /// Log each ongoing problem once instead of on every poll.
@@ -1760,28 +1990,34 @@ impl ReporterDaemon {
     pub fn run_once(&self, respect_backoff: bool) -> Result<DaemonRunResult> {
         let mut enqueued = Vec::new();
         let mut scan_errors = Vec::new();
+        let _ = self.reload_task_map();
+        self.log_config_warnings();
+        let task_map = self.task_map_snapshot();
         self.client.outbox().release_retryable_rejections();
         if let Some(ref vdir) = self.verify_dir {
-            if !self.task_map.is_empty() {
-                match scan_verify_dir(
-                    vdir,
-                    &self.task_map,
-                    self.client.outbox(),
-                    self.dgate_db_path.as_deref(),
-                    &self.reporter_peer_id,
-                    "/evidence",
-                    &mut scan_errors,
-                ) {
-                    Ok(records) => enqueued = records,
-                    Err(err) => scan_errors.push(format!("{}: {err}", vdir.display())),
+            let mut seen_unmapped = BTreeSet::new();
+            match scan_verify_dir_inner(
+                vdir,
+                &task_map,
+                self.client.outbox(),
+                self.dgate_db_path.as_deref(),
+                &self.reporter_peer_id,
+                "/evidence",
+                &mut scan_errors,
+                Some(&mut seen_unmapped),
+            ) {
+                Ok(records) => {
+                    enqueued = records;
+                    self.report_unmapped_forks(seen_unmapped);
                 }
+                Err(err) => scan_errors.push(format!("{}: {err}", vdir.display())),
             }
         }
         self.report_errors(scan_errors);
-        if !self.task_map.is_empty() || self.dgate_db_path.is_some() {
+        if !task_map.is_empty() || self.dgate_db_path.is_some() {
             refresh_pending_missing_models(
                 self.client.outbox(),
-                &self.task_map,
+                &task_map,
                 self.dgate_db_path.as_deref(),
             );
         }
@@ -1790,23 +2026,24 @@ impl ReporterDaemon {
     }
 
     /// Mapped work as `(fork_id, task_id, peer_id)`, in a stable order.
-    fn mapped_tasks(&self) -> Vec<(&str, &str, &str)> {
-        let mut tasks: Vec<(&str, &str, &str)> = self
-            .task_map
+    fn mapped_tasks(&self) -> Vec<(String, String, String)> {
+        let guard = self.task_map.lock().expect("task map mutex poisoned");
+        let mut tasks: Vec<(String, String, String)> = guard
+            .entries
             .iter()
             .map(|(fork_id, mapping)| match mapping {
                 TaskMapping::TaskId(tid) => {
-                    (fork_id.as_str(), tid.as_str(), self.reporter_peer_id.as_str())
+                    (fork_id.clone(), tid.clone(), self.reporter_peer_id.clone())
                 }
                 TaskMapping::Detailed(det) if det.reporter_peer_id.is_empty() => (
-                    fork_id.as_str(),
-                    det.task_id.as_str(),
-                    self.reporter_peer_id.as_str(),
+                    fork_id.clone(),
+                    det.task_id.clone(),
+                    self.reporter_peer_id.clone(),
                 ),
                 TaskMapping::Detailed(det) => (
-                    fork_id.as_str(),
-                    det.task_id.as_str(),
-                    det.reporter_peer_id.as_str(),
+                    fork_id.clone(),
+                    det.task_id.clone(),
+                    det.reporter_peer_id.clone(),
                 ),
             })
             .filter(|(_, task_id, _)| !task_id.is_empty())
@@ -1838,10 +2075,10 @@ impl ReporterDaemon {
     pub fn send_heartbeats(&self) -> HeartbeatResult {
         if let Some(db_path) = &self.dgate_db_path {
             for (fork_id, task_id, peer_id) in self.mapped_tasks() {
-                let open = read_dgate_fork(db_path, fork_id)
+                let open = read_dgate_fork(db_path, &fork_id)
                     .is_ok_and(|info| info.fork_status == "open");
                 if open {
-                    self.client.send_heartbeat(task_id, fork_id, peer_id, "exec", None);
+                    self.client.send_heartbeat(&task_id, &fork_id, &peer_id, "exec", None);
                 }
             }
         }
@@ -3331,5 +3568,184 @@ mod tests {
         assert_eq!(outbox.rejected_log().len(), 2);
         // Calling again is a clean no-op.
         assert_eq!(outbox.release_retryable_rejections(), 0);
+    }
+
+    #[test]
+    fn task_map_created_after_startup_is_loaded_automatically() {
+        let tmp = TempDir::new("map_created_later");
+        let verify_dir = tmp.path.join("verify");
+        let map_path = tmp.path.join("task_map.json");
+        write_sample_verdict(&verify_dir.join("fk_late-verdict.json"), "fk_late", &"a".repeat(40));
+
+        let server = MockTeamdServer::start();
+        let outbox = FileOutbox::new(tmp.path.join("outbox"), DEFAULT_MAX_FILES).unwrap();
+        let client = ReporterClient::new(&server.url, "dev-tok-late", outbox, 5.0);
+        let daemon = ReporterDaemon::new(client, Some(verify_dir), HashMap::new(), None, "mac-1", 0.1)
+            .with_task_map_path(map_path.clone());
+
+        assert!(daemon.task_map_snapshot().is_empty());
+        assert!(
+            daemon
+                .last_task_map_warning()
+                .is_some_and(|w| w.contains("does not exist yet")),
+            "expected missing task-map warning on startup"
+        );
+
+        let r1 = daemon.run_once(false).unwrap();
+        assert_eq!(r1.enqueued.len(), 0);
+        assert_eq!(r1.flush.sent, 0);
+        assert_eq!(daemon.warned_unmapped_forks(), vec!["fk_late".to_string()]);
+        assert_eq!(server.evidence_requests.lock().unwrap().len(), 0);
+
+        // Create the task map after startup; the next scan reloads it automatically.
+        fs::write(&map_path, r#"{"fk_late":"T-LATE"}"#).unwrap();
+        let r2 = daemon.run_once(false).unwrap();
+        assert_eq!(r2.enqueued.len(), 1);
+        assert_eq!(r2.enqueued[0].task_id, "T-LATE");
+        assert_eq!(r2.flush.sent, 1);
+        assert!(daemon.last_task_map_warning().is_none());
+        assert!(daemon.warned_unmapped_forks().is_empty());
+        assert_eq!(server.evidence_requests.lock().unwrap().len(), 1);
+        assert_eq!(
+            server.evidence_requests.lock().unwrap()[0].payload["task_id"],
+            "T-LATE"
+        );
+    }
+
+    #[test]
+    fn task_map_updated_after_startup_reflects_new_mapping() {
+        let tmp = TempDir::new("map_updated");
+        let verify_dir = tmp.path.join("verify");
+        let map_path = tmp.path.join("task_map.json");
+        fs::write(&map_path, r#"{"fk_a":"T-A1"}"#).unwrap();
+        write_sample_verdict(&verify_dir.join("fk_a-verdict.json"), "fk_a", &"1".repeat(40));
+
+        let server = MockTeamdServer::start();
+        let outbox = FileOutbox::new(tmp.path.join("outbox"), DEFAULT_MAX_FILES).unwrap();
+        let client = ReporterClient::new(&server.url, "dev-tok-upd", outbox, 5.0);
+        let daemon = ReporterDaemon::new(client, Some(verify_dir.clone()), HashMap::new(), None, "mac-1", 0.1)
+            .with_task_map_path(map_path.clone());
+
+        let r1 = daemon.run_once(false).unwrap();
+        assert_eq!(r1.flush.sent, 1);
+        assert_eq!(
+            server.evidence_requests.lock().unwrap()[0].payload["task_id"],
+            "T-A1"
+        );
+
+        // Update existing entry (same-length task_id change) and add a new fork mapping.
+        fs::write(&map_path, r#"{"fk_a":"T-A2","fk_b":"T-B1"}"#).unwrap();
+        write_sample_verdict(&verify_dir.join("fk_b-verdict.json"), "fk_b", &"2".repeat(40));
+
+        let r2 = daemon.run_once(false).unwrap();
+        assert_eq!(r2.enqueued.len(), 1);
+        assert_eq!(r2.enqueued[0].task_id, "T-B1");
+        assert_eq!(r2.flush.sent, 1);
+        let snap = daemon.task_map_snapshot();
+        assert!(matches!(snap.get("fk_a"), Some(TaskMapping::TaskId(id)) if id == "T-A2"));
+        assert!(matches!(snap.get("fk_b"), Some(TaskMapping::TaskId(id)) if id == "T-B1"));
+        assert_eq!(
+            server.evidence_requests.lock().unwrap()[1].payload["task_id"],
+            "T-B1"
+        );
+    }
+
+    #[test]
+    fn malformed_task_map_warns_retains_prior_map_and_keeps_heartbeats_running() {
+        let tmp = TempDir::new("map_malformed");
+        let verify_dir = tmp.path.join("verify");
+        let map_path = tmp.path.join("task_map.json");
+        let valid_json = r#"{"fk_ok":"T-OK"}"#;
+        fs::write(&map_path, valid_json).unwrap();
+        write_sample_verdict(&verify_dir.join("fk_ok-verdict.json"), "fk_ok", &"3".repeat(40));
+
+        let server = MockTeamdServer::start();
+        let outbox = FileOutbox::new(tmp.path.join("outbox"), DEFAULT_MAX_FILES).unwrap();
+        let client = ReporterClient::new(&server.url, "dev-tok-badjson", outbox, 5.0);
+        let daemon = ReporterDaemon::new(client, Some(verify_dir), HashMap::new(), None, "mac-ok", 0.1)
+            .with_task_map_path(map_path.clone());
+
+        assert!(daemon.last_task_map_warning().is_none());
+        assert_eq!(daemon.task_map_snapshot().len(), 1);
+
+        // Corrupt the task map JSON; daemon must warn, retain T-OK, and keep heartbeating.
+        fs::write(&map_path, "{not valid json").unwrap();
+        let r1 = daemon.run_once(false).unwrap();
+        assert_eq!(r1.enqueued.len(), 1);
+        assert_eq!(r1.enqueued[0].task_id, "T-OK");
+        assert_eq!(r1.flush.sent, 1);
+        let warn = daemon
+            .last_task_map_warning()
+            .expect("expected warning for malformed JSON");
+        assert!(warn.contains("invalid JSON"), "unexpected warning: {warn}");
+        assert!(warn.contains("1 entries"), "unexpected warning: {warn}");
+        assert!(matches!(
+            daemon.task_map_snapshot().get("fk_ok"),
+            Some(TaskMapping::TaskId(id)) if id == "T-OK"
+        ));
+
+        // Main loop must continue sending heartbeats despite malformed map on disk.
+        let stop = AtomicBool::new(false);
+        daemon
+            .run_forever_with_sleep(&stop, |_| stop.store(true, Ordering::Relaxed))
+            .unwrap();
+        assert_eq!(server.heartbeat_requests.lock().unwrap().len(), 1);
+        assert_eq!(
+            server.heartbeat_requests.lock().unwrap()[0].payload["peer_id"],
+            "mac-ok"
+        );
+
+        // Restoring the exact prior valid JSON clears the warning cleanly.
+        fs::write(&map_path, valid_json).unwrap();
+        assert!(daemon.reload_task_map());
+        assert!(daemon.last_task_map_warning().is_none());
+    }
+
+    #[test]
+    fn missing_verify_dir_and_task_map_warn_cleanly_without_crashing() {
+        let tmp = TempDir::new("missing_cfg");
+        let server = MockTeamdServer::start();
+
+        // Case A: neither --verify-dir nor --task-map configured.
+        let outbox_a = FileOutbox::new(tmp.path.join("outbox_a"), DEFAULT_MAX_FILES).unwrap();
+        let client_a = ReporterClient::new(&server.url, "dev-tok-a", outbox_a, 5.0);
+        let daemon_a = ReporterDaemon::new(client_a, None, HashMap::new(), None, "peer-a", 0.1);
+        let warns_a = daemon_a.config_warnings();
+        assert!(
+            warns_a.iter().any(|w| w.contains("--verify-dir")),
+            "expected --verify-dir warning: {warns_a:?}"
+        );
+        assert!(
+            warns_a.iter().any(|w| w.contains("--task-map")),
+            "expected --task-map warning: {warns_a:?}"
+        );
+        assert!(daemon_a.run_once(false).is_ok());
+        assert!(daemon_a.send_heartbeats().ok);
+
+        // Case B: both point to nonexistent paths.
+        let missing_dir = tmp.path.join("no_such_verify_dir");
+        let missing_map = tmp.path.join("no_such_task_map.json");
+        let outbox_b = FileOutbox::new(tmp.path.join("outbox_b"), DEFAULT_MAX_FILES).unwrap();
+        let client_b = ReporterClient::new(&server.url, "dev-tok-b", outbox_b, 5.0);
+        let daemon_b = ReporterDaemon::new(
+            client_b,
+            Some(missing_dir),
+            HashMap::new(),
+            None,
+            "peer-b",
+            0.1,
+        )
+        .with_task_map_path(missing_map);
+        let warns_b = daemon_b.config_warnings();
+        assert!(
+            warns_b.iter().any(|w| w.contains("--verify-dir") && w.contains("does not exist")),
+            "expected nonexistent --verify-dir warning: {warns_b:?}"
+        );
+        assert!(
+            warns_b.iter().any(|w| w.contains("--task-map") && w.contains("does not exist")),
+            "expected nonexistent --task-map warning: {warns_b:?}"
+        );
+        assert!(daemon_b.run_once(false).is_ok());
+        assert!(daemon_b.send_heartbeats().ok);
     }
 }
