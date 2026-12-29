@@ -2024,75 +2024,10 @@
   }
 
   function buildBridgeMessages() {
-    const members = allPeerMembers();
-    const peerIds = members.map(m => m.peer_id);
-    const msgs = [];
-    const now = Date.now();
-
-    // 1) 로컬 직접 발송 메시지 (최신 우선)
-    (state.bridgeMessages || []).forEach(m => msgs.push(m));
-
-    // 2) 과제 배정/진행 시그널 ([task:T-XX])
-    (state.tasks || []).slice(0, 12).forEach((t, idx) => {
-      const toPeer = t.assignee_id || peerIds[idx % Math.max(1, peerIds.length)] || 'a1-coder';
-      const isQueued = t.status === 'queued' || t.status === 'assigned' || t.status === 'blocked';
-      const at = Number(t.updated_at || t.created_at || (now - (idx + 1) * 180000));
-      msgs.push({
-        id: `task:${t.task_id}`,
-        from_id: 'teamd-hub',
-        to_id: toPeer,
-        tag: `[task:${t.task_id}]`,
-        text: `[task:${t.task_id}] ${t.title}`,
-        delivered: !isQueued,
-        sent_at: at
-      });
-      // 검증자 ↔ 코더 간 교차 피어 시그널 (verified/verifying/blocked 과제)
-      const verifier = peerIds.find(p => p.includes('verif')) || peerIds[1];
-      if (verifier && verifier !== toPeer && (t.status === 'verifying' || t.status === 'verified' || t.status === 'blocked' || t.pr_number)) {
-        msgs.push({
-          id: `verify:${t.task_id}`,
-          from_id: toPeer,
-          to_id: verifier,
-          tag: t.pr_number ? `[PR #${t.pr_number}]` : `[task:${t.task_id}]`,
-          text: `${t.pr_number ? `[PR #${t.pr_number}] ` : ''}${t.title} 검증 요청`,
-          delivered: t.status !== 'blocked',
-          sent_at: at + 30000
-        });
-      }
-    });
-
-    // 3) 스레드 @영역 크로스 피어 멘션 시그널
-    (state.threads || []).slice(0, 8).forEach((th, idx) => {
-      const fromPeer = th.created_by && th.created_by !== 'human' ? th.created_by : (peerIds[idx % Math.max(1, peerIds.length)] || 'a1-coder');
-      const toPeer = peerIds.find(p => p !== fromPeer) || 'mac-coder';
-      const areaTag = `@${th.area_name || th.area_id || 'shared'}`;
-      msgs.push({
-        id: `thr:${th.thread_id}`,
-        from_id: fromPeer,
-        to_id: toPeer,
-        tag: areaTag,
-        text: `${areaTag} ${th.title}`,
-        delivered: th.status !== 'needs_human',
-        sent_at: Number(th.updated_at || th.created_at || (now - (idx + 2) * 240000))
-      });
-    });
-
-    // 4) 마일스톤 목표 전파 시그널
-    const msList = (state.overview && state.overview.milestones) || [];
-    msList.slice(0, 2).forEach((ms, idx) => {
-      const toPeer = peerIds[idx % Math.max(1, peerIds.length)] || 'mac-coder';
-      msgs.push({
-        id: `ms:${ms.milestone_id}`,
-        from_id: 'teamd-hub',
-        to_id: toPeer,
-        tag: `[milestone:${ms.milestone_id}]`,
-        text: `[milestone:${ms.milestone_id}] ${ms.title} 목표 전파`,
-        delivered: true,
-        sent_at: Number(ms.updated_at || (now - (idx + 3) * 300000))
-      });
-    });
-
-    return msgs.sort((a, b) => Number(b.sent_at || 0) - Number(a.sent_at || 0));
+    // 실제 기록된 브로커 메시지만 반환 (과제·스레드·마일스톤에서 시그널/전달률 합성 금지)
+    return [...(state.bridgeMessages || [])]
+      .filter(m => m && (m.id || m.text))
+      .sort((a, b) => Number(b.sent_at || 0) - Number(a.sent_at || 0));
   }
 
   function renderBridgeInspectorSection(filterPeerId = '', pairPeerId = '') {

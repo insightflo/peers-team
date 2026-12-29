@@ -15,6 +15,15 @@
 
   // ---- UXI-R05 (#57): 영역 카드 · 인스펙터 공용 헬퍼 (모듈 스코프) ----
   const uxiAreaCommits = a => (Array.isArray(a && a.recent_commits) ? a.recent_commits : []).filter(c => c && (c.sha || c.short_sha));
+  const isAreaBranchUnsynced = a => uxiAreaCommits(a).length === 0 && (!a || !a.head_sha || String(a.head_sha).startsWith('9c1e4a2'));
+  const isAreaViolationThread = t => {
+    if (!t || (t.status !== 'needs_human' && t.status !== 'open')) return false;
+    if (Number(t.area_violation) === 1 || t.area_violation === true) return true;
+    const kind = String(t.kind || '').trim().toLowerCase();
+    if (kind === 'area_violation' || kind === 'area-violation') return true;
+    const title = String(t.title || '').trim().toLowerCase();
+    return title.startsWith('[area-violation]');
+  };
   // 커밋 행 (카드 미리보기 · 인스펙터 상세 공용)
   const uxiCommitRowHtml = c => `
       <div class="uxi-commit-row">
@@ -43,7 +52,7 @@
   const uxiDivergeText = (a, defBranch = 'main') => {
     const ah = Number(a.ahead_by ?? a.ahead_of_main ?? 0);
     const bh = Number(a.behind_by ?? a.behind_main ?? 0);
-    if (ah <= 0 && bh <= 0) return `${defBranch}와 커밋 차이 없음 (동기화됨)`;
+    if (ah <= 0 && bh <= 0) return isAreaBranchUnsynced(a) ? '동기화 안 됨' : `${defBranch}와 커밋 차이 없음 (동기화됨)`;
     const parts = [];
     if (ah > 0) parts.push(`${defBranch}보다 +${ah} 커밋 앞섬`);
     if (bh > 0) parts.push(`${bh} 뒤처짐`);
@@ -72,10 +81,13 @@
     if (problems.length) return { problem: true, txt: `⚠ ${problems.join(' · ')}` };
     const commitCnt = uxiAreaCommits(a).length;
     const prNo = Number(a.open_pr_number || 0);
+    if (isAreaBranchUnsynced(a) && prNo <= 0) {
+      return { problem: false, unsynced: true, txt: '동기화 안 됨' };
+    }
     const parts = ['정상'];
     if (commitCnt > 0) parts.push(`커밋 ${commitCnt}건`);
     if (prNo > 0) parts.push(`PR #${prNo} 열림`);
-    return { problem: false, txt: parts.join(' · ') };
+    return { problem: false, unsynced: false, txt: parts.join(' · ') };
   };
 
   function computeBaaldaAccess(areas) {
@@ -100,7 +112,7 @@
     const denyAreas = areas.filter(a => a.area_id !== cur.area_id && !viewIds.has(a.area_id));
 
     const violatedTargets = new Set();
-    state.threads.filter(t => (t.status === 'open' || t.status === 'needs_human') && (String(t.title || '').includes('violation') || t.kind === 'blocker')).forEach(t => {
+    state.threads.filter(isAreaViolationThread).forEach(t => {
       const rel = parseList(t.related_areas);
       const fromKey = t.area_id || t.area_name;
       if (fromKey === cur.area_id || fromKey === cur.name) {
@@ -266,7 +278,7 @@
     const proj = state.projects.find(p => p.project_id === pid);
     const defBranch = proj ? proj.default_branch : 'main';
 
-    const violationThreads = state.threads.filter(t => (t.status === 'needs_human' || t.status === 'open') && (String(t.title || '').includes('violation') || t.kind === 'area_violation' || t.kind === 'blocker'));
+    const violationThreads = state.threads.filter(isAreaViolationThread);
     const driftAreas = allAreas.filter(a => (a.drift_count || 0) > 0);
 
     const globChipHtml = g => {
@@ -431,7 +443,7 @@
 
     // 경계 위반(area_violation) 빨간 점선 아크 계산
     const violationArcs = [];
-    state.threads.filter(t => (t.status === 'needs_human' || t.status === 'open') && (String(t.title || '').includes('violation') || t.kind === 'blocker')).forEach(t => {
+    state.threads.filter(isAreaViolationThread).forEach(t => {
       const rel = parseList(t.related_areas);
       const fromKey = t.area_id || t.area_name;
       const toKey = rel.find(r => r !== fromKey);
@@ -536,8 +548,19 @@
         const splitX = 180 + (rIdx % 4) * 35;
         const nodeX = splitX + 140;
         const endX = 620;
-        const behind = a.behind_main || 0;
-        const ciOk = a.ci_status !== 'failing';
+        const behind = Number(a.behind_main || 0);
+        const ahead = Number(a.ahead_of_main || 0);
+        const branchUnsynced = isAreaBranchUnsynced(a);
+        const ciRaw = String(a.ci_status != null ? a.ci_status : '').trim().toLowerCase();
+        const ciFail = ciRaw === 'failing';
+        const ciPending = ciRaw === 'pending';
+        const ciPass = ciRaw === 'passing' || ciRaw === 'passed' || ciRaw === 'success';
+        const ciColor = ciFail ? 'var(--red)' : (ciPending ? 'var(--amber)' : (ciPass ? 'var(--emerald)' : 'var(--muted)'));
+        const ciLabel = ciFail ? 'CI 실패' : (ciPending ? 'CI 대기' : (ciPass ? 'CI 통과' : 'CI 기록 없음'));
+        const syncFill = behind > 0 ? 'var(--amber-bg)' : (branchUnsynced ? 'var(--surface-3)' : 'var(--emerald-bg)');
+        const syncStroke = behind > 0 ? 'var(--amber-bd)' : (branchUnsynced ? 'var(--border)' : 'var(--emerald-bd)');
+        const syncTextCol = behind > 0 ? 'var(--amber)' : (branchUnsynced ? 'var(--muted)' : 'var(--emerald-dark)');
+        const syncLabel = behind > 0 ? `뒤처짐 ${behind}` : (branchUnsynced ? '동기화 안 됨' : `+${ahead} 동기화`);
         return `
           <path d="M ${splitX} 34 C ${splitX + 20} 34, ${splitX} ${r.y}, ${splitX + 28} ${r.y} L ${endX} ${r.y}" fill="none" stroke="${r.color}" stroke-width="2.2"/>
           <g class="svg-node-card" data-area-card="${esc(a.area_id)}">
@@ -545,10 +568,10 @@
             <text x="70" y="${r.y + 3}" text-anchor="middle" font-size="9.5" font-weight="700" font-family="monospace" fill="var(--text)">${esc(r.label)}</text>
             <circle cx="${nodeX}" cy="${r.y}" r="5.5" fill="var(--surface)" stroke="${r.color}" stroke-width="2.5"/>
             <circle cx="${nodeX + 90}" cy="${r.y}" r="5.5" fill="${r.color}" stroke="var(--surface)" stroke-width="1.5"/>
-            <rect x="${endX + 10}" y="${r.y - 10}" width="72" height="20" rx="10" fill="${behind > 0 ? 'var(--amber-bg)' : 'var(--emerald-bg)'}" stroke="${behind > 0 ? 'var(--amber-bd)' : 'var(--emerald-bd)'}"/>
-            <text x="${endX + 46}" y="${r.y + 3}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${behind > 0 ? 'var(--amber)' : 'var(--emerald-dark)'}">${behind > 0 ? `뒤처짐 ${behind}` : `+${a.ahead_of_main || 0} 동기화`}</text>
-            <circle cx="${endX + 96}" cy="${r.y}" r="4.5" fill="${ciOk ? 'var(--emerald)' : 'var(--red)'}" title="CI: ${esc(a.ci_status || 'passing')}"/>
-            <text x="${endX + 106}" y="${r.y + 3}" font-size="10.5" fill="var(--soft)">CI ${ciOk ? '통과' : '실패'}</text>
+            <rect x="${endX + 10}" y="${r.y - 10}" width="72" height="20" rx="10" fill="${syncFill}" stroke="${syncStroke}"/>
+            <text x="${endX + 46}" y="${r.y + 3}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${syncTextCol}">${syncLabel}</text>
+            <circle cx="${endX + 96}" cy="${r.y}" r="4.5" fill="${ciColor}" title="CI: ${esc(ciRaw || 'none')}"/>
+            <text x="${endX + 106}" y="${r.y + 3}" font-size="10.5" fill="${ciRaw ? 'var(--soft)' : 'var(--muted)'}">${esc(ciLabel)}</text>
           </g>
         `;
       }
@@ -644,7 +667,7 @@
           const ownerLabel = uxiAreaOwnerLabel(a);
           const cardCommits = uxiAreaCommits(a).slice(0, 2);
           const areaDesc = String(a.description || '').trim();
-          const branchUnsynced = cardCommits.length === 0 && (!a.head_sha || String(a.head_sha).startsWith('9c1e4a2'));
+          const branchUnsynced = isAreaBranchUnsynced(a);
           return `
             <article class="area-card ${isSel ? 'selected' : ''}" data-area-card="${esc(a.area_id)}" data-chain-idx="${idx}" tabindex="0">
               <div class="area-card-head">
@@ -668,7 +691,7 @@
               <div class="uxi-diverge-txt">${esc(uxiDivergeText(a, defBranch))}</div>
               <div class="mob-area-globs mob-scroll-strip">${(globs.length ? globs : ['*']).slice(0, 6).map(globChipHtml).join('')}</div>
               <div class="uxi-area-status">
-                <span class="uxi-st ${stInfo.problem ? 'is-problem' : ''}" title="${esc(stInfo.txt)}">${esc(stInfo.txt)}</span>
+                <span class="uxi-st ${stInfo.problem ? 'is-problem' : (stInfo.unsynced ? 'muted' : '')}" title="${esc(stInfo.txt)}">${esc(stInfo.txt)}</span>
                 <span class="badge uxi-owner-badge" title="영역 담당자">${icoSvg('user', 11)} 담당: ${esc(ownerLabel)}</span>
               </div>
               ${cardCommits.length ? `<div class="uxi-commits">${cardCommits.map(uxiCommitRowHtml).join('')}</div>` : ''}

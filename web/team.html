@@ -11166,8 +11166,8 @@ p,.onb-helper{text-wrap:pretty}
     if (raw === 'failing' || raw === 'failed' || raw === 'error') return { key: 'fail', label: 'CI 실패' };
     if (needYou) return { key: 'await', label: '결단 대기' };
     if (raw === 'pending') return { key: 'run', label: 'CI 실행중' };
-    if (raw === 'passing' || raw === 'passed') return { key: 'pass', label: 'CI 통과' };
-    return { key: 'none', label: 'CI 대기' };
+    if (raw === 'passing' || raw === 'passed' || raw === 'success') return { key: 'pass', label: 'CI 통과' };
+    return { key: 'none', label: 'CI 기록 없음' };
   }
 
   function wsGlyphInfo(area, areaTasks, items, ciInfo) {
@@ -11521,7 +11521,17 @@ p,.onb-helper{text-wrap:pretty}
 
     const urgentPrIds = new Set();
     (state.inflight?.sections || []).forEach(sec => (sec.items || []).forEach(it => {
-      if (it.need_you || String(it.ci_status || '') === 'failing') urgentPrIds.add(String(it.id || it.pr_number || `${it.area_id || ''}:${it.title || ''}`));
+      const hasPr = it && it.pr_number !== null && it.pr_number !== undefined && it.pr_number !== '';
+      if (!hasPr) return;
+      const ciRaw = String(it.ci_status != null ? it.ci_status : '').trim().toLowerCase();
+      const ciFail = ciRaw === 'failing';
+      const mergeDirty = String(it.mergeable_state || '').trim().toLowerCase() === 'dirty';
+      const oneWay = it.merge_danger_door === 'one-way';
+      const isReview = sec.key === 'ready_review' || sec.key === 'to_approve' || it.section === 'ready_review' || it.section === 'to_approve';
+      const blockedNoCiFail = String(it.status || '').trim().toLowerCase() === 'blocked' && !ciFail && !mergeDirty && !oneWay && !isReview;
+      if (!blockedNoCiFail && (it.need_you || ciFail || mergeDirty || oneWay || isReview)) {
+        urgentPrIds.add(String(it.id || it.pr_number || `${it.area_id || ''}:${it.title || ''}`));
+      }
     }));
     const urgentAreaCount = (state.areas || []).filter(a => !a.approved_by).length;
     const urgentTaskCount = (state.tasks || []).filter(t => t.status === 'blocked' || t.status === 'failed').length;
@@ -14376,6 +14386,15 @@ p,.onb-helper{text-wrap:pretty}
 
   // ---- UXI-R05 (#57): 영역 카드 · 인스펙터 공용 헬퍼 (모듈 스코프) ----
   const uxiAreaCommits = a => (Array.isArray(a && a.recent_commits) ? a.recent_commits : []).filter(c => c && (c.sha || c.short_sha));
+  const isAreaBranchUnsynced = a => uxiAreaCommits(a).length === 0 && (!a || !a.head_sha || String(a.head_sha).startsWith('9c1e4a2'));
+  const isAreaViolationThread = t => {
+    if (!t || (t.status !== 'needs_human' && t.status !== 'open')) return false;
+    if (Number(t.area_violation) === 1 || t.area_violation === true) return true;
+    const kind = String(t.kind || '').trim().toLowerCase();
+    if (kind === 'area_violation' || kind === 'area-violation') return true;
+    const title = String(t.title || '').trim().toLowerCase();
+    return title.startsWith('[area-violation]');
+  };
   // 커밋 행 (카드 미리보기 · 인스펙터 상세 공용)
   const uxiCommitRowHtml = c => `
       <div class="uxi-commit-row">
@@ -14404,7 +14423,7 @@ p,.onb-helper{text-wrap:pretty}
   const uxiDivergeText = (a, defBranch = 'main') => {
     const ah = Number(a.ahead_by ?? a.ahead_of_main ?? 0);
     const bh = Number(a.behind_by ?? a.behind_main ?? 0);
-    if (ah <= 0 && bh <= 0) return `${defBranch}와 커밋 차이 없음 (동기화됨)`;
+    if (ah <= 0 && bh <= 0) return isAreaBranchUnsynced(a) ? '동기화 안 됨' : `${defBranch}와 커밋 차이 없음 (동기화됨)`;
     const parts = [];
     if (ah > 0) parts.push(`${defBranch}보다 +${ah} 커밋 앞섬`);
     if (bh > 0) parts.push(`${bh} 뒤처짐`);
@@ -14433,10 +14452,13 @@ p,.onb-helper{text-wrap:pretty}
     if (problems.length) return { problem: true, txt: `⚠ ${problems.join(' · ')}` };
     const commitCnt = uxiAreaCommits(a).length;
     const prNo = Number(a.open_pr_number || 0);
+    if (isAreaBranchUnsynced(a) && prNo <= 0) {
+      return { problem: false, unsynced: true, txt: '동기화 안 됨' };
+    }
     const parts = ['정상'];
     if (commitCnt > 0) parts.push(`커밋 ${commitCnt}건`);
     if (prNo > 0) parts.push(`PR #${prNo} 열림`);
-    return { problem: false, txt: parts.join(' · ') };
+    return { problem: false, unsynced: false, txt: parts.join(' · ') };
   };
 
   function computeBaaldaAccess(areas) {
@@ -14461,7 +14483,7 @@ p,.onb-helper{text-wrap:pretty}
     const denyAreas = areas.filter(a => a.area_id !== cur.area_id && !viewIds.has(a.area_id));
 
     const violatedTargets = new Set();
-    state.threads.filter(t => (t.status === 'open' || t.status === 'needs_human') && (String(t.title || '').includes('violation') || t.kind === 'blocker')).forEach(t => {
+    state.threads.filter(isAreaViolationThread).forEach(t => {
       const rel = parseList(t.related_areas);
       const fromKey = t.area_id || t.area_name;
       if (fromKey === cur.area_id || fromKey === cur.name) {
@@ -14627,7 +14649,7 @@ p,.onb-helper{text-wrap:pretty}
     const proj = state.projects.find(p => p.project_id === pid);
     const defBranch = proj ? proj.default_branch : 'main';
 
-    const violationThreads = state.threads.filter(t => (t.status === 'needs_human' || t.status === 'open') && (String(t.title || '').includes('violation') || t.kind === 'area_violation' || t.kind === 'blocker'));
+    const violationThreads = state.threads.filter(isAreaViolationThread);
     const driftAreas = allAreas.filter(a => (a.drift_count || 0) > 0);
 
     const globChipHtml = g => {
@@ -14792,7 +14814,7 @@ p,.onb-helper{text-wrap:pretty}
 
     // 경계 위반(area_violation) 빨간 점선 아크 계산
     const violationArcs = [];
-    state.threads.filter(t => (t.status === 'needs_human' || t.status === 'open') && (String(t.title || '').includes('violation') || t.kind === 'blocker')).forEach(t => {
+    state.threads.filter(isAreaViolationThread).forEach(t => {
       const rel = parseList(t.related_areas);
       const fromKey = t.area_id || t.area_name;
       const toKey = rel.find(r => r !== fromKey);
@@ -14897,8 +14919,19 @@ p,.onb-helper{text-wrap:pretty}
         const splitX = 180 + (rIdx % 4) * 35;
         const nodeX = splitX + 140;
         const endX = 620;
-        const behind = a.behind_main || 0;
-        const ciOk = a.ci_status !== 'failing';
+        const behind = Number(a.behind_main || 0);
+        const ahead = Number(a.ahead_of_main || 0);
+        const branchUnsynced = isAreaBranchUnsynced(a);
+        const ciRaw = String(a.ci_status != null ? a.ci_status : '').trim().toLowerCase();
+        const ciFail = ciRaw === 'failing';
+        const ciPending = ciRaw === 'pending';
+        const ciPass = ciRaw === 'passing' || ciRaw === 'passed' || ciRaw === 'success';
+        const ciColor = ciFail ? 'var(--red)' : (ciPending ? 'var(--amber)' : (ciPass ? 'var(--emerald)' : 'var(--muted)'));
+        const ciLabel = ciFail ? 'CI 실패' : (ciPending ? 'CI 대기' : (ciPass ? 'CI 통과' : 'CI 기록 없음'));
+        const syncFill = behind > 0 ? 'var(--amber-bg)' : (branchUnsynced ? 'var(--surface-3)' : 'var(--emerald-bg)');
+        const syncStroke = behind > 0 ? 'var(--amber-bd)' : (branchUnsynced ? 'var(--border)' : 'var(--emerald-bd)');
+        const syncTextCol = behind > 0 ? 'var(--amber)' : (branchUnsynced ? 'var(--muted)' : 'var(--emerald-dark)');
+        const syncLabel = behind > 0 ? `뒤처짐 ${behind}` : (branchUnsynced ? '동기화 안 됨' : `+${ahead} 동기화`);
         return `
           <path d="M ${splitX} 34 C ${splitX + 20} 34, ${splitX} ${r.y}, ${splitX + 28} ${r.y} L ${endX} ${r.y}" fill="none" stroke="${r.color}" stroke-width="2.2"/>
           <g class="svg-node-card" data-area-card="${esc(a.area_id)}">
@@ -14906,10 +14939,10 @@ p,.onb-helper{text-wrap:pretty}
             <text x="70" y="${r.y + 3}" text-anchor="middle" font-size="9.5" font-weight="700" font-family="monospace" fill="var(--text)">${esc(r.label)}</text>
             <circle cx="${nodeX}" cy="${r.y}" r="5.5" fill="var(--surface)" stroke="${r.color}" stroke-width="2.5"/>
             <circle cx="${nodeX + 90}" cy="${r.y}" r="5.5" fill="${r.color}" stroke="var(--surface)" stroke-width="1.5"/>
-            <rect x="${endX + 10}" y="${r.y - 10}" width="72" height="20" rx="10" fill="${behind > 0 ? 'var(--amber-bg)' : 'var(--emerald-bg)'}" stroke="${behind > 0 ? 'var(--amber-bd)' : 'var(--emerald-bd)'}"/>
-            <text x="${endX + 46}" y="${r.y + 3}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${behind > 0 ? 'var(--amber)' : 'var(--emerald-dark)'}">${behind > 0 ? `뒤처짐 ${behind}` : `+${a.ahead_of_main || 0} 동기화`}</text>
-            <circle cx="${endX + 96}" cy="${r.y}" r="4.5" fill="${ciOk ? 'var(--emerald)' : 'var(--red)'}" title="CI: ${esc(a.ci_status || 'passing')}"/>
-            <text x="${endX + 106}" y="${r.y + 3}" font-size="10.5" fill="var(--soft)">CI ${ciOk ? '통과' : '실패'}</text>
+            <rect x="${endX + 10}" y="${r.y - 10}" width="72" height="20" rx="10" fill="${syncFill}" stroke="${syncStroke}"/>
+            <text x="${endX + 46}" y="${r.y + 3}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${syncTextCol}">${syncLabel}</text>
+            <circle cx="${endX + 96}" cy="${r.y}" r="4.5" fill="${ciColor}" title="CI: ${esc(ciRaw || 'none')}"/>
+            <text x="${endX + 106}" y="${r.y + 3}" font-size="10.5" fill="${ciRaw ? 'var(--soft)' : 'var(--muted)'}">${esc(ciLabel)}</text>
           </g>
         `;
       }
@@ -15005,7 +15038,7 @@ p,.onb-helper{text-wrap:pretty}
           const ownerLabel = uxiAreaOwnerLabel(a);
           const cardCommits = uxiAreaCommits(a).slice(0, 2);
           const areaDesc = String(a.description || '').trim();
-          const branchUnsynced = cardCommits.length === 0 && (!a.head_sha || String(a.head_sha).startsWith('9c1e4a2'));
+          const branchUnsynced = isAreaBranchUnsynced(a);
           return `
             <article class="area-card ${isSel ? 'selected' : ''}" data-area-card="${esc(a.area_id)}" data-chain-idx="${idx}" tabindex="0">
               <div class="area-card-head">
@@ -15029,7 +15062,7 @@ p,.onb-helper{text-wrap:pretty}
               <div class="uxi-diverge-txt">${esc(uxiDivergeText(a, defBranch))}</div>
               <div class="mob-area-globs mob-scroll-strip">${(globs.length ? globs : ['*']).slice(0, 6).map(globChipHtml).join('')}</div>
               <div class="uxi-area-status">
-                <span class="uxi-st ${stInfo.problem ? 'is-problem' : ''}" title="${esc(stInfo.txt)}">${esc(stInfo.txt)}</span>
+                <span class="uxi-st ${stInfo.problem ? 'is-problem' : (stInfo.unsynced ? 'muted' : '')}" title="${esc(stInfo.txt)}">${esc(stInfo.txt)}</span>
                 <span class="badge uxi-owner-badge" title="영역 담당자">${icoSvg('user', 11)} 담당: ${esc(ownerLabel)}</span>
               </div>
               ${cardCommits.length ? `<div class="uxi-commits">${cardCommits.map(uxiCommitRowHtml).join('')}</div>` : ''}
@@ -15317,7 +15350,14 @@ p,.onb-helper{text-wrap:pretty}
 
     const allItems = rawSections.flatMap(sec => (sec.items || []).map(it => ({ ...it, _secKey: sec.key })));
     const isOneWayItem = it => it.merge_danger_door === 'one-way' || String(it.need_you_reason || '').toLowerCase().includes('one-way');
-    const isFailingItem = it => it._secKey === 'failing' || it.section === 'failing' || it.ci_status === 'failing' || it.status === 'blocked';
+    const isCiFailing = it => {
+      const raw = String(it && it.ci_status != null ? it.ci_status : '').trim().toLowerCase();
+      return raw === 'failing';
+    };
+    const isBlockedItem = it => String(it && it.status || '').trim().toLowerCase() === 'blocked';
+    const hasPrNumber = it => Boolean(it && it.pr_number !== null && it.pr_number !== undefined && it.pr_number !== '');
+    const hasValidForecastMin = val => val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val));
+    const isFailingItem = it => it._secKey === 'failing' || it.section === 'failing' || isCiFailing(it) || isBlockedItem(it);
     const isReviewItem = it => it._secKey === 'ready_review' || it._secKey === 'to_approve' || it.section === 'ready_review';
     const isShippingItem = it => it._secKey === 'shipping' || it.section === 'shipping';
     const isLandedItem = it => it._secKey === 'shipped' || it._secKey === 'landed' || it.section === 'shipped';
@@ -15362,7 +15402,7 @@ p,.onb-helper{text-wrap:pretty}
 
     const p2pStages = [
       { key: 'coding', num: '1', label: '코드 작성', cnt: cntCoding, tip: '에이전트 구현·커밋 진행' },
-      { key: 'failing', num: '2', label: 'CI 검증/실패', cnt: cntFail, tip: 'CI 검사 실패·차단 PR' },
+      { key: 'failing', num: '2', label: 'CI 검증/차단', cnt: cntFail, tip: 'CI 검사 실패·차단 항목' },
       { key: 'review', num: '3', label: '리뷰·승인', cnt: cntReview, tip: '대표·이종 모델 최종 검토' },
       { key: 'need_you', num: '4', label: '결단 대기', cnt: cntNeed, tip: '승인 필수·영역 위반 승인' },
       { key: 'shipping', num: '5', label: '배포 중', cnt: cntShip, tip: '머지 큐·배포 진행' },
@@ -15389,7 +15429,10 @@ p,.onb-helper{text-wrap:pretty}
       return Math.max(NOW_PCT, Math.min(98, NOW_PCT + ((t - nowMs) / futureSpan) * (98 - NOW_PCT)));
     };
     const nowPct = NOW_PCT;
-    const lastSyncTxt = state._lastGhSyncAt ? fmtTimeAgo(state._lastGhSyncAt) : fmtTimeAgo(nowMs);
+    const lastSyncTxt = state._lastGhSyncAt ? `동기화: ${fmtTimeAgo(state._lastGhSyncAt)}` : '동기화 기록 없음';
+    const nextLiveMin = (sum.next_live && hasValidForecastMin(sum.next_live.live_in_min))
+      ? Number(sum.next_live.live_in_min)
+      : null;
 
     const stageIndexOf = (it, secKey) => {
       const obj = { ...it, _secKey: secKey };
@@ -15397,9 +15440,16 @@ p,.onb-helper{text-wrap:pretty}
       if (isShippingItem(obj)) return { idx: 5, label: '배포 중', tone: 'cyan' };
       if (it.need_you) return { idx: 4, label: '결단 대기', tone: 'warn' };
       if (isReviewItem(obj)) return { idx: 3, label: '리뷰·승인', tone: 'indigo' };
-      if (isFailingItem(obj)) return { idx: 2, label: 'CI 실패', tone: 'danger' };
+      if (isCiFailing(obj)) return { idx: 2, label: 'CI 실패', tone: 'danger' };
+      if (isBlockedItem(obj)) return { idx: 2, label: '막힘', tone: 'warn' };
+      if (isFailingItem(obj)) return { idx: 2, label: '확인 필요', tone: 'danger' };
       return { idx: 1, label: '코드 작성', tone: 'soft' };
     };
+    const urgentReasonTxt = urgentPr
+      ? ((isBlockedItem(urgentPr) && !isCiFailing(urgentPr))
+        ? (urgentPr.need_you_reason && !/CI\s*실패/i.test(String(urgentPr.need_you_reason)) ? urgentPr.need_you_reason : '막힘')
+        : (urgentPr.need_you_reason || (isCiFailing(urgentPr) ? 'CI 실패' : '대표 확인 필요')))
+      : '';
 
     el.innerHTML = `
       <div class="toolbar inf-toolbar-desktop">
@@ -15417,7 +15467,7 @@ p,.onb-helper{text-wrap:pretty}
           </div>
         </div>
         <div class="toolbar-right">
-          <span class="mono muted" style="font-size:11.5px">동기화: ${esc(lastSyncTxt)}</span>
+          <span class="mono muted" style="font-size:11.5px">${esc(lastSyncTxt)}</span>
           <button class="btn sm" id="btnInfSyncGh">↻ GitHub 동기화</button>
           <button class="btn sm" id="btnRefreshInflight">↻ 새로고침</button>
         </div>
@@ -15426,8 +15476,8 @@ p,.onb-helper{text-wrap:pretty}
       ${urgentPr ? `
         <div class="inf-need-banner" role="alert">
           <div class="inf-need-main">
-            <span class="inf-need-headline"><span class="dot danger pulse" aria-hidden="true"></span> <b>대표 확인 ${cntNeed}건</b><span class="inf-need-pr-inline"> · ${urgentPr.pr_number ? `PR #${urgentPr.pr_number}` : esc(truncText(urgentPr.title, 20))}</span></span>
-            <span class="inf-need-desc-desktop">${urgentPr.pr_number ? `PR #${urgentPr.pr_number} ` : ''}${esc(truncText(urgentPr.title, 48))} (${esc(urgentPr.need_you_reason || 'CI/위험 점검')})</span>
+            <span class="inf-need-headline"><span class="dot danger pulse" aria-hidden="true"></span> <b>대표 확인 ${cntNeed}건</b><span class="inf-need-pr-inline"> · ${hasPrNumber(urgentPr) ? `PR #${urgentPr.pr_number}` : 'PR 없음'}</span></span>
+            <span class="inf-need-desc-desktop">${hasPrNumber(urgentPr) ? `PR #${urgentPr.pr_number} ` : 'PR 없음 · '}${esc(truncText(urgentPr.title, 48))} (${esc(urgentReasonTxt)})</span>
           </div>
           <button type="button" class="btn xs danger inf-need-cta" data-inf-jump="${esc(urgentPr.id)}">확인</button>
         </div>
@@ -15446,7 +15496,7 @@ p,.onb-helper{text-wrap:pretty}
         <div class="pf-pills mob-scroll-strip" role="group" aria-label="파이프라인 단계 필터">
           <button type="button" class="pf-pill ${state.infStageFilter === 'all' ? 'active' : ''}" data-inf-stage="all">전체 <span class="cnt">${cntAll}</span></button>
           <button type="button" class="pf-pill ${state.infStageFilter === 'need_you' ? 'active' : ''}" data-inf-stage="need_you">결단 <span class="cnt">${cntNeed}</span></button>
-          <button type="button" class="pf-pill ${state.infStageFilter === 'failing' ? 'active' : ''}" data-inf-stage="failing">CI실패 <span class="cnt">${cntFail}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'failing' ? 'active' : ''}" data-inf-stage="failing">막힘·실패 <span class="cnt">${cntFail}</span></button>
           <button type="button" class="pf-pill ${state.infStageFilter === 'review' ? 'active' : ''}" data-inf-stage="review">리뷰 <span class="cnt">${cntReview}</span></button>
           <button type="button" class="pf-pill ${state.infStageFilter === 'coding' ? 'active' : ''}" data-inf-stage="coding">작성 <span class="cnt">${cntCoding}</span></button>
           <button type="button" class="pf-pill ${state.infStageFilter === 'landed' ? 'active' : ''}" data-inf-stage="landed">완료 <span class="cnt">${cntLanded}</span></button>
@@ -15456,7 +15506,7 @@ p,.onb-helper{text-wrap:pretty}
       </div>
 
       <div class="mob-inf-telemetry mob-scroll-strip" role="region" aria-label="파이프라인 요약 및 빠른 필터">
-        <span class="mob-inf-stat">예상 <b>${sum.next_live ? esc(fmtMin(sum.next_live.live_in_min)) : '-'}</b> · 완료 <b>${sum.landed_count || 0}건</b> · ${esc(lastSyncTxt)}</span>
+        <span class="mob-inf-stat">${nextLiveMin !== null ? `예상 <b>${esc(fmtMin(nextLiveMin))}</b> · ` : ''}완료 <b>${sum.landed_count || 0}건</b> · ${esc(lastSyncTxt)}</span>
         <div class="mob-inf-chips">
           <button type="button" class="mob-inf-chip ${state.infOneWayOnly ? 'active-danger' : ''}" id="btnMobInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">${icoSvg('shield', 12)} 승인 필수</button>
           <button type="button" class="mob-inf-chip" id="btnMobInfSync" aria-label="GitHub 동기화">↻ 동기화</button>
@@ -15464,7 +15514,7 @@ p,.onb-helper{text-wrap:pretty}
       </div>
 
       <details class="kdx-inf-meta-fold">
-        <summary><span>배포·요약 · 필요 <b>${cntNeed}건</b> · 예상 <b>${sum.next_live ? esc(fmtMin(sum.next_live.live_in_min)) : '-'}</b> · 완료 <b>${sum.landed_count || 0}건</b></span><span class="muted">상세 펼치기 ▾</span></summary>
+        <summary><span>배포·요약 · 필요 <b>${cntNeed}건</b>${nextLiveMin !== null ? ` · 예상 <b>${esc(fmtMin(nextLiveMin))}</b>` : ''} · 완료 <b>${sum.landed_count || 0}건</b></span><span class="muted">상세 펼치기 ▾</span></summary>
         ${deployStripHtml}
         <div class="inflight-summary">
         <div>
@@ -15473,9 +15523,9 @@ p,.onb-helper{text-wrap:pretty}
           <div class="muted" style="font-size:11.5px">승인 ${bd.to_approve || 0} · 실패 ${bd.failing || 0} · 위험 ${bd.review_risk || 0}</div>
         </div>
         <div>
-          <div class="muted" style="font:700 11.5px var(--sans)">예상 배포</div>
-          <div style="font:800 18px var(--sans);color:var(--cyan)">${sum.next_live ? `예상 ${fmtMin(sum.next_live.live_in_min)}` : '-'}</div>
-          <div class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sum.next_live ? esc(`#${sum.next_live.pr_number || ''} ${sum.next_live.title}`) : '대기 항목 없음'}</div>
+          <div class="muted" style="font:700 11.5px var(--sans)">배포 일정</div>
+          <div style="font:800 18px var(--sans);color:${nextLiveMin !== null ? 'var(--cyan)' : 'var(--muted)'}">${nextLiveMin !== null ? `예상 ${fmtMin(nextLiveMin)}` : '-'}</div>
+          <div class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${nextLiveMin !== null ? esc(`#${sum.next_live.pr_number || ''} ${sum.next_live.title}`) : '예측 기록 없음'}</div>
         </div>
         <div>
           <div class="muted" style="font:700 11.5px var(--sans)">배포 완료</div>
@@ -15529,23 +15579,41 @@ p,.onb-helper{text-wrap:pretty}
                   ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
                   : Boolean(state.desktopInspOpen);
                 const isSel = inspOpen && state.selected && state.selected.id === `INF:${it.id}`;
-                const failCi = isFailingItem({ ...it, _secKey: sec.key });
-                const ciPill = failCi
+                const ciRaw = String(it.ci_status != null ? it.ci_status : '').trim().toLowerCase();
+                const ciFail = ciRaw === 'failing';
+                const ciPending = ciRaw === 'pending';
+                const ciPass = ciRaw === 'passing' || ciRaw === 'passed' || ciRaw === 'success';
+                const blockedOnly = isBlockedItem(it) && !ciFail;
+                const ciPill = ciFail
                   ? '<span class="badge danger">✕ CI 실패</span>'
-                  : (it.ci_status === 'pending' ? '<span class="badge warn">◌ CI 대기</span>' : '<span class="badge ok">✓ CI 통과</span>');
+                  : ciPending
+                    ? '<span class="badge warn">◌ CI 대기</span>'
+                    : ciPass
+                      ? '<span class="badge ok">✓ CI 통과</span>'
+                      : '<span class="badge">CI 기록 없음</span>';
                 const dangerPill = isOneWayItem(it)
                   ? '<span class="badge danger">' + icoSvg('shield', 11) + ' 승인 필수</span>'
-                  : ((it.need_you || isFailingItem(it)) ? '' : '<span class="badge ok">자동 가능</span>');
-                const deltaPill = it.forecast_live_in_min
-                  ? `<span class="badge ${it.forecast_live_in_min > 60 ? 'warn' : 'indigo'}">예상 +${it.forecast_live_in_min}m</span>`
+                  : (it.merge_danger_door === 'two-way' ? '<span class="badge ok">자동 가능</span>' : '');
+                const hasItemForecast = hasValidForecastMin(it.forecast_live_in_min);
+                const itemForecastMin = hasItemForecast ? Number(it.forecast_live_in_min) : null;
+                const deltaPill = hasItemForecast
+                  ? `<span class="badge ${itemForecastMin > 60 ? 'warn' : 'indigo'}">예상 +${itemForecastMin}m</span>`
                   : '';
-                const needYouTxt = String(it.need_you_reason || '대표 확인 필요').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능');
-                const badgeHtml = it.need_you
-                  ? `<span class="badge ${it.section === 'failing' ? 'danger' : 'warn'}" title="${esc(needYouTxt)}">${esc(needYouTxt)}</span>`
-                  : '<span class="badge ok">정상</span>';
-                const verifierLabel = it.verifier_model || it.verifier_id || (it.assignee?.display_name ? `검증: ${it.assignee.display_name}` : '이종 모델 검증');
+                const rawReason = String(it.need_you_reason || '').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능').trim();
+                const needYouTxt = blockedOnly
+                  ? (rawReason && !/CI\s*실패/i.test(rawReason) ? rawReason : '막힘')
+                  : (rawReason || (ciFail ? 'CI 실패 — 확인 필요' : '대표 확인 필요'));
+                const blockedLabel = needYouTxt === '막힘' ? '막힘' : (needYouTxt.includes('막힘') ? needYouTxt : `막힘 · ${needYouTxt}`);
+                const badgeHtml = blockedOnly
+                  ? `<span class="badge warn" title="${esc(needYouTxt)}">${esc(blockedLabel)}</span>`
+                  : (it.need_you
+                    ? `<span class="badge ${(ciFail || it.section === 'failing') ? 'danger' : 'warn'}" title="${esc(needYouTxt)}">${esc(needYouTxt)}</span>`
+                    : (ciPass ? '<span class="badge ok">정상</span>' : '<span class="badge">상태 기록 없음</span>'));
+                const verifierModel = typeof it.verifier_model === 'string' ? it.verifier_model.trim() : '';
+                const verifierId = typeof it.verifier_id === 'string' ? it.verifier_id.trim() : '';
+                const verifierLabel = verifierModel || verifierId || '아직 검증 없음';
                 const verifierPill = `<span class="kdx-meta-chip">· ${esc(verifierLabel)}</span>`;
-                const copyRef = it.pr_number ? `#${it.pr_number}` : (it.branch || it.id);
+                const copyRef = hasPrNumber(it) ? `#${it.pr_number}` : (it.branch || it.id);
                 const shaShort = it.head_sha ? String(it.head_sha).slice(0, 7) : '';
                 const stMeta = stageIndexOf(it, sec.key);
                 const dotsHtml = [1, 2, 3, 4, 5, 6].map(n => `<span class="inf-dot ${n < stMeta.idx ? 'done' : n === stMeta.idx ? `cur tone-${stMeta.tone}` : ''}"></span>`).join('');
@@ -15563,18 +15631,18 @@ p,.onb-helper{text-wrap:pretty}
                 const shortInfId = fmtHumanId(it.id, 'task');
                 const issuePill = it.issue_number
                   ? (it.issue_url && issueUrl ? `<a class="badge cyan" href="${esc(issueUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="연결된 이슈 열기">#${esc(it.issue_number)} 이슈</a>` : `<span class="badge cyan">#${esc(it.issue_number)} 이슈</span>`)
-                  : (it.pr_number ? `<span class="badge" title="원본 ID: ${esc(it.id)}">${esc(shortInfId)}</span>` : '');
+                  : (hasPrNumber(it) ? `<span class="badge" title="원본 ID: ${esc(it.id)}">${esc(shortInfId)}</span>` : '');
                 const prSummaryLine = String(it.pr_summary || it.task_description || '').replace(/\s+/g, ' ').trim();
                 return `
                   <div class="inf-item ${isSel ? 'selected' : ''}" data-inf-item="${esc(it.id)}">
                     <div class="inf-line1">
-                      <span class="inf-pr-num" title="원본 ID: ${esc(it.id)}">${it.pr_number ? `#${it.pr_number}` : esc(shortInfId)}</span>
+                      <span class="inf-pr-num" title="원본 ID: ${esc(it.id)}">${hasPrNumber(it) ? `#${it.pr_number}` : 'PR 없음'}</span>
                       <span class="inf-pr-title" title="${esc(it.title)}">${esc(it.title)}</span>
                       <span class="inf-mob-risk">${dangerPill}</span>
                       <span class="inf-copy-bar">
                         <button type="button" class="inf-copy-btn" data-inf-copy="${esc(copyRef)}" title="PR/브랜치 복사" aria-label="PR 번호 또는 브랜치 복사">⧉</button>
                         ${shaShort ? `<button type="button" class="inf-copy-btn" data-inf-copy="${esc(shaShort)}" title="커밋 SHA 복사" aria-label="커밋 SHA 복사">${esc(shaShort)}</button>` : ''}
-                        ${ghSlug && it.pr_number ? `<a class="inf-copy-btn" href="https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}" target="_blank" rel="noopener noreferrer" title="GitHub PR 열기" aria-label="GitHub PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
+                        ${ghSlug && hasPrNumber(it) ? `<a class="inf-copy-btn" href="https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}" target="_blank" rel="noopener noreferrer" title="GitHub PR 열기" aria-label="GitHub PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
                       </span>
                     </div>
                     <div class="inf-pr-glance">
@@ -15591,8 +15659,8 @@ p,.onb-helper{text-wrap:pretty}
                     <div class="inf-mob-progress" aria-label="단계 ${stMeta.idx}/6 ${esc(stMeta.label)}">
                       <span class="inf-mob-dots">${dotsHtml}</span>
                       <span class="inf-mob-stage-lbl tone-${stMeta.tone}">${esc(stMeta.label)}</span>
-                      ${it.forecast_live_in_min ? `<span class="inf-mob-eta">+${it.forecast_live_in_min}m</span>` : ''}
-                      <button type="button" class="btn xs ${it.need_you || failCi ? 'danger' : 'primary'} inf-mob-cta" data-inf-jump="${esc(it.id)}">${it.need_you ? '검토·승인' : (failCi ? '실패 확인' : '상세')}</button>
+                      ${hasItemForecast ? `<span class="inf-mob-eta">+${itemForecastMin}m</span>` : ''}
+                      <button type="button" class="btn xs ${it.need_you || ciFail || blockedOnly ? 'danger' : 'primary'} inf-mob-cta" data-inf-jump="${esc(it.id)}">${it.need_you ? '검토·승인' : (ciFail ? '실패 확인' : (blockedOnly ? '막힘 확인' : '상세'))}</button>
                     </div>
                     <div class="inf-line3" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">${ciPill}${verifierPill}${dangerPill}${deltaPill}${badgeHtml}</div>
                   </div>
@@ -15620,8 +15688,8 @@ p,.onb-helper{text-wrap:pretty}
                   const lbl = seg.forecast ? (w >= 4.5 ? `+${durMin}m` : '') : (w > 18 ? seg.label : '');
                   return `<div class="rail-seg kind-${esc(seg.kind)} ${seg.forecast ? 'forecast' : ''}" style="left:${l}%;width:${w}%" title="${esc(seg.label)} (${durMin}m)">${esc(lbl)}</div>`;
                 }).join('');
-                const liveLbl = (it.forecast_live_in_min && lastForecastRight > 0 && lastForecastRight < 84)
-                  ? `<span class="rail-forecast-lbl" style="left:${(lastForecastRight + 1.4).toFixed(1)}%">예상 +${it.forecast_live_in_min}m</span>`
+                const liveLbl = (hasValidForecastMin(it.forecast_live_in_min) && lastForecastRight > 0 && lastForecastRight < 84)
+                  ? `<span class="rail-forecast-lbl" style="left:${(lastForecastRight + 1.4).toFixed(1)}%">예상 +${Number(it.forecast_live_in_min)}m</span>`
                   : '';
                 const act = it.agent_activity;
                 const actHtml = act ? `<div class="agent-act-line" style="left:${pctPos(act.start_ms)}%;width:${Math.max(2, pctPos(act.end_ms) - pctPos(act.start_ms))}%"></div>` : '';
@@ -17799,75 +17867,10 @@ p,.onb-helper{text-wrap:pretty}
   }
 
   function buildBridgeMessages() {
-    const members = allPeerMembers();
-    const peerIds = members.map(m => m.peer_id);
-    const msgs = [];
-    const now = Date.now();
-
-    // 1) 로컬 직접 발송 메시지 (최신 우선)
-    (state.bridgeMessages || []).forEach(m => msgs.push(m));
-
-    // 2) 과제 배정/진행 시그널 ([task:T-XX])
-    (state.tasks || []).slice(0, 12).forEach((t, idx) => {
-      const toPeer = t.assignee_id || peerIds[idx % Math.max(1, peerIds.length)] || 'a1-coder';
-      const isQueued = t.status === 'queued' || t.status === 'assigned' || t.status === 'blocked';
-      const at = Number(t.updated_at || t.created_at || (now - (idx + 1) * 180000));
-      msgs.push({
-        id: `task:${t.task_id}`,
-        from_id: 'teamd-hub',
-        to_id: toPeer,
-        tag: `[task:${t.task_id}]`,
-        text: `[task:${t.task_id}] ${t.title}`,
-        delivered: !isQueued,
-        sent_at: at
-      });
-      // 검증자 ↔ 코더 간 교차 피어 시그널 (verified/verifying/blocked 과제)
-      const verifier = peerIds.find(p => p.includes('verif')) || peerIds[1];
-      if (verifier && verifier !== toPeer && (t.status === 'verifying' || t.status === 'verified' || t.status === 'blocked' || t.pr_number)) {
-        msgs.push({
-          id: `verify:${t.task_id}`,
-          from_id: toPeer,
-          to_id: verifier,
-          tag: t.pr_number ? `[PR #${t.pr_number}]` : `[task:${t.task_id}]`,
-          text: `${t.pr_number ? `[PR #${t.pr_number}] ` : ''}${t.title} 검증 요청`,
-          delivered: t.status !== 'blocked',
-          sent_at: at + 30000
-        });
-      }
-    });
-
-    // 3) 스레드 @영역 크로스 피어 멘션 시그널
-    (state.threads || []).slice(0, 8).forEach((th, idx) => {
-      const fromPeer = th.created_by && th.created_by !== 'human' ? th.created_by : (peerIds[idx % Math.max(1, peerIds.length)] || 'a1-coder');
-      const toPeer = peerIds.find(p => p !== fromPeer) || 'mac-coder';
-      const areaTag = `@${th.area_name || th.area_id || 'shared'}`;
-      msgs.push({
-        id: `thr:${th.thread_id}`,
-        from_id: fromPeer,
-        to_id: toPeer,
-        tag: areaTag,
-        text: `${areaTag} ${th.title}`,
-        delivered: th.status !== 'needs_human',
-        sent_at: Number(th.updated_at || th.created_at || (now - (idx + 2) * 240000))
-      });
-    });
-
-    // 4) 마일스톤 목표 전파 시그널
-    const msList = (state.overview && state.overview.milestones) || [];
-    msList.slice(0, 2).forEach((ms, idx) => {
-      const toPeer = peerIds[idx % Math.max(1, peerIds.length)] || 'mac-coder';
-      msgs.push({
-        id: `ms:${ms.milestone_id}`,
-        from_id: 'teamd-hub',
-        to_id: toPeer,
-        tag: `[milestone:${ms.milestone_id}]`,
-        text: `[milestone:${ms.milestone_id}] ${ms.title} 목표 전파`,
-        delivered: true,
-        sent_at: Number(ms.updated_at || (now - (idx + 3) * 300000))
-      });
-    });
-
-    return msgs.sort((a, b) => Number(b.sent_at || 0) - Number(a.sent_at || 0));
+    // 실제 기록된 브로커 메시지만 반환 (과제·스레드·마일스톤에서 시그널/전달률 합성 금지)
+    return [...(state.bridgeMessages || [])]
+      .filter(m => m && (m.id || m.text))
+      .sort((a, b) => Number(b.sent_at || 0) - Number(a.sent_at || 0));
   }
 
   function renderBridgeInspectorSection(filterPeerId = '', pairPeerId = '') {
@@ -18466,11 +18469,12 @@ p,.onb-helper{text-wrap:pretty}
     const devsBase = devsBaseAll.filter(d => d.status !== 'revoked');
     const devs = projectScoped && state.devShowProjectOnly ? devsBase.filter(deviceInCurrentProject) : devsBase;
     const revokedDevs = projectScoped && state.devShowProjectOnly ? revokedDevsBase.filter(deviceInCurrentProject) : revokedDevsBase;
+    const brokerConnected = Boolean(state.brokerConnected || (state.overview && state.overview.broker_connected));
     const msgs = buildBridgeMessages();
     const totalMsgs = msgs.length;
     const deliveredCnt = msgs.filter(m => m.delivered).length;
     const queuedCnt = totalMsgs - deliveredCnt;
-    const deliveryPct = totalMsgs ? Math.round((deliveredCnt / totalMsgs) * 100) : 100;
+    const deliveryPct = brokerConnected && totalMsgs > 0 ? Math.round((deliveredCnt / totalMsgs) * 100) : null;
 
     const svgW = 960;
     const hubX = svgW / 2, hubTop = 18, hubW = 166, hubH = 54, hubBottom = hubTop + hubH;
@@ -18736,7 +18740,11 @@ p,.onb-helper{text-wrap:pretty}
       </div>
 
       <div class="mob-dev-summary-strip mob-scroll-strip" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" role="region" aria-label="네트워크 요약">
-        <span class="mob-dev-sum-txt">온라인 <b>${onlineDevs}/${allDevs.length}</b> · 전달률 <b>${deliveryPct}%</b> · 대기열 <b>${queuedCnt}건</b></span>
+        <span class="mob-dev-sum-txt">${brokerConnected
+          ? (totalMsgs > 0
+            ? `온라인 <b>${onlineDevs}/${allDevs.length}</b> · 시그널 <b>${totalMsgs}건</b> · 대기열 <b>${queuedCnt}건</b>`
+            : `온라인 <b>${onlineDevs}/${allDevs.length}</b> · 시그널 기록 없음`)
+          : `온라인 <b>${onlineDevs}/${allDevs.length}</b> · 브로커 연결 안 됨`}</span>
         <div class="mob-dev-sum-acts">
           <button type="button" class="mob-dev-sum-chip ${staleCnt > 0 ? 'has-stale' : ''} ${state.topoHideOffline ? 'active' : ''}" id="btnMobDevOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}">오프라인 ${staleCnt}${state.topoHideOffline ? ' 숨김' : ''}</button>
           <button type="button" class="mob-dev-sum-chip" id="btnMobBrokerSync" aria-label="브로커 동기화">↻</button>
@@ -18768,18 +18776,30 @@ p,.onb-helper{text-wrap:pretty}
           <button type="button" class="mob-ico-btn" id="btnMobTopoFsClose" aria-label="토폴로지 전체화면 닫기">×</button>
         </div>
         <div class="pb-metrics">
-          <div class="pb-delivery">
-            <div class="pb-delivery-top">
-              <span>peers-bridge 전달률</span>
-              <strong>${deliveryPct}%</strong>
-            </div>
-            <div class="pb-fuel" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${deliveryPct}">
-              <span style="width:${deliveryPct}%"></span>
-            </div>
-          </div>
-          <span class="pb-stat-pill ${queuedCnt > 0 ? 'warn' : 'ok'}">대기열 ${queuedCnt}건</span>
-          <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
-          <span class="pb-stat-pill">시그널 ${totalMsgs}건</span>
+          ${brokerConnected
+            ? (totalMsgs > 0
+              ? `
+                <div class="pb-delivery">
+                  <div class="pb-delivery-top">
+                    <span>peers-bridge 전달</span>
+                    <strong>${deliveredCnt}/${totalMsgs}건</strong>
+                  </div>
+                  <div class="pb-fuel" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${deliveryPct}">
+                    <span style="width:${deliveryPct}%"></span>
+                  </div>
+                </div>
+                <span class="pb-stat-pill ${queuedCnt > 0 ? 'warn' : 'ok'}">대기열 ${queuedCnt}건</span>
+                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
+                <span class="pb-stat-pill">시그널 ${totalMsgs}건</span>
+              `
+              : `
+                <span class="pb-stat-pill">시그널 기록 없음</span>
+                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
+              `)
+            : `
+              <span class="pb-stat-pill">브로커 연결 안 됨</span>
+              <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
+            `}
 
           <div class="pb-toggles">
             <button type="button" class="btn xs ${state.topoHideOffline ? 'primary' : ''}" id="btnTopoHideOffline">오프라인 ${state.topoHideOffline ? '숨김' : '표시'}</button>
@@ -20188,8 +20208,7 @@ p,.onb-helper{text-wrap:pretty}
     })();
 
     document.getElementById('btnUxiViolJump')?.addEventListener('click', async () => {
-      const th = (state.threads || []).find(t => (t.status === 'needs_human' || t.status === 'open')
-        && (t.kind === 'area_violation' || String(t.title || '').toLowerCase().includes('violation'))
+      const th = (state.threads || []).find(t => isAreaViolationThread(t)
         && (t.area_id === a.area_id || t.area_name === a.name || parseList(t.related_areas).some(r => r === a.area_id || r === a.name)));
       if (th) {
         state.activeThreadId = th.thread_id;
