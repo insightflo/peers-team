@@ -389,6 +389,11 @@
     return { done, total, pct };
   }
 
+  function fmtMilestoneProgressLabel(obj) {
+    const mp = readHubProgress(obj);
+    return mp.total === 0 ? '할일 없음' : `${mp.pct}% (${mp.done}/${mp.total})`;
+  }
+
   function taskStatusKo(st) {
     const map = {
       queued: '대기', requeued: '재대기', assigned: '배정됨', dispatched: '전달됨', accepted: '수락됨',

@@ -289,6 +289,7 @@
             if (r.kind === 'milestone') {
               const m = r.data;
               const mp = readHubProgress(m);
+              const mpLbl = fmtMilestoneProgressLabel(m);
               return `
                 <div class="wbs-row wbs-ms-row ms-row ${isSel ? 'selected' : ''}" data-wbs-row="ms" data-id="${esc(m.milestone_id)}">
                   <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
@@ -296,10 +297,10 @@
                     <span class="badge dark" title="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))}</span>
                     <span class="wbs-title-txt" data-wbs-edit="ms:${esc(m.milestone_id)}" title="더블클릭으로 제목 수정">${esc(m.title)}</span>
                     ${m.last_broadcast_at ? `<span class="badge ok">${icoSvg('megaphone', 11)} ${m.notified_count || 0}</span>` : ''}
-                    <span class="wbs-ms-pct-pill mob-only">${mp.pct}%</span>
+                    <span class="wbs-ms-pct-pill mob-only">${mp.total === 0 ? '할일 없음' : `${mp.pct}%`}</span>
                   </div>
-                  <div class="mob-wbs-ms-bar" aria-hidden="true"><span style="width:${mp.pct}%"></span></div>
-                  <div class="wbs-c-owner" title="${mp.pct}% (${mp.done}/${mp.total})">${mp.pct}% (${mp.done}/${mp.total})</div>
+                  <div class="mob-wbs-ms-bar" aria-hidden="true"><span style="width:${mp.total === 0 ? 0 : mp.pct}%"></span></div>
+                  <div class="wbs-c-owner tabular-nums" title="${esc(mpLbl)}">${esc(mpLbl)}</div>
                   <div class="wbs-c-dates">
                     <button type="button" class="wbs-date-pill" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (클릭해 편집)">${fmtDateRange(m.start_at, m.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">D+${Math.max(1, Math.ceil((nowMs - Number(m.due_at)) / DAY))}</span>` : ''}
                   </div>
@@ -382,7 +383,7 @@
                 const tipTitle = r.data.title || r.id;
                 const msProg = r.kind === 'milestone' ? readHubProgress(r.data) : null;
                 const taskBarPct = isTaskProgressDoneStatus(r.data.status) ? 100 : r.data.status === 'verified' ? 95 : r.data.status === 'verifying' ? 80 : ['running','accepted','dispatched'].includes(r.data.status || '') ? 50 : ['blocked','failed'].includes(r.data.status || '') ? 35 : 12;
-                const tipOwner = r.kind === 'milestone' ? `${msProg.pct}% (${msProg.done}/${msProg.total})` : (r.data.assignee_id ? resolvePeerDisplayName(r.data.assignee_id, r.data) : (r.data.area_name || '미배정'));
+                const tipOwner = r.kind === 'milestone' ? fmtMilestoneProgressLabel(r.data) : (r.data.assignee_id ? resolvePeerDisplayName(r.data.assignee_id, r.data) : (r.data.area_name || '미배정'));
                 const tipDelta = r.data.due_at ? (Number(r.data.due_at) < nowMs ? `D+${Math.max(1, Math.ceil((nowMs - Number(r.data.due_at)) / DAY))} 지연` : `D-${Math.max(0, Math.ceil((Number(r.data.due_at) - nowMs) / DAY))}`) : '기한 없음';
                 return `
                   <div class="gantt-row ${isSel ? 'selected' : ''} ${state.wbsCriticalOnly && !isCrit ? 'gantt-dimmed' : ''}">
@@ -394,9 +395,9 @@
                       data-tip-stat="${esc(r.data.status || '')}" data-tip-owner="${esc(tipOwner)}"
                       data-tip-delta="${esc(tipDelta)}"
                       style="left:${left}px;width:${width}px">
-                      <div class="kdx-gantt-fill" style="width:${r.kind === 'milestone' ? msProg.pct : taskBarPct}%" aria-hidden="true"></div>
+                      <div class="kdx-gantt-fill" style="width:${r.kind === 'milestone' ? (msProg.total === 0 ? 0 : msProg.pct) : taskBarPct}%" aria-hidden="true"></div>
                       <div class="gantt-handle left" data-handle="left"></div>
-                      <span class="kdx-gantt-lbl">${width >= 66 && (overdue || ['blocked','failed'].includes(r.data.status || '')) ? '<span class="kdx-crit-badge">임계</span>' : ''}${esc(r.kind === 'milestone' ? `${fmtHumanId(r.id, 'milestone')} (${msProg.pct}%)` : (width >= 76 ? `${fmtHumanId(r.id, 'task')} · ${taskBarPct}%` : fmtHumanId(r.id, 'task')))}</span>
+                      <span class="kdx-gantt-lbl">${width >= 66 && (overdue || ['blocked','failed'].includes(r.data.status || '')) ? '<span class="kdx-crit-badge">임계</span>' : ''}${esc(r.kind === 'milestone' ? (msProg.total === 0 ? `${fmtHumanId(r.id, 'milestone')} · 할일 없음` : `${fmtHumanId(r.id, 'milestone')} (${msProg.pct}%)`) : (width >= 76 ? `${fmtHumanId(r.id, 'task')} · ${taskBarPct}%` : fmtHumanId(r.id, 'task')))}</span>
                       <div class="gantt-handle right" data-handle="right"></div>
                     </div>
                     ${r.kind === 'milestone' && r.data.due_at ? `<div class="gantt-diamond" style="left:${Math.min(canvasWidth - 10, msToX(r.data.due_at) + 6)}px" title="마일스톤 마감 (${esc(fmtDate(r.data.due_at))})"></div>` : ''}
@@ -1049,7 +1050,7 @@
           <div class="mob-cal-agenda-item" data-agenda-ms="${esc(m.milestone_id)}" role="button" tabindex="0">
             <div style="min-width:0;flex:1">
               <div style="display:flex;align-items:center;gap:6px"><span class="badge warn">◆ 마일스톤</span><b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.title)}</b></div>
-              <div class="mono muted" style="font-size:11px">${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${readHubProgress(m).pct}%</div>
+              <div class="mono muted" style="font-size:11px">${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${(() => { const mp = readHubProgress(m); return mp.total === 0 ? '할일 없음' : `${mp.pct}%`; })()}</div>
             </div>
             <span>→</span>
           </div>

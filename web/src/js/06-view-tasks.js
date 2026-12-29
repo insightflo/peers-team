@@ -181,7 +181,7 @@
           { key: 'running', label: '실행', match: s => s === 'dispatched' || s === 'accepted' || s === 'running' },
           { key: 'verifying', label: '검증', match: s => s === 'verifying' || s === 'verified' },
           { key: 'blocked', label: '차단', match: s => s === 'blocked' || s === 'failed' },
-          { key: 'done', label: '완료', match: s => s === 'done' || s === 'human_closed' || s === 'cancelled' },
+          { key: 'done', label: '완료', match: s => isTaskProgressDoneStatus(s) },
         ];
         const rowDefs = prefs.groupBy === 'milestone'
           ? [...(state.overview?.milestones || []).map(m => ({ id: m.milestone_id, name: m.title || m.milestone_id })), { id: '__none__', name: '미지정 마일스톤' }]
@@ -193,9 +193,13 @@
               <tbody>
                 ${rowDefs.map(rd => {
                   const rowItems = tasks.filter(t => prefs.groupBy === 'milestone' ? (t.milestone_id || '__none__') === rd.id : (t.assignee_host || '__unassigned__') === rd.id);
-                  return `<tr><td class="swim-area-col"><b>${esc(truncText(rd.name, 20))}</b><div class="mono muted" style="font-size:10px">${rowItems.length}건</div></td>${stCols.map(c => {
+                  const rowCancelled = rowItems.filter(t => t.status === 'cancelled');
+                  return `<tr><td class="swim-area-col"><b>${esc(truncText(rd.name, 20))}</b><div class="mono muted tabular-nums" style="font-size:10px">${rowItems.length - rowCancelled.length}건${rowCancelled.length > 0 ? ` · 취소 ${rowCancelled.length}` : ''}</div></td>${stCols.map(c => {
                     const cell = rowItems.filter(t => c.match(t.status));
-                    return `<td><div class="swim-cell-stack">${cell.map(taskCardHtml).join('') || '<span class="muted" style="font-size:10px">-</span>'}</div></td>`;
+                    const cancelExtra = c.key === 'done' && rowCancelled.length > 0
+                      ? `<div class="muted tabular-nums" style="font-size:10px;margin-top:4px;border-top:1px dashed var(--line);padding-top:4px">취소 ${rowCancelled.length}</div>${rowCancelled.map(taskCardHtml).join('')}`
+                      : '';
+                    return `<td><div class="swim-cell-stack">${cell.map(taskCardHtml).join('') || (cancelExtra ? '' : '<span class="muted" style="font-size:10px">-</span>')}${cancelExtra}</div></td>`;
                   }).join('')}</tr>`;
                 }).join('')}
               </tbody>
@@ -205,12 +209,14 @@
             ${rowDefs.map(rd => {
               const rowItems = tasks.filter(t => prefs.groupBy === 'milestone' ? (t.milestone_id || '__none__') === rd.id : (t.assignee_host || '__unassigned__') === rd.id);
               const blkCnt = rowItems.filter(t => t.status === 'blocked' || t.status === 'failed').length;
+              const cancelCnt = rowItems.filter(t => t.status === 'cancelled').length;
               return `<details class="mob-swim-acc" ${rowItems.length > 0 ? 'open' : ''}>
                 <summary>
                   <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(rd.name)}</span>
                   <span style="display:inline-flex;gap:5px;flex-shrink:0">
                     ${blkCnt ? `<span class="badge danger">차단 ${blkCnt}</span>` : ''}
-                    <span class="badge tabular-nums">${rowItems.length}건</span>
+                    ${cancelCnt > 0 ? `<span class="badge tabular-nums">취소 ${cancelCnt}</span>` : ''}
+                    <span class="badge tabular-nums">${rowItems.length - cancelCnt}건</span>
                   </span>
                 </summary>
                 <div class="mob-swim-acc-body">${rowItems.length ? rowItems.map(taskCardHtml).join('') : '<div class="muted" style="font-size:12px">할당된 과제가 없습니다.</div>'}</div>
@@ -277,21 +283,23 @@
         { key: 'running', short: '진행', label: '실행 중', match: s => s === 'dispatched' || s === 'accepted' || s === 'running' },
         { key: 'verifying', short: '검증', label: '검증 중', match: s => s === 'verifying' || s === 'verified' },
         { key: 'blocked', short: '차단', label: '차단', match: s => s === 'blocked' || s === 'failed' },
-        { key: 'done', short: '완료', label: '완료', match: s => s === 'done' || s === 'human_closed' || s === 'cancelled' }
+        { key: 'done', short: '완료', label: '완료', match: s => isTaskProgressDoneStatus(s) }
       ];
+      const cancelledItems = tasks.filter(t => t.status === 'cancelled');
       state.kanbanExpandedCols = state.kanbanExpandedCols || new Set();
       const mobPillsHtml = `<div class="mob-kanban-pills" id="mobKanbanPills" role="tablist" aria-label="칸반 상태 열 이동">
         ${cols.map((c, idx) => {
           const cnt = tasks.filter(t => c.match(t.status)).length;
-          return `<button type="button" class="mob-kanban-pill ${idx === 0 ? 'active' : ''}" data-mob-kcol="${c.key}" role="tab" aria-selected="${idx === 0 ? 'true' : 'false'}">${c.short} <span class="mono tabular-nums">${cnt}</span></button>`;
+          return `<button type="button" class="mob-kanban-pill ${idx === 0 ? 'active' : ''}" data-mob-kcol="${c.key}" role="tab" aria-selected="${idx === 0 ? 'true' : 'false'}">${c.short} <span class="mono tabular-nums">${cnt}</span>${c.key === 'done' && cancelledItems.length > 0 ? ` <span class="muted tabular-nums">· 취소 ${cancelledItems.length}</span>` : ''}</button>`;
         }).join('')}
       </div>`;
       const colDot = { queued: '', running: 'ok pulse', verifying: 'cyan', blocked: 'danger', done: 'ok' };
       bodyHtml = `${mobPillsHtml}<div class="kanban-cols-5" id="kanbanColsWrap" style="${prefs.hideEmpty ? 'display:flex;gap:10px;align-items:stretch' : ''}">${cols.map(c => {
         const items = tasks.filter(t => c.match(t.status));
+        const hasVisibleCancelled = c.key === 'done' && cancelledItems.length > 0;
         const limit = Number(prefs.wip[c.key] || 0);
         const overWip = limit > 0 && items.length > limit;
-        const autoCollapsed = prefs.hideEmpty && items.length === 0 && !state.kanbanExpandedCols.has(c.key);
+        const autoCollapsed = prefs.hideEmpty && items.length === 0 && !hasVisibleCancelled && !state.kanbanExpandedCols.has(c.key);
         const isCollapsed = state.kanbanCollapsedCols.has(c.key) || autoCollapsed;
         return `
           <div class="kanban-col ${overWip ? 'wip-exceeded' : ''} ${isCollapsed ? 'collapsed-col' : ''}" data-drop-col="${c.key}" style="${prefs.hideEmpty && !isCollapsed ? 'flex:1;min-width:190px' : ''}">
@@ -302,18 +310,20 @@
                 <span>${c.label}</span>
               </span>
               <span style="display:inline-flex;align-items:center;gap:4px">
-                <button type="button" class="kanban-wip-pill ${overWip ? 'over' : ''}" data-edit-wip="${c.key}" title="클릭하여 WIP 한도 변경 (현재 ${items.length}${limit ? '/' + limit : ''})">${items.length}${limit ? `/${limit}` : ''}${overWip ? ' ⚠' : ''}</button>
+                <button type="button" class="kanban-wip-pill tabular-nums ${overWip ? 'over' : ''}" data-edit-wip="${c.key}" title="클릭하여 WIP 한도 변경 (현재 ${items.length}${limit ? '/' + limit : ''})">${items.length}${limit ? `/${limit}` : ''}${overWip ? ' ⚠' : ''}</button>
+                ${hasVisibleCancelled ? `<span class="badge tabular-nums" title="취소된 과제는 완료 집계에서 제외됩니다">취소 ${cancelledItems.length}</span>` : ''}
                 ${c.key === 'queued'
                   ? `<button type="button" class="mob-col-qadd-btn" id="btnMobQuickAddToggle" aria-expanded="${state.mobQuickAddOpen ? 'true' : 'false'}" aria-label="빠른 과제 추가 토글">+</button>`
                   : `<button type="button" class="mob-col-qadd-btn" data-col-add-task="${c.key}" aria-label="${c.short} 과제 추가">+</button>`}
               </span>
             </div>
             <div class="kanban-col-body">
-              ${items.length ? items.map(taskCardHtml).join('') : `
+              ${items.length ? items.map(taskCardHtml).join('') : (hasVisibleCancelled ? '' : `
                 <div class="kanban-empty-col">
                   <span>항목 없음</span>
                   <button type="button" class="btn sm" data-col-add-task="${c.key}" style="width:100%">+ 이 상태에 할일 추가</button>
-                </div>`}
+                </div>`)}
+              ${hasVisibleCancelled ? `<div class="muted tabular-nums" style="font-size:11px;margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)">취소 ${cancelledItems.length}</div>${cancelledItems.map(taskCardHtml).join('')}` : ''}
               ${c.key === 'queued' ? `
                 <form class="kanban-quick-add ${state.mobQuickAddOpen ? '' : 'mob-qadd-hidden'}" id="kanbanQuickAddForm">
                   <input id="kanbanQuickAddInp" type="text" placeholder="+ 새 할일 추가..." autocomplete="off">
