@@ -1070,17 +1070,6 @@ pub(super) fn execute_member_tool(
                     return tool_result_err(format!("Task not found: {parent_id}"));
                 }
             }
-            if let Some(deps) = args.get("depends_on").and_then(Value::as_array) {
-                for dep in deps.iter().filter_map(Value::as_str) {
-                    let dep_t = match require_task(&conn, &allowed, dep) {
-                        Ok(t) => t,
-                        Err(e) => return tool_result_err(e),
-                    };
-                    if !task_visible_to_member(&dep_t, person_id) {
-                        return tool_result_err(format!("Task not found: {dep}"));
-                    }
-                }
-            }
             for url_key in ["spec_url", "issue_url"] {
                 if let Some(u) = opt_nonempty(args, url_key) {
                     if !is_safe_http_url(u) {
@@ -1098,7 +1087,6 @@ pub(super) fn execute_member_tool(
                 "description",
                 "priority",
                 "acceptance_criteria",
-                "depends_on",
                 "spec_path",
                 "spec_url",
                 "issue_url",
@@ -1106,6 +1094,20 @@ pub(super) fn execute_member_tool(
             ] {
                 if let Some(v) = args.get(key) {
                     body.insert(key.to_string(), v.clone());
+                }
+            }
+            if let Some(raw_deps) = args.get("depends_on").filter(|v| !v.is_null()) {
+                match db::validate_and_resolve_depends_on(
+                    &conn,
+                    "",
+                    raw_deps,
+                    Some(&allowed),
+                    Some(person_id),
+                ) {
+                    Ok(resolved) => {
+                        body.insert("depends_on".into(), Value::from(resolved));
+                    }
+                    Err(e) => return tool_result_err(e.to_string()),
                 }
             }
             body.insert("status".into(), Value::String("queued".to_string()));
@@ -1129,9 +1131,10 @@ pub(super) fn execute_member_tool(
                 params![person_id, tid],
             );
             let out = db::get_task(&conn, &tid).ok().flatten().unwrap_or(created);
+            let safe = mask_hidden_deps(&conn, &allowed, person_id, out);
             drop(conn);
             state.publish("task_created", Some(json!({"task_id": tid})));
-            tool_result_ok(out)
+            tool_result_ok(safe)
         }
         "update_task" => {
             let Some(task_id) = opt_nonempty(args, "task_id") else {
@@ -1152,10 +1155,39 @@ pub(super) fn execute_member_tool(
                 return tool_result_err("You can only edit your own unapproved proposal or check off your own task.");
             }
             let mut filtered = serde_json::Map::new();
+            if let Some(v) = args.get("expected_version") {
+                filtered.insert("expected_version".to_string(), v.clone());
+            }
             if own_proposal {
                 for key in ["title", "description", "acceptance_criteria"] {
                     if let Some(v) = args.get(key) {
                         filtered.insert(key.to_string(), v.clone());
+                    }
+                }
+                if let Some(raw_deps) = args.get("depends_on") {
+                    let existing_deps: Vec<String> = task
+                        .get("depends_on")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .filter(|dep_id| {
+                            visible_task_status(&conn, &allowed, person_id, dep_id).is_some()
+                        })
+                        .map(str::to_string)
+                        .collect();
+                    match db::validate_and_resolve_depends_on_update(
+                        &conn,
+                        task_id,
+                        raw_deps,
+                        &existing_deps,
+                        Some(&allowed),
+                        Some(person_id),
+                    ) {
+                        Ok(resolved) => {
+                            filtered.insert("depends_on".to_string(), Value::from(resolved));
+                        }
+                        Err(e) => return tool_result_err(e.to_string()),
                     }
                 }
             } else if let Some(v) = args.get("acceptance_criteria") {
@@ -1180,9 +1212,10 @@ pub(super) fn execute_member_tool(
             }
             match db::update_task(&conn, task_id, &filtered_obj, host_id) {
                 Ok(u) => {
+                    let safe = mask_hidden_deps(&conn, &allowed, person_id, u);
                     drop(conn);
                     state.publish("task_updated", Some(json!({"task_id": task_id})));
-                    tool_result_ok(u)
+                    tool_result_ok(safe)
                 }
                 Err(e) => tool_result_err(e.to_string()),
             }
