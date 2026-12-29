@@ -819,7 +819,7 @@ pub fn check_not_human_assigned(conn: &Connection, task_id: &str) -> Result<(), 
         _ => "사람".to_string(),
     };
     Err(DbError::Conflict(format!(
-        "Task {task_id} is assigned to a human ({who}); agents cannot claim it. (사람 담당자 '{who}'에게 맡겨진 할일은 에이전트가 가져갈 수 없습니다. 다른 할일은 next_task로 받으세요.)"
+        "Task {task_id} is assigned to a human ({who}); agents cannot claim it. Call next_task for other work. (사람 담당자 '{who}'에게 맡겨진 할일은 에이전트가 가져갈 수 없습니다. 다른 할일은 next_task로 받으세요.)"
     )))
 }
 

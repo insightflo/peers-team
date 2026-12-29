@@ -176,7 +176,8 @@ fn agent_cannot_claim_or_take_over_human_assigned_task_until_released() {
     let guard_msg = guard_err.to_string();
     assert!(guard_msg.contains("human"));
     assert!(guard_msg.contains(OWNER_DISPLAY_NAME));
-    assert!(guard_msg.contains("다른 할일은 next_task로 받으세요"));
+    assert!(guard_msg.contains("Call next_task for other work."));
+    assert!(guard_msg.contains("다른 할일은 next_task로 받으세요."));
     assert!(!guard_msg.contains("Release the assignee first"));
 
     // state_machine::assign_task rejects claiming a human-assigned task.
