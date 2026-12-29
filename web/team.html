@@ -6939,13 +6939,7 @@ p,.onb-helper{text-wrap:pretty}
     const s = String(rawId || '').trim();
     if (!s) return '';
     if (s.length <= 6) return s;
-    let h = 2166136261 >>> 0;
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 16777619) >>> 0;
-    }
-    if (kind === 'milestone') return `#${100 + (h % 900)}`;
-    return `#${1000 + (h % 9000)}`;
+    return `#${s.slice(-5)}`;
   }
 
   const ICO_SVG_PATHS = Object.freeze({
@@ -7263,7 +7257,8 @@ p,.onb-helper{text-wrap:pretty}
 
   function isTaskQuietOrStuck(t) {
     if (!t || typeof t !== 'object') return false;
-    if (t.maybe_stuck === true || t.device_silent === true) return true;
+    if (typeof t.maybe_stuck === 'boolean') return t.maybe_stuck;
+    if (t.device_silent === true) return true;
     if (!ACTIVE_TASK_STATUS_SET.has(String(t.status || '').trim().toLowerCase())) return false;
     const dp = String(t.device_presence || '').trim().toLowerCase();
     return dp === 'silent' || dp === 'never';
@@ -7282,11 +7277,8 @@ p,.onb-helper{text-wrap:pretty}
   }
 
   function resolveStuckTasks(tasks, overview = null) {
-    const ovList = Array.isArray(overview && overview.stuck_tasks) ? overview.stuck_tasks : null;
-    if (ovList && ovList.length > 0) return ovList;
-    const fromTasks = (Array.isArray(tasks) ? tasks : []).filter(t => isTaskQuietOrStuck(t));
-    if (fromTasks.length > 0) return fromTasks;
-    return ovList || [];
+    if (overview && Array.isArray(overview.stuck_tasks)) return overview.stuck_tasks;
+    return (Array.isArray(tasks) ? tasks : []).filter(t => isTaskQuietOrStuck(t));
   }
 
   function resolveMilestoneHealth(m) {
@@ -11776,14 +11768,20 @@ p,.onb-helper{text-wrap:pretty}
       const rt = p.summary?.repo_todos;
       return rt ? Math.max(0, (Number(rt.total) || 0) - (Number(rt.done) || 0)) : 0;
     };
+    const liveRunOfSummary = s => {
+      if (s && s.task_live_running !== undefined && s.task_live_running !== null && Number.isFinite(Number(s.task_live_running))) {
+        return Math.max(0, Number(s.task_live_running));
+      }
+      return Number((s && s.task_running) || 0);
+    };
     projs.sort((a, b) => {
       const pinDiff = Number(prefs.pinned.has(b.project_id)) - Number(prefs.pinned.has(a.project_id));
       if (pinDiff !== 0) return pinDiff;
       if (prefs.sort === 'pct') return pctOf(b) - pctOf(a);
       if (prefs.sort === 'todos') return openTodosOf(b) - openTodosOf(a);
-      if (prefs.sort === 'active') return (b.summary?.task_running || 0) - (a.summary?.task_running || 0);
+      if (prefs.sort === 'active') return liveRunOfSummary(b.summary) - liveRunOfSummary(a.summary);
       if (prefs.sort === 'name') return String(a.name || '').localeCompare(String(b.name || ''));
-      return riskScore(b) - riskScore(a) || (b.summary?.task_running || 0) - (a.summary?.task_running || 0);
+      return riskScore(b) - riskScore(a) || liveRunOfSummary(b.summary) - liveRunOfSummary(a.summary);
     });
 
     const activeCnt = baseProjs.filter(p => p.status === 'active').length;
@@ -11901,10 +11899,11 @@ p,.onb-helper{text-wrap:pretty}
     const sparkBarHtml = s => {
       const tot = Math.max(1, s.task_total || 0);
       const d = Math.round(((s.task_done || 0) / tot) * 100);
-      const r = Math.round(((s.task_running || 0) / tot) * 100);
+      const liveRun = liveRunOfSummary(s);
+      const r = Math.round((liveRun / tot) * 100);
       const blk = Math.round(((s.task_blocked || 0) / tot) * 100);
       const q = Math.max(0, 100 - d - r - blk);
-      const tip = `완료 ${s.task_done || 0} · 실행 ${s.task_running || 0} · 차단 ${s.task_blocked || 0} · 대기 ${Math.max(0, (s.task_total || 0) - (s.task_done || 0) - (s.task_running || 0) - (s.task_blocked || 0))}`;
+      const tip = `완료 ${s.task_done || 0} · 실행 ${liveRun} · 차단 ${s.task_blocked || 0} · 대기 ${Math.max(0, (s.task_total || 0) - (s.task_done || 0) - liveRun - (s.task_blocked || 0))}`;
       return `<div class="pf-spark" title="${esc(tip)}" aria-label="${esc(tip)}">${d ? `<span class="pf-spark-seg done" style="width:${d}%"></span>` : ''}${r ? `<span class="pf-spark-seg run" style="width:${r}%"></span>` : ''}${blk ? `<span class="pf-spark-seg blk" style="width:${blk}%"></span>` : ''}${q ? `<span class="pf-spark-seg q" style="width:${q}%"></span>` : ''}</div>`;
     };
 
@@ -11994,7 +11993,7 @@ p,.onb-helper{text-wrap:pretty}
                     <td data-label="프로젝트"><div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap"><span style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0"></span><b>${esc(p.name)}</b><span class="mono muted" style="font-size:10.5px">${esc(p.repo)}</span></div></td>
                     <td data-label="상태"><span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span></td>
                     <td data-label="진척률" class="num" style="min-width:110px"><div style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><b class="mono">${pct}%</b><div style="flex:1;max-width:120px">${sparkBarHtml(s)}</div></div></td>
-                    <td data-label="과제 (완/실/차)" class="num mono">${s.task_done || 0} / ${s.task_running || 0} / <span style="color:${(s.task_blocked || 0) > 0 ? 'var(--red)' : 'inherit'}">${s.task_blocked || 0}</span></td>
+                    <td data-label="과제 (완/실/차)" class="num mono">${s.task_done || 0} / ${liveRunOfSummary(s)} / <span style="color:${(s.task_blocked || 0) > 0 ? 'var(--red)' : 'inherit'}">${s.task_blocked || 0}</span></td>
                     <td data-label="오픈 TODO" class="num mono">${oTodo > 0 ? `<span class="badge cyan">${oTodo}건</span>` : '<span class="muted">0</span>'}</td>
                     <td data-label="미결정·커밋 지연" class="num mono">${s.inbox_count || 0} · ${s.drift_count || 0}</td>
                     <td><button class="btn xs primary" data-open-ws="${esc(p.project_id)}">진입</button></td>
@@ -12032,7 +12031,7 @@ p,.onb-helper{text-wrap:pretty}
               dDayTitle = `${pMs.title || pMs.milestone_id} (${pMs.milestone_id})`;
             }
           }
-          const runCnt = s.task_running || 0;
+          const runCnt = liveRunOfSummary(s);
           const rt = s.repo_todos;
           const rtHas = Boolean(rt && rt.total > 0);
           const rtIsGh = Boolean(rtHas && rt.source === 'github');
@@ -23625,7 +23624,31 @@ p,.onb-helper{text-wrap:pretty}
     }
   }
 
+  const PRESENCE_REFRESH_INTERVAL_MS = 60_000;
+  let _presenceRefreshTimer = null;
+
+  function stopPresenceRefreshTimer() {
+    if (_presenceRefreshTimer !== null) {
+      clearInterval(_presenceRefreshTimer);
+      _presenceRefreshTimer = null;
+    }
+  }
+
+  function startPresenceRefreshTimer() {
+    stopPresenceRefreshTimer();
+    _presenceRefreshTimer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (!state.auth || !state.auth.authenticated) return;
+      if (typeof refreshAll === 'function') refreshAll();
+    }, PRESENCE_REFRESH_INTERVAL_MS);
+  }
+
   function startWakeWatch() {
+    if (startWakeWatch._started) {
+      startPresenceRefreshTimer();
+      return;
+    }
+    startWakeWatch._started = true;
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') handleWakeReconnect('visible');
     });
@@ -23637,6 +23660,8 @@ p,.onb-helper{text-wrap:pretty}
         handleWakeReconnect('pageshow');
       }
     });
+    window.addEventListener('pagehide', stopPresenceRefreshTimer);
+    window.addEventListener('beforeunload', stopPresenceRefreshTimer);
     window.addEventListener('online', () => {
       const ob = document.getElementById('offlineBanner');
       if (ob) ob.hidden = true;
@@ -23654,6 +23679,7 @@ p,.onb-helper{text-wrap:pretty}
         handleWakeReconnect('clock-jump');
       }
     }, 2000);
+    startPresenceRefreshTimer();
   }
 
   document.addEventListener('focusout', () => setTimeout(flushPendingSseRefresh, 60));

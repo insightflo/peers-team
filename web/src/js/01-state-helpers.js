@@ -189,13 +189,7 @@
     const s = String(rawId || '').trim();
     if (!s) return '';
     if (s.length <= 6) return s;
-    let h = 2166136261 >>> 0;
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 16777619) >>> 0;
-    }
-    if (kind === 'milestone') return `#${100 + (h % 900)}`;
-    return `#${1000 + (h % 9000)}`;
+    return `#${s.slice(-5)}`;
   }
 
   const ICO_SVG_PATHS = Object.freeze({
@@ -513,7 +507,8 @@
 
   function isTaskQuietOrStuck(t) {
     if (!t || typeof t !== 'object') return false;
-    if (t.maybe_stuck === true || t.device_silent === true) return true;
+    if (typeof t.maybe_stuck === 'boolean') return t.maybe_stuck;
+    if (t.device_silent === true) return true;
     if (!ACTIVE_TASK_STATUS_SET.has(String(t.status || '').trim().toLowerCase())) return false;
     const dp = String(t.device_presence || '').trim().toLowerCase();
     return dp === 'silent' || dp === 'never';
@@ -532,11 +527,8 @@
   }
 
   function resolveStuckTasks(tasks, overview = null) {
-    const ovList = Array.isArray(overview && overview.stuck_tasks) ? overview.stuck_tasks : null;
-    if (ovList && ovList.length > 0) return ovList;
-    const fromTasks = (Array.isArray(tasks) ? tasks : []).filter(t => isTaskQuietOrStuck(t));
-    if (fromTasks.length > 0) return fromTasks;
-    return ovList || [];
+    if (overview && Array.isArray(overview.stuck_tasks)) return overview.stuck_tasks;
+    return (Array.isArray(tasks) ? tasks : []).filter(t => isTaskQuietOrStuck(t));
   }
 
   function resolveMilestoneHealth(m) {

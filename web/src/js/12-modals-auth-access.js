@@ -2749,7 +2749,31 @@
     }
   }
 
+  const PRESENCE_REFRESH_INTERVAL_MS = 60_000;
+  let _presenceRefreshTimer = null;
+
+  function stopPresenceRefreshTimer() {
+    if (_presenceRefreshTimer !== null) {
+      clearInterval(_presenceRefreshTimer);
+      _presenceRefreshTimer = null;
+    }
+  }
+
+  function startPresenceRefreshTimer() {
+    stopPresenceRefreshTimer();
+    _presenceRefreshTimer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (!state.auth || !state.auth.authenticated) return;
+      if (typeof refreshAll === 'function') refreshAll();
+    }, PRESENCE_REFRESH_INTERVAL_MS);
+  }
+
   function startWakeWatch() {
+    if (startWakeWatch._started) {
+      startPresenceRefreshTimer();
+      return;
+    }
+    startWakeWatch._started = true;
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') handleWakeReconnect('visible');
     });
@@ -2761,6 +2785,8 @@
         handleWakeReconnect('pageshow');
       }
     });
+    window.addEventListener('pagehide', stopPresenceRefreshTimer);
+    window.addEventListener('beforeunload', stopPresenceRefreshTimer);
     window.addEventListener('online', () => {
       const ob = document.getElementById('offlineBanner');
       if (ob) ob.hidden = true;
@@ -2778,6 +2804,7 @@
         handleWakeReconnect('clock-jump');
       }
     }, 2000);
+    startPresenceRefreshTimer();
   }
 
   document.addEventListener('focusout', () => setTimeout(flushPendingSseRefresh, 60));
