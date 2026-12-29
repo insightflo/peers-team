@@ -832,7 +832,7 @@ fn authenticate_mcp_caller(
     }
 
     if state.auth.mode.is_enabled() {
-        if let Some(human) = state.auth.authenticate_human(req) {
+        if let Some(human) = state.authenticate_human(req) {
             return Ok(McpCaller {
                 device_host_id: None,
                 raw_device_token: None,

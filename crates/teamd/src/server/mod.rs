@@ -134,6 +134,14 @@ pub(crate) struct ServerState {
 }
 
 impl ServerState {
+    pub(crate) fn authenticate_human(&self, req: &HttpRequest) -> Option<crate::auth::AuthIdentity> {
+        let now = now_unix_sec();
+        self.auth.authenticate_human_checked(req, |token| {
+            let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            is_session_token_revoked(&conn, token, now)
+        })
+    }
+
     pub(crate) fn publish(&self, reason: &str, extra: Option<Value>) {
         match extra {
             Some(Value::Object(map)) => self.bus.broadcast_with_extra(reason, Some(&map)),
@@ -223,6 +231,8 @@ impl TeamServer {
         let conn = db::connect(&config.db_path)
             .map_err(|e| format!("failed to open SQLite DB {}: {e}", config.db_path.display()))?;
         db::init_db(&conn).map_err(|e| format!("failed to initialize DB schema: {e}"))?;
+        init_revoked_sessions_table(&conn)
+            .map_err(|e| format!("failed to initialize revoked_sessions schema: {e}"))?;
         if config.seed {
             seed::seed_demo_data(&conn, false)
                 .map_err(|e| format!("failed to seed demo data: {e}"))?;

@@ -541,13 +541,15 @@ impl AuthConfig {
         format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{secure}")
     }
 
-    /// Sign a stateless session token (`<base64url(payload)>.<base64url(hmac)>`).
+    /// Sign a session token (`<base64url(payload)>.<base64url(hmac)>`).
+    /// Includes a random `jti` so consecutive logins within the same second are distinct.
     pub fn sign_session_token(&self, user: &str, iat: u64, exp: u64) -> String {
         let payload = json!({
             "u": user,
             "m": "password",
             "iat": iat,
             "exp": exp,
+            "jti": generate_random_hex(16),
         });
         let payload_bytes = serde_json::to_vec(&payload).unwrap_or_default();
         let payload_b64 = base64url_encode(&payload_bytes);
@@ -558,11 +560,40 @@ impl AuthConfig {
 
     /// Verify a `Cookie` header for a valid, non-expired `teamd_session` token.
     pub fn verify_session_cookie(&self, cookie_header: Option<&str>) -> Option<AuthIdentity> {
-        let token = extract_cookie(cookie_header, SESSION_COOKIE_NAME)?;
-        self.verify_session_token_at(token, now_unix_sec())
+        self.verify_session_cookie_checked(cookie_header, |_| false)
     }
 
+    /// Verify a `Cookie` header for a valid, non-expired, non-revoked `teamd_session` token.
+    pub fn verify_session_cookie_checked(
+        &self,
+        cookie_header: Option<&str>,
+        is_revoked: impl FnOnce(&str) -> bool,
+    ) -> Option<AuthIdentity> {
+        let token = extract_cookie(cookie_header, SESSION_COOKIE_NAME)?;
+        let (identity, _) = self.verify_session_token_with_exp_at(token, now_unix_sec())?;
+        if is_revoked(token) {
+            return None;
+        }
+        Some(identity)
+    }
+
+    /// Return the `exp` timestamp (Unix seconds) if `token` has a valid signature and is unexpired.
+    pub fn verified_session_expiry(&self, token: &str) -> Option<u64> {
+        self.verify_session_token_with_exp_at(token, now_unix_sec())
+            .map(|(_, exp)| exp)
+    }
+
+    #[cfg(test)]
     fn verify_session_token_at(&self, token: &str, now_sec: u64) -> Option<AuthIdentity> {
+        self.verify_session_token_with_exp_at(token, now_sec)
+            .map(|(identity, _)| identity)
+    }
+
+    fn verify_session_token_with_exp_at(
+        &self,
+        token: &str,
+        now_sec: u64,
+    ) -> Option<(AuthIdentity, u64)> {
         let mut parts = token.split('.');
         let payload_b64 = parts.next().filter(|s| !s.is_empty())?;
         let sig_b64 = parts.next().filter(|s| !s.is_empty())?;
@@ -588,10 +619,13 @@ impl AuthConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())?;
 
-        Some(AuthIdentity {
-            user: user.to_string(),
-            provider: "password",
-        })
+        Some((
+            AuthIdentity {
+                user: user.to_string(),
+                provider: "password",
+            },
+            exp,
+        ))
     }
 
     /// Return the normalized Cloudflare Access JWKS URL if `cf_team_domain` is configured.
@@ -826,15 +860,24 @@ impl AuthConfig {
 
     /// Authenticate a human HTTP request according to `self.mode`.
     pub fn authenticate_human(&self, req: &HttpRequest) -> Option<AuthIdentity> {
+        self.authenticate_human_checked(req, |_| false)
+    }
+
+    /// Authenticate a human HTTP request, consulting `is_revoked` for password session tokens.
+    pub fn authenticate_human_checked(
+        &self,
+        req: &HttpRequest,
+        is_revoked: impl FnOnce(&str) -> bool,
+    ) -> Option<AuthIdentity> {
         match self.mode {
             AuthMode::None => Some(AuthIdentity {
                 user: "local".to_string(),
                 provider: "none",
             }),
-            AuthMode::Password => self.verify_session_cookie(req.header("cookie")),
+            AuthMode::Password => self.verify_session_cookie_checked(req.header("cookie"), is_revoked),
             AuthMode::Cloudflare => self.verify_cloudflare_request(req),
             AuthMode::Both => self
-                .verify_session_cookie(req.header("cookie"))
+                .verify_session_cookie_checked(req.header("cookie"), is_revoked)
                 .or_else(|| self.verify_cloudflare_request(req)),
         }
     }

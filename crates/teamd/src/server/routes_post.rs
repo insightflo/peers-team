@@ -219,6 +219,9 @@ pub(super) fn handle_post(
 
     // POST /api/auth/logout
     if path == "/api/auth/logout" {
+        if let Err(resp) = invalidate_session_on_logout(req, state) {
+            return resp;
+        }
         let cookie = AuthConfig::clear_session_cookie(is_https_request(req));
         return HttpResponse::json(200, json!({"ok": true, "authenticated": false}))
             .with_header("Set-Cookie", cookie);
