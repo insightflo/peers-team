@@ -467,6 +467,8 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                         fork_id=body.get("fork_id"),
                         phase=body.get("phase"),
                         task_kind=str(body.get("task_kind") or "coding"),
+                        target_head=body.get("target_head"),
+                        is_human=False,
                     )
                 self.teamd.bus.publish(
                     "heartbeat",
@@ -537,13 +539,16 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/tasks":
-                if not is_person_at_console(self.headers):
+                is_human = is_person_at_console(self.headers)
+                if not is_human:
                     refusal = completion.agent_new_task_refusal(str(body.get("status") or ""))
                     if refusal is not None:
                         self._send_agent_cannot_finish(refusal)
                         return
+                create_body = dict(body)
+                create_body["is_human"] = is_human
                 with self.teamd.db_lock:
-                    created = db.create_task(self.teamd.conn, body)
+                    created = db.create_task(self.teamd.conn, create_body)
                 self.teamd.bus.publish("task_created", {"task_id": created["task_id"]})
                 self._send_json(HTTPStatus.CREATED, created)
                 return
@@ -732,6 +737,9 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                             assignee_id=assignee_id,
                             priority=body.get("priority"),
                             expected_version=transition_expected_version,
+                            target_head=body.get("target_head"),
+                            is_human=is_person_at_console(self.headers),
+                            host_id=body.get("host_id"),
                         )
                 self.teamd.bus.publish("task_transition", {"task_id": task_id, "status": updated["status"]})
                 self._send_json(HTTPStatus.OK, updated)
@@ -962,7 +970,12 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 actor = str(body.get("actor") or "human")
                 with self.teamd.db_lock:
                     updated = db.update_task(
-                        self.teamd.conn, task_id, body, actor=actor
+                        self.teamd.conn,
+                        task_id,
+                        body,
+                        actor=actor,
+                        is_human=is_person_at_console(self.headers),
+                        host_id=body.get("host_id"),
                     )
                 self.teamd.bus.publish("task_updated", {"task_id": task_id})
                 self._send_json(HTTPStatus.OK, updated)
