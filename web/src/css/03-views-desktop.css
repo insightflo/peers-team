@@ -1309,7 +1309,6 @@ tr:hover td{background:var(--surface-2)}
   background:var(--surface);box-shadow:none;border-color:var(--border);
 }
 :root[data-theme="dark"] .folder-tab .ft-ear path[fill="#ffffff"]{fill:var(--surface)}
-:root[data-theme="dark"] .icon-rail::after{opacity:0}
 :root[data-theme="dark"] .toast,:root[data-theme="dark"] .brand-logo,:root[data-theme="dark"] .badge.dark,
 :root[data-theme="dark"] .gantt-bar.ms-bar,:root[data-theme="dark"] .auth-brand-ico,
 :root[data-theme="dark"] .auth-emblem,:root[data-theme="dark"] .auth-submit{
@@ -1319,7 +1318,7 @@ tr:hover td{background:var(--surface-2)}
 :root[data-theme="dark"] .toast.err{background:#991b1b;color:#fef2f2;border:1px solid var(--red-bd)}
 :root[data-theme="dark"] .btn.emerald{background:#047857;border-color:#10b981;color:#ecfdf5}
 :root[data-theme="dark"] .btn.danger{background:#b91c1c;border-color:#ef4444;color:#fef2f2}
-:root[data-theme="dark"] .ft-badge:not(.zero),:root[data-theme="dark"] .rail-badge{background:#b45309;color:#fffbeb}
+:root[data-theme="dark"] .ft-badge:not(.zero){background:#b45309;color:#fffbeb}
 :root[data-theme="dark"] .bulk-float-bar{background:var(--surface);color:var(--text);border:1px solid var(--border-2);box-shadow:var(--shadow-lg)}
 :root[data-theme="dark"] .bulk-float-bar .btn{background:var(--surface-2);border-color:var(--border-2);color:var(--text)}
 :root[data-theme="dark"] .bulk-float-bar .btn.cyan{background:#0e7490;border-color:#22d3ee;color:#ecfeff}

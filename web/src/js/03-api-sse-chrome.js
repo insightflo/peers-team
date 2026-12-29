@@ -290,19 +290,11 @@
     const alertChip = document.getElementById('topAlertChip');
     alertChip.className = `status-chip ${alertTotal > 0 ? 'warn' : 'is-zero-quiet'}`;
 
-    const tInf = document.getElementById('tabInflightBadge');
-    tInf.textContent = needYou;
-    tInf.className = `ft-badge ${needYou === 0 ? 'zero' : ''}`;
-    const rInf = document.getElementById('railInflightBadge');
-    rInf.textContent = needYou;
-    rInf.hidden = needYou === 0;
-
     const tThr = document.getElementById('tabThreadBadge');
-    tThr.textContent = openThreads;
-    tThr.className = `ft-badge ${openThreads === 0 ? 'zero' : ''}`;
-    const rThr = document.getElementById('railThreadBadge');
-    rThr.textContent = openThreads;
-    rThr.hidden = openThreads === 0;
+    if (tThr) {
+      tThr.textContent = openThreads;
+      tThr.className = `ft-badge ${openThreads === 0 ? 'zero' : ''}`;
+    }
 
     const opsToolsBadge = document.getElementById('opsToolsBadge');
     if (opsToolsBadge) {
@@ -1486,11 +1478,6 @@
 
   function syncTabUi() {
     if (state.tab === 'wbs' || state.tab === 'tasks') state.lastWorkTab = state.tab;
-    document.querySelectorAll('.rail-btn[data-tab]').forEach(b => {
-      const sel = b.dataset.tab === state.tab;
-      b.classList.toggle('active', sel);
-      b.setAttribute('aria-current', sel ? 'page' : 'false');
-    });
     document.querySelectorAll('.folder-tab[data-tab]').forEach(b => {
       const sel = b.dataset.tab === state.tab;
       b.setAttribute('aria-selected', sel ? 'true' : 'false');
@@ -1623,10 +1610,16 @@
       b.classList.toggle('active', active);
       b.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
+    const isOpen = mode === 'full';
     const sideMenuBtn = document.getElementById('btnToggleSidebarMenu');
-    if (sideMenuBtn) sideMenuBtn.textContent = mode === 'full' ? '사이드바 닫기' : '사이드바 열기';
-    const sideRailBtn = document.getElementById('btnToggleSidebarRail');
-    if (sideRailBtn) sideRailBtn.setAttribute('aria-pressed', mode === 'full' ? 'true' : 'false');
+    if (sideMenuBtn) sideMenuBtn.textContent = isOpen ? '사이드바 닫기' : '사이드바 열기';
+    const sideTopBtn = document.getElementById('btnToggleSidebarTop');
+    if (sideTopBtn) {
+      sideTopBtn.classList.toggle('active', isOpen);
+      sideTopBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      sideTopBtn.setAttribute('aria-label', isOpen ? '사이드바 접기' : '사이드바 펼치기');
+      sideTopBtn.title = isOpen ? '사이드바 접기' : '사이드바 펼치기';
+    }
   }
 
   function flushPanZoomCleanups() {
