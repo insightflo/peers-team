@@ -75,6 +75,14 @@ CREATE TABLE IF NOT EXISTS person_invites (
   created_at     INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS person_sessions (
+  token_hash     TEXT PRIMARY KEY,
+  person_id      TEXT NOT NULL REFERENCES people(person_id),
+  created_at     INTEGER NOT NULL,
+  expires_at     INTEGER NOT NULL,
+  revoked_at     INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS members (
   peer_id        TEXT PRIMARY KEY,
   host_id        TEXT NOT NULL REFERENCES devices(host_id),
@@ -344,6 +352,7 @@ CREATE INDEX IF NOT EXISTS idx_thread_interactions_thread
 CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_enrollment_codes_expires ON enrollment_codes(expires_at);
 CREATE INDEX IF NOT EXISTS idx_pairing_codes_expires ON pairing_codes(expires_at);
+CREATE INDEX IF NOT EXISTS idx_person_sessions_person ON person_sessions(person_id);
 
 CREATE TABLE IF NOT EXISTS mcp_connections (
     conn_id           TEXT PRIMARY KEY,
@@ -597,8 +606,16 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
            revoked_at     INTEGER,
            created_at     INTEGER NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS person_sessions (
+           token_hash     TEXT PRIMARY KEY,
+           person_id      TEXT NOT NULL REFERENCES people(person_id),
+           created_at     INTEGER NOT NULL,
+           expires_at     INTEGER NOT NULL,
+           revoked_at     INTEGER
+         );
          CREATE INDEX IF NOT EXISTS idx_devices_person ON devices(person_id);
-         CREATE INDEX IF NOT EXISTS idx_person_invites_person ON person_invites(person_id);",
+         CREATE INDEX IF NOT EXISTS idx_person_invites_person ON person_invites(person_id);
+         CREATE INDEX IF NOT EXISTS idx_person_sessions_person ON person_sessions(person_id);",
     )?;
 
     let ev_cols = table_columns(conn, "evidence")?;

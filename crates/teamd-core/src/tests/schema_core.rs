@@ -54,6 +54,7 @@ fn test_schema_10_tables_wal_and_safe_migrations() {
     expected.insert("person_projects".to_string());
     expected.insert("person_invites".to_string());
     expected.insert("milestone_audit".to_string());
+    expected.insert("person_sessions".to_string());
     assert_eq!(tables, expected);
 
     // Verify members table does NOT have denormalized active_tasks column

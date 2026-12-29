@@ -813,3 +813,150 @@ fn inbox_check_task_resolves_human_assignee_name() {
     );
     assert!(!fallback_sub.contains("미배정"), "unexpected 미배정 in: {fallback_sub}");
 }
+
+#[test]
+fn inbox_me_web_verifying_surfaces_immediately_without_duplicate_check_task() {
+    let conn = setup_seeded();
+    let now = crate::db::now_ms();
+    let invited = create_person_and_invite(&conn, "서연", &["peers-bridge".into()], Some(10))
+        .expect("invite person");
+    let seoyeon_id = invited["person_id"].as_str().unwrap().to_string();
+
+    let t = create_task(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "다 했어요 즉시 확인",
+            "status": "verifying",
+            "assignee_kind": "human",
+            "assignee_person_id": seoyeon_id
+        }),
+    )
+    .unwrap();
+    let tid = t["task_id"].as_str().unwrap();
+
+    // Stamp latest transition to verifying via me_web ("다 했어요"), matching people.rs / claim.rs.
+    let me_web_detail = json!({
+        "from": "running",
+        "to": "verifying",
+        "via": "me_web",
+        "person_id": seoyeon_id
+    })
+    .to_string();
+    conn.execute(
+        "INSERT INTO task_audit (task_id, at, actor, event, detail)
+         VALUES (?1, ?2, ?3, 'transition', ?4)",
+        rusqlite::params![tid, now, seoyeon_id, me_web_detail],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE tasks SET updated_at = ?1, lease_until = NULL WHERE task_id = ?2",
+        rusqlite::params![now, tid],
+    )
+    .unwrap();
+
+    // 1. Appears immediately (no 30-minute wait) as member_check, not check_task.
+    let inbox_now = list_inbox(&conn, Some("peers-bridge")).unwrap();
+    let mc_item = inbox_now
+        .iter()
+        .find(|i| i["kind"] == "member_check" && i["ref_id"] == tid)
+        .expect("me_web verifying task should appear immediately as member_check");
+    assert_eq!(mc_item["severity"], "warn");
+    let sub = mc_item["subtitle"].as_str().unwrap();
+    assert!(
+        sub.contains("담당: 서연"),
+        "expected assignee name in subtitle, got: {sub}"
+    );
+    assert!(
+        sub.contains("팀원이 완료를 알렸습니다. 확인이 필요합니다"),
+        "expected me_web subtitle message, got: {sub}"
+    );
+    assert!(
+        !inbox_now
+            .iter()
+            .any(|i| i["kind"] == "check_task" && i["ref_id"] == tid),
+        "me_web verifying task must not also appear as check_task"
+    );
+
+    // 2. Even after TTL_VERIFYING_MS (30+ minutes), still member_check and NOT duplicated in check_task.
+    let old = now - teamd_invariants::TTL_VERIFYING_MS - 60_000;
+    conn.execute(
+        "UPDATE tasks SET updated_at = ?1, lease_until = NULL WHERE task_id = ?2",
+        rusqlite::params![old, tid],
+    )
+    .unwrap();
+    let inbox_old = list_inbox(&conn, Some("peers-bridge")).unwrap();
+    let mc_count = inbox_old
+        .iter()
+        .filter(|i| i["kind"] == "member_check" && i["ref_id"] == tid)
+        .count();
+    assert_eq!(mc_count, 1, "expected exactly one member_check entry after TTL");
+    assert!(
+        !inbox_old
+            .iter()
+            .any(|i| i["kind"] == "check_task" && i["ref_id"] == tid),
+        "me_web verifying task must not duplicate into check_task after TTL"
+    );
+
+    // 3. Sent back to running and re-entered verifying by an agent (not me_web):
+    // stale me_web row must NOT keep forcing member_check.
+    let back_to_running = json!({
+        "from": "verifying",
+        "to": "running"
+    })
+    .to_string();
+    let agent_verifying = json!({
+        "from": "running",
+        "to": "verifying"
+    })
+    .to_string();
+    conn.execute(
+        "INSERT INTO task_audit (task_id, at, actor, event, detail)
+         VALUES (?1, ?2, 'agent-1', 'transition', ?3)",
+        rusqlite::params![tid, now + 1, back_to_running],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO task_audit (task_id, at, actor, event, detail)
+         VALUES (?1, ?2, 'agent-1', 'transition', ?3)",
+        rusqlite::params![tid, now + 2, agent_verifying],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE tasks SET updated_at = ?1, lease_until = NULL WHERE task_id = ?2",
+        rusqlite::params![now + 2, tid],
+    )
+    .unwrap();
+    let inbox_reentered = list_inbox(&conn, Some("peers-bridge")).unwrap();
+    assert!(
+        !inbox_reentered
+            .iter()
+            .any(|i| i["kind"] == "member_check" && i["ref_id"] == tid),
+        "stale me_web audit row must not trigger member_check after non-me_web verifying transition"
+    );
+    assert!(
+        !inbox_reentered
+            .iter()
+            .any(|i| i["kind"] == "check_task" && i["ref_id"] == tid),
+        "non-me_web verifying task should wait TTL before appearing as check_task"
+    );
+
+    // Once TTL elapses for the non-me_web verifying transition, it shows up as check_task only.
+    conn.execute(
+        "UPDATE tasks SET updated_at = ?1, lease_until = NULL WHERE task_id = ?2",
+        rusqlite::params![old, tid],
+    )
+    .unwrap();
+    let inbox_reentered_old = list_inbox(&conn, Some("peers-bridge")).unwrap();
+    assert!(
+        !inbox_reentered_old
+            .iter()
+            .any(|i| i["kind"] == "member_check" && i["ref_id"] == tid)
+    );
+    assert!(
+        inbox_reentered_old
+            .iter()
+            .any(|i| i["kind"] == "check_task" && i["ref_id"] == tid)
+    );
+}
