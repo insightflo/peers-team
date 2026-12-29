@@ -334,13 +334,17 @@
     const rfThread = (state.threads || []).find(x => x.task_id === t.task_id);
     const rfDeps = parseList(t.depends_on);
     const rfPrioCls = t.priority === 'P0' ? 'danger' : (t.priority === 'P1' ? 'warn' : '');
+    const isHumanTask = isHumanAssignedTask(t);
+    const rfAssigneeHtml = isHumanTask
+      ? `<span class="pt-human-assignee"><span class="badge pt-human-badge">사람</span> ${esc(resolvePeerDisplayName(t.assignee_person_id || '', t))}</span>`
+      : esc(resolvePeerDisplayName(t.assignee_id || '-', t));
     const rfSummaryHtml = `
       <div class="insp-sec mob-insp-readfirst">
         <h4>핵심 요약</h4>
         <div class="mob-rf-grid">
           ${mobReadFirstCell('상태', statusBadge(t.status))}
           ${mobReadFirstCell('우선순위', `<span class="badge ${rfPrioCls}">${esc(t.priority || '-')}</span>`)}
-          ${mobReadFirstCell('담당', esc(resolvePeerDisplayName(t.assignee_id || '-', t)))}
+          ${mobReadFirstCell('담당', rfAssigneeHtml)}
           ${mobReadFirstCell('일정', esc(fmtDateRange(t.start_at, t.due_at)))}
           ${rfArea ? mobReadFirstCell('영역', esc(rfArea.name)) : ''}
           ${t.pr_number ? mobReadFirstCell('PR', `<span class="badge cyan">#${esc(t.pr_number)}</span>`) : ''}
@@ -452,8 +456,31 @@
         </div>
       </div>
     `;
+    const inspCanStart = !isTaskProgressDoneStatus(t.status) && t.status !== 'running' && t.status !== 'cancelled';
+    const inspStatusActionsHtml = `
+      <div class="insp-sec pt-insp-status-sec">
+        <div class="pt-insp-status-bar">
+          <span class="muted" style="font-size:11.5px">상태 빠른 전환</span>
+          <div class="pt-insp-status-btns">
+            ${inspCanStart ? `<button type="button" class="btn xs primary" id="btnStartTaskInsp">하는 중 시작</button>` : ''}
+            ${!isTaskProgressDoneStatus(t.status) && t.status !== 'cancelled' ? `<button type="button" class="btn xs emerald" id="btnQuickDoneTaskInsp">완료</button>` : ''}
+          </div>
+        </div>
+        <div id="taskAssignRunPrompt" class="pt-assign-run-inline" hidden>
+          <p class="pt-assign-run-msg">누가 할지 먼저 정해 주세요</p>
+          <div class="pt-assign-run-row">
+            <select id="taskAssignRunSel" aria-label="시작할 담당자 선택">${buildAssigneeSelectOptionsHtml(t.project_id || state.projectId, getTaskAssigneeValue(t), { unassignedLabel: '담당자 선택...' })}</select>
+            <button type="button" class="btn sm primary" id="btnTaskAssignAndRun">담당 정하고 시작</button>
+            <button type="button" class="btn sm ghost" id="btnTaskAssignRunCancel">취소</button>
+          </div>
+          <div id="taskAssignRunErr" class="pt-inline-err" role="alert" hidden></div>
+        </div>
+        <div id="taskTransitionInlineErr" class="pt-inline-err" role="alert" hidden></div>
+      </div>
+    `;
     setInspector('할일', `${fmtHumanId(t.task_id, 'task')} · ${t.title}`, `${turnRetryBannerHtml}
       ${rfSummaryHtml}
+      ${inspStatusActionsHtml}
       ${uxiDetailHtml}
       <div class="insp-sec">
         <details class="mob-edit-disclosure">
@@ -466,7 +493,7 @@
               <div class="f-group"><label>마감일</label><input id="itDue" type="date" value="${fmtIsoInput(t.due_at)}"></div>
               <div class="f-group"><label>선행 의존 (쉼표 구분)</label><input id="itDeps" value="${esc(parseList(t.depends_on).join(', '))}" placeholder="T-01, T-02"><div id="itDepsErr" role="alert" style="color:var(--red);font-size:11px;margin-top:2px" hidden></div></div>
               <div class="f-group"><label>상위 작업 ID</label><input id="itParent" value="${esc(t.parent_task_id || '')}" placeholder="예: T-01"></div>
-              <div class="f-group"><label>담당자</label><input id="itAssignee" value="${esc(t.assignee_id || '')}"></div>
+              <div class="f-group"><label for="itAssignee">담당자</label><select id="itAssignee">${buildAssigneeSelectOptionsHtml(t.project_id || state.projectId, getTaskAssigneeValue(t), { unassignedLabel: '담당 없음' })}</select></div>
               <div class="f-group"><label>우선순위</label>
                 <select id="itPrio">${['P0', 'P1', 'P2'].map(p => `<option value="${p}" ${t.priority === p ? 'selected' : ''}>${p}</option>`).join('')}</select>
               </div>
@@ -516,7 +543,7 @@
       { key: 'due_at', id: 'itDue', norm: v => String(v ?? '').trim(), fromTask: tk => fmtIsoInput(tk.due_at) },
       { key: 'depends_on', id: 'itDeps', norm: v => String(v ?? '').split(',').map(s => s.trim()).filter(Boolean).join(','), fromTask: tk => parseList(tk.depends_on).join(', ') },
       { key: 'parent_task_id', id: 'itParent', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.parent_task_id ?? '') },
-      { key: 'assignee_id', id: 'itAssignee', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.assignee_id ?? '') },
+      { key: 'assignee_id', id: 'itAssignee', norm: v => String(v ?? '').trim(), fromTask: tk => getTaskAssigneeValue(tk) },
       { key: 'priority', id: 'itPrio', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.priority ?? 'P1') },
       { key: 'description', id: 'itDesc', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.description ?? '') },
       { key: 'spec_path', id: 'itSpecPath', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.spec_path ?? '') },
@@ -552,7 +579,18 @@
       const nextBaseline = snapshotTaskBaseline(fresh);
       for (const f of TASK_FORM_FIELDS) {
         const el = document.getElementById(f.id);
-        if (!el || dirtyKeys.has(f.key)) continue;
+        if (!el) continue;
+        if (f.id === 'itAssignee') {
+          const targetVal = dirtyKeys.has(f.key) ? String(el.value ?? '').trim() : nextBaseline[f.key];
+          el.innerHTML = buildAssigneeSelectOptionsHtml(
+            fresh.project_id || t.project_id || state.projectId,
+            targetVal,
+            { unassignedLabel: '담당 없음' }
+          );
+          el.value = targetVal;
+          continue;
+        }
+        if (dirtyKeys.has(f.key)) continue;
         el.value = nextBaseline[f.key];
       }
       formBaseline = nextBaseline;
@@ -577,6 +615,7 @@
       showInlineTaskErr('taskSaveInlineErr', '');
       try {
         const deps = document.getElementById('itDeps').value.split(',').map(s => s.trim()).filter(Boolean);
+        const assigneePatch = buildAssigneePatchPayload(document.getElementById('itAssignee').value);
         const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}`, {
           method: 'PATCH',
           body: JSON.stringify(buildTaskPatchBody({
@@ -585,7 +624,7 @@
             due_at: parseIsoDateMs(document.getElementById('itDue').value, true),
             depends_on: deps,
             parent_task_id: document.getElementById('itParent').value.trim() || null,
-            assignee_id: document.getElementById('itAssignee').value.trim() || null,
+            ...assigneePatch,
             priority: document.getElementById('itPrio').value,
             description: document.getElementById('itDesc').value.trim(),
             spec_path: document.getElementById('itSpecPath').value.trim() || null,
@@ -619,14 +658,86 @@
         toast(msg, 'err');
       }
     });
-    document.getElementById('btnDoneTaskInsp').addEventListener('click', async () => {
+    const showInlineAssignRunPrompt = (initialErr = '') => {
+      const box = document.getElementById('taskAssignRunPrompt');
+      const errBox = document.getElementById('taskAssignRunErr');
+      if (box) box.hidden = false;
+      if (errBox) {
+        errBox.textContent = initialErr;
+        errBox.hidden = !initialErr;
+      }
+      document.getElementById('taskAssignRunSel')?.focus();
+    };
+    const handleInspDone = async () => {
+      showInlineTaskErr('taskTransitionInlineErr', '');
       try {
         const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
           method: 'POST', body: JSON.stringify({ status: 'done', actor: 'human' })
         });
         toast('완료 처리되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        const msg = String(err?.message || '완료 처리에 실패했습니다.');
+        showInlineTaskErr('taskTransitionInlineErr', msg);
+        toast(msg, 'err');
+      }
+    };
+    document.getElementById('btnDoneTaskInsp')?.addEventListener('click', handleInspDone);
+    document.getElementById('btnQuickDoneTaskInsp')?.addEventListener('click', handleInspDone);
+    document.getElementById('btnStartTaskInsp')?.addEventListener('click', async () => {
+      showInlineTaskErr('taskTransitionInlineErr', '');
+      try {
+        const r = await transitionTaskWithAssigneeGuard(t, 'running', {
+          onNeedAssignee: (_tk, serverMsg) => showInlineAssignRunPrompt(serverMsg || ''),
+          onSuccess: async res => {
+            if (res && res.version !== undefined && res.version !== null) t.version = res.version;
+            toast(`${fmtHumanId(t.task_id, 'task')} → 하는 중 시작됨`, 'ok', undoToastAction(res?._undoEntryId));
+            await refreshAll();
+            const fresh = (state.tasks || []).find(x => x.task_id === t.task_id);
+            if (fresh) await openTaskInspector(fresh);
+          }
+        });
+        if (r && r.prompted) return;
+      } catch (err) {
+        const msg = String(err?.message || '시작 처리에 실패했습니다.');
+        showInlineTaskErr('taskTransitionInlineErr', msg);
+        toast(msg, 'err');
+      }
+    });
+    document.getElementById('btnTaskAssignRunCancel')?.addEventListener('click', () => {
+      const box = document.getElementById('taskAssignRunPrompt');
+      if (box) box.hidden = true;
+      showInlineTaskErr('taskAssignRunErr', '');
+    });
+    document.getElementById('btnTaskAssignAndRun')?.addEventListener('click', async () => {
+      const sel = document.getElementById('taskAssignRunSel');
+      const rawVal = String((sel && sel.value) || '').trim();
+      const parsed = parseAssigneeSelection(rawVal);
+      if (!parsed.kind) {
+        showInlineTaskErr('taskAssignRunErr', '누가 할지 먼저 정해 주세요.');
+        sel?.focus();
+        return;
+      }
+      showInlineTaskErr('taskAssignRunErr', '');
+      const btn = document.getElementById('btnTaskAssignAndRun');
+      if (btn) btn.disabled = true;
+      try {
+        const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
+          method: 'POST',
+          body: JSON.stringify({ status: 'running', actor: 'human', ...buildAssigneePatchPayload(rawVal) })
+        });
+        const label = parsed.kind === 'human'
+          ? lookupPersonDisplayName(parsed.assignee_person_id)
+          : resolvePeerDisplayName(parsed.assignee_id);
+        toast(`${fmtHumanId(t.task_id, 'task')} · ${label} 담당으로 시작했습니다`, 'ok', undoToastAction(r?._undoEntryId));
+        await refreshAll();
+        const fresh = (state.tasks || []).find(x => x.task_id === t.task_id);
+        if (fresh) await openTaskInspector(fresh);
+      } catch (err) {
+        showInlineTaskErr('taskAssignRunErr', String(err?.message || '시작 처리에 실패했습니다.'));
+      } finally {
+        if (btn && btn.isConnected) btn.disabled = false;
+      }
     });
 
     // ---- BB-11: 실패 턴 1클릭 복구 (이어하기 · 재전송) ----
@@ -1364,7 +1475,7 @@
                 <b style="font-size:12.5px">${esc(fmtHumanId(linkedTask.task_id, 'task'))} · ${esc(linkedTask.title)}</b>
                 ${statusBadge(linkedTask.status)}
               </div>
-              <div class="muted" style="font-size:11.5px">담당: ${esc(resolvePeerDisplayName(linkedTask.assignee_id || '-', linkedTask))}${linkedTask.pr_number ? ` · PR #${esc(linkedTask.pr_number)}` : ''}</div>
+              <div class="muted" style="font-size:11.5px">담당: ${isHumanAssignedTask(linkedTask) ? `<span class="badge pt-human-badge">사람</span> ${esc(resolvePeerDisplayName(linkedTask.assignee_person_id || '', linkedTask))}` : esc(resolvePeerDisplayName(linkedTask.assignee_id || '-', linkedTask))}${linkedTask.pr_number ? ` · PR #${esc(linkedTask.pr_number)}` : ''}</div>
               <button type="button" class="btn xs" id="btnThrInspOpenTask">할일 상세 열기 ↗</button>
             </div>
           </div>` : ''}

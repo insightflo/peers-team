@@ -203,13 +203,15 @@
       ).join('');
       bar.querySelectorAll('[data-mob-qst]').forEach(b => b.addEventListener('click', async () => {
         try {
-          const r = await api(`/api/tasks/${encodeURIComponent(b.dataset.mobQid)}/transition`, {
-            method: 'POST', body: JSON.stringify({ status: b.dataset.mobQst, actor: 'human' })
+          const r = await transitionTaskWithAssigneeGuard(t, b.dataset.mobQst, {
+            onSuccess: async res => {
+              toast(`${fmtHumanId(b.dataset.mobQid, 'task')} → ${taskStatusKo(b.dataset.mobQst)} 변경됨`, 'ok', undoToastAction(res?._undoEntryId));
+              await refreshAll();
+              const updated = state.tasks.find(x => x.task_id === b.dataset.mobQid);
+              if (updated) await openTaskInspector(updated);
+            }
           });
-          toast(`${fmtHumanId(b.dataset.mobQid, 'task')} → ${b.dataset.mobQst} 변경됨`, 'ok', undoToastAction(r?._undoEntryId));
-          await refreshAll();
-          const updated = state.tasks.find(x => x.task_id === b.dataset.mobQid);
-          if (updated) await openTaskInspector(updated);
+          if (r && r.prompted) return;
         } catch (err) { toast(err.message, 'err'); }
       }));
     } else if (selObj.type === 'milestone' && selObj.data) {
@@ -874,11 +876,13 @@
         closeMobActionSheet();
         if (nextSt === t.status) return;
         try {
-          const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
-            method: 'POST', body: JSON.stringify({ status: nextSt, actor: 'human' })
+          const r = await transitionTaskWithAssigneeGuard(t, nextSt, {
+            onSuccess: async res => {
+              toast(`${fmtHumanId(t.task_id, 'task')} → ${taskStatusKo(nextSt)} 이동됨`, 'ok', undoToastAction(res?._undoEntryId));
+              await refreshAll();
+            }
           });
-          toast(`${fmtHumanId(t.task_id, 'task')} → ${nextSt} 이동됨`, 'ok', undoToastAction(r?._undoEntryId));
-          await refreshAll();
+          if (r && r.prompted) return;
         } catch (err) { toast(`전이 불가: ${err.message}`, 'err'); }
       }));
       body.querySelector('#btnMobMoveCopyId')?.addEventListener('click', async () => {
@@ -912,6 +916,7 @@
       if (f.host) parts.push(`장치: ${f.host}`);
       if (f.blockedOnly) parts.push('차단만');
       if (f.withPrOnly) parts.push('PR·증거');
+      if (f.mineOnly) parts.push('내 할일');
     }
     if (state.tab === 'areas' && state.areaFilter && state.areaFilter !== 'all') parts.push(`영역 필터`);
     if (state.tab === 'inflight' && ((state.infStageFilter && state.infStageFilter !== 'all') || state.infOneWayOnly)) parts.push('PR 필터');
@@ -928,7 +933,7 @@
       state.pfFilter = 'all';
       state.wbsQuickFilter = 'all';
       state.wbsCriticalOnly = false;
-      state.taskFacets = { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
+      state.taskFacets = { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false, mineOnly: false };
       state.areaFilter = 'all';
       state.infStageFilter = 'all';
       state.infOneWayOnly = false;

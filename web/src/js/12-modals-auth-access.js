@@ -346,6 +346,9 @@
         <div class="f-group"><label for="mtPrio">우선순위</label>
           <select id="mtPrio"><option value="P0">P0</option><option value="P1" selected>P1</option><option value="P2">P2</option></select>
         </div>
+        <div class="f-group"><label for="mtAssignee">담당자</label>
+          <select id="mtAssignee">${buildAssigneeSelectOptionsHtml(pid, '', { unassignedLabel: '담당 없음' })}</select>
+        </div>
         <div class="f-group"><label for="mtParent">상위 작업 ID</label><input id="mtParent" value="${esc(parentTaskId || '')}"></div>
         <div class="f-group"><label for="mtStart">시작일</label><input id="mtStart" type="date"></div>
         <div class="f-group"><label for="mtDue">마감일</label><input id="mtDue" type="date"></div>
@@ -358,23 +361,33 @@
       const uxiSpecVal = (document.getElementById('mtSpec')?.value || '').trim();
       const uxiSpecIsUrl = /^https?:\/\//i.test(uxiSpecVal);
       const uxiCriteriaLines = (document.getElementById('mtCriteria')?.value || '').split('\n').map(s => s.trim()).filter(Boolean);
+      const assigneeRaw = (document.getElementById('mtAssignee')?.value || '').trim();
+      const assignPayload = assigneeRaw ? buildAssigneePatchPayload(assigneeRaw) : {};
+      const taskBody = {
+        project_id: pid,
+        area_id: document.getElementById('mtArea').value,
+        milestone_id: document.getElementById('mtMs').value || null,
+        parent_task_id: document.getElementById('mtParent').value.trim() || null,
+        title: document.getElementById('mtTitle').value.trim(),
+        priority: document.getElementById('mtPrio').value,
+        start_at: parseIsoDateMs(document.getElementById('mtStart').value, false),
+        due_at: parseIsoDateMs(document.getElementById('mtDue').value, true),
+        description: (document.getElementById('mtDesc')?.value || '').trim(),
+        spec_path: uxiSpecVal && !uxiSpecIsUrl ? uxiSpecVal : null,
+        spec_url: uxiSpecVal && uxiSpecIsUrl ? uxiSpecVal : null,
+        issue_number: document.getElementById('mtIssue')?.value ? Number(document.getElementById('mtIssue').value) : null,
+        acceptance_criteria: uxiCriteriaLines.map((text, i) => ({ id: `ac-${i + 1}`, text, done: false }))
+      };
+      if (assignPayload.assignee_kind === 'human') {
+        taskBody.assignee_kind = 'human';
+        taskBody.assignee_person_id = assignPayload.assignee_person_id;
+      } else if (assignPayload.assignee_kind === 'agent') {
+        taskBody.assignee_kind = 'agent';
+        taskBody.assignee_id = assignPayload.assignee_id;
+      }
       await api('/api/tasks', {
         method: 'POST',
-        body: JSON.stringify({
-          project_id: pid,
-          area_id: document.getElementById('mtArea').value,
-          milestone_id: document.getElementById('mtMs').value || null,
-          parent_task_id: document.getElementById('mtParent').value.trim() || null,
-          title: document.getElementById('mtTitle').value.trim(),
-          priority: document.getElementById('mtPrio').value,
-          start_at: parseIsoDateMs(document.getElementById('mtStart').value, false),
-          due_at: parseIsoDateMs(document.getElementById('mtDue').value, true),
-          description: (document.getElementById('mtDesc')?.value || '').trim(),
-          spec_path: uxiSpecVal && !uxiSpecIsUrl ? uxiSpecVal : null,
-          spec_url: uxiSpecVal && uxiSpecIsUrl ? uxiSpecVal : null,
-          issue_number: document.getElementById('mtIssue')?.value ? Number(document.getElementById('mtIssue').value) : null,
-          acceptance_criteria: uxiCriteriaLines.map((text, i) => ({ id: `ac-${i + 1}`, text, done: false }))
-        })
+        body: JSON.stringify(taskBody)
       });
       toast('과제가 추가되었습니다.', 'ok');
       closeModal();
@@ -1799,8 +1812,12 @@
         password_enabled: Boolean(data.password_enabled),
         cloudflare_enabled: Boolean(data.cloudflare_enabled),
         user: data.user || null,
-        provider: data.provider || null
+        provider: data.provider || null,
+        person_id: data.person_id || data.member_person_id || null
       };
+      if (data.person_id || data.member_person_id) {
+        state.currentPersonId = String(data.person_id || data.member_person_id);
+      }
     } catch {
       // 서버 오프라인 시 기존 오프라인 배너 흐름으로 폴백
       state.auth = {
@@ -1809,7 +1826,8 @@
         password_enabled: false,
         cloudflare_enabled: false,
         user: null,
-        provider: null
+        provider: null,
+        person_id: null
       };
     }
     return state.auth.auth_mode === 'none' || state.auth.authenticated;

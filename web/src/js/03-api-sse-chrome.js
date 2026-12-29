@@ -367,6 +367,7 @@
     if (state.search.trim()) p.set('q', state.search.trim());
     if (state.pfFilter && state.pfFilter !== 'all') p.set('pf', state.pfFilter);
     if (state.taskFacets && state.taskFacets.status) p.set('tstat', state.taskFacets.status);
+    if (state.taskFacets && state.taskFacets.mineOnly) p.set('mine', '1');
     if (state.infStageFilter && state.infStageFilter !== 'all') p.set('istg', state.infStageFilter);
     if (state.roomKindFilter && state.roomKindFilter !== 'all') p.set('rkind', state.roomKindFilter);
     const qsStr = p.toString();
@@ -397,7 +398,7 @@
       state.pfFilter = 'all';
       state.infStageFilter = 'all';
       state.roomKindFilter = 'all';
-      if (state.taskFacets) state.taskFacets.status = '';
+      if (state.taskFacets) { state.taskFacets.status = ''; state.taskFacets.mineOnly = false; }
       syncSearchInputUi();
       return;
     }
@@ -416,7 +417,8 @@
     state.pfFilter = ['all','risk','active','done'].includes(pf) ? pf : 'all';
     const rawTstat = p.get('tstat') || '';
     const tstat = ['queued','running','verifying','verified','blocked','done'].includes(rawTstat) ? rawTstat : '';
-    state.taskFacets = Object.assign({ status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false }, state.taskFacets || {}, { status: tstat });
+    const mineOnly = p.get('mine') === '1' || sp.get('mine') === '1';
+    state.taskFacets = Object.assign({ status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false, mineOnly: false }, state.taskFacets || {}, { status: tstat, mineOnly });
     const istg = p.get('istg');
     state.infStageFilter = ['all','need_you','failing','review','shipping','landed','coding'].includes(istg) ? istg : 'all';
     const rkind = p.get('rkind');
@@ -440,10 +442,14 @@
   function openCirInlinePopover(anchorEl, title, options, onPick) {
     const opts = Array.isArray(options) ? options : [];
     if (typeof isMobileViewport === 'function' && isMobileViewport() && typeof openMobActionSheet === 'function') {
+      let lastMobGroup = '';
       const bodyHtml = `<div class="mob-sheet-list">${opts.map((opt, idx) => {
+        const grp = opt.group ? String(opt.group) : '';
+        const grpHtml = (grp && grp !== lastMobGroup) ? `<div class="cir-pop-group">${esc(grp)}</div>` : '';
+        lastMobGroup = grp;
         const label = String(opt.label ?? opt.value ?? '');
         const sub = opt.sub ? `<span class="muted" style="font-size:12px">${esc(String(opt.sub))}</span>` : '';
-        return `<button type="button" class="mob-sheet-row${opt.active ? ' active' : ''}" data-cir-mob-idx="${idx}"><span>${esc(label)}</span>${sub}</button>`;
+        return `${grpHtml}<button type="button" class="mob-sheet-row${opt.active ? ' active' : ''}" data-cir-mob-idx="${idx}"><span>${esc(label)}</span>${sub}</button>`;
       }).join('')}</div>`;
       openMobActionSheet(title, bodyHtml, '', body => {
         body.querySelectorAll('[data-cir-mob-idx]').forEach(btn => btn.addEventListener('click', () => {
@@ -456,11 +462,15 @@
     }
 
     closeCirInlinePopover();
+    let lastDeskGroup = '';
     const itemsHtml = opts.map(opt => {
+      const grp = opt.group ? String(opt.group) : '';
+      const grpHtml = (grp && grp !== lastDeskGroup) ? `<div class="cir-pop-group" role="presentation">${esc(grp)}</div>` : '';
+      lastDeskGroup = grp;
       const value = String(opt.value ?? '');
       const label = String(opt.label ?? value);
       const sub = opt.sub ? `<span class="cir-pop-sub">${esc(String(opt.sub))}</span>` : '';
-      return `<button type="button" class="cir-pop-item${opt.active ? ' is-active' : ''}" role="menuitem" data-cir-opt="${esc(value)}"><span>${esc(label)}</span>${sub}</button>`;
+      return `${grpHtml}<button type="button" class="cir-pop-item${opt.active ? ' is-active' : ''}" role="menuitem" data-cir-opt="${esc(value)}"><span>${esc(label)}</span>${sub}</button>`;
     }).join('');
     const mount = document.createElement('div');
     mount.innerHTML = `<div id="cirInlinePopover" class="cir-pop" role="menu" aria-label="${esc(title)}"><div class="cir-pop-head">${esc(title)}</div>${itemsHtml}</div>`;
@@ -496,24 +506,13 @@
   }
 
   function collectCirAssignees(projectId) {
-    const rows = [];
-    const seen = new Set();
-    const add = (value, label, sub) => {
-      const v = String(value ?? '');
-      if (seen.has(v)) return;
-      seen.add(v);
-      rows.push({ value: v, label: label || v || '미할당', sub: sub || '' });
-    };
-    add('', '미할당', '담당 해제');
-    (Array.isArray(state.projectParticipants) ? state.projectParticipants : []).forEach(row => {
-      if (projectId && row.project_id && row.project_id !== projectId) return;
-      const peerId = row.peer_id || row.peerId || row.id || '';
-      if (!peerId) return;
-      add(peerId, row.display_name || row.displayName || row.name || peerId, row.host || row.device_host || '');
+    const rows = [{ value: '', label: '담당 없음', sub: '담당 해제', group: '' }];
+    getActiveHumanPeople(projectId).forEach(h => {
+      rows.push({ value: h.value, label: h.label, sub: h.sub || '사람', group: '사람' });
     });
-    (state.devices || []).forEach(d => (d.members || []).forEach(m => {
-      if (m.peer_id) add(m.peer_id, m.display_name || m.peer_id, d.host || '');
-    }));
+    getActiveAgentAssignees(projectId).forEach(a => {
+      rows.push({ value: a.value, label: a.label, sub: a.sub || '에이전트', group: '에이전트' });
+    });
     return rows;
   }
 
@@ -559,8 +558,12 @@
       ].map(o => Object.assign({}, o, { active: (t && t.status) === o.value }));
       openCirInlinePopover(btn, '상태 변경', options, async picked => {
         try {
-          const r = await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}/transition`, 'POST', { status: picked, actor: 'human' });
-          await cirAfterTaskMutation('상태를 변경했습니다', undoToastAction(r?._undoEntryId));
+          const r = await transitionTaskWithAssigneeGuard(t || { task_id: tid }, picked, {
+            onSuccess: async res => {
+              await cirAfterTaskMutation('상태를 변경했습니다', undoToastAction(res?._undoEntryId));
+            }
+          });
+          if (r && r.prompted) return;
         } catch (err) {
           cirToast(`상태 변경 실패: ${err.message || err}`, 'err');
         }
@@ -586,10 +589,15 @@
     }
 
     if (kind === 'assignee') {
-      const options = collectCirAssignees((t && t.project_id) || state.projectId).map(o => Object.assign({}, o, { active: String((t && t.assignee_id) || '') === o.value }));
+      const curVal = getTaskAssigneeValue(t);
+      const options = collectCirAssignees((t && t.project_id) || state.projectId).map(o => Object.assign({}, o, { active: curVal === o.value }));
       openCirInlinePopover(btn, '담당자 변경', options, async picked => {
         try {
-          const r = await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', { assignee_id: picked });
+          const payload = buildAssigneePatchPayload(picked);
+          if (t && t.version !== undefined && t.version !== null && Number.isFinite(Number(t.version))) {
+            payload.expected_version = Number(t.version);
+          }
+          const r = await cirTaskApi(`/api/tasks/${encodeURIComponent(tid)}`, 'PATCH', payload);
           await cirAfterTaskMutation('담당자를 변경했습니다', undoToastAction(r?._undoEntryId));
         } catch (err) {
           cirToast(`담당자 변경 실패: ${err.message || err}`, 'err');

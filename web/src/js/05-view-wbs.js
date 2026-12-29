@@ -331,7 +331,7 @@
                   <span class="wbs-title-txt" data-wbs-edit="task:${esc(t.task_id)}" title="더블클릭으로 제목 수정: ${esc(t.title)}">${esc(t.title)}</span>
                   ${wbsCtx.length ? `<span class="uxi-card-ctx uxi-wbs-ctx">${wbsCtx.map(c => `<span class="uxi-ctx-chip">${esc(c)}</span>`).join('')}</span>` : ''}
                 </div>
-                <div class="wbs-c-owner" title="${esc(t.assignee_id ? resolvePeerDisplayName(t.assignee_id, t) : (t.area_name || '-'))}">${esc(t.assignee_id ? resolvePeerDisplayName(t.assignee_id, t) : (t.area_name || '-'))}</div>
+                <div class="wbs-c-owner" title="${esc(hasTaskAssignee(t) ? resolvePeerDisplayName(t.assignee_id || t.assignee_person_id || '', t) : (t.area_name || '-'))}">${isHumanAssignedTask(t) ? `<span class="badge pt-human-badge">사람</span> ${esc(resolvePeerDisplayName(t.assignee_person_id || '', t))}` : esc(t.assignee_id ? resolvePeerDisplayName(t.assignee_id, t) : (t.area_name || '-'))}</div>
                 <div class="wbs-c-dates">
                   <button type="button" class="wbs-date-pill" data-wbs-open-date="task:${esc(t.task_id)}" title="${fmtIsoInput(t.start_at)} ~ ${fmtIsoInput(t.due_at)} (클릭해 편집)">${fmtDateRange(t.start_at, t.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">D+${Math.max(1, Math.ceil((nowMs - Number(t.due_at)) / DAY))}</span>` : ''}
                 </div>
@@ -388,7 +388,7 @@
                 const tipTitle = r.data.title || r.id;
                 const msProg = r.kind === 'milestone' ? readHubProgress(r.data) : null;
                 const taskBarPct = isTaskProgressDoneStatus(r.data.status) ? 100 : r.data.status === 'verified' ? 95 : r.data.status === 'verifying' ? 80 : ['running','accepted','dispatched'].includes(r.data.status || '') ? 50 : ['blocked','failed'].includes(r.data.status || '') ? 35 : 12;
-                const tipOwner = r.kind === 'milestone' ? fmtMilestoneProgressLabel(r.data) : (r.data.assignee_id ? resolvePeerDisplayName(r.data.assignee_id, r.data) : (r.data.area_name || '미배정'));
+                const tipOwner = r.kind === 'milestone' ? fmtMilestoneProgressLabel(r.data) : (hasTaskAssignee(r.data) ? resolvePeerDisplayName(r.data.assignee_id || r.data.assignee_person_id || '', r.data) : (r.data.area_name || '미배정'));
                 const tipDelta = r.kind === 'milestone'
                   ? (() => {
                       const mh = resolveMilestoneHealth(r.data);
@@ -1072,7 +1072,7 @@
           <div class="mob-cal-agenda-item" data-agenda-task="${esc(t.task_id)}" role="button" tabindex="0">
             <div style="min-width:0;flex:1">
               <div style="display:flex;align-items:center;gap:6px">${statusBadge(t.status)}<b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title)}</b></div>
-              <div class="mono muted" style="font-size:11px">${esc(fmtHumanId(t.task_id, 'task'))} · ${esc(resolvePeerDisplayName(t.assignee_id || '', t))}</div>
+              <div class="mono muted" style="font-size:11px">${esc(fmtHumanId(t.task_id, 'task'))} · ${isHumanAssignedTask(t) ? `사람 ${esc(resolvePeerDisplayName(t.assignee_person_id || '', t))}` : esc(resolvePeerDisplayName(t.assignee_id || '', t))}</div>
             </div>
             <div style="display:flex;gap:4px;flex-shrink:0">
               <button type="button" class="btn xs" data-shift-task="${esc(t.task_id)}" data-delta="-1" aria-label="하루 앞당기기">◀</button>
