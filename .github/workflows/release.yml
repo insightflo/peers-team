@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
       tag:
@@ -15,33 +18,32 @@ permissions:
   contents: read
 
 jobs:
+  prepare:
+    name: Prepare build matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      include: ${{ steps.matrix.outputs.include }}
+    steps:
+      - name: Select build targets
+        id: matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            include='[{"target":"linux-x86_64","os":"ubuntu-24.04","archive_ext":"tar.gz","exe_ext":"","is_linux":true},{"target":"linux-aarch64","os":"ubuntu-24.04-arm","archive_ext":"tar.gz","exe_ext":"","is_linux":true}]'
+          else
+            include='[{"target":"linux-x86_64","os":"ubuntu-24.04","archive_ext":"tar.gz","exe_ext":"","is_linux":true},{"target":"linux-aarch64","os":"ubuntu-24.04-arm","archive_ext":"tar.gz","exe_ext":"","is_linux":true},{"target":"macos-aarch64","os":"macos-latest","archive_ext":"tar.gz","exe_ext":"","is_linux":false},{"target":"windows-x86_64","os":"windows-latest","archive_ext":"zip","exe_ext":".exe","is_linux":false}]'
+          fi
+          echo "include=${include}" >> "${GITHUB_OUTPUT}"
+
   build:
     name: Build (${{ matrix.target }})
+    needs: prepare
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: linux-x86_64
-            os: ubuntu-latest
-            archive_ext: tar.gz
-            exe_ext: ""
-            is_linux: true
-          - target: linux-aarch64
-            os: ubuntu-24.04-arm
-            archive_ext: tar.gz
-            exe_ext: ""
-            is_linux: true
-          - target: macos-aarch64
-            os: macos-latest
-            archive_ext: tar.gz
-            exe_ext: ""
-            is_linux: false
-          - target: windows-x86_64
-            os: windows-latest
-            archive_ext: zip
-            exe_ext: ".exe"
-            is_linux: false
+        include: ${{ fromJSON(needs.prepare.outputs.include) }}
 
     steps:
       - name: Checkout repository
@@ -71,33 +73,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          should_check=0
+          should_check_tag=0
           if [[ "${GITHUB_EVENT_NAME}" == "push" && "${RELEASE_TAG}" == v* ]]; then
-            should_check=1
+            should_check_tag=1
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${INPUT_TAG}" && "${INPUT_TAG}" == v* ]]; then
-            should_check=1
+            should_check_tag=1
           fi
-
-          if [[ "${should_check}" -eq 0 ]]; then
-            echo "Skipping strict version alignment check (event=${GITHUB_EVENT_NAME}, tag=${RELEASE_TAG})."
-            exit 0
-          fi
-
-          expected_ver="${RELEASE_TAG#v}"
-
-          cargo_ver="$(
-            tr -d '\r' < Cargo.toml | awk '
-              /^\[workspace\.package\][[:space:]]*$/ { in_section=1; next }
-              /^\[/ { in_section=0 }
-              in_section && !found && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"/ {
-                val = $0
-                sub(/^[[:space:]]*version[[:space:]]*=[[:space:]]*"/, "", val)
-                sub(/".*$/, "", val)
-                print val
-                found=1
-              }
-            '
-          )"
 
           hardcoded_sh="$(
             tr -d '\r' < scripts/install.sh | grep -En '^[[:space:]]*VERSION=.*v[0-9]+\.[0-9]+\.[0-9]+' || true
@@ -108,10 +89,29 @@ jobs:
           )"
 
           mismatches=()
-          if [[ -z "${cargo_ver}" ]]; then
-            mismatches+=("Cargo.toml [workspace.package].version: <missing> (expected ${expected_ver})")
-          elif [[ "${cargo_ver}" != "${expected_ver}" ]]; then
-            mismatches+=("Cargo.toml [workspace.package].version=${cargo_ver} (expected ${expected_ver})")
+          cargo_ver=""
+          if [[ "${should_check_tag}" -eq 1 ]]; then
+            expected_ver="${RELEASE_TAG#v}"
+            cargo_ver="$(
+              tr -d '\r' < Cargo.toml | awk '
+                /^\[workspace\.package\][[:space:]]*$/ { in_section=1; next }
+                /^\[/ { in_section=0 }
+                in_section && !found && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"/ {
+                  val = $0
+                  sub(/^[[:space:]]*version[[:space:]]*=[[:space:]]*"/, "", val)
+                  sub(/".*$/, "", val)
+                  print val
+                  found=1
+                }
+              '
+            )"
+            if [[ -z "${cargo_ver}" ]]; then
+              mismatches+=("Cargo.toml [workspace.package].version: <missing> (expected ${expected_ver})")
+            elif [[ "${cargo_ver}" != "${expected_ver}" ]]; then
+              mismatches+=("Cargo.toml [workspace.package].version=${cargo_ver} (expected ${expected_ver})")
+            fi
+          else
+            echo "Skipping strict tag version match (event=${GITHUB_EVENT_NAME}, tag=${RELEASE_TAG})."
           fi
 
           if [[ -n "${hardcoded_sh}" ]]; then
@@ -131,21 +131,226 @@ jobs:
             exit 1
           fi
 
-          echo "Release version alignment verified: tag=${RELEASE_TAG}, Cargo.toml=${cargo_ver}, installers have no hardcoded default versions"
+          if [[ "${should_check_tag}" -eq 1 ]]; then
+            echo "Release version alignment verified: tag=${RELEASE_TAG}, Cargo.toml=${cargo_ver}, installers have no hardcoded default versions"
+          else
+            echo "Installer hardcoded-version check passed (event=${GITHUB_EVENT_NAME}, tag=${RELEASE_TAG})."
+          fi
 
       - name: Install Rust toolchain
+        if: "!matrix.is_linux"
         uses: dtolnay/rust-toolchain@stable
 
       - name: Restore Cargo cache
+        if: "!matrix.is_linux"
         uses: Swatinem/rust-cache@v2
 
-      - name: Build release binaries
+      - name: Build release binaries (non-Linux)
+        if: "!matrix.is_linux"
         shell: bash
         run: |
           set -euo pipefail
           cargo build --release --locked -p teamd -p peers-relay -p peers-reporter
 
-      - name: Smoke-check built binaries
+      - name: Cache AlmaLinux 9 Cargo home
+        if: matrix.is_linux
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/alma9-cargo/registry/index
+            ${{ runner.temp }}/alma9-cargo/registry/cache
+            ${{ runner.temp }}/alma9-cargo/git/db
+          key: alma9-cargo-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            alma9-cargo-${{ matrix.target }}-
+
+      - name: Build release binaries inside AlmaLinux 9 (GLIBC 2.34)
+        if: matrix.is_linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          host_uid="$(id -u)"
+          host_gid="$(id -g)"
+          cargo_dir="${RUNNER_TEMP}/alma9-cargo"
+          rustup_dir="${RUNNER_TEMP}/alma9-rustup"
+          mkdir -p "${cargo_dir}" "${rustup_dir}"
+
+          docker run --rm \
+            -e RUSTUP_HOME=/rustup \
+            -e CARGO_HOME=/cargo \
+            -e HOST_UID="${host_uid}" \
+            -e HOST_GID="${host_gid}" \
+            -v "${PWD}:/src" \
+            -v "${cargo_dir}:/cargo" \
+            -v "${rustup_dir}:/rustup" \
+            -w /src \
+            almalinux:9 \
+            bash -euo pipefail -c '
+              trap '\''chown -R "${HOST_UID}:${HOST_GID}" /src/target /cargo /rustup 2>/dev/null || true'\'' EXIT
+              echo "Build container GLIBC: $(ldd --version | head -n 1)"
+              dnf install -y -q gcc make pkgconf-pkg-config openssl-devel binutils tar gzip ca-certificates
+              command -v curl >/dev/null
+              if [[ ! -x /cargo/bin/cargo ]]; then
+                curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path
+              fi
+              export PATH="/cargo/bin:${PATH}"
+              rustc --version
+              cargo --version
+              cargo build --release --locked -p teamd -p peers-relay -p peers-reporter
+            '
+
+      - name: Verify Linux GLIBC <= 2.34 (non-WEAK)
+        if: matrix.is_linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v readelf >/dev/null
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          MAX_GLIBC = (2, 34, 0)
+          LINE_RE = re.compile(r"Name:\s+GLIBC_(\d+)\.(\d+)(?:\.(\d+))?\s+Flags:\s*(\S+)")
+
+          def extract_version_r(text: str) -> str:
+              lines = text.splitlines()
+              in_section = False
+              captured = []
+              for line in lines:
+                  if not in_section:
+                      if line.startswith("Version needs section '.gnu.version_r'"):
+                          in_section = True
+                          captured.append(line)
+                  else:
+                      if not line.strip() or (not line[0].isspace() and line.startswith("Version ")):
+                          break
+                      captured.append(line)
+              return "\n".join(captured)
+
+          def fmt_ver(ver: tuple[int, int, int]) -> str:
+              major, minor, patch = ver
+              return f"{major}.{minor}" if patch == 0 else f"{major}.{minor}.{patch}"
+
+          def check_readelf_output(name: str, text: str) -> tuple[list[str], tuple[int, int, int] | None, list[str]]:
+              section = extract_version_r(text)
+              if not section:
+                  return [], None, []
+              violations = []
+              max_non_weak = None
+              weak_over = []
+              for m in LINE_RE.finditer(section):
+                  ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+                  flags = m.group(4)
+                  if flags.upper() == "WEAK":
+                      if ver > MAX_GLIBC:
+                          weak_over.append(f"GLIBC_{fmt_ver(ver)}")
+                      continue
+                  if max_non_weak is None or ver > max_non_weak:
+                      max_non_weak = ver
+                  if ver > MAX_GLIBC:
+                      violations.append(
+                          f"FAIL: {name} requires GLIBC_{fmt_ver(ver)} (Flags: {flags}, max allowed: {fmt_ver(MAX_GLIBC)})"
+                      )
+              return violations, max_non_weak, weak_over
+
+          # Inline self-test against v0.2.5 ARM non-WEAK fixture and WEAK fixture.
+          bad_fixture = """
+          Version needs section '.gnu.version_r' contains 2 entries:
+            0x0010:   Name: GLIBC_2.34  Flags: none  Version: 3
+            0x0020:   Name: GLIBC_2.39  Flags: none  Version: 2
+          """
+          weak_fixture = """
+          Version needs section '.gnu.version_r' contains 2 entries:
+            0x0010:   Name: GLIBC_2.34  Flags: none  Version: 3
+            0x0020:   Name: GLIBC_2.39  Flags: WEAK  Version: 2
+          """
+          bad_v, _, _ = check_readelf_output("fixture-v0.2.5-arm", bad_fixture)
+          if not bad_v:
+              raise SystemExit("GLIBC gate self-test failed: did not reject non-WEAK GLIBC_2.39 fixture")
+          weak_v, weak_max, weak_list = check_readelf_output("fixture-weak", weak_fixture)
+          if weak_v or weak_max != (2, 34, 0) or weak_list != ["GLIBC_2.39"]:
+              raise SystemExit(
+                  f"GLIBC gate self-test failed: unexpected WEAK result violations={weak_v} max={weak_max} weak={weak_list}"
+              )
+          print("GLIBC gate self-test passed (rejected non-WEAK GLIBC_2.39, ignored WEAK GLIBC_2.39).")
+
+          all_violations = []
+          for bin_name in ("teamd", "peers-relay", "peers-reporter"):
+              bin_path = pathlib.Path("target/release") / bin_name
+              proc = subprocess.run(
+                  ["readelf", "-VW", str(bin_path)],
+                  check=True,
+                  capture_output=True,
+                  text=True,
+              )
+              violations, max_non_weak, weak_over = check_readelf_output(bin_name, proc.stdout)
+              if violations:
+                  for v in violations:
+                      print(v, file=sys.stderr)
+                  all_violations.extend(violations)
+              else:
+                  max_str = fmt_ver(max_non_weak) if max_non_weak else "none"
+                  weak_str = ",".join(weak_over) if weak_over else "none"
+                  print(f"OK: {bin_name} max_non_weak_glibc={max_str} (weak={weak_str})")
+
+          if all_violations:
+              sys.exit(1)
+          PY
+
+      - name: Smoke-check built binaries (clean AlmaLinux 9 runtime)
+        if: matrix.is_linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${PWD}/target/release:/dist:ro" \
+            almalinux:9 \
+            bash -euo pipefail -c '
+              echo "Runtime container GLIBC: $(ldd --version | head -n 1)"
+              /dist/peers-relay --version
+              /dist/teamd --help >/dev/null
+              /dist/peers-reporter --help >/dev/null
+
+              mkdir -p /tmp/smoke/ev
+              /dist/teamd \
+                --host 127.0.0.1 \
+                --port 18787 \
+                --db /tmp/smoke/teamd.db \
+                --evidence-dir /tmp/smoke/ev \
+                --watchdog-sec 0 \
+                --github-sync-sec 0 \
+                >/tmp/smoke/teamd.log 2>&1 &
+              pid=$!
+              cleanup() {
+                kill "${pid}" 2>/dev/null || true
+                wait "${pid}" 2>/dev/null || true
+              }
+              trap cleanup EXIT
+
+              ok=0
+              for _ in $(seq 1 50); do
+                code="$(curl -sS -o /tmp/smoke/h.json -w "%{http_code}" http://127.0.0.1:18787/health 2>/dev/null || true)"
+                if [[ "${code}" == "200" ]] && grep -q "\"ok\":true" /tmp/smoke/h.json; then
+                  ok=1
+                  break
+                fi
+                sleep 0.2
+              done
+
+              if [[ "${ok}" -ne 1 ]]; then
+                echo "ERROR: teamd /health smoke check failed in clean almalinux:9" >&2
+                cat /tmp/smoke/teamd.log >&2 || true
+                cat /tmp/smoke/h.json >&2 || true
+                exit 1
+              fi
+
+              echo "Health response: $(cat /tmp/smoke/h.json)"
+            '
+
+      - name: Smoke-check built binaries (non-Linux)
+        if: "!matrix.is_linux"
         shell: bash
         env:
           EXE_EXT: ${{ matrix.exe_ext }}
@@ -205,10 +410,43 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  bundle:
+    name: Package Checksums & Upload Bundle
+    needs: build
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+      - name: Download built archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: peers-team-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum peers-team-* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: peers-team-release-bundle
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 14
+
   release:
     name: Package Checksums & Publish
     needs: build
-    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
 
@@ -228,17 +466,7 @@ jobs:
           sha256sum peers-team-* | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Upload combined bundle (workflow_dispatch)
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: peers-team-release-bundle
-          path: release-assets/*
-          if-no-files-found: error
-          retention-days: 14
-
       - name: Publish GitHub Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: release-assets/*
