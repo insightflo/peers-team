@@ -801,8 +801,59 @@
       return d.os || 'Host';
     };
 
-    const rosterHtml = renderProjectRosterHtml(mobDevPane);
-    const peopleHtml = renderInvitedPeopleHtml(mobDevPane);
+    const TEAM_STATUS_FILTER_META = {
+      working: { label: '일하는 중', tone: 'ok' },
+      silent: { label: '신호 없음', tone: 'warn' },
+      blocked: { label: '막힘', tone: 'danger' },
+      verify: { label: '검증 기다림', tone: 'info' },
+      idle: { label: '쉬는 중', tone: 'muted' }
+    };
+    const teamFilterKey = String(state.teamStatusFilter || '').trim().toLowerCase();
+    const teamFilterMeta = TEAM_STATUS_FILTER_META[teamFilterKey] || null;
+    const filteredHomeParticipants = (teamFilterMeta && typeof buildCurrentHomeModel === 'function')
+      ? (buildCurrentHomeModel(nowTs).participants || []).filter(p => p.statusLabel === teamFilterMeta.label)
+      : null;
+    const teamStatusFilterBarHtml = teamFilterMeta ? `
+      <div class="dev-status-filter-bar" role="region" aria-label="참여자 상태 거르기">
+        <div class="dev-status-filter-copy">
+          <span class="hm-kind-pill sm tone-${esc(teamFilterMeta.tone)}">${esc(teamFilterMeta.label)}</span>
+          <span class="tabular-nums"><b>${filteredHomeParticipants ? filteredHomeParticipants.length : 0}명</b> 표시 중</span>
+        </div>
+        <button type="button" class="btn xs" id="btnClearTeamStatusFilter">전체 보기</button>
+      </div>` : '';
+    const filteredParticipantsSectionHtml = teamFilterMeta ? `
+      <section class="uxi-proj-roster uxi-roster-sec dev-filtered-participants" data-mob-hidden="0" aria-label="${esc(teamFilterMeta.label)} 참여자">
+        ${filteredHomeParticipants && filteredHomeParticipants.length ? `<div class="uxi-member-grid">${filteredHomeParticipants.map(p => {
+          const personRefId = p.refId || p.name;
+          const col = peerColor(personRefId);
+          const taskHtml = p.currentTaskId
+            ? `<div class="uxi-roster-block"><div class="uxi-roster-block-head"><span>하는 일</span>${p.activeCount > 1 ? `<b class="tabular-nums">${p.activeCount}</b>` : ''}</div><div class="uxi-roster-chip-row"><button type="button" class="uxi-roster-chip task" data-ref="task:${esc(p.currentTaskId)}" title="할일 상세 보기"><span class="uxi-roster-chip-title">${esc(truncText(p.currentTaskTitle || p.currentWork, 28))}</span><span class="uxi-roster-chip-chev" aria-hidden="true">›</span></button></div></div>`
+            : `<div class="muted" style="font-size:12px">${esc(p.currentWork || '지금 하는 일 없음')}</div>`;
+          const compHtml = p.hostId
+            ? `<button type="button" class="pt-ref-link" data-ref="device:${esc(p.hostId)}">${esc(p.computer)}</button>`
+            : `<span>${esc(p.computer || (p.kind === 'human' ? '사람' : '컴퓨터'))}</span>`;
+          return `<article class="uxi-member-card" data-filtered-person="${esc(personRefId)}">
+            <div class="uxi-member-head">
+              <span class="uxi-member-avatar" style="background:${col.bg}" aria-hidden="true">${esc(peerInitials(p.name || personRefId))}</span>
+              <div class="uxi-member-idbox">
+                <button type="button" class="insp-ref-row-title" data-ref="person:${esc(personRefId)}" style="font-weight:700">${esc(p.name)}</button>
+                <span class="muted">${compHtml}${p.lastSignal ? ` · <span class="tabular-nums">${esc(p.lastSignal)}</span>` : ''}</span>
+              </div>
+              <div class="uxi-member-statuses">
+                <span class="hm-kind-pill sm tone-${esc(p.statusTone || teamFilterMeta.tone)}">${esc(p.statusLabel)}</span>
+              </div>
+            </div>
+            ${taskHtml}
+          </article>`;
+        }).join('')}</div>` : `
+          <div class="uxi-roster-emptybox">
+            <b>${esc(teamFilterMeta.label)} 상태인 참여자가 없어요.</b>
+            <button type="button" class="btn sm" id="btnClearTeamStatusFilterEmpty">전체 보기</button>
+          </div>`}
+      </section>` : '';
+
+    const rosterHtml = teamFilterMeta ? '' : renderProjectRosterHtml(mobDevPane);
+    const peopleHtml = teamFilterMeta ? '' : renderInvitedPeopleHtml(mobDevPane);
     const showRosterPaneBtn = !projectScoped;
     el.innerHTML = `
       <div class="toolbar dev-toolbar">
@@ -818,7 +869,10 @@
         </div>
       </div>
 
-      <div class="mob-dev-seg ${showRosterPaneBtn ? 'has-roster' : ''}" role="tablist" aria-label="팀 보기 전환">
+      ${teamStatusFilterBarHtml}
+      ${filteredParticipantsSectionHtml}
+
+      <div class="mob-dev-seg ${showRosterPaneBtn ? 'has-roster' : ''}" role="tablist" aria-label="팀 보기 전환"${teamFilterMeta ? ' hidden' : ''}>
         <button type="button" role="tab" aria-selected="${mobDevPane === 'cards' ? 'true' : 'false'}" class="${mobDevPane === 'cards' ? 'active' : ''}" data-mob-dev-pane="cards">사람과 컴퓨터</button>
         ${showRosterPaneBtn ? `<button type="button" role="tab" aria-selected="${mobDevPane === 'roster' ? 'true' : 'false'}" class="${mobDevPane === 'roster' ? 'active' : ''}" data-mob-dev-pane="roster">에이전트</button>` : ''}
         <button type="button" role="tab" aria-selected="${mobDevPane === 'topo' ? 'true' : 'false'}" class="${mobDevPane === 'topo' ? 'active' : ''}" data-mob-dev-pane="topo">연결 지도</button>
@@ -1024,6 +1078,13 @@
     `;
 
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
+    const clearTeamFilter = () => {
+      state.teamStatusFilter = '';
+      syncUrlHashState({ mode: 'replace' });
+      renderDevicesView(el);
+    };
+    el.querySelector('#btnClearTeamStatusFilter')?.addEventListener('click', clearTeamFilter);
+    el.querySelector('#btnClearTeamStatusFilterEmpty')?.addEventListener('click', clearTeamFilter);
     el.querySelectorAll('#devDeskSeg [data-dev-desk]').forEach(b => b.addEventListener('click', () => {
       state.devDeskView = b.dataset.devDesk || 'all';
       el.setAttribute('data-dev-desk', state.devDeskView);

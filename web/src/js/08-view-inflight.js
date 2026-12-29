@@ -16,7 +16,9 @@
     };
     const openRefFn = (typeof window !== 'undefined' && typeof window.openRef === 'function')
       ? window.openRef
-      : ((typeof globalThis !== 'undefined' && typeof globalThis.openRef === 'function') ? globalThis.openRef : null);
+      : ((typeof globalThis !== 'undefined' && typeof globalThis.openRef === 'function')
+        ? globalThis.openRef
+        : (typeof openRef === 'function' ? openRef : null));
     const infSecOrder = { failing: 0, merge_queue: 1, ready_review: 2, verifying: 3, coding: 4, shipping: 5, landed: 6 };
     const rawSectionsAll = [...(inf.sections || [])]
       .sort((a, b) => (infSecOrder[a.key] ?? 99) - (infSecOrder[b.key] ?? 99))
@@ -558,9 +560,17 @@
       if (e.target.closest('button, a')) return;
       const refEl = e.target.closest('[data-ref]');
       if (refEl && openRefFn) {
-        e.stopPropagation();
-        openRefFn(refEl.dataset.ref);
-        return;
+        const rawRef = String(refEl.dataset.ref || '').trim();
+        const colonIdx = rawRef.indexOf(':');
+        if (colonIdx > 0) {
+          const kind = rawRef.slice(0, colonIdx).trim();
+          const id = rawRef.slice(colonIdx + 1).trim();
+          if (kind && id) {
+            e.stopPropagation();
+            openRefFn({ kind, id });
+            return;
+          }
+        }
       }
       const id = row.dataset.infItem;
       let found = null;

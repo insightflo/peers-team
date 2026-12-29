@@ -97,9 +97,48 @@
       cancelled: '취소됨',
       active: '하는 중',
       paused: '잠시 멈춤',
-      at_risk: '늦어질 수 있음'
+      at_risk: '늦어질 수 있음',
+      todo: '남음'
     };
-    return map[String(st || '').trim().toLowerCase()] || taskStatusKo(st);
+    const raw = String(st || '').trim().toLowerCase();
+    if (raw.includes('|')) {
+      return raw.split('|').map(s => s.trim()).filter(Boolean).map(s => map[s] || taskStatusKo(s)).join('·');
+    }
+    return map[raw] || taskStatusKo(st);
+  }
+
+  function tasksNormalizeIdsFacet(rawIds) {
+    if (!rawIds) return [];
+    if (rawIds instanceof Set) return Array.from(rawIds).map(x => String(x || '').trim()).filter(Boolean);
+    if (Array.isArray(rawIds)) return Array.from(new Set(rawIds.map(x => String(x || '').trim()).filter(Boolean)));
+    if (typeof rawIds === 'string') return Array.from(new Set(rawIds.split(',').map(x => x.trim()).filter(Boolean)));
+    return [];
+  }
+
+  function tasksMatchesSingleStatusToken(t, tok) {
+    const st = String(t && t.status || '').trim().toLowerCase();
+    if (tok === 'done') return isTaskProgressDoneStatus(st);
+    if (tok === 'active' || tok === 'running') return tasksIsDoing(t);
+    if (tok === 'todo') {
+      return !isTaskProgressDoneStatus(st) && !tasksIsDoing(t) && st !== 'verifying' && st !== 'verified' && st !== 'blocked';
+    }
+    if (tok === 'unassigned') return !hasTaskAssignee(t);
+    return st === tok;
+  }
+
+  function tasksMatchesStatusFilter(t, filterStatus) {
+    const raw = String(filterStatus || '').trim().toLowerCase();
+    if (!raw) return true;
+    if (raw.includes('|')) {
+      const tokens = raw.split('|').map(s => s.trim()).filter(Boolean);
+      if (!tokens.length) return true;
+      return tokens.some(tok => tasksMatchesSingleStatusToken(t, tok));
+    }
+    if (raw === 'blocked') {
+      const st = String(t && t.status || '').trim().toLowerCase();
+      return st === 'blocked' || st === 'failed';
+    }
+    return tasksMatchesSingleStatusToken(t, raw);
   }
 
   function tasksMatchesAssignee(t, val) {
@@ -130,7 +169,7 @@
   }
 
   function tasksEmptyFacets() {
-    return { status: '', priority: '', area: '', assignee: '', host: '', late: false, blockedOnly: false, withPrOnly: false, mineOnly: false };
+    return { status: '', priority: '', area: '', assignee: '', host: '', late: false, blockedOnly: false, withPrOnly: false, mineOnly: false, ids: [] };
   }
 
   function loadTaskBoardPrefs() {
@@ -225,22 +264,13 @@
 
     const rawBaseTasks = state.tasks.filter(t => matchSearch(t.task_id, t.title, t.assignee_id, t.assignee_person_id, t.assignee_person, t.assignee_name, t.area_name, t.branch || t.branch_name));
     const countableBase = rawBaseTasks.filter(tasksIsCountable);
+    const activeIds = tasksNormalizeIdsFacet(f.ids);
+    const activeIdsSet = activeIds.length > 0 ? new Set(activeIds) : null;
     const matchesTaskFilters = t => {
+      if (activeIdsSet && !activeIdsSet.has(String(t.task_id || '').trim())) return false;
       if (state.milestoneId && String(t.milestone_id || '') !== String(state.milestoneId)) return false;
       if (f.mineOnly && !isTaskAssignedToMe(t)) return false;
-      if (f.status) {
-        if (f.status === 'done') {
-          if (!isTaskProgressDoneStatus(t.status)) return false;
-        } else if (f.status === 'active' || f.status === 'running') {
-          if (!tasksIsDoing(t)) return false;
-        } else if (f.status === 'blocked') {
-          if (t.status !== 'blocked' && t.status !== 'failed') return false;
-        } else if (f.status === 'unassigned') {
-          if (hasTaskAssignee(t)) return false;
-        } else if (t.status !== f.status) {
-          return false;
-        }
-      }
+      if (f.status && !tasksMatchesStatusFilter(t, f.status)) return false;
       if (f.priority && String(t.priority || 'P1').toUpperCase() !== f.priority) return false;
       if (f.area && (t.area_id || t.area_name || '') !== f.area) return false;
       if (f.assignee && !tasksMatchesAssignee(t, f.assignee)) return false;
@@ -269,7 +299,7 @@
     // 홈의 "하는 중" 세는 법 하나로 통일 (countableBase 기준, 필터 전/후 일관성)
     const liveTasks = countableBase.filter(t => (!state.milestoneId || String(t.milestone_id || '') === String(state.milestoneId)) && tasksIsDoing(t));
     const effectiveAssignee = f.assignee || (f.host ? (f.host === '__unassigned__' ? '__unassigned__' : `host:${f.host}`) : '');
-    const activeFacetCount = [f.status, f.priority, f.area, effectiveAssignee, state.milestoneId || '', f.late ? '1' : '', f.blockedOnly ? '1' : '', f.withPrOnly ? '1' : '', f.mineOnly ? '1' : ''].filter(Boolean).length;
+    const activeFacetCount = [f.status, f.priority, f.area, effectiveAssignee, state.milestoneId || '', f.late ? '1' : '', f.blockedOnly ? '1' : '', f.withPrOnly ? '1' : '', f.mineOnly ? '1' : '', activeIds.length > 0 ? '1' : ''].filter(Boolean).length;
 
     const areaOpts = Array.from(new Map(state.areas.map(a => [a.area_id, a.name || a.area_id])).entries());
     const msOpts = (state.overview && Array.isArray(state.overview.milestones) && state.overview.milestones.length)
@@ -608,6 +638,7 @@
             ${areaOpts.map(([id, nm]) => `<option value="${esc(id)}" ${f.area === id ? 'selected' : ''}>${esc(nm)}</option>`).join('')}
           </select>
           <button type="button" class="pf-pill ${f.late ? 'active' : ''}" id="btnFacetLate" aria-pressed="${f.late ? 'true' : 'false'}">늦음</button>
+          ${activeIds.length > 0 ? `<button type="button" class="pf-pill active tabular-nums" id="btnClearTaskIds" title="선택된 할일 거르기 해제" aria-label="선택된 할일 ${activeIds.length}개 거르기 해제">선택된 할일 ${activeIds.length}개 <span aria-hidden="true">×</span></button>` : ''}
         </div>
         <div class="task-facet-group">
           <span class="mono muted tabular-nums" style="font-size:11px">${tasks.length}/${countableBase.length}개</span>
@@ -725,6 +756,11 @@
       syncUrlHashState({ mode: 'replace' });
       renderTasksView(el);
     });
+    el.querySelector('#btnClearTaskIds')?.addEventListener('click', () => {
+      f.ids = [];
+      syncUrlHashState({ mode: 'replace' });
+      renderTasksView(el);
+    });
     el.querySelector('#btnClearTaskFacets')?.addEventListener('click', () => {
       state.taskFacets = tasksEmptyFacets();
       state.milestoneId = '';
@@ -818,7 +854,8 @@
             priority: draft.priority || '',
             area: draft.area || '',
             assignee: draft.assignee || '',
-            late: Boolean(draft.late)
+            late: Boolean(draft.late),
+            ids: tasksNormalizeIdsFacet(draft.ids)
           };
           state.milestoneId = draft.milestoneId || '';
           try {

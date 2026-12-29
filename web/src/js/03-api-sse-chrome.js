@@ -338,7 +338,7 @@
   }
 
   function defaultTaskFacets() {
-    return { status: '', priority: '', area: '', assignee: '', host: '', late: false, blockedOnly: false, withPrOnly: false, mineOnly: false };
+    return { status: '', priority: '', area: '', assignee: '', host: '', late: false, blockedOnly: false, withPrOnly: false, mineOnly: false, ids: [] };
   }
 
   function getCurrentRef() {
@@ -360,6 +360,7 @@
     if (state.tab === 'inflight') return (state.infStageFilter && state.infStageFilter !== 'all') ? state.infStageFilter : '';
     if (state.tab === 'portfolio') return (state.pfFilter && state.pfFilter !== 'all') ? state.pfFilter : '';
     if (state.tab === 'threads') return (state.roomCategory && state.roomCategory !== 'all') ? state.roomCategory : '';
+    if (state.tab === 'devices') return state.teamStatusFilter || '';
     return '';
   }
 
@@ -389,6 +390,7 @@
       host: f.host || '',
       blockedOnly: Boolean(f.blockedOnly),
       withPrOnly: Boolean(f.withPrOnly),
+      ids: Array.isArray(f.ids) ? f.ids.map(x => String(x || '').trim()).filter(Boolean) : [],
       wbsQf: state.wbsQuickFilter || 'all',
       areaFilter: state.areaFilter || 'all',
       roomCategory: state.roomCategory || 'all',
@@ -417,6 +419,7 @@
     if (f.priority) p.set('priority', f.priority);
     if (f.late || (state.tab === 'wbs' && state.wbsQuickFilter === 'overdue')) p.set('late', '1');
     if (status) p.set('status', status);
+    if (state.tab === 'tasks' && Array.isArray(f.ids) && f.ids.length) p.set('ids', f.ids.filter(Boolean).join(','));
     if (ref.kind && ref.id) {
       p.set('ref_kind', ref.kind);
       p.set('ref_id', ref.id);
@@ -506,7 +509,8 @@
         late: Boolean(snap.late),
         blockedOnly: Boolean(snap.blockedOnly),
         withPrOnly: Boolean(snap.withPrOnly),
-        mineOnly: Boolean(snap.mine)
+        mineOnly: Boolean(snap.mine),
+        ids: Array.isArray(snap.ids) ? snap.ids.map(x => String(x || '').trim()).filter(Boolean) : []
       };
       const rk = normalizeRefKind(snap.ref_kind);
       const rid = String(snap.ref_id || '').trim();
@@ -551,7 +555,9 @@
     state.search = getParam('q');
     const pf = getParam('pf');
     const statusRaw = getParam('status') || getParam('tstat');
-    const statusClean = /^[a-z0-9_-]{1,32}$/i.test(statusRaw.trim()) ? statusRaw.trim() : '';
+    const statusClean = /^[a-z0-9_|,-]{1,64}$/i.test(statusRaw.trim()) ? statusRaw.trim() : '';
+    const idsRaw = getParam('ids');
+    const idsVal = idsRaw ? idsRaw.split(',').map(x => x.trim()).filter(Boolean) : [];
     const lateFlag = getParam('late') === '1' || getParam('late') === 'true';
     const areaVal = getParam('area');
     const assigneeVal = getParam('assignee');
@@ -597,7 +603,8 @@
       late: lateFlag,
       blockedOnly: false,
       withPrOnly: false,
-      mineOnly
+      mineOnly,
+      ids: state.tab === 'tasks' ? idsVal : []
     };
     const rk = normalizeRefKind(getParam('ref_kind'));
     const rid = getParam('ref_id').trim();
@@ -1397,6 +1404,7 @@
       }
     }
   }
+  if (typeof window !== 'undefined') window.openRef = openRef;
 
   async function openList(spec, opts = {}) {
     const kind = normalizeRefKind(spec && spec.kind);

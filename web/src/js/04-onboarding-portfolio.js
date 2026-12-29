@@ -1639,7 +1639,7 @@
       </section>`;
 
     const hmMsTone = h => (h === 'late' ? 'danger' : (h === 'at_risk' ? 'warn' : (h === 'done' ? 'ok' : (h === 'on_track' ? 'info' : 'muted'))));
-    const hmSegStatusMap = { done: 'done', active: 'running', verify: 'verifying', blocked: 'blocked', todo: 'queued' };
+    const hmSegStatusMap = { done: 'done', active: 'running', verify: 'verifying|verified', blocked: 'blocked', todo: 'todo' };
     const hmMsList = Array.isArray(homeModel.milestones) ? homeModel.milestones : [];
     const hmMsActive = hmMsList.filter(ms => ms.health !== 'done');
     const hmMsDone = hmMsList.filter(ms => ms.health === 'done');
