@@ -127,7 +127,7 @@
   function hmIsRawMetaSubtitle(raw) {
     const s = String(raw || '').trim();
     if (!s) return true;
-    if (/^(?:decision|question|proposal|blocker|risk|area[-_ ]?violation|thread|task|member_check|merge_pr|check_task|unattributed_check)\s*[·|•-]\s*작성\s*:/i.test(s)) return true;
+    if (/^(?:decision|question|proposal|blocker|risk|area[-_ ]?violation|thread|task|member_check|merge_pr|check_task|unattributed_check|stalled_assignment)\s*[·|•-]\s*작성\s*:/i.test(s)) return true;
     if (/작성\s*:\s*(?:mcp-|peer-|claude-|codex-|cursor-)/i.test(s)) return true;
     if (/\b(?:mcp-[a-z0-9-]+|peer-[a-z0-9-]+)\b/i.test(s)) return true;
     return false;
@@ -1620,6 +1620,30 @@
             projectId: projId || null,
             actions: [
               { action: 'approve', label: '승인하기', primary: true, targetType, targetId, inboxKind: kind },
+            ],
+          });
+        } else if (kind === 'stalled_assignment') {
+          const fallbackMsg = '맡긴 할일이 시작되지 않았어요.';
+          const titleMsg = String(it.title || '').trim();
+          const reason = titleMsg
+            ? hmReasonSentence(titleMsg, fallbackMsg)
+            : humanRowReason(it.subtitle, createdAt, fallbackMsg);
+          pushItem({
+            key: tid ? `task:${tid}` : `inbox:${it.id}`,
+            category: 'maybe_stuck',
+            priority: 3,
+            severityRank: sevRank(it.severity || 'warn'),
+            waitingCount: 0,
+            createdAt,
+            kindLabel: '신호 없음',
+            tone: 'warn',
+            title: hmCleanTitle(meta.task_title || it.title, tid || '시작되지 않은 할일'),
+            reason,
+            targetType: 'task',
+            targetId: tid || String(it.ref_id || ''),
+            projectId: projId || null,
+            actions: [
+              { action: 'reassign', label: '다시 맡기기', primary: true, targetType: 'task', targetId: tid || String(it.ref_id || ''), inboxKind: kind },
             ],
           });
         } else if (kind === 'check_task') {
