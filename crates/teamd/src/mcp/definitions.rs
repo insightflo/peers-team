@@ -168,6 +168,8 @@ const UXI_TOOL_DEFINITIONS_JSON: &str = r#"[
                 "priority": { "type": "string", "enum": ["P0", "P1", "P2"] },
                 "status": { "type": "string", "enum": ["queued", "dispatched", "accepted", "running"], "default": "queued" },
                 "assignee_id": { "type": "string" },
+                "assignee_kind": { "type": "string", "enum": ["agent", "human"] },
+                "assignee_person_id": { "type": "string", "description": "Human assignee ID ('owner' or invited person_id)." },
                 "verifier_id": { "type": "string" },
                 "description": { "type": "string" },
                 "spec_url": { "type": "string", "description": "http:// or https:// URL only." },
@@ -219,6 +221,9 @@ const UXI_TOOL_DEFINITIONS_JSON: &str = r#"[
                     }
                 },
                 "priority": { "type": "string", "enum": ["P0", "P1", "P2"] },
+                "assignee_id": { "type": ["string", "null"] },
+                "assignee_kind": { "type": ["string", "null"], "enum": ["agent", "human", null] },
+                "assignee_person_id": { "type": ["string", "null"], "description": "Human assignee ID ('owner' or invited person_id)." },
                 "area_id": { "type": "string" },
                 "milestone_id": { "type": "string" },
                 "start_at": { "type": "integer", "description": "Epoch milliseconds." },
@@ -354,7 +359,10 @@ pub(super) fn mcp_tool_definitions() -> Value {
                     "project_id": { "type": "string" },
                     "milestone_id": { "type": "string" },
                     "status": { "type": "string" },
-                    "area_id": { "type": "string" }
+                    "area_id": { "type": "string" },
+                    "assignee_kind": { "type": "string", "enum": ["human", "agent", "none", "unassigned"] },
+                    "assignee_person_id": { "type": "string" },
+                    "mine": { "type": "boolean" }
                 }
             }
         },

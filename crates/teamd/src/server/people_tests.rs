@@ -4540,3 +4540,196 @@ fn member_team_flow_is_scoped_to_allowed_projects() {
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
+
+#[test]
+fn member_human_assign_mine_query_and_agent_exclusion() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+
+    let t_mia = create_task_in(&hub, "peers-bridge", "api", "Mia human task");
+    let t_owner = create_task_in(&hub, "peers-bridge", "api", "Owner human task");
+    let t_free = create_task_in(&hub, "peers-bridge", "api", "Free agent task");
+
+    // Owner assigns t_mia to Mia and t_owner to owner.
+    let (s, assigned_mia) = pj(
+        "POST",
+        &format!("{base}/api/tasks/{t_mia}/assign"),
+        Some(json!({
+            "assignee_kind": "human",
+            "assignee_person_id": mia.person_id,
+        })),
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "{assigned_mia:?}");
+    assert_eq!(assigned_mia["assignee_kind"], "human");
+    assert_eq!(assigned_mia["assignee_person_id"], mia.person_id);
+
+    let (s, assigned_owner) = pj(
+        "POST",
+        &format!("{base}/api/tasks/{t_owner}/assign"),
+        Some(json!({
+            "assignee_kind": "human",
+            "assignee_person_id": "owner",
+        })),
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "{assigned_owner:?}");
+    assert_eq!(assigned_owner["assignee_person_id"], "owner");
+
+    // Owner GET /api/tasks?mine=1 returns only owner's task.
+    let (s, owner_mine) = pj(
+        "GET",
+        &format!("{base}/api/tasks?mine=1"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "{owner_mine:?}");
+    let owner_mine_ids: Vec<&str> = owner_mine["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(owner_mine_ids.contains(&t_owner.as_str()));
+    assert!(!owner_mine_ids.contains(&t_mia.as_str()));
+
+    // Owner can query Mia's tasks via assignee_person_id.
+    let (s, mia_by_owner) = pj(
+        "GET",
+        &format!("{base}/api/tasks?assignee_person_id={}", mia.person_id),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "{mia_by_owner:?}");
+    let mia_by_owner_ids: Vec<&str> = mia_by_owner["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert_eq!(mia_by_owner_ids, vec![t_mia.as_str()]);
+
+    // Member REST /api/tasks?mine=1 stays forbidden (security boundary preserved).
+    let (s_forb, forb_body) = pj(
+        "GET",
+        &format!("{base}/api/tasks?mine=1"),
+        None,
+        Some(&mia.token),
+    );
+    assert_eq!(s_forb, 403, "{forb_body:?}");
+    assert_eq!(forb_body["code"], "member_route_forbidden");
+
+    // Member MCP list_tasks(mine=true) returns Mia's "내 할일" only.
+    let m_list = mcp_tool(
+        &base,
+        &mia.token,
+        "list_tasks",
+        json!({"project_id": "peers-bridge", "mine": true}),
+    );
+    tool_ok(&m_list, "member list_tasks mine");
+    let m_mine_ids: Vec<&str> = m_list["result"]["structuredContent"]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert_eq!(m_mine_ids, vec![t_mia.as_str()]);
+
+    // Member MCP next_task skips human-assigned tasks (both Mia's and owner's).
+    let m_next = mcp_tool(
+        &base,
+        &mia.token,
+        "next_task",
+        json!({"project_id": "peers-bridge"}),
+    );
+    tool_ok(&m_next, "member next_task");
+    let m_actionable: Vec<&str> = m_next["result"]["structuredContent"]["actionable_tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(!m_actionable.contains(&t_mia.as_str()));
+    assert!(!m_actionable.contains(&t_owner.as_str()));
+    assert!(m_actionable.contains(&t_free.as_str()));
+
+    // Member MCP claim_task rejects claiming human-assigned tasks.
+    for tid in [&t_mia, &t_owner] {
+        let claim = mcp_tool(
+            &base,
+            &mia.token,
+            "claim_task",
+            json!({"task_id": tid, "status": "running"}),
+        );
+        let err = tool_err(&claim, "member claim human task");
+        assert!(
+            err.contains("human") || err.contains("사람"),
+            "expected human-assigned conflict error, got: {err}"
+        );
+    }
+
+    // Member MCP create_task allows self-assigned human proposal, rejects assigning to owner.
+    let prop_ok = mcp_tool(
+        &base,
+        &mia.token,
+        "create_task",
+        json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "내 제안 할일",
+            "assignee_kind": "human",
+            "assignee_person_id": mia.person_id,
+        }),
+    );
+    tool_ok(&prop_ok, "member create self human proposal");
+    let prop_id = prop_ok["result"]["structuredContent"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        prop_ok["result"]["structuredContent"]["assignee_person_id"],
+        mia.person_id
+    );
+
+    let prop_other = mcp_tool(
+        &base,
+        &mia.token,
+        "create_task",
+        json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "남에게 맡기기 시도",
+            "assignee_kind": "human",
+            "assignee_person_id": "owner",
+        }),
+    );
+    assert!(tool_err(&prop_other, "member assign proposal to owner").contains("themselves"));
+
+    // Member MCP update_task on own proposal allows clearing/self-assign and blocks others.
+    let upd_other = mcp_tool(
+        &base,
+        &mia.token,
+        "update_task",
+        json!({
+            "task_id": prop_id,
+            "assignee_person_id": "owner",
+        }),
+    );
+    assert!(tool_err(&upd_other, "member update proposal to owner").contains("themselves"));
+
+    let upd_clear = mcp_tool(
+        &base,
+        &mia.token,
+        "update_task",
+        json!({
+            "task_id": prop_id,
+            "assignee_person_id": Value::Null,
+        }),
+    );
+    tool_ok(&upd_clear, "member clear proposal human assignee");
+    assert!(upd_clear["result"]["structuredContent"]["assignee_person_id"].is_null());
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
