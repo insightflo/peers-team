@@ -541,7 +541,8 @@ pub fn ingest_evidence(
     let task = conn
         .query_row(
             "SELECT task_id, project_id, area_id, milestone_id, title, status,
-                    fork_id, target_head, assignee_id, reworks, lease_until
+                    fork_id, target_head, target_head_stage, target_head_source,
+                    assignee_id, reworks, lease_until
              FROM tasks
              WHERE task_id = ?1",
             params![task_id],
@@ -555,9 +556,11 @@ pub fn ingest_evidence(
                     status: row.get(5)?,
                     fork_id: row.get(6)?,
                     target_head: row.get(7)?,
-                    assignee_id: row.get(8)?,
-                    reworks: row.get(9)?,
-                    lease_until: row.get(10)?,
+                    target_head_stage: row.get(8)?,
+                    target_head_source: row.get(9)?,
+                    assignee_id: row.get(10)?,
+                    reworks: row.get(11)?,
+                    lease_until: row.get(12)?,
                 })
             },
         )
@@ -756,11 +759,14 @@ pub fn ingest_evidence(
     let (md_ok, md_door, md_rad) = validate_merge_danger(verdict);
     let mut reject_reason: Option<&'static str> = None;
 
-    if task
-        .target_head
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .is_some_and(|expected_head| !heads_match(Some(&target_head), Some(expected_head)))
+    let pre_verifying_non_human_head = task.target_head_stage.as_deref() == Some("work")
+        && task.target_head_source.as_deref() != Some("human");
+    if !pre_verifying_non_human_head
+        && task
+            .target_head
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .is_some_and(|expected_head| !heads_match(Some(&target_head), Some(expected_head)))
     {
         reject_reason = Some("target_head_mismatch");
     } else if !md_ok {
@@ -1375,6 +1381,8 @@ struct TaskSnapshot {
     status: String,
     fork_id: Option<String>,
     target_head: Option<String>,
+    target_head_stage: Option<String>,
+    target_head_source: Option<String>,
     assignee_id: Option<String>,
     reworks: i64,
     lease_until: Option<i64>,

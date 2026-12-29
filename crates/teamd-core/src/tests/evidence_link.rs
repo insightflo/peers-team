@@ -4,7 +4,7 @@ use crate::db::{
     is_meaningful_target_head, needs_target_head_hint, set_task_target_head, TARGET_HEAD_HINT,
 };
 use crate::evidence::{
-    dismiss_unconfirmed_evidence, evidence_result_status_code, get_evidence,
+    dismiss_unconfirmed_evidence, evidence_result_status_code, get_evidence, ingest_evidence,
     list_pending_link_evidence, mark_unconfirmed_evidence_confirmed, store_unconfirmed_evidence,
 };
 use crate::state_machine::{record_heartbeat_with_head, sweep_expired_leases};
@@ -1143,6 +1143,126 @@ fn test_unconfirmed_evidence_inbox_dismiss_and_confirm() {
         .unwrap()
         .iter()
         .all(|i| i["kind"] != "link_unconfirmed"));
+
+    let _ = std::fs::remove_dir_all(&ev_dir);
+}
+
+#[test]
+fn test_ingest_evidence_skips_mismatch_only_for_pre_verifying_non_human_head() {
+    let conn = setup_basic();
+    let ev_dir = temp_evidence_dir("head_stage_mismatch");
+    let dev_b = create_device(
+        &conn,
+        &json!({"host_id": "dev-verifier", "display_name": "Verifier"}),
+    )
+    .unwrap();
+    let token_b = dev_b["token"].as_str().unwrap().to_string();
+
+    let make_payload = |tid: &str, fork_id: &str, idem: &str| {
+        json!({
+            "task_id": tid,
+            "idempotency_key": idem,
+            "fork_id": fork_id,
+            "target_head": "bbbbbbb2222222",
+            "reporter_peer_id": "peer-b",
+            "verdict": {
+                "fork_id": fork_id,
+                "target_head": "bbbbbbb2222222",
+                "decision": "pass",
+                "producer_model": "claude-sonnet-4",
+                "merge_danger": {"door": "two-way", "blast_radius": "small"},
+                "checked_commands": ["cargo test"],
+                "artifacts": ["stdout"]
+            }
+        })
+    };
+
+    // work + non-human ('agent', 'pt'): must NOT fail with target_head_mismatch.
+    for (idx, source) in ["agent", "pt"].iter().enumerate() {
+        let fork_id = format!("fk-work-ok-{idx}");
+        let task = create_task(
+            &conn,
+            &json!({
+                "project_id": "proj-1",
+                "area_id": "area-core",
+                "title": format!("work {source} head"),
+                "status": "verifying",
+                "assignee_id": "peer-a",
+                "fork_id": fork_id,
+                "target_head": "aaaaaaa1111111"
+            }),
+        )
+        .unwrap();
+        let tid = task["task_id"].as_str().unwrap();
+        conn.execute(
+            "UPDATE tasks SET target_head_stage = 'work', target_head_source = ?1 WHERE task_id = ?2",
+            rusqlite::params![source, tid],
+        )
+        .unwrap();
+        let res = ingest_evidence(
+            &conn,
+            &make_payload(tid, &fork_id, &format!("idem-work-ok-{idx}")),
+            &token_b,
+            &ev_dir,
+            false,
+            Some(9000 + idx as i64),
+        )
+        .unwrap();
+        assert_eq!(res["valid"], json!(true), "source={source}: {res}");
+        assert!(res["reject_reason"].is_null(), "source={source}: {res}");
+        assert_eq!(evidence_result_status_code(&res), 200);
+    }
+
+    // work + human, verifying + agent, and legacy NULL stage: must still reject 422 target_head_mismatch.
+    for (idx, (stage, source)) in [
+        (Some("work"), Some("human")),
+        (Some("verifying"), Some("agent")),
+        (None, None),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let fork_id = format!("fk-reject-{idx}");
+        let task = create_task(
+            &conn,
+            &json!({
+                "project_id": "proj-1",
+                "area_id": "area-core",
+                "title": format!("reject {idx}"),
+                "status": "verifying",
+                "assignee_id": "peer-a",
+                "fork_id": fork_id,
+                "target_head": "aaaaaaa1111111"
+            }),
+        )
+        .unwrap();
+        let tid = task["task_id"].as_str().unwrap();
+        conn.execute(
+            "UPDATE tasks SET target_head_stage = ?1, target_head_source = ?2 WHERE task_id = ?3",
+            rusqlite::params![stage, source, tid],
+        )
+        .unwrap();
+        let res = ingest_evidence(
+            &conn,
+            &make_payload(tid, &fork_id, &format!("idem-reject-{idx}")),
+            &token_b,
+            &ev_dir,
+            false,
+            Some(9100 + idx as i64),
+        )
+        .unwrap();
+        assert_eq!(
+            res["valid"],
+            json!(false),
+            "stage={stage:?} source={source:?}: {res}"
+        );
+        assert_eq!(
+            res["reject_reason"],
+            json!("target_head_mismatch"),
+            "stage={stage:?} source={source:?}: {res}"
+        );
+        assert_eq!(evidence_result_status_code(&res), 422);
+    }
 
     let _ = std::fs::remove_dir_all(&ev_dir);
 }
