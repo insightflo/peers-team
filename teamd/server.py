@@ -945,8 +945,11 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
             # PATCH /api/milestones/<milestone_id>
             if len(parts) == 3 and parts[0] == "api" and parts[1] == "milestones":
                 milestone_id = parts[2]
+                actor = str(body.get("actor") or "human")
                 with self.teamd.db_lock:
-                    updated = db.update_milestone(self.teamd.conn, milestone_id, body)
+                    updated = db.update_milestone(
+                        self.teamd.conn, milestone_id, body, actor=actor
+                    )
                 self.teamd.bus.publish(
                     "milestone_updated", {"milestone_id": milestone_id}
                 )
