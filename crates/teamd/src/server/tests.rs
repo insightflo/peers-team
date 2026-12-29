@@ -8367,3 +8367,280 @@ fn waiting_evidence_alert_flattens_separators_and_resolves_unique_fork_id() {
     drop(conn);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mcp_update_task_expected_version_blocks_stale_overwrite_and_returns_version() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+
+    let (s, _, issued1) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"display_name": "AgentOne", "teamd_url": base})),
+        &[],
+    );
+    assert_eq!(s, 201, "{issued1:?}");
+    let auth1 = format!("Bearer {}", issued1["token"].as_str().unwrap());
+
+    let (s, _, issued2) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"display_name": "AgentTwo", "teamd_url": base})),
+        &[],
+    );
+    assert_eq!(s, 201, "{issued2:?}");
+    let auth2 = format!("Bearer {}", issued2["token"].as_str().unwrap());
+
+    let call_mcp = |auth: &str, id: i64, name: &str, arguments: Value| {
+        http_json_with_headers(
+            "POST",
+            &format!("{base}/mcp"),
+            Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}
+            })),
+            &[("Authorization", auth)],
+        )
+    };
+
+    // Schema exposes expected_version on update_task.
+    let (s, _, list_resp) = http_json_with_headers(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})),
+        &[("Authorization", &auth1)],
+    );
+    assert_eq!(s, 200, "{list_resp:?}");
+    let update_schema = list_resp["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "update_task")
+        .expect("update_task tool schema missing");
+    assert_eq!(
+        update_schema["inputSchema"]["properties"]["expected_version"]["type"],
+        "integer",
+        "{update_schema:?}"
+    );
+
+    // Create returns version 1.
+    let (s, _, created_resp) = call_mcp(
+        &auth1,
+        2,
+        "create_task",
+        json!({
+            "project_id": "peers-bridge",
+            "title": "CAS test task",
+            "description": "initial description",
+            "actor": "agent-1"
+        }),
+    );
+    assert_eq!(s, 200, "{created_resp:?}");
+    assert_eq!(created_resp["result"]["isError"], false, "{created_resp:?}");
+    let created = &created_resp["result"]["structuredContent"];
+    let task_id = created["task_id"].as_str().unwrap().to_string();
+    assert_eq!(created["version"], 1, "{created:?}");
+
+    // claim_task returns task object including bumped version.
+    let (s, _, claim_resp) = call_mcp(
+        &auth1,
+        3,
+        "claim_task",
+        json!({"task_id": task_id, "status": "running"}),
+    );
+    assert_eq!(s, 200, "{claim_resp:?}");
+    assert_eq!(claim_resp["result"]["isError"], false, "{claim_resp:?}");
+    let claimed_version = claim_resp["result"]["structuredContent"]["version"]
+        .as_i64()
+        .expect("claim_task response must include integer version");
+    assert!(claimed_version >= 2, "{claim_resp:?}");
+
+    // Agent 1 updates with fresh expected_version -> succeeds and bumps version.
+    let (s, _, ok_resp) = call_mcp(
+        &auth1,
+        4,
+        "update_task",
+        json!({
+            "task_id": task_id,
+            "description": "agent-1 update",
+            "expected_version": claimed_version,
+            "actor": "agent-1"
+        }),
+    );
+    assert_eq!(s, 200, "{ok_resp:?}");
+    assert_eq!(ok_resp["result"]["isError"], false, "{ok_resp:?}");
+    let v_after_first = ok_resp["result"]["structuredContent"]["version"]
+        .as_i64()
+        .expect("update_task response must include version");
+    assert_eq!(v_after_first, claimed_version + 1);
+
+    // Agent 2 updates with stale expected_version -> conflict error, preserves agent-1 change.
+    let (s, _, stale_resp) = call_mcp(
+        &auth2,
+        5,
+        "update_task",
+        json!({
+            "task_id": task_id,
+            "description": "agent-2 stale overwrite",
+            "expected_version": claimed_version,
+            "actor": "agent-2"
+        }),
+    );
+    assert_eq!(s, 200, "{stale_resp:?}");
+    assert_eq!(stale_resp["result"]["isError"], true, "{stale_resp:?}");
+    let err_txt = stale_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        err_txt.contains("expected version") && err_txt.contains("current"),
+        "expected conflict message, got: {err_txt}"
+    );
+
+    let (s, _, get_resp) = http_json_with_headers("GET", &format!("{base}/api/tasks/{task_id}"), None, &[]);
+    assert_eq!(s, 200, "{get_resp:?}");
+    assert_eq!(get_resp["description"], "agent-1 update");
+    assert_eq!(get_resp["version"], v_after_first);
+
+    // Invalid expected_version (< 1) fails cleanly.
+    let (s, _, bad_resp) = call_mcp(
+        &auth2,
+        6,
+        "update_task",
+        json!({
+            "task_id": task_id,
+            "description": "invalid version",
+            "expected_version": 0,
+        }),
+    );
+    assert_eq!(s, 200, "{bad_resp:?}");
+    assert_eq!(bad_resp["result"]["isError"], true, "{bad_resp:?}");
+
+    // Agent 2 re-reads and retries with fresh expected_version -> succeeds and bumps version.
+    let (s, _, retry_resp) = call_mcp(
+        &auth2,
+        7,
+        "update_task",
+        json!({
+            "task_id": task_id,
+            "description": "agent-2 merged update",
+            "expected_version": v_after_first,
+            "actor": "agent-2"
+        }),
+    );
+    assert_eq!(s, 200, "{retry_resp:?}");
+    assert_eq!(retry_resp["result"]["isError"], false, "{retry_resp:?}");
+    assert_eq!(
+        retry_resp["result"]["structuredContent"]["version"],
+        v_after_first + 1
+    );
+    assert_eq!(
+        retry_resp["result"]["structuredContent"]["description"],
+        "agent-2 merged update"
+    );
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn http_patch_task_stale_expected_version_after_claim_returns_409_and_preserves_assignee() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+
+    // Create task via HTTP POST -> version 1.
+    let (s, _, created) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "Original task title",
+            "description": "Original description"
+        })),
+        &[],
+    );
+    assert_eq!(s, 201, "{created:?}");
+    let task_id = created["task_id"].as_str().unwrap().to_string();
+    assert_eq!(created["version"], 1, "{created:?}");
+
+    // Agent claims the task via MCP, bumping version and setting assignee_id.
+    let (s, _, issued) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"display_name": "ClaimAgent", "teamd_url": base})),
+        &[],
+    );
+    assert_eq!(s, 201, "{issued:?}");
+    let auth = format!("Bearer {}", issued["token"].as_str().unwrap());
+    let (s, _, claim_resp) = http_json_with_headers(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "claim_task", "arguments": {"task_id": task_id, "status": "running"}}
+        })),
+        &[("Authorization", &auth)],
+    );
+    assert_eq!(s, 200, "{claim_resp:?}");
+    assert_eq!(claim_resp["result"]["isError"], false, "{claim_resp:?}");
+    let claimed = &claim_resp["result"]["structuredContent"];
+    let assignee = claimed["assignee_id"].as_str().unwrap().to_string();
+    let cur_version = claimed["version"].as_i64().unwrap();
+    assert!(cur_version >= 2, "{claimed:?}");
+
+    // Stale PATCH with expected_version=1 returns HTTP 409 and preserves assignee + fields.
+    let (s, _, conflict) = http_json_with_headers(
+        "PATCH",
+        &format!("{base}/api/tasks/{task_id}"),
+        Some(json!({
+            "title": "Stale overwrite",
+            "description": "Should not land",
+            "expected_version": 1
+        })),
+        &[],
+    );
+    assert_eq!(s, 409, "expected 409 conflict, got {s}: {conflict:?}");
+    assert_eq!(conflict["code"], "version_conflict", "{conflict:?}");
+    assert!(
+        conflict["error"].as_str().unwrap_or("").contains("다른 작업자가 먼저 수정했습니다"),
+        "{conflict:?}"
+    );
+    assert!(
+        conflict["detail"].as_str().unwrap_or("").contains("expected version 1"),
+        "{conflict:?}"
+    );
+
+    let (s, _, after_conflict) = http_json_with_headers(
+        "GET",
+        &format!("{base}/api/tasks/{task_id}"),
+        None,
+        &[],
+    );
+    assert_eq!(s, 200, "{after_conflict:?}");
+    assert_eq!(after_conflict["assignee_id"], assignee);
+    assert_eq!(after_conflict["title"], "Original task title");
+    assert_eq!(after_conflict["description"], "Original description");
+    assert_eq!(after_conflict["version"], cur_version);
+
+    // Fresh PATCH succeeds and preserves assignee_id while bumping version.
+    let (s, _, updated) = http_json_with_headers(
+        "PATCH",
+        &format!("{base}/api/tasks/{task_id}"),
+        Some(json!({
+            "title": "Updated with fresh version",
+            "expected_version": cur_version
+        })),
+        &[],
+    );
+    assert_eq!(s, 200, "{updated:?}");
+    assert_eq!(updated["assignee_id"], assignee);
+    assert_eq!(updated["title"], "Updated with fresh version");
+    assert_eq!(updated["version"], cur_version + 1);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
