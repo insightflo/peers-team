@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
 .SYNOPSIS
   peers-team Windows x86_64 binary installer.
@@ -36,6 +36,10 @@ if ([string]::IsNullOrWhiteSpace($Prefix)) {
 
 function Write-Info([string]$Message) {
   Write-Host "[install] $Message"
+}
+
+function ConvertFrom-CodePoints([int[]]$CodePoints) {
+  return -join ($CodePoints | ForEach-Object { [char]$_ })
 }
 
 function Get-AssetName([string]$Tag) {
@@ -178,7 +182,15 @@ if (-not $PSBoundParameters.ContainsKey('Version') -and [string]::IsNullOrWhiteS
   } else {
     $Version = Resolve-LatestVersion $ReleasesUrl
     if ([string]::IsNullOrWhiteSpace($Version)) {
-      throw '발행된 버전을 찾지 못했어요. -Version으로 적어 주세요'
+      # UTF-16 code points preserve the Korean message while keeping this script pure 7-bit ASCII (no BOM) for PS 5.1 irm | iex.
+      $errPrefix = ConvertFrom-CodePoints @(
+        0xBC1C, 0xD589, 0xB41C, 0x0020, 0xBC84, 0xC804, 0xC744, 0x0020,
+        0xCC3E, 0xC9C0, 0x0020, 0xBABB, 0xD588, 0xC5B4, 0xC694, 0x002E, 0x0020
+      )
+      $errSuffix = ConvertFrom-CodePoints @(
+        0xC73C, 0xB85C, 0x0020, 0xC801, 0xC5B4, 0x0020, 0xC8FC, 0xC138, 0xC694
+      )
+      throw ($errPrefix + '-Version' + $errSuffix)
     }
   }
 }

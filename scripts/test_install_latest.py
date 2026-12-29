@@ -350,7 +350,7 @@ def make_test_case(install_sh: Path, install_ps1: Path) -> type[unittest.TestCas
 
         def test_06_no_hardcoded_version_defaults(self) -> None:
             sh_text = install_sh.read_text(encoding="utf-8")
-            ps1_text = install_ps1.read_text(encoding="utf-8-sig")
+            ps1_text = install_ps1.read_text(encoding="ascii")
 
             self.assertIsNone(
                 re.search(r"^\s*VERSION=.*v\d+\.\d+\.\d+", sh_text, flags=re.MULTILINE),
@@ -363,14 +363,24 @@ def make_test_case(install_sh: Path, install_ps1: Path) -> type[unittest.TestCas
 
         def test_07_install_ps1_contract(self) -> None:
             raw = install_ps1.read_bytes()
-            self.assertTrue(raw.startswith(b"\xef\xbb\xbf"), "install.ps1 should carry UTF-8 BOM for PS 5.1 Hangul safety")
-            text = raw.decode("utf-8-sig")
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "install.ps1 must not start with UTF-8 BOM (breaks PS 5.1 irm | iex)")
+            non_ascii = [(i, b) for i, b in enumerate(raw) if b >= 128]
+            self.assertEqual(non_ascii, [], f"install.ps1 must be pure 7-bit ASCII; found non-ASCII bytes: {non_ascii[:10]}")
+            text = raw.decode("ascii")
             self.assertIn("[string]$Version = '',", text)
             self.assertIn("PEERS_TEAM_RELEASES_URL", text)
             self.assertIn("PEERS_TEAM_VERSION", text)
             self.assertIn("AllowAutoRedirect = $false", text)
             self.assertIn("/releases/tag/", text)
-            self.assertIn(EXPECTED_PS1_ERROR, text)
+            self.assertIn("function ConvertFrom-CodePoints([int[]]$CodePoints)", text)
+            blocks = re.findall(r"ConvertFrom-CodePoints\s+@\(\s*([0-9A-Fa-fxX,\s]+)\s*\)", text)
+            self.assertEqual(len(blocks), 2, f"expected 2 ConvertFrom-CodePoints blocks for error message, found {len(blocks)}")
+            decoded_parts = [
+                "".join(chr(int(tok, 16)) for tok in re.findall(r"0x[0-9A-Fa-f]+", block))
+                for block in blocks
+            ]
+            self.assertIn("throw ($errPrefix + '-Version' + $errSuffix)", text)
+            self.assertEqual(decoded_parts[0] + "-Version" + decoded_parts[1], EXPECTED_PS1_ERROR)
             self.assertIn("Get-FileHash -LiteralPath $zipPath -Algorithm SHA256", text)
             if shutil.which("pwsh"):
                 check = subprocess.run(
