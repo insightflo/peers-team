@@ -195,6 +195,10 @@
       if (pplRes) {
         state.people = Array.isArray(pplRes.people) ? pplRes.people : [];
         state.peopleSignInEnabled = Boolean(pplRes.sign_in_enabled);
+        state.peoplePublicUrl = String(pplRes.public_url || '');
+        state.peoplePublicUrlConfigured = Boolean(pplRes.public_url_configured);
+        state.peopleIsLoopbackUrl = Boolean(pplRes.is_loopback_url);
+        state.peopleUrlWarning = String(pplRes.warning || '');
       }
     }
   }
@@ -616,10 +620,10 @@
     const el = document.getElementById('subSidebarTree');
     const msList = (state.overview && state.overview.milestones) || [];
     const arList = state.areas || [];
-    const needThreads = (state.threads || []).filter(t => t.waiting_on !== 'external' && t.waiting_on !== 'agent' && (t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision'))));
+    const needThreads = (state.threads || []).filter(t => t.waiting_on !== 'external' && t.waiting_on !== 'agent' && (t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision'))) && !isHubAutoBlockerForBlockedTask(t, state.tasks));
     const blockedTasks = (state.tasks || []).filter(t => t.status === 'blocked');
     const activeTasks = (state.tasks || []).filter(t => (t.status === 'running' || t.status === 'verifying') && !isTaskQuietOrStuck(t));
-    const needCount = needThreads.length + blockedTasks.length;
+    const needCount = resolveHubInboxCount(state.overview, state.inbox, needThreads.length + blockedTasks.length);
     const opsNeedYou = state.inflight?.summary?.need_you_count || 0;
     const onlineDevsList = (state.devices || []).filter(d => isDeviceOnline(d));
     const activeDeviceCount = onlineDevsList.length;

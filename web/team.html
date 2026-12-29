@@ -5268,6 +5268,19 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 .uxi-ev-model{font-weight:700;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .uxi-ev-fork{color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex-shrink:1}
 .uxi-tl-loading{font-size:12px;color:var(--muted)}
+.uxi-history-more-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;min-width:0}
+.uxi-history-more-btn{
+  display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:0 11px;
+  border-radius:8px;border:1px solid var(--border-2);background:var(--surface);color:var(--text);
+  font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;
+  transition:background-color .15s ease-out,border-color .15s ease-out,opacity .15s ease-out;
+}
+.uxi-history-more-btn:hover:not(:disabled){background:var(--surface-2)}
+.uxi-history-more-btn:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.uxi-history-more-btn:disabled{opacity:.65;cursor:not-allowed}
+.uxi-history-more-cnt{color:var(--muted);font-size:11.5px;font-weight:600;font-variant-numeric:tabular-nums}
+.uxi-history-more-err{color:var(--red);font-size:11.5px;line-height:1.4;min-width:0}
+.uxi-history-more-err[hidden]{display:none}
 .uxi-card-ctx{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
 .uxi-ctx-chip{
   display:inline-flex;align-items:center;gap:3px;min-height:20px;padding:0 7px;border-radius:6px;
@@ -5401,6 +5414,7 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .uxi-tl-filter{min-height:40px;font-size:12.5px}
   .uxi-tl-kind,.uxi-tl-time,.uxi-tl-ref,.uxi-ev-badge,.uxi-cmeta,.uxi-sha{font-size:12px}
   .uxi-tl-list{max-height:none;overflow:visible}
+  .uxi-history-more-btn{min-height:40px;font-size:12.5px}
   .tc-blockreason-btn{min-height:40px;font-size:12.5px}
   .uxi-commit-row{min-height:44px}
   .uxi-sha{min-height:32px;display:inline-flex;align-items:center}
@@ -6786,6 +6800,10 @@ p,.onb-helper{text-wrap:pretty}
     projectParticipants: [],
     people: [],
     peopleSignInEnabled: false, // TEAM-03: GET /api/people sign_in_enabled (owner-only when sign-in required)
+    peoplePublicUrl: '',
+    peoplePublicUrlConfigured: false,
+    peopleIsLoopbackUrl: false,
+    peopleUrlWarning: '',
     feedEvents: [],
     // 뷰 상태
     wbsViewMode: 'gantt', // gantt | calendar
@@ -7149,6 +7167,29 @@ p,.onb-helper{text-wrap:pretty}
     return mp.total === 0 ? '할일 없음' : `${mp.pct}% (${mp.done}/${mp.total})`;
   }
 
+  function resolveHubInboxCount(overview, inboxItems, fallbackCount = 0) {
+    const kpiRaw = overview && overview.kpi ? overview.kpi.inbox_count : undefined;
+    if (kpiRaw !== undefined && kpiRaw !== null && kpiRaw !== '' && Number.isFinite(Number(kpiRaw))) {
+      return Math.max(0, Math.floor(Number(kpiRaw)));
+    }
+    if (Array.isArray(inboxItems)) return inboxItems.length;
+    return Math.max(0, Math.floor(Number(fallbackCount) || 0));
+  }
+
+  function isHubAutoBlockerForBlockedTask(th, tasks) {
+    if (!th || th.created_by !== 'teamd' || th.kind !== 'blocker') return false;
+    const tid = th.task_id;
+    if (!tid) return false;
+    const list = Array.isArray(tasks) ? tasks : [];
+    return list.some(tk => tk && tk.task_id === tid && tk.status === 'blocked');
+  }
+
+  function resolveBlockReasonLabel(obj) {
+    const raw = obj && (obj.block_reason ?? (obj.meta && obj.meta.block_reason));
+    const txt = String(raw ?? '').trim();
+    return txt || '이유 없음';
+  }
+
   const VALID_MILESTONE_HEALTHS = new Set(['done', 'no_date', 'late', 'at_risk', 'on_track']);
   const DEVICE_PRESENCE_ONLINE_MS = 2 * 60 * 1000;
   const DEVICE_PRESENCE_SLOW_MS = 10 * 60 * 1000;
@@ -7431,6 +7472,75 @@ p,.onb-helper{text-wrap:pretty}
         ${ref}
       </div>`;
     }).join('')}</div>`;
+  }
+
+  const HISTORY_PAGE_SIZE = 50;
+
+  function parsePagedHistoryResponse(res, listKey) {
+    if (Array.isArray(res)) {
+      return { items: res, total: res.length, offset: 0, limit: res.length, hasMore: false };
+    }
+    const items = (res && Array.isArray(res[listKey])) ? res[listKey] : [];
+    const hasMeta = Boolean(res && res.offset !== undefined && res.offset !== null && Number.isFinite(Number(res.offset)));
+    const offset = hasMeta ? Math.max(0, Math.floor(Number(res.offset))) : 0;
+    const total = (res && res.total !== undefined && res.total !== null && Number.isFinite(Number(res.total)))
+      ? Math.max(offset + items.length, Math.floor(Number(res.total)))
+      : (offset + items.length);
+    const limit = (res && res.limit !== undefined && res.limit !== null && Number.isFinite(Number(res.limit)))
+      ? Math.max(0, Math.floor(Number(res.limit)))
+      : items.length;
+    const hasMore = hasMeta
+      ? (res.has_more !== undefined ? Boolean(res.has_more) && offset > 0 : offset > 0)
+      : false;
+    return { items, total, offset, limit, hasMore };
+  }
+
+  function historyItemKey(item, kind) {
+    if (!item || typeof item !== 'object') return `p:${String(item)}`;
+    if (kind === 'audit' || item.type === 'audit') {
+      if (item.seq !== undefined && item.seq !== null) return `audit:${item.seq}`;
+      if (item.id !== undefined && item.id !== null) return `audit-id:${item.id}`;
+      return `audit-raw:${item.at ?? ''}:${item.actor || ''}:${item.event || ''}:${JSON.stringify(item.detail ?? null)}`;
+    }
+    if (item.type === 'evidence') {
+      if (item.evidence_id !== undefined && item.evidence_id !== null) return `ev:${item.evidence_id}`;
+      if (item.id !== undefined && item.id !== null) return `ev-id:${item.id}`;
+      return `ev-raw:${item.reported_at ?? item.at ?? ''}:${item.fork_id || ''}:${item.decision || ''}`;
+    }
+    if (item.comment_id !== undefined && item.comment_id !== null) return `cmt:${item.comment_id}`;
+    if (item.id !== undefined && item.id !== null) return `id:${item.type || ''}:${item.id}`;
+    return `raw:${item.type || ''}:${item.created_at ?? item.at ?? ''}:${item.author || ''}:${item.body || ''}`;
+  }
+
+  function prependUniqueHistory(older, existing, kind) {
+    const seen = new Set();
+    const out = [];
+    const oldList = Array.isArray(older) ? older : [];
+    const curList = Array.isArray(existing) ? existing : [];
+    for (const item of oldList.concat(curList)) {
+      const k = historyItemKey(item, kind);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(item);
+    }
+    return out;
+  }
+
+  function calcPrevHistoryPage(currentOffset, pageSize = HISTORY_PAGE_SIZE) {
+    const cur = Math.max(0, Math.floor(Number(currentOffset) || 0));
+    const size = Math.max(1, Math.floor(Number(pageSize) || HISTORY_PAGE_SIZE));
+    const prevLimit = Math.min(size, cur);
+    const prevOffset = Math.max(0, cur - prevLimit);
+    return { prevOffset, prevLimit };
+  }
+
+  function buildHistoryMoreBarHtml({ offset, loading, errMsg, barId }) {
+    const rem = Math.max(0, Math.floor(Number(offset) || 0));
+    const errText = String(errMsg || '');
+    if (rem <= 0 && !errText) return '';
+    const label = loading ? '불러오는 중…' : '이전 기록 더 보기';
+    const aria = loading ? '이전 기록 불러오는 중' : `이전 기록 더 보기 (${rem}건 남음)`;
+    return `<div class="uxi-history-more-bar"${barId ? ` id="${esc(barId)}"` : ''}>${rem > 0 ? `<button type="button" class="uxi-history-more-btn" data-history-more="1" aria-label="${esc(aria)}"${loading ? ' disabled aria-busy="true"' : ''}><span>${esc(label)}</span>${loading ? '' : `<span class="uxi-history-more-cnt">${rem}건 남음</span>`}</button>` : ''}<span class="uxi-history-more-err" role="alert"${errText ? '' : ' hidden'}>${esc(errText)}</span></div>`;
   }
 
   function clipCardText(str, maxChars) {
@@ -8437,6 +8547,7 @@ p,.onb-helper{text-wrap:pretty}
     // (d) 긴급·결단 스레드 (미응답 질문 카드 포함)
     (state.threads || []).forEach(t => {
       if (t.status === 'resolved' || t.status === 'deferred') return;
+      if (isHubAutoBlockerForBlockedTask(t, state.tasks)) return;
       const urgent = t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker' || t.kind === 'decision';
       if (!urgent) return;
       acts.push({
@@ -9302,6 +9413,10 @@ p,.onb-helper{text-wrap:pretty}
       if (pplRes) {
         state.people = Array.isArray(pplRes.people) ? pplRes.people : [];
         state.peopleSignInEnabled = Boolean(pplRes.sign_in_enabled);
+        state.peoplePublicUrl = String(pplRes.public_url || '');
+        state.peoplePublicUrlConfigured = Boolean(pplRes.public_url_configured);
+        state.peopleIsLoopbackUrl = Boolean(pplRes.is_loopback_url);
+        state.peopleUrlWarning = String(pplRes.warning || '');
       }
     }
   }
@@ -9723,10 +9838,10 @@ p,.onb-helper{text-wrap:pretty}
     const el = document.getElementById('subSidebarTree');
     const msList = (state.overview && state.overview.milestones) || [];
     const arList = state.areas || [];
-    const needThreads = (state.threads || []).filter(t => t.waiting_on !== 'external' && t.waiting_on !== 'agent' && (t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision'))));
+    const needThreads = (state.threads || []).filter(t => t.waiting_on !== 'external' && t.waiting_on !== 'agent' && (t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision'))) && !isHubAutoBlockerForBlockedTask(t, state.tasks));
     const blockedTasks = (state.tasks || []).filter(t => t.status === 'blocked');
     const activeTasks = (state.tasks || []).filter(t => (t.status === 'running' || t.status === 'verifying') && !isTaskQuietOrStuck(t));
-    const needCount = needThreads.length + blockedTasks.length;
+    const needCount = resolveHubInboxCount(state.overview, state.inbox, needThreads.length + blockedTasks.length);
     const opsNeedYou = state.inflight?.summary?.need_you_count || 0;
     const onlineDevsList = (state.devices || []).filter(d => isDeviceOnline(d));
     const activeDeviceCount = onlineDevsList.length;
@@ -11905,6 +12020,7 @@ p,.onb-helper{text-wrap:pretty}
           return `<button type="button" class="uxi-ms-health-chip ${isLate ? 'is-late' : 'is-at-risk'}" data-jump-ms="${esc(m.milestone_id)}" data-jump-ms-proj="${esc(m.project_id || '')}" title="${esc(tip)}"><span class="uxi-ms-h-tag">${tagLbl}</span><b>${esc(msName)}</b>${daysLbl ? `<span class="uxi-ms-h-days">${esc(daysLbl)}</span>` : ''}${reasonsTxt ? `<span class="uxi-ms-h-reasons">${esc(reasonsTxt)}</span>` : ''}<span aria-hidden="true">→</span></button>`;
         }).join('')}</div>` : ''}
       </section>` : '';
+    const hubInboxCount = resolveHubInboxCount(state.overview, state.inbox, inboxTotal);
     const ringR = 22, ringC = +(2 * Math.PI * ringR).toFixed(2);
 
     const sparkBarHtml = s => {
@@ -11934,7 +12050,7 @@ p,.onb-helper{text-wrap:pretty}
     }));
     const urgentAreaCount = (state.areas || []).filter(a => !a.approved_by).length;
     const urgentTaskCount = (state.tasks || []).filter(t => t.status === 'blocked' || t.status === 'failed').length;
-    const urgentThreadCount = (state.threads || []).filter(t => t.status !== 'resolved' && t.status !== 'deferred' && (t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker' || t.kind === 'decision')).length;
+    const urgentThreadCount = (state.threads || []).filter(t => t.status !== 'resolved' && t.status !== 'deferred' && (t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker' || t.kind === 'decision') && !isHubAutoBlockerForBlockedTask(t, state.tasks)).length;
     const stuckTasksList = resolveStuckTasks(state.tasks, state.overview);
     const kpiStuckRaw = hubKpi.stuck_tasks ?? hubKpi.quiet_tasks ?? state.overview?.counts?.stuck_tasks ?? state.overview?.counts?.quiet_tasks;
     const stuckTaskCount = (kpiStuckRaw !== undefined && kpiStuckRaw !== null && Number.isFinite(Number(kpiStuckRaw)))
@@ -12148,7 +12264,7 @@ p,.onb-helper{text-wrap:pretty}
         <div class="kpi-card clickable ${prefs.filter === 'all' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성 프로젝트</span><span class="k-val">${activeCnt}/${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
         <div class="kpi-card clickable ${prefs.filter === 'done' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="done" title="완료 프로젝트 필터"><span class="k-lbl">전체 진척</span><span class="k-val">${avgPct}%</span><span class="k-sub">완료 ${tDone} / 전체 ${tTotal} 과제</span></div>
         <div class="kpi-card clickable ${quietDevs > 0 ? 'warn' : ''}" role="button" tabindex="0" data-kpi-act="devices" title="${esc(devKpiTitle)}"><span class="k-lbl">온라인 장치</span><span class="k-val">${onlineDevs}/${totalDevs}</span><span class="k-sub">${esc(devKpiSub)}</span></div>
-        <div class="kpi-card w2-kpi-secondary clickable ${(inboxTotal + blockedTotal + driftTotal + kpiLate + kpiAtRisk) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단·위험</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 커밋 지연 ${driftTotal}${(kpiLate > 0 || kpiAtRisk > 0) ? ` · 마일스톤 지연 ${kpiLate}·위험 ${kpiAtRisk}` : ''}</span></div>
+        <div class="kpi-card w2-kpi-secondary clickable ${(hubInboxCount + blockedTotal + driftTotal + kpiLate + kpiAtRisk) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단·위험</span><span class="k-val tabular-nums">${hubInboxCount}건</span><span class="k-sub">차단 ${blockedTotal} · 커밋 지연 ${driftTotal}${(kpiLate > 0 || kpiAtRisk > 0) ? ` · 마일스톤 지연 ${kpiLate}·위험 ${kpiAtRisk}` : ''}</span></div>
       </div>
 
       <div class="pf-filter-bar">
@@ -13893,6 +14009,7 @@ p,.onb-helper{text-wrap:pretty}
           ${t.pr_number ? `<span class="badge cyan tc-id">PR #${t.pr_number}</span>` : `<span class="mono muted tc-id" title="${esc(t.task_id)}">${esc(fmtHumanId(t.task_id, 'task'))}</span>`}
         </div>
         <div class="tc-title task-title">${esc(t.title)}</div>
+        ${isBlockedCard ? `<div class="tc-block-reason muted" style="font-size:11px;margin-top:3px">차단 이유: ${esc(resolveBlockReasonLabel(t))}</div>` : ''}
         ${uxiCtx.length ? `<div class="uxi-card-ctx">${uxiCtx.map(c => `<span class="uxi-ctx-chip">${c.icon ? `${icoSvg(c.icon, 11)} ` : ''}${esc(c.text)}</span>`).join('')}</div>` : ''}
         <div class="tc-lease-wrap">${leaseBarHtml(t)}</div>
         <div class="tc-foot">
@@ -14773,6 +14890,10 @@ p,.onb-helper{text-wrap:pretty}
         const r = await api(`/api/tasks/${encodeURIComponent(id)}/transition`, {
           method: 'POST', body: JSON.stringify({ status: st, actor: 'human' })
         });
+        if (st !== 'blocked' && st !== 'failed') {
+          const localTask = (state.tasks || []).find(x => x.task_id === id);
+          if (localTask) localTask.block_reason = null;
+        }
         toast(`${fmtHumanId(id, 'task')} → ${taskStatusKo(st)} 전이됨`, 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
       } catch (err) { toast(err.message, 'err'); }
@@ -16369,6 +16490,7 @@ p,.onb-helper{text-wrap:pretty}
         areas,
         ageHrs,
         commentCount: ib.meta?.comment_count || 0,
+        blockReason: ib.kind === 'blocked_task' ? resolveBlockReasonLabel(ib) : '',
         resolution: null,
         raw: ib
       });
@@ -17417,7 +17539,7 @@ p,.onb-helper{text-wrap:pretty}
                   <td class="mono">${esc(it.refId)}</td>
                   <td><span class="badge ${it.lane === 'immediate' ? 'danger' : it.lane === 'gate' ? 'warn' : it.lane === 'resolved' ? 'ok' : 'indigo'}">${esc(it.lane)}</span></td>
                   <td class="mono">${esc(uxiThreadKindLabel(it.kind))}</td>
-                  <td><b>${esc(it.title)}</b></td>
+                  <td><b>${esc(it.title)}</b>${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}</td>
                   <td>${it.areas.map(a => `<span class="badge">${esc(a)}</span>`).join(' ')}</td>
                   <td class="mono">${it.ageHrs}h</td>
                 </tr>
@@ -17490,6 +17612,7 @@ p,.onb-helper{text-wrap:pretty}
                     <span class="mono muted" style="font-size:12px">${esc(it.refId)} · ${it.ageHrs}h</span>
                   </div>
                   <div class="thread-card-title">${esc(it.title)}</div>
+                  ${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px;margin-top:2px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}
                   <div style="display:flex;gap:4px;flex-wrap:wrap">
                     ${it.areas.map(a => areaColorBadge(a)).join('')}
                     ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
@@ -17549,6 +17672,7 @@ p,.onb-helper{text-wrap:pretty}
                         <span class="mono muted" style="font-size:10px">${esc(it.refId)} · ${it.ageHrs}h</span>
                       </div>
                       <div class="thread-card-title">${esc(it.title)}</div>
+                  ${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px;margin-top:2px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}
                       <div style="display:flex;gap:4px;flex-wrap:wrap">
                         ${it.areas.map(a => areaColorBadge(a)).join('')}
                         ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
@@ -18699,6 +18823,10 @@ p,.onb-helper{text-wrap:pretty}
       const r = await api('/api/people');
       state.people = Array.isArray(r.people) ? r.people : [];
       state.peopleSignInEnabled = Boolean(r.sign_in_enabled);
+      state.peoplePublicUrl = String(r.public_url || '');
+      state.peoplePublicUrlConfigured = Boolean(r.public_url_configured);
+      state.peopleIsLoopbackUrl = Boolean(r.is_loopback_url);
+      state.peopleUrlWarning = String(r.warning || '');
     } catch { /* owner 전용 등 실패 시 기존 데이터 유지 */ }
   }
 
@@ -18743,6 +18871,11 @@ p,.onb-helper{text-wrap:pretty}
           <button type="button" class="btn xs" data-people-open-access>${icoSvg('gear', 12)} 로그인 기기 · QR 설정 열기</button>
         </div>
       </div>`;
+    const loopbackWarnHtml = state.peopleIsLoopbackUrl ? `
+      <div class="uxi-people-warn uxi-people-loopback-warn" role="alert" data-people-loopback-warn>
+        <b>${icoSvg('alert', 13)} 초대 주소가 로컬(loopback)입니다 — 외부 팀원이 접속할 수 없습니다</b>
+        <span>${esc(state.peopleUrlWarning || '초대 링크를 만들기 전에 public_url을 외부에서 접속 가능한 주소(도메인·터널 URL)로 설정하세요.')}${state.peoplePublicUrl ? ` (현재: <code>${esc(state.peoplePublicUrl)}</code>)` : ''}</span>
+      </div>` : '';
     const joinHtml = join ? `
       <div class="uxi-join-result" role="status">
         <b>${icoSvg('check', 12)} ${esc(join.label)} 초대 링크가 만들어졌습니다 (1회용)</b>
@@ -18802,6 +18935,7 @@ p,.onb-helper{text-wrap:pretty}
           </div>
         </div>
         ${warnHtml}
+        ${loopbackWarnHtml}
         ${joinHtml}
         <div class="uxi-people-form" role="group" aria-label="팀원 초대 링크 만들기">
           <div class="uxi-people-form-fields">
@@ -20047,6 +20181,7 @@ p,.onb-helper{text-wrap:pretty}
             <input type="text" id="uxiAcNewInp" placeholder="+ 완료 기준 추가 (예: 유닛테스트 통과)" autocomplete="off">
             <button type="button" class="btn sm primary" id="btnUxiAcAdd">추가</button>
           </div>
+          <div id="uxiAcInlineErr" role="alert" style="color:var(--red);font-size:11.5px;margin-top:4px" hidden></div>
         </div>
       </div>
     `;
@@ -20090,7 +20225,7 @@ p,.onb-helper{text-wrap:pretty}
               <div class="f-group full"><label>과제 제목</label><input id="itTitle" value="${esc(t.title)}"></div>
               <div class="f-group"><label>시작일</label><input id="itStart" type="date" value="${fmtIsoInput(t.start_at)}"></div>
               <div class="f-group"><label>마감일</label><input id="itDue" type="date" value="${fmtIsoInput(t.due_at)}"></div>
-              <div class="f-group"><label>선행 의존 (쉼표 구분)</label><input id="itDeps" value="${esc(parseList(t.depends_on).join(', '))}" placeholder="T-01, T-02"></div>
+              <div class="f-group"><label>선행 의존 (쉼표 구분)</label><input id="itDeps" value="${esc(parseList(t.depends_on).join(', '))}" placeholder="T-01, T-02"><div id="itDepsErr" role="alert" style="color:var(--red);font-size:11px;margin-top:2px" hidden></div></div>
               <div class="f-group"><label>상위 작업 ID</label><input id="itParent" value="${esc(t.parent_task_id || '')}" placeholder="예: T-01"></div>
               <div class="f-group"><label>담당자</label><input id="itAssignee" value="${esc(t.assignee_id || '')}"></div>
               <div class="f-group"><label>우선순위</label>
@@ -20106,23 +20241,106 @@ p,.onb-helper{text-wrap:pretty}
               <button class="btn sm primary" id="btnSaveTaskInsp" style="flex:1">저장</button>
               <button class="btn sm emerald" id="btnDoneTaskInsp">완료 처리</button>
             </div>
+            <div id="taskSaveInlineErr" role="alert" style="color:var(--red);font-size:11.5px;margin-top:4px" ${opts && opts.notice ? '' : 'hidden'}>${opts && opts.notice ? esc(opts.notice) : ''}</div>
           </div>
         </details>
       </div>
       ${uxiWorklogHtml}
       <div class="insp-sec">
         <h4>감사 로그 (task_audit)</h4>
+        <div id="taskAuditMoreSlot"></div>
         <div class="term-box" id="taskAuditBox" aria-busy="true"><div class="w4-skel-line" style="height:12px;width:68%;margin-bottom:5px"></div><div class="w4-skel-line" style="height:12px;width:85%"></div></div>
       </div>
     `, { type: 'task', id: t.task_id, title: t.title, data: t });
     bindMobInspJumpChips();
 
+    const isDepValidationMsg = msg => /depend|cycle|순환|의존|자기\s*자신|self|short|invalid|not\s*found|찾을 수 없|유효|존재하지/i.test(String(msg || ''));
+    const buildTaskPatchBody = payload => (
+      t.version !== undefined && t.version !== null && Number.isFinite(Number(t.version))
+        ? { ...payload, expected_version: Number(t.version) }
+        : payload
+    );
+    const showInlineTaskErr = (elId, msg) => {
+      const box = document.getElementById(elId);
+      if (!box) return;
+      if (msg) {
+        box.textContent = String(msg);
+        box.hidden = false;
+      } else {
+        box.textContent = '';
+        box.hidden = true;
+      }
+    };
+    const TASK_FORM_FIELDS = [
+      { key: 'title', id: 'itTitle', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.title ?? '') },
+      { key: 'start_at', id: 'itStart', norm: v => String(v ?? '').trim(), fromTask: tk => fmtIsoInput(tk.start_at) },
+      { key: 'due_at', id: 'itDue', norm: v => String(v ?? '').trim(), fromTask: tk => fmtIsoInput(tk.due_at) },
+      { key: 'depends_on', id: 'itDeps', norm: v => String(v ?? '').split(',').map(s => s.trim()).filter(Boolean).join(','), fromTask: tk => parseList(tk.depends_on).join(', ') },
+      { key: 'parent_task_id', id: 'itParent', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.parent_task_id ?? '') },
+      { key: 'assignee_id', id: 'itAssignee', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.assignee_id ?? '') },
+      { key: 'priority', id: 'itPrio', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.priority ?? 'P1') },
+      { key: 'description', id: 'itDesc', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.description ?? '') },
+      { key: 'spec_path', id: 'itSpecPath', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.spec_path ?? '') },
+      { key: 'spec_url', id: 'itSpecUrl', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.spec_url ?? '') },
+      { key: 'issue_number', id: 'itIssueNum', norm: v => String(v ?? '').trim(), fromTask: tk => (tk.issue_number === null || tk.issue_number === undefined ? '' : String(tk.issue_number)) },
+      { key: 'issue_url', id: 'itIssueUrl', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.issue_url ?? '') }
+    ];
+    const snapshotTaskBaseline = tk => {
+      const snap = {};
+      for (const f of TASK_FORM_FIELDS) snap[f.key] = f.fromTask(tk);
+      return snap;
+    };
+    let formBaseline = snapshotTaskBaseline(t);
+
+    const handleTaskConflictReload = async (errSlotId, pendingCriteria) => {
+      const conflictMsg = '그사이 바뀌었어요';
+      showInlineTaskErr(errSlotId, conflictMsg);
+      toast(`${conflictMsg} — 입력한 내용은 유지하고 최신 버전으로 맞췄습니다.`, 'warn');
+      // Capture which fields the user actually edited relative to the opened baseline
+      const dirtyKeys = new Set();
+      for (const f of TASK_FORM_FIELDS) {
+        const el = document.getElementById(f.id);
+        if (!el) continue;
+        if (f.norm(el.value) !== f.norm(formBaseline[f.key])) {
+          dirtyKeys.add(f.key);
+        }
+      }
+      await refreshAll();
+      const fresh = (state.tasks || []).find(x => x.task_id === t.task_id);
+      if (!fresh) return;
+      // Advance stored task & expected_version to the latest server revision
+      Object.assign(t, fresh);
+      const nextBaseline = snapshotTaskBaseline(fresh);
+      for (const f of TASK_FORM_FIELDS) {
+        const el = document.getElementById(f.id);
+        if (!el || dirtyKeys.has(f.key)) continue;
+        el.value = nextBaseline[f.key];
+      }
+      formBaseline = nextBaseline;
+      // Preserve pending acceptance_criteria attempt when 409 occurred on checklist edit
+      const srcAc = Array.isArray(pendingCriteria)
+        ? pendingCriteria
+        : (Array.isArray(fresh.acceptance_criteria) ? fresh.acceptance_criteria : []);
+      uxiAcItems.length = 0;
+      srcAc.filter(i => i && i.text).forEach(i => uxiAcItems.push({ ...i }));
+      t.checklist_done = uxiAcItems.filter(i => i.done).length;
+      t.checklist_total = uxiAcItems.length;
+      uxiRefreshChecklist();
+      const headTitle = document.getElementById('inspTitle');
+      if (headTitle && !dirtyKeys.has('title')) {
+        headTitle.textContent = `${fmtHumanId(t.task_id, 'task')} · ${t.title}`;
+      }
+      showInlineTaskErr(errSlotId, conflictMsg);
+    };
+
     document.getElementById('btnSaveTaskInsp').addEventListener('click', async () => {
+      showInlineTaskErr('itDepsErr', '');
+      showInlineTaskErr('taskSaveInlineErr', '');
       try {
         const deps = document.getElementById('itDeps').value.split(',').map(s => s.trim()).filter(Boolean);
         const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}`, {
           method: 'PATCH',
-          body: JSON.stringify({
+          body: JSON.stringify(buildTaskPatchBody({
             title: document.getElementById('itTitle').value.trim(),
             start_at: parseIsoDateMs(document.getElementById('itStart').value, false),
             due_at: parseIsoDateMs(document.getElementById('itDue').value, true),
@@ -20135,11 +20353,32 @@ p,.onb-helper{text-wrap:pretty}
             spec_url: document.getElementById('itSpecUrl').value.trim() || null,
             issue_number: document.getElementById('itIssueNum').value ? Number(document.getElementById('itIssueNum').value) : null,
             issue_url: document.getElementById('itIssueUrl').value.trim() || null
-          })
+          }))
         });
+        if (r && typeof r === 'object') {
+          if (r.version !== undefined && r.version !== null) t.version = r.version;
+          const savedSnap = {};
+          for (const f of TASK_FORM_FIELDS) {
+            const el = document.getElementById(f.id);
+            savedSnap[f.key] = el ? el.value : f.fromTask(t);
+          }
+          formBaseline = savedSnap;
+        }
         toast('과제가 저장되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        if (err && err.status === 409) {
+          await handleTaskConflictReload('taskSaveInlineErr');
+          return;
+        }
+        const msg = String(err?.message || '저장에 실패했습니다.');
+        showInlineTaskErr('taskSaveInlineErr', msg);
+        if (isDepValidationMsg(msg)) {
+          showInlineTaskErr('itDepsErr', msg);
+          document.getElementById('itDeps')?.focus();
+        }
+        toast(msg, 'err');
+      }
     });
     document.getElementById('btnDoneTaskInsp').addEventListener('click', async () => {
       try {
@@ -20196,8 +20435,9 @@ p,.onb-helper{text-wrap:pretty}
     const uxiPatchCriteria = async next => {
       const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ acceptance_criteria: next })
+        body: JSON.stringify(buildTaskPatchBody({ acceptance_criteria: next }))
       });
+      if (r && r.version !== undefined && r.version !== null) t.version = r.version;
       const applied = Array.isArray(r?.acceptance_criteria) ? r.acceptance_criteria : next;
       t.acceptance_criteria = applied;
       uxiAcItems.length = 0;
@@ -20210,28 +20450,46 @@ p,.onb-helper{text-wrap:pretty}
       const cb = ev.target.closest('input[type="checkbox"][data-uxi-ac-idx]');
       if (!cb) return;
       const idx = Number(cb.dataset.uxiAcIdx);
+      const nextAc = uxiAcItems.map((it, i) => (i === idx ? { ...it, done: cb.checked } : { ...it }));
+      showInlineTaskErr('uxiAcInlineErr', '');
       try {
-        const r = await uxiPatchCriteria(uxiAcItems.map((it, i) => (i === idx ? { ...it, done: cb.checked } : { ...it })));
+        const r = await uxiPatchCriteria(nextAc);
         cb.closest('.uxi-check-row')?.classList.toggle('is-done', cb.checked);
         uxiRefreshChecklist();
         toast('완료 기준이 갱신되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         renderMainView();
       } catch (err) {
-        toast(err.message, 'err');
+        if (err && err.status === 409) {
+          await handleTaskConflictReload('uxiAcInlineErr', nextAc);
+          return;
+        }
         cb.checked = !cb.checked;
+        const msg = String(err?.message || '완료 기준 갱신 실패');
+        showInlineTaskErr('uxiAcInlineErr', msg);
+        toast(msg, 'err');
       }
     });
     document.getElementById('btnUxiAcAdd')?.addEventListener('click', async () => {
       const inp = document.getElementById('uxiAcNewInp');
       const txt = (inp?.value || '').trim();
       if (!txt) return toast('완료 기준 내용을 입력하세요.', 'err');
+      const nextAc = [...uxiAcItems.map(it => ({ ...it })), { id: `ac-${uxiAcItems.length + 1}`, text: txt, done: false }];
+      showInlineTaskErr('uxiAcInlineErr', '');
       try {
-        const r = await uxiPatchCriteria([...uxiAcItems.map(it => ({ ...it })), { id: `ac-${uxiAcItems.length + 1}`, text: txt, done: false }]);
+        const r = await uxiPatchCriteria(nextAc);
         if (inp) inp.value = '';
         uxiRefreshChecklist();
         toast('완료 기준이 추가되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         renderMainView();
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        if (err && err.status === 409) {
+          await handleTaskConflictReload('uxiAcInlineErr', nextAc);
+          return;
+        }
+        const msg = String(err?.message || '완료 기준 추가 실패');
+        showInlineTaskErr('uxiAcInlineErr', msg);
+        toast(msg, 'err');
+      }
     });
 
     document.querySelectorAll('#inspBody [data-uxi-spec][data-copy-text]').forEach(elm => elm.addEventListener('click', async e => {
@@ -20250,6 +20508,11 @@ p,.onb-helper{text-wrap:pretty}
     // 통합 타임라인 (댓글·작업이력 / 감사 / 증거)
     let uxiTlEntries = [];
     let uxiTlFilter = 'all';
+    let uxiTlOffset = 0;
+    let uxiTlTotal = 0;
+    let uxiTlHasMore = false;
+    let uxiTlLoadingMore = false;
+    let uxiTlMoreErr = '';
     const uxiTlKindMeta = {
       worklog: { label: '작업 이력', cls: 'k-worklog' },
       comment: { label: '코멘트', cls: 'k-comment' },
@@ -20269,29 +20532,73 @@ p,.onb-helper{text-wrap:pretty}
         default: return `${actor} · ${esc(a.event || '')}`;
       }
     };
-    const renderUxiTimeline = () => {
+    const renderUxiTimeline = (preserveScroll) => {
       const tl = document.getElementById('taskUnifiedTimeline');
       if (!tl) return;
+      const prevList = preserveScroll ? tl.querySelector('.uxi-tl-list') : null;
+      const prevScrollTop = prevList ? prevList.scrollTop : 0;
       let entries = uxiTlEntries;
       // 이력·댓글: 사람/에이전트가 남긴 모든 종류 (audit·evidence 제외)
       if (uxiTlFilter === 'entries') entries = entries.filter(e => e.type !== 'audit' && e.type !== 'evidence');
       else if (uxiTlFilter === 'audit') entries = entries.filter(e => e.type === 'audit');
       else if (uxiTlFilter === 'evidence') entries = entries.filter(e => e.type === 'evidence');
+      const moreHtml = buildHistoryMoreBarHtml({
+        offset: uxiTlHasMore ? uxiTlOffset : 0,
+        loading: uxiTlLoadingMore,
+        errMsg: uxiTlMoreErr,
+        barId: 'taskTlMoreBar'
+      });
       if (!entries.length) {
-        tl.innerHTML = '<div class="muted" style="font-size:12px">기록된 활동이 없습니다. 첫 작업 이력을 등록해보세요.</div>';
-        return;
+        const emptyMsg = uxiTlHasMore && uxiTlOffset > 0
+          ? '현재 불러온 기록에는 해당 활동이 없습니다. 이전 기록을 더 불러와보세요.'
+          : '기록된 활동이 없습니다. 첫 작업 이력을 등록해보세요.';
+        tl.innerHTML = `${moreHtml}<div class="muted" style="font-size:12px">${emptyMsg}</div>`;
+      } else {
+        tl.innerHTML = `${moreHtml}${renderTaskUnifiedTimeline(entries)}`;
       }
-      tl.innerHTML = renderTaskUnifiedTimeline(entries);
+      if (preserveScroll) {
+        const nextList = tl.querySelector('.uxi-tl-list');
+        if (nextList) nextList.scrollTop = prevScrollTop;
+      }
+      tl.querySelector('[data-history-more]')?.addEventListener('click', loadOlderUxiTimeline);
       tl.querySelectorAll('[data-uxi-tl-copy]').forEach(b => b.addEventListener('click', async () => {
         try { await navigator.clipboard.writeText(b.dataset.uxiTlCopy || ''); toast(`복사됨: ${b.dataset.uxiTlCopy}`, 'ok'); }
         catch { toast(b.dataset.uxiTlCopy, 'info'); }
       }));
     };
+    const loadOlderUxiTimeline = async () => {
+      if (uxiTlLoadingMore || !uxiTlHasMore || uxiTlOffset <= 0) return;
+      const startTl = document.getElementById('taskUnifiedTimeline');
+      const { prevOffset, prevLimit } = calcPrevHistoryPage(uxiTlOffset);
+      uxiTlLoadingMore = true;
+      uxiTlMoreErr = '';
+      renderUxiTimeline(true);
+      try {
+        const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/timeline?offset=${prevOffset}&limit=${prevLimit}`);
+        const page = parsePagedHistoryResponse(r, 'entries');
+        uxiTlEntries = prependUniqueHistory(page.items, uxiTlEntries, 'timeline');
+        uxiTlTotal = Math.max(uxiTlTotal, page.total);
+        uxiTlOffset = page.hasMore ? Math.min(prevOffset, page.offset) : 0;
+        uxiTlHasMore = uxiTlOffset > 0;
+      } catch (err) {
+        uxiTlMoreErr = String(err?.message || '이전 기록을 불러오지 못했습니다.');
+      } finally {
+        uxiTlLoadingMore = false;
+        const curTl = document.getElementById('taskUnifiedTimeline');
+        if (curTl && curTl === startTl && curTl.isConnected) renderUxiTimeline(true);
+      }
+    };
     const loadUxiTimeline = async () => {
+      uxiTlLoadingMore = false;
+      uxiTlMoreErr = '';
       try {
         const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/timeline`);
-        uxiTlEntries = r.entries || [];
-        renderUxiTimeline();
+        const page = parsePagedHistoryResponse(r, 'entries');
+        uxiTlEntries = prependUniqueHistory(page.items, [], 'timeline');
+        uxiTlTotal = page.total;
+        uxiTlOffset = page.offset;
+        uxiTlHasMore = page.hasMore;
+        renderUxiTimeline(false);
       } catch {
         const tl = document.getElementById('taskUnifiedTimeline');
         if (tl) tl.innerHTML = '<div class="muted" style="font-size:12px">타임라인을 불러올 수 없습니다.</div>';
@@ -20344,15 +20651,13 @@ p,.onb-helper{text-wrap:pretty}
       });
     }
 
-    try {
-      const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}/audit`);
-      const box = document.getElementById('taskAuditBox');
-      if (box) {
-        box.innerHTML = (r.audit || []).length
-          ? r.audit.map(a => `<div class="term-line"><span style="color:#94a3b8">${fmtDate(a.at)}</span><span>${formatTaskAuditEntry(a)}</span></div>`).join('')
-          : '감사 로그 없음';
-      }
-    } catch { /* ignore */ }
+    await loadPagedAuditLog({
+      taskId: t.task_id,
+      boxId: 'taskAuditBox',
+      slotId: 'taskAuditMoreSlot',
+      emptyText: '감사 로그 없음',
+      renderRow: a => `<div class="term-line"><span style="color:#94a3b8">${fmtDate(a.at)}</span><span>${formatTaskAuditEntry(a)}</span></div>`
+    });
   }
 
   async function openInflightInspector(item) {
@@ -20560,6 +20865,7 @@ p,.onb-helper{text-wrap:pretty}
         ${p2pDetailsHtml}
         <div class="insp-sec">
           <h4>최근 활동 로그</h4>
+          <div id="infAuditMoreSlot"></div>
           <div class="term-box" id="infAuditBox" aria-busy="true"><div class="w4-skel-line" style="height:12px;width:64%;margin-bottom:5px"></div><div class="w4-skel-line" style="height:12px;width:82%"></div></div>
         </div>
         <div class="uxi-pr-actions">
@@ -20612,15 +20918,87 @@ p,.onb-helper{text-wrap:pretty}
       catch { toast(txt, 'info'); }
     }));
 
-    try {
-      const r = await api(`/api/tasks/${encodeURIComponent(item.id)}/audit`);
-      const box = document.getElementById('infAuditBox');
-      if (box) {
-        box.innerHTML = (r.audit || []).length
-          ? r.audit.map(a => `<div class="term-line"><span style="color:#94a3b8">${fmtDate(a.at)}</span><span style="color:#38bdf8">${esc(a.actor)}</span><span>${esc(a.event)}</span></div>`).join('')
-          : '로그 없음';
+    await loadPagedAuditLog({
+      taskId: item.id,
+      boxId: 'infAuditBox',
+      slotId: 'infAuditMoreSlot',
+      emptyText: '로그 없음',
+      renderRow: a => `<div class="term-line"><span style="color:#94a3b8">${fmtDate(a.at)}</span><span style="color:#38bdf8">${esc(a.actor)}</span><span>${esc(a.event)}</span></div>`
+    });
+  }
+
+  async function loadPagedAuditLog({ taskId, boxId, slotId, emptyText, renderRow }) {
+    let entries = [];
+    let offset = 0;
+    let total = 0;
+    let hasMore = false;
+    let loadingMore = false;
+    let errMsg = '';
+    const renderSlot = () => {
+      const slot = document.getElementById(slotId);
+      if (!slot) return;
+      slot.innerHTML = buildHistoryMoreBarHtml({
+        offset: hasMore ? offset : 0,
+        loading: loadingMore,
+        errMsg,
+        barId: `${slotId}Bar`
+      });
+      slot.querySelector('[data-history-more]')?.addEventListener('click', loadOlder);
+    };
+    const renderBox = (preserveTopPrepend) => {
+      const box = document.getElementById(boxId);
+      if (!box) return;
+      const prevHeight = preserveTopPrepend ? box.scrollHeight : 0;
+      const prevTop = preserveTopPrepend ? box.scrollTop : 0;
+      box.removeAttribute('aria-busy');
+      box.innerHTML = entries.length ? entries.map(renderRow).join('') : emptyText;
+      if (preserveTopPrepend) {
+        box.scrollTop = prevTop + (box.scrollHeight - prevHeight);
       }
-    } catch { /* ignore */ }
+    };
+    const loadOlder = async () => {
+      if (loadingMore || !hasMore || offset <= 0) return;
+      const startBox = document.getElementById(boxId);
+      const { prevOffset, prevLimit } = calcPrevHistoryPage(offset);
+      loadingMore = true;
+      errMsg = '';
+      renderSlot();
+      try {
+        const r = await api(`/api/tasks/${encodeURIComponent(taskId)}/audit?offset=${prevOffset}&limit=${prevLimit}`);
+        const page = parsePagedHistoryResponse(r, 'audit');
+        entries = prependUniqueHistory(page.items, entries, 'audit');
+        total = Math.max(total, page.total);
+        offset = page.hasMore ? Math.min(prevOffset, page.offset) : 0;
+        hasMore = offset > 0;
+        loadingMore = false;
+        const curBox = document.getElementById(boxId);
+        if (curBox && curBox === startBox && curBox.isConnected) {
+          renderSlot();
+          renderBox(true);
+        }
+      } catch (err) {
+        loadingMore = false;
+        errMsg = String(err?.message || '이전 기록을 불러오지 못했습니다.');
+        const curBox = document.getElementById(boxId);
+        if (curBox && curBox === startBox && curBox.isConnected) renderSlot();
+      }
+    };
+    try {
+      const r = await api(`/api/tasks/${encodeURIComponent(taskId)}/audit`);
+      const page = parsePagedHistoryResponse(r, 'audit');
+      entries = prependUniqueHistory(page.items, [], 'audit');
+      total = page.total;
+      offset = page.offset;
+      hasMore = page.hasMore;
+      renderSlot();
+      renderBox(false);
+    } catch {
+      const box = document.getElementById(boxId);
+      if (box) {
+        box.removeAttribute('aria-busy');
+        box.textContent = '감사 로그를 불러올 수 없습니다.';
+      }
+    }
   }
 
   function openAreaInspector(a) {

@@ -616,6 +616,7 @@
     // (d) 긴급·결단 스레드 (미응답 질문 카드 포함)
     (state.threads || []).forEach(t => {
       if (t.status === 'resolved' || t.status === 'deferred') return;
+      if (isHubAutoBlockerForBlockedTask(t, state.tasks)) return;
       const urgent = t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker' || t.kind === 'decision';
       if (!urgent) return;
       acts.push({

@@ -78,6 +78,7 @@
         areas,
         ageHrs,
         commentCount: ib.meta?.comment_count || 0,
+        blockReason: ib.kind === 'blocked_task' ? resolveBlockReasonLabel(ib) : '',
         resolution: null,
         raw: ib
       });
@@ -1126,7 +1127,7 @@
                   <td class="mono">${esc(it.refId)}</td>
                   <td><span class="badge ${it.lane === 'immediate' ? 'danger' : it.lane === 'gate' ? 'warn' : it.lane === 'resolved' ? 'ok' : 'indigo'}">${esc(it.lane)}</span></td>
                   <td class="mono">${esc(uxiThreadKindLabel(it.kind))}</td>
-                  <td><b>${esc(it.title)}</b></td>
+                  <td><b>${esc(it.title)}</b>${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}</td>
                   <td>${it.areas.map(a => `<span class="badge">${esc(a)}</span>`).join(' ')}</td>
                   <td class="mono">${it.ageHrs}h</td>
                 </tr>
@@ -1199,6 +1200,7 @@
                     <span class="mono muted" style="font-size:12px">${esc(it.refId)} · ${it.ageHrs}h</span>
                   </div>
                   <div class="thread-card-title">${esc(it.title)}</div>
+                  ${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px;margin-top:2px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}
                   <div style="display:flex;gap:4px;flex-wrap:wrap">
                     ${it.areas.map(a => areaColorBadge(a)).join('')}
                     ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
@@ -1258,6 +1260,7 @@
                         <span class="mono muted" style="font-size:10px">${esc(it.refId)} · ${it.ageHrs}h</span>
                       </div>
                       <div class="thread-card-title">${esc(it.title)}</div>
+                  ${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px;margin-top:2px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}
                       <div style="display:flex;gap:4px;flex-wrap:wrap">
                         ${it.areas.map(a => areaColorBadge(a)).join('')}
                         ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}

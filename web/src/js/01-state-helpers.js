@@ -36,6 +36,10 @@
     projectParticipants: [],
     people: [],
     peopleSignInEnabled: false, // TEAM-03: GET /api/people sign_in_enabled (owner-only when sign-in required)
+    peoplePublicUrl: '',
+    peoplePublicUrlConfigured: false,
+    peopleIsLoopbackUrl: false,
+    peopleUrlWarning: '',
     feedEvents: [],
     // 뷰 상태
     wbsViewMode: 'gantt', // gantt | calendar
@@ -399,6 +403,29 @@
     return mp.total === 0 ? '할일 없음' : `${mp.pct}% (${mp.done}/${mp.total})`;
   }
 
+  function resolveHubInboxCount(overview, inboxItems, fallbackCount = 0) {
+    const kpiRaw = overview && overview.kpi ? overview.kpi.inbox_count : undefined;
+    if (kpiRaw !== undefined && kpiRaw !== null && kpiRaw !== '' && Number.isFinite(Number(kpiRaw))) {
+      return Math.max(0, Math.floor(Number(kpiRaw)));
+    }
+    if (Array.isArray(inboxItems)) return inboxItems.length;
+    return Math.max(0, Math.floor(Number(fallbackCount) || 0));
+  }
+
+  function isHubAutoBlockerForBlockedTask(th, tasks) {
+    if (!th || th.created_by !== 'teamd' || th.kind !== 'blocker') return false;
+    const tid = th.task_id;
+    if (!tid) return false;
+    const list = Array.isArray(tasks) ? tasks : [];
+    return list.some(tk => tk && tk.task_id === tid && tk.status === 'blocked');
+  }
+
+  function resolveBlockReasonLabel(obj) {
+    const raw = obj && (obj.block_reason ?? (obj.meta && obj.meta.block_reason));
+    const txt = String(raw ?? '').trim();
+    return txt || '이유 없음';
+  }
+
   const VALID_MILESTONE_HEALTHS = new Set(['done', 'no_date', 'late', 'at_risk', 'on_track']);
   const DEVICE_PRESENCE_ONLINE_MS = 2 * 60 * 1000;
   const DEVICE_PRESENCE_SLOW_MS = 10 * 60 * 1000;
@@ -681,6 +708,75 @@
         ${ref}
       </div>`;
     }).join('')}</div>`;
+  }
+
+  const HISTORY_PAGE_SIZE = 50;
+
+  function parsePagedHistoryResponse(res, listKey) {
+    if (Array.isArray(res)) {
+      return { items: res, total: res.length, offset: 0, limit: res.length, hasMore: false };
+    }
+    const items = (res && Array.isArray(res[listKey])) ? res[listKey] : [];
+    const hasMeta = Boolean(res && res.offset !== undefined && res.offset !== null && Number.isFinite(Number(res.offset)));
+    const offset = hasMeta ? Math.max(0, Math.floor(Number(res.offset))) : 0;
+    const total = (res && res.total !== undefined && res.total !== null && Number.isFinite(Number(res.total)))
+      ? Math.max(offset + items.length, Math.floor(Number(res.total)))
+      : (offset + items.length);
+    const limit = (res && res.limit !== undefined && res.limit !== null && Number.isFinite(Number(res.limit)))
+      ? Math.max(0, Math.floor(Number(res.limit)))
+      : items.length;
+    const hasMore = hasMeta
+      ? (res.has_more !== undefined ? Boolean(res.has_more) && offset > 0 : offset > 0)
+      : false;
+    return { items, total, offset, limit, hasMore };
+  }
+
+  function historyItemKey(item, kind) {
+    if (!item || typeof item !== 'object') return `p:${String(item)}`;
+    if (kind === 'audit' || item.type === 'audit') {
+      if (item.seq !== undefined && item.seq !== null) return `audit:${item.seq}`;
+      if (item.id !== undefined && item.id !== null) return `audit-id:${item.id}`;
+      return `audit-raw:${item.at ?? ''}:${item.actor || ''}:${item.event || ''}:${JSON.stringify(item.detail ?? null)}`;
+    }
+    if (item.type === 'evidence') {
+      if (item.evidence_id !== undefined && item.evidence_id !== null) return `ev:${item.evidence_id}`;
+      if (item.id !== undefined && item.id !== null) return `ev-id:${item.id}`;
+      return `ev-raw:${item.reported_at ?? item.at ?? ''}:${item.fork_id || ''}:${item.decision || ''}`;
+    }
+    if (item.comment_id !== undefined && item.comment_id !== null) return `cmt:${item.comment_id}`;
+    if (item.id !== undefined && item.id !== null) return `id:${item.type || ''}:${item.id}`;
+    return `raw:${item.type || ''}:${item.created_at ?? item.at ?? ''}:${item.author || ''}:${item.body || ''}`;
+  }
+
+  function prependUniqueHistory(older, existing, kind) {
+    const seen = new Set();
+    const out = [];
+    const oldList = Array.isArray(older) ? older : [];
+    const curList = Array.isArray(existing) ? existing : [];
+    for (const item of oldList.concat(curList)) {
+      const k = historyItemKey(item, kind);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(item);
+    }
+    return out;
+  }
+
+  function calcPrevHistoryPage(currentOffset, pageSize = HISTORY_PAGE_SIZE) {
+    const cur = Math.max(0, Math.floor(Number(currentOffset) || 0));
+    const size = Math.max(1, Math.floor(Number(pageSize) || HISTORY_PAGE_SIZE));
+    const prevLimit = Math.min(size, cur);
+    const prevOffset = Math.max(0, cur - prevLimit);
+    return { prevOffset, prevLimit };
+  }
+
+  function buildHistoryMoreBarHtml({ offset, loading, errMsg, barId }) {
+    const rem = Math.max(0, Math.floor(Number(offset) || 0));
+    const errText = String(errMsg || '');
+    if (rem <= 0 && !errText) return '';
+    const label = loading ? '불러오는 중…' : '이전 기록 더 보기';
+    const aria = loading ? '이전 기록 불러오는 중' : `이전 기록 더 보기 (${rem}건 남음)`;
+    return `<div class="uxi-history-more-bar"${barId ? ` id="${esc(barId)}"` : ''}>${rem > 0 ? `<button type="button" class="uxi-history-more-btn" data-history-more="1" aria-label="${esc(aria)}"${loading ? ' disabled aria-busy="true"' : ''}><span>${esc(label)}</span>${loading ? '' : `<span class="uxi-history-more-cnt">${rem}건 남음</span>`}</button>` : ''}<span class="uxi-history-more-err" role="alert"${errText ? '' : ' hidden'}>${esc(errText)}</span></div>`;
   }
 
   function clipCardText(str, maxChars) {
