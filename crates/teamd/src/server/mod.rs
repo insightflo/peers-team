@@ -741,7 +741,10 @@ fn unregister_device_response(
     let result = {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
         match db::unregister_device(&conn, host_id, purge) {
-            Ok(r) => r,
+            Ok(r) => {
+                let _ = mcp::clear_device_fingerprint(&conn, host_id);
+                r
+            }
             Err(e) => return db_err_response(e),
         }
     };

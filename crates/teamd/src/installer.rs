@@ -316,8 +316,27 @@ ENROLL_RESP="$(cat "$ENROLL_BODY_FILE")"
 rm -f "$ENROLL_BODY_FILE"
 if [ "$ENROLL_HTTP_CODE" = "409" ]; then
   echo "[peers-team] ERROR: enrollment failed (HTTP 409 Conflict)." >&2
-  echo "[peers-team] Device '$HOST_ID' is already registered (or this enrollment code was already used)." >&2
-  echo "[peers-team] Unregister the existing device in the peers-team console, then get a new install command from the console and run it (registration codes are single-use)." >&2
+  IS_OTHER_DEVICE=0
+  case "$ENROLL_RESP" in
+    *host_id_in_use_by_other_device*) IS_OTHER_DEVICE=1 ;;
+  esac
+  if [ "$IS_OTHER_DEVICE" -eq 1 ]; then
+    SUGGESTED_HOST=""
+    if command -v python3 >/dev/null 2>&1; then
+      SUGGESTED_HOST="$(printf '%s' "$ENROLL_RESP" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("suggested_host_id","") or "")' 2>/dev/null || true)"
+    else
+      SUGGESTED_HOST="$(printf '%s' "$ENROLL_RESP" | sed -nE 's/.*"suggested_host_id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')"
+    fi
+    echo "[peers-team] Another computer is already registered as '$HOST_ID'." >&2
+    if [ -n "$SUGGESTED_HOST" ]; then
+      echo "[peers-team] Do not unregister the existing device. Get a new install command and retry with allow_suffix=true or a distinct host_id such as '$SUGGESTED_HOST' (registration codes are single-use)." >&2
+    else
+      echo "[peers-team] Do not unregister the existing device. Get a new install command and retry with allow_suffix=true or a distinct host_id (registration codes are single-use)." >&2
+    fi
+  else
+    echo "[peers-team] Device '$HOST_ID' is already registered (or this enrollment code was already used)." >&2
+    echo "[peers-team] Unregister the existing device in the peers-team console, then get a new install command from the console and run it (registration codes are single-use)." >&2
+  fi
   if [ -n "$ENROLL_RESP" ]; then
     echo "[peers-team] Server response: $ENROLL_RESP" >&2
   fi
@@ -333,6 +352,78 @@ case "$ENROLL_HTTP_CODE" in
     exit 1
     ;;
 esac
+"#;
+
+/// Shell step that parses enrollment JSON response and adopts any server-assigned host_id/peer_id.
+const UNIX_ENROLL_PARSE_RESPONSE: &str = r#"REQUESTED_HOST_ID="$HOST_ID"
+ASSIGNED_HOST_ID=""
+ASSIGNED_PEER_ID=""
+SUFFIXED_FLAG=""
+if command -v python3 >/dev/null 2>&1; then
+  DEVICE_TOKEN="$(printf '%s' "$ENROLL_RESP" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("token",""))')"
+  ASSIGNED_HOST_ID="$(printf '%s' "$ENROLL_RESP" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("host_id","") or "")')"
+  ASSIGNED_PEER_ID="$(printf '%s' "$ENROLL_RESP" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("peer_id","") or "")')"
+  SUFFIXED_FLAG="$(printf '%s' "$ENROLL_RESP" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("1" if d.get("suffixed") else "")')"
+elif command -v jq >/dev/null 2>&1; then
+  DEVICE_TOKEN="$(printf '%s' "$ENROLL_RESP" | jq -r '.token // empty')"
+  ASSIGNED_HOST_ID="$(printf '%s' "$ENROLL_RESP" | jq -r '.host_id // empty')"
+  ASSIGNED_PEER_ID="$(printf '%s' "$ENROLL_RESP" | jq -r '.peer_id // empty')"
+  SUFFIXED_FLAG="$(printf '%s' "$ENROLL_RESP" | jq -r 'if .suffixed then "1" else "" end')"
+else
+  DEVICE_TOKEN="$(printf '%s' "$ENROLL_RESP" | sed -nE 's/.*"token"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')"
+  ASSIGNED_HOST_ID="$(printf '%s' "$ENROLL_RESP" | sed -nE 's/.*"host_id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')"
+  ASSIGNED_PEER_ID="$(printf '%s' "$ENROLL_RESP" | sed -nE 's/.*"peer_id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')"
+  case "$ENROLL_RESP" in
+    *'"suffixed":true'*|*'"suffixed": true'*) SUFFIXED_FLAG="1" ;;
+  esac
+fi
+if [ -n "$ASSIGNED_HOST_ID" ]; then
+  HOST_ID="$ASSIGNED_HOST_ID"
+fi
+if [ -n "$ASSIGNED_PEER_ID" ]; then
+  PEER_ID="$ASSIGNED_PEER_ID"
+elif [ "$HOST_ID" != "$REQUESTED_HOST_ID" ]; then
+  PEER_ID="${HOST_ID}-reporter"
+fi
+if [ -n "$SUFFIXED_FLAG" ] || [ "$HOST_ID" != "$REQUESTED_HOST_ID" ]; then
+  echo "[peers-team] NOTICE: hostname '$REQUESTED_HOST_ID' is already registered by another computer; registered this device as '$HOST_ID' (existing device unchanged)."
+fi
+"#;
+
+/// Shell step that resolves `ALLOW_SUFFIX_JSON` (default `true`, opt out via `PEERS_TEAM_ALLOW_SUFFIX=0`).
+const UNIX_ALLOW_SUFFIX_FLAG: &str = r#"ALLOW_SUFFIX_JSON="true"
+case "$(printf '%s' "${PEERS_TEAM_ALLOW_SUFFIX:-1}" | tr '[:upper:]' '[:lower:]')" in
+  0|false|no) ALLOW_SUFFIX_JSON="false" ;;
+esac
+"#;
+
+/// Shell step that computes a stable local machine identifier for collision disambiguation.
+const UNIX_MACHINE_ID_FALLBACK: &str = r#"if [ -z "$MACHINE_ID" ]; then
+  CONF_DIR="$HOME/.config/peers-team"
+  mkdir -p "$CONF_DIR"
+  chmod 700 "$CONF_DIR"
+  MACHINE_ID_FILE="$CONF_DIR/machine.id"
+  if [ -f "$MACHINE_ID_FILE" ]; then
+    MACHINE_ID="$(tr -d '\r\n' < "$MACHINE_ID_FILE")"
+  else
+    if command -v uuidgen >/dev/null 2>&1; then
+      MACHINE_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+    elif command -v python3 >/dev/null 2>&1; then
+      MACHINE_ID="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+    elif command -v od >/dev/null 2>&1 && [ -r /dev/urandom ]; then
+      MACHINE_ID="$(od -An -tx1 -N16 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
+    fi
+    if [ -n "$MACHINE_ID" ]; then
+      (
+        umask 077
+        printf '%s\n' "$MACHINE_ID" > "$MACHINE_ID_FILE"
+      )
+      chmod 600 "$MACHINE_ID_FILE"
+    fi
+  fi
+fi
+MACHINE_ID="$(printf '%s' "$MACHINE_ID" | tr -cd 'A-Za-z0-9._:-')"
+MACHINE_ID="${MACHINE_ID:0:128}"
 "#;
 
 /// Shell step that checks the revoke HTTP response and reports failure explicitly.
@@ -464,10 +555,13 @@ fi
 
 {UNIX_DETECT_VERIFY_PATHS}
 {find_reporter}
+MACHINE_ID="$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformUUID/{{print $4; exit}}' || true)"
+{UNIX_MACHINE_ID_FALLBACK}
+{UNIX_ALLOW_SUFFIX_FLAG}
 echo "[peers-team] Enrolling device '$HOST_ID' with $TEAMD_URL ..."
 
 if command -v python3 >/dev/null 2>&1; then
-  ENROLL_PAYLOAD="$(python3 - "$ENROLL_CODE" "$HOST_ID" "$DISPLAY_NAME" "$TS_IP" "$PEER_ID" <<'PY'
+  ENROLL_PAYLOAD="$(python3 - "$ENROLL_CODE" "$HOST_ID" "$DISPLAY_NAME" "$TS_IP" "$PEER_ID" "$MACHINE_ID" "$ALLOW_SUFFIX_JSON" <<'PY'
 import json, sys
 print(json.dumps({{
     "code": sys.argv[1],
@@ -476,22 +570,18 @@ print(json.dumps({{
     "tailscale_ip": sys.argv[4],
     "peer_id": sys.argv[5],
     "role": "reporter",
+    "machine_id": sys.argv[6],
+    "allow_suffix": sys.argv[7] == "true",
 }}))
 PY
 )"
 else
-  ENROLL_PAYLOAD="{{\"code\":\"$ENROLL_CODE\",\"host_id\":\"$HOST_ID\",\"display_name\":\"$DISPLAY_NAME\",\"tailscale_ip\":\"$TS_IP\",\"peer_id\":\"$PEER_ID\",\"role\":\"reporter\"}}"
+  ENROLL_PAYLOAD="{{\"code\":\"$ENROLL_CODE\",\"host_id\":\"$HOST_ID\",\"display_name\":\"$DISPLAY_NAME\",\"tailscale_ip\":\"$TS_IP\",\"peer_id\":\"$PEER_ID\",\"role\":\"reporter\",\"machine_id\":\"$MACHINE_ID\",\"allow_suffix\":$ALLOW_SUFFIX_JSON}}"
 fi
 
 {UNIX_ENROLL_REQUEST}
 
-if command -v python3 >/dev/null 2>&1; then
-  DEVICE_TOKEN="$(printf '%s' "$ENROLL_RESP" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("token",""))')"
-elif command -v jq >/dev/null 2>&1; then
-  DEVICE_TOKEN="$(printf '%s' "$ENROLL_RESP" | jq -r '.token // empty')"
-else
-  DEVICE_TOKEN="$(printf '%s' "$ENROLL_RESP" | sed -nE 's/.*"token"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')"
-fi
+{UNIX_ENROLL_PARSE_RESPONSE}
 
 if [ -z "$DEVICE_TOKEN" ]; then
   echo "[peers-team] ERROR: enrollment did not return a device token." >&2
@@ -652,10 +742,18 @@ fi
 
 {UNIX_DETECT_VERIFY_PATHS}
 {find_reporter}
+MACHINE_ID=""
+if [ -r /etc/machine-id ]; then
+  MACHINE_ID="$(tr -d '\r\n' < /etc/machine-id || true)"
+elif [ -r /var/lib/dbus/machine-id ]; then
+  MACHINE_ID="$(tr -d '\r\n' < /var/lib/dbus/machine-id || true)"
+fi
+{UNIX_MACHINE_ID_FALLBACK}
+{UNIX_ALLOW_SUFFIX_FLAG}
 echo "[peers-team] Enrolling device '$HOST_ID' with $TEAMD_URL ..."
 
 if command -v python3 >/dev/null 2>&1; then
-  ENROLL_PAYLOAD="$(python3 - "$ENROLL_CODE" "$HOST_ID" "$DISPLAY_NAME" "$TS_IP" "$PEER_ID" <<'PY'
+  ENROLL_PAYLOAD="$(python3 - "$ENROLL_CODE" "$HOST_ID" "$DISPLAY_NAME" "$TS_IP" "$PEER_ID" "$MACHINE_ID" "$ALLOW_SUFFIX_JSON" <<'PY'
 import json, sys
 print(json.dumps({{
     "code": sys.argv[1],
@@ -664,22 +762,18 @@ print(json.dumps({{
     "tailscale_ip": sys.argv[4],
     "peer_id": sys.argv[5],
     "role": "reporter",
+    "machine_id": sys.argv[6],
+    "allow_suffix": sys.argv[7] == "true",
 }}))
 PY
 )"
 else
-  ENROLL_PAYLOAD="{{\"code\":\"$ENROLL_CODE\",\"host_id\":\"$HOST_ID\",\"display_name\":\"$DISPLAY_NAME\",\"tailscale_ip\":\"$TS_IP\",\"peer_id\":\"$PEER_ID\",\"role\":\"reporter\"}}"
+  ENROLL_PAYLOAD="{{\"code\":\"$ENROLL_CODE\",\"host_id\":\"$HOST_ID\",\"display_name\":\"$DISPLAY_NAME\",\"tailscale_ip\":\"$TS_IP\",\"peer_id\":\"$PEER_ID\",\"role\":\"reporter\",\"machine_id\":\"$MACHINE_ID\",\"allow_suffix\":$ALLOW_SUFFIX_JSON}}"
 fi
 
 {UNIX_ENROLL_REQUEST}
 
-if command -v python3 >/dev/null 2>&1; then
-  DEVICE_TOKEN="$(printf '%s' "$ENROLL_RESP" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("token",""))')"
-elif command -v jq >/dev/null 2>&1; then
-  DEVICE_TOKEN="$(printf '%s' "$ENROLL_RESP" | jq -r '.token // empty')"
-else
-  DEVICE_TOKEN="$(printf '%s' "$ENROLL_RESP" | sed -nE 's/.*"token"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')"
-fi
+{UNIX_ENROLL_PARSE_RESPONSE}
 
 if [ -z "$DEVICE_TOKEN" ]; then
   echo "[peers-team] ERROR: enrollment did not return a device token." >&2
@@ -884,6 +978,29 @@ if (-not (Test-Path $BinPath)) {{
   throw '[peers-team] Could not get peers-reporter.exe. Nothing was registered; run the same command again after fixing the problem.'
 }}
 
+$BaseDir = Join-Path $env:USERPROFILE '.peers-team'
+New-Item -ItemType Directory -Force -Path $BaseDir | Out-Null
+
+$MachineId = ''
+try {{
+  $MachineId = [string](Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name 'MachineGuid' -ErrorAction Stop).MachineGuid
+}} catch {{
+  $MachineId = ''
+}}
+if ([string]::IsNullOrWhiteSpace($MachineId)) {{
+  $MachineIdFile = Join-Path $BaseDir 'machine.id'
+  if (Test-Path $MachineIdFile -PathType Leaf) {{
+    $MachineId = (Get-Content -Path $MachineIdFile -Raw -ErrorAction SilentlyContinue).Trim()
+  }} else {{
+    $MachineId = [guid]::NewGuid().ToString()
+    Set-Content -Path $MachineIdFile -Value $MachineId -Encoding ASCII -NoNewline
+  }}
+}}
+$MachineId = ($MachineId -replace '[^A-Za-z0-9._:-]', '')
+if ($MachineId.Length -gt 128) {{ $MachineId = $MachineId.Substring(0, 128) }}
+$AllowSuffix = $true
+if ($env:PEERS_TEAM_ALLOW_SUFFIX -match '^(0|false|no)$') {{ $AllowSuffix = $false }}
+
 Write-Host "[peers-team] Enrolling device '$HostId' with $TeamdUrl ..."
 
 $EnrollBody = @{{
@@ -893,27 +1010,46 @@ $EnrollBody = @{{
   tailscale_ip = $TsIp
   peer_id = $PeerId
   role = 'reporter'
+  machine_id = $MachineId
+  allow_suffix = $AllowSuffix
 }} | ConvertTo-Json -Compress
 
 try {{
   $EnrollResp = Invoke-RestMethod -Method Post -Uri "$TeamdUrl/api/devices/enroll" -ContentType 'application/json' -Body $EnrollBody
 }} catch {{
   $StatusCode = $null
+  $ErrBody = ''
   if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {{
     $StatusCode = [int]$_.Exception.Response.StatusCode
+  }}
+  if ($_.ErrorDetails -and $_.ErrorDetails.Message) {{
+    $ErrBody = [string]$_.ErrorDetails.Message
+  }}
+  $IsOtherDevice = ($ErrBody -like '*host_id_in_use_by_other_device*')
+  if ($StatusCode -eq 409 -and $IsOtherDevice) {{
+    throw "[peers-team] ERROR: enrollment failed (HTTP 409 Conflict). Another computer is already registered as '$HostId'. Do not unregister the existing device; get a new install command and retry with allow_suffix=true or a distinct host_id (registration codes are single-use). Server response: $ErrBody"
   }}
   if ($StatusCode -eq 409) {{
     throw "[peers-team] ERROR: enrollment failed (HTTP 409 Conflict). Device '$HostId' is already registered (or this enrollment code was already used). Unregister the existing device in the peers-team console, then get a new install command from the console and run it (registration codes are single-use)."
   }}
   throw
 }}
+$RequestedHostId = $HostId
+if ($EnrollResp.host_id -and -not [string]::IsNullOrWhiteSpace([string]$EnrollResp.host_id)) {{
+  $HostId = [string]$EnrollResp.host_id
+}}
+if ($EnrollResp.peer_id -and -not [string]::IsNullOrWhiteSpace([string]$EnrollResp.peer_id)) {{
+  $PeerId = [string]$EnrollResp.peer_id
+}} elseif ($HostId -ne $RequestedHostId) {{
+  $PeerId = "$HostId-reporter"
+}}
+if (($EnrollResp.suffixed -eq $true) -or ($HostId -ne $RequestedHostId)) {{
+  Write-Host "[peers-team] NOTICE: hostname '$RequestedHostId' is already registered by another computer; registered this device as '$HostId' (existing device unchanged)."
+}}
 $DeviceToken = [string]$EnrollResp.token
 if ([string]::IsNullOrWhiteSpace($DeviceToken)) {{
   throw '[peers-team] Enrollment did not return a device token.'
 }}
-
-$BaseDir = Join-Path $env:USERPROFILE '.peers-team'
-New-Item -ItemType Directory -Force -Path $BaseDir | Out-Null
 
 $TokenFile = Join-Path $BaseDir 'device.token'
 Set-Content -Path $TokenFile -Value $DeviceToken -Encoding ASCII -NoNewline
@@ -2080,6 +2216,100 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
         assert!(err.contains("registration codes are single-use"), "{err}");
         assert!(!err.contains("re-run this same command") && !err.contains("same command"), "{err}");
         assert!(!err.contains("curl: (22)"), "{err}");
+    }
+
+    #[test]
+    fn installers_handle_suffixed_host_id_and_other_device_409_without_unregister_advice() {
+        // 1. Suffixed 201 updates HOST_ID and PEER_ID in env/uninstaller and reports clearly.
+        let suffixed = Machine::new("enroll_suffixed");
+        suffixed.add_program("peers-reporter", "exit 0");
+        suffixed.add_program(
+            "curl",
+            r#"OUT=""
+WRITE_OUT=""
+URL=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) OUT="$2"; shift 2 ;;
+    -w) WRITE_OUT="$2"; shift 2 ;;
+    -d) printf '%s\n' "$2" >> "$HOME/payload.log"; shift 2 ;;
+    -K) if [ "$2" = "-" ]; then cat >/dev/null; fi; shift 2 ;;
+    http://*|https://*) URL="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+case "$URL" in
+  */api/devices/enroll*)
+    BODY='{"token":"tok-suffixed","host_id":"box-a1b2c3","peer_id":"box-a1b2c3-reporter","requested_host_id":"box","suffixed":true}'
+    STATUS="201"
+    ;;
+  */heartbeat*) BODY=""; STATUS="200" ;;
+  *) BODY='{"ok":true}'; STATUS="200" ;;
+esac
+[ -n "$OUT" ] && printf '%s' "$BODY" > "$OUT" || printf '%s' "$BODY"
+[ -n "$WRITE_OUT" ] && printf '%s' "$STATUS"
+exit 0"#,
+        );
+        let (_, script) =
+            render_installer(TargetOs::Linux, "enr_once", "http://hub.test:8787/", "box");
+        let out = suffixed.install_script(script, &[]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stdout}{stderr}");
+        assert!(stdout.contains("box-a1b2c3"), "{stdout}");
+        let payload = fs::read_to_string(suffixed.root.join("home/payload.log")).unwrap();
+        assert!(payload.contains(r#""allow_suffix": true"#) || payload.contains(r#""allow_suffix":true"#), "{payload}");
+        assert!(payload.contains(r#""machine_id""#), "{payload}");
+        let env_text =
+            fs::read_to_string(suffixed.root.join("home/.config/peers-team/reporter.env")).unwrap();
+        assert!(env_text.contains("HOST_ID='box-a1b2c3'"), "{env_text}");
+        assert!(env_text.contains("PEER_ID='box-a1b2c3-reporter'"), "{env_text}");
+        let uninst_text =
+            fs::read_to_string(suffixed.root.join("home/.config/peers-team/uninstall.sh")).unwrap();
+        assert!(uninst_text.contains("HOST_ID='box-a1b2c3'"), "{uninst_text}");
+
+        // 2. Other-device 409 does not tell operator to unregister existing device.
+        let other = Machine::new("enroll_other_409");
+        other.add_program("peers-reporter", "exit 0");
+        other.add_program(
+            "curl",
+            r#"OUT=""
+WRITE_OUT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) OUT="$2"; shift 2 ;;
+    -w) WRITE_OUT="$2"; shift 2 ;;
+    -d) printf '%s\n' "$2" >> "$HOME/payload.log"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+BODY='{"error":"conflict","reason":"host_id_in_use_by_other_device","same_device":false,"suggested_host_id":"box-d4e5f6"}'
+[ -n "$OUT" ] && printf '%s' "$BODY" > "$OUT" || printf '%s' "$BODY"
+[ -n "$WRITE_OUT" ] && printf '409'
+exit 0"#,
+        );
+        let (_, script) =
+            render_installer(TargetOs::Linux, "enr_once", "http://hub.test:8787/", "box");
+        let out = other.install_script(script, &[("PEERS_TEAM_ALLOW_SUFFIX", "0")]);
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("box-d4e5f6"), "{err}");
+        assert!(err.contains("Do not unregister the existing device"), "{err}");
+        assert!(!err.contains("Unregister the existing device"), "{err}");
+        let payload = fs::read_to_string(other.root.join("home/payload.log")).unwrap();
+        assert!(payload.contains(r#""allow_suffix": false"#) || payload.contains(r#""allow_suffix":false"#), "{payload}");
+
+        // 3. macOS and Windows rendered scripts include suffix/machine_id plumbing.
+        let (_, mac) = render_installer(TargetOs::Macos, "enr_once", "http://hub.test:8787", "mac");
+        assert!(mac.contains("IOPlatformUUID"));
+        assert!(mac.contains("host_id_in_use_by_other_device"));
+        assert!(mac.contains("allow_suffix"));
+        let (_, win) =
+            render_installer(TargetOs::Windows, "enr_once", "http://hub.test:8787", "win");
+        assert!(win.contains("MachineGuid"));
+        assert!(win.contains("host_id_in_use_by_other_device"));
+        assert!(win.contains("allow_suffix"));
+        assert!(win.contains("Do not unregister the existing device"));
     }
 
     #[test]

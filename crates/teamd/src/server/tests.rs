@@ -6746,6 +6746,302 @@ fn device_registration_allows_tokenless_placeholder_and_revoked_and_rejects_exis
 }
 
 #[test]
+fn host_suffix_protects_existing_device_and_distinguishes_same_vs_other_computer() {
+    let expected_reinstall_msg =
+        "A device with this host_id is already registered. Unregister it in the console first, then re-run.";
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+    let db_path = dir.join("teamd.db");
+
+    let open_db = || rusqlite::Connection::open(&db_path).expect("open test db");
+    let token_hash_for = |host_id: &str| -> String {
+        open_db()
+            .query_row(
+                "SELECT token_hash FROM devices WHERE host_id = ?1",
+                [host_id],
+                |r| r.get(0),
+            )
+            .expect("query token_hash")
+    };
+    let member_host_for = |peer_id: &str| -> String {
+        open_db()
+            .query_row(
+                "SELECT host_id FROM members WHERE peer_id = ?1",
+                [peer_id],
+                |r| r.get(0),
+            )
+            .expect("query member host_id")
+    };
+    let issue_code = |display_name: &str| -> String {
+        let (s, resp) = http_json(
+            "POST",
+            &format!("{base}/api/devices/enroll-token"),
+            Some(json!({"os": "macos", "display_name": display_name, "teamd_url": base})),
+            None,
+        );
+        assert_eq!(s, 201, "enroll-token failed: {resp:?}");
+        resp["code"].as_str().unwrap().to_string()
+    };
+
+    // 1. Register computer A as `macbook-pro` with machine fingerprint.
+    let code_a = issue_code("MacBook Pro");
+    let (s, dev_a) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({
+            "code": code_a,
+            "host_id": "macbook-pro",
+            "display_name": "macbook-pro",
+            "peer_id": "macbook-pro-reporter",
+            "role": "reporter",
+            "machine_id": "11111111-AAAA-BBBB-CCCC-000000000001",
+            "allow_suffix": true
+        })),
+        None,
+    );
+    assert_eq!(s, 201, "initial enroll failed: {dev_a:?}");
+    assert_eq!(dev_a["host_id"], "macbook-pro");
+    assert_eq!(dev_a["peer_id"], "macbook-pro-reporter");
+    let tok_a = dev_a["token"].as_str().unwrap().to_string();
+    let hash_a = token_hash_for("macbook-pro");
+    let stored_fp: String = open_db()
+        .query_row(
+            "SELECT fingerprint_hash FROM device_fingerprints WHERE host_id = 'macbook-pro'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("stored fingerprint");
+    assert!(!stored_fp.contains("11111111"), "raw machine_id must not be persisted");
+
+    // 2. Same computer reinstall returns 409 (even with allow_suffix=true) and preserves key.
+    let code_same = issue_code("MacBook Pro Reinstall");
+    let (s, same_resp) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({
+            "code": code_same,
+            "host_id": "macbook-pro",
+            "machine_id": "11111111-aaaa-bbbb-cccc-000000000001",
+            "allow_suffix": true
+        })),
+        None,
+    );
+    assert_eq!(s, 409, "same-device reinstall must return 409: {same_resp:?}");
+    assert_eq!(same_resp["error"], expected_reinstall_msg);
+    assert_eq!(same_resp["same_device"], true);
+    assert_eq!(same_resp["reason"], "same_device_reinstall");
+    assert_eq!(token_hash_for("macbook-pro"), hash_a);
+    let (hb_a, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&tok_a));
+    assert_eq!(hb_a, 200);
+
+    // 3. Different computer without allow_suffix gets 409 with suggested_host_id (no unregister advice).
+    let (s, other_409) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({
+            "code": code_same,
+            "host_id": "macbook-pro",
+            "machine_id": "22222222-DDDD-EEEE-FFFF-000000000002",
+            "allow_suffix": false
+        })),
+        None,
+    );
+    assert_eq!(s, 409, "other device without allow_suffix must return 409: {other_409:?}");
+    assert_eq!(other_409["same_device"], false);
+    assert_eq!(other_409["reason"], "host_id_in_use_by_other_device");
+    let suggested = other_409["suggested_host_id"].as_str().unwrap().to_string();
+    assert!(suggested.starts_with("macbook-pro-"), "{suggested}");
+    assert!(
+        !other_409["error"].as_str().unwrap().to_ascii_lowercase().contains("unregister"),
+        "other-device conflict must not advise unregistering: {other_409:?}"
+    );
+    assert_eq!(token_hash_for("macbook-pro"), hash_a);
+
+    // 4. Different computer with allow_suffix=true gets registered with suffix while original stays 200.
+    let (s, dev_b) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({
+            "code": code_same,
+            "host_id": "macbook-pro",
+            "display_name": "macbook-pro",
+            "peer_id": "macbook-pro-reporter",
+            "role": "reporter",
+            "machine_id": "22222222-DDDD-EEEE-FFFF-000000000002",
+            "allow_suffix": true
+        })),
+        None,
+    );
+    assert_eq!(s, 201, "other device with allow_suffix=true must succeed: {dev_b:?}");
+    let host_b = dev_b["host_id"].as_str().unwrap().to_string();
+    let peer_b = dev_b["peer_id"].as_str().unwrap().to_string();
+    let tok_b = dev_b["token"].as_str().unwrap().to_string();
+    assert_eq!(host_b, suggested);
+    assert_eq!(dev_b["requested_host_id"], "macbook-pro");
+    assert_eq!(dev_b["suffixed"], true);
+    assert_eq!(dev_b["suffix_reason"], "distinct_device");
+    assert_eq!(peer_b, format!("{host_b}-reporter"));
+    assert_ne!(tok_b, tok_a);
+    assert_eq!(token_hash_for("macbook-pro"), hash_a);
+    assert_eq!(member_host_for("macbook-pro-reporter"), "macbook-pro");
+    assert_eq!(member_host_for(&peer_b), host_b);
+
+    let (hb_a2, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&tok_a));
+    assert_eq!(hb_a2, 200, "original macbook-pro must keep authenticating");
+    let (hb_b, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&tok_b));
+    assert_eq!(hb_b, 200, "suffixed macbook-pro device must authenticate");
+
+    // Revoking suffixed device must not affect original macbook-pro.
+    let (s, _) = http_json("POST", &format!("{base}/api/devices/{host_b}/revoke"), Some(json!({})), None);
+    assert_eq!(s, 200);
+    let (hb_b_revoked, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&tok_b));
+    assert_eq!(hb_b_revoked, 401);
+    let (hb_a3, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&tok_a));
+    assert_eq!(hb_a3, 200);
+
+    // 5. Legacy device without stored fingerprint is never rotated or invalidated.
+    let legacy_code = issue_code("Legacy Mac");
+    let (s, legacy_dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({"code": legacy_code, "host_id": "macbook-legacy", "display_name": "Legacy"})),
+        None,
+    );
+    assert_eq!(s, 201);
+    let legacy_tok = legacy_dev["token"].as_str().unwrap().to_string();
+    let legacy_hash = token_hash_for("macbook-legacy");
+    let second_legacy_code = issue_code("Legacy Mac 2");
+    let (s, legacy_b) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({
+            "code": second_legacy_code,
+            "host_id": "macbook-legacy",
+            "machine_id": "33333333-0000-0000-0000-000000000003",
+            "allow_suffix": true
+        })),
+        None,
+    );
+    assert_eq!(s, 201, "legacy collision with allow_suffix=true must suffix: {legacy_b:?}");
+    assert_eq!(legacy_b["suffixed"], true);
+    assert_eq!(legacy_b["suffix_reason"], "host_id_in_use");
+    assert_eq!(token_hash_for("macbook-legacy"), legacy_hash);
+    let (hb_leg, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&legacy_tok));
+    assert_eq!(hb_leg, 200);
+
+    // 6. MCP token endpoint applies the same guard and suffixing contract.
+    let (s, mcp_a) = http_json(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({
+            "host_id": "mcp-mac",
+            "display_name": "mcp-mac",
+            "teamd_url": base,
+            "machine_id": "fp-mcp-a"
+        })),
+        None,
+    );
+    assert_eq!(s, 201, "mcp-a failed: {mcp_a:?}");
+    let mcp_tok_a = mcp_a["token"].as_str().unwrap().to_string();
+    let mcp_hash_a = token_hash_for("mcp-mac");
+
+    let (s, mcp_same) = http_json(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({
+            "host_id": "mcp-mac",
+            "teamd_url": base,
+            "machine_id": "fp-mcp-a",
+            "allow_suffix": true
+        })),
+        None,
+    );
+    assert_eq!(s, 409, "mcp same-device reinstall must return 409: {mcp_same:?}");
+    assert_eq!(mcp_same["same_device"], true);
+    assert_eq!(token_hash_for("mcp-mac"), mcp_hash_a);
+
+    let (s, mcp_other_409) = http_json(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({
+            "host_id": "mcp-mac",
+            "teamd_url": base,
+            "machine_id": "fp-mcp-b"
+        })),
+        None,
+    );
+    assert_eq!(s, 409, "mcp other device without allow_suffix must return 409: {mcp_other_409:?}");
+    assert_eq!(mcp_other_409["reason"], "host_id_in_use_by_other_device");
+
+    let (s, mcp_b) = http_json(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({
+            "host_id": "mcp-mac",
+            "teamd_url": base,
+            "machine_id": "fp-mcp-b",
+            "allow_suffix": true
+        })),
+        None,
+    );
+    assert_eq!(s, 201, "mcp other device with allow_suffix=true must succeed: {mcp_b:?}");
+    assert_eq!(mcp_b["suffixed"], true);
+    assert_eq!(mcp_b["requested_host_id"], "mcp-mac");
+    let mcp_tok_b = mcp_b["token"].as_str().unwrap().to_string();
+    assert_eq!(token_hash_for("mcp-mac"), mcp_hash_a);
+    let (hb_ma, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&mcp_tok_a));
+    assert_eq!(hb_ma, 200);
+    let (hb_mb, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&mcp_tok_b));
+    assert_eq!(hb_mb, 200);
+
+    // 7. Validation errors return 400.
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"host_id": "bad-opt", "teamd_url": base, "allow_suffix": "yes"})),
+        None,
+    );
+    assert_eq!(s, 400);
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({"code": "enr_x", "host_id": "bad-mid", "machine_id": "bad id\nwith spaces"})),
+        None,
+    );
+    assert_eq!(s, 400);
+
+    // 8. Revoking macbook-pro clears its fingerprint so a fresh device can re-enroll cleanly.
+    let (s, _) = http_json("POST", &format!("{base}/api/devices/macbook-pro/revoke"), Some(json!({})), None);
+    assert_eq!(s, 200);
+    let fp_count: i64 = open_db()
+        .query_row(
+            "SELECT COUNT(*) FROM device_fingerprints WHERE host_id = 'macbook-pro'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("fp count");
+    assert_eq!(fp_count, 0);
+    let code_new = issue_code("MacBook Pro New");
+    let (s, dev_new) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({
+            "code": code_new,
+            "host_id": "macbook-pro",
+            "machine_id": "44444444-0000-0000-0000-000000000004",
+            "allow_suffix": true
+        })),
+        None,
+    );
+    assert_eq!(s, 201, "enroll after revoke must reuse macbook-pro: {dev_new:?}");
+    assert_eq!(dev_new["host_id"], "macbook-pro");
+    assert!(dev_new.get("suffixed").is_none());
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn oversized_request_headers_and_too_many_headers_return_431() {
     use std::io::Read;
     let (handle, dir) = start_test_server(false);

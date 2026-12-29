@@ -21,8 +21,9 @@ use execute::execute_tool;
 use crate::http_proto::{HttpRequest, HttpResponse};
 use crate::server::ServerState;
 use rand::RngCore;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use teamd_core::{db, evidence};
 
 pub const MCP_PROTOCOL_DEFAULT: &str = "2025-03-26";
@@ -240,6 +241,290 @@ pub fn build_mcp_snippets(mcp_url: &str, token: &str) -> Value {
 
 pub(crate) const DEVICE_ALREADY_REGISTERED_ERROR: &str =
     "A device with this host_id is already registered. Unregister it in the console first, then re-run.";
+pub(crate) const SAME_DEVICE_REINSTALL_REASON: &str = "same_device_reinstall";
+pub(crate) const OTHER_DEVICE_CONFLICT_REASON: &str = "host_id_in_use_by_other_device";
+const MAX_HOST_ID_LEN: usize = 64;
+const MAX_MACHINE_ID_LEN: usize = 128;
+
+pub(crate) enum HostIdResolution {
+    UseOriginal,
+    Suffixed {
+        host_id: String,
+        requested_host_id: String,
+        reason: &'static str,
+    },
+}
+
+pub(crate) enum HostIdConflict {
+    SameDevice {
+        host_id: String,
+    },
+    OtherDevice {
+        host_id: String,
+        suggested_host_id: String,
+    },
+    AlreadyRegistered {
+        suggested_host_id: String,
+    },
+}
+
+pub(crate) fn conflict_response(conflict: HostIdConflict) -> HttpResponse {
+    match conflict {
+        HostIdConflict::SameDevice { host_id } => HttpResponse::json(
+            409,
+            json!({
+                "error": DEVICE_ALREADY_REGISTERED_ERROR,
+                "reason": SAME_DEVICE_REINSTALL_REASON,
+                "same_device": true,
+                "host_id": host_id,
+            }),
+        ),
+        HostIdConflict::OtherDevice {
+            host_id,
+            suggested_host_id,
+        } => HttpResponse::json(
+            409,
+            json!({
+                "error": format!(
+                    "A different computer is already registered with host_id '{host_id}'. Retry with allow_suffix=true or a distinct host_id such as '{suggested_host_id}' so the existing device stays connected."
+                ),
+                "reason": OTHER_DEVICE_CONFLICT_REASON,
+                "same_device": false,
+                "host_id": host_id,
+                "suggested_host_id": suggested_host_id,
+            }),
+        ),
+        HostIdConflict::AlreadyRegistered { suggested_host_id } => HttpResponse::json(
+            409,
+            json!({
+                "error": DEVICE_ALREADY_REGISTERED_ERROR,
+                "suggested_host_id": suggested_host_id,
+            }),
+        ),
+    }
+}
+
+pub(crate) fn ensure_device_fingerprints_table(
+    conn: &rusqlite::Connection,
+) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS device_fingerprints (
+            host_id          TEXT PRIMARY KEY,
+            fingerprint_hash TEXT NOT NULL,
+            updated_at       INTEGER NOT NULL
+        );",
+    )
+}
+
+/// Normalize an optional machine fingerprint and return its SHA-256 hex digest.
+/// Raw OS identifiers are never stored in SQLite.
+pub(crate) fn normalize_and_hash_machine_id(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if val.len() > MAX_MACHINE_ID_LEN
+        || !val
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(
+            "machine_id must be 1..=128 ASCII [A-Za-z0-9._:-] characters.".to_string(),
+        );
+    }
+    let normalized = val.to_ascii_lowercase();
+    let digest = Sha256::digest(normalized.as_bytes());
+    Ok(Some(hex::encode(digest)))
+}
+
+pub(crate) fn parse_optional_bool_field(body: &Value, key: &str) -> Result<bool, HttpResponse> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(HttpResponse::json(
+            400,
+            json!({"error": format!("{key} must be a boolean.")}),
+        )),
+    }
+}
+
+pub(crate) fn load_device_fingerprint(
+    conn: &rusqlite::Connection,
+    host_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    ensure_device_fingerprints_table(conn)?;
+    conn.query_row(
+        "SELECT fingerprint_hash FROM device_fingerprints WHERE host_id = ?1",
+        params![host_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+pub(crate) fn store_device_fingerprint(
+    conn: &rusqlite::Connection,
+    host_id: &str,
+    fingerprint_hash: &str,
+) -> rusqlite::Result<()> {
+    ensure_device_fingerprints_table(conn)?;
+    conn.execute(
+        "INSERT INTO device_fingerprints (host_id, fingerprint_hash, updated_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(host_id) DO UPDATE SET
+             fingerprint_hash = excluded.fingerprint_hash,
+             updated_at = excluded.updated_at",
+        params![host_id, fingerprint_hash, db::now_ms()],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn clear_device_fingerprint(
+    conn: &rusqlite::Connection,
+    host_id: &str,
+) -> rusqlite::Result<()> {
+    ensure_device_fingerprints_table(conn)?;
+    conn.execute(
+        "DELETE FROM device_fingerprints WHERE host_id = ?1",
+        params![host_id],
+    )?;
+    Ok(())
+}
+
+fn host_id_exists(conn: &rusqlite::Connection, host_id: &str) -> rusqlite::Result<bool> {
+    let exists: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM devices WHERE host_id = ?1",
+            params![host_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(exists.is_some())
+}
+
+fn member_peer_owner(
+    conn: &rusqlite::Connection,
+    peer_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT host_id FROM members WHERE peer_id = ?1",
+        params![peer_id],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
+/// Derive a unique, unused `<base>-<short-suffix>` host_id within `MAX_HOST_ID_LEN` bytes.
+pub(crate) fn derive_suffixed_host_id(
+    conn: &rusqlite::Connection,
+    base_host_id: &str,
+    fingerprint_hash: Option<&str>,
+) -> rusqlite::Result<String> {
+    let clean_base = base_host_id.trim();
+    for attempt in 0..16u32 {
+        let suffix = if attempt == 0 {
+            if let Some(fp) = fingerprint_hash.filter(|s| s.len() >= 6) {
+                fp[..6].to_string()
+            } else {
+                random_hex(3)
+            }
+        } else {
+            random_hex(3)
+        };
+        let reserve = 1 + suffix.len();
+        let max_base = MAX_HOST_ID_LEN.saturating_sub(reserve);
+        let truncated = if clean_base.len() > max_base {
+            &clean_base[..max_base]
+        } else {
+            clean_base
+        };
+        let trimmed = truncated.trim_end_matches(['-', '_', '.']);
+        let base = if trimmed.is_empty() { "device" } else { trimmed };
+        let candidate = format!("{base}-{suffix}");
+        if !host_id_exists(conn, &candidate)? {
+            return Ok(candidate);
+        }
+    }
+    Ok(format!("device-{}", random_hex(4)))
+}
+
+/// Ensure a suffixed device does not overwrite the existing device's `members` row.
+pub(crate) fn resolve_suffixed_peer_id(
+    conn: &rusqlite::Connection,
+    peer_id: Option<&str>,
+    requested_host_id: &str,
+    effective_host_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    let Some(pid) = peer_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let candidate = if pid == requested_host_id {
+        effective_host_id.to_string()
+    } else if pid == format!("{requested_host_id}-reporter") {
+        format!("{effective_host_id}-reporter")
+    } else if let Some(owner) = member_peer_owner(conn, pid)? {
+        if owner != effective_host_id {
+            format!("{effective_host_id}-reporter")
+        } else {
+            pid.to_string()
+        }
+    } else {
+        pid.to_string()
+    };
+
+    if let Some(owner) = member_peer_owner(conn, &candidate)? {
+        if owner != effective_host_id {
+            return Ok(Some(format!("{effective_host_id}-{}", random_hex(2))));
+        }
+    }
+    Ok(Some(candidate))
+}
+
+/// Decide how to handle a requested `host_id` without ever rotating or invalidating
+/// an already-active device's key.
+pub(crate) fn resolve_device_registration_host_id(
+    conn: &rusqlite::Connection,
+    requested_host_id: &str,
+    fingerprint_hash: Option<&str>,
+    allow_suffix: bool,
+) -> rusqlite::Result<Result<HostIdResolution, HostIdConflict>> {
+    if !device_has_active_registration(conn, requested_host_id)? {
+        return Ok(Ok(HostIdResolution::UseOriginal));
+    }
+    let stored_fp = load_device_fingerprint(conn, requested_host_id)?;
+    let confirmed_same = matches!(
+        (stored_fp.as_deref(), fingerprint_hash),
+        (Some(stored), Some(incoming)) if stored == incoming
+    );
+    if confirmed_same {
+        return Ok(Err(HostIdConflict::SameDevice {
+            host_id: requested_host_id.to_string(),
+        }));
+    }
+    let confirmed_other = matches!(
+        (stored_fp.as_deref(), fingerprint_hash),
+        (Some(stored), Some(incoming)) if stored != incoming
+    );
+    let suggested = derive_suffixed_host_id(conn, requested_host_id, fingerprint_hash)?;
+    if allow_suffix {
+        return Ok(Ok(HostIdResolution::Suffixed {
+            host_id: suggested,
+            requested_host_id: requested_host_id.to_string(),
+            reason: if confirmed_other {
+                "distinct_device"
+            } else {
+                "host_id_in_use"
+            },
+        }));
+    }
+    if confirmed_other {
+        return Ok(Err(HostIdConflict::OtherDevice {
+            host_id: requested_host_id.to_string(),
+            suggested_host_id: suggested,
+        }));
+    }
+    Ok(Err(HostIdConflict::AlreadyRegistered {
+        suggested_host_id: suggested,
+    }))
+}
 
 /// Return `true` when `host_id` has a non-revoked device row with a non-empty `token_hash`.
 /// Rows with an empty/NULL `token_hash` and revoked rows may be registered.
@@ -247,7 +532,6 @@ pub(crate) fn device_has_active_registration(
     conn: &rusqlite::Connection,
     host_id: &str,
 ) -> rusqlite::Result<bool> {
-    use rusqlite::OptionalExtension;
     let existing: Option<(String, String)> = conn
         .query_row(
             "SELECT COALESCE(token_hash, ''), COALESCE(status, '') FROM devices WHERE host_id = ?1",
@@ -291,10 +575,23 @@ pub(crate) fn handle_issue_mcp_token(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let host_id = match derive_mcp_host_id(explicit_host, display_name_raw) {
+    let allow_suffix = match parse_optional_bool_field(body, "allow_suffix") {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let fingerprint_hash = match normalize_and_hash_machine_id(
+        body.get("machine_id").and_then(Value::as_str),
+    ) {
+        Ok(fp) => fp,
+        Err(e) => return HttpResponse::json(400, json!({"error": e})),
+    };
+
+    let requested_host_id = match derive_mcp_host_id(explicit_host, display_name_raw) {
         Ok(h) => h,
         Err(e) => return HttpResponse::json(400, json!({"error": e})),
     };
+    let mut host_id = requested_host_id.clone();
+    let mut suffixed_reason: Option<&'static str> = None;
     let display_name = display_name_raw.unwrap_or(&host_id).to_string();
 
     let (token, final_display_name) = {
@@ -305,6 +602,11 @@ pub(crate) fn handle_issue_mcp_token(
         });
         match db::create_device(&conn, &create_payload) {
             Ok(created) => {
+                if let Some(fp) = fingerprint_hash.as_deref() {
+                    if let Err(e) = store_device_fingerprint(&conn, &host_id, fp) {
+                        return HttpResponse::json(500, json!({"error": e.to_string()}));
+                    }
+                }
                 let tok = created
                     .get("token")
                     .and_then(Value::as_str)
@@ -318,28 +620,91 @@ pub(crate) fn handle_issue_mcp_token(
                 (tok, dn)
             }
             Err(db::DbError::Conflict(_)) if explicit_host.is_some() => {
-                match device_has_active_registration(&conn, &host_id) {
-                    Ok(true) => {
-                        return HttpResponse::json(
-                            409,
-                            json!({"error": DEVICE_ALREADY_REGISTERED_ERROR}),
-                        );
-                    }
-                    Ok(false) => match db::rotate_device_token(&conn, &host_id) {
-                        Ok(rot) => {
-                            let tok = rot
-                                .get("token")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            (tok, display_name.clone())
-                        }
-                        Err(e) => {
-                            return HttpResponse::json(400, json!({"error": e.to_string()}));
-                        }
-                    },
+                match resolve_device_registration_host_id(
+                    &conn,
+                    &host_id,
+                    fingerprint_hash.as_deref(),
+                    allow_suffix,
+                ) {
                     Err(e) => {
                         return HttpResponse::json(500, json!({"error": e.to_string()}));
+                    }
+                    Ok(Err(conflict)) => return conflict_response(conflict),
+                    Ok(Ok(HostIdResolution::Suffixed {
+                        host_id: suffixed_host,
+                        requested_host_id: _,
+                        reason,
+                    })) => {
+                        let suffixed_display_name = if display_name_raw.is_none()
+                            || display_name_raw == Some(requested_host_id.as_str())
+                        {
+                            suffixed_host.clone()
+                        } else {
+                            display_name.clone()
+                        };
+                        let suffixed_payload = json!({
+                            "host_id": suffixed_host,
+                            "display_name": suffixed_display_name,
+                        });
+                        match db::create_device(&conn, &suffixed_payload) {
+                            Ok(created) => {
+                                if let Some(fp) = fingerprint_hash.as_deref() {
+                                    if let Err(e) =
+                                        store_device_fingerprint(&conn, &suffixed_host, fp)
+                                    {
+                                        return HttpResponse::json(
+                                            500,
+                                            json!({"error": e.to_string()}),
+                                        );
+                                    }
+                                }
+                                host_id = suffixed_host;
+                                suffixed_reason = Some(reason);
+                                let tok = created
+                                    .get("token")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let dn = created
+                                    .get("display_name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(&suffixed_display_name)
+                                    .to_string();
+                                (tok, dn)
+                            }
+                            Err(e) => {
+                                let status = match e {
+                                    db::DbError::Conflict(_) => 409,
+                                    db::DbError::NotFound(_) => 404,
+                                    db::DbError::Validation(_) => 400,
+                                    db::DbError::Sqlite(_) => 500,
+                                };
+                                return HttpResponse::json(status, json!({"error": e.to_string()}));
+                            }
+                        }
+                    }
+                    Ok(Ok(HostIdResolution::UseOriginal)) => {
+                        match db::rotate_device_token(&conn, &host_id) {
+                            Ok(rot) => {
+                                if let Some(fp) = fingerprint_hash.as_deref() {
+                                    if let Err(e) = store_device_fingerprint(&conn, &host_id, fp) {
+                                        return HttpResponse::json(
+                                            500,
+                                            json!({"error": e.to_string()}),
+                                        );
+                                    }
+                                }
+                                let tok = rot
+                                    .get("token")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                (tok, display_name.clone())
+                            }
+                            Err(e) => {
+                                return HttpResponse::json(400, json!({"error": e.to_string()}));
+                            }
+                        }
                     }
                 }
             }
@@ -378,17 +743,20 @@ pub(crate) fn handle_issue_mcp_token(
         })),
     );
 
-    HttpResponse::json(
-        201,
-        json!({
-            "host_id": host_id,
-            "display_name": final_display_name,
-            "token": token,
-            "mcp_url": mcp_url,
-            "snippets": snippets,
-            "tools": MCP_TOOL_NAMES,
-        }),
-    )
+    let mut resp = json!({
+        "host_id": host_id,
+        "display_name": final_display_name,
+        "token": token,
+        "mcp_url": mcp_url,
+        "snippets": snippets,
+        "tools": MCP_TOOL_NAMES,
+    });
+    if let Some(reason) = suffixed_reason {
+        resp["requested_host_id"] = json!(requested_host_id);
+        resp["suffixed"] = json!(true);
+        resp["suffix_reason"] = json!(reason);
+    }
+    HttpResponse::json(201, resp)
 }
 
 fn authenticate_mcp_caller(

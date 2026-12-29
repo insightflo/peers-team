@@ -1474,6 +1474,16 @@ pub(super) fn handle_post(
         let tailscale_ip = body.get("tailscale_ip").and_then(Value::as_str);
         let peer_id = body.get("peer_id").and_then(Value::as_str);
         let role = body.get("role").and_then(Value::as_str);
+        let allow_suffix = match mcp::parse_optional_bool_field(&body, "allow_suffix") {
+            Ok(b) => b,
+            Err(resp) => return resp,
+        };
+        let fingerprint_hash = match mcp::normalize_and_hash_machine_id(
+            body.get("machine_id").and_then(Value::as_str),
+        ) {
+            Ok(fp) => fp,
+            Err(e) => return HttpResponse::json(400, json!({"error": e})),
+        };
 
         let enrolled = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -1481,30 +1491,76 @@ pub(super) fn handle_post(
                 return db_err_response(e);
             }
             let host_id_trimmed = host_id.trim();
+            let mut effective_host_id = host_id_trimmed.to_string();
+            let mut effective_display_name = display_name.map(String::from);
+            let mut effective_peer_id = peer_id.map(String::from);
+            let mut suffixed_meta: Option<(String, &'static str)> = None;
+
             if !host_id_trimmed.is_empty() {
-                match mcp::device_has_active_registration(&conn, host_id_trimmed) {
-                    Ok(true) => {
-                        return HttpResponse::json(
-                            409,
-                            json!({"error": mcp::DEVICE_ALREADY_REGISTERED_ERROR}),
-                        );
+                match mcp::resolve_device_registration_host_id(
+                    &conn,
+                    host_id_trimmed,
+                    fingerprint_hash.as_deref(),
+                    allow_suffix,
+                ) {
+                    Ok(Ok(mcp::HostIdResolution::UseOriginal)) => {}
+                    Ok(Ok(mcp::HostIdResolution::Suffixed {
+                        host_id: suffixed_host,
+                        requested_host_id,
+                        reason,
+                    })) => {
+                        let req_dn = display_name.map(str::trim).unwrap_or("");
+                        if req_dn.is_empty() || req_dn == requested_host_id {
+                            effective_display_name = Some(suffixed_host.clone());
+                        }
+                        effective_peer_id = match mcp::resolve_suffixed_peer_id(
+                            &conn,
+                            peer_id,
+                            &requested_host_id,
+                            &suffixed_host,
+                        ) {
+                            Ok(pid) => pid,
+                            Err(e) => return db_err_response(e.into()),
+                        };
+                        effective_host_id = suffixed_host;
+                        suffixed_meta = Some((requested_host_id, reason));
                     }
-                    Ok(false) => {}
+                    Ok(Err(conflict)) => return mcp::conflict_response(conflict),
                     Err(e) => return db_err_response(e.into()),
                 }
             }
-            match db::consume_enrollment_code_and_register(
+            let mut enrolled = match db::consume_enrollment_code_and_register(
                 &conn,
                 code,
-                host_id,
-                display_name,
+                &effective_host_id,
+                effective_display_name.as_deref(),
                 tailscale_ip,
-                peer_id,
+                effective_peer_id.as_deref(),
                 role,
             ) {
                 Ok(e) => e,
                 Err(e) => return db_err_response(e),
+            };
+            if let Some(fp) = fingerprint_hash.as_deref() {
+                if let Err(e) = mcp::store_device_fingerprint(&conn, &effective_host_id, fp) {
+                    eprintln!(
+                        "[teamd] could not store fingerprint for {effective_host_id}: {e}"
+                    );
+                }
             }
+            if let Some(pid) = effective_peer_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                enrolled["peer_id"] = json!(pid);
+            }
+            if let Some((requested_host_id, reason)) = suffixed_meta {
+                enrolled["requested_host_id"] = json!(requested_host_id);
+                enrolled["suffixed"] = json!(true);
+                enrolled["suffix_reason"] = json!(reason);
+            }
+            enrolled
         };
         state.publish(
             "device_enrolled",
