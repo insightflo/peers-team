@@ -2,20 +2,36 @@
 // Zero-dependency Node + Headless Chrome rule test for v0.2.8 Item 11.
 // Loads any web/team.html (pass --html <path>) against a fixed synthetic fixture covering:
 //   - late milestone
-//   - blocked task
-//   - silent device
+//   - blocked task, verifying PR task, running tasks across 2 areas & 2 computers
+//   - unassigned queued task (for "맡은 쪽 없는 할일 N개")
+//   - cancelled task (must NOT leak into filtered task lists)
+//   - silent device & online device
 //   - decision (needs_human)
 //   - PR (open, CI failing)
 //   - invited person
-// Checks:
-//   1. No raw IDs (mcp-, PER-, T-01, THR-) in visible text outside copy-ID controls / code blocks / hidden attrs.
-//   2. Single 5-tab top nav (홈, 목표·일정, 할일, 결정, 팀), no #iconRail, no #opsToolsMenu.
-//   3. Decisions view exposes exactly 2 mode buttons (확인할 일, 대화).
-//   4. Key counts, statuses, and item names carry data-ref or data-noref="..." (or data-list / data-noref-check).
+// Checks (on both 1440x900 desktop and 390x844 mobile):
+//   Existing:
+//     - No raw IDs (mcp-, PER-, T-01, THR-) in visible text outside copy-ID controls / code blocks / hidden attrs.
+//     - Single 5-tab top nav (홈, 목표·일정, 할일, 결정, 팀), no #iconRail, no #opsToolsMenu.
+//     - Decisions view exposes exactly 2 mode buttons (확인할 일, 대화).
+//     - Key counts, statuses, and item names carry data-ref or data-noref="..." (or data-list / data-noref-check).
+//     - Zero uncaught page_errors.
+//   Item 11 behavioral checks (R3 review item 6):
+//     ① Back-navigation & inspector close:
+//        - 할일 -> task 1 -> task 2 -> history.back() (task 1 open) -> history.back() (inspector CLOSED, list visible).
+//        - PR row, 컴퓨터, 영역, 목표 row, Home 프로젝트 card: click -> history.back() -> inspector CLOSED.
+//     ② Count == opened list count & filter integrity:
+//        - Home "맡은 쪽 없는 할일 N개" click -> list count == N, URL hash has unassigned filter, no cancelled task.
+//        - Project card "N 하는 중" click -> list count == N, no cancelled task.
+//        - Computer inspector "할일 보드 ↗" click -> filtered to that computer's tasks, no cancelled task.
+//        - Area inspector "할일 보드 ↗" click -> filtered to that area's tasks, no cancelled task.
+//     ③ "parent-hit" clickability:
+//        - Any visible element marked data-noref="parent-hit" MUST have an interactive ancestor
+//          (button, a[href], or [data-ref]/[data-list]/[data-hm-kpi]/[onclick]/role=button|link).
 // Prints exact offender list and exits non-zero on failure.
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -59,11 +75,15 @@ function buildSyntheticFixture(now = Date.now()) {
   const dayIso = (ms) => new Date(ms).toISOString().slice(0, 10);
 
   const projectId = 'proj-alpha';
-  const areaId = 'area-core';
+  const areaCoreId = 'area-core';
+  const areaUiId = 'area-ui';
   const lateMsId = 'ms-late-01';
   const blockedTaskId = 'T-01';
   const prTaskId = 'T-02';
   const runTaskId = 'T-03';
+  const unassignedTaskId = 'T-04';
+  const uiRunTaskId = 'T-05';
+  const cancelledTaskId = 'T-06';
   const silentHostId = 'mcp-silent-01';
   const onlineHostId = 'mcp-online-01';
   const decisionThreadId = 'THR-01';
@@ -84,10 +104,20 @@ function buildSyntheticFixture(now = Date.now()) {
     created_at: now - 30 * DAY,
     updated_at: now - 5 * MIN,
     stats: {
-      active_tasks: 3,
+      active_tasks: 5,
       blocked_tasks: 1,
       open_prs: 1,
       drift_count: 0,
+      needs_human: 1,
+      inbox_count: 3,
+    },
+    summary: {
+      task_total: 5,
+      task_done: 0,
+      task_running: 2,
+      task_live_running: 2,
+      task_blocked: 1,
+      open_pr_count: 1,
       needs_human: 1,
       inbox_count: 3,
     },
@@ -103,15 +133,15 @@ function buildSyntheticFixture(now = Date.now()) {
     status: 'active',
     health: 'late',
     progress_pct: 40,
-    task_count: 3,
+    task_count: 5,
     done_count: 0,
     blocked_count: 1,
     created_at: now - 20 * DAY,
     updated_at: now - 1 * HOUR,
   };
 
-  const area = {
-    area_id: areaId,
+  const areaCore = {
+    area_id: areaCoreId,
     project_id: projectId,
     name: '결제 코어',
     path_prefix: 'src/billing/',
@@ -121,8 +151,23 @@ function buildSyntheticFixture(now = Date.now()) {
     drift_commits: 0,
     last_commit_at: now - 25 * MIN,
     status: 'active',
-    active_task_count: 2,
+    active_task_count: 4,
     open_pr_count: 1,
+  };
+
+  const areaUi = {
+    area_id: areaUiId,
+    project_id: projectId,
+    name: '화면 디자인',
+    path_prefix: 'web/',
+    owner_host_id: onlineHostId,
+    owner_name: '맥북 프로',
+    branch: 'feat/ui-polish',
+    drift_commits: 0,
+    last_commit_at: now - 15 * MIN,
+    status: 'active',
+    active_task_count: 1,
+    open_pr_count: 0,
   };
 
   const silentDevice = {
@@ -174,13 +219,14 @@ function buildSyntheticFixture(now = Date.now()) {
     task_id: blockedTaskId,
     project_id: projectId,
     milestone_id: lateMsId,
-    area_id: areaId,
+    area_id: areaCoreId,
     title: '웹훅 재시도 오류 수정',
     description: '외부 샌드박스 키가 없어 재현이 막혀 있습니다.',
     status: 'blocked',
     priority: 'P1',
     block_reason: '샌드박스 결제 키 발급 대기',
     host_id: silentHostId,
+    assignee_id: silentHostId,
     assignee_host_id: silentHostId,
     assignee_name: '리눅스 워커',
     assignee_person_id: null,
@@ -196,14 +242,16 @@ function buildSyntheticFixture(now = Date.now()) {
     task_id: prTaskId,
     project_id: projectId,
     milestone_id: lateMsId,
-    area_id: areaId,
+    area_id: areaCoreId,
     title: '영수증 PDF 내보내기',
     description: 'PR #42 CI 검사 실패 확인 필요',
     status: 'verifying',
     priority: 'P1',
     host_id: onlineHostId,
+    assignee_id: onlineHostId,
     assignee_host_id: onlineHostId,
     assignee_name: '맥북 프로',
+    assignee_person_id: null,
     pr_number: 42,
     pr_url: 'https://github.com/example/alpha-service/pull/42',
     pr_state: 'open',
@@ -219,25 +267,87 @@ function buildSyntheticFixture(now = Date.now()) {
     task_id: runTaskId,
     project_id: projectId,
     milestone_id: lateMsId,
-    area_id: areaId,
+    area_id: areaCoreId,
     title: '정산 집계 쿼리 최적화',
     description: '인덱스 적용 후 속도 측정 중',
     status: 'running',
     priority: 'P2',
     host_id: onlineHostId,
+    assignee_id: onlineHostId,
     assignee_host_id: onlineHostId,
     assignee_name: '맥북 프로',
+    assignee_person_id: null,
     pr_number: null,
     branch: 'perf/settlement-query',
     created_at: now - 2 * DAY,
     updated_at: now - 2 * MIN,
   };
 
+  const unassignedTask = {
+    task_id: unassignedTaskId,
+    project_id: projectId,
+    milestone_id: lateMsId,
+    area_id: areaCoreId,
+    title: '알림 설정 API 스키마 작성',
+    description: '아직 담당 기기가 정해지지 않은 대기 작업',
+    status: 'queued',
+    priority: 'P2',
+    host_id: null,
+    assignee_id: null,
+    assignee_host_id: null,
+    assignee_name: '',
+    assignee_person_id: null,
+    pr_number: null,
+    branch: 'feat/notify-schema',
+    created_at: now - 1 * DAY,
+    updated_at: now - 30 * MIN,
+  };
+
+  const uiRunningTask = {
+    task_id: uiRunTaskId,
+    project_id: projectId,
+    milestone_id: lateMsId,
+    area_id: areaUiId,
+    title: '모바일 헤더 여백 정리',
+    description: '다른 영역 진행 중 작업(영역·컴퓨터 필터 구분용)',
+    status: 'running',
+    priority: 'P3',
+    host_id: onlineHostId,
+    assignee_id: onlineHostId,
+    assignee_host_id: onlineHostId,
+    assignee_name: '맥북 프로',
+    assignee_person_id: null,
+    pr_number: null,
+    branch: 'fix/mobile-header-gap',
+    created_at: now - 12 * HOUR,
+    updated_at: now - 8 * MIN,
+  };
+
+  const cancelledTask = {
+    task_id: cancelledTaskId,
+    project_id: projectId,
+    milestone_id: lateMsId,
+    area_id: areaCoreId,
+    title: '구형 결제 모듈 삭제',
+    description: '취소된 작업 — 필터 결과에 섞여 나오면 안 됨',
+    status: 'cancelled',
+    priority: 'P3',
+    host_id: silentHostId,
+    assignee_id: silentHostId,
+    assignee_host_id: silentHostId,
+    assignee_name: '리눅스 워커',
+    assignee_person_id: null,
+    pr_number: null,
+    branch: 'chore/drop-legacy-billing',
+    created_at: now - 10 * DAY,
+    updated_at: now - 7 * DAY,
+  };
+
   const decisionThread = {
     thread_id: decisionThreadId,
     project_id: projectId,
     task_id: blockedTaskId,
-    area_id: areaId,
+    area_id: areaCoreId,
     title: '결제 재시도 한도 정책 확정',
     summary: '최대 3회 vs 5회 지수 백오프 선택이 필요합니다.',
     status: 'needs_human',
@@ -276,7 +386,7 @@ function buildSyntheticFixture(now = Date.now()) {
       task_id: prTaskId,
       project_id: projectId,
       milestone_id: lateMsId,
-      area_id: areaId,
+      area_id: areaCoreId,
       area_name: '결제 코어',
       title: '영수증 PDF 내보내기',
       stage: 'failing',
@@ -296,6 +406,19 @@ function buildSyntheticFixture(now = Date.now()) {
       created_at: now - 4 * DAY,
     },
   ];
+
+  const inflightSections = [
+    { key: 'failing', label: '확인 필요', items: inflightItems },
+  ];
+
+  const inflightSummary = {
+    total: inflightItems.length,
+    open_pr_count: inflightItems.length,
+    failing: inflightItems.length,
+    need_you: inflightItems.length,
+    now_ms: now,
+    range: { min_ms: now - 3600000, max_ms: now + 2700000 },
+  };
 
   const inboxItems = [
     {
@@ -344,24 +467,39 @@ function buildSyntheticFixture(now = Date.now()) {
   return {
     projects: [project],
     milestones: [milestone],
-    areas: [area],
+    areas: [areaCore, areaUi],
     devices: [onlineDevice, silentDevice],
     people: [invitedPerson],
-    tasks: [blockedTask, prTask, runningTask],
+    tasks: [blockedTask, prTask, runningTask, unassignedTask, uiRunningTask, cancelledTask],
     threads: [decisionThread],
     inflight: inflightItems,
+    inflightSections,
+    inflightSummary,
     inbox: inboxItems,
     ids: {
       projectId,
-      areaId,
+      areaCoreId,
+      areaUiId,
       lateMsId,
       blockedTaskId,
       prTaskId,
       runTaskId,
+      unassignedTaskId,
+      uiRunTaskId,
+      cancelledTaskId,
       silentHostId,
       onlineHostId,
       decisionThreadId,
       invitedPersonId,
+    },
+    titles: {
+      blockedTask: blockedTask.title,
+      runningTask: runningTask.title,
+      prTask: prTask.title,
+      silentDevice: silentDevice.display_name,
+      areaCore: areaCore.name,
+      milestone: milestone.title,
+      project: project.name,
     },
   };
 }
@@ -420,7 +558,7 @@ function startFixtureServer(htmlContent, fixture) {
         projects: fixture.projects,
         summary: {
           project_count: 1,
-          active_tasks: 3,
+          active_tasks: 5,
           blocked_tasks: 1,
           open_prs: 1,
           needs_human: 1,
@@ -439,7 +577,7 @@ function startFixtureServer(htmlContent, fixture) {
       return;
     }
     if (p === '/api/team/flow') {
-      sendJson(res, { days: [], completed_total: 0, created_total: 3, series: [] });
+      sendJson(res, { days: [], completed_total: 0, created_total: 5, series: [] });
       return;
     }
     if (p === '/api/milestones') {
@@ -464,6 +602,8 @@ function startFixtureServer(htmlContent, fixture) {
     }
     if (p === '/api/inflight') {
       sendJson(res, {
+        summary: fixture.inflightSummary,
+        sections: fixture.inflightSections,
         items: fixture.inflight,
         prs: fixture.inflight,
         failing: fixture.inflight,
@@ -486,11 +626,22 @@ function startFixtureServer(htmlContent, fixture) {
       return;
     }
     if (p === '/api/tasks') {
-      sendJson(res, { tasks: fixture.tasks, items: fixture.tasks });
+      const proj = u.searchParams.get('project_id');
+      const ms = u.searchParams.get('milestone_id');
+      const filtered = fixture.tasks.filter((t) => {
+        if (proj && t.project_id !== proj) return false;
+        if (ms && t.milestone_id !== ms) return false;
+        return true;
+      });
+      sendJson(res, { tasks: filtered, items: filtered });
       return;
     }
     if (p.startsWith('/api/tasks/') && p.endsWith('/audit')) {
-      sendJson(res, { events: [], items: [] });
+      sendJson(res, { events: [], items: [], audit: [] });
+      return;
+    }
+    if (p.startsWith('/api/tasks/') && p.endsWith('/timeline')) {
+      sendJson(res, { events: [], items: [], timeline: [] });
       return;
     }
     if (p.startsWith('/api/tasks/')) {
@@ -621,7 +772,7 @@ process.on('SIGTERM', () => { cleanup(); process.exit(143); });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // In-page audit helpers executed in Chrome for each rendered view/inspector.
-const AUDIT_VIEW_FN = `function auditCurrentView(viewName) {
+const AUDIT_VIEW_FN = `function auditCurrentView(viewName, viewportName) {
   const RAW_ID_RE = /\\b(?:mcp-[A-Za-z0-9_-]+|PER-[A-Za-z0-9_-]+|T-\\d{2,}|THR-[A-Za-z0-9_-]+)\\b/g;
 
   function isVisible(el) {
@@ -653,6 +804,23 @@ const AUDIT_VIEW_FN = `function auditCurrentView(viewName) {
     return false;
   }
 
+  function hasInteractiveAncestor(el) {
+    let cur = el.parentElement;
+    while (cur && cur.nodeType === 1) {
+      const tag = cur.tagName;
+      if (tag === 'BUTTON') return true;
+      if (tag === 'A' && cur.hasAttribute('href')) return true;
+      if (cur.hasAttribute('data-ref') && String(cur.getAttribute('data-ref') || '').trim().length > 0) return true;
+      if (cur.hasAttribute('data-list') && String(cur.getAttribute('data-list') || '').trim().length > 0) return true;
+      if (cur.hasAttribute('data-hm-kpi') && String(cur.getAttribute('data-hm-kpi') || '').trim().length > 0) return true;
+      if (cur.hasAttribute('onclick')) return true;
+      const role = String(cur.getAttribute('role') || '').toLowerCase();
+      if (role === 'button' || role === 'link') return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
   // 1. Raw ID offenders in visible text nodes
   const rawIdOffenders = [];
   const roots = [document.getElementById('mainView'), document.getElementById('rightInspector')].filter(Boolean);
@@ -671,6 +839,7 @@ const AUDIT_VIEW_FN = `function auditCurrentView(viewName) {
       if (isInsideExcludedForRawId(parent)) continue;
       for (const m of matches) {
         rawIdOffenders.push({
+          viewport: viewportName,
           view: viewName,
           match: m,
           tag: parent.tagName.toLowerCase(),
@@ -700,7 +869,6 @@ const AUDIT_VIEW_FN = `function auditCurrentView(viewName) {
       cur = cur.parentElement;
       depth++;
     }
-    // Also accept if a direct interactive child inside a wrapper card carries data-ref / data-noref / data-list
     if (el.querySelector && el.querySelector(':scope > [data-ref], :scope > [data-noref], :scope > [data-list], :scope > a[href]')) {
       return true;
     }
@@ -718,6 +886,7 @@ const AUDIT_VIEW_FN = `function auditCurrentView(viewName) {
       if (!txt) continue;
       if (hasRefOrNoRef(el)) continue;
       refOffenders.push({
+        viewport: viewportName,
         view: viewName,
         role,
         tag: el.tagName.toLowerCase(),
@@ -727,8 +896,33 @@ const AUDIT_VIEW_FN = `function auditCurrentView(viewName) {
     }
   }
 
-  return { view: viewName, rawIdOffenders, refOffenders };
+  // 3. Check ③: Any visible data-noref="parent-hit" MUST have a genuinely interactive ancestor
+  const parentHitOffenders = [];
+  for (const root of roots) {
+    if (!isVisible(root)) continue;
+    for (const el of root.querySelectorAll('[data-noref="parent-hit"]')) {
+      if (!isVisible(el)) continue;
+      if (hasInteractiveAncestor(el)) continue;
+      const p = el.parentElement;
+      parentHitOffenders.push({
+        viewport: viewportName,
+        view: viewName,
+        tag: el.tagName.toLowerCase(),
+        cls: String(el.getAttribute('class') || '').slice(0, 80),
+        text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80),
+        parentTag: p ? p.tagName.toLowerCase() : '',
+        parentCls: p ? String(p.getAttribute('class') || '').slice(0, 80) : '',
+      });
+    }
+  }
+
+  return { view: viewName, rawIdOffenders, refOffenders, parentHitOffenders };
 }`;
+
+const VIEWPORTS = [
+  { name: 'desktop', width: 1440, height: 900, mobile: false },
+  { name: 'mobile', width: 390, height: 844, mobile: true },
+];
 
 let exitCode = 1;
 try {
@@ -742,18 +936,25 @@ try {
   let nextId = 1;
   const pending = new Map();
   const pageErrors = [];
-  ws.addEventListener('message', (ev) => {
-    const msg = JSON.parse(ev.data.toString());
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve: r, reject: j } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) j(new Error(msg.error.message || JSON.stringify(msg.error)));
-      else r(msg.result);
-    } else if (msg.method === 'Runtime.exceptionThrown') {
-      const ex = msg.params?.exceptionDetails;
-      pageErrors.push(`${ex?.text || 'exception'}: ${ex?.exception?.description || ''}`);
-    }
-  });
+  let currentTargetId = null;
+
+  function attachWs(socket) {
+    ws = socket;
+    socket.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data.toString());
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve: r, reject: j } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) j(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else r(msg.result);
+      } else if (msg.method === 'Runtime.exceptionThrown') {
+        const ex = msg.params?.exceptionDetails;
+        pageErrors.push(`${ex?.text || 'exception'}: ${ex?.exception?.description || ''}`);
+      }
+    });
+  }
+
+  attachWs(ws);
 
   const send = (method, params = {}) =>
     new Promise((res, rej) => {
@@ -770,220 +971,640 @@ try {
     return r.result?.value;
   };
 
-  await send('Page.enable');
-  await send('Runtime.enable');
-  await send('Emulation.setDeviceMetricsOverride', {
-    width: 1440,
-    height: 900,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
-
-  await send('Page.navigate', { url });
-  await sleep(600);
-  await evalJs(`(async () => {
-    const t0 = Date.now();
-    while (Date.now() - t0 < 5000) {
-      const main = document.getElementById('mainView');
-      if (main && (main.innerText || '').trim().length > 10) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  })()`);
-  await sleep(300);
-
-  const navAudit = await evalJs(`(() => {
-    const tabs = Array.from(document.querySelectorAll('#folderTabs .folder-tab')).map((el) => {
-      const clone = el.cloneNode(true);
-      clone.querySelectorAll('.ft-badge, .ft-num, .sr-only').forEach((n) => n.remove());
-      return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+  async function replaceWithFreshTab() {
+    const res = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' });
+    if (!res.ok) throw new Error(`CDP /json/new failed: ${res.status}`);
+    const info = await res.json();
+    const prevTargetId = currentTargetId;
+    const prevWs = ws;
+    pending.clear();
+    const nextWs = new WebSocket(info.webSocketDebuggerUrl);
+    await new Promise((r, j) => {
+      nextWs.addEventListener('open', r, { once: true });
+      nextWs.addEventListener('error', j, { once: true });
     });
-    return {
-      tabs,
-      hasIconRail: Boolean(document.getElementById('iconRail')),
-      hasOpsToolsMenu: Boolean(document.getElementById('opsToolsMenu')),
-      mobMoreTabCount: document.querySelectorAll('[data-mob-more-tab]').length,
-    };
-  })()`);
-
-  const allRawIdOffenders = [];
-  const allRefOffenders = [];
-  const viewsAudited = [];
-
-  async function audit(name) {
-    const res = await evalJs(`(${AUDIT_VIEW_FN})(${JSON.stringify(name)})`);
-    viewsAudited.push(name);
-    allRawIdOffenders.push(...res.rawIdOffenders);
-    allRefOffenders.push(...res.refOffenders);
-    if (verbose) {
-      console.log(`[view] ${name}: rawIds=${res.rawIdOffenders.length} missingRef=${res.refOffenders.length}`);
+    attachWs(nextWs);
+    currentTargetId = info.id;
+    try { prevWs?.close?.(); } catch {}
+    if (prevTargetId) {
+      try { await fetch(`http://127.0.0.1:${debugPort}/json/close/${prevTargetId}`); } catch {}
     }
+    await send('Page.enable');
+    await send('Runtime.enable');
   }
 
-  async function clickTab(tab) {
-    const ok = await evalJs(`(() => {
-      const btn = document.querySelector('.folder-tab[data-tab="${tab}"]') || document.querySelector('[data-tab="${tab}"]');
-      if (!btn) return false;
-      btn.click();
-      return true;
+  await send('Page.enable');
+  await send('Runtime.enable');
+  try {
+    const listRes = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+    if (listRes.ok) {
+      const list = await listRes.json();
+      const first = list.find((t) => t.webSocketDebuggerUrl === wsUrl);
+      if (first) currentTargetId = first.id;
+    }
+  } catch {}
+
+  const navFailures = [];
+  const decisionFailures = [];
+  const allRawIdOffenders = [];
+  const allRefOffenders = [];
+  const allParentHitOffenders = [];
+  const check1Failures = [];
+  const check2Failures = [];
+  const viewsAudited = [];
+  const navAudits = {};
+  const decisionsAudits = {};
+
+  async function loadFresh(vp, hash = '', freshTab = false) {
+    if (freshTab) {
+      await replaceWithFreshTab();
+    }
+    await send('Emulation.setDeviceMetricsOverride', {
+      width: vp.width,
+      height: vp.height,
+      deviceScaleFactor: 1,
+      mobile: vp.mobile,
+    });
+    await send('Page.navigate', { url: `${url}${hash}` });
+    await sleep(450);
+    await evalJs(`(async () => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 5000) {
+        const main = document.getElementById('mainView');
+        if (main && (main.innerText || '').trim().length > 10) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
     })()`);
-    await sleep(300);
+    await sleep(250);
+  }
+
+  async function clickTab(tab, vp) {
+    const ok = await evalJs(`(() => {
+      const sel = ${JSON.stringify(vp.mobile)}
+        ? ['.mob-nav-btn[data-mob-tab="${tab}"]', '.folder-tab[data-tab="${tab}"]', '[data-tab="${tab}"]']
+        : ['.folder-tab[data-tab="${tab}"]', '.mob-nav-btn[data-mob-tab="${tab}"]', '[data-tab="${tab}"]'];
+      for (const s of sel) {
+        const btn = document.querySelector(s);
+        if (btn) { btn.click(); return true; }
+      }
+      return false;
+    })()`);
+    await sleep(350);
     return ok;
   }
 
-  // 1. Home + project inspector
-  await clickTab('portfolio');
-  await audit('home');
-  const pfClicked = await evalJs(`(() => {
-    const card = document.querySelector('#mainView .pf-card .pf-title') || document.querySelector('#mainView .pf-card');
-    if (!card) return false;
-    card.click();
-    return true;
-  })()`);
-  await sleep(300);
-  if (pfClicked) await audit('home+project-inspector');
-
-  // 2. WBS (late milestone + task inspector)
-  await clickTab('wbs');
-  await audit('wbs');
-  const msClicked = await evalJs(`(() => {
-    const row = document.querySelector('#mainView .wbs-ms-row, #mainView [data-wbs-row="ms"]');
-    if (!row) return false;
-    row.click();
-    return true;
-  })()`);
-  await sleep(250);
-  if (msClicked) await audit('wbs+milestone-inspector');
-
-  // 3. Tasks (blocked task + inspector)
-  await clickTab('tasks');
-  await audit('tasks');
-  const taskClicked = await evalJs(`(() => {
-    const card = document.querySelector('#mainView .task-card[data-task-id="T-01"]') || document.querySelector('#mainView .task-card');
-    if (!card) return false;
-    card.click();
-    return true;
-  })()`);
-  await sleep(250);
-  if (taskClicked) await audit('tasks+blocked-task-inspector');
-
-  // 4. Areas all-view (opened via inspector "영역 모두 보기")
-  await clickTab('portfolio');
-  const areaOpened = await evalJs(`(async () => {
-    const card = document.querySelector('#mainView .pf-card .pf-title') || document.querySelector('#mainView .pf-card');
-    if (card) card.click();
-    await new Promise((r) => setTimeout(r, 200));
-    const btn = document.querySelector('#rightInspector button[data-list="area"]')
-      || Array.from(document.querySelectorAll('#rightInspector button, button')).find((b) => (b.textContent || '').includes('영역 모두 보기'));
-    if (btn) { btn.click(); return true; }
-    const fallback = document.querySelector('.folder-tab[data-tab="areas"]');
-    if (fallback) { fallback.click(); return true; }
-    return false;
-  })()`);
-  await sleep(320);
-  if (areaOpened) {
-    await audit('areas-all-view');
-    await evalJs(`document.querySelector('#mainView .area-card, #mainView [data-area-id]')?.click()`);
-    await sleep(220);
-    await audit('areas+inspector');
+  async function getInspState(vp) {
+    return evalJs(`(() => {
+      const isMob = ${JSON.stringify(vp.mobile)};
+      const root = document.getElementById('appRoot');
+      const insp = document.getElementById('rightInspector');
+      const titleEl = document.getElementById('inspTitle');
+      const eyeEl = document.getElementById('inspEyebrow');
+      const mainEl = document.getElementById('mainView');
+      const cs = insp ? getComputedStyle(insp) : null;
+      const r = insp ? insp.getBoundingClientRect() : null;
+      const visible = Boolean(insp && cs && cs.display !== 'none' && cs.visibility !== 'hidden' && r && r.width > 0 && r.height > 0);
+      const open = isMob
+        ? Boolean(insp && insp.classList.contains('mob-open') && visible)
+        : Boolean(root && !root.classList.contains('insp-closed') && visible);
+      return {
+        open,
+        eyebrow: (eyeEl?.textContent || '').trim(),
+        title: (titleEl?.textContent || '').trim(),
+        view: mainEl?.getAttribute('data-view') || '',
+        hash: location.hash || '',
+        historyLen: history.length,
+        tasksCount: document.querySelectorAll('#mainView .task-card[data-task-id], #mainView tr[data-task-id]').length,
+      };
+    })()`);
   }
 
-  // 5. PR all-view (opened via inspector "PR 모두 보기")
-  await clickTab('portfolio');
-  const prOpened = await evalJs(`(async () => {
-    const card = document.querySelector('#mainView .pf-card .pf-title') || document.querySelector('#mainView .pf-card');
-    if (card) card.click();
-    await new Promise((r) => setTimeout(r, 200));
-    const btn = document.querySelector('#rightInspector button[data-list="pr"]')
-      || Array.from(document.querySelectorAll('#rightInspector button, button')).find((b) => (b.textContent || '').includes('PR 모두 보기'));
-    if (btn) { btn.click(); return true; }
-    const fallback = document.querySelector('.folder-tab[data-tab="inflight"]');
-    if (fallback) { fallback.click(); return true; }
-    return false;
-  })()`);
-  await sleep(320);
-  if (prOpened) {
-    await audit('pr-all-view');
-    await evalJs(`document.querySelector('#mainView .inf-item, #mainView [data-pr-number]')?.click()`);
-    await sleep(220);
-    await audit('pr+inspector');
+  async function goBack() {
+    await evalJs(`history.back()`);
+    await sleep(450);
   }
 
-  // 6. Decisions (2-view check: 확인할 일 / 대화)
-  await clickTab('threads');
-  const decisionsAudit = await evalJs(`(() => {
-    const btns = Array.from(document.querySelectorAll('#threadModeSwitch button[data-thmode]'));
-    return {
-      modes: btns.map((b) => b.dataset.thmode || ''),
-      labels: btns.map((b) => {
-        const clone = b.cloneNode(true);
-        clone.querySelectorAll('.mob-seg-cnt, .badge, .sr-only').forEach((n) => n.remove());
+  async function getTaskListSnapshot() {
+    return evalJs(`(() => {
+      const mainEl = document.getElementById('mainView');
+      const ids = [];
+      const seen = new Set();
+      const nodes = document.querySelectorAll('#mainView .task-card[data-task-id], #mainView .tasks-tbl-desktop tr[data-task-id]');
+      for (const el of nodes) {
+        const id = el.getAttribute('data-task-id');
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        ids.push(id);
+      }
+      return {
+        view: mainEl?.getAttribute('data-view') || '',
+        hash: location.hash || '',
+        taskIds: ids,
+        count: ids.length,
+        text: (mainEl?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 140),
+      };
+    })()`);
+  }
+
+  for (const vp of VIEWPORTS) {
+    const vpTag = `${vp.name}(${vp.width}x${vp.height})`;
+    if (verbose) console.log(`\n=== Viewport: ${vpTag} ===`);
+
+    // --- Static / DOM rule audits across all views ---
+    await loadFresh(vp);
+
+    const navAudit = await evalJs(`(() => {
+      const topTabs = Array.from(document.querySelectorAll('#folderTabs .folder-tab')).map((el) => {
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll('.ft-badge, .ft-num, .sr-only').forEach((n) => n.remove());
         return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
-      }),
-      legacyModes: Array.from(document.querySelectorAll('[data-thmode="lanes"], [data-thmode="quadrant"], [data-thmode="table"]')).map((b) => b.dataset.thmode),
-    };
-  })()`);
-  await audit('decisions-inbox');
-  await evalJs(`document.querySelector('#threadModeSwitch button[data-thmode="room"]')?.click()`);
-  await sleep(300);
-  await evalJs(`document.querySelector('#mainView .ch-btn[data-room-thread]')?.click()`);
-  await sleep(280);
-  await audit('decisions-room');
+      });
+      const mobTabs = Array.from(document.querySelectorAll('.mob-bottom-nav .mob-nav-btn[data-mob-tab]')).map((el) => {
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll('.mob-nav-badge, .mob-badge, .sr-only').forEach((n) => n.remove());
+        return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+      });
+      return {
+        tabs: topTabs,
+        mobTabs,
+        hasIconRail: Boolean(document.getElementById('iconRail')),
+        hasOpsToolsMenu: Boolean(document.getElementById('opsToolsMenu')),
+        mobMoreTabCount: document.querySelectorAll('[data-mob-more-tab]').length,
+      };
+    })()`);
+    navAudits[vp.name] = navAudit;
 
-  // 7. Team (silent device + invited person)
-  await clickTab('devices');
-  await audit('team');
-  await evalJs(`(() => {
-    const dev = document.querySelector('#mainView [data-ref="device:mcp-silent-01"]')
-      || document.querySelector('#mainView [data-host-id="mcp-silent-01"]');
-    if (dev) dev.click();
-  })()`);
-  await sleep(250);
-  await audit('team+silent-device-inspector');
-  await evalJs(`(() => {
-    const per = document.querySelector('#mainView [data-ref="person:PER-01"]')
-      || Array.from(document.querySelectorAll('#mainView button, #mainView tr')).find((el) => (el.textContent || '').includes('민수'));
-    if (per) per.click();
-  })()`);
-  await sleep(250);
-  await audit('team+invited-person-inspector');
+    const expectedTabs = ['홈', '목표·일정', '할일', '결정', '팀'];
+    if (JSON.stringify(navAudit.tabs) !== JSON.stringify(expectedTabs)) {
+      navFailures.push(`[${vpTag}] Expected 5-tab top bar ${JSON.stringify(expectedTabs)}, got ${JSON.stringify(navAudit.tabs)}`);
+    }
+    if (vp.mobile && navAudit.mobTabs.length > 0 && JSON.stringify(navAudit.mobTabs) !== JSON.stringify(expectedTabs)) {
+      navFailures.push(`[${vpTag}] Expected 5-tab mobile bottom nav ${JSON.stringify(expectedTabs)}, got ${JSON.stringify(navAudit.mobTabs)}`);
+    }
+    if (navAudit.hasIconRail) navFailures.push(`[${vpTag}] Removed #iconRail is still present`);
+    if (navAudit.hasOpsToolsMenu) navFailures.push(`[${vpTag}] Removed #opsToolsMenu is still present`);
 
-  const expectedTabs = ['홈', '목표·일정', '할일', '결정', '팀'];
-  const navFailures = [];
-  if (JSON.stringify(navAudit.tabs) !== JSON.stringify(expectedTabs)) {
-    navFailures.push(`Expected 5-tab top bar ${JSON.stringify(expectedTabs)}, got ${JSON.stringify(navAudit.tabs)}`);
-  }
-  if (navAudit.hasIconRail) navFailures.push('Removed #iconRail is still present');
-  if (navAudit.hasOpsToolsMenu) navFailures.push('Removed #opsToolsMenu is still present');
+    async function audit(name) {
+      const res = await evalJs(`(${AUDIT_VIEW_FN})(${JSON.stringify(name)}, ${JSON.stringify(vp.name)})`);
+      viewsAudited.push(`${vp.name}:${name}`);
+      allRawIdOffenders.push(...res.rawIdOffenders);
+      allRefOffenders.push(...res.refOffenders);
+      allParentHitOffenders.push(...res.parentHitOffenders);
+      if (verbose) {
+        console.log(`  [view] ${name}: rawIds=${res.rawIdOffenders.length} missingRef=${res.refOffenders.length} badParentHit=${res.parentHitOffenders.length}`);
+      }
+    }
 
-  const decisionFailures = [];
-  if (
-    JSON.stringify(decisionsAudit.labels) !== JSON.stringify(['확인할 일', '대화']) ||
-    decisionsAudit.legacyModes.length > 0
-  ) {
-    decisionFailures.push(
-      `Expected Decisions 2-view ["확인할 일","대화"] with no legacy modes, got labels=${JSON.stringify(decisionsAudit.labels)} modes=${JSON.stringify(decisionsAudit.modes)} legacy=${JSON.stringify(decisionsAudit.legacyModes)}`
-    );
+    // 1. Home + project inspector
+    await clickTab('portfolio', vp);
+    await audit('home');
+    const pfClicked = await evalJs(`(() => {
+      const card = document.querySelector('#mainView .pf-card .pf-title') || document.querySelector('#mainView .pf-card');
+      if (!card) return false;
+      card.click();
+      return true;
+    })()`);
+    await sleep(300);
+    if (pfClicked) await audit('home+project-inspector');
+
+    // 2. WBS (late milestone + inspector)
+    await clickTab('wbs', vp);
+    await audit('wbs');
+    const msClicked = await evalJs(`(() => {
+      const row = document.querySelector('#mainView .wbs-ms-row, #mainView [data-wbs-row="ms"]');
+      if (!row) return false;
+      row.click();
+      return true;
+    })()`);
+    await sleep(250);
+    if (msClicked) await audit('wbs+milestone-inspector');
+
+    // 3. Tasks (blocked task + inspector)
+    await clickTab('tasks', vp);
+    await audit('tasks');
+    const taskClicked = await evalJs(`(() => {
+      const card = document.querySelector('#mainView .task-card[data-task-id="T-01"]') || document.querySelector('#mainView .task-card');
+      if (!card) return false;
+      card.click();
+      return true;
+    })()`);
+    await sleep(250);
+    if (taskClicked) await audit('tasks+blocked-task-inspector');
+
+    // 4. Areas all-view
+    await clickTab('portfolio', vp);
+    const areaOpened = await evalJs(`(async () => {
+      const card = document.querySelector('#mainView .pf-card .pf-title') || document.querySelector('#mainView .pf-card');
+      if (card) card.click();
+      await new Promise((r) => setTimeout(r, 220));
+      const btn = document.querySelector('#rightInspector button[data-list="area"]')
+        || Array.from(document.querySelectorAll('#rightInspector button, button')).find((b) => (b.textContent || '').includes('영역 모두 보기'));
+      if (btn) { btn.click(); return true; }
+      const fallback = document.querySelector('.folder-tab[data-tab="areas"]');
+      if (fallback) { fallback.click(); return true; }
+      return false;
+    })()`);
+    await sleep(320);
+    if (areaOpened) {
+      await audit('areas-all-view');
+      await evalJs(`document.querySelector('#mainView .area-card[data-area-card], #mainView .area-card, #mainView [data-area-id]')?.click()`);
+      await sleep(220);
+      await audit('areas+inspector');
+    }
+
+    // 5. PR all-view
+    await clickTab('portfolio', vp);
+    const prOpened = await evalJs(`(async () => {
+      const card = document.querySelector('#mainView .pf-card .pf-title') || document.querySelector('#mainView .pf-card');
+      if (card) card.click();
+      await new Promise((r) => setTimeout(r, 220));
+      const btn = document.querySelector('#rightInspector button[data-list="pr"]')
+        || Array.from(document.querySelectorAll('#rightInspector button, button')).find((b) => (b.textContent || '').includes('PR 모두 보기'));
+      if (btn) { btn.click(); return true; }
+      const fallback = document.querySelector('.folder-tab[data-tab="inflight"]');
+      if (fallback) { fallback.click(); return true; }
+      return false;
+    })()`);
+    await sleep(320);
+    if (prOpened) {
+      await audit('pr-all-view');
+      await evalJs(`document.querySelector('#mainView .inf-item[data-inf-item], #mainView .inf-item, #mainView [data-pr-number]')?.click()`);
+      await sleep(220);
+      await audit('pr+inspector');
+    }
+
+    // 6. Decisions (2-view check: 확인할 일 / 대화)
+    await clickTab('threads', vp);
+    const decisionsAudit = await evalJs(`(() => {
+      const btns = Array.from(document.querySelectorAll('#threadModeSwitch button[data-thmode]'));
+      return {
+        modes: btns.map((b) => b.dataset.thmode || ''),
+        labels: btns.map((b) => {
+          const clone = b.cloneNode(true);
+          clone.querySelectorAll('.mob-seg-cnt, .badge, .sr-only').forEach((n) => n.remove());
+          return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+        }),
+        legacyModes: Array.from(document.querySelectorAll('[data-thmode="lanes"], [data-thmode="quadrant"], [data-thmode="table"]')).map((b) => b.dataset.thmode),
+      };
+    })()`);
+    decisionsAudits[vp.name] = decisionsAudit;
+    if (
+      JSON.stringify(decisionsAudit.labels) !== JSON.stringify(['확인할 일', '대화']) ||
+      decisionsAudit.legacyModes.length > 0
+    ) {
+      decisionFailures.push(
+        `[${vpTag}] Expected Decisions 2-view ["확인할 일","대화"] with no legacy modes, got labels=${JSON.stringify(decisionsAudit.labels)} modes=${JSON.stringify(decisionsAudit.modes)} legacy=${JSON.stringify(decisionsAudit.legacyModes)}`
+      );
+    }
+    await audit('decisions-inbox');
+    await evalJs(`document.querySelector('#threadModeSwitch button[data-thmode="room"]')?.click()`);
+    await sleep(300);
+    await evalJs(`document.querySelector('#mainView .ch-btn[data-room-thread]')?.click()`);
+    await sleep(280);
+    await audit('decisions-room');
+
+    // 7. Team (silent device + invited person)
+    await clickTab('devices', vp);
+    await audit('team');
+    await evalJs(`(() => {
+      const dev = document.querySelector('#mainView [data-ref="device:mcp-silent-01"]')
+        || document.querySelector('#mainView [data-host-id="mcp-silent-01"]')
+        || document.querySelector('#mainView [data-mob-dev-card="mcp-silent-01"]');
+      if (dev) dev.click();
+    })()`);
+    await sleep(250);
+    await audit('team+silent-device-inspector');
+    await evalJs(`(() => {
+      const per = document.querySelector('#mainView [data-ref="person:PER-01"]')
+        || Array.from(document.querySelectorAll('#mainView button, #mainView tr')).find((el) => (el.textContent || '').includes('민수'));
+      if (per) per.click();
+    })()`);
+    await sleep(250);
+    await audit('team+invited-person-inspector');
+
+    // --- Check ①: Back-navigation & inspector close (catches Item 1) ---
+    // Each case runs in an isolated fresh browser tab (history.length starts clean).
+    // ①-a: 할일 -> task 1 -> task 2 -> history.back() (task 1 open) -> history.back() (CLOSED, 할일 list visible)
+    await loadFresh(vp, '#tab=tasks', true);
+    const sBeforeT1 = await getInspState(vp);
+    const t1Clicked = await evalJs(`(() => {
+      const card = document.querySelector('#mainView .task-card[data-task-id="${fixture.ids.blockedTaskId}"]');
+      if (!card) return false;
+      card.click();
+      return true;
+    })()`);
+    await sleep(300);
+    const sAfterT1 = await getInspState(vp);
+    if (!t1Clicked || !sAfterT1.open || !sAfterT1.title.includes(fixture.titles.blockedTask)) {
+      check1Failures.push({
+        viewport: vp.name,
+        check: 'task1-open',
+        reason: `Expected task 1 (${fixture.titles.blockedTask}) inspector open, got clicked=${t1Clicked} state=${JSON.stringify(sAfterT1)}`,
+      });
+    } else {
+      const t2Clicked = await evalJs(`(() => {
+        const card = document.querySelector('#mainView .task-card[data-task-id="${fixture.ids.runTaskId}"]');
+        if (!card) return false;
+        card.click();
+        return true;
+      })()`);
+      await sleep(300);
+      const sAfterT2 = await getInspState(vp);
+      if (!t2Clicked || !sAfterT2.open || !sAfterT2.title.includes(fixture.titles.runningTask)) {
+        check1Failures.push({
+          viewport: vp.name,
+          check: 'task2-open',
+          reason: `Expected task 2 (${fixture.titles.runningTask}) inspector open, got clicked=${t2Clicked} state=${JSON.stringify(sAfterT2)}`,
+        });
+      } else if (sAfterT2.historyLen < sBeforeT1.historyLen + 2) {
+        check1Failures.push({
+          viewport: vp.name,
+          check: 'task1->task2-history-push',
+          reason: `Clicking task 1 then task 2 did not push 2 history entries (before=${sBeforeT1.historyLen}, afterT1=${sAfterT1.historyLen}, afterT2=${sAfterT2.historyLen}, hash=${sAfterT2.hash})`,
+        });
+      } else {
+        await goBack();
+        const sBack1 = await getInspState(vp);
+        if (!sBack1.open || !sBack1.title.includes(fixture.titles.blockedTask)) {
+          check1Failures.push({
+            viewport: vp.name,
+            check: 'task2->back->task1',
+            reason: `After 1st history.back(), expected task 1 (${fixture.titles.blockedTask}) inspector open, got ${JSON.stringify(sBack1)}`,
+          });
+        }
+        await goBack();
+        const sBack2 = await getInspState(vp);
+        if (sBack2.open || sBack2.view !== 'tasks' || sBack2.tasksCount === 0) {
+          check1Failures.push({
+            viewport: vp.name,
+            check: 'task1->back->closed',
+            reason: `After 2nd history.back(), expected inspector CLOSED and 할일 list visible, got ${JSON.stringify(sBack2)}`,
+          });
+        }
+      }
+    }
+
+    // ①-b..f: single click -> history.back() -> CLOSED for PR, 컴퓨터, 영역, 목표, Home 프로젝트
+    const singleBackCases = [
+      {
+        name: 'pr-row->back->closed',
+        hash: '#tab=inflight',
+        clickExpr: `(() => {
+          const row = document.querySelector('#mainView .inf-item[data-inf-item]')
+            || document.querySelector('#mainView [data-pr-number]');
+          if (!row) return false;
+          row.click();
+          return true;
+        })()`,
+      },
+      {
+        name: 'computer->back->closed',
+        hash: '#tab=devices',
+        clickExpr: `(() => {
+          const dev = document.querySelector('#mainView [data-ref="device:${fixture.ids.silentHostId}"]')
+            || document.querySelector('#mainView [data-host-id="${fixture.ids.silentHostId}"]')
+            || document.querySelector('#mainView [data-mob-dev-card="${fixture.ids.silentHostId}"]');
+          if (!dev) return false;
+          dev.click();
+          return true;
+        })()`,
+      },
+      {
+        name: 'area->back->closed',
+        hash: '#tab=areas',
+        clickExpr: `(() => {
+          const card = document.querySelector('#mainView .area-card[data-area-card="${fixture.ids.areaCoreId}"]')
+            || document.querySelector('#mainView .area-card[data-area-card]');
+          if (!card) return false;
+          card.click();
+          return true;
+        })()`,
+      },
+      {
+        name: 'milestone->back->closed',
+        hash: '#tab=wbs',
+        clickExpr: `(() => {
+          const row = document.querySelector('#mainView .wbs-ms-row[data-id="${fixture.ids.lateMsId}"]')
+            || document.querySelector('#mainView .wbs-ms-row, #mainView [data-wbs-row="ms"]');
+          if (!row) return false;
+          row.click();
+          return true;
+        })()`,
+      },
+      {
+        name: 'home-project-card->back->closed',
+        hash: '#tab=portfolio',
+        clickExpr: `(() => {
+          const card = document.querySelector('#mainView .pf-card .pf-title')
+            || document.querySelector('#mainView .pf-card');
+          if (!card) return false;
+          card.click();
+          return true;
+        })()`,
+      },
+    ];
+
+    for (const c of singleBackCases) {
+      await loadFresh(vp, c.hash, true);
+      const sBefore = await getInspState(vp);
+      const clicked = await evalJs(c.clickExpr);
+      await sleep(320);
+      const sOpen = await getInspState(vp);
+      if (!clicked || !sOpen.open) {
+        check1Failures.push({
+          viewport: vp.name,
+          check: c.name,
+          reason: `Could not open inspector before back() (clicked=${clicked}, state=${JSON.stringify(sOpen)})`,
+        });
+        continue;
+      }
+      if (sOpen.historyLen <= sBefore.historyLen) {
+        check1Failures.push({
+          viewport: vp.name,
+          check: c.name,
+          reason: `Opening inspector did not push a history entry (before=${sBefore.historyLen}, after=${sOpen.historyLen}, hash=${sOpen.hash})`,
+        });
+        continue;
+      }
+      await goBack();
+      const sClosed = await getInspState(vp);
+      if (sClosed.open) {
+        check1Failures.push({
+          viewport: vp.name,
+          check: c.name,
+          reason: `After history.back(), inspector remained OPEN (${JSON.stringify(sClosed)})`,
+        });
+      }
+    }
+
+    // --- Check ②: count == opened list count & filter integrity (catches Item 3) ---
+    // ②-a: Home "맡은 쪽 없는 할일 N개" click -> count == N, hash includes unassigned filter, no cancelled task
+    await loadFresh(vp, '#tab=portfolio');
+    const unassignedInfo = await evalJs(`(() => {
+      const btn = document.querySelector('#mainView .hm-unassigned-strip .hm-unassigned-cnt');
+      if (!btn) return null;
+      const text = (btn.textContent || '').trim();
+      const m = text.match(/(\\d+)/);
+      const n = m ? Number(m[1]) : NaN;
+      btn.click();
+      return { text, n, tag: btn.tagName.toLowerCase(), disabled: Boolean(btn.disabled) };
+    })()`);
+    await sleep(400);
+    if (!unassignedInfo || !Number.isFinite(unassignedInfo.n) || unassignedInfo.n <= 0) {
+      check2Failures.push({
+        viewport: vp.name,
+        check: 'home-unassigned-count',
+        reason: `Unassigned count button missing or non-positive: ${JSON.stringify(unassignedInfo)}`,
+      });
+    } else {
+      const snap = await getTaskListSnapshot();
+      const hasUnassignedInHash = /__unassigned__|unassigned/i.test(decodeURIComponent(snap.hash));
+      if (snap.count !== unassignedInfo.n || !hasUnassignedInHash || snap.taskIds.includes(fixture.ids.cancelledTaskId)) {
+        check2Failures.push({
+          viewport: vp.name,
+          check: 'home-unassigned-count',
+          reason: `Expected count=${unassignedInfo.n} with unassigned filter in hash and no ${fixture.ids.cancelledTaskId}; got count=${snap.count} taskIds=${JSON.stringify(snap.taskIds)} hash=${snap.hash}`,
+        });
+      }
+    }
+
+    // ②-b: Project card "N 하는 중" click -> count == N, no cancelled task
+    await loadFresh(vp, '#tab=portfolio');
+    const doingInfo = await evalJs(`(() => {
+      const cells = Array.from(document.querySelectorAll('#mainView .pf-card .mini-4 .mini-cell'));
+      const target = cells.find((c) => (c.textContent || '').includes('하는 중'));
+      if (!target) return null;
+      const b = target.querySelector('b') || target;
+      const m = (b.textContent || '').trim().match(/(\\d+)/);
+      const n = m ? Number(m[1]) : NaN;
+      target.click();
+      return { text: (target.textContent || '').replace(/\\s+/g, ' ').trim(), n };
+    })()`);
+    await sleep(400);
+    if (!doingInfo || !Number.isFinite(doingInfo.n) || doingInfo.n <= 0) {
+      check2Failures.push({
+        viewport: vp.name,
+        check: 'project-card-doing-count',
+        reason: `Project card "하는 중" metric cell missing or non-positive: ${JSON.stringify(doingInfo)}`,
+      });
+    } else {
+      const snap = await getTaskListSnapshot();
+      if (snap.count !== doingInfo.n || snap.taskIds.includes(fixture.ids.cancelledTaskId)) {
+        check2Failures.push({
+          viewport: vp.name,
+          check: 'project-card-doing-count',
+          reason: `Expected count=${doingInfo.n} and no ${fixture.ids.cancelledTaskId}; got count=${snap.count} taskIds=${JSON.stringify(snap.taskIds)} hash=${snap.hash}`,
+        });
+      }
+    }
+
+    // ②-c: Computer inspector "할일 보드 ↗" click -> filtered to mcp-silent-01 (NOT full unfiltered list, NO cancelled task)
+    await loadFresh(vp, '#tab=devices');
+    const devJump = await evalJs(`(async () => {
+      const dev = document.querySelector('#mainView [data-ref="device:${fixture.ids.silentHostId}"]')
+        || document.querySelector('#mainView [data-host-id="${fixture.ids.silentHostId}"]')
+        || document.querySelector('#mainView [data-mob-dev-card="${fixture.ids.silentHostId}"]');
+      if (!dev) return { ok: false, step: 'find-device' };
+      dev.click();
+      await new Promise((r) => setTimeout(r, 250));
+      const chip = Array.from(document.querySelectorAll('#rightInspector button.mob-insp-jump-chip, #rightInspector button'))
+        .find((b) => (b.textContent || '').includes('할일 보드'));
+      if (!chip) return { ok: false, step: 'find-chip' };
+      chip.click();
+      return { ok: true };
+    })()`);
+    await sleep(450);
+    if (!devJump || !devJump.ok) {
+      check2Failures.push({
+        viewport: vp.name,
+        check: 'computer-inspector-task-filter',
+        reason: `Could not click computer inspector "할일 보드 ↗": ${JSON.stringify(devJump)}`,
+      });
+    } else {
+      const snap = await getTaskListSnapshot();
+      const nonSilentIds = [fixture.ids.prTaskId, fixture.ids.runTaskId, fixture.ids.unassignedTaskId, fixture.ids.uiRunTaskId];
+      const leakedOther = nonSilentIds.filter((id) => snap.taskIds.includes(id));
+      const leakedCancelled = snap.taskIds.includes(fixture.ids.cancelledTaskId);
+      if (snap.view !== 'tasks' || !snap.taskIds.includes(fixture.ids.blockedTaskId) || leakedOther.length > 0 || leakedCancelled) {
+        check2Failures.push({
+          viewport: vp.name,
+          check: 'computer-inspector-task-filter',
+          reason: `Expected only ${fixture.ids.silentHostId} active task (${fixture.ids.blockedTaskId}), leakedOther=${JSON.stringify(leakedOther)} leakedCancelled=${leakedCancelled} taskIds=${JSON.stringify(snap.taskIds)} hash=${snap.hash}`,
+        });
+      }
+    }
+
+    // ②-d: Area inspector "할일 보드 ↗" click -> filtered to area-core (excludes area-ui T-05 & cancelled T-06)
+    await loadFresh(vp, '#tab=areas');
+    const areaJump = await evalJs(`(async () => {
+      const card = document.querySelector('#mainView .area-card[data-area-card="${fixture.ids.areaCoreId}"]')
+        || document.querySelector('#mainView .area-card[data-area-card]');
+      if (!card) return { ok: false, step: 'find-area' };
+      card.click();
+      await new Promise((r) => setTimeout(r, 250));
+      const chip = Array.from(document.querySelectorAll('#rightInspector button.mob-insp-jump-chip, #rightInspector button'))
+        .find((b) => (b.textContent || '').includes('할일 보드'));
+      if (!chip) return { ok: false, step: 'find-chip' };
+      chip.click();
+      return { ok: true };
+    })()`);
+    await sleep(450);
+    if (!areaJump || !areaJump.ok) {
+      check2Failures.push({
+        viewport: vp.name,
+        check: 'area-inspector-task-filter',
+        reason: `Could not click area inspector "할일 보드 ↗": ${JSON.stringify(areaJump)}`,
+      });
+    } else {
+      const snap = await getTaskListSnapshot();
+      const leakedOtherArea = snap.taskIds.includes(fixture.ids.uiRunTaskId);
+      const leakedCancelled = snap.taskIds.includes(fixture.ids.cancelledTaskId);
+      if (snap.view !== 'tasks' || leakedOtherArea || leakedCancelled || snap.count === 0) {
+        check2Failures.push({
+          viewport: vp.name,
+          check: 'area-inspector-task-filter',
+          reason: `Expected filtered ${fixture.ids.areaCoreId} tasks (no ${fixture.ids.uiRunTaskId}, no ${fixture.ids.cancelledTaskId}); got count=${snap.count} leakedOtherArea=${leakedOtherArea} leakedCancelled=${leakedCancelled} taskIds=${JSON.stringify(snap.taskIds)} hash=${snap.hash}`,
+        });
+      }
+    }
+
+    if (verbose) {
+      console.log(`  [check1] back-nav failures=${check1Failures.filter((f) => f.viewport === vp.name).length}`);
+      console.log(`  [check2] count/filter failures=${check2Failures.filter((f) => f.viewport === vp.name).length}`);
+    }
   }
 
   const ok =
+    pageErrors.length === 0 &&
     navFailures.length === 0 &&
     decisionFailures.length === 0 &&
     allRawIdOffenders.length === 0 &&
-    allRefOffenders.length === 0;
+    allRefOffenders.length === 0 &&
+    allParentHitOffenders.length === 0 &&
+    check1Failures.length === 0 &&
+    check2Failures.length === 0;
 
   const report = {
     ok,
     html: htmlPath,
-    views_audited: viewsAudited,
+    viewports: VIEWPORTS.map((v) => `${v.name}(${v.width}x${v.height})`),
+    views_audited_count: viewsAudited.length,
+    page_errors_count: pageErrors.length,
     page_errors: pageErrors,
-    nav_audit: navAudit,
+    nav_audits: navAudits,
     nav_failures: navFailures,
-    decisions_audit: decisionsAudit,
+    decisions_audits: decisionsAudits,
     decision_failures: decisionFailures,
     raw_id_offenders_count: allRawIdOffenders.length,
     raw_id_offenders: allRawIdOffenders,
     ref_offenders_count: allRefOffenders.length,
     ref_offenders: allRefOffenders,
+    parent_hit_offenders_count: allParentHitOffenders.length,
+    parent_hit_offenders: allParentHitOffenders,
+    check1_back_nav_failures_count: check1Failures.length,
+    check1_back_nav_failures: check1Failures,
+    check2_count_filter_failures_count: check2Failures.length,
+    check2_count_filter_failures: check2Failures,
   };
 
   console.log(JSON.stringify(report, null, 2));
