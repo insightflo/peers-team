@@ -423,6 +423,7 @@ class LeaseSweepAndWatchdogTest(unittest.TestCase):
 
         parked = db.transition_task(self.conn, "T-MANUAL", "queued")
         self.assertIsNone(parked["lease_until"])
+        self.assertIsNone(parked["assignee_id"])
 
         restarted = db.transition_task(self.conn, "T-MANUAL", "running")
         self.assertIsNone(restarted["lease_until"])
@@ -431,7 +432,7 @@ class LeaseSweepAndWatchdogTest(unittest.TestCase):
         assert kept is not None
         self.assertEqual(kept["status"], "running")
         self.assertEqual(kept["attempt"], 1)
-        self.assertEqual(kept["assignee_id"], "coder-1")
+        self.assertIsNone(kept["assignee_id"])
 
     def test_moving_between_active_statuses_renews_the_lease(self) -> None:
         _insert_task(self.conn, "T-VERIFY", attempt=1, ts=self.base_ts)

@@ -42,6 +42,7 @@ _PRESENCE_MIN_MS = 60 * 1000
 LIVE_WORK_WINDOW_MS = 10 * 60 * 1000
 MAX_CLOCK_SKEW_MS = 2 * 60 * 1000
 STUCK_ELIGIBLE_TASK_STATUSES = frozenset({"dispatched", "accepted", "running"})
+STALLED_ASSIGNMENT_MS = 60 * 60 * 1000
 VALID_PRIORITIES = frozenset({"P0", "P1", "P2"})
 VALID_THREAD_KINDS = frozenset({"risk", "agreement", "blocker", "decision"})
 VALID_THREAD_SEVERITIES = frozenset({"info", "warn", "critical"})
@@ -2448,8 +2449,20 @@ def transition_task(
             if new_status in ("cancelled", "human_closed")
             else existing["close_reason"]
         )
+        clears_agent_assignee = (
+            new_status in ("queued", "requeued")
+            and old_status
+            in ("dispatched", "accepted", "running", "verifying", "verified")
+            and incoming_assignee is None
+            and not existing_is_human
+        )
         if incoming_assignee is not None:
             effective_assignee = incoming_assignee
+            effective_assignee_kind = "agent"
+            effective_assignee_person = None
+            effective_is_human = False
+        elif clears_agent_assignee:
+            effective_assignee = None
             effective_assignee_kind = "agent"
             effective_assignee_person = None
             effective_is_human = False
@@ -2510,8 +2523,10 @@ def transition_task(
         }
         if close_reason is not None:
             audit_detail["close_reason"] = close_reason
-        if assignee_id is not None and assignee_id != existing["assignee_id"]:
-            audit_detail["assignee_id"] = assignee_id
+        if effective_assignee != existing["assignee_id"]:
+            if existing["assignee_id"]:
+                audit_detail["previous_assignee_id"] = existing["assignee_id"]
+            audit_detail["assignee_id"] = effective_assignee
         if priority is not None and priority != existing["priority"]:
             audit_detail["priority"] = priority
         if existing["fork_id"] and ends_run:
@@ -3663,8 +3678,11 @@ def _task_assignee_name_sql(conn: sqlite3.Connection) -> tuple[str, str]:
 
 
 def list_inbox(
-    conn: sqlite3.Connection, project_id: str | None = None
+    conn: sqlite3.Connection,
+    project_id: str | None = None,
+    now: int | None = None,
 ) -> list[dict[str, Any]]:
+    current_ms = now_ms() if now is None else int(now)
     items: list[dict[str, Any]] = []
     params: list[Any] = [project_id] if project_id else []
     proj_filter_a = "AND a.project_id = ?" if project_id else ""
@@ -3876,7 +3894,7 @@ def list_inbox(
         """,
         params,
     ).fetchall()
-    cutoff_24h = now_ms() - 24 * 3600 * 1000
+    cutoff_24h = current_ms - 24 * 3600 * 1000
     for t in ver_rows:
         if t["task_id"] in blocked_task_ids:
             continue
@@ -3978,7 +3996,7 @@ def list_inbox(
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         WHERE t.status = 'verifying'
           {not_member_check_sql}
-          AND COALESCE(t.lease_until, t.updated_at + {TTL_VERIFYING_MS}) <= {now_ms()} {proj_filter_t}
+          AND COALESCE(t.lease_until, t.updated_at + {TTL_VERIFYING_MS}) <= {current_ms} {proj_filter_t}
         """,
         params,
     ).fetchall()
@@ -4012,6 +4030,142 @@ def list_inbox(
                 },
             }
         )
+
+    # 7. stalled_assignment (queued/requeued agent task on silent/never device for >= 60 min)
+    task_cols = {
+        r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()
+    }
+    stalled_filters = [
+        "t.status IN ('queued', 'requeued')",
+        "t.assignee_id IS NOT NULL",
+        "TRIM(t.assignee_id) != ''",
+    ]
+    if "assignee_kind" in task_cols:
+        stalled_filters.append("COALESCE(t.assignee_kind, 'agent') != 'human'")
+    if "assignee_person_id" in task_cols:
+        stalled_filters.append(
+            "(t.assignee_person_id IS NULL OR TRIM(t.assignee_person_id) = '')"
+        )
+    if "proposed_by_person_id" in task_cols and "approved_at" in task_cols:
+        stalled_filters.append(
+            "(t.proposed_by_person_id IS NULL OR t.approved_at IS NOT NULL)"
+        )
+    stalled_where = " AND ".join(stalled_filters)
+    stalled_rows = conn.execute(
+        f"""
+        SELECT t.*,
+               a.name AS area_name,
+               m.display_name AS member_name,
+               d.host_id AS assignee_device_host_id,
+               d.display_name AS assignee_device_name,
+               d.status AS assignee_device_status,
+               d.last_seen_at AS assignee_device_last_seen_at,
+               ms.title AS milestone_title,
+               (
+                   SELECT MAX(ta.at) FROM task_audit ta
+                   WHERE ta.task_id = t.task_id
+                     AND (
+                         ta.event IN ('assigned', 'dispatched')
+                         OR (
+                             ta.event IN ('created', 'updated', 'transition')
+                             AND json_extract(ta.detail, '$.assignee_id') IS NOT NULL
+                             AND TRIM(CAST(json_extract(ta.detail, '$.assignee_id') AS TEXT)) != ''
+                         )
+                     )
+               ) AS assigned_at_audit
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN devices d ON d.host_id = COALESCE(m.host_id, t.assignee_id)
+        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+        WHERE {stalled_where} {proj_filter_t}
+        """,
+        params,
+    ).fetchall()
+    if stalled_rows:
+        status_by_task = {
+            r["task_id"]: r["status"]
+            for r in conn.execute("SELECT task_id, status FROM tasks").fetchall()
+        }
+        seen_stalled_ids: set[str] = set()
+        for t in stalled_rows:
+            tid = t["task_id"]
+            if (
+                not tid
+                or tid in blocked_task_ids
+                or tid in seen_stalled_ids
+                or t["assignee_device_host_id"] is None
+            ):
+                continue
+            seen_stalled_ids.add(tid)
+            pres = compute_device_presence(
+                t["assignee_device_last_seen_at"],
+                status=t["assignee_device_status"] or "",
+                now=current_ms,
+            )
+            if pres["presence"] not in ("silent", "never"):
+                continue
+            deps = _parse_json(t["depends_on"], [])
+            if isinstance(deps, list) and any(
+                isinstance(dep_id, str)
+                and dep_id.strip()
+                and status_by_task.get(dep_id.strip()) not in DONE_PROGRESS_STATUSES
+                for dep_id in deps
+            ):
+                continue
+            assigned_at = (
+                t["assigned_at_audit"]
+                if t["assigned_at_audit"] is not None
+                else (
+                    t["updated_at"]
+                    if t["updated_at"] is not None
+                    else (t["created_at"] or 0)
+                )
+            )
+            raw_last_seen = t["assignee_device_last_seen_at"]
+            last_seen_eff = int(raw_last_seen) if raw_last_seen and int(raw_last_seen) > 0 else 0
+            reference_ts = max(int(assigned_at or 0), last_seen_eff)
+            if reference_ts <= 0:
+                continue
+            elapsed_ms = max(0, current_ms - reference_ts)
+            if elapsed_ms < STALLED_ASSIGNMENT_MS:
+                continue
+            wait_minutes = elapsed_ms // 60_000
+            assignee_id = t["assignee_id"] or ""
+            assignee_name = (
+                (t["member_name"] or "").strip()
+                or (t["assignee_device_name"] or "").strip()
+                or assignee_id
+            )
+            area_label = t["area_name"] or t["area_id"]
+            title = t["title"] or ""
+            items.append(
+                {
+                    "id": f"inbox-stalled-{tid}",
+                    "kind": "stalled_assignment",
+                    "severity": "warn",
+                    "title": f"{assignee_name}에게 맡긴 할일이 시작되지 않았어요",
+                    "subtitle": f"{title} · 영역: {area_label} · {wait_minutes}분째 대기",
+                    "ref_id": tid,
+                    "area_id": t["area_id"],
+                    "area_name": area_label,
+                    "created_at": reference_ts,
+                    "task_id": tid,
+                    "meta": {
+                        "milestone_id": t["milestone_id"],
+                        "milestone_title": t["milestone_title"],
+                        "affected_areas": [area_label] if area_label else [],
+                        "task_id": tid,
+                        "task_title": title,
+                        "assignee_id": assignee_id,
+                        "assignee_name": assignee_name,
+                        "device_presence": pres["presence"],
+                        "wait_minutes": wait_minutes,
+                        "pr_number": t["pr_number"],
+                        "branch": t["branch"],
+                    },
+                }
+            )
 
     items.sort(
         key=lambda x: (
@@ -4144,6 +4298,150 @@ def list_devices(
     return devices
 
 
+def unregister_device(
+    conn: sqlite3.Connection,
+    host_id: str,
+    purge: bool = False,
+) -> dict[str, Any]:
+    """Revoke (or purge) a device and release its unstarted/in-progress agent tasks."""
+    host_id = (host_id or "").strip()
+    if not host_id:
+        raise ValueError("host_id is required.")
+
+    dev_cols = {
+        r["name"] for r in conn.execute("PRAGMA table_info(devices)").fetchall()
+    }
+    has_person_col = "person_id" in dev_cols
+    task_cols = {
+        r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()
+    }
+    has_assignee_kind = "assignee_kind" in task_cols
+    ts = now_ms()
+
+    with transaction(conn):
+        if has_person_col:
+            dev_row = conn.execute(
+                "SELECT host_id, person_id FROM devices WHERE host_id = ?",
+                (host_id,),
+            ).fetchone()
+            person_id = (dev_row["person_id"] or "").strip() if dev_row else ""
+        else:
+            dev_row = conn.execute(
+                "SELECT host_id FROM devices WHERE host_id = ?",
+                (host_id,),
+            ).fetchone()
+            person_id = ""
+        if dev_row is None:
+            raise LookupError(f"Device not found: {host_id}")
+
+        human_guard = (
+            "AND COALESCE(t.assignee_kind, 'agent') != 'human'"
+            if has_assignee_kind
+            else ""
+        )
+        rel_rows = conn.execute(
+            f"""
+            SELECT t.task_id, t.status, t.assignee_id
+            FROM tasks t
+            LEFT JOIN members m ON m.peer_id = t.assignee_id
+            WHERE (t.assignee_id = ? OR m.host_id = ?)
+              {human_guard}
+              AND t.status IN ('queued', 'requeued', 'dispatched', 'accepted', 'running', 'blocked')
+            """,
+            (host_id, host_id),
+        ).fetchall()
+        for row in rel_rows:
+            tid = row["task_id"]
+            old_status = row["status"]
+            prev_assignee = row["assignee_id"]
+            keep_status = old_status in ("queued", "requeued", "blocked")
+            next_status = old_status if keep_status else "queued"
+            if keep_status:
+                conn.execute(
+                    """
+                    UPDATE tasks
+                    SET assignee_id = NULL, lease_until = NULL, updated_at = ?, version = version + 1
+                    WHERE task_id = ?
+                    """,
+                    (ts, tid),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE tasks
+                    SET status = 'queued', assignee_id = NULL, lease_until = NULL,
+                        fork_id = NULL, updated_at = ?, version = version + 1
+                    WHERE task_id = ?
+                    """,
+                    (ts, tid),
+                )
+            detail: dict[str, Any] = {
+                "from": old_status,
+                "to": next_status,
+                "host_id": host_id,
+            }
+            if person_id:
+                detail["person_id"] = person_id
+            if prev_assignee:
+                detail["previous_assignee_id"] = prev_assignee
+            conn.execute(
+                """
+                INSERT INTO task_audit (task_id, at, actor, event, detail)
+                VALUES (?, ?, 'teamd', 'computer_disconnected', ?)
+                """,
+                (tid, ts, json.dumps(detail, ensure_ascii=False)),
+            )
+
+        conn.execute(
+            "UPDATE devices SET token_hash = '', status = 'revoked' WHERE host_id = ?",
+            (host_id,),
+        )
+        conn.execute(
+            "UPDATE members SET active = 0 WHERE host_id = ?",
+            (host_id,),
+        )
+
+        purged = False
+        if purge:
+            conn.execute(
+                """
+                UPDATE tasks
+                SET assignee_id = NULL, version = version + 1
+                WHERE assignee_id IN (SELECT peer_id FROM members WHERE host_id = ?)
+                """,
+                (host_id,),
+            )
+            conn.execute(
+                """
+                UPDATE tasks
+                SET verifier_id = NULL, version = version + 1
+                WHERE verifier_id IN (SELECT peer_id FROM members WHERE host_id = ?)
+                """,
+                (host_id,),
+            )
+            conn.execute(
+                "UPDATE areas SET owner_host_id = NULL WHERE owner_host_id = ?",
+                (host_id,),
+            )
+            conn.execute("DELETE FROM members WHERE host_id = ?", (host_id,))
+            try:
+                conn.execute("SAVEPOINT purge_device_sp")
+                conn.execute("DELETE FROM devices WHERE host_id = ?", (host_id,))
+                conn.execute("RELEASE SAVEPOINT purge_device_sp")
+                purged = True
+            except sqlite3.IntegrityError:
+                conn.execute("ROLLBACK TO SAVEPOINT purge_device_sp")
+                conn.execute("RELEASE SAVEPOINT purge_device_sp")
+                purged = False
+
+    return {
+        "ok": True,
+        "host_id": host_id,
+        "purged": purged,
+        "status": "deleted" if purged else "revoked",
+    }
+
+
 def get_overview(
     conn: sqlite3.Connection,
     project_id: str | None = None,
@@ -4233,6 +4531,9 @@ def get_overview(
         "blocked_task": sum(1 for i in inbox if i["kind"] == "blocked_task"),
         "merge_pr": sum(1 for i in inbox if i["kind"] == "merge_pr"),
         "check_task": sum(1 for i in inbox if i["kind"] == "check_task"),
+        "stalled_assignment": sum(
+            1 for i in inbox if i["kind"] == "stalled_assignment"
+        ),
     }
 
     live_devices = [d for d in devices if d.get("status") != "revoked"]
