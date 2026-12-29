@@ -474,13 +474,13 @@ pub(crate) fn release_host_tasks_tx(
         }
         if status == "blocked" {
             conn.execute(
-                "UPDATE tasks SET assignee_id = NULL, lease_until = NULL, updated_at = ?1
+                "UPDATE tasks SET assignee_id = NULL, lease_until = NULL, updated_at = ?1, version = version + 1
                  WHERE task_id = ?2",
                 params![ts, task_id],
             )?;
         } else {
             conn.execute(
-                "UPDATE tasks SET status = 'queued', assignee_id = NULL, lease_until = NULL, fork_id = NULL, updated_at = ?1
+                "UPDATE tasks SET status = 'queued', assignee_id = NULL, lease_until = NULL, fork_id = NULL, updated_at = ?1, version = version + 1
                  WHERE task_id = ?2",
                 params![ts, task_id],
             )?;

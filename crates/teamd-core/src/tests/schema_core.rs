@@ -160,6 +160,7 @@ fn test_schema_10_tables_wal_and_safe_migrations() {
         "issue_url",
         "issue_number",
         "acceptance_criteria_json",
+        "version",
     ] {
         assert!(t_cols.contains(col), "missing migrated tasks.{col}");
     }
