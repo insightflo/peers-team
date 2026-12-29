@@ -389,7 +389,38 @@ pub fn record_heartbeat(
     task_kind: &str,
     now: Option<i64>,
 ) -> Result<Value, DbError> {
+    record_heartbeat_with_head(
+        conn,
+        task_id,
+        host_id,
+        peer_id,
+        fork_id,
+        phase,
+        task_kind,
+        None,
+        Some(host_id),
+        false,
+        now,
+    )
+}
+
+/// Process a reporter heartbeat and optionally record link metadata (`fork_id_host`, `target_head`).
+#[allow(clippy::too_many_arguments)]
+pub fn record_heartbeat_with_head(
+    conn: &Connection,
+    task_id: &str,
+    host_id: &str,
+    peer_id: &str,
+    fork_id: Option<&str>,
+    phase: Option<&str>,
+    task_kind: &str,
+    target_head: Option<&str>,
+    fork_id_host: Option<&str>,
+    is_human: bool,
+    now: Option<i64>,
+) -> Result<Value, DbError> {
     let ts = now.unwrap_or_else(now_ms);
+    let clean_fork_host = fork_id_host.map(str::trim).filter(|s| !s.is_empty());
 
     with_transaction(conn, |c| {
         let row: Option<(String, Option<String>)> = c
@@ -450,6 +481,9 @@ pub fn record_heartbeat(
                 fork_id,
                 phase,
                 task_kind,
+                target_head,
+                clean_fork_host,
+                is_human,
                 ts,
             )?;
         } else {
@@ -463,6 +497,9 @@ pub fn record_heartbeat(
                 fork_id,
                 phase,
                 task_kind,
+                target_head,
+                clean_fork_host,
+                is_human,
                 ts,
             )?;
         }
@@ -484,30 +521,55 @@ fn apply_active_heartbeat(
     fork_id: Option<&str>,
     phase: Option<&str>,
     task_kind: &str,
+    target_head: Option<&str>,
+    fork_id_host: Option<&str>,
+    is_human: bool,
     ts: i64,
 ) -> Result<(), DbError> {
-    let (new_status, new_fork_id) =
+    let (new_status, new_fork_id, fork_id_written) =
         if matches!(cur_status, "dispatched" | "accepted") && fork_id.is_some() {
             assert_transition(cur_status, "running")?;
-            ("running".to_string(), fork_id.map(str::to_string))
-        } else {
+            let changed = cur_fork_id.as_deref() != fork_id;
             (
-                cur_status.to_string(),
-                cur_fork_id.or_else(|| fork_id.map(str::to_string)),
+                "running".to_string(),
+                fork_id.map(str::to_string),
+                changed || cur_fork_id.is_none(),
             )
+        } else if cur_fork_id.is_none() && fork_id.is_some() {
+            (cur_status.to_string(), fork_id.map(str::to_string), true)
+        } else {
+            (cur_status.to_string(), cur_fork_id, false)
         };
 
     let new_lease = compute_lease_until(&new_status, ts, task_kind);
-    c.execute(
-        "UPDATE tasks
-         SET status = ?1,
-             fork_id = ?2,
-             last_heartbeat = ?3,
-             lease_until = ?4,
-             updated_at = ?5
-         WHERE task_id = ?6",
-        params![new_status, new_fork_id, ts, new_lease, ts, task_id],
-    )?;
+    if fork_id_written {
+        c.execute(
+            "UPDATE tasks
+             SET status = ?1,
+                 fork_id = ?2,
+                 fork_id_host = ?3,
+                 fork_id_at = ?4,
+                 last_heartbeat = ?5,
+                 lease_until = ?6,
+                 updated_at = ?7
+             WHERE task_id = ?8",
+            params![new_status, new_fork_id, fork_id_host, ts, ts, new_lease, ts, task_id],
+        )?;
+    } else {
+        c.execute(
+            "UPDATE tasks
+             SET status = ?1,
+                 fork_id = ?2,
+                 last_heartbeat = ?3,
+                 lease_until = ?4,
+                 updated_at = ?5
+             WHERE task_id = ?6",
+            params![new_status, new_fork_id, ts, new_lease, ts, task_id],
+        )?;
+    }
+    if let Some(head) = target_head {
+        crate::db::set_task_target_head(c, task_id, head, peer_id, fork_id_host, is_human, ts)?;
+    }
     c.execute(
         "UPDATE devices SET last_seen_at = ?1 WHERE host_id = ?2",
         params![ts, host_id],
@@ -633,6 +695,12 @@ pub fn sweep_expired_leases(
                          attempt = ?1,
                          lease_until = NULL,
                          fork_id = NULL,
+                         fork_id_host = NULL,
+                         fork_id_at = NULL,
+                         target_head = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head END,
+                         target_head_source = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_source END,
+                         target_head_host = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_host END,
+                         target_head_at = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_at END,
                          assignee_id = NULL,
                          broker_msg_id = NULL,
                          updated_at = ?2,

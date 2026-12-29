@@ -652,7 +652,12 @@ fn release_person_tasks_tx(
             conn.execute(
                 "UPDATE tasks
                  SET status = 'queued', assignee_kind = 'agent', assignee_person_id = NULL,
-                     assignee_id = NULL, lease_until = NULL, fork_id = NULL,
+                     assignee_id = NULL, lease_until = NULL,
+                     fork_id = NULL, fork_id_host = NULL, fork_id_at = NULL,
+                     target_head = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head END,
+                     target_head_source = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_source END,
+                     target_head_host = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_host END,
+                     target_head_at = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_at END,
                      updated_at = ?1, version = version + 1
                  WHERE task_id = ?2",
                 params![ts, task_id],
@@ -711,7 +716,14 @@ pub(crate) fn release_host_tasks_tx(
             )?;
         } else {
             conn.execute(
-                "UPDATE tasks SET status = 'queued', assignee_id = NULL, lease_until = NULL, fork_id = NULL, updated_at = ?1, version = version + 1
+                "UPDATE tasks
+                 SET status = 'queued', assignee_id = NULL, lease_until = NULL,
+                     fork_id = NULL, fork_id_host = NULL, fork_id_at = NULL,
+                     target_head = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head END,
+                     target_head_source = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_source END,
+                     target_head_host = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_host END,
+                     target_head_at = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_at END,
+                     updated_at = ?1, version = version + 1
                  WHERE task_id = ?2",
                 params![ts, task_id],
             )?;

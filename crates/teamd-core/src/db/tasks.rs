@@ -2093,6 +2093,12 @@ pub fn transition_task(
                  priority = ?7,
                  lease_until = ?8,
                  fork_id = CASE WHEN ?9 THEN NULL ELSE fork_id END,
+                 fork_id_host = CASE WHEN ?9 THEN NULL ELSE fork_id_host END,
+                 fork_id_at = CASE WHEN ?9 THEN NULL ELSE fork_id_at END,
+                 target_head = CASE WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL ELSE target_head END,
+                 target_head_source = CASE WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL ELSE target_head_source END,
+                 target_head_host = CASE WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL ELSE target_head_host END,
+                 target_head_at = CASE WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL ELSE target_head_at END,
                  updated_at = ?10,
                  version = version + 1
              WHERE task_id = ?11",
@@ -2221,6 +2227,338 @@ pub fn transition_task(
         }
     }
     Ok(updated)
+}
+
+/// Hint shown when a task has a `fork_id` but no meaningful commit hash in `target_head`.
+pub const TARGET_HEAD_HINT: &str = "git rev-parse HEAD의 커밋을 target_head로 알려 주세요";
+
+/// Normalize a candidate `target_head` value.
+///
+/// Returns `None` when absent, blank, or equal (case-insensitive) to `"no-code"`.
+pub fn is_meaningful_target_head(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("no-code") {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Return `true` when `task` carries a non-empty `fork_id` without a meaningful `target_head`.
+pub fn needs_target_head_hint(task: &Value) -> bool {
+    let has_fork = task
+        .get("fork_id")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    has_fork
+        && is_meaningful_target_head(task.get("target_head").and_then(Value::as_str)).is_none()
+}
+
+/// Record or update `target_head` and its source metadata on a task.
+///
+/// Returns `Ok(true)` if the row was updated, or `Ok(false)` if skipped (blank/`no-code`,
+/// agent call against a human-set value, agent call on a `verified`/closed task, or unchanged).
+pub fn set_task_target_head(
+    conn: &Connection,
+    task_id: &str,
+    target_head: &str,
+    actor: &str,
+    host_id: Option<&str>,
+    is_human: bool,
+    ts: i64,
+) -> Result<bool, DbError> {
+    let Some(normalized) = is_meaningful_target_head(Some(target_head)) else {
+        return Ok(false);
+    };
+
+    let row = query_one_map(
+        conn,
+        "SELECT status, target_head, target_head_source, target_head_host
+         FROM tasks WHERE task_id = ?",
+        &[SqlValue::Text(task_id.to_string())],
+    )?
+    .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))?;
+
+    let status = map_str(&row, "status").unwrap_or("");
+    let existing_head = map_str(&row, "target_head").map(str::to_string);
+    let existing_source = map_str(&row, "target_head_source").map(str::to_string);
+    let existing_host = map_str(&row, "target_head_host").map(str::to_string);
+
+    if !is_human {
+        if existing_source.as_deref() == Some("human") {
+            return Ok(false);
+        }
+        if status == "verified" || CLOSED_TASK_STATUSES.contains(&status) {
+            return Ok(false);
+        }
+    }
+
+    let source = if is_human { "human" } else { "agent" };
+    let clean_host = host_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let existing_meaningful = is_meaningful_target_head(existing_head.as_deref());
+    if existing_meaningful.as_deref() == Some(normalized.as_str())
+        && existing_source.as_deref() == Some(source)
+        && existing_host == clean_host
+    {
+        return Ok(false);
+    }
+
+    conn.execute(
+        "UPDATE tasks
+         SET target_head = ?1,
+             target_head_source = ?2,
+             target_head_host = ?3,
+             target_head_at = ?4,
+             updated_at = ?5
+         WHERE task_id = ?6",
+        rusqlite::params![normalized, source, clean_host, ts, ts, task_id],
+    )?;
+
+    if let Some(prev) = existing_meaningful {
+        if prev != normalized {
+            let detail = json!({
+                "previous": prev,
+                "next": normalized,
+                "source": source,
+                "host_id": clean_host,
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                 VALUES (?1, ?2, ?3, 'target_head_updated', ?4)",
+                rusqlite::params![task_id, ts, actor, detail],
+            )?;
+        }
+    }
+
+    Ok(true)
+}
+
+/// Find non-terminal, non-verified tasks matching `fork_id` within the reporter's owner scope.
+///
+/// - When `reporter_person_id` is `Some(pid)`, only tasks belonging to `pid` are returned.
+/// - When `reporter_person_id` is `None` (owner reporter), only tasks not belonging to any
+///   invited person are returned.
+pub fn find_tasks_by_fork_id_for_reporter(
+    conn: &Connection,
+    fork_id: &str,
+    reporter_person_id: Option<&str>,
+) -> Result<Vec<Value>, DbError> {
+    let trimmed_fork = fork_id.trim();
+    if trimmed_fork.is_empty() {
+        return Ok(Vec::new());
+    }
+    let scoped_person = reporter_person_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (scope_sql, params) = match scoped_person {
+        Some(pid) => (
+            "(
+                (t.assignee_kind = 'human' AND t.assignee_person_id = ?2)
+                OR ad.person_id = ?2
+                OR fd.person_id = ?2
+            )",
+            vec![
+                SqlValue::Text(trimmed_fork.to_string()),
+                SqlValue::Text(pid.to_string()),
+            ],
+        ),
+        None => (
+            "(
+                (t.assignee_person_id IS NULL OR t.assignee_person_id = '' OR t.assignee_person_id = 'owner')
+                AND ad.person_id IS NULL
+                AND fd.person_id IS NULL
+            )",
+            vec![SqlValue::Text(trimmed_fork.to_string())],
+        ),
+    };
+
+    let sql = format!(
+        "SELECT t.*,
+                a.name AS area_name,
+                m.host_id AS assignee_host,
+                ms.title AS milestone_title
+         FROM tasks t
+         LEFT JOIN areas a ON a.area_id = t.area_id
+         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+         LEFT JOIN members m ON m.peer_id = t.assignee_id
+         LEFT JOIN devices ad ON ad.host_id = COALESCE(m.host_id, t.assignee_id)
+         LEFT JOIN devices fd ON fd.host_id = t.fork_id_host
+         WHERE TRIM(COALESCE(t.fork_id, '')) = ?1
+           AND t.status IN ('queued', 'requeued', 'dispatched', 'accepted', 'running', 'verifying', 'blocked')
+           AND {scope_sql}
+         ORDER BY
+           CASE
+             WHEN t.status = 'verifying' THEN 0
+             WHEN t.status = 'running' THEN 1
+             ELSE 2
+           END,
+           t.updated_at DESC,
+           t.task_id ASC"
+    );
+
+    let rows = query_maps(conn, &sql, &params)?;
+    Ok(rows.into_iter().map(enrich_task_row).collect())
+}
+
+fn is_human_assignment_actor(actor: &str) -> bool {
+    let lower = actor.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "human" | "user" | "pm" | "owner")
+}
+
+fn branch_contains_task_id(branch: &str, task_id: &str) -> bool {
+    let bytes = branch.as_bytes();
+    let tid_len = task_id.len();
+    let mut start = 0;
+    while let Some(rel) = branch[start..].find(task_id) {
+        let abs = start + rel;
+        let end = abs + tid_len;
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+fn latest_human_assignment_matches_host(
+    conn: &Connection,
+    task_id: &str,
+    reporter_host_id: &str,
+    fork_id_at: i64,
+) -> Result<bool, DbError> {
+    let row = query_one_map(
+        conn,
+        "SELECT at, actor, event, detail
+         FROM task_audit
+         WHERE task_id = ?
+           AND (
+             (event IN ('assigned', 'dispatched', 'transition')
+              AND json_extract(detail, '$.assignee_id') IS NOT NULL
+              AND TRIM(CAST(json_extract(detail, '$.assignee_id') AS TEXT)) != '')
+             OR
+             (event = 'updated'
+              AND json_extract(detail, '$.changes.assignee_id.to') IS NOT NULL
+              AND TRIM(CAST(json_extract(detail, '$.changes.assignee_id.to') AS TEXT)) != '')
+           )
+         ORDER BY seq DESC
+         LIMIT 1",
+        &[SqlValue::Text(task_id.to_string())],
+    )?;
+
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let assigned_at = match map_i64(&row, "at") {
+        Some(ts) => ts,
+        None => return Ok(false),
+    };
+    let actor = map_str(&row, "actor").unwrap_or("");
+    if !is_human_assignment_actor(actor) || fork_id_at < assigned_at {
+        return Ok(false);
+    }
+
+    let detail = parse_json_str(row.get("detail"), Value::Null);
+    let event = map_str(&row, "event").unwrap_or("");
+    let assignee_id = if event == "updated" {
+        detail
+            .pointer("/changes/assignee_id/to")
+            .and_then(Value::as_str)
+    } else {
+        detail.get("assignee_id").and_then(Value::as_str)
+    }
+    .map(str::trim)
+    .filter(|s| !s.is_empty());
+
+    let Some(assignee_id) = assignee_id else {
+        return Ok(false);
+    };
+    if assignee_id == reporter_host_id {
+        return Ok(true);
+    }
+    let member_host = query_one_map(
+        conn,
+        "SELECT host_id FROM members WHERE peer_id = ?",
+        &[SqlValue::Text(assignee_id.to_string())],
+    )?;
+    Ok(member_host
+        .as_ref()
+        .and_then(|m| map_str(m, "host_id"))
+        .is_some_and(|h| h == reporter_host_id))
+}
+
+/// Evaluate whether evidence matched by `fork_id` can be linked directly to `task`.
+///
+/// Rules are evaluated in top-down order (`가`–`바`):
+/// - `가`: task has a meaningful `target_head` and it does not match `evidence_target_head` -> `false`
+/// - `나`: task has a meaningful `target_head` and it matches `evidence_target_head` -> `true`
+/// - `다`: `task.fork_id_host` equals `reporter_host_id` -> `true`
+/// - `라`: latest human assignment assigned `task` to `reporter_host_id` with `fork_id_at >= assigned_at` -> `true`
+/// - `마`: `evidence_branch` contains the full `task_id` on alphanumeric boundaries -> `true`
+/// - `바`: otherwise -> `false`
+pub fn evaluate_fork_id_link_rule(
+    conn: &Connection,
+    task: &Value,
+    reporter_host_id: &str,
+    evidence_target_head: &str,
+    evidence_branch: Option<&str>,
+) -> Result<bool, DbError> {
+    let task_head = is_meaningful_target_head(task.get("target_head").and_then(Value::as_str));
+    let ev_head = is_meaningful_target_head(Some(evidence_target_head));
+
+    // 가 / 나
+    if let Some(expected_head) = task_head.as_deref() {
+        return Ok(ev_head
+            .as_deref()
+            .is_some_and(|got| crate::evidence::heads_match(Some(got), Some(expected_head))));
+    }
+
+    let clean_reporter_host = reporter_host_id.trim();
+
+    // 다
+    if !clean_reporter_host.is_empty() {
+        let task_fork_host = task
+            .get("fork_id_host")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if task_fork_host == Some(clean_reporter_host) {
+            return Ok(true);
+        }
+    }
+
+    // 라
+    let task_id = task
+        .get("task_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let fork_id_at = task.get("fork_id_at").and_then(Value::as_i64);
+    if !task_id.is_empty() && !clean_reporter_host.is_empty() {
+        if let Some(fk_at) = fork_id_at {
+            if latest_human_assignment_matches_host(conn, task_id, clean_reporter_host, fk_at)? {
+                return Ok(true);
+            }
+        }
+    }
+
+    // 마
+    if !task_id.is_empty() {
+        if let Some(branch) = evidence_branch.map(str::trim).filter(|s| !s.is_empty()) {
+            if branch_contains_task_id(branch, task_id) {
+                return Ok(true);
+            }
+        }
+    }
+
+    // 바
+    Ok(false)
 }
 
 pub fn list_task_audit(conn: &Connection, task_id: &str) -> Result<Vec<Value>, DbError> {
