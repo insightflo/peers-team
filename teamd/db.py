@@ -1142,6 +1142,11 @@ def _resolve_dependency_task_id(
     suffix = raw_entry[1:] if raw_entry.startswith("#") else raw_entry
     if not suffix or any(ch.isspace() for ch in suffix):
         raise ValueError(f"Unknown depends_on task_id: {raw_entry}")
+    if len(suffix) < MIN_DEPENDS_ON_SUFFIX_LEN:
+        raise ValueError(
+            f"Unknown depends_on task_id: {raw_entry} "
+            f"(short ID suffix must be at least {MIN_DEPENDS_ON_SUFFIX_LEN} characters)."
+        )
 
     suffix_lower = _ascii_lower(suffix)
     like_pattern = f"%{_escape_sql_like(suffix)}"
@@ -1215,18 +1220,25 @@ def _find_dependency_cycle(
     return None
 
 
+MIN_DEPENDS_ON_SUFFIX_LEN = 4
+
+
 def validate_and_resolve_depends_on(
     conn: sqlite3.Connection,
     task_id: str,
     raw_depends_on: Any,
     allowed_projects: set[str] | frozenset[str] | None = None,
     person_id: str | None = None,
+    existing_depends_on: list[str] | set[str] | frozenset[str] | None = None,
 ) -> list[str]:
     """Resolve and validate a ``depends_on`` list against existing tasks.
 
     - Rejects non-list inputs and non-string entries with ``ValueError``.
-    - Resolves exact canonical ``task_id`` first; otherwise resolves a short ID
-      (optional single leading ``#``, e.g. ``#8666``) matching exactly one
+    - Preserves unchanged entries from ``existing_depends_on`` so legacy invalid
+      or cyclic rows can be re-saved or pruned without failing validation.
+    - For newly added entries, resolves exact canonical ``task_id`` first;
+      otherwise resolves a short ID (optional single leading ``#``, e.g.
+      ``#8666``, at least 4 characters after any ``#``) matching exactly one
       visible existing task ID as a suffix (ASCII case-insensitive, SQL ``LIKE``
       wildcards escaped). Fails closed on 0 or >1 matches.
     - When ``allowed_projects`` is not ``None``, enforces visibility scope
@@ -1241,6 +1253,14 @@ def validate_and_resolve_depends_on(
     if not isinstance(raw_depends_on, list):
         raise ValueError("depends_on must be a list of task IDs.")
 
+    existing_set: set[str] = set()
+    if existing_depends_on:
+        for existing_item in existing_depends_on:
+            if isinstance(existing_item, str):
+                ex_trimmed = existing_item.strip()
+                if ex_trimmed:
+                    existing_set.add(ex_trimmed)
+
     resolved: list[str] = []
     seen: set[str] = set()
     for item in raw_depends_on:
@@ -1248,6 +1268,11 @@ def validate_and_resolve_depends_on(
             raise ValueError("depends_on entries must be task ID strings.")
         trimmed = item.strip()
         if not trimmed:
+            continue
+        if trimmed in existing_set:
+            if trimmed not in seen:
+                seen.add(trimmed)
+                resolved.append(trimmed)
             continue
         canonical = _resolve_dependency_task_id(
             conn, trimmed, allowed_projects=allowed_projects, person_id=person_id
@@ -1528,8 +1553,13 @@ def update_task(
     _validate_date_range(eff_start, eff_due)
 
     if "depends_on" in data:
-        deps = validate_and_resolve_depends_on(conn, task_id, data.get("depends_on"))
         old_deps = _parse_json(existing["depends_on"], [])
+        deps = validate_and_resolve_depends_on(
+            conn,
+            task_id,
+            data.get("depends_on"),
+            existing_depends_on=old_deps if isinstance(old_deps, list) else None,
+        )
         updates["depends_on"] = json.dumps(deps, ensure_ascii=False)
         if deps != old_deps:
             changes["depends_on"] = {"from": old_deps, "to": deps}

@@ -403,6 +403,129 @@ class DependsOnValidationTests(unittest.TestCase):
         self.assertIn("T-LEG-A", listed_ids)
         self.assertIn("T-LEG-B", listed_ids)
 
+    def test_legacy_invalid_and_cycle_resend_and_prune_allowed_new_validated(
+        self,
+    ) -> None:
+        conn = _setup_db()
+        valid_dep = db.create_task(
+            conn,
+            {
+                "task_id": "T-VALID-1234",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "Valid dep",
+            },
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                task_id, project_id, area_id, title, depends_on,
+                status, created_by, created_at, updated_at
+            )
+            VALUES
+              ('T-LEG-A', 'peers-bridge', 'api', 'legacy A', '["T-LEG-B", "#8666", "T-GHOST"]', 'queued', 'human', 1, 1),
+              ('T-LEG-B', 'peers-bridge', 'api', 'legacy B', '["T-LEG-A"]', 'queued', 'human', 2, 2),
+              ('T-CYC-NEW', 'peers-bridge', 'api', 'new cycle source', '["T-LEG-A"]', 'queued', 'human', 3, 3)
+            """
+        )
+
+        # Resending unchanged legacy invalid + cyclic values succeeds.
+        resaved = db.update_task(
+            conn,
+            "T-LEG-A",
+            {"depends_on": ["T-LEG-B", "#8666", "T-GHOST"]},
+            "human",
+        )
+        self.assertEqual(resaved["depends_on"], ["T-LEG-B", "#8666", "T-GHOST"])
+
+        # Adding a valid new dependency while preserving legacy entries succeeds.
+        with_new = db.update_task(
+            conn,
+            "T-LEG-A",
+            {"depends_on": ["T-LEG-B", "#8666", "T-GHOST", "#1234"]},
+            "human",
+        )
+        self.assertEqual(
+            with_new["depends_on"], ["T-LEG-B", "#8666", "T-GHOST", valid_dep["task_id"]]
+        )
+
+        # Adding a newly invalid dependency still fails.
+        with self.assertRaises(ValueError) as ctx:
+            db.update_task(
+                conn,
+                "T-LEG-A",
+                {"depends_on": ["T-LEG-B", "#8666", "T-NEW-BAD"]},
+                "human",
+            )
+        self.assertIn("T-NEW-BAD", str(ctx.exception))
+
+        # Adding a newly cyclic dependency still fails.
+        with self.assertRaises(ValueError) as ctx:
+            db.update_task(
+                conn,
+                "T-LEG-A",
+                {"depends_on": ["T-LEG-B", "#8666", "T-CYC-NEW"]},
+                "human",
+            )
+        self.assertIn("Cyclic", str(ctx.exception))
+
+        # Removing legacy invalid values succeeds.
+        pruned = db.update_task(
+            conn,
+            "T-LEG-A",
+            {"depends_on": [valid_dep["task_id"]]},
+            "human",
+        )
+        self.assertEqual(pruned["depends_on"], [valid_dep["task_id"]])
+
+    def test_suffix_match_requires_at_least_four_characters(self) -> None:
+        conn = _setup_db()
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-01JABC000000000000866A",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "Suffix target",
+            },
+        )
+        # 4 characters succeeds (with or without leading '#').
+        ok1 = db.create_task(
+            conn,
+            {
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "Four char with hash",
+                "depends_on": ["#866A"],
+            },
+        )
+        self.assertEqual(ok1["depends_on"], ["T-01JABC000000000000866A"])
+
+        ok2 = db.create_task(
+            conn,
+            {
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "Four char bare",
+                "depends_on": ["866a"],
+            },
+        )
+        self.assertEqual(ok2["depends_on"], ["T-01JABC000000000000866A"])
+
+        # Shorter than 4 characters fails closed even when unique.
+        for short in ("#66A", "66A", "#6A", "A", "#a"):
+            with self.assertRaises(ValueError, msg=f"short={short!r}") as ctx:
+                db.create_task(
+                    conn,
+                    {
+                        "project_id": "peers-bridge",
+                        "area_id": "api",
+                        "title": "Too short",
+                        "depends_on": [short],
+                    },
+                )
+            self.assertIn(short, str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
