@@ -567,6 +567,10 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
             .write_to(&mut stream);
             return;
         }
+        Err(HttpParseError::HeadersTooLarge(msg)) => {
+            let _ = HttpResponse::json(431, json!({"error": msg})).write_to(&mut stream);
+            return;
+        }
         Err(HttpParseError::UnsupportedMethod(m)) => {
             let _ = HttpResponse::json(405, json!({"error": format!("Method not allowed: {m}")}))
                 .write_to(&mut stream);

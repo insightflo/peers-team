@@ -11,6 +11,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Maximum allowed HTTP request body size (4 MiB).
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
+/// Maximum allowed HTTP request line + header block size (32 KiB).
+pub const MAX_HEADER_BYTES: usize = 32 * 1024;
+
+/// Maximum allowed number of HTTP request header lines.
+pub const MAX_HEADER_COUNT: usize = 128;
+
 /// Default SSE keepalive interval (15 seconds).
 pub const DEFAULT_SSE_KEEPALIVE_SEC: u64 = 15;
 
@@ -26,6 +32,7 @@ pub enum HttpParseError {
     MalformedRequestLine(String),
     UnsupportedMethod(String),
     MalformedHeader(String),
+    HeadersTooLarge(String),
     InvalidContentLength(String),
     BodyTooLarge(usize),
     Io(String),
@@ -38,6 +45,7 @@ impl std::fmt::Display for HttpParseError {
             Self::MalformedRequestLine(s) => write!(f, "malformed request line: {s}"),
             Self::UnsupportedMethod(m) => write!(f, "unsupported HTTP method: {m}"),
             Self::MalformedHeader(h) => write!(f, "malformed header: {h}"),
+            Self::HeadersTooLarge(msg) => write!(f, "{msg}"),
             Self::InvalidContentLength(v) => write!(f, "invalid Content-Length: {v}"),
             Self::BodyTooLarge(n) => {
                 write!(f, "request body size {n} exceeds limit of {MAX_BODY_BYTES} bytes")
@@ -63,13 +71,9 @@ impl HttpRequest {
     /// Parse a single HTTP/1.1 request from any `Read` stream (e.g., `&mut TcpStream`).
     pub fn parse<R: Read>(stream: R) -> Result<Self, HttpParseError> {
         let mut reader = BufReader::new(stream);
-        let mut request_line = String::new();
-        let bytes_read = reader
-            .read_line(&mut request_line)
-            .map_err(|e| HttpParseError::Io(e.to_string()))?;
-        if bytes_read == 0 {
+        let Some(request_line) = read_line_bounded(&mut reader, MAX_HEADER_BYTES)? else {
             return Err(HttpParseError::EmptyRequest);
-        }
+        };
 
         let trimmed = request_line.trim_end_matches(&['\r', '\n'][..]);
         if trimmed.is_empty() {
@@ -103,17 +107,28 @@ impl HttpRequest {
         };
 
         let mut headers = HashMap::new();
+        let mut header_bytes = request_line.len();
+        let mut header_count = 0usize;
         loop {
-            let mut line = String::new();
-            let n = reader
-                .read_line(&mut line)
-                .map_err(|e| HttpParseError::Io(e.to_string()))?;
-            if n == 0 {
+            let remaining = MAX_HEADER_BYTES.saturating_sub(header_bytes);
+            let Some(raw_line) = read_line_bounded(&mut reader, remaining.max(2))? else {
                 break;
-            }
-            let line = line.trim_end_matches(&['\r', '\n'][..]);
+            };
+            let line = raw_line.trim_end_matches(&['\r', '\n'][..]);
             if line.is_empty() {
                 break;
+            }
+            header_bytes = header_bytes.saturating_add(raw_line.len());
+            if header_bytes > MAX_HEADER_BYTES {
+                return Err(HttpParseError::HeadersTooLarge(format!(
+                    "request headers exceed limit of {MAX_HEADER_BYTES} bytes"
+                )));
+            }
+            header_count += 1;
+            if header_count > MAX_HEADER_COUNT {
+                return Err(HttpParseError::HeadersTooLarge(format!(
+                    "request header count exceeds limit of {MAX_HEADER_COUNT}"
+                )));
             }
             let (name, value) = line
                 .split_once(':')
@@ -183,6 +198,48 @@ impl HttpRequest {
         }
         serde_json::from_slice(&self.body).map_err(|e| format!("invalid JSON payload: {e}"))
     }
+}
+
+fn read_line_bounded<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, HttpParseError> {
+    let mut buf = Vec::new();
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(HttpParseError::Io(e.to_string())),
+        };
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len().saturating_add(take) > max_bytes {
+                return Err(HttpParseError::HeadersTooLarge(format!(
+                    "request headers exceed limit of {MAX_HEADER_BYTES} bytes"
+                )));
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            break;
+        }
+        let len = available.len();
+        if buf.len().saturating_add(len) > max_bytes {
+            return Err(HttpParseError::HeadersTooLarge(format!(
+                "request headers exceed limit of {MAX_HEADER_BYTES} bytes"
+            )));
+        }
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|e| HttpParseError::Io(e.to_string()))
 }
 
 /// Percent-decode a URL component. When `plus_as_space` is true, `+` becomes `' '`.
@@ -332,6 +389,7 @@ fn status_reason(status: u16) -> &'static str {
         409 => "Conflict",
         413 => "Payload Too Large",
         422 => "Unprocessable Entity",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
@@ -510,6 +568,51 @@ mod tests {
         );
         let err = HttpRequest::parse(Cursor::new(raw.as_bytes())).unwrap_err();
         assert_eq!(err, HttpParseError::BodyTooLarge(MAX_BODY_BYTES + 1));
+    }
+
+    #[test]
+    fn enforces_header_size_and_count_limits() {
+        // Exactly at MAX_HEADER_BYTES succeeds.
+        let req_line = "GET /health HTTP/1.1\r\n";
+        let prefix = "X-Pad: ";
+        let suffix = "\r\n";
+        let pad_len = MAX_HEADER_BYTES - req_line.len() - prefix.len() - suffix.len();
+        let exact = format!("{req_line}{prefix}{}{suffix}\r\n", "a".repeat(pad_len));
+        assert!(HttpRequest::parse(Cursor::new(exact.as_bytes())).is_ok());
+
+        // One byte over MAX_HEADER_BYTES fails with HeadersTooLarge.
+        let over = format!("{req_line}{prefix}{}{suffix}\r\n", "a".repeat(pad_len + 1));
+        assert!(matches!(
+            HttpRequest::parse(Cursor::new(over.as_bytes())),
+            Err(HttpParseError::HeadersTooLarge(_))
+        ));
+
+        // Exactly MAX_HEADER_COUNT headers succeeds; MAX_HEADER_COUNT + 1 fails.
+        let mut at_limit = String::from(req_line);
+        for i in 0..MAX_HEADER_COUNT {
+            at_limit.push_str(&format!("X-H-{i}: v\r\n"));
+        }
+        at_limit.push_str("\r\n");
+        assert!(HttpRequest::parse(Cursor::new(at_limit.as_bytes())).is_ok());
+
+        let mut over_count = String::from(req_line);
+        for i in 0..=MAX_HEADER_COUNT {
+            over_count.push_str(&format!("X-H-{i}: v\r\n"));
+        }
+        over_count.push_str("\r\n");
+        assert!(matches!(
+            HttpRequest::parse(Cursor::new(over_count.as_bytes())),
+            Err(HttpParseError::HeadersTooLarge(_))
+        ));
+
+        // 431 response status line reason phrase.
+        let mut buf = Vec::new();
+        HttpResponse::json(431, serde_json::json!({"error": "too large"}))
+            .write_to(&mut buf)
+            .unwrap();
+        assert!(String::from_utf8(buf)
+            .unwrap()
+            .starts_with("HTTP/1.1 431 Request Header Fields Too Large\r\n"));
     }
 
     #[test]
