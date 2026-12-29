@@ -1040,7 +1040,7 @@
             </div>
           </div>`;
       }).join('') : `
-          <div class="ws-row-empty">아직 이 프로젝트에 로드된 영역(워크스페이스)이 없습니다 — ③ 영역·브랜치 탭에서 영역을 구성하거나 GitHub 동기화를 실행하세요.</div>`;
+          <div class="ws-row-empty">아직 이 프로젝트에 로드된 영역(워크스페이스)이 없습니다 — 영역을 추가하거나 GitHub 동기화를 실행하세요.</div>`;
 
       return `
         <div class="ws-proj-grp" data-ws-proj="${esc(p.project_id)}">
@@ -2258,21 +2258,76 @@
       ? state.projectParticipants.filter(m => m.project_id === p.project_id).length
       : (s.member_count ?? '-');
     const projectAreas = (state.areas || []).filter(a => a.project_id === p.project_id);
+    const projectAreaIds = new Set(projectAreas.map(a => a.area_id));
     const projectTasks = (state.tasks || []).filter(t => t.project_id === p.project_id);
-    const areaCapHtml = projectAreas.length
-      ? `<div class="cir-area-cap-list">${projectAreas.map(a => {
-          const tc = a.task_counts;
-          const { done: adone, total: atot, pct: apct } = tc
-            ? readHubProgress(tc, { doneKey: 'done', totalKey: 'total' })
-            : (() => {
-                const areaTasks = projectTasks.filter(t => t.area_id === a.area_id && t.status !== 'cancelled');
-                const d = areaTasks.filter(t => isTaskProgressDoneStatus(t.status)).length;
-                const tot = areaTasks.length;
-                return { done: d, total: tot, pct: tot ? Math.round((d / tot) * 100) : 0 };
-              })();
-          return `<button type="button" class="cir-area-cap-row" data-cir-area="${esc(a.area_id)}"><span>${esc(a.name || a.area_name || a.area_id)}</span><span style="display:inline-flex;align-items:center;gap:6px">${cirCapacityRingHtml(apct)}<b>${apct}%</b><span class="muted">${adone}/${atot}</span></span></button>`;
+    const openPrRank = (it, secKey) => {
+      const ci = String(it.ci_status || '').trim().toLowerCase();
+      const ms = String(it.mergeable_state || '').trim().toLowerCase();
+      if (secKey === 'merge_queue' || ((ci === 'passing' || ci === 'success') && ms === 'clean')) return 0;
+      if (secKey === 'ready_review' || secKey === 'to_approve') return 1;
+      if (it.need_you && ci !== 'failing') return 2;
+      if (secKey === 'shipping') return 3;
+      if (secKey === 'verifying') return 4;
+      if (secKey === 'coding') return 5;
+      return 6;
+    };
+    const openPrTone = (it, secKey) => {
+      const ci = String(it.ci_status || '').trim().toLowerCase();
+      if (ci === 'failing' || secKey === 'failing') return { cls: 'danger', txt: 'CI 실패' };
+      if (secKey === 'merge_queue' || ((ci === 'passing' || ci === 'success') && String(it.mergeable_state || '').toLowerCase() === 'clean')) return { cls: 'ok', txt: '병합 가능' };
+      if (it.need_you) return { cls: 'warn', txt: '결단 대기' };
+      if (secKey === 'ready_review' || secKey === 'to_approve') return { cls: 'indigo', txt: '리뷰 대기' };
+      if (secKey === 'shipping') return { cls: 'cyan', txt: '배포 중' };
+      if (secKey === 'verifying') return { cls: 'warn', txt: '검증 중' };
+      return { cls: '', txt: '작성 중' };
+    };
+    const openPrItems = [];
+    const seenPr = new Set();
+    ((state.inflight && Array.isArray(state.inflight.sections)) ? state.inflight.sections : []).forEach(sec => {
+      const secKey = String(sec.key || '');
+      if (secKey === 'landed' || secKey === 'shipped') return;
+      (Array.isArray(sec.items) ? sec.items : []).forEach(it => {
+        if (!it || it.status === 'merged' || it.section === 'landed' || it.section === 'shipped') return;
+        const matchProj = it.project_id
+          ? it.project_id === p.project_id
+          : (state.projectId === p.project_id || (it.area_id && projectAreaIds.has(it.area_id)));
+        if (!matchProj) return;
+        const key = it.pr_number ? `pr:${it.pr_number}` : `id:${it.id || it.task_id}`;
+        if (!key || seenPr.has(key)) return;
+        seenPr.add(key);
+        openPrItems.push({ it, secKey, rank: openPrRank(it, secKey) });
+      });
+    });
+    openPrItems.sort((a, b) => a.rank - b.rank || Number(Boolean(b.it.need_you)) - Number(Boolean(a.it.need_you)) || Number(b.it.pr_number || 0) - Number(a.it.pr_number || 0));
+    const openPrCount = Math.max(openPrItems.length, Number(s.open_pr_count || 0));
+    const topPrs = openPrItems.slice(0, 5);
+    const prListHtml = topPrs.length
+      ? `<div class="insp-ref-list">${topPrs.map(({ it, secKey }) => {
+          const tone = openPrTone(it, secKey);
+          const prId = String(it.id || it.task_id || it.pr_number || '');
+          const prLabel = it.pr_number ? `#${it.pr_number} · ${it.title || 'PR'}` : (it.title || prId);
+          return `<div class="insp-ref-row">
+            <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-insp-proj-pr="${esc(prId)}" title="${esc(prLabel)} 열기">${esc(prLabel)}</button></div>
+            <div class="insp-ref-row-meta"><span class="badge ${tone.cls}">${esc(tone.txt)}</span></div>
+          </div>`;
         }).join('')}</div>`
-      : '<div class="muted" style="font-size:12px">프로젝트 진입 시 영역별 진척이 표시됩니다</div>';
+      : '<div class="muted" style="font-size:12px">열린 PR이 없습니다.</div>';
+    const areaListHtml = projectAreas.length
+      ? `<div class="insp-ref-list">${projectAreas.map(a => {
+          const areaTasks = projectTasks.filter(t => t.area_id === a.area_id && t.status !== 'cancelled');
+          const activeCnt = areaTasks.filter(t => !isTaskProgressDoneStatus(t.status)).length;
+          const approved = Boolean(a.approved_by);
+          const driftCnt = Number(a.drift_count || 0);
+          return `<div class="insp-ref-row">
+            <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-insp-proj-area="${esc(a.area_id)}" title="${esc(a.name || a.area_id)} 영역 열기">${esc(a.name || a.area_name || a.area_id)}</button></div>
+            <div class="insp-ref-row-meta">
+              <span class="badge">${activeCnt}건 진행</span>
+              ${driftCnt > 0 ? `<span class="badge danger">지연 ${driftCnt}</span>` : ''}
+              <span class="badge ${approved ? 'ok' : 'warn'}">${approved ? '승인' : '미승인'}</span>
+            </div>
+          </div>`;
+        }).join('')}</div>`
+      : '<div class="muted" style="font-size:12px">등록된 영역이 없습니다.</div>';
     setInspector('프로젝트 요약', `${p.name} (${p.project_id})`, `
       <div class="insp-sec">
         <h4>프로젝트 속성</h4>
@@ -2284,7 +2339,7 @@
           <div class="cir-prop-row"><div class="cir-prop-k">참여 팀원</div><div class="cir-prop-v"><b>${esc(String(memberCount))}</b>명</div></div>
         </div>
         <div class="mini-4" style="grid-template-columns:repeat(3,1fr);margin-top:6px">
-          <div class="mini-cell"><b>${s.open_pr_count || 0}</b><span>열린 PR</span></div>
+          <div class="mini-cell"><b>${openPrCount}</b><span>열린 PR</span></div>
           <div class="mini-cell"><b>${s.inbox_count || 0}</b><span>확인 필요</span></div>
           <div class="mini-cell"><b>${s.drift_count || 0}</b><span>커밋 지연</span></div>
         </div>
@@ -2294,8 +2349,24 @@
         </div>
       </div>
       <div class="insp-sec">
-        <h4>영역별 진척 (Capacity)</h4>
-        ${areaCapHtml}
+        <div class="insp-sec-head">
+          <h4>열린 PR ${openPrItems.length}</h4>
+          <div class="insp-sec-acts">
+            <button type="button" class="btn xs ghost" id="btnInspProjSyncGh">↻ GitHub 동기화</button>
+            <button type="button" class="btn xs" data-list="pr" data-filter="project=${esc(p.project_id)}">PR 모두 보기</button>
+          </div>
+        </div>
+        ${prListHtml}
+      </div>
+      <div class="insp-sec">
+        <div class="insp-sec-head">
+          <h4>영역 ${projectAreas.length}</h4>
+          <div class="insp-sec-acts">
+            <button type="button" class="btn xs ghost" id="btnInspProjAddArea">+ 영역 추가</button>
+            <button type="button" class="btn xs" data-list="area" data-filter="project=${esc(p.project_id)}">영역 모두 보기</button>
+          </div>
+        </div>
+        ${areaListHtml}
       </div>
       <div class="insp-sec">
         <h4>체크리스트</h4>
@@ -2314,12 +2385,42 @@
       await refreshAll();
     });
     document.getElementById('btnInspEditProj').addEventListener('click', () => openProjectModal(p));
-    document.querySelectorAll('.cir-area-cap-row').forEach(btn => btn.addEventListener('click', async () => {
+    document.getElementById('btnInspProjSyncGh')?.addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = '⟳ 동기화 중...';
+      try {
+        const r = await api(`/api/projects/${encodeURIComponent(p.project_id)}/sync-github`, { method: 'POST', body: '{}' });
+        const errCount = Array.isArray(r?.errors) ? r.errors.length : 0;
+        const syncErr = r?.sync_error ? String(r.sync_error).trim() : '';
+        if (r?.ok === false || syncErr) {
+          toast(`GitHub 동기화 실패: ${syncErr || (errCount > 0 ? `오류 ${errCount}건` : '알 수 없는 오류')}`, 'err');
+        } else {
+          toast(`GitHub 동기화 완료 (${r?.synced_areas || 0}개 영역)`, 'ok');
+        }
+        await refreshAll();
+        const refreshed = (state.projects || []).find(x => x.project_id === p.project_id);
+        if (refreshed && state.selected?.type === 'project' && state.selected?.id === p.project_id) {
+          openProjectInspector(refreshed);
+        }
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '↻ GitHub 동기화';
+      }
+    });
+    document.getElementById('btnInspProjAddArea')?.addEventListener('click', () => {
+      if (state.projectId !== p.project_id) state.projectId = p.project_id;
+      openAddAreaModal();
+    });
+    document.querySelectorAll('[data-insp-proj-pr]').forEach(btn => btn.addEventListener('click', async () => {
       state.projectId = p.project_id;
-      state.taskFacets = Object.assign({ status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false, mineOnly: false }, state.taskFacets || {});
-      state.taskFacets.area = btn.dataset.cirArea || '';
-      await switchTab('tasks');
-      await refreshAll();
+      await openRef({ kind: 'pr', id: btn.dataset.inspProjPr });
+    }));
+    document.querySelectorAll('[data-insp-proj-area]').forEach(btn => btn.addEventListener('click', async () => {
+      state.projectId = p.project_id;
+      await openRef({ kind: 'area', id: btn.dataset.inspProjArea });
     }));
     if (state.tab === 'portfolio' && !state._autoSelecting) {
       const mv = document.getElementById('mainView');

@@ -398,11 +398,6 @@
 
       <div class="toolbar tasks-toolbar">
         <div class="toolbar-left mob-scroll-strip">
-          <div class="seg-pill work-view-seg" role="group" aria-label="할일 하위 보기 전환">
-            <button type="button" data-work-subtab="tasks" class="active" aria-pressed="true">할일</button>
-            <button type="button" data-work-subtab="areas" aria-pressed="false">영역·브랜치</button>
-            <button type="button" data-work-subtab="inflight" aria-pressed="false">PR·배포</button>
-          </div>
           <div class="seg-pill" id="taskModeSwitch">
             <button type="button" data-tmode="kanban" class="${state.taskViewMode === 'kanban' ? 'active' : ''}">칸반</button>
             <button type="button" data-tmode="matrix" class="${state.taskViewMode === 'matrix' ? 'active' : ''}">스윔레인</button>
@@ -796,7 +791,10 @@
         ? f.area
         : (projAreas.find(a => a.approved_by)?.area_id || state.areas.find(a => a.approved_by)?.area_id || '');
       if (!areaId) {
-        toast('먼저 ③ 영역·브랜치 탭에서 승인된 영역을 1개 이상 준비하세요.', 'err');
+        toast('먼저 승인된 영역을 1개 이상 준비하세요.', 'err', {
+          label: '영역 추가하기',
+          onClick: () => openAddAreaModal()
+        });
         return;
       }
       try {

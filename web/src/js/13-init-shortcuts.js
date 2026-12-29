@@ -14,10 +14,9 @@
         </div>
         <div class="shortcut-sec">
           <h4>탭 코드 점프 (G → 숫자)</h4>
-          <div class="shortcut-row"><span>0 포트폴리오 · ① WBS</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">0</span> / <span class="kbd-cap">1</span></span></div>
-          <div class="shortcut-row"><span>② 할일 보드 · ③ 영역</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">2</span> / <span class="kbd-cap">3</span></span></div>
-          <div class="shortcut-row"><span>④ PR·배포 · ⑤ 결정·논의</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">4</span> / <span class="kbd-cap">5</span></span></div>
-          <div class="shortcut-row"><span>⑥ 팀원·장치 토폴로지</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">6</span></span></div>
+          <div class="shortcut-row"><span>0 홈 · 1 목표·일정</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">0</span> / <span class="kbd-cap">1</span></span></div>
+          <div class="shortcut-row"><span>2 할일 · 3 결정</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">2</span> / <span class="kbd-cap">3</span></span></div>
+          <div class="shortcut-row"><span>4 팀</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">4</span></span></div>
         </div>
         <div class="shortcut-sec">
           <h4>빠른 생성 액션</h4>
@@ -48,16 +47,40 @@
   }
 
   function init() {
-    // 레일 & 폴더 탭
-    document.querySelectorAll('.rail-btn[data-tab], .folder-tab[data-tab]').forEach(b => {
+    // v0.2.8: 단일 내비게이션 위임 핸들러 ([data-ref] / [data-list])
+    document.addEventListener('click', e => {
+      const refEl = e.target && e.target.closest ? e.target.closest('[data-ref]') : null;
+      if (refEl) {
+        if (refEl.getAttribute('aria-disabled') === 'true' || refEl.dataset.noref === 'zero' || refEl.disabled) return;
+        const raw = String(refEl.getAttribute('data-ref') || '').trim();
+        const colonIdx = raw.indexOf(':');
+        if (colonIdx <= 0) return;
+        const kind = raw.slice(0, colonIdx).trim();
+        const id = raw.slice(colonIdx + 1).trim();
+        if (!kind || !id) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openRef({ kind, id });
+        return;
+      }
+      const listEl = e.target && e.target.closest ? e.target.closest('[data-list]') : null;
+      if (listEl) {
+        if (listEl.getAttribute('aria-disabled') === 'true' || listEl.dataset.noref === 'zero' || listEl.disabled) return;
+        const kind = String(listEl.getAttribute('data-list') || '').trim();
+        if (!kind) return;
+        const filter = parseRefFilter(listEl.getAttribute('data-filter'));
+        e.preventDefault();
+        e.stopPropagation();
+        openList({ kind, filter });
+      }
+    });
+
+    // 상단 폴더 탭
+    document.querySelectorAll('.folder-tab[data-tab]').forEach(b => {
       b.addEventListener('click', () => {
         switchTab(b.dataset.tab);
       });
     });
-    document.querySelectorAll('[data-ops-jump]').forEach(b => b.addEventListener('click', () => {
-      document.getElementById('opsToolsMenu')?.removeAttribute('open');
-      switchTab(b.dataset.opsJump);
-    }));
     document.addEventListener('click', e => {
       const workBtn = e.target.closest('[data-work-subtab]');
       if (!workBtn) return;
@@ -71,15 +94,15 @@
         state.wbsViewMode = 'gantt';
         state.mobWbsPane = 'tree';
         switchTab('wbs');
+      } else if (target === 'areas') {
+        openList({ kind: 'area', filter: state.projectId ? { project: state.projectId } : {} });
+      } else if (target === 'inflight') {
+        openList({ kind: 'pr', filter: state.projectId ? { project: state.projectId } : {} });
       } else {
         switchTab(target);
       }
     });
-    document.getElementById('opsToolsMenu')?.addEventListener('toggle', e => {
-      const trigger = e.currentTarget.querySelector('.ft-ops-trigger');
-      if (trigger) trigger.setAttribute('aria-expanded', e.currentTarget.open ? 'true' : 'false');
-    });
-    document.getElementById('btnToggleSidebarRail').addEventListener('click', () => {
+    document.getElementById('btnToggleSidebarTop')?.addEventListener('click', () => {
       setLayoutMode(state.layoutMode === 'full' ? 'rail' : 'full');
     });
     document.querySelectorAll('#layoutModeSwitch button').forEach(b => {
@@ -138,7 +161,7 @@
       if (p) openProjectModal(p);
     });
     document.addEventListener('click', e => {
-    document.querySelectorAll('#topUtilMenu[open],#bottomHelpMenu[open],#opsToolsMenu[open],.w2-member-menu[open]').forEach(d => {
+    document.querySelectorAll('#topUtilMenu[open],#bottomHelpMenu[open],.w2-member-menu[open]').forEach(d => {
       if (!d.contains(e.target) || e.target.closest('button')) d.removeAttribute('open');
     });
   });
@@ -188,7 +211,7 @@
     if (sKbd) sKbd.textContent = MOD_KEY_LABEL;
 
     const CMD_RECENT_KEY = 'pt.cmd.recent';
-    const TAB_ORDER = ['portfolio', 'wbs', 'tasks', 'areas', 'inflight', 'threads', 'devices'];
+    const TAB_ORDER = ['portfolio', 'wbs', 'tasks', 'threads', 'devices'];
     let cmdItems = [];
     let cmdActiveIdx = 0;
     let cmdPrevFocus = null;
@@ -262,7 +285,7 @@
       if (typeof window.__ptExtraCommands === 'function') {
         try { catalog.push(...window.__ptExtraCommands()); } catch {}
       }
-      // 2. 7개 탭 이동
+      // 2. 상단 5개 탭 이동 + 보조 목록
       TAB_ORDER.forEach((tabKey, idx) => {
         const meta = TAB_META[tabKey];
         catalog.push({
@@ -275,6 +298,26 @@
           run: () => switchTab(tabKey),
         });
       });
+      catalog.push(
+        {
+          id: 'list:pr',
+          group: '뷰 이동',
+          icon: 'rocket',
+          title: 'PR 모두 보기',
+          sub: 'PR·배포 파이프라인 전체 목록',
+          kbd: '',
+          run: () => openList({ kind: 'pr' }),
+        },
+        {
+          id: 'list:area',
+          group: '뷰 이동',
+          icon: 'branch',
+          title: '영역 모두 보기',
+          sub: '영역·브랜치 경계 및 승인 전체 목록',
+          kbd: '',
+          run: () => openList({ kind: 'area' }),
+        }
+      );
       // 3. 프로젝트
       (state.projects || []).forEach(p => {
         catalog.push({
@@ -332,10 +375,7 @@
           title: ar.name || ar.area_id,
           sub: `${ar.branch || '-'} · ${ar.approved_by ? '승인됨' : '미승인'}`,
           kbd: '',
-          run: async () => {
-            if (state.tab !== 'areas') await switchTab('areas');
-            openAreaInspector(ar);
-          },
+          run: () => openRef({ kind: 'area', id: ar.area_id }),
         });
       });
       // 7. 장치
@@ -571,12 +611,6 @@
         if (cmdBd && !cmdBd.hidden) { e.preventDefault(); closeCommandPalette(); return; }
         if (mb && !mb.hidden) { e.preventDefault(); closeModal(); return; }
         if (!isMobileViewport() && !isEditableTarget(document.activeElement) && !isAnyModalOrOverlayOpen()) {
-          const opsMenu = document.getElementById('opsToolsMenu');
-          if (opsMenu?.open) {
-            e.preventDefault();
-            opsMenu.removeAttribute('open');
-            return;
-          }
           if (getPlnPeekMode() !== 'side') {
             e.preventDefault();
             setPlnPeekMode('side');
@@ -612,7 +646,7 @@
       if (chordWaiting) {
         clearChord();
         const idx = Number(key);
-        if (key >= '0' && key <= '6' && TAB_ORDER[idx]) {
+        if (key >= '0' && key <= '4' && TAB_ORDER[idx]) {
           e.preventDefault();
           kbdCursorIdx = -1;
           switchTab(TAB_ORDER[idx]);
@@ -620,7 +654,7 @@
         }
       }
 
-      // ONB-R07: 시작하기 홈 키보드 1~5 단계 빠른 이동 (g+0~6 코드와 충돌 없음)
+      // ONB-R07: 시작하기 홈 키보드 1~5 단계 빠른 이동 (g+0~4 코드와 충돌 없음)
       if (state.tab === 'portfolio' && document.getElementById('obDraftInput') && key >= '1' && key <= '5') {
         const stepRow = document.querySelector(`[data-ob-step-num="${key}"]`);
         if (stepRow) {
@@ -909,13 +943,20 @@
       });
     }
 
-    // 메인 뷰 스크롤 탑 플로팅 버튼
+    // 메인 뷰 스크롤 탑 플로팅 버튼 + 히스토리 스크롤 위치 저장
     const mvEl = document.getElementById('mainView');
     const scrollBtn = document.getElementById('btnScrollTop');
     if (mvEl && scrollBtn) {
       mvEl.addEventListener('scroll', () => {
         state._lastMainScrollAt = Date.now();
         scrollBtn.hidden = mvEl.scrollTop < 360;
+        if (state._scrollSaveTimer) clearTimeout(state._scrollSaveTimer);
+        state._scrollSaveTimer = setTimeout(() => {
+          state._scrollSaveTimer = null;
+          if (!state._handlingPopstate && !state._suppressHashSync) {
+            saveCurrentHistoryScroll();
+          }
+        }, 150);
       }, { passive: true });
       scrollBtn.addEventListener('click', () => mvEl.scrollTo({ top: 0, behavior: 'smooth' }));
     }
@@ -994,20 +1035,22 @@
       { id: 'act:reset-prefs', group: '빠른 실행', icon: '↺', title: 'UI 클라이언트 설정(pt.*) 초기화', sub: '테마·밀도·저장 뷰·핀·WIP 로컬 설정 리셋', kbd: '', run: resetAllUiPrefs },
     ];
 
+    window.addEventListener('popstate', async e => {
+      if (location.hash.startsWith('#enroll=') || location.hash.startsWith('#pair=')) return;
+      state._lastPopstateAt = Date.now();
+      state._lastPopstateHash = location.hash;
+      await restoreFromHistoryState(e.state);
+    });
+
     window.addEventListener('hashchange', async () => {
-      if (location.hash.startsWith('#enroll=')) return;
-      hydrateStateFromUrlHash();
-      syncTabUi();
-      await loadActiveViewData();
-      renderMainView();
+      if (location.hash.startsWith('#enroll=') || location.hash.startsWith('#pair=')) return;
+      if (state._handlingPopstate || (Date.now() - (state._lastPopstateAt || 0) < 120 && state._lastPopstateHash === location.hash)) return;
+      await restoreFromHistoryState(null);
     });
 
     // UIX-R10: 폴더 탭 화살표/Home/End roving tabindex, 모달 포커스 트랩 & 하단 UI 설정 초기화
     const folderTabs = Array.from(document.querySelectorAll('.folder-tab[data-tab]'));
-    const getVisibleFolderTabs = () => folderTabs.filter(t =>
-      !t.classList.contains('ft-work-hidden') &&
-      (!t.classList.contains('ft-ops-tab') || t.getAttribute('aria-selected') === 'true')
-    );
+    const getVisibleFolderTabs = () => folderTabs.filter(t => !t.classList.contains('ft-work-hidden'));
     folderTabs.forEach(tab => {
       tab.addEventListener('keydown', e => {
         const visTabs = getVisibleFolderTabs();
@@ -1122,10 +1165,6 @@
     document.getElementById('mobProjFilterInput')?.addEventListener('input', e => renderMobProjSheetList(e.target.value));
     document.getElementById('btnMobProjNew')?.addEventListener('click', () => { closeMobProjSheet(); openProjectModal(null); });
 
-    document.querySelectorAll('[data-mob-more-tab]').forEach(b => b.addEventListener('click', () => {
-      closeMobMoreSheet();
-      switchTab(b.dataset.mobMoreTab);
-    }));
     document.getElementById('btnMobMoreOnboarding')?.addEventListener('click', () => { closeMobMoreSheet(); openOnboardingHome(); });
     document.getElementById('btnMobMoreGuide')?.addEventListener('click', () => { closeMobMoreSheet(); openGuideModal('quickstart'); });
     document.getElementById('btnMobMoreAccess')?.addEventListener('click', () => { closeMobMoreSheet(); openDeviceAccessModal(); });
@@ -1464,6 +1503,13 @@
         hideAuthOverlay();
         if (pairRes) toast(pairRes.ok ? '기기가 안전하게 로그인되었습니다.' : pairRes.message, pairRes.ok ? 'ok' : 'err');
         await refreshAll();
+        if (state._pendingRef && state._pendingRef.kind && state._pendingRef.id) {
+          const bootRef = state._pendingRef;
+          state._pendingRef = null;
+          await openRef(bootRef, { historyMode: 'replace' });
+        } else {
+          syncUrlHashState({ mode: 'replace', scrollTop: 0 });
+        }
         connectSse();
         await applyPendingEnroll();
       } else {
