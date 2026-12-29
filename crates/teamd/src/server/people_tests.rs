@@ -5162,8 +5162,12 @@ fn me_api_e2e_flow_guards_devices_handoff_unshare_and_csp() {
         .unwrap();
     assert!(join_html.contains("웹에서 내 할일 보기"), "{join_html}");
     assert!(join_html.contains("내 에이전트 연결하기"), "{join_html}");
+    assert!(join_html.contains("내 에이전트 연결"), "{join_html}");
+    assert!(join_html.contains("href=\"/me\""), "{join_html}");
     assert!(join_html.contains("mode: 'web'"), "{join_html}");
     assert!(join_html.contains("/me"), "{join_html}");
+    assert!(join_html.contains("#fbfcfe"), "{join_html}");
+    assert!(join_html.contains("min-height:44px"), "{join_html}");
 
     // Invite Alice (shared: peers-bridge) and Bob (shared: peers-bridge, hidden-proj).
     let (alice_id, alice_cookie) = invite_and_login_web(&hub, "Alice", &["peers-bridge"]);
@@ -5349,7 +5353,7 @@ fn me_api_e2e_flow_guards_devices_handoff_unshare_and_csp() {
         &[("Cookie", &alice_cookie)],
     );
     assert_eq!(s, 400, "blocked without reason must return 400");
-    // blocked with reason -> 200 and surfaces block_reason
+    // blocked with reason -> 200 and surfaces block_reason in both status response and GET /api/me/tasks
     let (s, blk) = pj_headers(
         "POST",
         &format!("{base}/api/me/tasks/{alice_task}/status"),
@@ -5360,6 +5364,21 @@ fn me_api_e2e_flow_guards_devices_handoff_unshare_and_csp() {
     assert_eq!(s, 200, "{blk:?}");
     assert_eq!(blk["task"]["status"], "blocked");
     assert_eq!(blk["task"]["block_reason"], "외부 승인 대기");
+    let (s_blk_list, blk_list) = pj_headers(
+        "GET",
+        &format!("{base}/api/me/tasks"),
+        None,
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s_blk_list, 200);
+    let blk_task = blk_list["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["task_id"] == alice_task)
+        .expect("blocked alice_task in list");
+    assert_eq!(blk_task["block_reason"], "외부 승인 대기");
     // CAS expected_version mismatch -> 409
     let (s, _) = pj_headers(
         "POST",
@@ -5428,7 +5447,7 @@ fn me_api_e2e_flow_guards_devices_handoff_unshare_and_csp() {
     assert_eq!(s, 200, "{ver_res:?}");
     assert_eq!(ver_res["task"]["status"], "verifying");
 
-    // Detail timeline returns masked deps and Alice's comment.
+    // Detail timeline returns masked deps, Alice's comment, and resolved display names.
     let (s, detail) = pj_headers(
         "GET",
         &format!("{base}/api/me/tasks/{alice_task}"),
@@ -5438,14 +5457,27 @@ fn me_api_e2e_flow_guards_devices_handoff_unshare_and_csp() {
     );
     assert_eq!(s, 200, "{detail:?}");
     assert_eq!(detail["task"]["depends_on"], json!([MASKED_DEP]));
+    assert_eq!(detail["task"]["assignee_name"], "Alice");
     assert!(!detail.to_string().contains(SENTINEL));
-    assert!(detail["comments"]
+    let alice_comment = detail["comments"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|c| c["body"] == "초안 작성 완료했습니다."));
+        .find(|c| c["body"] == "초안 작성 완료했습니다.")
+        .expect("alice comment in detail");
+    assert_eq!(alice_comment["author_name"], "Alice");
+    let alice_audit = detail["audit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["actor"] == alice_id)
+        .expect("alice audit entry in detail");
+    assert_eq!(alice_audit["actor_name"], "Alice");
+    assert_eq!(detail["actor_names"][&alice_id], "Alice");
+    assert_eq!(detail["actor_names"]["human"], "대표");
+    assert_eq!(detail["actor_names"]["teamd"], "시스템");
 
-    // 5a. hand-to-my-agent with NO connected device -> clear Korean 400.
+    // 5a. hand-to-my-agent with NO connected device -> clear Korean 400 referencing '내 에이전트 연결' tab.
     let (s, no_dev) = pj_headers(
         "POST",
         &format!("{base}/api/me/tasks/{alice_task}/hand-to-my-agent"),
@@ -5454,7 +5486,7 @@ fn me_api_e2e_flow_guards_devices_handoff_unshare_and_csp() {
         &[("Cookie", &alice_cookie)],
     );
     assert_eq!(s, 400, "{no_dev:?}");
-    assert!(no_dev["error"].as_str().unwrap_or("").contains("연결"));
+    assert!(no_dev["error"].as_str().unwrap_or("").contains("내 에이전트 연결"));
 
     // 4. POST /api/me/devices allows 5 devices and rejects the 6th.
     let mut alice_devices = Vec::new();
@@ -5727,4 +5759,160 @@ fn me_api_e2e_flow_guards_devices_handoff_unshare_and_csp() {
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
     let _ = std::fs::remove_dir_all(&web_dir);
+}
+
+#[test]
+fn me_assets_served_from_embedded_bytes_without_web_dir() {
+    let (handle, dir) = spawn_hub();
+    let base = format!("http://{}", handle.addr());
+
+    for (path, expected_ct) in [
+        ("/me", "text/html"),
+        ("/me.css", "text/css"),
+        ("/me.js", "application/javascript"),
+    ] {
+        let resp = agent().get(&format!("{base}{path}")).call().expect(path);
+        assert_eq!(resp.status(), 200, "{path}");
+        let csp = resp
+            .header("content-security-policy")
+            .expect("strict ME_CSP header");
+        assert_eq!(csp, people::ME_CSP, "{path} CSP mismatch");
+        assert!(!csp.contains("unsafe-inline"), "{path}: {csp}");
+        assert_eq!(resp.header("cache-control"), Some("no-store"));
+        assert_eq!(resp.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(resp.header("x-frame-options"), Some("DENY"));
+        assert_eq!(resp.header("referrer-policy"), Some("no-referrer"));
+        assert!(
+            resp.header("content-type")
+                .unwrap_or("")
+                .contains(expected_ct),
+            "{path} unexpected content-type"
+        );
+        let body = resp.into_string().unwrap();
+        assert!(!body.trim().is_empty(), "{path} body must not be empty");
+    }
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn device_mode_join_issues_web_session_cookie_while_keeping_agent_token_isolated() {
+    let hub = setup_hub();
+    enable_sign_in(&hub);
+    let base = hub.base.clone();
+
+    let (s, inv) = pj(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({"display_name": "지민", "project_ids": ["peers-bridge"]})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 201, "{inv:?}");
+    let person_id = inv["person_id"].as_str().unwrap().to_string();
+    let code = inv["code"].as_str().unwrap().to_string();
+
+    let redeem_resp = agent()
+        .post(&format!("{base}/join/redeem"))
+        .set("Accept", "application/json")
+        .send_json(json!({
+            "code": code,
+            "computer_name": "지민 노트북",
+        }))
+        .expect("device redeem");
+    assert_eq!(redeem_resp.status(), 201);
+    let set_cookie = redeem_resp
+        .header("set-cookie")
+        .expect("teamd_me_session cookie on device join")
+        .to_string();
+    assert!(set_cookie.starts_with("teamd_me_session=pts_"), "{set_cookie}");
+    assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
+    assert!(set_cookie.contains("SameSite=Lax"), "{set_cookie}");
+    assert!(set_cookie.contains("Path=/api/me"), "{set_cookie}");
+    let cookie_kv = set_cookie.split(';').next().unwrap().trim().to_string();
+
+    let body: Value = redeem_resp.into_json().unwrap();
+    let agent_token = body["token"].as_str().unwrap().to_string();
+    let host_id = body["host_id"].as_str().unwrap().to_string();
+    assert_eq!(body["redirect"], "/me");
+    assert_eq!(body["web_session_created"], true);
+    assert_eq!(body["person_id"], person_id);
+    assert!(body["mcp_config"]["mcpServers"]["peers-team"].is_object());
+
+    // Cookie opens GET /api/me (200), while agent bearer token is STILL rejected (401).
+    let (s_cookie, me) = pj_headers(
+        "GET",
+        &format!("{base}/api/me"),
+        None,
+        None,
+        &[("Cookie", &cookie_kv)],
+    );
+    assert_eq!(s_cookie, 200, "{me:?}");
+    assert_eq!(me["person_id"], person_id);
+    assert_eq!(me["display_name"], "지민");
+
+    let (s_tok, _) = pj("GET", &format!("{base}/api/me"), None, Some(&agent_token));
+    assert_eq!(s_tok, 401, "agent bearer token must remain 401 on GET /api/me");
+
+    // Verify enriched names for human ("대표"), member ("지민"), and device ("지민 노트북").
+    let task_id = create_task_in(&hub, "peers-bridge", "api", "Name enrichment test");
+    let (s, _) = pj(
+        "POST",
+        &format!("{base}/api/tasks/{task_id}/assign"),
+        Some(json!({"assignee_id": host_id})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 200);
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let _ = db::add_task_comment(&conn, &task_id, "human", "대표 코멘트", None, None, None);
+        let _ = db::add_task_comment(&conn, &task_id, &person_id, "지민 코멘트", None, None, None);
+    }
+
+    let (s_list, list) = pj_headers(
+        "GET",
+        &format!("{base}/api/me/tasks"),
+        None,
+        None,
+        &[("Cookie", &cookie_kv)],
+    );
+    assert_eq!(s_list, 200);
+    let t_list = list["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["task_id"] == task_id)
+        .expect("device task in /api/me/tasks");
+    assert_eq!(t_list["assignee_name"], "지민 노트북");
+
+    let (s_det, det) = pj_headers(
+        "GET",
+        &format!("{base}/api/me/tasks/{task_id}"),
+        None,
+        None,
+        &[("Cookie", &cookie_kv)],
+    );
+    assert_eq!(s_det, 200, "{det:?}");
+    assert_eq!(det["task"]["assignee_name"], "지민 노트북");
+    assert_eq!(det["actor_names"][&host_id], "지민 노트북");
+    assert_eq!(det["actor_names"][&person_id], "지민");
+    assert_eq!(det["actor_names"]["human"], "대표");
+    assert_eq!(det["actor_names"]["teamd"], "시스템");
+    let c_human = det["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["author"] == "human")
+        .expect("human comment");
+    assert_eq!(c_human["author_name"], "대표");
+    let c_jimin = det["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["author"] == person_id)
+        .expect("jimin comment");
+    assert_eq!(c_jimin["author_name"], "지민");
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
 }

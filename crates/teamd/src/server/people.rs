@@ -298,13 +298,14 @@ fn with_me_page_security_headers(resp: HttpResponse) -> HttpResponse {
         .with_header("Referrer-Policy", "no-referrer")
 }
 
-fn serve_me_asset(state: &ServerState, filename: &str, content_type: &str) -> HttpResponse {
-    let mut candidates = Vec::with_capacity(2);
+fn serve_me_asset(
+    state: &ServerState,
+    filename: &str,
+    content_type: &str,
+    embedded: &str,
+) -> HttpResponse {
     if let Some(dir) = &state.web_dir {
-        candidates.push(dir.join(filename));
-    }
-    candidates.push(PathBuf::from("web").join(filename));
-    for candidate in candidates {
+        let candidate = dir.join(filename);
         if candidate.is_file() {
             if let Ok(bytes) = std::fs::read(&candidate) {
                 return with_me_page_security_headers(HttpResponse {
@@ -316,10 +317,12 @@ fn serve_me_asset(state: &ServerState, filename: &str, content_type: &str) -> Ht
             }
         }
     }
-    with_me_page_security_headers(HttpResponse::json(
-        404,
-        json!({"error": format!("Asset not found: {filename}")}),
-    ))
+    with_me_page_security_headers(HttpResponse {
+        status: 200,
+        content_type: Some(content_type.to_string()),
+        extra_headers: Vec::new(),
+        body: embedded.as_bytes().to_vec(),
+    })
 }
 
 fn me_task_not_found() -> HttpResponse {
@@ -466,6 +469,185 @@ fn load_project_names(conn: &Connection) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
+struct ActorNameLookup {
+    people: HashMap<String, String>,
+    devices: HashMap<String, String>,
+    members: HashMap<String, String>,
+}
+
+impl ActorNameLookup {
+    fn load(conn: &Connection) -> Self {
+        let people = conn
+            .prepare("SELECT person_id, display_name FROM people")
+            .and_then(|mut stmt| {
+                let rows =
+                    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                rows.collect::<Result<HashMap<_, _>, _>>()
+            })
+            .unwrap_or_default();
+        let devices = conn
+            .prepare("SELECT host_id, display_name FROM devices")
+            .and_then(|mut stmt| {
+                let rows =
+                    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                rows.collect::<Result<HashMap<_, _>, _>>()
+            })
+            .unwrap_or_default();
+        let members = conn
+            .prepare("SELECT peer_id, display_name FROM members")
+            .and_then(|mut stmt| {
+                let rows =
+                    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                rows.collect::<Result<HashMap<_, _>, _>>()
+            })
+            .unwrap_or_default();
+        Self {
+            people,
+            devices,
+            members,
+        }
+    }
+
+    fn resolve_person(&self, id: &str) -> Option<&str> {
+        match id {
+            "human" | "owner" => Some("대표"),
+            "teamd" | "system" => Some("시스템"),
+            _ => self
+                .people
+                .get(id)
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        }
+    }
+
+    fn resolve_agent(&self, id: &str) -> Option<&str> {
+        self.devices
+            .get(id)
+            .or_else(|| self.members.get(id))
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    fn resolve_any(&self, id: &str) -> Option<&str> {
+        let id = id.trim();
+        if id.is_empty() {
+            return None;
+        }
+        match id {
+            "human" | "owner" => Some("대표"),
+            "teamd" | "system" => Some("시스템"),
+            _ => self
+                .people
+                .get(id)
+                .or_else(|| self.devices.get(id))
+                .or_else(|| self.members.get(id))
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        }
+    }
+
+    fn resolve_assignee_name(&self, task: &Value) -> Option<String> {
+        if task.get("assignee_kind").and_then(Value::as_str) == Some("human") {
+            let pid = task
+                .get("assignee_person_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            return self
+                .resolve_person(pid)
+                .map(str::to_string)
+                .or_else(|| Some(pid.to_string()));
+        }
+        let aid = task
+            .get("assignee_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        self.resolve_agent(aid)
+            .map(str::to_string)
+            .or_else(|| Some(aid.to_string()))
+    }
+}
+
+fn attach_assignee_name(
+    task: &mut Value,
+    names: &ActorNameLookup,
+    actor_names: Option<&mut Map<String, Value>>,
+) {
+    let Some(resolved) = names.resolve_assignee_name(task) else {
+        return;
+    };
+    let ref_id = if task.get("assignee_kind").and_then(Value::as_str) == Some("human") {
+        task.get("assignee_person_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    } else {
+        task.get("assignee_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(obj) = task.as_object_mut() {
+        obj.insert("assignee_name".into(), Value::String(resolved.clone()));
+    }
+    if let (Some(map), Some(id)) = (actor_names, ref_id) {
+        map.insert(id, Value::String(resolved));
+    }
+}
+
+fn enrich_me_task_timeline(payload: &mut Value, names: &ActorNameLookup) {
+    let mut actor_names = Map::new();
+    actor_names.insert("human".into(), Value::String("대표".into()));
+    actor_names.insert("teamd".into(), Value::String("시스템".into()));
+
+    if let Some(task_obj) = payload.get_mut("task") {
+        attach_assignee_name(task_obj, names, Some(&mut actor_names));
+    }
+    if let Some(Value::Array(comments)) = payload.get_mut("comments") {
+        for entry in comments.iter_mut() {
+            if let Some(obj) = entry.as_object_mut() {
+                let author = obj
+                    .get("author")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if let Some(id) = author {
+                    let display = names.resolve_any(&id).unwrap_or(&id).to_string();
+                    obj.insert("author_name".into(), Value::String(display.clone()));
+                    actor_names.insert(id, Value::String(display));
+                }
+            }
+        }
+    }
+    if let Some(Value::Array(audit)) = payload.get_mut("audit") {
+        for entry in audit.iter_mut() {
+            if let Some(obj) = entry.as_object_mut() {
+                let actor = obj
+                    .get("actor")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if let Some(id) = actor {
+                    let display = names.resolve_any(&id).unwrap_or(&id).to_string();
+                    obj.insert("actor_name".into(), Value::String(display.clone()));
+                    actor_names.insert(id, Value::String(display));
+                }
+            }
+        }
+    }
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("actor_names".into(), Value::Object(actor_names));
+    }
+}
+
 fn attach_project_name(task: &mut Value, names: &HashMap<String, String>) {
     let Some(obj) = task.as_object_mut() else {
         return;
@@ -597,6 +779,7 @@ pub(super) fn handle_me_route(
                 Err(e) => return with_me_headers(db_err_response(e)),
             };
             let project_names = load_project_names(&conn);
+            let actor_names = ActorNameLookup::load(&conn);
             let tasks: Vec<Value> = all
                 .into_iter()
                 .filter(|t| {
@@ -619,6 +802,7 @@ pub(super) fn handle_me_route(
                 .map(|t| {
                     let mut masked = mcp::member::mask_hidden_deps(&conn, &allowed, &person_id, t);
                     attach_project_name(&mut masked, &project_names);
+                    attach_assignee_name(&mut masked, &actor_names, None);
                     masked
                 })
                 .collect();
@@ -670,9 +854,11 @@ pub(super) fn handle_me_route(
                 return me_task_not_found();
             };
             let project_names = load_project_names(&conn);
+            let actor_names = ActorNameLookup::load(&conn);
             if let Some(task_obj) = payload.get_mut("task") {
                 attach_project_name(task_obj, &project_names);
             }
+            enrich_me_task_timeline(&mut payload, &actor_names);
             with_me_headers(HttpResponse::json(200, payload))
         }
         ("POST", ["api", "me", "tasks", task_id, "status"]) => {
@@ -808,8 +994,10 @@ pub(super) fn handle_me_route(
                 match result {
                     Ok(t) => {
                         let project_names = load_project_names(&conn);
+                        let actor_names = ActorNameLookup::load(&conn);
                         let mut masked = mcp::member::mask_hidden_deps(&conn, &allowed, &person_id, t);
                         attach_project_name(&mut masked, &project_names);
+                        attach_assignee_name(&mut masked, &actor_names, None);
                         masked
                     }
                     Err(e) => return with_me_headers(db_err_response(e)),
@@ -984,7 +1172,7 @@ pub(super) fn handle_me_route(
                             None => {
                                 return with_me_headers(HttpResponse::json(
                                     400,
-                                    json!({"error": "연결된 내 에이전트 기기가 없습니다. 먼저 '내 에이전트' 탭에서 기기를 연결해 주세요."}),
+                                    json!({"error": "연결된 내 에이전트 기기가 없습니다. 먼저 '내 에이전트 연결' 탭에서 기기를 연결해 주세요."}),
                                 ))
                             }
                         }
@@ -1031,8 +1219,10 @@ pub(super) fn handle_me_route(
                 match res {
                     Ok(t) => {
                         let project_names = load_project_names(&conn);
+                        let actor_names = ActorNameLookup::load(&conn);
                         let mut masked = mcp::member::mask_hidden_deps(&conn, &allowed, &person_id, t);
                         attach_project_name(&mut masked, &project_names);
+                        attach_assignee_name(&mut masked, &actor_names, None);
                         (target_host, masked)
                     }
                     Err(e) => return with_me_headers(db_err_response(e)),
@@ -1180,13 +1370,28 @@ pub(super) fn handle_people_route(
 
     if method == "GET" {
         match path {
-            "/me" => return Some(serve_me_asset(state, "me.html", "text/html; charset=utf-8")),
-            "/me.css" => return Some(serve_me_asset(state, "me.css", "text/css; charset=utf-8")),
+            "/me" => {
+                return Some(serve_me_asset(
+                    state,
+                    "me.html",
+                    "text/html; charset=utf-8",
+                    EMBEDDED_ME_HTML,
+                ))
+            }
+            "/me.css" => {
+                return Some(serve_me_asset(
+                    state,
+                    "me.css",
+                    "text/css; charset=utf-8",
+                    EMBEDDED_ME_CSS,
+                ))
+            }
             "/me.js" => {
                 return Some(serve_me_asset(
                     state,
                     "me.js",
                     "application/javascript; charset=utf-8",
+                    EMBEDDED_ME_JS,
                 ))
             }
             _ => {}
@@ -1293,41 +1498,45 @@ pub(super) fn handle_people_route(
                 json!({"error": "컴퓨터 이름은 80자 이내로 입력해 주세요."}),
             ));
         }
-        let res = {
+        enum DeviceRedeemErr {
+            Invite(DbError),
+            Session(DbError),
+        }
+        let redeemed = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            db::redeem_person_invite(&conn, code, computer_name, None)
+            match db::redeem_person_invite(&conn, code, computer_name, None) {
+                Ok(val) => {
+                    let person_id = val["person_id"].as_str().unwrap_or("").to_string();
+                    match db::create_person_session(&conn, &person_id, db::now_ms()) {
+                        Ok((raw_session_token, _)) => Ok((val, raw_session_token)),
+                        Err(e) => Err(DeviceRedeemErr::Session(e)),
+                    }
+                }
+                Err(e) => Err(DeviceRedeemErr::Invite(e)),
+            }
         };
-        return Some(match res {
-            Ok(mut val) => {
+        return Some(match redeemed {
+            Ok((mut val, raw_session_token)) => {
                 state.rate_limiter.clear(&rate_key);
                 let token = val["token"].as_str().unwrap_or("").to_string();
-                let base_url = state
-                    .public_url
-                    .clone()
-                    .unwrap_or_else(|| request_base_url(req));
-                let mcp_url = format!("{base_url}/mcp");
+                let (mcp_url, mcp_config) = build_mcp_config(req, state, &token);
                 if let Some(obj) = val.as_object_mut() {
-                    obj.insert("mcp_url".into(), Value::String(mcp_url.clone()));
-                    obj.insert(
-                        "mcp_config".into(),
-                        json!({
-                            "mcpServers": {
-                                "peers-team": {
-                                    "type": "http",
-                                    "url": mcp_url,
-                                    "headers": {
-                                        "Authorization": format!("Bearer {token}")
-                                    }
-                                }
-                            }
-                        }),
-                    );
+                    obj.insert("mcp_url".into(), Value::String(mcp_url));
+                    obj.insert("mcp_config".into(), mcp_config);
+                    obj.insert("redirect".into(), Value::String("/me".to_string()));
+                    obj.insert("web_session_created".into(), Value::Bool(true));
                 }
+                let cookie = issue_me_session_cookie(&raw_session_token, is_https_request(req));
                 state.publish("person_joined", Some(json!({"person_id": val["person_id"]})));
-                HttpResponse::json(201, val).with_header("Cache-Control", "no-store")
+                HttpResponse::json(201, val)
+                    .with_header("Set-Cookie", cookie)
+                    .with_header("Cache-Control", "no-store")
             }
-            Err(DbError::Validation(msg)) => HttpResponse::json(400, json!({"error": msg})),
-            Err(_) => {
+            Err(DeviceRedeemErr::Session(e)) => db_err_response(e),
+            Err(DeviceRedeemErr::Invite(DbError::Validation(msg))) => {
+                HttpResponse::json(400, json!({"error": msg}))
+            }
+            Err(DeviceRedeemErr::Invite(_)) => {
                 state.rate_limiter.record_failure(&rate_key);
                 invalid_invite_response()
             }
