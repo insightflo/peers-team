@@ -80,10 +80,28 @@ pub(super) fn handle_post(
                     .is_some_and(|s| !s.is_empty());
                 if !is_member {
                     let host_id = dev.get("host_id").and_then(Value::as_str).unwrap_or("");
+                    let is_dedicated = if host_id.is_empty() {
+                        false
+                    } else {
+                        match crate::mcp::claim::is_dedicated_reporter_device(&conn, host_id, None)
+                        {
+                            Ok(v) => v,
+                            Err(e) => return db_err_response(e),
+                        }
+                    };
+                    let is_zero_install = if host_id.is_empty() || is_dedicated {
+                        false
+                    } else {
+                        match crate::mcp::claim::zero_install_device(&conn, host_id) {
+                            Ok(v) => v.is_some(),
+                            Err(e) => return db_err_response(e),
+                        }
+                    };
                     if let Err(e) = crate::mcp::claim::check_independent(
                         &conn,
                         &body,
                         (!host_id.is_empty()).then_some(host_id),
+                        !is_zero_install,
                     ) {
                         let msg = e.to_string();
                         if matches!(e, DbError::Validation(_)) && msg.contains("coder_model") {
@@ -320,7 +338,27 @@ pub(super) fn handle_post(
             match state_machine::record_heartbeat(
                 &conn, task_id, &host_id, peer_id, fork_id, phase, task_kind, None,
             ) {
-                Ok(u) => (host_id, u),
+                Ok(u) => {
+                    match crate::mcp::claim::is_dedicated_reporter_device(
+                        &conn,
+                        &host_id,
+                        member_person_id,
+                    ) {
+                        Ok(false) => {
+                            if let Err(e) = crate::mcp::claim::stamp_heartbeat_via(
+                                &conn,
+                                task_id,
+                                &host_id,
+                                "rest_device",
+                            ) {
+                                return db_err_response(e);
+                            }
+                        }
+                        Ok(true) => {}
+                        Err(e) => return db_err_response(e),
+                    }
+                    (host_id, u)
+                }
                 Err(e) => return db_err_response(e),
             }
         };
@@ -702,8 +740,32 @@ pub(super) fn handle_post(
                                 return db_err_response(e);
                             }
                         }
-                        Ok(true) => {}
+                        Ok(true) => {
+                            if let Err(e) = crate::mcp::claim::stamp_verifying_handover_via(
+                                &conn,
+                                task_id,
+                                "rest_reporter",
+                            ) {
+                                return db_err_response(e);
+                            }
+                        }
                         Err(e) => return db_err_response(e),
+                    }
+                } else if is_person_at_console(req, access) {
+                    if let Err(e) = crate::mcp::claim::stamp_verifying_handover_via(
+                        &conn,
+                        task_id,
+                        "console",
+                    ) {
+                        return db_err_response(e);
+                    }
+                } else if access.is_owner() {
+                    if let Err(e) = crate::mcp::claim::stamp_verifying_handover_via(
+                        &conn,
+                        task_id,
+                        "owner",
+                    ) {
+                        return db_err_response(e);
                     }
                 }
             }

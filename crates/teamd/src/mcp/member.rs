@@ -513,6 +513,13 @@ pub(super) fn execute_member_tool(
                     continue;
                 }
                 let own = is_own_host(&t, host_id);
+                let assigned_to_other = t
+                    .get("assignee_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty() && !own);
+                if assigned_to_other {
+                    continue;
+                }
                 if matches!(status, "dispatched" | "accepted" | "running") && !own {
                     continue;
                 }
