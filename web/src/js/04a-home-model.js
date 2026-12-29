@@ -1437,6 +1437,7 @@
     const queue = [];
     const seenKeys = new Set();
     const linkedBlockedThreadIds = new Set();
+    const linkUnconfirmedTaskIds = new Set();
     const sevRank = s => {
       const k = String(s || '').toLowerCase();
       if (k === 'critical' || k === 'danger') return 0;
@@ -1542,6 +1543,7 @@
           });
         } else if (kind === 'link_unconfirmed') {
           const taskId = tid || String(it.ref_id || '').trim();
+          if (taskId) linkUnconfirmedTaskIds.add(taskId);
           const evidenceId = String(meta.evidence_id || it.evidence_id || '').trim();
           const taskTitle = hmCleanTitle(meta.task_title || (linkedTask && linkedTask.title) || '', taskId || '할일');
           const reporterHostId = String(meta.reporter_host_id || '').trim();
@@ -1891,6 +1893,7 @@
 
     const filteredQueue = queue.filter(it => {
       if (it.category === 'decision' && it.targetId && linkedBlockedThreadIds.has(it.targetId)) return false;
+      if (it.category === 'waiting_verify' && it.targetId && linkUnconfirmedTaskIds.has(it.targetId)) return false;
       return true;
     });
 
