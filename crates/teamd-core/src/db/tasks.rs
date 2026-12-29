@@ -1308,6 +1308,12 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
                         .to_string(),
                 ));
             }
+            if raw_assignee_kind.as_deref() == Some("agent") {
+                return Err(DbError::Validation(
+                    "assignee_kind='agent'일 때는 assignee_person_id를 지정할 수 없습니다."
+                        .to_string(),
+                ));
+            }
             let pid = raw_assignee_person_id.ok_or_else(|| {
                 DbError::Validation(
                     "사람 담당자(assignee_person_id)를 선택해 주세요.".to_string(),

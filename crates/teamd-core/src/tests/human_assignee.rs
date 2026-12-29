@@ -549,3 +549,28 @@ fn legacy_db_migration_adds_assignee_columns_idempotently() {
     assert!(t_ag["assignee_person_id"].is_null());
     assert!(!is_human_assignee(&t_ag));
 }
+
+#[test]
+fn create_task_rejects_agent_kind_with_person_id() {
+    let conn = setup_seeded();
+
+    let err = create_task(
+        &conn,
+        &json!({
+            "project_id": "peers-bridge",
+            "area_id": "api",
+            "title": "잘못된 담당자 조합",
+            "assignee_kind": "agent",
+            "assignee_person_id": OWNER_PERSON_ID
+        }),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, DbError::Validation(_)),
+        "expected DbError::Validation, got {err:?}"
+    );
+    assert_eq!(
+        err.to_string(),
+        "assignee_kind='agent'일 때는 assignee_person_id를 지정할 수 없습니다."
+    );
+}
