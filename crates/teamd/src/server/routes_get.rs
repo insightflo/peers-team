@@ -1,15 +1,24 @@
 use super::*;
 
+pub(super) const CONSOLE_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; manifest-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+
+fn with_console_security_headers(resp: HttpResponse) -> HttpResponse {
+    resp.with_header("X-Frame-Options", "DENY")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("Referrer-Policy", "no-referrer")
+        .with_header("Content-Security-Policy", CONSOLE_CSP)
+}
+
 pub(super) fn serve_team_html(state: &ServerState) -> HttpResponse {
     if let Some(dir) = &state.web_dir {
         let candidate = dir.join("team.html");
         if candidate.is_file() {
             if let Ok(bytes) = std::fs::read(&candidate) {
-                return HttpResponse::html(200, bytes);
+                return with_console_security_headers(HttpResponse::html(200, bytes));
             }
         }
     }
-    HttpResponse::html(200, EMBEDDED_TEAM_HTML.as_bytes())
+    with_console_security_headers(HttpResponse::html(200, EMBEDDED_TEAM_HTML.as_bytes()))
 }
 
 const REMOTE_TODOS_TTL_MS: i64 = 300_000;
