@@ -39,6 +39,7 @@ fn start_test_server_with_auth(seed: bool, auth: AuthConfig) -> (ServerHandle, P
         auth,
         relay_url: None,
         relay_key_file: None,
+        ..ServerConfig::default()
     };
     let server = TeamServer::bind(config).expect("bind test server");
     (server.serve_in_background(), dir)
@@ -8365,5 +8366,344 @@ fn waiting_evidence_alert_flattens_separators_and_resolves_unique_fork_id() {
     assert_eq!(prec_alert.task_id, "T-FORK-VERDICT");
 
     drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn start_test_server_with_limits(
+    max_connections: usize,
+    max_conns_per_ip: usize,
+    trust_proxy_headers: bool,
+) -> (ServerHandle, PathBuf) {
+    let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "teamd_conn_limit_test_{}_{}",
+        std::process::id(),
+        id
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: false,
+        evidence_dir: dir.join("evidence"),
+        watchdog_sec: 0,
+        github_sync_sec: 0,
+        sse_keepalive_sec: 2,
+        max_connections,
+        max_conns_per_ip,
+        trust_proxy_headers,
+        ..ServerConfig::default()
+    };
+    let server = TeamServer::bind(config).expect("bind conn-limit test server");
+    (server.serve_in_background(), dir)
+}
+
+fn send_raw_http_with_timeout(addr: SocketAddr, raw: &str, timeout: Duration) -> String {
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream.set_read_timeout(Some(timeout)).unwrap();
+    stream.set_write_timeout(Some(timeout)).unwrap();
+    stream.write_all(raw.as_bytes()).expect("write request");
+    stream.flush().unwrap();
+    let mut buf = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut stream, &mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+#[test]
+fn connection_limiter_tracks_reserve_and_prunes_idle_ips() {
+    assert_eq!(compute_max_header_wait(256), 224);
+    assert_eq!(compute_max_header_wait(16), 12);
+    assert_eq!(compute_max_header_wait(4), 3);
+    assert_eq!(compute_max_header_wait(1), 1);
+
+    let limiter = Arc::new(ConnectionLimiter::new(4, 2));
+    let mut p1 = limiter.try_acquire("10.0.0.1", true).unwrap();
+    let p2 = limiter.try_acquire("10.0.0.1", true).unwrap();
+    assert_eq!(
+        limiter.try_acquire("10.0.0.1", true).err(),
+        Some(ConnRejectReason::PerIpLimit)
+    );
+    assert!(p1.holds_header_slot());
+    assert!(p2.holds_header_slot());
+
+    let p3 = limiter.try_acquire("10.0.0.2", true).unwrap();
+    assert!(p3.holds_header_slot());
+    // Fourth slot uses the reserve lane (header_wait capped at 3 for max_connections=4).
+    let p4 = limiter.try_acquire("10.0.0.3", true).unwrap();
+    assert!(!p4.holds_header_slot());
+    assert_eq!(
+        limiter.try_acquire("10.0.0.4", true).err(),
+        Some(ConnRejectReason::GlobalLimit)
+    );
+
+    p1.release_header_slot();
+    assert_eq!(limiter.snapshot(), (4, 2, 3));
+    drop((p1, p2, p3, p4));
+    assert_eq!(limiter.snapshot(), (0, 0, 0));
+}
+
+#[test]
+fn server_closes_trickling_incomplete_headers_at_default_10s_deadline() {
+    let (handle, dir) = start_test_server(false);
+    let addr = handle.addr();
+
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+    stream
+        .write_all(b"GET /api/projects HTTP/1.1\r\nHost: localhost\r\n")
+        .unwrap();
+    stream.flush().unwrap();
+
+    let start = Instant::now();
+    // Send one header line every 2 seconds so a sliding read timeout would never fire.
+    for i in 0..8 {
+        thread::sleep(Duration::from_secs(2));
+        if stream
+            .write_all(format!("X-Trickle-{i}: v\r\n").as_bytes())
+            .is_err()
+            || stream.flush().is_err()
+        {
+            break;
+        }
+    }
+
+    let mut buf = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut stream, &mut buf);
+    let elapsed = start.elapsed();
+    let resp = String::from_utf8_lossy(&buf);
+
+    assert!(
+        resp.starts_with("HTTP/1.1 408 Request Timeout\r\n"),
+        "expected 408 timeout response, got: {resp:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(9) && elapsed < Duration::from_secs(14),
+        "expected connection close near 10s deadline, got {elapsed:?}"
+    );
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn global_and_per_ip_limits_reject_cleanly_and_recover() {
+    // Global limit check.
+    let (handle, dir) = start_test_server_with_limits(4, 4, false);
+    let addr = handle.addr();
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        let mut s = TcpStream::connect(addr).expect("connect");
+        s.write_all(b"GET /api/projects HTTP/1.1\r\n").unwrap();
+        s.flush().unwrap();
+        held.push(s);
+    }
+    thread::sleep(Duration::from_millis(50));
+
+    let start = Instant::now();
+    let resp = send_raw_http_with_timeout(
+        addr,
+        "GET /api/projects HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    assert!(
+        resp.starts_with("HTTP/1.1 503 Service Unavailable\r\n")
+            && resp.contains("Retry-After: 1\r\n"),
+        "expected 503 with Retry-After at global cap, got: {resp:?}"
+    );
+    assert!(start.elapsed() < Duration::from_secs(1));
+
+    // Closing one held connection frees a slot immediately.
+    held.pop();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut ok = false;
+    while Instant::now() < deadline {
+        let r = send_raw_http_with_timeout(
+            addr,
+            "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            Duration::from_secs(1),
+        );
+        if r.starts_with("HTTP/1.1 200 OK\r\n") {
+            ok = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(ok, "expected /health to recover after freeing a connection slot");
+    drop(held);
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Per-IP limit check.
+    let (handle, dir) = start_test_server_with_limits(16, 3, false);
+    let addr = handle.addr();
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let mut s = TcpStream::connect(addr).expect("connect");
+        s.write_all(b"GET /api/projects HTTP/1.1\r\n").unwrap();
+        s.flush().unwrap();
+        held.push(s);
+    }
+    thread::sleep(Duration::from_millis(50));
+
+    let resp = send_raw_http_with_timeout(
+        addr,
+        "GET /api/projects HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    assert!(
+        resp.starts_with("HTTP/1.1 503 Service Unavailable\r\n")
+            && resp.contains("Retry-After: 1\r\n"),
+        "expected 503 with Retry-After at per-IP cap, got: {resp:?}"
+    );
+
+    drop(held);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut ok = false;
+    while Instant::now() < deadline {
+        let r = send_raw_http_with_timeout(
+            addr,
+            "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            Duration::from_secs(1),
+        );
+        if r.starts_with("HTTP/1.1 200 OK\r\n") {
+            ok = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(ok, "expected /health to recover after releasing per-IP connections");
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn health_responds_fast_when_header_wait_pool_is_saturated() {
+    // max_connections=16 -> compute_max_header_wait(16) == 12 (4 reserve slots).
+    let (handle, dir) = start_test_server_with_limits(16, 16, false);
+    let addr = handle.addr();
+
+    let mut held = Vec::new();
+    for _ in 0..12 {
+        let mut s = TcpStream::connect(addr).expect("connect");
+        s.write_all(b"GET /api/projects HTTP/1.1\r\n").unwrap();
+        s.flush().unwrap();
+        held.push(s);
+    }
+    // Wait briefly so all 12 connections are registered in the server.
+    thread::sleep(Duration::from_millis(80));
+
+    let start = Instant::now();
+    let health = send_raw_http_with_timeout(
+        addr,
+        "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    let elapsed = start.elapsed();
+    assert!(
+        health.starts_with("HTTP/1.1 200 OK\r\n") && health.contains("\"ok\":true"),
+        "expected /health 200 OK while header-wait pool is full, got: {health:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "expected /health in <1s, took {elapsed:?}"
+    );
+
+    // An incomplete connection arriving in the reserve lane times out quickly (~250ms).
+    let reserve_start = Instant::now();
+    let reserve_resp = send_raw_http_with_timeout(
+        addr,
+        "GET /api/projects HTTP/1.1\r\n",
+        Duration::from_secs(2),
+    );
+    assert!(
+        reserve_resp.starts_with("HTTP/1.1 408 Request Timeout\r\n"),
+        "expected reserve-lane incomplete request to get 408, got: {reserve_resp:?}"
+    );
+    assert!(
+        reserve_start.elapsed() < Duration::from_secs(1),
+        "expected reserve-lane timeout <1s, took {:?}",
+        reserve_start.elapsed()
+    );
+
+    drop(held);
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn trusted_proxy_counts_per_forwarded_client_ip_and_allows_shared_traffic() {
+    let (handle, dir) = start_test_server_with_limits(32, 2, true);
+    let addr = handle.addr();
+
+    // Two concurrent SSE streams from the same forwarded client IP fill its cap of 2.
+    let mut sse_held = Vec::new();
+    for _ in 0..2 {
+        let mut s = TcpStream::connect(addr).expect("connect SSE");
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        s.write_all(
+            b"GET /api/team/stream HTTP/1.1\r\n\
+              Host: localhost\r\n\
+              X-Forwarded-For: 10.0.0.9, 198.51.100.1\r\n\r\n",
+        )
+        .unwrap();
+        s.flush().unwrap();
+        // Wait until SSE headers are sent so the deferred per-IP slot is claimed.
+        let mut first_line = String::new();
+        let mut reader = BufReader::new(s.try_clone().unwrap());
+        reader.read_line(&mut first_line).unwrap();
+        assert!(
+            first_line.starts_with("HTTP/1.1 200 OK"),
+            "unexpected SSE response: {first_line:?}"
+        );
+        sse_held.push(s);
+    }
+
+    // A 3rd non-health request from the same forwarded IP is rejected with 503.
+    let blocked = send_raw_http_with_timeout(
+        addr,
+        "GET /api/projects HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         X-Forwarded-For: 198.51.100.1\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    assert!(
+        blocked.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+        "expected 503 for third concurrent request from same forwarded IP, got: {blocked:?}"
+    );
+
+    // /health from that same forwarded IP still succeeds via the fast-path.
+    let health = send_raw_http_with_timeout(
+        addr,
+        "GET /health HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         X-Forwarded-For: 198.51.100.1\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    assert!(
+        health.starts_with("HTTP/1.1 200 OK\r\n"),
+        "expected /health fast-path 200 OK, got: {health:?}"
+    );
+
+    // Distinct forwarded client IPs arriving from the same loopback proxy stay allowed.
+    for client_ip in ["198.51.100.2", "198.51.100.3", "198.51.100.4"] {
+        let resp = send_raw_http_with_timeout(
+            addr,
+            &format!(
+                "GET /api/projects HTTP/1.1\r\n\
+                 Host: localhost\r\n\
+                 X-Forwarded-For: {client_ip}\r\n\r\n"
+            ),
+            Duration::from_secs(2),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK\r\n"),
+            "expected normal proxy-shared request for {client_ip} to succeed, got: {resp:?}"
+        );
+    }
+
+    drop(sse_held);
+    handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }

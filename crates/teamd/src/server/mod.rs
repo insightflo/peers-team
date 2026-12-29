@@ -13,7 +13,7 @@ use crate::broker_client::{self, BrokerClient, BrokerError};
 use crate::github_sync::{self, GitHubClient};
 use crate::http_proto::{
     serve_sse_with_keepalive, EventBus, HttpParseError, HttpRequest, HttpResponse,
-    DEFAULT_SSE_KEEPALIVE_SEC,
+    DEFAULT_HEADER_READ_TIMEOUT_SEC, DEFAULT_SSE_KEEPALIVE_SEC,
 };
 use crate::installer::{self, TargetOs};
 use crate::mcp;
@@ -22,7 +22,8 @@ use peers_relay::tunnel::{default_relay_key_path, HostUplinkHandle, HostUplinkSt
 use rusqlite::{Connection, ErrorCode};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::Write;
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -57,6 +58,187 @@ use routes_post::*;
 
 pub const EMBEDDED_TEAM_HTML: &str = include_str!("../../../../web/team.html");
 
+/// Default maximum number of concurrent open client connections.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
+
+/// Default maximum number of concurrent open connections per client IP.
+pub const DEFAULT_MAX_CONNS_PER_IP: usize = 64;
+
+/// Short header read timeout applied to reserve-lane connections when normal
+/// header-wait slots are saturated.
+const RESERVE_HEADER_READ_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Default socket read/write timeout after request headers have completed.
+const BODY_IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Brief backoff after accept errors to prevent CPU spinning.
+const ACCEPT_ERR_BACKOFF: Duration = Duration::from_millis(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnRejectReason {
+    GlobalLimit,
+    PerIpLimit,
+}
+
+#[derive(Default)]
+struct ConnCounts {
+    total: usize,
+    header_wait: usize,
+    per_ip: HashMap<String, usize>,
+}
+
+/// Shared concurrency guard tracking total, header-reading, and per-IP connections.
+pub(crate) struct ConnectionLimiter {
+    max_connections: usize,
+    max_header_wait: usize,
+    max_conns_per_ip: usize,
+    counts: Mutex<ConnCounts>,
+}
+
+pub(crate) fn compute_max_header_wait(max_connections: usize) -> usize {
+    let max_conn = max_connections.max(1);
+    if max_conn <= 1 {
+        return 1;
+    }
+    let reserve = (max_conn / 4).clamp(1, 32);
+    max_conn.saturating_sub(reserve).max(1)
+}
+
+impl ConnectionLimiter {
+    pub(crate) fn new(max_connections: usize, max_conns_per_ip: usize) -> Self {
+        let max_connections = max_connections.max(1);
+        let max_conns_per_ip = max_conns_per_ip.max(1);
+        let max_header_wait = compute_max_header_wait(max_connections);
+        Self {
+            max_connections,
+            max_header_wait,
+            max_conns_per_ip,
+            counts: Mutex::new(ConnCounts::default()),
+        }
+    }
+
+    pub(crate) fn try_acquire(
+        self: &Arc<Self>,
+        peer_ip: &str,
+        track_ip_now: bool,
+    ) -> Result<ConnectionPermit, ConnRejectReason> {
+        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        if counts.total >= self.max_connections {
+            return Err(ConnRejectReason::GlobalLimit);
+        }
+        if track_ip_now {
+            let ip_count = counts.per_ip.get(peer_ip).copied().unwrap_or(0);
+            if ip_count >= self.max_conns_per_ip {
+                return Err(ConnRejectReason::PerIpLimit);
+            }
+        }
+        counts.total += 1;
+        let ip = if track_ip_now {
+            *counts.per_ip.entry(peer_ip.to_string()).or_insert(0) += 1;
+            Some(peer_ip.to_string())
+        } else {
+            None
+        };
+        let holds_header_slot = if counts.header_wait < self.max_header_wait {
+            counts.header_wait += 1;
+            true
+        } else {
+            false
+        };
+        Ok(ConnectionPermit {
+            limiter: Arc::clone(self),
+            ip,
+            holds_header_slot,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> (usize, usize, usize) {
+        let counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        (counts.total, counts.header_wait, counts.per_ip.len())
+    }
+}
+
+pub(crate) struct ConnectionPermit {
+    limiter: Arc<ConnectionLimiter>,
+    ip: Option<String>,
+    holds_header_slot: bool,
+}
+
+impl ConnectionPermit {
+    pub(crate) fn holds_header_slot(&self) -> bool {
+        self.holds_header_slot
+    }
+
+    pub(crate) fn release_header_slot(&mut self) {
+        if self.holds_header_slot {
+            self.holds_header_slot = false;
+            let mut counts = self.limiter.counts.lock().unwrap_or_else(|e| e.into_inner());
+            counts.header_wait = counts.header_wait.saturating_sub(1);
+        }
+    }
+
+    /// Record a deferred per-IP slot (used when `trust_proxy_headers` is enabled
+    /// and the real client IP is only known after parsing `X-Forwarded-For`).
+    pub(crate) fn claim_ip(&mut self, client_ip: &str) -> bool {
+        if self.ip.is_some() {
+            return true;
+        }
+        let mut counts = self.limiter.counts.lock().unwrap_or_else(|e| e.into_inner());
+        let ip_count = counts.per_ip.get(client_ip).copied().unwrap_or(0);
+        if ip_count >= self.limiter.max_conns_per_ip {
+            return false;
+        }
+        *counts.per_ip.entry(client_ip.to_string()).or_insert(0) += 1;
+        self.ip = Some(client_ip.to_string());
+        true
+    }
+}
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        let mut counts = self.limiter.counts.lock().unwrap_or_else(|e| e.into_inner());
+        counts.total = counts.total.saturating_sub(1);
+        if self.holds_header_slot {
+            counts.header_wait = counts.header_wait.saturating_sub(1);
+        }
+        if let Some(ip) = self.ip.take() {
+            if let Some(entry) = counts.per_ip.get_mut(&ip) {
+                *entry = entry.saturating_sub(1);
+                if *entry == 0 {
+                    counts.per_ip.remove(&ip);
+                }
+            }
+        }
+    }
+}
+
+fn write_reject_response(stream: &mut TcpStream, status: u16, msg: &str) {
+    let body = format!(r#"{{"error":"{msg}"}}"#);
+    let reason = if status == 408 {
+        "Request Timeout"
+    } else {
+        "Service Unavailable"
+    };
+    let retry = if status == 503 {
+        "Retry-After: 1\r\n"
+    } else {
+        ""
+    };
+    let raw = format!(
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: application/json; charset=utf-8\r\n\
+         {retry}\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n\
+         {body}",
+        body.len()
+    );
+    let _ = stream.set_nonblocking(true);
+    let _ = stream.write(raw.as_bytes());
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
 /// Runtime configuration for [`TeamServer`].
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -74,6 +256,12 @@ pub struct ServerConfig {
     pub github_sync_sec: u64,
     pub require_cross_device: bool,
     pub sse_keepalive_sec: u64,
+    /// Total deadline for receiving request line and headers (seconds).
+    pub header_read_timeout_sec: u64,
+    /// Maximum concurrent open client connections.
+    pub max_connections: usize,
+    /// Maximum concurrent open connections per client IP.
+    pub max_conns_per_ip: usize,
     /// Believe `X-Forwarded-For` from any peer, not only from a proxy on this machine.
     pub trust_proxy_headers: bool,
     pub auth: AuthConfig,
@@ -97,6 +285,9 @@ impl Default for ServerConfig {
             github_sync_sec: 300,
             require_cross_device: false,
             sse_keepalive_sec: DEFAULT_SSE_KEEPALIVE_SEC,
+            header_read_timeout_sec: DEFAULT_HEADER_READ_TIMEOUT_SEC,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            max_conns_per_ip: DEFAULT_MAX_CONNS_PER_IP,
             trust_proxy_headers: false,
             auth: AuthConfig::default(),
             relay_url: None,
@@ -118,6 +309,8 @@ pub(crate) struct ServerState {
     pub(crate) broker_client: Option<BrokerClient>,
     pub(crate) require_cross_device: bool,
     pub(crate) sse_keepalive: Duration,
+    pub(crate) header_read_timeout: Duration,
+    pub(crate) conn_limiter: Arc<ConnectionLimiter>,
     pub(crate) trust_proxy_headers: bool,
     pub(crate) auth: AuthConfig,
     pub(crate) rate_limiter: Arc<LoginRateLimiter>,
@@ -319,6 +512,11 @@ impl TeamServer {
             broker_client,
             require_cross_device: config.require_cross_device,
             sse_keepalive: Duration::from_secs(config.sse_keepalive_sec.max(1)),
+            header_read_timeout: Duration::from_secs(config.header_read_timeout_sec.max(1)),
+            conn_limiter: Arc::new(ConnectionLimiter::new(
+                config.max_connections,
+                config.max_conns_per_ip,
+            )),
             trust_proxy_headers: config.trust_proxy_headers,
             auth,
             rate_limiter: Arc::new(LoginRateLimiter::default()),
@@ -530,35 +728,75 @@ fn run_accept_loop(listener: TcpListener, state: Arc<ServerState>, stop: Arc<Ato
             break;
         }
         match incoming {
-            Ok(stream) => {
+            Ok(mut stream) => {
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
+                let peer_ip = stream
+                    .peer_addr()
+                    .map(|a| a.ip().to_string())
+                    .unwrap_or_else(|_| "unknown".to_string());
+                let track_ip_now = !state.trust_proxy_headers;
+                let permit = match state.conn_limiter.try_acquire(&peer_ip, track_ip_now) {
+                    Ok(p) => p,
+                    Err(ConnRejectReason::GlobalLimit) => {
+                        write_reject_response(&mut stream, 503, "too many concurrent connections");
+                        continue;
+                    }
+                    Err(ConnRejectReason::PerIpLimit) => {
+                        write_reject_response(
+                            &mut stream,
+                            503,
+                            "too many concurrent connections from this client",
+                        );
+                        continue;
+                    }
+                };
                 let st = state.clone();
-                let _ = thread::spawn(move || {
-                    handle_connection(stream, &st);
-                });
+                if let Err(e) = thread::Builder::new()
+                    .name("teamd-http-conn".to_string())
+                    .spawn(move || {
+                        handle_connection(stream, &st, peer_ip, permit);
+                    })
+                {
+                    eprintln!("[teamd] failed to spawn connection handler: {e}");
+                    thread::sleep(ACCEPT_ERR_BACKOFF);
+                }
             }
             Err(_) => {
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
+                thread::sleep(ACCEPT_ERR_BACKOFF);
             }
         }
     }
 }
 
-fn handle_connection(mut stream: TcpStream, state: &ServerState) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-    let peer_ip = stream
-        .peer_addr()
-        .map(|a| a.ip().to_string())
-        .unwrap_or_else(|_| "unknown".to_string());
+fn handle_connection(
+    mut stream: TcpStream,
+    state: &ServerState,
+    peer_ip: String,
+    mut permit: ConnectionPermit,
+) {
+    let header_timeout = if permit.holds_header_slot() {
+        state.header_read_timeout
+    } else {
+        RESERVE_HEADER_READ_TIMEOUT
+    };
+    let _ = stream.set_write_timeout(Some(BODY_IO_TIMEOUT));
 
-    let req = match HttpRequest::parse(&mut stream) {
+    let req = match HttpRequest::parse_tcp_with_header_deadline(
+        &mut stream,
+        header_timeout,
+        Some(BODY_IO_TIMEOUT),
+    ) {
         Ok(r) => r,
         Err(HttpParseError::EmptyRequest) => return,
+        Err(HttpParseError::RequestTimeout(_)) => {
+            write_reject_response(&mut stream, 408, "request header read timed out");
+            return;
+        }
         Err(HttpParseError::BodyTooLarge(n)) => {
             let _ = HttpResponse::json(
                 413,
@@ -581,6 +819,22 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
             return;
         }
     };
+
+    // Header reading is complete; free the header-wait slot immediately.
+    permit.release_header_slot();
+
+    let is_health = req.method == "GET" && req.path == "/health";
+    if state.trust_proxy_headers && !is_health {
+        let client_ip = client_rate_key(&req, &peer_ip, state.trust_proxy_headers);
+        if !permit.claim_ip(&client_ip) {
+            write_reject_response(
+                &mut stream,
+                503,
+                "too many concurrent connections from this client",
+            );
+            return;
+        }
+    }
 
     let require_sign_in = {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());

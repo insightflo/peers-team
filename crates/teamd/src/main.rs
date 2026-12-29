@@ -85,6 +85,13 @@ fn parse_sync_interval(raw: &str) -> Result<u64, String> {
     }
 }
 
+fn parse_positive_usize(raw: &str, name: &str) -> Result<usize, String> {
+    match raw.trim().parse::<usize>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => Err(format!("invalid {name}: {raw} (must be a positive integer)")),
+    }
+}
+
 fn parse_args<I>(args: I) -> Result<ParseOutcome, String>
 where
     I: IntoIterator<Item = String>,
@@ -123,6 +130,14 @@ where
         github_sync_sec: match env_non_empty("TEAMD_GITHUB_SYNC_SEC") {
             Some(raw) => parse_sync_interval(&raw)?,
             None => ServerConfig::default().github_sync_sec,
+        },
+        max_connections: match env_non_empty("TEAMD_MAX_CONNECTIONS") {
+            Some(raw) => parse_positive_usize(&raw, "TEAMD_MAX_CONNECTIONS")?,
+            None => ServerConfig::default().max_connections,
+        },
+        max_conns_per_ip: match env_non_empty("TEAMD_MAX_CONNS_PER_IP") {
+            Some(raw) => parse_positive_usize(&raw, "TEAMD_MAX_CONNS_PER_IP")?,
+            None => ServerConfig::default().max_conns_per_ip,
         },
         trust_proxy_headers: env_non_empty("TEAMD_TRUST_PROXY_HEADERS")
             .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes")),
@@ -456,5 +471,14 @@ mod tests {
         assert_eq!(warnings(&["--auth-mode=both"]).len(), 2);
         let ready = ["--auth-mode=password", "--admin-password-hash=x", "--host=0.0.0.0"];
         assert!(warnings(&ready).is_empty());
+    }
+
+    #[test]
+    fn validates_connection_limit_env_values() {
+        assert_eq!(parse_positive_usize("128", "TEAMD_MAX_CONNECTIONS").unwrap(), 128);
+        assert_eq!(parse_positive_usize(" 64 ", "TEAMD_MAX_CONNS_PER_IP").unwrap(), 64);
+        assert!(parse_positive_usize("0", "TEAMD_MAX_CONNECTIONS").is_err());
+        assert!(parse_positive_usize("-1", "TEAMD_MAX_CONNECTIONS").is_err());
+        assert!(parse_positive_usize("abc", "TEAMD_MAX_CONNS_PER_IP").is_err());
     }
 }

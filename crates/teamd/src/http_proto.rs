@@ -6,7 +6,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Maximum allowed HTTP request body size (4 MiB).
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
@@ -16,6 +16,9 @@ pub const MAX_HEADER_BYTES: usize = 32 * 1024;
 
 /// Maximum allowed number of HTTP request header lines.
 pub const MAX_HEADER_COUNT: usize = 128;
+
+/// Default total time allowed to receive the HTTP request line and headers (10 seconds).
+pub const DEFAULT_HEADER_READ_TIMEOUT_SEC: u64 = 10;
 
 /// Default SSE keepalive interval (15 seconds).
 pub const DEFAULT_SSE_KEEPALIVE_SEC: u64 = 15;
@@ -33,6 +36,7 @@ pub enum HttpParseError {
     UnsupportedMethod(String),
     MalformedHeader(String),
     HeadersTooLarge(String),
+    RequestTimeout(String),
     InvalidContentLength(String),
     BodyTooLarge(usize),
     Io(String),
@@ -46,6 +50,7 @@ impl std::fmt::Display for HttpParseError {
             Self::UnsupportedMethod(m) => write!(f, "unsupported HTTP method: {m}"),
             Self::MalformedHeader(h) => write!(f, "malformed header: {h}"),
             Self::HeadersTooLarge(msg) => write!(f, "{msg}"),
+            Self::RequestTimeout(msg) => write!(f, "{msg}"),
             Self::InvalidContentLength(v) => write!(f, "invalid Content-Length: {v}"),
             Self::BodyTooLarge(n) => {
                 write!(f, "request body size {n} exceeds limit of {MAX_BODY_BYTES} bytes")
@@ -70,8 +75,37 @@ pub struct HttpRequest {
 impl HttpRequest {
     /// Parse a single HTTP/1.1 request from any `Read` stream (e.g., `&mut TcpStream`).
     pub fn parse<R: Read>(stream: R) -> Result<Self, HttpParseError> {
+        Self::parse_inner(stream, None, |_| {})
+    }
+
+    /// Parse a single HTTP/1.1 request from a `TcpStream`, enforcing a total wall-clock
+    /// deadline from entry until the end of the header block (`\r\n\r\n`).
+    ///
+    /// Once headers are complete, `body_timeout` is restored on the socket before reading
+    /// the body so the header deadline does not cut off valid body transfers.
+    pub fn parse_tcp_with_header_deadline(
+        stream: &mut TcpStream,
+        header_timeout: Duration,
+        body_timeout: Option<Duration>,
+    ) -> Result<Self, HttpParseError> {
+        let deadline = Instant::now() + header_timeout;
+        let wrapper = DeadlineStream {
+            stream,
+            deadline: Some(deadline),
+            body_timeout,
+        };
+        Self::parse_inner(wrapper, Some(deadline), DeadlineStream::finish_headers)
+    }
+
+    fn parse_inner<R: Read>(
+        stream: R,
+        header_deadline: Option<Instant>,
+        on_headers_done: impl FnOnce(&mut R),
+    ) -> Result<Self, HttpParseError> {
         let mut reader = BufReader::new(stream);
-        let Some(request_line) = read_line_bounded(&mut reader, MAX_HEADER_BYTES)? else {
+        let Some(request_line) =
+            read_line_bounded(&mut reader, MAX_HEADER_BYTES, header_deadline)?
+        else {
             return Err(HttpParseError::EmptyRequest);
         };
 
@@ -111,7 +145,9 @@ impl HttpRequest {
         let mut header_count = 0usize;
         loop {
             let remaining = MAX_HEADER_BYTES.saturating_sub(header_bytes);
-            let Some(raw_line) = read_line_bounded(&mut reader, remaining.max(2))? else {
+            let Some(raw_line) =
+                read_line_bounded(&mut reader, remaining.max(2), header_deadline)?
+            else {
                 break;
             };
             let line = raw_line.trim_end_matches(&['\r', '\n'][..]);
@@ -148,6 +184,8 @@ impl HttpRequest {
             }
             None => 0,
         };
+
+        on_headers_done(reader.get_mut());
 
         let mut body = vec![0u8; content_length];
         if content_length > 0 {
@@ -200,15 +238,66 @@ impl HttpRequest {
     }
 }
 
+struct DeadlineStream<'a> {
+    stream: &'a mut TcpStream,
+    deadline: Option<Instant>,
+    body_timeout: Option<Duration>,
+}
+
+impl DeadlineStream<'_> {
+    fn finish_headers(&mut self) {
+        self.deadline = None;
+        let _ = self.stream.set_read_timeout(self.body_timeout);
+    }
+}
+
+impl Read for DeadlineStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(deadline) = self.deadline {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .unwrap_or(Duration::ZERO);
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "request header read timed out",
+                ));
+            }
+            // Clamp non-zero sub-millisecond remainders to 1 ms so POSIX timeval
+            // never truncates to 0 (which means infinite timeout on some platforms).
+            let _ = self
+                .stream
+                .set_read_timeout(Some(remaining.max(Duration::from_millis(1))));
+        }
+        self.stream.read(buf)
+    }
+}
+
 fn read_line_bounded<R: BufRead>(
     reader: &mut R,
     max_bytes: usize,
+    deadline: Option<Instant>,
 ) -> Result<Option<String>, HttpParseError> {
     let mut buf = Vec::new();
     loop {
+        if let Some(dl) = deadline {
+            if Instant::now() >= dl {
+                return Err(HttpParseError::RequestTimeout(
+                    "request header read timed out".to_string(),
+                ));
+            }
+        }
         let available = match reader.fill_buf() {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if deadline.is_some()
+                    && matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) =>
+            {
+                return Err(HttpParseError::RequestTimeout(
+                    "request header read timed out".to_string(),
+                ));
+            }
             Err(e) => return Err(HttpParseError::Io(e.to_string())),
         };
         if available.is_empty() {
@@ -386,6 +475,7 @@ fn status_reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        408 => "Request Timeout",
         409 => "Conflict",
         413 => "Payload Too Large",
         422 => "Unprocessable Entity",
@@ -736,5 +826,92 @@ mod tests {
         let frame = rx2.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(frame.contains("event: update\n"));
         assert!(frame.contains("\"reason\":\"prune_test\""));
+    }
+
+    #[test]
+    fn header_deadline_applies_across_trickling_lines_and_formats_408() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let started = Instant::now();
+            let result = HttpRequest::parse_tcp_with_header_deadline(
+                &mut stream,
+                Duration::from_millis(450),
+                Some(Duration::from_secs(2)),
+            );
+            (result, started.elapsed())
+        });
+
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client
+            .write_all(b"GET /health HTTP/1.1\r\n")
+            .expect("send request line");
+        client.flush().unwrap();
+
+        // Keep sending header lines faster than the total deadline so a
+        // per-read socket timeout would keep resetting indefinitely.
+        for i in 0..10 {
+            thread::sleep(Duration::from_millis(120));
+            if client
+                .write_all(format!("X-Line-{i}: v\r\n").as_bytes())
+                .is_err()
+                || client.flush().is_err()
+            {
+                break;
+            }
+        }
+
+        let (result, elapsed) = server.join().unwrap();
+        assert!(
+            matches!(result, Err(HttpParseError::RequestTimeout(_))),
+            "expected RequestTimeout, got {result:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_millis(400) && elapsed < Duration::from_millis(1500),
+            "unexpected deadline duration: {elapsed:?}"
+        );
+
+        let mut buf = Vec::new();
+        HttpResponse::json(408, serde_json::json!({"error": "timeout"}))
+            .write_to(&mut buf)
+            .unwrap();
+        assert!(String::from_utf8(buf)
+            .unwrap()
+            .starts_with("HTTP/1.1 408 Request Timeout\r\n"));
+    }
+
+    #[test]
+    fn header_deadline_restores_body_timeout_for_valid_posts() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            HttpRequest::parse_tcp_with_header_deadline(
+                &mut stream,
+                Duration::from_millis(180),
+                Some(Duration::from_secs(3)),
+            )
+            .expect("parse POST with slow body")
+        });
+
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let body = r#"{"ok":true}"#;
+        let headers = format!(
+            "POST /api/test HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        client.write_all(headers.as_bytes()).unwrap();
+        client.flush().unwrap();
+        // Wait past the 180 ms header deadline before sending the body.
+        thread::sleep(Duration::from_millis(280));
+        client.write_all(body.as_bytes()).unwrap();
+        client.flush().unwrap();
+
+        let req = server.join().unwrap();
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.body, body.as_bytes());
     }
 }
