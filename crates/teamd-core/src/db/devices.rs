@@ -1070,16 +1070,14 @@ pub fn unregister_device(
         let Some(person_opt) = existing_person else {
             return Err(DbError::NotFound(format!("Device not found: {host_id}")));
         };
-        if let Some(person_id) = person_opt.filter(|s| !s.is_empty()) {
-            super::people::release_host_tasks_tx(
-                c,
-                host_id,
-                &person_id,
-                None,
-                "computer_disconnected",
-                now_ms(),
-            )?;
-        }
+        super::people::release_host_tasks_tx(
+            c,
+            host_id,
+            person_opt.as_deref().filter(|s| !s.is_empty()),
+            None,
+            "computer_disconnected",
+            now_ms(),
+        )?;
 
         c.execute(
             "UPDATE devices SET token_hash = '', status = 'revoked' WHERE host_id = ?1",
@@ -1315,6 +1313,7 @@ pub fn get_overview(
         "blocked_task": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("blocked_task")).count(),
         "merge_pr": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("merge_pr")).count(),
         "check_task": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("check_task")).count(),
+        "stalled_assignment": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("stalled_assignment")).count(),
     });
 
     let active_devices: Vec<&Value> = devices

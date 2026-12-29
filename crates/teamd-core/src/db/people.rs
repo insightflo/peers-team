@@ -439,7 +439,7 @@ fn release_person_tasks_tx(
         .query_map([person_id], |r| r.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     for host in hosts {
-        affected += release_host_tasks_tx(conn, &host, person_id, only_projects, audit_event, ts)?;
+        affected += release_host_tasks_tx(conn, &host, Some(person_id), only_projects, audit_event, ts)?;
     }
 
     // Also release active tasks assigned directly to this person as a human assignee.
@@ -503,29 +503,31 @@ fn release_person_tasks_tx(
 pub(crate) fn release_host_tasks_tx(
     conn: &Connection,
     host_id: &str,
-    person_id: &str,
+    person_id: Option<&str>,
     only_projects: Option<&[String]>,
     audit_event: &str,
     ts: i64,
 ) -> Result<usize, DbError> {
     let mut affected = 0usize;
     let mut tstmt = conn.prepare(
-        "SELECT t.task_id, t.project_id, t.status
+        "SELECT t.task_id, t.project_id, t.status, t.assignee_id
          FROM tasks t
          LEFT JOIN members m ON m.peer_id = t.assignee_id
          WHERE (t.assignee_id = ?1 OR m.host_id = ?1)
-           AND t.status IN ('dispatched', 'accepted', 'running', 'blocked')",
+           AND (t.assignee_kind IS NULL OR t.assignee_kind != 'human')
+           AND t.status IN ('queued', 'requeued', 'dispatched', 'accepted', 'running', 'blocked')",
     )?;
-    let rows: Vec<(String, String, String)> = tstmt
-        .query_map([host_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    let rows: Vec<(String, String, String, Option<String>)> = tstmt
+        .query_map([host_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<Result<Vec<_>, _>>()?;
-    for (task_id, proj_id, status) in rows {
+    for (task_id, proj_id, status, prev_assignee) in rows {
         if let Some(filter) = only_projects {
             if !filter.iter().any(|p| p == &proj_id) {
                 continue;
             }
         }
-        if status == "blocked" {
+        let keep_status = matches!(status.as_str(), "queued" | "requeued" | "blocked");
+        if keep_status {
             conn.execute(
                 "UPDATE tasks SET assignee_id = NULL, lease_until = NULL, updated_at = ?1, version = version + 1
                  WHERE task_id = ?2",
@@ -538,17 +540,23 @@ pub(crate) fn release_host_tasks_tx(
                 params![ts, task_id],
             )?;
         }
-        let detail = json!({
-            "from": status,
-            "to": if status == "blocked" { "blocked" } else { "queued" },
-            "person_id": person_id,
-            "host_id": host_id,
-        })
-        .to_string();
+        let mut detail = serde_json::Map::new();
+        detail.insert("from".into(), Value::from(status.as_str()));
+        detail.insert(
+            "to".into(),
+            Value::from(if keep_status { status.as_str() } else { "queued" }),
+        );
+        detail.insert("host_id".into(), Value::from(host_id));
+        if let Some(pid) = person_id.filter(|s| !s.is_empty()) {
+            detail.insert("person_id".into(), Value::from(pid));
+        }
+        if let Some(prev) = prev_assignee.as_deref().filter(|s| !s.is_empty()) {
+            detail.insert("previous_assignee_id".into(), Value::from(prev));
+        }
         conn.execute(
             "INSERT INTO task_audit (task_id, at, actor, event, detail)
              VALUES (?1, ?2, 'teamd', ?3, ?4)",
-            params![task_id, ts, audit_event, detail],
+            params![task_id, ts, audit_event, Value::Object(detail).to_string()],
         )?;
         affected += 1;
     }

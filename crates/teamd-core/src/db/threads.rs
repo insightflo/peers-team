@@ -1878,7 +1878,19 @@ fn resolve_inbox_assignee<'a>(row: &'a Map<String, Value>) -> &'a str {
         .unwrap_or("미배정")
 }
 
+/// Duration after which an unstarted agent-assigned task on a silent/never-seen
+/// device is surfaced in the inbox as `stalled_assignment`.
+pub const STALLED_ASSIGNMENT_MS: i64 = 60 * 60 * 1000;
+
 pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Value>, DbError> {
+    list_inbox_at(conn, project_id, now_ms())
+}
+
+pub fn list_inbox_at(
+    conn: &Connection,
+    project_id: Option<&str>,
+    now: i64,
+) -> Result<Vec<Value>, DbError> {
     let mut items: Vec<Value> = Vec::new();
     let params: Vec<SqlValue> = match project_id.filter(|s| !s.is_empty()) {
         Some(pid) => vec![SqlValue::Text(pid.to_string())],
@@ -2122,7 +2134,7 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         ),
         &params,
     )?;
-    let cutoff_24h = now_ms() - 24 * 3600 * 1000;
+    let cutoff_24h = now - 24 * 3600 * 1000;
     for t in ver_rows {
         let updated_or_created = map_i64(&t, "updated_at")
             .or_else(|| map_i64(&t, "created_at"))
@@ -2297,7 +2309,7 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
                      AND d.person_id IS NOT NULL
                )
                AND COALESCE(t.lease_until, t.updated_at + {TTL_VERIFYING_MS}) <= {now} {proj_filter_t}",
-            now = now_ms(),
+            now = now,
         ),
         &params,
     )?;
@@ -2330,6 +2342,138 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
                 "branch": t.get("branch").cloned().unwrap_or(Value::Null),
             },
         }));
+    }
+
+    // 8. stalled_assignment (queued/requeued agent task on silent/never device for >= 60 min)
+    let stalled_rows = query_maps(
+        conn,
+        &format!(
+            "SELECT t.*,
+                    a.name AS area_name,
+                    m.display_name AS member_name,
+                    d.host_id AS assignee_device_host_id,
+                    d.display_name AS assignee_device_name,
+                    d.status AS assignee_device_status,
+                    d.last_seen_at AS assignee_device_last_seen_at,
+                    ms.title AS milestone_title,
+                    (
+                        SELECT MAX(ta.at) FROM task_audit ta
+                        WHERE ta.task_id = t.task_id
+                          AND (
+                              ta.event IN ('assigned', 'dispatched')
+                              OR (
+                                  ta.event IN ('created', 'updated', 'transition')
+                                  AND json_extract(ta.detail, '$.assignee_id') IS NOT NULL
+                                  AND TRIM(CAST(json_extract(ta.detail, '$.assignee_id') AS TEXT)) != ''
+                              )
+                          )
+                    ) AS assigned_at_audit
+             FROM tasks t
+             LEFT JOIN areas a ON a.area_id = t.area_id
+             LEFT JOIN members m ON m.peer_id = t.assignee_id
+             LEFT JOIN devices d ON d.host_id = COALESCE(m.host_id, t.assignee_id)
+             LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+             WHERE t.status IN ('queued', 'requeued')
+               AND t.assignee_id IS NOT NULL
+               AND TRIM(t.assignee_id) != ''
+               AND COALESCE(t.assignee_kind, 'agent') != 'human'
+               AND (t.assignee_person_id IS NULL OR TRIM(t.assignee_person_id) = '')
+               AND (t.proposed_by_person_id IS NULL OR t.approved_at IS NOT NULL)
+               {proj_filter_t}"
+        ),
+        &params,
+    )?;
+    if !stalled_rows.is_empty() {
+        let mut status_by_task: HashMap<String, String> = HashMap::new();
+        for srow in query_maps(conn, "SELECT task_id, status FROM tasks", &[])? {
+            if let (Some(k), Some(v)) = (map_str(&srow, "task_id"), map_str(&srow, "status")) {
+                status_by_task.insert(k.to_string(), v.to_string());
+            }
+        }
+        let mut seen_stalled_ids: HashSet<String> = HashSet::new();
+        for t in stalled_rows {
+            let tid = map_str(&t, "task_id").unwrap_or("");
+            if tid.is_empty()
+                || blocked_task_ids.contains(tid)
+                || !seen_stalled_ids.insert(tid.to_string())
+            {
+                continue;
+            }
+            if map_str(&t, "assignee_device_host_id").is_none() {
+                continue;
+            }
+            let dev_status = map_str(&t, "assignee_device_status").unwrap_or("");
+            let dev_last_seen = map_i64(&t, "assignee_device_last_seen_at");
+            let pres = compute_device_presence(dev_status, dev_last_seen, now);
+            if pres.presence != "silent" && pres.presence != "never" {
+                continue;
+            }
+            let deps = parse_json_str(t.get("depends_on"), Value::Array(Vec::new()));
+            let blocked_by_dep = deps.as_array().is_some_and(|arr| {
+                arr.iter().filter_map(Value::as_str).any(|dep_id| {
+                    let dep_id = dep_id.trim();
+                    !dep_id.is_empty()
+                        && !status_by_task
+                            .get(dep_id)
+                            .is_some_and(|st| PROGRESS_DONE_STATUSES.contains(&st.as_str()))
+                })
+            });
+            if blocked_by_dep {
+                continue;
+            }
+            let assigned_at = map_i64(&t, "assigned_at_audit")
+                .or_else(|| map_i64(&t, "updated_at"))
+                .or_else(|| map_i64(&t, "created_at"))
+                .unwrap_or(0);
+            let last_seen_effective = dev_last_seen.filter(|&v| v > 0).unwrap_or(0);
+            let reference_ts = assigned_at.max(last_seen_effective);
+            if reference_ts <= 0 {
+                continue;
+            }
+            let elapsed_ms = now.saturating_sub(reference_ts);
+            if elapsed_ms < STALLED_ASSIGNMENT_MS {
+                continue;
+            }
+            let wait_minutes = elapsed_ms / 60_000;
+            let assignee_id = map_str(&t, "assignee_id").unwrap_or("");
+            let assignee_name = map_str(&t, "member_name")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    map_str(&t, "assignee_device_name")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or(assignee_id);
+            let aid = map_str(&t, "area_id").unwrap_or("");
+            let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
+            let title = map_str(&t, "title").unwrap_or("");
+            items.push(json!({
+                "id": format!("inbox-stalled-{tid}"),
+                "kind": "stalled_assignment",
+                "severity": "warn",
+                "title": format!("{assignee_name}에게 맡긴 할일이 시작되지 않았어요"),
+                "subtitle": format!("{title} · 영역: {area_label} · {wait_minutes}분째 대기"),
+                "ref_id": tid,
+                "area_id": aid,
+                "area_name": area_label,
+                "created_at": reference_ts,
+                "task_id": tid,
+                "meta": {
+                    "milestone_id": t.get("milestone_id").cloned().unwrap_or(Value::Null),
+                    "milestone_title": t.get("milestone_title").cloned().unwrap_or(Value::Null),
+                    "affected_areas": if area_label.is_empty() { Vec::new() } else { vec![area_label] },
+                    "task_id": tid,
+                    "task_title": title,
+                    "assignee_id": assignee_id,
+                    "assignee_name": assignee_name,
+                    "device_presence": pres.presence,
+                    "wait_minutes": wait_minutes,
+                    "pr_number": t.get("pr_number").cloned().unwrap_or(Value::Null),
+                    "branch": t.get("branch").cloned().unwrap_or(Value::Null),
+                },
+            }));
+        }
     }
 
     items.sort_by(|a, b| {
