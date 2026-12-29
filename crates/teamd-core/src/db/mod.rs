@@ -21,6 +21,7 @@ mod milestones;
 mod areas;
 mod threads;
 mod devices;
+mod flow;
 mod auth_mcp;
 mod people;
 
@@ -31,6 +32,7 @@ pub use milestones::*;
 pub use areas::*;
 pub use threads::*;
 pub use devices::*;
+pub use flow::*;
 pub use auth_mcp::*;
 pub use people::*;
 
