@@ -470,6 +470,7 @@ class BrokerClient:
                 SET status = 'dispatched',
                     broker_msg_id = ?,
                     lease_until = ?,
+                    version = version + 1,
                     updated_at = ?
                 WHERE task_id = ?
                 """,
@@ -544,6 +545,7 @@ class BrokerClient:
                     UPDATE tasks
                     SET status = 'accepted',
                         lease_until = ?,
+                        version = version + 1,
                         updated_at = ?
                     WHERE task_id = ? AND status = 'dispatched'
                     """,

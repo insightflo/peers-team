@@ -30,7 +30,18 @@ VALID_TASK_STATUSES = frozenset(
     }
 )
 CLOSED_TASK_STATUSES = frozenset({"done", "cancelled", "human_closed"})
+DONE_PROGRESS_STATUSES = frozenset({"done", "human_closed"})
 VALID_MILESTONE_STATUSES = frozenset({"planned", "active", "at_risk", "done", "cancelled"})
+HEALTH_AT_RISK_BLOCKED_DAYS = 7
+HEALTH_AT_RISK_LOW_PROGRESS_DAYS = 3
+HEALTH_AT_RISK_REMAINING_RATIO = 0.5
+_HEALTH_DAY_MS = 24 * 60 * 60 * 1000
+PRESENCE_ONLINE_MS = 2 * 60 * 1000
+PRESENCE_SLOW_MS = 10 * 60 * 1000
+_PRESENCE_MIN_MS = 60 * 1000
+LIVE_WORK_WINDOW_MS = 10 * 60 * 1000
+MAX_CLOCK_SKEW_MS = 2 * 60 * 1000
+STUCK_ELIGIBLE_TASK_STATUSES = frozenset({"dispatched", "accepted", "running"})
 VALID_PRIORITIES = frozenset({"P0", "P1", "P2"})
 VALID_THREAD_KINDS = frozenset({"risk", "agreement", "blocker", "decision"})
 VALID_THREAD_SEVERITIES = frozenset({"info", "warn", "critical"})
@@ -158,7 +169,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   close_reason   TEXT,
   created_by     TEXT NOT NULL,
   created_at     INTEGER NOT NULL,
-  updated_at     INTEGER NOT NULL
+  updated_at     INTEGER NOT NULL,
+  proposed_by_person_id TEXT,
+  approved_at    INTEGER,
+  version        INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS evidence (
@@ -338,6 +352,14 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE tasks ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
         )
+    if "proposed_by_person_id" not in task_cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN proposed_by_person_id TEXT")
+    if "approved_at" not in task_cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN approved_at INTEGER")
+    if "version" not in task_cols:
+        conn.execute(
+            "ALTER TABLE tasks ADD COLUMN version INTEGER NOT NULL DEFAULT 1"
+        )
     conn.execute("PRAGMA foreign_keys=ON;")
 
 
@@ -505,6 +527,23 @@ def _parse_drift_warn_n(value: Any, default: int = 20) -> int:
     return parsed
 
 
+def _is_unapproved_proposal(task: sqlite3.Row | dict[str, Any]) -> bool:
+    """Return True when a task row is an unapproved member proposal."""
+    keys = task.keys()
+    if "proposed_by_person_id" not in keys:
+        return False
+    proposed_by = task["proposed_by_person_id"]
+    if not proposed_by or not str(proposed_by).strip():
+        return False
+    approved_at = task["approved_at"] if "approved_at" in keys else None
+    return approved_at is None
+
+
+def _counts_toward_progress(task: sqlite3.Row | dict[str, Any]) -> bool:
+    """Return True when a task belongs in progress denominators."""
+    return task["status"] != "cancelled" and not _is_unapproved_proposal(task)
+
+
 def _project_summary(conn: sqlite3.Connection, project_id: str) -> dict[str, int]:
     milestone_count = int(
         conn.execute(
@@ -522,13 +561,58 @@ def _project_summary(conn: sqlite3.Connection, project_id: str) -> dict[str, int
     )
 
     task_rows = conn.execute(
-        "SELECT status, pr_number FROM tasks WHERE project_id = ?",
+        """
+        SELECT t.status, t.pr_number, t.lease_until, t.last_heartbeat, t.updated_at,
+               t.proposed_by_person_id, t.approved_at,
+               t.assignee_id,
+               d.last_seen_at AS _assignee_device_last_seen_at,
+               d.status AS _assignee_device_status
+        FROM tasks t
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN devices d ON d.host_id = m.host_id
+        WHERE t.project_id = ?
+        """,
         (project_id,),
     ).fetchall()
-    task_total = len(task_rows)
-    task_done = sum(1 for t in task_rows if t["status"] == "done")
-    task_running = sum(1 for t in task_rows if t["status"] in ACTIVE_TASK_STATUSES)
-    task_blocked = sum(1 for t in task_rows if t["status"] == "blocked")
+    current_ms = now_ms()
+    countable_tasks = [t for t in task_rows if _counts_toward_progress(t)]
+    task_total = len(countable_tasks)
+    task_done = sum(1 for t in countable_tasks if t["status"] in DONE_PROGRESS_STATUSES)
+    task_running = sum(
+        1 for t in countable_tasks if t["status"] in ACTIVE_TASK_STATUSES
+    )
+    task_live_running = 0
+    task_live_verifying = 0
+    task_stale_active = 0
+    task_quiet_device = 0
+    for t in countable_tasks:
+        st = t["status"]
+        pres_info = _task_device_presence_info(
+            st,
+            t["assignee_id"],
+            t["_assignee_device_last_seen_at"],
+            t["_assignee_device_status"],
+            current_ms,
+        )
+        is_quiet_stuck = pres_info["maybe_stuck"]
+        if is_quiet_stuck:
+            task_quiet_device += 1
+        if st not in ("running", "verifying"):
+            continue
+        lease_live = (
+            t["lease_until"] is not None and int(t["lease_until"]) > current_ms
+        )
+        heartbeat_live = is_fresh_liveness_ts(t["last_heartbeat"], current_ms)
+        updated_live = is_fresh_liveness_ts(t["updated_at"], current_ms)
+        if not is_quiet_stuck and (lease_live or heartbeat_live or updated_live):
+            if st == "running":
+                task_live_running += 1
+            else:
+                task_live_verifying += 1
+        else:
+            task_stale_active += 1
+    task_live_working = task_live_running + task_live_verifying
+    task_blocked = sum(1 for t in countable_tasks if t["status"] == "blocked")
 
     open_prs: set[int] = set()
     for a in area_rows:
@@ -547,6 +631,11 @@ def _project_summary(conn: sqlite3.Connection, project_id: str) -> dict[str, int
         "task_total": task_total,
         "task_done": task_done,
         "task_running": task_running,
+        "task_live_running": task_live_running,
+        "task_live_verifying": task_live_verifying,
+        "task_live_working": task_live_working,
+        "task_stale_active": task_stale_active,
+        "task_quiet_device": task_quiet_device,
         "task_blocked": task_blocked,
         "open_pr_count": len(open_prs),
         "inbox_count": inbox_count,
@@ -823,12 +912,361 @@ def _validate_date_range(start_at: int | None, due_at: int | None) -> None:
         raise ValueError("start_at cannot be greater than due_at.")
 
 
-def _enrich_task_row(row: sqlite3.Row) -> dict[str, Any]:
+def is_fresh_liveness_ts(ts: int | str | None, now: int) -> bool:
+    if ts is None or isinstance(ts, bool):
+        return False
+    if isinstance(ts, str) and not ts.strip():
+        return False
+    try:
+        ts_val = int(ts)
+    except (TypeError, ValueError):
+        return False
+    return (
+        ts_val > 0
+        and ts_val <= now + MAX_CLOCK_SKEW_MS
+        and (now - ts_val) <= LIVE_WORK_WINDOW_MS
+    )
+
+
+def _task_device_presence_info(
+    status: str | None,
+    assignee_id: str | None,
+    device_last_seen_at: int | str | None,
+    device_status: str | None,
+    now: int,
+) -> dict[str, Any]:
+    if not assignee_id or device_status is None:
+        return {
+            "device_presence": None,
+            "device_silent": False,
+            "device_silent_minutes": None,
+            "maybe_stuck": False,
+            "stuck_reason": None,
+        }
+    pres = compute_device_presence(
+        device_last_seen_at, status=device_status, now=now
+    )
+    is_stuck = (
+        status in STUCK_ELIGIBLE_TASK_STATUSES and pres["presence"] == "silent"
+    )
+    if is_stuck:
+        mins = pres["silent_minutes"]
+        reason = f"{mins}분째 신호 없음" if mins is not None else "신호 없음"
+        return {
+            "device_presence": pres["presence"],
+            "device_silent": True,
+            "device_silent_minutes": mins,
+            "maybe_stuck": True,
+            "stuck_reason": reason,
+        }
+    return {
+        "device_presence": pres["presence"],
+        "device_silent": False,
+        "device_silent_minutes": None,
+        "maybe_stuck": False,
+        "stuck_reason": None,
+    }
+
+
+def _task_device_silent_info(
+    status: str | None,
+    assignee_id: str | None,
+    device_last_seen_at: int | str | None,
+    device_status: str | None,
+    now: int,
+) -> tuple[bool, int | None]:
+    info = _task_device_presence_info(
+        status, assignee_id, device_last_seen_at, device_status, now
+    )
+    return info["device_silent"], info["device_silent_minutes"]
+
+
+def _enrich_task_row(row: sqlite3.Row, now: int | None = None) -> dict[str, Any]:
     d = dict(row)
+    device_last_seen_at = d.pop("_assignee_device_last_seen_at", None)
+    device_status = d.pop("_assignee_device_status", None)
     d["depends_on"] = _parse_json(d.get("depends_on"), [])
     d["start_at"] = d.get("start_at")
     d["sort_order"] = int(d.get("sort_order") or 0)
+    d["version"] = int(d.get("version") or 1)
+    current_ms = now_ms() if now is None else int(now)
+    pres_info = _task_device_presence_info(
+        d.get("status"),
+        d.get("assignee_id"),
+        device_last_seen_at,
+        device_status,
+        current_ms,
+    )
+    d["device_presence"] = pres_info["device_presence"]
+    d["device_silent"] = pres_info["device_silent"]
+    d["device_silent_minutes"] = pres_info["device_silent_minutes"]
+    d["maybe_stuck"] = pres_info["maybe_stuck"]
+    d["stuck_reason"] = pres_info["stuck_reason"]
     return d
+
+
+def _non_empty_trimmed(val: Any) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    return s if s else None
+
+
+def _parse_expected_version(raw: Any) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        raise ValueError("expected_version must be an integer >= 1.")
+    if isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return None
+        try:
+            val = int(s)
+        except ValueError as exc:
+            raise ValueError("expected_version must be an integer >= 1.") from exc
+    else:
+        raise ValueError("expected_version must be an integer >= 1.")
+    if val < 1:
+        raise ValueError("expected_version must be an integer >= 1.")
+    return val
+
+
+def _extract_block_reason_from_audit(event: str, detail: Any) -> str | None:
+    parsed = _parse_json(detail, None)
+    if not isinstance(parsed, dict) or parsed.get("to") != "blocked":
+        return None
+    reason = _non_empty_trimmed(parsed.get("close_reason")) or _non_empty_trimmed(
+        parsed.get("reason")
+    )
+    if reason is not None:
+        return reason
+    if event == "attempts_exhausted":
+        attempt = parsed.get("attempt")
+        max_attempts = parsed.get("max_attempts")
+        if isinstance(attempt, int) and isinstance(max_attempts, int):
+            return (
+                f"임대 만료로 최대 시도 횟수({attempt}/{max_attempts}회)에 도달해 차단되었습니다."
+            )
+    return None
+
+
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _load_block_reasons(
+    conn: sqlite3.Connection, task_ids: list[str]
+) -> dict[str, str]:
+    """Resolve current block_reason strictly from current block audit or post-block non-auto records."""
+    reasons: dict[str, str] = {}
+    has_task_comments = _table_exists(conn, "task_comments")
+    seen: set[str] = set()
+    for task_id in task_ids:
+        if not task_id or task_id in seen:
+            continue
+        seen.add(task_id)
+        audit_rows = conn.execute(
+            """
+            SELECT event, at, detail
+            FROM task_audit
+            WHERE task_id = ?
+              AND event IN ('transition', 'evidence_rejected', 'rework', 'evidence_blocked', 'attempts_exhausted')
+            ORDER BY seq DESC
+            """,
+            (task_id,),
+        ).fetchall()
+        found: str | None = None
+        blocked_at: int | None = None
+        for row in audit_rows:
+            parsed = _parse_json(row["detail"], None)
+            if isinstance(parsed, dict) and parsed.get("to") == "blocked":
+                blocked_at = int(row["at"]) if row["at"] is not None else None
+                found = _extract_block_reason_from_audit(row["event"], row["detail"])
+                break
+        if found is None and has_task_comments:
+            if blocked_at is not None:
+                comment = conn.execute(
+                    """
+                    SELECT body FROM task_comments
+                    WHERE task_id = ?
+                      AND entry_kind = 'blocker'
+                      AND created_at > ?
+                    ORDER BY created_at DESC, comment_id DESC
+                    LIMIT 1
+                    """,
+                    (task_id, blocked_at),
+                ).fetchone()
+            else:
+                comment = conn.execute(
+                    """
+                    SELECT body FROM task_comments
+                    WHERE task_id = ?
+                      AND entry_kind = 'blocker'
+                    ORDER BY created_at DESC, comment_id DESC
+                    LIMIT 1
+                    """,
+                    (task_id,),
+                ).fetchone()
+            if comment is not None:
+                found = _non_empty_trimmed(comment["body"])
+        if found is None:
+            if blocked_at is not None:
+                thr = conn.execute(
+                    """
+                    SELECT tc.body AS body, th.title AS title
+                    FROM threads th
+                    LEFT JOIN thread_comments tc ON tc.thread_id = th.thread_id
+                    WHERE th.task_id = ?
+                      AND th.kind = 'blocker'
+                      AND th.created_by != 'teamd'
+                      AND th.status IN ('open', 'needs_human')
+                      AND COALESCE(tc.created_at, th.created_at) > ?
+                    ORDER BY COALESCE(tc.created_at, th.created_at) DESC, th.thread_id DESC
+                    LIMIT 1
+                    """,
+                    (task_id, blocked_at),
+                ).fetchone()
+            else:
+                thr = conn.execute(
+                    """
+                    SELECT tc.body AS body, th.title AS title
+                    FROM threads th
+                    LEFT JOIN thread_comments tc ON tc.thread_id = th.thread_id
+                    WHERE th.task_id = ?
+                      AND th.kind = 'blocker'
+                      AND th.created_by != 'teamd'
+                      AND th.status IN ('open', 'needs_human')
+                    ORDER BY COALESCE(th.updated_at, th.created_at) DESC, th.thread_id DESC, tc.created_at ASC
+                    LIMIT 1
+                    """,
+                    (task_id,),
+                ).fetchone()
+            if thr is not None:
+                found = _non_empty_trimmed(thr["body"]) or _non_empty_trimmed(
+                    thr["title"]
+                )
+        if found is not None:
+            reasons[task_id] = found
+    return reasons
+
+
+def _attach_block_reasons(
+    conn: sqlite3.Connection, tasks: list[dict[str, Any]]
+) -> None:
+    blocked_ids = [
+        t["task_id"] for t in tasks if t.get("status") == "blocked" and t.get("task_id")
+    ]
+    reasons = _load_block_reasons(conn, blocked_ids) if blocked_ids else {}
+    for task in tasks:
+        if task.get("status") == "blocked":
+            task["block_reason"] = reasons.get(task.get("task_id", ""))
+        else:
+            task["block_reason"] = None
+
+
+def _format_blocked_subtitle(
+    block_reason: str | None, assignee: str, attempt: int, reworks: int
+) -> str:
+    base = f"담당: {assignee} · attempt {attempt} · reworks {reworks}"
+    reason = _non_empty_trimmed(block_reason)
+    if reason is None:
+        return base
+    single_line = reason.splitlines()[0].strip() if reason.splitlines() else reason
+    preview = (
+        f"{single_line[:120]}…" if len(single_line) > 120 else single_line
+    )
+    return f"{preview} · {base}"
+
+
+def _notify_cancelled_dependency_dependents(
+    conn: sqlite3.Connection,
+    cancelled_task_id: str,
+    actor: str,
+    reason: str | None,
+    ts: int,
+) -> list[str]:
+    closed_placeholders = ",".join("?" for _ in CLOSED_TASK_STATUSES)
+    rows = conn.execute(
+        f"SELECT task_id, depends_on FROM tasks WHERE status NOT IN ({closed_placeholders})",
+        tuple(CLOSED_TASK_STATUSES),
+    ).fetchall()
+    notified: list[str] = []
+    for row in rows:
+        dep_tid = row["task_id"]
+        if dep_tid == cancelled_task_id:
+            continue
+        deps = _parse_json(row["depends_on"], [])
+        if not isinstance(deps, list):
+            continue
+        if cancelled_task_id not in {
+            d.strip() for d in deps if isinstance(d, str) and d.strip()
+        }:
+            continue
+        detail = {
+            "cancelled_task_id": cancelled_task_id,
+            "reason": _non_empty_trimmed(reason),
+        }
+        conn.execute(
+            """
+            INSERT INTO task_audit (task_id, at, actor, event, detail)
+            VALUES (?, ?, ?, 'dependency_cancelled', ?)
+            """,
+            (dep_tid, ts, actor, json.dumps(detail, ensure_ascii=False)),
+        )
+        notified.append(dep_tid)
+    return notified
+
+
+def _close_auto_blocker_threads(
+    conn: sqlite3.Connection,
+    task_id: str,
+    actor: str,
+    resolution: str,
+    ts: int,
+) -> None:
+    thread_cols = {
+        r["name"] for r in conn.execute("PRAGMA table_info(threads)").fetchall()
+    }
+    if "waiting_on" in thread_cols:
+        conn.execute(
+            """
+            UPDATE threads
+            SET status = 'resolved',
+                resolution = ?,
+                decided_by = ?,
+                decided_at = ?,
+                waiting_on = 'none',
+                updated_at = ?
+            WHERE task_id = ?
+              AND kind = 'blocker'
+              AND created_by = 'teamd'
+              AND status IN ('open', 'needs_human')
+            """,
+            (resolution, actor, ts, ts, task_id),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE threads
+            SET status = 'resolved',
+                resolution = ?,
+                decided_by = ?,
+                decided_at = ?,
+                updated_at = ?
+            WHERE task_id = ?
+              AND kind = 'blocker'
+              AND created_by = 'teamd'
+              AND status IN ('open', 'needs_human')
+            """,
+            (resolution, actor, ts, ts, task_id),
+        )
 
 
 def list_tasks(
@@ -837,6 +1275,7 @@ def list_tasks(
     milestone_id: str | None = None,
     status: str | None = None,
     area_id: str | None = None,
+    now: int | None = None,
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -866,11 +1305,14 @@ def list_tasks(
             a.name AS area_name,
             m.display_name AS assignee_name,
             m.host_id AS assignee_host,
+            d.last_seen_at AS _assignee_device_last_seen_at,
+            d.status AS _assignee_device_status,
             ms.title AS milestone_title,
             (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN devices d ON d.host_id = m.host_id
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         {where_sql}
         ORDER BY
@@ -878,26 +1320,253 @@ def list_tasks(
             t.created_at ASC
     """
     rows = conn.execute(sql, params).fetchall()
-    return [_enrich_task_row(r) for r in rows]
+    current_ms = now_ms() if now is None else int(now)
+    tasks = [_enrich_task_row(r, now=current_ms) for r in rows]
+    _attach_block_reasons(conn, tasks)
+    return tasks
 
 
-def get_task(conn: sqlite3.Connection, task_id: str) -> dict[str, Any] | None:
+def get_task(
+    conn: sqlite3.Connection, task_id: str, now: int | None = None
+) -> dict[str, Any] | None:
     sql = """
         SELECT
             t.*,
             a.name AS area_name,
             m.display_name AS assignee_name,
             m.host_id AS assignee_host,
+            d.last_seen_at AS _assignee_device_last_seen_at,
+            d.status AS _assignee_device_status,
             ms.title AS milestone_title,
             (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN devices d ON d.host_id = m.host_id
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         WHERE t.task_id = ?
     """
     row = conn.execute(sql, (task_id,)).fetchone()
-    return _enrich_task_row(row) if row else None
+    if row is None:
+        return None
+    task = _enrich_task_row(row, now=now)
+    _attach_block_reasons(conn, [task])
+    return task
+
+
+_ASCII_LOWER_TRANS = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
+)
+
+
+def _ascii_lower(value: str) -> str:
+    return value.translate(_ASCII_LOWER_TRANS)
+
+
+def _task_row_visible_for_dep(
+    allowed_projects: set[str] | frozenset[str] | None,
+    person_id: str | None,
+    project_id: str,
+    proposed_by_person_id: str | None,
+    approved_at: int | None,
+) -> bool:
+    if allowed_projects is None:
+        return True
+    if project_id not in allowed_projects:
+        return False
+    is_unapproved = (
+        bool(proposed_by_person_id and str(proposed_by_person_id).strip())
+        and approved_at is None
+    )
+    if is_unapproved:
+        return person_id is not None and proposed_by_person_id == person_id
+    return True
+
+
+def _escape_sql_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _resolve_dependency_task_id(
+    conn: sqlite3.Connection,
+    raw_entry: str,
+    allowed_projects: set[str] | frozenset[str] | None = None,
+    person_id: str | None = None,
+) -> str:
+    # 1. Exact canonical task_id match first.
+    exact = conn.execute(
+        """
+        SELECT task_id, project_id, proposed_by_person_id, approved_at
+        FROM tasks
+        WHERE task_id = ?
+        """,
+        (raw_entry,),
+    ).fetchone()
+    if exact is not None:
+        if _task_row_visible_for_dep(
+            allowed_projects,
+            person_id,
+            exact["project_id"] or "",
+            exact["proposed_by_person_id"],
+            exact["approved_at"],
+        ):
+            return str(exact["task_id"])
+        # Fail identically to a missing task so non-visible IDs are not leaked.
+        raise ValueError(f"Unknown depends_on task_id: {raw_entry}")
+
+    # 2. Short ID / suffix match (optional single leading '#').
+    suffix = raw_entry[1:] if raw_entry.startswith("#") else raw_entry
+    if not suffix or any(ch.isspace() for ch in suffix):
+        raise ValueError(f"Unknown depends_on task_id: {raw_entry}")
+    if len(suffix) < MIN_DEPENDS_ON_SUFFIX_LEN:
+        raise ValueError(
+            f"Unknown depends_on task_id: {raw_entry} "
+            f"(short ID suffix must be at least {MIN_DEPENDS_ON_SUFFIX_LEN} characters)."
+        )
+
+    suffix_lower = _ascii_lower(suffix)
+    like_pattern = f"%{_escape_sql_like(suffix)}"
+    candidates = conn.execute(
+        """
+        SELECT task_id, project_id, proposed_by_person_id, approved_at
+        FROM tasks
+        WHERE task_id LIKE ? ESCAPE '\\'
+        ORDER BY task_id ASC
+        """,
+        (like_pattern,),
+    ).fetchall()
+
+    matches: list[str] = []
+    for row in candidates:
+        tid = row["task_id"]
+        if not tid:
+            continue
+        if not _ascii_lower(str(tid)).endswith(suffix_lower):
+            continue
+        if _task_row_visible_for_dep(
+            allowed_projects,
+            person_id,
+            row["project_id"] or "",
+            row["proposed_by_person_id"],
+            row["approved_at"],
+        ):
+            matches.append(str(tid))
+
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) == 0:
+        raise ValueError(f"Unknown depends_on task_id: {raw_entry}")
+    raise ValueError(
+        f"Ambiguous depends_on task_id '{raw_entry}': matches {len(matches)} tasks; "
+        "use the full task_id."
+    )
+
+
+def _find_dependency_cycle(
+    conn: sqlite3.Connection,
+    start_task_id: str,
+    dep_id: str,
+) -> list[str] | None:
+    visited: set[str] = set()
+    stack: list[tuple[str, list[str]]] = [(dep_id, [start_task_id, dep_id])]
+    while stack:
+        cur_id, path = stack.pop()
+        if cur_id in visited:
+            continue
+        visited.add(cur_id)
+        row = conn.execute(
+            "SELECT depends_on FROM tasks WHERE task_id = ?",
+            (cur_id,),
+        ).fetchone()
+        if row is None:
+            continue
+        deps = _parse_json(row["depends_on"], [])
+        if not isinstance(deps, list):
+            continue
+        for item in deps:
+            if not isinstance(item, str):
+                continue
+            nxt = item.strip()
+            if not nxt:
+                continue
+            if nxt == start_task_id:
+                return [*path, start_task_id]
+            if nxt not in visited:
+                stack.append((nxt, [*path, nxt]))
+    return None
+
+
+MIN_DEPENDS_ON_SUFFIX_LEN = 4
+
+
+def validate_and_resolve_depends_on(
+    conn: sqlite3.Connection,
+    task_id: str,
+    raw_depends_on: Any,
+    allowed_projects: set[str] | frozenset[str] | None = None,
+    person_id: str | None = None,
+    existing_depends_on: list[str] | set[str] | frozenset[str] | None = None,
+) -> list[str]:
+    """Resolve and validate a ``depends_on`` list against existing tasks.
+
+    - Rejects non-list inputs and non-string entries with ``ValueError``.
+    - Preserves unchanged entries from ``existing_depends_on`` so legacy invalid
+      or cyclic rows can be re-saved or pruned without failing validation.
+    - For newly added entries, resolves exact canonical ``task_id`` first;
+      otherwise resolves a short ID (optional single leading ``#``, e.g.
+      ``#8666``, at least 4 characters after any ``#``) matching exactly one
+      visible existing task ID as a suffix (ASCII case-insensitive, SQL ``LIKE``
+      wildcards escaped). Fails closed on 0 or >1 matches.
+    - When ``allowed_projects`` is not ``None``, enforces visibility scope
+      (``project_id`` in ``allowed_projects``, and unapproved proposals visible
+      only to ``person_id``) before counting matches and before returning error
+      messages to prevent existence or ambiguity-oracle leaks.
+    - Rejects self-dependencies and reachable cycles (DFS with ``visited`` set
+      so legacy cycles never hang). Omits hidden intermediate IDs when
+      ``allowed_projects`` is set.
+    - Deduplicates resolved canonical IDs while preserving input order.
+    """
+    if not isinstance(raw_depends_on, list):
+        raise ValueError("depends_on must be a list of task IDs.")
+
+    existing_set: set[str] = set()
+    if existing_depends_on:
+        for existing_item in existing_depends_on:
+            if isinstance(existing_item, str):
+                ex_trimmed = existing_item.strip()
+                if ex_trimmed:
+                    existing_set.add(ex_trimmed)
+
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for item in raw_depends_on:
+        if not isinstance(item, str):
+            raise ValueError("depends_on entries must be task ID strings.")
+        trimmed = item.strip()
+        if not trimmed:
+            continue
+        if trimmed in existing_set:
+            if trimmed not in seen:
+                seen.add(trimmed)
+                resolved.append(trimmed)
+            continue
+        canonical = _resolve_dependency_task_id(
+            conn, trimmed, allowed_projects=allowed_projects, person_id=person_id
+        )
+        if canonical == task_id:
+            raise ValueError(f"Task '{task_id}' cannot depend on itself.")
+        cycle = _find_dependency_cycle(conn, task_id, canonical)
+        if cycle is not None:
+            if allowed_projects is not None:
+                raise ValueError(
+                    f"Cyclic depends_on detected: '{task_id}' -> '{canonical}' "
+                    "creates a dependency cycle."
+                )
+            raise ValueError(f"Cyclic depends_on detected: {' -> '.join(cycle)}.")
+        if canonical not in seen:
+            seen.add(canonical)
+            resolved.append(canonical)
+    return resolved
 
 
 def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
@@ -930,16 +1599,19 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
     if status not in VALID_TASK_STATUSES:
         raise ValueError(f"Invalid task status: {status}")
 
-    depends_on = data.get("depends_on") or []
-    if not isinstance(depends_on, list):
-        raise ValueError("depends_on must be a list of task IDs.")
+    task_id = data.get("task_id") or new_id("T-")
+
+    raw_depends_on = data.get("depends_on")
+    if raw_depends_on is None:
+        depends_on: list[str] = []
+    else:
+        depends_on = validate_and_resolve_depends_on(conn, task_id, raw_depends_on)
 
     start_at = _parse_optional_int(data.get("start_at"), "start_at")
     due_at = _parse_optional_int(data.get("due_at"), "due_at")
     _validate_date_range(start_at, due_at)
     sort_order = _parse_sort_order(data.get("sort_order"), default=0)
 
-    task_id = data.get("task_id") or new_id("T-")
     parent_task_id = data.get("parent_task_id") or None
     if parent_task_id == task_id:
         raise ValueError("parent_task_id cannot reference the task itself.")
@@ -1033,199 +1705,199 @@ def update_task(
     data: dict[str, Any],
     actor: str = "human",
 ) -> dict[str, Any]:
-    existing = conn.execute(
-        "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
-    ).fetchone()
-    if existing is None:
-        raise LookupError(f"Task not found: {task_id}")
-
-    updates: dict[str, Any] = {}
-    changes: dict[str, dict[str, Any]] = {}
-
-    if "title" in data:
-        title = (data.get("title") or "").strip()
-        if not title:
-            raise ValueError("Task title cannot be empty.")
-        updates["title"] = title
-        if title != existing["title"]:
-            changes["title"] = {"from": existing["title"], "to": title}
-
-    if "milestone_id" in data:
-        raw_ms = data.get("milestone_id")
-        if raw_ms is None or raw_ms == "":
-            ms_id = None
-        else:
-            ms_id = str(raw_ms).strip()
-            ms_row = conn.execute(
-                "SELECT project_id FROM milestones WHERE milestone_id = ?", (ms_id,)
-            ).fetchone()
-            if ms_row is None:
-                raise ValueError(f"Unknown milestone_id: {ms_id}")
-            if ms_row["project_id"] != existing["project_id"]:
-                raise ValueError("milestone_id does not belong to the task's project.")
-        updates["milestone_id"] = ms_id
-        if ms_id != existing["milestone_id"]:
-            changes["milestone_id"] = {"from": existing["milestone_id"], "to": ms_id}
-
-    if "parent_task_id" in data:
-        raw_parent = data.get("parent_task_id")
-        if raw_parent is None or raw_parent == "":
-            parent_id = None
-        else:
-            parent_id = str(raw_parent).strip()
-            if parent_id == task_id:
-                raise ValueError("parent_task_id cannot reference the task itself.")
-            cur: str | None = parent_id
-            visited = {task_id}
-            while cur is not None:
-                if cur in visited:
-                    raise ValueError("Cyclic parent_task_id relationship is not allowed.")
-                visited.add(cur)
-                p_row = conn.execute(
-                    "SELECT parent_task_id, project_id FROM tasks WHERE task_id = ?",
-                    (cur,),
-                ).fetchone()
-                if p_row is None:
-                    if cur == parent_id:
-                        raise ValueError(f"Unknown parent_task_id: {parent_id}")
-                    break
-                if cur == parent_id and p_row["project_id"] != existing["project_id"]:
-                    raise ValueError("parent_task_id must belong to the same project.")
-                cur = p_row["parent_task_id"]
-        updates["parent_task_id"] = parent_id
-        if parent_id != existing["parent_task_id"]:
-            changes["parent_task_id"] = {
-                "from": existing["parent_task_id"],
-                "to": parent_id,
-            }
-
-    if "area_id" in data:
-        area_ref = (data.get("area_id") or "").strip()
-        if not area_ref:
-            raise ValueError("area_id cannot be empty.")
-        area = _resolve_area_row(conn, area_ref, project_id=existing["project_id"])
-        if area is None:
-            raise ValueError(f"Unknown area: {area_ref}")
-        if area["approved_by"] is None:
-            raise ValueError(
-                f"Area '{area['name']}' is not approved yet (approved_by IS NULL)."
+    expected_version = _parse_expected_version(data.get("expected_version"))
+    with transaction(conn):
+        existing = conn.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        if existing is None:
+            raise LookupError(f"Task not found: {task_id}")
+        current_version = int(existing["version"] or 1)
+        if expected_version is not None and current_version != expected_version:
+            raise ConflictError(
+                f"Task was updated concurrently (expected version {expected_version}, "
+                f"current {current_version}); please re-read and retry."
             )
-        if area["project_id"] != existing["project_id"]:
-            raise ValueError("area_id does not belong to the task's project.")
-        updates["area_id"] = area["area_id"]
-        if area["area_id"] != existing["area_id"]:
-            changes["area_id"] = {"from": existing["area_id"], "to": area["area_id"]}
 
-    if "assignee_id" in data:
-        raw_assignee = data.get("assignee_id")
-        if raw_assignee is None or raw_assignee == "":
-            assignee_id = None
-        else:
-            assignee_id = str(raw_assignee).strip()
-            mem = conn.execute(
-                "SELECT 1 FROM members WHERE peer_id = ?", (assignee_id,)
-            ).fetchone()
-            if mem is None:
-                raise ValueError(f"Unknown assignee_id: {assignee_id}")
-        updates["assignee_id"] = assignee_id
-        if assignee_id != existing["assignee_id"]:
-            changes["assignee_id"] = {
-                "from": existing["assignee_id"],
-                "to": assignee_id,
+        updates: dict[str, Any] = {}
+        changes: dict[str, dict[str, Any]] = {}
+
+
+        if "title" in data:
+            title = (data.get("title") or "").strip()
+            if not title:
+                raise ValueError("Task title cannot be empty.")
+            updates["title"] = title
+            if title != existing["title"]:
+                changes["title"] = {"from": existing["title"], "to": title}
+
+        if "milestone_id" in data:
+            raw_ms = data.get("milestone_id")
+            if raw_ms is None or raw_ms == "":
+                ms_id = None
+            else:
+                ms_id = str(raw_ms).strip()
+                ms_row = conn.execute(
+                    "SELECT project_id FROM milestones WHERE milestone_id = ?", (ms_id,)
+                ).fetchone()
+                if ms_row is None:
+                    raise ValueError(f"Unknown milestone_id: {ms_id}")
+                if ms_row["project_id"] != existing["project_id"]:
+                    raise ValueError("milestone_id does not belong to the task's project.")
+            updates["milestone_id"] = ms_id
+            if ms_id != existing["milestone_id"]:
+                changes["milestone_id"] = {"from": existing["milestone_id"], "to": ms_id}
+
+        if "parent_task_id" in data:
+            raw_parent = data.get("parent_task_id")
+            if raw_parent is None or raw_parent == "":
+                parent_id = None
+            else:
+                parent_id = str(raw_parent).strip()
+                if parent_id == task_id:
+                    raise ValueError("parent_task_id cannot reference the task itself.")
+                cur: str | None = parent_id
+                visited = {task_id}
+                while cur is not None:
+                    if cur in visited:
+                        raise ValueError("Cyclic parent_task_id relationship is not allowed.")
+                    visited.add(cur)
+                    p_row = conn.execute(
+                        "SELECT parent_task_id, project_id FROM tasks WHERE task_id = ?",
+                        (cur,),
+                    ).fetchone()
+                    if p_row is None:
+                        if cur == parent_id:
+                            raise ValueError(f"Unknown parent_task_id: {parent_id}")
+                        break
+                    if cur == parent_id and p_row["project_id"] != existing["project_id"]:
+                        raise ValueError("parent_task_id must belong to the same project.")
+                    cur = p_row["parent_task_id"]
+            updates["parent_task_id"] = parent_id
+            if parent_id != existing["parent_task_id"]:
+                changes["parent_task_id"] = {
+                    "from": existing["parent_task_id"],
+                    "to": parent_id,
+                }
+
+        if "area_id" in data:
+            area_ref = (data.get("area_id") or "").strip()
+            if not area_ref:
+                raise ValueError("area_id cannot be empty.")
+            area = _resolve_area_row(conn, area_ref, project_id=existing["project_id"])
+            if area is None:
+                raise ValueError(f"Unknown area: {area_ref}")
+            if area["approved_by"] is None:
+                raise ValueError(
+                    f"Area '{area['name']}' is not approved yet (approved_by IS NULL)."
+                )
+            if area["project_id"] != existing["project_id"]:
+                raise ValueError("area_id does not belong to the task's project.")
+            updates["area_id"] = area["area_id"]
+            if area["area_id"] != existing["area_id"]:
+                changes["area_id"] = {"from": existing["area_id"], "to": area["area_id"]}
+
+        if "assignee_id" in data:
+            raw_assignee = data.get("assignee_id")
+            if raw_assignee is None or raw_assignee == "":
+                assignee_id = None
+            else:
+                assignee_id = str(raw_assignee).strip()
+                mem = conn.execute(
+                    "SELECT 1 FROM members WHERE peer_id = ?", (assignee_id,)
+                ).fetchone()
+                if mem is None:
+                    raise ValueError(f"Unknown assignee_id: {assignee_id}")
+            updates["assignee_id"] = assignee_id
+            if assignee_id != existing["assignee_id"]:
+                changes["assignee_id"] = {
+                    "from": existing["assignee_id"],
+                    "to": assignee_id,
+                }
+
+        if "priority" in data:
+            priority = data.get("priority")
+            if priority not in VALID_PRIORITIES:
+                raise ValueError(f"Invalid priority: {priority}")
+            updates["priority"] = priority
+            if priority != existing["priority"]:
+                changes["priority"] = {"from": existing["priority"], "to": priority}
+
+        eff_start = existing["start_at"]
+        eff_due = existing["due_at"]
+        if "start_at" in data:
+            eff_start = _parse_optional_int(data.get("start_at"), "start_at")
+            updates["start_at"] = eff_start
+            if eff_start != existing["start_at"]:
+                changes["start_at"] = {"from": existing["start_at"], "to": eff_start}
+        if "due_at" in data:
+            eff_due = _parse_optional_int(data.get("due_at"), "due_at")
+            updates["due_at"] = eff_due
+            if eff_due != existing["due_at"]:
+                changes["due_at"] = {"from": existing["due_at"], "to": eff_due}
+        _validate_date_range(eff_start, eff_due)
+
+        if "depends_on" in data:
+            old_deps = _parse_json(existing["depends_on"], [])
+            deps = validate_and_resolve_depends_on(
+                conn,
+                task_id,
+                data.get("depends_on"),
+                existing_depends_on=old_deps if isinstance(old_deps, list) else None,
+            )
+            updates["depends_on"] = json.dumps(deps, ensure_ascii=False)
+            if deps != old_deps:
+                changes["depends_on"] = {"from": old_deps, "to": deps}
+
+        if "sort_order" in data:
+            raw_sort = data.get("sort_order")
+            if raw_sort is None or raw_sort == "":
+                raise ValueError("sort_order must be an integer.")
+            sort_order = _parse_sort_order(raw_sort)
+            updates["sort_order"] = sort_order
+            old_sort = int(existing["sort_order"] or 0)
+            if sort_order != old_sort:
+                changes["sort_order"] = {"from": old_sort, "to": sort_order}
+
+        if changes:
+            ts = now_ms()
+            actor_clean = (actor or "human").strip() or "human"
+            set_clauses = [f"{col} = ?" for col in updates]
+            set_clauses.append("updated_at = ?")
+            set_clauses.append("version = version + 1")
+            params = list(updates.values()) + [ts, task_id]
+
+            schedule_fields = {
+                "start_at",
+                "due_at",
+                "sort_order",
+                "parent_task_id",
+                "depends_on",
+                "milestone_id",
             }
+            event_name = (
+                "schedule_updated"
+                if any(k in schedule_fields for k in changes)
+                else "updated"
+            )
 
-    if "priority" in data:
-        priority = data.get("priority")
-        if priority not in VALID_PRIORITIES:
-            raise ValueError(f"Invalid priority: {priority}")
-        updates["priority"] = priority
-        if priority != existing["priority"]:
-            changes["priority"] = {"from": existing["priority"], "to": priority}
-
-    eff_start = existing["start_at"]
-    eff_due = existing["due_at"]
-    if "start_at" in data:
-        eff_start = _parse_optional_int(data.get("start_at"), "start_at")
-        updates["start_at"] = eff_start
-        if eff_start != existing["start_at"]:
-            changes["start_at"] = {"from": existing["start_at"], "to": eff_start}
-    if "due_at" in data:
-        eff_due = _parse_optional_int(data.get("due_at"), "due_at")
-        updates["due_at"] = eff_due
-        if eff_due != existing["due_at"]:
-            changes["due_at"] = {"from": existing["due_at"], "to": eff_due}
-    _validate_date_range(eff_start, eff_due)
-
-    if "depends_on" in data:
-        raw_deps = data.get("depends_on")
-        if not isinstance(raw_deps, list):
-            raise ValueError("depends_on must be a list of task IDs.")
-        deps: list[str] = []
-        seen_deps: set[str] = set()
-        for dep in raw_deps:
-            dep_str = str(dep).strip()
-            if not dep_str:
-                continue
-            if dep_str == task_id:
-                raise ValueError("Task cannot depend on itself.")
-            if dep_str not in seen_deps:
-                seen_deps.add(dep_str)
-                deps.append(dep_str)
-        old_deps = _parse_json(existing["depends_on"], [])
-        updates["depends_on"] = json.dumps(deps, ensure_ascii=False)
-        if deps != old_deps:
-            changes["depends_on"] = {"from": old_deps, "to": deps}
-
-    if "sort_order" in data:
-        raw_sort = data.get("sort_order")
-        if raw_sort is None or raw_sort == "":
-            raise ValueError("sort_order must be an integer.")
-        sort_order = _parse_sort_order(raw_sort)
-        updates["sort_order"] = sort_order
-        old_sort = int(existing["sort_order"] or 0)
-        if sort_order != old_sort:
-            changes["sort_order"] = {"from": old_sort, "to": sort_order}
-
-    if updates:
-        ts = now_ms()
-        actor_clean = (actor or "human").strip() or "human"
-        set_clauses = [f"{col} = ?" for col in updates]
-        set_clauses.append("updated_at = ?")
-        params = list(updates.values()) + [ts, task_id]
-
-        schedule_fields = {
-            "start_at",
-            "due_at",
-            "sort_order",
-            "parent_task_id",
-            "depends_on",
-            "milestone_id",
-        }
-        event_name = (
-            "schedule_updated"
-            if any(k in schedule_fields for k in (changes or updates))
-            else "updated"
-        )
-
-        with transaction(conn):
             conn.execute(
                 f"UPDATE tasks SET {', '.join(set_clauses)} WHERE task_id = ?",
                 params,
             )
-            if changes:
-                conn.execute(
-                    """
-                    INSERT INTO task_audit (task_id, at, actor, event, detail)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (
-                        task_id,
-                        ts,
-                        actor_clean,
-                        event_name,
-                        json.dumps({"changes": changes}, ensure_ascii=False),
-                    ),
-                )
+            conn.execute(
+                """
+                INSERT INTO task_audit (task_id, at, actor, event, detail)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    ts,
+                    actor_clean,
+                    event_name,
+                    json.dumps({"changes": changes}, ensure_ascii=False),
+                ),
+            )
 
     updated = get_task(conn, task_id)
     assert updated is not None
@@ -1257,42 +1929,54 @@ def transition_task(
     close_reason: str | None = None,
     assignee_id: str | None = None,
     priority: str | None = None,
+    expected_version: int | None = None,
 ) -> dict[str, Any]:
     if new_status not in VALID_TASK_STATUSES:
         raise ValueError(f"Invalid task status: {new_status}")
     if priority is not None and priority not in VALID_PRIORITIES:
         raise ValueError(f"Invalid priority: {priority}")
+    parsed_expected_version = _parse_expected_version(expected_version)
 
-    existing = conn.execute(
-        "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
-    ).fetchone()
-    if existing is None:
-        raise LookupError(f"Task not found: {task_id}")
-
-    old_status = existing["status"]
-    ts = now_ms()
-    new_attempt = existing["attempt"] + (1 if new_status == "requeued" else 0)
-    effective_close_reason = (
-        close_reason
-        if new_status in ("cancelled", "human_closed")
-        else existing["close_reason"]
-    )
-    effective_assignee = (
-        assignee_id if assignee_id is not None else existing["assignee_id"]
-    )
-    effective_priority = priority if priority is not None else existing["priority"]
-    effective_lease = lease_after_status_change(
-        old_status, new_status, existing["lease_until"], ts
-    )
-    # Back in the queue, or restarted after a block, the task gets a new run; evidence of
-    # the old one comes too late.
-    ends_run = new_status in ("queued", "requeued") or (
-        old_status == "blocked" and new_status in ("dispatched", "accepted", "running")
-    )
-    effective_fork_id = None if ends_run else existing["fork_id"]
     auto_thread_id: str | None = None
 
     with transaction(conn):
+        existing = conn.execute(
+            "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        if existing is None:
+            raise LookupError(f"Task not found: {task_id}")
+        current_version = int(existing["version"] or 1)
+        if (
+            parsed_expected_version is not None
+            and current_version != parsed_expected_version
+        ):
+            raise ConflictError(
+                f"Task was updated concurrently (expected version {parsed_expected_version}, "
+                f"current {current_version}); please re-read and retry."
+            )
+
+        old_status = existing["status"]
+        ts = now_ms()
+        new_attempt = existing["attempt"] + (1 if new_status == "requeued" else 0)
+        effective_close_reason = (
+            close_reason
+            if new_status in ("cancelled", "human_closed")
+            else existing["close_reason"]
+        )
+        effective_assignee = (
+            assignee_id if assignee_id is not None else existing["assignee_id"]
+        )
+        effective_priority = priority if priority is not None else existing["priority"]
+        effective_lease = lease_after_status_change(
+            old_status, new_status, existing["lease_until"], ts
+        )
+        # Back in the queue, or restarted after a block, the task gets a new run; evidence of
+        # the old one comes too late.
+        ends_run = new_status in ("queued", "requeued") or (
+            old_status == "blocked" and new_status in ("dispatched", "accepted", "running")
+        )
+        effective_fork_id = None if ends_run else existing["fork_id"]
+
         conn.execute(
             """
             UPDATE tasks
@@ -1303,6 +1987,7 @@ def transition_task(
                 priority = ?,
                 lease_until = ?,
                 fork_id = ?,
+                version = version + 1,
                 updated_at = ?
             WHERE task_id = ?
             """,
@@ -1345,6 +2030,22 @@ def transition_task(
                 json.dumps(audit_detail, ensure_ascii=False),
             ),
         )
+
+        if old_status == "blocked" and new_status != "blocked":
+            if new_status == "cancelled":
+                unblock_resolution = f"과제 {task_id} 취소로 자동 종료되었습니다."
+            elif close_reason and close_reason.strip():
+                unblock_resolution = f"차단 해제({new_status}): {close_reason.strip()}"
+            else:
+                unblock_resolution = (
+                    f"과제 {task_id}가 'blocked'에서 '{new_status}'로 전이되어 차단 해제되었습니다."
+                )
+            _close_auto_blocker_threads(conn, task_id, actor, unblock_resolution, ts)
+
+        if new_status == "cancelled" and old_status != "cancelled":
+            _notify_cancelled_dependency_dependents(
+                conn, task_id, actor, close_reason, ts
+            )
 
         if new_status == "blocked":
             open_blocker = conn.execute(
@@ -1425,6 +2126,131 @@ def list_task_audit(conn: sqlite3.Connection, task_id: str) -> list[dict[str, An
     return result
 
 
+def compute_milestone_health(
+    status: str,
+    due_at: int | str | None,
+    total_count: int,
+    done_count: int,
+    blocked_count: int,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Derive milestone health from human status, due timestamp, and countable tasks.
+
+    The human-set ``status`` column is never mutated; ``health`` is computed on read.
+    """
+    current_ms = now_ms() if now is None else int(now)
+    remaining_count = max(0, total_count - done_count)
+    remaining_ratio = (remaining_count / total_count) if total_count > 0 else 0.0
+    remaining_pct = round(remaining_ratio * 100) if total_count > 0 else 0
+    human_at_risk = status == "at_risk"
+    all_tasks_done = total_count > 0 and done_count == total_count
+
+    # 0. cancelled: explicitly cancelled milestone is never done/late/at_risk
+    if status == "cancelled":
+        return {
+            "health": "cancelled",
+            "health_reasons": ["취소됨"],
+            "days_left": None,
+            "days_overdue": None,
+        }
+
+    # 1. done: explicitly marked done OR all countable tasks completed
+    if status == "done" or all_tasks_done:
+        reason = "완료 처리됨" if status == "done" else f"모든 과제 완료 ({done_count}/{total_count})"
+        return {
+            "health": "done",
+            "health_reasons": [reason],
+            "days_left": None,
+            "days_overdue": None,
+        }
+
+    # 2. no_date: missing due date (unless human explicitly flagged at_risk)
+    if due_at is None or (isinstance(due_at, str) and not due_at.strip()):
+        if human_at_risk:
+            reasons = ["담당자 위험 표시"]
+            if blocked_count > 0:
+                reasons.append(f"차단 과제 {blocked_count}건")
+            return {
+                "health": "at_risk",
+                "health_reasons": reasons,
+                "days_left": None,
+                "days_overdue": None,
+            }
+        return {
+            "health": "no_date",
+            "health_reasons": ["마감일 미설정"],
+            "days_left": None,
+            "days_overdue": None,
+        }
+
+    due_ms = int(due_at)
+    diff_ms = due_ms - current_ms
+    is_past_due = due_ms < current_ms
+    if is_past_due:
+        overdue = (current_ms - due_ms) // _HEALTH_DAY_MS
+        days_left = -overdue
+        days_overdue = overdue
+    elif diff_ms == 0:
+        days_left = 0
+        days_overdue = 0
+    else:
+        # Ceil so `now + N * DAY_MS` evaluated a few milliseconds later stays `N`.
+        days_left = (diff_ms + _HEALTH_DAY_MS - 1) // _HEALTH_DAY_MS
+        days_overdue = 0
+
+    # 3. late: due date passed AND (remaining countable tasks > 0 OR zero countable tasks)
+    if is_past_due and remaining_count > 0:
+        reasons = [f"마감 {days_overdue}일 지남" if days_overdue > 0 else "마감 지남"]
+        if blocked_count > 0:
+            reasons.append(f"차단 과제 {blocked_count}건")
+        if human_at_risk:
+            reasons.append("담당자 위험 표시")
+        return {
+            "health": "late",
+            "health_reasons": reasons,
+            "days_left": days_left,
+            "days_overdue": days_overdue,
+        }
+    if is_past_due and total_count == 0:
+        reasons = ["할일 없이 마감이 지남"]
+        if human_at_risk:
+            reasons.append("담당자 위험 표시")
+        return {
+            "health": "late",
+            "health_reasons": reasons,
+            "days_left": days_left,
+            "days_overdue": days_overdue,
+        }
+
+    # 4. at_risk: blocked near deadline, low progress near deadline, or human flag
+    risk_reasons: list[str] = []
+    if days_left <= HEALTH_AT_RISK_BLOCKED_DAYS and blocked_count > 0:
+        risk_reasons.append(f"차단 과제 {blocked_count}건")
+    if (
+        days_left <= HEALTH_AT_RISK_LOW_PROGRESS_DAYS
+        and total_count > 0
+        and remaining_ratio > HEALTH_AT_RISK_REMAINING_RATIO
+    ):
+        risk_reasons.append(f"마감 {days_left}일 남음 · 잔여 {remaining_pct}%")
+    if human_at_risk:
+        risk_reasons.append("담당자 위험 표시")
+    if risk_reasons:
+        return {
+            "health": "at_risk",
+            "health_reasons": risk_reasons,
+            "days_left": days_left,
+            "days_overdue": days_overdue,
+        }
+
+    # 5. on_track
+    return {
+        "health": "on_track",
+        "health_reasons": [],
+        "days_left": days_left,
+        "days_overdue": days_overdue,
+    }
+
+
 def list_milestones(
     conn: sqlite3.Connection, project_id: str | None = None
 ) -> list[dict[str, Any]]:
@@ -1443,9 +2269,13 @@ def list_milestones(
     task_where = "WHERE t.project_id = ?" if project_id else ""
     task_rows = conn.execute(
         f"""
-        SELECT t.*, a.name AS area_name
+        SELECT t.*, a.name AS area_name,
+               d.last_seen_at AS _assignee_device_last_seen_at,
+               d.status AS _assignee_device_status
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN devices d ON d.host_id = m.host_id
         {task_where}
         """,
         params,
@@ -1465,21 +2295,29 @@ def list_milestones(
         if tr["milestone_id"]:
             tasks_by_ms.setdefault(tr["milestone_id"], []).append(tr)
 
+    now = now_ms()
     results: list[dict[str, Any]] = []
     for ms in ms_rows:
         m = dict(ms)
         m_tasks = tasks_by_ms.get(ms["milestone_id"], [])
-        total_count = len(m_tasks)
-        done_count = sum(1 for t in m_tasks if t["status"] == "done")
-        blocked_count = sum(1 for t in m_tasks if t["status"] == "blocked")
-        running_count = sum(1 for t in m_tasks if t["status"] in ACTIVE_TASK_STATUSES)
-        queued_count = sum(1 for t in m_tasks if t["status"] in ("queued", "requeued"))
-        verified_count = sum(1 for t in m_tasks if t["status"] == "verified")
+        countable_tasks = [t for t in m_tasks if _counts_toward_progress(t)]
+        total_count = len(countable_tasks)
+        done_count = sum(
+            1 for t in countable_tasks if t["status"] in DONE_PROGRESS_STATUSES
+        )
+        blocked_count = sum(1 for t in countable_tasks if t["status"] == "blocked")
+        running_count = sum(
+            1 for t in countable_tasks if t["status"] in ACTIVE_TASK_STATUSES
+        )
+        queued_count = sum(
+            1 for t in countable_tasks if t["status"] in ("queued", "requeued")
+        )
+        verified_count = sum(1 for t in countable_tasks if t["status"] == "verified")
         pct = round((done_count / total_count) * 100) if total_count > 0 else 0
 
         # Area breakdown
         area_stats: dict[str, dict[str, Any]] = {}
-        for t in m_tasks:
+        for t in countable_tasks:
             aname = t["area_name"] or t["area_id"]
             entry = area_stats.setdefault(
                 aname,
@@ -1492,7 +2330,7 @@ def list_milestones(
                 },
             )
             entry["total"] += 1
-            if t["status"] == "done":
+            if t["status"] in DONE_PROGRESS_STATUSES:
                 entry["done"] += 1
             if t["status"] == "blocked":
                 entry["blocked"] += 1
@@ -1517,6 +2355,15 @@ def list_milestones(
                     }
                 )
 
+        health = compute_milestone_health(
+            status=str(m.get("status") or "planned"),
+            due_at=m.get("due_at"),
+            total_count=total_count,
+            done_count=done_count,
+            blocked_count=blocked_count,
+            now=now,
+        )
+
         m.update(
             {
                 "start_at": m.get("start_at"),
@@ -1530,6 +2377,10 @@ def list_milestones(
                 "queued_count": queued_count,
                 "verified_count": verified_count,
                 "pct": pct,
+                "health": health["health"],
+                "health_reasons": health["health_reasons"],
+                "days_left": health["days_left"],
+                "days_overdue": health["days_overdue"],
                 "area_progress": list(area_stats.values()),
                 "bottlenecks": bottlenecks,
             }
@@ -1778,7 +2629,8 @@ def list_areas(
     task_rows = conn.execute(
         f"""
         SELECT t.task_id, t.area_id, t.title, t.branch, t.status, t.priority,
-               t.pr_number, t.assignee_id, m.display_name AS assignee_name
+               t.pr_number, t.assignee_id, t.proposed_by_person_id, t.approved_at,
+               m.display_name AS assignee_name
         FROM tasks t
         LEFT JOIN members m ON m.peer_id = t.assignee_id
         {task_where}
@@ -1791,14 +2643,17 @@ def list_areas(
     counts_by_area: dict[str, dict[str, int]] = {}
     for tr in task_rows:
         aid = tr["area_id"]
-        c = counts_by_area.setdefault(aid, {"total": 0, "done": 0, "active": 0, "blocked": 0})
-        c["total"] += 1
-        if tr["status"] == "done":
-            c["done"] += 1
-        if tr["status"] in ACTIVE_TASK_STATUSES:
-            c["active"] += 1
-        if tr["status"] == "blocked":
-            c["blocked"] += 1
+        if _counts_toward_progress(tr):
+            c = counts_by_area.setdefault(
+                aid, {"total": 0, "done": 0, "active": 0, "blocked": 0}
+            )
+            c["total"] += 1
+            if tr["status"] in DONE_PROGRESS_STATUSES:
+                c["done"] += 1
+            if tr["status"] in ACTIVE_TASK_STATUSES:
+                c["active"] += 1
+            if tr["status"] == "blocked":
+                c["blocked"] += 1
 
         branch = tr["branch"] or ""
         if branch.startswith("task/") or tr["status"] not in CLOSED_TASK_STATUSES:
@@ -2335,6 +3190,30 @@ def list_inbox(
             }
         )
 
+    # Load blocked tasks first so hub auto-created blocker threads fold into
+    # one canonical `blocked_task` inbox item per task while keeping `decision`
+    # and manual blocker threads separate.
+    blk_rows = conn.execute(
+        f"""
+        SELECT t.*,
+               a.name AS area_name,
+               m.display_name AS assignee_name,
+               ms.title AS milestone_title
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+        WHERE t.status = 'blocked' {proj_filter_t}
+        """,
+        params,
+    ).fetchall()
+    blocked_task_ids = {t["task_id"] for t in blk_rows if t["task_id"]}
+    block_reasons = (
+        _load_block_reasons(conn, list(blocked_task_ids)) if blocked_task_ids else {}
+    )
+    linked_blocker_threads: dict[str, list[str]] = {}
+    critical_blocker_tasks: set[str] = set()
+
     # 2. thread (needs_human)
     th_rows = conn.execute(
         f"""
@@ -2350,10 +3229,22 @@ def list_inbox(
         LEFT JOIN tasks t ON t.task_id = th.task_id
         LEFT JOIN milestones ms ON ms.milestone_id = COALESCE(th.milestone_id, t.milestone_id)
         WHERE th.status = 'needs_human' {proj_filter_th}
+        ORDER BY COALESCE(th.updated_at, th.created_at) DESC, th.thread_id DESC
         """,
         params,
     ).fetchall()
     for th in th_rows:
+        if (
+            th["kind"] == "blocker"
+            and th["created_by"] == "teamd"
+            and th["task_id"] in blocked_task_ids
+        ):
+            tid_task = th["task_id"]
+            if th["thread_id"]:
+                linked_blocker_threads.setdefault(tid_task, []).append(th["thread_id"])
+            if (th["severity"] or "warn") == "critical":
+                critical_blocker_tasks.add(tid_task)
+            continue
         related = _parse_json(th["related_areas"], [])
         related_names = [id_to_name.get(aid, aid) for aid in related]
         if related_names:
@@ -2387,43 +3278,48 @@ def list_inbox(
         )
 
     # 3. blocked_task
-    blk_rows = conn.execute(
-        f"""
-        SELECT t.*,
-               a.name AS area_name,
-               m.display_name AS assignee_name,
-               ms.title AS milestone_title
-        FROM tasks t
-        LEFT JOIN areas a ON a.area_id = t.area_id
-        LEFT JOIN members m ON m.peer_id = t.assignee_id
-        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
-        WHERE t.status = 'blocked' {proj_filter_t}
-        """,
-        params,
-    ).fetchall()
     for t in blk_rows:
-        sev = "critical" if t["priority"] == "P0" else "warn"
+        tid = t["task_id"]
+        sev = (
+            "critical"
+            if (t["priority"] == "P0" or tid in critical_blocker_tasks)
+            else "warn"
+        )
         area_label = t["area_name"] or t["area_id"]
+        assignee = t["assignee_name"] or "미배정"
+        attempt = t["attempt"]
+        reworks = t["reworks"]
+        block_reason = block_reasons.get(tid)
+        linked_threads = linked_blocker_threads.get(tid, [])
+        primary_thread_id = linked_threads[0] if linked_threads else None
+        subtitle = _format_blocked_subtitle(block_reason, assignee, attempt, reworks)
         items.append(
             {
-                "id": f"inbox-blocked-{t['task_id']}",
+                "id": f"inbox-blocked-{tid}",
                 "kind": "blocked_task",
                 "severity": sev,
                 "title": f"[{t['priority']}] 막힘: {t['title']}",
-                "subtitle": f"담당: {t['assignee_name'] or '미배정'} · attempt {t['attempt']} · reworks {t['reworks']}",
-                "ref_id": t["task_id"],
+                "subtitle": subtitle,
+                "ref_id": tid,
                 "area_id": t["area_id"],
                 "area_name": area_label,
                 "created_at": t["updated_at"] or t["created_at"],
+                "task_id": tid,
+                "thread_id": primary_thread_id,
+                "linked_thread_ids": linked_threads,
+                "block_reason": block_reason,
                 "meta": {
                     "priority": t["priority"],
-                    "attempt": t["attempt"],
-                    "reworks": t["reworks"],
+                    "attempt": attempt,
+                    "reworks": reworks,
                     "milestone_id": t["milestone_id"],
                     "milestone_title": t["milestone_title"],
                     "affected_areas": [area_label] if area_label else [],
-                    "task_id": t["task_id"],
+                    "task_id": tid,
                     "task_title": t["title"],
+                    "thread_id": primary_thread_id,
+                    "linked_thread_ids": linked_threads,
+                    "block_reason": block_reason,
                     "pr_number": t["pr_number"],
                 },
             }
@@ -2446,6 +3342,8 @@ def list_inbox(
     ).fetchall()
     cutoff_24h = now_ms() - 24 * 3600 * 1000
     for t in ver_rows:
+        if t["task_id"] in blocked_task_ids:
+            continue
         sla_breached = (t["updated_at"] or t["created_at"]) < cutoff_24h
         area_label = t["area_name"] or t["area_id"]
         items.append(
@@ -2496,6 +3394,8 @@ def list_inbox(
         params,
     ).fetchall()
     for t in overdue_rows:
+        if t["task_id"] in blocked_task_ids:
+            continue
         area_label = t["area_name"] or t["area_id"]
         items.append(
             {
@@ -2532,12 +3432,65 @@ def list_inbox(
     return items
 
 
-def list_devices(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def compute_device_presence(
+    last_seen_at: int | str | None,
+    status: str = "active",
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Derive live device presence from registration ``status`` and ``last_seen_at``."""
+    if status == "revoked":
+        return {
+            "presence": "revoked",
+            "age_ms": None,
+            "silent_minutes": None,
+        }
+    current_ms = now_ms() if now is None else int(now)
+    if last_seen_at is None or (
+        isinstance(last_seen_at, str) and not last_seen_at.strip()
+    ):
+        return {
+            "presence": "never",
+            "age_ms": None,
+            "silent_minutes": None,
+        }
+    ts = int(last_seen_at)
+    if ts <= 0:
+        return {
+            "presence": "never",
+            "age_ms": None,
+            "silent_minutes": None,
+        }
+    age_ms = max(0, current_ms - ts)
+    if age_ms <= PRESENCE_ONLINE_MS:
+        return {
+            "presence": "online",
+            "age_ms": age_ms,
+            "silent_minutes": None,
+        }
+    if age_ms <= PRESENCE_SLOW_MS:
+        return {
+            "presence": "slow",
+            "age_ms": age_ms,
+            "silent_minutes": None,
+        }
+    return {
+        "presence": "silent",
+        "age_ms": age_ms,
+        "silent_minutes": age_ms // _PRESENCE_MIN_MS,
+    }
+
+
+def list_devices(
+    conn: sqlite3.Connection, now: int | None = None
+) -> list[dict[str, Any]]:
+    current_ms = now_ms() if now is None else int(now)
     dev_rows = conn.execute(
         "SELECT host_id, display_name, tailscale_ip, status, last_seen_at, created_at FROM devices ORDER BY created_at ASC"
     ).fetchall()
 
-    placeholders = ",".join("?" for _ in ACTIVE_TASK_STATUSES)
+    active_placeholders = ",".join("?" for _ in ACTIVE_TASK_STATUSES)
+    stuck_statuses = tuple(sorted(STUCK_ELIGIBLE_TASK_STATUSES))
+    stuck_placeholders = ",".join("?" for _ in stuck_statuses)
     mem_rows = conn.execute(
         f"""
         SELECT
@@ -2554,12 +3507,18 @@ def list_devices(conn: sqlite3.Connection) -> list[dict[str, Any]]:
                 SELECT COUNT(*)
                 FROM tasks t
                 WHERE t.assignee_id = m.peer_id
-                  AND t.status IN ({placeholders})
-            ) AS active_tasks
+                  AND t.status IN ({active_placeholders})
+            ) AS active_tasks,
+            (
+                SELECT COUNT(*)
+                FROM tasks t
+                WHERE t.assignee_id = m.peer_id
+                  AND t.status IN ({stuck_placeholders})
+            ) AS _stuck_eligible_tasks
         FROM members m
         ORDER BY m.created_at ASC
         """,
-        ACTIVE_TASK_STATUSES,
+        (*ACTIVE_TASK_STATUSES, *stuck_statuses),
     ).fetchall()
 
     members_by_host: dict[str, list[dict[str, Any]]] = {}
@@ -2567,12 +3526,28 @@ def list_devices(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         md = dict(mr)
         md["skills"] = _parse_json(md.get("skills"), [])
         md["active_tasks"] = int(md["active_tasks"])
+        md["_stuck_eligible_tasks"] = int(md["_stuck_eligible_tasks"])
         members_by_host.setdefault(mr["host_id"], []).append(md)
 
     devices: list[dict[str, Any]] = []
     for dr in dev_rows:
         dd = dict(dr)
-        dd["members"] = members_by_host.get(dr["host_id"], [])
+        pres = compute_device_presence(
+            dd.get("last_seen_at"),
+            status=dd.get("status") or "active",
+            now=current_ms,
+        )
+        is_silent = pres["presence"] == "silent"
+        mems: list[dict[str, Any]] = []
+        for md in members_by_host.get(dr["host_id"], []):
+            entry = dict(md)
+            eligible = entry.pop("_stuck_eligible_tasks", 0)
+            entry["quiet_tasks"] = eligible if is_silent else 0
+            mems.append(entry)
+        dd["presence"] = pres["presence"]
+        dd["age_ms"] = pres["age_ms"]
+        dd["silent_minutes"] = pres["silent_minutes"]
+        dd["members"] = mems
         devices.append(dd)
     return devices
 
@@ -2581,19 +3556,70 @@ def get_overview(
     conn: sqlite3.Connection,
     project_id: str | None = None,
     milestone_id: str | None = None,
+    now: int | None = None,
 ) -> dict[str, Any]:
+    current_ms = now_ms() if now is None else int(now)
     projects = list_projects(conn)
     milestones = list_milestones(conn, project_id=project_id)
-    tasks = list_tasks(conn, project_id=project_id, milestone_id=milestone_id)
+    tasks = list_tasks(
+        conn, project_id=project_id, milestone_id=milestone_id, now=current_ms
+    )
     areas = list_areas(conn, project_id=project_id)
     inbox = list_inbox(conn, project_id=project_id)
-    devices = list_devices(conn)
+    devices = list_devices(conn, now=current_ms)
 
-    total_tasks = len(tasks)
-    done_tasks = sum(1 for t in tasks if t["status"] == "done")
-    blocked_tasks = sum(1 for t in tasks if t["status"] == "blocked")
-    active_tasks = sum(1 for t in tasks if t["status"] in ACTIVE_TASK_STATUSES)
-    verified_tasks = sum(1 for t in tasks if t["status"] == "verified")
+    if project_id is None:
+        active_project_ids = {p["project_id"] for p in projects}
+        milestones = [m for m in milestones if m["project_id"] in active_project_ids]
+        tasks = [t for t in tasks if t["project_id"] in active_project_ids]
+        areas = [a for a in areas if a["project_id"] in active_project_ids]
+        inbox = [
+            i
+            for i in inbox
+            if i.get("project_id") is None or i["project_id"] in active_project_ids
+        ]
+
+    countable_tasks = [t for t in tasks if _counts_toward_progress(t)]
+    total_tasks = len(countable_tasks)
+    done_tasks = sum(
+        1 for t in countable_tasks if t["status"] in DONE_PROGRESS_STATUSES
+    )
+    blocked_tasks = sum(1 for t in countable_tasks if t["status"] == "blocked")
+    active_tasks = sum(
+        1 for t in countable_tasks if t["status"] in ACTIVE_TASK_STATUSES
+    )
+    live_working_tasks = sum(
+        1
+        for t in countable_tasks
+        if t["status"] in ("running", "verifying")
+        and not t.get("device_silent")
+        and (
+            (t.get("lease_until") is not None and int(t["lease_until"]) > current_ms)
+            or is_fresh_liveness_ts(t.get("last_heartbeat"), current_ms)
+            or is_fresh_liveness_ts(t.get("updated_at"), current_ms)
+        )
+    )
+    stuck_tasks = [
+        {
+            "task_id": t.get("task_id"),
+            "project_id": t.get("project_id"),
+            "milestone_id": t.get("milestone_id"),
+            "title": t.get("title"),
+            "status": t.get("status"),
+            "assignee_id": t.get("assignee_id"),
+            "assignee_name": t.get("assignee_name"),
+            "assignee_host": t.get("assignee_host"),
+            "device_presence": t.get("device_presence"),
+            "device_silent": bool(t.get("device_silent")),
+            "device_silent_minutes": t.get("device_silent_minutes"),
+            "maybe_stuck": bool(t.get("maybe_stuck")),
+            "stuck_reason": t.get("stuck_reason"),
+        }
+        for t in countable_tasks
+        if t.get("maybe_stuck")
+    ]
+    stuck_task_count = len(stuck_tasks)
+    verified_tasks = sum(1 for t in countable_tasks if t["status"] == "verified")
     pct = round((done_tasks / total_tasks) * 100) if total_tasks > 0 else 0
 
     status_counts: dict[str, int] = {}
@@ -2601,7 +3627,8 @@ def get_overview(
         st = t["status"]
         status_counts[st] = status_counts.get(st, 0) + 1
 
-    at_risk_milestones = sum(1 for m in milestones if m["status"] == "at_risk")
+    at_risk_milestones = sum(1 for m in milestones if m["health"] == "at_risk")
+    late_milestones = sum(1 for m in milestones if m["health"] == "late")
     drift_areas = sum(
         1 for a in areas if a["branch_state"] == "drift_warn" or a["area_violation"]
     )
@@ -2616,7 +3643,12 @@ def get_overview(
         "check_task": sum(1 for i in inbox if i["kind"] == "check_task"),
     }
 
-    online_devices = sum(1 for d in devices if d["status"] == "active")
+    live_devices = [d for d in devices if d.get("status") != "revoked"]
+    online_devices = sum(1 for d in live_devices if d["presence"] == "online")
+    slow_devices = sum(1 for d in live_devices if d["presence"] == "slow")
+    silent_devices = sum(1 for d in live_devices if d["presence"] == "silent")
+    never_devices = sum(1 for d in live_devices if d["presence"] == "never")
+    total_devices = len(live_devices)
 
     kpi = {
         "total_tasks": total_tasks,
@@ -2626,21 +3658,54 @@ def get_overview(
         "pct": pct,
         "at_risk_milestones": at_risk_milestones,
         "at_risk": at_risk_milestones,
+        "late_milestones": late_milestones,
         "inbox_count": len(inbox),
         "drift_areas": drift_areas,
         "drift_count": drift_areas,
         "blocked_tasks": blocked_tasks,
         "active_tasks": active_tasks,
+        "live_working_tasks": live_working_tasks,
+        "stuck_tasks": stuck_task_count,
+        "quiet_tasks": stuck_task_count,
         "verified_tasks": verified_tasks,
         "unapproved_areas": unapproved_areas,
         "online_devices": online_devices,
-        "total_devices": len(devices),
+        "slow_devices": slow_devices,
+        "silent_devices": silent_devices,
+        "never_devices": never_devices,
+        "total_devices": total_devices,
     }
+
+    thread_cols = {
+        r["name"] for r in conn.execute("PRAGMA table_info(threads)").fetchall()
+    }
+    if "waiting_on" in thread_cols:
+        if project_id:
+            external_waiting_threads = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM threads WHERE status NOT IN ('resolved', 'deferred') AND waiting_on = 'external' AND project_id = ?",
+                    (project_id,),
+                ).fetchone()[0]
+            )
+        else:
+            external_waiting_threads = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM threads WHERE status NOT IN ('resolved', 'deferred') AND waiting_on = 'external'"
+                ).fetchone()[0]
+            )
+    else:
+        external_waiting_threads = 0
 
     return {
         "filters": {"project_id": project_id, "milestone_id": milestone_id},
         "kpi": kpi,
         "inbox_counts": inbox_counts,
+        "counts": {
+            "external_waiting_threads": external_waiting_threads,
+            "stuck_tasks": stuck_task_count,
+            "quiet_tasks": stuck_task_count,
+        },
+        "stuck_tasks": stuck_tasks,
         "task_counts_by_status": status_counts,
         "projects": projects,
         "milestones": [
@@ -2655,6 +3720,10 @@ def get_overview(
                 "pct": m["pct"],
                 "done_count": m["done_count"],
                 "total_count": m["total_count"],
+                "health": m["health"],
+                "health_reasons": list(m["health_reasons"]),
+                "days_left": m["days_left"],
+                "days_overdue": m["days_overdue"],
             }
             for m in milestones
         ],

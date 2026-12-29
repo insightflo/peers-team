@@ -248,6 +248,7 @@ def assign_task(
                 status = ?,
                 broker_msg_id = ?,
                 lease_until = ?,
+                version = version + 1,
                 updated_at = ?
             WHERE task_id = ?
             """,
@@ -471,6 +472,7 @@ def sweep_expired_leases(
                         fork_id = NULL,
                         assignee_id = NULL,
                         broker_msg_id = NULL,
+                        version = version + 1,
                         updated_at = ?
                     WHERE task_id = ?
                     """,
@@ -511,6 +513,7 @@ def sweep_expired_leases(
                     SET status = 'blocked',
                         attempt = ?,
                         lease_until = NULL,
+                        version = version + 1,
                         updated_at = ?
                     WHERE task_id = ?
                     """,

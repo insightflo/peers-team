@@ -660,6 +660,7 @@ def sync_project_branches(
                             UPDATE tasks
                             SET status = 'done',
                                 merge_sha = ?,
+                                version = version + 1,
                                 updated_at = ?
                             WHERE task_id = ?
                             """,

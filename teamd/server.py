@@ -581,6 +581,7 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                         close_reason=body.get("close_reason"),
                         assignee_id=body.get("assignee_id"),
                         priority=body.get("priority"),
+                        expected_version=body.get("expected_version"),
                     )
                 self.teamd.bus.publish("task_transition", {"task_id": task_id, "status": updated["status"]})
                 self._send_json(HTTPStatus.OK, updated)

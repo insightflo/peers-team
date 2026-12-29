@@ -6,7 +6,10 @@ import json
 import sqlite3
 from typing import Any
 
-from .db import now_ms as _db_now_ms
+from .db import (
+    _task_device_presence_info,
+    now_ms as _db_now_ms,
+)
 
 MIN_MS = 60 * 1000
 SHIPPING_WINDOW_MS = 30 * MIN_MS
@@ -30,7 +33,7 @@ _STEP_DEFS: tuple[tuple[str, str], ...] = (
     ("live_deploy", "Live Deploy"),
 )
 
-_TIME_BUCKETS = ("agent_work", "verifying", "ready_wait", "failing", "shipping")
+_TIME_BUCKETS = ("agent_work", "verifying", "ready_wait", "failing", "blocked", "shipping")
 
 _KIND_TO_BUCKET = {
     "agent_work": "agent_work",
@@ -39,6 +42,7 @@ _KIND_TO_BUCKET = {
     "ready_wait": "ready_wait",
     "merge_queue": "ready_wait",
     "failed": "failing",
+    "blocked": "blocked",
     "deploying": "shipping",
 }
 
@@ -82,13 +86,28 @@ def _load_members(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     return {row["peer_id"]: dict(row) for row in rows}
 
 
+def _load_devices(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    if not _table_exists(conn, "devices"):
+        return {}
+    rows = conn.execute("SELECT host_id, status, last_seen_at FROM devices").fetchall()
+    return {row["host_id"]: dict(row) for row in rows}
+
+
+def _non_empty_trimmed(val: Any) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    return s if s else None
+
+
 def _load_latest_evidence(conn: sqlite3.Connection, task_ids: list[str]) -> dict[str, dict[str, Any]]:
     if not task_ids or not _table_exists(conn, "evidence"):
         return {}
     placeholders = ",".join("?" for _ in task_ids)
     rows = conn.execute(
         f"""
-        SELECT * FROM evidence
+        SELECT task_id, merge_danger_door, reporter_peer_id, producer_model, decision, reported_at
+        FROM evidence
         WHERE task_id IN ({placeholders}) AND valid = 1
         ORDER BY reported_at DESC, received_at DESC
         """,
@@ -98,7 +117,13 @@ def _load_latest_evidence(conn: sqlite3.Connection, task_ids: list[str]) -> dict
     for row in rows:
         tid = row["task_id"]
         if tid not in latest:
-            latest[tid] = dict(row)
+            latest[tid] = {
+                "merge_danger_door": _non_empty_trimmed(row["merge_danger_door"]),
+                "verifier_id": _non_empty_trimmed(row["reporter_peer_id"]),
+                "verifier_model": _non_empty_trimmed(row["producer_model"]),
+                "decision": _non_empty_trimmed(row["decision"]),
+                "reported_at": row["reported_at"],
+            }
     return latest
 
 
@@ -219,16 +244,42 @@ def _compute_need_you(
     section: str,
     area_violation: int,
     merge_danger_door: str | None,
+    task_status: str | None = None,
+    ci_status: str | None = None,
+    mergeable_state: str | None = None,
+    has_assignee: bool = False,
 ) -> tuple[bool, str | None]:
     if area_violation == 1:
         return True, "영역 위반(shared 분리)"
     if section == "failing":
-        return True, "CI/검증 실패 — 수정 담당자 없음"
+        if ci_status == "failing":
+            return True, ("CI 실패 — 확인 필요" if has_assignee else "CI 실패 — 수정 담당자 없음")
+        if mergeable_state == "dirty":
+            return True, "병합 충돌 — 확인 필요"
+        if task_status == "blocked":
+            return True, ("작업 차단됨 — 확인 필요" if has_assignee else "작업 차단됨 — 담당자 미배정")
+        return True, "확인 필요"
     if section == "ready_review":
         if merge_danger_door == "one-way":
             return True, "one-way 리스크 확인"
         return True, "머지 승인 대기"
     return False, None
+
+
+def _has_failure_evidence(
+    task: dict[str, Any],
+    area: dict[str, Any],
+    accepted_evidence: dict[str, Any] | None,
+    audits: list[dict[str, Any]],
+) -> bool:
+    if area.get("ci_status") == "failing":
+        return True
+    if int(task.get("reworks") or 0) > 0:
+        return True
+    ev_decision = accepted_evidence.get("decision") if accepted_evidence else None
+    if ev_decision is not None and ev_decision != "pass":
+        return True
+    return any(e.get("event") == "rework_requested" for e in audits)
 
 
 def _build_rail_and_activity(
@@ -237,6 +288,7 @@ def _build_rail_and_activity(
     audits: list[dict[str, Any]],
     done_at: int,
     now_ms: int,
+    has_failure_evidence: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], int | None]:
     created_at = int(task.get("created_at") or now_ms)
     segments: list[dict[str, Any]] = []
@@ -332,7 +384,10 @@ def _build_rail_and_activity(
         if fail_start > cursor:
             _add_seg("agent_work", "Agent Work", cursor, fail_start, "done", False)
             cursor = fail_start
-        _add_seg("failed", "Failed", cursor, now_ms, "failed", False)
+        if task.get("status") == "blocked" and not has_failure_evidence:
+            _add_seg("blocked", "Blocked", cursor, now_ms, "blocked", False)
+        else:
+            _add_seg("failed", "Failed", cursor, now_ms, "failed", False)
         cursor = now_ms
     elif section == "shipping":
         deploy_start = min(done_at, now_ms)
@@ -340,63 +395,15 @@ def _build_rail_and_activity(
         cursor = now_ms
     elif section == "shipped":
         deploy_start = min(done_at, now_ms)
-        deploy_end = min(deploy_start + 15 * MIN_MS, now_ms)
-        _add_seg("deploying", "Deployed", deploy_start, deploy_end, "done", False)
-        cursor = deploy_end
+        _add_seg("deploying", "Deployed", deploy_start, deploy_start, "done", False)
+        cursor = deploy_start
 
     if not segments:
         _add_seg("agent_work", "Agent Work", work_start, now_ms, "active", False)
-        cursor = now_ms
 
-    # Forecast segments after `now_ms` (forecast=True)
-    forecast_cursor = max(cursor, now_ms)
+    # Do not invent ETA forecasts or hardcoded future segment durations when
+    # no historical stage-duration data exists.
     forecast_live_in_min: int | None = None
-
-    if section == "agent_working":
-        for kind, label, mins in (
-            ("agent_work", "Est. Agent Work", 15),
-            ("checks", "Est. PR Checks", 5),
-            ("verifying", "Est. Verifying", 5),
-            ("merge_queue", "Est. Merge Queue", 8),
-            ("build_deploy", "Est. Build & Deploy", 15),
-        ):
-            nxt = forecast_cursor + mins * MIN_MS
-            _add_seg(kind, label, forecast_cursor, nxt, "pending", True)
-            forecast_cursor = nxt
-    elif section == "verifying":
-        for kind, label, mins in (
-            ("verifying", "Est. Verifying", 5),
-            ("merge_queue", "Est. Merge Queue", 8),
-            ("build_deploy", "Est. Build & Deploy", 15),
-        ):
-            nxt = forecast_cursor + mins * MIN_MS
-            _add_seg(kind, label, forecast_cursor, nxt, "pending", True)
-            forecast_cursor = nxt
-    elif section == "ready_review":
-        for kind, label, mins in (
-            ("ready_wait", "Est. Review", 10),
-            ("merge_queue", "Est. Merge Queue", 8),
-            ("build_deploy", "Est. Build & Deploy", 15),
-        ):
-            nxt = forecast_cursor + mins * MIN_MS
-            _add_seg(kind, label, forecast_cursor, nxt, "pending", True)
-            forecast_cursor = nxt
-    elif section == "merge_queue":
-        for kind, label, mins in (
-            ("merge_queue", "Est. Merge Queue", 8),
-            ("build_deploy", "Est. Build & Deploy", 15),
-        ):
-            nxt = forecast_cursor + mins * MIN_MS
-            _add_seg(kind, label, forecast_cursor, nxt, "pending", True)
-            forecast_cursor = nxt
-    elif section == "shipping":
-        remaining_ms = max(MIN_MS, min(15 * MIN_MS, SHIPPING_WINDOW_MS - max(0, now_ms - done_at)))
-        nxt = forecast_cursor + remaining_ms
-        _add_seg("build_deploy", "Est. Deploy Complete", forecast_cursor, nxt, "active", True)
-        forecast_cursor = nxt
-
-    if section not in ("failing", "shipped") and forecast_cursor > now_ms:
-        forecast_live_in_min = max(1, round((forecast_cursor - now_ms) / MIN_MS))
 
     is_active = section == "agent_working" or task.get("status") in ("running", "accepted", "dispatched")
     act_end = now_ms if is_active else int(task.get("last_heartbeat") or (audits[-1]["at"] if audits else work_start))
@@ -416,10 +423,15 @@ def _build_path_to_production(
     task: dict[str, Any],
     area: dict[str, Any],
     section: str,
-    merge_danger_door: str | None,
+    accepted_evidence: dict[str, Any] | None,
     audits: list[dict[str, Any]],
     done_at: int,
+    has_failure_evidence: bool = False,
 ) -> list[dict[str, Any]]:
+    merge_danger_door = (
+        accepted_evidence.get("merge_danger_door") if accepted_evidence else None
+    )
+    ev_decision = accepted_evidence.get("decision") if accepted_evidence else None
     status = task.get("status")
     pr_number = task.get("pr_number")
     ci_status = area.get("ci_status")
@@ -450,7 +462,7 @@ def _build_path_to_production(
     elif status in ("running", "accepted", "dispatched"):
         s1 = "active"
     elif status == "blocked":
-        s1 = "failed"
+        s1 = "failed" if has_failure_evidence else "blocked"
     else:
         s1 = "pending"
 
@@ -459,7 +471,7 @@ def _build_path_to_production(
         s2 = "failed"
     elif ci_status == "passing" and mergeable_state == "clean" and area_violation == 0:
         s2 = "done"
-    elif status == "verifying" or ci_status == "pending":
+    elif ci_status == "pending":
         s2 = "active"
     else:
         s2 = "pending"
@@ -467,7 +479,7 @@ def _build_path_to_production(
     # 3. verifier_pass
     if status in ("verified", "done"):
         s3 = "done"
-    elif status == "blocked":
+    elif status == "blocked" and ev_decision is not None and ev_decision != "pass":
         s3 = "failed"
     elif status == "verifying":
         s3 = "active"
@@ -479,8 +491,6 @@ def _build_path_to_production(
         s4 = "done"
     elif section == "ready_review":
         s4 = "active"
-    elif section == "failing" and status == "blocked":
-        s4 = "failed"
     else:
         s4 = "pending"
 
@@ -572,6 +582,7 @@ def build_inflight_board(
 
     areas = _load_areas(conn, project_id)
     members = _load_members(conn)
+    devices = _load_devices(conn)
     latest_evidence = _load_latest_evidence(conn, task_ids)
     audits_by_task = _load_audits(conn, task_ids)
     stack_map = _compute_stack_map(areas)
@@ -586,20 +597,43 @@ def build_inflight_board(
         audits = audits_by_task.get(tid, [])
         ev = latest_evidence.get(tid)
         merge_danger_door = ev.get("merge_danger_door") if ev else None
+        verifier_id = ev.get("verifier_id") if ev else None
+        verifier_model = ev.get("verifier_model") if ev else None
+        verified_at = ev.get("reported_at") if ev else None
         done_at = _find_done_at(task, audits)
 
+        assignee_id = task.get("assignee_id")
+        has_assignee = bool(isinstance(assignee_id, str) and assignee_id.strip())
         section = _classify_section(task, area, merge_danger_door, done_at, current_ms)
         area_violation = int(area.get("area_violation") or 0)
-        need_you, need_you_reason = _compute_need_you(section, area_violation, merge_danger_door)
+        need_you, need_you_reason = _compute_need_you(
+            section,
+            area_violation,
+            merge_danger_door,
+            task_status=task.get("status"),
+            ci_status=area.get("ci_status"),
+            mergeable_state=area.get("mergeable_state"),
+            has_assignee=has_assignee,
+        )
+        has_failure_ev = _has_failure_evidence(task, area, ev, audits)
         rail, agent_activity, forecast_live_in_min = _build_rail_and_activity(
-            task, section, audits, done_at, current_ms
+            task, section, audits, done_at, current_ms, has_failure_evidence=has_failure_ev
         )
         path_to_production = _build_path_to_production(
-            task, area, section, merge_danger_door, audits, done_at
+            task, area, section, ev, audits, done_at, has_failure_evidence=has_failure_ev
         )
 
-        assignee_id = task.get("assignee_id")
         member = members.get(assignee_id) if assignee_id else None
+        dev = devices.get(member["host_id"]) if member and member.get("host_id") else None
+        pres_info = _task_device_presence_info(
+            task.get("status"),
+            assignee_id,
+            dev.get("last_seen_at") if dev else None,
+            dev.get("status") if dev else None,
+            current_ms,
+        )
+        device_silent = pres_info["device_silent"]
+        device_silent_minutes = pres_info["device_silent_minutes"]
         assignee = {
             "peer_id": member["peer_id"] if member else assignee_id,
             "display_name": member["display_name"] if member else None,
@@ -608,6 +642,7 @@ def build_inflight_board(
                 member
                 and member.get("active")
                 and task.get("status") in ("running", "accepted", "dispatched")
+                and not device_silent
             ),
         }
 
@@ -631,7 +666,11 @@ def build_inflight_board(
             "area_id": aid,
             "area_name": area.get("name", aid),
             "section": section,
+            "status": task.get("status"),
             "assignee": assignee,
+            "verifier_id": verifier_id,
+            "verifier_model": verifier_model,
+            "verified_at": verified_at,
             "stack": stack_map.get(
                 aid,
                 {"group_id": None, "position": 1, "total": 1, "blocked_by_areas": []},
@@ -640,6 +679,11 @@ def build_inflight_board(
             "mergeable_state": area.get("mergeable_state"),
             "area_violation": area_violation,
             "merge_danger_door": merge_danger_door,
+            "device_presence": pres_info["device_presence"],
+            "device_silent": device_silent,
+            "device_silent_minutes": device_silent_minutes,
+            "maybe_stuck": pres_info["maybe_stuck"],
+            "stuck_reason": pres_info["stuck_reason"],
             "reworks": int(task.get("reworks") or 0),
             "attempt": int(task.get("attempt") or 0),
             "need_you": need_you,
@@ -654,14 +698,18 @@ def build_inflight_board(
         all_items.append(item)
 
     need_you_items = [it for it in all_items if it["need_you"]]
+    blocked_reasons = ("작업 차단됨 — 확인 필요", "작업 차단됨 — 담당자 미배정")
+    blocked_count = sum(1 for it in need_you_items if it["need_you_reason"] in blocked_reasons)
     breakdown = {
         "to_approve": sum(1 for it in need_you_items if it["need_you_reason"] == "머지 승인 대기"),
         "review_risk": sum(1 for it in need_you_items if it["need_you_reason"] == "one-way 리스크 확인"),
         "failing": sum(
             1
             for it in need_you_items
-            if it["need_you_reason"] in ("영역 위반(shared 분리)", "CI/검증 실패 — 수정 담당자 없음")
+            if (it["section"] == "failing" or it["area_violation"] == 1)
+            and it["need_you_reason"] not in blocked_reasons
         ),
+        "blocked": blocked_count,
     }
 
     live_candidates = [it for it in all_items if it["forecast_live_in_min"] is not None]
