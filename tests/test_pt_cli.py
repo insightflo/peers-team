@@ -980,6 +980,227 @@ class PtCliTest(unittest.TestCase):
         self.assertEqual(transition["payload"]["status"], "running")
         self.assertEqual(transition["payload"]["actor"], "test-agent")
 
+    def test_start_preserves_existing_assignee_id(self) -> None:
+        self.server.task["assignee_id"] = "peer-existing"
+
+        self.run_pt("start", "T1", "--actor", "peer-mac-claude")
+
+        self.last_request("GET", "/api/tasks/T1")
+        transition = self.last_request("POST", "/api/tasks/T1/transition")
+        self.assertEqual(transition["payload"]["status"], "running")
+        self.assertEqual(transition["payload"]["actor"], "peer-mac-claude")
+        self.assertNotIn("assignee_id", transition["payload"])
+        self.assertFalse(
+            any(r["method"] == "GET" and r["path"] == "/api/devices" for r in self.server.requests),
+            "pt start should not resolve actor when assignee_id is already set",
+        )
+
+
+class _StubDevicesClient:
+    def __init__(self, devices: list[dict[str, Any]] | None = None, error: Exception | None = None) -> None:
+        self._devices = devices or []
+        self._error = error
+
+    def request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        if method != "GET" or path != "/api/devices":
+            raise AssertionError(f"unexpected request: {method} {path}")
+        if self._error is not None:
+            raise self._error
+        return {"devices": copy.deepcopy(self._devices)}
+
+
+class ResolveActorAssigneeIdTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.pt = load_pt_module()
+
+    def test_exact_peer_id_match_is_case_insensitive(self) -> None:
+        client = _StubDevicesClient(
+            [
+                {
+                    "host_id": "mac",
+                    "display_name": "Mac Studio",
+                    "status": "active",
+                    "members": [
+                        {
+                            "peer_id": "peer-mac-claude",
+                            "display_name": "Claude Mac",
+                            "host_id": "mac",
+                            "role": "agent",
+                            "active": True,
+                        },
+                        {
+                            "peer_id": "peer-other",
+                            "display_name": "peer-mac-claude",
+                            "host_id": "win",
+                            "role": "agent",
+                            "active": True,
+                        },
+                    ],
+                }
+            ]
+        )
+
+        self.assertEqual(
+            self.pt.resolve_actor_assignee_id(client, "  PEER-MAC-CLAUDE  "),
+            "peer-mac-claude",
+        )
+
+    def test_unique_display_name_and_agent_id_match(self) -> None:
+        client = _StubDevicesClient(
+            [
+                {
+                    "host_id": "mac",
+                    "display_name": "Mac Studio",
+                    "status": "active",
+                    "members": [
+                        {
+                            "peer_id": "peer-mac-claude",
+                            "display_name": "Claude Mac",
+                            "agent_id": "claude-code-mac",
+                            "host_id": "mac",
+                            "role": "agent",
+                            "active": True,
+                        },
+                        {
+                            "peer_id": "peer-win-codex",
+                            "display_name": "Codex Win",
+                            "agent_id": "codex-win-1",
+                            "host_id": "win",
+                            "role": "agent",
+                            "active": True,
+                        },
+                    ],
+                }
+            ]
+        )
+
+        self.assertEqual(
+            self.pt.resolve_actor_assignee_id(client, "  claude mac "),
+            "peer-mac-claude",
+        )
+        self.assertEqual(
+            self.pt.resolve_actor_assignee_id(client, "CODEX-WIN-1"),
+            "peer-win-codex",
+        )
+
+    def test_host_id_and_device_name_prefer_active_worker(self) -> None:
+        client = _StubDevicesClient(
+            [
+                {
+                    "host_id": "mac",
+                    "display_name": "Mac Studio",
+                    "status": "active",
+                    "members": [
+                        {
+                            "peer_id": "peer-mac-reporter",
+                            "host_id": "mac",
+                            "role": "reporter",
+                            "active": True,
+                        },
+                        {
+                            "peer_id": "peer-mac-verifier",
+                            "host_id": "mac",
+                            "role": "verifier",
+                            "active": True,
+                        },
+                        {
+                            "peer_id": "peer-mac-idle-worker",
+                            "host_id": "mac",
+                            "role": "agent",
+                            "active": False,
+                        },
+                        {
+                            "peer_id": "peer-mac-active-worker",
+                            "host_id": "mac",
+                            "role": "agent",
+                            "active": True,
+                        },
+                    ],
+                },
+                {
+                    "host_id": "linux",
+                    "display_name": "Linux Box",
+                    "status": "offline",
+                    "members": [
+                        {
+                            "peer_id": "peer-linux-reporter",
+                            "host_id": "linux",
+                            "role": "reporter",
+                            "active": False,
+                        },
+                        {
+                            "peer_id": "peer-linux-worker",
+                            "host_id": "linux",
+                            "role": "agent",
+                            "active": False,
+                        },
+                    ],
+                },
+                {
+                    "host_id": "solo",
+                    "display_name": "Solo Node",
+                    "status": "offline",
+                    "members": [
+                        {
+                            "peer_id": "peer-solo",
+                            "host_id": "solo",
+                            "role": "reporter",
+                            "active": False,
+                        },
+                    ],
+                },
+            ]
+        )
+
+        self.assertEqual(self.pt.resolve_actor_assignee_id(client, "mac"), "peer-mac-active-worker")
+        self.assertEqual(
+            self.pt.resolve_actor_assignee_id(client, "mac studio"),
+            "peer-mac-active-worker",
+        )
+        self.assertEqual(self.pt.resolve_actor_assignee_id(client, "linux"), "peer-linux-worker")
+        self.assertEqual(self.pt.resolve_actor_assignee_id(client, "solo node"), "peer-solo")
+
+    def test_non_member_ambiguous_and_lookup_error_return_none(self) -> None:
+        client = _StubDevicesClient(
+            [
+                {
+                    "host_id": "mac",
+                    "display_name": "Mac Studio",
+                    "status": "active",
+                    "members": [
+                        {
+                            "peer_id": "peer-agent-1",
+                            "display_name": "Shared Agent",
+                            "agent_id": "shared-agent-id",
+                            "host_id": "mac",
+                            "role": "agent",
+                            "active": True,
+                        },
+                        {
+                            "peer_id": "peer-agent-2",
+                            "display_name": "Shared Agent",
+                            "agent_id": "shared-agent-id",
+                            "host_id": "mac",
+                            "role": "agent",
+                            "active": True,
+                        },
+                    ],
+                }
+            ]
+        )
+
+        self.assertIsNone(self.pt.resolve_actor_assignee_id(client, None))
+        self.assertIsNone(self.pt.resolve_actor_assignee_id(client, "   "))
+        # Must not substring-match "peer-agent-1", "Shared Agent", or role "agent"
+        self.assertIsNone(self.pt.resolve_actor_assignee_id(client, "agent"))
+        self.assertIsNone(self.pt.resolve_actor_assignee_id(client, "shared agent"))
+        self.assertIsNone(self.pt.resolve_actor_assignee_id(client, "shared-agent-id"))
+        self.assertIsNone(self.pt.resolve_actor_assignee_id(client, "mac"))
+        self.assertIsNone(self.pt.resolve_actor_assignee_id(client, "mac studio"))
+
+        error_client = _StubDevicesClient(error=RuntimeError("teamd unreachable"))
+        self.assertIsNone(self.pt.resolve_actor_assignee_id(error_client, "peer-agent-1"))
+
 
 if __name__ == "__main__":
     unittest.main()
