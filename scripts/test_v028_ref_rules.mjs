@@ -36,9 +36,12 @@
 //          clicking opens Areas view with exactly N area cards/rows (never "등록된 작업 영역(Area)이 없습니다"),
 //          and an empty filtered result shows "조건에 맞는 영역이 없어요" with a working clear button.
 //   UX Round-1 checks:
-//     ⑥ ".hm-kpi-grid height > 60px & all 4 numbers visible":
+//     ⑥ ".hm-kpi-grid height > 60px & all 4 numbers visible" + ".room-shell composer overflow":
 //        - At 1024x768, 1440x900, and 1920x1080 on Home (#tab=portfolio) with overflowing .main-scroll,
 //          .hm-kpi-grid rect height > 60px and all 4 .k-val elements have height > 10px and are not clipped.
+//        - At 1280x800, 1440x900, and 1920x1080 (excluding 1024x768 where <=1100px is single-column height:auto)
+//          on 결정 -> 대화 (#tab=threads, room mode, thread selected), mainView.scrollHeight <= mainView.clientHeight + 1
+//          and .room-composer-wrap bottom <= mainView bottom + 1.
 //     ⑦ "title weight >= 600, reason weight <= 500, distinct colors":
 //        - On Home (home) and Decisions (decisions-inbox), inspect .hm-inbox-row / .hm-ms-row / .hm-person-row
 //          titles (.hm-inbox-title, .hm-ms-title, .hm-person-name or .pt-ref-title) vs reasons (.hm-inbox-reason, .pt-ref-block).
@@ -1085,6 +1088,12 @@ const CHECK6_VIEWPORTS = [
   { name: 'wide-1920x1080', width: 1920, height: 1080, mobile: false },
 ];
 
+const CHECK6_ROOM_VIEWPORTS = [
+  { name: 'laptop-1280x800', width: 1280, height: 800, mobile: false },
+  { name: 'desktop-1440x900', width: 1440, height: 900, mobile: false },
+  { name: 'wide-1920x1080', width: 1920, height: 1080, mobile: false },
+];
+
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900, mobile: false },
   { name: 'mobile', width: 390, height: 844, mobile: true },
@@ -2019,6 +2028,84 @@ try {
     }
   }
 
+  // --- Check ⑥-b: ".room-shell composer overflow" at 1280x800, 1440x900, 1920x1080 ---
+  // Exclude 1024x768: <=1100px intentionally switches .room-shell to single-column height:auto with outer scroll.
+  for (const vp of CHECK6_ROOM_VIEWPORTS) {
+    await loadFresh(vp, '#tab=threads', true);
+    await evalJs(`document.querySelector('#threadModeSwitch button[data-thmode="room"]')?.click()`);
+    await sleep(300);
+    await evalJs(`document.querySelector('#mainView .ch-btn[data-room-thread]')?.click()`);
+    await sleep(300);
+    await evalJs(`(async () => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 4000) {
+        const shell = document.querySelector('#mainView .room-shell');
+        const composer = document.querySelector('#mainView .room-composer-wrap, #mainView .room-composer');
+        if (shell && composer) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+    })()`);
+    const roomRes = await evalJs(`(() => {
+      const main = document.getElementById('mainView');
+      const shell = main ? main.querySelector('.room-shell') : null;
+      const composer = main
+        ? (main.querySelector('.room-composer-wrap') || main.querySelector('.room-composer'))
+        : null;
+      if (!main || !shell || !composer) {
+        return {
+          found: false,
+          scrollHeight: main ? Math.round(main.scrollHeight * 100) / 100 : 0,
+          clientHeight: main ? Math.round(main.clientHeight * 100) / 100 : 0,
+          composerBottom: 0,
+          mainViewBottom: main ? Math.round(main.getBoundingClientRect().bottom * 100) / 100 : 0,
+          clippedPx: 0,
+          reason: !main
+            ? 'missing #mainView'
+            : !shell
+              ? 'missing .room-shell after switching to room mode'
+              : 'missing .room-composer-wrap / .room-composer',
+        };
+      }
+      void main.offsetHeight;
+      const mainRect = main.getBoundingClientRect();
+      const composerRect = composer.getBoundingClientRect();
+      const scrollHeight = Math.round(main.scrollHeight * 100) / 100;
+      const clientHeight = Math.round(main.clientHeight * 100) / 100;
+      const composerBottom = Math.round(composerRect.bottom * 100) / 100;
+      const mainViewBottom = Math.round(mainRect.bottom * 100) / 100;
+      const overflowPx = Math.round(Math.max(0, main.scrollHeight - main.clientHeight) * 100) / 100;
+      const composerClippedPx = Math.round(Math.max(0, composerRect.bottom - mainRect.bottom) * 100) / 100;
+      return {
+        found: true,
+        scrollHeight,
+        clientHeight,
+        composerBottom,
+        mainViewBottom,
+        clippedPx: Math.max(overflowPx, composerClippedPx),
+        mainOverflow: main.scrollHeight > main.clientHeight + 1,
+        composerClipped: composerRect.bottom > mainRect.bottom + 1,
+      };
+    })()`);
+
+    if (!roomRes?.found || roomRes.mainOverflow || roomRes.composerClipped) {
+      check6Failures.push({
+        viewport: vp.name,
+        check: 'room-shell-overflow',
+        scrollHeight: roomRes?.scrollHeight ?? 0,
+        clientHeight: roomRes?.clientHeight ?? 0,
+        composerBottom: roomRes?.composerBottom ?? 0,
+        mainViewBottom: roomRes?.mainViewBottom ?? 0,
+        clippedPx: roomRes?.clippedPx ?? 0,
+        reason: !roomRes?.found
+          ? (roomRes?.reason || 'missing .room-shell or composer')
+          : `Expected mainView.scrollHeight (${roomRes.scrollHeight}) <= clientHeight + 1 (${roomRes.clientHeight + 1}) and composerBottom (${roomRes.composerBottom}) <= mainViewBottom + 1 (${roomRes.mainViewBottom + 1}); clippedPx=${roomRes.clippedPx}`,
+      });
+    }
+    if (verbose) {
+      console.log(`  [check6-room] ${vp.name}: failures=${check6Failures.filter((f) => f.viewport === vp.name && f.check === 'room-shell-overflow').length}`);
+    }
+  }
+
   const ok =
     pageErrors.length === 0 &&
     navFailures.length === 0 &&
@@ -2039,6 +2126,7 @@ try {
     html: htmlPath,
     viewports: VIEWPORTS.map((v) => `${v.name}(${v.width}x${v.height})`),
     check6_viewports: CHECK6_VIEWPORTS.map((v) => v.name),
+    check6_room_viewports: CHECK6_ROOM_VIEWPORTS.map((v) => v.name),
     views_audited_count: viewsAudited.length,
     page_errors_count: pageErrors.length,
     page_errors: pageErrors,
