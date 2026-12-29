@@ -107,7 +107,8 @@
   // =========================================================
   async function refreshAll() {
     try {
-      const [projRes, ovRes, areaRes, infRes, thrRes, devRes, taskRes, inboxRes, msRes] = await Promise.all([
+      const tzOffsetMin = -new Date().getTimezoneOffset();
+      const [projRes, ovRes, areaRes, infRes, thrRes, devRes, taskRes, inboxRes, msRes, flowRes, pplRes] = await Promise.all([
         api(`/api/projects${qs({ include_archived: state.includeArchived ? '1' : '0' })}`),
         api(`/api/team/overview${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
         api(`/api/areas${qs({ project_id: state.projectId })}`),
@@ -116,11 +117,14 @@
         api(`/api/devices${qs({ project_id: state.projectId })}`),
         api(`/api/tasks${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
         api(`/api/inbox${qs({ project_id: state.projectId })}`),
-        api(`/api/milestones${qs({ project_id: state.projectId })}`).catch(() => null)
+        api(`/api/milestones${qs({ project_id: state.projectId })}`).catch(() => null),
+        api(`/api/team/flow${qs({ project_id: state.projectId, days: 14, tz_offset_min: tzOffsetMin })}`).catch(() => null),
+        api(`/api/people`).catch(() => null)
       ]);
 
       state.projects = projRes.projects || [];
       state.overview = ovRes || null;
+      state.flow = (flowRes && typeof flowRes === 'object' && Array.isArray(flowRes.days)) ? flowRes : null;
       state.areas = areaRes.areas || [];
       state.inflight = infRes || null;
       state.threads = thrRes.threads || [];
@@ -129,6 +133,14 @@
       state.tasks = taskRes.tasks || [];
       state.inbox = inboxRes.items || [];
       state.milestones = (msRes && Array.isArray(msRes.milestones)) ? msRes.milestones : [];
+      if (pplRes && typeof pplRes === 'object') {
+        state.people = Array.isArray(pplRes.people) ? pplRes.people : [];
+        state.peopleSignInEnabled = Boolean(pplRes.sign_in_enabled);
+        state.peoplePublicUrl = String(pplRes.public_url || '');
+        state.peoplePublicUrlConfigured = Boolean(pplRes.public_url_configured);
+        state.peopleIsLoopbackUrl = Boolean(pplRes.is_loopback_url);
+        state.peopleUrlWarning = String(pplRes.warning || '');
+      }
       if (!state.healthSnap) fetchHealthSnap(false).catch(() => {});
       if (typeof state._onDevicesUpdated === 'function') {
         try { state._onDevicesUpdated(state.devices); } catch {}

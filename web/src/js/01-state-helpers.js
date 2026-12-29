@@ -26,6 +26,7 @@
     // 데이터 캐시
     projects: [],
     overview: null,
+    flow: null,
     wbs: null,
     tasks: [],
     areas: [],
