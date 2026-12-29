@@ -1,4 +1,52 @@
 
+  const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+  const MOD_KEY_LABEL = IS_MAC ? '⌘K' : 'Ctrl+K';
+
+  function openShortcutCheatsheet() {
+    const body = `
+      <div class="shortcut-grid">
+        <div class="shortcut-sec">
+          <h4>전역 내비게이션</h4>
+          <div class="shortcut-row"><span>글로벌 커맨드 팔레트</span><span class="shortcut-keys"><span class="kbd-cap">${esc(MOD_KEY_LABEL)}</span></span></div>
+          <div class="shortcut-row"><span>빠른 필터 검색창 포커스</span><span class="shortcut-keys"><span class="kbd-cap">/</span></span></div>
+          <div class="shortcut-row"><span>단축키 치트시트 열기</span><span class="shortcut-keys"><span class="kbd-cap">?</span></span></div>
+          <div class="shortcut-row"><span>모달·팔레트·선택 닫기</span><span class="shortcut-keys"><span class="kbd-cap">Esc</span></span></div>
+        </div>
+        <div class="shortcut-sec">
+          <h4>탭 코드 점프 (G → 숫자)</h4>
+          <div class="shortcut-row"><span>0 포트폴리오 · ① WBS</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">0</span> / <span class="kbd-cap">1</span></span></div>
+          <div class="shortcut-row"><span>② 할일 보드 · ③ 영역</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">2</span> / <span class="kbd-cap">3</span></span></div>
+          <div class="shortcut-row"><span>④ PR·배포 · ⑤ 결정·논의</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">4</span> / <span class="kbd-cap">5</span></span></div>
+          <div class="shortcut-row"><span>⑥ 팀원·장치 토폴로지</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">6</span></span></div>
+        </div>
+        <div class="shortcut-sec">
+          <h4>빠른 생성 액션</h4>
+          <div class="shortcut-row"><span>새 할일 과제 만들기</span><span class="shortcut-keys"><span class="kbd-cap">C</span></span></div>
+          <div class="shortcut-row"><span>새 결정·논의 스레드</span><span class="shortcut-keys"><span class="kbd-cap">N</span></span></div>
+          <div class="shortcut-row"><span>새 마일스톤 등록</span><span class="shortcut-keys"><span class="kbd-cap">M</span></span></div>
+          <div class="shortcut-row"><span>새 장치 / 무설치 MCP 연결</span><span class="shortcut-keys"><span class="kbd-cap">D</span></span></div>
+        </div>
+        <div class="shortcut-sec">
+          <h4>리스트·보드 탐색</h4>
+          <div class="shortcut-row"><span>다음 항목 커서 이동</span><span class="shortcut-keys"><span class="kbd-cap">J</span></span></div>
+          <div class="shortcut-row"><span>이전 항목 커서 이동</span><span class="shortcut-keys"><span class="kbd-cap">K</span></span></div>
+          <div class="shortcut-row"><span>선택 항목 인스펙터 열기</span><span class="shortcut-keys"><span class="kbd-cap">Enter</span></span></div>
+          <div class="shortcut-row"><span>시작하기 홈 단계 이동</span><span class="shortcut-keys"><span class="kbd-cap">1</span>-<span class="kbd-cap">5</span></span></div>
+        </div>
+      </div>
+      <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <span class="muted" style="font-size:11.5px">5분 빠른 시작, MCP 비교표, 핵심 용어, 실시간 자가 진단을 인앱에서 바로 확인할 수 있습니다.</span>
+        <button type="button" class="btn sm primary" id="btnShortcutOpenGuide">${f4Icon('book', 13)} 인앱 매뉴얼 · 자가 진단 열기</button>
+      </div>`;
+    openModal('키보드 단축키 안내', body, async () => { closeModal(); });
+    const subBtn = document.getElementById('btnSubmitModal');
+    if (subBtn) subBtn.textContent = '확인';
+    document.getElementById('btnShortcutOpenGuide')?.addEventListener('click', () => {
+      closeModal(true);
+      openGuideModal('quickstart');
+    });
+  }
+
   function init() {
     // 레일 & 폴더 탭
     document.querySelectorAll('.rail-btn[data-tab], .folder-tab[data-tab]').forEach(b => {
@@ -142,8 +190,6 @@
       renderMainView();
     });
     // UIX-R01: 글로벌 커맨드 팔레트 · 키보드 퍼스트 내비게이션
-    const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
-    const MOD_KEY_LABEL = IS_MAC ? '⌘K' : 'Ctrl+K';
     if (sKbd) sKbd.textContent = MOD_KEY_LABEL;
 
     const CMD_RECENT_KEY = 'pt.cmd.recent';
@@ -426,51 +472,6 @@
       saveRecentCmd(item.id);
       closeCommandPalette(false);
       try { await item.run(); } catch (err) { toast(err.message || '명령 실행 실패', 'err'); }
-    }
-
-    function openShortcutCheatsheet() {
-      const body = `
-        <div class="shortcut-grid">
-          <div class="shortcut-sec">
-            <h4>전역 내비게이션</h4>
-            <div class="shortcut-row"><span>글로벌 커맨드 팔레트</span><span class="shortcut-keys"><span class="kbd-cap">${esc(MOD_KEY_LABEL)}</span></span></div>
-            <div class="shortcut-row"><span>빠른 필터 검색창 포커스</span><span class="shortcut-keys"><span class="kbd-cap">/</span></span></div>
-            <div class="shortcut-row"><span>단축키 치트시트 열기</span><span class="shortcut-keys"><span class="kbd-cap">?</span></span></div>
-            <div class="shortcut-row"><span>모달·팔레트·선택 닫기</span><span class="shortcut-keys"><span class="kbd-cap">Esc</span></span></div>
-          </div>
-          <div class="shortcut-sec">
-            <h4>탭 코드 점프 (G → 숫자)</h4>
-            <div class="shortcut-row"><span>0 포트폴리오 · ① WBS</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">0</span> / <span class="kbd-cap">1</span></span></div>
-            <div class="shortcut-row"><span>② 할일 보드 · ③ 영역</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">2</span> / <span class="kbd-cap">3</span></span></div>
-            <div class="shortcut-row"><span>④ PR·배포 · ⑤ 결정·논의</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">4</span> / <span class="kbd-cap">5</span></span></div>
-            <div class="shortcut-row"><span>⑥ 팀원·장치 토폴로지</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">6</span></span></div>
-          </div>
-          <div class="shortcut-sec">
-            <h4>빠른 생성 액션</h4>
-            <div class="shortcut-row"><span>새 할일 과제 만들기</span><span class="shortcut-keys"><span class="kbd-cap">C</span></span></div>
-            <div class="shortcut-row"><span>새 결정·논의 스레드</span><span class="shortcut-keys"><span class="kbd-cap">N</span></span></div>
-            <div class="shortcut-row"><span>새 마일스톤 등록</span><span class="shortcut-keys"><span class="kbd-cap">M</span></span></div>
-            <div class="shortcut-row"><span>새 장치 / 무설치 MCP 연결</span><span class="shortcut-keys"><span class="kbd-cap">D</span></span></div>
-          </div>
-          <div class="shortcut-sec">
-            <h4>리스트·보드 탐색</h4>
-            <div class="shortcut-row"><span>다음 항목 커서 이동</span><span class="shortcut-keys"><span class="kbd-cap">J</span></span></div>
-            <div class="shortcut-row"><span>이전 항목 커서 이동</span><span class="shortcut-keys"><span class="kbd-cap">K</span></span></div>
-            <div class="shortcut-row"><span>선택 항목 인스펙터 열기</span><span class="shortcut-keys"><span class="kbd-cap">Enter</span></span></div>
-            <div class="shortcut-row"><span>시작하기 홈 단계 이동</span><span class="shortcut-keys"><span class="kbd-cap">1</span>-<span class="kbd-cap">5</span></span></div>
-          </div>
-        </div>
-        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <span class="muted" style="font-size:11.5px">5분 빠른 시작, MCP 비교표, 핵심 용어, 실시간 자가 진단을 인앱에서 바로 확인할 수 있습니다.</span>
-          <button type="button" class="btn sm primary" id="btnShortcutOpenGuide">${f4Icon('book', 13)} 인앱 매뉴얼 · 자가 진단 열기</button>
-        </div>`;
-      openModal('키보드 단축키 안내', body, async () => { closeModal(); });
-      const subBtn = document.getElementById('btnSubmitModal');
-      if (subBtn) subBtn.textContent = '확인';
-      document.getElementById('btnShortcutOpenGuide')?.addEventListener('click', () => {
-        closeModal(true);
-        openGuideModal('quickstart');
-      });
     }
 
     function getNavigableMainItems() {

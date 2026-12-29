@@ -137,14 +137,24 @@
     state._autoSelecting = true;
     try {
       const needNow = Number(kpi.inbox_count || 0) + Number(kpi.drift_count || 0);
+      const msLate = Number(kpi.late_milestones || 0);
+      const msRisk = Number(kpi.at_risk_milestones ?? kpi.at_risk ?? 0);
+      const hubDev = summarizeDevicePresence(state.devices, kpi);
+      const stuckCntRaw = kpi.stuck_tasks ?? kpi.quiet_tasks ?? state.overview?.counts?.stuck_tasks ?? state.overview?.counts?.quiet_tasks;
+      const hubStuck = (stuckCntRaw !== undefined && stuckCntRaw !== null && Number.isFinite(Number(stuckCntRaw)))
+        ? Math.max(0, Math.floor(Number(stuckCntRaw)))
+        : resolveStuckTasks(state.tasks, state.overview).length;
       setInspector('관제 요약', '지금 확인할 현황', `
         <div class="insp-sec">
           <h4>핵심 지표</h4>
           <div class="mini-4" style="grid-template-columns:repeat(2,1fr)">
             <div class="mini-cell"><b>${kpi.done || 0}/${kpi.total || 0}</b><span>완료 과제 (${kpi.pct || 0}%)</span></div>
             <div class="mini-cell"><b>${kpi.inbox_count || 0}</b><span>확인 필요</span></div>
-            <div class="mini-cell"><b>${kpi.online_devices || 0}/${kpi.total_devices || 0}</b><span>온라인 장치</span></div>
+            <div class="mini-cell"><b>${hubDev.online}/${hubDev.total}</b><span>온라인 장치</span></div>
             <div class="mini-cell"><b>${kpi.drift_count || 0}</b><span>커밋 지연</span></div>
+            ${hubDev.quiet > 0 ? `<div class="mini-cell"><b>${hubDev.quiet}</b><span>조용한 장치</span></div>` : ''}
+            ${hubStuck > 0 ? `<div class="mini-cell"><b>${hubStuck}</b><span>멈춘 것 같음</span></div>` : ''}
+            ${(msLate > 0 || msRisk > 0) ? `<div class="mini-cell"><b>${msLate}</b><span>지연 마일스톤</span></div><div class="mini-cell"><b>${msRisk}</b><span>위험 마일스톤</span></div>` : ''}
           </div>
           <button type="button" class="btn sm primary" id="btnOverviewQuickCta" style="width:100%;margin-top:4px">${needNow > 0 ? `확인 필요 항목 보기 (${needNow}건) →` : '+ 새 할일 등록'}</button>
         </div>
@@ -243,16 +253,29 @@
   function openMilestoneInspector(m) {
     // ---- UXI-R03 (#55): 목표 기준 · 연결 과제 진행 · 설계/이슈 연결 요약 ----
     const msTasks = (state.tasks || []).filter(x => x.milestone_id === m.milestone_id);
-    const msDone = msTasks.filter(x => x.status === 'done' || x.status === 'cancelled').length;
-    const msPct = msTasks.length ? Math.round((msDone / msTasks.length) * 100) : 0;
+    const hasHubMsProgress = m && (m.total_count !== undefined && m.total_count !== null);
+    const { done: msDone, total: msTotal, pct: msPct } = hasHubMsProgress
+      ? readHubProgress(m)
+      : (() => {
+          const countable = msTasks.filter(x => x.status !== 'cancelled');
+          const d = countable.filter(x => isTaskProgressDoneStatus(x.status)).length;
+          const tot = countable.length;
+          return { done: d, total: tot, pct: tot ? Math.round((d / tot) * 100) : 0 };
+        })();
     const msSpecCnt = msTasks.filter(x => x.spec_path || x.spec_url).length;
     const msIssueCnt = msTasks.filter(x => x.issue_number || x.issue_url).length;
     setInspector('마일스톤', `${fmtHumanId(m.milestone_id, 'milestone')} · ${m.title}`, `
       <div class="insp-sec">
-        <h4>목표 · 진행 현황</h4>
+        <h4>목표 · 진행 현황 ${m.health ? milestoneHealthBadge(m) : ''}</h4>
+        ${(() => {
+          const mh = resolveMilestoneHealth(m);
+          return mh.hasHubHealth && mh.reasons.length
+            ? `<div class="muted" style="font-size:11.5px;margin-bottom:4px">${esc(mh.reasons.join(' · '))}</div>`
+            : '';
+        })()}
         <div class="uxi-ms-goal ${m.goal_criteria ? '' : 'uxi-empty'}">${m.goal_criteria ? esc(m.goal_criteria) : '목표 기준(Goal Criteria)이 아직 등록되지 않았습니다.'}</div>
-        <div class="uxi-ms-bar" role="img" aria-label="마일스톤 완료 ${msPct}%"><span style="width:${msPct}%"></span></div>
-        <div class="uxi-ms-meta">과제 ${msDone}/${msTasks.length} 완료 (${msPct}%) · 설계 연결 ${msSpecCnt}건 · 이슈 연결 ${msIssueCnt}건</div>
+        <div class="uxi-ms-bar" role="img" aria-label="${msTotal === 0 ? '할일 없음' : `마일스톤 완료 ${msPct}%`}"><span style="width:${msTotal === 0 ? 0 : msPct}%"></span></div>
+        <div class="uxi-ms-meta tabular-nums">${msTotal === 0 ? '할일 없음' : `과제 ${msDone}/${msTotal} 완료 (${msPct}%)`} · 설계 연결 ${msSpecCnt}건 · 이슈 연결 ${msIssueCnt}건</div>
         <button type="button" class="btn sm primary" id="btnMsAddTask" style="margin-top:2px">+ 이 마일스톤에 할일 추가</button>
       </div>
       <div class="insp-sec">
@@ -397,6 +420,7 @@
             <input type="text" id="uxiAcNewInp" placeholder="+ 완료 기준 추가 (예: 유닛테스트 통과)" autocomplete="off">
             <button type="button" class="btn sm primary" id="btnUxiAcAdd">추가</button>
           </div>
+          <div id="uxiAcInlineErr" role="alert" style="color:var(--red);font-size:11.5px;margin-top:4px" hidden></div>
         </div>
       </div>
     `;
@@ -440,7 +464,7 @@
               <div class="f-group full"><label>과제 제목</label><input id="itTitle" value="${esc(t.title)}"></div>
               <div class="f-group"><label>시작일</label><input id="itStart" type="date" value="${fmtIsoInput(t.start_at)}"></div>
               <div class="f-group"><label>마감일</label><input id="itDue" type="date" value="${fmtIsoInput(t.due_at)}"></div>
-              <div class="f-group"><label>선행 의존 (쉼표 구분)</label><input id="itDeps" value="${esc(parseList(t.depends_on).join(', '))}" placeholder="T-01, T-02"></div>
+              <div class="f-group"><label>선행 의존 (쉼표 구분)</label><input id="itDeps" value="${esc(parseList(t.depends_on).join(', '))}" placeholder="T-01, T-02"><div id="itDepsErr" role="alert" style="color:var(--red);font-size:11px;margin-top:2px" hidden></div></div>
               <div class="f-group"><label>상위 작업 ID</label><input id="itParent" value="${esc(t.parent_task_id || '')}" placeholder="예: T-01"></div>
               <div class="f-group"><label>담당자</label><input id="itAssignee" value="${esc(t.assignee_id || '')}"></div>
               <div class="f-group"><label>우선순위</label>
@@ -456,6 +480,7 @@
               <button class="btn sm primary" id="btnSaveTaskInsp" style="flex:1">저장</button>
               <button class="btn sm emerald" id="btnDoneTaskInsp">완료 처리</button>
             </div>
+            <div id="taskSaveInlineErr" role="alert" style="color:var(--red);font-size:11.5px;margin-top:4px" ${opts && opts.notice ? '' : 'hidden'}>${opts && opts.notice ? esc(opts.notice) : ''}</div>
           </div>
         </details>
       </div>
@@ -467,12 +492,40 @@
     `, { type: 'task', id: t.task_id, title: t.title, data: t });
     bindMobInspJumpChips();
 
+    const isDepValidationMsg = msg => /depend|cycle|순환|의존|자기\s*자신|self|short|invalid|not\s*found|찾을 수 없|유효|존재하지/i.test(String(msg || ''));
+    const buildTaskPatchBody = payload => (
+      t.version !== undefined && t.version !== null && Number.isFinite(Number(t.version))
+        ? { ...payload, expected_version: Number(t.version) }
+        : payload
+    );
+    const showInlineTaskErr = (elId, msg) => {
+      const box = document.getElementById(elId);
+      if (!box) return;
+      if (msg) {
+        box.textContent = String(msg);
+        box.hidden = false;
+      } else {
+        box.textContent = '';
+        box.hidden = true;
+      }
+    };
+    const handleTaskConflictReload = async (errSlotId) => {
+      const conflictMsg = '그사이 바뀌었어요';
+      showInlineTaskErr(errSlotId, conflictMsg);
+      toast(`${conflictMsg} — 최신 내용으로 다시 불러왔습니다.`, 'warn');
+      await refreshAll();
+      const fresh = (state.tasks || []).find(x => x.task_id === t.task_id);
+      if (fresh) await openTaskInspector(fresh, { notice: conflictMsg });
+    };
+
     document.getElementById('btnSaveTaskInsp').addEventListener('click', async () => {
+      showInlineTaskErr('itDepsErr', '');
+      showInlineTaskErr('taskSaveInlineErr', '');
       try {
         const deps = document.getElementById('itDeps').value.split(',').map(s => s.trim()).filter(Boolean);
         const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}`, {
           method: 'PATCH',
-          body: JSON.stringify({
+          body: JSON.stringify(buildTaskPatchBody({
             title: document.getElementById('itTitle').value.trim(),
             start_at: parseIsoDateMs(document.getElementById('itStart').value, false),
             due_at: parseIsoDateMs(document.getElementById('itDue').value, true),
@@ -485,11 +538,24 @@
             spec_url: document.getElementById('itSpecUrl').value.trim() || null,
             issue_number: document.getElementById('itIssueNum').value ? Number(document.getElementById('itIssueNum').value) : null,
             issue_url: document.getElementById('itIssueUrl').value.trim() || null
-          })
+          }))
         });
+        if (r && r.version !== undefined && r.version !== null) t.version = r.version;
         toast('과제가 저장되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        if (err && err.status === 409) {
+          await handleTaskConflictReload('taskSaveInlineErr');
+          return;
+        }
+        const msg = String(err?.message || '저장에 실패했습니다.');
+        showInlineTaskErr('taskSaveInlineErr', msg);
+        if (isDepValidationMsg(msg)) {
+          showInlineTaskErr('itDepsErr', msg);
+          document.getElementById('itDeps')?.focus();
+        }
+        toast(msg, 'err');
+      }
     });
     document.getElementById('btnDoneTaskInsp').addEventListener('click', async () => {
       try {
@@ -546,8 +612,9 @@
     const uxiPatchCriteria = async next => {
       const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ acceptance_criteria: next })
+        body: JSON.stringify(buildTaskPatchBody({ acceptance_criteria: next }))
       });
+      if (r && r.version !== undefined && r.version !== null) t.version = r.version;
       const applied = Array.isArray(r?.acceptance_criteria) ? r.acceptance_criteria : next;
       t.acceptance_criteria = applied;
       uxiAcItems.length = 0;
@@ -560,6 +627,7 @@
       const cb = ev.target.closest('input[type="checkbox"][data-uxi-ac-idx]');
       if (!cb) return;
       const idx = Number(cb.dataset.uxiAcIdx);
+      showInlineTaskErr('uxiAcInlineErr', '');
       try {
         const r = await uxiPatchCriteria(uxiAcItems.map((it, i) => (i === idx ? { ...it, done: cb.checked } : { ...it })));
         cb.closest('.uxi-check-row')?.classList.toggle('is-done', cb.checked);
@@ -567,21 +635,36 @@
         toast('완료 기준이 갱신되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         renderMainView();
       } catch (err) {
-        toast(err.message, 'err');
         cb.checked = !cb.checked;
+        if (err && err.status === 409) {
+          await handleTaskConflictReload('uxiAcInlineErr');
+          return;
+        }
+        const msg = String(err?.message || '완료 기준 갱신 실패');
+        showInlineTaskErr('uxiAcInlineErr', msg);
+        toast(msg, 'err');
       }
     });
     document.getElementById('btnUxiAcAdd')?.addEventListener('click', async () => {
       const inp = document.getElementById('uxiAcNewInp');
       const txt = (inp?.value || '').trim();
       if (!txt) return toast('완료 기준 내용을 입력하세요.', 'err');
+      showInlineTaskErr('uxiAcInlineErr', '');
       try {
         const r = await uxiPatchCriteria([...uxiAcItems.map(it => ({ ...it })), { id: `ac-${uxiAcItems.length + 1}`, text: txt, done: false }]);
         if (inp) inp.value = '';
         uxiRefreshChecklist();
         toast('완료 기준이 추가되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         renderMainView();
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        if (err && err.status === 409) {
+          await handleTaskConflictReload('uxiAcInlineErr');
+          return;
+        }
+        const msg = String(err?.message || '완료 기준 추가 실패');
+        showInlineTaskErr('uxiAcInlineErr', msg);
+        toast(msg, 'err');
+      }
     });
 
     document.querySelectorAll('#inspBody [data-uxi-spec][data-copy-text]').forEach(elm => elm.addEventListener('click', async e => {
@@ -977,7 +1060,7 @@
     // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
     const rfApproved = Boolean(a.approved_by);
     const rfAreaTasks = (state.tasks || []).filter(t => t.area_id === a.area_id);
-    const rfActive = rfAreaTasks.filter(t => t.status !== 'done' && t.status !== 'cancelled').length;
+    const rfActive = rfAreaTasks.filter(t => t.status !== 'done' && t.status !== 'human_closed' && t.status !== 'cancelled').length;
     const rfPrCnt = rfAreaTasks.filter(t => t.pr_number).length;
     const rfOwner = uxiAreaOwnerLabel(a);
     const rfDiverge = uxiDivergeText(a, 'main');
@@ -1058,8 +1141,7 @@
     })();
 
     document.getElementById('btnUxiViolJump')?.addEventListener('click', async () => {
-      const th = (state.threads || []).find(t => (t.status === 'needs_human' || t.status === 'open')
-        && (t.kind === 'area_violation' || String(t.title || '').toLowerCase().includes('violation'))
+      const th = (state.threads || []).find(t => isAreaViolationThread(t)
         && (t.area_id === a.area_id || t.area_name === a.name || parseList(t.related_areas).some(r => r === a.area_id || r === a.name)));
       if (th) {
         state.activeThreadId = th.thread_id;
@@ -1167,16 +1249,19 @@
     const firstPeer = (d.members || [])[0]?.peer_id || '';
     const baseUrl = API_BASE || location.origin;
     const uninstUrl = os => `${API_BASE}/api/devices/uninstaller?os=${os}&host_id=${encodeURIComponent(d.host_id)}&teamd_url=${encodeURIComponent(baseUrl)}`;
-    const statusLabel = d.status === 'revoked' ? '<span class="badge danger">해지됨</span>' : `<span class="badge ${d.status === 'active' ? 'ok' : 'warn'}">${esc(d.status)}</span>`;
+    const statusLabel = isDeviceRevoked(d) ? '<span class="badge danger">해지됨</span>' : '<span class="badge ok">등록됨</span>';
+    const dp = devicePresenceMeta(d);
+    const presenceBadge = `<span class="badge ${dp.cls}">${esc(dp.lbl)}</span>`;
     // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
     const rfSummaryHtml = `
       <div class="insp-sec mob-insp-readfirst">
         <h4>핵심 요약</h4>
         <div class="mob-rf-grid">
-          ${mobReadFirstCell('상태', statusLabel)}
+          ${mobReadFirstCell('등록 상태', statusLabel)}
+          ${mobReadFirstCell('신호 상태', presenceBadge)}
           ${mobReadFirstCell('Tailscale IP', `<span class="mono">${esc(d.tailscale_ip || '-')}</span>`)}
           ${mobReadFirstCell('소속 피어', `<span class="badge">${(d.members || []).length}명</span>`)}
-          ${mobReadFirstCell('마지막 신호', esc(fmtTimeAgo(d.last_seen_at)))}
+          ${mobReadFirstCell('마지막 신호', esc(dp.presence === 'never' ? '아직 신호 없음' : fmtTimeAgo(d.last_seen_at)))}
         </div>
       </div>
       ${mobInspJumpChipsHtml([
@@ -1189,7 +1274,7 @@
       <div class="insp-sec">
         <h4>장치 상세</h4>
         <div style="font-size:11.5px"><b>Tailscale IP:</b> <code>${esc(d.tailscale_ip || '-')}</code></div>
-        <div style="font-size:11.5px;display:flex;align-items:center;gap:6px"><b>상태:</b> ${statusLabel} <span>· 소속 피어 ${(d.members || []).length}명</span></div>
+        <div style="font-size:11.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b>등록:</b> ${statusLabel} <b>신호:</b> ${presenceBadge} <span>· 소속 피어 ${(d.members || []).length}명</span></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="btn sm" id="btnInspRotateTok">토큰 재발급</button>
           <button class="btn sm danger-outline" id="btnInspUnregister">장치 등록 해지</button>

@@ -78,6 +78,7 @@
         areas,
         ageHrs,
         commentCount: ib.meta?.comment_count || 0,
+        blockReason: ib.kind === 'blocked_task' ? resolveBlockReasonLabel(ib) : '',
         resolution: null,
         raw: ib
       });
@@ -696,10 +697,10 @@
 
     const peers = allPeerMembers();
     const displayPeers = peers.length ? peers : [
-      { peer_id: 'a1-coder', role: 'coder', host_name: 'A1', host_status: 'active' },
-      { peer_id: 'mac-coder', role: 'coder', host_name: 'Mac', host_status: 'active' },
-      { peer_id: 'mac-verifier', role: 'verifier', host_name: 'Mac', host_status: 'active' },
-      { peer_id: 'win-coder', role: 'coder', host_name: 'Win', host_status: 'active' }
+      { peer_id: 'a1-coder', role: 'coder', host_name: 'A1', host_status: 'active', host_presence: 'online' },
+      { peer_id: 'mac-coder', role: 'coder', host_name: 'Mac', host_status: 'active', host_presence: 'online' },
+      { peer_id: 'mac-verifier', role: 'verifier', host_name: 'Mac', host_status: 'active', host_presence: 'online' },
+      { peer_id: 'win-coder', role: 'coder', host_name: 'Win', host_status: 'active', host_presence: 'online' }
     ];
 
     const impactAreas = thrObj ? resolveAreaNames(thrObj) : [];
@@ -872,13 +873,23 @@
                 <div style="display:flex;flex-direction:column;gap:3px;padding-top:3px">
                   ${displayPeers.map(p => {
                     const isAct = state.roomPeerFilter === p.peer_id;
-                    const online = p.host_status !== 'offline';
+                    const mp = resolveMemberHostPresence(p);
+                    const online = mp.presence === 'online';
+                    const presLbl = mp.presence === 'online'
+                      ? 'online'
+                      : mp.presence === 'slow'
+                        ? '응답 지연'
+                        : mp.presence === 'silent'
+                          ? (mp.silentMinutes !== null ? `${mp.silentMinutes}분째 신호 없음` : '신호 없음')
+                          : mp.presence === 'revoked'
+                            ? '해지됨'
+                            : '아직 신호 없음';
                     return `
                       <button type="button" class="peer-dm-btn ${isAct ? 'active' : ''}" data-room-peer="${esc(p.peer_id)}">
                         ${agentAvatarHtml(p.peer_id, 26, true, online)}
                         <div class="peer-dm-meta">
                           <div class="peer-dm-name"><span>${esc(p.peer_id)}</span><span class="mono muted" style="font-size:9.5px">${esc(p.host_name || '')}</span></div>
-                          <div class="peer-dm-sub">${esc(humanRoleLabel(p.role || 'coder'))} · ${online ? 'online' : 'offline'}</div>
+                          <div class="peer-dm-sub">${esc(humanRoleLabel(p.role || 'coder'))} · ${esc(presLbl)}</div>
                         </div>
                       </button>
                     `;
@@ -1116,7 +1127,7 @@
                   <td class="mono">${esc(it.refId)}</td>
                   <td><span class="badge ${it.lane === 'immediate' ? 'danger' : it.lane === 'gate' ? 'warn' : it.lane === 'resolved' ? 'ok' : 'indigo'}">${esc(it.lane)}</span></td>
                   <td class="mono">${esc(uxiThreadKindLabel(it.kind))}</td>
-                  <td><b>${esc(it.title)}</b></td>
+                  <td><b>${esc(it.title)}</b>${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}</td>
                   <td>${it.areas.map(a => `<span class="badge">${esc(a)}</span>`).join(' ')}</td>
                   <td class="mono">${it.ageHrs}h</td>
                 </tr>
@@ -1189,6 +1200,7 @@
                     <span class="mono muted" style="font-size:12px">${esc(it.refId)} · ${it.ageHrs}h</span>
                   </div>
                   <div class="thread-card-title">${esc(it.title)}</div>
+                  ${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px;margin-top:2px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}
                   <div style="display:flex;gap:4px;flex-wrap:wrap">
                     ${it.areas.map(a => areaColorBadge(a)).join('')}
                     ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
@@ -1248,6 +1260,7 @@
                         <span class="mono muted" style="font-size:10px">${esc(it.refId)} · ${it.ageHrs}h</span>
                       </div>
                       <div class="thread-card-title">${esc(it.title)}</div>
+                  ${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px;margin-top:2px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}
                       <div style="display:flex;gap:4px;flex-wrap:wrap">
                         ${it.areas.map(a => areaColorBadge(a)).join('')}
                         ${it.commentCount ? `<span class="badge">${icoSvg('chat', 11)} ${it.commentCount}</span>` : ''}
@@ -2024,75 +2037,10 @@
   }
 
   function buildBridgeMessages() {
-    const members = allPeerMembers();
-    const peerIds = members.map(m => m.peer_id);
-    const msgs = [];
-    const now = Date.now();
-
-    // 1) 로컬 직접 발송 메시지 (최신 우선)
-    (state.bridgeMessages || []).forEach(m => msgs.push(m));
-
-    // 2) 과제 배정/진행 시그널 ([task:T-XX])
-    (state.tasks || []).slice(0, 12).forEach((t, idx) => {
-      const toPeer = t.assignee_id || peerIds[idx % Math.max(1, peerIds.length)] || 'a1-coder';
-      const isQueued = t.status === 'queued' || t.status === 'assigned' || t.status === 'blocked';
-      const at = Number(t.updated_at || t.created_at || (now - (idx + 1) * 180000));
-      msgs.push({
-        id: `task:${t.task_id}`,
-        from_id: 'teamd-hub',
-        to_id: toPeer,
-        tag: `[task:${t.task_id}]`,
-        text: `[task:${t.task_id}] ${t.title}`,
-        delivered: !isQueued,
-        sent_at: at
-      });
-      // 검증자 ↔ 코더 간 교차 피어 시그널 (verified/verifying/blocked 과제)
-      const verifier = peerIds.find(p => p.includes('verif')) || peerIds[1];
-      if (verifier && verifier !== toPeer && (t.status === 'verifying' || t.status === 'verified' || t.status === 'blocked' || t.pr_number)) {
-        msgs.push({
-          id: `verify:${t.task_id}`,
-          from_id: toPeer,
-          to_id: verifier,
-          tag: t.pr_number ? `[PR #${t.pr_number}]` : `[task:${t.task_id}]`,
-          text: `${t.pr_number ? `[PR #${t.pr_number}] ` : ''}${t.title} 검증 요청`,
-          delivered: t.status !== 'blocked',
-          sent_at: at + 30000
-        });
-      }
-    });
-
-    // 3) 스레드 @영역 크로스 피어 멘션 시그널
-    (state.threads || []).slice(0, 8).forEach((th, idx) => {
-      const fromPeer = th.created_by && th.created_by !== 'human' ? th.created_by : (peerIds[idx % Math.max(1, peerIds.length)] || 'a1-coder');
-      const toPeer = peerIds.find(p => p !== fromPeer) || 'mac-coder';
-      const areaTag = `@${th.area_name || th.area_id || 'shared'}`;
-      msgs.push({
-        id: `thr:${th.thread_id}`,
-        from_id: fromPeer,
-        to_id: toPeer,
-        tag: areaTag,
-        text: `${areaTag} ${th.title}`,
-        delivered: th.status !== 'needs_human',
-        sent_at: Number(th.updated_at || th.created_at || (now - (idx + 2) * 240000))
-      });
-    });
-
-    // 4) 마일스톤 목표 전파 시그널
-    const msList = (state.overview && state.overview.milestones) || [];
-    msList.slice(0, 2).forEach((ms, idx) => {
-      const toPeer = peerIds[idx % Math.max(1, peerIds.length)] || 'mac-coder';
-      msgs.push({
-        id: `ms:${ms.milestone_id}`,
-        from_id: 'teamd-hub',
-        to_id: toPeer,
-        tag: `[milestone:${ms.milestone_id}]`,
-        text: `[milestone:${ms.milestone_id}] ${ms.title} 목표 전파`,
-        delivered: true,
-        sent_at: Number(ms.updated_at || (now - (idx + 3) * 300000))
-      });
-    });
-
-    return msgs.sort((a, b) => Number(b.sent_at || 0) - Number(a.sent_at || 0));
+    // 실제 기록된 브로커 메시지만 반환 (과제·스레드·마일스톤에서 시그널/전달률 합성 금지)
+    return [...(state.bridgeMessages || [])]
+      .filter(m => m && (m.id || m.text))
+      .sort((a, b) => Number(b.sent_at || 0) - Number(a.sent_at || 0));
   }
 
   function renderBridgeInspectorSection(filterPeerId = '', pairPeerId = '') {

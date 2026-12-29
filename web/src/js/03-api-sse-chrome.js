@@ -59,8 +59,18 @@
   function allPeerMembers() {
     const list = [];
     (state.devices || []).forEach(d => {
+      if (isDeviceRevoked(d)) return;
+      const p = resolveDevicePresence(d);
       (d.members || []).forEach(m => {
-        list.push({ ...m, host_id: d.host_id, host_name: d.display_name, host_status: d.status });
+        list.push({
+          ...m,
+          host_id: d.host_id,
+          host_name: d.display_name,
+          host_status: d.status,
+          host_presence: p.presence,
+          host_silent_minutes: p.silentMinutes,
+          host_last_seen_at: d.last_seen_at,
+        });
       });
     });
     return list;
@@ -185,6 +195,10 @@
       if (pplRes) {
         state.people = Array.isArray(pplRes.people) ? pplRes.people : [];
         state.peopleSignInEnabled = Boolean(pplRes.sign_in_enabled);
+        state.peoplePublicUrl = String(pplRes.public_url || '');
+        state.peoplePublicUrlConfigured = Boolean(pplRes.public_url_configured);
+        state.peopleIsLoopbackUrl = Boolean(pplRes.is_loopback_url);
+        state.peopleUrlWarning = String(pplRes.warning || '');
       }
     }
   }
@@ -608,11 +622,12 @@
     const arList = state.areas || [];
     const needThreads = (state.threads || []).filter(t => t.waiting_on !== 'external' && t.waiting_on !== 'agent' && (t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision'))));
     const blockedTasks = (state.tasks || []).filter(t => t.status === 'blocked');
-    const activeTasks = (state.tasks || []).filter(t => t.status === 'running' || t.status === 'verifying');
-    const needCount = needThreads.length + blockedTasks.length;
+    const activeTasks = (state.tasks || []).filter(t => (t.status === 'running' || t.status === 'verifying') && !isTaskQuietOrStuck(t));
+    const needCount = resolveHubInboxCount(state.overview, state.inbox, needThreads.length + blockedTasks.length);
     const opsNeedYou = state.inflight?.summary?.need_you_count || 0;
-    const activeDeviceCount = (state.devices || []).filter(d => d.status === 'active').length;
-    const activeMemberCount = (state.devices || []).filter(d => d.status === 'active').reduce((acc, d) => acc + ((d.members || []).length), 0);
+    const onlineDevsList = (state.devices || []).filter(d => isDeviceOnline(d));
+    const activeDeviceCount = onlineDevsList.length;
+    const activeMemberCount = onlineDevsList.reduce((acc, d) => acc + ((d.members || []).length), 0);
     const collapsed = loadSideCollapsed();
     const savedViews = loadSavedViews();
     const pinnedSet = new Set((() => { try { return JSON.parse(localStorage.getItem('pt.proj.pinned') || '[]'); } catch { return []; } })());
@@ -695,10 +710,14 @@
         <div class="tree-sec-body">
         ${msList.length ? msList.map(m => {
           const msSideLbl = fmtMilestoneLabel(m, 28);
+          const msSideProg = readHubProgress(m);
+          const mh = resolveMilestoneHealth(m);
+          const msDotCls = mh.health === 'late' ? 'danger' : mh.health === 'at_risk' ? 'warn' : mh.health === 'done' ? 'ok' : '';
+          const msTip = `${m.title || m.milestone_id} (${m.milestone_id})${mh.reasons.length ? ` · ${mh.reasons.join(' · ')}` : ''}`;
           return `
-          <button class="tree-item ${state.milestoneId === m.milestone_id ? 'active' : ''}" data-side-ms="${esc(m.milestone_id)}" title="${esc(m.title || m.milestone_id)} (${esc(m.milestone_id)})">
-            <span class="t-left"><span class="dot ${m.status === 'at_risk' ? 'warn' : m.status === 'done' ? 'ok' : ''}"></span><span class="t-txt">${esc(msSideLbl)}</span></span>
-            <span class="t-cnt">${m.pct || 0}%</span>
+          <button class="tree-item ${state.milestoneId === m.milestone_id ? 'active' : ''}" data-side-ms="${esc(m.milestone_id)}" title="${esc(msTip)}">
+            <span class="t-left"><span class="dot ${msDotCls}"></span><span class="t-txt">${esc(msSideLbl)}</span></span>
+            <span class="t-cnt">${msSideProg.total === 0 ? '할일 없음' : `${msSideProg.pct}%`}</span>
           </button>
         `;
         }).join('') : '<div class="muted" style="padding:4px 8px;font-size:11px">마일스톤 없음</div>'}
@@ -779,26 +798,6 @@
     el.querySelector('#sideToggleArchived')?.addEventListener('click', async () => {
       await setIncludeArchived(!state.includeArchived);
     });
-    const cssEsc = s => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
-      ? CSS.escape(String(s || ''))
-      : String(s || '').replace(/["\\]/g, '\\$&');
-    const focusMainItem = selectors => {
-      const list = Array.isArray(selectors) ? selectors : [selectors];
-      requestAnimationFrame(() => {
-        let target = null;
-        for (const sel of list) {
-          target = document.querySelector(`#mainView ${sel}`);
-          if (target) break;
-        }
-        if (!target) return;
-        try { target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); }
-        catch { try { target.scrollIntoView({ block: 'center' }); } catch {} }
-        target.classList.remove('side-focus-pulse');
-        void target.offsetWidth;
-        target.classList.add('side-focus-pulse');
-        setTimeout(() => target.classList.remove('side-focus-pulse'), 1500);
-      });
-    };
 
     el.querySelectorAll('[data-side-need-thread]').forEach(b => b.addEventListener('click', async () => {
       const tid = b.dataset.sideNeedThread;
@@ -833,29 +832,8 @@
     el.querySelectorAll('[data-side-ops]').forEach(b => b.addEventListener('click', () => {
       switchTab(b.dataset.sideOps);
     }));
-    el.querySelectorAll('[data-side-ms]').forEach(b => b.addEventListener('click', async () => {
-      const mid = b.dataset.sideMs;
-      const msHint = (state.overview?.milestones || []).find(m => m.milestone_id === mid)
-        || (state.wbs?.milestones || []).find(m => m.milestone_id === mid);
-      if (msHint && msHint.project_id && state.projectId !== msHint.project_id) {
-        state.projectId = msHint.project_id;
-      }
-      state.milestoneId = mid;
-      state.tab = 'wbs';
-      state.wbsViewMode = 'gantt';
-      state.mobWbsPane = 'tree';
-      state.wbsQuickFilter = 'all';
-      state.wbsCollapsed.delete(`M:${mid}`);
-      syncTabUi();
-      await refreshAll();
-      const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === mid)
-        || (state.overview?.milestones || []).find(m => m.milestone_id === mid);
-      if (ms) {
-        openMilestoneInspector(ms);
-        renderMainView();
-        renderSidebarTree();
-      }
-      focusMainItem(`[data-wbs-row="ms"][data-id="${cssEsc(mid)}"]`);
+    el.querySelectorAll('[data-side-ms]').forEach(b => b.addEventListener('click', () => {
+      navigateToMilestone(b.dataset.sideMs);
     }));
     el.querySelectorAll('[data-side-area]').forEach(b => b.addEventListener('click', async () => {
       const aid = b.dataset.sideArea;
@@ -871,6 +849,56 @@
       }
       focusMainItem([`[data-aid="${cssEsc(aid)}"]`, `[data-baalda-area="${cssEsc(aid)}"]`, `[data-area-row="${cssEsc(aid)}"]`]);
     }));
+  }
+
+  function cssEsc(s) {
+    return (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+      ? CSS.escape(String(s || ''))
+      : String(s || '').replace(/["\\]/g, '\\$&');
+  }
+
+  function focusMainItem(selectors) {
+    const list = Array.isArray(selectors) ? selectors : [selectors];
+    requestAnimationFrame(() => {
+      let target = null;
+      for (const sel of list) {
+        target = document.querySelector(`#mainView ${sel}`);
+        if (target) break;
+      }
+      if (!target) return;
+      try { target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); }
+      catch { try { target.scrollIntoView({ block: 'center' }); } catch {} }
+      target.classList.remove('side-focus-pulse');
+      void target.offsetWidth;
+      target.classList.add('side-focus-pulse');
+      setTimeout(() => target.classList.remove('side-focus-pulse'), 1500);
+    });
+  }
+
+  async function navigateToMilestone(mid, projectIdHint = '') {
+    if (!mid) return;
+    const msHint = (state.overview?.milestones || []).find(m => m.milestone_id === mid)
+      || (state.wbs?.milestones || []).find(m => m.milestone_id === mid);
+    const targetProj = projectIdHint || msHint?.project_id || '';
+    if (targetProj && state.projectId !== targetProj) {
+      state.projectId = targetProj;
+    }
+    state.milestoneId = mid;
+    state.tab = 'wbs';
+    state.wbsViewMode = 'gantt';
+    state.mobWbsPane = 'tree';
+    state.wbsQuickFilter = 'all';
+    state.wbsCollapsed.delete(`M:${mid}`);
+    syncTabUi();
+    await refreshAll();
+    const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === mid)
+      || (state.overview?.milestones || []).find(m => m.milestone_id === mid);
+    if (ms) {
+      openMilestoneInspector(ms);
+      renderMainView();
+      renderSidebarTree();
+    }
+    focusMainItem(`[data-wbs-row="ms"][data-id="${cssEsc(mid)}"]`);
   }
 
   function syncContextualTopChrome() {
