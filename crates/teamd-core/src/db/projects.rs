@@ -97,7 +97,14 @@ fn project_summary(
 
     let task_rows = query_maps(
         conn,
-        "SELECT status, pr_number, lease_until, last_heartbeat, updated_at, proposed_by_person_id, approved_at FROM tasks WHERE project_id = ?",
+        "SELECT t.status, t.pr_number, t.lease_until, t.last_heartbeat, t.updated_at,
+                t.proposed_by_person_id, t.approved_at,
+                ad.status AS assignee_device_status,
+                ad.last_seen_at AS assignee_device_last_seen_at
+         FROM tasks t
+         LEFT JOIN members m ON m.peer_id = t.assignee_id
+         LEFT JOIN devices ad ON ad.host_id = m.host_id
+         WHERE t.project_id = ?",
         &[SqlValue::Text(project_id.to_string())],
     )?;
     let countable_tasks: Vec<&Map<String, Value>> = task_rows
@@ -127,12 +134,25 @@ fn project_summary(
     let mut task_live_running = 0usize;
     let mut task_live_verifying = 0usize;
     let mut task_stale_active = 0usize;
+    let mut task_quiet_device = 0usize;
     let mut task_assigned_waiting = 0usize;
     let mut task_queued = 0usize;
     let mut live_lease_until: Option<i64> = None;
     let mut last_active_at: Option<i64> = None;
     for task in &countable_tasks {
         let status = map_str(task, "status").unwrap_or("");
+        let device_quiet = map_str(task, "assignee_device_status").is_some_and(|dev_status| {
+            compute_device_presence(
+                dev_status,
+                map_i64(task, "assignee_device_last_seen_at"),
+                now,
+            )
+            .is_quiet()
+        });
+        let is_quiet_stuck = STUCK_ELIGIBLE_TASK_STATUSES.contains(&status) && device_quiet;
+        if is_quiet_stuck {
+            task_quiet_device += 1;
+        }
         if matches!(status, "dispatched" | "accepted") {
             task_assigned_waiting += 1;
         }
@@ -151,7 +171,7 @@ fn project_summary(
         let updated_live = map_i64(task, "updated_at")
             .map(|updated| is_fresh_liveness_ts(updated, now))
             .unwrap_or(false);
-        if lease_live || heartbeat_live || updated_live {
+        if !is_quiet_stuck && (lease_live || heartbeat_live || updated_live) {
             if status == "running" {
                 task_live_running += 1;
             } else {
@@ -206,6 +226,7 @@ fn project_summary(
     summary.insert("task_live_verifying".into(), json!(task_live_verifying));
     summary.insert("task_live_working".into(), json!(task_live_working));
     summary.insert("task_stale_active".into(), json!(task_stale_active));
+    summary.insert("task_quiet_device".into(), json!(task_quiet_device));
     summary.insert("task_assigned_waiting".into(), json!(task_assigned_waiting));
     summary.insert("task_queued".into(), json!(task_queued));
     summary.insert("live_lease_until".into(), json!(live_lease_until));

@@ -44,6 +44,9 @@ const URLSAFE_B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstu
 
 pub const ACTIVE_TASK_STATUSES: &[&str] = &["dispatched", "accepted", "running", "verifying"];
 
+/// Active task statuses eligible for quiet-device stuck flagging (excludes `verifying`).
+pub const STUCK_ELIGIBLE_TASK_STATUSES: &[&str] = &["dispatched", "accepted", "running"];
+
 pub const VALID_TASK_STATUSES: &[&str] = &[
     "queued",
     "dispatched",
