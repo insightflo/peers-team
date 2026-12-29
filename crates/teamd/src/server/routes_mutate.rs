@@ -1,6 +1,11 @@
 use super::*;
 
-pub(super) fn handle_patch(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+pub(super) fn handle_patch(
+    req: &HttpRequest,
+    state: &ServerState,
+    access: &RequestAccess,
+    effective_required: bool,
+) -> HttpResponse {
     let path = req.path.as_str();
     let parts = path_segments(path);
 
@@ -81,9 +86,14 @@ pub(super) fn handle_patch(req: &HttpRequest, state: &ServerState) -> HttpRespon
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .unwrap_or("human");
-        let updated = {
+        let target_head = body
+            .get("target_head")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (mut updated, wrote_target_head) = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            match db::update_task(&conn, task_id, &body, actor) {
+            let mut u = match db::update_task(&conn, task_id, &body, actor) {
                 Ok(u) => u,
                 Err(DbError::Conflict(msg)) => {
                     return HttpResponse::json(
@@ -96,8 +106,75 @@ pub(super) fn handle_patch(req: &HttpRequest, state: &ServerState) -> HttpRespon
                     );
                 }
                 Err(e) => return db_err_response(e),
+            };
+            let mut wrote_head = false;
+            if let Some(head) = target_head {
+                let is_human = is_person_at_console(req, access);
+                let is_unauth_local =
+                    !effective_required && matches!(access, RequestAccess::Anonymous);
+                let head_source = if is_human {
+                    Some("human")
+                } else if is_unauth_local {
+                    Some("pt")
+                } else {
+                    Some("agent")
+                };
+                let caller_host = match access {
+                    RequestAccess::Machine { host_id, .. } => Some(host_id.as_str()),
+                    _ => None,
+                };
+                let authorized = if is_human || is_unauth_local {
+                    true
+                } else if let Some(host) = caller_host {
+                    crate::mcp::claim::can_write_task_link_metadata(
+                        &conn,
+                        &u,
+                        Some(host),
+                        false,
+                    )
+                    .unwrap_or(false)
+                } else {
+                    true
+                };
+                let head_stage = if u.get("status").and_then(Value::as_str) == Some("verifying") {
+                    Some("verifying")
+                } else {
+                    Some("work")
+                };
+                if authorized {
+                    match db::set_task_target_head(
+                        &conn,
+                        task_id,
+                        head,
+                        actor,
+                        caller_host,
+                        is_human,
+                        head_stage,
+                        head_source,
+                        db::now_ms(),
+                    ) {
+                        Ok(changed) => {
+                            wrote_head = changed;
+                            if changed {
+                                if let Ok(Some(refreshed)) = db::get_task(&conn, task_id) {
+                                    u = refreshed;
+                                }
+                            }
+                        }
+                        Err(e) => return db_err_response(e),
+                    }
+                }
             }
+            (u, wrote_head)
         };
+        if wrote_target_head && reevaluate_pending_link_evidence(state, task_id) {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(Some(refreshed)) = db::get_task(&conn, task_id) {
+                updated = refreshed;
+            }
+        }
+        let hint_snapshot = updated.clone();
+        crate::mcp::claim::attach_target_head_hint(&mut updated, &hint_snapshot);
         state.publish("task_updated", Some(json!({"task_id": task_id})));
         return HttpResponse::json(200, updated);
     }
