@@ -28,6 +28,13 @@
 //     ③ "parent-hit" clickability:
 //        - Any visible element marked data-noref="parent-hit" MUST have an interactive ancestor
 //          (button, a[href], or [data-ref]/[data-list]/[data-hm-kpi]/[onclick]/role=button|link).
+//   듀엣2 item 다 checks (R4):
+//     ④ "막힌 까닭이 상세에 나오는지":
+//        - T-01 block_reason visible on Home matches T-01 task inspector on both desktop & mobile.
+//     ⑤ "커밋 늦음 숫자와 목록":
+//        - Project inspector "커밋 늦음 N" chip matches drifted area count (1, not behind_main=2),
+//          clicking opens Areas view with exactly N area cards/rows (never "등록된 작업 영역(Area)이 없습니다"),
+//          and an empty filtered result shows "조건에 맞는 영역이 없어요" with a working clear button.
 // Prints exact offender list and exits non-zero on failure.
 
 import { spawn } from 'node:child_process';
@@ -107,7 +114,7 @@ function buildSyntheticFixture(now = Date.now()) {
       active_tasks: 5,
       blocked_tasks: 1,
       open_prs: 1,
-      drift_count: 0,
+      drift_count: 1,
       needs_human: 1,
       inbox_count: 3,
     },
@@ -118,6 +125,7 @@ function buildSyntheticFixture(now = Date.now()) {
       task_live_running: 2,
       task_blocked: 1,
       open_pr_count: 1,
+      drift_count: 1,
       needs_human: 1,
       inbox_count: 3,
     },
@@ -148,7 +156,9 @@ function buildSyntheticFixture(now = Date.now()) {
     owner_host_id: onlineHostId,
     owner_name: '맥북 프로',
     branch: 'feat/billing-core',
-    drift_commits: 0,
+    drift_count: 1,
+    drift_commits: 1,
+    behind_main: 2,
     last_commit_at: now - 25 * MIN,
     status: 'active',
     active_task_count: 4,
@@ -163,7 +173,9 @@ function buildSyntheticFixture(now = Date.now()) {
     owner_host_id: onlineHostId,
     owner_name: '맥북 프로',
     branch: 'feat/ui-polish',
+    drift_count: 0,
     drift_commits: 0,
+    behind_main: 0,
     last_commit_at: now - 15 * MIN,
     status: 'active',
     active_task_count: 1,
@@ -224,7 +236,7 @@ function buildSyntheticFixture(now = Date.now()) {
     description: '외부 샌드박스 키가 없어 재현이 막혀 있습니다.',
     status: 'blocked',
     priority: 'P1',
-    block_reason: '샌드박스 결제 키 발급 대기',
+    block_reason: '이전할 서버 비밀번호가 없음',
     host_id: silentHostId,
     assignee_id: silentHostId,
     assignee_host_id: silentHostId,
@@ -442,7 +454,7 @@ function buildSyntheticFixture(now = Date.now()) {
       project_id: projectId,
       task_id: blockedTaskId,
       title: '웹훅 재시도 오류 수정',
-      reason: '샌드박스 결제 키 발급 대기',
+      reason: '이전할 서버 비밀번호가 없음',
       tone: 'danger',
       created_at: now - 5 * DAY,
       updated_at: now - 50 * MIN,
@@ -500,6 +512,9 @@ function buildSyntheticFixture(now = Date.now()) {
       areaCore: areaCore.name,
       milestone: milestone.title,
       project: project.name,
+    },
+    reasons: {
+      blockedTask: blockedTask.block_reason,
     },
   };
 }
@@ -562,7 +577,7 @@ function startFixtureServer(htmlContent, fixture) {
           blocked_tasks: 1,
           open_prs: 1,
           needs_human: 1,
-          drift_count: 0,
+          drift_count: fixture.areas.filter((a) => Number(a.drift_count || 0) > 0).length,
           inbox_count: fixture.inbox.length,
         },
         milestones: fixture.milestones,
@@ -1011,6 +1026,8 @@ try {
   const allParentHitOffenders = [];
   const check1Failures = [];
   const check2Failures = [];
+  const check4Failures = [];
+  const check5Failures = [];
   const viewsAudited = [];
   const navAudits = {};
   const decisionsAudits = {};
@@ -1572,6 +1589,181 @@ try {
       console.log(`  [check1] back-nav failures=${check1Failures.filter((f) => f.viewport === vp.name).length}`);
       console.log(`  [check2] count/filter failures=${check2Failures.filter((f) => f.viewport === vp.name).length}`);
     }
+
+    // --- Check ④: "막힌 까닭이 상세에 나오는지" (듀엣2 item 다) ---
+    await loadFresh(vp, '#tab=portfolio');
+    const homeBlockReasonCheck = await evalJs(`(() => {
+      const main = document.getElementById('mainView');
+      const txt = (main?.innerText || '').replace(/\\s+/g, ' ').trim();
+      return { hasReason: txt.includes(${JSON.stringify(fixture.reasons.blockedTask)}) };
+    })()`);
+    await loadFresh(vp, '#tab=tasks');
+    const t01InspCheck = await evalJs(`(async () => {
+      const card = document.querySelector('#mainView .task-card[data-task-id="${fixture.ids.blockedTaskId}"]');
+      if (!card) return { clicked: false, inspOpen: false, hasReason: false, hasFallback: false, text: '' };
+      card.click();
+      await new Promise((r) => setTimeout(r, 320));
+      const isMob = ${JSON.stringify(vp.mobile)};
+      const root = document.getElementById('appRoot');
+      const insp = document.getElementById('rightInspector');
+      const cs = insp ? getComputedStyle(insp) : null;
+      const r = insp ? insp.getBoundingClientRect() : null;
+      const visible = Boolean(insp && cs && cs.display !== 'none' && cs.visibility !== 'hidden' && r && r.width > 0 && r.height > 0);
+      const inspOpen = isMob
+        ? Boolean(insp && insp.classList.contains('mob-open') && visible)
+        : Boolean(root && !root.classList.contains('insp-closed') && visible);
+      const text = (insp?.innerText || '').replace(/\\s+/g, ' ').trim();
+      const target = ${JSON.stringify(fixture.reasons.blockedTask)};
+      return {
+        clicked: true,
+        inspOpen,
+        hasReason: text.includes(target),
+        hasFallback: text.includes('막힘 사유가 아직 기록되지 않았습니다'),
+        text: text.slice(0, 260),
+      };
+    })()`);
+    if (!homeBlockReasonCheck?.hasReason || !t01InspCheck?.clicked || !t01InspCheck?.inspOpen || !t01InspCheck?.hasReason) {
+      check4Failures.push({
+        viewport: vp.name,
+        check: 'blocked-reason-in-inspector',
+        reason: `Expected "${fixture.reasons.blockedTask}" on both Home and ${fixture.ids.blockedTaskId} inspector; got homeHasReason=${Boolean(homeBlockReasonCheck?.hasReason)} clicked=${Boolean(t01InspCheck?.clicked)} inspOpen=${Boolean(t01InspCheck?.inspOpen)} inspHasReason=${Boolean(t01InspCheck?.hasReason)} hasFallback=${Boolean(t01InspCheck?.hasFallback)} inspText=${JSON.stringify(t01InspCheck?.text || '')}`,
+      });
+    }
+
+    // --- Check ⑤: "커밋 늦음 숫자와 목록" (듀엣2 item 다) ---
+    const expectedDriftCount = fixture.areas.filter((a) => Number(a.drift_count || 0) > 0).length;
+    await loadFresh(vp, '#tab=portfolio');
+    const driftChipInfo = await evalJs(`(async () => {
+      const card = document.querySelector('#mainView .pf-card .pf-title') || document.querySelector('#mainView .pf-card');
+      if (!card) return { found: false, step: 'open-project-inspector' };
+      card.click();
+      await new Promise((r) => setTimeout(r, 320));
+      const isInteractiveEl = (el) => el.tagName === 'BUTTON'
+        || (el.tagName === 'A' && el.hasAttribute('href'))
+        || el.hasAttribute('data-list')
+        || el.hasAttribute('data-filter')
+        || el.hasAttribute('onclick')
+        || String(el.getAttribute('role') || '').toLowerCase() === 'button';
+      const matching = Array.from(document.querySelectorAll('#rightInspector button, #rightInspector a[href], #rightInspector [data-list="area"], #rightInspector [role="button"], #rightInspector .mini-cell'))
+        .filter((el) => /커밋\\s*(늦음|지연)/.test((el.textContent || '').replace(/\\s+/g, ' ').trim()));
+      const chip = matching.find(isInteractiveEl) || matching[0];
+      if (!chip) return { found: false, step: 'find-drift-chip' };
+      const text = (chip.textContent || '').replace(/\\s+/g, ' ').trim();
+      const numNode = chip.querySelector('b') || chip;
+      const m = (numNode.textContent || text).match(/(\\d+)/);
+      const n = m ? Number(m[1]) : NaN;
+      const interactive = isInteractiveEl(chip);
+      chip.click();
+      return { found: true, tag: chip.tagName.toLowerCase(), text, n, interactive };
+    })()`);
+    await sleep(420);
+    if (!driftChipInfo?.found || !Number.isFinite(driftChipInfo.n) || driftChipInfo.n !== expectedDriftCount || !driftChipInfo.interactive) {
+      check5Failures.push({
+        viewport: vp.name,
+        check: 'project-inspector-drift-chip',
+        reason: `Expected clickable "커밋 늦음 ${expectedDriftCount}" chip matching drifted area count (${expectedDriftCount}, not behind_main=2); got ${JSON.stringify(driftChipInfo)}`,
+      });
+    } else {
+      const areaSnap = await evalJs(`(() => {
+        const main = document.getElementById('mainView');
+        const seen = new Set();
+        const areaIds = [];
+        for (const el of document.querySelectorAll('#mainView .area-card[data-area-card], #mainView tr[data-area-row]')) {
+          const id = el.getAttribute('data-area-card') || el.getAttribute('data-area-row') || '';
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          areaIds.push(id);
+        }
+        const mainText = (main?.innerText || '').replace(/\\s+/g, ' ').trim();
+        return {
+          view: main?.getAttribute('data-view') || '',
+          hash: location.hash || '',
+          areaIds,
+          count: areaIds.length,
+          hasEmptyRegistryMsg: mainText.includes('등록된 작업 영역(Area)이 없습니다'),
+          textSample: mainText.slice(0, 180),
+        };
+      })()`);
+      if (
+        areaSnap.view !== 'areas' ||
+        areaSnap.count !== driftChipInfo.n ||
+        areaSnap.hasEmptyRegistryMsg ||
+        !areaSnap.areaIds.includes(fixture.ids.areaCoreId) ||
+        areaSnap.areaIds.includes(fixture.ids.areaUiId)
+      ) {
+        check5Failures.push({
+          viewport: vp.name,
+          check: 'drift-chip-area-list-count',
+          reason: `Expected Areas view with exactly ${driftChipInfo.n} drifted area (${fixture.ids.areaCoreId}) and never "등록된 작업 영역(Area)이 없습니다"; got ${JSON.stringify(areaSnap)}`,
+        });
+      }
+    }
+
+    // ⑤-b: Empty filtered Areas view must show "조건에 맞는 영역이 없어요" + working clear button
+    await loadFresh(vp, '#tab=areas');
+    const emptyAreaCheck = await evalJs(`(async () => {
+      const approvedBtn = document.querySelector('#mainView [data-area-filter="approved"]');
+      if (!approvedBtn) return { ok: false, step: 'find-approved-filter' };
+      approvedBtn.click();
+      await new Promise((r) => setTimeout(r, 320));
+      const main = document.getElementById('mainView');
+      const countAreas = () => {
+        const seen = new Set();
+        for (const el of document.querySelectorAll('#mainView .area-card[data-area-card], #mainView tr[data-area-row]')) {
+          const id = el.getAttribute('data-area-card') || el.getAttribute('data-area-row') || '';
+          if (id) seen.add(id);
+        }
+        return seen.size;
+      };
+      const filteredCount = countAreas();
+      const mainText = (main?.innerText || '').replace(/\\s+/g, ' ').trim();
+      const hasFilteredEmptyMsg = mainText.includes('조건에 맞는 영역이 없어요');
+      const hasWrongEmptyMsg = mainText.includes('등록된 작업 영역(Area)이 없습니다');
+      const clearBtn = Array.from(document.querySelectorAll('#mainView .empty-box button, #mainView .empty-coaching-box button, #mainView .empty-state button, #mainView [data-empty-state] button, #mainView [data-area-filter-clear], #mainView button'))
+        .find((b) => {
+          if (b.classList.contains('pf-pill')) return false;
+          if (b.hasAttribute('data-area-filter-clear')) return true;
+          const t = (b.textContent || '').replace(/\\s+/g, ' ').trim();
+          return /필터\\s*(?:지우기|해제|초기화|풀기)|조건\\s*(?:지우기|해제|초기화|풀기)|지우기|초기화|전체\\s*보기/.test(t);
+        });
+      let restoredCount = filteredCount;
+      let clearLabel = '';
+      if (clearBtn) {
+        clearLabel = (clearBtn.textContent || '').replace(/\\s+/g, ' ').trim();
+        clearBtn.click();
+        await new Promise((r) => setTimeout(r, 300));
+        restoredCount = countAreas();
+      }
+      return {
+        ok: true,
+        filteredCount,
+        hasFilteredEmptyMsg,
+        hasWrongEmptyMsg,
+        hasClearBtn: Boolean(clearBtn),
+        clearLabel,
+        restoredCount,
+        textSample: mainText.slice(0, 200),
+      };
+    })()`);
+    if (
+      !emptyAreaCheck?.ok ||
+      emptyAreaCheck.filteredCount !== 0 ||
+      emptyAreaCheck.hasWrongEmptyMsg ||
+      !emptyAreaCheck.hasFilteredEmptyMsg ||
+      !emptyAreaCheck.hasClearBtn ||
+      emptyAreaCheck.restoredCount !== fixture.areas.length
+    ) {
+      check5Failures.push({
+        viewport: vp.name,
+        check: 'area-filtered-empty-state',
+        reason: `Expected 0 areas with "조건에 맞는 영역이 없어요" (not "등록된 작업 영역(Area)이 없습니다") and a clear button restoring ${fixture.areas.length} areas; got ${JSON.stringify(emptyAreaCheck)}`,
+      });
+    }
+
+    if (verbose) {
+      console.log(`  [check4] block-reason failures=${check4Failures.filter((f) => f.viewport === vp.name).length}`);
+      console.log(`  [check5] drift/empty-area failures=${check5Failures.filter((f) => f.viewport === vp.name).length}`);
+    }
   }
 
   const ok =
@@ -1582,7 +1774,9 @@ try {
     allRefOffenders.length === 0 &&
     allParentHitOffenders.length === 0 &&
     check1Failures.length === 0 &&
-    check2Failures.length === 0;
+    check2Failures.length === 0 &&
+    check4Failures.length === 0 &&
+    check5Failures.length === 0;
 
   const report = {
     ok,
@@ -1605,6 +1799,10 @@ try {
     check1_back_nav_failures: check1Failures,
     check2_count_filter_failures_count: check2Failures.length,
     check2_count_filter_failures: check2Failures,
+    check4_block_reason_failures_count: check4Failures.length,
+    check4_block_reason_failures: check4Failures,
+    check5_drift_count_list_failures_count: check5Failures.length,
+    check5_drift_count_list_failures: check5Failures,
   };
 
   console.log(JSON.stringify(report, null, 2));
