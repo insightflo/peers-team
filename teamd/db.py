@@ -211,6 +211,16 @@ CREATE TABLE IF NOT EXISTS task_audit (
   detail    TEXT
 );
 
+CREATE TABLE IF NOT EXISTS milestone_audit (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  milestone_id TEXT NOT NULL,
+  field        TEXT NOT NULL,
+  old_value    TEXT,
+  new_value    TEXT,
+  actor        TEXT NOT NULL,
+  at           INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS threads (
   thread_id      TEXT PRIMARY KEY,
   project_id     TEXT NOT NULL REFERENCES projects(project_id),
@@ -249,6 +259,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_area ON tasks(area_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_assignee_status ON tasks(assignee_id, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_task_audit_task ON task_audit(task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_milestone_audit_ms ON milestone_audit(milestone_id, id);
 CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id);
 CREATE INDEX IF NOT EXISTS idx_threads_area ON threads(area_id);
 CREATE INDEX IF NOT EXISTS idx_threads_status ON threads(status);
@@ -891,6 +902,10 @@ def archive_project(
         )
         conn.execute("DELETE FROM threads WHERE project_id = ?", (project_id,))
         conn.execute("DELETE FROM areas WHERE project_id = ?", (project_id,))
+        conn.execute(
+            "DELETE FROM milestone_audit WHERE milestone_id IN (SELECT milestone_id FROM milestones WHERE project_id = ?)",
+            (project_id,),
+        )
         conn.execute("DELETE FROM milestones WHERE project_id = ?", (project_id,))
         conn.execute("DELETE FROM projects WHERE project_id = ?", (project_id,))
 
@@ -2795,6 +2810,30 @@ def list_milestones(
         if tr["milestone_id"]:
             tasks_by_ms.setdefault(tr["milestone_id"], []).append(tr)
 
+    due_changes_by_ms: dict[str, list[dict[str, Any]]] = {}
+    if ms_rows:
+        ms_id_list = [ms["milestone_id"] for ms in ms_rows]
+        placeholders = ", ".join("?" for _ in ms_id_list)
+        audit_rows = conn.execute(
+            f"""
+            SELECT milestone_id, field, old_value, new_value, actor, at
+            FROM milestone_audit
+            WHERE field = 'due_at' AND milestone_id IN ({placeholders})
+            ORDER BY id ASC
+            """,
+            ms_id_list,
+        ).fetchall()
+        for ar in audit_rows:
+            due_changes_by_ms.setdefault(ar["milestone_id"], []).append(
+                {
+                    "field": "due_at",
+                    "old_value": ar["old_value"],
+                    "new_value": ar["new_value"],
+                    "actor": ar["actor"] or "human",
+                    "at": ar["at"],
+                }
+            )
+
     now = now_ms()
     results: list[dict[str, Any]] = []
     for ms in ms_rows:
@@ -2883,6 +2922,12 @@ def list_milestones(
                 "days_overdue": health["days_overdue"],
                 "area_progress": list(area_stats.values()),
                 "bottlenecks": bottlenecks,
+                "due_changes": due_changes_by_ms.get(ms["milestone_id"], []),
+                "first_due_at": (
+                    due_changes_by_ms[ms["milestone_id"]][0]["old_value"]
+                    if due_changes_by_ms.get(ms["milestone_id"])
+                    else None
+                ),
             }
         )
         results.append(m)
@@ -2945,7 +2990,10 @@ def create_milestone(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str
 
 
 def update_milestone(
-    conn: sqlite3.Connection, milestone_id: str, data: dict[str, Any]
+    conn: sqlite3.Connection,
+    milestone_id: str,
+    data: dict[str, Any],
+    actor: str | None = None,
 ) -> dict[str, Any]:
     existing = conn.execute(
         "SELECT * FROM milestones WHERE milestone_id = ?", (milestone_id,)
@@ -2953,6 +3001,14 @@ def update_milestone(
     if existing is None:
         raise LookupError(f"Milestone not found: {milestone_id}")
 
+    raw_actor = actor if actor is not None else data.get("actor")
+    eff_actor = str(raw_actor).strip() if isinstance(raw_actor, str) else ""
+    if not eff_actor:
+        eff_actor = "human"
+    old_status = existing["status"]
+    old_start = existing["start_at"]
+    old_due = existing["due_at"]
+    audit_entries: list[tuple[str, str | None, str | None]] = []
     updates: dict[str, Any] = {}
 
     if "title" in data:
@@ -2968,15 +3024,33 @@ def update_milestone(
         status = data.get("status")
         if status not in VALID_MILESTONE_STATUSES:
             raise ValueError(f"Invalid milestone status: {status}")
+        if status != old_status:
+            audit_entries.append(("status", old_status, status))
         updates["status"] = status
 
-    eff_start = existing["start_at"]
-    eff_due = existing["due_at"]
+    eff_start = old_start
+    eff_due = old_due
     if "start_at" in data:
         eff_start = _parse_optional_int(data.get("start_at"), "start_at")
+        if eff_start != old_start:
+            audit_entries.append(
+                (
+                    "start_at",
+                    str(old_start) if old_start is not None else None,
+                    str(eff_start) if eff_start is not None else None,
+                )
+            )
         updates["start_at"] = eff_start
     if "due_at" in data:
         eff_due = _parse_optional_int(data.get("due_at"), "due_at")
+        if eff_due != old_due:
+            audit_entries.append(
+                (
+                    "due_at",
+                    str(old_due) if old_due is not None else None,
+                    str(eff_due) if eff_due is not None else None,
+                )
+            )
         updates["due_at"] = eff_due
     _validate_date_range(eff_start, eff_due)
 
@@ -2996,6 +3070,14 @@ def update_milestone(
                 f"UPDATE milestones SET {', '.join(set_clauses)} WHERE milestone_id = ?",
                 params,
             )
+            for field, old_val, new_val in audit_entries:
+                conn.execute(
+                    """
+                    INSERT INTO milestone_audit (milestone_id, field, old_value, new_value, actor, at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (milestone_id, field, old_val, new_val, eff_actor, ts),
+                )
 
     for m in list_milestones(conn, project_id=existing["project_id"]):
         if m["milestone_id"] == milestone_id:
@@ -4316,6 +4398,8 @@ def get_overview(
                 "health_reasons": list(m["health_reasons"]),
                 "days_left": m["days_left"],
                 "days_overdue": m["days_overdue"],
+                "due_changes": list(m.get("due_changes") or []),
+                "first_due_at": m.get("first_due_at"),
             }
             for m in milestones
         ],

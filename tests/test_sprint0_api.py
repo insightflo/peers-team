@@ -24,6 +24,7 @@ EXPECTED_TABLES = {
     "tasks",
     "evidence",
     "task_audit",
+    "milestone_audit",
     "threads",
     "thread_comments",
 }
