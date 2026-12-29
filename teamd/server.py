@@ -281,6 +281,17 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/tasks":
+                mine_flag = (self._qparam(query, "mine") or "").lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                )
+                assignee_kind = self._qparam(query, "assignee_kind")
+                assignee_person_id = self._qparam(query, "assignee_person_id")
+                if mine_flag:
+                    assignee_kind = "human"
+                    if not assignee_person_id:
+                        assignee_person_id = db.OWNER_PERSON_ID
                 with self.teamd.db_lock:
                     data = db.list_tasks(
                         self.teamd.conn,
@@ -288,6 +299,9 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                         milestone_id=self._qparam(query, "milestone_id"),
                         status=self._qparam(query, "status"),
                         area_id=self._qparam(query, "area_id"),
+                        assignee_kind=assignee_kind,
+                        assignee_person_id=assignee_person_id,
+                        assignee_id=self._qparam(query, "assignee_id"),
                     )
                 self._send_json(HTTPStatus.OK, {"tasks": data})
                 return
@@ -517,6 +531,37 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                     created = db.create_task(self.teamd.conn, body)
                 self.teamd.bus.publish("task_created", {"task_id": created["task_id"]})
                 self._send_json(HTTPStatus.CREATED, created)
+                return
+
+            # POST /api/tasks/<id>/assign-human
+            if (
+                len(parts) == 4
+                and parts[0] == "api"
+                and parts[1] == "tasks"
+                and parts[3] == "assign-human"
+            ):
+                task_id = parts[2]
+                person_id = body.get("person_id") or body.get("assignee_person_id")
+                if not person_id:
+                    raise ValueError("person_id (or assignee_person_id) is required.")
+                with self.teamd.db_lock:
+                    updated = db.assign_task_to_human(
+                        self.teamd.conn,
+                        task_id=task_id,
+                        person_id=str(person_id),
+                        actor=str(body.get("actor") or "human"),
+                        expected_version=body.get("expected_version"),
+                    )
+                self.teamd.bus.publish(
+                    "task_assigned_human",
+                    {
+                        "task_id": task_id,
+                        "assignee_kind": updated.get("assignee_kind"),
+                        "assignee_person_id": updated.get("assignee_person_id"),
+                        "status": updated.get("status"),
+                    },
+                )
+                self._send_json(HTTPStatus.OK, updated)
                 return
 
             # POST /api/tasks/<id>/assign

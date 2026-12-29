@@ -11,6 +11,7 @@ from typing import Any, Callable
 
 from teamd.db import (
     ACTIVE_TASK_STATUSES,
+    check_not_human_assigned,
     connect,
     create_thread,
     get_task,
@@ -160,6 +161,8 @@ def assign_task(
                 f"Cannot assign task {task_id} in terminal state {cur_status!r}."
             )
 
+        check_not_human_assigned(conn, task_id)
+
         if broker_msg_id is not None:
             assert_transition(cur_status, "dispatched")
             new_status = "dispatched"
@@ -244,6 +247,8 @@ def assign_task(
             """
             UPDATE tasks
             SET assignee_id = ?,
+                assignee_kind = 'agent',
+                assignee_person_id = NULL,
                 verifier_id = ?,
                 status = ?,
                 broker_msg_id = ?,
@@ -429,6 +434,7 @@ def sweep_expired_leases(
             f"""
             SELECT * FROM tasks
             WHERE status IN ({placeholders})
+              AND COALESCE(assignee_kind, 'agent') != 'human'
               AND lease_until IS NOT NULL
               AND lease_until <= ?
             ORDER BY lease_until ASC, task_id ASC
