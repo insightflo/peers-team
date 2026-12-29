@@ -62,6 +62,9 @@ use routes_mutate::*;
 use routes_post::*;
 
 pub const EMBEDDED_TEAM_HTML: &str = include_str!("../../../../web/team.html");
+pub const EMBEDDED_ME_HTML: &str = include_str!("../../../../web/me.html");
+pub const EMBEDDED_ME_CSS: &str = include_str!("../../../../web/me.css");
+pub const EMBEDDED_ME_JS: &str = include_str!("../../../../web/me.js");
 
 /// Default maximum number of concurrent open client connections.
 pub const DEFAULT_MAX_CONNECTIONS: usize = 256;

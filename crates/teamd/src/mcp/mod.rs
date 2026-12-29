@@ -5,7 +5,7 @@ pub(crate) mod claim;
 mod definitions;
 mod execute;
 mod helpers;
-mod member;
+pub(crate) mod member;
 pub(crate) mod rework;
 mod verdict;
 

@@ -5,7 +5,7 @@ pub(super) fn is_auth_exempt(method: &str, path: &str) -> bool {
         return true;
     }
     match (method, path) {
-        ("GET", "/health" | "/" | "/team.html" | "/web/team.html" | "/join") => true,
+        ("GET", "/health" | "/" | "/team.html" | "/web/team.html" | "/join" | "/me" | "/me.css" | "/me.js") => true,
         ("POST", "/join/preview" | "/join/redeem") => true,
         ("GET", "/api/auth/me") => true,
         ("GET", "/api/access/session") => true,
