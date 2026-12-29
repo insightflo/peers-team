@@ -4,6 +4,10 @@
   const POLL_INTERVAL_MS = 30000;
   const MAX_DEVICES_FALLBACK = 5;
 
+  const CLOSED_STATUSES = new Set(["done", "human_closed", "cancelled"]);
+  const START_DISABLED_STATUSES = new Set(["running", "verified", "done", "human_closed", "cancelled"]);
+  const DONE_DISABLED_STATUSES = new Set(["verifying", "verified", "done", "human_closed", "cancelled"]);
+
   const STATUS_GROUPS = {
     running: { key: "running", label: "하는 중" },
     queued: { key: "waiting", label: "기다리는 중" },
@@ -13,6 +17,9 @@
     blocked: { key: "blocked", label: "막힘" },
     verifying: { key: "checking", label: "확인 기다림" },
     verified: { key: "checking", label: "확인 기다림" },
+    done: { key: "closed", label: "완료" },
+    human_closed: { key: "closed", label: "마감됨" },
+    cancelled: { key: "closed", label: "취소됨" },
   };
 
   const STATUS_LABELS = {
@@ -25,6 +32,22 @@
     verifying: "확인 기다림",
     verified: "확인 완료",
     done: "완료",
+    human_closed: "마감됨",
+    cancelled: "취소됨",
+  };
+
+  const PRIORITY_LABELS = {
+    p0: "긴급",
+    p1: "중요",
+    p2: "보통",
+    p3: "낮음",
+  };
+
+  const DEVICE_STATUS_LABELS = {
+    active: "연결됨",
+    online: "온라인",
+    offline: "오프라인",
+    revoked: "해제됨",
   };
 
   const state = {
@@ -85,14 +108,69 @@
     return String(task.task_id ?? task.id ?? "");
   }
 
+  function shortTaskId(id) {
+    const str = String(id || "").trim();
+    if (!str) return "";
+    return `#${str.length > 6 ? str.slice(-5) : str}`;
+  }
+
   function groupForStatus(status) {
     const normalized = String(status || "queued").trim().toLowerCase();
+    if (CLOSED_STATUSES.has(normalized)) return "closed";
     return STATUS_GROUPS[normalized] ? STATUS_GROUPS[normalized].key : "waiting";
   }
 
   function labelForStatus(status) {
     const normalized = String(status || "queued").trim().toLowerCase();
-    return STATUS_LABELS[normalized] || normalized || "기다리는 중";
+    if (STATUS_LABELS[normalized]) return STATUS_LABELS[normalized];
+    if (normalized && /^[a-z0-9_]+$/.test(normalized)) return "기타 상태";
+    return normalized || "기다리는 중";
+  }
+
+  function labelForPriority(priority) {
+    const raw = String(priority || "").trim();
+    if (!raw) return "";
+    return PRIORITY_LABELS[raw.toLowerCase()] || raw;
+  }
+
+  function labelForDeviceStatus(status) {
+    const raw = String(status || "").trim();
+    if (!raw) return "";
+    return DEVICE_STATUS_LABELS[raw.toLowerCase()] || raw;
+  }
+
+  function withSubjectParticle(name) {
+    const str = String(name || "").trim();
+    if (!str) return "내 에이전트가";
+    const lastChar = str.charCodeAt(str.length - 1);
+    if (lastChar >= 0xac00 && lastChar <= 0xd7a3) {
+      const hasBatchim = (lastChar - 0xac00) % 28 !== 0;
+      return `${str}${hasBatchim ? "이" : "가"}`;
+    }
+    return `${str}가`;
+  }
+
+  function isAssignedToAgent(task) {
+    if (!task || typeof task !== "object") return false;
+    const kind = String(task.assignee_kind || "").trim().toLowerCase();
+    if (kind === "agent") return true;
+    const assigneeId = String(task.assignee_id || "").trim();
+    if (!assigneeId) return false;
+    const myPersonId = String(state.profile?.personId || "").trim();
+    if (myPersonId) return assigneeId !== myPersonId;
+    return kind !== "human";
+  }
+
+  function getAgentDisplayName(task) {
+    const explicit = String(task?.assignee_name || "").trim();
+    if (explicit) return explicit;
+    const assigneeId = String(task?.assignee_id || "").trim();
+    if (assigneeId) {
+      const matched = state.devices.find((d) => d && String(d.host_id || "") === assigneeId);
+      const devName = String(matched?.display_name || matched?.computer_name || matched?.name || "").trim();
+      if (devName) return devName;
+    }
+    return "내 에이전트";
   }
 
   function parseTimestamp(value) {
@@ -144,7 +222,7 @@
 
   function isTaskOverdue(task) {
     const status = String(task?.status || "").toLowerCase();
-    if (status === "verified" || status === "done" || status === "cancelled") {
+    if (CLOSED_STATUSES.has(status) || status === "verified") {
       return false;
     }
     const dueMs = parseTimestamp(task?.due_at ?? task?.due_date);
@@ -184,36 +262,155 @@
       .filter((item) => item && item.text.trim());
   }
 
+  function resolveActorName(rawActor, explicitName, actorNames) {
+    const explicit = String(explicitName || "").trim();
+    if (explicit) return explicit;
+    const raw = String(rawActor || "").trim();
+    if (raw && actorNames && typeof actorNames === "object" && actorNames[raw]) {
+      const mapped = String(actorNames[raw]).trim();
+      if (mapped) return mapped;
+    }
+    const lower = raw.toLowerCase();
+    if (lower === "human") return "대표";
+    if (!raw || lower === "teamd" || lower === "system") return "시스템";
+    if (state.profile?.personId && raw === state.profile.personId) {
+      return state.profile.displayName || "나";
+    }
+    const dev = state.devices.find((d) => d && String(d.host_id || "") === raw);
+    if (dev) {
+      const devName = String(dev.display_name || dev.computer_name || dev.name || "").trim();
+      if (devName) return devName;
+    }
+    if (/^PER-/i.test(raw)) return "팀원";
+    return raw;
+  }
+
+  function parseAuditDetail(rawDetail) {
+    if (rawDetail && typeof rawDetail === "object") return rawDetail;
+    if (typeof rawDetail === "string") {
+      const trimmed = rawDetail.trim();
+      if (!trimmed) return null;
+      if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          return parsed && typeof parsed === "object" ? parsed : null;
+        } catch {
+          return null;
+        }
+      }
+      return trimmed;
+    }
+    return null;
+  }
+
+  function formatAuditText(entry, actorLabel, actorNames) {
+    const event = String(entry?.event || "").trim().toLowerCase();
+    const detail = parseAuditDetail(entry?.detail);
+    const detailObj = detail && typeof detail === "object" && !Array.isArray(detail) ? detail : null;
+    const who = actorLabel || "시스템";
+
+    if (event === "transition") {
+      const to = String(detailObj?.to || entry?.to_status || entry?.status || "").trim().toLowerCase();
+      const reason = String(detailObj?.reason || detailObj?.block_reason || "").trim();
+      if (to === "running") return `${who}님이 시작했어요`;
+      if (to === "verifying") return `${who}님이 확인을 요청했어요`;
+      if (to === "blocked") {
+        return reason ? `${who}님이 막힘으로 표시했어요: ${reason}` : `${who}님이 막힘으로 표시했어요`;
+      }
+      if (to === "queued" || to === "requeued") return `${who}님이 대기로 돌렸어요`;
+      if (to === "verified") return `${who}님이 확인을 마쳤어요`;
+      if (to === "done" || to === "human_closed") return `${who}님이 마감했어요`;
+      if (to === "cancelled") return `${who}님이 취소했어요`;
+      if (to) return `${who}님이 상태를 '${labelForStatus(to)}'(으)로 바꿨어요`;
+      return `${who}님이 상태를 바꿨어요`;
+    }
+    if (event === "handed_to_agent") {
+      const toHost = String(detailObj?.to_host_id || detailObj?.host_id || "").trim();
+      const devName = toHost
+        ? resolveActorName(toHost, detailObj?.to_host_name || detailObj?.device_name, actorNames)
+        : "내 에이전트";
+      return `${who}님이 ${devName}에 맡겼어요`;
+    }
+    if (event === "created" || event === "task_created") {
+      return `${who}님이 할일을 만들었어요`;
+    }
+    if (event === "assigned" || event === "human_assigned") {
+      return `${who}님이 담당을 바꿨어요`;
+    }
+    if (event === "proposal_approved") {
+      return `${who}님이 제안을 승인했어요`;
+    }
+    if (typeof detail === "string" && detail.trim()) {
+      return detail.trim();
+    }
+    const fallbackEvents = {
+      comment_added: `${who}님이 댓글을 남겼어요`,
+      updated: `${who}님이 할일을 수정했어요`,
+      reopened: `${who}님이 할일을 다시 열었어요`,
+      closed: `${who}님이 할일을 마감했어요`,
+      verified: `${who}님이 확인을 마쳤어요`,
+    };
+    if (fallbackEvents[event]) return fallbackEvents[event];
+    return `${who}님이 변경 사항을 남겼어요`;
+  }
+
   function parseTimeline(task) {
-    const sources = [];
-    if (Array.isArray(task?.timeline)) {
-      sources.push(...task.timeline);
-    }
+    const actorNames = task?.actor_names && typeof task.actor_names === "object" ? task.actor_names : {};
+    const hasComments = Array.isArray(task?.comments) && task.comments.length > 0;
+    const hasAudit = Array.isArray(task?.audit) && task.audit.length > 0;
+    const rawEntries = [];
+
     if (Array.isArray(task?.comments)) {
-      sources.push(...task.comments);
+      for (const c of task.comments) {
+        if (c && typeof c === "object") rawEntries.push({ kind: "comment", entry: c });
+      }
     }
-    if (!sources.length && Array.isArray(task?.events)) {
-      sources.push(...task.events);
+    if (Array.isArray(task?.audit)) {
+      for (const a of task.audit) {
+        if (a && typeof a === "object") rawEntries.push({ kind: "audit", entry: a });
+      }
     }
-    if (!sources.length && Array.isArray(task?.audit)) {
-      sources.push(...task.audit);
+    if (!hasComments && !hasAudit) {
+      if (Array.isArray(task?.timeline)) {
+        for (const t of task.timeline) {
+          if (t && typeof t === "object") {
+            const kind = t.event && t.body === undefined && t.text === undefined && t.message === undefined
+              ? "audit"
+              : "comment";
+            rawEntries.push({ kind, entry: t });
+          }
+        }
+      } else if (Array.isArray(task?.events)) {
+        for (const e of task.events) {
+          if (e && typeof e === "object") rawEntries.push({ kind: "audit", entry: e });
+        }
+      }
     }
+
     const seen = new Set();
-    return sources
-      .map((entry) => {
-        if (!entry || typeof entry !== "object") return null;
-        const author = String(
-          entry.author ?? entry.actor ?? entry.author_name ?? entry.created_by ?? "시스템"
-        );
-        const body = String(
-          entry.body ?? entry.text ?? entry.message ?? entry.detail ?? entry.event ?? ""
-        ).trim();
-        if (!body) return null;
+    return rawEntries
+      .map(({ kind, entry }) => {
+        const rawActor = entry.actor ?? entry.author ?? entry.created_by ?? "";
+        const explicitName = entry.author_name ?? entry.actor_name ?? "";
+        const author = resolveActorName(rawActor, explicitName, actorNames);
+        const treatAsAudit =
+          kind === "audit" ||
+          (Boolean(entry.event) && entry.body === undefined && entry.text === undefined && entry.message === undefined);
+        let body = "";
+        if (treatAsAudit) {
+          body = formatAuditText(entry, author, actorNames);
+        } else {
+          const rawBody = entry.body ?? entry.text ?? entry.message ?? "";
+          body = typeof rawBody === "object"
+            ? formatAuditText(entry, author, actorNames)
+            : String(rawBody).trim();
+        }
+        if (!body || body === "[object Object]") return null;
         const at = entry.created_at ?? entry.at ?? entry.timestamp ?? null;
-        const key = `${author}|${at || ""}|${body}`;
+        const key = `${treatAsAudit ? "audit" : "comment"}|${author}|${at || ""}|${body}`;
         if (seen.has(key)) return null;
         seen.add(key);
-        return { author, body, at, ms: parseTimestamp(at) ?? 0 };
+        return { kind: treatAsAudit ? "audit" : "comment", author, body, at, ms: parseTimestamp(at) ?? 0 };
       })
       .filter(Boolean)
       .sort((a, b) => a.ms - b.ms);
@@ -221,6 +418,7 @@
 
   function getBlockedReason(task) {
     const raw =
+      task?.block_reason ??
       task?.blocked_reason ??
       task?.blocker_reason ??
       task?.reason ??
@@ -233,16 +431,27 @@
     const id = taskIdOf(listTask);
     const detail = state.taskDetails.get(id);
     if (!detail) return listTask;
-    return { ...detail, ...listTask,
+    return {
+      ...detail,
+      ...listTask,
       description: listTask.description || detail.description || "",
       acceptance_criteria: listTask.acceptance_criteria ?? detail.acceptance_criteria,
       acceptance_criteria_json: listTask.acceptance_criteria_json ?? detail.acceptance_criteria_json,
       comments: Array.isArray(listTask.comments) && listTask.comments.length
         ? listTask.comments
         : detail.comments,
+      audit: Array.isArray(listTask.audit) && listTask.audit.length
+        ? listTask.audit
+        : detail.audit,
+      evidence: Array.isArray(listTask.evidence) && listTask.evidence.length
+        ? listTask.evidence
+        : detail.evidence,
       timeline: Array.isArray(listTask.timeline) && listTask.timeline.length
         ? listTask.timeline
         : detail.timeline,
+      actor_names: listTask.actor_names && typeof listTask.actor_names === "object"
+        ? { ...(detail.actor_names || {}), ...listTask.actor_names }
+        : detail.actor_names,
     };
   }
 
@@ -336,9 +545,16 @@
     }
 
     const top = el("div", "task-card-top");
-    if (id) top.appendChild(el("span", "task-id-mono", id));
+    if (id) {
+      const idSpan = el("span", "task-id-mono", shortTaskId(id));
+      idSpan.title = id;
+      top.appendChild(idSpan);
+    }
+    if (groupKey === "closed") {
+      top.appendChild(el("span", "task-meta-chip", labelForStatus(task.status)));
+    }
     if (overdue) top.appendChild(el("span", "overdue-badge", "기한 지남"));
-    if (task.priority) top.appendChild(el("span", "task-meta-chip", String(task.priority)));
+    if (task.priority) top.appendChild(el("span", "task-meta-chip", labelForPriority(task.priority)));
     const scope = String(task.project_name || task.project_id || "").trim();
     if (scope) top.appendChild(el("span", "task-meta-chip", scope));
     btn.appendChild(top);
@@ -358,8 +574,8 @@
     }
     const areaName = String(task.area_name || task.area_id || "").trim();
     if (areaName) foot.appendChild(el("span", "", areaName));
-    if (String(task.assignee_kind || "").toLowerCase() === "agent" && task.assignee_name) {
-      foot.appendChild(el("span", "task-meta-chip", `에이전트: ${String(task.assignee_name)}`));
+    if (isAssignedToAgent(task)) {
+      foot.appendChild(el("span", "task-meta-chip", `에이전트: ${getAgentDisplayName(task)}`));
     }
     if (foot.childNodes.length > 0) {
       btn.appendChild(foot);
@@ -378,15 +594,26 @@
       blocked: [],
       checking: [],
     };
+    const closedTasks = [];
     let overdueCount = 0;
 
     for (const task of state.tasks) {
       const key = groupForStatus(task.status);
+      if (key === "closed") {
+        closedTasks.push(task);
+        continue;
+      }
       groups[key].push(task);
       if (isTaskOverdue(task)) overdueCount += 1;
     }
 
-    const total = state.tasks.length;
+    const total =
+      groups.running.length +
+      groups.waiting.length +
+      groups.blocked.length +
+      groups.checking.length;
+    const closedCount = closedTasks.length;
+
     $("tabTasksCount").textContent = String(total);
     $("statRunning").textContent = String(groups.running.length);
     $("statWaiting").textContent = String(groups.waiting.length);
@@ -400,7 +627,8 @@
     $("summaryLine").textContent = summary;
 
     $("loadingSkeleton").hidden = true;
-    $("emptyAllView").hidden = total > 0;
+    $("emptyAllView").hidden = total > 0 || closedCount > 0;
+    $("emptyActiveNotice").hidden = !(total === 0 && closedCount > 0);
     $("taskSections").hidden = total === 0;
 
     for (const key of ["running", "waiting", "blocked", "checking"]) {
@@ -414,6 +642,15 @@
       listEl.replaceChildren(frag);
       $(`empty-${key}`).hidden = items.length > 0;
     }
+
+    $("closedTasksCount").textContent = String(closedCount);
+    const closedSection = $("closedTasksSection");
+    closedSection.hidden = closedCount === 0;
+    const closedFrag = document.createDocumentFragment();
+    for (const task of closedTasks) {
+      closedFrag.appendChild(renderTaskCard(task));
+    }
+    $("list-closed").replaceChildren(closedFrag);
 
     if (state.selectedTaskId && !$("taskDrawer").hidden) {
       const updated = findTaskById(state.selectedTaskId);
@@ -437,7 +674,10 @@
       li.appendChild(el("span", "device-name", name));
 
       const metaParts = [];
-      if (dev.status) metaParts.push(String(dev.status));
+      const statusLabel = labelForDeviceStatus(dev.status);
+      const presenceLabel = labelForDeviceStatus(dev.presence);
+      if (statusLabel) metaParts.push(statusLabel);
+      if (presenceLabel && presenceLabel !== statusLabel) metaParts.push(presenceLabel);
       if (dev.last_seen_at) metaParts.push(`최근 확인 ${formatDateTime(dev.last_seen_at)}`);
       else if (dev.created_at) metaParts.push(`등록 ${formatDate(dev.created_at)}`);
       li.appendChild(el("span", "device-meta", metaParts.join(" · ") || "등록됨"));
@@ -471,7 +711,9 @@
     statusPill.textContent = labelForStatus(task.status);
 
     $("drawerOverdueBadge").hidden = !overdue;
-    $("drawerTaskId").textContent = id;
+    const drawerIdEl = $("drawerTaskId");
+    drawerIdEl.textContent = shortTaskId(id);
+    drawerIdEl.title = id;
     $("drawerTitle").textContent = String(task.title || "(제목 없음)");
     $("drawerProject").textContent = String(task.project_name || task.project_id || "-");
     $("drawerArea").textContent = String(task.area_name || task.area_id || "-");
@@ -481,7 +723,7 @@
     dueEl.textContent = dueVal ? formatDate(dueVal) : "-";
     dueEl.classList.toggle("is-overdue", overdue);
 
-    $("drawerPriority").textContent = String(task.priority || "-");
+    $("drawerPriority").textContent = labelForPriority(task.priority) || "-";
 
     const blockedReason = getBlockedReason(task);
     const blockedSec = $("drawerBlockedReasonSection");
@@ -517,7 +759,7 @@
     const tlEl = $("drawerTimeline");
     const tlFrag = document.createDocumentFragment();
     for (const entry of timeline) {
-      const li = el("li", "timeline-item");
+      const li = el("li", entry.kind === "audit" ? "timeline-item is-audit" : "timeline-item is-comment");
       const head = el("div", "timeline-head");
       head.appendChild(el("span", "timeline-author", entry.author));
       if (entry.at) {
@@ -531,11 +773,39 @@
     $("drawerTimelineEmpty").hidden = timeline.length > 0;
 
     const statusLower = String(task.status || "").toLowerCase();
-    $("btnStart").disabled = statusLower === "running";
-    $("btnDone").disabled = statusLower === "verifying" || statusLower === "verified";
+    const isClosed = CLOSED_STATUSES.has(statusLower);
+    const assignedToAgent = isAssignedToAgent(task);
+    const agentNoticeEl = $("drawerAgentAssignedNotice");
+    const actionGridEl = $("drawerActionGrid");
+    const noDeviceWrap = $("noDeviceConnectWrap");
+
+    if (assignedToAgent) {
+      const agentName = getAgentDisplayName(task);
+      const subject = withSubjectParticle(agentName);
+      let agentMsg = `${subject} 하고 있어요`;
+      if (isClosed) {
+        agentMsg = `${subject} 맡았던 할일이에요`;
+      } else if (statusLower === "verifying" || statusLower === "verified") {
+        agentMsg = `${subject} 마치고 확인을 기다리고 있어요`;
+      }
+      agentNoticeEl.textContent = agentMsg;
+      agentNoticeEl.hidden = false;
+      actionGridEl.hidden = true;
+      $("blockForm").hidden = true;
+      $("btnBlockToggle").setAttribute("aria-expanded", "false");
+      noDeviceWrap.hidden = true;
+    } else {
+      agentNoticeEl.textContent = "";
+      agentNoticeEl.hidden = true;
+      actionGridEl.hidden = false;
+      noDeviceWrap.hidden = !(state.devices.length === 0 && !isClosed);
+    }
+
+    $("btnStart").disabled = START_DISABLED_STATUSES.has(statusLower);
+    $("btnDone").disabled = DONE_DISABLED_STATUSES.has(statusLower);
 
     if (!preserveInputs) {
-      const blockOpen = state.blockFormOpenFor === id;
+      const blockOpen = !assignedToAgent && state.blockFormOpenFor === id;
       $("blockForm").hidden = !blockOpen;
       $("btnBlockToggle").setAttribute("aria-expanded", String(blockOpen));
       $("commentInput").value = state.commentDrafts.get(id) || "";
@@ -550,15 +820,28 @@
     if (!id || state.signedOut) return;
     const res = await apiFetch(`/api/me/tasks/${encodeURIComponent(id)}`).catch(() => null);
     if (!res) return;
-    if (res.status === 401 || res.status === 403) {
+    if (res.status === 401) {
       setSignedOut();
       return;
     }
+    if (res.status === 403) {
+      showError("drawerActionError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+      await refreshTasks({ silent: true });
+      return;
+    }
     if (!res.ok || !res.data || typeof res.data !== "object") return;
-    const detail = res.data.task && typeof res.data.task === "object" ? res.data.task : res.data;
-    state.taskDetails.set(id, detail);
+    const baseTask = res.data.task && typeof res.data.task === "object" ? res.data.task : res.data;
+    const mergedDetail = {
+      ...baseTask,
+      ...(Array.isArray(res.data.comments) ? { comments: res.data.comments } : {}),
+      ...(Array.isArray(res.data.audit) ? { audit: res.data.audit } : {}),
+      ...(Array.isArray(res.data.timeline) ? { timeline: res.data.timeline } : {}),
+      ...(Array.isArray(res.data.evidence) ? { evidence: res.data.evidence } : {}),
+      ...(res.data.actor_names && typeof res.data.actor_names === "object" ? { actor_names: res.data.actor_names } : {}),
+    };
+    state.taskDetails.set(id, mergedDetail);
     if (state.selectedTaskId === id && !$("taskDrawer").hidden) {
-      const merged = findTaskById(id) || detail;
+      const merged = findTaskById(id) || mergedDetail;
       renderDrawerData(merged, { preserveInputs: true });
     }
   }
@@ -598,8 +881,15 @@
     }
     try {
       const res = await apiFetch("/api/me/tasks");
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) {
         setSignedOut();
+        return;
+      }
+      if (res.status === 403) {
+        if (!state.loadedOnce) {
+          $("loadingSkeleton").hidden = true;
+        }
+        showError("tasksError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
         return;
       }
       if (!res.ok) {
@@ -638,7 +928,17 @@
   async function refreshDevices() {
     if (state.signedOut) return;
     const res = await apiFetch("/api/me/devices").catch(() => null);
-    if (!res || !res.ok || !res.data) return;
+    if (!res) return;
+    if (res.status === 401) {
+      setSignedOut();
+      return;
+    }
+    if (res.status === 403) {
+      showError("deviceError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+      await refreshTasks({ silent: true });
+      return;
+    }
+    if (!res.ok || !res.data) return;
     if (Array.isArray(res.data)) {
       state.devices = res.data;
     } else if (Array.isArray(res.data.devices)) {
@@ -648,13 +948,22 @@
       }
     }
     renderDevices();
+    if (state.selectedTaskId && !$("taskDrawer").hidden) {
+      const updated = findTaskById(state.selectedTaskId);
+      if (updated) renderDrawerData(updated, { preserveInputs: true });
+    }
   }
 
   async function loadInitial() {
     try {
       const meRes = await apiFetch("/api/me");
-      if (meRes.status === 401 || meRes.status === 403) {
+      if (meRes.status === 401) {
         setSignedOut();
+        return;
+      }
+      if (meRes.status === 403) {
+        showError("tasksError", errorTextFrom(meRes.data, "이 작업을 수행할 권한이 없습니다."));
+        await refreshTasks({ silent: true });
         return;
       }
       if (meRes.ok && meRes.data) {
@@ -684,8 +993,15 @@
         method: "POST",
         body: JSON.stringify(payload),
       });
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) {
         setSignedOut();
+        return false;
+      }
+      if (res.status === 403) {
+        const errId = payload.status === "blocked" ? "blockError" : "drawerActionError";
+        showError(errId, errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+        await refreshTasks({ silent: true });
+        await fetchTaskDetail(id);
         return false;
       }
       if (!res.ok) {
@@ -724,8 +1040,8 @@
       const current = findTaskById(id);
       if (current) {
         const st = String(current.status || "").toLowerCase();
-        $("btnStart").disabled = st === "running";
-        $("btnDone").disabled = st === "verifying" || st === "verified";
+        $("btnStart").disabled = START_DISABLED_STATUSES.has(st);
+        $("btnDone").disabled = DONE_DISABLED_STATUSES.has(st);
       }
     }
   }
@@ -734,6 +1050,10 @@
     const id = state.selectedTaskId;
     if (!id) return;
     showError("drawerActionError", "");
+    if (state.devices.length === 0) {
+      showError("drawerActionError", "연결된 에이전트가 없습니다. '내 에이전트 연결' 탭에서 먼저 연결해 주세요.");
+      return;
+    }
     const btn = $("btnHandToAgent");
     btn.disabled = true;
     try {
@@ -741,8 +1061,14 @@
         method: "POST",
         body: JSON.stringify({}),
       });
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) {
         setSignedOut();
+        return;
+      }
+      if (res.status === 403) {
+        showError("drawerActionError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+        await refreshTasks({ silent: true });
+        await fetchTaskDetail(id);
         return;
       }
       if (!res.ok) {
@@ -779,8 +1105,14 @@
         method: "POST",
         body: JSON.stringify({ body }),
       });
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) {
         setSignedOut();
+        return;
+      }
+      if (res.status === 403) {
+        showError("commentError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+        await refreshTasks({ silent: true });
+        await fetchTaskDetail(id);
         return;
       }
       if (!res.ok) {
@@ -837,8 +1169,13 @@
         method: "POST",
         body: JSON.stringify({ computer_name: computerName }),
       });
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) {
         setSignedOut();
+        return;
+      }
+      if (res.status === 403) {
+        showError("deviceError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+        await refreshTasks({ silent: true });
         return;
       }
       if (!res.ok) {
@@ -879,7 +1216,7 @@
     btn.disabled = true;
     try {
       const res = await apiFetch("/api/me/logout", { method: "POST" });
-      if (!res.ok && res.status !== 401 && res.status !== 403) {
+      if (!res.ok && res.status !== 401) {
         showError("topbarError", errorTextFrom(res.data, "로그아웃에 실패했습니다."));
         return;
       }
@@ -895,6 +1232,11 @@
     $("tabTasks").addEventListener("click", () => switchTab("tasks"));
     $("tabDevices").addEventListener("click", () => switchTab("devices"));
     $("emptyConnectAgentBtn").addEventListener("click", () => {
+      switchTab("devices");
+      $("deviceNameInput").focus();
+    });
+    $("btnConnectAgentFromDrawer").addEventListener("click", () => {
+      closeDrawer({ skipFocusRestore: true });
       switchTab("devices");
       $("deviceNameInput").focus();
     });

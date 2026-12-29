@@ -82,6 +82,8 @@
             <button type="button" class="btn btn-primary" id="emptyConnectAgentBtn">내 에이전트 연결하기</button>
           </section>
 
+          <p class="section-empty" id="emptyActiveNotice" hidden>지금 진행할 할일이 없습니다. 끝난 할일은 아래에서 확인하세요.</p>
+
           <div class="task-sections" id="taskSections" hidden>
             <section class="task-section" id="section-running" aria-labelledby="heading-running">
               <div class="section-head">
@@ -119,6 +121,13 @@
               <p class="section-empty" id="empty-checking" hidden>대표 확인을 기다리는 할일이 없습니다.</p>
             </section>
           </div>
+
+          <details class="closed-section" id="closedTasksSection" hidden>
+            <summary class="closed-summary">
+              <span>끝난 할일 <span id="closedTasksCount" class="count-badge">0</span>개</span>
+            </summary>
+            <div class="task-list closed-task-list" id="list-closed"></div>
+          </details>
         </section>
 
         <section id="panelDevices" role="tabpanel" aria-labelledby="tabDevices" hidden>
@@ -215,11 +224,17 @@
 
       <section class="drawer-section" aria-label="할일 상태 변경">
         <h3 class="sub-title">할일 진행</h3>
-        <div class="action-grid">
+        <p class="inline-notice notice-info" id="drawerAgentAssignedNotice" role="status" hidden></p>
+        <div class="action-grid" id="drawerActionGrid">
           <button type="button" class="btn btn-primary" id="btnStart">시작하기</button>
           <button type="button" class="btn btn-success" id="btnDone">다 했어요</button>
           <button type="button" class="btn btn-danger-outline" id="btnBlockToggle" aria-expanded="false" aria-controls="blockForm">막혔어요</button>
           <button type="button" class="btn btn-secondary" id="btnHandToAgent">내 에이전트에게 맡기기</button>
+        </div>
+
+        <div class="connect-agent-helper" id="noDeviceConnectWrap" hidden>
+          <span class="connect-agent-hint">아직 연결된 에이전트가 없어요.</span>
+          <button type="button" class="btn btn-secondary" id="btnConnectAgentFromDrawer">내 에이전트 연결</button>
         </div>
 
         <form id="blockForm" class="block-form" hidden novalidate>
