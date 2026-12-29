@@ -271,8 +271,8 @@ fn unix_verify_config_notice(restart_cmd: &str) -> String {
         r#"if [ -z "$VERIFY_DIR" ]; then
   echo "[peers-team] NOTICE: heartbeats are active, but .herdr/verify and .herdr/task_map.json were not detected automatically (--verify-dir/--task-map not configured)."
   echo "[peers-team] Option A (edit config): add these lines to $ENV_FILE, then run: {restart_cmd}"
-  echo "[peers-team]   VERIFY_DIR='<project_dir>/.herdr/verify'"
-  echo "[peers-team]   TASK_MAP='<project_dir>/.herdr/task_map.json'"
+  echo "VERIFY_DIR='<project_dir>/.herdr/verify'"
+  echo "TASK_MAP='<project_dir>/.herdr/task_map.json'"
   echo '[peers-team]   Example task_map.json: {{"<fork_id>":{{"task_id":"<task_id>","assignee_model":"<model>"}}}}'
   echo "[peers-team] Option B (re-enroll): unregister this device in the console, get a new install command (codes are single-use), cd <project_dir>, and run the new command there."
 elif [ -z "$TASK_MAP" ] || [ ! -f "$TASK_MAP" ]; then
@@ -932,7 +932,7 @@ if (-not [string]::IsNullOrWhiteSpace($VerifyDir)) {{
 if (-not [string]::IsNullOrWhiteSpace($TaskMap)) {{
   $EnvLines += "TASK_MAP=$TaskMap"
 }}
-Set-Content -Path $EnvFile -Value $EnvLines -Encoding UTF8
+[System.IO.File]::WriteAllLines($EnvFile, [string[]]$EnvLines, (New-Object System.Text.UTF8Encoding($false)))
 & icacls $EnvFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
 
 $RunCmd = Join-Path $BaseDir 'run-reporter-windows.cmd'
@@ -1031,8 +1031,8 @@ Write-Host "[peers-team] Installed and started PeersTeamReporter for host_id='$H
 if ([string]::IsNullOrWhiteSpace($VerifyDir)) {{
   Write-Host '[peers-team] NOTICE: heartbeats are active, but .herdr\verify and .herdr\task_map.json were not detected automatically (--verify-dir/--task-map not configured).'
   Write-Host "[peers-team] Option A (edit config): add these lines to $EnvFile, then run: schtasks /end /tn PeersTeamReporter; schtasks /run /tn PeersTeamReporter"
-  Write-Host '[peers-team]   VERIFY_DIR=<project_dir>\.herdr\verify'
-  Write-Host '[peers-team]   TASK_MAP=<project_dir>\.herdr\task_map.json'
+  Write-Host 'VERIFY_DIR=<project_dir>\.herdr\verify'
+  Write-Host 'TASK_MAP=<project_dir>\.herdr\task_map.json'
   Write-Host '[peers-team]   Example task_map.json: {{"<fork_id>":{{"task_id":"<task_id>","assignee_model":"<model>"}}}}'
   Write-Host "[peers-team] Option B (re-enroll): unregister this device in the console, get a new install command (codes are single-use), run `$env:PEERS_TEAM_REPO_DIR='<project_dir>', then run the new command."
 }} elseif ([string]::IsNullOrWhiteSpace($TaskMap) -or -not (Test-Path $TaskMap -PathType Leaf)) {{
@@ -2156,8 +2156,16 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
             assert_bash_syntax_ok(&format!("{os:?} installer notice"), &script);
             assert!(script.contains("NOTICE: heartbeats are active"), "{os:?}");
             assert!(script.contains(".herdr/verify and .herdr/task_map.json"), "{os:?}");
-            assert!(script.contains("VERIFY_DIR='<project_dir>/.herdr/verify'"), "{os:?}");
-            assert!(script.contains("TASK_MAP='<project_dir>/.herdr/task_map.json'"), "{os:?}");
+            assert!(script.contains("echo \"VERIFY_DIR='<project_dir>/.herdr/verify'\""), "{os:?}");
+            assert!(script.contains("echo \"TASK_MAP='<project_dir>/.herdr/task_map.json'\""), "{os:?}");
+            assert!(
+                !script.lines().any(|l| {
+                    let t = l.trim();
+                    t.starts_with("echo \"[peers-team]")
+                        && (t.contains("  VERIFY_DIR=") || t.contains("  TASK_MAP="))
+                }),
+                "{os:?} sample env lines must not carry [peers-team] prefix"
+            );
             assert!(script.contains(restart_cmd), "{os:?} missing restart cmd");
             assert!(script.contains(expected_json), "{os:?} missing task_map.json format");
             assert!(script.contains("get a new install command (codes are single-use)"), "{os:?}");
@@ -2187,8 +2195,28 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
         );
         assert!(win.contains("NOTICE: heartbeats are active"));
         assert!(win.contains(r".herdr\verify and .herdr\task_map.json"));
-        assert!(win.contains(r"VERIFY_DIR=<project_dir>\.herdr\verify"));
-        assert!(win.contains(r"TASK_MAP=<project_dir>\.herdr\task_map.json"));
+        assert!(win.contains(r"Write-Host 'VERIFY_DIR=<project_dir>\.herdr\verify'"));
+        assert!(win.contains(r"Write-Host 'TASK_MAP=<project_dir>\.herdr\task_map.json'"));
+        assert!(
+            !win.lines().any(|l| {
+                let t = l.trim();
+                t.starts_with("Write-Host '[peers-team]")
+                    && (t.contains("  VERIFY_DIR=") || t.contains("  TASK_MAP="))
+            }),
+            "windows sample env lines must not carry [peers-team] prefix"
+        );
+        assert!(
+            win.contains("[System.IO.File]::WriteAllLines($EnvFile, [string[]]$EnvLines, (New-Object System.Text.UTF8Encoding($false)))"),
+            "windows reporter.env must be written with BOM-free UTF-8"
+        );
+        assert!(
+            !win.contains("Set-Content -Path $EnvFile -Value $EnvLines -Encoding UTF8"),
+            "windows reporter.env must not use Set-Content -Encoding UTF8 (writes BOM in PS 5.1)"
+        );
+        assert!(
+            win.contains("Set-Content -Path $TokenFile -Value $DeviceToken -Encoding ASCII -NoNewline"),
+            "windows device.token must remain BOM-free ASCII"
+        );
         assert!(win.contains("schtasks /end /tn PeersTeamReporter; schtasks /run /tn PeersTeamReporter"));
         assert!(win.contains(expected_json), "windows missing task_map.json format");
         assert!(win.contains("get a new install command (codes are single-use)"));
@@ -2217,8 +2245,14 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
         assert!(stdout.contains("NOTICE: heartbeats are active"), "{stdout}");
-        assert!(stdout.contains("VERIFY_DIR='<project_dir>/.herdr/verify'"), "{stdout}");
-        assert!(stdout.contains("TASK_MAP='<project_dir>/.herdr/task_map.json'"), "{stdout}");
+        assert!(
+            stdout.lines().any(|l| l == "VERIFY_DIR='<project_dir>/.herdr/verify'"),
+            "expected bare copy-paste VERIFY_DIR= line:\n{stdout}"
+        );
+        assert!(
+            stdout.lines().any(|l| l == "TASK_MAP='<project_dir>/.herdr/task_map.json'"),
+            "expected bare copy-paste TASK_MAP= line:\n{stdout}"
+        );
         assert!(stdout.contains("systemctl --user restart peers-team-reporter.service"), "{stdout}");
         assert!(stdout.contains(expected_json), "{stdout}");
         assert!(stdout.contains("get a new install command (codes are single-use)"), "{stdout}");
