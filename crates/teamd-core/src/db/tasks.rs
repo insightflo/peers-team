@@ -2604,15 +2604,16 @@ fn latest_human_assignment_matches_host(
 /// Evaluate whether evidence matched by `fork_id` can be linked directly to `task`.
 ///
 /// Rules are evaluated in top-down order (`가`–`바`):
-/// - `가`: task has a meaningful verifying-stage or human-authored `target_head` and it does not match `evidence_target_head` -> `false`
+/// - `가`: task has a meaningful verifying-stage `target_head` and it does not match `evidence_target_head` -> `false`
 /// - `나`: task has a meaningful `target_head` and it matches `evidence_target_head` -> `true`
 /// - `다`: `task.fork_id_host` equals `reporter_host_id` -> `true`
 /// - `라`: latest human assignment assigned `task` to `reporter_host_id` with `fork_id_at >= assigned_at` -> `true`
 /// - `마`: `evidence_branch` contains the full `task_id` on alphanumeric boundaries -> `true`
 /// - `바`: otherwise -> `false`
 ///
-/// When `task.target_head` is from an earlier non-human stage (`'work'` or `NULL`) and does not
-/// match `evidence_target_head`, it is treated as unset and evaluation continues with `다`–`바`.
+/// When `task.target_head` is from an earlier stage (`'work'` or `NULL`, including create-time
+/// human commits) and does not match `evidence_target_head`, it is treated as unset and
+/// evaluation continues with `다`–`바`. (Human-authored commits remain protected from agent overwrite.)
 pub fn evaluate_fork_id_link_rule(
     conn: &Connection,
     task: &Value,
@@ -2624,7 +2625,6 @@ pub fn evaluate_fork_id_link_rule(
     let ev_head = is_meaningful_target_head(Some(evidence_target_head));
     let stage_is_verifying =
         task.get("target_head_stage").and_then(Value::as_str) == Some("verifying");
-    let source_is_human = task.get("target_head_source").and_then(Value::as_str) == Some("human");
 
     // 가 / 나
     if let Some(expected_head) = task_head.as_deref() {
@@ -2634,7 +2634,7 @@ pub fn evaluate_fork_id_link_rule(
         if matches {
             return Ok(true);
         }
-        if stage_is_verifying || source_is_human {
+        if stage_is_verifying {
             return Ok(false);
         }
     }

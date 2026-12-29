@@ -757,16 +757,56 @@ fn test_evaluate_fork_id_link_rules_ga_through_ba() {
         evaluate_fork_id_link_rule(&conn, &t_ga, "dev-owner-b", "1111111aaaaaaaa", None).unwrap()
     );
 
-    // Human-authored target_head mismatch triggers rule 가 regardless of stage.
+    // Create-time/work-stage human-authored target_head does NOT trigger rule 가 (treated as
+    // pre-verifying), while still protected from agent overwrite.
     conn.execute(
         "UPDATE tasks SET target_head = '1111111aaaaaaaa', target_head_stage = 'work', target_head_source = 'human', fork_id_host = 'dev-owner-a', fork_id_at = 2000 WHERE task_id = ?1",
         [tid],
     )
     .unwrap();
-    let t_human = get_task(&conn, tid).unwrap().unwrap();
+    assert!(!set_task_target_head(
+        &conn,
+        tid,
+        "2222222bbbbbbbb",
+        "peer-a",
+        Some("dev-owner-a"),
+        false,
+        Some("verifying"),
+        Some("agent"),
+        2500,
+    )
+    .unwrap());
+    let t_human_work = get_task(&conn, tid).unwrap().unwrap();
+    assert_eq!(t_human_work["target_head"], "1111111aaaaaaaa");
+    assert_eq!(t_human_work["target_head_source"], "human");
+    assert_eq!(t_human_work["target_head_stage"], "work");
+    assert!(evaluate_fork_id_link_rule(
+        &conn,
+        &t_human_work,
+        "dev-owner-a",
+        "2222222bbbbbbbb",
+        Some(&format!("feat/{tid}")),
+    )
+    .unwrap());
     assert!(!evaluate_fork_id_link_rule(
         &conn,
-        &t_human,
+        &t_human_work,
+        "dev-owner-b",
+        "2222222bbbbbbbb",
+        Some("feat/unrelated-branch"),
+    )
+    .unwrap());
+
+    // Verifying-stage human-authored target_head mismatch DOES trigger rule 가.
+    conn.execute(
+        "UPDATE tasks SET target_head_stage = 'verifying' WHERE task_id = ?1",
+        [tid],
+    )
+    .unwrap();
+    let t_human_verifying = get_task(&conn, tid).unwrap().unwrap();
+    assert!(!evaluate_fork_id_link_rule(
+        &conn,
+        &t_human_verifying,
         "dev-owner-a",
         "2222222bbbbbbbb",
         Some(&format!("feat/{tid}")),
