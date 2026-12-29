@@ -78,17 +78,41 @@ fn zero_install_device(conn: &Connection, peer_id: &str) -> Result<Option<String
         .optional()?)
 }
 
-/// Device that holds the current active claim for `task_id`, if any.
-fn claimed_by(conn: &Connection, task_id: &str) -> Result<Option<String>, DbError> {
+/// Record the transport that produced the most recent heartbeat audit row for `task_id`/`host_id`.
+pub(crate) fn stamp_heartbeat_via(
+    conn: &Connection,
+    task_id: &str,
+    host_id: &str,
+    via: &str,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE task_audit
+         SET detail = json_set(COALESCE(detail, '{}'), '$.via', ?1)
+         WHERE seq = (SELECT MAX(seq) FROM task_audit WHERE task_id = ?2)
+           AND event = 'heartbeat'
+           AND json_extract(detail, '$.host_id') = ?3",
+        params![via, task_id, host_id],
+    )?;
+    Ok(())
+}
+
+/// Latest worker heartbeat `(host_id, via)` for `task_id` since the last queue/assignment reset.
+/// When `claimed_only` is true, only MCP claim heartbeats (`phase = 'claimed'`) count.
+fn active_heartbeat_record(
+    conn: &Connection,
+    task_id: &str,
+    claimed_only: bool,
+) -> Result<Option<(String, Option<String>)>, DbError> {
     let status: Option<String> = conn
         .query_row("SELECT status FROM tasks WHERE task_id = ?1", [task_id], |r| r.get(0))
         .optional()?;
     if matches!(status.as_deref(), Some("queued" | "requeued")) {
         return Ok(None);
     }
-    let last: Option<(String, Option<String>)> = conn
+    let last: Option<(String, Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT event, json_extract(detail, '$.host_id') FROM task_audit
+            "SELECT event, json_extract(detail, '$.host_id'), json_extract(detail, '$.via')
+             FROM task_audit
              WHERE task_id = ?1
                AND (event IN (
                         'requeued', 'lease_expired', 'dispatched', 'assigned',
@@ -96,13 +120,49 @@ fn claimed_by(conn: &Connection, task_id: &str) -> Result<Option<String>, DbErro
                         'released', 'unassigned'
                     )
                     OR json_extract(detail, '$.to') IN ('queued', 'requeued')
-                    OR (event = 'heartbeat' AND json_extract(detail, '$.phase') = ?2))
+                    OR (event = 'heartbeat' AND (?2 = 0 OR json_extract(detail, '$.phase') = ?3)))
              ORDER BY seq DESC LIMIT 1",
-            params![task_id, CLAIM_PHASE],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            params![task_id, i32::from(claimed_only), CLAIM_PHASE],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    Ok(last.and_then(|(event, host)| host.filter(|_| event == "heartbeat")))
+    Ok(last.and_then(|(event, host, via)| {
+        host.filter(|h| event == "heartbeat" && !h.trim().is_empty())
+            .map(|h| (h, via))
+    }))
+}
+
+/// Return true when a non-MCP heartbeat from the assigned reporter host matches `reporter_host_id`.
+fn has_assigned_reporter_heartbeat(
+    conn: &Connection,
+    task: &Value,
+    reporter_host_id: Option<&str>,
+) -> Result<bool, DbError> {
+    let Some(reporter_host) = reporter_host_id.filter(|h| !h.trim().is_empty()) else {
+        return Ok(false);
+    };
+    let Some(assignee_id) = text(task, "assignee_id") else {
+        return Ok(false);
+    };
+    if zero_install_device(conn, assignee_id)?.is_some() {
+        return Ok(false);
+    }
+    let Some(assignee_host) = text(task, "assignee_host") else {
+        return Ok(false);
+    };
+    if assignee_host != reporter_host {
+        return Ok(false);
+    }
+    let task_id = text(task, "task_id").unwrap_or("");
+    let Some((hb_host, via)) = active_heartbeat_record(conn, task_id, false)? else {
+        return Ok(false);
+    };
+    Ok(hb_host == assignee_host && via.as_deref() != Some("mcp"))
+}
+
+/// Device that holds the current active claim for `task_id`, if any.
+fn claimed_by(conn: &Connection, task_id: &str) -> Result<Option<String>, DbError> {
+    Ok(active_heartbeat_record(conn, task_id, true)?.map(|(host, _)| host))
 }
 
 /// Tasks this one still waits for, as `T-04 (blocked)`.
@@ -226,8 +286,9 @@ fn has_worked_on_task(conn: &Connection, task_id: &str, host_id: &str) -> Result
              SELECT 1 FROM task_audit
              WHERE task_id = ?1
                AND event = 'heartbeat'
-               AND json_extract(detail, '$.phase') = ?3
                AND json_extract(detail, '$.host_id') = ?2
+               AND (json_extract(detail, '$.phase') = ?3
+                    OR json_extract(detail, '$.via') = 'mcp')
          )",
         params![task_id, host_id, CLAIM_PHASE],
         |r| r.get(0),
@@ -297,7 +358,10 @@ pub(crate) fn check_independent(
         )));
     }
     let status = text(&task, "status").unwrap_or("");
-    if worker.is_none() && status != "verifying" {
+    if worker.is_none()
+        && status != "verifying"
+        && !has_assigned_reporter_heartbeat(conn, &task, host_id)?
+    {
         return Err(DbError::Conflict(format!(
             "Task {task_id} has no recorded worker yet ({status}). Claim it or move it to \
              `verifying` before submitting a passing check."

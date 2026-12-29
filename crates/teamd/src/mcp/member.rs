@@ -944,7 +944,10 @@ pub(super) fn execute_member_tool(
             match state_machine::record_heartbeat(
                 &conn, task_id, host_id, host_id, None, phase, task_kind, None,
             ) {
-                Ok(v) => tool_result_ok(v),
+                Ok(v) => {
+                    let _ = super::claim::stamp_heartbeat_via(&conn, task_id, host_id, "mcp");
+                    tool_result_ok(v)
+                }
                 Err(e) => tool_result_err(e.to_string()),
             }
         }

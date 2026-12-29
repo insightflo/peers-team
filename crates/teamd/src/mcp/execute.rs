@@ -156,7 +156,10 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                     match state_machine::record_heartbeat(
                         &conn, tid, &host_id, &host_id, fork_id, phase, task_kind, None,
                     ) {
-                        Ok(u) => json!({ "host_id": host_id, "last_seen_at": ts, "task": u }),
+                        Ok(u) => {
+                            let _ = claim::stamp_heartbeat_via(&conn, tid, &host_id, "mcp");
+                            json!({ "host_id": host_id, "last_seen_at": ts, "task": u })
+                        }
                         Err(e) => return tool_result_err(e.to_string()),
                     }
                 } else {
