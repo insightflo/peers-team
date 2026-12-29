@@ -6425,6 +6425,8 @@ p,.onb-helper{text-wrap:pretty}
 .hm-ms-leg-item b{color:var(--text);font-weight:700}
 .hm-leg-dot{display:inline-block;width:7px;height:7px;border-radius:2px;flex-shrink:0}
 .hm-ms-meta-empty{font-size:11.5px;color:var(--muted)}
+.hm-ms-due-change,.ms-due-change-note{font-size:11.5px;color:var(--amber);font-weight:600;line-height:1.35}
+.wbs-due-change-note{font-size:10.5px;font-weight:600;color:var(--amber);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px;flex-shrink:1}
 .hm-ms-timeline{
   display:flex;align-items:center;gap:8px;width:100%;
   margin:4px 0 2px;padding-top:10px;min-width:0;
@@ -8071,6 +8073,29 @@ p,.onb-helper{text-wrap:pretty}
       ? Number(src.days_overdue)
       : null;
     return { health, reasons, daysLeft, daysOverdue, hasHubHealth };
+  }
+
+  function fmtKoreanMonthDay(raw) {
+    if (raw === null || raw === undefined || raw === '') return '';
+    const n = Number(raw);
+    const d = (Number.isFinite(n) && n > 0) ? new Date(n) : new Date(String(raw));
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  }
+
+  function fmtMilestoneDueChangeLabel(m) {
+    const list = Array.isArray(m && m.due_changes) ? m.due_changes : [];
+    if (!list.length) return '';
+    const first = list[0] || {};
+    const last = list[list.length - 1] || {};
+    const fromRaw = first.old_value ?? (m && m.first_due_at) ?? null;
+    const toRaw = last.new_value ?? (m && m.due_at) ?? null;
+    const fromLbl = fromRaw !== null && fromRaw !== undefined && fromRaw !== '' ? fmtKoreanMonthDay(fromRaw) : '미정';
+    const toLbl = toRaw !== null && toRaw !== undefined && toRaw !== '' ? fmtKoreanMonthDay(toRaw) : '미정';
+    if (!fromLbl || !toLbl) return '';
+    const particle = toLbl === '미정' ? '으로' : '로';
+    const countSuffix = list.length >= 2 ? ` (${list.length}회)` : '';
+    return `마감이 ${fromLbl}에서 ${toLbl}${particle} 바뀜${countSuffix}`;
   }
 
   function fmtMilestoneHealthDelta(m) {
@@ -11942,6 +11967,31 @@ p,.onb-helper{text-wrap:pretty}
     return `${mm}월 ${dd}일`;
   }
 
+  function hmMilestoneDueChange(m) {
+    const list = Array.isArray(m && m.due_changes) ? m.due_changes : [];
+    if (!list.length) return { count: 0, label: '' };
+    const fmtMD = raw => {
+      if (raw === null || raw === undefined || raw === '') return '';
+      const n = Number(raw);
+      const d = (Number.isFinite(n) && n > 0) ? new Date(n) : new Date(String(raw));
+      if (Number.isNaN(d.getTime())) return '';
+      return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+    };
+    const first = list[0] || {};
+    const last = list[list.length - 1] || {};
+    const fromRaw = first.old_value ?? (m && m.first_due_at) ?? null;
+    const toRaw = last.new_value ?? (m && m.due_at) ?? null;
+    const fromLbl = fromRaw !== null && fromRaw !== undefined && fromRaw !== '' ? fmtMD(fromRaw) : '미정';
+    const toLbl = toRaw !== null && toRaw !== undefined && toRaw !== '' ? fmtMD(toRaw) : '미정';
+    if (!fromLbl || !toLbl) return { count: list.length, label: '' };
+    const particle = toLbl === '미정' ? '으로' : '로';
+    const countSuffix = list.length >= 2 ? ` (${list.length}회)` : '';
+    return {
+      count: list.length,
+      label: `마감이 ${fromLbl}에서 ${toLbl}${particle} 바뀜${countSuffix}`,
+    };
+  }
+
   function hmWaitingIds(b) {
     if (!b || typeof b !== 'object') return [];
     const arr = Array.isArray(b.waiting_task_ids)
@@ -12607,6 +12657,7 @@ p,.onb-helper{text-wrap:pretty}
               };
             }
           }
+          const dueChange = hmMilestoneDueChange(m);
           const summaryAria = isEmpty
             ? `${label}: 할일 없음`
             : `${label}: ${segMeta.map(s => `${s.label} ${s.count}`).join(', ')} (총 ${total}개)`;
@@ -12624,6 +12675,8 @@ p,.onb-helper{text-wrap:pretty}
             daysLeft: e.meta.daysLeft,
             daysOverdue: e.meta.daysOverdue,
             dDayLabel,
+            dueChangeCount: dueChange.count,
+            dueChangeLabel: dueChange.label,
             timeline,
             total,
             done: seg.done,
@@ -14523,6 +14576,8 @@ p,.onb-helper{text-wrap:pretty}
           verified_count: m.verified_count !== undefined && m.verified_count !== null ? m.verified_count : prev.verified_count,
           start_at: m.start_at !== undefined && m.start_at !== null ? m.start_at : prev.start_at,
           due_at: m.due_at !== undefined && m.due_at !== null ? m.due_at : prev.due_at,
+          due_changes: Array.isArray(m.due_changes) ? m.due_changes : (Array.isArray(prev.due_changes) ? prev.due_changes : []),
+          first_due_at: m.first_due_at !== undefined && m.first_due_at !== null ? m.first_due_at : (prev.first_due_at ?? null),
         });
       });
     };
@@ -14760,6 +14815,7 @@ p,.onb-helper{text-wrap:pretty}
         </div>
         ${barHtml}
         ${timelineHtml}
+        ${ms.dueChangeLabel ? `<div class="hm-ms-due-change">${esc(ms.dueChangeLabel)}</div>` : ''}
         ${countsHtml}
       </button>`;
     };
@@ -16038,12 +16094,14 @@ p,.onb-helper{text-wrap:pretty}
               const m = r.data;
               const mp = readHubProgress(m);
               const mpLbl = fmtMilestoneProgressLabel(m);
+              const dueChangeLbl = fmtMilestoneDueChangeLabel(m);
               return `
                 <div class="wbs-row wbs-ms-row ms-row ${isSel ? 'selected' : ''}" data-wbs-row="ms" data-id="${esc(m.milestone_id)}">
                   <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
                     <button class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}" style="width:18px;padding:0" aria-label="마일스톤 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>
                     <span class="badge dark" title="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))}</span>
                     <span class="wbs-title-txt" data-wbs-edit="ms:${esc(m.milestone_id)}" title="더블클릭으로 제목 수정">${esc(m.title)}</span>
+                    ${dueChangeLbl ? `<span class="wbs-due-change-note" title="${esc(dueChangeLbl)}">${esc(dueChangeLbl)}</span>` : ''}
                     ${m.last_broadcast_at ? `<span class="badge ok">${icoSvg('megaphone', 11)} ${m.notified_count || 0}</span>` : ''}
                     <span class="wbs-ms-pct-pill mob-only">${mp.total === 0 ? '할일 없음' : `${mp.pct}%`}</span>
                   </div>
@@ -23219,6 +23277,10 @@ p,.onb-helper{text-wrap:pretty}
           return mh.hasHubHealth && mh.reasons.length
             ? `<div class="muted" style="font-size:11.5px;margin-bottom:4px">${esc(mh.reasons.join(' · '))}</div>`
             : '';
+        })()}
+        ${(() => {
+          const dcLbl = fmtMilestoneDueChangeLabel(m);
+          return dcLbl ? `<div class="ms-due-change-note">${esc(dcLbl)}</div>` : '';
         })()}
         <div class="uxi-ms-goal ${m.goal_criteria ? '' : 'uxi-empty'}">${m.goal_criteria ? esc(m.goal_criteria) : '목표 기준(Goal Criteria)이 아직 등록되지 않았습니다.'}</div>
         <div class="uxi-ms-bar" role="img" aria-label="${msTotal === 0 ? '할일 없음' : `마일스톤 완료 ${msPct}%`}"><span style="width:${msTotal === 0 ? 0 : msPct}%"></span></div>

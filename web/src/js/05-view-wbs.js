@@ -295,12 +295,14 @@
               const m = r.data;
               const mp = readHubProgress(m);
               const mpLbl = fmtMilestoneProgressLabel(m);
+              const dueChangeLbl = fmtMilestoneDueChangeLabel(m);
               return `
                 <div class="wbs-row wbs-ms-row ms-row ${isSel ? 'selected' : ''}" data-wbs-row="ms" data-id="${esc(m.milestone_id)}">
                   <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
                     <button class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}" style="width:18px;padding:0" aria-label="마일스톤 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>
                     <span class="badge dark" title="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))}</span>
                     <span class="wbs-title-txt" data-wbs-edit="ms:${esc(m.milestone_id)}" title="더블클릭으로 제목 수정">${esc(m.title)}</span>
+                    ${dueChangeLbl ? `<span class="wbs-due-change-note" title="${esc(dueChangeLbl)}">${esc(dueChangeLbl)}</span>` : ''}
                     ${m.last_broadcast_at ? `<span class="badge ok">${icoSvg('megaphone', 11)} ${m.notified_count || 0}</span>` : ''}
                     <span class="wbs-ms-pct-pill mob-only">${mp.total === 0 ? '할일 없음' : `${mp.pct}%`}</span>
                   </div>
