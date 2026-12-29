@@ -194,12 +194,13 @@ const UXI_TOOL_DEFINITIONS_JSON: &str = r#"[
     },
     {
         "name": "update_task",
-        "description": "Update only supplied WBS task detail fields (description, spec/issue links, acceptance criteria, priority, area, milestone, schedule) and broadcast a team update.",
+        "description": "Update only supplied WBS task detail fields (description, spec/issue links, acceptance criteria, priority, area, milestone, schedule) with optional optimistic locking via expected_version, and broadcast a team update.",
         "inputSchema": {
             "type": "object",
             "required": ["task_id"],
             "properties": {
                 "task_id": { "type": "string" },
+                "expected_version": { "type": "integer", "minimum": 1, "description": "Optional optimistic lock version from the last task read; fails with a conflict error when the task was updated concurrently." },
                 "title": { "type": "string" },
                 "description": { "type": "string" },
                 "spec_url": { "type": "string", "description": "http:// or https:// URL only." },
