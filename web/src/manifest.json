@@ -14,6 +14,7 @@
     "web/src/js/01-state-helpers.js",
     "web/src/js/02-mobile-layers-undo.js",
     "web/src/js/03-api-sse-chrome.js",
+    "web/src/js/04a-home-model.js",
     "web/src/js/04-onboarding-portfolio.js",
     "web/src/js/05-view-wbs.js",
     "web/src/js/06-view-tasks.js",

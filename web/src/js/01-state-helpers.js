@@ -31,6 +31,7 @@
     areas: [],
     inflight: null,
     inbox: [],
+    milestones: [],
     threads: [],
     devices: [],
     projectParticipants: [],
@@ -285,6 +286,8 @@
     return `$${n.toFixed(2)}`;
   }
 
+  const HM_INLINE_EMPTY_IDLE_MS = 2 * 60 * 1000;
+
   function userHoldsUi() {
     if (state._lastMainScrollAt && (Date.now() - state._lastMainScrollAt) < 1500) {
       if (!state._scrollFlushTimer) {
@@ -297,7 +300,26 @@
     }
     const ae = document.activeElement;
     if (ae && ae !== document.body && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) {
-      return true;
+      const isInlineInp = Boolean(
+        (ae.matches && ae.matches('.hm-inline-inp'))
+        || (ae.classList && ae.classList.contains && ae.classList.contains('hm-inline-inp'))
+      );
+      if (isInlineInp && !String(ae.value || '').trim()) {
+        const slot = ae.closest && ae.closest('.hm-inline-slot');
+        const rawTouched = slot
+          ? ((slot.dataset && slot.dataset.lastTouchedAt !== undefined)
+              ? slot.dataset.lastTouchedAt
+              : (slot.getAttribute && slot.getAttribute('data-last-touched-at')))
+          : undefined;
+        const touchedAt = Number(rawTouched);
+        const isStaleEmpty = rawTouched !== undefined && rawTouched !== null
+          && String(rawTouched).trim() !== ''
+          && Number.isFinite(touchedAt) && touchedAt > 0
+          && (Date.now() - touchedAt) >= HM_INLINE_EMPTY_IDLE_MS;
+        if (!isStaleEmpty) return true;
+      } else {
+        return true;
+      }
     }
     const sel = window.getSelection && window.getSelection();
     return Boolean(sel && sel.rangeCount && !sel.isCollapsed && String(sel).trim().length > 0);
@@ -305,11 +327,44 @@
 
   function hasUnsavedReplyDraft() {
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
-    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText');
-    if (!els) return false;
-    for (const el of els) {
-      if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) continue;
-      if (typeof el.value === 'string' && el.value.trim().length > 0) return true;
+    const isHidden = el => !el || el.hidden || (typeof el.closest === 'function' && Boolean(el.closest('[hidden]')));
+    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText, .hm-inline-inp');
+    if (els) {
+      for (const el of els) {
+        if (isHidden(el)) continue;
+        if (typeof el.value === 'string' && el.value.trim().length > 0) return true;
+      }
+    }
+    const slots = document.querySelectorAll('.hm-inline-slot');
+    if (slots) {
+      const now = Date.now();
+      let hasActiveEmptySlot = false;
+      for (const slot of slots) {
+        if (isHidden(slot)) continue;
+        const hasMode = Boolean(slot.dataset && String(slot.dataset.mode || '').trim().length > 0);
+        const hasContent = (typeof slot.innerHTML === 'string' && slot.innerHTML.trim().length > 0)
+          || Boolean(slot.children && slot.children.length > 0)
+          || (typeof slot.textContent === 'string' && slot.textContent.trim().length > 0);
+        if (!hasMode && !hasContent) continue;
+        const rawTouched = slot.dataset ? slot.dataset.lastTouchedAt : undefined;
+        const touchedAt = Number(rawTouched);
+        if (rawTouched === undefined || rawTouched === null || String(rawTouched).trim() === '' || !Number.isFinite(touchedAt) || touchedAt <= 0) {
+          if (slot.dataset) slot.dataset.lastTouchedAt = String(now);
+          hasActiveEmptySlot = true;
+          continue;
+        }
+        if ((now - touchedAt) < HM_INLINE_EMPTY_IDLE_MS) {
+          hasActiveEmptySlot = true;
+          continue;
+        }
+        slot.hidden = true;
+        slot.innerHTML = '';
+        if (slot.dataset) {
+          delete slot.dataset.mode;
+          delete slot.dataset.lastTouchedAt;
+        }
+      }
+      if (hasActiveEmptySlot) return true;
     }
     return false;
   }
@@ -426,7 +481,7 @@
     return txt || '이유 없음';
   }
 
-  const VALID_MILESTONE_HEALTHS = new Set(['done', 'no_date', 'late', 'at_risk', 'on_track']);
+  const VALID_MILESTONE_HEALTHS = new Set(['done', 'no_date', 'late', 'at_risk', 'on_track', 'planned']);
   const DEVICE_PRESENCE_ONLINE_MS = 2 * 60 * 1000;
   const DEVICE_PRESENCE_SLOW_MS = 10 * 60 * 1000;
   const VALID_DEVICE_PRESENCES = new Set(['online', 'slow', 'silent', 'never', 'revoked']);
@@ -940,7 +995,7 @@
         kind: 'stuck',
         pillCls: 'is-stale',
         dotCls: 'warn',
-        label: hasBlocked ? '병목·멈춤 의심' : '멈춘 것 같음',
+        label: hasBlocked ? '병목·신호 없음' : '신호 없음',
         title: `담당 장치 신호 없음으로 멈춘 것 같은 과제 ${quietDevCnt}건`,
       };
     }
