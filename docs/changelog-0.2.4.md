@@ -1,6 +1,4 @@
-# peers-team v0.2.4 Changelog (Draft)
-
-> 초안(Draft): 아래 항목은 `v0.2.4` 릴리스 대상 PR `#173`–`#182` 기준 변경 사항 요약입니다. 태그 및 릴리스 발행 전 병합 상태를 확정합니다.
+# peers-team v0.2.4 Changelog
 
 ## 주요 변경 사항
 
