@@ -32,6 +32,10 @@ VALID_TASK_STATUSES = frozenset(
 CLOSED_TASK_STATUSES = frozenset({"done", "cancelled", "human_closed"})
 DONE_PROGRESS_STATUSES = frozenset({"done", "human_closed"})
 VALID_MILESTONE_STATUSES = frozenset({"planned", "active", "at_risk", "done", "cancelled"})
+HEALTH_AT_RISK_BLOCKED_DAYS = 7
+HEALTH_AT_RISK_LOW_PROGRESS_DAYS = 3
+HEALTH_AT_RISK_REMAINING_RATIO = 0.5
+_HEALTH_DAY_MS = 24 * 60 * 60 * 1000
 VALID_PRIORITIES = frozenset({"P0", "P1", "P2"})
 VALID_THREAD_KINDS = frozenset({"risk", "agreement", "blocker", "decision"})
 VALID_THREAD_SEVERITIES = frozenset({"info", "warn", "critical"})
@@ -1452,6 +1456,112 @@ def list_task_audit(conn: sqlite3.Connection, task_id: str) -> list[dict[str, An
     return result
 
 
+def compute_milestone_health(
+    status: str,
+    due_at: int | str | None,
+    total_count: int,
+    done_count: int,
+    blocked_count: int,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Derive milestone health from human status, due timestamp, and countable tasks.
+
+    The human-set ``status`` column is never mutated; ``health`` is computed on read.
+    """
+    current_ms = now_ms() if now is None else int(now)
+    remaining_count = max(0, total_count - done_count)
+    remaining_ratio = (remaining_count / total_count) if total_count > 0 else 0.0
+    remaining_pct = round(remaining_ratio * 100) if total_count > 0 else 0
+    human_at_risk = status == "at_risk"
+    all_tasks_done = total_count > 0 and done_count == total_count
+
+    # 1. done: explicitly marked done OR all countable tasks completed
+    if status == "done" or all_tasks_done:
+        reason = "완료 처리됨" if status == "done" else f"모든 과제 완료 ({done_count}/{total_count})"
+        return {
+            "health": "done",
+            "health_reasons": [reason],
+            "days_left": None,
+            "days_overdue": None,
+        }
+
+    # 2. no_date: missing due date (unless human explicitly flagged at_risk)
+    if due_at is None or (isinstance(due_at, str) and not due_at.strip()):
+        if human_at_risk:
+            reasons = ["담당자 위험 표시"]
+            if blocked_count > 0:
+                reasons.append(f"차단 과제 {blocked_count}건")
+            return {
+                "health": "at_risk",
+                "health_reasons": reasons,
+                "days_left": None,
+                "days_overdue": None,
+            }
+        return {
+            "health": "no_date",
+            "health_reasons": ["마감일 미설정"],
+            "days_left": None,
+            "days_overdue": None,
+        }
+
+    due_ms = int(due_at)
+    diff_ms = due_ms - current_ms
+    is_past_due = due_ms < current_ms
+    if is_past_due:
+        overdue = (current_ms - due_ms) // _HEALTH_DAY_MS
+        days_left = -overdue
+        days_overdue = overdue
+    elif diff_ms == 0:
+        days_left = 0
+        days_overdue = 0
+    else:
+        # Ceil so `now + N * DAY_MS` evaluated a few milliseconds later stays `N`.
+        days_left = (diff_ms + _HEALTH_DAY_MS - 1) // _HEALTH_DAY_MS
+        days_overdue = 0
+
+    # 3. late: due date passed AND remaining countable tasks > 0
+    if is_past_due and remaining_count > 0:
+        reasons = [f"마감 {days_overdue}일 지남" if days_overdue > 0 else "마감 지남"]
+        if blocked_count > 0:
+            reasons.append(f"차단 과제 {blocked_count}건")
+        if human_at_risk:
+            reasons.append("담당자 위험 표시")
+        return {
+            "health": "late",
+            "health_reasons": reasons,
+            "days_left": days_left,
+            "days_overdue": days_overdue,
+        }
+
+    # 4. at_risk: blocked near deadline, low progress near deadline, or human flag
+    risk_reasons: list[str] = []
+    if days_left <= HEALTH_AT_RISK_BLOCKED_DAYS and blocked_count > 0:
+        risk_reasons.append(f"차단 과제 {blocked_count}건")
+    if (
+        days_left <= HEALTH_AT_RISK_LOW_PROGRESS_DAYS
+        and total_count > 0
+        and remaining_ratio > HEALTH_AT_RISK_REMAINING_RATIO
+    ):
+        risk_reasons.append(f"마감 {days_left}일 남음 · 잔여 {remaining_pct}%")
+    if human_at_risk:
+        risk_reasons.append("담당자 위험 표시")
+    if risk_reasons:
+        return {
+            "health": "at_risk",
+            "health_reasons": risk_reasons,
+            "days_left": days_left,
+            "days_overdue": days_overdue,
+        }
+
+    # 5. on_track
+    return {
+        "health": "on_track",
+        "health_reasons": [],
+        "days_left": days_left,
+        "days_overdue": days_overdue,
+    }
+
+
 def list_milestones(
     conn: sqlite3.Connection, project_id: str | None = None
 ) -> list[dict[str, Any]]:
@@ -1492,6 +1602,7 @@ def list_milestones(
         if tr["milestone_id"]:
             tasks_by_ms.setdefault(tr["milestone_id"], []).append(tr)
 
+    now = now_ms()
     results: list[dict[str, Any]] = []
     for ms in ms_rows:
         m = dict(ms)
@@ -1551,6 +1662,15 @@ def list_milestones(
                     }
                 )
 
+        health = compute_milestone_health(
+            status=str(m.get("status") or "planned"),
+            due_at=m.get("due_at"),
+            total_count=total_count,
+            done_count=done_count,
+            blocked_count=blocked_count,
+            now=now,
+        )
+
         m.update(
             {
                 "start_at": m.get("start_at"),
@@ -1564,6 +1684,10 @@ def list_milestones(
                 "queued_count": queued_count,
                 "verified_count": verified_count,
                 "pct": pct,
+                "health": health["health"],
+                "health_reasons": health["health_reasons"],
+                "days_left": health["days_left"],
+                "days_overdue": health["days_overdue"],
                 "area_progress": list(area_stats.values()),
                 "bottlenecks": bottlenecks,
             }
@@ -2644,7 +2768,8 @@ def get_overview(
         st = t["status"]
         status_counts[st] = status_counts.get(st, 0) + 1
 
-    at_risk_milestones = sum(1 for m in milestones if m["status"] == "at_risk")
+    at_risk_milestones = sum(1 for m in milestones if m["health"] == "at_risk")
+    late_milestones = sum(1 for m in milestones if m["health"] == "late")
     drift_areas = sum(
         1 for a in areas if a["branch_state"] == "drift_warn" or a["area_violation"]
     )
@@ -2669,6 +2794,7 @@ def get_overview(
         "pct": pct,
         "at_risk_milestones": at_risk_milestones,
         "at_risk": at_risk_milestones,
+        "late_milestones": late_milestones,
         "inbox_count": len(inbox),
         "drift_areas": drift_areas,
         "drift_count": drift_areas,
@@ -2698,6 +2824,10 @@ def get_overview(
                 "pct": m["pct"],
                 "done_count": m["done_count"],
                 "total_count": m["total_count"],
+                "health": m["health"],
+                "health_reasons": list(m["health_reasons"]),
+                "days_left": m["days_left"],
+                "days_overdue": m["days_overdue"],
             }
             for m in milestones
         ],
