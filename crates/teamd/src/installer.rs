@@ -317,7 +317,7 @@ rm -f "$ENROLL_BODY_FILE"
 if [ "$ENROLL_HTTP_CODE" = "409" ]; then
   echo "[peers-team] ERROR: enrollment failed (HTTP 409 Conflict)." >&2
   echo "[peers-team] Device '$HOST_ID' is already registered (or this enrollment code was already used)." >&2
-  echo "[peers-team] Unregister the existing device in the peers-team console, then re-run this same command." >&2
+  echo "[peers-team] Unregister the existing device in the peers-team console, then get a new install command from the console and run it (registration codes are single-use)." >&2
   if [ -n "$ENROLL_RESP" ]; then
     echo "[peers-team] Server response: $ENROLL_RESP" >&2
   fi
@@ -903,7 +903,7 @@ try {{
     $StatusCode = [int]$_.Exception.Response.StatusCode
   }}
   if ($StatusCode -eq 409) {{
-    throw "[peers-team] ERROR: enrollment failed (HTTP 409 Conflict). Device '$HostId' is already registered (or this enrollment code was already used). Unregister the existing device in the peers-team console, then re-run this same command."
+    throw "[peers-team] ERROR: enrollment failed (HTTP 409 Conflict). Device '$HostId' is already registered (or this enrollment code was already used). Unregister the existing device in the peers-team console, then get a new install command from the console and run it (registration codes are single-use)."
   }}
   throw
 }}
@@ -1715,6 +1715,27 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
                 inst.contains("Unregister the existing device in the peers-team console"),
                 "{os:?} missing unregister guidance"
             );
+            let conflict_start =
+                inst.find(r#"if [ "$ENROLL_HTTP_CODE" = "409" ]; then"#).expect("unix 409 branch");
+            let conflict_end = conflict_start + inst[conflict_start..].find("\nfi\n").unwrap();
+            let conflict_block = &inst[conflict_start..conflict_end];
+            assert!(
+                conflict_block.contains("get a new install command from the console"),
+                "{os:?} 409 branch missing new install command guidance: {conflict_block}"
+            );
+            assert!(
+                conflict_block.contains("registration codes are single-use"),
+                "{os:?} 409 branch missing single-use code note: {conflict_block}"
+            );
+            assert!(
+                !conflict_block.contains("re-run this same command")
+                    && !conflict_block.contains("same command"),
+                "{os:?} 409 branch must not advise re-running the same command: {conflict_block}"
+            );
+            assert!(
+                !inst.contains("re-run this same command"),
+                "{os:?} installer must not advise re-running this same command"
+            );
             assert!(
                 inst.contains("server-side revoke FAILED"),
                 "{os:?} embedded uninstaller missing revoke failure message"
@@ -1767,6 +1788,23 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
         assert!(
             !conflict_block.contains("exit 1"),
             "windows 409 branch must not exit 1: {conflict_block}"
+        );
+        assert!(
+            conflict_block.contains("get a new install command from the console"),
+            "windows 409 branch missing new install command guidance: {conflict_block}"
+        );
+        assert!(
+            conflict_block.contains("registration codes are single-use"),
+            "windows 409 branch missing single-use code note: {conflict_block}"
+        );
+        assert!(
+            !conflict_block.contains("re-run this same command")
+                && !conflict_block.contains("same command"),
+            "windows 409 branch must not advise re-running the same command: {conflict_block}"
+        );
+        assert!(
+            !win_inst.contains("re-run this same command"),
+            "windows installer must not advise re-running this same command"
         );
         assert!(
             win_inst.contains("server-side revoke FAILED"),
@@ -2038,6 +2076,9 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
             err.contains("Unregister the existing device in the peers-team console"),
             "{err}"
         );
+        assert!(err.contains("get a new install command from the console"), "{err}");
+        assert!(err.contains("registration codes are single-use"), "{err}");
+        assert!(!err.contains("re-run this same command") && !err.contains("same command"), "{err}");
         assert!(!err.contains("curl: (22)"), "{err}");
     }
 
