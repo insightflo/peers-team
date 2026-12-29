@@ -644,8 +644,16 @@ pub(super) fn handle_post(
 
         let updated = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let existing = db::get_task(&conn, task_id);
+            let prev_status = existing
+                .as_ref()
+                .ok()
+                .and_then(|o| o.as_ref())
+                .and_then(|t| t.get("status").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string();
             if !is_person_at_console(req, access) {
-                let task = match db::get_task(&conn, task_id) {
+                let task = match existing {
                     Ok(Some(task)) => task,
                     Ok(None) => {
                         let msg = format!("Task not found: {task_id}");
@@ -657,8 +665,15 @@ pub(super) fn handle_post(
                 if let Some(refusal) = completion::agent_refusal(&task, new_status, github) {
                     return agent_cannot_finish_response(refusal);
                 }
+                if new_status == "verifying" && prev_status == "verifying" {
+                    return HttpResponse::json(200, task);
+                }
+            } else if new_status == "verifying" && prev_status == "verifying" {
+                if let Ok(Some(task)) = existing {
+                    return HttpResponse::json(200, task);
+                }
             }
-            match db::transition_task(
+            let transitioned = match db::transition_task(
                 &conn,
                 task_id,
                 new_status,
@@ -669,7 +684,30 @@ pub(super) fn handle_post(
             ) {
                 Ok(u) => u,
                 Err(e) => return db_err_response(e),
+            };
+            if new_status == "verifying" && prev_status != "verifying" {
+                if let RequestAccess::Machine { host_id, person_id } = access {
+                    match crate::mcp::claim::is_dedicated_reporter_device(
+                        &conn,
+                        host_id,
+                        person_id.as_deref(),
+                    ) {
+                        Ok(false) => {
+                            if let Err(e) = crate::mcp::claim::stamp_verifying_handover_host(
+                                &conn,
+                                task_id,
+                                host_id,
+                                "rest_device",
+                            ) {
+                                return db_err_response(e);
+                            }
+                        }
+                        Ok(true) => {}
+                        Err(e) => return db_err_response(e),
+                    }
+                }
             }
+            transitioned
         };
         state.publish(
             "task_transition",

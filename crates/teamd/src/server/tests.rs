@@ -6743,3 +6743,236 @@ fn oversized_request_headers_and_too_many_headers_return_431() {
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reporter_cross_model_pass_allows_cli_actor_matching_host_id() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let make_task = hub_with_docs_area(&base);
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+
+    // Register an installed reporter device `mac-host` with a coding member.
+    let (s_dev, dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "mac-host", "display_name": "Mac Host"})),
+        None,
+    );
+    assert_eq!(s_dev, 201, "{dev:?}");
+    let mac_token = dev["token"].as_str().unwrap().to_string();
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('mac-host', 'mac-host', 'mac-host', 'Mac Host', 'coder', '[]', 2, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+    }
+
+    // 1) Task assigned to mac-host, moved to verifying via REST transition with actor == host_id
+    // (simulating `TEAMD_ACTOR=mac-host pt verify <task_id>`).
+    let t_cli = make_task(json!({"status": "queued", "assignee_id": "mac-host"}));
+    let (ct, ct_body) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_cli}/transition"),
+        Some(json!({"status": "verifying", "actor": "mac-host"})),
+        None,
+    );
+    assert_eq!(ct, 200, "{ct_body:?}");
+
+    // Cross-model passing evidence from mac-host's reporter must succeed.
+    let (cp, pass_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_cli,
+            "fork_id": format!("fork-{t_cli}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&mac_token),
+    );
+    assert_eq!(cp, 200, "reporter cross-model pass must succeed: {pass_body:?}");
+    assert_eq!(pass_body["task_status"], "verified");
+
+    // 2) Authenticated MCP handover remains blocked even when actor string differs from host_id.
+    let t_ho = make_task(json!({"status": "queued"}));
+    bob.call("claim_task", json!({"task_id": t_ho})).unwrap();
+    ann.call(
+        "claim_task",
+        json!({"task_id": t_ho, "status": "verifying", "actor": "someone-else"}),
+    )
+    .unwrap();
+    let ho_next = ann.call("next_task", json!({"limit": 50})).unwrap();
+    assert!(
+        !ho_next["tasks_to_check"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == t_ho),
+        "MCP handover host must not be offered task in tasks_to_check"
+    );
+    let ho_err = ann.call("submit_evidence", passing_check(&t_ho)).unwrap_err();
+    assert!(ho_err.contains("You did the work"), "{ho_err}");
+    let (ho_http, ho_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_ho,
+            "fork_id": format!("fork-{t_ho}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&ann.token),
+    );
+    assert_eq!(ho_http, 409, "{ho_body:?}");
+
+    // Independent third device can still pass the MCP-handed-over task.
+    let (ho_ok_http, ho_ok_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_ho,
+            "fork_id": format!("fork-{t_ho}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&mac_token),
+    );
+    assert_eq!(ho_ok_http, 200, "{ho_ok_body:?}");
+    assert_eq!(ho_ok_body["task_status"], "verified");
+
+    // 3) REST transition to verifying authenticated with a device/MCP token records host_id
+    // even when a custom actor string is supplied, so that device cannot pass its own handover.
+    let t_rest_dev = make_task(json!({"status": "queued"}));
+    bob.call("claim_task", json!({"task_id": t_rest_dev})).unwrap();
+    let (rt_code, rt_body) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_rest_dev}/transition"),
+        Some(json!({"status": "verifying", "actor": "someone-else"})),
+        Some(&ann.token),
+    );
+    assert_eq!(rt_code, 200, "{rt_body:?}");
+    let rt_mcp_err = ann.call("submit_evidence", passing_check(&t_rest_dev)).unwrap_err();
+    assert!(rt_mcp_err.contains("You did the work"), "{rt_mcp_err}");
+    let (rt_ev_code, rt_ev_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_rest_dev,
+            "fork_id": format!("fork-{t_rest_dev}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&ann.token),
+    );
+    assert_eq!(rt_ev_code, 409, "{rt_ev_body:?}");
+
+    // No-op REST verifying -> verifying from an independent device preserves the handover marker.
+    let (noop_code, noop_body) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_rest_dev}/transition"),
+        Some(json!({"status": "verifying", "actor": "other-actor"})),
+        Some(&mac_token),
+    );
+    assert_eq!(noop_code, 200, "{noop_body:?}");
+    let (rt_ok_code, rt_ok_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_rest_dev,
+            "fork_id": format!("fork-{t_rest_dev}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&mac_token),
+    );
+    assert_eq!(rt_ok_code, 200, "{rt_ok_body:?}");
+    assert_eq!(rt_ok_body["task_status"], "verified");
+
+    // 4) Dedicated reporter computer credentials keep cross-model pass working after REST verifying.
+    let (s_rep, rep_dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "ded-reporter", "display_name": "Dedicated Reporter"})),
+        None,
+    );
+    assert_eq!(s_rep, 201, "{rep_dev:?}");
+    let rep_token = rep_dev["token"].as_str().unwrap().to_string();
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('ded-coder', 'ded-reporter', 'ded-coder', 'Dedicated Coder', 'coder', '[]', 2, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+    }
+    let t_rep = make_task(json!({"status": "queued", "assignee_id": "ded-coder"}));
+    let (rep_tr_code, rep_tr_body) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_rep}/transition"),
+        Some(json!({"status": "verifying", "actor": "ded-coder"})),
+        Some(&rep_token),
+    );
+    assert_eq!(rep_tr_code, 200, "{rep_tr_body:?}");
+    let (rep_ok_code, rep_ok_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_rep,
+            "fork_id": format!("fork-{t_rep}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&rep_token),
+    );
+    assert_eq!(rep_ok_code, 200, "{rep_ok_body:?}");
+    assert_eq!(rep_ok_body["task_status"], "verified");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
