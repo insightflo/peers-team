@@ -1329,6 +1329,19 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
     let broker_msg_id = parse_optional_int(obj.get("broker_msg_id"), "broker_msg_id")?;
     let fork_id = data_opt_str(obj, "fork_id");
     let target_head = data_opt_str(obj, "target_head");
+    let (target_head_source, target_head_at, target_head_stage) =
+        if is_meaningful_target_head(target_head.as_deref()).is_some() {
+            let src = if is_human_assignment_actor(&created_by) {
+                "human"
+            } else if created_by.trim().eq_ignore_ascii_case("pt") {
+                "pt"
+            } else {
+                "agent"
+            };
+            (Some(src), Some(ts), Some("work"))
+        } else {
+            (None, None, None)
+        };
     let pr_number = parse_optional_int(obj.get("pr_number"), "pr_number")?;
     let merge_sha = data_opt_str(obj, "merge_sha");
     let lease_until = parse_optional_int(obj.get("lease_until"), "lease_until")?;
@@ -1373,7 +1386,8 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
                 pr_number, merge_sha, lease_until, last_heartbeat, reworks,
                 close_reason, created_by, created_at, updated_at,
                 description, spec_url, spec_path, issue_url, issue_number,
-                acceptance_criteria_json
+                acceptance_criteria_json,
+                target_head_source, target_head_at, target_head_stage
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, ?9, ?10, ?11,
@@ -1382,7 +1396,8 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
                 ?22, ?23, ?24, ?25, ?26,
                 ?27, ?28, ?29, ?30,
                 ?31, ?32, ?33, ?34, ?35,
-                ?36
+                ?36,
+                ?37, ?38, ?39
             )",
             rusqlite::params![
                 task_id,
@@ -1421,6 +1436,9 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
                 issue_url,
                 issue_number,
                 ac_json,
+                target_head_source,
+                target_head_at,
+                target_head_stage,
             ],
         )?;
         c.execute(
@@ -2099,6 +2117,7 @@ pub fn transition_task(
                  target_head_source = CASE WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL ELSE target_head_source END,
                  target_head_host = CASE WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL ELSE target_head_host END,
                  target_head_at = CASE WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL ELSE target_head_at END,
+                 target_head_stage = CASE WHEN ?9 AND (target_head_source IS NULL OR target_head_source != 'human') THEN NULL ELSE target_head_stage END,
                  updated_at = ?10,
                  version = version + 1
              WHERE task_id = ?11",
@@ -2243,20 +2262,36 @@ pub fn is_meaningful_target_head(raw: Option<&str>) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-/// Return `true` when `task` carries a non-empty `fork_id` without a meaningful `target_head`.
+/// Return `true` when `task` carries a non-empty `fork_id` without a verifying-stage or
+/// human-authored meaningful `target_head` (or without any meaningful `target_head` at all).
 pub fn needs_target_head_hint(task: &Value) -> bool {
     let has_fork = task
         .get("fork_id")
         .and_then(Value::as_str)
         .is_some_and(|s| !s.trim().is_empty());
-    has_fork
-        && is_meaningful_target_head(task.get("target_head").and_then(Value::as_str)).is_none()
+    if !has_fork {
+        return false;
+    }
+    if is_meaningful_target_head(task.get("target_head").and_then(Value::as_str)).is_none() {
+        return true;
+    }
+    let is_verifying = task.get("status").and_then(Value::as_str) == Some("verifying");
+    let stage_verifying =
+        task.get("target_head_stage").and_then(Value::as_str) == Some("verifying");
+    let source_human = task.get("target_head_source").and_then(Value::as_str) == Some("human");
+    is_verifying && !stage_verifying && !source_human
 }
 
-/// Record or update `target_head` and its source metadata on a task.
+/// Record or update `target_head` and its source/stage metadata on a task.
+///
+/// - `stage`: optional explicit stage (`"work"` or `"verifying"`). When `None`, derived from the
+///   task's current status (`"verifying"` if `status == "verifying"`, otherwise `"work"`).
+/// - `source`: optional explicit source (`"pt"` or `"agent"` when `is_human == false`; `None`
+///   defaults to `"agent"`). When `is_human == true`, `"human"` is always stored.
 ///
 /// Returns `Ok(true)` if the row was updated, or `Ok(false)` if skipped (blank/`no-code`,
-/// agent call against a human-set value, agent call on a `verified`/closed task, or unchanged).
+/// non-human call against a human-set value, non-human call on a `verified`/closed task, or unchanged).
+#[allow(clippy::too_many_arguments)]
 pub fn set_task_target_head(
     conn: &Connection,
     task_id: &str,
@@ -2264,15 +2299,31 @@ pub fn set_task_target_head(
     actor: &str,
     host_id: Option<&str>,
     is_human: bool,
+    stage: Option<&str>,
+    source: Option<&str>,
     ts: i64,
 ) -> Result<bool, DbError> {
     let Some(normalized) = is_meaningful_target_head(Some(target_head)) else {
         return Ok(false);
     };
 
+    let effective_source = if is_human {
+        "human"
+    } else {
+        match source.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("") | Some("agent") => "agent",
+            Some("pt") => "pt",
+            Some(other) => {
+                return Err(DbError::BadRequest(format!(
+                    "Invalid target_head source: {other}"
+                )));
+            }
+        }
+    };
+
     let row = query_one_map(
         conn,
-        "SELECT status, target_head, target_head_source, target_head_host
+        "SELECT status, target_head, target_head_source, target_head_host, target_head_stage
          FROM tasks WHERE task_id = ?",
         &[SqlValue::Text(task_id.to_string())],
     )?
@@ -2282,6 +2333,24 @@ pub fn set_task_target_head(
     let existing_head = map_str(&row, "target_head").map(str::to_string);
     let existing_source = map_str(&row, "target_head_source").map(str::to_string);
     let existing_host = map_str(&row, "target_head_host").map(str::to_string);
+    let existing_stage = map_str(&row, "target_head_stage").map(str::to_string);
+
+    let effective_stage = match stage.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("verifying") => "verifying",
+        Some("work") => "work",
+        None | Some("") => {
+            if status == "verifying" {
+                "verifying"
+            } else {
+                "work"
+            }
+        }
+        Some(other) => {
+            return Err(DbError::BadRequest(format!(
+                "Invalid target_head stage: {other}"
+            )));
+        }
+    };
 
     if !is_human {
         if existing_source.as_deref() == Some("human") {
@@ -2292,7 +2361,6 @@ pub fn set_task_target_head(
         }
     }
 
-    let source = if is_human { "human" } else { "agent" };
     let clean_host = host_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -2300,8 +2368,9 @@ pub fn set_task_target_head(
 
     let existing_meaningful = is_meaningful_target_head(existing_head.as_deref());
     if existing_meaningful.as_deref() == Some(normalized.as_str())
-        && existing_source.as_deref() == Some(source)
+        && existing_source.as_deref() == Some(effective_source)
         && existing_host == clean_host
+        && existing_stage.as_deref() == Some(effective_stage)
     {
         return Ok(false);
     }
@@ -2312,9 +2381,18 @@ pub fn set_task_target_head(
              target_head_source = ?2,
              target_head_host = ?3,
              target_head_at = ?4,
-             updated_at = ?5
-         WHERE task_id = ?6",
-        rusqlite::params![normalized, source, clean_host, ts, ts, task_id],
+             target_head_stage = ?5,
+             updated_at = ?6
+         WHERE task_id = ?7",
+        rusqlite::params![
+            normalized,
+            effective_source,
+            clean_host,
+            ts,
+            effective_stage,
+            ts,
+            task_id
+        ],
     )?;
 
     if let Some(prev) = existing_meaningful {
@@ -2322,7 +2400,8 @@ pub fn set_task_target_head(
             let detail = json!({
                 "previous": prev,
                 "next": normalized,
-                "source": source,
+                "source": effective_source,
+                "stage": effective_stage,
                 "host_id": clean_host,
             })
             .to_string();
@@ -2337,8 +2416,14 @@ pub fn set_task_target_head(
     Ok(true)
 }
 
-/// Find non-terminal, non-verified tasks matching `fork_id` within the reporter's owner scope.
+/// Find tasks matching `fork_id` within the reporter's owner scope.
 ///
+/// - Active tasks (`queued`, `requeued`, `dispatched`, `accepted`, `running`, `blocked`,
+///   `verifying`) are queried first. If one or more match, those active tasks are returned
+///   (callers return `409` only when two or more active tasks match).
+/// - When no active task matches, the most recently updated single finished task
+///   (`verified`, `done`, `cancelled`, `human_closed`) in the same owner scope is returned
+///   so idempotent/rework/late result handling continues to work.
 /// - When `reporter_person_id` is `Some(pid)`, only tasks belonging to `pid` are returned.
 /// - When `reporter_person_id` is `None` (owner reporter), only tasks not belonging to any
 ///   invited person are returned.
@@ -2377,7 +2462,7 @@ pub fn find_tasks_by_fork_id_for_reporter(
         ),
     };
 
-    let sql = format!(
+    let active_sql = format!(
         "SELECT t.*,
                 a.name AS area_name,
                 m.host_id AS assignee_host,
@@ -2389,7 +2474,7 @@ pub fn find_tasks_by_fork_id_for_reporter(
          LEFT JOIN devices ad ON ad.host_id = COALESCE(m.host_id, t.assignee_id)
          LEFT JOIN devices fd ON fd.host_id = t.fork_id_host
          WHERE TRIM(COALESCE(t.fork_id, '')) = ?1
-           AND t.status IN ('queued', 'requeued', 'dispatched', 'accepted', 'running', 'verifying', 'blocked')
+           AND t.status IN ('queued', 'requeued', 'dispatched', 'accepted', 'running', 'blocked', 'verifying')
            AND {scope_sql}
          ORDER BY
            CASE
@@ -2401,8 +2486,31 @@ pub fn find_tasks_by_fork_id_for_reporter(
            t.task_id ASC"
     );
 
-    let rows = query_maps(conn, &sql, &params)?;
-    Ok(rows.into_iter().map(enrich_task_row).collect())
+    let active_rows = query_maps(conn, &active_sql, &params)?;
+    if !active_rows.is_empty() {
+        return Ok(active_rows.into_iter().map(enrich_task_row).collect());
+    }
+
+    let finished_sql = format!(
+        "SELECT t.*,
+                a.name AS area_name,
+                m.host_id AS assignee_host,
+                ms.title AS milestone_title
+         FROM tasks t
+         LEFT JOIN areas a ON a.area_id = t.area_id
+         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+         LEFT JOIN members m ON m.peer_id = t.assignee_id
+         LEFT JOIN devices ad ON ad.host_id = COALESCE(m.host_id, t.assignee_id)
+         LEFT JOIN devices fd ON fd.host_id = t.fork_id_host
+         WHERE TRIM(COALESCE(t.fork_id, '')) = ?1
+           AND t.status IN ('verified', 'done', 'cancelled', 'human_closed')
+           AND {scope_sql}
+         ORDER BY t.updated_at DESC, t.task_id DESC
+         LIMIT 1"
+    );
+
+    let finished_rows = query_maps(conn, &finished_sql, &params)?;
+    Ok(finished_rows.into_iter().map(enrich_task_row).collect())
 }
 
 fn is_human_assignment_actor(actor: &str) -> bool {
@@ -2496,12 +2604,15 @@ fn latest_human_assignment_matches_host(
 /// Evaluate whether evidence matched by `fork_id` can be linked directly to `task`.
 ///
 /// Rules are evaluated in top-down order (`가`–`바`):
-/// - `가`: task has a meaningful `target_head` and it does not match `evidence_target_head` -> `false`
+/// - `가`: task has a meaningful verifying-stage or human-authored `target_head` and it does not match `evidence_target_head` -> `false`
 /// - `나`: task has a meaningful `target_head` and it matches `evidence_target_head` -> `true`
 /// - `다`: `task.fork_id_host` equals `reporter_host_id` -> `true`
 /// - `라`: latest human assignment assigned `task` to `reporter_host_id` with `fork_id_at >= assigned_at` -> `true`
 /// - `마`: `evidence_branch` contains the full `task_id` on alphanumeric boundaries -> `true`
 /// - `바`: otherwise -> `false`
+///
+/// When `task.target_head` is from an earlier non-human stage (`'work'` or `NULL`) and does not
+/// match `evidence_target_head`, it is treated as unset and evaluation continues with `다`–`바`.
 pub fn evaluate_fork_id_link_rule(
     conn: &Connection,
     task: &Value,
@@ -2511,12 +2622,21 @@ pub fn evaluate_fork_id_link_rule(
 ) -> Result<bool, DbError> {
     let task_head = is_meaningful_target_head(task.get("target_head").and_then(Value::as_str));
     let ev_head = is_meaningful_target_head(Some(evidence_target_head));
+    let stage_is_verifying =
+        task.get("target_head_stage").and_then(Value::as_str) == Some("verifying");
+    let source_is_human = task.get("target_head_source").and_then(Value::as_str) == Some("human");
 
     // 가 / 나
     if let Some(expected_head) = task_head.as_deref() {
-        return Ok(ev_head
+        let matches = ev_head
             .as_deref()
-            .is_some_and(|got| crate::evidence::heads_match(Some(got), Some(expected_head))));
+            .is_some_and(|got| crate::evidence::heads_match(Some(got), Some(expected_head)));
+        if matches {
+            return Ok(true);
+        }
+        if stage_is_verifying || source_is_human {
+            return Ok(false);
+        }
     }
 
     let clean_reporter_host = reporter_host_id.trim();

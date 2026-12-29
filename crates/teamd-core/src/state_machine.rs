@@ -400,6 +400,8 @@ pub fn record_heartbeat(
         None,
         Some(host_id),
         false,
+        None,
+        None,
         now,
     )
 }
@@ -417,6 +419,8 @@ pub fn record_heartbeat_with_head(
     target_head: Option<&str>,
     fork_id_host: Option<&str>,
     is_human: bool,
+    target_head_stage: Option<&str>,
+    target_head_source: Option<&str>,
     now: Option<i64>,
 ) -> Result<Value, DbError> {
     let ts = now.unwrap_or_else(now_ms);
@@ -484,6 +488,8 @@ pub fn record_heartbeat_with_head(
                 target_head,
                 clean_fork_host,
                 is_human,
+                target_head_stage,
+                target_head_source,
                 ts,
             )?;
         } else {
@@ -500,6 +506,8 @@ pub fn record_heartbeat_with_head(
                 target_head,
                 clean_fork_host,
                 is_human,
+                target_head_stage,
+                target_head_source,
                 ts,
             )?;
         }
@@ -524,6 +532,8 @@ fn apply_active_heartbeat(
     target_head: Option<&str>,
     fork_id_host: Option<&str>,
     is_human: bool,
+    target_head_stage: Option<&str>,
+    target_head_source: Option<&str>,
     ts: i64,
 ) -> Result<(), DbError> {
     let (new_status, new_fork_id, fork_id_written) =
@@ -568,7 +578,17 @@ fn apply_active_heartbeat(
         )?;
     }
     if let Some(head) = target_head {
-        crate::db::set_task_target_head(c, task_id, head, peer_id, fork_id_host, is_human, ts)?;
+        crate::db::set_task_target_head(
+            c,
+            task_id,
+            head,
+            peer_id,
+            fork_id_host,
+            is_human,
+            target_head_stage,
+            target_head_source,
+            ts,
+        )?;
     }
     c.execute(
         "UPDATE devices SET last_seen_at = ?1 WHERE host_id = ?2",
@@ -701,6 +721,7 @@ pub fn sweep_expired_leases(
                          target_head_source = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_source END,
                          target_head_host = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_host END,
                          target_head_at = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_at END,
+                         target_head_stage = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_stage END,
                          assignee_id = NULL,
                          broker_msg_id = NULL,
                          updated_at = ?2,

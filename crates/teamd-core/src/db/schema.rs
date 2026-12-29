@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   target_head_source TEXT,
   target_head_host TEXT,
   target_head_at INTEGER,
+  target_head_stage TEXT,
   branch         TEXT,
   pr_number      INTEGER,
   merge_sha      TEXT,
@@ -587,6 +588,7 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
     ensure_column(conn, "tasks", &task_cols, "target_head_source", "TEXT")?;
     ensure_column(conn, "tasks", &task_cols, "target_head_host", "TEXT")?;
     ensure_column(conn, "tasks", &task_cols, "target_head_at", "INTEGER")?;
+    ensure_column(conn, "tasks", &task_cols, "target_head_stage", "TEXT")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_tasks_assignee_person ON tasks(assignee_person_id, status);",
     )?;

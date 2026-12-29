@@ -658,6 +658,7 @@ fn release_person_tasks_tx(
                      target_head_source = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_source END,
                      target_head_host = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_host END,
                      target_head_at = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_at END,
+                     target_head_stage = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_stage END,
                      updated_at = ?1, version = version + 1
                  WHERE task_id = ?2",
                 params![ts, task_id],
@@ -723,6 +724,7 @@ pub(crate) fn release_host_tasks_tx(
                      target_head_source = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_source END,
                      target_head_host = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_host END,
                      target_head_at = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_at END,
+                     target_head_stage = CASE WHEN target_head_source IS NULL OR target_head_source != 'human' THEN NULL ELSE target_head_stage END,
                      updated_at = ?1, version = version + 1
                  WHERE task_id = ?2",
                 params![ts, task_id],

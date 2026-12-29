@@ -2515,9 +2515,16 @@ pub fn list_inbox_at(
         ),
         &params,
     )?;
+    let mut seen_link_unconfirmed: HashSet<(String, String)> = HashSet::new();
+    let mut link_unconfirmed_task_ids: HashSet<String> = HashSet::new();
     for row in link_unconfirmed_rows {
         let eid = map_str(&row, "evidence_id").unwrap_or("");
         let tid = map_str(&row, "task_id").unwrap_or("");
+        let fork_id = map_str(&row, "fork_id").unwrap_or("").trim();
+        if !seen_link_unconfirmed.insert((tid.to_string(), fork_id.to_string())) {
+            continue;
+        }
+        link_unconfirmed_task_ids.insert(tid.to_string());
         let aid = map_str(&row, "area_id").unwrap_or("");
         let area_label = map_str(&row, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
         let task_title = map_str(&row, "task_title").unwrap_or("");
@@ -2538,13 +2545,26 @@ pub fn list_inbox_at(
                 "evidence_id": eid,
                 "reporter_host_id": map_str(&row, "reporter_host_id").unwrap_or(""),
                 "target_head": map_str(&row, "target_head").unwrap_or(""),
-                "fork_id": map_str(&row, "fork_id").unwrap_or(""),
+                "fork_id": fork_id,
                 "area_label": area_label,
                 "milestone_id": row.get("milestone_id").cloned().unwrap_or(Value::Null),
                 "milestone_title": row.get("milestone_title").cloned().unwrap_or(Value::Null),
                 "affected_areas": if area_label.is_empty() { Vec::new() } else { vec![area_label] },
             },
         }));
+    }
+    if !link_unconfirmed_task_ids.is_empty() {
+        items.retain(|item| {
+            if item.get("kind").and_then(Value::as_str) != Some("check_task") {
+                return true;
+            }
+            let tid = item
+                .get("ref_id")
+                .and_then(Value::as_str)
+                .or_else(|| item.pointer("/meta/task_id").and_then(Value::as_str))
+                .unwrap_or("");
+            !link_unconfirmed_task_ids.contains(tid)
+        });
     }
 
     // 10. link_conflict (>=2 active/verifying tasks in the same owner scope sharing fork_id)

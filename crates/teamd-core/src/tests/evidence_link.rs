@@ -138,6 +138,7 @@ fn test_evidence_link_schema_additive_migration() {
         "target_head_source",
         "target_head_host",
         "target_head_at",
+        "target_head_stage",
     ] {
         assert!(t_cols.contains(col), "missing migrated tasks.{col}");
     }
@@ -170,6 +171,42 @@ fn test_target_head_normalization_and_hint() {
     assert!(needs_target_head_hint(&json!({"fork_id": "fk-1", "target_head": null})));
     assert!(needs_target_head_hint(&json!({"fork_id": "fk-1", "target_head": "no-code"})));
     assert!(!needs_target_head_hint(&json!({"fork_id": "fk-1", "target_head": "1234567890"})));
+    // On verifying, start-stage non-human target_head still triggers the hint.
+    assert!(needs_target_head_hint(&json!({
+        "fork_id": "fk-1",
+        "status": "verifying",
+        "target_head": "1234567890",
+        "target_head_stage": "work",
+        "target_head_source": "agent"
+    })));
+    assert!(needs_target_head_hint(&json!({
+        "fork_id": "fk-1",
+        "status": "verifying",
+        "target_head": "1234567890",
+        "target_head_stage": null,
+        "target_head_source": "pt"
+    })));
+    assert!(!needs_target_head_hint(&json!({
+        "fork_id": "fk-1",
+        "status": "verifying",
+        "target_head": "1234567890",
+        "target_head_stage": "verifying",
+        "target_head_source": "agent"
+    })));
+    assert!(!needs_target_head_hint(&json!({
+        "fork_id": "fk-1",
+        "status": "verifying",
+        "target_head": "1234567890",
+        "target_head_stage": "work",
+        "target_head_source": "human"
+    })));
+    assert!(!needs_target_head_hint(&json!({
+        "fork_id": "fk-1",
+        "status": "running",
+        "target_head": "1234567890",
+        "target_head_stage": "work",
+        "target_head_source": "agent"
+    })));
 }
 
 #[test]
@@ -200,6 +237,8 @@ fn test_target_head_source_precedence_and_clear_rules() {
         Some("aaaaaaa1111111"),
         Some("dev-owner-a"),
         false,
+        None,
+        None,
         Some(1000),
     )
     .unwrap();
@@ -211,6 +250,7 @@ fn test_target_head_source_precedence_and_clear_rules() {
     assert_eq!(hb1["target_head_source"], "agent");
     assert_eq!(hb1["target_head_host"], "dev-owner-a");
     assert_eq!(hb1["target_head_at"], 1000);
+    assert_eq!(hb1["target_head_stage"], "work");
 
     // Repeating heartbeat from another host with same fork_id does not rewrite fork_id_host.
     let hb_same = record_heartbeat_with_head(
@@ -224,12 +264,15 @@ fn test_target_head_source_precedence_and_clear_rules() {
         Some("bbbbbbb2222222"),
         Some("dev-owner-b"),
         false,
+        None,
+        None,
         Some(2000),
     )
     .unwrap();
     assert_eq!(hb_same["fork_id_host"], "dev-owner-a");
     assert_eq!(hb_same["fork_id_at"], 1000);
     assert_eq!(hb_same["target_head"], "bbbbbbb2222222");
+    assert_eq!(hb_same["target_head_stage"], "work");
     let audits = list_task_audit(&conn, tid).unwrap();
     let head_update = audits
         .iter()
@@ -238,9 +281,10 @@ fn test_target_head_source_precedence_and_clear_rules() {
     assert_eq!(head_update["detail"]["previous"], "aaaaaaa1111111");
     assert_eq!(head_update["detail"]["next"], "bbbbbbb2222222");
     assert_eq!(head_update["detail"]["source"], "agent");
+    assert_eq!(head_update["detail"]["stage"], "work");
     assert_eq!(head_update["detail"]["host_id"], "dev-owner-b");
 
-    // Requeue clears fork_id metadata and agent-set target_head.
+    // Requeue clears fork_id metadata and agent-set target_head (including stage).
     let requeued = transition_task(&conn, tid, "requeued", "human", None, None, None).unwrap();
     assert!(requeued["fork_id"].is_null());
     assert!(requeued["fork_id_host"].is_null());
@@ -249,6 +293,7 @@ fn test_target_head_source_precedence_and_clear_rules() {
     assert!(requeued["target_head_source"].is_null());
     assert!(requeued["target_head_host"].is_null());
     assert!(requeued["target_head_at"].is_null());
+    assert!(requeued["target_head_stage"].is_null());
 
     // Human-set target_head cannot be overwritten by an agent and survives fork_id clear.
     transition_task(&conn, tid, "dispatched", "human", None, Some("peer-a"), None).unwrap();
@@ -259,6 +304,8 @@ fn test_target_head_source_precedence_and_clear_rules() {
         "owner",
         None,
         true,
+        None,
+        None,
         3000,
     )
     .unwrap());
@@ -273,11 +320,14 @@ fn test_target_head_source_precedence_and_clear_rules() {
         Some("ddddddd4444444"),
         Some("dev-owner-a"),
         false,
+        Some("verifying"),
+        None,
         Some(4000),
     )
     .unwrap();
     assert_eq!(after_agent["target_head"], "ccccccc3333333");
     assert_eq!(after_agent["target_head_source"], "human");
+    assert_eq!(after_agent["target_head_stage"], "work");
     assert_eq!(after_agent["fork_id_host"], "dev-owner-a");
 
     // Clearing fork_id via transition keeps human target_head intact.
@@ -287,6 +337,7 @@ fn test_target_head_source_precedence_and_clear_rules() {
     assert!(back_to_queue["fork_id_at"].is_null());
     assert_eq!(back_to_queue["target_head"], "ccccccc3333333");
     assert_eq!(back_to_queue["target_head_source"], "human");
+    assert_eq!(back_to_queue["target_head_stage"], "work");
 
     // Clearing fork_id via lease expiry also preserves human target_head.
     transition_task(&conn, tid, "dispatched", "human", None, Some("peer-a"), None).unwrap();
@@ -301,6 +352,8 @@ fn test_target_head_source_precedence_and_clear_rules() {
         None,
         Some("dev-owner-a"),
         false,
+        None,
+        None,
         Some(5000),
     )
     .unwrap();
@@ -318,7 +371,7 @@ fn test_target_head_source_precedence_and_clear_rules() {
     assert_eq!(after_sweep["target_head"], "ccccccc3333333");
     assert_eq!(after_sweep["target_head_source"], "human");
 
-    // Releasing a host's active task clears agent head and preserves human head.
+    // Releasing a host's active task clears agent head/stage and preserves human head.
     let agent_task = create_task(
         &conn,
         &json!({
@@ -334,7 +387,7 @@ fn test_target_head_source_precedence_and_clear_rules() {
     .unwrap();
     let atid = agent_task["task_id"].as_str().unwrap();
     conn.execute(
-        "UPDATE tasks SET fork_id_host = 'dev-owner-a', fork_id_at = 7000, target_head_source = 'agent', target_head_host = 'dev-owner-a', target_head_at = 7000 WHERE task_id = ?1",
+        "UPDATE tasks SET fork_id_host = 'dev-owner-a', fork_id_at = 7000, target_head_source = 'agent', target_head_host = 'dev-owner-a', target_head_at = 7000, target_head_stage = 'work' WHERE task_id = ?1",
         [atid],
     )
     .unwrap();
@@ -353,6 +406,7 @@ fn test_target_head_source_precedence_and_clear_rules() {
     assert!(after_rel["fork_id_host"].is_null());
     assert!(after_rel["fork_id_at"].is_null());
     assert!(after_rel["target_head"].is_null());
+    assert!(after_rel["target_head_stage"].is_null());
 
     // Agent cannot set target_head on verified or terminal tasks.
     transition_task(&conn, tid, "verified", "human", None, None, None).unwrap();
@@ -363,6 +417,8 @@ fn test_target_head_source_precedence_and_clear_rules() {
         "peer-a",
         Some("dev-owner-a"),
         false,
+        Some("verifying"),
+        None,
         9000,
     )
     .unwrap());
@@ -374,10 +430,101 @@ fn test_target_head_source_precedence_and_clear_rules() {
         "owner",
         None,
         true,
+        Some("verifying"),
+        None,
         9001,
     )
     .unwrap());
-    assert_eq!(get_task(&conn, tid).unwrap().unwrap()["target_head"], "fffffff6666666");
+    let final_t = get_task(&conn, tid).unwrap().unwrap();
+    assert_eq!(final_t["target_head"], "fffffff6666666");
+    assert_eq!(final_t["target_head_stage"], "verifying");
+
+    // pt-source start commit A can be overwritten by agent moving to verifying with commit B,
+    // and promoting the same commit from 'work' to 'verifying' updates target_head_stage.
+    let pt_task = create_task(
+        &conn,
+        &json!({
+            "project_id": "proj-1",
+            "area_id": "area-core",
+            "title": "pt start commit task",
+            "status": "running",
+            "assignee_id": "peer-a",
+            "fork_id": "fk-pt-1",
+            "created_by": "pt",
+            "target_head": "11111110000000"
+        }),
+    )
+    .unwrap();
+    let pt_tid = pt_task["task_id"].as_str().unwrap();
+    assert_eq!(pt_task["target_head_source"], "pt");
+    assert_eq!(pt_task["target_head_stage"], "work");
+    assert!(set_task_target_head(
+        &conn,
+        pt_tid,
+        "22222220000000",
+        "peer-a",
+        Some("dev-owner-a"),
+        false,
+        Some("verifying"),
+        None,
+        9500,
+    )
+    .unwrap());
+    let after_pt = get_task(&conn, pt_tid).unwrap().unwrap();
+    assert_eq!(after_pt["target_head"], "22222220000000");
+    assert_eq!(after_pt["target_head_source"], "agent");
+    assert_eq!(after_pt["target_head_stage"], "verifying");
+
+    // Same commit promoted from 'work' to 'verifying' updates stage even when hash is unchanged.
+    let same_hash_task = create_task(
+        &conn,
+        &json!({
+            "project_id": "proj-1",
+            "area_id": "area-core",
+            "title": "promote stage task",
+            "status": "running",
+            "assignee_id": "peer-a",
+            "fork_id": "fk-stage-1",
+            "created_by": "peer-a",
+            "target_head": "33333330000000"
+        }),
+    )
+    .unwrap();
+    let stid = same_hash_task["task_id"].as_str().unwrap();
+    assert_eq!(same_hash_task["target_head_source"], "agent");
+    assert_eq!(same_hash_task["target_head_stage"], "work");
+    transition_task(&conn, stid, "verifying", "peer-a", None, None, None).unwrap();
+    assert!(set_task_target_head(
+        &conn,
+        stid,
+        "33333330000000",
+        "peer-a",
+        None,
+        false,
+        None,
+        None,
+        9600,
+    )
+    .unwrap());
+    assert_eq!(
+        get_task(&conn, stid).unwrap().unwrap()["target_head_stage"],
+        "verifying"
+    );
+
+    // Default create_task (human creator) records target_head_source = 'human' and stage = 'work'.
+    let human_created = create_task(
+        &conn,
+        &json!({
+            "project_id": "proj-1",
+            "area_id": "area-core",
+            "title": "human created head task",
+            "status": "queued",
+            "target_head": "44444440000000"
+        }),
+    )
+    .unwrap();
+    assert_eq!(human_created["target_head_source"], "human");
+    assert_eq!(human_created["target_head_stage"], "work");
 }
 
 #[test]
@@ -480,7 +627,7 @@ fn test_scoped_fork_id_lookup_isolation_and_conflict() {
         .collect();
     assert_eq!(ids, owner_ids);
 
-    // Resolving one owner task removes link_conflict automatically.
+    // Resolving one owner task leaves 1 active + 1 finished -> returns only the 1 active (no 409).
     transition_task(
         &conn,
         t_own_1["task_id"].as_str().unwrap(),
@@ -493,6 +640,79 @@ fn test_scoped_fork_id_lookup_isolation_and_conflict() {
     .unwrap();
     let inbox_after = list_inbox(&conn, Some("proj-1")).unwrap();
     assert!(inbox_after.iter().all(|i| i["kind"] != "link_conflict"));
+    let one_active = find_tasks_by_fork_id_for_reporter(&conn, "fk-shared", None).unwrap();
+    assert_eq!(one_active.len(), 1);
+    assert_eq!(one_active[0]["task_id"], t_own_2["task_id"]);
+
+    // With 0 active matches, falls back to the latest finished task in the same owner scope.
+    let f_old = create_task(
+        &conn,
+        &json!({"project_id": "proj-1", "area_id": "area-core", "title": "old done", "status": "done", "assignee_id": "peer-a", "fork_id": "fk-fin-only"}),
+    )
+    .unwrap();
+    let f_mid = create_task(
+        &conn,
+        &json!({"project_id": "proj-1", "area_id": "area-core", "title": "mid cancelled", "status": "cancelled", "assignee_id": "peer-a", "fork_id": "fk-fin-only"}),
+    )
+    .unwrap();
+    let f_latest = create_task(
+        &conn,
+        &json!({"project_id": "proj-1", "area_id": "area-core", "title": "latest verified", "status": "verified", "assignee_id": "peer-a", "fork_id": "fk-fin-only"}),
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE tasks SET updated_at = 1000 WHERE task_id = ?1",
+        [f_old["task_id"].as_str().unwrap()],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE tasks SET updated_at = 2000 WHERE task_id = ?1",
+        [f_mid["task_id"].as_str().unwrap()],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE tasks SET updated_at = 3000 WHERE task_id = ?1",
+        [f_latest["task_id"].as_str().unwrap()],
+    )
+    .unwrap();
+    // Finished task in Alice's scope with even newer updated_at must not leak to owner.
+    let f_alice = create_task(
+        &conn,
+        &json!({"project_id": "proj-1", "area_id": "area-core", "title": "alice done", "status": "done", "assignee_id": "peer-alice", "fork_id": "fk-fin-only"}),
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE tasks SET updated_at = 9000 WHERE task_id = ?1",
+        [f_alice["task_id"].as_str().unwrap()],
+    )
+    .unwrap();
+
+    let fin_owner = find_tasks_by_fork_id_for_reporter(&conn, "fk-fin-only", None).unwrap();
+    assert_eq!(fin_owner.len(), 1);
+    assert_eq!(fin_owner[0]["task_id"], f_latest["task_id"]);
+    assert_eq!(fin_owner[0]["status"], "verified");
+
+    // Promote cancelled task to newest -> returns cancelled task.
+    conn.execute(
+        "UPDATE tasks SET updated_at = 4000 WHERE task_id = ?1",
+        [f_mid["task_id"].as_str().unwrap()],
+    )
+    .unwrap();
+    let fin_cancelled = find_tasks_by_fork_id_for_reporter(&conn, "fk-fin-only", None).unwrap();
+    assert_eq!(fin_cancelled.len(), 1);
+    assert_eq!(fin_cancelled[0]["task_id"], f_mid["task_id"]);
+    assert_eq!(fin_cancelled[0]["status"], "cancelled");
+
+    // Promote done task to newest -> returns done task.
+    conn.execute(
+        "UPDATE tasks SET updated_at = 5000 WHERE task_id = ?1",
+        [f_old["task_id"].as_str().unwrap()],
+    )
+    .unwrap();
+    let fin_done = find_tasks_by_fork_id_for_reporter(&conn, "fk-fin-only", None).unwrap();
+    assert_eq!(fin_done.len(), 1);
+    assert_eq!(fin_done[0]["task_id"], f_old["task_id"]);
+    assert_eq!(fin_done[0]["status"], "done");
 }
 
 #[test]
@@ -512,9 +732,9 @@ fn test_evaluate_fork_id_link_rules_ga_through_ba() {
     .unwrap();
     let tid = base_task["task_id"].as_str().unwrap();
 
-    // 가: meaningful target_head mismatch -> false (even if fork_id_host matches!)
+    // 가: meaningful verifying-stage target_head mismatch -> false (even if fork_id_host matches!)
     conn.execute(
-        "UPDATE tasks SET target_head = '1111111aaaaaaaa', fork_id_host = 'dev-owner-a', fork_id_at = 2000 WHERE task_id = ?1",
+        "UPDATE tasks SET target_head = '1111111aaaaaaaa', target_head_stage = 'verifying', target_head_source = 'agent', fork_id_host = 'dev-owner-a', fork_id_at = 2000 WHERE task_id = ?1",
         [tid],
     )
     .unwrap();
@@ -527,7 +747,7 @@ fn test_evaluate_fork_id_link_rules_ga_through_ba() {
         Some(&format!("feat/{tid}")),
     )
     .unwrap());
-    // Empty or no-code evidence head against meaningful task target_head -> false
+    // Empty or no-code evidence head against meaningful verifying target_head -> false
     assert!(!evaluate_fork_id_link_rule(&conn, &t_ga, "dev-owner-a", "no-code", None).unwrap());
     assert!(!evaluate_fork_id_link_rule(&conn, &t_ga, "dev-owner-a", "", None).unwrap());
 
@@ -536,6 +756,54 @@ fn test_evaluate_fork_id_link_rules_ga_through_ba() {
     assert!(
         evaluate_fork_id_link_rule(&conn, &t_ga, "dev-owner-b", "1111111aaaaaaaa", None).unwrap()
     );
+
+    // Human-authored target_head mismatch triggers rule 가 regardless of stage.
+    conn.execute(
+        "UPDATE tasks SET target_head = '1111111aaaaaaaa', target_head_stage = 'work', target_head_source = 'human', fork_id_host = 'dev-owner-a', fork_id_at = 2000 WHERE task_id = ?1",
+        [tid],
+    )
+    .unwrap();
+    let t_human = get_task(&conn, tid).unwrap().unwrap();
+    assert!(!evaluate_fork_id_link_rule(
+        &conn,
+        &t_human,
+        "dev-owner-a",
+        "2222222bbbbbbbb",
+        Some(&format!("feat/{tid}")),
+    )
+    .unwrap());
+
+    // Earlier-stage ('work' / NULL) non-human target_head mismatch does NOT trigger rule 가;
+    // equal head still satisfies rule 나, and mismatch falls through to 다–바.
+    for (stage_sql, source_sql) in [("'work'", "'agent'"), ("'work'", "'pt'"), ("NULL", "NULL")] {
+        conn.execute(
+            &format!(
+                "UPDATE tasks SET target_head = '1111111aaaaaaaa', target_head_stage = {stage_sql}, target_head_source = {source_sql}, fork_id_host = 'dev-owner-a', fork_id_at = 2000 WHERE task_id = ?1"
+            ),
+            [tid],
+        )
+        .unwrap();
+        let t_work = get_task(&conn, tid).unwrap().unwrap();
+        assert!(evaluate_fork_id_link_rule(&conn, &t_work, "dev-owner-b", "1111111", None).unwrap());
+        // Mismatch falls through to rule 다 (fork_id_host matches dev-owner-a -> true).
+        assert!(evaluate_fork_id_link_rule(
+            &conn,
+            &t_work,
+            "dev-owner-a",
+            "2222222bbbbbbbb",
+            None,
+        )
+        .unwrap());
+        // Mismatch from another host with no matching 다/라/마 falls through to rule 바 (false).
+        assert!(!evaluate_fork_id_link_rule(
+            &conn,
+            &t_work,
+            "dev-owner-b",
+            "2222222bbbbbbbb",
+            Some("feat/unrelated-branch"),
+        )
+        .unwrap());
+    }
 
     // Clear target_head to "no-code" so rules 다–바 apply.
     conn.execute(
@@ -680,7 +948,14 @@ fn test_unconfirmed_evidence_inbox_dismiss_and_confirm() {
     assert_eq!(pending[0]["evidence_id"], eid);
     assert_eq!(pending[0]["payload"]["verdict"]["decision"], "pass");
 
-    // Inbox surfaces link_unconfirmed.
+    // Mark tid overdue so check_task would fire if link_unconfirmed did not suppress it.
+    conn.execute(
+        "UPDATE tasks SET lease_until = 1 WHERE task_id = ?1",
+        [tid],
+    )
+    .unwrap();
+
+    // Inbox surfaces link_unconfirmed and suppresses check_task for the same task_id.
     let inbox = list_inbox(&conn, Some("proj-1")).unwrap();
     let item = inbox
         .iter()
@@ -691,6 +966,65 @@ fn test_unconfirmed_evidence_inbox_dismiss_and_confirm() {
     assert_eq!(item["meta"]["evidence_id"], eid);
     assert_eq!(item["meta"]["reporter_host_id"], "dev-owner-b");
     assert_eq!(item["meta"]["fork_id"], "fk-pend-1");
+    assert!(inbox
+        .iter()
+        .all(|i| !(i["kind"] == "check_task" && i["ref_id"] == tid)));
+
+    // Multiple link_unconfirmed rows for the same (task_id, fork_id) emit only the newest one.
+    let payload_dup = json!({
+        "task_id": tid,
+        "idempotency_key": "idem-dup-newer",
+        "fork_id": "fk-pend-1",
+        "target_head": "1234567abcdef",
+        "verdict": {
+            "fork_id": "fk-pend-1",
+            "target_head": "1234567abcdef",
+            "decision": "pass",
+            "producer_model": "claude-sonnet-4"
+        }
+    });
+    let stored_dup = store_unconfirmed_evidence(
+        &conn,
+        &payload_dup,
+        &device,
+        "fk-pend-1",
+        "1234567abcdef",
+        "pass",
+        &ev_dir,
+        5500,
+    )
+    .unwrap();
+    let eid_dup = stored_dup["evidence_id"].as_str().unwrap().to_string();
+    let other_verifying = create_task(
+        &conn,
+        &json!({
+            "project_id": "proj-1",
+            "area_id": "area-core",
+            "title": "other verifying task",
+            "status": "verifying",
+            "assignee_id": "peer-a",
+            "lease_until": 1
+        }),
+    )
+    .unwrap();
+    let other_tid = other_verifying["task_id"].as_str().unwrap();
+
+    let inbox_dedup = list_inbox(&conn, Some("proj-1")).unwrap();
+    let unconf_items: Vec<&Value> = inbox_dedup
+        .iter()
+        .filter(|i| i["kind"] == "link_unconfirmed" && i["meta"]["task_id"] == tid)
+        .collect();
+    assert_eq!(unconf_items.len(), 1);
+    assert_eq!(unconf_items[0]["meta"]["evidence_id"], eid_dup);
+    assert!(inbox_dedup
+        .iter()
+        .all(|i| !(i["kind"] == "check_task" && i["ref_id"] == tid)));
+    assert!(inbox_dedup
+        .iter()
+        .any(|i| i["kind"] == "check_task" && i["ref_id"] == other_tid));
+
+    // Dismiss the newer duplicate first so the older row becomes visible again, then dismiss it.
+    dismiss_unconfirmed_evidence(&conn, tid, &eid_dup, "owner", 5600).unwrap();
 
     // Dismissing leaves task verifying, sets reviewer metadata, and clears inbox item.
     let dismissed = dismiss_unconfirmed_evidence(&conn, tid, &eid, "owner", 6000).unwrap();
