@@ -3,17 +3,24 @@
 //! Devices with `person_id IS NULL` belong to the hub owner. Invited people receive
 //! project-scoped credentials stored with the [`MEMBER_TOKEN_MARK`] hash prefix.
 
+use rand::RngCore;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::{generate_urlsafe_token, new_id, now_ms, with_transaction, DbError};
+use super::{generate_urlsafe_token, hash_token, new_id, now_ms, with_transaction, DbError};
 
 /// Prefix on raw bearer tokens issued to invited-member devices.
 pub const MEMBER_TOKEN_PREFIX: &str = "ptm_";
 
 /// Hash-storage prefix separating member device token hashes from owner device hashes.
 pub const MEMBER_TOKEN_MARK: &str = "ptm:";
+
+/// Prefix on raw web session tokens issued to invited people (`teamd_me_session`).
+pub const PERSON_SESSION_TOKEN_PREFIX: &str = "pts_";
+
+/// Default lifetime of a web session for an invited person (30 days in ms).
+pub const PERSON_SESSION_TTL_MS: i64 = 30 * 86_400_000;
 
 /// Lifetime of a single-use person invite link (7 days).
 pub const PERSON_INVITE_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -381,6 +388,175 @@ pub fn redeem_person_invite(
     })
 }
 
+fn generate_person_session_token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    format!("{PERSON_SESSION_TOKEN_PREFIX}{}", hex::encode(bytes))
+}
+
+/// Create a 30-day web session for an active invited person.
+///
+/// Only the SHA-256 hex digest of the raw token is persisted in `person_sessions`.
+pub fn create_person_session(
+    conn: &Connection,
+    person_id: &str,
+    now_ms: i64,
+) -> Result<(String, Value), DbError> {
+    let person_row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT display_name, status FROM people WHERE person_id = ?1",
+            [person_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((display_name, status)) = person_row else {
+        return Err(DbError::NotFound(format!("Person not found: {person_id}")));
+    };
+    if status != "active" {
+        return Err(DbError::Conflict(
+            "Cannot create a session for a removed person.".to_string(),
+        ));
+    }
+
+    let raw_token = generate_person_session_token();
+    let token_hash = hash_token(&raw_token);
+    let expires_at = now_ms.saturating_add(PERSON_SESSION_TTL_MS);
+    conn.execute(
+        "INSERT INTO person_sessions (token_hash, person_id, created_at, expires_at, revoked_at)
+         VALUES (?1, ?2, ?3, ?4, NULL)",
+        params![token_hash, person_id, now_ms, expires_at],
+    )?;
+    let allowed_projects = person_allowed_projects(conn, person_id)?;
+    Ok((
+        raw_token,
+        json!({
+            "person_id": person_id,
+            "display_name": display_name,
+            "allowed_projects": allowed_projects,
+            "created_at": now_ms,
+            "expires_at": expires_at,
+            "revoked_at": Value::Null,
+        }),
+    ))
+}
+
+/// Authenticate a raw `teamd_me_session` token against `person_sessions`.
+///
+/// Verifies SHA-256 hash match, not revoked, not expired, and `people.status == 'active'`,
+/// returning live `allowed_projects` so share changes take effect immediately.
+pub fn authenticate_person_session(
+    conn: &Connection,
+    raw_token: &str,
+    now_ms: i64,
+) -> Result<Option<Value>, DbError> {
+    let raw = raw_token.trim();
+    if raw.is_empty() || !raw.starts_with(PERSON_SESSION_TOKEN_PREFIX) {
+        return Ok(None);
+    }
+    let token_hash = hash_token(raw);
+    let row: Option<(String, String, String, i64, i64, Option<i64>)> = conn
+        .query_row(
+            "SELECT s.person_id, p.display_name, p.status, s.created_at, s.expires_at, s.revoked_at
+             FROM person_sessions s
+             JOIN people p ON p.person_id = s.person_id
+             WHERE s.token_hash = ?1
+             LIMIT 1",
+            [token_hash],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((person_id, display_name, status, created_at, expires_at, revoked_at)) = row else {
+        return Ok(None);
+    };
+    if status != "active" || revoked_at.is_some() || expires_at <= now_ms {
+        return Ok(None);
+    }
+    let allowed_projects = person_allowed_projects(conn, &person_id)?;
+    Ok(Some(json!({
+        "person_id": person_id,
+        "display_name": display_name,
+        "allowed_projects": allowed_projects,
+        "created_at": created_at,
+        "expires_at": expires_at,
+    })))
+}
+
+/// Revoke a single web session by raw token. Returns `true` iff an active session was revoked.
+pub fn revoke_person_session(
+    conn: &Connection,
+    raw_token: &str,
+    now_ms: i64,
+) -> Result<bool, DbError> {
+    let raw = raw_token.trim();
+    if raw.is_empty() {
+        return Ok(false);
+    }
+    let token_hash = hash_token(raw);
+    let changed = conn.execute(
+        "UPDATE person_sessions
+         SET revoked_at = ?1
+         WHERE token_hash = ?2 AND revoked_at IS NULL",
+        params![now_ms, token_hash],
+    )?;
+    Ok(changed > 0)
+}
+
+/// Revoke all active web sessions belonging to `person_id`.
+pub fn revoke_all_person_sessions(
+    conn: &Connection,
+    person_id: &str,
+    now_ms: i64,
+) -> Result<usize, DbError> {
+    let changed = conn.execute(
+        "UPDATE person_sessions
+         SET revoked_at = ?1
+         WHERE person_id = ?2 AND revoked_at IS NULL",
+        params![now_ms, person_id],
+    )?;
+    Ok(changed)
+}
+
+/// Consume a single-use invite code for a web session (`/me`) instead of a device token.
+///
+/// Marks the invite used, verifies the person is active, inserts only the SHA-256 hash
+/// of the new session token into `person_sessions`, and returns `(raw_token, session_meta)`.
+pub fn redeem_person_invite_for_web_session(
+    conn: &Connection,
+    raw_code: &str,
+    ts: Option<i64>,
+) -> Result<(String, Value), DbError> {
+    let now = ts.unwrap_or_else(now_ms);
+    with_transaction(conn, |tx| {
+        let (invite_id, person_id, display_name, _expires_at) =
+            load_valid_invite(tx, raw_code, now)?;
+        let changed = tx.execute(
+            "UPDATE person_invites
+             SET used_at = ?1, used_by_host = 'web'
+             WHERE invite_id = ?2 AND used_at IS NULL AND revoked_at IS NULL",
+            params![now, invite_id],
+        )?;
+        if changed == 0 {
+            return Err(DbError::NotFound(GENERIC_INVITE_ERR.to_string()));
+        }
+        let (raw_token, mut meta) = create_person_session(tx, &person_id, now)?;
+        let projects = list_person_project_summaries(tx, &person_id)?;
+        if let Some(obj) = meta.as_object_mut() {
+            obj.insert("display_name".into(), Value::String(display_name));
+            obj.insert("projects".into(), Value::Array(projects));
+        }
+        Ok((raw_token, meta))
+    })
+}
+
 /// Return true when at least one active invited person exists.
 pub fn has_active_people(conn: &Connection) -> Result<bool, DbError> {
     let exists: bool = conn.query_row(
@@ -627,34 +803,38 @@ pub fn remove_person(
         return Err(DbError::NotFound(format!("Person not found: {person_id}")));
     }
 
-    let (revoked_devices, revoked_invites, released_tasks) = with_transaction(conn, |tx| {
-        tx.execute(
-            "UPDATE people SET status = 'removed', removed_at = ?1 WHERE person_id = ?2",
-            params![now, person_id],
-        )?;
-        let dev_n = tx.execute(
-            "UPDATE devices SET token_hash = '', status = 'revoked' WHERE person_id = ?1 AND status != 'revoked'",
-            [person_id],
-        )?;
-        tx.execute(
-            "UPDATE members SET active = 0 WHERE host_id IN (SELECT host_id FROM devices WHERE person_id = ?1)",
-            [person_id],
-        )?;
-        let inv_n = tx.execute(
-            "UPDATE person_invites
-             SET revoked_at = ?1
-             WHERE person_id = ?2 AND used_at IS NULL AND revoked_at IS NULL",
-            params![now, person_id],
-        )?;
-        let released = release_person_tasks_tx(tx, person_id, None, "person_removed_requeued", now)?;
-        Ok((dev_n, inv_n, released))
-    })?;
+    let (revoked_devices, revoked_invites, revoked_sessions, released_tasks) =
+        with_transaction(conn, |tx| {
+            tx.execute(
+                "UPDATE people SET status = 'removed', removed_at = ?1 WHERE person_id = ?2",
+                params![now, person_id],
+            )?;
+            let dev_n = tx.execute(
+                "UPDATE devices SET token_hash = '', status = 'revoked' WHERE person_id = ?1 AND status != 'revoked'",
+                [person_id],
+            )?;
+            tx.execute(
+                "UPDATE members SET active = 0 WHERE host_id IN (SELECT host_id FROM devices WHERE person_id = ?1)",
+                [person_id],
+            )?;
+            let inv_n = tx.execute(
+                "UPDATE person_invites
+                 SET revoked_at = ?1
+                 WHERE person_id = ?2 AND used_at IS NULL AND revoked_at IS NULL",
+                params![now, person_id],
+            )?;
+            let sess_n = revoke_all_person_sessions(tx, person_id, now)?;
+            let released =
+                release_person_tasks_tx(tx, person_id, None, "person_removed_requeued", now)?;
+            Ok((dev_n, inv_n, sess_n, released))
+        })?;
 
     Ok(json!({
         "person_id": person_id,
         "status": "removed",
         "revoked_devices": revoked_devices,
         "revoked_invites": revoked_invites,
+        "revoked_sessions": revoked_sessions,
         "released_tasks": released_tasks,
     }))
 }
@@ -1276,5 +1456,129 @@ mod tests {
         }
         let persian_dev = redeem_person_invite(&conn, code, persian, Some(20)).unwrap();
         assert_eq!(persian_dev["display_name"], persian);
+    }
+
+    #[test]
+    fn person_sessions_hash_only_expiry_revoke_remove_and_live_projects() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, created_at)
+             VALUES ('extra-proj', 'Extra', 'acme/extra', 1)",
+            [],
+        )
+        .unwrap();
+        let t0 = 1_700_000_000_000i64;
+        let inv = create_person_and_invite(
+            &conn,
+            "Dana",
+            &["peers-bridge".to_string(), "extra-proj".to_string()],
+            Some(t0),
+        )
+        .unwrap();
+        let pid = inv["person_id"].as_str().unwrap();
+        let code = inv["code"].as_str().unwrap();
+
+        // Redeem invite for web session -> single-use, hash-only in DB.
+        let (tok1, meta1) = redeem_person_invite_for_web_session(&conn, code, Some(t0 + 10)).unwrap();
+        assert!(tok1.starts_with(PERSON_SESSION_TOKEN_PREFIX));
+        assert_eq!(meta1["person_id"], pid);
+        assert_eq!(meta1["display_name"], "Dana");
+        assert_eq!(meta1["expires_at"], t0 + 10 + PERSON_SESSION_TTL_MS);
+        assert_eq!(
+            meta1["allowed_projects"],
+            json!(["extra-proj", "peers-bridge"])
+        );
+        // Same invite cannot be redeemed again (neither web nor device).
+        assert!(redeem_person_invite_for_web_session(&conn, code, Some(t0 + 20)).is_err());
+        assert!(redeem_person_invite(&conn, code, "Dana PC", Some(t0 + 20)).is_err());
+
+        // Plaintext token MUST NOT appear in DB; stored hash MUST equal SHA-256 hex.
+        let stored_hash: String = conn
+            .query_row(
+                "SELECT token_hash FROM person_sessions WHERE person_id = ?1",
+                [pid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_ne!(stored_hash, tok1);
+        assert_eq!(stored_hash, hash_token(&tok1));
+        assert_eq!(stored_hash.len(), 64);
+
+        // Valid auth returns person info + live allowed_projects.
+        let authed = authenticate_person_session(&conn, &tok1, t0 + 100)
+            .unwrap()
+            .expect("session should authenticate");
+        assert_eq!(authed["person_id"], pid);
+        assert_eq!(authed["display_name"], "Dana");
+        assert_eq!(
+            authed["allowed_projects"],
+            json!(["extra-proj", "peers-bridge"])
+        );
+
+        // Wrong token or wrong prefix fails cleanly.
+        assert!(authenticate_person_session(&conn, "pts_nonexistent", t0 + 100)
+            .unwrap()
+            .is_none());
+        assert!(authenticate_person_session(&conn, "ptm_wrong_prefix", t0 + 100)
+            .unwrap()
+            .is_none());
+
+        // Unsharing a project is reflected immediately in authenticate_person_session.
+        set_person_projects(&conn, pid, &["peers-bridge".to_string()], Some(t0 + 200)).unwrap();
+        let authed_after_unshare = authenticate_person_session(&conn, &tok1, t0 + 201)
+            .unwrap()
+            .expect("still active");
+        assert_eq!(
+            authed_after_unshare["allowed_projects"],
+            json!(["peers-bridge"])
+        );
+
+        // Expired session returns None (at exact expiry boundary and beyond).
+        assert!(authenticate_person_session(&conn, &tok1, t0 + 10 + PERSON_SESSION_TTL_MS)
+            .unwrap()
+            .is_none());
+        assert!(authenticate_person_session(&conn, &tok1, t0 + 10 + PERSON_SESSION_TTL_MS + 1)
+            .unwrap()
+            .is_none());
+
+        // Single-session revoke returns true once, false second time, and blocks auth.
+        assert!(revoke_person_session(&conn, &tok1, t0 + 300).unwrap());
+        assert!(!revoke_person_session(&conn, &tok1, t0 + 301).unwrap());
+        assert!(authenticate_person_session(&conn, &tok1, t0 + 301)
+            .unwrap()
+            .is_none());
+
+        // remove_person revokes all remaining sessions immediately.
+        let (tok2, _) = create_person_session(&conn, pid, t0 + 400).unwrap();
+        let (tok3, _) = create_person_session(&conn, pid, t0 + 401).unwrap();
+        assert!(authenticate_person_session(&conn, &tok2, t0 + 402)
+            .unwrap()
+            .is_some());
+        assert!(authenticate_person_session(&conn, &tok3, t0 + 402)
+            .unwrap()
+            .is_some());
+        let rm = remove_person(&conn, pid, Some(t0 + 500)).unwrap();
+        assert_eq!(rm["revoked_sessions"], 2);
+        assert!(authenticate_person_session(&conn, &tok2, t0 + 501)
+            .unwrap()
+            .is_none());
+        assert!(authenticate_person_session(&conn, &tok3, t0 + 501)
+            .unwrap()
+            .is_none());
+        // Cannot create a new session for a removed person.
+        assert!(create_person_session(&conn, pid, t0 + 600).is_err());
+    }
+
+    #[test]
+    fn init_db_upgrades_024_db_without_person_sessions() {
+        let conn = connect(std::path::Path::new(":memory:")).unwrap();
+        init_db(&conn).unwrap();
+        conn.execute_batch("DROP TABLE person_sessions;").unwrap();
+        // Simulate reopening a 0.2.4 database with the new binary.
+        init_db(&conn).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM person_sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
     }
 }
