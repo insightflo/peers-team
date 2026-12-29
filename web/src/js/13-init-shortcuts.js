@@ -14,10 +14,9 @@
         </div>
         <div class="shortcut-sec">
           <h4>탭 코드 점프 (G → 숫자)</h4>
-          <div class="shortcut-row"><span>0 포트폴리오 · ① WBS</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">0</span> / <span class="kbd-cap">1</span></span></div>
-          <div class="shortcut-row"><span>② 할일 보드 · ③ 영역</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">2</span> / <span class="kbd-cap">3</span></span></div>
-          <div class="shortcut-row"><span>④ PR·배포 · ⑤ 결정·논의</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">4</span> / <span class="kbd-cap">5</span></span></div>
-          <div class="shortcut-row"><span>⑥ 팀원·장치 토폴로지</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">6</span></span></div>
+          <div class="shortcut-row"><span>0 홈 · 1 목표·일정</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">0</span> / <span class="kbd-cap">1</span></span></div>
+          <div class="shortcut-row"><span>2 할일 · 3 결정</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">2</span> / <span class="kbd-cap">3</span></span></div>
+          <div class="shortcut-row"><span>4 팀</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">4</span></span></div>
         </div>
         <div class="shortcut-sec">
           <h4>빠른 생성 액션</h4>
@@ -76,8 +75,8 @@
       }
     });
 
-    // 레일 & 폴더 탭
-    document.querySelectorAll('.rail-btn[data-tab], .folder-tab[data-tab]').forEach(b => {
+    // 상단 폴더 탭
+    document.querySelectorAll('.folder-tab[data-tab]').forEach(b => {
       b.addEventListener('click', () => {
         switchTab(b.dataset.tab);
       });
@@ -107,7 +106,7 @@
       const trigger = e.currentTarget.querySelector('.ft-ops-trigger');
       if (trigger) trigger.setAttribute('aria-expanded', e.currentTarget.open ? 'true' : 'false');
     });
-    document.getElementById('btnToggleSidebarRail').addEventListener('click', () => {
+    document.getElementById('btnToggleSidebarTop')?.addEventListener('click', () => {
       setLayoutMode(state.layoutMode === 'full' ? 'rail' : 'full');
     });
     document.querySelectorAll('#layoutModeSwitch button').forEach(b => {
@@ -216,7 +215,7 @@
     if (sKbd) sKbd.textContent = MOD_KEY_LABEL;
 
     const CMD_RECENT_KEY = 'pt.cmd.recent';
-    const TAB_ORDER = ['portfolio', 'wbs', 'tasks', 'areas', 'inflight', 'threads', 'devices'];
+    const TAB_ORDER = ['portfolio', 'wbs', 'tasks', 'threads', 'devices'];
     let cmdItems = [];
     let cmdActiveIdx = 0;
     let cmdPrevFocus = null;
@@ -290,7 +289,7 @@
       if (typeof window.__ptExtraCommands === 'function') {
         try { catalog.push(...window.__ptExtraCommands()); } catch {}
       }
-      // 2. 7개 탭 이동
+      // 2. 상단 5개 탭 이동 + 보조 목록
       TAB_ORDER.forEach((tabKey, idx) => {
         const meta = TAB_META[tabKey];
         catalog.push({
@@ -303,6 +302,26 @@
           run: () => switchTab(tabKey),
         });
       });
+      catalog.push(
+        {
+          id: 'list:pr',
+          group: '뷰 이동',
+          icon: 'rocket',
+          title: 'PR 모두 보기',
+          sub: 'PR·배포 파이프라인 전체 목록',
+          kbd: '',
+          run: () => openList({ kind: 'pr' }),
+        },
+        {
+          id: 'list:area',
+          group: '뷰 이동',
+          icon: 'branch',
+          title: '영역 모두 보기',
+          sub: '영역·브랜치 경계 및 승인 전체 목록',
+          kbd: '',
+          run: () => openList({ kind: 'area' }),
+        }
+      );
       // 3. 프로젝트
       (state.projects || []).forEach(p => {
         catalog.push({
@@ -640,7 +659,7 @@
       if (chordWaiting) {
         clearChord();
         const idx = Number(key);
-        if (key >= '0' && key <= '6' && TAB_ORDER[idx]) {
+        if (key >= '0' && key <= '4' && TAB_ORDER[idx]) {
           e.preventDefault();
           kbdCursorIdx = -1;
           switchTab(TAB_ORDER[idx]);
@@ -648,7 +667,7 @@
         }
       }
 
-      // ONB-R07: 시작하기 홈 키보드 1~5 단계 빠른 이동 (g+0~6 코드와 충돌 없음)
+      // ONB-R07: 시작하기 홈 키보드 1~5 단계 빠른 이동 (g+0~4 코드와 충돌 없음)
       if (state.tab === 'portfolio' && document.getElementById('obDraftInput') && key >= '1' && key <= '5') {
         const stepRow = document.querySelector(`[data-ob-step-num="${key}"]`);
         if (stepRow) {

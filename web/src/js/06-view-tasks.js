@@ -796,7 +796,10 @@
         ? f.area
         : (projAreas.find(a => a.approved_by)?.area_id || state.areas.find(a => a.approved_by)?.area_id || '');
       if (!areaId) {
-        toast('먼저 ③ 영역·브랜치 탭에서 승인된 영역을 1개 이상 준비하세요.', 'err');
+        toast('먼저 승인된 영역을 1개 이상 준비하세요.', 'err', {
+          label: '영역 추가하기',
+          onClick: () => openAddAreaModal()
+        });
         return;
       }
       try {

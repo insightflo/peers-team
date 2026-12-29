@@ -1040,7 +1040,7 @@
             </div>
           </div>`;
       }).join('') : `
-          <div class="ws-row-empty">아직 이 프로젝트에 로드된 영역(워크스페이스)이 없습니다 — ③ 영역·브랜치 탭에서 영역을 구성하거나 GitHub 동기화를 실행하세요.</div>`;
+          <div class="ws-row-empty">아직 이 프로젝트에 로드된 영역(워크스페이스)이 없습니다 — 영역을 추가하거나 GitHub 동기화를 실행하세요.</div>`;
 
       return `
         <div class="ws-proj-grp" data-ws-proj="${esc(p.project_id)}">

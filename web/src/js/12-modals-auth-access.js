@@ -1424,7 +1424,7 @@
           name: '승인된 영역(Area) 경계',
           status: approvedAreas > 0 ? 'ok' : 'warn',
           badge: `${approvedAreas} / ${areas.length} 승인`,
-          detail: approvedAreas > 0 ? '충돌 방지 파일 경로 경계가 승인되어 있습니다.' : '승인된 영역이 없습니다. ③ 영역·브랜치 탭에서 경계를 승인하세요.'
+          detail: approvedAreas > 0 ? '충돌 방지 파일 경로 경계가 승인되어 있습니다.' : '승인된 영역이 없습니다. Ctrl+K › 영역 모두 보기에서 경계를 승인하세요.'
         },
         {
           id: 'storage',
