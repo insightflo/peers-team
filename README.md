@@ -301,7 +301,6 @@ Open **`http://127.0.0.1:8787`** in your browser. For a non-destructive populate
 # Create the token file (mode 0600) without putting the token in shell history:
 mkdir -p ~/.config/peers-team && chmod 700 ~/.config/peers-team
 (umask 077 && trap 'stty echo' EXIT && printf 'Token: ' >&2 && stty -echo && IFS= read -r tok && printf '\n' >&2 && printf '%s' "$tok" > ~/.config/peers-team/device.token)
-chmod 600 ~/.config/peers-team/device.token
 
 ./target/release/peers-reporter \
   --teamd-url http://127.0.0.1:8787 \
