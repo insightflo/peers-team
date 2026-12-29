@@ -4,14 +4,38 @@
   const API_BASE = location.protocol === 'file:' ? 'http://127.0.0.1:8787' : '';
 
   const TAB_META = {
-    portfolio: { label: '포트폴리오', num: '0', sub: '모든 프로젝트의 위험과 진척을 한눈에 보고 어디부터 확인할지 정합니다.' },
-    wbs: { label: '목표·WBS', num: '①', sub: '마일스톤과 과제의 순서·기간을 조정하고 실행 계획을 만듭니다.' },
-    tasks: { label: '할일 보드', num: '②', sub: '에이전트에게 맡긴 일의 진행 상태와 작업 이력을 관리합니다.' },
+    portfolio: { label: '홈', num: '0', sub: '지금 상태와 확인할 일, 목표·진척·참여자 현황을 한눈에 봅니다.' },
+    wbs: { label: '목표·일정', num: '①', sub: '마일스톤과 과제의 순서·기간을 조정하고 실행 계획을 만듭니다.' },
+    tasks: { label: '할일', num: '②', sub: '에이전트에게 맡긴 일의 진행 상태와 작업 이력을 관리합니다.' },
     areas: { label: '영역·브랜치', num: '③', sub: '브랜치 권한·승인·커밋 흐름을 확인하고 경계 위반을 막습니다.' },
     inflight: { label: 'PR·배포', num: '④', sub: '열린 PR과 배포 위험을 검토해 지금 필요한 결정을 내립니다.' },
-    threads: { label: '결정·논의', num: '⑤', sub: '결정·합의·질문을 모아 사람의 답변이 필요한 논의를 끝냅니다.' },
-    devices: { label: '팀원·장치', num: '⑥', sub: '연결된 장치와 프로젝트 참여자를 관리하고 전송 상태를 확인합니다.' }
+    threads: { label: '결정', num: '⑤', sub: '결정·합의·질문을 모아 사람의 답변이 필요한 논의를 끝냅니다.' },
+    devices: { label: '팀', num: '⑥', sub: '연결된 장치와 프로젝트 참여자·초대를 관리하고 전송 상태를 확인합니다.' }
   };
+
+  const LEGACY_TAB_ALIASES = {
+    overview: 'portfolio',
+    home: 'portfolio',
+    portfolio: 'portfolio',
+    goals: 'wbs',
+    schedule: 'wbs',
+    wbs: 'wbs',
+    tasks: 'tasks',
+    areas: 'areas',
+    inflight: 'inflight',
+    threads: 'threads',
+    decisions: 'threads',
+    inbox: 'threads',
+    devices: 'devices',
+    people: 'devices',
+    team: 'devices'
+  };
+
+  function resolveLegacyTab(rawTab) {
+    const k = String(rawTab || '').trim().toLowerCase();
+    if (!k) return 'portfolio';
+    return LEGACY_TAB_ALIASES[k] || (TAB_META[k] ? k : 'portfolio');
+  }
 
   const state = {
     tab: 'portfolio',

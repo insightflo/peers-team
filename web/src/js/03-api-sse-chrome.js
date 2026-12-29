@@ -388,7 +388,8 @@
   function hydrateStateFromUrlHash() {
     const raw = (location.hash || '').replace(/^#/, '');
     if (raw.startsWith('enroll=')) return;
-    if (!raw) {
+    const sp = new URLSearchParams(location.search || '');
+    if (!raw && !sp.get('tab')) {
       state.tab = 'portfolio';
       state.projectId = '';
       state.milestoneId = '';
@@ -401,11 +402,16 @@
       return;
     }
     const p = new URLSearchParams(raw);
-    const t = p.get('tab');
-    state.tab = (t && TAB_META[t]) ? t : 'portfolio';
-    state.projectId = p.get('project') || '';
-    state.milestoneId = p.get('milestone') || '';
-    state.search = p.get('q') || '';
+    const t = p.get('tab') || sp.get('tab');
+    const tLow = String(t || '').trim().toLowerCase();
+    state.tab = resolveLegacyTab(t);
+    if (tLow === 'people') {
+      state.devDeskView = 'roster';
+      state.mobDevPane = 'roster';
+    }
+    state.projectId = p.get('project') || sp.get('project') || '';
+    state.milestoneId = p.get('milestone') || sp.get('milestone') || '';
+    state.search = p.get('q') || sp.get('q') || '';
     const pf = p.get('pf');
     state.pfFilter = ['all','risk','active','done'].includes(pf) ? pf : 'all';
     const rawTstat = p.get('tstat') || '';
@@ -930,33 +936,29 @@
   function syncTabUi() {
     if (state.tab === 'wbs' || state.tab === 'tasks') state.lastWorkTab = state.tab;
     document.querySelectorAll('.rail-btn[data-tab]').forEach(b => {
-      const sel = b.dataset.tab === state.tab || (b.dataset.tab === 'wbs' && (state.tab === 'wbs' || state.tab === 'tasks'));
+      const sel = b.dataset.tab === state.tab;
       b.classList.toggle('active', sel);
       b.setAttribute('aria-current', sel ? 'page' : 'false');
     });
-    const deskWorkTaskActive = !isMobileViewport() && state.tab === 'tasks';
     document.querySelectorAll('.folder-tab[data-tab]').forEach(b => {
-      const workSel = b.dataset.tab === 'wbs' && (state.tab === 'wbs' || state.tab === 'tasks');
-      const sel = deskWorkTaskActive
-        ? b.dataset.tab === 'wbs'
-        : b.dataset.tab === state.tab;
+      const sel = b.dataset.tab === state.tab;
       b.setAttribute('aria-selected', sel ? 'true' : 'false');
       b.setAttribute('tabindex', sel ? '0' : '-1');
-      b.classList.toggle('is-work-tab-active', workSel);
-      if ((sel || workSel) && typeof b.scrollIntoView === 'function') {
+      b.classList.remove('is-work-tab-active');
+      if (sel && typeof b.scrollIntoView === 'function') {
         try { b.scrollIntoView({ inline: 'nearest', block: 'nearest' }); } catch {}
       }
     });
-    const mobPrimary = new Set(['portfolio', 'tasks', 'inflight', 'threads']);
+    const mobPrimary = new Set(['portfolio', 'wbs', 'tasks', 'threads', 'devices']);
     document.querySelectorAll('#mobBottomNav [data-mob-tab]').forEach(b => {
       const sel = b.dataset.mobTab === state.tab;
       b.classList.toggle('active', sel);
       if (sel) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current');
     });
-    const moreBtn = document.getElementById('btnMobMore');
-    if (moreBtn) {
-      moreBtn.classList.toggle('active', !mobPrimary.has(state.tab));
+    const mobDrawerBtn = document.getElementById('btnMobDrawer');
+    if (mobDrawerBtn) {
+      mobDrawerBtn.classList.toggle('active', !mobPrimary.has(state.tab));
     }
     const mobViewTitle = document.getElementById('mobViewTitle');
     if (mobViewTitle) {
@@ -965,7 +967,7 @@
     const viewSubtitle = document.getElementById('viewSubtitle');
     if (viewSubtitle) viewSubtitle.textContent = (TAB_META[state.tab] && TAB_META[state.tab].sub) || '';
     const opsMenu = document.getElementById('opsToolsMenu');
-    const isOpsTab = ['inflight', 'areas', 'devices'].includes(state.tab);
+    const isOpsTab = ['inflight', 'areas'].includes(state.tab);
     if (opsMenu) opsMenu.classList.toggle('has-active-ops', isOpsTab);
     document.querySelectorAll('[data-ops-jump]').forEach(b => {
       const active = b.dataset.opsJump === state.tab;
@@ -1052,7 +1054,14 @@
   }
 
   async function switchTab(tabName) {
-    if (!TAB_META[tabName]) return;
+    const rawKey = String(tabName || '').trim().toLowerCase();
+    const canonical = LEGACY_TAB_ALIASES[rawKey] || (TAB_META[tabName] ? tabName : '');
+    if (!canonical) return;
+    if (rawKey === 'people') {
+      state.devDeskView = 'roster';
+      state.mobDevPane = 'roster';
+    }
+    tabName = canonical;
     closeCalMorePopover();
     // MOB3-R10: 탭 전환 시 통합 액션 센터가 열려 있으면 닫기 (잔여 시트 · mob-scroll-lock 방지)
     if (document.getElementById('mobInboxSheet')?.classList.contains('open')) closeMobInboxSheet();

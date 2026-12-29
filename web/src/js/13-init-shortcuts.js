@@ -51,12 +51,7 @@
     // 레일 & 폴더 탭
     document.querySelectorAll('.rail-btn[data-tab], .folder-tab[data-tab]').forEach(b => {
       b.addEventListener('click', () => {
-        const targetTab = b.dataset.tab;
-        if (targetTab === 'wbs' && state.tab !== 'wbs' && state.tab !== 'tasks') {
-          switchTab(state.lastWorkTab || 'wbs');
-        } else {
-          switchTab(targetTab);
-        }
+        switchTab(b.dataset.tab);
       });
     });
     document.querySelectorAll('[data-ops-jump]').forEach(b => b.addEventListener('click', () => {
@@ -1027,10 +1022,7 @@
           e.preventDefault();
           const target = visTabs[nextIdx];
           target.focus();
-          const tabId = target.dataset.tab === 'wbs' && state.tab !== 'wbs' && state.tab !== 'tasks'
-            ? (state.lastWorkTab || 'wbs')
-            : target.dataset.tab;
-          switchTab(tabId);
+          switchTab(target.dataset.tab);
         }
       });
     });

@@ -226,10 +226,9 @@
       </div>
       <div class="toolbar wbs-toolbar">
         <div class="toolbar-left mob-scroll-strip wbs-toolbar-actions">
-          <div class="seg-pill work-view-seg" id="wbsModeSwitch" role="group" aria-label="작업 보기 방식 전환">
+          <div class="seg-pill work-view-seg" id="wbsModeSwitch" role="group" aria-label="목표·일정 보기 방식 전환">
             <button type="button" data-wbsmode="gantt" class="${state.wbsViewMode === 'gantt' ? 'active' : ''}" aria-pressed="${state.wbsViewMode === 'gantt' ? 'true' : 'false'}">WBS·간트</button>
             <button type="button" data-wbsmode="calendar" class="${state.wbsViewMode === 'calendar' ? 'active' : ''}" aria-pressed="${state.wbsViewMode === 'calendar' ? 'true' : 'false'}">캘린더</button>
-            <button type="button" data-work-subtab="tasks" class="" aria-pressed="false">할일 보드</button>
           </div>
           <button class="btn sm primary" id="btnWbsAddMs">+ 마일스톤</button>
           <button class="btn sm" id="btnWbsAddTask">+ 과제</button>
@@ -1020,10 +1019,9 @@
       </div>
       <div class="toolbar cal-toolbar-mob">
         <div class="toolbar-left mob-scroll-strip">
-          <div class="seg-pill work-view-seg" id="wbsModeSwitch" role="group" aria-label="작업 보기 방식 전환">
+          <div class="seg-pill work-view-seg" id="wbsModeSwitch" role="group" aria-label="목표·일정 보기 방식 전환">
             <button type="button" data-wbsmode="gantt" aria-pressed="false">WBS·간트</button>
             <button type="button" data-wbsmode="calendar" class="active" aria-pressed="true">캘린더</button>
-            <button type="button" data-work-subtab="tasks" aria-pressed="false">할일 보드</button>
           </div>
           <div class="seg-pill" id="calModeSwitch">
             <button type="button" data-calmode="month" class="${state.calMode === 'month' ? 'active' : ''}">월간</button>
