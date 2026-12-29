@@ -39,6 +39,7 @@ fn start_test_server_with_auth(seed: bool, auth: AuthConfig) -> (ServerHandle, P
         auth,
         relay_url: None,
         relay_key_file: None,
+        ..ServerConfig::default()
     };
     let server = TeamServer::bind(config).expect("bind test server");
     (server.serve_in_background(), dir)
@@ -3380,6 +3381,7 @@ fn logout_invalidates_password_session_and_keeps_other_sessions() {
         auth,
         relay_url: None,
         relay_key_file: None,
+        ..ServerConfig::default()
     };
     let restarted = TeamServer::bind(restart_cfg)
         .expect("restart server")
