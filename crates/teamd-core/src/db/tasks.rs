@@ -187,9 +187,11 @@ fn resolve_dependency_task_id(
         )));
     }
 
-    // 2. Short ID / suffix match (optional single leading '#').
+    // 2. Short ID / suffix match (optional single leading '#', min 4 chars).
+    const MIN_SHORT_ID_SUFFIX_LEN: usize = 4;
     let suffix = raw_entry.strip_prefix('#').unwrap_or(raw_entry);
-    if suffix.is_empty() || suffix.chars().any(char::is_whitespace) {
+    if suffix.chars().count() < MIN_SHORT_ID_SUFFIX_LEN || suffix.chars().any(char::is_whitespace)
+    {
         return Err(DbError::Validation(format!(
             "Unknown depends_on task_id: {raw_entry}"
         )));
@@ -278,9 +280,9 @@ fn find_dependency_cycle(
 ///
 /// - Rejects non-array inputs and non-string entries with `DbError::Validation`.
 /// - Resolves exact canonical `task_id` first; otherwise resolves a short ID
-///   (optional single leading `#`, e.g. `#8666`) matching **exactly one**
-///   visible existing task ID as a suffix (case-insensitive ASCII). Fails
-///   closed on 0 or >1 matches.
+///   (optional single leading `#`, e.g. `#8666`, minimum 4 characters) matching
+///   **exactly one** visible existing task ID as a suffix (case-insensitive
+///   ASCII). Fails closed on 0, >1 matches, or suffixes shorter than 4 chars.
 /// - When `allowed_projects` is `Some(set)`, visibility matches member scope
 ///   (`project_id` in `set`, and unapproved proposals visible only when
 ///   `proposed_by_person_id == person_id`). Missing and non-visible IDs produce
@@ -296,9 +298,30 @@ pub fn validate_and_resolve_depends_on(
     allowed_projects: Option<&HashSet<String>>,
     person_id: Option<&str>,
 ) -> Result<Vec<String>, DbError> {
+    validate_and_resolve_depends_on_update(conn, task_id, raw_depends_on, &[], allowed_projects, person_id)
+}
+
+/// Like [`validate_and_resolve_depends_on`], but preserves already-stored
+/// `existing_depends_on` entries unchanged (so legacy invalid IDs or
+/// pre-existing cycles do not block title-only updates, resending unchanged
+/// values, or removing invalid entries). Only newly added entries are resolved
+/// and validated.
+pub fn validate_and_resolve_depends_on_update(
+    conn: &Connection,
+    task_id: &str,
+    raw_depends_on: &Value,
+    existing_depends_on: &[String],
+    allowed_projects: Option<&HashSet<String>>,
+    person_id: Option<&str>,
+) -> Result<Vec<String>, DbError> {
     let raw_deps = raw_depends_on.as_array().ok_or_else(|| {
         DbError::Validation("depends_on must be a list of task IDs.".to_string())
     })?;
+    let existing_set: HashSet<&str> = existing_depends_on
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
     let mut resolved: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for item in raw_deps {
@@ -309,6 +332,13 @@ pub fn validate_and_resolve_depends_on(
         };
         let trimmed = s.trim();
         if trimmed.is_empty() {
+            continue;
+        }
+        // Preserve already-stored unchanged entries verbatim (legacy support).
+        if existing_set.contains(trimmed) {
+            if seen.insert(trimmed.to_string()) {
+                resolved.push(trimmed.to_string());
+            }
             continue;
         }
         let canonical = resolve_dependency_task_id(conn, trimmed, allowed_projects, person_id)?;
@@ -949,8 +979,22 @@ pub fn update_task(
     validate_date_range(eff_start, eff_due)?;
 
     if let Some(raw_deps) = obj.get("depends_on") {
-        let deps = validate_and_resolve_depends_on(conn, task_id, raw_deps, None, None)?;
         let old_deps = parse_json_str(existing.get("depends_on"), Value::Array(Vec::new()));
+        let existing_deps: Vec<String> = old_deps
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let deps = validate_and_resolve_depends_on_update(
+            conn,
+            task_id,
+            raw_deps,
+            &existing_deps,
+            None,
+            None,
+        )?;
         let new_deps_val = Value::from(deps.clone());
         if new_deps_val != old_deps {
             changes.insert(
@@ -2044,5 +2088,199 @@ mod tests {
         let listed = list_tasks(&conn, Some("peers-bridge"), None, None, None).unwrap();
         assert!(listed.iter().any(|t| t["task_id"] == "T-LEG-A"));
         assert!(listed.iter().any(|t| t["task_id"] == "T-LEG-B"));
+    }
+
+    #[test]
+    fn legacy_invalid_and_cyclic_depends_on_allow_title_update_resend_and_removal() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, depends_on, status, created_by, created_at, updated_at)
+             VALUES
+               ('T-LEG-A', 'peers-bridge', 'api', 'legacy A', '[\"T-LEG-B\", \"#8666\", \"T-GHOST\"]', 'queued', 'human', 1, 1),
+               ('T-LEG-B', 'peers-bridge', 'api', 'legacy B', '[\"T-LEG-A\"]', 'queued', 'human', 2, 2),
+               ('T-LEG-OK', 'peers-bridge', 'api', 'ok dep', '[]', 'queued', 'human', 3, 3)",
+            [],
+        )
+        .unwrap();
+
+        // Title-only update succeeds even with legacy invalid & cyclic depends_on.
+        let updated = update_task(&conn, "T-LEG-A", &json!({"title": "renamed A"}), "human").unwrap();
+        assert_eq!(updated["title"], json!("renamed A"));
+        assert_eq!(updated["depends_on"], json!(["T-LEG-B", "#8666", "T-GHOST"]));
+
+        // Resending already-stored unchanged values alongside a title edit succeeds.
+        let updated = update_task(
+            &conn,
+            "T-LEG-A",
+            &json!({"title": "renamed A2", "depends_on": ["T-LEG-B", "#8666", "T-GHOST"]}),
+            "human",
+        )
+        .unwrap();
+        assert_eq!(updated["title"], json!("renamed A2"));
+        assert_eq!(updated["depends_on"], json!(["T-LEG-B", "#8666", "T-GHOST"]));
+
+        // Adding a valid new dependency while preserving legacy entries succeeds.
+        let updated = update_task(
+            &conn,
+            "T-LEG-A",
+            &json!({"depends_on": ["T-LEG-B", "#8666", "T-GHOST", "T-LEG-OK"]}),
+            "human",
+        )
+        .unwrap();
+        assert_eq!(
+            updated["depends_on"],
+            json!(["T-LEG-B", "#8666", "T-GHOST", "T-LEG-OK"])
+        );
+
+        // Adding a NEW invalid entry must still be rejected.
+        let err = update_task(
+            &conn,
+            "T-LEG-A",
+            &json!({"depends_on": ["T-LEG-B", "#8666", "T-GHOST", "T-NEW-INVALID"]}),
+            "human",
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("T-NEW-INVALID"), "{err}");
+
+        // Removing invalid values succeeds.
+        let cleaned = update_task(&conn, "T-LEG-A", &json!({"depends_on": ["T-LEG-OK"]}), "human").unwrap();
+        assert_eq!(cleaned["depends_on"], json!(["T-LEG-OK"]));
+    }
+
+    #[test]
+    fn depends_on_suffix_match_requires_at_least_4_chars() {
+        let conn = setup();
+        create_task(
+            &conn,
+            &json!({
+                "task_id": "T-UNIQUE-XYZ9",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "unique ending"
+            }),
+        )
+        .unwrap();
+
+        // Short suffixes (< 4 chars) must be rejected even when unique.
+        for short_ref in ["9", "N", "#9", "#N", "Z9", "#Z9", "YZ9", "#YZ9"] {
+            let err = create_task(
+                &conn,
+                &json!({
+                    "project_id": "peers-bridge",
+                    "area_id": "api",
+                    "title": "too short suffix",
+                    "depends_on": [short_ref]
+                }),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, DbError::Validation(_)),
+                "expected Validation error for '{short_ref}', got {err:?}"
+            );
+        }
+
+        // Exact 4-char suffix resolves cleanly.
+        let ok = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "valid 4-char suffix",
+                "depends_on": ["#xyz9"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(ok["depends_on"], json!(["T-UNIQUE-XYZ9"]));
+
+        // Exact canonical ID still matches even if shorter than 4 chars.
+        create_task(
+            &conn,
+            &json!({
+                "task_id": "T1",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "short canonical"
+            }),
+        )
+        .unwrap();
+        let exact_ok = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "exact canonical ref",
+                "depends_on": ["T1"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(exact_ok["depends_on"], json!(["T1"]));
+    }
+
+    #[test]
+    fn depends_on_scoped_caller_never_leaks_unapproved_proposal_or_hidden_ids() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, created_at)
+             VALUES ('hidden-p', 'Hidden', 'acme/hidden', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, approved_by, approved_at, created_at)
+             VALUES ('hidden-a', 'hidden-p', 'api', '[]', 'area/api', 'human', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let alice =
+            create_person_and_invite(&conn, "Alice", &["peers-bridge".into()], Some(10)).unwrap();
+        let alice_id = alice["person_id"].as_str().unwrap().to_string();
+        let bob =
+            create_person_and_invite(&conn, "Bob", &["peers-bridge".into()], Some(10)).unwrap();
+        let bob_id = bob["person_id"].as_str().unwrap().to_string();
+        let allowed: HashSet<String> = ["peers-bridge".to_string()].into_iter().collect();
+
+        // Only a hidden task and Alice's unapproved proposal match suffix 5555.
+        create_task(
+            &conn,
+            &json!({
+                "task_id": "T-HID-5555",
+                "project_id": "hidden-p",
+                "area_id": "hidden-a",
+                "title": "Hidden task"
+            }),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, depends_on, status, proposed_by_person_id, approved_at, created_by, created_at, updated_at)
+             VALUES ('T-ALICE-PROP-5555', 'peers-bridge', 'api', 'Alice prop', '[]', 'queued', ?1, NULL, 'alice', 1, 1)",
+            [&alice_id],
+        )
+        .unwrap();
+
+        // Bob sees neither -> fails with neutral unknown error leaking neither ID.
+        let err = validate_and_resolve_depends_on(
+            &conn,
+            "T-BOB",
+            &json!(["#5555"]),
+            Some(&allowed),
+            Some(&bob_id),
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(!msg.contains("T-HID-5555"), "{msg}");
+        assert!(!msg.contains("T-ALICE-PROP-5555"), "{msg}");
+        assert!(!msg.contains("Ambiguous"), "{msg}");
+
+        // Alice sees only her own unapproved proposal -> resolves to it cleanly.
+        let resolved = validate_and_resolve_depends_on(
+            &conn,
+            "T-ALICE",
+            &json!(["#5555"]),
+            Some(&allowed),
+            Some(&alice_id),
+        )
+        .unwrap();
+        assert_eq!(resolved, vec!["T-ALICE-PROP-5555".to_string()]);
     }
 }
