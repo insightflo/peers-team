@@ -4350,3 +4350,112 @@ fn owner_bulk_reply_continue_unblocks_fail_blocked_task() {
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
+
+#[test]
+fn member_team_flow_is_scoped_to_allowed_projects() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+    let owner_agent = hub.owner_agent_token.clone();
+    let member = mia.token.clone();
+    let hidden_project = hub.hidden_project.clone();
+
+    // Anonymous and non-member device tokens stay unauthorized when sign-in is required.
+    let (s, _) = pj("GET", &format!("{base}/api/team/flow"), None, None);
+    assert_eq!(s, 401);
+    let (s, _) = pj("GET", &format!("{base}/api/team/flow"), None, Some(&owner_agent));
+    assert_eq!(s, 401);
+
+    // Owner sees full flow including the hidden project.
+    let (s, owner_all) = pj("GET", &format!("{base}/api/team/flow"), None, Some(&owner));
+    assert_eq!(s, 200, "{owner_all:?}");
+    let (s, owner_pb) = pj(
+        "GET",
+        &format!("{base}/api/team/flow?project_id=peers-bridge"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "{owner_pb:?}");
+    let (s, owner_hidden) = pj(
+        "GET",
+        &format!("{base}/api/team/flow?project_id={hidden_project}"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "{owner_hidden:?}");
+
+    let hidden_total = owner_hidden["days"].as_array().unwrap().last().unwrap()["total"]
+        .as_i64()
+        .unwrap();
+    assert!(hidden_total >= 1, "hidden project should have >=1 task: {owner_hidden:?}");
+    assert_eq!(
+        owner_all["days"].as_array().unwrap().last().unwrap()["total"],
+        owner_pb["days"].as_array().unwrap().last().unwrap()["total"].as_i64().unwrap()
+            + hidden_total
+    );
+
+    // Member without project_id only sees allowed project(s) (`peers-bridge`).
+    let (s, member_all) = pj("GET", &format!("{base}/api/team/flow"), None, Some(&member));
+    assert_eq!(s, 200, "{member_all:?}");
+    assert_eq!(member_all, owner_pb, "member flow must exclude hidden project");
+
+    // Member explicitly requesting the hidden project gets an all-zero response.
+    let (s, member_hidden) = pj(
+        "GET",
+        &format!("{base}/api/team/flow?project_id={hidden_project}&days=7"),
+        None,
+        Some(&member),
+    );
+    assert_eq!(s, 200, "{member_hidden:?}");
+    let hidden_days = member_hidden["days"].as_array().unwrap();
+    assert_eq!(hidden_days.len(), 7);
+    assert!(
+        hidden_days.iter().all(|d| d["total"] == 0 && d["done"] == 0),
+        "hidden project flow leaked: {member_hidden:?}"
+    );
+    assert_eq!(member_hidden["last7"]["done"], 0);
+    assert_eq!(member_hidden["last7"]["created"], 0);
+
+    // Invalid query params still return 400 for members.
+    let (s, _) = pj(
+        "GET",
+        &format!("{base}/api/team/flow?days=not-a-number"),
+        None,
+        Some(&member),
+    );
+    assert_eq!(s, 400);
+
+    // Switching allowed projects from peers-bridge to hidden_project immediately updates scope.
+    let (s, body) = pj(
+        "PUT",
+        &format!("{base}/api/people/{}/projects", mia.person_id),
+        Some(json!({"project_ids": [hidden_project]})),
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "{body:?}");
+    let (s, member_after_switch) =
+        pj("GET", &format!("{base}/api/team/flow"), None, Some(&member));
+    assert_eq!(s, 200, "{member_after_switch:?}");
+    assert_eq!(
+        member_after_switch, owner_hidden,
+        "after resharing, member flow must match newly allowed project"
+    );
+    let (s, member_old_pb) = pj(
+        "GET",
+        &format!("{base}/api/team/flow?project_id=peers-bridge"),
+        None,
+        Some(&member),
+    );
+    assert_eq!(s, 200, "{member_old_pb:?}");
+    assert!(
+        member_old_pb["days"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["total"] == 0 && d["done"] == 0),
+        "unshared project flow leaked: {member_old_pb:?}"
+    );
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
