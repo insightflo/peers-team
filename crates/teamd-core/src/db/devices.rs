@@ -1091,7 +1091,11 @@ pub fn get_overview(
 
     let at_risk_milestones = milestones
         .iter()
-        .filter(|m| m.get("status").and_then(|v| v.as_str()) == Some("at_risk"))
+        .filter(|m| m.get("health").and_then(|v| v.as_str()) == Some("at_risk"))
+        .count();
+    let late_milestones = milestones
+        .iter()
+        .filter(|m| m.get("health").and_then(|v| v.as_str()) == Some("late"))
         .count();
     let drift_areas = areas
         .iter()
@@ -1127,6 +1131,7 @@ pub fn get_overview(
         "pct": pct,
         "at_risk_milestones": at_risk_milestones,
         "at_risk": at_risk_milestones,
+        "late_milestones": late_milestones,
         "inbox_count": inbox.len(),
         "drift_areas": drift_areas,
         "drift_count": drift_areas,
@@ -1152,6 +1157,10 @@ pub fn get_overview(
                 "pct": m.get("pct").cloned().unwrap_or(json!(0)),
                 "done_count": m.get("done_count").cloned().unwrap_or(json!(0)),
                 "total_count": m.get("total_count").cloned().unwrap_or(json!(0)),
+                "health": m.get("health").cloned().unwrap_or(Value::Null),
+                "health_reasons": m.get("health_reasons").cloned().unwrap_or_else(|| json!([])),
+                "days_left": m.get("days_left").cloned().unwrap_or(Value::Null),
+                "days_overdue": m.get("days_overdue").cloned().unwrap_or(Value::Null),
             })
         })
         .collect();

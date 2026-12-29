@@ -1,6 +1,147 @@
-//! Milestone CRUD, broadcasts, and WBS (work breakdown structure) queries.
+//! Milestone CRUD, broadcasts, health derivation, and WBS (work breakdown structure) queries.
 
 use super::*;
+
+pub const HEALTH_AT_RISK_BLOCKED_DAYS: i64 = 7;
+pub const HEALTH_AT_RISK_LOW_PROGRESS_DAYS: i64 = 3;
+pub const HEALTH_AT_RISK_REMAINING_RATIO: f64 = 0.5;
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MilestoneHealth {
+    pub health: &'static str,
+    pub health_reasons: Vec<String>,
+    pub days_left: Option<i64>,
+    pub days_overdue: Option<i64>,
+}
+
+/// Derive milestone health from human-set status, due timestamp, and countable task stats.
+///
+/// The human-set `status` column is never mutated; `health` is purely computed on read.
+pub fn compute_milestone_health(
+    status: &str,
+    due_at: Option<i64>,
+    total_count: usize,
+    done_count: usize,
+    blocked_count: usize,
+    now: i64,
+) -> MilestoneHealth {
+    let remaining_count = total_count.saturating_sub(done_count);
+    let remaining_ratio = if total_count > 0 {
+        (remaining_count as f64) / (total_count as f64)
+    } else {
+        0.0
+    };
+    let remaining_pct = if total_count > 0 {
+        (remaining_ratio * 100.0).round() as i64
+    } else {
+        0
+    };
+    let human_at_risk = status == "at_risk";
+    let all_tasks_done = total_count > 0 && done_count == total_count;
+
+    // 1. done: explicitly marked done OR all countable tasks completed
+    if status == "done" || all_tasks_done {
+        let reason = if status == "done" {
+            "완료 처리됨".to_string()
+        } else {
+            format!("모든 과제 완료 ({done_count}/{total_count})")
+        };
+        return MilestoneHealth {
+            health: "done",
+            health_reasons: vec![reason],
+            days_left: None,
+            days_overdue: None,
+        };
+    }
+
+    // 2. no_date: missing due date (unless human explicitly flagged at_risk)
+    let Some(due_ms) = due_at else {
+        if human_at_risk {
+            let mut reasons = vec!["담당자 위험 표시".to_string()];
+            if blocked_count > 0 {
+                reasons.push(format!("차단 과제 {blocked_count}건"));
+            }
+            return MilestoneHealth {
+                health: "at_risk",
+                health_reasons: reasons,
+                days_left: None,
+                days_overdue: None,
+            };
+        }
+        return MilestoneHealth {
+            health: "no_date",
+            health_reasons: vec!["마감일 미설정".to_string()],
+            days_left: None,
+            days_overdue: None,
+        };
+    };
+
+    let diff_ms = due_ms.saturating_sub(now);
+    let is_past_due = due_ms < now;
+    let (days_left, days_overdue) = if is_past_due {
+        let overdue = now.saturating_sub(due_ms) / DAY_MS;
+        (-overdue, overdue)
+    } else if diff_ms == 0 {
+        (0, 0)
+    } else {
+        // Ceil so `now + N * DAY_MS` evaluated a few milliseconds later stays `N`.
+        let left = diff_ms.saturating_add(DAY_MS - 1) / DAY_MS;
+        (left, 0)
+    };
+
+    // 3. late: due date passed AND remaining countable tasks > 0
+    if is_past_due && remaining_count > 0 {
+        let mut reasons = vec![if days_overdue > 0 {
+            format!("마감 {days_overdue}일 지남")
+        } else {
+            "마감 지남".to_string()
+        }];
+        if blocked_count > 0 {
+            reasons.push(format!("차단 과제 {blocked_count}건"));
+        }
+        if human_at_risk {
+            reasons.push("담당자 위험 표시".to_string());
+        }
+        return MilestoneHealth {
+            health: "late",
+            health_reasons: reasons,
+            days_left: Some(days_left),
+            days_overdue: Some(days_overdue),
+        };
+    }
+
+    // 4. at_risk: blocked near deadline, low progress near deadline, or human flag
+    let mut risk_reasons = Vec::new();
+    if days_left <= HEALTH_AT_RISK_BLOCKED_DAYS && blocked_count > 0 {
+        risk_reasons.push(format!("차단 과제 {blocked_count}건"));
+    }
+    if days_left <= HEALTH_AT_RISK_LOW_PROGRESS_DAYS
+        && total_count > 0
+        && remaining_ratio > HEALTH_AT_RISK_REMAINING_RATIO
+    {
+        risk_reasons.push(format!("마감 {days_left}일 남음 · 잔여 {remaining_pct}%"));
+    }
+    if human_at_risk {
+        risk_reasons.push("담당자 위험 표시".to_string());
+    }
+    if !risk_reasons.is_empty() {
+        return MilestoneHealth {
+            health: "at_risk",
+            health_reasons: risk_reasons,
+            days_left: Some(days_left),
+            days_overdue: Some(days_overdue),
+        };
+    }
+
+    // 5. on_track
+    MilestoneHealth {
+        health: "on_track",
+        health_reasons: Vec::new(),
+        days_left: Some(days_left),
+        days_overdue: Some(days_overdue),
+    }
+}
 
 pub fn list_milestones(
     conn: &Connection,
@@ -61,6 +202,7 @@ pub fn list_milestones(
         }
     }
 
+    let now = now_ms();
     let mut results = Vec::with_capacity(ms_rows.len());
     for mut ms in ms_rows {
         let mid = map_str(&ms, "milestone_id").unwrap_or("").to_string();
@@ -165,6 +307,17 @@ pub fn list_milestones(
         }
         let notified_count = map_i64(&ms, "notified_count").unwrap_or(0);
 
+        let status_str = map_str(&ms, "status").unwrap_or("planned");
+        let due_at = map_i64(&ms, "due_at");
+        let health = compute_milestone_health(
+            status_str,
+            due_at,
+            total_count,
+            done_count,
+            blocked_count,
+            now,
+        );
+
         ms.insert("sort_order".into(), Value::from(sort_order));
         ms.insert("notified_count".into(), Value::from(notified_count));
         ms.insert("done_count".into(), Value::from(done_count));
@@ -174,6 +327,16 @@ pub fn list_milestones(
         ms.insert("queued_count".into(), Value::from(queued_count));
         ms.insert("verified_count".into(), Value::from(verified_count));
         ms.insert("pct".into(), Value::from(pct));
+        ms.insert("health".into(), Value::from(health.health));
+        ms.insert("health_reasons".into(), json!(health.health_reasons));
+        ms.insert(
+            "days_left".into(),
+            health.days_left.map(Value::from).unwrap_or(Value::Null),
+        );
+        ms.insert(
+            "days_overdue".into(),
+            health.days_overdue.map(Value::from).unwrap_or(Value::Null),
+        );
         ms.insert("area_progress".into(), Value::Array(area_progress));
         ms.insert("bottlenecks".into(), Value::Array(bottlenecks));
 
