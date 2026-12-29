@@ -1616,7 +1616,7 @@
               if (note) {
                 await api(`/api/tasks/${encodeURIComponent(targetId)}/comments`, {
                   method: 'POST',
-                  body: JSON.stringify({ author: 'human', body: note, entry_kind: 'unblock_reason' }),
+                  body: JSON.stringify({ author: 'human', body: note, entry_kind: 'comment' }),
                 });
               }
               const tk = findTask(targetId);
