@@ -4,6 +4,6 @@ members = ["crates/teamd-invariants", "crates/peers-relay-invariants", "crates/t
 default-members = ["crates/teamd", "crates/peers-reporter", "crates/peers-relay"]
 
 [workspace.package]
-version = "0.2.6"
+version = "0.2.7"
 edition = "2021"
 license = "AGPL-3.0-only"
