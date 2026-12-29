@@ -1107,7 +1107,7 @@ pub(super) fn handle_post(
 
     // POST /api/threads/bulk-reply
     if path == "/api/threads/bulk-reply" {
-        return handle_threads_bulk_reply(state, &body);
+        return handle_threads_bulk_reply(req, state, access, &body);
     }
 
     // POST /api/threads
@@ -1208,7 +1208,8 @@ pub(super) fn handle_post(
             Err(resp) => return resp,
         };
 
-        let (comment, wake_peer) = {
+        let owner_reply_authorized = is_authorized_owner_thread_reply(req, state, access, author);
+        let (comment, wake_peer, unblocked_task) = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             let c = match db::add_thread_comment(
                 &conn,
@@ -1221,6 +1222,18 @@ pub(super) fn handle_post(
                 Ok(c) => c,
                 Err(e) => return db_err_response(e),
             };
+            let unblocked = if owner_reply_authorized {
+                crate::mcp::rework::maybe_unblock_task_from_owner_reply(
+                    &conn,
+                    &state.evidence_dir,
+                    thread_id,
+                    c.get("comment_id").and_then(Value::as_str),
+                    author,
+                    comment_body,
+                )
+            } else {
+                None
+            };
             if let Some(client) = &state.broker_client {
                 let _ = client.notify_thread_mentions(&conn, thread_id, &c);
             }
@@ -1229,10 +1242,23 @@ pub(super) fn handle_post(
             } else {
                 None
             };
-            (c, peer)
+            (c, peer, unblocked)
         };
         state.publish("thread_comment", Some(json!({"thread_id": thread_id})));
         let mut payload = comment;
+        if let Some((unblocked_task_id, unblocked_status)) = unblocked_task {
+            state.publish(
+                "task_updated",
+                Some(json!({
+                    "task_id": unblocked_task_id,
+                    "status": unblocked_status,
+                    "reason": "owner_thread_unblocked",
+                    "thread_id": thread_id,
+                })),
+            );
+            payload["unblocked_task_id"] = json!(unblocked_task_id);
+            payload["unblocked_task_status"] = json!(unblocked_status);
+        }
         if notify_last_agent {
             // Best-effort idle-agent wake; the comment write above already
             // succeeded and must never fail because the broker is offline.
@@ -1605,6 +1631,28 @@ pub(super) fn handle_post(
 // ---------------------------------------------------------------------------
 // BB-05/BB-06 interaction, bulk-reply, and idle-agent wake handlers
 // ---------------------------------------------------------------------------
+
+/// Check whether a thread comment request comes from an authorized human owner
+/// (never a machine device token and never the `teamd` system author).
+pub(super) fn is_authorized_owner_thread_reply(
+    req: &HttpRequest,
+    state: &ServerState,
+    access: &RequestAccess,
+    author: &str,
+) -> bool {
+    let author_trimmed = author.trim();
+    if author_trimmed.eq_ignore_ascii_case("teamd") {
+        return false;
+    }
+    if access.is_owner() {
+        return true;
+    }
+    !state.auth.mode.is_enabled()
+        && matches!(access, RequestAccess::Anonymous)
+        && !has_device_token_header(req)
+        && (author_trimmed.eq_ignore_ascii_case("human")
+            || author_trimmed.eq_ignore_ascii_case("owner"))
+}
 
 /// Read an optional boolean body field (rejecting non-boolean values).
 pub(super) fn body_bool_field(body: &Value, key: &str) -> Result<Option<bool>, HttpResponse> {

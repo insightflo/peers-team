@@ -6,6 +6,7 @@ mod definitions;
 mod execute;
 mod helpers;
 mod member;
+pub(crate) mod rework;
 mod verdict;
 
 #[cfg(test)]

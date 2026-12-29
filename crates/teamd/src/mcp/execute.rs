@@ -923,10 +923,12 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
 
             let entries = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-                match db::get_task_timeline(&conn, task_id) {
+                let mut rows = match db::get_task_timeline(&conn, task_id) {
                     Ok(e) => e,
                     Err(e) => return tool_result_err(e.to_string()),
-                }
+                };
+                rework::enrich_timeline_entries(&conn, &state.evidence_dir, task_id, &mut rows);
+                rows
             };
             let entries: Vec<Value> = entries
                 .into_iter()

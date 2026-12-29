@@ -791,20 +791,35 @@ pub(super) fn execute_member_tool(
                 Ok(v) => v,
                 Err(e) => return tool_result_err(e.to_string()),
             };
-            let mut ready = Vec::new();
+            let mut ready: Vec<(bool, Value)> = Vec::new();
             let mut waiting = Vec::new();
             for t in all {
                 let tp = t.get("project_id").and_then(Value::as_str).unwrap_or("");
                 // Unapproved proposals stay visible to their proposer in list_tasks,
                 // but are excluded from actionable recommendations until approved.
-                if !allowed.contains(tp) || db::is_unapproved_proposal(&t) {
+                if !allowed.contains(tp)
+                    || db::is_unapproved_proposal(&t)
+                    || !task_visible_to_member(&t, person_id)
+                {
                     continue;
                 }
+                let task_id = t.get("task_id").and_then(Value::as_str).unwrap_or("");
                 let status = t.get("status").and_then(Value::as_str).unwrap_or("");
+                let own = is_own_host(&t, host_id);
+                let blocked_rework = if status == "blocked" && own {
+                    rework::find_blocking_rework_evidence(&conn, &state.evidence_dir, task_id)
+                } else {
+                    None
+                };
+                if let Some(info) = blocked_rework {
+                    let mut task = mask_hidden_deps(&conn, &allowed, person_id, t);
+                    rework::annotate_member_rework_task(&mut task, &info, true);
+                    ready.push((true, task));
+                    continue;
+                }
                 if !matches!(status, "queued" | "requeued" | "dispatched" | "accepted" | "running") {
                     continue;
                 }
-                let own = is_own_host(&t, host_id);
                 let assigned_to_other = t
                     .get("assignee_id")
                     .and_then(Value::as_str)
@@ -824,15 +839,28 @@ pub(super) fn execute_member_tool(
                     }));
                     continue;
                 }
-                ready.push(mask_hidden_deps(&conn, &allowed, person_id, t));
+                let active_rework = if own {
+                    rework::find_active_rework_evidence(&conn, &state.evidence_dir, task_id)
+                } else {
+                    None
+                };
+                let mut task = mask_hidden_deps(&conn, &allowed, person_id, t);
+                let is_rework = if let Some(info) = &active_rework {
+                    rework::annotate_member_rework_task(&mut task, info, false);
+                    true
+                } else {
+                    false
+                };
+                ready.push((is_rework, task));
             }
+            ready.sort_by_key(|(is_rework, _)| !*is_rework);
             let total = ready.len();
             let limit = args
                 .get("limit")
                 .and_then(Value::as_u64)
                 .map(|n| n.clamp(1, 50) as usize)
                 .unwrap_or(10);
-            ready.truncate(limit);
+            let ready: Vec<Value> = ready.into_iter().take(limit).map(|(_, t)| t).collect();
             waiting.truncate(limit);
             // Invited members are never asked to verify tasks.
             tool_result_ok(json!({
@@ -1256,7 +1284,8 @@ pub(super) fn execute_member_tool(
                 .into_iter()
                 .map(|ev| {
                     let ev = sanitize_member_audit_event(&conn, &allowed, person_id, ev);
-                    mask_schedule_updated_audit(&conn, &allowed, person_id, ev)
+                    let ev = mask_schedule_updated_audit(&conn, &allowed, person_id, ev);
+                    rework::enrich_audit_event(&conn, &state.evidence_dir, task_id, ev)
                 })
                 .collect();
             let comments: Vec<Value> = conn
@@ -1321,7 +1350,11 @@ pub(super) fn execute_member_tool(
             let ev: Vec<Value> = evidence::list_task_evidence(&conn, task_id)
                 .unwrap_or_default()
                 .into_iter()
-                .map(strip_sensitive_evidence)
+                .map(|item| {
+                    let enriched =
+                        rework::enrich_evidence_entry(&conn, &state.evidence_dir, task_id, item);
+                    strip_sensitive_evidence(enriched)
+                })
                 .collect();
             let audit_page = crate::server::limits::paginate_vec(audit, limit, offset);
             let comments_page = crate::server::limits::paginate_vec(comments, limit, offset);

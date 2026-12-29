@@ -329,10 +329,17 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
         };
         let entries = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            match db::get_task_timeline(&conn, task_id) {
+            let mut rows = match db::get_task_timeline(&conn, task_id) {
                 Ok(e) => e,
                 Err(e) => return db_err_response(e),
-            }
+            };
+            crate::mcp::rework::enrich_timeline_entries(
+                &conn,
+                &state.evidence_dir,
+                task_id,
+                &mut rows,
+            );
+            rows
         };
         let page = paginate_vec(entries, pagination.limit, pagination.offset);
         return HttpResponse::json(
