@@ -2512,8 +2512,11 @@
       const pm = buildCurrentHomeModel(Date.now(), p.project_id);
       return pm && pm.kpiMap && pm.kpiMap.inboxCount !== null ? pm.kpiMap.inboxCount : pm.inboxItems.length;
     })();
-    const projDriftCount = projectAreas.filter(a => Number(a.drift_count || 0) > 0).length;
-    const projDriftDisplay = projDriftCount > 0 ? projDriftCount : Number(s.drift_count || 0);
+    const areasLoadedForProject = projectAreas.length > 0
+      || (Number(s.area_count || 0) === 0 && (!state.projectId || state.projectId === p.project_id));
+    const projDriftDisplay = areasLoadedForProject
+      ? projectAreas.filter(isAreaCommitLate).length
+      : Number(s.drift_count || 0);
     const topPrs = openPrItems.slice(0, 5);
     const prListHtml = topPrs.length
       ? `<div class="insp-ref-list">${topPrs.map(({ it, secKey }) => {
@@ -2532,11 +2535,12 @@
           const activeCnt = areaTasks.filter(t => !isTaskProgressDoneStatus(t.status)).length;
           const approved = Boolean(a.approved_by);
           const driftCnt = Number(a.drift_count || 0);
+          const isLate = isAreaCommitLate(a);
           return `<div class="insp-ref-row">
             <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-ref="${esc(`area:${a.area_id}`)}" data-insp-proj-area="${esc(a.area_id)}" title="${esc(a.name || a.area_id)} 영역 열기">${esc(a.name || a.area_name || a.area_id)}</button></div>
             <div class="insp-ref-row-meta">
               <span class="badge">남은 할일 ${activeCnt}건</span>
-              ${driftCnt > 0 ? `<span class="badge danger">늦음 ${driftCnt}</span>` : ''}
+              ${isLate ? `<span class="badge danger">${driftCnt > 0 ? `늦음 ${driftCnt}` : '늦음'}</span>` : ''}
               <span class="badge ${approved ? 'ok' : 'warn'}">${approved ? '승인' : '미승인'}</span>
             </div>
           </div>`;

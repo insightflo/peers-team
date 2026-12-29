@@ -145,15 +145,27 @@
     `;
   }
 
-  function renderBaaldaAccessBoardHtml(areas) {
-    const info = computeBaaldaAccess(areas);
-    if (!info) return renderEmptyCoachingBox({
-      title: '등록된 작업 영역(Area)이 없습니다',
-      hint: '에이전트별 수정 가능한 경로(glob) 경계를 제안·승인하면 병렬 개발 충돌을 방지할 수 있습니다.',
-      ctaAttr: 'data-empty-act="new-area"',
-      ctaLabel: '+ 새 영역 제안',
+  function renderAreaFilteredEmptyBox() {
+    return renderEmptyCoachingBox({
+      title: '조건에 맞는 영역이 없어요',
+      hint: '선택한 필터나 검색어와 일치하는 영역이 없습니다.',
+      ctaAttr: 'data-area-clear-filters="1"',
+      ctaLabel: '거르기 풀기',
       guideTab: 'glossary'
     });
+  }
+
+  function renderBaaldaAccessBoardHtml(areas, { filtered = false } = {}) {
+    const info = computeBaaldaAccess(areas);
+    if (!info) return filtered
+      ? renderAreaFilteredEmptyBox()
+      : renderEmptyCoachingBox({
+          title: '등록된 작업 영역(Area)이 없습니다',
+          hint: '에이전트별 수정 가능한 경로(glob) 경계를 제안·승인하면 병렬 개발 충돌을 방지할 수 있습니다.',
+          ctaAttr: 'data-empty-act="new-area"',
+          ctaLabel: '+ 새 영역 제안',
+          guideTab: 'glossary'
+        });
     const { cur, agents, editItems, viewAreas, denyAreas, violatedTargets, anyViolation } = info;
 
     const globIcon = g => (String(g).includes('**') || String(g).endsWith('/')) ? icoSvg('folder', 12) : icoSvg('file', 12);
@@ -249,9 +261,10 @@
 
     const allAreas = [...state.areas]
       .filter(a => matchSearch(a.name, a.area_id, a.branch, a.owner_host));
+    const hasAreaFilter = (state.areaFilter && state.areaFilter !== 'all') || Boolean(String(state.search || '').trim());
     const cntAll = allAreas.length;
     const cntPending = allAreas.filter(a => !a.approved_by).length;
-    const cntDrift = allAreas.filter(a => (a.drift_count || 0) > 0 || (a.behind_main || 0) > 0).length;
+    const cntDrift = allAreas.filter(isAreaCommitLate).length;
     const cntApproved = allAreas.filter(a => Boolean(a.approved_by)).length;
 
     // ---- UXI-R05 (#57): 문제 우선 정렬 (미승인·범위 위반 → PR 열림 → 정상) ----
@@ -263,7 +276,7 @@
     const areas = allAreas
       .filter(a => {
         if (state.areaFilter === 'pending') return !a.approved_by;
-        if (state.areaFilter === 'drift') return (a.drift_count || 0) > 0 || (a.behind_main || 0) > 0;
+        if (state.areaFilter === 'drift') return isAreaCommitLate(a);
         if (state.areaFilter === 'approved') return Boolean(a.approved_by);
         return true;
       })
@@ -272,7 +285,7 @@
         if (rankDiff !== 0) return rankDiff;
         const dir = state.areaSortDir;
         if (state.areaSortKey === 'name') return dir * String(a.name || '').localeCompare(String(b.name || ''));
-        if (state.areaSortKey === 'drift') return dir * ((b.drift_count || 0) - (a.drift_count || 0));
+        if (state.areaSortKey === 'drift') return dir * ((Number(isAreaCommitLate(b)) - Number(isAreaCommitLate(a))) || ((b.drift_count || 0) - (a.drift_count || 0)));
         if (state.areaSortKey === 'approved') return dir * (Number(Boolean(b.approved_by)) - Number(Boolean(a.approved_by)));
         return dir * (Number(a.merge_order || 99) - Number(b.merge_order || 99));
       });
@@ -281,7 +294,7 @@
     const defBranch = proj ? proj.default_branch : 'main';
 
     const violationThreads = state.threads.filter(isAreaViolationThread);
-    const driftAreas = allAreas.filter(a => (a.drift_count || 0) > 0);
+    const driftAreas = allAreas.filter(isAreaCommitLate);
 
     const globChipHtml = g => {
       const s = String(g || '*');
@@ -359,7 +372,7 @@
           </div>
         </div>
         ${calloutsHtml}
-        ${renderBaaldaAccessBoardHtml(areas)}
+        ${renderBaaldaAccessBoardHtml(areas, { filtered: hasAreaFilter })}
       `;
       bindAreasEvents(el);
       return;
@@ -402,12 +415,12 @@
                     <td class="mono">${esc(a.owner_host || '-')}</td>
                     <td><div style="display:flex;gap:3px;flex-wrap:wrap">${(globs.length ? globs : ['*']).map(globChipHtml).join('')}</div></td>
                     <td style="min-width:120px">${divergeBarHtml(a)}</td>
-                    <td class="num"><span class="badge ${(a.drift_count || 0) > 0 ? 'danger' : 'ok'}">${a.drift_count || 0}</span></td>
+                    <td class="num"><span class="badge ${isAreaCommitLate(a) ? 'danger' : 'ok'}">${(a.drift_count || 0) > 0 ? a.drift_count : (isAreaCommitLate(a) ? '늦음' : 0)}</span></td>
                     <td><span class="badge ${approved ? 'ok' : 'warn'}">${approved ? '승인됨' : '확인 대기'}</span></td>
                     <td>${!approved ? `<button class="btn xs emerald" data-approve-area="${esc(a.area_id)}">승인</button>` : ''}</td>
                   </tr>
                 `;
-              }).join('') : `<tr><td colspan="9">${renderEmptyCoachingBox({
+              }).join('') : `<tr><td colspan="9">${hasAreaFilter ? renderAreaFilteredEmptyBox() : renderEmptyCoachingBox({
                 title: '표시할 작업 영역(Area)이 없습니다',
                 hint: '새 영역 경계를 제안하거나 상태 필터를 전체로 전환하세요.',
                 ctaAttr: 'data-empty-act="new-area"',
@@ -472,7 +485,7 @@
       const activeCnt = areaTasks.filter(t => t.status !== 'done' && t.status !== 'human_closed' && t.status !== 'cancelled').length;
       const approved = Boolean(a.approved_by);
       const isSel = (state.selected?.type === 'area' && state.selected?.id === a.area_id) || state.baaldaAreaId === a.area_id;
-      const hasDrift = (a.drift_count || 0) > 0;
+      const hasDrift = isAreaCommitLate(a);
       const strokeCol = isSel ? 'var(--charcoal)' : hasDrift ? 'var(--red)' : approved ? 'var(--emerald)' : 'var(--amber)';
       // OPS-01: 머지 순서 값 최대 11자(초과 시 …) — 영역명(y+46) 우측 배치 시 a.name과 겹치지 않도록 안전 상한
       const moRaw = String(a.merge_order || '-');
@@ -505,7 +518,7 @@
           <rect x="${c.x + cardW - 56}" y="${c.y + 10}" width="48" height="18" rx="9" fill="${approved ? 'var(--emerald-bg)' : 'var(--amber-bg)'}" stroke="${approved ? 'var(--emerald-bd)' : 'var(--amber-bd)'}"/>
           <text x="${c.x + cardW - 32}" y="${c.y + 22}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${approved ? 'var(--emerald-dark)' : 'var(--amber)'}">${approved ? '승인됨' : '확인 대기'}</text>
           <text x="${c.x + 10}" y="${c.y + 46}" font-size="13" font-weight="800" fill="var(--text)">${esc(a.name)}</text>
-          <text x="${c.x + cardW - 10}" y="${c.y + 46}" text-anchor="end" font-size="11" font-weight="700" fill="${hasDrift ? 'var(--red)' : 'var(--emerald-dark)'}">${hasDrift ? `커밋 늦음 ${a.drift_count}` : `머지 #${esc(mergeOrderTxt)}`}</text>
+          <text x="${c.x + cardW - 10}" y="${c.y + 46}" text-anchor="end" font-size="11" font-weight="700" fill="${hasDrift ? 'var(--red)' : 'var(--emerald-dark)'}">${hasDrift ? ((a.drift_count || 0) > 0 ? `커밋 늦음 ${a.drift_count}` : '커밋 늦음') : `머지 #${esc(mergeOrderTxt)}`}</text>
           <text x="${c.x + 10}" y="${c.y + 62}" font-size="11" font-family="monospace" fill="var(--soft)">${esc(globTxt)}</text>
           <text x="${c.x + 10}" y="${c.y + 78}" font-size="11" font-family="monospace" fill="var(--muted)">활성 ${activeCnt}건 · +${a.ahead_of_main || 0}/-${a.behind_main || 0}</text>
           ${!approved ? `
@@ -713,13 +726,13 @@
                    <button type="button" class="btn sm emerald mob-area-approve-compact mob-only" data-approve-area="${esc(a.area_id)}">✓ 승인</button>`
                 : ''}
             </article>`;
-        }).join('') : renderEmptyCoachingBox({
+        }).join('') : (hasAreaFilter ? renderAreaFilteredEmptyBox() : renderEmptyCoachingBox({
           title: '등록된 작업 영역(Area)이 없습니다',
           hint: '에이전트가 동시에 작업할 파일 경로 경계를 제안하고 승인하면 병렬 개발이 안전해집니다.',
           ctaAttr: 'data-empty-act="new-area"',
           ctaLabel: '+ 새 영역 제안',
           guideTab: 'glossary'
-        })}
+        }))}
       </div>
 
       <div class="git-graph-box ${state.mobGitFullscreen ? 'mob-fullscreen' : ''}" id="gitGraphBox" data-mob-hidden="${mobPane !== 'git' && !state.mobGitFullscreen ? '1' : '0'}">
@@ -852,6 +865,13 @@
     el.querySelector('#btnMobGitFsClose')?.addEventListener('click', () => setGitFullscreen(false));
     el.querySelectorAll('[data-area-filter]').forEach(b => b.addEventListener('click', () => {
       state.areaFilter = b.dataset.areaFilter;
+      renderAreasView(el);
+    }));
+    el.querySelectorAll('[data-area-clear-filters]').forEach(b => b.addEventListener('click', () => {
+      state.areaFilter = 'all';
+      state.search = '';
+      syncSearchInputUi();
+      syncUrlHashState();
       renderAreasView(el);
     }));
     el.querySelectorAll('[data-area-sort]').forEach(b => b.addEventListener('click', () => {

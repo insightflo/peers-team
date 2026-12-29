@@ -608,6 +608,15 @@
     return (hit && String(hit.display_name || hit.name || '').trim()) || pid;
   }
 
+  function isAreaCommitLate(a) {
+    if (!a || typeof a !== 'object') return false;
+    return String(a.branch_state || '').trim().toLowerCase() === 'drift_warn'
+      || Number(a.area_violation || 0) !== 0
+      || Number(a.drift_count || 0) > 0
+      || Number(a.behind_main || 0) > 0
+      || Number(a.behind_by || 0) > 0;
+  }
+
   function getActiveHumanPeople(projectId = '') {
     const list = [{ value: 'human:owner', person_id: 'owner', label: '대표', sub: '소유자' }];
     const seen = new Set(['owner']);

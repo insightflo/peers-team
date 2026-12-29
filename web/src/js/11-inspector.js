@@ -316,6 +316,16 @@
     ].join('');
   }
 
+  function resolveHandoffPersonName(personId) {
+    const pid = String(personId || '').trim();
+    if (!pid) return '팀원';
+    if (pid === 'owner') return '대표';
+    const raw = String(lookupPersonDisplayName(pid) || '').trim();
+    const cleaned = raw.replace(/\s*님\s*$/, '').trim();
+    if (!cleaned || /^PER-/i.test(cleaned)) return '팀원';
+    return cleaned;
+  }
+
   async function assignTaskToTarget(task, rawTargetValue) {
     if (!task || !task.task_id) throw new Error('할일을 찾을 수 없습니다.');
     const payload = buildAssigneePatchPayload(rawTargetValue);
@@ -1334,10 +1344,15 @@
         const res = await assignTaskToTarget(t, rawVal);
         if (res && res.version !== undefined && res.version !== null) t.version = res.version;
         const parsed = parseAssigneeSelection(rawVal);
-        const destLabel = parsed.kind === 'human'
-          ? (parsed.assignee_person_id === 'owner' ? '대표' : resolvePeerDisplayName(parsed.assignee_person_id))
-          : (parsed.kind === 'agent' ? resolvePeerDisplayName(parsed.assignee_id) : '아무나 (담당 비우기)');
-        toast(`담당을 ${destLabel}(으)로 바꿨어요.`, 'ok', undoToastAction(res?._undoEntryId));
+        if (parsed.kind === 'human') {
+          const personName = resolveHandoffPersonName(parsed.assignee_person_id);
+          toast(`담당을 ${personName}님으로 바꿨어요.`, 'ok', undoToastAction(res?._undoEntryId));
+        } else {
+          const destLabel = parsed.kind === 'agent'
+            ? resolvePeerDisplayName(parsed.assignee_id)
+            : '아무나 (담당 비우기)';
+          toast(`담당을 ${destLabel}(으)로 바꿨어요.`, 'ok', undoToastAction(res?._undoEntryId));
+        }
         await refreshAll();
         const fresh = (state.tasks || []).find(x => x.task_id === t.task_id);
         if (fresh) await openTaskInspector(fresh);
@@ -2573,10 +2588,15 @@
         }
       } else {
         const parsed = parseAssigneeSelection(rawVal);
-        const destLabel = parsed.kind === 'human'
-          ? (parsed.assignee_person_id === 'owner' ? '대표' : resolvePeerDisplayName(parsed.assignee_person_id))
-          : (parsed.kind === 'agent' ? resolvePeerDisplayName(parsed.assignee_id) : '아무나 (담당 비우기)');
-        toast(`할일 ${doneCnt}개를 ${destLabel}(으)로 넘겼어요.`, 'ok');
+        if (parsed.kind === 'human') {
+          const personName = resolveHandoffPersonName(parsed.assignee_person_id);
+          toast(`할일 ${doneCnt}개를 ${personName}님에게 넘겼어요.`, 'ok');
+        } else {
+          const destLabel = parsed.kind === 'agent'
+            ? resolvePeerDisplayName(parsed.assignee_id)
+            : '아무나 (담당 비우기)';
+          toast(`할일 ${doneCnt}개를 ${destLabel}(으)로 넘겼어요.`, 'ok');
+        }
         openDeviceInspector(freshDev, { openHandoff: false });
       }
     });
