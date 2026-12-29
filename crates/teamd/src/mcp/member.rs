@@ -1207,7 +1207,7 @@ pub(super) fn execute_member_tool(
                 Ok(Some(n)) if n < 0 => {
                     return tool_result_err("offset must be a non-negative integer.");
                 }
-                Ok(v) => v.unwrap_or(0) as usize,
+                Ok(v) => v.map(|n| n as usize),
                 Err(e) => return tool_result_err(e),
             };
             let task = match require_task(&conn, &allowed, task_id) {
@@ -1290,9 +1290,24 @@ pub(super) fn execute_member_tool(
                 .into_iter()
                 .map(strip_sensitive_evidence)
                 .collect();
-            let audit_page = crate::server::limits::paginate_vec(audit, limit, offset);
-            let comments_page = crate::server::limits::paginate_vec(comments, limit, offset);
-            let ev_page = crate::server::limits::paginate_vec(ev, limit, offset);
+            let (audit_page, comments_page, ev_page) = match offset {
+                Some(off) => (
+                    crate::server::limits::paginate_vec(audit, limit, off),
+                    crate::server::limits::paginate_vec(comments, limit, off),
+                    crate::server::limits::paginate_vec(ev, limit, off),
+                ),
+                None => (
+                    crate::server::limits::paginate_tail(audit, limit),
+                    crate::server::limits::paginate_tail(comments, limit),
+                    crate::server::limits::paginate_tail(ev, limit),
+                ),
+            };
+            let returned_offset = offset.unwrap_or_else(|| {
+                audit_page
+                    .offset
+                    .max(comments_page.offset)
+                    .max(ev_page.offset)
+            });
             let total = audit_page.total + comments_page.total + ev_page.total;
             let has_more = audit_page.has_more || comments_page.has_more || ev_page.has_more;
             tool_result_ok(json!({
@@ -1301,7 +1316,7 @@ pub(super) fn execute_member_tool(
                 "comments": comments_page.items,
                 "evidence": ev_page.items,
                 "limit": limit,
-                "offset": offset,
+                "offset": returned_offset,
                 "total": total,
                 "has_more": has_more,
             }))

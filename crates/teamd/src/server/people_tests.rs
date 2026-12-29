@@ -3310,3 +3310,84 @@ fn schedule_updated_audit_filters_non_visible_task_refs() {
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
+
+#[test]
+fn member_get_task_timeline_defaults_to_tail_chronologically() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = format!("http://{}", hub.handle.addr());
+    let task_id = create_task_in(&hub, "peers-bridge", "api", "member tail pagination");
+    let base_at: i64 = 1_900_000_000_000;
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        conn.execute("DELETE FROM task_audit WHERE task_id = ?1", [&task_id])
+            .unwrap();
+        for i in 0..70usize {
+            conn.execute(
+                "INSERT INTO task_comments (comment_id, task_id, author, body, mentions, created_at, entry_kind)
+                 VALUES (?1, ?2, 'mia', ?3, '[]', ?4, 'comment')",
+                rusqlite::params![
+                    format!("MC-{i}"),
+                    task_id,
+                    format!("comment {i}"),
+                    base_at + i as i64
+                ],
+            )
+            .unwrap();
+        }
+        for i in 0..63usize {
+            conn.execute(
+                "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                 VALUES (?1, ?2, 'mia', 'updated', ?3)",
+                rusqlite::params![task_id, base_at + i as i64, json!({ "idx": i }).to_string()],
+            )
+            .unwrap();
+        }
+    }
+
+    let resp = mcp_tool(&base, &mia.token, "get_task_timeline", json!({ "task_id": task_id }));
+    tool_ok(&resp, "member tail timeline");
+    let sc = &resp["result"]["structuredContent"];
+    assert_eq!(sc["total"], 133);
+    assert_eq!(sc["limit"], 50);
+    assert_eq!(sc["offset"], 20);
+    assert_eq!(sc["has_more"], true);
+
+    let comment_ats: Vec<i64> = sc["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["created_at"].as_i64().unwrap() - base_at)
+        .collect();
+    assert_eq!(comment_ats, (20..70i64).collect::<Vec<_>>());
+
+    let audit_idxs: Vec<usize> = sc["audit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["detail"]["idx"].as_u64().unwrap() as usize)
+        .collect();
+    assert_eq!(audit_idxs, (13..63).collect::<Vec<_>>());
+
+    // Explicit offset=0 preserves ascending forward pagination.
+    let fwd = mcp_tool(
+        &base,
+        &mia.token,
+        "get_task_timeline",
+        json!({ "task_id": task_id, "limit": 20, "offset": 0 }),
+    );
+    tool_ok(&fwd, "member forward timeline");
+    let fwd_sc = &fwd["result"]["structuredContent"];
+    assert_eq!(fwd_sc["offset"], 0);
+    assert_eq!(fwd_sc["limit"], 20);
+    assert_eq!(fwd_sc["has_more"], true);
+    let fwd_comment_ats: Vec<i64> = fwd_sc["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["created_at"].as_i64().unwrap() - base_at)
+        .collect();
+    assert_eq!(fwd_comment_ats, (0..20i64).collect::<Vec<_>>());
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}

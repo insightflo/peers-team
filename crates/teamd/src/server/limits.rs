@@ -346,7 +346,7 @@ pub fn paginate_vec<T>(mut all: Vec<T>, limit: usize, offset: usize) -> Page<T> 
     }
 }
 
-/// Slice `all` keeping the most recent `limit` entries (used by MCP when `offset` is omitted).
+/// Slice `all` keeping the most recent `limit` entries in chronological order (used when `offset` is omitted).
 pub fn paginate_tail<T>(mut all: Vec<T>, limit: usize) -> Page<T> {
     let total = all.len();
     let bounded_limit = limit.clamp(1, MAX_TIMELINE_LIMIT);

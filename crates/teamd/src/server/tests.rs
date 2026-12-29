@@ -9408,13 +9408,13 @@ fn timeline_and_audit_endpoints_paginate_with_total_and_has_more() {
     );
     assert_eq!(s, 200);
 
-    // Default REST timeline page caps at 50 with total and has_more.
+    // Default REST timeline page returns the most recent 50 entries (tail) in chronological order.
     let (s, page1) = http_json("GET", &format!("{base}/api/tasks/{task_id}/timeline"), None, None);
     assert_eq!(s, 200, "{page1:?}");
     let total = page1["total"].as_u64().unwrap() as usize;
     assert!(total >= 58, "expected >= 58 entries, got {total}");
     assert_eq!(page1["limit"], 50);
-    assert_eq!(page1["offset"], 0);
+    assert_eq!(page1["offset"], total - 50);
     assert_eq!(page1["has_more"], true);
     assert_eq!(page1["entries"].as_array().unwrap().len(), 50);
 
@@ -9516,6 +9516,273 @@ fn timeline_and_audit_endpoints_paginate_with_total_and_has_more() {
     assert_eq!(sc["offset"], 0);
     assert_eq!(sc["limit"], 20);
     assert_eq!(sc["has_more"], true);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn timeline_and_audit_default_to_tail_and_walk_backward_across_sizes() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+
+    let create_empty_task = |label: &str| -> String {
+        let (s, created) = http_json(
+            "POST",
+            &format!("{base}/api/tasks"),
+            Some(json!({
+                "project_id": "peers-bridge",
+                "area_id": "web",
+                "title": label,
+            })),
+            None,
+        );
+        assert_eq!(s, 201, "{created:?}");
+        let tid = created["task_id"].as_str().unwrap().to_string();
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute("DELETE FROM task_audit WHERE task_id = ?1", [&tid])
+            .unwrap();
+        tid
+    };
+
+    // 1. Audit endpoint: exact sizes 0, 50, 51, 133.
+    let base_at: i64 = 1_700_000_000_000;
+    let mut audit_133_task = String::new();
+    for n in [0usize, 50, 51, 133] {
+        let tid = create_empty_task(&format!("audit size {n}"));
+        {
+            let conn = db::connect(&dir.join("teamd.db")).unwrap();
+            for i in 0..n {
+                conn.execute(
+                    "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                     VALUES (?1, ?2, 'human', 'updated', ?3)",
+                    rusqlite::params![tid, base_at + i as i64, json!({ "idx": i }).to_string()],
+                )
+                .unwrap();
+            }
+        }
+        let expected_start = n.saturating_sub(50);
+        let (s, resp) = http_json("GET", &format!("{base}/api/tasks/{tid}/audit"), None, None);
+        assert_eq!(s, 200, "audit n={n}: {resp:?}");
+        assert_eq!(resp["total"], n);
+        assert_eq!(resp["limit"], 50);
+        assert_eq!(resp["offset"], expected_start);
+        assert_eq!(resp["has_more"], n > 50);
+        let got: Vec<usize> = resp["audit"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["detail"]["idx"].as_u64().unwrap() as usize)
+            .collect();
+        let expected: Vec<usize> = (expected_start..n).collect();
+        assert_eq!(got, expected, "audit default tail mismatch for n={n}");
+        if n == 133 {
+            audit_133_task = tid;
+        }
+    }
+
+    // Limit without offset returns the last `limit` audit rows in chronological order.
+    let (s, audit_lim) = http_json(
+        "GET",
+        &format!("{base}/api/tasks/{audit_133_task}/audit?limit=15"),
+        None,
+        None,
+    );
+    assert_eq!(s, 200, "{audit_lim:?}");
+    assert_eq!(audit_lim["total"], 133);
+    assert_eq!(audit_lim["limit"], 15);
+    assert_eq!(audit_lim["offset"], 118);
+    assert_eq!(audit_lim["has_more"], true);
+    let audit_lim_ids: Vec<usize> = audit_lim["audit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["detail"]["idx"].as_u64().unwrap() as usize)
+        .collect();
+    assert_eq!(audit_lim_ids, (118..133).collect::<Vec<_>>());
+
+    // Backward walk from 133 audit records ("이전 기록 더 보기") recovers 0..133 uniquely.
+    {
+        let (s, tail) = http_json(
+            "GET",
+            &format!("{base}/api/tasks/{audit_133_task}/audit"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200);
+        let mut cur_offset = tail["offset"].as_u64().unwrap() as usize;
+        let mut collected: Vec<usize> = tail["audit"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["detail"]["idx"].as_u64().unwrap() as usize)
+            .collect();
+        while cur_offset > 0 {
+            let prev_limit = cur_offset.min(50);
+            let prev_offset = cur_offset - prev_limit;
+            let (s, prev) = http_json(
+                "GET",
+                &format!(
+                    "{base}/api/tasks/{audit_133_task}/audit?limit={prev_limit}&offset={prev_offset}"
+                ),
+                None,
+                None,
+            );
+            assert_eq!(s, 200, "{prev:?}");
+            assert_eq!(prev["total"], 133);
+            assert_eq!(prev["limit"], prev_limit);
+            assert_eq!(prev["offset"], prev_offset);
+            assert_eq!(prev["has_more"], prev_offset + prev_limit < 133);
+            let mut chunk: Vec<usize> = prev["audit"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["detail"]["idx"].as_u64().unwrap() as usize)
+                .collect();
+            chunk.extend(collected);
+            collected = chunk;
+            cur_offset = prev_offset;
+        }
+        assert_eq!(collected, (0..133).collect::<Vec<_>>());
+    }
+
+    // 2. Timeline endpoint: exact sizes 0, 50, 51, 133 (133 = 70 comments + 63 audit entries).
+    let tl_base_at: i64 = 1_800_000_000_000;
+    let mut tl_133_task = String::new();
+    for n in [0usize, 50, 51, 133] {
+        let tid = create_empty_task(&format!("timeline size {n}"));
+        {
+            let conn = db::connect(&dir.join("teamd.db")).unwrap();
+            for i in 0..n {
+                let ts = tl_base_at + i as i64;
+                if i < 70 || (n < 133 && i % 2 == 0) {
+                    conn.execute(
+                        "INSERT INTO task_comments (comment_id, task_id, author, body, mentions, created_at, entry_kind)
+                         VALUES (?1, ?2, 'human', ?3, '[]', ?4, 'comment')",
+                        rusqlite::params![format!("C-{n}-{i}"), tid, format!("msg {i}"), ts],
+                    )
+                    .unwrap();
+                } else {
+                    conn.execute(
+                        "INSERT INTO task_audit (task_id, at, actor, event, detail)
+                         VALUES (?1, ?2, 'human', 'updated', ?3)",
+                        rusqlite::params![tid, ts, json!({ "idx": i }).to_string()],
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let expected_start = n.saturating_sub(50);
+        let (s, resp) = http_json("GET", &format!("{base}/api/tasks/{tid}/timeline"), None, None);
+        assert_eq!(s, 200, "timeline n={n}: {resp:?}");
+        assert_eq!(resp["total"], n);
+        assert_eq!(resp["limit"], 50);
+        assert_eq!(resp["offset"], expected_start);
+        assert_eq!(resp["has_more"], n > 50);
+        let got: Vec<i64> = resp["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["at"].as_i64().unwrap() - tl_base_at)
+            .collect();
+        let expected: Vec<i64> = (expected_start as i64..n as i64).collect();
+        assert_eq!(got, expected, "timeline default tail mismatch for n={n}");
+        if n == 133 {
+            tl_133_task = tid;
+        }
+    }
+
+    // Backward walk from 133 timeline records ("이전 기록 더 보기") recovers 0..133 uniquely.
+    {
+        let (s, tail) = http_json(
+            "GET",
+            &format!("{base}/api/tasks/{tl_133_task}/timeline"),
+            None,
+            None,
+        );
+        assert_eq!(s, 200);
+        let mut cur_offset = tail["offset"].as_u64().unwrap() as usize;
+        let mut collected: Vec<i64> = tail["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["at"].as_i64().unwrap() - tl_base_at)
+            .collect();
+        while cur_offset > 0 {
+            let prev_limit = cur_offset.min(50);
+            let prev_offset = cur_offset - prev_limit;
+            let (s, prev) = http_json(
+                "GET",
+                &format!(
+                    "{base}/api/tasks/{tl_133_task}/timeline?limit={prev_limit}&offset={prev_offset}"
+                ),
+                None,
+                None,
+            );
+            assert_eq!(s, 200, "{prev:?}");
+            assert_eq!(prev["total"], 133);
+            assert_eq!(prev["limit"], prev_limit);
+            assert_eq!(prev["offset"], prev_offset);
+            assert_eq!(prev["has_more"], prev_offset + prev_limit < 133);
+            let mut chunk: Vec<i64> = prev["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["at"].as_i64().unwrap() - tl_base_at)
+                .collect();
+            chunk.extend(collected);
+            collected = chunk;
+            cur_offset = prev_offset;
+        }
+        assert_eq!(collected, (0..133i64).collect::<Vec<_>>());
+    }
+
+    // Limit without offset on timeline returns last 12 entries chronologically.
+    let (s, tl_lim) = http_json(
+        "GET",
+        &format!("{base}/api/tasks/{tl_133_task}/timeline?limit=12"),
+        None,
+        None,
+    );
+    assert_eq!(s, 200, "{tl_lim:?}");
+    assert_eq!(tl_lim["total"], 133);
+    assert_eq!(tl_lim["limit"], 12);
+    assert_eq!(tl_lim["offset"], 121);
+    assert_eq!(tl_lim["has_more"], true);
+    let tl_lim_ids: Vec<i64> = tl_lim["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["at"].as_i64().unwrap() - tl_base_at)
+        .collect();
+    assert_eq!(tl_lim_ids, (121..133i64).collect::<Vec<_>>());
+
+    // 3. MCP get_task_timeline default on 133 records returns [83..133] chronologically.
+    let (s, mcp_tail) = http_json(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "get_task_timeline", "arguments": { "task_id": tl_133_task } }
+        })),
+        None,
+    );
+    assert_eq!(s, 200, "{mcp_tail:?}");
+    let sc = &mcp_tail["result"]["structuredContent"];
+    assert_eq!(sc["total"], 133);
+    assert_eq!(sc["count"], 50);
+    assert_eq!(sc["limit"], 50);
+    assert_eq!(sc["offset"], 83);
+    assert_eq!(sc["has_more"], true);
+    let mcp_ids: Vec<i64> = sc["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["at"].as_i64().unwrap() - tl_base_at)
+        .collect();
+    assert_eq!(mcp_ids, (83..133i64).collect::<Vec<_>>());
 
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);

@@ -293,7 +293,11 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
                 Err(e) => return db_err_response(e),
             }
         };
-        let page = paginate_vec(audit, pagination.limit, pagination.offset);
+        let page = if pagination.has_explicit_offset {
+            paginate_vec(audit, pagination.limit, pagination.offset)
+        } else {
+            paginate_tail(audit, pagination.limit)
+        };
         return HttpResponse::json(
             200,
             json!({
@@ -334,7 +338,11 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
                 Err(e) => return db_err_response(e),
             }
         };
-        let page = paginate_vec(entries, pagination.limit, pagination.offset);
+        let page = if pagination.has_explicit_offset {
+            paginate_vec(entries, pagination.limit, pagination.offset)
+        } else {
+            paginate_tail(entries, pagination.limit)
+        };
         return HttpResponse::json(
             200,
             json!({
