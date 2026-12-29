@@ -655,7 +655,7 @@ pub fn ingest_evidence(
             )?;
             if next_status != task.status {
                 c.execute(
-                    "UPDATE tasks SET status = 'verifying', updated_at = ?1 WHERE task_id = ?2",
+                    "UPDATE tasks SET status = 'verifying', updated_at = ?1, version = version + 1 WHERE task_id = ?2",
                     params![ts, task_id],
                 )?;
             }
@@ -925,7 +925,8 @@ pub fn ingest_evidence(
              SET status = ?1,
                  reworks = ?2,
                  lease_until = ?3,
-                 updated_at = ?4
+                 updated_at = ?4,
+                 version = version + 1
              WHERE task_id = ?5",
             params![new_status, new_reworks, new_lease, ts, task_id],
         )?;
@@ -2563,5 +2564,38 @@ mod tests {
         assert!(list_task_evidence(&env.conn, &env.task_id).unwrap().is_empty());
         assert!(list_task_evidence(&env.conn, "T-EV-DUP").unwrap().is_empty());
         assert!(!env.evidence_dir.exists());
+    }
+
+    #[test]
+    fn test_evidence_verdict_ingestion_increments_task_version() {
+        let env = TestEnv::new("verdict_increments_version");
+        let v_before: i64 = env
+            .conn
+            .query_row(
+                "SELECT version FROM tasks WHERE task_id = ?1",
+                params![env.task_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let payload = env.make_payload();
+        let res = submit_evidence(
+            &env.conn,
+            &payload,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res["ok"], true);
+        let v_after: i64 = env
+            .conn
+            .query_row(
+                "SELECT version FROM tasks WHERE task_id = ?1",
+                params![env.task_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(v_after, v_before + 1);
     }
 }

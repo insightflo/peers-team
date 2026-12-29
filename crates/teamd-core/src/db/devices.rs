@@ -1092,13 +1092,13 @@ pub fn unregister_device(
         if purge {
             c.execute(
                 "UPDATE tasks
-                 SET assignee_id = NULL
+                 SET assignee_id = NULL, version = version + 1
                  WHERE assignee_id IN (SELECT peer_id FROM members WHERE host_id = ?1)",
                 rusqlite::params![host_id],
             )?;
             c.execute(
                 "UPDATE tasks
-                 SET verifier_id = NULL
+                 SET verifier_id = NULL, version = version + 1
                  WHERE verifier_id IN (SELECT peer_id FROM members WHERE host_id = ?1)",
                 rusqlite::params![host_id],
             )?;

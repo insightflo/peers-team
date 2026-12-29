@@ -157,7 +157,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   issue_number   INTEGER,
   acceptance_criteria_json TEXT,
   proposed_by_person_id TEXT,
-  approved_at    INTEGER
+  approved_at    INTEGER,
+  version        INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS evidence (
@@ -537,6 +538,13 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
     )?;
     ensure_column(conn, "tasks", &task_cols, "proposed_by_person_id", "TEXT")?;
     ensure_column(conn, "tasks", &task_cols, "approved_at", "INTEGER")?;
+    ensure_column(
+        conn,
+        "tasks",
+        &task_cols,
+        "version",
+        "INTEGER NOT NULL DEFAULT 1",
+    )?;
 
     let dev_cols = table_columns(conn, "devices")?;
     ensure_column(conn, "devices", &dev_cols, "person_id", "TEXT")?;
