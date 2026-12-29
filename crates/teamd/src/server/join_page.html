@@ -16,8 +16,12 @@
   ul{margin:8px 0 16px;padding-left:20px}
   label{display:block;font-weight:600;margin-bottom:6px}
   input{width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#0f172a;color:var(--text);font-size:15px;margin-bottom:14px}
+  .choices{display:grid;gap:10px;margin:16px 0}
+  .choice-note{font-size:13px;color:var(--muted);margin:0 0 16px}
   button{padding:10px 16px;border:0;border-radius:8px;background:var(--accent);color:#0f172a;font-weight:700;cursor:pointer;font-size:14px}
+  button.secondary{background:#334155;color:var(--text)}
   button:disabled{opacity:.6;cursor:default}
+  #agentSection{margin-top:14px;padding-top:14px;border-top:1px solid var(--border)}
   pre{background:#0f172a;border:1px solid var(--border);border-radius:8px;padding:12px;overflow:auto;font-size:12px;white-space:pre-wrap;word-break:break-all}
   .hidden{display:none}
 </style>
@@ -30,11 +34,18 @@
   <section id="preview" class="hidden">
     <p><strong id="personName"></strong>님, 아래 프로젝트에 초대되었습니다.</p>
     <ul id="projectList"></ul>
-    <form id="joinForm">
-      <label for="computerName">연결할 컴퓨터 이름</label>
-      <input id="computerName" name="computerName" placeholder="예: Alice MacBook" required maxlength="80">
-      <button id="joinBtn" type="submit">합류하고 MCP 설정 받기</button>
-    </form>
+    <div class="choices">
+      <button id="webJoinBtn" type="button">웹에서 내 할일 보기</button>
+      <button id="agentJoinToggleBtn" class="secondary" type="button">내 에이전트 연결하기</button>
+    </div>
+    <p class="choice-note">웹에서 먼저 시작해도 <code>/me</code> 안의 ‘내 에이전트’ 탭에서 언제든 에이전트를 연결할 수 있습니다.</p>
+    <div id="agentSection" class="hidden">
+      <form id="joinForm">
+        <label for="computerName">연결할 컴퓨터 이름</label>
+        <input id="computerName" name="computerName" placeholder="예: Alice MacBook" required maxlength="80">
+        <button id="joinBtn" type="submit">합류하고 MCP 설정 받기</button>
+      </form>
+    </div>
   </section>
   <section id="done" class="hidden">
     <div class="ok">합류 완료! 이 토큰은 다시 보여드리지 않으니 지금 복사해 두세요.</div>
@@ -75,6 +86,37 @@
   }).catch(() => {
     $('loading').classList.add('hidden');
     showErr('허브에 연결하지 못했습니다.');
+  });
+
+  $('webJoinBtn').addEventListener('click', async () => {
+    $('status').classList.add('hidden');
+    $('webJoinBtn').disabled = true;
+    $('agentJoinToggleBtn').disabled = true;
+    try {
+      const r = await fetch('/join/redeem', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, mode: 'web' })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        showErr(data.error || '웹 세션 생성에 실패했습니다.');
+        $('webJoinBtn').disabled = false;
+        $('agentJoinToggleBtn').disabled = false;
+        return;
+      }
+      history.replaceState(null, '', '/join');
+      location.assign(data.redirect || '/me');
+    } catch {
+      showErr('허브에 연결하지 못했습니다.');
+      $('webJoinBtn').disabled = false;
+      $('agentJoinToggleBtn').disabled = false;
+    }
+  });
+
+  $('agentJoinToggleBtn').addEventListener('click', () => {
+    $('agentSection').classList.remove('hidden');
+    $('computerName').focus();
   });
 
   $('joinForm').addEventListener('submit', async ev => {

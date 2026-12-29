@@ -4992,3 +4992,739 @@ fn me_session_login_strict_isolation_csrf_logout_and_removal() {
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
+
+fn spawn_hub_with_web_dir(web_dir: PathBuf) -> Hub {
+    let id = PEOPLE_TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("teamd_p2_me_test_{}_{}", std::process::id(), id));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let server = TeamServer::bind(ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: true,
+        evidence_dir: dir.join("evidence"),
+        web_dir: Some(web_dir),
+        public_url: Some("https://hub.example".to_string()),
+        watchdog_sec: 0,
+        github_sync_sec: 0,
+        ..ServerConfig::default()
+    })
+    .expect("bind /me test server");
+    let handle = server.serve_in_background();
+    let base = format!("http://{}", handle.addr());
+    let owner_token = std::fs::read_to_string(dir.join(crate::auth::LOCAL_ACCESS_TOKEN_FILE))
+        .unwrap()
+        .trim()
+        .to_string();
+    let owner_agent_token = {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        let raw = format!("pt_owner_{}", generate_random_hex(12));
+        let h = db::hash_token(&raw);
+        let now = db::now_ms();
+        conn.execute(
+            "INSERT INTO devices (host_id, display_name, tailscale_ip, token_hash, status, last_seen_at, created_at, person_id)
+             VALUES ('owner-agent', 'Owner Agent', NULL, ?1, 'active', ?2, ?2, NULL)",
+            rusqlite::params![h, now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('owner-agent', 'owner-agent', 'owner-agent', 'Owner Agent', 'coder', '[]', 1, 1, ?1)",
+            [now],
+        )
+        .unwrap();
+        raw
+    };
+    let hidden_project = "hidden-proj".to_string();
+    let hidden_area = "hidden-area".to_string();
+    let hidden_task = {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        let now = db::now_ms();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, created_at) VALUES (?1, ?2, 'acme/hidden', ?3)",
+            rusqlite::params![hidden_project, format!("Hidden {SENTINEL}"), now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, approved_by, approved_at, created_at)
+             VALUES (?1, ?2, 'secret', '[\"src/**\"]', 'area/secret', 'human', ?3, ?3)",
+            rusqlite::params![hidden_area, hidden_project, now],
+        )
+        .unwrap();
+        let t = db::create_task(
+            &conn,
+            &json!({
+                "project_id": hidden_project,
+                "area_id": hidden_area,
+                "title": format!("Secret Task {SENTINEL}"),
+            }),
+        )
+        .unwrap();
+        t["task_id"].as_str().unwrap().to_string()
+    };
+    Hub {
+        handle,
+        base,
+        dir,
+        owner_token,
+        owner_agent_token,
+        hidden_project,
+        hidden_area,
+        hidden_task,
+        hidden_thread: String::new(),
+    }
+}
+
+fn invite_and_login_web(hub: &Hub, name: &str, projects: &[&str]) -> (String, String) {
+    let (s, inv) = pj(
+        "POST",
+        &format!("{}/api/people/invite", hub.base),
+        Some(json!({"display_name": name, "project_ids": projects})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 201, "{inv:?}");
+    let person_id = inv["person_id"].as_str().unwrap().to_string();
+    let code = inv["code"].as_str().unwrap();
+    let redeem_resp = agent()
+        .post(&format!("{}/join/redeem", hub.base))
+        .set("Accept", "application/json")
+        .send_json(json!({"code": code, "mode": "web"}))
+        .expect("web redeem");
+    assert_eq!(redeem_resp.status(), 200);
+    let cookie = redeem_resp
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .trim()
+        .to_string();
+    (person_id, cookie)
+}
+
+#[test]
+fn me_api_e2e_flow_guards_devices_handoff_unshare_and_csp() {
+    let temp_web_id = PEOPLE_TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let web_dir =
+        std::env::temp_dir().join(format!("teamd_me_web_assets_{}_{}", std::process::id(), temp_web_id));
+    let _ = std::fs::remove_dir_all(&web_dir);
+    std::fs::create_dir_all(&web_dir).unwrap();
+    std::fs::write(web_dir.join("me.html"), "<!doctype html><html><body>me</body></html>").unwrap();
+    std::fs::write(web_dir.join("me.css"), "body{margin:0}").unwrap();
+    std::fs::write(web_dir.join("me.js"), "console.log('me');").unwrap();
+
+    let hub = spawn_hub_with_web_dir(web_dir.clone());
+    let base = hub.base.clone();
+
+    let (s, _) = pj(
+        "PUT",
+        &format!("{base}/api/access/require-sign-in"),
+        Some(json!({"enabled": true})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 200);
+
+    // 7. /me, /me.css, /me.js serve strict CSP with NO 'unsafe-inline', and /join has two buttons.
+    for (path, expected_ct) in [
+        ("/me", "text/html"),
+        ("/me.css", "text/css"),
+        ("/me.js", "application/javascript"),
+    ] {
+        let resp = agent().get(&format!("{base}{path}")).call().expect(path);
+        assert_eq!(resp.status(), 200);
+        let csp = resp
+            .header("content-security-policy")
+            .expect("CSP header on /me asset");
+        assert!(
+            !csp.contains("unsafe-inline"),
+            "{path} CSP must NOT contain unsafe-inline: {csp}"
+        );
+        assert!(csp.contains("script-src 'self'"), "{csp}");
+        assert!(csp.contains("style-src 'self'"), "{csp}");
+        assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+        assert_eq!(resp.header("x-frame-options"), Some("DENY"));
+        assert_eq!(resp.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(resp.header("referrer-policy"), Some("no-referrer"));
+        assert_eq!(resp.header("cache-control"), Some("no-store"));
+        assert!(
+            resp.header("content-type")
+                .unwrap_or("")
+                .contains(expected_ct),
+            "{path} unexpected content-type"
+        );
+    }
+    let join_html = agent()
+        .get(&format!("{base}/join"))
+        .call()
+        .expect("GET /join")
+        .into_string()
+        .unwrap();
+    assert!(join_html.contains("웹에서 내 할일 보기"), "{join_html}");
+    assert!(join_html.contains("내 에이전트 연결하기"), "{join_html}");
+    assert!(join_html.contains("mode: 'web'"), "{join_html}");
+    assert!(join_html.contains("/me"), "{join_html}");
+
+    // Invite Alice (shared: peers-bridge) and Bob (shared: peers-bridge, hidden-proj).
+    let (alice_id, alice_cookie) = invite_and_login_web(&hub, "Alice", &["peers-bridge"]);
+    let (bob_id, bob_cookie) =
+        invite_and_login_web(&hub, "Bob", &["peers-bridge", &hub.hidden_project]);
+
+    // Add an extra shared project to verify immediate unshare effect later.
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let now = db::now_ms();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, created_at) VALUES ('temp-share', 'Temp Share', 'acme/temp', ?1)",
+            [now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, approved_by, approved_at, created_at)
+             VALUES ('temp-area', 'temp-share', 'temp', '[\"src/**\"]', 'area/temp', 'human', ?1, ?1)",
+            [now],
+        )
+        .unwrap();
+    }
+    let (s, _) = pj(
+        "PUT",
+        &format!("{base}/api/people/{alice_id}/projects"),
+        Some(json!({"project_ids": ["peers-bridge", "temp-share"]})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 200);
+
+    // Create tasks: Alice's human task (with hidden dep!), Bob's human task, agent task, temp-share task, Bob's unapproved proposal.
+    let alice_task = create_task_in(&hub, "peers-bridge", "api", "Alice web task");
+    let bob_task = create_task_in(&hub, "peers-bridge", "api", "Bob web task");
+    let agent_task = create_task_in(&hub, "peers-bridge", "api", "Agent task");
+    let temp_task = create_task_in(&hub, "temp-share", "temp-area", "Temp unshare task");
+    let bob_proposal_id = {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        // Attach hidden dependency to Alice's task so timeline masking is verified.
+        conn.execute(
+            "UPDATE tasks SET depends_on = ?1, due_at = 1900000000000 WHERE task_id = ?2",
+            rusqlite::params![json!([hub.hidden_task]).to_string(), alice_task],
+        )
+        .unwrap();
+        let prop = db::create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": format!("Bob Secret Proposal {SENTINEL}"),
+            }),
+        )
+        .unwrap();
+        let pid = prop["task_id"].as_str().unwrap().to_string();
+        conn.execute(
+            "UPDATE tasks SET proposed_by_person_id = ?1, approved_at = NULL WHERE task_id = ?2",
+            rusqlite::params![bob_id, pid],
+        )
+        .unwrap();
+        pid
+    };
+
+    for (tid, pid) in [
+        (&alice_task, alice_id.as_str()),
+        (&bob_task, bob_id.as_str()),
+        (&temp_task, alice_id.as_str()),
+    ] {
+        let (s, body) = pj(
+            "POST",
+            &format!("{base}/api/tasks/{tid}/assign"),
+            Some(json!({"assignee_kind": "human", "assignee_person_id": pid})),
+            Some(&hub.owner_token),
+        );
+        assert_eq!(s, 200, "{body:?}");
+    }
+    let (s, _) = pj(
+        "POST",
+        &format!("{base}/api/tasks/{agent_task}/assign"),
+        Some(json!({"assignee_id": "owner-agent"})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 200);
+
+    // 1. GET /api/me/tasks returns Alice's tasks + Cache-Control: no-store + masked deps + rich fields.
+    let list_resp = agent()
+        .get(&format!("{base}/api/me/tasks"))
+        .set("Accept", "application/json")
+        .set("Cookie", &alice_cookie)
+        .call()
+        .expect("GET /api/me/tasks");
+    assert_eq!(list_resp.status(), 200);
+    assert_eq!(list_resp.header("cache-control"), Some("no-store"));
+    let list_body: Value = list_resp.into_json().unwrap();
+    let list_str = list_body.to_string();
+    assert!(!list_str.contains(SENTINEL), "sentinel leaked in task list: {list_str}");
+    assert!(!list_str.contains(&hub.hidden_task), "hidden task id leaked in task list");
+    let listed = list_body["tasks"].as_array().unwrap();
+    let listed_ids: Vec<&str> = listed.iter().filter_map(|t| t["task_id"].as_str()).collect();
+    assert!(listed_ids.contains(&alice_task.as_str()));
+    assert!(listed_ids.contains(&temp_task.as_str()));
+    assert!(!listed_ids.contains(&bob_task.as_str()));
+    assert!(!listed_ids.contains(&agent_task.as_str()));
+    let at = listed
+        .iter()
+        .find(|t| t["task_id"] == alice_task)
+        .expect("alice_task in list");
+    assert_eq!(at["assignee_kind"], "human");
+    assert_eq!(at["assignee_person_id"], alice_id);
+    assert_eq!(at["assignee_name"], "Alice");
+    assert_eq!(at["project_id"], "peers-bridge");
+    assert!(at["project_name"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(at["due_at"], 1900000000000i64);
+    assert!(at.get("block_reason").is_some());
+    assert!(at.get("acceptance_criteria").is_some());
+    assert!(at.get("version").and_then(Value::as_i64).is_some());
+    assert_eq!(at["depends_on"], json!([MASKED_DEP]));
+
+    // 2. Hidden project task & other person's unapproved proposal -> identical 404 with zero leak.
+    let (s_ghost, b_ghost) = pj_headers(
+        "GET",
+        &format!("{base}/api/me/tasks/{GHOST_TASK}"),
+        None,
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    let (s_hid, b_hid) = pj_headers(
+        "GET",
+        &format!("{base}/api/me/tasks/{}", hub.hidden_task),
+        None,
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    let (s_prop, b_prop) = pj_headers(
+        "GET",
+        &format!("{base}/api/me/tasks/{bob_proposal_id}"),
+        None,
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s_ghost, 404);
+    assert_eq!(s_hid, 404);
+    assert_eq!(s_prop, 404);
+    assert_eq!(b_hid, b_ghost);
+    assert_eq!(b_prop, b_ghost);
+    assert!(!b_hid.to_string().contains(SENTINEL));
+    assert!(!b_prop.to_string().contains(SENTINEL));
+
+    // 3. Status/ownership/reason guards.
+    // Another person's task -> 403
+    let (s, _) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{bob_task}/status"),
+        Some(json!({"status": "running"})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 403, "changing another person's task must return 403");
+    // Agent's task -> 403
+    let (s, _) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{agent_task}/status"),
+        Some(json!({"status": "running"})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 403, "changing agent's task must return 403");
+    // Forbidden target statuses -> 403
+    for bad_status in ["verified", "done", "cancelled", "human_closed"] {
+        let (s, _) = pj_headers(
+            "POST",
+            &format!("{base}/api/me/tasks/{alice_task}/status"),
+            Some(json!({"status": bad_status})),
+            None,
+            &[("Cookie", &alice_cookie)],
+        );
+        assert_eq!(s, 403, "setting {bad_status} must return 403");
+    }
+    // blocked without reason -> 400
+    let (s, _) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{alice_task}/status"),
+        Some(json!({"status": "blocked", "reason": "   "})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 400, "blocked without reason must return 400");
+    // blocked with reason -> 200 and surfaces block_reason
+    let (s, blk) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{alice_task}/status"),
+        Some(json!({"status": "blocked", "reason": "외부 승인 대기"})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 200, "{blk:?}");
+    assert_eq!(blk["task"]["status"], "blocked");
+    assert_eq!(blk["task"]["block_reason"], "외부 승인 대기");
+    // CAS expected_version mismatch -> 409
+    let (s, _) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{alice_task}/status"),
+        Some(json!({"status": "running", "expected_version": 1})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 409, "stale expected_version must return 409");
+
+    // 1 (continued). E2E: running -> comments (with 413/400 checks) -> verifying -> owner closes done.
+    let (s, run_res) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{alice_task}/status"),
+        Some(json!({"status": "running"})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 200, "{run_res:?}");
+    assert_eq!(run_res["task"]["status"], "running");
+
+    // Comment length limit (16 KiB -> 413) & empty (400) & disallowed entry_kind (400).
+    let (s, _) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{alice_task}/comments"),
+        Some(json!({"body": "   "})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 400);
+    let (s, _) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{alice_task}/comments"),
+        Some(json!({"body": "a".repeat(MAX_COMMENT_BODY_BYTES + 1)})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 413);
+    let (s, _) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{alice_task}/comments"),
+        Some(json!({"body": "try spoof", "entry_kind": "decision"})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 400);
+    let (s, c_res) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{alice_task}/comments"),
+        Some(json!({"body": "초안 작성 완료했습니다.", "author": "owner"})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 201, "{c_res:?}");
+    assert_eq!(c_res["comment"]["author"], alice_id, "author must be forced to person_id");
+    assert_eq!(c_res["comment"]["entry_kind"], "comment");
+
+    // Move to verifying -> stamps person_id + via=me_web.
+    let (s, ver_res) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{alice_task}/status"),
+        Some(json!({"status": "verifying"})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 200, "{ver_res:?}");
+    assert_eq!(ver_res["task"]["status"], "verifying");
+
+    // Detail timeline returns masked deps and Alice's comment.
+    let (s, detail) = pj_headers(
+        "GET",
+        &format!("{base}/api/me/tasks/{alice_task}"),
+        None,
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 200, "{detail:?}");
+    assert_eq!(detail["task"]["depends_on"], json!([MASKED_DEP]));
+    assert!(!detail.to_string().contains(SENTINEL));
+    assert!(detail["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["body"] == "초안 작성 완료했습니다."));
+
+    // 5a. hand-to-my-agent with NO connected device -> clear Korean 400.
+    let (s, no_dev) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{alice_task}/hand-to-my-agent"),
+        Some(json!({})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s, 400, "{no_dev:?}");
+    assert!(no_dev["error"].as_str().unwrap_or("").contains("연결"));
+
+    // 4. POST /api/me/devices allows 5 devices and rejects the 6th.
+    let mut alice_devices = Vec::new();
+    for i in 1..=5 {
+        let (s, dev) = pj_headers(
+            "POST",
+            &format!("{base}/api/me/devices"),
+            Some(json!({"computer_name": format!("Alice Mac {i}")})),
+            None,
+            &[("Cookie", &alice_cookie)],
+        );
+        assert_eq!(s, 201, "device #{i} failed: {dev:?}");
+        assert!(dev["token"].as_str().unwrap().starts_with(db::MEMBER_TOKEN_PREFIX));
+        assert!(dev["mcp_config"]["mcpServers"]["peers-team"].is_object());
+        alice_devices.push((
+            dev["host_id"].as_str().unwrap().to_string(),
+            dev["token"].as_str().unwrap().to_string(),
+        ));
+    }
+    let (s_6th, err_6th) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/devices"),
+        Some(json!({"computer_name": "Alice Mac 6"})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s_6th, 409, "6th device must be rejected: {err_6th:?}");
+    assert!(err_6th["error"].as_str().unwrap_or("").contains("5"));
+
+    let (s_devs, devs_body) = pj_headers(
+        "GET",
+        &format!("{base}/api/me/devices"),
+        None,
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s_devs, 200);
+    assert_eq!(devs_body["max_devices"], 5);
+    assert_eq!(devs_body["devices"].as_array().unwrap().len(), 5);
+    assert!(!devs_body.to_string().contains("token_hash"));
+
+    // Create one device for Bob so Alice can be rejected when trying to hand off to Bob's device.
+    let (s, bob_dev) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/devices"),
+        Some(json!({"computer_name": "Bob Mac"})),
+        None,
+        &[("Cookie", &bob_cookie)],
+    );
+    assert_eq!(s, 201);
+    let bob_host = bob_dev["host_id"].as_str().unwrap().to_string();
+
+    // 5b. Alice's OWN agent CANNOT self-approve work Alice marked verifying!
+    let (alice_host, alice_agent_tok) = alice_devices[0].clone();
+    let self_ev = json!({
+        "schema_version": 2,
+        "task_id": alice_task,
+        "fork_id": "fk_alice_self",
+        "idempotency_key": "alice-self-ev-1",
+        "assignee_model": "openai/gpt-5",
+        "verdict": {
+            "fork_id": "fk_alice_self",
+            "target_head": "a".repeat(40),
+            "decision": "pass",
+            "reason": "self approve attempt",
+            "producer_model": "anthropic/claude-sonnet-4-5",
+            "merge_danger": {"door": "two-way", "blast_radius": "low"},
+            "checked_commands": [{"cmd": "cargo test", "exit_code": 0}],
+            "artifacts": [{"path": "out.log", "sha256": "b".repeat(64)}]
+        },
+        "reporter": {"host_id": alice_host, "peer_id": alice_host}
+    });
+    let (s_self_ev, b_self_ev) = pj(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(self_ev.clone()),
+        Some(&alice_agent_tok),
+    );
+    assert_eq!(s_self_ev, 403, "Alice's own agent must not self-approve unassigned task: {b_self_ev:?}");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let err = crate::mcp::claim::check_independent(&conn, &self_ev, Some(&alice_host), false)
+            .expect_err("check_independent must reject device owned by person who marked verifying");
+        assert!(matches!(err, DbError::Conflict(_)), "{err}");
+    }
+
+    // 5c. hand-to-my-agent rejects another person's device (403).
+    let (s_other_dev, _) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{alice_task}/hand-to-my-agent"),
+        Some(json!({"host_id": bob_host})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s_other_dev, 403, "hand-to-my-agent must reject other person's device");
+
+    // 5d. hand-to-my-agent succeeds to Alice's own device, records audit, bumps version,
+    // and Alice's agent STILL cannot self-approve after handoff.
+    let ver_before = ver_res["task"]["version"].as_i64().unwrap();
+    let (s_hand, hand_res) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/tasks/{alice_task}/hand-to-my-agent"),
+        Some(json!({"host_id": alice_host})),
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s_hand, 200, "{hand_res:?}");
+    assert_eq!(hand_res["ok"], true);
+    assert_eq!(hand_res["host_id"], alice_host);
+    assert_eq!(hand_res["task"]["assignee_kind"], "agent");
+    assert_eq!(hand_res["task"]["assignee_id"], alice_host);
+    assert!(hand_res["task"]["version"].as_i64().unwrap() > ver_before);
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let hand_audit: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM task_audit WHERE task_id = ?1 AND event = 'handed_to_agent' AND actor = ?2",
+                rusqlite::params![alice_task, alice_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(hand_audit, 1);
+    }
+    // Alice's task (now on her device) still appears in GET /api/me/tasks!
+    let (s_list2, list2) = pj_headers(
+        "GET",
+        &format!("{base}/api/me/tasks"),
+        None,
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s_list2, 200);
+    assert!(list2["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["task_id"] == alice_task));
+
+    // Even after handoff, Alice's own agent still cannot self-approve (stays verifying + pending_owner_check).
+    let (s_self_ev2, b_self_ev2) = pj(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(self_ev.clone()),
+        Some(&alice_agent_tok),
+    );
+    assert_eq!(s_self_ev2, 422, "Alice's own agent must stay pending_owner_check: {b_self_ev2:?}");
+    assert_eq!(b_self_ev2["valid"], false, "member evidence must never self-pass: {b_self_ev2:?}");
+    assert_eq!(b_self_ev2["pending_owner_check"], true);
+    assert_eq!(b_self_ev2["reject_reason"], "member_check_pending");
+    assert_eq!(b_self_ev2["task_status"], "verifying");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let err = crate::mcp::claim::check_independent(&conn, &self_ev, Some(&alice_host), false)
+            .expect_err("check_independent must still reject Alice's device after handoff");
+        assert!(matches!(err, DbError::Conflict(_)), "{err}");
+    }
+
+    // 1 (finish). Owner's independent agent verifies -> verified, then owner closes -> done!
+    let owner_ev = json!({
+        "schema_version": 2,
+        "task_id": alice_task,
+        "fork_id": "fk_owner_check",
+        "idempotency_key": "owner-check-1",
+        "assignee_model": "openai/gpt-5",
+        "verdict": {
+            "fork_id": "fk_owner_check",
+            "target_head": "a".repeat(40),
+            "decision": "pass",
+            "reason": "independent owner verification passed",
+            "producer_model": "anthropic/claude-sonnet-4-5",
+            "merge_danger": {"door": "two-way", "blast_radius": "low"},
+            "checked_commands": [{"cmd": "cargo test", "exit_code": 0}],
+            "artifacts": [{"path": "out.log", "sha256": "c".repeat(64)}]
+        },
+        "reporter": {"host_id": "owner-agent", "peer_id": "owner-agent"}
+    });
+    let (s_ov, b_ov) = pj(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(owner_ev),
+        Some(&hub.owner_agent_token),
+    );
+    assert_eq!(s_ov, 200, "owner independent agent should verify: {b_ov:?}");
+    assert_eq!(b_ov["task_status"], "verified");
+
+    // Owner closes verified task from the console browser session -> done!
+    let (s_pair, pair) = pj(
+        "POST",
+        &format!("{base}/api/access/pair"),
+        Some(json!({"label": "owner-console"})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s_pair, 201, "{pair:?}");
+    let ex_resp = agent()
+        .post(&format!("{base}/api/access/exchange"))
+        .set("Accept", "application/json")
+        .send_json(json!({"code": pair["code"].as_str().unwrap(), "mode": "browser"}))
+        .expect("owner exchange");
+    let owner_cookie = ex_resp
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .trim()
+        .to_string();
+    let (s_done, b_done) = pj_headers(
+        "POST",
+        &format!("{base}/api/tasks/{alice_task}/transition"),
+        Some(json!({"status": "done", "actor": "human"})),
+        None,
+        &[("Cookie", &owner_cookie), ("Sec-Fetch-Site", "same-origin")],
+    );
+    assert_eq!(s_done, 200, "{b_done:?}");
+    assert_eq!(b_done["status"], "done");
+
+    // 6. Unsharing temp-share immediately removes temp_task from GET /api/me/tasks and returns 404 on detail.
+    let (s_unshare, _) = pj(
+        "PUT",
+        &format!("{base}/api/people/{alice_id}/projects"),
+        Some(json!({"project_ids": ["peers-bridge"]})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s_unshare, 200);
+    let (s_after_unshare, list_after_unshare) = pj_headers(
+        "GET",
+        &format!("{base}/api/me/tasks"),
+        None,
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s_after_unshare, 200);
+    assert!(!list_after_unshare["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["task_id"] == temp_task));
+    let (s_temp_detail, _) = pj_headers(
+        "GET",
+        &format!("{base}/api/me/tasks/{temp_task}"),
+        None,
+        None,
+        &[("Cookie", &alice_cookie)],
+    );
+    assert_eq!(s_temp_detail, 404);
+
+    // Removing Alice immediately blocks the next /api/me/* request with 401.
+    let (s_rm, _) = pj(
+        "DELETE",
+        &format!("{base}/api/people/{alice_id}"),
+        None,
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s_rm, 200);
+    for (method, path) in [
+        ("GET", "/api/me"),
+        ("GET", "/api/me/tasks"),
+        ("GET", "/api/me/devices"),
+    ] {
+        let (s_rev, _) = pj_headers(
+            method,
+            &format!("{base}{path}"),
+            None,
+            None,
+            &[("Cookie", &alice_cookie)],
+        );
+        assert_eq!(s_rev, 401, "removed person must get 401 on {method} {path}");
+    }
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+    let _ = std::fs::remove_dir_all(&web_dir);
+}

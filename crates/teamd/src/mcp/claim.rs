@@ -466,6 +466,55 @@ pub(crate) fn stamp_verifying_handover_via(
     Ok(())
 }
 
+/// Record human-person attribution on the latest verifying transition audit row so any
+/// device belonging to `person_id` cannot later self-approve that work.
+pub(crate) fn stamp_verifying_handover_person(
+    conn: &Connection,
+    task_id: &str,
+    person_id: &str,
+    via: &str,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE task_audit
+         SET detail = json_set(COALESCE(detail, '{}'), '$.person_id', ?1, '$.via', ?2)
+         WHERE seq = (
+             SELECT seq FROM task_audit
+             WHERE task_id = ?3 AND event = 'transition'
+               AND json_extract(detail, '$.to') = 'verifying'
+             ORDER BY seq DESC LIMIT 1
+         )",
+        params![person_id, via, task_id],
+    )?;
+    Ok(())
+}
+
+fn last_verifying_person(conn: &Connection, task_id: &str) -> Result<Option<String>, DbError> {
+    Ok(conn
+        .query_row(
+            "SELECT json_extract(detail, '$.person_id') FROM task_audit
+             WHERE task_id = ?1 AND event = 'transition'
+               AND json_extract(detail, '$.to') = 'verifying'
+             ORDER BY seq DESC LIMIT 1",
+            [task_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .filter(|p| !p.trim().is_empty()))
+}
+
+fn device_person_id(conn: &Connection, host_id: &str) -> Result<Option<String>, DbError> {
+    Ok(conn
+        .query_row(
+            "SELECT person_id FROM devices WHERE host_id = ?1",
+            [host_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .filter(|p| !p.trim().is_empty()))
+}
+
 /// Return true when `host_id` represents a dedicated broker/reporter computer rather than
 /// a zero-install or member device credential.
 pub(crate) fn is_dedicated_reporter_device(
@@ -525,7 +574,7 @@ fn latest_verifying_transition_trusted(
         host_id.is_some_and(|h| !h.trim().is_empty())
             || matches!(
                 via.as_deref(),
-                Some("mcp" | "rest_device" | "rest_reporter" | "console" | "owner")
+                Some("mcp" | "rest_device" | "rest_reporter" | "console" | "owner" | "me_web")
             )
     }))
 }
@@ -648,7 +697,14 @@ fn is_disqualified_verifier(
 ) -> Result<bool, DbError> {
     let task_id = text(task, "task_id").unwrap_or("");
     let worker = worker(conn, task)?;
-    Ok(worker.as_deref() == Some(host_id)
+    let same_person_verifying = match last_verifying_person(conn, task_id)? {
+        Some(verifying_person) => {
+            device_person_id(conn, host_id)?.as_deref() == Some(verifying_person.as_str())
+        }
+        None => false,
+    };
+    Ok(same_person_verifying
+        || worker.as_deref() == Some(host_id)
         || is_last_verifying_actor(conn, task_id, host_id)?
         || (worker.is_none()
             && (has_worked_on_task(conn, task_id, host_id)?
