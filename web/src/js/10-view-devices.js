@@ -506,11 +506,12 @@
     const devsBase = devsBaseAll.filter(d => d.status !== 'revoked');
     const devs = projectScoped && state.devShowProjectOnly ? devsBase.filter(deviceInCurrentProject) : devsBase;
     const revokedDevs = projectScoped && state.devShowProjectOnly ? revokedDevsBase.filter(deviceInCurrentProject) : revokedDevsBase;
+    const brokerConnected = Boolean(state.brokerConnected || (state.overview && state.overview.broker_connected));
     const msgs = buildBridgeMessages();
     const totalMsgs = msgs.length;
     const deliveredCnt = msgs.filter(m => m.delivered).length;
     const queuedCnt = totalMsgs - deliveredCnt;
-    const deliveryPct = totalMsgs ? Math.round((deliveredCnt / totalMsgs) * 100) : 100;
+    const deliveryPct = brokerConnected && totalMsgs > 0 ? Math.round((deliveredCnt / totalMsgs) * 100) : null;
 
     const svgW = 960;
     const hubX = svgW / 2, hubTop = 18, hubW = 166, hubH = 54, hubBottom = hubTop + hubH;
@@ -776,7 +777,11 @@
       </div>
 
       <div class="mob-dev-summary-strip mob-scroll-strip" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" role="region" aria-label="네트워크 요약">
-        <span class="mob-dev-sum-txt">온라인 <b>${onlineDevs}/${allDevs.length}</b> · 전달률 <b>${deliveryPct}%</b> · 대기열 <b>${queuedCnt}건</b></span>
+        <span class="mob-dev-sum-txt">${brokerConnected
+          ? (totalMsgs > 0
+            ? `온라인 <b>${onlineDevs}/${allDevs.length}</b> · 시그널 <b>${totalMsgs}건</b> · 대기열 <b>${queuedCnt}건</b>`
+            : `온라인 <b>${onlineDevs}/${allDevs.length}</b> · 시그널 기록 없음`)
+          : `온라인 <b>${onlineDevs}/${allDevs.length}</b> · 브로커 연결 안 됨`}</span>
         <div class="mob-dev-sum-acts">
           <button type="button" class="mob-dev-sum-chip ${staleCnt > 0 ? 'has-stale' : ''} ${state.topoHideOffline ? 'active' : ''}" id="btnMobDevOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}">오프라인 ${staleCnt}${state.topoHideOffline ? ' 숨김' : ''}</button>
           <button type="button" class="mob-dev-sum-chip" id="btnMobBrokerSync" aria-label="브로커 동기화">↻</button>
@@ -808,18 +813,30 @@
           <button type="button" class="mob-ico-btn" id="btnMobTopoFsClose" aria-label="토폴로지 전체화면 닫기">×</button>
         </div>
         <div class="pb-metrics">
-          <div class="pb-delivery">
-            <div class="pb-delivery-top">
-              <span>peers-bridge 전달률</span>
-              <strong>${deliveryPct}%</strong>
-            </div>
-            <div class="pb-fuel" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${deliveryPct}">
-              <span style="width:${deliveryPct}%"></span>
-            </div>
-          </div>
-          <span class="pb-stat-pill ${queuedCnt > 0 ? 'warn' : 'ok'}">대기열 ${queuedCnt}건</span>
-          <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
-          <span class="pb-stat-pill">시그널 ${totalMsgs}건</span>
+          ${brokerConnected
+            ? (totalMsgs > 0
+              ? `
+                <div class="pb-delivery">
+                  <div class="pb-delivery-top">
+                    <span>peers-bridge 전달</span>
+                    <strong>${deliveredCnt}/${totalMsgs}건</strong>
+                  </div>
+                  <div class="pb-fuel" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${deliveryPct}">
+                    <span style="width:${deliveryPct}%"></span>
+                  </div>
+                </div>
+                <span class="pb-stat-pill ${queuedCnt > 0 ? 'warn' : 'ok'}">대기열 ${queuedCnt}건</span>
+                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
+                <span class="pb-stat-pill">시그널 ${totalMsgs}건</span>
+              `
+              : `
+                <span class="pb-stat-pill">시그널 기록 없음</span>
+                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
+              `)
+            : `
+              <span class="pb-stat-pill">브로커 연결 안 됨</span>
+              <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
+            `}
 
           <div class="pb-toggles">
             <button type="button" class="btn xs ${state.topoHideOffline ? 'primary' : ''}" id="btnTopoHideOffline">오프라인 ${state.topoHideOffline ? '숨김' : '표시'}</button>
