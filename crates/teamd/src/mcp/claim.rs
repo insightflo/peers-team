@@ -14,6 +14,8 @@ use teamd_core::{completion, state_machine};
 const CLAIM_STATUSES: &[&str] = &["dispatched", "accepted", "running"];
 /// Heartbeat phase that marks a claim in the audit log.
 const CLAIM_PHASE: &str = "claimed";
+/// Heartbeat `via` marker for unauthenticated MCP calls (e.g. recording `fork_id` only).
+pub(crate) const UNAUTHENTICATED_HEARTBEAT_VIA: &str = "unauthenticated";
 
 pub(super) const DEFAULT_NEXT_TASKS: usize = 10;
 pub(super) const MAX_NEXT_TASKS: usize = 50;
@@ -65,7 +67,7 @@ pub(super) fn ensure_device_member(conn: &Connection, host_id: &str) -> Result<S
 ///
 /// Broker peers and reporters are left out on purpose: the same person's agent may reach
 /// the hub under both identities, so a different device does not prove a different agent.
-fn zero_install_device(conn: &Connection, peer_id: &str) -> Result<Option<String>, DbError> {
+pub(crate) fn zero_install_device(conn: &Connection, peer_id: &str) -> Result<Option<String>, DbError> {
     Ok(conn
         .query_row(
             "SELECT m.host_id
@@ -74,6 +76,54 @@ fn zero_install_device(conn: &Connection, peer_id: &str) -> Result<Option<String
              WHERE m.peer_id = ?1
                AND (m.peer_id = m.host_id OR d.person_id IS NOT NULL)",
             [peer_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Return the host_id when `assignee_id` names a registered device/host, an installed
+/// `<name>-reporter` member/device, or a zero-install member.
+///
+/// Broker peer aliases (non-reporter members whose `peer_id` differs from `host_id`) are
+/// left out so shared broker assignments keep working as before.
+fn assigned_computer(conn: &Connection, assignee_id: &str) -> Result<Option<String>, DbError> {
+    if let Some(host_id) = zero_install_device(conn, assignee_id)? {
+        return Ok(Some(host_id));
+    }
+    let trimmed = assignee_id.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if let Some(host_id) = conn
+        .query_row(
+            "SELECT host_id FROM members
+             WHERE peer_id = ?1
+               AND (role = 'reporter' OR peer_id = host_id || '-reporter')",
+            [trimmed],
+            |r| r.get(0),
+        )
+        .optional()?
+    {
+        return Ok(Some(host_id));
+    }
+    if let Some(host_id) = conn
+        .query_row(
+            "SELECT host_id FROM devices WHERE host_id = ?1",
+            [trimmed],
+            |r| r.get(0),
+        )
+        .optional()?
+    {
+        return Ok(Some(host_id));
+    }
+    let alt = match trimmed.strip_suffix("-reporter") {
+        Some(base) if !base.is_empty() => base.to_string(),
+        _ => format!("{trimmed}-reporter"),
+    };
+    Ok(conn
+        .query_row(
+            "SELECT host_id FROM devices WHERE host_id = ?1",
+            [alt],
             |r| r.get(0),
         )
         .optional()?)
@@ -123,6 +173,7 @@ fn active_heartbeat_record(
                     OR json_extract(detail, '$.to') IN ('queued', 'requeued')
                     OR (
                         event = 'heartbeat'
+                        AND COALESCE(json_extract(detail, '$.via'), '') != ?4
                         AND (
                             ?2 = 0
                             OR (
@@ -132,7 +183,12 @@ fn active_heartbeat_record(
                         )
                     ))
              ORDER BY seq DESC LIMIT 1",
-            params![task_id, i32::from(claimed_only), CLAIM_PHASE],
+            params![
+                task_id,
+                i32::from(claimed_only),
+                CLAIM_PHASE,
+                UNAUTHENTICATED_HEARTBEAT_VIA
+            ],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
@@ -167,7 +223,7 @@ fn has_assigned_reporter_heartbeat(
     let Some((hb_host, via)) = active_heartbeat_record(conn, task_id, false)? else {
         return Ok(false);
     };
-    Ok(hb_host == assignee_host && via.as_deref() != Some("mcp"))
+    Ok(hb_host == assignee_host && !matches!(via.as_deref(), Some("mcp" | "rest_device")))
 }
 
 /// Device that holds the current active claim for `task_id`, if any.
@@ -188,6 +244,33 @@ fn unfinished_dependencies(conn: &Connection, task: &Value) -> Result<Vec<String
         }
     }
     Ok(waiting)
+}
+
+/// Return true when the task has an active explicit assignment/dispatch event since its last
+/// queue/release reset.
+fn has_active_assignment_event(conn: &Connection, task_id: &str) -> Result<bool, DbError> {
+    let assigned: bool = conn.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM task_audit
+             WHERE task_id = ?1
+               AND event IN ('assigned', 'dispatched')
+               AND seq > COALESCE((
+                   SELECT MAX(seq) FROM task_audit
+                   WHERE task_id = ?1
+                     AND (event IN (
+                              'requeued', 'released', 'unassigned',
+                              'unshared_requeued', 'person_removed_requeued'
+                          )
+                          OR (
+                              event = 'transition'
+                              AND json_extract(detail, '$.to') IN ('queued', 'requeued')
+                          ))
+               ), 0)
+         )",
+        [task_id],
+        |r| r.get(0),
+    )?;
+    Ok(assigned)
 }
 
 /// Refuse a claim that would put a second agent on the task or start it too early.
@@ -212,11 +295,14 @@ fn check_claimable(
         )));
     }
     let reserved_for = match text(task, "assignee_id") {
-        Some(assignee) => zero_install_device(conn, assignee)?,
+        Some(assignee) => assigned_computer(conn, assignee)?,
         None => None,
     };
     if is_in_progress(status) {
-        let is_others_work = is_other(&reserved_for) || is_other(&claimed_by(conn, task_id)?);
+        let claim_holder = claimed_by(conn, task_id)?;
+        let is_others_assigned_computer = is_other(&reserved_for);
+        let is_others_claim = is_other(&claim_holder);
+        let is_others_work = is_others_assigned_computer || is_others_claim;
         if is_others_work && status == "verifying" {
             // Finished work must not be done a second time while its check is missing.
             return Err(DbError::Conflict(format!(
@@ -224,12 +310,22 @@ fn check_claimable(
                  at the result and call submit_evidence, or call next_task for other work."
             )));
         }
-        if is_others_work && has_live_lease(task, now) {
+        if is_others_claim && has_live_lease(task, now) {
             let who = text(task, "assignee_name")
                 .or_else(|| text(task, "assignee_id"))
                 .unwrap_or("another agent");
             return Err(DbError::Conflict(format!(
                 "Task {task_id} is already being worked on by {who}. Call next_task for other work."
+            )));
+        }
+        if is_others_assigned_computer
+            && (claim_holder.is_none() || has_active_assignment_event(conn, task_id)?)
+        {
+            let who = text(task, "assignee_name")
+                .or_else(|| text(task, "assignee_id"))
+                .unwrap_or("another computer");
+            return Err(DbError::Conflict(format!(
+                "Task {task_id} is assigned to {who}. Call next_task for other work."
             )));
         }
         return Ok(());
@@ -297,13 +393,32 @@ fn has_worked_on_task(conn: &Connection, task_id: &str, host_id: &str) -> Result
              WHERE task_id = ?1
                AND event = 'heartbeat'
                AND json_extract(detail, '$.host_id') = ?2
+               AND COALESCE(json_extract(detail, '$.via'), '') != ?4
                AND (json_extract(detail, '$.phase') = ?3
-                    OR json_extract(detail, '$.via') = 'mcp')
+                    OR json_extract(detail, '$.via') IN ('mcp', 'rest_device'))
          )",
-        params![task_id, host_id, CLAIM_PHASE],
+        params![task_id, host_id, CLAIM_PHASE, UNAUTHENTICATED_HEARTBEAT_VIA],
         |r| r.get(0),
     )?;
     Ok(worked)
+}
+
+fn has_any_claim_or_work_heartbeat(conn: &Connection, task_id: &str) -> Result<bool, DbError> {
+    let found: bool = conn.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM task_audit
+             WHERE task_id = ?1
+               AND event = 'heartbeat'
+               AND json_extract(detail, '$.host_id') IS NOT NULL
+               AND TRIM(json_extract(detail, '$.host_id')) != ''
+               AND COALESCE(json_extract(detail, '$.via'), '') != ?3
+               AND (json_extract(detail, '$.phase') = ?2
+                    OR COALESCE(json_extract(detail, '$.via'), '') IN ('mcp', 'rest_device'))
+         )",
+        params![task_id, CLAIM_PHASE, UNAUTHENTICATED_HEARTBEAT_VIA],
+        |r| r.get(0),
+    )?;
+    Ok(found)
 }
 
 /// Record the authenticated device `host_id` on the latest verifying transition audit row.
@@ -323,6 +438,27 @@ pub(crate) fn stamp_verifying_handover_host(
              ORDER BY seq DESC LIMIT 1
          )",
         params![host_id, via, task_id],
+    )?;
+    Ok(())
+}
+
+/// Record the source/transport on the latest verifying transition audit row without binding
+/// a device `host_id` (used for console, owner, and dedicated-reporter handovers).
+pub(crate) fn stamp_verifying_handover_via(
+    conn: &Connection,
+    task_id: &str,
+    via: &str,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE task_audit
+         SET detail = json_set(COALESCE(detail, '{}'), '$.via', ?1)
+         WHERE seq = (
+             SELECT seq FROM task_audit
+             WHERE task_id = ?2 AND event = 'transition'
+               AND json_extract(detail, '$.to') = 'verifying'
+             ORDER BY seq DESC LIMIT 1
+         )",
+        params![via, task_id],
     )?;
     Ok(())
 }
@@ -348,10 +484,10 @@ pub(crate) fn is_dedicated_reporter_device(
     Ok(has_broker_member)
 }
 
-fn is_last_verifying_actor(conn: &Connection, task_id: &str, host_id: &str) -> Result<bool, DbError> {
+fn last_verifying_host(conn: &Connection, task_id: &str) -> Result<Option<String>, DbError> {
     // Only authenticated MCP/device handovers record detail.host_id; unauthenticated CLI/REST
     // actor strings must not collide with a computer's host_id.
-    let verifier_host: Option<String> = conn
+    Ok(conn
         .query_row(
             "SELECT json_extract(detail, '$.host_id') FROM task_audit
              WHERE task_id = ?1 AND event = 'transition'
@@ -361,8 +497,145 @@ fn is_last_verifying_actor(conn: &Connection, task_id: &str, host_id: &str) -> R
             |r| r.get::<_, Option<String>>(0),
         )
         .optional()?
-        .flatten();
-    Ok(verifier_host.as_deref() == Some(host_id))
+        .flatten()
+        .filter(|h| !h.trim().is_empty()))
+}
+
+/// Return `Some(trusted)` for the latest transition to `verifying`, or `None` when the task
+/// has no verifying transition audit row.
+fn latest_verifying_transition_trusted(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<Option<bool>, DbError> {
+    let row: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT json_extract(detail, '$.host_id'), json_extract(detail, '$.via')
+             FROM task_audit
+             WHERE task_id = ?1 AND event = 'transition'
+               AND json_extract(detail, '$.to') = 'verifying'
+             ORDER BY seq DESC LIMIT 1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(host_id, via)| {
+        host_id.is_some_and(|h| !h.trim().is_empty())
+            || matches!(
+                via.as_deref(),
+                Some("mcp" | "rest_device" | "rest_reporter" | "console" | "owner")
+            )
+    }))
+}
+
+fn is_last_verifying_actor(conn: &Connection, task_id: &str, host_id: &str) -> Result<bool, DbError> {
+    Ok(last_verifying_host(conn, task_id)?.as_deref() == Some(host_id))
+}
+
+/// Return true when a task was transitioned to `verifying` without an authenticated key or
+/// console handover, and has no claim record, work heartbeat, or assignee_id.
+pub(crate) fn is_unattributed_verifying(
+    conn: &Connection,
+    task: &Value,
+) -> Result<bool, DbError> {
+    if text(task, "status") != Some("verifying") {
+        return Ok(false);
+    }
+    if text(task, "assignee_id").is_some() {
+        return Ok(false);
+    }
+    let task_id = text(task, "task_id").unwrap_or("");
+    if claimed_by(conn, task_id)?.is_some() {
+        return Ok(false);
+    }
+    if active_heartbeat_record(conn, task_id, false)?.is_some() {
+        return Ok(false);
+    }
+    if has_any_claim_or_work_heartbeat(conn, task_id)? {
+        return Ok(false);
+    }
+    Ok(latest_verifying_transition_trusted(conn, task_id)? == Some(false))
+}
+
+/// Attach `needs_human_review` and `review_reason` on unattributed `verifying` tasks.
+pub(crate) fn annotate_human_review_task(conn: &Connection, task: &mut Value) -> Result<(), DbError> {
+    if is_unattributed_verifying(conn, task)? {
+        if let Some(obj) = task.as_object_mut() {
+            obj.insert("needs_human_review".to_string(), json!(true));
+            obj.insert("review_reason".to_string(), json!("no_authenticated_worker"));
+        }
+    }
+    Ok(())
+}
+
+/// Append inbox items for unattributed `verifying` tasks so reviewers see them clearly.
+pub(crate) fn merge_unattributed_review_inbox(
+    conn: &Connection,
+    project_id: Option<&str>,
+    inbox: &mut Vec<Value>,
+) -> Result<(), DbError> {
+    let verifying = db::list_tasks(conn, project_id, None, Some("verifying"), None)?;
+    for task in verifying {
+        if !is_unattributed_verifying(conn, &task)? {
+            continue;
+        }
+        let tid = text(&task, "task_id").unwrap_or("");
+        if tid.is_empty() {
+            continue;
+        }
+        inbox.retain(|item| {
+            !(item.get("kind").and_then(Value::as_str) == Some("check_task")
+                && item.get("ref_id").and_then(Value::as_str) == Some(tid))
+        });
+        let aid = text(&task, "area_id").unwrap_or("");
+        let area_label = text(&task, "area_name").unwrap_or(aid);
+        let title = text(&task, "title").unwrap_or(tid);
+        let assignee = text(&task, "assignee_name").unwrap_or("미배정");
+        let created_at = task
+            .get("updated_at")
+            .and_then(Value::as_i64)
+            .or_else(|| task.get("created_at").and_then(Value::as_i64));
+        let affected = if area_label.is_empty() {
+            Vec::new()
+        } else {
+            vec![area_label]
+        };
+        inbox.push(json!({
+            "id": format!("inbox-unattributed-review-{tid}"),
+            "kind": "unattributed_check",
+            "severity": "warn",
+            "title": format!("사람 검토 필요 (작업자 미확인): {title}"),
+            "subtitle": format!("영역: {area_label} · 담당: {assignee} · 인증된 작업자 기록이 없어 사람 검토가 필요합니다"),
+            "ref_id": tid,
+            "area_id": aid,
+            "area_name": area_label,
+            "created_at": created_at,
+            "needs_human_review": true,
+            "reason": "no_authenticated_worker",
+            "meta": {
+                "milestone_id": task.get("milestone_id").cloned().unwrap_or(Value::Null),
+                "milestone_title": task.get("milestone_title").cloned().unwrap_or(Value::Null),
+                "affected_areas": affected,
+                "task_id": tid,
+                "task_title": title,
+                "pr_number": task.get("pr_number").cloned().unwrap_or(Value::Null),
+                "branch": task.get("branch").cloned().unwrap_or(Value::Null),
+                "needs_human_review": true,
+                "reason": "no_authenticated_worker",
+            },
+        }));
+    }
+    Ok(())
+}
+
+fn is_assigned_computer_match(
+    conn: &Connection,
+    task: &Value,
+    host_id: &str,
+) -> Result<bool, DbError> {
+    let Some(assignee) = text(task, "assignee_id") else {
+        return Ok(false);
+    };
+    Ok(assigned_computer(conn, assignee)?.as_deref() == Some(host_id))
 }
 
 fn is_disqualified_verifier(
@@ -432,6 +705,7 @@ pub(crate) fn check_independent(
     conn: &Connection,
     evidence: &Value,
     host_id: Option<&str>,
+    allow_reporter_fallback: bool,
 ) -> Result<(), DbError> {
     let verdict = &evidence["verdict"];
     let decision = trimmed_text(verdict, "decision")
@@ -452,8 +726,18 @@ pub(crate) fn check_independent(
         return Ok(());
     }
     let worker = worker(conn, &task)?;
+    let is_dedicated_reporter = match host_id {
+        Some(h) => is_dedicated_reporter_device(conn, h, None)?,
+        None => false,
+    };
     let same_host = match host_id {
-        Some(h) => is_disqualified_verifier(conn, &task, h)?,
+        Some(h) => {
+            is_disqualified_verifier(conn, &task, h)?
+                || (!allow_reporter_fallback
+                    && !is_dedicated_reporter
+                    && worker.is_none()
+                    && is_assigned_computer_match(conn, &task, h)?)
+        }
         None => false,
     };
     if same_host {
@@ -478,13 +762,23 @@ pub(crate) fn check_independent(
         .or_else(|| trimmed_text(evidence, "coder_model"))
         .or_else(|| trimmed_text(verdict, "coder_model"))
         .is_some();
-    if names_model {
-        return Ok(());
+    if !names_model {
+        return Err(DbError::Validation(format!(
+            "Say in coder_model which model did the work of task {task_id}. It has to be a \
+             different model than yours, because an agent cannot pass its own work."
+        )));
     }
-    Err(DbError::Validation(format!(
-        "Say in coder_model which model did the work of task {task_id}. It has to be a \
-         different model than yours, because an agent cannot pass its own work."
-    )))
+    if !allow_reporter_fallback && !is_dedicated_reporter {
+        if let Some(_h) = host_id {
+            if is_unattributed_verifying(conn, &task)? {
+                return Err(DbError::Conflict(format!(
+                    "Task {task_id} is in `verifying` with no authenticated recorded worker. \
+                     Request human review instead of submitting a passing check."
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Move a task to `status`; for a claim, also make the calling device its owner and start
@@ -605,7 +899,15 @@ pub(super) fn next_tasks(
         let status = text(&task, "status").unwrap_or("").to_string();
         if status == "verifying" {
             let excluded = match host_id {
-                Some(h) => is_disqualified_verifier(conn, &task, h)?,
+                Some(h) => {
+                    let is_dedicated = is_dedicated_reporter_device(conn, h, None)?;
+                    let worker_missing = worker(conn, &task)?.is_none();
+                    is_disqualified_verifier(conn, &task, h)?
+                        || (!is_dedicated
+                            && worker_missing
+                            && is_assigned_computer_match(conn, &task, h)?)
+                        || (!is_dedicated && is_unattributed_verifying(conn, &task)?)
+                }
                 None => false,
             };
             if !excluded {
@@ -620,8 +922,13 @@ pub(super) fn next_tasks(
             continue;
         }
         let in_progress = is_in_progress(&status);
+        let assigned_comp = match text(&task, "assignee_id") {
+            Some(assignee) => assigned_computer(conn, assignee)?,
+            None => None,
+        };
         let mine = host_id.is_some()
             && (text(&task, "assignee_host") == host_id
+                || assigned_comp.as_deref() == host_id
                 || (in_progress
                     && claimed_by(conn, text(&task, "task_id").unwrap_or(""))?.as_deref()
                         == host_id));
@@ -634,9 +941,10 @@ pub(super) fn next_tasks(
         if elsewhere {
             continue;
         }
+        let assigned_to_other = assigned_comp.is_some() && assigned_comp.as_deref() != host_id;
         if check_claimable(conn, &task, host_id, now).is_ok() {
             ready.push((mine, task));
-        } else if !in_progress {
+        } else if !in_progress && !assigned_to_other {
             let blockers = unfinished_dependencies(conn, &task)?;
             if !blockers.is_empty() {
                 waiting.push(json!({

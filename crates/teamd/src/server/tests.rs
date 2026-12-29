@@ -314,7 +314,44 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
     );
     assert_eq!(s, 200);
 
-    // 4. Evidence ingestion (422 missing merge_danger, 200 valid)
+    // 4. Evidence ingestion (409 from worker device, then 422 missing merge_danger and 200 valid from verifier device)
+    let (s, verifier_dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({
+            "host_id": "r5-verifier",
+            "display_name": "R5 Verifier",
+            "tailscale_ip": "100.64.0.100"
+        })),
+        None,
+    );
+    assert_eq!(s, 201);
+    let verifier_token = verifier_dev["token"].as_str().unwrap().to_string();
+
+    let (s, self_pass) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": task_id,
+            "idempotency_key": "r5-ev-self-pass",
+            "fork_id": "fork-r5-0",
+            "assignee_model": "anthropic/claude-sonnet-4",
+            "verdict": {
+                "decision": "pass",
+                "target_head": "def5678",
+                "producer_model": "gemini-2.5-pro",
+                "checked_commands": ["cargo test --workspace"],
+                "artifacts": ["target/test-report.json"],
+                "merge_danger": {
+                    "door": "two-way",
+                    "blast_radius": "Isolated R5 server integration test"
+                }
+            }
+        })),
+        Some(&token),
+    );
+    assert_eq!(s, 409, "worker device must not pass its own task: {self_pass:?}");
+
     let (s, rejected) = http_json(
         "POST",
         &format!("{base}/evidence"),
@@ -329,7 +366,7 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
                 "producer_model": "gemini-2.5-pro"
             }
         })),
-        Some(&token),
+        Some(&verifier_token),
     );
     assert_eq!(s, 422);
     assert_eq!(rejected["valid"], false);
@@ -364,7 +401,7 @@ fn full_crud_device_heartbeat_and_evidence_lifecycle() {
                 }
             }
         })),
-        Some(&token),
+        Some(&verifier_token),
     );
     assert_eq!(s, 200, "unexpected evidence response: {accepted:?}");
     assert_eq!(accepted["valid"], true);
@@ -2522,7 +2559,26 @@ fn three_party_blind_e2ee_relay_tunnel_delivers_heartbeat_evidence_and_mcp() {
     );
     assert_eq!(st_v, 200);
 
-    let ev_resp = relay_http_request_blocking(
+    // Same device that sent the REST heartbeat cannot pass the task over the relay.
+    let ev_body = json!({
+        "schema_version": 2,
+        "task_id": task_id,
+        "fork_id": fork_id,
+        "coder_model": "devin/swe-2-1-max",
+        "idempotency_key": "relay-e2e-ev-1",
+        "verdict": {
+            "target_head": target_head,
+            "decision": "pass",
+            "producer_model": "agy/gemini-4-neon-high",
+            "reason": "e2ee relay verified",
+            "checked_commands": ["cargo test"],
+            "artifacts": ["cargo.log"],
+            "merge_danger": {"door": "two-way", "blast_radius": "relay e2e"}
+        }
+    })
+    .to_string();
+
+    let self_ev_resp = relay_http_request_blocking(
         &rcfg,
         &TunnelHttpRequest {
             method: "POST".to_string(),
@@ -2531,23 +2587,33 @@ fn three_party_blind_e2ee_relay_tunnel_delivers_heartbeat_evidence_and_mcp() {
                 ("Content-Type".to_string(), "application/json".to_string()),
                 ("Authorization".to_string(), auth_hdr.clone()),
             ],
-            body: json!({
-                "schema_version": 2,
-                "task_id": task_id,
-                "fork_id": fork_id,
-                "coder_model": "devin/swe-2-1-max",
-                "idempotency_key": "relay-e2e-ev-1",
-                "verdict": {
-                    "target_head": target_head,
-                    "decision": "pass",
-                    "producer_model": "agy/gemini-4-neon-high",
-                    "reason": "e2ee relay verified",
-                    "checked_commands": ["cargo test"],
-                    "artifacts": ["cargo.log"],
-                    "merge_danger": {"door": "two-way", "blast_radius": "relay e2e"}
-                }
-            })
-            .to_string(),
+            body: ev_body.clone(),
+        },
+        Duration::from_secs(5),
+    )
+    .expect("relay self evidence");
+    assert_eq!(self_ev_resp.status, 409, "worker device must not pass via relay: {}", self_ev_resp.body);
+
+    // An independent verifier device submits passing evidence through the blind E2EE relay.
+    let (sv, _, vdev) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "relay-verifier-1", "display_name": "Relay Verifier"})),
+        &[("Cookie", &cookie)],
+    );
+    assert_eq!(sv, 201);
+    let verifier_auth_hdr = format!("Bearer {}", vdev["token"].as_str().unwrap());
+
+    let ev_resp = relay_http_request_blocking(
+        &rcfg,
+        &TunnelHttpRequest {
+            method: "POST".to_string(),
+            path: "/evidence".to_string(),
+            headers: vec![
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Authorization".to_string(), verifier_auth_hdr),
+            ],
+            body: ev_body,
         },
         Duration::from_secs(5),
     )
@@ -6751,7 +6817,7 @@ fn reporter_cross_model_pass_allows_cli_actor_matching_host_id() {
     let make_task = hub_with_docs_area(&base);
     let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
 
-    // Register an installed reporter device `mac-host` with a coding member.
+    // Register an installed dedicated reporter device `mac-host` with a coding member.
     let (s_dev, dev) = http_json(
         "POST",
         &format!("{base}/api/devices"),
@@ -6765,6 +6831,12 @@ fn reporter_cross_model_pass_allows_cli_actor_matching_host_id() {
         conn.execute(
             "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
              VALUES ('mac-host', 'mac-host', 'mac-host', 'Mac Host', 'coder', '[]', 2, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('mac-coder', 'mac-host', 'mac-coder', 'Mac Coder', 'coder', '[]', 2, 1, ?1)",
             [db::now_ms()],
         )
         .unwrap();
@@ -7150,6 +7222,708 @@ fn post_evidence_fork_id_lookup_enforces_independence_and_fails_closed() {
             );
         }
     }
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rest_heartbeat_unattributed_verifying_and_assigned_computer_guards() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let make_task = hub_with_docs_area(&base);
+    let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
+
+    // (1) Non-reporter device sends REST /heartbeat on a running task; after a human moves it
+    // to verifying, the same device cannot pass it (409), while an independent verifier can.
+    let t_rest_hb = make_task(json!({"status": "running"}));
+    let (hb_code, hb_body) = http_json(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": t_rest_hb, "phase": "coding"})),
+        Some(&bob.token),
+    );
+    assert_eq!(hb_code, 200, "{hb_body:?}");
+    let (tr_code, tr_body) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_rest_hb}/transition"),
+        Some(json!({"status": "verifying", "actor": "human"})),
+        None,
+    );
+    assert_eq!(tr_code, 200, "{tr_body:?}");
+    let (self_ev_code, self_ev_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_rest_hb,
+            "fork_id": format!("fork-{t_rest_hb}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(self_ev_code, 409, "REST heartbeat device must not pass its own task: {self_ev_body:?}");
+    let bob_mcp_err = bob.call("submit_evidence", passing_check(&t_rest_hb)).unwrap_err();
+    assert!(bob_mcp_err.contains("You did the work"), "{bob_mcp_err}");
+    let ann_next_hb = ann.call("next_task", json!({"limit": 50})).unwrap();
+    assert!(
+        ann_next_hb["tasks_to_check"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == t_rest_hb),
+        "independent verifier should be offered task with REST heartbeat worker"
+    );
+    let ann_pass_hb = ann.call("submit_evidence", passing_check(&t_rest_hb)).unwrap();
+    assert_eq!(ann_pass_hb["task_status"], "verified");
+
+    // Dedicated reporter computer heartbeat remains allowed for cross-model pass.
+    let (s_rep, rep_dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "ded-hb-host", "display_name": "Dedicated HB Host"})),
+        None,
+    );
+    assert_eq!(s_rep, 201, "{rep_dev:?}");
+    let rep_token = rep_dev["token"].as_str().unwrap().to_string();
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('ded-hb-coder', 'ded-hb-host', 'ded-hb-coder', 'Dedicated HB Coder', 'coder', '[]', 2, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+    }
+    let t_rep_hb = make_task(json!({"status": "queued"}));
+    let (assign_rep_code, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_rep_hb}/assign"),
+        Some(json!({"assignee_id": "ded-hb-coder"})),
+        None,
+    );
+    assert_eq!(assign_rep_code, 200);
+    let (rep_hb_code, _) = http_json(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"task_id": t_rep_hb, "fork_id": "fk-ded-hb", "phase": "coding"})),
+        Some(&rep_token),
+    );
+    assert_eq!(rep_hb_code, 200);
+    let (rep_v_code, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_rep_hb}/transition"),
+        Some(json!({"status": "verifying", "actor": "ded-hb-coder"})),
+        Some(&rep_token),
+    );
+    assert_eq!(rep_v_code, 200);
+    let (rep_ev_code, rep_ev_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_rep_hb,
+            "fork_id": "fk-ded-hb",
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&rep_token),
+    );
+    assert_eq!(rep_ev_code, 200, "dedicated reporter cross-model pass must succeed: {rep_ev_body:?}");
+    assert_eq!(rep_ev_body["task_status"], "verified");
+
+    // (2) Unauthenticated running and verifying transitions leave the task without an
+    // authenticated worker: excluded from tasks_to_check, rejected on pass (409), and surfaced
+    // for human review in inbox and task responses.
+    let t_unattr = make_task(json!({"status": "queued"}));
+    let (u_run_code, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_unattr}/transition"),
+        Some(json!({"status": "running", "actor": "unauth-runner"})),
+        None,
+    );
+    assert_eq!(u_run_code, 200);
+    let (u_ver_code, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_unattr}/transition"),
+        Some(json!({"status": "verifying", "actor": "unauth-runner"})),
+        None,
+    );
+    assert_eq!(u_ver_code, 200);
+    let bob_next = bob.call("next_task", json!({"limit": 50})).unwrap();
+    assert!(
+        !bob_next["tasks_to_check"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == t_unattr),
+        "unattributed verifying task must not appear in agent tasks_to_check"
+    );
+    let unattr_mcp_err = bob.call("submit_evidence", passing_check(&t_unattr)).unwrap_err();
+    assert!(unattr_mcp_err.contains("human review"), "{unattr_mcp_err}");
+    let (inbox_code, inbox_body) = http_json("GET", &format!("{base}/api/inbox"), None, None);
+    assert_eq!(inbox_code, 200);
+    assert!(
+        inbox_body["items"].as_array().unwrap().iter().any(|item| {
+            item["kind"] == "unattributed_check"
+                && item["ref_id"] == t_unattr
+                && item["needs_human_review"] == true
+                && item["reason"] == "no_authenticated_worker"
+        }),
+        "unattributed verifying task must appear in inbox for human review: {inbox_body:?}"
+    );
+    let (task_code, task_body) = http_json("GET", &format!("{base}/api/tasks/{t_unattr}"), None, None);
+    assert_eq!(task_code, 200);
+    assert_eq!(task_body["needs_human_review"], true);
+    assert_eq!(task_body["review_reason"], "no_authenticated_worker");
+
+    // Non-reporter zero-install keys on HTTP /evidence follow the same unattributed verifying
+    // rule as MCP submit_evidence (409), while non-zero-install devices still reach validation (422).
+    let t_unattr_http = make_task(json!({"status": "queued"}));
+    assert_eq!(
+        http_json(
+            "POST",
+            &format!("{base}/api/tasks/{t_unattr_http}/transition"),
+            Some(json!({"status": "verifying", "actor": "parity-test"})),
+            None,
+        )
+        .0,
+        200
+    );
+    let (unattr_zi_code, unattr_zi_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_unattr_http,
+            "fork_id": format!("fork-{t_unattr_http}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(unattr_zi_code, 409, "zero-install key must be rejected on unattributed verifying: {unattr_zi_body:?}");
+
+    let (s_plain_dev, plain_dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "parity-plain-node", "display_name": "Parity Plain Node"})),
+        None,
+    );
+    assert_eq!(s_plain_dev, 201, "{plain_dev:?}");
+    let plain_token = plain_dev["token"].as_str().unwrap().to_string();
+    let (unattr_http_code, unattr_http_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_unattr_http,
+            "fork_id": format!("fork-{t_unattr_http}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+            }
+        })),
+        Some(&plain_token),
+    );
+    assert_eq!(unattr_http_code, 422, "{unattr_http_body:?}");
+    assert_eq!(unattr_http_body["reject_reason"], "missing_or_invalid_merge_danger");
+
+    // (2b) Dedicated reporter device can submit passing evidence even when it is NOT the assigned computer.
+    let (s_other_rep, other_rep_dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "other-ded-rep", "display_name": "Other Dedicated Reporter"})),
+        None,
+    );
+    assert_eq!(s_other_rep, 201, "{other_rep_dev:?}");
+    let other_rep_token = other_rep_dev["token"].as_str().unwrap().to_string();
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('other-ded-coder', 'other-ded-rep', 'other-ded-coder', 'Other Dedicated Coder', 'coder', '[]', 2, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+        let ev = json!({
+            "task_id": t_unattr,
+            "fork_id": format!("fork-{t_unattr}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        });
+        // Even on the MCP check path (allow_reporter_fallback = false), a dedicated reporter is allowed.
+        crate::mcp::claim::check_independent(&conn, &ev, Some("other-ded-rep"), false)
+            .expect("dedicated reporter must be allowed even when not assigned computer");
+    }
+    let (other_rep_code, other_rep_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_unattr,
+            "fork_id": format!("fork-{t_unattr}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&other_rep_token),
+    );
+    assert_eq!(other_rep_code, 200, "dedicated reporter must pass unassigned task: {other_rep_body:?}");
+    assert_eq!(other_rep_body["task_status"], "verified");
+
+    // (2c) Human console handover to verifying accepts another agent's MCP check.
+    let t_console = make_task(json!({"status": "queued"}));
+    let (c_run, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_console}/transition"),
+        Some(json!({"status": "running", "actor": "human"})),
+        None,
+    );
+    assert_eq!(c_run, 200);
+    let (c_ver, _) = set_status(&base, &t_console, "verifying", &[("Sec-Fetch-Site", "same-origin")]);
+    assert_eq!(c_ver, 200);
+    let (c_get, c_task) = http_json("GET", &format!("{base}/api/tasks/{t_console}"), None, None);
+    assert_eq!(c_get, 200);
+    assert_ne!(c_task["needs_human_review"], true);
+    let bob_next_c = bob.call("next_task", json!({"limit": 50})).unwrap();
+    assert!(
+        bob_next_c["tasks_to_check"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == t_console),
+        "console-handed verifying task must appear in tasks_to_check"
+    );
+    let bob_pass_c = bob.call("submit_evidence", passing_check(&t_console)).unwrap();
+    assert_eq!(bob_pass_c["task_status"], "verified");
+
+    // (2d) Lease-expired task handed to verifying via unauthenticated `pt verify` accepts
+    // another agent's check while still blocking the prior claimant.
+    let t_lease = make_task(json!({"status": "queued"}));
+    ann.call("claim_task", json!({"task_id": t_lease})).unwrap();
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "UPDATE tasks SET status = 'queued', assignee_id = NULL, lease_until = NULL WHERE task_id = ?1",
+            [&t_lease],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail) VALUES (?1, ?2, 'watchdog', 'lease_expired', '{}')",
+            rusqlite::params![&t_lease, db::now_ms()],
+        )
+        .unwrap();
+    }
+    let (lv_code, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_lease}/transition"),
+        Some(json!({"status": "verifying", "actor": "pt-cli"})),
+        None,
+    );
+    assert_eq!(lv_code, 200);
+    let ann_lease_err = ann.call("submit_evidence", passing_check(&t_lease)).unwrap_err();
+    assert!(ann_lease_err.contains("You did the work"), "{ann_lease_err}");
+    let bob_lease_pass = bob.call("submit_evidence", passing_check(&t_lease)).unwrap();
+    assert_eq!(bob_lease_pass["task_status"], "verified");
+
+    // (2e) Console-assigned task handed to verifying via `pt` blocks the assigned computer on MCP
+    // while allowing another agent to verify it.
+    let comp_assigned = McpAgent::connect(&base, "comp-pt");
+    let t_pt_assigned = make_task(json!({"status": "queued"}));
+    let (pa_code, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_pt_assigned}/assign"),
+        Some(json!({"assignee_id": comp_assigned.host_id, "actor": "human"})),
+        None,
+    );
+    assert_eq!(pa_code, 200);
+    let (pv_code, _) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_pt_assigned}/transition"),
+        Some(json!({"status": "verifying", "actor": "pt-cli"})),
+        None,
+    );
+    assert_eq!(pv_code, 200);
+    let self_pt_err = comp_assigned
+        .call("submit_evidence", passing_check(&t_pt_assigned))
+        .unwrap_err();
+    assert!(self_pt_err.contains("You did the work"), "{self_pt_err}");
+    let bob_pt_pass = bob.call("submit_evidence", passing_check(&t_pt_assigned)).unwrap();
+    assert_eq!(bob_pt_pass["task_status"], "verified");
+
+    // (3) Task assigned by a human to computer A is excluded from computer B's next_task and
+    // rejected on B's claim_task across queued, dispatched, and running (even without a lease).
+    let comp_a = McpAgent::connect(&base, "comp-a");
+    let t_assigned_a = make_task(json!({"status": "queued"}));
+    let (as_code, as_body) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_assigned_a}/assign"),
+        Some(json!({"assignee_id": comp_a.host_id, "actor": "human"})),
+        None,
+    );
+    assert_eq!(as_code, 200, "{as_body:?}");
+    for stage in ["queued", "dispatched", "running"] {
+        if stage != "queued" {
+            let (st_code, st_body) = http_json(
+                "POST",
+                &format!("{base}/api/tasks/{t_assigned_a}/transition"),
+                Some(json!({"status": stage, "actor": "human"})),
+                None,
+            );
+            assert_eq!(st_code, 200, "{st_body:?}");
+        }
+        let b_next = bob.call("next_task", json!({"limit": 50})).unwrap();
+        assert!(
+            !b_next["actionable_tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["task_id"] == t_assigned_a),
+            "task assigned to comp-a ({stage}) must not be recommended to bob"
+        );
+        let b_claim_err = bob
+            .call("claim_task", json!({"task_id": t_assigned_a, "status": "running"}))
+            .unwrap_err();
+        assert!(
+            b_claim_err.contains("assigned to"),
+            "bob claim_task on comp-a task ({stage}) must be rejected: {b_claim_err}"
+        );
+    }
+    // Even if comp-a claims the human-assigned task and its lease expires, bob still cannot take it.
+    comp_a.call("claim_task", json!({"task_id": t_assigned_a, "status": "running"})).unwrap();
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute("UPDATE tasks SET lease_until = 1 WHERE task_id = ?1", [&t_assigned_a]).unwrap();
+    }
+    let b_after_exp = bob
+        .call("claim_task", json!({"task_id": t_assigned_a, "status": "running"}))
+        .unwrap_err();
+    assert!(
+        b_after_exp.contains("assigned to"),
+        "bob claim_task after lease expiry on human-assigned task must be rejected: {b_after_exp}"
+    );
+
+    // Also guard tasks created directly with a computer host_id as assignee_id (no lease/claim).
+    let (s_bare, _) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "bare-host-a", "display_name": "Bare Host A"})),
+        None,
+    );
+    assert_eq!(s_bare, 201);
+    let t_bare = make_task(json!({"status": "running", "assignee_id": comp_a.host_id}));
+    let b_next_bare = bob.call("next_task", json!({"limit": 50})).unwrap();
+    assert!(
+        !b_next_bare["actionable_tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == t_bare),
+        "running task assigned to comp_a without lease must not be recommended to bob"
+    );
+    let b_claim_bare = bob
+        .call("claim_task", json!({"task_id": t_bare, "status": "running"}))
+        .unwrap_err();
+    assert!(
+        b_claim_bare.contains("assigned to"),
+        "bob claim_task on running task assigned to comp_a must be rejected: {b_claim_bare}"
+    );
+
+    // (4) Installed device/member names with `-reporter` suffix match their base computer name
+    // in both directions so other agents cannot see or claim those tasks.
+    // Case A: device `lap-reporter` registered, task assigned with default `pt` name `lap`.
+    let (s_lap_rep, _) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "lap-reporter", "display_name": "Lap Reporter"})),
+        None,
+    );
+    assert_eq!(s_lap_rep, 201);
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('lap', 'lap-reporter', 'lap', 'Lap', 'coder', '[]', 1, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+    }
+    let t_lap_base = make_task(json!({"status": "queued", "assignee_id": "lap"}));
+    let b_next_lap_base = bob.call("next_task", json!({"limit": 50})).unwrap();
+    assert!(
+        !b_next_lap_base["actionable_tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == t_lap_base),
+        "task assigned to `lap` when `lap-reporter` is registered must not be offered to bob"
+    );
+    let b_claim_lap_base = bob
+        .call("claim_task", json!({"task_id": t_lap_base, "status": "running"}))
+        .unwrap_err();
+    assert!(
+        b_claim_lap_base.contains("assigned to"),
+        "bob claim_task on `lap` task must be rejected: {b_claim_lap_base}"
+    );
+
+    // Case B: device `desk` registered with installer member `desk-reporter` (role='reporter'),
+    // task assigned to `desk-reporter`.
+    let (s_desk, _) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "desk", "display_name": "Desk"})),
+        None,
+    );
+    assert_eq!(s_desk, 201);
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('desk-reporter', 'desk', 'desk-reporter', 'Desk Reporter', 'reporter', '[]', 1, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+    }
+    let t_desk_rep = make_task(json!({"status": "running", "assignee_id": "desk-reporter"}));
+    let b_next_desk = bob.call("next_task", json!({"limit": 50})).unwrap();
+    assert!(
+        !b_next_desk["actionable_tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == t_desk_rep),
+        "task assigned to `desk-reporter` must not be offered to bob"
+    );
+    let b_claim_desk = bob
+        .call("claim_task", json!({"task_id": t_desk_rep, "status": "running"}))
+        .unwrap_err();
+    assert!(
+        b_claim_desk.contains("assigned to"),
+        "bob claim_task on `desk-reporter` task must be rejected: {b_claim_desk}"
+    );
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn zero_install_evidence_and_unauthenticated_heartbeat_guards() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let make_task = hub_with_docs_area(&base);
+    let bob = McpAgent::connect(&base, "bob");
+
+    // Dedicated reporter device `lap-reporter` with broker member `lap`.
+    let (s_lap_rep, lap_rep_dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "lap-reporter", "display_name": "Lap Reporter"})),
+        None,
+    );
+    assert_eq!(s_lap_rep, 201, "{lap_rep_dev:?}");
+    let lap_rep_token = lap_rep_dev["token"].as_str().unwrap().to_string();
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('lap', 'lap-reporter', 'lap', 'Lap', 'coder', '[]', 2, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+    }
+
+    let full_pass_body = |tid: &str, fk: &str| {
+        json!({
+            "task_id": tid,
+            "fork_id": fk,
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })
+    };
+
+    // (1) Unauthenticated start/verify followed by a zero-install device key on POST /evidence -> 409.
+    // (2) The same task passed by a dedicated reporter on POST /evidence -> 200 verified.
+    let t_zi = make_task(json!({"status": "queued"}));
+    assert_eq!(
+        http_json(
+            "POST",
+            &format!("{base}/api/tasks/{t_zi}/transition"),
+            Some(json!({"status": "running", "actor": "local-runner"})),
+            None,
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        http_json(
+            "POST",
+            &format!("{base}/api/tasks/{t_zi}/transition"),
+            Some(json!({"status": "verifying", "actor": "local-runner"})),
+            None,
+        )
+        .0,
+        200
+    );
+    let (zi_code, zi_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(full_pass_body(&t_zi, &format!("fk-{t_zi}"))),
+        Some(&bob.token),
+    );
+    assert_eq!(
+        zi_code, 409,
+        "zero-install device key on POST /evidence must be rejected for unattributed verifying: {zi_body:?}"
+    );
+    let (rep_code, rep_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(full_pass_body(&t_zi, &format!("fk-{t_zi}"))),
+        Some(&lap_rep_token),
+    );
+    assert_eq!(
+        rep_code, 200,
+        "dedicated reporter must pass unattributed verifying task: {rep_body:?}"
+    );
+    assert_eq!(rep_body["task_status"], "verified");
+
+    // (3) Unauthenticated MCP heartbeat with fork_id and TEAMD_ACTOR=lap followed by
+    // `lap-reporter` cross-model evidence -> 200 verified.
+    let t_unauth_hb_rep = make_task(json!({"status": "running"}));
+    let (hb_code, hb_resp) = http_json(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "heartbeat",
+                "arguments": {
+                    "task_id": t_unauth_hb_rep,
+                    "host_id": "lap",
+                    "fork_id": "fk-lap-unauth-1",
+                    "phase": "claimed"
+                }
+            }
+        })),
+        None,
+    );
+    assert_eq!(hb_code, 200, "{hb_resp:?}");
+    assert_eq!(hb_resp["result"]["isError"], false, "{hb_resp:?}");
+    let (_, after_hb) = http_json("GET", &format!("{base}/api/tasks/{t_unauth_hb_rep}"), None, None);
+    assert_eq!(after_hb["fork_id"], "fk-lap-unauth-1");
+    assert_eq!(
+        http_json(
+            "POST",
+            &format!("{base}/api/tasks/{t_unauth_hb_rep}/transition"),
+            Some(json!({"status": "verifying", "actor": "lap"})),
+            None,
+        )
+        .0,
+        200
+    );
+    let (lap_ev_code, lap_ev_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(full_pass_body(&t_unauth_hb_rep, "fk-lap-unauth-1")),
+        Some(&lap_rep_token),
+    );
+    assert_eq!(
+        lap_ev_code, 200,
+        "lap-reporter cross-model evidence after unauthenticated heartbeat must succeed: {lap_ev_body:?}"
+    );
+    assert_eq!(lap_ev_body["task_status"], "verified");
+
+    // (4) Unauthenticated MCP heartbeat followed by MCP agent pass -> rejected.
+    let t_unauth_hb_mcp = make_task(json!({"status": "running"}));
+    let (hb2_code, hb2_resp) = http_json(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "heartbeat",
+                "arguments": {
+                    "task_id": t_unauth_hb_mcp,
+                    "host_id": "lap",
+                    "fork_id": "fk-lap-unauth-2",
+                    "phase": "claimed"
+                }
+            }
+        })),
+        None,
+    );
+    assert_eq!(hb2_code, 200, "{hb2_resp:?}");
+    assert_eq!(hb2_resp["result"]["isError"], false, "{hb2_resp:?}");
+    assert_eq!(
+        http_json(
+            "POST",
+            &format!("{base}/api/tasks/{t_unauth_hb_mcp}/transition"),
+            Some(json!({"status": "verifying", "actor": "lap"})),
+            None,
+        )
+        .0,
+        200
+    );
+    let mcp_pass_err = bob.call("submit_evidence", passing_check(&t_unauth_hb_mcp)).unwrap_err();
+    assert!(
+        mcp_pass_err.contains("human review"),
+        "MCP agent pass after unauthenticated heartbeat must be rejected: {mcp_pass_err}"
+    );
+    let (ev_zi_hb_code, ev_zi_hb_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(full_pass_body(&t_unauth_hb_mcp, "fk-lap-unauth-2")),
+        Some(&bob.token),
+    );
+    assert_eq!(
+        ev_zi_hb_code, 409,
+        "zero-install POST /evidence after unauthenticated heartbeat must return 409: {ev_zi_hb_body:?}"
+    );
 
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
