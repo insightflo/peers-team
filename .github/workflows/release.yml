@@ -99,27 +99,12 @@ jobs:
             '
           )"
 
-          install_sh_ver="$(
-            tr -d '\r' < scripts/install.sh | awk '
-              !found && index($0, "VERSION=\"${PEERS_TEAM_VERSION:-") == 1 {
-                val = substr($0, length("VERSION=\"${PEERS_TEAM_VERSION:-") + 1)
-                sub(/\}"[[:space:]]*$/, "", val)
-                print val
-                found=1
-              }
-            '
+          hardcoded_sh="$(
+            tr -d '\r' < scripts/install.sh | grep -En '^[[:space:]]*VERSION=.*v[0-9]+\.[0-9]+\.[0-9]+' || true
           )"
 
-          install_ps1_ver="$(
-            tr -d '\r' < scripts/install.ps1 | awk '
-              !found && /^[[:space:]]*\[string\]\$Version[[:space:]]*=[[:space:]]*'\''/ {
-                val = $0
-                sub(/^[[:space:]]*\[string\]\$Version[[:space:]]*=[[:space:]]*'\''/, "", val)
-                sub(/'\''.*$/, "", val)
-                print val
-                found=1
-              }
-            '
+          hardcoded_ps1="$(
+            tr -d '\r' < scripts/install.ps1 | grep -En '^[[:space:]]*(\[string\][[:space:]]*)?\$Version[[:space:]]*=.*v[0-9]+\.[0-9]+\.[0-9]+' || true
           )"
 
           mismatches=()
@@ -129,28 +114,24 @@ jobs:
             mismatches+=("Cargo.toml [workspace.package].version=${cargo_ver} (expected ${expected_ver})")
           fi
 
-          if [[ -z "${install_sh_ver}" ]]; then
-            mismatches+=("scripts/install.sh VERSION default: <missing> (expected ${RELEASE_TAG})")
-          elif [[ "${install_sh_ver}" != "${RELEASE_TAG}" ]]; then
-            mismatches+=("scripts/install.sh VERSION default=${install_sh_ver} (expected ${RELEASE_TAG})")
+          if [[ -n "${hardcoded_sh}" ]]; then
+            mismatches+=("scripts/install.sh must not hardcode a VERSION= default version: ${hardcoded_sh}")
           fi
 
-          if [[ -z "${install_ps1_ver}" ]]; then
-            mismatches+=("scripts/install.ps1 \$Version default: <missing> (expected ${RELEASE_TAG})")
-          elif [[ "${install_ps1_ver}" != "${RELEASE_TAG}" ]]; then
-            mismatches+=("scripts/install.ps1 \$Version default=${install_ps1_ver} (expected ${RELEASE_TAG})")
+          if [[ -n "${hardcoded_ps1}" ]]; then
+            mismatches+=("scripts/install.ps1 must not hardcode a \$Version = default version: ${hardcoded_ps1}")
           fi
 
           if [[ "${#mismatches[@]}" -gt 0 ]]; then
-            echo "::error::Release version mismatch for tag '${RELEASE_TAG}':" >&2
+            echo "::error::Release version alignment check failed for tag '${RELEASE_TAG}':" >&2
             for msg in "${mismatches[@]}"; do
               echo "  - ${msg}" >&2
             done
-            echo "Update Cargo.toml, scripts/install.sh, and scripts/install.ps1 to match '${RELEASE_TAG}' before releasing." >&2
+            echo "Update Cargo.toml to match '${RELEASE_TAG}' and remove hardcoded version defaults from scripts/install.sh and scripts/install.ps1 before releasing." >&2
             exit 1
           fi
 
-          echo "Release version alignment verified: tag=${RELEASE_TAG}, Cargo.toml=${cargo_ver}, scripts/install.sh=${install_sh_ver}, scripts/install.ps1=${install_ps1_ver}"
+          echo "Release version alignment verified: tag=${RELEASE_TAG}, Cargo.toml=${cargo_ver}, installers have no hardcoded default versions"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
