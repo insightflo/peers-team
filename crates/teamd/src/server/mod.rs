@@ -981,7 +981,7 @@ fn handle_connection(
             (req.method.as_str(), req.path.as_str()),
             ("OPTIONS", _)
                 | ("POST", "/heartbeat" | "/evidence" | "/join/preview" | "/join/redeem")
-                | ("GET", "/join")
+                | ("GET", "/join" | "/api/team/flow")
                 | ("POST" | "GET" | "DELETE", "/mcp")
         );
         if !member_allowed {
@@ -1009,7 +1009,10 @@ fn handle_connection(
         let machine_on_access_route = matches!(access, RequestAccess::Machine { .. })
             && (req.path.starts_with("/api/access/")
                 || req.path.starts_with("/api/mcp-gateway/"));
-        if !access.is_owner() && !machine_on_access_route {
+        let member_on_flow_route = access.member_person_id().is_some()
+            && req.method == "GET"
+            && req.path == "/api/team/flow";
+        if !access.is_owner() && !machine_on_access_route && !member_on_flow_route {
             let _ = unauthorized_response(&state.auth).write_to(&mut stream);
             return;
         }
@@ -1178,7 +1181,7 @@ fn dispatch_request(
         return mcp::handle_mcp_request(req, state, owner_actor);
     }
     match req.method.as_str() {
-        "GET" => handle_get(req, state),
+        "GET" => handle_get(req, state, access),
         "POST" => handle_post(req, state, peer_ip, access),
         "PATCH" => handle_patch(req, state),
         "DELETE" => handle_delete(req, state),

@@ -10969,3 +10969,88 @@ fn http_patch_task_stale_expected_version_after_claim_returns_409_and_preserves_
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn team_flow_defaults_params_and_matches_overview() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+
+    let (s, overview) = http_json("GET", &format!("{base}/api/team/overview"), None, None);
+    assert_eq!(s, 200, "{overview:?}");
+
+    let (s, flow) = http_json("GET", &format!("{base}/api/team/flow"), None, None);
+    assert_eq!(s, 200, "{flow:?}");
+    let days = flow["days"].as_array().expect("days array");
+    assert_eq!(days.len(), 14, "default days window should be 14");
+    assert!(flow["last7"]["done"].is_i64(), "{flow:?}");
+    assert!(flow["last7"]["created"].is_i64(), "{flow:?}");
+    let last = days.last().expect("last day");
+    assert_eq!(last["total"], overview["kpi"]["total"], "{last:?} vs {overview:?}");
+    assert_eq!(last["done"], overview["kpi"]["done"], "{last:?} vs {overview:?}");
+
+    // Explicit empty project_id behaves like omitted project_id; explicit days/tz work.
+    let (s, flow_explicit) = http_json(
+        "GET",
+        &format!("{base}/api/team/flow?project_id=&days=7&tz_offset_min=0"),
+        None,
+        None,
+    );
+    assert_eq!(s, 200, "{flow_explicit:?}");
+    let exp_days = flow_explicit["days"].as_array().expect("days array");
+    assert_eq!(exp_days.len(), 7);
+    let exp_last = exp_days.last().expect("last day");
+    assert_eq!(exp_last["total"], overview["kpi"]["total"]);
+    assert_eq!(exp_last["done"], overview["kpi"]["done"]);
+
+    // Clamping bounds are enforced by core when integers are out of range.
+    let (s, flow_min) = http_json("GET", &format!("{base}/api/team/flow?days=0"), None, None);
+    assert_eq!(s, 200, "{flow_min:?}");
+    assert_eq!(flow_min["days"].as_array().unwrap().len(), 1);
+    let (s, flow_max) = http_json("GET", &format!("{base}/api/team/flow?days=999"), None, None);
+    assert_eq!(s, 200, "{flow_max:?}");
+    assert_eq!(flow_max["days"].as_array().unwrap().len(), 90);
+
+    // Explicit project_id matches overview scoped to that project.
+    let (s, proj_ov) = http_json(
+        "GET",
+        &format!("{base}/api/team/overview?project_id=peers-bridge"),
+        None,
+        None,
+    );
+    assert_eq!(s, 200, "{proj_ov:?}");
+    let (s, proj_flow) = http_json(
+        "GET",
+        &format!("{base}/api/team/flow?project_id=peers-bridge&days=14&tz_offset_min=540"),
+        None,
+        None,
+    );
+    assert_eq!(s, 200, "{proj_flow:?}");
+    let proj_last = proj_flow["days"].as_array().unwrap().last().unwrap();
+    assert_eq!(proj_last["total"], proj_ov["kpi"]["total"]);
+    assert_eq!(proj_last["done"], proj_ov["kpi"]["done"]);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn team_flow_rejects_non_integer_query_params() {
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+
+    for qs in [
+        "days=abc",
+        "days=14.5",
+        "days=999999999999999999999999",
+        "tz_offset_min=kst",
+        "tz_offset_min=9.5",
+        "tz_offset_min=999999999999999999999999",
+    ] {
+        let (s, body) = http_json("GET", &format!("{base}/api/team/flow?{qs}"), None, None);
+        assert_eq!(s, 400, "expected 400 for {qs}, got {s}: {body:?}");
+        assert!(body["error"].as_str().is_some(), "missing error for {qs}: {body:?}");
+    }
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

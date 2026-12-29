@@ -54,7 +54,20 @@ fn refresh_remote_todos(
         .flatten()
 }
 
-pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+fn parse_optional_i64_query(req: &HttpRequest, key: &str) -> Result<Option<i64>, String> {
+    let Some(raw) = req.query_param(key).map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    raw.parse::<i64>()
+        .map(Some)
+        .map_err(|_| format!("{key} must be a valid integer."))
+}
+
+pub(super) fn handle_get(
+    req: &HttpRequest,
+    state: &ServerState,
+    access: &RequestAccess,
+) -> HttpResponse {
     let path = req.path.as_str();
     let parts = path_segments(path);
 
@@ -80,6 +93,41 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
             &conn,
             req.query_param("project_id"),
             req.query_param("milestone_id"),
+        ) {
+            Ok(data) => HttpResponse::json(200, data),
+            Err(e) => db_err_response(e),
+        };
+    }
+
+    if path == "/api/team/flow" {
+        let project_id = req
+            .query_param("project_id")
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let days = match parse_optional_i64_query(req, "days") {
+            Ok(v) => v,
+            Err(msg) => return HttpResponse::json(400, json!({"error": msg})),
+        };
+        let tz_offset_min = match parse_optional_i64_query(req, "tz_offset_min") {
+            Ok(v) => v,
+            Err(msg) => return HttpResponse::json(400, json!({"error": msg})),
+        };
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let person_id = access.member_person_id();
+        let allowed_projects: Option<HashSet<String>> = match person_id {
+            Some(pid) => match db::person_allowed_projects(&conn, pid) {
+                Ok(list) => Some(list.into_iter().collect()),
+                Err(e) => return db_err_response(e),
+            },
+            None => None,
+        };
+        return match db::get_team_flow(
+            &conn,
+            project_id,
+            days,
+            tz_offset_min,
+            allowed_projects.as_ref(),
+            person_id,
         ) {
             Ok(data) => HttpResponse::json(200, data),
             Err(e) => db_err_response(e),
