@@ -265,12 +265,51 @@ async function run() {
     await sleep(140);
   }
 
+  async function openInspectorAllView(listKind, labelText, waitMs = 220) {
+    const wentHome = await evalJs(`(() => {
+      const btn =
+        document.querySelector('.folder-tab[data-tab="portfolio"]') ||
+        document.querySelector('#mobBottomNav [data-mob-tab="portfolio"]') ||
+        document.querySelector('[data-tab="portfolio"]');
+      if (!btn) return false;
+      btn.click();
+      return true;
+    })()`);
+    if (!wentHome) return false;
+    await sleep(180);
+    const opened = await evalJs(`(async () => {
+      const card =
+        document.querySelector('#mainView .pf-card .pf-title') ||
+        document.querySelector('#mainView .pf-card') ||
+        document.querySelector('#mainView [data-project-id]');
+      if (!card) return false;
+      card.click();
+      await new Promise((r) => setTimeout(r, 220));
+      const allBtn =
+        document.querySelector('#rightInspector button[data-list="${listKind}"]') ||
+        Array.from(document.querySelectorAll('#rightInspector button, button')).find(
+          (b) => (b.textContent || '').includes(${JSON.stringify(labelText)})
+        );
+      if (!allBtn) return false;
+      allBtn.click();
+      await new Promise((r) => setTimeout(r, 120));
+      const insp = document.getElementById('rightInspector');
+      if (insp && insp.classList.contains('mob-open')) {
+        document.getElementById('btnMobCloseInsp')?.click();
+      }
+      return true;
+    })()`);
+    await sleep(waitMs);
+    return Boolean(opened);
+  }
+
   async function switchTab(tab, waitMs = 180) {
+    if (tab === 'areas') return openInspectorAllView('area', '영역 모두 보기', waitMs);
+    if (tab === 'inflight') return openInspectorAllView('pr', 'PR 모두 보기', waitMs);
     const clicked = await evalJs(`(() => {
       const btn =
         document.querySelector('.folder-tab[data-tab="${tab}"]') ||
         document.querySelector('#mobBottomNav [data-mob-tab="${tab}"]') ||
-        document.querySelector('.rail-btn[data-tab="${tab}"]') ||
         document.querySelector('[data-tab="${tab}"]');
       if (!btn) return false;
       btn.click();
@@ -417,8 +456,9 @@ async function run() {
       const navActive = document.querySelector('#mobBottomNav .mob-nav-btn[aria-current="page"]')
         || document.querySelector('#mobBottomNav .mob-nav-btn.active');
       const navInactive = document.querySelector('#mobBottomNav .mob-nav-btn:not([aria-current="page"])');
-      const sheetText = document.querySelector('#mobMoreSheet .mob-sheet-head h3')
-        || document.querySelector('.mob-sheet .mob-sheet-row')
+      const sheetText = document.querySelector('#mobSidebarDrawer .mob-drawer-head b')
+        || document.querySelector('#mobInboxSheet .mob-sheet-head h3')
+        || document.querySelector('.mob-sheet.open .mob-sheet-row')
         || document.querySelector('#rightInspector .insp-head');
       const mainText = document.querySelector('#mainView .task-title')
         || document.querySelector('#mainView .pf-title')
@@ -495,19 +535,56 @@ async function run() {
 
     if (strictMobile) {
       const desktopShell = await evalJs(`(() => {
-        const rail = document.getElementById('iconRail');
-        const railCs = rail ? getComputedStyle(rail) : null;
-        const railRect = rail ? rail.getBoundingClientRect() : null;
+        const ft = document.getElementById('folderTabs');
+        const ftCs = ft ? getComputedStyle(ft) : null;
+        const tabs = Array.from(document.querySelectorAll('#folderTabs .folder-tab')).map((el) => {
+          const clone = el.cloneNode(true);
+          clone.querySelectorAll('.ft-badge, .ft-num, .sr-only').forEach((n) => n.remove());
+          return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+        });
         const nav = document.getElementById('mobBottomNav');
         const navCs = nav ? getComputedStyle(nav) : null;
         const navRect = nav ? nav.getBoundingClientRect() : null;
         return {
-          railVisible: Boolean(rail && railCs && railCs.display !== 'none' && railRect && railRect.width > 20),
+          tabsVisible: Boolean(ft && ftCs && ftCs.display !== 'none'),
+          tabs,
+          hasIconRail: Boolean(document.getElementById('iconRail')),
+          hasOpsToolsMenu: Boolean(document.getElementById('opsToolsMenu')),
+          hasMobMoreTab: document.querySelectorAll('[data-mob-more-tab]').length > 0,
           mobNavHidden: !nav || !navCs || navCs.display === 'none' || !navRect || navRect.height === 0,
         };
       })()`);
-      assert(desktopShell.railVisible, 'Desktop 1440x900: #iconRail visible');
+      assert(desktopShell.tabsVisible, 'Desktop 1440x900: #folderTabs visible');
+      assert(
+        JSON.stringify(desktopShell.tabs) === JSON.stringify(['홈', '목표·일정', '할일', '결정', '팀']),
+        `Desktop 1440x900: 5-tab top bar [홈, 목표·일정, 할일, 결정, 팀] (got ${JSON.stringify(desktopShell.tabs)})`
+      );
+      assert(!desktopShell.hasIconRail, 'Desktop 1440x900: removed #iconRail absent');
+      assert(!desktopShell.hasOpsToolsMenu, 'Desktop 1440x900: removed #opsToolsMenu absent');
+      assert(!desktopShell.hasMobMoreTab, 'Desktop 1440x900: removed [data-mob-more-tab] absent');
       assert(desktopShell.mobNavHidden, 'Desktop 1440x900: #mobBottomNav hidden');
+
+      // Decisions 2-view contract check on desktop (확인할 일 / 대화)
+      await switchTab('threads');
+      const decModesDesk = await evalJs(`(() => {
+        const btns = Array.from(document.querySelectorAll('#threadModeSwitch button[data-thmode]'));
+        return {
+          modes: btns.map((b) => b.dataset.thmode || ''),
+          labels: btns.map((b) => {
+            const clone = b.cloneNode(true);
+            clone.querySelectorAll('.mob-seg-cnt, .badge, .sr-only').forEach((n) => n.remove());
+            return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+          }),
+          legacyCount: document.querySelectorAll('[data-thmode="lanes"], [data-thmode="quadrant"], [data-thmode="table"]').length,
+        };
+      })()`);
+      assert(
+        JSON.stringify(decModesDesk.modes) === JSON.stringify(['inbox', 'room']) &&
+        JSON.stringify(decModesDesk.labels) === JSON.stringify(['확인할 일', '대화']) &&
+        decModesDesk.legacyCount === 0,
+        `Desktop Decisions exposes strictly 2 views [확인할 일, 대화] (got ${JSON.stringify(decModesDesk)})`
+      );
+      await switchTab('portfolio');
     }
 
     await setTheme('dark');
@@ -530,12 +607,12 @@ async function run() {
     }
 
     // -------------------------------------------------------------------------
-    // 3. Mobile 390x844 (iPhone 14/15, Light + Dark, full 7-tab + sub-mode matrix)
+    // 3. Mobile 390x844 (iPhone 14/15, Light + Dark, 5-tab + inspector all-views + sub-mode matrix)
     // -------------------------------------------------------------------------
     await setViewport({ name: '390x844', width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await setTheme('light');
 
-    // 3a. All 7 tabs + sub-modes in Light mode
+    // 3a. 5 primary tabs + inspector-opened Areas / PR all-views in Light mode
     await switchTab('portfolio');
     await checkOverflow('390-light-portfolio', strictMobile);
     if (strictMobile) {
@@ -571,31 +648,61 @@ async function run() {
     await evalJs(`document.querySelector('[data-tmode="kanban"]')?.click()`);
     await sleep(140);
 
-    // Areas: map / baalda / table
-    await switchTab('areas');
-    for (const mode of ['map', 'baalda', 'table']) {
-      await evalJs(`document.querySelector('[data-amode="${mode}"]')?.click()`);
-      await sleep(160);
-      await checkOverflow(`390-light-areas-${mode}`, strictMobile);
+    // Areas all-view (opened via Home -> project card -> inspector "영역 모두 보기"): map / baalda / table
+    const areasOpenedMob = await switchTab('areas');
+    if (strictMobile) {
+      assert(areasOpenedMob, 'Mobile 390x844: "영역 모두 보기" opens via inspector');
     }
-    await evalJs(`document.querySelector('[data-amode="map"]')?.click()`);
-    await sleep(120);
+    if (areasOpenedMob) {
+      for (const mode of ['map', 'baalda', 'table']) {
+        await evalJs(`document.querySelector('[data-amode="${mode}"]')?.click()`);
+        await sleep(160);
+        await checkOverflow(`390-light-areas-${mode}`, strictMobile);
+      }
+      await evalJs(`document.querySelector('[data-amode="map"]')?.click()`);
+      await sleep(120);
+    }
 
-    // Inflight
-    await switchTab('inflight');
-    await checkOverflow('390-light-inflight', strictMobile);
+    // PR all-view (opened via Home -> project card -> inspector "PR 모두 보기")
+    const prsOpenedMob = await switchTab('inflight');
+    if (strictMobile) {
+      assert(prsOpenedMob, 'Mobile 390x844: "PR 모두 보기" opens via inspector');
+    }
+    if (prsOpenedMob) {
+      await checkOverflow('390-light-inflight', strictMobile);
+    }
 
-    // Threads: room / lanes / quadrant
+    // Decisions (결정): 2-view inbox (확인할 일) / room (대화)
     await switchTab('threads');
-    for (const mode of ['room', 'lanes', 'quadrant']) {
-      await evalJs(`document.querySelector('[data-thmode="${mode}"]')?.click()`);
+    const decModesMob = await evalJs(`(() => {
+      const btns = Array.from(document.querySelectorAll('#threadModeSwitch button[data-thmode]'));
+      return {
+        modes: btns.map((b) => b.dataset.thmode || ''),
+        labels: btns.map((b) => {
+          const clone = b.cloneNode(true);
+          clone.querySelectorAll('.mob-seg-cnt, .badge, .sr-only').forEach((n) => n.remove());
+          return (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+        }),
+        legacyCount: document.querySelectorAll('[data-thmode="lanes"], [data-thmode="quadrant"], [data-thmode="table"]').length,
+      };
+    })()`);
+    if (strictMobile) {
+      assert(
+        JSON.stringify(decModesMob.modes) === JSON.stringify(['inbox', 'room']) &&
+        JSON.stringify(decModesMob.labels) === JSON.stringify(['확인할 일', '대화']) &&
+        decModesMob.legacyCount === 0,
+        `Mobile Decisions exposes strictly 2 views [확인할 일, 대화] (got ${JSON.stringify(decModesMob)})`
+      );
+    }
+    for (const mode of ['inbox', 'room']) {
+      await evalJs(`document.querySelector('#threadModeSwitch [data-thmode="${mode}"]')?.click()`);
       await sleep(160);
       await checkOverflow(`390-light-threads-${mode}`, strictMobile);
       if (mode === 'room') {
         await saveScreenshot('mob-390-light-threads.png');
       }
     }
-    await evalJs(`document.querySelector('[data-thmode="room"]')?.click()`);
+    await evalJs(`document.querySelector('#threadModeSwitch [data-thmode="room"]')?.click()`);
     await sleep(120);
 
     // Devices
@@ -635,23 +742,33 @@ async function run() {
 
     // 3c. Strict Mobile Interactive Assertions on 390x844 (all read-only!)
     if (strictMobile) {
-      // (i) Bottom nav presence, >=5 slots, >=44px targets, aria-current update
+      // (i) Bottom nav presence, exact 5 slots (홈/목표·일정/할일/결정/팀), >=44px targets, aria-current update
       const navAudit = await evalJs(`(() => {
         const nav = document.getElementById('mobBottomNav');
         if (!nav) return { present: false };
         const rect = nav.getBoundingClientRect();
         const btns = Array.from(nav.querySelectorAll('button'));
+        const labels = btns.map((b) => {
+          const span = b.querySelector('span:not(.mob-nav-badge)');
+          return (span ? span.textContent : b.textContent || '').replace(/\\s+/g, ' ').trim();
+        });
         const minH = btns.length ? Math.min(...btns.map((b) => Math.round(b.getBoundingClientRect().height))) : 0;
         const minW = btns.length ? Math.min(...btns.map((b) => Math.round(b.getBoundingClientRect().width))) : 0;
         return {
           present: rect.height >= 48 && getComputedStyle(nav).display !== 'none',
           height: Math.round(rect.height),
           slotCount: btns.length,
+          labels,
           minH,
           minW,
         };
       })()`);
-      assert(navAudit.present && navAudit.slotCount >= 5, `Bottom nav visible >=48px with >=5 slots (got h=${navAudit.height}, slots=${navAudit.slotCount})`);
+      assert(
+        navAudit.present &&
+        navAudit.slotCount === 5 &&
+        JSON.stringify(navAudit.labels) === JSON.stringify(['홈', '목표·일정', '할일', '결정', '팀']),
+        `Bottom nav visible >=48px with exact 5 slots [홈, 목표·일정, 할일, 결정, 팀] (got h=${navAudit.height}, slots=${navAudit.slotCount}, labels=${JSON.stringify(navAudit.labels)})`
+      );
       assert(navAudit.minH >= 44 && navAudit.minW >= 44, `Bottom nav buttons >=44px (got ${navAudit.minW}x${navAudit.minH})`);
 
       // Verify aria-current="page" updates on tab switch
@@ -761,39 +878,34 @@ async function run() {
       const cmdClosed = await evalJs(`Boolean(document.getElementById('cmdBackdrop')?.hidden)`);
       assert(cmdClosed, 'Command palette closes on Escape');
 
-      // (v) #btnMobMore -> #mobMoreSheet with WBS/Areas/Devices/Onboarding/Guide access
-      const moreOpen = await evalJs(`(async () => {
-        const btn = document.getElementById('btnMobMore');
-        if (!btn) return { hasBtn: false };
+      // (v) #btnMobDrawer -> #mobSidebarDrawer + no legacy [data-mob-more-tab] + command palette quick-jump chips
+      const drawerCheck = await evalJs(`(async () => {
+        const legacyMoreTabs = document.querySelectorAll('[data-mob-more-tab]').length;
+        const btn = document.getElementById('btnMobDrawer');
+        if (!btn) return { hasBtn: false, legacyMoreTabs };
         btn.click();
         await new Promise((r) => setTimeout(r, 200));
-        const sheet = document.getElementById('mobMoreSheet');
-        const closeBtn = sheet?.querySelector('[data-close-sheet="mobMoreSheet"]');
+        const drawer = document.getElementById('mobSidebarDrawer');
+        const closeBtn = document.getElementById('btnMobDrawerClose');
         const closeRect = closeBtn ? closeBtn.getBoundingClientRect() : null;
         return {
           hasBtn: true,
-          opened: Boolean(sheet && sheet.classList.contains('open')),
-          hasWbs: Boolean(sheet?.querySelector('[data-mob-more-tab="wbs"]')),
-          hasAreas: Boolean(sheet?.querySelector('[data-mob-more-tab="areas"]')),
-          hasDevices: Boolean(sheet?.querySelector('[data-mob-more-tab="devices"]')),
-          hasOnboarding: Boolean(sheet?.querySelector('#btnMobMoreOnboarding')),
-          hasGuide: Boolean(sheet?.querySelector('#btnMobMoreGuide')),
+          legacyMoreTabs,
+          opened: Boolean(drawer && drawer.classList.contains('open')),
+          hasBody: Boolean(document.getElementById('mobSidebarDrawerBody')),
           closeMin: closeRect ? Math.round(Math.min(closeRect.width, closeRect.height)) : 0,
         };
       })()`);
-      assert(moreOpen.hasBtn && moreOpen.opened, '#btnMobMore opens #mobMoreSheet');
-      assert(
-        moreOpen.hasWbs && moreOpen.hasAreas && moreOpen.hasDevices && moreOpen.hasOnboarding && moreOpen.hasGuide,
-        '#mobMoreSheet exposes WBS/Areas/Devices/Onboarding/Guide controls'
-      );
-      if (moreOpen.closeMin > 0) {
-        assert(moreOpen.closeMin >= 44, `#mobMoreSheet close control >=44px (got ${moreOpen.closeMin}px)`);
+      assert(drawerCheck.legacyMoreTabs === 0, `Removed legacy [data-mob-more-tab] absent (got ${drawerCheck.legacyMoreTabs})`);
+      assert(drawerCheck.hasBtn && drawerCheck.opened && drawerCheck.hasBody, '#btnMobDrawer opens #mobSidebarDrawer');
+      if (drawerCheck.closeMin > 0) {
+        assert(drawerCheck.closeMin >= 44, `#mobSidebarDrawer close control >=44px (got ${drawerCheck.closeMin}px)`);
       }
-      await checkOverflow('390-dark-more-sheet', true);
-      await evalJs(`document.querySelector('#mobMoreSheet [data-close-sheet="mobMoreSheet"]')?.click()`);
+      await checkOverflow('390-dark-drawer', true);
+      await evalJs(`document.getElementById('btnMobDrawerClose')?.click()`);
       await sleep(200);
-      const moreClosed = await evalJs(`!document.getElementById('mobMoreSheet')?.classList.contains('open')`);
-      assert(moreClosed, '#mobMoreSheet closes cleanly');
+      const drawerClosed = await evalJs(`!document.getElementById('mobSidebarDrawer')?.classList.contains('open')`);
+      assert(drawerClosed, '#mobSidebarDrawer closes cleanly');
 
       // (vi) Onboarding entry renders cleanly on 390px (<=2px overflow, read-only)
       await evalJs(`(document.getElementById('btnOpenOnboardingFooter') || document.getElementById('btnOpenOnboarding'))?.click()`);
@@ -913,10 +1025,10 @@ async function run() {
         await send('Emulation.setEmulatedMedia', { features: [] });
         assert(reducedOk, 'prefers-reduced-motion media query responds to reduced motion');
 
-        // Desktop resize cleanup (390 -> 1440) closes open mobile sheet/drawer cleanly
-        await evalJs(`document.getElementById('btnMobMore')?.click()`);
+        // Desktop resize cleanup (390 -> 1440) closes open mobile drawer/sheets cleanly
+        await evalJs(`document.getElementById('btnMobDrawer')?.click()`);
         await sleep(180);
-        const openedBeforeResize = await evalJs(`Boolean(document.getElementById('mobMoreSheet')?.classList.contains('open'))`);
+        const openedBeforeResize = await evalJs(`Boolean(document.getElementById('mobSidebarDrawer')?.classList.contains('open'))`);
         await setViewport({ name: '1440x900', width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
         await sleep(220);
         const cleanedOnResize = await evalJs(`(() => {
@@ -932,7 +1044,7 @@ async function run() {
         })()`);
         assert(
           openedBeforeResize && cleanedOnResize.sheetClosed && cleanedOnResize.drawerClosed && cleanedOnResize.backdropsClosed,
-          `Resize 390->1440 cleanly closes open mobile sheet/drawer (${JSON.stringify(cleanedOnResize)})`
+          `Resize 390->1440 cleanly closes open mobile drawer/sheet (${JSON.stringify(cleanedOnResize)})`
         );
       }
     } else if (screenshotsDir) {
