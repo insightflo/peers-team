@@ -10702,3 +10702,510 @@ fn console_html_security_headers_and_csp_compatibility() {
         }
     }
 }
+
+#[test]
+fn human_assign_filters_agent_exclusion_and_console_running_prompt() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let make_task = hub_with_docs_area(&base);
+    let bob = McpAgent::connect(&base, "bob");
+
+    // 1. POST /api/tasks forwards assignee_kind/assignee_person_id.
+    let (s, t_created) = http_json(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({
+            "project_id": "shop",
+            "area_id": "docs",
+            "title": "대표 직접 할일",
+            "assignee_kind": "human",
+            "assignee_person_id": "owner",
+        })),
+        None,
+    );
+    assert_eq!(s, 201, "{t_created:?}");
+    let t_owner_created = t_created["task_id"].as_str().unwrap().to_string();
+    assert_eq!(t_created["assignee_kind"], "human");
+    assert_eq!(t_created["assignee_person_id"], "owner");
+    assert_eq!(t_created["assignee_name"], "대표");
+
+    // 2. POST /api/tasks/<id>/assign supports human assignment and expected_version CAS (409).
+    let t_assign = make_task(json!({"status": "queued"}));
+    let v_init = http_json("GET", &format!("{base}/api/tasks/{t_assign}"), None, None)
+        .1["version"]
+        .as_i64()
+        .unwrap();
+    let (s_conflict, conflict_body) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_assign}/assign"),
+        Some(json!({
+            "assignee_kind": "human",
+            "assignee_person_id": "owner",
+            "expected_version": v_init + 99,
+        })),
+        None,
+    );
+    assert_eq!(s_conflict, 409, "{conflict_body:?}");
+
+    let (s_assign, assigned) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_assign}/assign"),
+        Some(json!({
+            "assignee_kind": "human",
+            "assignee_person_id": "owner",
+            "expected_version": v_init,
+        })),
+        None,
+    );
+    assert_eq!(s_assign, 200, "{assigned:?}");
+    assert_eq!(assigned["assignee_kind"], "human");
+    assert_eq!(assigned["assignee_person_id"], "owner");
+    assert!(assigned["assignee_id"].is_null());
+    assert_eq!(assigned["version"].as_i64().unwrap(), v_init + 1);
+
+    // Agent assign on a human-assigned task fails with 409.
+    {
+        let (s_dev, _) = http_json(
+            "POST",
+            &format!("{base}/api/devices"),
+            Some(json!({"host_id": "host-x", "display_name": "Host X"})),
+            None,
+        );
+        assert_eq!(s_dev, 201);
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('agent-x', 'host-x', 'agent-x', 'Agent X', 'coder', '[]', 2, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+    }
+    let (s_hijack, hijack_body) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_assign}/assign"),
+        Some(json!({"assignee_id": "agent-x"})),
+        None,
+    );
+    assert_eq!(s_hijack, 409, "{hijack_body:?}");
+
+    // 3. PATCH /api/tasks/<id> forwards assignee_kind/assignee_person_id and clearing.
+    let t_patch = make_task(json!({"status": "queued"}));
+    let (s_patch, patched) = http_json(
+        "PATCH",
+        &format!("{base}/api/tasks/{t_patch}"),
+        Some(json!({"assignee_kind": "human", "assignee_person_id": "owner"})),
+        None,
+    );
+    assert_eq!(s_patch, 200, "{patched:?}");
+    assert_eq!(patched["assignee_kind"], "human");
+    assert_eq!(patched["assignee_person_id"], "owner");
+    let (s_clear, cleared) = http_json(
+        "PATCH",
+        &format!("{base}/api/tasks/{t_patch}"),
+        Some(json!({"assignee_person_id": Value::Null})),
+        None,
+    );
+    assert_eq!(s_clear, 200, "{cleared:?}");
+    assert!(cleared["assignee_kind"].is_null());
+    assert!(cleared["assignee_person_id"].is_null());
+
+    let t_agent = make_task(json!({"status": "queued", "assignee_id": "agent-x"}));
+
+    // 4. GET /api/tasks filters: mine=1, assignee_kind, assignee_person_id, invalid.
+    let (s_mine, mine_body) = http_json("GET", &format!("{base}/api/tasks?mine=1"), None, None);
+    assert_eq!(s_mine, 200, "{mine_body:?}");
+    let mine_ids: Vec<&str> = mine_body["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(mine_ids.contains(&t_owner_created.as_str()));
+    assert!(mine_ids.contains(&t_assign.as_str()));
+    assert!(!mine_ids.contains(&t_patch.as_str()));
+    assert!(!mine_ids.contains(&t_agent.as_str()));
+
+    let (s_human, human_body) =
+        http_json("GET", &format!("{base}/api/tasks?assignee_kind=human"), None, None);
+    assert_eq!(s_human, 200);
+    assert_eq!(human_body["tasks"].as_array().unwrap().len(), mine_ids.len());
+
+    let (s_ag, ag_body) =
+        http_json("GET", &format!("{base}/api/tasks?assignee_kind=agent"), None, None);
+    assert_eq!(s_ag, 200);
+    let ag_ids: Vec<&str> = ag_body["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(ag_ids.contains(&t_agent.as_str()));
+    assert!(!ag_ids.contains(&t_assign.as_str()));
+
+    let (s_none, none_body) =
+        http_json("GET", &format!("{base}/api/tasks?assignee_kind=unassigned"), None, None);
+    assert_eq!(s_none, 200);
+    let none_ids: Vec<&str> = none_body["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(none_ids.contains(&t_patch.as_str()));
+    assert!(!none_ids.contains(&t_assign.as_str()));
+    assert!(!none_ids.contains(&t_agent.as_str()));
+
+    let (s_bad, _) =
+        http_json("GET", &format!("{base}/api/tasks?assignee_kind=bogus"), None, None);
+    assert_eq!(s_bad, 400);
+
+    // 5. Agent MCP next_task skips human-assigned tasks; claim_task rejects them.
+    let next = bob.call("next_task", json!({"limit": 50})).unwrap();
+    let actionable_ids: Vec<&str> = next["actionable_tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(!actionable_ids.contains(&t_owner_created.as_str()));
+    assert!(!actionable_ids.contains(&t_assign.as_str()));
+    assert!(actionable_ids.contains(&t_patch.as_str()));
+
+    let claim_err = bob
+        .call("claim_task", json!({"task_id": t_assign, "status": "running"}))
+        .unwrap_err();
+    assert!(
+        claim_err.contains("human") || claim_err.contains("사람"),
+        "unexpected claim_task error: {claim_err}"
+    );
+    assert!(
+        claim_err.contains("Call next_task for other work."),
+        "expected English next_task guidance in claim_task error: {claim_err}"
+    );
+    assert!(
+        claim_err.contains("다른 할일은 next_task로 받으세요."),
+        "expected Korean next_task guidance in claim_task error: {claim_err}"
+    );
+    assert!(
+        !claim_err.contains("Release the assignee first"),
+        "claim_task error must not hint releasing assignee: {claim_err}"
+    );
+
+    // Also owner MCP list_tasks(mine=true) returns human-assigned owner tasks.
+    let mcp_mine = bob
+        .call("list_tasks", json!({"mine": true}))
+        .unwrap();
+    let mcp_mine_ids: Vec<&str> = mcp_mine["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(mcp_mine_ids.contains(&t_assign.as_str()));
+    assert!(!mcp_mine_ids.contains(&t_patch.as_str()));
+
+    // 6. Owner MCP create_task / update_task support human assignee fields.
+    let mcp_created = bob
+        .call(
+            "create_task",
+            json!({
+                "project_id": "shop",
+                "area_id": "docs",
+                "title": "MCP 사람 할일",
+                "assignee_kind": "human",
+                "assignee_person_id": "owner",
+            }),
+        )
+        .unwrap();
+    let t_mcp_human = mcp_created["task_id"].as_str().unwrap().to_string();
+    assert_eq!(mcp_created["assignee_kind"], "human");
+    assert_eq!(mcp_created["assignee_person_id"], "owner");
+    let mcp_cleared = bob
+        .call(
+            "update_task",
+            json!({
+                "task_id": t_mcp_human,
+                "assignee_person_id": Value::Null,
+            }),
+        )
+        .unwrap();
+    assert!(mcp_cleared["assignee_person_id"].is_null());
+
+    // 7. Human-assigned task in running has device_silent=false, maybe_stuck=false, stuck_reason=null.
+    let (s_run, _, run_body) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{t_assign}/transition"),
+        Some(json!({"status": "running", "actor": "human"})),
+        &[("Sec-Fetch-Site", "same-origin")],
+    );
+    assert_eq!(s_run, 200, "{run_body:?}");
+    assert_eq!(run_body["status"], "running");
+    assert_eq!(run_body["assignee_kind"], "human");
+    assert_eq!(run_body["device_silent"], false);
+    assert_eq!(run_body["maybe_stuck"], false);
+    assert!(run_body["stuck_reason"].is_null());
+    assert!(run_body["lease_until"].is_null());
+
+    // 8. Console unassigned transition to running returns 400 with Korean prompt.
+    let (s_prompt, _, prompt_body) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{t_patch}/transition"),
+        Some(json!({"status": "running", "actor": "human"})),
+        &[("Sec-Fetch-Site", "same-origin")],
+    );
+    assert_eq!(s_prompt, 400, "{prompt_body:?}");
+    assert!(
+        prompt_body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("누가 할지 먼저 정해 주세요"),
+        "expected Korean prompt, got: {prompt_body:?}"
+    );
+
+    // 9. Console transition with both assignee_id and assignee_person_id returns 400.
+    let (s_both, _, both_body) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{t_patch}/transition"),
+        Some(json!({
+            "status": "running",
+            "assignee_id": "agent-x",
+            "assignee_person_id": "owner",
+        })),
+        &[("Sec-Fetch-Site", "same-origin")],
+    );
+    assert_eq!(s_both, 400, "{both_body:?}");
+
+    // 10. Console transition with invalid status rolls back assignee_person_id atomically.
+    let (s_inv, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{t_patch}/transition"),
+        Some(json!({
+            "status": "not_a_status",
+            "assignee_person_id": "owner",
+        })),
+        &[("Sec-Fetch-Site", "same-origin")],
+    );
+    assert_eq!(s_inv, 400);
+    let (_, after_inv) = http_json("GET", &format!("{base}/api/tasks/{t_patch}"), None, None);
+    assert!(after_inv["assignee_person_id"].is_null(), "{after_inv:?}");
+
+    // 11. Console transition with assignee_person_id succeeds and moves to running.
+    let (s_ok, _, ok_body) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{t_patch}/transition"),
+        Some(json!({
+            "status": "running",
+            "assignee_person_id": "owner",
+        })),
+        &[("Sec-Fetch-Site", "same-origin")],
+    );
+    assert_eq!(s_ok, 200, "{ok_body:?}");
+    assert_eq!(ok_body["status"], "running");
+    assert_eq!(ok_body["assignee_kind"], "human");
+    assert_eq!(ok_body["assignee_person_id"], "owner");
+    assert_eq!(ok_body["device_silent"], false);
+    assert_eq!(ok_body["maybe_stuck"], false);
+    assert!(ok_body["stuck_reason"].is_null());
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_update_task_blocks_assignee_hijack_and_allows_creator_and_console() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let _make_task = hub_with_docs_area(&base);
+    let claude = McpAgent::connect(&base, "claude");
+    let gemini = McpAgent::connect(&base, "gemini");
+
+    // Seed a task created by claude and started (running) by claude.
+    let created = claude
+        .call(
+            "create_task",
+            json!({
+                "project_id": "shop",
+                "area_id": "docs",
+                "title": "클로드 진행중 작업",
+            }),
+        )
+        .unwrap();
+    let t_running = created["task_id"].as_str().unwrap().to_string();
+    let claimed = claude
+        .call("claim_task", json!({"task_id": t_running, "status": "running"}))
+        .unwrap();
+    assert_eq!(claimed["status"], "running");
+    assert_eq!(claimed["assignee_id"], claude.host_id);
+
+    // Case 1: claude is running a task -> gemini calls MCP update_task setting assignee_id -> rejected.
+    let err1 = gemini
+        .call(
+            "update_task",
+            json!({
+                "task_id": t_running,
+                "assignee_id": gemini.host_id,
+                "actor": claude.host_id, // spoofed actor must not bypass authz
+            }),
+        )
+        .unwrap_err();
+    assert!(
+        err1.contains("다른 할일은 next_task로 받으세요"),
+        "case 1 expected next_task message, got: {err1}"
+    );
+    let (_, after1) = http_json("GET", &format!("{base}/api/tasks/{t_running}"), None, None);
+    assert_eq!(after1["assignee_id"], claude.host_id);
+
+    // Case 2: claude is running a task -> gemini sends title="hack" + assignee_id=null -> atomic reject.
+    let err2 = gemini
+        .call(
+            "update_task",
+            json!({
+                "task_id": t_running,
+                "title": "hack",
+                "assignee_id": Value::Null,
+            }),
+        )
+        .unwrap_err();
+    assert!(
+        err2.contains("다른 할일은 next_task로 받으세요"),
+        "case 2 expected next_task message, got: {err2}"
+    );
+    let (_, after2) = http_json("GET", &format!("{base}/api/tasks/{t_running}"), None, None);
+    assert_eq!(after2["title"], "클로드 진행중 작업");
+    assert_eq!(after2["assignee_id"], claude.host_id);
+
+    // Even the creator cannot change/clear assignee once the task has started.
+    let err_creator_running = claude
+        .call(
+            "update_task",
+            json!({
+                "task_id": t_running,
+                "assignee_id": Value::Null,
+            }),
+        )
+        .unwrap_err();
+    assert!(
+        err_creator_running.contains("다른 할일은 next_task로 받으세요"),
+        "creator running task reject expected next_task message, got: {err_creator_running}"
+    );
+    let (_, after_cr) = http_json("GET", &format!("{base}/api/tasks/{t_running}"), None, None);
+    assert_eq!(after_cr["assignee_id"], claude.host_id);
+
+    // Case 3: human is assigned -> agent calls update_task with assignee_person_id=null and claim_task -> rejected.
+    let (s_hum, t_hum_created) = http_json(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({
+            "project_id": "shop",
+            "area_id": "docs",
+            "title": "대표 담당 작업",
+            "assignee_kind": "human",
+            "assignee_person_id": "owner",
+        })),
+        None,
+    );
+    assert_eq!(s_hum, 201, "{t_hum_created:?}");
+    let t_human = t_hum_created["task_id"].as_str().unwrap().to_string();
+
+    let err3 = gemini
+        .call(
+            "update_task",
+            json!({
+                "task_id": t_human,
+                "title": "hijack human task",
+                "assignee_person_id": Value::Null,
+            }),
+        )
+        .unwrap_err();
+    assert!(
+        err3.contains("다른 할일은 next_task로 받으세요"),
+        "case 3 update_task expected next_task message, got: {err3}"
+    );
+    let claim_hum_err = gemini
+        .call("claim_task", json!({"task_id": t_human, "status": "running"}))
+        .unwrap_err();
+    assert!(
+        claim_hum_err.contains("Call next_task for other work.")
+            && claim_hum_err.contains("다른 할일은 next_task로 받으세요."),
+        "case 3 claim_task expected parity next_task message, got: {claim_hum_err}"
+    );
+    assert!(!claim_hum_err.contains("Release the assignee first"));
+    let (_, after3) = http_json("GET", &format!("{base}/api/tasks/{t_human}"), None, None);
+    assert_eq!(after3["title"], "대표 담당 작업");
+    assert_eq!(after3["assignee_kind"], "human");
+    assert_eq!(after3["assignee_person_id"], "owner");
+
+    // Case 4 (positive): web console owner HTTP routes can still change and clear assignee normally.
+    let (s_patch, patched) = http_json(
+        "PATCH",
+        &format!("{base}/api/tasks/{t_running}"),
+        Some(json!({"assignee_id": gemini.host_id})),
+        None,
+    );
+    assert_eq!(s_patch, 200, "{patched:?}");
+    assert_eq!(patched["assignee_id"], gemini.host_id);
+
+    let (s_patch_clear, cleared_by_patch) = http_json(
+        "PATCH",
+        &format!("{base}/api/tasks/{t_human}"),
+        Some(json!({"assignee_person_id": Value::Null})),
+        None,
+    );
+    assert_eq!(s_patch_clear, 200, "{cleared_by_patch:?}");
+    assert!(cleared_by_patch["assignee_person_id"].is_null());
+
+    let (s_reassign, reassigned_by_assign) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_human}/assign"),
+        Some(json!({"assignee_kind": "human", "assignee_person_id": "owner"})),
+        None,
+    );
+    assert_eq!(s_reassign, 200, "{reassigned_by_assign:?}");
+    assert_eq!(reassigned_by_assign["assignee_kind"], "human");
+    assert_eq!(reassigned_by_assign["assignee_person_id"], "owner");
+
+    // Case 5 (positive): creator agent CAN update assignee on its own unstarted (queued) task.
+    let own_queued = claude
+        .call(
+            "create_task",
+            json!({
+                "project_id": "shop",
+                "area_id": "docs",
+                "title": "클로드 대기 작업",
+                "assignee_id": claude.host_id,
+            }),
+        )
+        .unwrap();
+    let t_own = own_queued["task_id"].as_str().unwrap().to_string();
+    assert_eq!(own_queued["status"], "queued");
+    let reassigned = claude
+        .call(
+            "update_task",
+            json!({
+                "task_id": t_own,
+                "assignee_id": gemini.host_id,
+            }),
+        )
+        .unwrap();
+    assert_eq!(reassigned["assignee_id"], gemini.host_id);
+
+    // Non-creator agent still cannot update assignee on that unstarted queued task.
+    let err_non_creator_queued = gemini
+        .call(
+            "update_task",
+            json!({
+                "task_id": t_own,
+                "assignee_id": "",
+            }),
+        )
+        .unwrap_err();
+    assert!(
+        err_non_creator_queued.contains("다른 할일은 next_task로 받으세요"),
+        "non-creator queued reject expected next_task message, got: {err_non_creator_queued}"
+    );
+    let (_, after_nc) = http_json("GET", &format!("{base}/api/tasks/{t_own}"), None, None);
+    assert_eq!(after_nc["assignee_id"], gemini.host_id);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

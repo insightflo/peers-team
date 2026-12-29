@@ -1178,7 +1178,7 @@ fn dispatch_request(
         return mcp::handle_mcp_request(req, state, owner_actor);
     }
     match req.method.as_str() {
-        "GET" => handle_get(req, state),
+        "GET" => handle_get(req, state, access),
         "POST" => handle_post(req, state, peer_ip, access),
         "PATCH" => handle_patch(req, state),
         "DELETE" => handle_delete(req, state),

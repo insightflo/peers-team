@@ -857,11 +857,87 @@ pub(super) fn handle_post(
     // POST /api/tasks/<id>/assign
     if parts.len() == 4 && parts[0] == "api" && parts[1] == "tasks" && parts[3] == "assign" {
         let task_id = parts[2];
+        let assignee_kind = body
+            .get("assignee_kind")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let assignee_person_id = body
+            .get("assignee_person_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let assignee_id = body
             .get("assignee_id")
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or("");
+        let actor = body
+            .get("actor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("human");
+
+        if let Some(ref kind) = assignee_kind {
+            if !db::VALID_ASSIGNEE_KINDS.contains(&kind.as_str()) {
+                return HttpResponse::json(
+                    400,
+                    json!({"error": format!("Invalid assignee_kind: {kind} (expected 'agent' or 'human').")}),
+                );
+            }
+        }
+        if assignee_kind.as_deref() == Some("human") || assignee_person_id.is_some() {
+            if assignee_kind.as_deref() == Some("agent") {
+                return HttpResponse::json(
+                    400,
+                    json!({"error": "assignee_kind='agent'일 때 assignee_person_id를 함께 지정할 수 없습니다."}),
+                );
+            }
+            if !assignee_id.is_empty() {
+                return HttpResponse::json(
+                    400,
+                    json!({"error": "에이전트 담당자(assignee_id)와 사람 담당자(assignee_person_id)를 동시에 지정할 수 없습니다."}),
+                );
+            }
+            let Some(person_id) = assignee_person_id else {
+                return HttpResponse::json(
+                    400,
+                    json!({"error": "assignee_person_id is required."}),
+                );
+            };
+            let expected_version = match body.get("expected_version") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_i64() {
+                    Some(n) => Some(n),
+                    None => {
+                        return HttpResponse::json(
+                            400,
+                            json!({"error": "expected_version must be an integer >= 1."}),
+                        );
+                    }
+                },
+            };
+            let updated = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                match db::assign_task_to_human(&conn, task_id, person_id, actor, expected_version)
+                {
+                    Ok(u) => u,
+                    Err(e) => return db_err_response(e),
+                }
+            };
+            state.publish(
+                "task_assigned",
+                Some(json!({
+                    "task_id": task_id,
+                    "assignee_kind": updated.get("assignee_kind").cloned().unwrap_or(Value::Null),
+                    "assignee_id": updated.get("assignee_id").cloned().unwrap_or(Value::Null),
+                    "assignee_person_id": updated.get("assignee_person_id").cloned().unwrap_or(Value::Null),
+                    "status": updated.get("status").cloned().unwrap_or(Value::Null),
+                })),
+            );
+            return HttpResponse::json(200, updated);
+        }
+
         if assignee_id.is_empty() {
             return HttpResponse::json(400, json!({"error": "assignee_id is required."}));
         }
@@ -870,11 +946,6 @@ pub(super) fn handle_post(
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let verifier_id = body.get("verifier_id").and_then(Value::as_str);
-        let actor = body
-            .get("actor")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("human");
         let broker_msg_id = body.get("broker_msg_id").and_then(Value::as_i64);
 
         let updated = {
@@ -912,7 +983,9 @@ pub(super) fn handle_post(
             "task_assigned",
             Some(json!({
                 "task_id": task_id,
+                "assignee_kind": updated.get("assignee_kind").cloned().unwrap_or(Value::Null),
                 "assignee_id": updated.get("assignee_id").cloned().unwrap_or(Value::Null),
+                "assignee_person_id": updated.get("assignee_person_id").cloned().unwrap_or(Value::Null),
                 "status": updated.get("status").cloned().unwrap_or(Value::Null),
             })),
         );
@@ -956,8 +1029,49 @@ pub(super) fn handle_post(
             .filter(|s| !s.is_empty())
             .unwrap_or("human");
         let close_reason = body.get("close_reason").and_then(Value::as_str);
-        let assignee_id = body.get("assignee_id").and_then(Value::as_str);
+        let assignee_id = body
+            .get("assignee_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let assignee_kind = body
+            .get("assignee_kind")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let assignee_person_id = body
+            .get("assignee_person_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let priority = body.get("priority").and_then(Value::as_str);
+
+        if let Some(ref kind) = assignee_kind {
+            if !db::VALID_ASSIGNEE_KINDS.contains(&kind.as_str()) {
+                return HttpResponse::json(
+                    400,
+                    json!({"error": format!("Invalid assignee_kind: {kind} (expected 'agent' or 'human').")}),
+                );
+            }
+        }
+        if assignee_id.is_some() && assignee_person_id.is_some() {
+            return HttpResponse::json(
+                400,
+                json!({"error": "에이전트 담당자(assignee_id)와 사람 담당자(assignee_person_id)를 동시에 지정할 수 없습니다."}),
+            );
+        }
+        if assignee_kind.as_deref() == Some("human") && assignee_person_id.is_none() {
+            return HttpResponse::json(
+                400,
+                json!({"error": "사람 담당자(assignee_person_id)를 선택해 주세요."}),
+            );
+        }
+        if assignee_kind.as_deref() == Some("agent") && assignee_person_id.is_some() {
+            return HttpResponse::json(
+                400,
+                json!({"error": "assignee_kind='agent'일 때 assignee_person_id를 함께 지정할 수 없습니다."}),
+            );
+        }
 
         let updated = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -997,15 +1111,30 @@ pub(super) fn handle_post(
             } else if new_status == "verifying" && prev_status == "verifying" {
                 return HttpResponse::json(200, task);
             }
-            let transitioned = match db::transition_task(
-                &conn,
-                task_id,
-                new_status,
-                actor,
-                close_reason,
-                assignee_id,
-                priority,
-            ) {
+            if new_status == "running" && is_person_at_console(req, access) {
+                if let Err(e) = db::require_assignee_for_running(
+                    &conn,
+                    task_id,
+                    assignee_id,
+                    assignee_person_id,
+                ) {
+                    return db_err_response(e);
+                }
+            }
+            let transitioned = match db::with_transaction(&conn, |c| {
+                if let Some(pid) = assignee_person_id {
+                    db::assign_task_to_human(c, task_id, pid, actor, None)?;
+                }
+                db::transition_task(
+                    c,
+                    task_id,
+                    new_status,
+                    actor,
+                    close_reason,
+                    assignee_id,
+                    priority,
+                )
+            }) {
                 Ok(u) => u,
                 Err(e) => return db_err_response(e),
             };

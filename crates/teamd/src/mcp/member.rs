@@ -760,12 +760,22 @@ pub(super) fn execute_member_tool(
                     return tool_result_err(e);
                 }
             }
-            let all = match db::list_tasks(
+            let mine = args.get("mine").and_then(Value::as_bool).unwrap_or(false);
+            let assignee_person_id = opt_nonempty(args, "assignee_person_id")
+                .or_else(|| mine.then_some(person_id));
+            let assignee_kind = opt_nonempty(args, "assignee_kind")
+                .or_else(|| mine.then_some("human"));
+            let all = match db::list_tasks_filtered(
                 &conn,
-                pid,
-                opt_nonempty(args, "milestone_id"),
-                opt_nonempty(args, "status"),
-                opt_nonempty(args, "area_id"),
+                &db::TaskFilter {
+                    project_id: pid,
+                    milestone_id: opt_nonempty(args, "milestone_id"),
+                    status: opt_nonempty(args, "status"),
+                    area_id: opt_nonempty(args, "area_id"),
+                    assignee_kind,
+                    assignee_person_id,
+                    ..Default::default()
+                },
             ) {
                 Ok(v) => v,
                 Err(e) => return tool_result_err(e.to_string()),
@@ -799,6 +809,7 @@ pub(super) fn execute_member_tool(
                 // but are excluded from actionable recommendations until approved.
                 if !allowed.contains(tp)
                     || db::is_unapproved_proposal(&t)
+                    || db::is_human_assignee(&t)
                     || !task_visible_to_member(&t, person_id)
                 {
                     continue;
@@ -895,6 +906,9 @@ pub(super) fn execute_member_tool(
                 return tool_result_err(format!(
                     "Task {task_id} is a proposal awaiting owner approval before it can be claimed or transitioned."
                 ));
+            }
+            if let Err(e) = db::check_not_human_assigned(&conn, task_id) {
+                return tool_result_err(e.to_string());
             }
             if cur == "blocked" && new_status != "blocked" {
                 return tool_result_err(format!(
@@ -1096,6 +1110,35 @@ pub(super) fn execute_member_tool(
                     body.insert(key.to_string(), v.clone());
                 }
             }
+            let raw_kind = opt_nonempty(args, "assignee_kind").map(|s| s.to_ascii_lowercase());
+            let raw_person = opt_nonempty(args, "assignee_person_id");
+            if let Some(ref k) = raw_kind {
+                if !db::VALID_ASSIGNEE_KINDS.contains(&k.as_str()) {
+                    return tool_result_err(format!(
+                        "Invalid assignee_kind: {k} (expected 'agent' or 'human')."
+                    ));
+                }
+            }
+            if raw_kind.as_deref() == Some("human") || raw_person.is_some() {
+                if raw_kind.as_deref() == Some("agent") {
+                    return tool_result_err(
+                        "assignee_kind='agent'일 때 assignee_person_id를 함께 지정할 수 없습니다.",
+                    );
+                }
+                let target_pid = raw_person.unwrap_or(person_id);
+                if target_pid != person_id {
+                    return tool_result_err(
+                        "Invited members can only assign proposed tasks to themselves.",
+                    );
+                }
+                body.insert("assignee_kind".into(), Value::String("human".to_string()));
+                body.insert(
+                    "assignee_person_id".into(),
+                    Value::String(target_pid.to_string()),
+                );
+            } else if raw_kind.as_deref() == Some("agent") {
+                body.insert("assignee_kind".into(), Value::String("agent".to_string()));
+            }
             if let Some(raw_deps) = args.get("depends_on").filter(|v| !v.is_null()) {
                 match db::validate_and_resolve_depends_on(
                     &conn,
@@ -1162,6 +1205,41 @@ pub(super) fn execute_member_tool(
                 for key in ["title", "description", "acceptance_criteria"] {
                     if let Some(v) = args.get(key) {
                         filtered.insert(key.to_string(), v.clone());
+                    }
+                }
+                if args.get("assignee_kind").is_some() || args.get("assignee_person_id").is_some() {
+                    let raw_kind = args
+                        .get("assignee_kind")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_ascii_lowercase());
+                    let raw_person = args
+                        .get("assignee_person_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim);
+                    if let Some(ref k) = raw_kind {
+                        if !k.is_empty() && !db::VALID_ASSIGNEE_KINDS.contains(&k.as_str()) {
+                            return tool_result_err(format!(
+                                "Invalid assignee_kind: {k} (expected 'agent' or 'human')."
+                            ));
+                        }
+                    }
+                    if let Some(pid) = raw_person.filter(|s| !s.is_empty()) {
+                        if pid != person_id {
+                            return tool_result_err(
+                                "Invited members can only assign proposed tasks to themselves.",
+                            );
+                        }
+                    }
+                    if let Some(v) = args.get("assignee_kind") {
+                        filtered.insert("assignee_kind".to_string(), v.clone());
+                    }
+                    if let Some(v) = args.get("assignee_person_id") {
+                        filtered.insert("assignee_person_id".to_string(), v.clone());
+                    } else if raw_kind.as_deref() == Some("human") {
+                        filtered.insert(
+                            "assignee_person_id".to_string(),
+                            Value::String(person_id.to_string()),
+                        );
                     }
                 }
                 if let Some(raw_deps) = args.get("depends_on") {
