@@ -596,8 +596,20 @@
         const leaseCol = leasePct > 85 ? '#dc2626' : leasePct > 50 ? '#d97706' : '#10b981';
         const hbAge = (devPres.presence === 'online' || devPres.presence === 'slow') ? fmtTimeAgo(d.last_seen_at) : devPres.lbl;
         const isDevSel = state.selected?.type === 'device' && state.selected?.id === d.host_id;
-        const devNameDisp = truncSvgText(d.display_name || d.host_id, 17);
-        const devHostDisp = truncSvgText(d.tailscale_ip || d.host_id, 15);
+        const rawOsFallback = (() => {
+          const raw = `${d.os || ''} ${d.platform || ''} ${d.host_id || ''} ${d.display_name || ''}`.toLowerCase();
+          if (raw.includes('mac') || raw.includes('darwin')) return 'macOS';
+          if (raw.includes('win')) return 'Windows';
+          if (raw.includes('linux') || raw.includes('ubuntu') || raw.includes('a1')) return 'Linux';
+          return d.os || '컴퓨터';
+        })();
+        const devNameDisp = truncSvgText(d.display_name || d.hostname || rawOsFallback, 17);
+        const cleanHostLbl = d.tailscale_ip
+          || (d.hostname && !/^mcp-/i.test(d.hostname) ? d.hostname : '')
+          || (d.host_id && !/^mcp-/i.test(d.host_id) ? d.host_id : '')
+          || (d.display_name && !/^mcp-/i.test(d.display_name) ? d.display_name : '')
+          || rawOsFallback;
+        const devHostDisp = truncSvgText(cleanHostLbl, 15);
 
         const canHorizontalMembers = members.length <= 1 || (!isMultiRow && rowPitch >= members.length * 134 + 12);
         const memberNodes = members.map((m, mi) => {
@@ -902,7 +914,7 @@
           </div>
           ${(quietCnt > 0 || state.topoHideOffline) ? `<button type="button" class="btn xs ${state.topoHideOffline ? 'primary' : 'ghost'}" id="btnInlineHideOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}">${state.topoHideOffline ? '신호 없음 표시' : '신호 없음 숨기기'}</button>` : ''}
         </div>
-        <div class="mob-dev-cards">
+        <div class="dev-cards-grid">
           ${devs.map(d => {
             const hb = hbClass(d);
             const dMembers = d.members || [];

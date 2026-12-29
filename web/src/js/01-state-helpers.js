@@ -73,7 +73,7 @@
     calCursorMs: Date.now(),
     taskViewMode: 'kanban', // kanban | matrix | table
     areaViewMode: 'map', // map | baalda | table
-    threadViewMode: 'room', // room | lanes | quadrant | table
+    threadViewMode: 'inbox', // inbox | room
     activeThreadId: '',
     roomCategory: 'all', // all | immediate | gate | cross | resolved
     roomPeerFilter: '',

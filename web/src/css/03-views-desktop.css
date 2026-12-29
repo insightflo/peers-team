@@ -1987,7 +1987,7 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   border-radius:var(--r-pill);padding:1px 7px;font:600 9.5px var(--mono);cursor:pointer;
 }
 .room-kind-pill.active{background:var(--charcoal);color:var(--charcoal-text);border-color:var(--charcoal)}
-.room-head{position:sticky;top:0;z-index:8;background:var(--surface)}
+.room-head{position:relative;z-index:8;background:var(--surface)}
 .md-code{
   font:600 11px var(--mono);padding:1px 5px;border-radius:4px;
   background:var(--surface-3);border:1px solid var(--border);color:var(--cyan);
@@ -2059,7 +2059,8 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   .inspector{width:300px}
   .topbar{padding:0 10px;gap:6px}
   .brand small{display:none}
-  .search-wrap{flex:0 1 170px;min-width:110px}
+  .top-left .pill-select:first-of-type{min-width:0;max-width:165px}
+  .search-wrap{flex:1 1 120px;min-width:84px;max-width:170px}
   .pill-select select{max-width:120px}
   .inf-p2p-stepper{grid-template-columns:repeat(3,minmax(0,1fr))}
   .folder-tabs{padding:3px 12px 0;gap:4px;overflow-x:auto}
@@ -2068,7 +2069,22 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
 @media (max-width:1040px){
   .sub-sidebar{display:none}
   .inspector{width:290px}
+  .search-kbd{display:none!important}
+  .search-wrap input{padding-right:24px}
+  .top-left{gap:6px}
+  .top-left .btn.xs{padding:0 6px;font-size:10.5px}
+  .top-right{gap:4px}
   .top-right .btn.sm{padding:0 6px;font-size:10.5px}
+  .top-right .status-chip{padding:0 8px;font-size:10.5px}
+}
+@media (min-width:821px) and (max-width:940px){
+  #globalMilestoneSel,.top-left .pill-select:nth-of-type(2),.top-left .pill-select label{display:none}
+  #btnEditProjectTop,#topApiChip{display:none}
+  .brand b{font-size:13px}
+  .top-left .pill-select:first-of-type{max-width:138px}
+  .top-left .pill-select select{max-width:118px}
+  .search-wrap{flex:1 1 100px;min-width:84px;max-width:160px}
+  #topAlertChip{max-width:112px;flex-shrink:0}
 }
 
 /* v0.2.4 PR 5: human assignee badge, mine filter chip, unassigned-to-running inline prompt */

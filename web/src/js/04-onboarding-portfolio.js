@@ -1592,7 +1592,7 @@
             return `<div class="kpi-card ${toneCls} ${isActive ? 'kpi-active' : ''}" data-hm-kpi-wrap="${esc(k.key)}">
               <button type="button" class="hm-kpi-hit" data-hm-kpi="${esc(k.key)}"${isZero ? ' aria-disabled="true" data-noref="zero" disabled' : ''} aria-label="${esc(ariaLabel)}">
                 <span class="k-lbl">${esc(k.label)}</span>
-                <span class="k-val tabular-nums">${esc(k.display)}</span>
+                <span class="k-val tabular-nums" data-noref="parent-hit">${esc(k.display)}</span>
               </button>
               ${subHtml}
             </div>`;
@@ -1600,13 +1600,13 @@
           if (isZero && (k.key === 'late' || k.key === 'inbox')) {
             return `<div class="kpi-card is-zero ${toneCls}" aria-disabled="true" data-noref="zero" aria-label="${esc(ariaLabel)}">
               <span class="k-lbl">${esc(k.label)}</span>
-              <span class="k-val tabular-nums">${esc(k.display)}</span>
+              <span class="k-val tabular-nums" data-noref="zero">${esc(k.display)}</span>
               ${subHtml}
             </div>`;
           }
           return `<div class="kpi-card clickable ${toneCls} ${isActive ? 'kpi-active' : ''}" role="button" tabindex="0" data-hm-kpi="${esc(k.key)}" aria-label="${esc(ariaLabel)}">
             <span class="k-lbl">${esc(k.label)}</span>
-            <span class="k-val tabular-nums">${esc(k.display)}</span>
+            <span class="k-val tabular-nums" data-noref="parent-hit">${esc(k.display)}</span>
             ${subHtml}
           </div>`;
         }).join('')}
@@ -1631,7 +1631,7 @@
         <div class="hm-inbox-head">
           <div class="hm-inbox-head-left">
             <h3 class="hm-inbox-heading">확인할 일</h3>
-            <span class="hm-inbox-cnt tabular-nums">${esc(hmInboxCountLbl)}</span>
+            <span class="hm-inbox-cnt tabular-nums" data-noref="parent-hit">${esc(hmInboxCountLbl)}</span>
           </div>
           ${homeModel.inboxOverflowCount > 0 ? `<button type="button" class="btn xs ghost" data-list="decision" data-filter="${esc(encodeRefFilter({ view: 'inbox', ...(state.projectId ? { project: state.projectId } : {}) }))}">전체 보기 (+${homeModel.inboxOverflowCount}) →</button>` : ''}
         </div>
@@ -1706,7 +1706,7 @@
         <div class="hm-card-head">
           <div class="hm-inbox-head-left">
             <h3 class="hm-inbox-heading">목표와 일정</h3>
-            <span class="hm-inbox-cnt tabular-nums">${homeModel.hasData ? `${hmMsList.length}개` : '집계 없음'}</span>
+            <span class="hm-inbox-cnt tabular-nums" data-noref="parent-hit">${homeModel.hasData ? `${hmMsList.length}개` : '집계 없음'}</span>
           </div>
           <button type="button" class="btn xs ghost" data-list="milestone"${state.projectId ? ` data-filter="${esc(encodeRefFilter({ project: state.projectId }))}"` : ''}>전체 일정 →</button>
         </div>
@@ -1791,7 +1791,7 @@
         <div class="hm-card-head">
           <div class="hm-inbox-head-left">
             <h3 class="hm-inbox-heading">지난 2주 진척</h3>
-            ${hmFlow && hmFlow.hasPoints ? `<span class="hm-inbox-cnt tabular-nums">${hmFlow.days.length}일</span>` : ''}
+            ${hmFlow && hmFlow.hasPoints ? `<span class="hm-inbox-cnt tabular-nums" data-noref="parent-hit">${hmFlow.days.length}일</span>` : ''}
           </div>
         </div>
         ${hmFlowBodyHtml}
@@ -1867,7 +1867,7 @@
         <div class="hm-card-head">
           <div class="hm-inbox-head-left">
             <h3 class="hm-inbox-heading">누가 무엇을</h3>
-            <span class="hm-inbox-cnt tabular-nums">${hmParticipants.length}명</span>
+            <span class="hm-inbox-cnt tabular-nums" data-noref="parent-hit">${hmParticipants.length}명</span>
           </div>
           <button type="button" class="btn xs ghost" data-home-jump="devices">팀 →</button>
         </div>
@@ -2223,7 +2223,7 @@
         const key = c.dataset.hmKpi;
         const pid = state.projectId || '';
         if (key === 'working') {
-          await openList({ kind: 'person', filter: { status: 'working', ...(pid ? { project: pid } : {}) } });
+          await openList({ kind: 'device', filter: { status: 'working', ...(pid ? { project: pid } : {}) } });
           return;
         }
         if (key === 'late') {
@@ -2231,11 +2231,6 @@
           return;
         }
         if (key === 'inbox') {
-          const listEl = el.querySelector('#homeInboxList');
-          if (listEl) {
-            listEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-            return;
-          }
           await openList({ kind: 'decision', filter: { view: 'inbox', ...(pid ? { project: pid } : {}) } });
           return;
         }
@@ -2486,7 +2481,7 @@
           const prId = String(it.id || it.task_id || it.pr_number || '');
           const prLabel = it.pr_number ? `#${it.pr_number} · ${it.title || 'PR'}` : (it.title || prId);
           return `<div class="insp-ref-row">
-            <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-insp-proj-pr="${esc(prId)}" title="${esc(prLabel)} 열기">${esc(prLabel)}</button></div>
+            <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-ref="${esc(`pr:${prId}`)}" data-insp-proj-pr="${esc(prId)}" title="${esc(prLabel)} 열기">${esc(prLabel)}</button></div>
             <div class="insp-ref-row-meta"><span class="badge ${tone.cls}">${esc(tone.txt)}</span></div>
           </div>`;
         }).join('')}</div>`
@@ -2498,7 +2493,7 @@
           const approved = Boolean(a.approved_by);
           const driftCnt = Number(a.drift_count || 0);
           return `<div class="insp-ref-row">
-            <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-insp-proj-area="${esc(a.area_id)}" title="${esc(a.name || a.area_id)} 영역 열기">${esc(a.name || a.area_name || a.area_id)}</button></div>
+            <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-ref="${esc(`area:${a.area_id}`)}" data-insp-proj-area="${esc(a.area_id)}" title="${esc(a.name || a.area_id)} 영역 열기">${esc(a.name || a.area_name || a.area_id)}</button></div>
             <div class="insp-ref-row-meta">
               <span class="badge">${activeCnt}건 진행</span>
               ${driftCnt > 0 ? `<span class="badge danger">지연 ${driftCnt}</span>` : ''}

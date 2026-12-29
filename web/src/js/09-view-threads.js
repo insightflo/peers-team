@@ -7,7 +7,10 @@
     if (item.milestone_id) tags.add(`마일스톤 ${item.milestone_id}`);
     const areas = resolveAreaNames(item);
     if (areas.length) tags.add(`영역: ${areas.join(' ↔ ')}`);
-    if (item.task_id) tags.add(`과제 ${item.task_id}`);
+    if (item.task_id) {
+      const tObj = (state.tasks || []).find(t => t && t.task_id === item.task_id);
+      tags.add(tObj && tObj.title ? `할일 · ${truncText(tObj.title, 24)}` : '관련 할일');
+    }
     if (item.task_pr_number) tags.add(`PR #${item.task_pr_number}`);
     if (item.severity === 'critical') tags.add('승인 필수');
     return Array.from(tags).map(t => `<span class="badge ${t === '승인 필수' ? 'danger' : ''}">${esc(t)}</span>`).join('');
@@ -226,7 +229,7 @@
     const id = String(taskId || '').trim();
     const t = (state.tasks || []).find(x => x.task_id === id);
     if (!t) {
-      return `<button type="button" class="inline-task-card is-orphan" data-md-task="${esc(id)}" title="과제 ${esc(id)} 인스펙터 열기"><span class="itc-status" aria-hidden="true">과제</span><span class="itc-id">${esc(id)}</span><span class="itc-title">과제 상세 보기</span></button>`;
+      return `<button type="button" class="inline-task-card is-orphan" data-md-task="${esc(id)}" title="할일 상세 열기"><span class="itc-status" aria-hidden="true">할일</span><span class="itc-title">할일 상세 보기</span></button>`;
     }
     const st = String(t.status || 'planned');
     const ST_LBL = {
@@ -235,7 +238,7 @@
       failed: '실패', at_risk: '위험', cancelled: '취소', paused: '일시중지', active: '진행중'
     };
     const stLbl = ST_LBL[st] || st;
-    return `<button type="button" class="inline-task-card" data-md-task="${esc(id)}" title="${esc(truncText(t.title || id, 90))} — 과제 인스펙터 열기"><span class="itc-status s-${esc(st)}">${esc(stLbl)}</span><span class="itc-id">${esc(id)}</span><span class="itc-title">${esc(truncText(t.title || '', 48))}</span>${t.assignee_id ? `<span class="itc-assignee">@${esc(truncText(t.assignee_id, 16))}</span>` : ''}</button>`;
+    return `<button type="button" class="inline-task-card" data-md-task="${esc(id)}" title="${esc(truncText(t.title || '할일', 90))} — 할일 상세 열기"><span class="itc-status s-${esc(st)}">${esc(stLbl)}</span><span class="itc-title">${esc(truncText(t.title || '할일', 48))}</span>${t.assignee_id && !/^mcp-/i.test(t.assignee_id) ? `<span class="itc-assignee">@${esc(truncText(t.assignee_id, 16))}</span>` : ''}</button>`;
   }
 
   function renderMarkdownLite(rawText) {
@@ -259,7 +262,11 @@
       .replace(/`([^`\n]+)`/g, '<code class="md-code">$1</code>')
       .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
       .replace(/(^|\n)- ([^\n]+)/g, '$1• $2')
-      .replace(/\b(T-[A-Z0-9]{6,})\b/g, '<button type="button" class="md-ref-chip" data-md-task="$1">$1</button>')
+      .replace(/\b(T-[A-Z0-9]{2,})\b/g, (_, id) => {
+        const tObj = (state.tasks || []).find(t => t && t.task_id === id);
+        const lbl = tObj && tObj.title ? `할일 · ${truncText(tObj.title, 20)}` : '관련 할일';
+        return `<button type="button" class="md-ref-chip" data-md-task="${esc(id)}" title="할일 상세 열기">${esc(lbl)}</button>`;
+      })
       .replace(/(@[a-zA-Z0-9_가-힣.-]+)/g, '<span class="mention-tok">$1</span>')
       .replace(/\n/g, '<br>');
     blocks.forEach((b, idx) => {
@@ -569,7 +576,7 @@
             ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
             : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>')
           : prof.waitingKind === 'human'
-            ? '<span class="db-badge db-human">' + icoSvg('user', 12) + ' 대표 결단 필요</span>'
+            ? '<span class="db-badge db-human">' + icoSvg('user', 12) + ' 대표 결정 필요</span>'
             : prof.waitingKind === 'external'
               ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
               : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>';
@@ -608,7 +615,7 @@
     return `
       <div class="decision-brief${calmWait ? ' wait-card-external' : ''}" id="inlineWaitCard">
         <div class="db-badge-row">${waitBadge}${areaPill}</div>
-        <div class="db-title">10초 결단 브리프</div>
+        <div class="db-title">핵심 요약</div>
         <div class="db-q-label">핵심 결정 질문</div>
         <div class="db-question">${esc(prof.question || gate.headline)}</div>
         ${prof.summary ? `<div class="db-section-label">현재 상황</div><div class="db-body">${esc(truncText(prof.summary, 260))}</div>` : `<div class="db-body">${esc(gate.headline)}</div>`}
@@ -622,7 +629,7 @@
         ${evidenceHtml}
         ${missingHtml}
         <div class="db-actions">
-          ${(prof.waitingKind !== 'human' || calmWait) ? `<button type="button" class="btn sm" id="btnWaitSwitchHuman">대표 결단으로 전환</button>` : ''}
+          ${(prof.waitingKind !== 'human' || calmWait) ? `<button type="button" class="btn sm" id="btnWaitSwitchHuman">대표 결정으로 전환</button>` : ''}
           ${unstructuredHuman ? (() => { const briefPending = Boolean(state.briefReqInFlight && thr && state.briefReqInFlight.has(thr.thread_id)); return `<button type="button" class="btn sm primary" id="btnRequestDecisionBrief"${briefPending ? ' disabled' : ''}>${briefPending ? '요청 전송 중...' : '에이전트에 정리 요청'}</button><button type="button" class="btn sm ghost" id="btnMarkExternalWait">외부 대기</button>`; })() : ''}
           <button type="button" class="btn sm ${unstructuredHuman ? '' : 'primary'}" id="btnInlineApprove" data-gate-kind="${esc(gate.kind)}" data-gate-target="${esc(gate.targetId)}"${openAdrAttr}>${esc(approveLabel)}</button>
           <button type="button" class="btn sm danger-outline" id="btnInlineRejectToggle">반려</button>
@@ -941,7 +948,7 @@
                   <div class="room-head-sub">
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
                       ${impactAreas.length ? `<span class="badge cyan">${esc(impactAreas.join(' ↔ '))}</span>` : ''}
-                      ${linkedTask ? `<button type="button" class="md-ref-chip" data-md-task="${esc(linkedTask.task_id)}" title="연결된 과제 인스펙터 열기">과제 ${esc(linkedTask.task_id)} ↗</button>` : ''}
+                      ${linkedTask ? `<button type="button" class="md-ref-chip" data-md-task="${esc(linkedTask.task_id)}" title="연결된 할일 상세 열기">할일 · ${esc(truncText(linkedTask.title || '상세', 28))} ↗</button>` : ''}
                       ${linkedArea ? `<button type="button" class="md-ref-chip" data-md-area="${esc(linkedArea.area_id)}" title="연결된 영역 인스펙터 열기">영역 ${esc(linkedArea.name)} ↗</button>` : ''}
                       ${state.roomPeerFilter ? `<button type="button" class="badge warn" id="btnClearPeerFilter" style="cursor:pointer">필터: ${esc(state.roomPeerFilter)} ✕</button>` : ''}
                     </div>
@@ -954,7 +961,7 @@
                     <div class="adr-confirmed-card">
                       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
                         <span class="badge ok">✓ 확정 ADR</span>
-                        <span class="mono muted" style="font-size:11px" title="${esc(thrObj.thread_id)}">${esc(thrObj.decided_by || 'human')} · ${esc(fmtTimeAgo(thrObj.resolved_at || thrObj.updated_at))} · ${esc(fmtHumanId(thrObj.thread_id, 'thread'))}</span>
+                        <span class="mono muted" style="font-size:11px" title="${esc(thrObj.thread_id)}">${esc(thrObj.decided_by || 'human')} · ${esc(fmtTimeAgo(thrObj.resolved_at || thrObj.updated_at))}</span>
                       </div>
                       <div style="font-weight:600;line-height:1.4">${esc(thrObj.resolution)}</div>
                     </div>
@@ -964,7 +971,6 @@
                         <span class="adr-pill">대표(PM) + AI 에이전트 공동 합의 문서</span>
                         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">초안 논의 중 · 합의 완료 시 [ADR 요약 · 확정]으로 전 영역에 전파됩니다.</span>
                       </div>
-                      <span class="mono muted" style="font-size:11px;flex-shrink:0" title="${esc(thrObj.thread_id)}">${esc(fmtHumanId(thrObj.thread_id, 'thread'))}</span>
                     </div>
                   `}
                 </div>
@@ -1143,7 +1149,7 @@
             <div class="hm-inbox-head">
               <div class="hm-inbox-head-left">
                 <h3 class="hm-inbox-heading">확인할 일</h3>
-                <span class="hm-inbox-cnt tabular-nums">${inboxCount}건</span>
+                <span class="hm-inbox-cnt tabular-nums" data-noref="parent-hit">${inboxCount}건</span>
               </div>
               <span class="muted" style="font-size:12px">급한 것이 위에 있어요</span>
             </div>
@@ -1156,15 +1162,14 @@
             </div>
           </section>`);
 
-    const triageAll = loadThreadTriagePrefs();
-    const unreadCnt = state.threads.filter(t => Number(t.updated_at || t.created_at || 0) > Number(triageAll.read[t.thread_id] || 0)).length;
+    const roomListCnt = (state.threads || []).filter(t => matchSearch(t.thread_id, t.title, t.area_name, t.task_id)).length;
 
     el.innerHTML = `
       <div class="toolbar threads-toolbar">
         <div class="toolbar-left mob-threads-tools">
           <div class="seg-pill" id="threadModeSwitch" role="tablist" aria-label="결정 화면 보기">
             <button type="button" role="tab" aria-selected="${!isRoomMode ? 'true' : 'false'}" data-thmode="inbox" class="${!isRoomMode ? 'active' : ''}">확인할 일${inboxCount ? ` <span class="mob-seg-cnt tabular-nums">${inboxCount}</span>` : ''}</button>
-            <button type="button" role="tab" aria-selected="${isRoomMode ? 'true' : 'false'}" data-thmode="room" class="${isRoomMode ? 'active' : ''}">대화${unreadCnt ? ` <span class="mob-seg-cnt tabular-nums">${unreadCnt}</span>` : ''}</button>
+            <button type="button" role="tab" aria-selected="${isRoomMode ? 'true' : 'false'}" data-thmode="room" class="${isRoomMode ? 'active' : ''}">대화${roomListCnt ? ` <span class="mob-seg-cnt tabular-nums">${roomListCnt}</span>` : ''}</button>
           </div>
           ${isRoomMode ? `<button type="button" class="btn sm mob-thr-bulk-btn ${state.bulkThreadMode ? 'primary' : ''}" id="btnMobThrBulk" aria-pressed="${state.bulkThreadMode ? 'true' : 'false'}" title="여러 결정을 골라 한 번에 지시">${state.bulkThreadMode ? '선택 취소' : '선택'}</button>` : ''}
         </div>
@@ -1655,7 +1660,7 @@
             method: 'PATCH',
             body: JSON.stringify({ status: 'needs_human', waiting_on: 'human' })
           });
-          toast('대표 결단 필요 상태로 전환했습니다.', 'ok');
+          toast('대표 결정 필요 상태로 전환했습니다.', 'ok');
           await ensureThreadDetail(tid, true);
           await refreshAll();
         } catch (err) { toast(err.message, 'err'); }
@@ -1808,12 +1813,19 @@
 
       const streamEl = el.querySelector('#roomStream');
       if (streamEl) {
-        // WT-02: 결단 브리프가 있으면 상단이 잘리지 않도록 그 카드를 기준으로 스크롤 (offsetParent 무관 rect 델타)
+        // WT-02: 첫 메시지 헤더가 상단 요약 바에 잘리지 않도록 짧은 스레드/초기 브리프는 상단 유지
         const scrollRoom = () => {
+          const msgCount = streamEl.querySelectorAll('.msg-row').length;
           const waitCard = streamEl.querySelector('#inlineWaitCard');
           if (waitCard) {
-            const delta = waitCard.getBoundingClientRect().top - streamEl.getBoundingClientRect().top + streamEl.scrollTop - 8;
-            streamEl.scrollTop = Math.max(0, delta);
+            const waitTopFromStart = waitCard.getBoundingClientRect().top - streamEl.getBoundingClientRect().top + streamEl.scrollTop;
+            if (msgCount <= 2 || waitTopFromStart < streamEl.clientHeight * 0.6) {
+              streamEl.scrollTop = 0;
+            } else {
+              streamEl.scrollTop = Math.max(0, waitTopFromStart - 8);
+            }
+          } else if (streamEl.scrollHeight <= streamEl.clientHeight + 8 || msgCount <= 2) {
+            streamEl.scrollTop = 0;
           } else {
             streamEl.scrollTop = streamEl.scrollHeight;
           }

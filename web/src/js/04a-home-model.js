@@ -401,10 +401,8 @@
     if (dueMs === null || !Number.isFinite(dueMs) || dueMs <= 0) return '';
     const d = new Date(dueMs);
     if (Number.isNaN(d.getTime())) return '';
-    const cur = new Date(nowMs);
     const mm = d.getMonth() + 1;
     const dd = d.getDate();
-    if (d.getFullYear() !== cur.getFullYear()) return `${d.getFullYear()}.${mm}.${dd}`;
     return `${mm}월 ${dd}일`;
   }
 
@@ -1087,7 +1085,7 @@
           const pct = isEmpty ? null : Math.max(0, Math.min(100, Math.round((seg.done / total) * 100)));
           const segMeta = [
             { key: 'done', label: '끝남', count: seg.done },
-            { key: 'active', label: '진행', count: seg.active },
+            { key: 'active', label: '하는 중', count: seg.active },
             { key: 'verify', label: '검증 기다림', count: seg.verify },
             { key: 'blocked', label: '막힘', count: seg.blocked },
             { key: 'todo', label: '남음', count: seg.todo },
@@ -1522,7 +1520,7 @@
     };
 
     const humanRowReason = (rawSub, createdAt, fallback) => {
-      if (!hmIsRawMetaSubtitle(rawSub)) return hmReasonSentence(rawSub, fallback);
+      if (!hmIsRawMetaSubtitle(rawSub)) return hmReasonSentence(String(rawSub || '').replace(/\bdecision\b/gi, '결정'), fallback);
       const waitTxt = hmFormatWaitAge(createdAt, nowMs);
       return waitTxt || fallback;
     };
