@@ -137,6 +137,8 @@
     state._autoSelecting = true;
     try {
       const needNow = Number(kpi.inbox_count || 0) + Number(kpi.drift_count || 0);
+      const msLate = Number(kpi.late_milestones || 0);
+      const msRisk = Number(kpi.at_risk_milestones ?? kpi.at_risk ?? 0);
       setInspector('관제 요약', '지금 확인할 현황', `
         <div class="insp-sec">
           <h4>핵심 지표</h4>
@@ -145,6 +147,7 @@
             <div class="mini-cell"><b>${kpi.inbox_count || 0}</b><span>확인 필요</span></div>
             <div class="mini-cell"><b>${kpi.online_devices || 0}/${kpi.total_devices || 0}</b><span>온라인 장치</span></div>
             <div class="mini-cell"><b>${kpi.drift_count || 0}</b><span>커밋 지연</span></div>
+            ${(msLate > 0 || msRisk > 0) ? `<div class="mini-cell"><b>${msLate}</b><span>지연 마일스톤</span></div><div class="mini-cell"><b>${msRisk}</b><span>위험 마일스톤</span></div>` : ''}
           </div>
           <button type="button" class="btn sm primary" id="btnOverviewQuickCta" style="width:100%;margin-top:4px">${needNow > 0 ? `확인 필요 항목 보기 (${needNow}건) →` : '+ 새 할일 등록'}</button>
         </div>
@@ -256,7 +259,13 @@
     const msIssueCnt = msTasks.filter(x => x.issue_number || x.issue_url).length;
     setInspector('마일스톤', `${fmtHumanId(m.milestone_id, 'milestone')} · ${m.title}`, `
       <div class="insp-sec">
-        <h4>목표 · 진행 현황</h4>
+        <h4>목표 · 진행 현황 ${m.health ? milestoneHealthBadge(m) : ''}</h4>
+        ${(() => {
+          const mh = resolveMilestoneHealth(m);
+          return mh.hasHubHealth && mh.reasons.length
+            ? `<div class="muted" style="font-size:11.5px;margin-bottom:4px">${esc(mh.reasons.join(' · '))}</div>`
+            : '';
+        })()}
         <div class="uxi-ms-goal ${m.goal_criteria ? '' : 'uxi-empty'}">${m.goal_criteria ? esc(m.goal_criteria) : '목표 기준(Goal Criteria)이 아직 등록되지 않았습니다.'}</div>
         <div class="uxi-ms-bar" role="img" aria-label="${msTotal === 0 ? '할일 없음' : `마일스톤 완료 ${msPct}%`}"><span style="width:${msTotal === 0 ? 0 : msPct}%"></span></div>
         <div class="uxi-ms-meta tabular-nums">${msTotal === 0 ? '할일 없음' : `과제 ${msDone}/${msTotal} 완료 (${msPct}%)`} · 설계 연결 ${msSpecCnt}건 · 이슈 연결 ${msIssueCnt}건</div>

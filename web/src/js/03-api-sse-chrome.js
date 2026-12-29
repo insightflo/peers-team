@@ -696,9 +696,12 @@
         ${msList.length ? msList.map(m => {
           const msSideLbl = fmtMilestoneLabel(m, 28);
           const msSideProg = readHubProgress(m);
+          const mh = resolveMilestoneHealth(m);
+          const msDotCls = mh.health === 'late' ? 'danger' : mh.health === 'at_risk' ? 'warn' : mh.health === 'done' ? 'ok' : '';
+          const msTip = `${m.title || m.milestone_id} (${m.milestone_id})${mh.reasons.length ? ` · ${mh.reasons.join(' · ')}` : ''}`;
           return `
-          <button class="tree-item ${state.milestoneId === m.milestone_id ? 'active' : ''}" data-side-ms="${esc(m.milestone_id)}" title="${esc(m.title || m.milestone_id)} (${esc(m.milestone_id)})">
-            <span class="t-left"><span class="dot ${m.status === 'at_risk' ? 'warn' : m.status === 'done' ? 'ok' : ''}"></span><span class="t-txt">${esc(msSideLbl)}</span></span>
+          <button class="tree-item ${state.milestoneId === m.milestone_id ? 'active' : ''}" data-side-ms="${esc(m.milestone_id)}" title="${esc(msTip)}">
+            <span class="t-left"><span class="dot ${msDotCls}"></span><span class="t-txt">${esc(msSideLbl)}</span></span>
             <span class="t-cnt">${msSideProg.total === 0 ? '할일 없음' : `${msSideProg.pct}%`}</span>
           </button>
         `;
@@ -780,26 +783,6 @@
     el.querySelector('#sideToggleArchived')?.addEventListener('click', async () => {
       await setIncludeArchived(!state.includeArchived);
     });
-    const cssEsc = s => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
-      ? CSS.escape(String(s || ''))
-      : String(s || '').replace(/["\\]/g, '\\$&');
-    const focusMainItem = selectors => {
-      const list = Array.isArray(selectors) ? selectors : [selectors];
-      requestAnimationFrame(() => {
-        let target = null;
-        for (const sel of list) {
-          target = document.querySelector(`#mainView ${sel}`);
-          if (target) break;
-        }
-        if (!target) return;
-        try { target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); }
-        catch { try { target.scrollIntoView({ block: 'center' }); } catch {} }
-        target.classList.remove('side-focus-pulse');
-        void target.offsetWidth;
-        target.classList.add('side-focus-pulse');
-        setTimeout(() => target.classList.remove('side-focus-pulse'), 1500);
-      });
-    };
 
     el.querySelectorAll('[data-side-need-thread]').forEach(b => b.addEventListener('click', async () => {
       const tid = b.dataset.sideNeedThread;
@@ -834,29 +817,8 @@
     el.querySelectorAll('[data-side-ops]').forEach(b => b.addEventListener('click', () => {
       switchTab(b.dataset.sideOps);
     }));
-    el.querySelectorAll('[data-side-ms]').forEach(b => b.addEventListener('click', async () => {
-      const mid = b.dataset.sideMs;
-      const msHint = (state.overview?.milestones || []).find(m => m.milestone_id === mid)
-        || (state.wbs?.milestones || []).find(m => m.milestone_id === mid);
-      if (msHint && msHint.project_id && state.projectId !== msHint.project_id) {
-        state.projectId = msHint.project_id;
-      }
-      state.milestoneId = mid;
-      state.tab = 'wbs';
-      state.wbsViewMode = 'gantt';
-      state.mobWbsPane = 'tree';
-      state.wbsQuickFilter = 'all';
-      state.wbsCollapsed.delete(`M:${mid}`);
-      syncTabUi();
-      await refreshAll();
-      const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === mid)
-        || (state.overview?.milestones || []).find(m => m.milestone_id === mid);
-      if (ms) {
-        openMilestoneInspector(ms);
-        renderMainView();
-        renderSidebarTree();
-      }
-      focusMainItem(`[data-wbs-row="ms"][data-id="${cssEsc(mid)}"]`);
+    el.querySelectorAll('[data-side-ms]').forEach(b => b.addEventListener('click', () => {
+      navigateToMilestone(b.dataset.sideMs);
     }));
     el.querySelectorAll('[data-side-area]').forEach(b => b.addEventListener('click', async () => {
       const aid = b.dataset.sideArea;
@@ -872,6 +834,56 @@
       }
       focusMainItem([`[data-aid="${cssEsc(aid)}"]`, `[data-baalda-area="${cssEsc(aid)}"]`, `[data-area-row="${cssEsc(aid)}"]`]);
     }));
+  }
+
+  function cssEsc(s) {
+    return (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+      ? CSS.escape(String(s || ''))
+      : String(s || '').replace(/["\\]/g, '\\$&');
+  }
+
+  function focusMainItem(selectors) {
+    const list = Array.isArray(selectors) ? selectors : [selectors];
+    requestAnimationFrame(() => {
+      let target = null;
+      for (const sel of list) {
+        target = document.querySelector(`#mainView ${sel}`);
+        if (target) break;
+      }
+      if (!target) return;
+      try { target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); }
+      catch { try { target.scrollIntoView({ block: 'center' }); } catch {} }
+      target.classList.remove('side-focus-pulse');
+      void target.offsetWidth;
+      target.classList.add('side-focus-pulse');
+      setTimeout(() => target.classList.remove('side-focus-pulse'), 1500);
+    });
+  }
+
+  async function navigateToMilestone(mid, projectIdHint = '') {
+    if (!mid) return;
+    const msHint = (state.overview?.milestones || []).find(m => m.milestone_id === mid)
+      || (state.wbs?.milestones || []).find(m => m.milestone_id === mid);
+    const targetProj = projectIdHint || msHint?.project_id || '';
+    if (targetProj && state.projectId !== targetProj) {
+      state.projectId = targetProj;
+    }
+    state.milestoneId = mid;
+    state.tab = 'wbs';
+    state.wbsViewMode = 'gantt';
+    state.mobWbsPane = 'tree';
+    state.wbsQuickFilter = 'all';
+    state.wbsCollapsed.delete(`M:${mid}`);
+    syncTabUi();
+    await refreshAll();
+    const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === mid)
+      || (state.overview?.milestones || []).find(m => m.milestone_id === mid);
+    if (ms) {
+      openMilestoneInspector(ms);
+      renderMainView();
+      renderSidebarTree();
+    }
+    focusMainItem(`[data-wbs-row="ms"][data-id="${cssEsc(mid)}"]`);
   }
 
   function syncContextualTopChrome() {
