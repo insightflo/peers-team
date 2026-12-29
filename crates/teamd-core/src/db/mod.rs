@@ -95,6 +95,15 @@ pub const INTERACTION_TIMEOUT_DEFAULT_SEC: i64 = 1_800;
 /// Author names identifying human-side actors (never eligible agent wake targets).
 pub const HUMAN_THREAD_AUTHOR_NAMES: &[&str] = &["human", "user", "pm", "owner", "system"];
 
+/// Canonical `tasks.assignee_person_id` value when a task is assigned to the hub owner.
+pub const OWNER_PERSON_ID: &str = "owner";
+
+/// Default display label when a task is assigned to the hub owner.
+pub const OWNER_DISPLAY_NAME: &str = "대표";
+
+/// Valid `tasks.assignee_kind` values stored in SQLite (`"agent"` or `"human"`).
+pub const VALID_ASSIGNEE_KINDS: &[&str] = &["agent", "human"];
+
 /// Valid upstream MCP transports for `mcp_connections.transport`.
 pub const VALID_MCP_TRANSPORTS: &[&str] = &["streamable_http", "sse"];
 

@@ -16,8 +16,8 @@ use rusqlite::{params, params_from_iter, types::Value as SqlValue, Connection, O
 use serde_json::{json, Value};
 
 use crate::db::{
-    check_not_a_proposal, connect, create_thread, get_task, now_ms, with_transaction, DbError,
-    ACTIVE_TASK_STATUSES,
+    check_not_a_proposal, check_not_human_assigned, connect, create_thread, get_task, now_ms,
+    with_transaction, DbError, ACTIVE_TASK_STATUSES,
 };
 
 pub const TERMINAL_STATES: &[&str] = &["done", "cancelled", "human_closed"];
@@ -199,6 +199,7 @@ pub fn assign_task(
             )
             .optional()?;
         check_not_a_proposal(c, task_id, assignee_host.as_deref())?;
+        check_not_human_assigned(c, task_id)?;
 
         let (new_status, lease_until) = if broker_msg_id.is_some() {
             assert_transition(&cur_status, "dispatched")?;
@@ -325,6 +326,8 @@ pub fn assign_task(
         c.execute(
             "UPDATE tasks
              SET assignee_id = ?1,
+                 assignee_kind = 'agent',
+                 assignee_person_id = NULL,
                  verifier_id = ?2,
                  status = ?3,
                  broker_msg_id = ?4,
@@ -571,6 +574,7 @@ pub fn sweep_expired_leases(
             "SELECT task_id, project_id, area_id, milestone_id, title, status, attempt, assignee_id, fork_id, lease_until
              FROM tasks
              WHERE status IN ({})
+               AND (assignee_kind IS NULL OR assignee_kind != 'human')
                AND lease_until IS NOT NULL
                AND lease_until <= ?1
              ORDER BY lease_until ASC, task_id ASC",

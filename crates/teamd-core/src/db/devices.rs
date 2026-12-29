@@ -104,12 +104,14 @@ pub fn list_devices(conn: &Connection) -> Result<Vec<Value>, DbError> {
                     SELECT COUNT(*)
                     FROM tasks t
                     WHERE t.assignee_id = m.peer_id
+                      AND (t.assignee_kind IS NULL OR t.assignee_kind != 'human')
                       AND t.status IN ({active_placeholders})
                 ) AS active_tasks,
                 (
                     SELECT COUNT(*)
                     FROM tasks t
                     WHERE t.assignee_id = m.peer_id
+                      AND (t.assignee_kind IS NULL OR t.assignee_kind != 'human')
                       AND t.status IN ({stuck_placeholders})
                 ) AS stuck_eligible_tasks
              FROM members m
@@ -1249,9 +1251,10 @@ pub fn get_overview(
     let stuck_tasks: Vec<Value> = countable_tasks
         .iter()
         .filter(|t| {
-            t.get("device_silent")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
+            !is_human_assignee(t)
+                && t.get("device_silent")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
         })
         .map(|t| {
             json!({

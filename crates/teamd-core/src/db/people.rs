@@ -432,18 +432,71 @@ fn release_person_tasks_tx(
     audit_event: &str,
     ts: i64,
 ) -> Result<usize, DbError> {
+    let mut affected = 0usize;
+
     let mut stmt = conn.prepare("SELECT host_id FROM devices WHERE person_id = ?1")?;
     let hosts: Vec<String> = stmt
         .query_map([person_id], |r| r.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    if hosts.is_empty() {
-        return Ok(0);
-    }
-
-    let mut affected = 0usize;
     for host in hosts {
         affected += release_host_tasks_tx(conn, &host, person_id, only_projects, audit_event, ts)?;
     }
+
+    // Also release active tasks assigned directly to this person as a human assignee.
+    let mut hstmt = conn.prepare(
+        "SELECT task_id, project_id, status
+         FROM tasks
+         WHERE assignee_kind = 'human'
+           AND assignee_person_id = ?1
+           AND status IN ('queued', 'dispatched', 'accepted', 'running', 'blocked')",
+    )?;
+    let human_rows: Vec<(String, String, String)> = hstmt
+        .query_map([person_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (task_id, proj_id, status) in human_rows {
+        if let Some(filter) = only_projects {
+            if !filter.iter().any(|p| p == &proj_id) {
+                continue;
+            }
+        }
+        let next_status = if matches!(status.as_str(), "blocked" | "queued") {
+            status.as_str()
+        } else {
+            "queued"
+        };
+        if matches!(status.as_str(), "blocked" | "queued") {
+            conn.execute(
+                "UPDATE tasks
+                 SET assignee_kind = 'agent', assignee_person_id = NULL, assignee_id = NULL,
+                     lease_until = NULL, updated_at = ?1, version = version + 1
+                 WHERE task_id = ?2",
+                params![ts, task_id],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE tasks
+                 SET status = 'queued', assignee_kind = 'agent', assignee_person_id = NULL,
+                     assignee_id = NULL, lease_until = NULL, fork_id = NULL,
+                     updated_at = ?1, version = version + 1
+                 WHERE task_id = ?2",
+                params![ts, task_id],
+            )?;
+        }
+        let detail = json!({
+            "from": status,
+            "to": next_status,
+            "person_id": person_id,
+            "assignee_kind": "human",
+        })
+        .to_string();
+        conn.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail)
+             VALUES (?1, ?2, 'teamd', ?3, ?4)",
+            params![task_id, ts, audit_event, detail],
+        )?;
+        affected += 1;
+    }
+
     Ok(affected)
 }
 
