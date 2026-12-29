@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'crates/teamd/src/installer.rs'
+      - 'scripts/install.ps1'
       - '.github/workflows/windows-installer-test.yml'
   workflow_dispatch:
 
@@ -299,5 +300,187 @@ jobs:
             }
             if ($HubProc -and -not $HubProc.HasExited) {
               Stop-Process -Id $HubProc.Id -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Test install.ps1 via irm | iex (PowerShell 5.1)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "PowerShell version: $($PSVersionTable.PSVersion)"
+
+          $InstallPath = Join-Path (Get-Location).Path 'scripts\install.ps1'
+          if (-not (Test-Path -LiteralPath $InstallPath -PathType Leaf)) {
+            throw "Missing scripts/install.ps1 at $InstallPath"
+          }
+
+          # Verify BOM-less pure 7-bit ASCII so PowerShell 5.1 irm | iex never misdecodes Hangul.
+          $RawBytes = [System.IO.File]::ReadAllBytes($InstallPath)
+          if ($RawBytes.Length -ge 3 -and $RawBytes[0] -eq 0xEF -and $RawBytes[1] -eq 0xBB -and $RawBytes[2] -eq 0xBF) {
+            throw 'scripts/install.ps1 must NOT have a UTF-8 BOM.'
+          }
+          $NonAscii = @($RawBytes | Where-Object { $_ -ge 0x80 })
+          if ($NonAscii.Count -gt 0) {
+            throw "scripts/install.ps1 contains $($NonAscii.Count) non-ASCII byte(s)."
+          }
+          $ScriptText = [System.Text.Encoding]::ASCII.GetString($RawBytes)
+
+          # Verify PowerShell 5.1 parses install.ps1 cleanly on every run.
+          $ParseTokens = $null
+          $ParseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseInput($ScriptText, [ref]$ParseTokens, [ref]$ParseErrors)
+          if ($ParseErrors -and $ParseErrors.Count -gt 0) {
+            $ErrSummary = ($ParseErrors | ForEach-Object { "$($_.Extent.StartLineNumber): $($_.Message)" }) -join '; '
+            throw "scripts/install.ps1 failed PowerShell 5.1 parse: $ErrSummary"
+          }
+          Write-Host 'Verified scripts/install.ps1 is BOM-less pure ASCII and parses cleanly under PowerShell 5.1.'
+
+          $ServerDir = Join-Path $env:RUNNER_TEMP 'peers-install-mock'
+          $PortFile = Join-Path $ServerDir 'port.txt'
+          $LogFile = Join-Path $ServerDir 'requests.log'
+          $ServerScript = Join-Path $ServerDir 'mock_releases.py'
+          New-Item -ItemType Directory -Force -Path $ServerDir | Out-Null
+          if (Test-Path -LiteralPath $PortFile) { Remove-Item -LiteralPath $PortFile -Force }
+          if (Test-Path -LiteralPath $LogFile) { Remove-Item -LiteralPath $LogFile -Force }
+
+          $MockReleasesPy = @'
+          import sys
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          from pathlib import Path
+
+          install_file = Path(sys.argv[1])
+          port_file = Path(sys.argv[2])
+          log_file = Path(sys.argv[3])
+          install_bytes = install_file.read_bytes()
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  with log_file.open("a", encoding="utf-8") as f:
+                      f.write(self.path + "\n")
+                      f.flush()
+                  if self.path == "/install.ps1":
+                      self.send_response(200)
+                      self.send_header("Content-Type", "text/plain; charset=utf-8")
+                      self.send_header("Content-Length", str(len(install_bytes)))
+                      self.end_headers()
+                      self.wfile.write(install_bytes)
+                      return
+                  if self.path in ("/releases/latest", "/latest"):
+                      body = b"Not Found\n"
+                      self.send_response(404)
+                      self.send_header("Content-Type", "text/plain")
+                      self.send_header("Content-Length", str(len(body)))
+                      self.end_headers()
+                      self.wfile.write(body)
+                      return
+                  body = b"Not Found\n"
+                  self.send_response(404)
+                  self.send_header("Content-Type", "text/plain")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+
+              def log_message(self, format, *args):
+                  return
+
+          server = HTTPServer(("127.0.0.1", 0), Handler)
+          port_file.write_text(str(server.server_address[1]), encoding="ascii")
+          server.serve_forever()
+          '@
+          [System.IO.File]::WriteAllText($ServerScript, $MockReleasesPy, (New-Object System.Text.UTF8Encoding($false)))
+
+          $ServerProc = $null
+          $SavedReleasesUrl = $env:PEERS_TEAM_RELEASES_URL
+          $SavedPrefix = $env:PEERS_TEAM_PREFIX
+          $SavedVersion = $env:PEERS_TEAM_VERSION
+          $SavedLocalAppData = $env:LOCALAPPDATA
+          try {
+            $PyArgs = @(
+              ('"{0}"' -f $ServerScript),
+              ('"{0}"' -f $InstallPath),
+              ('"{0}"' -f $PortFile),
+              ('"{0}"' -f $LogFile)
+            )
+            $ServerProc = Start-Process -FilePath 'python' -ArgumentList $PyArgs -PassThru -WindowStyle Hidden
+
+            $Deadline = (Get-Date).AddSeconds(10)
+            while (-not (Test-Path -LiteralPath $PortFile -PathType Leaf)) {
+              if ((Get-Date) -gt $Deadline) { throw 'Mock releases server did not write port file in time.' }
+              Start-Sleep -Milliseconds 100
+            }
+            $Port = (Get-Content -LiteralPath $PortFile -Raw).Trim()
+            Write-Host "Mock releases server listening at http://127.0.0.1:$Port"
+
+            $FetchedScript = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/install.ps1"
+            if ($FetchedScript -isnot [string]) {
+              throw "Expected Invoke-RestMethod to return [string], got $($FetchedScript.GetType().FullName)"
+            }
+            if ($FetchedScript.Length -gt 0 -and [int]$FetchedScript[0] -eq 0xFEFF) {
+              throw 'Fetched install.ps1 unexpectedly began with a BOM character.'
+            }
+            if ($FetchedScript -ne $ScriptText) {
+              throw 'Fetched install.ps1 content did not match raw scripts/install.ps1 bytes.'
+            }
+            Write-Host 'Verified GET /install.ps1 served exact raw bytes via Invoke-RestMethod.'
+
+            # PR #188 uses PEERS_TEAM_RELEASES_URL + "$BaseReleasesUrl/latest" inside Resolve-LatestVersion.
+            $HasLatestFlow = $ScriptText.Contains('PEERS_TEAM_RELEASES_URL') -and (
+              $ScriptText.Contains('Resolve-LatestVersion') -or $ScriptText.Contains('releases/latest')
+            )
+            if (-not $HasLatestFlow) {
+              Write-Host '::notice::SKIPPED #188 releases/latest 404 irm | iex assertion (pre-#188: scripts/install.ps1 does not yet contain PEERS_TEAM_RELEASES_URL / Resolve-LatestVersion / releases/latest).'
+              Write-Host 'SKIPPED pre-#188: #188 releases/latest missing-version assertion did not run on this branch.'
+              return
+            }
+
+            Write-Host 'RUNNING #188 releases/latest 404 irm | iex assertion.'
+            $SmokeRoot = Join-Path $env:RUNNER_TEMP 'peers-install-smoke'
+            if (Test-Path -LiteralPath $SmokeRoot) {
+              Remove-Item -LiteralPath $SmokeRoot -Recurse -Force
+            }
+            Remove-Item Env:PEERS_TEAM_VERSION -ErrorAction SilentlyContinue
+            $env:LOCALAPPDATA = $SmokeRoot
+            $env:PEERS_TEAM_RELEASES_URL = "http://127.0.0.1:$Port/releases"
+            $env:PEERS_TEAM_PREFIX = Join-Path $SmokeRoot 'peers-team\bin'
+
+            # Construct expected Hangul error via Unicode code points so this YAML stays pure ASCII.
+            $ExpectedErr = -join @(
+              [char]0xBC1C, [char]0xD589, [char]0xB41C, [char]0x0020,
+              [char]0xBC84, [char]0xC804, [char]0xC744, [char]0x0020,
+              [char]0xCC3E, [char]0xC9C0, [char]0x0020,
+              [char]0xBABB, [char]0xD588, [char]0xC5B4, [char]0xC694
+            )
+
+            $CaughtMsg = $null
+            try {
+              & { Invoke-Expression $FetchedScript }
+              throw 'Expected install.ps1 to fail when /releases/latest returns 404'
+            } catch {
+              $CaughtMsg = $_.Exception.Message
+            }
+
+            if ([string]::IsNullOrEmpty($CaughtMsg) -or -not $CaughtMsg.Contains($ExpectedErr)) {
+              throw "Unexpected error message from install.ps1: '$CaughtMsg'"
+            }
+            if ((Test-Path -LiteralPath $env:PEERS_TEAM_PREFIX) -or (Test-Path -LiteralPath $SmokeRoot)) {
+              throw "Expected zero files created on failure, but '$SmokeRoot' or '$env:PEERS_TEAM_PREFIX' exists."
+            }
+
+            $LoggedPaths = if (Test-Path -LiteralPath $LogFile -PathType Leaf) {
+              @(Get-Content -LiteralPath $LogFile -Encoding UTF8)
+            } else {
+              @()
+            }
+            if ($LoggedPaths -notcontains '/releases/latest' -and $LoggedPaths -notcontains '/latest') {
+              throw "Expected install.ps1 to request /releases/latest (or /latest), saw: $($LoggedPaths -join ', ')"
+            }
+
+            Write-Host 'SUCCESS: install.ps1 via irm | iex failed cleanly with expected Korean message and wrote zero files.'
+          } finally {
+            $env:PEERS_TEAM_RELEASES_URL = $SavedReleasesUrl
+            $env:PEERS_TEAM_PREFIX = $SavedPrefix
+            $env:PEERS_TEAM_VERSION = $SavedVersion
+            $env:LOCALAPPDATA = $SavedLocalAppData
+            if ($ServerProc -and -not $ServerProc.HasExited) {
+              Stop-Process -Id $ServerProc.Id -Force -ErrorAction SilentlyContinue
             }
           }
