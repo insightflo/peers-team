@@ -35,6 +35,16 @@
 //        - Project inspector "커밋 늦음 N" chip matches drifted area count (1, not behind_main=2),
 //          clicking opens Areas view with exactly N area cards/rows (never "등록된 작업 영역(Area)이 없습니다"),
 //          and an empty filtered result shows "조건에 맞는 영역이 없어요" with a working clear button.
+//   UX Round-1 checks:
+//     ⑥ ".hm-kpi-grid height > 60px & all 4 numbers visible":
+//        - At 1024x768, 1440x900, and 1920x1080 on Home (#tab=portfolio) with overflowing .main-scroll,
+//          .hm-kpi-grid rect height > 60px and all 4 .k-val elements have height > 10px and are not clipped.
+//     ⑦ "title weight >= 600, reason weight <= 500, distinct colors":
+//        - On Home (home) and Decisions (decisions-inbox), inspect .hm-inbox-row / .hm-ms-row / .hm-person-row
+//          titles (.hm-inbox-title, .hm-ms-title, .hm-person-name or .pt-ref-title) vs reasons (.hm-inbox-reason, .pt-ref-block).
+//     ⑧ "0 browser-default unstyled buttons in light & dark themes":
+//        - Across the 5 main views + inspectors in both light and dark themes (data-theme),
+//          flag any visible <button> with Chromium default buttonface, outset gray border, or unstyled appearance:button.
 // Prints exact offender list and exits non-zero on failure.
 
 import { spawn } from 'node:child_process';
@@ -931,8 +941,149 @@ const AUDIT_VIEW_FN = `function auditCurrentView(viewName, viewportName) {
     }
   }
 
-  return { view: viewName, rawIdOffenders, refOffenders, parentHitOffenders };
+  // 7. Check ⑦: Typography hierarchy on Home & Decisions-inbox
+  const typographyFailures = [];
+  if (viewName === 'home' || viewName === 'decisions-inbox') {
+    const parseFontWeight = (cs) => {
+      const w = String(cs.fontWeight || '').trim().toLowerCase();
+      if (w === 'bold') return 700;
+      if (w === 'normal') return 400;
+      const n = parseFloat(w);
+      return Number.isFinite(n) ? n : 400;
+    };
+    const rows = document.querySelectorAll('#mainView .hm-inbox-row, #mainView .hm-ms-row, #mainView .hm-person-row');
+    for (const row of rows) {
+      if (!isVisible(row)) continue;
+      const rawTitles = Array.from(row.querySelectorAll('.hm-inbox-title, .hm-ms-title, .hm-person-name')).filter(isVisible);
+      const titleEls = rawTitles.map((el) => {
+        const btn = el.querySelector('.pt-ref-title, button');
+        return (btn && isVisible(btn)) ? btn : el;
+      });
+      if (titleEls.length === 0) {
+        for (const el of row.querySelectorAll('.pt-ref-title')) {
+          if (isVisible(el)) titleEls.push(el);
+        }
+      }
+      const seenReasons = new Set();
+      const reasonEls = [];
+      for (const el of row.querySelectorAll('.hm-inbox-reason, .pt-ref-block')) {
+        if (!isVisible(el)) continue;
+        const inner = el.matches('.hm-inbox-reason') ? el.querySelector('.pt-ref-block') : null;
+        const target = (inner && isVisible(inner)) ? inner : el;
+        if (seenReasons.has(target)) continue;
+        seenReasons.add(target);
+        reasonEls.push(target);
+      }
+      for (const tEl of titleEls) {
+        const tCs = getComputedStyle(tEl);
+        const tWeight = parseFontWeight(tCs);
+        const tColor = tCs.color;
+        const tText = (tEl.innerText || tEl.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+        if (tWeight < 600) {
+          typographyFailures.push({
+            viewport: viewportName,
+            view: viewName,
+            check: 'title-weight',
+            cls: String(tEl.getAttribute('class') || '').slice(0, 80),
+            fontWeight: tWeight,
+            color: tColor,
+            text: tText,
+          });
+        }
+        for (const rEl of reasonEls) {
+          const rCs = getComputedStyle(rEl);
+          if (tColor === rCs.color) {
+            typographyFailures.push({
+              viewport: viewportName,
+              view: viewName,
+              check: 'title-reason-same-color',
+              titleCls: String(tEl.getAttribute('class') || '').slice(0, 60),
+              reasonCls: String(rEl.getAttribute('class') || '').slice(0, 60),
+              color: tColor,
+              titleText: tText,
+              reasonText: (rEl.innerText || rEl.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80),
+            });
+          }
+        }
+      }
+      for (const rEl of reasonEls) {
+        const rCs = getComputedStyle(rEl);
+        const rWeight = parseFontWeight(rCs);
+        if (rWeight > 500) {
+          typographyFailures.push({
+            viewport: viewportName,
+            view: viewName,
+            check: 'reason-weight',
+            cls: String(rEl.getAttribute('class') || '').slice(0, 80),
+            fontWeight: rWeight,
+            color: rCs.color,
+            text: (rEl.innerText || rEl.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80),
+          });
+        }
+      }
+    }
+  }
+
+  return { view: viewName, rawIdOffenders, refOffenders, parentHitOffenders, typographyFailures };
 }`;
+
+const AUDIT_BUTTONS_FN = `function auditUnstyledButtons(viewName, viewportName, themeName) {
+  function isVisible(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    if (el.classList && el.classList.contains('sr-only')) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  const failures = [];
+  for (const btn of document.querySelectorAll('button')) {
+    if (!isVisible(btn)) continue;
+    const cs = getComputedStyle(btn);
+    const bg = cs.backgroundColor;
+    const borderTopColor = cs.borderTopColor;
+    const borderStyle = cs.borderStyle;
+    const borderTopStyle = cs.borderTopStyle;
+    const appearance = cs.appearance || cs.webkitAppearance || '';
+    const isDefaultBg = bg === 'rgb(239, 239, 239)';
+    const isOutsetGrayBorder = borderTopColor === 'rgb(118, 118, 118)' && (borderStyle === 'outset' || borderTopStyle === 'outset');
+    const isUnstyledAppearance = appearance === 'button' && (
+      bg === 'rgb(239, 239, 239)' ||
+      borderStyle === 'outset' ||
+      borderTopStyle === 'outset' ||
+      borderTopColor === 'rgb(118, 118, 118)' ||
+      (bg === 'rgba(0, 0, 0, 0)' && borderTopStyle === 'outset')
+    );
+    if (!isDefaultBg && !isOutsetGrayBorder && !isUnstyledAppearance) continue;
+    const reasons = [];
+    if (isDefaultBg) reasons.push('default-buttonface-bg');
+    if (isOutsetGrayBorder) reasons.push('outset-gray-border');
+    if (isUnstyledAppearance) reasons.push('unstyled-appearance-button');
+    failures.push({
+      viewport: viewportName,
+      theme: themeName,
+      view: viewName,
+      reasons,
+      id: btn.id || '',
+      cls: String(btn.getAttribute('class') || '').slice(0, 80),
+      text: (btn.innerText || btn.textContent || btn.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 80),
+      backgroundColor: bg,
+      borderTopColor,
+      borderStyle,
+      borderTopStyle,
+      appearance,
+    });
+  }
+  return failures;
+}`;
+
+const CHECK6_VIEWPORTS = [
+  { name: 'laptop-1024x768', width: 1024, height: 768, mobile: false },
+  { name: 'desktop-1440x900', width: 1440, height: 900, mobile: false },
+  { name: 'wide-1920x1080', width: 1920, height: 1080, mobile: false },
+];
 
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900, mobile: false },
@@ -1028,6 +1179,9 @@ try {
   const check2Failures = [];
   const check4Failures = [];
   const check5Failures = [];
+  const check6Failures = [];
+  const check7Failures = [];
+  const check8Failures = [];
   const viewsAudited = [];
   const navAudits = {};
   const decisionsAudits = {};
@@ -1167,8 +1321,29 @@ try {
       allRawIdOffenders.push(...res.rawIdOffenders);
       allRefOffenders.push(...res.refOffenders);
       allParentHitOffenders.push(...res.parentHitOffenders);
+      check7Failures.push(...(res.typographyFailures || []));
+
+      let btnLight = [];
+      let btnDark = [];
+      const prevTheme = await evalJs(`document.documentElement.getAttribute('data-theme')`);
+      try {
+        await evalJs(`document.documentElement.setAttribute('data-theme', 'light')`);
+        btnLight = await evalJs(`(${AUDIT_BUTTONS_FN})(${JSON.stringify(name)}, ${JSON.stringify(vp.name)}, 'light')`);
+        await evalJs(`document.documentElement.setAttribute('data-theme', 'dark')`);
+        btnDark = await evalJs(`(${AUDIT_BUTTONS_FN})(${JSON.stringify(name)}, ${JSON.stringify(vp.name)}, 'dark')`);
+      } finally {
+        await evalJs(
+          prevTheme === null
+            ? `document.documentElement.removeAttribute('data-theme')`
+            : `document.documentElement.setAttribute('data-theme', ${JSON.stringify(prevTheme)})`
+        );
+      }
+      check8Failures.push(...btnLight, ...btnDark);
+
       if (verbose) {
-        console.log(`  [view] ${name}: rawIds=${res.rawIdOffenders.length} missingRef=${res.refOffenders.length} badParentHit=${res.parentHitOffenders.length}`);
+        console.log(
+          `  [view] ${name}: rawIds=${res.rawIdOffenders.length} missingRef=${res.refOffenders.length} badParentHit=${res.parentHitOffenders.length} typo=${(res.typographyFailures || []).length} unstyledBtn=${btnLight.length}/${btnDark.length}`
+        );
       }
     }
 
@@ -1766,6 +1941,84 @@ try {
     }
   }
 
+  // --- Check ⑥: ".hm-kpi-grid height > 60px & all 4 numbers visible" across 3 desktop viewports ---
+  for (const vp of CHECK6_VIEWPORTS) {
+    await loadFresh(vp, '#tab=portfolio', true);
+    const kpiRes = await evalJs(`(() => {
+      const main = document.getElementById('mainView');
+      const grid = main ? main.querySelector('.hm-kpi-grid') : null;
+      if (!main || !grid) {
+        return { found: false, reason: 'missing #mainView or .hm-kpi-grid' };
+      }
+      const needsOverflow = main.scrollHeight <= main.clientHeight + 200;
+      let spacer = null;
+      try {
+        if (needsOverflow) {
+          spacer = document.createElement('div');
+          spacer.setAttribute('data-test-overflow-spacer', '1');
+          spacer.style.cssText = 'height:1800px;min-height:1800px;flex-shrink:0;pointer-events:none;visibility:hidden;';
+          main.appendChild(spacer);
+        }
+        // Force synchronous layout so flex-shrink triggers if .hm-kpi-grid lacks flex-shrink:0
+        void main.offsetHeight;
+        const gridRect = grid.getBoundingClientRect();
+        const vals = Array.from(grid.querySelectorAll('.kpi-card .k-val'));
+        const valStats = vals.map((el, i) => {
+          const r = el.getBoundingClientRect();
+          return {
+            index: i,
+            text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim(),
+            height: Math.round(r.height * 100) / 100,
+            top: Math.round(r.top * 100) / 100,
+            bottom: Math.round(r.bottom * 100) / 100,
+            clipped: r.bottom > gridRect.bottom + 2 || r.top < gridRect.top - 2,
+          };
+        });
+        return {
+          found: true,
+          forcedOverflow: needsOverflow,
+          mainScrollHeight: main.scrollHeight,
+          mainClientHeight: main.clientHeight,
+          gridHeight: Math.round(gridRect.height * 100) / 100,
+          gridTop: Math.round(gridRect.top * 100) / 100,
+          gridBottom: Math.round(gridRect.bottom * 100) / 100,
+          gridFlexShrink: getComputedStyle(grid).flexShrink,
+          valCount: vals.length,
+          valStats,
+        };
+      } finally {
+        if (spacer && spacer.parentNode) spacer.parentNode.removeChild(spacer);
+      }
+    })()`);
+
+    if (!kpiRes?.found) {
+      check6Failures.push({
+        viewport: vp.name,
+        check: 'hm-kpi-grid-missing',
+        reason: kpiRes?.reason || 'missing .hm-kpi-grid',
+      });
+    } else {
+      const badVals = (kpiRes.valStats || []).filter((v) => v.height <= 10 || v.clipped);
+      if (kpiRes.gridHeight <= 60 || kpiRes.valCount !== 4 || badVals.length > 0) {
+        check6Failures.push({
+          viewport: vp.name,
+          check: 'hm-kpi-grid-collapsed-or-clipped',
+          gridHeight: kpiRes.gridHeight,
+          gridFlexShrink: kpiRes.gridFlexShrink,
+          mainScrollHeight: kpiRes.mainScrollHeight,
+          mainClientHeight: kpiRes.mainClientHeight,
+          forcedOverflow: kpiRes.forcedOverflow,
+          valCount: kpiRes.valCount,
+          valStats: kpiRes.valStats,
+          reason: `Expected .hm-kpi-grid height > 60px and 4 unclipped .k-val elements with height > 10px; got gridHeight=${kpiRes.gridHeight} valCount=${kpiRes.valCount} badVals=${JSON.stringify(badVals)}`,
+        });
+      }
+    }
+    if (verbose) {
+      console.log(`  [check6] ${vp.name}: failures=${check6Failures.filter((f) => f.viewport === vp.name).length}`);
+    }
+  }
+
   const ok =
     pageErrors.length === 0 &&
     navFailures.length === 0 &&
@@ -1776,12 +2029,16 @@ try {
     check1Failures.length === 0 &&
     check2Failures.length === 0 &&
     check4Failures.length === 0 &&
-    check5Failures.length === 0;
+    check5Failures.length === 0 &&
+    check6Failures.length === 0 &&
+    check7Failures.length === 0 &&
+    check8Failures.length === 0;
 
   const report = {
     ok,
     html: htmlPath,
     viewports: VIEWPORTS.map((v) => `${v.name}(${v.width}x${v.height})`),
+    check6_viewports: CHECK6_VIEWPORTS.map((v) => v.name),
     views_audited_count: viewsAudited.length,
     page_errors_count: pageErrors.length,
     page_errors: pageErrors,
@@ -1803,6 +2060,12 @@ try {
     check4_block_reason_failures: check4Failures,
     check5_drift_count_list_failures_count: check5Failures.length,
     check5_drift_count_list_failures: check5Failures,
+    check6_kpi_grid_failures_count: check6Failures.length,
+    check6_kpi_grid_failures: check6Failures,
+    check7_typography_hierarchy_failures_count: check7Failures.length,
+    check7_typography_hierarchy_failures: check7Failures,
+    check8_unstyled_button_failures_count: check8Failures.length,
+    check8_unstyled_button_failures: check8Failures,
   };
 
   console.log(JSON.stringify(report, null, 2));
