@@ -1062,6 +1062,50 @@
     return `<div class="ws-matrix" role="region" aria-label="프로젝트별 워크스페이스 매트릭스">${scopeNote}${legend}${groups}</div>`;
   }
 
+  function hmMergeMilestones(overviewMs, fetchedMs, wbsMs) {
+    const byId = new Map();
+    const put = list => {
+      if (!Array.isArray(list)) return;
+      list.forEach(m => {
+        if (!m || !m.milestone_id) return;
+        const prev = byId.get(m.milestone_id) || {};
+        byId.set(m.milestone_id, {
+          ...prev,
+          ...m,
+          bottlenecks: Array.isArray(m.bottlenecks) ? m.bottlenecks : prev.bottlenecks,
+          verified_count: m.verified_count !== undefined && m.verified_count !== null ? m.verified_count : prev.verified_count,
+          start_at: m.start_at !== undefined && m.start_at !== null ? m.start_at : prev.start_at,
+          due_at: m.due_at !== undefined && m.due_at !== null ? m.due_at : prev.due_at,
+        });
+      });
+    };
+    const hasAny = Array.isArray(overviewMs) || (Array.isArray(fetchedMs) && fetchedMs.length > 0) || Array.isArray(wbsMs);
+    if (!hasAny) return null;
+    put(overviewMs);
+    put(wbsMs);
+    put(fetchedMs);
+    return Array.from(byId.values());
+  }
+
+  function buildCurrentHomeModel(nowMs) {
+    const homeMilestones = hmMergeMilestones(
+      state.overview?.milestones,
+      state.milestones,
+      state.wbs && state.wbs.milestones
+    );
+    return buildHomeModel({
+      tasks: Array.isArray(state.tasks) ? state.tasks : null,
+      milestones: homeMilestones,
+      devices: Array.isArray(state.devices) ? state.devices : null,
+      inbox: Array.isArray(state.inbox) ? state.inbox : null,
+      flow: state.overview?.flow ?? state.flow ?? null,
+      projects: Array.isArray(state.projects) ? state.projects : [],
+      projectId: state.projectId || '',
+      now: nowMs !== undefined ? nowMs : Date.now(),
+      overview: state.overview || null,
+    });
+  }
+
   function renderPortfolioView(el) {
     if (!state.projects.length && !state.overview) {
       el.innerHTML = `
@@ -1148,24 +1192,7 @@
     });
 
     const msAll = state.overview?.milestones || [];
-    const wbsMsById = new Map(((state.wbs && Array.isArray(state.wbs.milestones)) ? state.wbs.milestones : []).map(m => [m.milestone_id, m]));
-    const homeMilestones = Array.isArray(state.overview?.milestones)
-      ? state.overview.milestones.map(m => {
-          const w = wbsMsById.get(m.milestone_id);
-          return w ? { ...m, bottlenecks: m.bottlenecks ?? w.bottlenecks, verified_count: m.verified_count ?? w.verified_count } : m;
-        })
-      : null;
-    const homeModel = buildHomeModel({
-      tasks: Array.isArray(state.tasks) ? state.tasks : null,
-      milestones: homeMilestones,
-      devices: Array.isArray(state.devices) ? state.devices : null,
-      inbox: Array.isArray(state.inbox) ? state.inbox : null,
-      flow: state.overview?.flow ?? state.flow ?? null,
-      projects: Array.isArray(state.projects) ? state.projects : [],
-      projectId: state.projectId || '',
-      now: Date.now(),
-      overview: state.overview || null,
-    });
+    const homeModel = buildCurrentHomeModel(Date.now());
     const ringR = 22, ringC = +(2 * Math.PI * ringR).toFixed(2);
 
     const hmStatus = homeModel.status;
@@ -1206,7 +1233,7 @@
     const hmInboxBodyHtml = homeModel.topInbox.length > 0
       ? `<div class="hm-inbox-list" id="homeInboxList">
           ${homeModel.topInbox.map((row, idx) => `
-            <div class="hm-inbox-item" data-hm-row="${idx}">
+            <div class="hm-inbox-item" data-hm-row="${idx}" data-hm-key="${esc(row.key)}" data-hm-target-id="${esc(row.targetId)}" data-hm-target-type="${esc(row.targetType)}" data-hm-inbox-kind="${esc(row.actions[0]?.inboxKind || '')}">
               <div class="hm-inbox-row">
                 <span class="hm-kind-pill tone-${esc(row.tone)}">${esc(row.kindLabel)}</span>
                 <div class="hm-inbox-copy">
@@ -1217,6 +1244,7 @@
                   ${row.actions.map(act => `<button type="button" class="btn sm ${act.primary ? 'primary' : ''}" data-hm-act="${esc(act.action)}" data-hm-target-type="${esc(act.targetType)}" data-hm-target-id="${esc(act.targetId)}" data-hm-inbox-kind="${esc(act.inboxKind || '')}" data-hm-proj="${esc(row.projectId || '')}" aria-label="${esc(`${row.title} ${act.label}`)}">${esc(act.label)}</button>`).join('')}
                 </div>
               </div>
+              <div class="hm-inline-slot" hidden></div>
               <div class="hm-row-err" role="alert" hidden></div>
             </div>
           `).join('')}
@@ -1562,28 +1590,73 @@
         };
         if (act === 'unblock') {
           if (!targetId) throw new Error('대상 할일 ID가 없습니다.');
-          const tk = findTask(targetId);
-          const nextSt = (tk && taskContinueTarget(tk.status)) || 'queued';
-          const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
-            method: 'POST',
-            body: JSON.stringify({ status: nextSt, actor: 'human' }),
+          const slotEl = itemEl ? itemEl.querySelector('.hm-inline-slot') : null;
+          if (!slotEl) throw new Error('입력 영역을 열지 못했어요.');
+          const wasOpen = !slotEl.hidden && slotEl.dataset.mode === 'unblock';
+          el.querySelectorAll('.hm-inline-slot').forEach(s => { s.hidden = true; s.innerHTML = ''; s.dataset.mode = ''; });
+          if (wasOpen) return;
+          slotEl.dataset.mode = 'unblock';
+          slotEl.hidden = false;
+          slotEl.innerHTML = `
+            <div class="hm-inline-panel" role="form" aria-label="막힘 풀어 주기">
+              <input type="text" class="hm-inline-inp" placeholder="풀어 주는 이유나 답글 (선택)" maxlength="300" aria-label="풀어 주는 이유나 답글">
+              <div class="hm-inline-acts">
+                <button type="button" class="btn sm primary" data-hm-unblock-confirm="1">확인</button>
+                <button type="button" class="btn sm ghost" data-hm-inline-cancel="1">취소</button>
+              </div>
+            </div>`;
+          const inp = slotEl.querySelector('.hm-inline-inp');
+          const confirmBtn = slotEl.querySelector('[data-hm-unblock-confirm]');
+          const cancelBtn = slotEl.querySelector('[data-hm-inline-cancel]');
+          const doUnblock = async () => {
+            setErr('');
+            const note = String((inp && inp.value) || '').trim();
+            confirmBtn.disabled = true;
+            try {
+              if (note) {
+                await api(`/api/tasks/${encodeURIComponent(targetId)}/comments`, {
+                  method: 'POST',
+                  body: JSON.stringify({ author: 'human', body: note, entry_kind: 'unblock_reason' }),
+                });
+              }
+              const tk = findTask(targetId);
+              const nextSt = (tk && taskContinueTarget(tk.status)) || 'queued';
+              const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
+                method: 'POST',
+                body: JSON.stringify({ status: nextSt, actor: 'human' }),
+              });
+              toast(`${fmtHumanId(targetId, 'task')} 막힘을 풀었습니다.`, 'ok', undoToastAction(r?._undoEntryId));
+              await refreshAll();
+            } catch (e2) {
+              setErr((e2 && e2.message) ? e2.message : '막힘 해제에 실패했어요.');
+              confirmBtn.disabled = false;
+            }
+          };
+          confirmBtn?.addEventListener('click', doUnblock);
+          cancelBtn?.addEventListener('click', () => { slotEl.hidden = true; slotEl.innerHTML = ''; slotEl.dataset.mode = ''; });
+          inp?.addEventListener('keydown', e2 => {
+            if (e2.key === 'Enter') { e2.preventDefault(); doUnblock(); }
+            else if (e2.key === 'Escape') { slotEl.hidden = true; slotEl.innerHTML = ''; slotEl.dataset.mode = ''; }
           });
-          toast(`${fmtHumanId(targetId, 'task')} 막힘을 풀었습니다.`, 'ok', undoToastAction(r?._undoEntryId));
-          await refreshAll();
+          inp?.focus();
+          return;
         } else if (act === 'close') {
           if (!targetId) throw new Error('대상 할일 ID가 없습니다.');
           const tk = findTask(targetId);
-          if (inboxKind === 'merge_pr' && !tk) {
-            const inf = findInflight(targetId);
-            if (inf) { await openInflightInspector(inf); return; }
-            await switchTab('inflight');
+          const st = String((tk && tk.status) || '').trim().toLowerCase();
+          // Guard: never 1-click close PR-attached, member_check, or non-verified tasks
+          if (!tk || tk.pr_number || inboxKind === 'member_check' || inboxKind === 'merge_pr' || st !== 'verified') {
+            if (inboxKind === 'merge_pr' || (tk && tk.pr_number)) {
+              const inf = findInflight(targetId);
+              if (inf) { await openInflightInspector(inf); return; }
+            }
+            if (tk) { await openTaskInspector(tk); return; }
+            await switchTab('tasks');
             return;
           }
-          const st = String((tk && tk.status) || '').trim().toLowerCase();
-          const closeSt = st === 'verified' ? 'done' : 'human_closed';
           const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
             method: 'POST',
-            body: JSON.stringify({ status: closeSt, actor: 'human' }),
+            body: JSON.stringify({ status: 'done', actor: 'human' }),
           });
           toast(`${fmtHumanId(targetId, 'task')} 마감 처리했습니다.`, 'ok', undoToastAction(r?._undoEntryId));
           await refreshAll();
@@ -1598,13 +1671,55 @@
         } else if (act === 'reassign') {
           const tk = findTask(targetId);
           if (!tk) throw new Error('해당 할일을 찾을 수 없습니다.');
-          const hasThr = (state.threads || []).some(x => x.task_id === tk.task_id);
-          if (!tk.assignee_id && !hasThr) {
-            await openTaskInspector(tk);
-            toast('담당자를 선택해 다시 맡겨 주세요.', 'info');
-            return;
-          }
-          await wsRetryTask(tk.task_id);
+          const slotEl = itemEl ? itemEl.querySelector('.hm-inline-slot') : null;
+          if (!slotEl) throw new Error('확인 영역을 열지 못했어요.');
+          const wasOpen = !slotEl.hidden && slotEl.dataset.mode === 'reassign';
+          el.querySelectorAll('.hm-inline-slot').forEach(s => { s.hidden = true; s.innerHTML = ''; s.dataset.mode = ''; });
+          if (wasOpen) return;
+          const ownerLbl = (typeof hmAssigneeLabel === 'function')
+            ? hmAssigneeLabel(tk)
+            : (tk.assignee_person || tk.assignee_host || tk.assignee_id || '현재 담당');
+          slotEl.dataset.mode = 'reassign';
+          slotEl.hidden = false;
+          slotEl.innerHTML = `
+            <div class="hm-inline-panel" role="region" aria-label="다시 맡기기 확인">
+              <p class="hm-inline-msg">${esc(ownerLbl)}에서 떼어 다른 쪽이 맡게 할까요?</p>
+              <div class="hm-inline-acts">
+                <button type="button" class="btn sm primary" data-hm-reassign-confirm="1">떼고 다시 맡기기</button>
+                <button type="button" class="btn sm ghost" data-hm-inline-cancel="1">취소</button>
+              </div>
+            </div>`;
+          const confirmBtn = slotEl.querySelector('[data-hm-reassign-confirm]');
+          const cancelBtn = slotEl.querySelector('[data-hm-inline-cancel]');
+          confirmBtn?.addEventListener('click', async () => {
+            setErr('');
+            confirmBtn.disabled = true;
+            try {
+              const curSt = String(tk.status || '').trim().toLowerCase();
+              const canRequeue = ['dispatched', 'accepted', 'running', 'verifying', 'verified', 'blocked'].includes(curSt);
+              if (canRequeue) {
+                await api(`/api/tasks/${encodeURIComponent(tk.task_id)}/transition`, {
+                  method: 'POST',
+                  body: JSON.stringify({ status: 'requeued', actor: 'human' }),
+                });
+              }
+              await api(`/api/tasks/${encodeURIComponent(tk.task_id)}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ assignee_id: null, actor: 'human' }),
+              });
+              tk.status = canRequeue ? 'requeued' : tk.status;
+              tk.assignee_id = null;
+              tk.assignee_person_id = null;
+              toast(`${fmtHumanId(tk.task_id, 'task')} 담당을 떼어 다시 맡길 수 있게 했어요.`, 'ok');
+              await refreshAll();
+            } catch (e2) {
+              setErr((e2 && e2.message) ? e2.message : '다시 맡기기 처리에 실패했어요.');
+              confirmBtn.disabled = false;
+            }
+          });
+          cancelBtn?.addEventListener('click', () => { slotEl.hidden = true; slotEl.innerHTML = ''; slotEl.dataset.mode = ''; });
+          confirmBtn?.focus();
+          return;
         } else if (act === 'decide') {
           if (!targetId) { await switchTab('threads'); return; }
           state.activeThreadId = targetId;

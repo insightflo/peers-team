@@ -6,8 +6,67 @@
   const HOME_ONLINE_MS = 2 * 60 * 1000;
   const HOME_SLOW_MS = 10 * 60 * 1000;
   const HOME_ACTIVE_TASK_STATUSES = new Set(['dispatched', 'accepted', 'running', 'verifying']);
-  const HOME_VALID_HEALTHS = new Set(['done', 'cancelled', 'no_date', 'late', 'at_risk', 'on_track']);
+  const HOME_VALID_HEALTHS = new Set(['done', 'cancelled', 'no_date', 'late', 'at_risk', 'on_track', 'planned']);
   const HOME_VALID_PRESENCES = new Set(['online', 'slow', 'silent', 'never', 'revoked']);
+
+  function hmLocalDayIndex(ms) {
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return null;
+    return Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / HOME_DAY_MS);
+  }
+
+  function hmDueCalendarMeta(dueMs, nowMs) {
+    if (dueMs === null || !Number.isFinite(dueMs) || dueMs <= 0) return null;
+    const dueDay = hmLocalDayIndex(dueMs);
+    const nowDay = hmLocalDayIndex(nowMs);
+    if (dueDay === null || nowDay === null) return null;
+    const diff = dueDay - nowDay;
+    if (diff === 0) {
+      if (dueMs >= nowMs) {
+        return { daysLeft: 0, daysOverdue: 0, isLate: false, isTodayPast: false, dueLabel: '오늘까지예요', dueBadge: '오늘' };
+      }
+      return { daysLeft: 0, daysOverdue: 0, isLate: true, isTodayPast: true, dueLabel: '오늘 마감이 지났어요', dueBadge: '오늘 지남' };
+    }
+    if (diff < 0) {
+      const over = -diff;
+      return { daysLeft: diff, daysOverdue: over, isLate: true, isTodayPast: false, dueLabel: `${over}일 늦었어요`, dueBadge: `${over}일 지남` };
+    }
+    return { daysLeft: diff, daysOverdue: 0, isLate: false, isTodayPast: false, dueLabel: `${diff}일 남았어요`, dueBadge: `D-${diff}` };
+  }
+
+  function hmFormatWaitAge(createdAt, nowMs) {
+    const ts = hmFiniteNonNeg(createdAt);
+    if (ts === null || ts <= 0) return '';
+    const diffMs = Math.max(0, nowMs - ts);
+    const days = Math.floor(diffMs / HOME_DAY_MS);
+    if (days >= 1) return `${days}일째 기다림`;
+    const hours = Math.floor(diffMs / 3600000);
+    if (hours >= 1) return `${hours}시간째 기다림`;
+    const mins = Math.floor(diffMs / 60000);
+    if (mins >= 1) return `${mins}분째 기다림`;
+    return '방금 기다림';
+  }
+
+  function hmIsRawMetaSubtitle(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return true;
+    if (/^(?:decision|question|proposal|blocker|risk|area[-_ ]?violation|thread|task|member_check|merge_pr|check_task|unattributed_check)\s*[·|•-]\s*작성\s*:/i.test(s)) return true;
+    if (/작성\s*:\s*(?:mcp-|peer-|claude-|codex-|cursor-)/i.test(s)) return true;
+    if (/\b(?:mcp-[a-z0-9-]+|peer-[a-z0-9-]+)\b/i.test(s)) return true;
+    return false;
+  }
+
+  function hmAssigneeLabel(t) {
+    if (!t || typeof t !== 'object') return '현재 담당';
+    const person = String(t.assignee_person || t.assignee_name || '').trim();
+    const host = String(t.assignee_host || t.device_name || t.host_name || '').trim();
+    const aid = String(t.assignee_id || '').trim();
+    if (person && host && person !== host) return `${person} (${host})`;
+    if (person) return person;
+    if (host) return host;
+    if (aid) return aid;
+    return '현재 담당';
+  }
 
   function hmFiniteNonNeg(v) {
     if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
@@ -82,37 +141,57 @@
     const src = m && typeof m === 'object' ? m : {};
     const st = String(src.status || '').trim().toLowerCase();
     const rawHealth = String(src.health || '').trim().toLowerCase();
+    const startMs = hmFiniteNonNeg(src.start_at);
+    const hasStart = startMs !== null && startMs > 0;
+    const isPreStart = hasStart && startMs > nowMs && st !== 'done' && st !== 'cancelled';
     const dueMs = hmFiniteNonNeg(src.due_at);
     const hasDue = dueMs !== null && dueMs > 0;
     const total = hmFiniteNonNeg(src.total_count) ?? (msTasks ? msTasks.length : null);
     const done = hmFiniteNonNeg(src.done_count) ?? (msTasks ? msTasks.filter(t => hmTaskDone(t.status)).length : null);
     const remaining = (total !== null && done !== null) ? Math.max(0, total - done) : null;
+    const cal = hasDue ? hmDueCalendarMeta(dueMs, nowMs) : null;
 
     let health = HOME_VALID_HEALTHS.has(rawHealth) ? rawHealth : null;
     if (!health) {
       if (st === 'cancelled') health = 'cancelled';
       else if (st === 'done' || (total !== null && total > 0 && done === total)) health = 'done';
+      else if (isPreStart && (done === null || done === 0)) health = 'planned';
       else if (st === 'at_risk') health = 'at_risk';
       else if (!hasDue) health = 'no_date';
-      else if (dueMs < nowMs && (remaining === null || remaining > 0 || total === 0)) health = 'late';
+      else if (cal.isLate && (remaining === null || remaining > 0 || total === 0)) health = 'late';
       else health = 'on_track';
     } else if (health === 'late' && total !== null && total > 0 && done === total) {
-      // Tasks are all completed in the provided task slice
       health = 'done';
+    } else if (health === 'late' && cal && !cal.isLate) {
+      // Calendar date is still today or in the future — do not mark late via 24h division
+      health = (isPreStart && (done === null || done === 0)) ? 'planned' : 'on_track';
+    } else if (health === 'on_track' && cal && cal.isLate && (remaining === null || remaining > 0 || total === 0)) {
+      health = 'late';
+    } else if (health === 'on_track' && isPreStart && (done === null || done === 0)) {
+      health = 'planned';
     }
 
-    let daysLeft = hmFiniteInt(src.days_left);
-    let daysOverdue = hmFiniteNonNeg(src.days_overdue);
-    if (hasDue) {
-      if (dueMs < nowMs) {
-        if (daysOverdue === null) daysOverdue = Math.floor((nowMs - dueMs) / HOME_DAY_MS);
-        if (daysLeft === null) daysLeft = -Math.floor((nowMs - dueMs) / HOME_DAY_MS);
-      } else {
-        if (daysLeft === null) daysLeft = Math.ceil((dueMs - nowMs) / HOME_DAY_MS);
-        if (daysOverdue === null) daysOverdue = 0;
-      }
-    }
-    return { health, daysLeft, daysOverdue, hasDue, dueMs: hasDue ? dueMs : null, total, done, remaining };
+    let daysLeft = cal ? cal.daysLeft : hmFiniteInt(src.days_left);
+    let daysOverdue = cal ? cal.daysOverdue : hmFiniteNonNeg(src.days_overdue);
+    const isTodayPast = Boolean(cal && cal.isTodayPast);
+    const dueLabel = cal ? cal.dueLabel : '';
+    const dueBadge = cal ? cal.dueBadge : '';
+    return {
+      health,
+      daysLeft,
+      daysOverdue,
+      hasDue,
+      dueMs: hasDue ? dueMs : null,
+      hasStart,
+      startMs: hasStart ? startMs : null,
+      isPreStart: Boolean(isPreStart && health === 'planned'),
+      isTodayPast,
+      dueLabel,
+      dueBadge,
+      total,
+      done,
+      remaining,
+    };
   }
 
   function hmFormatDueDate(dueMs, nowMs) {
@@ -520,9 +599,11 @@
         const top = lateUnverified[0];
         const label = hmMilestoneLabel(top.m, scopePid, projectMap);
         const days = top.meta.daysOverdue;
-        const headline = (days !== null && days > 0)
-          ? `${label} 목표가 ${days}일 늦었어요`
-          : `${label} 목표가 늦었어요`;
+        const headline = top.meta.isTodayPast
+          ? `${label} 목표는 오늘 마감이 지났어요`
+          : ((days !== null && days > 0)
+            ? `${label} 목표가 ${days}일 늦었어요`
+            : `${label} 목표가 늦었어요`);
         status = {
           tone: 'danger',
           rule: 1,
@@ -545,9 +626,11 @@
           : '';
         let subtext = '';
         if (top.meta.daysLeft !== null && top.meta.total !== null && top.meta.done !== null) {
-          const dayClause = top.meta.daysLeft >= 0
-            ? `${top.meta.daysLeft}일 남았는데`
-            : `${Math.abs(top.meta.daysLeft)}일 지났는데`;
+          const dayClause = top.meta.daysLeft === 0
+            ? (top.meta.isTodayPast ? '오늘 마감이 지났는데' : '오늘까지인데')
+            : (top.meta.daysLeft > 0
+              ? `${top.meta.daysLeft}일 남았는데`
+              : `${Math.abs(top.meta.daysLeft)}일 지났는데`);
           subtext = `${dayClause} 할일 ${top.meta.total}개 중 ${top.meta.done}개만 끝났어요.${blockerSentence}`;
         } else if (top.meta.total !== null && top.meta.done !== null) {
           subtext = `할일 ${top.meta.total}개 중 ${top.meta.done}개만 끝났어요.${blockerSentence}`;
@@ -568,7 +651,7 @@
         // Rule 3 (+ Rule 4 combined detail when late verified-only milestone also exists)
         const parts = [];
         if (blockedTasks.length > 0) parts.push(`막힘 ${blockedTasks.length}개`);
-        if (stuckTasks.length > 0) parts.push(`멈춘 것 같음 ${stuckTasks.length}개`);
+        if (stuckTasks.length > 0) parts.push(`신호 없음 ${stuckTasks.length}개`);
         if (lateVerifiedOnly.length > 0) {
           const lv = lateVerifiedOnly[0];
           const lvLabel = hmMilestoneLabel(lv.m, scopePid, projectMap);
@@ -635,22 +718,27 @@
           projectId: scopePid || null,
         };
       } else {
-        // Rule 7
-        const upcoming = msEntries
-          .filter(e => e.meta.health !== 'done' && e.meta.hasDue)
+        // Rule 7 — pre-start milestones must NOT show "순조로움"
+        const incompleteMs = msEntries.filter(e => e.meta.health !== 'done');
+        const startedMs = incompleteMs.filter(e => e.meta.health !== 'planned');
+        const onlyPreStart = incompleteMs.length > 0 && startedMs.length === 0;
+        const upcoming = incompleteMs
+          .filter(e => e.meta.hasDue)
           .sort((a, b) => a.meta.dueMs - b.meta.dueMs);
         const nextMs = upcoming[0] || null;
         let subtext = '';
         if (nextMs) {
           const nextLabel = hmMilestoneLabel(nextMs.m, scopePid, projectMap);
           const dateTxt = hmFormatDueDate(nextMs.meta.dueMs, nowMs);
-          const dTag = nextMs.meta.daysLeft !== null && nextMs.meta.daysLeft >= 0 ? ` (D-${nextMs.meta.daysLeft})` : '';
-          subtext = `다음 목표: ${nextLabel} · ${dateTxt}${dTag}`;
+          const dTag = nextMs.meta.dueBadge ? ` (${nextMs.meta.dueBadge})` : '';
+          subtext = nextMs.meta.daysLeft === 0 && !nextMs.meta.isTodayPast
+            ? `다음 목표: ${nextLabel} · 오늘까지예요`
+            : `다음 목표: ${nextLabel} · ${dateTxt}${dTag}`;
         }
         status = {
-          tone: 'ok',
+          tone: onlyPreStart ? 'muted' : 'ok',
           rule: 7,
-          headline: '순조로워요',
+          headline: onlyPreStart ? '시작 전 목표가 있어요' : '순조로워요',
           subtext,
           milestoneId: nextMs ? (String(nextMs.m.milestone_id || '') || null) : null,
           projectId: nextMs ? (String(nextMs.m.project_id || scopePid || '') || null) : (scopePid || null),
@@ -719,6 +807,53 @@
       queue.push(entry);
     };
 
+    // Build downstream waiting task counts for blocked-task sorting & human-readable reasons
+    const taskById = new Map();
+    if (countableTasks) {
+      countableTasks.forEach(t => {
+        const tid = String(t.task_id || '').trim();
+        if (tid) taskById.set(tid, t);
+      });
+    }
+    const waitingSetByTaskId = new Map();
+    const addWaiting = (blockerId, waiterId) => {
+      const b = String(blockerId || '').trim();
+      const w = String(waiterId || '').trim();
+      if (!b || !w || b === w) return;
+      if (!waitingSetByTaskId.has(b)) waitingSetByTaskId.set(b, new Set());
+      waitingSetByTaskId.get(b).add(w);
+    };
+    if (countableTasks) {
+      countableTasks.forEach(t => {
+        if (hmTaskDone(t.status)) return;
+        const waiterId = String(t.task_id || '').trim();
+        const deps = Array.isArray(t.depends_on)
+          ? t.depends_on
+          : (Array.isArray(t.blocked_by) ? t.blocked_by : []);
+        deps.forEach(dep => addWaiting(dep, waiterId));
+      });
+    }
+    if (scopedMilestones) {
+      scopedMilestones.forEach(m => {
+        const blist = Array.isArray(m && m.bottlenecks) ? m.bottlenecks : [];
+        blist.forEach(b => {
+          const bid = String((b && b.task_id) || '').trim();
+          hmWaitingIds(b).forEach(wid => addWaiting(bid, wid));
+        });
+      });
+    }
+    const waitingCountFor = (tid, explicitVal) => {
+      const setSz = tid && waitingSetByTaskId.has(tid) ? waitingSetByTaskId.get(tid).size : 0;
+      const exp = hmFiniteNonNeg(explicitVal);
+      return Math.max(setSz, exp !== null ? Math.floor(exp) : 0);
+    };
+
+    const humanRowReason = (rawSub, createdAt, fallback) => {
+      if (!hmIsRawMetaSubtitle(rawSub)) return hmReasonSentence(rawSub, fallback);
+      const waitTxt = hmFormatWaitAge(createdAt, nowMs);
+      return waitTxt || fallback;
+    };
+
     // Pass A: Hub unified inbox items
     if (scopedInbox) {
       scopedInbox.forEach(it => {
@@ -729,20 +864,28 @@
         const aid = String(it.area_id || meta.area_id || (kind === 'area_approval' ? it.ref_id || '' : '')).trim();
         const createdAt = hmFiniteNonNeg(it.created_at) ?? 0;
         const projId = String(it.project_id || meta.project_id || scopePid || '').trim();
+        const linkedTask = tid ? taskById.get(tid) : null;
 
         if (kind === 'blocked_task') {
           if (thrId) linkedBlockedThreadIds.add(thrId);
           if (Array.isArray(it.linked_thread_ids)) it.linked_thread_ids.forEach(x => linkedBlockedThreadIds.add(String(x)));
+          const wCnt = waitingCountFor(tid, it.waiting_count ?? meta.waiting_count);
           const blkReason = String(it.block_reason || meta.block_reason || '').trim();
-          const reason = hmReasonSentence(
-            blkReason || it.subtitle,
-            '진행이 막혀 있어 이유를 확인하고 풀어 줘야 해요.'
-          );
+          const waitTxt = hmFormatWaitAge(createdAt, nowMs);
+          let reason;
+          if (wCnt > 0) {
+            reason = `${wCnt}개 할일이 막혀 있음`;
+          } else if (blkReason && !hmIsRawMetaSubtitle(blkReason)) {
+            reason = hmReasonSentence(blkReason, waitTxt || '진행이 막혀 있어 이유를 확인하고 풀어 줘야 해요.');
+          } else {
+            reason = humanRowReason(it.subtitle, createdAt, '진행이 막혀 있어 이유를 확인하고 풀어 줘야 해요.');
+          }
           pushItem({
             key: tid ? `task:${tid}` : `inbox:${it.id}`,
             category: 'blocked',
             priority: 1,
             severityRank: sevRank(it.severity || 'danger'),
+            waitingCount: wCnt,
             createdAt,
             kindLabel: '막힘',
             tone: 'danger',
@@ -757,27 +900,38 @@
           });
         } else if (kind === 'member_check' || kind === 'merge_pr' || kind === 'unattributed_check') {
           const isPr = kind === 'merge_pr';
-          const reason = hmReasonSentence(
+          const isMemberCheck = kind === 'member_check';
+          const hasPr = Boolean(isPr || it.pr_number || meta.pr_number || (linkedTask && linkedTask.pr_number));
+          const isVerified = Boolean(linkedTask && String(linkedTask.status || '').trim().toLowerCase() === 'verified');
+          const canOneClickClose = !isMemberCheck && !hasPr && isVerified;
+          const inspectTarget = isPr ? 'inflight' : 'task';
+          const reason = humanRowReason(
             it.subtitle,
-            isPr ? 'PR 병합 전 확인과 마감이 필요해요.' : '결과를 확인하고 마감할지 정해 주세요.'
+            createdAt,
+            hasPr ? 'PR 병합 전 내용을 확인해 주세요.' : '결과를 확인한 뒤 마감해 주세요.'
           );
           pushItem({
             key: tid ? `task:${tid}` : `inbox:${it.id}`,
             category: 'verifying',
             priority: 2,
             severityRank: sevRank(it.severity || 'warn'),
+            waitingCount: 0,
             createdAt,
             kindLabel: '확인 대기',
             tone: 'warn',
             title: hmCleanTitle(meta.task_title || it.title, tid || '확인 대기 할일'),
             reason,
-            targetType: isPr ? 'inflight' : 'task',
+            targetType: inspectTarget,
             targetId: tid || String(it.ref_id || ''),
             projectId: projId || null,
-            actions: [
-              { action: 'close', label: '마감하기', primary: true, targetType: 'task', targetId: tid || String(it.ref_id || ''), inboxKind: kind },
-              { action: 'inspect', label: '확인하기', primary: false, targetType: isPr ? 'inflight' : 'task', targetId: tid || String(it.ref_id || ''), inboxKind: kind },
-            ],
+            actions: canOneClickClose
+              ? [
+                { action: 'close', label: '마감하기', primary: true, targetType: 'task', targetId: tid || String(it.ref_id || ''), inboxKind: kind },
+                { action: 'inspect', label: '확인하기', primary: false, targetType: inspectTarget, targetId: tid || String(it.ref_id || ''), inboxKind: kind },
+              ]
+              : [
+                { action: 'inspect', label: '확인하기', primary: true, targetType: inspectTarget, targetId: tid || String(it.ref_id || ''), inboxKind: kind },
+              ],
           });
         } else if (kind === 'thread') {
           if (thrId && linkedBlockedThreadIds.has(thrId)) return;
@@ -786,11 +940,12 @@
             category: 'decision',
             priority: 4,
             severityRank: sevRank(it.severity || 'warn'),
+            waitingCount: 0,
             createdAt,
             kindLabel: '결정 필요',
             tone: 'warn',
             title: hmCleanTitle(it.title, thrId || '결정 안건'),
-            reason: hmReasonSentence(it.subtitle, '사람의 결정이 있어야 다음 단계로 가요.'),
+            reason: humanRowReason(it.subtitle, createdAt, '사람의 결정이 있어야 다음 단계로 가요.'),
             targetType: 'thread',
             targetId: thrId || String(it.ref_id || ''),
             projectId: projId || null,
@@ -807,12 +962,14 @@
             category: 'approval',
             priority: 5,
             severityRank: sevRank(it.severity || 'info'),
+            waitingCount: 0,
             createdAt,
             kindLabel: '승인 대기',
             tone: 'info',
             title: hmCleanTitle(isArea ? (it.area_name || it.title) : (meta.task_title || it.title), targetId || '승인 요청'),
-            reason: hmReasonSentence(
+            reason: humanRowReason(
               it.subtitle,
+              createdAt,
               isArea ? '영역 경계를 승인해야 작업을 이어갈 수 있어요.' : '제안된 할일을 승인하면 진행 목록에 올라가요.'
             ),
             targetType,
@@ -828,11 +985,12 @@
             category: 'waiting_verify',
             priority: 6,
             severityRank: sevRank(it.severity || 'warn'),
+            waitingCount: 0,
             createdAt,
-            kindLabel: '검증 대기',
+            kindLabel: '검증 기다림',
             tone: 'muted',
-            title: hmCleanTitle(meta.task_title || it.title, tid || '검증 대기'),
-            reason: hmReasonSentence(it.subtitle, '다른 에이전트의 검증을 기다리고 있어요.'),
+            title: hmCleanTitle(meta.task_title || it.title, tid || '검증 기다림'),
+            reason: humanRowReason(it.subtitle, createdAt, '다른 에이전트의 검증을 기다리고 있어요.'),
             targetType: 'task',
             targetId: tid || String(it.ref_id || ''),
             projectId: projId || null,
@@ -845,7 +1003,7 @@
     }
 
     // Pass B: Tasks not already covered by inbox
-    // 1=blocked, 2=verified(확인 대기), 3=maybe_stuck(멈춘 것 같음), 5=pending proposal, 6=verifying(검증 대기)
+    // 1=blocked, 2=verified(확인 대기), 3=maybe_stuck(신호 없음), 5=pending proposal, 6=verifying(검증 기다림)
     if (countableTasks) {
       countableTasks.forEach(t => {
         const tid = String(t.task_id || '').trim();
@@ -855,17 +1013,25 @@
         const projId = String(t.project_id || scopePid || '').trim() || null;
 
         if (st === 'blocked') {
+          const wCnt = waitingCountFor(tid, t.waiting_count);
           const blkReason = String(t.block_reason || (t.meta && t.meta.block_reason) || '').trim();
+          const waitTxt = hmFormatWaitAge(createdAt, nowMs);
+          const reason = wCnt > 0
+            ? `${wCnt}개 할일이 막혀 있음`
+            : (blkReason && !hmIsRawMetaSubtitle(blkReason)
+              ? hmReasonSentence(blkReason, waitTxt || '진행이 막혀 있어 이유를 확인하고 풀어 줘야 해요.')
+              : (waitTxt || '진행이 막혀 있어 이유를 확인하고 풀어 줘야 해요.'));
           pushItem({
             key: `task:${tid}`,
             category: 'blocked',
             priority: 1,
             severityRank: 0,
+            waitingCount: wCnt,
             createdAt,
             kindLabel: '막힘',
             tone: 'danger',
             title: hmCleanTitle(t.title, tid),
-            reason: hmReasonSentence(blkReason, '진행이 막혀 있어 이유를 확인하고 풀어 줘야 해요.'),
+            reason,
             targetType: 'task',
             targetId: tid,
             projectId: projId,
@@ -874,23 +1040,35 @@
             ],
           });
         } else if (st === 'verified') {
+          const hasPr = Boolean(t.pr_number);
+          const isMemberCheck = Boolean(
+            t.member_check
+            || String(t.verify_kind || '').trim().toLowerCase() === 'member_check'
+            || String(t.verification_kind || '').trim().toLowerCase() === 'member_check'
+          );
+          const canOneClickClose = !hasPr && !isMemberCheck;
           pushItem({
             key: `task:${tid}`,
             category: 'verifying',
             priority: 2,
             severityRank: 1,
+            waitingCount: 0,
             createdAt,
             kindLabel: '확인 대기',
             tone: 'warn',
             title: hmCleanTitle(t.title, tid),
-            reason: '검증이 끝났으니 확인하고 마감하면 완료돼요.',
+            reason: hasPr ? 'PR이 붙어 있어 내용을 확인한 뒤 마감해 주세요.' : '검증이 끝났으니 확인하고 마감하면 완료돼요.',
             targetType: 'task',
             targetId: tid,
             projectId: projId,
-            actions: [
-              { action: 'close', label: '마감하기', primary: true, targetType: 'task', targetId: tid },
-              { action: 'inspect', label: '확인하기', primary: false, targetType: 'task', targetId: tid },
-            ],
+            actions: canOneClickClose
+              ? [
+                { action: 'close', label: '마감하기', primary: true, targetType: 'task', targetId: tid },
+                { action: 'inspect', label: '확인하기', primary: false, targetType: 'task', targetId: tid },
+              ]
+              : [
+                { action: 'inspect', label: '확인하기', primary: true, targetType: 'task', targetId: tid },
+              ],
           });
         } else if (effectiveTaskStuck(t)) {
           pushItem({
@@ -898,8 +1076,9 @@
             category: 'maybe_stuck',
             priority: 3,
             severityRank: 1,
+            waitingCount: 0,
             createdAt,
-            kindLabel: '멈춘 것 같음',
+            kindLabel: '신호 없음',
             tone: 'warn',
             title: hmCleanTitle(t.title, tid),
             reason: hmStuckReason(t),
@@ -916,11 +1095,12 @@
             category: 'approval',
             priority: 5,
             severityRank: 2,
+            waitingCount: 0,
             createdAt,
             kindLabel: '승인 대기',
             tone: 'info',
             title: hmCleanTitle(t.title, tid),
-            reason: '제안된 할일을 승인하면 진행 목록에 올라가요.',
+            reason: hmFormatWaitAge(createdAt, nowMs) || '제안된 할일을 승인하면 진행 목록에 올라가요.',
             targetType: 'task',
             targetId: tid,
             projectId: projId,
@@ -934,11 +1114,12 @@
             category: 'waiting_verify',
             priority: 6,
             severityRank: 2,
+            waitingCount: 0,
             createdAt,
-            kindLabel: '검증 대기',
+            kindLabel: '검증 기다림',
             tone: 'muted',
             title: hmCleanTitle(t.title, tid),
-            reason: '다른 에이전트의 검증을 기다리고 있어요.',
+            reason: hmFormatWaitAge(createdAt, nowMs) || '다른 에이전트의 검증을 기다리고 있어요.',
             targetType: 'task',
             targetId: tid,
             projectId: projId,
@@ -955,10 +1136,22 @@
       return true;
     });
 
+    const sortOldestFirst = (a, b) => {
+      const ta = a.createdAt > 0 ? a.createdAt : Number.MAX_SAFE_INTEGER;
+      const tb = b.createdAt > 0 ? b.createdAt : Number.MAX_SAFE_INTEGER;
+      return ta - tb;
+    };
     filteredQueue.sort((a, b) => {
       if (a.priority !== b.priority) return a.priority - b.priority;
-      if (a.severityRank !== b.severityRank) return a.severityRank - b.severityRank;
-      return b.createdAt - a.createdAt;
+      if (a.priority === 1) {
+        const wa = a.waitingCount || 0;
+        const wb = b.waitingCount || 0;
+        if (wb !== wa) return wb - wa;
+        return sortOldestFirst(a, b);
+      }
+      const ageDiff = sortOldestFirst(a, b);
+      if (ageDiff !== 0) return ageDiff;
+      return a.severityRank - b.severityRank;
     });
 
     const topInbox = filteredQueue.slice(0, 5);
@@ -996,18 +1189,37 @@
       : (atRiskEntries ? atRiskEntries.length : null);
 
     let lateSub = '집계 없음';
-    if (lateMilestones !== null) {
-      const parts = [];
-      if (lateMilestones > 0) parts.push(`지연 ${lateMilestones}개`);
-      if (atRiskMilestones !== null && atRiskMilestones > 0) parts.push(`위험 ${atRiskMilestones}개`);
-      lateSub = parts.length ? parts.join(' · ') : '지연 없음';
+    if (lateEntries && lateEntries.length > 0) {
+      const sortedLate = lateEntries.slice().sort((a, b) => {
+        const od = (b.meta.daysOverdue || 0) - (a.meta.daysOverdue || 0);
+        if (od !== 0) return od;
+        return (a.meta.dueMs || Number.MAX_SAFE_INTEGER) - (b.meta.dueMs || Number.MAX_SAFE_INTEGER);
+      });
+      const topLate = sortedLate[0];
+      const lbl = hmMilestoneLabel(topLate.m, scopePid, projectMap);
+      const delayTxt = topLate.meta.isTodayPast
+        ? '오늘 마감 지남'
+        : (topLate.meta.daysOverdue > 0 ? `${topLate.meta.daysOverdue}일 늦음` : '늦음');
+      lateSub = sortedLate.length > 1
+        ? `${lbl} · ${delayTxt} 외 ${sortedLate.length - 1}개`
+        : `${lbl} · ${delayTxt}`;
+    } else if (atRiskEntries && atRiskEntries.length > 0) {
+      const topRisk = hmSortMilestones(atRiskEntries)[0];
+      const lbl = hmMilestoneLabel(topRisk.m, scopePid, projectMap);
+      lateSub = atRiskEntries.length > 1
+        ? `${lbl} · 늦어질 수 있음 외 ${atRiskEntries.length - 1}개`
+        : `${lbl} · 늦어질 수 있음`;
+    } else if (lateMilestones !== null) {
+      if (lateMilestones > 0) lateSub = `늦음 ${lateMilestones}개`;
+      else if (atRiskMilestones !== null && atRiskMilestones > 0) lateSub = `위험 ${atRiskMilestones}개`;
+      else lateSub = '늦은 목표 없음';
     }
 
-    // Unified inbox count matches hub overview.kpi.inbox_count / sidebar nav badge exactly
+    // Unified inbox count matches the rendered queue & sidebar badge exactly
     const hubInboxRaw = hmFiniteNonNeg(hubKpi && hubKpi.inbox_count);
-    const inboxCount = hubInboxRaw !== null
-      ? Math.floor(hubInboxRaw)
-      : (scopedInbox ? scopedInbox.length : null);
+    const inboxCount = (scopedInbox || countableTasks)
+      ? filteredQueue.length
+      : (hubInboxRaw !== null ? Math.floor(hubInboxRaw) : null);
     const inboxSub = inboxCount === null
       ? '집계 없음'
       : (inboxCount === 0 ? '대기 없음' : '확인할 일 대기');
@@ -1069,10 +1281,12 @@
       topInbox,
       inboxOverflowCount,
       hasData: Boolean(scopedTasks && scopedMilestones),
-      inboxHasData: Boolean(scopedInbox || hubInboxRaw !== null),
+      inboxHasData: Boolean(scopedInbox || countableTasks || hubInboxRaw !== null),
     };
   }
 
   if (typeof globalThis !== 'undefined') {
     globalThis.buildHomeModel = buildHomeModel;
+    globalThis.hmDueCalendarMeta = hmDueCalendarMeta;
+    globalThis.hmAssigneeLabel = hmAssigneeLabel;
   }

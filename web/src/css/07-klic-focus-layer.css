@@ -657,6 +657,19 @@ p,.onb-helper{text-wrap:pretty}
 .hm-inbox-reason{font-size:12px;line-height:1.4;color:var(--soft);overflow-wrap:anywhere}
 .hm-inbox-acts{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap}
 .hm-row-err{margin-top:6px;padding:5px 8px;border-radius:var(--r-sm);border:1px solid var(--red-bd);background:var(--red-bg);color:var(--red);font-size:12px;font-weight:600}
+.hm-inline-panel{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  margin-top:8px;padding:8px 10px;
+  border:1px solid var(--border-2);border-radius:var(--r-sm);background:var(--surface-2);
+}
+.hm-inline-msg{margin:0;font-size:12.5px;line-height:1.45;color:var(--text);flex:1 1 200px}
+.hm-inline-inp{
+  flex:1 1 200px;min-width:0;height:32px;padding:0 10px;
+  border:1px solid var(--border-2);border-radius:var(--r-sm);
+  background:var(--surface);color:var(--text);font:inherit;font-size:12.5px;
+}
+.hm-inline-inp:focus-visible{outline:2px solid var(--klic-accent);outline-offset:1px}
+.hm-inline-acts{display:flex;align-items:center;gap:6px;flex-shrink:0}
 .hm-inbox-empty{
   display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
   padding:10px 12px;border-radius:var(--r-sm);background:var(--surface-2);border:1px dashed var(--border-2);
@@ -676,4 +689,8 @@ p,.onb-helper{text-wrap:pretty}
   .hm-inbox-copy{flex:1 1 calc(100% - 82px)}
   .hm-inbox-acts{width:100%;justify-content:flex-end}
   .hm-inbox-acts .btn{min-height:40px}
+  .hm-inline-panel{flex-direction:column;align-items:stretch}
+  .hm-inline-inp{height:40px;width:100%;flex:none}
+  .hm-inline-acts{width:100%;justify-content:flex-end}
+  .hm-inline-acts .btn{min-height:40px}
 }

@@ -31,6 +31,7 @@
     areas: [],
     inflight: null,
     inbox: [],
+    milestones: [],
     threads: [],
     devices: [],
     projectParticipants: [],
@@ -426,7 +427,7 @@
     return txt || '이유 없음';
   }
 
-  const VALID_MILESTONE_HEALTHS = new Set(['done', 'no_date', 'late', 'at_risk', 'on_track']);
+  const VALID_MILESTONE_HEALTHS = new Set(['done', 'no_date', 'late', 'at_risk', 'on_track', 'planned']);
   const DEVICE_PRESENCE_ONLINE_MS = 2 * 60 * 1000;
   const DEVICE_PRESENCE_SLOW_MS = 10 * 60 * 1000;
   const VALID_DEVICE_PRESENCES = new Set(['online', 'slow', 'silent', 'never', 'revoked']);
@@ -940,7 +941,7 @@
         kind: 'stuck',
         pillCls: 'is-stale',
         dotCls: 'warn',
-        label: hasBlocked ? '병목·멈춤 의심' : '멈춘 것 같음',
+        label: hasBlocked ? '병목·신호 없음' : '신호 없음',
         title: `담당 장치 신호 없음으로 멈춘 것 같은 과제 ${quietDevCnt}건`,
       };
     }

@@ -107,7 +107,7 @@
   // =========================================================
   async function refreshAll() {
     try {
-      const [projRes, ovRes, areaRes, infRes, thrRes, devRes, taskRes, inboxRes] = await Promise.all([
+      const [projRes, ovRes, areaRes, infRes, thrRes, devRes, taskRes, inboxRes, msRes] = await Promise.all([
         api(`/api/projects${qs({ include_archived: state.includeArchived ? '1' : '0' })}`),
         api(`/api/team/overview${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
         api(`/api/areas${qs({ project_id: state.projectId })}`),
@@ -115,7 +115,8 @@
         api(`/api/threads${qs({ project_id: state.projectId })}`),
         api(`/api/devices${qs({ project_id: state.projectId })}`),
         api(`/api/tasks${qs({ project_id: state.projectId, milestone_id: state.milestoneId })}`),
-        api(`/api/inbox${qs({ project_id: state.projectId })}`)
+        api(`/api/inbox${qs({ project_id: state.projectId })}`),
+        api(`/api/milestones${qs({ project_id: state.projectId })}`).catch(() => null)
       ]);
 
       state.projects = projRes.projects || [];
@@ -127,6 +128,7 @@
       state.projectParticipants = Array.isArray(devRes.project_participants) ? devRes.project_participants : [];
       state.tasks = taskRes.tasks || [];
       state.inbox = inboxRes.items || [];
+      state.milestones = (msRes && Array.isArray(msRes.milestones)) ? msRes.milestones : [];
       if (!state.healthSnap) fetchHealthSnap(false).catch(() => {});
       if (typeof state._onDevicesUpdated === 'function') {
         try { state._onDevicesUpdated(state.devices); } catch {}
@@ -623,7 +625,12 @@
     const needThreads = (state.threads || []).filter(t => t.waiting_on !== 'external' && t.waiting_on !== 'agent' && (t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision'))) && !isHubAutoBlockerForBlockedTask(t, state.tasks));
     const blockedTasks = (state.tasks || []).filter(t => t.status === 'blocked');
     const activeTasks = (state.tasks || []).filter(t => (t.status === 'running' || t.status === 'verifying') && !isTaskQuietOrStuck(t));
-    const needCount = resolveHubInboxCount(state.overview, state.inbox, needThreads.length + blockedTasks.length);
+    const sidebarHomeModel = (typeof buildCurrentHomeModel === 'function')
+      ? buildCurrentHomeModel(Date.now())
+      : null;
+    const needCount = (sidebarHomeModel && sidebarHomeModel.kpiMap.inboxCount !== null)
+      ? sidebarHomeModel.kpiMap.inboxCount
+      : resolveHubInboxCount(state.overview, state.inbox, needThreads.length + blockedTasks.length);
     const opsNeedYou = state.inflight?.summary?.need_you_count || 0;
     const onlineDevsList = (state.devices || []).filter(d => isDeviceOnline(d));
     const activeDeviceCount = onlineDevsList.length;
