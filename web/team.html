@@ -1164,7 +1164,10 @@ tr:hover td{background:var(--surface-2)}
 /* Tab ⑤: 라이브 채널 회의실 */
 .room-shell{
   display:grid;grid-template-columns:242px minmax(0,1fr);gap:12px;
-  height:calc(100vh - 172px);height:calc(100dvh - 172px);min-height:480px;
+  min-height:480px;
+}
+@media(min-width:1101px){
+  .room-shell{flex:1 0 0px}
 }
 .room-rail{
   background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-card);
