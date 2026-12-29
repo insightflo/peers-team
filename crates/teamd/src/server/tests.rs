@@ -6561,7 +6561,7 @@ fn reporter_cross_model_pass_allows_cli_actor_matching_host_id() {
     let make_task = hub_with_docs_area(&base);
     let (ann, bob) = (McpAgent::connect(&base, "ann"), McpAgent::connect(&base, "bob"));
 
-    // Register an installed reporter device `mac-host` with a coding member.
+    // Register an installed dedicated reporter device `mac-host` with a coding member.
     let (s_dev, dev) = http_json(
         "POST",
         &format!("{base}/api/devices"),
@@ -6575,6 +6575,12 @@ fn reporter_cross_model_pass_allows_cli_actor_matching_host_id() {
         conn.execute(
             "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
              VALUES ('mac-host', 'mac-host', 'mac-host', 'Mac Host', 'coder', '[]', 2, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('mac-coder', 'mac-host', 'mac-coder', 'Mac Coder', 'coder', '[]', 2, 1, ?1)",
             [db::now_ms()],
         )
         .unwrap();
@@ -6950,7 +6956,8 @@ fn rest_heartbeat_unattributed_verifying_and_assigned_computer_guards() {
     assert_eq!(task_body["needs_human_review"], true);
     assert_eq!(task_body["review_reason"], "no_authenticated_worker");
 
-    // Non-MCP HTTP /evidence is not blocked by the unattributed MCP rule (e.g. validation still returns 422).
+    // Non-reporter zero-install keys on HTTP /evidence follow the same unattributed verifying
+    // rule as MCP submit_evidence (409), while non-zero-install devices still reach validation (422).
     let t_unattr_http = make_task(json!({"status": "queued"}));
     assert_eq!(
         http_json(
@@ -6962,6 +6969,34 @@ fn rest_heartbeat_unattributed_verifying_and_assigned_computer_guards() {
         .0,
         200
     );
+    let (unattr_zi_code, unattr_zi_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "task_id": t_unattr_http,
+            "fork_id": format!("fork-{t_unattr_http}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(unattr_zi_code, 409, "zero-install key must be rejected on unattributed verifying: {unattr_zi_body:?}");
+
+    let (s_plain_dev, plain_dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "parity-plain-node", "display_name": "Parity Plain Node"})),
+        None,
+    );
+    assert_eq!(s_plain_dev, 201, "{plain_dev:?}");
+    let plain_token = plain_dev["token"].as_str().unwrap().to_string();
     let (unattr_http_code, unattr_http_body) = http_json(
         "POST",
         &format!("{base}/evidence"),
@@ -6977,7 +7012,7 @@ fn rest_heartbeat_unattributed_verifying_and_assigned_computer_guards() {
                 "artifacts": ["test.log"],
             }
         })),
-        Some(&bob.token),
+        Some(&plain_token),
     );
     assert_eq!(unattr_http_code, 422, "{unattr_http_body:?}");
     assert_eq!(unattr_http_body["reject_reason"], "missing_or_invalid_merge_danger");
@@ -7266,6 +7301,194 @@ fn rest_heartbeat_unattributed_verifying_and_assigned_computer_guards() {
     assert!(
         b_claim_desk.contains("assigned to"),
         "bob claim_task on `desk-reporter` task must be rejected: {b_claim_desk}"
+    );
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn zero_install_evidence_and_unauthenticated_heartbeat_guards() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let make_task = hub_with_docs_area(&base);
+    let bob = McpAgent::connect(&base, "bob");
+
+    // Dedicated reporter device `lap-reporter` with broker member `lap`.
+    let (s_lap_rep, lap_rep_dev) = http_json(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "lap-reporter", "display_name": "Lap Reporter"})),
+        None,
+    );
+    assert_eq!(s_lap_rep, 201, "{lap_rep_dev:?}");
+    let lap_rep_token = lap_rep_dev["token"].as_str().unwrap().to_string();
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('lap', 'lap-reporter', 'lap', 'Lap', 'coder', '[]', 2, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+    }
+
+    let full_pass_body = |tid: &str, fk: &str| {
+        json!({
+            "task_id": tid,
+            "fork_id": fk,
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })
+    };
+
+    // (1) Unauthenticated start/verify followed by a zero-install device key on POST /evidence -> 409.
+    // (2) The same task passed by a dedicated reporter on POST /evidence -> 200 verified.
+    let t_zi = make_task(json!({"status": "queued"}));
+    assert_eq!(
+        http_json(
+            "POST",
+            &format!("{base}/api/tasks/{t_zi}/transition"),
+            Some(json!({"status": "running", "actor": "local-runner"})),
+            None,
+        )
+        .0,
+        200
+    );
+    assert_eq!(
+        http_json(
+            "POST",
+            &format!("{base}/api/tasks/{t_zi}/transition"),
+            Some(json!({"status": "verifying", "actor": "local-runner"})),
+            None,
+        )
+        .0,
+        200
+    );
+    let (zi_code, zi_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(full_pass_body(&t_zi, &format!("fk-{t_zi}"))),
+        Some(&bob.token),
+    );
+    assert_eq!(
+        zi_code, 409,
+        "zero-install device key on POST /evidence must be rejected for unattributed verifying: {zi_body:?}"
+    );
+    let (rep_code, rep_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(full_pass_body(&t_zi, &format!("fk-{t_zi}"))),
+        Some(&lap_rep_token),
+    );
+    assert_eq!(
+        rep_code, 200,
+        "dedicated reporter must pass unattributed verifying task: {rep_body:?}"
+    );
+    assert_eq!(rep_body["task_status"], "verified");
+
+    // (3) Unauthenticated MCP heartbeat with fork_id and TEAMD_ACTOR=lap followed by
+    // `lap-reporter` cross-model evidence -> 200 verified.
+    let t_unauth_hb_rep = make_task(json!({"status": "running"}));
+    let (hb_code, hb_resp) = http_json(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "heartbeat",
+                "arguments": {
+                    "task_id": t_unauth_hb_rep,
+                    "host_id": "lap",
+                    "fork_id": "fk-lap-unauth-1",
+                    "phase": "claimed"
+                }
+            }
+        })),
+        None,
+    );
+    assert_eq!(hb_code, 200, "{hb_resp:?}");
+    assert_eq!(hb_resp["result"]["isError"], false, "{hb_resp:?}");
+    let (_, after_hb) = http_json("GET", &format!("{base}/api/tasks/{t_unauth_hb_rep}"), None, None);
+    assert_eq!(after_hb["fork_id"], "fk-lap-unauth-1");
+    assert_eq!(
+        http_json(
+            "POST",
+            &format!("{base}/api/tasks/{t_unauth_hb_rep}/transition"),
+            Some(json!({"status": "verifying", "actor": "lap"})),
+            None,
+        )
+        .0,
+        200
+    );
+    let (lap_ev_code, lap_ev_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(full_pass_body(&t_unauth_hb_rep, "fk-lap-unauth-1")),
+        Some(&lap_rep_token),
+    );
+    assert_eq!(
+        lap_ev_code, 200,
+        "lap-reporter cross-model evidence after unauthenticated heartbeat must succeed: {lap_ev_body:?}"
+    );
+    assert_eq!(lap_ev_body["task_status"], "verified");
+
+    // (4) Unauthenticated MCP heartbeat followed by MCP agent pass -> rejected.
+    let t_unauth_hb_mcp = make_task(json!({"status": "running"}));
+    let (hb2_code, hb2_resp) = http_json(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "heartbeat",
+                "arguments": {
+                    "task_id": t_unauth_hb_mcp,
+                    "host_id": "lap",
+                    "fork_id": "fk-lap-unauth-2",
+                    "phase": "claimed"
+                }
+            }
+        })),
+        None,
+    );
+    assert_eq!(hb2_code, 200, "{hb2_resp:?}");
+    assert_eq!(hb2_resp["result"]["isError"], false, "{hb2_resp:?}");
+    assert_eq!(
+        http_json(
+            "POST",
+            &format!("{base}/api/tasks/{t_unauth_hb_mcp}/transition"),
+            Some(json!({"status": "verifying", "actor": "lap"})),
+            None,
+        )
+        .0,
+        200
+    );
+    let mcp_pass_err = bob.call("submit_evidence", passing_check(&t_unauth_hb_mcp)).unwrap_err();
+    assert!(
+        mcp_pass_err.contains("human review"),
+        "MCP agent pass after unauthenticated heartbeat must be rejected: {mcp_pass_err}"
+    );
+    let (ev_zi_hb_code, ev_zi_hb_body) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(full_pass_body(&t_unauth_hb_mcp, "fk-lap-unauth-2")),
+        Some(&bob.token),
+    );
+    assert_eq!(
+        ev_zi_hb_code, 409,
+        "zero-install POST /evidence after unauthenticated heartbeat must return 409: {ev_zi_hb_body:?}"
     );
 
     handle.shutdown();

@@ -13,6 +13,8 @@ use teamd_core::{completion, state_machine};
 const CLAIM_STATUSES: &[&str] = &["dispatched", "accepted", "running"];
 /// Heartbeat phase that marks a claim in the audit log.
 const CLAIM_PHASE: &str = "claimed";
+/// Heartbeat `via` marker for unauthenticated MCP calls (e.g. recording `fork_id` only).
+pub(crate) const UNAUTHENTICATED_HEARTBEAT_VIA: &str = "unauthenticated";
 
 pub(super) const DEFAULT_NEXT_TASKS: usize = 10;
 pub(super) const MAX_NEXT_TASKS: usize = 50;
@@ -64,7 +66,7 @@ pub(super) fn ensure_device_member(conn: &Connection, host_id: &str) -> Result<S
 ///
 /// Broker peers and reporters are left out on purpose: the same person's agent may reach
 /// the hub under both identities, so a different device does not prove a different agent.
-fn zero_install_device(conn: &Connection, peer_id: &str) -> Result<Option<String>, DbError> {
+pub(crate) fn zero_install_device(conn: &Connection, peer_id: &str) -> Result<Option<String>, DbError> {
     Ok(conn
         .query_row(
             "SELECT m.host_id
@@ -170,6 +172,7 @@ fn active_heartbeat_record(
                     OR json_extract(detail, '$.to') IN ('queued', 'requeued')
                     OR (
                         event = 'heartbeat'
+                        AND COALESCE(json_extract(detail, '$.via'), '') != ?4
                         AND (
                             ?2 = 0
                             OR (
@@ -179,7 +182,12 @@ fn active_heartbeat_record(
                         )
                     ))
              ORDER BY seq DESC LIMIT 1",
-            params![task_id, i32::from(claimed_only), CLAIM_PHASE],
+            params![
+                task_id,
+                i32::from(claimed_only),
+                CLAIM_PHASE,
+                UNAUTHENTICATED_HEARTBEAT_VIA
+            ],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
@@ -384,10 +392,11 @@ fn has_worked_on_task(conn: &Connection, task_id: &str, host_id: &str) -> Result
              WHERE task_id = ?1
                AND event = 'heartbeat'
                AND json_extract(detail, '$.host_id') = ?2
+               AND COALESCE(json_extract(detail, '$.via'), '') != ?4
                AND (json_extract(detail, '$.phase') = ?3
                     OR json_extract(detail, '$.via') IN ('mcp', 'rest_device'))
          )",
-        params![task_id, host_id, CLAIM_PHASE],
+        params![task_id, host_id, CLAIM_PHASE, UNAUTHENTICATED_HEARTBEAT_VIA],
         |r| r.get(0),
     )?;
     Ok(worked)
@@ -401,10 +410,11 @@ fn has_any_claim_or_work_heartbeat(conn: &Connection, task_id: &str) -> Result<b
                AND event = 'heartbeat'
                AND json_extract(detail, '$.host_id') IS NOT NULL
                AND TRIM(json_extract(detail, '$.host_id')) != ''
+               AND COALESCE(json_extract(detail, '$.via'), '') != ?3
                AND (json_extract(detail, '$.phase') = ?2
                     OR COALESCE(json_extract(detail, '$.via'), '') IN ('mcp', 'rest_device'))
          )",
-        params![task_id, CLAIM_PHASE],
+        params![task_id, CLAIM_PHASE, UNAUTHENTICATED_HEARTBEAT_VIA],
         |r| r.get(0),
     )?;
     Ok(found)

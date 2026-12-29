@@ -80,11 +80,28 @@ pub(super) fn handle_post(
                     .is_some_and(|s| !s.is_empty());
                 if !is_member {
                     let host_id = dev.get("host_id").and_then(Value::as_str).unwrap_or("");
+                    let is_dedicated = if host_id.is_empty() {
+                        false
+                    } else {
+                        match crate::mcp::claim::is_dedicated_reporter_device(&conn, host_id, None)
+                        {
+                            Ok(v) => v,
+                            Err(e) => return db_err_response(e),
+                        }
+                    };
+                    let is_zero_install = if host_id.is_empty() || is_dedicated {
+                        false
+                    } else {
+                        match crate::mcp::claim::zero_install_device(&conn, host_id) {
+                            Ok(v) => v.is_some(),
+                            Err(e) => return db_err_response(e),
+                        }
+                    };
                     if let Err(e) = crate::mcp::claim::check_independent(
                         &conn,
                         &body,
                         (!host_id.is_empty()).then_some(host_id),
-                        true,
+                        !is_zero_install,
                     ) {
                         let msg = e.to_string();
                         if matches!(e, DbError::Validation(_)) && msg.contains("coder_model") {

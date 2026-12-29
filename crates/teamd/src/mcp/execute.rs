@@ -116,6 +116,7 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
             tool_result_ok(updated)
         }
         "heartbeat" => {
+            let is_authenticated_device = caller.device_host_id.is_some();
             // Prevent an authenticated device from spoofing another device's host_id.
             let host_id = match &caller.device_host_id {
                 Some(auth_host) => auth_host.clone(),
@@ -126,8 +127,17 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
             let display_name = opt_nonempty(args, "display_name");
             let task_id = opt_nonempty(args, "task_id");
             let fork_id = opt_nonempty(args, "fork_id");
-            let phase = opt_nonempty(args, "phase");
+            let phase = if is_authenticated_device {
+                opt_nonempty(args, "phase")
+            } else {
+                None
+            };
             let task_kind = opt_nonempty(args, "task_kind").unwrap_or("coding");
+            let hb_via = if is_authenticated_device {
+                "mcp"
+            } else {
+                claim::UNAUTHENTICATED_HEARTBEAT_VIA
+            };
 
             let result = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -158,7 +168,7 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                         &conn, tid, &host_id, &host_id, fork_id, phase, task_kind, None,
                     ) {
                         Ok(u) => {
-                            let _ = claim::stamp_heartbeat_via(&conn, tid, &host_id, "mcp");
+                            let _ = claim::stamp_heartbeat_via(&conn, tid, &host_id, hb_via);
                             json!({ "host_id": host_id, "last_seen_at": ts, "task": u })
                         }
                         Err(e) => return tool_result_err(e.to_string()),
@@ -173,7 +183,7 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                 Some(json!({
                     "host_id": host_id,
                     "task_id": task_id.unwrap_or(""),
-                    "via": "mcp",
+                    "via": hb_via,
                 })),
             );
             tool_result_ok(result)
