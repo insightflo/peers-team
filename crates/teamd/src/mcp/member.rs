@@ -207,7 +207,7 @@ fn require_task(
     Ok(task)
 }
 
-fn task_visible_to_member(task: &Value, person_id: &str) -> bool {
+pub(crate) fn task_visible_to_member(task: &Value, person_id: &str) -> bool {
     if !db::is_unapproved_proposal(task) {
         return true;
     }
@@ -263,7 +263,7 @@ fn is_safe_http_url(url: &str) -> bool {
     trimmed.starts_with("http://") || trimmed.starts_with("https://")
 }
 
-fn mask_hidden_deps(
+pub(crate) fn mask_hidden_deps(
     conn: &Connection,
     allowed: &HashSet<String>,
     person_id: &str,
@@ -530,6 +530,128 @@ fn check_only_criteria_toggles(existing: &Value, incoming: &Value) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// Build a masked task timeline payload shared by member MCP `get_task_timeline`
+/// and `/api/me/tasks/{id}`. Returns `None` when the task does not exist or is
+/// outside the member's visible scope (unshared project or another person's unapproved proposal).
+pub(crate) fn build_member_task_timeline(
+    conn: &Connection,
+    evidence_dir: &std::path::Path,
+    allowed: &HashSet<String>,
+    person_id: &str,
+    task_id: &str,
+    limit: usize,
+    offset: Option<usize>,
+) -> Option<Value> {
+    let task = db::get_task(conn, task_id).ok().flatten()?;
+    let pid = task.get("project_id").and_then(Value::as_str).unwrap_or("");
+    if !allowed.contains(pid) || !task_visible_to_member(&task, person_id) {
+        return None;
+    }
+    let hidden_dep_ids = collect_hidden_dep_ids(conn, allowed, person_id, &task);
+    let audit: Vec<Value> = db::list_task_audit(conn, task_id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|ev| {
+            let ev = sanitize_member_audit_event(conn, allowed, person_id, ev);
+            let ev = mask_schedule_updated_audit(conn, allowed, person_id, ev);
+            rework::enrich_audit_event(conn, evidence_dir, task_id, ev)
+        })
+        .collect();
+    let comments: Vec<Value> = conn
+        .prepare(
+            "SELECT comment_id, task_id, author, body, entry_kind, created_at, evidence_ref
+             FROM task_comments
+             WHERE task_id = ?1
+             ORDER BY created_at ASC",
+        )
+        .and_then(|mut stmt| {
+            let rows = stmt.query_map([task_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(
+            |(comment_id, task_id, author, body, entry_kind, created_at, evidence_ref)| {
+                let ref_is_hidden =
+                    hidden_task_ref_id(conn, allowed, person_id, evidence_ref.as_deref())
+                        == Some(true);
+                let is_system_blocker = author == "teamd" && entry_kind == "blocker";
+                let body = if is_system_blocker
+                    && (ref_is_hidden
+                        || cancelled_dep_body_references_hidden(
+                            conn,
+                            allowed,
+                            person_id,
+                            &body,
+                            &hidden_dep_ids,
+                        )) {
+                    NEUTRAL_CANCELLED_DEP_BODY.to_string()
+                } else if ref_is_hidden {
+                    return None;
+                } else {
+                    body
+                };
+                Some(json!({
+                    "comment_id": comment_id,
+                    "task_id": task_id,
+                    "author": author,
+                    "body": body,
+                    "entry_kind": entry_kind,
+                    "created_at": created_at,
+                }))
+            },
+        )
+        .collect();
+    let ev: Vec<Value> = evidence::list_task_evidence(conn, task_id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| {
+            let enriched = rework::enrich_evidence_entry(conn, evidence_dir, task_id, item);
+            strip_sensitive_evidence(enriched)
+        })
+        .collect();
+    let (audit_page, comments_page, ev_page) = match offset {
+        Some(off) => (
+            crate::server::limits::paginate_vec(audit, limit, off),
+            crate::server::limits::paginate_vec(comments, limit, off),
+            crate::server::limits::paginate_vec(ev, limit, off),
+        ),
+        None => (
+            crate::server::limits::paginate_tail(audit, limit),
+            crate::server::limits::paginate_tail(comments, limit),
+            crate::server::limits::paginate_tail(ev, limit),
+        ),
+    };
+    let returned_offset = offset.unwrap_or_else(|| {
+        audit_page
+            .offset
+            .max(comments_page.offset)
+            .max(ev_page.offset)
+    });
+    let total = audit_page.total + comments_page.total + ev_page.total;
+    let has_more = audit_page.has_more || comments_page.has_more || ev_page.has_more;
+    Some(json!({
+        "task": mask_hidden_deps(conn, allowed, person_id, task),
+        "audit": audit_page.items,
+        "comments": comments_page.items,
+        "evidence": ev_page.items,
+        "limit": limit,
+        "offset": returned_offset,
+        "total": total,
+        "has_more": has_more,
+    }))
 }
 
 fn strip_sensitive_evidence(mut ev: Value) -> Value {
@@ -1349,121 +1471,18 @@ pub(super) fn execute_member_tool(
                 Ok(v) => v.map(|n| n as usize),
                 Err(e) => return tool_result_err(e),
             };
-            let task = match require_task(&conn, &allowed, task_id) {
-                Ok(t) => t,
-                Err(e) => return tool_result_err(e),
-            };
-            if !task_visible_to_member(&task, person_id) {
-                return tool_result_err(format!("Task not found: {task_id}"));
+            match build_member_task_timeline(
+                &conn,
+                &state.evidence_dir,
+                &allowed,
+                person_id,
+                task_id,
+                limit,
+                offset,
+            ) {
+                Some(payload) => tool_result_ok(payload),
+                None => tool_result_err(format!("Task not found: {task_id}")),
             }
-            let hidden_dep_ids = collect_hidden_dep_ids(&conn, &allowed, person_id, &task);
-            let audit: Vec<Value> = db::list_task_audit(&conn, task_id)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|ev| {
-                    let ev = sanitize_member_audit_event(&conn, &allowed, person_id, ev);
-                    let ev = mask_schedule_updated_audit(&conn, &allowed, person_id, ev);
-                    rework::enrich_audit_event(&conn, &state.evidence_dir, task_id, ev)
-                })
-                .collect();
-            let comments: Vec<Value> = conn
-                .prepare(
-                    "SELECT comment_id, task_id, author, body, entry_kind, created_at, evidence_ref
-                     FROM task_comments
-                     WHERE task_id = ?1
-                     ORDER BY created_at ASC",
-                )
-                .and_then(|mut stmt| {
-                    let rows = stmt.query_map([task_id], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, i64>(5)?,
-                            r.get::<_, Option<String>>(6)?,
-                        ))
-                    })?;
-                    rows.collect::<Result<Vec<_>, _>>()
-                })
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(
-                    |(comment_id, task_id, author, body, entry_kind, created_at, evidence_ref)| {
-                        let ref_is_hidden = hidden_task_ref_id(
-                            &conn,
-                            &allowed,
-                            person_id,
-                            evidence_ref.as_deref(),
-                        ) == Some(true);
-                        let is_system_blocker = author == "teamd" && entry_kind == "blocker";
-                        let body = if is_system_blocker
-                            && (ref_is_hidden
-                                || cancelled_dep_body_references_hidden(
-                                    &conn,
-                                    &allowed,
-                                    person_id,
-                                    &body,
-                                    &hidden_dep_ids,
-                                ))
-                        {
-                            NEUTRAL_CANCELLED_DEP_BODY.to_string()
-                        } else if ref_is_hidden {
-                            return None;
-                        } else {
-                            body
-                        };
-                        Some(json!({
-                            "comment_id": comment_id,
-                            "task_id": task_id,
-                            "author": author,
-                            "body": body,
-                            "entry_kind": entry_kind,
-                            "created_at": created_at,
-                        }))
-                    },
-                )
-                .collect();
-            let ev: Vec<Value> = evidence::list_task_evidence(&conn, task_id)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|item| {
-                    let enriched =
-                        rework::enrich_evidence_entry(&conn, &state.evidence_dir, task_id, item);
-                    strip_sensitive_evidence(enriched)
-                })
-                .collect();
-            let (audit_page, comments_page, ev_page) = match offset {
-                Some(off) => (
-                    crate::server::limits::paginate_vec(audit, limit, off),
-                    crate::server::limits::paginate_vec(comments, limit, off),
-                    crate::server::limits::paginate_vec(ev, limit, off),
-                ),
-                None => (
-                    crate::server::limits::paginate_tail(audit, limit),
-                    crate::server::limits::paginate_tail(comments, limit),
-                    crate::server::limits::paginate_tail(ev, limit),
-                ),
-            };
-            let returned_offset = offset.unwrap_or_else(|| {
-                audit_page
-                    .offset
-                    .max(comments_page.offset)
-                    .max(ev_page.offset)
-            });
-            let total = audit_page.total + comments_page.total + ev_page.total;
-            let has_more = audit_page.has_more || comments_page.has_more || ev_page.has_more;
-            tool_result_ok(json!({
-                "task": mask_hidden_deps(&conn, &allowed, person_id, task),
-                "audit": audit_page.items,
-                "comments": comments_page.items,
-                "evidence": ev_page.items,
-                "limit": limit,
-                "offset": returned_offset,
-                "total": total,
-                "has_more": has_more,
-            }))
         }
         "open_decision" => {
             let Some(pid) = opt_nonempty(args, "project_id") else {
