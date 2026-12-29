@@ -655,6 +655,14 @@ p,.onb-helper{text-wrap:pretty}
 .hm-inbox-copy{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
 .hm-inbox-title{font-size:13px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hm-inbox-reason{font-size:12px;line-height:1.4;color:var(--soft);overflow-wrap:anywhere}
+.hm-link-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;font-size:12px;line-height:1.45;color:var(--soft);margin-top:2px}
+.hm-link-meta.is-conflict{color:var(--amber)}
+.hm-link-field{display:inline-flex;align-items:center;gap:4px;min-width:0;overflow-wrap:anywhere}
+.hm-link-field b{font-weight:700;color:var(--text)}
+.hm-link-code{font-family:var(--mono);font-size:11.5px;padding:1px 5px;border-radius:var(--r-sm);background:var(--surface-2);border:1px solid var(--border);color:var(--text);font-variant-numeric:tabular-nums}
+.hm-link-task-link{display:inline-flex;align-items:center;padding:1px 6px;border-radius:var(--r-sm);border:1px solid var(--amber-bd);background:var(--amber-bg);color:var(--amber);font-family:var(--mono);font-size:11.5px;font-weight:700;cursor:pointer;font-variant-numeric:tabular-nums}
+.hm-link-task-link:hover{border-color:var(--amber)}
+.hm-link-task-link:focus-visible{outline:2px solid var(--klic-accent);outline-offset:1px}
 .hm-inbox-acts{display:flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap}
 .hm-row-err{margin-top:6px;padding:5px 8px;border-radius:var(--r-sm);border:1px solid var(--red-bd);background:var(--red-bg);color:var(--red);font-size:12px;font-weight:600}
 .hm-inline-panel{
@@ -688,11 +696,12 @@ p,.onb-helper{text-wrap:pretty}
   .hm-inbox-row{flex-wrap:wrap;align-items:flex-start}
   .hm-inbox-copy{flex:1 1 calc(100% - 82px)}
   .hm-inbox-acts{width:100%;justify-content:flex-end}
-  .hm-inbox-acts .btn{min-height:40px}
+  .hm-inbox-acts .btn{min-height:44px}
+  .hm-link-task-link{min-height:44px;padding:0 10px}
   .hm-inline-panel{flex-direction:column;align-items:stretch}
   .hm-inline-inp{height:40px;width:100%;flex:none}
   .hm-inline-acts{width:100%;justify-content:flex-end}
-  .hm-inline-acts .btn{min-height:40px}
+  .hm-inline-acts .btn{min-height:44px}
 }
 
 /* =========================================================

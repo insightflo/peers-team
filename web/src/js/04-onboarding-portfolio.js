@@ -1236,22 +1236,39 @@
       : (homeModel.inboxHasData ? `${homeModel.inboxItems.length}건` : '집계 없음');
     const hmInboxBodyHtml = homeModel.topInbox.length > 0
       ? `<div class="hm-inbox-list" id="homeInboxList">
-          ${homeModel.topInbox.map((row, idx) => `
-            <div class="hm-inbox-item" data-hm-row="${idx}" data-hm-key="${esc(row.key)}" data-hm-target-id="${esc(row.targetId)}" data-hm-target-type="${esc(row.targetType)}" data-hm-inbox-kind="${esc(row.actions[0]?.inboxKind || '')}">
+          ${homeModel.topInbox.map((row, idx) => {
+            const inboxKindAttr = row.actions[0]?.inboxKind || (row.linkMeta ? 'link_unconfirmed' : (row.conflictMeta ? 'link_conflict' : ''));
+            const detailHtml = row.linkMeta
+              ? `<div class="hm-link-meta">
+                  <span class="hm-link-field"><b>할일</b> ${esc(row.linkMeta.taskTitle || row.linkMeta.taskId || '—')}${row.linkMeta.areaLabel ? ` <span class="muted">(${esc(row.linkMeta.areaLabel)})</span>` : ''}</span>
+                  <span class="hm-link-field"><b>보낸 컴퓨터</b> ${esc(row.linkMeta.reporterHostId || '—')}</span>
+                  <span class="hm-link-field"><b>커밋</b> ${row.linkMeta.targetHead ? `<code class="hm-link-code tabular-nums" title="${esc(row.linkMeta.targetHead)}">${esc(row.linkMeta.shortHead)}</code>` : '—'}</span>
+                  <span class="hm-link-field"><b>fork_id</b> <code class="hm-link-code">${esc(row.linkMeta.forkId || '—')}</code></span>
+                </div>`
+              : row.conflictMeta
+                ? `<div class="hm-link-meta is-conflict">
+                    <span class="hm-link-field"><b>fork_id</b> <code class="hm-link-code">${esc(row.conflictMeta.forkId || '—')}</code></span>
+                    <span class="hm-link-field"><b>충돌 할일</b> ${row.conflictMeta.conflictingTaskIds.length
+                      ? row.conflictMeta.conflictingTaskIds.map(cid => `<button type="button" class="hm-link-task-link tabular-nums" data-hm-jump-task="${esc(cid)}">${esc(cid)}</button>`).join(' ')
+                      : '—'}</span>
+                  </div>`
+                : `<div class="hm-inbox-reason">${esc(row.reason)}</div>`;
+            return `
+            <div class="hm-inbox-item" data-hm-row="${idx}" data-hm-key="${esc(row.key)}" data-hm-target-id="${esc(row.targetId)}" data-hm-target-type="${esc(row.targetType)}" data-hm-inbox-kind="${esc(inboxKindAttr)}">
               <div class="hm-inbox-row">
                 <span class="hm-kind-pill tone-${esc(row.tone)}">${esc(row.kindLabel)}</span>
                 <div class="hm-inbox-copy">
                   <div class="hm-inbox-title" title="${esc(row.title)}">${esc(row.title)}</div>
-                  <div class="hm-inbox-reason">${esc(row.reason)}</div>
+                  ${detailHtml}
                 </div>
-                <div class="hm-inbox-acts">
-                  ${row.actions.map(act => `<button type="button" class="btn sm ${act.primary ? 'primary' : ''}" data-hm-act="${esc(act.action)}" data-hm-target-type="${esc(act.targetType)}" data-hm-target-id="${esc(act.targetId)}" data-hm-inbox-kind="${esc(act.inboxKind || '')}" data-hm-proj="${esc(row.projectId || '')}" aria-label="${esc(`${row.title} ${act.label}`)}">${esc(act.label)}</button>`).join('')}
-                </div>
+                ${row.actions.length ? `<div class="hm-inbox-acts">
+                  ${row.actions.map(act => `<button type="button" class="btn sm ${act.primary ? 'primary' : ''}" data-hm-act="${esc(act.action)}" data-hm-target-type="${esc(act.targetType)}" data-hm-target-id="${esc(act.targetId)}" data-hm-evidence-id="${esc(act.evidenceId || '')}" data-hm-inbox-kind="${esc(act.inboxKind || '')}" data-hm-proj="${esc(row.projectId || '')}" aria-label="${esc(`${row.title} ${act.label}`)}">${esc(act.label)}</button>`).join('')}
+                </div>` : ''}
               </div>
               <div class="hm-inline-slot" hidden></div>
               <div class="hm-row-err" role="alert" hidden></div>
-            </div>
-          `).join('')}
+            </div>`;
+          }).join('')}
         </div>`
       : (!homeModel.inboxHasData
         ? `<div class="hm-inbox-empty">
@@ -1805,8 +1822,10 @@
       const act = btn.dataset.hmAct;
       const targetType = btn.dataset.hmTargetType;
       const targetId = btn.dataset.hmTargetId;
+      const evidenceId = btn.dataset.hmEvidenceId || '';
       const inboxKind = btn.dataset.hmInboxKind || '';
       const itemEl = btn.closest('.hm-inbox-item');
+      const siblingBtns = itemEl ? Array.from(itemEl.querySelectorAll('[data-hm-act]')) : [btn];
       const errEl = itemEl ? itemEl.querySelector('.hm-row-err') : null;
       const setErr = msg => {
         if (errEl) {
@@ -1816,7 +1835,7 @@
       };
       setErr('');
       const origTxt = btn.textContent;
-      btn.disabled = true;
+      siblingBtns.forEach(b => { b.disabled = true; });
       try {
         const findTask = id => (state.tasks || []).find(t => t && t.task_id === id) || null;
         const findInflight = id => {
@@ -2027,6 +2046,16 @@
             toast(`${fmtHumanId(targetId, 'task')} 제안을 승인했습니다.`, 'ok');
           }
           await refreshAll();
+        } else if (act === 'confirm_link' || act === 'dismiss_link') {
+          if (!targetId || !evidenceId) throw new Error('할일 ID 또는 증거 ID가 없습니다.');
+          const isConfirm = act === 'confirm_link';
+          const endpoint = isConfirm ? 'confirm-link' : 'dismiss-link';
+          await api(`/api/tasks/${encodeURIComponent(targetId)}/evidence/${encodeURIComponent(evidenceId)}/${endpoint}`, {
+            method: 'POST',
+            body: JSON.stringify({}),
+          });
+          toast(isConfirm ? '이 할일의 통과로 연결을 확인했어요.' : '연결 후보를 제외했어요.', 'ok');
+          await refreshAll();
         } else if (act === 'view_task') {
           const tk = findTask(targetId);
           await switchTab('tasks');
@@ -2037,7 +2066,7 @@
         setErr(msg);
         toast(msg, 'err');
       } finally {
-        btn.disabled = false;
+        siblingBtns.forEach(b => { b.disabled = false; });
         btn.textContent = origTxt;
       }
     }));

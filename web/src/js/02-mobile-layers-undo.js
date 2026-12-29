@@ -564,7 +564,7 @@
     // TEAM-03: 인박스 관문 유형 한글 라벨 (결정 보드·표 공통)
     blocked_task: '차단 해제', merge_pr: 'PR 병합', check_task: '검증 확인', unattributed_check: '확인 필요',
     task_proposal: '제안 승인', member_check: '팀원 검증', area_approval: '영역 승인', thread: '스레드',
-    stalled_assignment: '시작 안 됨'
+    stalled_assignment: '시작 안 됨', link_unconfirmed: '연결 확인', link_conflict: 'fork_id 충돌'
   };
   function uxiThreadKindLabel(kind) {
     return UXI_THREAD_KIND_LABELS[String(kind || 'discussion')] || '논의';
@@ -630,6 +630,33 @@
         title: t.title || t.thread_id,
         meta: `${fmtHumanId(t.thread_id, 'thread')} · ${t.area_name || t.area_id || 'core'} · 코멘트 ${t.comment_count || 0}`,
         jumpTab: 'threads', jumpId: String(t.thread_id), jumpKind: 'thread'
+      });
+    });
+    // (d-2) 증거 연결 확인·fork_id 충돌 인박스 항목
+    (state.inbox || []).forEach(ib => {
+      if (!ib) return;
+      if (ib.kind !== 'link_unconfirmed' && ib.kind !== 'link_conflict') return;
+      const meta = (ib.meta && typeof ib.meta === 'object') ? ib.meta : {};
+      const isConflict = ib.kind === 'link_conflict';
+      const tid = String(meta.task_id || ib.ref_id || '').trim();
+      const forkId = String(meta.fork_id || '').trim();
+      const shortHead = String(meta.target_head || '').trim().slice(0, 7);
+      const parts = [];
+      if (isConflict) {
+        if (forkId) parts.push(`fork_id ${forkId}`);
+        const cids = Array.isArray(meta.conflicting_task_ids) ? meta.conflicting_task_ids.filter(Boolean) : [];
+        if (cids.length) parts.push(`할일 ${cids.join(', ')}`);
+      } else {
+        if (meta.reporter_host_id) parts.push(String(meta.reporter_host_id));
+        if (shortHead) parts.push(shortHead);
+        if (forkId) parts.push(`fork_id ${forkId}`);
+      }
+      acts.push({
+        kind: 'thread', cls: 'warn',
+        type: isConflict ? 'fork_id 충돌' : '연결 확인',
+        title: ib.title || (isConflict ? '같은 fork_id가 여러 할일에 적혀 있어요' : '통과가 왔는데 이 할일의 것인지 확실하지 않아요'),
+        meta: parts.join(' · ') || tid || '-',
+        jumpTab: 'threads', jumpId: tid || String(ib.id || ''), jumpKind: 'task'
       });
     });
     // (e) 폴백: 위 항목이 진짜 0개일 때만 최근 우선 과제/스레드로 명확한 카드 보장
