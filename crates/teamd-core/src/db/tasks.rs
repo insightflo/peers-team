@@ -155,9 +155,19 @@ fn extract_block_reason_from_audit(event: &str, detail_raw: Option<&Value>) -> O
     None
 }
 
-/// Resolve the active `block_reason` for each blocked task ID from the latest
-/// blocking audit entry, falling back to the latest `blocker` task comment or
-/// open/needs_human `blocker` thread comment/title.
+fn is_auto_generated_block_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.starts_with("[blocked] ")
+        || (trimmed.starts_with("과제 ")
+            && trimmed.ends_with("전이되어 자동 개설되었습니다."))
+        || trimmed.starts_with("Blocked 전이:")
+}
+
+/// Resolve the active `block_reason` for each blocked task ID strictly from
+/// the reason supplied for the current block or blocker records created after
+/// entering the current `blocked` state. Returns no entry (`None` on JSON)
+/// when none exists, never surfacing auto-generated boilerplate or reasons
+/// from previous blocks.
 pub(crate) fn load_block_reasons(
     conn: &Connection,
     task_ids: &[String],
@@ -170,7 +180,7 @@ pub(crate) fn load_block_reasons(
         }
         let audit_rows = query_maps(
             conn,
-            "SELECT event, detail
+            "SELECT at, event, detail
              FROM task_audit
              WHERE task_id = ?
                AND event IN ('transition', 'evidence_rejected', 'rework', 'evidence_blocked', 'attempts_exhausted')
@@ -178,44 +188,95 @@ pub(crate) fn load_block_reasons(
             &[SqlValue::Text(task_id.clone())],
         )?;
         let mut found = None;
+        let mut blocked_at: Option<i64> = None;
         for row in audit_rows {
             let ev = map_str(&row, "event").unwrap_or("");
             let detail_val = row.get("detail");
             let parsed = parse_json_str(detail_val, Value::Null);
             if parsed.get("to").and_then(Value::as_str) == Some("blocked") {
+                blocked_at = map_i64(&row, "at");
                 found = extract_block_reason_from_audit(ev, detail_val);
                 break;
             }
         }
         if found.is_none() {
-            if let Some(comment) = query_one_map(
-                conn,
-                "SELECT body
-                 FROM task_comments
-                 WHERE task_id = ?
-                   AND entry_kind = 'blocker'
-                 ORDER BY created_at DESC, comment_id DESC
-                 LIMIT 1",
-                &[SqlValue::Text(task_id.clone())],
-            )? {
-                found = non_empty_trimmed(comment.get("body"));
+            let comment = if let Some(since_ms) = blocked_at {
+                query_one_map(
+                    conn,
+                    "SELECT body
+                     FROM task_comments
+                     WHERE task_id = ?
+                       AND entry_kind = 'blocker'
+                       AND created_at > ?
+                     ORDER BY created_at DESC, comment_id DESC
+                     LIMIT 1",
+                    &[SqlValue::Text(task_id.clone()), SqlValue::Integer(since_ms)],
+                )?
+            } else {
+                query_one_map(
+                    conn,
+                    "SELECT body
+                     FROM task_comments
+                     WHERE task_id = ?
+                       AND entry_kind = 'blocker'
+                     ORDER BY created_at DESC, comment_id DESC
+                     LIMIT 1",
+                    &[SqlValue::Text(task_id.clone())],
+                )?
+            };
+            if let Some(comment) = comment {
+                found = non_empty_trimmed(comment.get("body"))
+                    .filter(|s| !is_auto_generated_block_text(s));
             }
         }
         if found.is_none() {
-            if let Some(thr) = query_one_map(
-                conn,
-                "SELECT tc.body AS body, th.title AS title
-                 FROM threads th
-                 LEFT JOIN thread_comments tc ON tc.thread_id = th.thread_id
-                 WHERE th.task_id = ?
-                   AND th.kind = 'blocker'
-                   AND th.status IN ('open', 'needs_human')
-                 ORDER BY COALESCE(th.updated_at, th.created_at) DESC, th.thread_id DESC, tc.created_at ASC
-                 LIMIT 1",
-                &[SqlValue::Text(task_id.clone())],
-            )? {
-                found = non_empty_trimmed(thr.get("body"))
-                    .or_else(|| non_empty_trimmed(thr.get("title")));
+            let thr_rows = if let Some(since_ms) = blocked_at {
+                query_maps(
+                    conn,
+                    "SELECT tc.body AS body, tc.created_at AS comment_created_at,
+                            th.title AS title, th.created_by AS created_by, th.created_at AS thread_created_at
+                     FROM threads th
+                     LEFT JOIN thread_comments tc
+                       ON tc.thread_id = th.thread_id
+                      AND tc.created_at > ?
+                     WHERE th.task_id = ?
+                       AND th.kind = 'blocker'
+                       AND th.status IN ('open', 'needs_human')
+                     ORDER BY COALESCE(tc.created_at, th.updated_at, th.created_at) DESC, th.thread_id DESC",
+                    &[SqlValue::Integer(since_ms), SqlValue::Text(task_id.clone())],
+                )?
+            } else {
+                query_maps(
+                    conn,
+                    "SELECT tc.body AS body, tc.created_at AS comment_created_at,
+                            th.title AS title, th.created_by AS created_by, th.created_at AS thread_created_at
+                     FROM threads th
+                     LEFT JOIN thread_comments tc ON tc.thread_id = th.thread_id
+                     WHERE th.task_id = ?
+                       AND th.kind = 'blocker'
+                       AND th.status IN ('open', 'needs_human')
+                     ORDER BY COALESCE(tc.created_at, th.updated_at, th.created_at) DESC, th.thread_id DESC",
+                    &[SqlValue::Text(task_id.clone())],
+                )?
+            };
+            for thr in thr_rows {
+                let body = non_empty_trimmed(thr.get("body"))
+                    .filter(|s| !is_auto_generated_block_text(s));
+                if let Some(b) = body {
+                    found = Some(b);
+                    break;
+                }
+                let created_by = map_str(&thr, "created_by").unwrap_or("");
+                let thread_created_at = map_i64(&thr, "thread_created_at").unwrap_or(0);
+                let after_block = blocked_at.is_none_or(|since_ms| thread_created_at > since_ms);
+                if created_by != "teamd" && after_block {
+                    if let Some(title) = non_empty_trimmed(thr.get("title"))
+                        .filter(|s| !is_auto_generated_block_text(s))
+                    {
+                        found = Some(title);
+                        break;
+                    }
+                }
             }
         }
         if let Some(reason) = found {
@@ -1246,7 +1307,8 @@ pub fn transition_task(
                    AND status IN ('open', 'needs_human')",
                 rusqlite::params![unblock_resolution, actor, ts, ts, task_id],
             )?;
-        } else if new_status == "cancelled" && old_status != "cancelled" {
+        }
+        if new_status == "cancelled" && old_status != "cancelled" {
             notify_cancelled_dependency_dependents(
                 c,
                 task_id,

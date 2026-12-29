@@ -1165,3 +1165,197 @@ fn test_unified_inbox_keeps_manual_blocker_thread_separate_from_blocked_task() {
     assert_eq!(inbox_after.len(), 1);
     assert_eq!(inbox_after[0]["ref_id"], json!(manual_id));
 }
+
+#[test]
+fn test_cancel_while_blocked_closes_auto_blocker_and_notifies_downstream() {
+    let conn = setup_empty();
+    create_project(
+        &conn,
+        &json!({
+            "project_id": "p-cblk",
+            "name": "Cancel Blocked",
+            "repo": "acme/cancel-blocked"
+        }),
+    )
+    .unwrap();
+    let area = create_area(
+        &conn,
+        &json!({
+            "project_id": "p-cblk",
+            "area_id": "core",
+            "name": "core",
+            "scope_globs": ["crates/**"],
+            "branch": "area/core"
+        }),
+    )
+    .unwrap();
+    approve_area(&conn, area["area_id"].as_str().unwrap(), "human").unwrap();
+
+    let upstream = create_task(
+        &conn,
+        &json!({
+            "project_id": "p-cblk",
+            "area_id": "core",
+            "title": "상위 과제",
+            "status": "running"
+        }),
+    )
+    .unwrap();
+    let up_id = upstream["task_id"].as_str().unwrap().to_string();
+
+    let downstream = create_task(
+        &conn,
+        &json!({
+            "project_id": "p-cblk",
+            "area_id": "core",
+            "title": "하위 대기 과제",
+            "depends_on": [up_id],
+            "status": "queued"
+        }),
+    )
+    .unwrap();
+    let down_id = downstream["task_id"].as_str().unwrap().to_string();
+
+    // Block upstream (auto-creates teamd blocker thread).
+    let blocked = transition_task(
+        &conn,
+        &up_id,
+        "blocked",
+        "mac-coder",
+        Some("외부 확인 대기"),
+        None,
+        None,
+    )
+    .unwrap();
+    let auto_thread_id = blocked["auto_thread_id"].as_str().unwrap().to_string();
+
+    // Cancel while blocked: MUST both resolve auto blocker thread AND emit 1 downstream notification.
+    transition_task(
+        &conn,
+        &up_id,
+        "cancelled",
+        "human",
+        Some("요구사항 철회"),
+        None,
+        None,
+    )
+    .unwrap();
+
+    let thr_after = get_thread_detail(&conn, &auto_thread_id).unwrap();
+    assert_eq!(thr_after["thread"]["status"], json!("resolved"));
+
+    let notif_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM task_audit WHERE task_id = ?1 AND event = 'dependency_cancelled'",
+            [&down_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(notif_count, 1, "expected 1 dependency_cancelled audit record");
+
+    let down_comments: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM task_comments WHERE task_id = ?1",
+            [&down_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(down_comments, 1, "expected 1 downstream notification comment");
+
+    let down_after = get_task(&conn, &down_id).unwrap().unwrap();
+    assert_eq!(down_after["cancelled_dependencies"], json!([up_id]));
+}
+
+#[test]
+fn test_block_without_reason_returns_none_even_after_previous_block() {
+    let conn = setup_empty();
+    create_project(
+        &conn,
+        &json!({
+            "project_id": "p-br",
+            "name": "Block Reason Reset",
+            "repo": "acme/block-reason-reset"
+        }),
+    )
+    .unwrap();
+    let area = create_area(
+        &conn,
+        &json!({
+            "project_id": "p-br",
+            "area_id": "core",
+            "name": "core",
+            "scope_globs": ["crates/**"],
+            "branch": "area/core"
+        }),
+    )
+    .unwrap();
+    approve_area(&conn, area["area_id"].as_str().unwrap(), "human").unwrap();
+
+    let task = create_task(
+        &conn,
+        &json!({
+            "project_id": "p-br",
+            "area_id": "core",
+            "title": "사유 없는 차단 테스트",
+            "status": "running"
+        }),
+    )
+    .unwrap();
+    let task_id = task["task_id"].as_str().unwrap().to_string();
+
+    // First block with an explicit reason + a blocker comment from the previous block.
+    transition_task(
+        &conn,
+        &task_id,
+        "blocked",
+        "mac-coder",
+        Some("이전 차단 사유"),
+        None,
+        None,
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO task_comments (comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind)
+         VALUES ('CMT-OLD-BLK', ?1, 'mac-coder', '이전 블록 코멘트', '[]', NULL, ?2, 'blocker')",
+        rusqlite::params![task_id, crate::db::now_ms()],
+    )
+    .unwrap();
+
+    // Also add a manual blocker thread from the previous block.
+    create_thread(
+        &conn,
+        &json!({
+            "project_id": "p-br",
+            "area_id": "core",
+            "task_id": task_id,
+            "kind": "blocker",
+            "severity": "critical",
+            "status": "needs_human",
+            "created_by": "human",
+            "title": "이전 수동 블로커 스레드"
+        }),
+    )
+    .unwrap();
+
+    // Unblock, then re-block WITHOUT any reason.
+    transition_task(&conn, &task_id, "running", "human", None, None, None).unwrap();
+    let reblocked = transition_task(&conn, &task_id, "blocked", "human", None, None, None).unwrap();
+
+    assert!(
+        reblocked["block_reason"].is_null(),
+        "block without reason must return None, got: {:?}",
+        reblocked["block_reason"]
+    );
+    let fetched = get_task(&conn, &task_id).unwrap().unwrap();
+    assert!(fetched["block_reason"].is_null());
+
+    // A blocker comment added strictly AFTER entering the current blocked state MUST surface.
+    conn.execute(
+        "INSERT INTO task_comments (comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind)
+         VALUES ('CMT-NEW-BLK', ?1, 'human', '새 차단 코멘트', '[]', NULL, ?2, 'blocker')",
+        rusqlite::params![task_id, crate::db::now_ms() + 1000],
+    )
+    .unwrap();
+    let fetched_after = get_task(&conn, &task_id).unwrap().unwrap();
+    assert_eq!(fetched_after["block_reason"], json!("새 차단 코멘트"));
+}
