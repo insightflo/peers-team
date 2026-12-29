@@ -315,6 +315,18 @@ fn is_retryable_reject_reason(reason: &str) -> bool {
     reason.contains("no recorded worker yet")
         || reason.contains("missing_coder_model")
         || reason.contains("Ambiguous fork_id")
+        || (reason.contains("HTTP 400") && reason.contains("task_id is required"))
+}
+
+fn is_http_404_error(err: Option<&str>) -> bool {
+    let Some(msg) = err else {
+        return false;
+    };
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("http 404")
+        || lower.contains("404 not found")
+        || lower.contains("status 404")
+        || (!lower.contains("http ") && lower.contains("not found"))
 }
 
 /// Atomic filesystem outbox with idempotency tracking and max_files cap.
@@ -427,6 +439,16 @@ impl FileOutbox {
         endpoint: &str,
         payload: Value,
     ) -> Result<PathBuf> {
+        let (path, _) = self.enqueue_with_evictions(idempotency_key, endpoint, payload)?;
+        Ok(path)
+    }
+
+    fn enqueue_with_evictions(
+        &self,
+        idempotency_key: &str,
+        endpoint: &str,
+        payload: Value,
+    ) -> Result<(PathBuf, Vec<String>)> {
         if idempotency_key.is_empty() {
             return Err(ReporterError::InvalidInput(
                 "idempotency_key must be a non-empty string.".to_string(),
@@ -441,65 +463,59 @@ impl FileOutbox {
         let _guard = self.state.lock().expect("outbox mutex poisoned");
         let target = self.path_for_key(idempotency_key);
         if _guard.sent_keys.contains(idempotency_key) || target.is_file() {
-            return Ok(target);
+            return Ok((target, Vec::new()));
         }
 
         let is_mapped = payload_has_task_id(&payload);
         let reserved = reserved_mapped_slots(self.max_files);
         let unmapped_cap = self.max_files.saturating_sub(reserved);
         let pending_count = self.list_pending_names_unlocked()?;
+        let mut evicted_keys = Vec::new();
 
         if !is_mapped && pending_count >= unmapped_cap {
             let pending = self.list_pending_unlocked()?;
-            if pending.len() >= self.max_files {
+            if reserved > 0 {
+                let (remaining_total, remaining_unmapped, evicted) = self.evict_unmapped_unlocked(
+                    &pending,
+                    self.max_files,
+                    unmapped_cap,
+                    idempotency_key,
+                    "unmapped",
+                );
+                evicted_keys = evicted;
+                if remaining_total >= self.max_files {
+                    return Err(ReporterError::OutboxFull(format!(
+                        "Outbox at {} reached max_files={}.",
+                        self.dir.display(),
+                        self.max_files
+                    )));
+                }
+                if remaining_unmapped >= unmapped_cap {
+                    return Err(ReporterError::OutboxFull(format!(
+                        "Outbox at {} reached unmapped cap {unmapped_cap}/{} ({reserved} slots reserved for mapped tasks).",
+                        self.dir.display(),
+                        self.max_files
+                    )));
+                }
+            } else if pending.len() >= self.max_files {
                 return Err(ReporterError::OutboxFull(format!(
                     "Outbox at {} reached max_files={}.",
                     self.dir.display(),
                     self.max_files
                 )));
             }
-            let unmapped_count = pending
-                .iter()
-                .filter(|p| {
-                    fs::read_to_string(p)
-                        .ok()
-                        .and_then(|raw| serde_json::from_str::<OutboxItem>(&raw).ok())
-                        .is_some_and(|it| !payload_has_task_id(&it.payload))
-                })
-                .count();
-            if unmapped_count >= unmapped_cap {
-                return Err(ReporterError::OutboxFull(format!(
-                    "Outbox at {} reached unmapped cap {unmapped_cap}/{} ({reserved} slots reserved for mapped tasks).",
-                    self.dir.display(),
-                    self.max_files
-                )));
-            }
         } else if is_mapped && pending_count >= self.max_files {
             // Mapped verdicts must not be starved by queued unmapped verdicts:
-            // evict the oldest unmapped pending item(s) to make room.
+            // evict the oldest unmapped pending item(s) (preferring HTTP 404) to make room.
             let pending = self.list_pending_unlocked()?;
-            let mut remaining = pending.len();
-            for old_path in pending {
-                if remaining < self.max_files {
-                    break;
-                }
-                let Ok(raw) = fs::read_to_string(&old_path) else {
-                    continue;
-                };
-                let Ok(old_item) = serde_json::from_str::<OutboxItem>(&raw) else {
-                    continue;
-                };
-                if payload_has_task_id(&old_item.payload) {
-                    continue;
-                }
-                if fs::remove_file(&old_path).is_ok() {
-                    eprintln!(
-                        "[peers-reporter] evicted oldest unmapped pending evidence {} to make room for mapped evidence {idempotency_key}",
-                        old_item.idempotency_key
-                    );
-                    remaining -= 1;
-                }
-            }
+            let (remaining, _, evicted) = self.evict_unmapped_unlocked(
+                &pending,
+                self.max_files,
+                usize::MAX,
+                idempotency_key,
+                "mapped",
+            );
+            evicted_keys = evicted;
             if remaining >= self.max_files {
                 return Err(ReporterError::OutboxFull(format!(
                     "Outbox at {} reached max_files={}.",
@@ -520,7 +536,55 @@ impl FileOutbox {
             last_error: None,
         };
         atomic_write_json(&target, &entry)?;
-        Ok(target)
+        Ok((target, evicted_keys))
+    }
+
+    /// Evict oldest unmapped pending items (preferring HTTP 404 failures) until both
+    /// `remaining_total < target_total` and `remaining_unmapped < target_unmapped`.
+    /// Mapped items are never evicted.
+    fn evict_unmapped_unlocked(
+        &self,
+        pending: &[PathBuf],
+        target_total: usize,
+        target_unmapped: usize,
+        incoming_key: &str,
+        incoming_kind: &str,
+    ) -> (usize, usize, Vec<String>) {
+        let mut unmapped_404: Vec<(PathBuf, String)> = Vec::new();
+        let mut unmapped_other: Vec<(PathBuf, String)> = Vec::new();
+        for old_path in pending {
+            let Ok(raw) = fs::read_to_string(old_path) else {
+                continue;
+            };
+            let Ok(old_item) = serde_json::from_str::<OutboxItem>(&raw) else {
+                continue;
+            };
+            if payload_has_task_id(&old_item.payload) {
+                continue;
+            }
+            if is_http_404_error(old_item.last_error.as_deref()) {
+                unmapped_404.push((old_path.clone(), old_item.idempotency_key));
+            } else {
+                unmapped_other.push((old_path.clone(), old_item.idempotency_key));
+            }
+        }
+        let mut remaining_total = pending.len();
+        let mut remaining_unmapped = unmapped_404.len() + unmapped_other.len();
+        let mut evicted_keys = Vec::new();
+        for (old_path, old_key) in unmapped_404.into_iter().chain(unmapped_other) {
+            if remaining_total < target_total && remaining_unmapped < target_unmapped {
+                break;
+            }
+            if fs::remove_file(&old_path).is_ok() {
+                eprintln!(
+                    "[peers-reporter] evicted oldest unmapped pending evidence {old_key} to make room for {incoming_kind} evidence {incoming_key}"
+                );
+                remaining_total = remaining_total.saturating_sub(1);
+                remaining_unmapped = remaining_unmapped.saturating_sub(1);
+                evicted_keys.push(old_key);
+            }
+        }
+        (remaining_total, remaining_unmapped, evicted_keys)
     }
 
     fn list_pending_names_unlocked(&self) -> Result<usize> {
@@ -1366,14 +1430,16 @@ impl ReporterClient {
                 });
             } else if {
                 let body_text = resp_body.to_string();
-                (status == 400 && body_text.contains("missing_coder_model"))
+                (status == 400
+                    && (body_text.contains("missing_coder_model")
+                        || body_text.contains("task_id is required")))
                     || (status == 409
                         && (body_text.contains("no recorded worker yet")
                             || body_text.contains("Ambiguous fork_id")))
             } {
                 // Retain pending bundles (neither deleting nor blacklisting) so fixing
-                // task_map/dgate.db, resolving ambiguous fork_id, or moving the task to
-                // verifying allows delivery.
+                // task_map/dgate.db, resolving ambiguous fork_id, upgrading a pre-#117 hub,
+                // or moving the task to verifying allows delivery.
                 let attempts = item.attempts + 1;
                 let delay = backoff_sec(attempts);
                 let err_msg = format!("HTTP {status}: {resp_body}");
@@ -1813,11 +1879,39 @@ fn scan_verify_dir_inner(
         }
     }
 
-    // Always process mapped verdicts before unmapped ones so unmapped backlogs cannot starve them.
+    // Scan unmapped verdicts newest first (mtime desc, name desc) so fresh unmapped verdicts
+    // are not starved by old unmapped backlogs, while always processing mapped verdicts first.
+    let mut unmapped_with_mtime: Vec<(u128, String, (PathBuf, String, String, BundleOptions))> =
+        unmapped_candidates
+            .into_iter()
+            .map(|cand| {
+                let mtime_ns = fs::metadata(&cand.0)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let name = cand
+                    .0
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                (mtime_ns, name, cand)
+            })
+            .collect();
+    unmapped_with_mtime.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let unmapped_candidates: Vec<_> = unmapped_with_mtime.into_iter().map(|t| t.2).collect();
+
+    let reserved = reserved_mapped_slots(outbox.max_files());
+    let unmapped_cap = outbox.max_files().saturating_sub(reserved);
+    let mut unmapped_slots_used = 0usize;
+    let mut evicted_this_scan: BTreeSet<String> = BTreeSet::new();
     let mut enqueued = Vec::new();
     for (verdict_file, task_id, fork_id, opts) in
         mapped_candidates.into_iter().chain(unmapped_candidates)
     {
+        let is_mapped = !task_id.trim().is_empty();
         let queued = build_evidence_bundle(&task_id, &fork_id, &verdict_file, &opts).and_then(
             |bundle| {
                 let key = bundle
@@ -1825,10 +1919,16 @@ fn scan_verify_dir_inner(
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                if outbox.is_sent(&key) || outbox.is_rejected(&key) {
+                if outbox.is_sent(&key)
+                    || outbox.is_rejected(&key)
+                    || (!is_mapped && evicted_this_scan.contains(&key))
+                {
                     return Ok(None);
                 }
                 if outbox.is_pending(&key) {
+                    if !is_mapped {
+                        unmapped_slots_used += 1;
+                    }
                     let pending_path = outbox.path_for_key(&key);
                     if let Ok(mut existing) = outbox.read_item(&pending_path) {
                         let new_task_id = bundle
@@ -1888,7 +1988,18 @@ fn scan_verify_dir_inner(
                     }
                     return Ok(None);
                 }
-                let path = outbox.enqueue(&key, endpoint, bundle)?;
+                if !is_mapped && unmapped_slots_used >= unmapped_cap {
+                    return Err(ReporterError::OutboxFull(format!(
+                        "Outbox at {} reached unmapped cap {unmapped_cap}/{} ({reserved} slots reserved for mapped tasks).",
+                        outbox.dir().display(),
+                        outbox.max_files()
+                    )));
+                }
+                let (path, evicted) = outbox.enqueue_with_evictions(&key, endpoint, bundle)?;
+                evicted_this_scan.extend(evicted);
+                if !is_mapped {
+                    unmapped_slots_used += 1;
+                }
                 Ok(Some((key, path)))
             },
         );
@@ -4082,7 +4193,8 @@ mod tests {
         let v_409 = verify_dir.join("fk_ambiguous-verdict.json");
         let v_404 = verify_dir.join("fk_missing_task-verdict.json");
 
-        // 1) Older hub returning 400 "task_id is required." is permanently rejected (no loop).
+        // 1) Generic non-retryable 400 is permanently rejected (no loop).
+        //    (Legacy 400 "task_id is required" from pre-#117 hubs is tested separately as retryable.)
         write_sample_verdict(&v_400, "fk_old_hub", &head);
         let server_400 = MockTeamdServer::start();
         server_400.evidence_status.store(400, Ordering::Relaxed);
@@ -4516,5 +4628,287 @@ mod tests {
         assert!(!ob2.is_rejected("k-amb-prev"));
         assert!(ob2.is_rejected("k-perm-422"));
         assert_eq!(ob2.rejected_log().len(), 2);
+    }
+
+    #[test]
+    fn unmapped_newest_first_evicts_old_404_and_delivers_fresh_verdict() {
+        let tmp = TempDir::new("unmapped_newest_evict");
+        let head = "d".repeat(40);
+
+        // Part A: 405 old unmapped verdicts in verify_dir (alphabetically before fresh verdict)
+        // on an empty outbox -> newest 400 are enqueued, including the fresh verdict.
+        let verify_a = tmp.path.join("verify_a");
+        fs::create_dir_all(&verify_a).unwrap();
+        for i in 0..405usize {
+            let fork_id = format!("aaa_old_{i:03}");
+            write_sample_verdict(
+                &verify_a.join(format!("{fork_id}-verdict.json")),
+                &fork_id,
+                &head,
+            );
+        }
+        thread::sleep(Duration::from_millis(20));
+        write_sample_verdict(&verify_a.join("zzz_newest-verdict.json"), "zzz_newest", &head);
+
+        let outbox_a = FileOutbox::new(tmp.path.join("outbox_a"), DEFAULT_MAX_FILES).unwrap();
+        let mut errs = Vec::new();
+        let enq = scan_verify_dir(
+            &verify_a,
+            &HashMap::new(),
+            &outbox_a,
+            None,
+            "mac-1",
+            "/evidence",
+            &mut errs,
+        )
+        .unwrap();
+        assert_eq!(enq.len(), 400);
+        assert!(
+            enq.iter().any(|r| r.fork_id == "zzz_newest"),
+            "newest unmapped verdict must be enqueued ahead of 405 older unmapped verdicts"
+        );
+        assert!(
+            !enq.iter().any(|r| r.fork_id == "aaa_old_000"),
+            "oldest unmapped verdict should be deferred when >400 exist"
+        );
+
+        // Part B: 405 old unmapped verdicts already queued in the outbox (with old_050..055
+        // marked HTTP 404 and older items marked HTTP 503). A newly created unmapped verdict
+        // enters the outbox, prefers evicting the 404 items over non-404 older items, and
+        // delivers cleanly without starving or thrashing.
+        let verify_b = tmp.path.join("verify_b");
+        let outbox_b_dir = tmp.path.join("outbox_b");
+        fs::create_dir_all(&verify_b).unwrap();
+        fs::create_dir_all(&outbox_b_dir).unwrap();
+        let future = now_sec_f64() + 3600.0;
+        let mut old_keys = Vec::with_capacity(405);
+        for i in 0..405usize {
+            let fork_id = format!("aaa_old_{i:03}");
+            let vpath = verify_b.join(format!("{fork_id}-verdict.json"));
+            write_sample_verdict(&vpath, &fork_id, &head);
+            let bundle = build_evidence_bundle(
+                "",
+                &fork_id,
+                &vpath,
+                &BundleOptions {
+                    reporter_peer_id: "mac-1".to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let key = bundle["idempotency_key"].as_str().unwrap().to_string();
+            let last_error = if (50..56).contains(&i) {
+                "HTTP 404: {\"error\":\"task not found\"}"
+            } else {
+                "HTTP 503: service unavailable"
+            };
+            let entry = OutboxItem {
+                idempotency_key: key.clone(),
+                endpoint: "/evidence".to_string(),
+                payload: bundle,
+                created_at: (i + 1) as u64,
+                created_at_ns: (i + 1) as u128,
+                attempts: 1,
+                next_retry_at: future,
+                last_error: Some(last_error.to_string()),
+            };
+            fs::write(
+                outbox_b_dir.join(format!("{}.json", safe_key(&key))),
+                serde_json::to_vec(&entry).unwrap(),
+            )
+            .unwrap();
+            old_keys.push(key);
+        }
+        thread::sleep(Duration::from_millis(20));
+        write_sample_verdict(&verify_b.join("zzz_fresh-verdict.json"), "zzz_fresh", &head);
+
+        let server = MockTeamdServer::start();
+        let outbox_b = FileOutbox::new(&outbox_b_dir, DEFAULT_MAX_FILES).unwrap();
+        let daemon = ReporterDaemon::new(
+            ReporterClient::new(&server.url, "tok-fresh", outbox_b, 5.0),
+            Some(verify_b),
+            HashMap::new(),
+            None,
+            "mac-1",
+            0.1,
+        );
+        let r1 = daemon.run_once(true).unwrap();
+        assert_eq!(r1.enqueued.len(), 1);
+        assert_eq!(r1.enqueued[0].fork_id, "zzz_fresh");
+        assert_eq!(r1.flush.sent, 1);
+        assert_eq!(r1.flush.pending, 399);
+        assert_eq!(
+            server.evidence_requests.lock().unwrap()[0].payload["fork_id"],
+            "zzz_fresh"
+        );
+        // The 6 HTTP 404 items were evicted before older non-404 item aaa_old_000.
+        for idx in 50..56 {
+            assert!(
+                !daemon.client().outbox().is_pending(&old_keys[idx]),
+                "expected 404 item aaa_old_{idx:03} to be evicted first"
+            );
+        }
+        assert!(
+            daemon.client().outbox().is_pending(&old_keys[0]),
+            "older non-404 item should survive while 404 items are available to evict"
+        );
+        let r2 = daemon.run_once(true).unwrap();
+        assert!(
+            r2.enqueued.iter().all(|r| r.fork_id != "zzz_fresh"),
+            "already-sent fresh verdict must not be re-enqueued"
+        );
+        // After zzz_fresh is sent, the remaining 6 newer-than-oldest verdicts (aaa_old_055..050)
+        // converge into the top 400 newest slots, displacing aaa_old_000..004.
+        assert_eq!(r2.enqueued.len(), 6);
+        assert!(daemon.client().outbox().is_sent(&r1.enqueued[0].idempotency_key));
+
+        // Part C: fallback to oldest unmapped when none have 404, and never evict mapped items.
+        let outbox_c = FileOutbox::new(tmp.path.join("outbox_c"), 5).unwrap();
+        outbox_c
+            .enqueue("m_keep", "/evidence", json!({"task_id": "T-KEEP"}))
+            .unwrap();
+        for i in 0..4usize {
+            outbox_c
+                .enqueue(&format!("u{i}"), "/evidence", json!({"fork_id": format!("fk_{i}")}))
+                .unwrap();
+            thread::sleep(Duration::from_millis(2));
+        }
+        outbox_c
+            .enqueue("u4", "/evidence", json!({"fork_id": "fk_4"}))
+            .unwrap();
+        assert!(outbox_c.is_pending("m_keep"));
+        assert!(!outbox_c.is_pending("u0"));
+        assert!(outbox_c.is_pending("u1"));
+        assert!(outbox_c.is_pending("u4"));
+
+        let outbox_d = FileOutbox::new(tmp.path.join("outbox_d"), 5).unwrap();
+        for i in 0..5usize {
+            outbox_d
+                .enqueue(&format!("m{i}"), "/evidence", json!({"task_id": format!("T-{i}")}))
+                .unwrap();
+        }
+        let err = outbox_d
+            .enqueue("u_blocked", "/evidence", json!({"fork_id": "fk_blocked"}))
+            .unwrap_err();
+        assert!(matches!(err, ReporterError::OutboxFull(_)));
+        for i in 0..5usize {
+            assert!(outbox_d.is_pending(&format!("m{i}")));
+        }
+    }
+
+    #[test]
+    fn legacy_hub_400_task_id_required_retries_and_releases_recorded_key() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_thread = thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            for line in String::from_utf8_lossy(&raw[..pos]).lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if raw.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
+                let (code, body) = if idx == 0 {
+                    ("400 Bad Request", r#"{"error":"task_id is required."}"#)
+                } else {
+                    ("200 OK", r#"{"ok":true,"task_status":"verified"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let dir = TempDir::new("legacy_400_task_id");
+        let verify_dir = dir.path.join("verify");
+        let head = "e".repeat(40);
+        write_sample_verdict(&verify_dir.join("fk_legacy-verdict.json"), "fk_legacy", &head);
+        let outbox = FileOutbox::new(dir.path.join("outbox"), DEFAULT_MAX_FILES).unwrap();
+        let daemon = ReporterDaemon::new(
+            ReporterClient::new(&format!("http://{addr}"), "tok-legacy", outbox, 5.0),
+            Some(verify_dir),
+            HashMap::new(),
+            None,
+            "mac-1",
+            0.1,
+        );
+
+        let r1 = daemon.run_once(false).unwrap();
+        assert_eq!(r1.enqueued.len(), 1);
+        let key = r1.enqueued[0].idempotency_key.clone();
+        assert_eq!(
+            r1.flush.rejected, 0,
+            "400 'task_id is required.' must not be permanently rejected: {r1:?}"
+        );
+        assert_eq!(r1.flush.failed, 1);
+        assert_eq!(r1.flush.pending, 1);
+        assert!(!daemon.client().outbox().is_rejected(&key));
+
+        let r2 = daemon.run_once(false).unwrap();
+        assert_eq!(
+            r2.flush.sent, 1,
+            "expected retry to deliver once hub is upgraded: {r2:?}"
+        );
+        assert_eq!(r2.flush.pending, 0);
+        assert!(daemon.client().outbox().is_sent(&key));
+        assert!(!daemon.client().outbox().is_rejected(&key));
+        server_thread.join().unwrap();
+
+        // Previously blacklisted legacy 400 key is released while preserving .rejected_log.json.
+        let dir2 = TempDir::new("legacy_400_release");
+        let ob2 = FileOutbox::new(dir2.path.join("outbox"), 10).unwrap();
+        let p_legacy = ob2
+            .enqueue("k-legacy-400", "/evidence", json!({"fork_id": "fk_legacy"}))
+            .unwrap();
+        ob2.remember_rejected_key("k-legacy-400").unwrap();
+        ob2.mark_rejected(&p_legacy, "HTTP 400: {\"error\":\"task_id is required.\"}")
+            .unwrap();
+        let p_bad = ob2
+            .enqueue("k-bad-400", "/evidence", json!({"task_id": "T-1"}))
+            .unwrap();
+        ob2.remember_rejected_key("k-bad-400").unwrap();
+        ob2.mark_rejected(&p_bad, "HTTP 400: {\"error\":\"invalid payload\"}")
+            .unwrap();
+        let p_422 = ob2
+            .enqueue("k-perm-422", "/evidence", json!({"task_id": "T-2"}))
+            .unwrap();
+        ob2.remember_rejected_key("k-perm-422").unwrap();
+        ob2.mark_rejected(&p_422, "HTTP 422: {\"reject_reason\":\"same_model_family\"}")
+            .unwrap();
+
+        assert_eq!(ob2.release_retryable_rejections(), 1);
+        assert!(!ob2.is_rejected("k-legacy-400"));
+        assert!(ob2.is_rejected("k-bad-400"));
+        assert!(ob2.is_rejected("k-perm-422"));
+        assert_eq!(ob2.rejected_log().len(), 3);
     }
 }
