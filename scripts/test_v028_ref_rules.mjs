@@ -1719,12 +1719,12 @@ try {
       const mainText = (main?.innerText || '').replace(/\\s+/g, ' ').trim();
       const hasFilteredEmptyMsg = mainText.includes('조건에 맞는 영역이 없어요');
       const hasWrongEmptyMsg = mainText.includes('등록된 작업 영역(Area)이 없습니다');
-      const clearBtn = Array.from(document.querySelectorAll('#mainView .empty-box button, #mainView .empty-coaching-box button, #mainView .empty-state button, #mainView [data-empty-state] button, #mainView [data-area-filter-clear], #mainView button'))
+      const clearBtn = Array.from(document.querySelectorAll('#mainView .empty-box button, #mainView .empty-coaching-box button, #mainView .empty-state button, #mainView [data-empty-state] button, #mainView [data-area-filter-clear], #mainView [data-area-clear-filters], #mainView button'))
         .find((b) => {
           if (b.classList.contains('pf-pill')) return false;
-          if (b.hasAttribute('data-area-filter-clear')) return true;
+          if (b.hasAttribute('data-area-filter-clear') || b.hasAttribute('data-area-clear-filters')) return true;
           const t = (b.textContent || '').replace(/\\s+/g, ' ').trim();
-          return /필터\\s*(?:지우기|해제|초기화|풀기)|조건\\s*(?:지우기|해제|초기화|풀기)|지우기|초기화|전체\\s*보기/.test(t);
+          return /(?:필터|조건|거르기)\\s*(?:지우기|해제|초기화|풀기)|지우기|초기화|전체\\s*보기/.test(t);
         });
       let restoredCount = filteredCount;
       let clearLabel = '';
