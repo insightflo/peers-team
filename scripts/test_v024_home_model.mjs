@@ -174,8 +174,10 @@ function extractHomeModelBlock(html) {
   }
 
   const block = html.slice(startIdx, endIdx);
+  const idleConstMatch = html.match(/(?:^|\n)\s*const\s+HM_INLINE_EMPTY_IDLE_MS\s*=\s*[^;]+;/);
+  const idleConst = idleConstMatch ? idleConstMatch[0].trim() : '';
   const draftFn = extractFunction(html, 'hasUnsavedReplyDraft');
-  return { block, draftFn };
+  return { block, idleConst, draftFn };
 }
 
 function createMockDocument(elements = []) {
@@ -195,7 +197,7 @@ function createMockDocument(elements = []) {
 }
 
 function loadVm(html) {
-  const { block, draftFn } = extractHomeModelBlock(html);
+  const { block, idleConst, draftFn } = extractHomeModelBlock(html);
   const ctxObj = {
     console,
     Date,
@@ -217,7 +219,7 @@ function loadVm(html) {
   };
   ctxObj.globalThis = ctxObj;
   const ctx = vm.createContext(ctxObj);
-  vm.runInContext(`${block}\n${draftFn}\nglobalThis.hasUnsavedReplyDraft = hasUnsavedReplyDraft;`, ctx, {
+  vm.runInContext(`${block}\n${idleConst}\n${draftFn}\nglobalThis.hasUnsavedReplyDraft = hasUnsavedReplyDraft;`, ctx, {
     filename: 'extracted-home-model.js',
   });
   return { ctx, draftFn };
