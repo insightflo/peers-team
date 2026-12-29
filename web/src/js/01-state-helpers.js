@@ -286,6 +286,8 @@
     return `$${n.toFixed(2)}`;
   }
 
+  const HM_INLINE_EMPTY_IDLE_MS = 2 * 60 * 1000;
+
   function userHoldsUi() {
     if (state._lastMainScrollAt && (Date.now() - state._lastMainScrollAt) < 1500) {
       if (!state._scrollFlushTimer) {
@@ -298,13 +300,30 @@
     }
     const ae = document.activeElement;
     if (ae && ae !== document.body && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) {
-      return true;
+      const isInlineInp = Boolean(
+        (ae.matches && ae.matches('.hm-inline-inp'))
+        || (ae.classList && ae.classList.contains && ae.classList.contains('hm-inline-inp'))
+      );
+      if (isInlineInp && !String(ae.value || '').trim()) {
+        const slot = ae.closest && ae.closest('.hm-inline-slot');
+        const rawTouched = slot
+          ? ((slot.dataset && slot.dataset.lastTouchedAt !== undefined)
+              ? slot.dataset.lastTouchedAt
+              : (slot.getAttribute && slot.getAttribute('data-last-touched-at')))
+          : undefined;
+        const touchedAt = Number(rawTouched);
+        const isStaleEmpty = rawTouched !== undefined && rawTouched !== null
+          && String(rawTouched).trim() !== ''
+          && Number.isFinite(touchedAt) && touchedAt > 0
+          && (Date.now() - touchedAt) >= HM_INLINE_EMPTY_IDLE_MS;
+        if (!isStaleEmpty) return true;
+      } else {
+        return true;
+      }
     }
     const sel = window.getSelection && window.getSelection();
     return Boolean(sel && sel.rangeCount && !sel.isCollapsed && String(sel).trim().length > 0);
   }
-
-  const HM_INLINE_EMPTY_IDLE_MS = 2 * 60 * 1000;
 
   function hasUnsavedReplyDraft() {
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
