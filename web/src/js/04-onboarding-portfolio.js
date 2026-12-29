@@ -1173,7 +1173,7 @@
       const hasPr = it && it.pr_number !== null && it.pr_number !== undefined && it.pr_number !== '';
       if (!hasPr) return;
       const ciRaw = String(it.ci_status != null ? it.ci_status : '').trim().toLowerCase();
-      const ciFail = ciRaw === 'failing' || ciRaw === 'failed' || ciRaw === 'error';
+      const ciFail = ciRaw === 'failing';
       const mergeDirty = String(it.mergeable_state || '').trim().toLowerCase() === 'dirty';
       const oneWay = it.merge_danger_door === 'one-way';
       const isReview = sec.key === 'ready_review' || sec.key === 'to_approve' || it.section === 'ready_review' || it.section === 'to_approve';

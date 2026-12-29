@@ -18,8 +18,11 @@
   const isAreaBranchUnsynced = a => uxiAreaCommits(a).length === 0 && (!a || !a.head_sha || String(a.head_sha).startsWith('9c1e4a2'));
   const isAreaViolationThread = t => {
     if (!t || (t.status !== 'needs_human' && t.status !== 'open')) return false;
+    if (Number(t.area_violation) === 1 || t.area_violation === true) return true;
     const kind = String(t.kind || '').trim().toLowerCase();
-    return kind === 'area_violation' || kind === 'area-violation';
+    if (kind === 'area_violation' || kind === 'area-violation') return true;
+    const title = String(t.title || '').trim().toLowerCase();
+    return title.startsWith('[area-violation]');
   };
   // 커밋 행 (카드 미리보기 · 인스펙터 상세 공용)
   const uxiCommitRowHtml = c => `
@@ -549,7 +552,7 @@
         const ahead = Number(a.ahead_of_main || 0);
         const branchUnsynced = isAreaBranchUnsynced(a);
         const ciRaw = String(a.ci_status != null ? a.ci_status : '').trim().toLowerCase();
-        const ciFail = ciRaw === 'failing' || ciRaw === 'failed' || ciRaw === 'error';
+        const ciFail = ciRaw === 'failing';
         const ciPending = ciRaw === 'pending';
         const ciPass = ciRaw === 'passing' || ciRaw === 'passed' || ciRaw === 'success';
         const ciColor = ciFail ? 'var(--red)' : (ciPending ? 'var(--amber)' : (ciPass ? 'var(--emerald)' : 'var(--muted)'));

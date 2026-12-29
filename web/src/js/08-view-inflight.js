@@ -32,7 +32,7 @@
     const isOneWayItem = it => it.merge_danger_door === 'one-way' || String(it.need_you_reason || '').toLowerCase().includes('one-way');
     const isCiFailing = it => {
       const raw = String(it && it.ci_status != null ? it.ci_status : '').trim().toLowerCase();
-      return raw === 'failing' || raw === 'failed' || raw === 'error';
+      return raw === 'failing';
     };
     const isBlockedItem = it => String(it && it.status || '').trim().toLowerCase() === 'blocked';
     const hasPrNumber = it => Boolean(it && it.pr_number !== null && it.pr_number !== undefined && it.pr_number !== '');
@@ -176,7 +176,7 @@
         <div class="pf-pills mob-scroll-strip" role="group" aria-label="파이프라인 단계 필터">
           <button type="button" class="pf-pill ${state.infStageFilter === 'all' ? 'active' : ''}" data-inf-stage="all">전체 <span class="cnt">${cntAll}</span></button>
           <button type="button" class="pf-pill ${state.infStageFilter === 'need_you' ? 'active' : ''}" data-inf-stage="need_you">결단 <span class="cnt">${cntNeed}</span></button>
-          <button type="button" class="pf-pill ${state.infStageFilter === 'failing' ? 'active' : ''}" data-inf-stage="failing">CI실패 <span class="cnt">${cntFail}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'failing' ? 'active' : ''}" data-inf-stage="failing">막힘·실패 <span class="cnt">${cntFail}</span></button>
           <button type="button" class="pf-pill ${state.infStageFilter === 'review' ? 'active' : ''}" data-inf-stage="review">리뷰 <span class="cnt">${cntReview}</span></button>
           <button type="button" class="pf-pill ${state.infStageFilter === 'coding' ? 'active' : ''}" data-inf-stage="coding">작성 <span class="cnt">${cntCoding}</span></button>
           <button type="button" class="pf-pill ${state.infStageFilter === 'landed' ? 'active' : ''}" data-inf-stage="landed">완료 <span class="cnt">${cntLanded}</span></button>
@@ -260,7 +260,7 @@
                   : Boolean(state.desktopInspOpen);
                 const isSel = inspOpen && state.selected && state.selected.id === `INF:${it.id}`;
                 const ciRaw = String(it.ci_status != null ? it.ci_status : '').trim().toLowerCase();
-                const ciFail = ciRaw === 'failing' || ciRaw === 'failed' || ciRaw === 'error';
+                const ciFail = ciRaw === 'failing';
                 const ciPending = ciRaw === 'pending';
                 const ciPass = ciRaw === 'passing' || ciRaw === 'passed' || ciRaw === 'success';
                 const blockedOnly = isBlockedItem(it) && !ciFail;
@@ -273,7 +273,7 @@
                       : '<span class="badge">CI 기록 없음</span>';
                 const dangerPill = isOneWayItem(it)
                   ? '<span class="badge danger">' + icoSvg('shield', 11) + ' 승인 필수</span>'
-                  : ((it.need_you || ciFail || blockedOnly) ? '' : '<span class="badge ok">자동 가능</span>');
+                  : (it.merge_danger_door === 'two-way' ? '<span class="badge ok">자동 가능</span>' : '');
                 const hasItemForecast = hasValidForecastMin(it.forecast_live_in_min);
                 const itemForecastMin = hasItemForecast ? Number(it.forecast_live_in_min) : null;
                 const deltaPill = hasItemForecast

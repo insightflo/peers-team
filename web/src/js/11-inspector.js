@@ -1065,8 +1065,7 @@
     })();
 
     document.getElementById('btnUxiViolJump')?.addEventListener('click', async () => {
-      const th = (state.threads || []).find(t => (t.status === 'needs_human' || t.status === 'open')
-        && (t.kind === 'area_violation' || String(t.title || '').toLowerCase().includes('violation'))
+      const th = (state.threads || []).find(t => isAreaViolationThread(t)
         && (t.area_id === a.area_id || t.area_name === a.name || parseList(t.related_areas).some(r => r === a.area_id || r === a.name)));
       if (th) {
         state.activeThreadId = th.thread_id;
