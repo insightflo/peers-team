@@ -1332,3 +1332,35 @@ pub(crate) fn attach_target_head_hint(target: &mut Value, task: &Value) {
         }
     }
 }
+
+pub(crate) const FORK_ID_SKIPPED_NOTICE: &str =
+    "fork_id를 적지 않았어요. claim_task로 이 할일을 먼저 맡아 주세요";
+pub(crate) const TARGET_HEAD_SKIPPED_NOTICE: &str =
+    "target_head를 적지 않았어요. claim_task로 이 할일을 먼저 맡아 주세요";
+
+/// Attach Korean notices when an unassigned agent sent `fork_id` and/or `target_head`
+/// in a heartbeat and the server skipped saving them.
+pub(crate) fn attach_skipped_link_metadata_notice(
+    target: &mut Value,
+    skipped_fork_id: bool,
+    skipped_target_head: bool,
+) {
+    if !skipped_fork_id && !skipped_target_head {
+        return;
+    }
+    if let Some(obj) = target.as_object_mut() {
+        obj.insert("link_metadata_skipped".to_string(), Value::Bool(true));
+        if skipped_fork_id {
+            obj.insert(
+                "fork_id_notice".to_string(),
+                Value::String(FORK_ID_SKIPPED_NOTICE.to_string()),
+            );
+        }
+        if skipped_target_head {
+            obj.insert(
+                "target_head_notice".to_string(),
+                Value::String(TARGET_HEAD_SKIPPED_NOTICE.to_string()),
+            );
+        }
+    }
+}

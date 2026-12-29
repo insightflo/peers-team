@@ -1231,7 +1231,7 @@ fn dispatch_request(
     match req.method.as_str() {
         "GET" => handle_get(req, state, access),
         "POST" => handle_post(req, state, peer_ip, access, effective_required),
-        "PATCH" => handle_patch(req, state),
+        "PATCH" => handle_patch(req, state, access, effective_required),
         "DELETE" => handle_delete(req, state),
         other => HttpResponse::json(405, json!({"error": format!("Method not allowed: {other}")})),
     }

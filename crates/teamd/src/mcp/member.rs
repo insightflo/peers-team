@@ -1092,6 +1092,13 @@ pub(super) fn execute_member_tool(
                         );
                     }
                     if let Some(head) = target_head {
+                        let head_stage = if new_status == "verifying"
+                            || updated.get("status").and_then(Value::as_str) == Some("verifying")
+                        {
+                            Some("verifying")
+                        } else {
+                            Some("work")
+                        };
                         let _ = db::set_task_target_head(
                             &conn,
                             task_id,
@@ -1099,6 +1106,8 @@ pub(super) fn execute_member_tool(
                             host_id,
                             (!host_id.is_empty()).then_some(host_id),
                             false,
+                            head_stage,
+                            Some("agent"),
                             db::now_ms(),
                         );
                     }
@@ -1141,6 +1150,11 @@ pub(super) fn execute_member_tool(
             let phase = opt_nonempty(args, "phase");
             let task_kind = opt_nonempty(args, "task_kind").unwrap_or("coding");
             let target_head = opt_nonempty(args, "target_head");
+            let head_stage = if task.get("status").and_then(Value::as_str) == Some("verifying") {
+                Some("verifying")
+            } else {
+                Some("work")
+            };
             match state_machine::record_heartbeat_with_head(
                 &conn,
                 task_id,
@@ -1152,6 +1166,8 @@ pub(super) fn execute_member_tool(
                 target_head,
                 (!host_id.is_empty()).then_some(host_id),
                 false,
+                head_stage,
+                Some("agent"),
                 None,
             ) {
                 Ok(mut v) => {

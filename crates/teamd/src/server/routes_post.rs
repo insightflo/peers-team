@@ -434,7 +434,9 @@ pub(super) fn handle_post(
 
                     if let Some(ref task) = matched_fork_task {
                         let decision = extract_evidence_decision(&effective_body);
-                        if decision == "pass" {
+                        let task_status = task.get("status").and_then(Value::as_str).unwrap_or("");
+                        let is_terminal = state_machine::TERMINAL_STATES.contains(&task_status);
+                        if decision == "pass" && !is_terminal {
                             let resolved_tid = task
                                 .get("task_id")
                                 .and_then(Value::as_str)
@@ -470,20 +472,29 @@ pub(super) fn handle_post(
                                     Err(e) => return db_err_response(e),
                                 };
                                 if !linked {
-                                    match evidence::store_unconfirmed_evidence(
-                                        &conn,
-                                        &effective_body,
-                                        &dev,
-                                        &fork_id,
-                                        &ev_target_head,
-                                        &decision,
-                                        &state.evidence_dir,
-                                        db::now_ms(),
-                                    ) {
-                                        Ok(res) => {
-                                            pending_link_resp = Some(res);
+                                    let is_auth_disabled = !effective_required
+                                        && state.auth.mode == crate::auth::AuthMode::None;
+                                    let rule_a_mismatch =
+                                        task_has_verifying_head_mismatch(task, &ev_target_head);
+                                    let bypass_for_local_open_hub = is_auth_disabled
+                                        && !is_invited_person_task(&conn, task)
+                                        && !rule_a_mismatch;
+                                    if !bypass_for_local_open_hub {
+                                        match evidence::store_unconfirmed_evidence(
+                                            &conn,
+                                            &effective_body,
+                                            &dev,
+                                            &fork_id,
+                                            &ev_target_head,
+                                            &decision,
+                                            &state.evidence_dir,
+                                            db::now_ms(),
+                                        ) {
+                                            Ok(res) => {
+                                                pending_link_resp = Some(res);
+                                            }
+                                            Err(e) => return evidence_err_response(e),
                                         }
-                                        Err(e) => return evidence_err_response(e),
                                     }
                                 }
                             }
@@ -689,8 +700,9 @@ pub(super) fn handle_post(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("coding");
 
-            let can_write_link = if let Ok(Some(task)) = db::get_task(&conn, task_id) {
+            let (task_is_verifying, can_write_link) = if let Ok(Some(task)) = db::get_task(&conn, task_id) {
                 let status = task.get("status").and_then(Value::as_str).unwrap_or("");
+                let is_verifying = status == "verifying";
                 let assignee_id = task
                     .get("assignee_id")
                     .and_then(Value::as_str)
@@ -733,20 +745,30 @@ pub(super) fn handle_post(
                         return db_err_response(e);
                     }
                 }
-                crate::mcp::claim::can_write_task_link_metadata(
+                let can_write = crate::mcp::claim::can_write_task_link_metadata(
                     &conn,
                     &task,
                     Some(&host_id),
                     false,
                 )
-                .unwrap_or(false)
+                .unwrap_or(false);
+                (is_verifying, can_write)
             } else {
-                false
+                (false, false)
             };
 
             let eff_fork_id = can_write_link.then_some(fork_id).flatten();
             let eff_target_head = can_write_link.then_some(target_head).flatten();
             let eff_fork_host = can_write_link.then_some(host_id.as_str());
+            let skipped_fork_id =
+                fork_id.is_some_and(|s| !s.trim().is_empty()) && eff_fork_id.is_none();
+            let skipped_target_head =
+                target_head.is_some_and(|s| !s.trim().is_empty()) && eff_target_head.is_none();
+            let head_stage = if task_is_verifying {
+                Some("verifying")
+            } else {
+                Some("work")
+            };
 
             match state_machine::record_heartbeat_with_head(
                 &conn,
@@ -759,9 +781,11 @@ pub(super) fn handle_post(
                 eff_target_head,
                 eff_fork_host,
                 false,
+                head_stage,
+                Some("agent"),
                 None,
             ) {
-                Ok(u) => {
+                Ok(mut u) => {
                     match crate::mcp::claim::is_dedicated_reporter_device(
                         &conn,
                         &host_id,
@@ -780,6 +804,11 @@ pub(super) fn handle_post(
                         Ok(true) => {}
                         Err(e) => return db_err_response(e),
                     }
+                    crate::mcp::claim::attach_skipped_link_metadata_notice(
+                        &mut u,
+                        skipped_fork_id,
+                        skipped_target_head,
+                    );
                     (host_id, u, eff_target_head.is_some())
                 }
                 Err(e) => return db_err_response(e),
@@ -1362,13 +1391,21 @@ pub(super) fn handle_post(
             let mut wrote_head = false;
             if let Some(head) = target_head {
                 let is_human_caller = is_person_at_console(req, access)
-                    || matches!(access, RequestAccess::OwnerSession { .. })
-                    || (!effective_required && matches!(access, RequestAccess::Anonymous));
+                    || matches!(access, RequestAccess::OwnerSession { .. });
+                let is_unauth_local =
+                    !effective_required && matches!(access, RequestAccess::Anonymous);
+                let head_source = if is_human_caller {
+                    Some("human")
+                } else if is_unauth_local {
+                    Some("pt")
+                } else {
+                    Some("agent")
+                };
                 let caller_host = match access {
                     RequestAccess::Machine { host_id, .. } => Some(host_id.as_str()),
                     _ => None,
                 };
-                let authorized = if is_human_caller {
+                let authorized = if is_human_caller || is_unauth_local {
                     true
                 } else if let Some(host) = caller_host {
                     crate::mcp::claim::can_write_task_link_metadata(
@@ -1381,6 +1418,13 @@ pub(super) fn handle_post(
                 } else {
                     matches!(access, RequestAccess::OwnerCredential { .. })
                 };
+                let head_stage = if new_status == "verifying"
+                    || transitioned.get("status").and_then(Value::as_str) == Some("verifying")
+                {
+                    Some("verifying")
+                } else {
+                    Some("work")
+                };
                 if authorized {
                     match db::set_task_target_head(
                         &conn,
@@ -1389,6 +1433,8 @@ pub(super) fn handle_post(
                         actor,
                         caller_host,
                         is_human_caller,
+                        head_stage,
+                        head_source,
                         db::now_ms(),
                     ) {
                         Ok(changed) => {
@@ -2226,6 +2272,52 @@ fn is_member_device_host(conn: &Connection, host_id: &str) -> bool {
     .ok()
     .flatten()
     .is_some_and(|pid| !pid.trim().is_empty())
+}
+
+fn is_invited_person_task(conn: &Connection, task: &Value) -> bool {
+    for key in ["proposed_by_person_id", "assignee_person_id"] {
+        if let Some(pid) = task
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if pid != db::OWNER_PERSON_ID {
+                return true;
+            }
+        }
+    }
+    for key in ["fork_id_host", "assignee_host", "assignee_id"] {
+        if let Some(host) = task
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if is_member_device_host(conn, host) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn task_has_verifying_head_mismatch(task: &Value, ev_target_head: &str) -> bool {
+    let Some(expected_head) =
+        db::is_meaningful_target_head(task.get("target_head").and_then(Value::as_str))
+    else {
+        return false;
+    };
+    let stage_is_verifying =
+        task.get("target_head_stage").and_then(Value::as_str) == Some("verifying");
+    let source_is_human = task.get("target_head_source").and_then(Value::as_str) == Some("human");
+    if !stage_is_verifying && !source_is_human {
+        return false;
+    }
+    let ev_head = db::is_meaningful_target_head(Some(ev_target_head));
+    !ev_head
+        .as_deref()
+        .is_some_and(|got| evidence::heads_match(Some(got), Some(&expected_head)))
 }
 
 /// Check existing non-link pass verification rules for a stored `link_unconfirmed` evidence payload.

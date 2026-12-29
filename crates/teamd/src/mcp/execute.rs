@@ -130,6 +130,18 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                     )
                     .unwrap_or(false);
                     if can_write {
+                        let head_stage = if status == "verifying"
+                            || u.get("status").and_then(Value::as_str) == Some("verifying")
+                        {
+                            Some("verifying")
+                        } else {
+                            Some("work")
+                        };
+                        let head_source = if caller.is_human {
+                            Some("human")
+                        } else {
+                            Some("agent")
+                        };
                         match db::set_task_target_head(
                             &conn,
                             task_id,
@@ -137,6 +149,8 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                             actor,
                             caller.device_host_id.as_deref(),
                             caller.is_human,
+                            head_stage,
+                            head_source,
                             db::now_ms(),
                         ) {
                             Ok(changed) => {
@@ -236,9 +250,11 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                 }
 
                 if let Some(tid) = task_id {
-                    let can_write_link = match db::get_task(&conn, tid) {
+                    let (task_is_verifying, can_write_link) = match db::get_task(&conn, tid) {
                         Ok(Some(ref task)) => {
-                            if caller.is_human {
+                            let is_verifying =
+                                task.get("status").and_then(Value::as_str) == Some("verifying");
+                            let can_write = if caller.is_human {
                                 true
                             } else if is_authenticated_device {
                                 claim::can_write_task_link_metadata(
@@ -250,9 +266,10 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                                 .unwrap_or(false)
                             } else {
                                 false
-                            }
+                            };
+                            (is_verifying, can_write)
                         }
-                        _ => false,
+                        _ => (false, false),
                     };
                     // Unauthenticated local heartbeats may record fork_id only when unset,
                     // without attributing fork_id_host or target_head for link confirmation.
@@ -263,6 +280,20 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                     };
                     let eff_target_head = can_write_link.then_some(target_head).flatten();
                     let eff_fork_host = can_write_link.then_some(host_id.as_str());
+                    let skipped_fork_id =
+                        fork_id.is_some_and(|s| !s.trim().is_empty()) && eff_fork_id.is_none();
+                    let skipped_target_head = target_head.is_some_and(|s| !s.trim().is_empty())
+                        && eff_target_head.is_none();
+                    let head_stage = if task_is_verifying {
+                        Some("verifying")
+                    } else {
+                        Some("work")
+                    };
+                    let head_source = if caller.is_human {
+                        Some("human")
+                    } else {
+                        Some("agent")
+                    };
                     match state_machine::record_heartbeat_with_head(
                         &conn,
                         tid,
@@ -274,6 +305,8 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                         eff_target_head,
                         eff_fork_host,
                         caller.is_human,
+                        head_stage,
+                        head_source,
                         None,
                     ) {
                         Ok(u) => {
@@ -290,6 +323,11 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                                 &task_ref,
                                 Some(&host_id),
                                 None,
+                            );
+                            claim::attach_skipped_link_metadata_notice(
+                                &mut resp,
+                                skipped_fork_id,
+                                skipped_target_head,
                             );
                             let needs_reeval = eff_target_head.is_some();
                             (resp, needs_reeval.then(|| tid.to_string()))
