@@ -359,7 +359,7 @@
         </button>
         ${projs.map(p => {
           const s = p.summary || {};
-          const pct = s.task_total ? Math.round(((s.task_done || 0) / s.task_total) * 100) : 0;
+          const pct = readHubProgress(s, { doneKey: 'task_done', totalKey: 'task_total' }).pct;
           const isCur = state.projectId === p.project_id;
           return `<button type="button" class="mob-sheet-row ${isCur ? 'active' : ''}" data-mob-dr-proj="${esc(p.project_id)}">
             <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${isCur ? '✓ ' : ''}${esc(p.name)}</span>
@@ -487,7 +487,7 @@
       </button>
       ${projs.map(p => {
         const s = p.summary || {};
-        const pct = s.task_total ? Math.round(((s.task_done || 0) / s.task_total) * 100) : 0;
+        const pct = readHubProgress(s, { doneKey: 'task_done', totalKey: 'task_total' }).pct;
         const pinned = prefs.pinned.has(p.project_id);
         const hasRisk = (s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0;
         const isActive = state.projectId === p.project_id;
@@ -628,7 +628,7 @@
     });
     // (e) 폴백: 위 항목이 진짜 0개일 때만 최근 우선 과제/스레드로 명확한 카드 보장
     if (!acts.length) {
-      const openTask = (state.tasks || []).find(t => t.status !== 'done' && t.status !== 'cancelled');
+      const openTask = (state.tasks || []).find(t => t.status !== 'done' && t.status !== 'human_closed' && t.status !== 'cancelled');
       if (openTask) {
         acts.push({
           kind: 'task', cls: 'warn', type: '진행',
@@ -1266,6 +1266,7 @@
   function statusBadge(st) {
     const map = {
       done: ['ok', '완료'],
+      human_closed: ['ok', '사람이 마감'],
       verified: ['cyan', '검증됨'],
       running: ['indigo', '실행중'],
       verifying: ['violet', '검증중'],

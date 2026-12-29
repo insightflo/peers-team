@@ -1102,8 +1102,8 @@
       return (s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0 || (s.inbox_count || 0) > 0;
     };
     const isDoneProj = p => {
-      const s = p.summary || {};
-      return p.status === 'archived' || ((s.task_total || 0) > 0 && (s.task_done || 0) >= (s.task_total || 0));
+      const { done, total } = readHubProgress(p.summary, { doneKey: 'task_done', totalKey: 'task_total' });
+      return p.status === 'archived' || (total > 0 && done >= total);
     };
     const cntAll = baseProjs.length;
     const cntRisk = baseProjs.filter(isRiskProj).length;
@@ -1121,10 +1121,7 @@
       const s = p.summary || {};
       return (s.task_blocked || 0) * 10 + (s.drift_count || 0) * 5 + (s.inbox_count || 0) * 3;
     };
-    const pctOf = p => {
-      const s = p.summary || {};
-      return s.task_total ? Math.round(((s.task_done || 0) / s.task_total) * 100) : 0;
-    };
+    const pctOf = p => readHubProgress(p.summary, { doneKey: 'task_done', totalKey: 'task_total' }).pct;
     const openTodosOf = p => {
       const rt = p.summary?.repo_todos;
       return rt ? Math.max(0, (Number(rt.total) || 0) - (Number(rt.done) || 0)) : 0;
@@ -1606,7 +1603,7 @@
 
   function openProjectInspector(p) {
     const s = p.summary || {};
-    const pct = s.task_total ? Math.round(((s.task_done || 0) / s.task_total) * 100) : 0;
+    const { done: pDone, total: pTotal, pct } = readHubProgress(s, { doneKey: 'task_done', totalKey: 'task_total' });
     const deployUrl = typeof safeHttpUrl === 'function' ? safeHttpUrl(p.deploy_url || '') : '';
     const deployHtml = deployUrl
       ? `<a href="${esc(deployUrl)}" target="_blank" rel="noopener noreferrer">${esc(deployUrl)}</a>`
@@ -1619,10 +1616,15 @@
     const projectTasks = (state.tasks || []).filter(t => t.project_id === p.project_id);
     const areaCapHtml = projectAreas.length
       ? `<div class="cir-area-cap-list">${projectAreas.map(a => {
-          const areaTasks = projectTasks.filter(t => t.area_id === a.area_id);
-          const atot = areaTasks.length;
-          const adone = areaTasks.filter(t => t.status === 'done').length;
-          const apct = atot ? Math.round((adone / atot) * 100) : 0;
+          const tc = a.task_counts;
+          const { done: adone, total: atot, pct: apct } = tc
+            ? readHubProgress(tc, { doneKey: 'done', totalKey: 'total' })
+            : (() => {
+                const areaTasks = projectTasks.filter(t => t.area_id === a.area_id && t.status !== 'cancelled');
+                const d = areaTasks.filter(t => isTaskProgressDoneStatus(t.status)).length;
+                const tot = areaTasks.length;
+                return { done: d, total: tot, pct: tot ? Math.round((d / tot) * 100) : 0 };
+              })();
           return `<button type="button" class="cir-area-cap-row" data-cir-area="${esc(a.area_id)}"><span>${esc(a.name || a.area_name || a.area_id)}</span><span style="display:inline-flex;align-items:center;gap:6px">${cirCapacityRingHtml(apct)}<b>${apct}%</b><span class="muted">${adone}/${atot}</span></span></button>`;
         }).join('')}</div>`
       : '<div class="muted" style="font-size:12px">프로젝트 진입 시 영역별 진척이 표시됩니다</div>';
@@ -1631,7 +1633,7 @@
         <h4>프로젝트 속성</h4>
         <div class="cir-prop-list">
           <div class="cir-prop-row"><div class="cir-prop-k">상태</div><div class="cir-prop-v">${statusBadge(p.status)} <span class="badge">${esc(p.merge_strategy || 'squash')}</span></div></div>
-          <div class="cir-prop-row"><div class="cir-prop-k">진척도</div><div class="cir-prop-v">${cirCapacityRingHtml(pct)} <b>${pct}%</b> <span>(${s.task_done || 0}/${s.task_total || 0})</span></div></div>
+          <div class="cir-prop-row"><div class="cir-prop-k">진척도</div><div class="cir-prop-v">${cirCapacityRingHtml(pct)} <b>${pct}%</b> <span>(${pDone}/${pTotal})</span></div></div>
           <div class="cir-prop-row"><div class="cir-prop-k">배포 URL</div><div class="cir-prop-v">${deployHtml}</div></div>
           <div class="cir-prop-row"><div class="cir-prop-k">저장소</div><div class="cir-prop-v">${esc(p.repo || '-')} · ${esc(p.default_branch || 'main')}</div></div>
           <div class="cir-prop-row"><div class="cir-prop-k">참여 팀원</div><div class="cir-prop-v"><b>${esc(String(memberCount))}</b>명</div></div>

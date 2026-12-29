@@ -78,6 +78,7 @@
             </label>
             ${areaColorBadge(t.area_name || t.area_id)}
             ${isOneWay ? `<span class="badge danger" title="사람 승인 필수 / P0 주의">승인필수</span>` : `<span class="badge">${esc(t.priority || 'P1')}</span>`}
+            ${t.status === 'human_closed' ? statusBadge('human_closed') : ''}
           </div>
           ${t.pr_number ? `<span class="badge cyan tc-id">PR #${t.pr_number}</span>` : `<span class="mono muted tc-id" title="${esc(t.task_id)}">${esc(fmtHumanId(t.task_id, 'task'))}</span>`}
         </div>
@@ -110,7 +111,7 @@
     const baseTasks = state.tasks.filter(t => matchSearch(t.task_id, t.title, t.assignee_id, t.area_name, t.branch || t.branch_name));
     const f = state.taskFacets;
     let tasks = baseTasks.filter(t => {
-      if (f.status && t.status !== f.status) return false;
+      if (f.status && (f.status === 'done' ? !isTaskProgressDoneStatus(t.status) : t.status !== f.status)) return false;
       if (f.priority && String(t.priority || 'P1').toUpperCase() !== f.priority) return false;
       if (f.area && (t.area_id || t.area_name || '') !== f.area) return false;
       if (f.host && (t.assignee_host || '__unassigned__') !== f.host) return false;
@@ -180,7 +181,7 @@
           { key: 'running', label: '실행', match: s => s === 'dispatched' || s === 'accepted' || s === 'running' },
           { key: 'verifying', label: '검증', match: s => s === 'verifying' || s === 'verified' },
           { key: 'blocked', label: '차단', match: s => s === 'blocked' || s === 'failed' },
-          { key: 'done', label: '완료', match: s => s === 'done' || s === 'cancelled' },
+          { key: 'done', label: '완료', match: s => s === 'done' || s === 'human_closed' || s === 'cancelled' },
         ];
         const rowDefs = prefs.groupBy === 'milestone'
           ? [...(state.overview?.milestones || []).map(m => ({ id: m.milestone_id, name: m.title || m.milestone_id })), { id: '__none__', name: '미지정 마일스톤' }]
@@ -276,7 +277,7 @@
         { key: 'running', short: '진행', label: '실행 중', match: s => s === 'dispatched' || s === 'accepted' || s === 'running' },
         { key: 'verifying', short: '검증', label: '검증 중', match: s => s === 'verifying' || s === 'verified' },
         { key: 'blocked', short: '차단', label: '차단', match: s => s === 'blocked' || s === 'failed' },
-        { key: 'done', short: '완료', label: '완료', match: s => s === 'done' || s === 'cancelled' }
+        { key: 'done', short: '완료', label: '완료', match: s => s === 'done' || s === 'human_closed' || s === 'cancelled' }
       ];
       state.kanbanExpandedCols = state.kanbanExpandedCols || new Set();
       const mobPillsHtml = `<div class="mob-kanban-pills" id="mobKanbanPills" role="tablist" aria-label="칸반 상태 열 이동">
@@ -349,8 +350,11 @@
       { key: 'verified', label: '승인대기', color: 'var(--indigo)' },
       { key: 'blocked', label: '차단', color: 'var(--red)' },
       { key: 'done', label: '완료', color: 'var(--emerald)' }
-    ].map(st => ({ ...st, cnt: baseTasks.filter(t => t.status === st.key).length }));
-    const lcTot = Math.max(1, baseTasks.length);
+    ].map(st => ({
+      ...st,
+      cnt: baseTasks.filter(t => st.key === 'done' ? isTaskProgressDoneStatus(t.status) : t.status === st.key).length
+    }));
+    const lcTot = Math.max(1, baseTasks.filter(t => t.status !== 'cancelled').length);
     const kdxLifecycleHtml = baseTasks.length ? `
       <div class="kdx-lifecycle-bar" role="region" aria-label="에이전트 6단계 업무 분포">
         <div class="kdx-lc-track">${lcStages.filter(s => s.cnt > 0).map(s => `<button type="button" class="kdx-lc-seg" data-kdx-lc-st="${s.key}" style="flex:${s.cnt};background:${s.color}" title="${s.label} ${s.cnt}건 (${Math.round((s.cnt / lcTot) * 100)}%)" aria-label="${s.label} ${s.cnt}건 필터"></button>`).join('')}</div>
@@ -422,7 +426,7 @@
         <div class="task-facet-group">
           <select id="facetStatus" class="btn xs" aria-label="상태 필터">
             <option value="">상태: 전체</option>
-            ${['queued', 'running', 'verifying', 'verified', 'blocked', 'done'].map(st => `<option value="${st}" ${f.status === st ? 'selected' : ''}>${st}</option>`).join('')}
+            ${['queued', 'running', 'verifying', 'verified', 'blocked', 'done', 'human_closed'].map(st => `<option value="${st}" ${f.status === st ? 'selected' : ''}>${esc(taskStatusKo(st))}</option>`).join('')}
           </select>
           <select id="facetArea" class="btn xs" aria-label="영역 필터">
             <option value="">영역: 전체</option>
@@ -554,7 +558,7 @@
     // R04-10: 모바일 패싯 필터 & 표시 옵션 바텀 시트 (상태, 우선순위, 영역, 장치, 정렬, 컴팩트/빈열접기)
     el.querySelector('#btnMobTaskFilter')?.addEventListener('click', () => {
       const draft = { ...f, sort: prefs.sort, compact: prefs.compact, hideEmpty: prefs.hideEmpty, groupBy: prefs.groupBy };
-      const stList = ['', 'queued', 'running', 'verifying', 'verified', 'blocked', 'done'];
+      const stList = ['', 'queued', 'running', 'verifying', 'verified', 'blocked', 'done', 'human_closed'];
       const prioList = ['', 'P0', 'P1', 'P2', 'P3'];
       const sortList = [
         ['priority', '차단·우선순위'],
@@ -566,7 +570,7 @@
         <div class="insp-sec">
           <h4>상태</h4>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
-            ${stList.map(st => `<button type="button" class="pf-pill ${draft.status === st ? 'active' : ''}" data-mf-st="${st}">${st || '전체'}</button>`).join('')}
+            ${stList.map(st => `<button type="button" class="pf-pill ${draft.status === st ? 'active' : ''}" data-mf-st="${st}">${st ? esc(taskStatusKo(st)) : '전체'}</button>`).join('')}
           </div>
         </div>
         <div class="insp-sec">
