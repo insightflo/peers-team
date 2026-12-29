@@ -1071,6 +1071,7 @@ pub(super) fn execute_member_tool(
             } else {
                 Some(host_id)
             };
+            let target_head = opt_nonempty(args, "target_head");
             match db::transition_task(&conn, task_id, new_status, host_id, None, new_assignee, None) {
                 Ok(updated) => {
                     if new_status == "queued" {
@@ -1090,6 +1091,17 @@ pub(super) fn execute_member_tool(
                             None,
                         );
                     }
+                    if let Some(head) = target_head {
+                        let _ = db::set_task_target_head(
+                            &conn,
+                            task_id,
+                            head,
+                            host_id,
+                            (!host_id.is_empty()).then_some(host_id),
+                            false,
+                            db::now_ms(),
+                        );
+                    }
                     let mut refreshed = db::get_task(&conn, task_id).ok().flatten().unwrap_or(updated);
                     let scope = super::claim::OverlapScope {
                         allowed_projects: &allowed,
@@ -1104,6 +1116,7 @@ pub(super) fn execute_member_tool(
                         (!host_id.is_empty()).then_some(host_id),
                         Some(&scope),
                     );
+                    super::claim::attach_target_head_hint(&mut refreshed, &task_snapshot);
                     drop(conn);
                     state.publish("task_updated", Some(json!({"task_id": task_id})));
                     tool_result_ok(refreshed)
@@ -1127,8 +1140,19 @@ pub(super) fn execute_member_tool(
             }
             let phase = opt_nonempty(args, "phase");
             let task_kind = opt_nonempty(args, "task_kind").unwrap_or("coding");
-            match state_machine::record_heartbeat(
-                &conn, task_id, host_id, host_id, None, phase, task_kind, None,
+            let target_head = opt_nonempty(args, "target_head");
+            match state_machine::record_heartbeat_with_head(
+                &conn,
+                task_id,
+                host_id,
+                host_id,
+                None,
+                phase,
+                task_kind,
+                target_head,
+                (!host_id.is_empty()).then_some(host_id),
+                false,
+                None,
             ) {
                 Ok(mut v) => {
                     let _ = super::claim::stamp_heartbeat_via(&conn, task_id, host_id, "mcp");
@@ -1144,6 +1168,7 @@ pub(super) fn execute_member_tool(
                         (!host_id.is_empty()).then_some(host_id),
                         Some(&scope),
                     );
+                    super::claim::attach_target_head_hint(&mut v, &task_snapshot);
                     tool_result_ok(v)
                 }
                 Err(e) => tool_result_err(e.to_string()),

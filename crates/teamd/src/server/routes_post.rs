@@ -213,6 +213,7 @@ pub(super) fn handle_post(
     state: &ServerState,
     peer_ip: &str,
     access: &RequestAccess,
+    effective_required: bool,
 ) -> HttpResponse {
     let path = req.path.as_str();
     let parts = path_segments(path);
@@ -291,16 +292,65 @@ pub(super) fn handle_post(
     // POST /evidence
     if path == "/evidence" {
         let token = req.bearer_token().unwrap_or("");
+        let mut effective_body = body.clone();
+        let mut pending_link_resp: Option<Value> = None;
         {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(Some(dev)) = evidence::authenticate_device_token(&conn, token) {
                 let person_id = dev
                     .get("person_id")
                     .and_then(Value::as_str)
+                    .map(str::trim)
                     .filter(|s| !s.is_empty());
                 let is_member = person_id.is_some();
+                let host_id = dev
+                    .get("host_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let explicit_task_id = body
+                    .get("task_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let fork_id = extract_evidence_fork_id(&body);
+                let is_fork_only = explicit_task_id.is_none() && !fork_id.is_empty();
+                let mut matched_fork_task: Option<Value> = None;
+
+                if is_fork_only {
+                    match db::find_tasks_by_fork_id_for_reporter(&conn, &fork_id, person_id) {
+                        Ok(matches) if matches.is_empty() => {
+                            return HttpResponse::json(
+                                404,
+                                json!({"error": format!("Task not found for fork_id: {fork_id}")}),
+                            );
+                        }
+                        Ok(mut matches) if matches.len() == 1 => {
+                            let task = matches.pop().unwrap();
+                            if let Some(tid) = task.get("task_id").and_then(Value::as_str) {
+                                if let Some(obj) = effective_body.as_object_mut() {
+                                    obj.insert("task_id".to_string(), json!(tid));
+                                }
+                            }
+                            matched_fork_task = Some(task);
+                        }
+                        Ok(matches) => {
+                            return HttpResponse::json(
+                                409,
+                                json!({
+                                    "error": format!(
+                                        "Duplicate fork_id '{fork_id}' matches {} tasks; include task_id.",
+                                        matches.len()
+                                    )
+                                }),
+                            );
+                        }
+                        Err(e) => return db_err_response(e),
+                    }
+                }
+
                 if let Some(pid) = person_id {
-                    let task_id = body
+                    let task_id = effective_body
                         .get("task_id")
                         .and_then(Value::as_str)
                         .map(str::trim)
@@ -321,7 +371,6 @@ pub(super) fn handle_post(
                     }
                 }
                 if !is_member {
-                    let host_id = dev.get("host_id").and_then(Value::as_str).unwrap_or("");
                     let is_dedicated = if host_id.is_empty() {
                         false
                     } else {
@@ -341,7 +390,7 @@ pub(super) fn handle_post(
                     };
                     if let Err(e) = crate::mcp::claim::check_independent(
                         &conn,
-                        &body,
+                        &effective_body,
                         (!host_id.is_empty()).then_some(host_id),
                         !is_zero_install,
                     ) {
@@ -358,7 +407,8 @@ pub(super) fn handle_post(
                         if matches!(e, DbError::Conflict(_))
                             && msg.contains("no recorded worker yet")
                         {
-                            let alert = record_waiting_evidence_alert(&conn, &body, host_id);
+                            let alert =
+                                record_waiting_evidence_alert(&conn, &effective_body, host_id);
                             drop(conn);
                             if let Some(alert) = alert {
                                 state.publish(
@@ -381,14 +431,93 @@ pub(super) fn handle_post(
                         }
                         return db_err_response(e);
                     }
+
+                    if let Some(ref task) = matched_fork_task {
+                        let decision = extract_evidence_decision(&effective_body);
+                        if decision == "pass" {
+                            let resolved_tid = task
+                                .get("task_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let already_confirmed = evidence::resolve_idempotency_key_for_reporter(
+                                &conn,
+                                resolved_tid,
+                                &effective_body,
+                                None,
+                            )
+                            .ok()
+                            .and_then(|key| {
+                                conn.query_row(
+                                    "SELECT reject_reason FROM evidence WHERE idempotency_key = ?1 LIMIT 1",
+                                    [key],
+                                    |r| r.get::<_, Option<String>>(0),
+                                )
+                                .ok()
+                            })
+                            .is_some_and(|reason| reason.as_deref() != Some("link_unconfirmed"));
+
+                            if !already_confirmed {
+                                let ev_target_head = extract_evidence_target_head(&effective_body);
+                                let ev_branch = extract_evidence_branch(&effective_body);
+                                let linked = match db::evaluate_fork_id_link_rule(
+                                    &conn,
+                                    task,
+                                    host_id,
+                                    &ev_target_head,
+                                    ev_branch.as_deref(),
+                                ) {
+                                    Ok(v) => v,
+                                    Err(e) => return db_err_response(e),
+                                };
+                                if !linked {
+                                    match evidence::store_unconfirmed_evidence(
+                                        &conn,
+                                        &effective_body,
+                                        &dev,
+                                        &fork_id,
+                                        &ev_target_head,
+                                        &decision,
+                                        &state.evidence_dir,
+                                        db::now_ms(),
+                                    ) {
+                                        Ok(res) => {
+                                            pending_link_resp = Some(res);
+                                        }
+                                        Err(e) => return evidence_err_response(e),
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
+        }
+        if let Some(res) = pending_link_resp {
+            let task_id_val = res.get("task_id").cloned().unwrap_or(Value::Null);
+            let status_val = res.get("task_status").cloned().unwrap_or(Value::Null);
+            state.publish(
+                "task_updated",
+                Some(json!({
+                    "task_id": task_id_val,
+                    "task_status": status_val,
+                    "pending_link_confirmation": true,
+                })),
+            );
+            state.publish(
+                "inbox_updated",
+                Some(json!({
+                    "task_id": res.get("task_id").cloned().unwrap_or(Value::Null),
+                    "evidence_id": res.get("evidence_id").cloned().unwrap_or(Value::Null),
+                    "kind": "link_unconfirmed",
+                })),
+            );
+            return HttpResponse::json(200, res);
         }
         let result = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             evidence::ingest_evidence(
                 &conn,
-                &body,
+                &effective_body,
                 token,
                 &state.evidence_dir,
                 state.require_cross_device,
@@ -464,7 +593,7 @@ pub(super) fn handle_post(
     // POST /heartbeat
     if path == "/heartbeat" {
         let token = req.bearer_token().unwrap_or("");
-        let (device_host_id, updated) = {
+        let (device_host_id, mut updated, wrote_target_head) = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             let device = match evidence::authenticate_device_token(&conn, token) {
                 Ok(Some(d)) => d,
@@ -548,6 +677,11 @@ pub(super) fn handle_post(
                     .unwrap_or(&host_id)
             };
             let fork_id = body.get("fork_id").and_then(Value::as_str);
+            let target_head = body
+                .get("target_head")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let phase = body.get("phase").and_then(Value::as_str);
             let task_kind = body
                 .get("task_kind")
@@ -555,7 +689,7 @@ pub(super) fn handle_post(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("coding");
 
-            if let Ok(Some(task)) = db::get_task(&conn, task_id) {
+            let can_write_link = if let Ok(Some(task)) = db::get_task(&conn, task_id) {
                 let status = task.get("status").and_then(Value::as_str).unwrap_or("");
                 let assignee_id = task
                     .get("assignee_id")
@@ -599,10 +733,33 @@ pub(super) fn handle_post(
                         return db_err_response(e);
                     }
                 }
-            }
+                crate::mcp::claim::can_write_task_link_metadata(
+                    &conn,
+                    &task,
+                    Some(&host_id),
+                    false,
+                )
+                .unwrap_or(false)
+            } else {
+                false
+            };
 
-            match state_machine::record_heartbeat(
-                &conn, task_id, &host_id, peer_id, fork_id, phase, task_kind, None,
+            let eff_fork_id = can_write_link.then_some(fork_id).flatten();
+            let eff_target_head = can_write_link.then_some(target_head).flatten();
+            let eff_fork_host = can_write_link.then_some(host_id.as_str());
+
+            match state_machine::record_heartbeat_with_head(
+                &conn,
+                task_id,
+                &host_id,
+                peer_id,
+                eff_fork_id,
+                phase,
+                task_kind,
+                eff_target_head,
+                eff_fork_host,
+                false,
+                None,
             ) {
                 Ok(u) => {
                     match crate::mcp::claim::is_dedicated_reporter_device(
@@ -623,16 +780,29 @@ pub(super) fn handle_post(
                         Ok(true) => {}
                         Err(e) => return db_err_response(e),
                     }
-                    (host_id, u)
+                    (host_id, u, eff_target_head.is_some())
                 }
                 Err(e) => return db_err_response(e),
             }
         };
+        let hb_task_id = body
+            .get("task_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if wrote_target_head && !hb_task_id.is_empty() && reevaluate_pending_link_evidence(state, hb_task_id) {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(Some(refreshed)) = db::get_task(&conn, hb_task_id) {
+                updated = refreshed;
+            }
+        }
+        let hint_snapshot = updated.clone();
+        crate::mcp::claim::attach_target_head_hint(&mut updated, &hint_snapshot);
 
         state.publish(
             "heartbeat",
             Some(json!({
-                "task_id": body.get("task_id").and_then(Value::as_str).unwrap_or(""),
+                "task_id": hb_task_id,
                 "host_id": device_host_id,
                 "status": updated.get("status").cloned().unwrap_or(Value::Null),
             })),
@@ -1045,6 +1215,11 @@ pub(super) fn handle_post(
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let priority = body.get("priority").and_then(Value::as_str);
+        let target_head = body
+            .get("target_head")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         if let Some(ref kind) = assignee_kind {
             if !db::VALID_ASSIGNEE_KINDS.contains(&kind.as_str()) {
@@ -1073,7 +1248,7 @@ pub(super) fn handle_post(
             );
         }
 
-        let updated = {
+        let (mut updated, wrote_target_head) = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             let task = match db::get_task(&conn, task_id) {
                 Ok(Some(task)) => task,
@@ -1100,18 +1275,14 @@ pub(super) fn handle_post(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            if !is_person_at_console(req, access) {
+            let already_verifying = new_status == "verifying" && prev_status == "verifying";
+            if !is_person_at_console(req, access) && !already_verifying {
                 let github = state.github_client.is_some();
                 if let Some(refusal) = completion::agent_refusal(&task, new_status, github) {
                     return agent_cannot_finish_response(refusal);
                 }
-                if new_status == "verifying" && prev_status == "verifying" {
-                    return HttpResponse::json(200, task);
-                }
-            } else if new_status == "verifying" && prev_status == "verifying" {
-                return HttpResponse::json(200, task);
             }
-            if new_status == "running" && is_person_at_console(req, access) {
+            if !already_verifying && new_status == "running" && is_person_at_console(req, access) {
                 if let Err(e) = db::require_assignee_for_running(
                     &conn,
                     task_id,
@@ -1121,22 +1292,26 @@ pub(super) fn handle_post(
                     return db_err_response(e);
                 }
             }
-            let transitioned = match db::with_transaction(&conn, |c| {
-                if let Some(pid) = assignee_person_id {
-                    db::assign_task_to_human(c, task_id, pid, actor, None)?;
+            let mut transitioned = if already_verifying {
+                task.clone()
+            } else {
+                match db::with_transaction(&conn, |c| {
+                    if let Some(pid) = assignee_person_id {
+                        db::assign_task_to_human(c, task_id, pid, actor, None)?;
+                    }
+                    db::transition_task(
+                        c,
+                        task_id,
+                        new_status,
+                        actor,
+                        close_reason,
+                        assignee_id,
+                        priority,
+                    )
+                }) {
+                    Ok(u) => u,
+                    Err(e) => return db_err_response(e),
                 }
-                db::transition_task(
-                    c,
-                    task_id,
-                    new_status,
-                    actor,
-                    close_reason,
-                    assignee_id,
-                    priority,
-                )
-            }) {
-                Ok(u) => u,
-                Err(e) => return db_err_response(e),
             };
             if new_status == "verifying" && prev_status != "verifying" {
                 if let RequestAccess::Machine { host_id, person_id } = access {
@@ -1184,8 +1359,78 @@ pub(super) fn handle_post(
                     }
                 }
             }
-            transitioned
+            let mut wrote_head = false;
+            if let Some(head) = target_head {
+                let is_human_caller = is_person_at_console(req, access)
+                    || matches!(access, RequestAccess::OwnerSession { .. })
+                    || (!effective_required && matches!(access, RequestAccess::Anonymous));
+                let caller_host = match access {
+                    RequestAccess::Machine { host_id, .. } => Some(host_id.as_str()),
+                    _ => None,
+                };
+                let authorized = if is_human_caller {
+                    true
+                } else if let Some(host) = caller_host {
+                    crate::mcp::claim::can_write_task_link_metadata(
+                        &conn,
+                        &transitioned,
+                        Some(host),
+                        false,
+                    )
+                    .unwrap_or(false)
+                } else {
+                    matches!(access, RequestAccess::OwnerCredential { .. })
+                };
+                if authorized {
+                    match db::set_task_target_head(
+                        &conn,
+                        task_id,
+                        head,
+                        actor,
+                        caller_host,
+                        is_human_caller,
+                        db::now_ms(),
+                    ) {
+                        Ok(changed) => {
+                            wrote_head = changed;
+                            if changed {
+                                if let Ok(Some(refreshed)) = db::get_task(&conn, task_id) {
+                                    transitioned = refreshed;
+                                }
+                            }
+                        }
+                        Err(e) => return db_err_response(e),
+                    }
+                }
+            }
+            if already_verifying {
+                let hint_snapshot = transitioned.clone();
+                crate::mcp::claim::attach_target_head_hint(&mut transitioned, &hint_snapshot);
+                return if wrote_head {
+                    drop(conn);
+                    if reevaluate_pending_link_evidence(state, task_id) {
+                        let conn2 = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Ok(Some(mut refreshed)) = db::get_task(&conn2, task_id) {
+                            let snap = refreshed.clone();
+                            crate::mcp::claim::attach_target_head_hint(&mut refreshed, &snap);
+                            return HttpResponse::json(200, refreshed);
+                        }
+                    }
+                    HttpResponse::json(200, transitioned)
+                } else {
+                    HttpResponse::json(200, transitioned)
+                };
+            }
+            (transitioned, wrote_head)
         };
+        if wrote_target_head && reevaluate_pending_link_evidence(state, task_id) {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(Some(refreshed)) = db::get_task(&conn, task_id) {
+                updated = refreshed;
+            }
+        }
+        let hint_snapshot = updated.clone();
+        crate::mcp::claim::attach_target_head_hint(&mut updated, &hint_snapshot);
         state.publish(
             "task_transition",
             Some(json!({
@@ -1194,6 +1439,26 @@ pub(super) fn handle_post(
             })),
         );
         return HttpResponse::json(200, updated);
+    }
+
+    // POST /api/tasks/<id>/evidence/<evidence_id>/confirm-link
+    if parts.len() == 6
+        && parts[0] == "api"
+        && parts[1] == "tasks"
+        && parts[3] == "evidence"
+        && parts[5] == "confirm-link"
+    {
+        return handle_confirm_evidence_link(state, access, effective_required, parts[2], parts[4]);
+    }
+
+    // POST /api/tasks/<id>/evidence/<evidence_id>/dismiss-link
+    if parts.len() == 6
+        && parts[0] == "api"
+        && parts[1] == "tasks"
+        && parts[3] == "evidence"
+        && parts[5] == "dismiss-link"
+    {
+        return handle_dismiss_evidence_link(state, access, effective_required, parts[2], parts[4]);
     }
 
     // POST /api/areas
@@ -1871,4 +2136,455 @@ pub(super) fn body_mode_field(body: &Value) -> Result<String, HttpResponse> {
             json!({"error": "mode must be 'queue' or 'steer'."}),
         )),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Evidence link rules, target_head re-evaluation, and owner confirmation API
+// ---------------------------------------------------------------------------
+
+fn first_nonempty_str<'a>(vals: &[Option<&'a Value>]) -> Option<String> {
+    for val in vals.iter().copied().flatten() {
+        match val {
+            Value::String(s) => {
+                let t = s.trim();
+                if !t.is_empty() {
+                    return Some(t.to_string());
+                }
+            }
+            Value::Null | Value::Bool(false) => {}
+            Value::Number(n) if n.as_i64() == Some(0) => {}
+            other => {
+                let s = other.to_string();
+                let t = s.trim();
+                if !t.is_empty() {
+                    return Some(t.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_evidence_fork_id(body: &Value) -> String {
+    let verdict = body.get("verdict").filter(|v| v.is_object());
+    first_nonempty_str(&[verdict.and_then(|v| v.get("fork_id")), body.get("fork_id")])
+        .unwrap_or_default()
+}
+
+fn extract_evidence_target_head(body: &Value) -> String {
+    let verdict = body.get("verdict").filter(|v| v.is_object());
+    first_nonempty_str(&[
+        verdict.and_then(|v| v.get("target_head")),
+        body.get("target_head"),
+        body.get("head"),
+    ])
+    .unwrap_or_default()
+}
+
+fn extract_evidence_branch(body: &Value) -> Option<String> {
+    let verdict = body.get("verdict").filter(|v| v.is_object());
+    first_nonempty_str(&[verdict.and_then(|v| v.get("branch")), body.get("branch")])
+}
+
+fn extract_evidence_decision(body: &Value) -> String {
+    let verdict = body.get("verdict").filter(|v| v.is_object());
+    first_nonempty_str(&[verdict.and_then(|v| v.get("decision")), body.get("decision")])
+        .unwrap_or_default()
+}
+
+fn validate_merge_danger_fields(verdict: &Value) -> Result<(String, String), &'static str> {
+    let Some(md) = verdict.get("merge_danger").and_then(Value::as_object) else {
+        return Err("missing_or_invalid_merge_danger");
+    };
+    let Some(door) = md
+        .get("door")
+        .and_then(Value::as_str)
+        .filter(|d| matches!(*d, "two-way" | "one-way"))
+    else {
+        return Err("missing_or_invalid_merge_danger");
+    };
+    let Some(rad) = md
+        .get("blast_radius")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 200)
+    else {
+        return Err("missing_or_invalid_merge_danger");
+    };
+    Ok((door.to_string(), rad.to_string()))
+}
+
+fn is_member_device_host(conn: &Connection, host_id: &str) -> bool {
+    if host_id.trim().is_empty() {
+        return false;
+    }
+    conn.query_row(
+        "SELECT person_id FROM devices WHERE host_id = ?1 LIMIT 1",
+        [host_id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+    .is_some_and(|pid| !pid.trim().is_empty())
+}
+
+/// Check existing non-link pass verification rules for a stored `link_unconfirmed` evidence payload.
+/// Returns `Ok((door, blast_radius))` when all gates pass.
+fn validate_pending_pass_gates(
+    conn: &Connection,
+    task: &Value,
+    payload: &Value,
+    reporter_host_id: &str,
+    require_cross_device: bool,
+) -> Result<(String, String), String> {
+    if !payload.is_object() {
+        return Err("Pending evidence payload is unavailable.".to_string());
+    }
+    if is_member_device_host(conn, reporter_host_id) {
+        return Err("Invited member evidence requires owner review.".to_string());
+    }
+    let is_dedicated = if reporter_host_id.is_empty() {
+        false
+    } else {
+        crate::mcp::claim::is_dedicated_reporter_device(conn, reporter_host_id, None)
+            .map_err(|e| e.to_string())?
+    };
+    let is_zero_install = if reporter_host_id.is_empty() || is_dedicated {
+        false
+    } else {
+        crate::mcp::claim::zero_install_device(conn, reporter_host_id)
+            .map_err(|e| e.to_string())?
+            .is_some()
+    };
+    crate::mcp::claim::check_independent_without_idempotency(
+        conn,
+        payload,
+        (!reporter_host_id.is_empty()).then_some(reporter_host_id),
+        !is_zero_install,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let verdict = payload.get("verdict").filter(|v| v.is_object()).unwrap_or(&Value::Null);
+    let (door, blast_radius) =
+        validate_merge_danger_fields(verdict).map_err(|r| format!("Evidence check failed: {r}"))?;
+
+    let producer_model = verdict
+        .get("producer_model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let assignee_model = first_nonempty_str(&[
+        payload.get("assignee_model"),
+        verdict.get("assignee_model"),
+        payload.get("coder_model"),
+        verdict.get("coder_model"),
+    ]);
+    let producer_family = evidence::normalize_model_family(producer_model);
+    let assignee_family = evidence::normalize_model_family(assignee_model.as_deref());
+    if producer_family.is_none() {
+        return Err("Evidence check failed: missing_producer_model".to_string());
+    }
+    if assignee_family.is_some() && producer_family == assignee_family {
+        return Err("Evidence check failed: same_model_family".to_string());
+    }
+    if require_cross_device {
+        if let Some(assignee_id) = task
+            .get("assignee_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let assignee_host: Option<String> = conn
+                .query_row(
+                    "SELECT host_id FROM members WHERE peer_id = ?1",
+                    [assignee_id],
+                    |row| row.get(0),
+                )
+                .ok();
+            if assignee_host.as_deref() == Some(reporter_host_id) {
+                return Err("Evidence check failed: same_device_verifier".to_string());
+            }
+        }
+    }
+    let cmds_ok = verdict
+        .get("checked_commands")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    let arts_ok = verdict
+        .get("artifacts")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    if !cmds_ok || !arts_ok {
+        return Err("Evidence check failed: missing_pass_evidence".to_string());
+    }
+    Ok((door, blast_radius))
+}
+
+fn open_one_way_risk_thread(
+    conn: &Connection,
+    task: &Value,
+    evidence_id: &str,
+    blast_radius: &str,
+) {
+    let title = task
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("task");
+    let _ = db::create_thread(
+        conn,
+        &json!({
+            "project_id": task.get("project_id").cloned().unwrap_or(Value::Null),
+            "area_id": task.get("area_id").cloned().unwrap_or(Value::Null),
+            "milestone_id": task.get("milestone_id").cloned().unwrap_or(Value::Null),
+            "task_id": task.get("task_id").cloned().unwrap_or(Value::Null),
+            "kind": "risk",
+            "severity": "warn",
+            "status": "needs_human",
+            "title": format!("[one-way] {title}"),
+            "body": format!("one-way 변경 확인 필요: {blast_radius} (evidence: {evidence_id})"),
+            "created_by": "teamd",
+        }),
+    );
+}
+
+/// Re-evaluate pending `link_unconfirmed` evidence after `target_head` is recorded on a `verifying` task.
+///
+/// Promotes the task to `verified` when a non-member passing evidence record matches the task's
+/// `target_head` and passes all verification gates. Returns `true` if the task was promoted.
+pub(crate) fn reevaluate_pending_link_evidence(state: &ServerState, task_id: &str) -> bool {
+    let promoted = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(task) = db::get_task(&conn, task_id).ok().flatten() else {
+            return false;
+        };
+        if task.get("status").and_then(Value::as_str) != Some("verifying") {
+            return false;
+        }
+        let Some(task_head) =
+            db::is_meaningful_target_head(task.get("target_head").and_then(Value::as_str))
+        else {
+            return false;
+        };
+        let Ok(pending) = evidence::list_pending_link_evidence(&conn, task_id) else {
+            return false;
+        };
+        let mut did_promote: Option<String> = None;
+        for ev in pending {
+            if ev.get("decision").and_then(Value::as_str) != Some("pass") {
+                continue;
+            }
+            let Some(ev_head) =
+                db::is_meaningful_target_head(ev.get("target_head").and_then(Value::as_str))
+            else {
+                continue;
+            };
+            if !evidence::heads_match(Some(&ev_head), Some(&task_head)) {
+                continue;
+            }
+            let ev_id = ev
+                .get("evidence_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if ev_id.is_empty() {
+                continue;
+            }
+            let reporter_host_id = ev
+                .get("reporter_host_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let payload = ev.get("payload").unwrap_or(&Value::Null);
+            let Ok((door, blast_radius)) = validate_pending_pass_gates(
+                &conn,
+                &task,
+                payload,
+                reporter_host_id,
+                state.require_cross_device,
+            ) else {
+                continue;
+            };
+            let ts = db::now_ms();
+            let res = db::with_transaction(&conn, |c| {
+                evidence::mark_unconfirmed_evidence_confirmed(c, task_id, ev_id, "teamd", ts)?;
+                db::transition_task(c, task_id, "verified", "teamd", None, None, None)?;
+                Ok(())
+            });
+            if res.is_ok() {
+                if door == "one-way" {
+                    open_one_way_risk_thread(&conn, &task, ev_id, &blast_radius);
+                }
+                did_promote = Some(ev_id.to_string());
+                break;
+            }
+        }
+        did_promote
+    };
+    if let Some(ev_id) = promoted {
+        state.publish(
+            "task_updated",
+            Some(json!({
+                "task_id": task_id,
+                "status": "verified",
+                "evidence_id": ev_id,
+            })),
+        );
+        state.publish(
+            "inbox_updated",
+            Some(json!({
+                "task_id": task_id,
+                "evidence_id": ev_id,
+            })),
+        );
+        true
+    } else {
+        false
+    }
+}
+
+fn handle_confirm_evidence_link(
+    state: &ServerState,
+    access: &RequestAccess,
+    effective_required: bool,
+    task_id: &str,
+    evidence_id: &str,
+) -> HttpResponse {
+    if matches!(access, RequestAccess::Machine { .. }) {
+        return machine_forbidden_response("confirm evidence links");
+    }
+    if !access.is_owner() && effective_required {
+        return unauthorized_response(&state.auth);
+    }
+    let actor = access.user().unwrap_or("human");
+    let (resp, promoted_status) = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        let task = match db::get_task(&conn, task_id) {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                return HttpResponse::json(404, json!({"error": format!("Task not found: {task_id}")}));
+            }
+            Err(e) => return db_err_response(e),
+        };
+        let pending = match evidence::list_pending_link_evidence(&conn, task_id) {
+            Ok(items) => items,
+            Err(e) => return db_err_response(e),
+        };
+        let Some(ev) = pending
+            .into_iter()
+            .find(|item| item.get("evidence_id").and_then(Value::as_str) == Some(evidence_id))
+        else {
+            match evidence::get_evidence(&conn, evidence_id) {
+                Ok(Some(existing))
+                    if existing.get("task_id").and_then(Value::as_str) == Some(task_id) =>
+                {
+                    return HttpResponse::json(
+                        409,
+                        json!({"error": format!("Evidence {evidence_id} is not pending link confirmation.")}),
+                    );
+                }
+                Ok(_) => {
+                    return HttpResponse::json(
+                        404,
+                        json!({"error": format!("Evidence {evidence_id} not found for task {task_id}")}),
+                    );
+                }
+                Err(e) => return evidence_err_response(e),
+            }
+        };
+        let reporter_host_id = ev
+            .get("reporter_host_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let payload = ev.get("payload").unwrap_or(&Value::Null);
+        let (door, blast_radius) = match validate_pending_pass_gates(
+            &conn,
+            &task,
+            payload,
+            reporter_host_id,
+            state.require_cross_device,
+        ) {
+            Ok(md) => md,
+            Err(msg) => return HttpResponse::json(409, json!({"error": msg})),
+        };
+
+        let ts = db::now_ms();
+        let cur_status = task.get("status").and_then(Value::as_str).unwrap_or("");
+        let should_verify = cur_status == "verifying";
+        let outcome = db::with_transaction(&conn, |c| {
+            let mut confirmed =
+                evidence::mark_unconfirmed_evidence_confirmed(c, task_id, evidence_id, actor, ts)?;
+            let next_status = if should_verify {
+                let updated = db::transition_task(c, task_id, "verified", actor, None, None, None)?;
+                updated
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("verified")
+                    .to_string()
+            } else {
+                cur_status.to_string()
+            };
+            if let Some(obj) = confirmed.as_object_mut() {
+                obj.insert("task_status".to_string(), json!(next_status));
+            }
+            Ok((confirmed, next_status))
+        });
+        match outcome {
+            Ok((confirmed, next_status)) => {
+                if should_verify && door == "one-way" {
+                    open_one_way_risk_thread(&conn, &task, evidence_id, &blast_radius);
+                }
+                (confirmed, next_status)
+            }
+            Err(e) => return db_err_response(e),
+        }
+    };
+    state.publish(
+        "task_updated",
+        Some(json!({
+            "task_id": task_id,
+            "evidence_id": evidence_id,
+            "status": promoted_status,
+        })),
+    );
+    state.publish(
+        "inbox_updated",
+        Some(json!({
+            "task_id": task_id,
+            "evidence_id": evidence_id,
+        })),
+    );
+    HttpResponse::json(200, resp)
+}
+
+fn handle_dismiss_evidence_link(
+    state: &ServerState,
+    access: &RequestAccess,
+    effective_required: bool,
+    task_id: &str,
+    evidence_id: &str,
+) -> HttpResponse {
+    if matches!(access, RequestAccess::Machine { .. }) {
+        return machine_forbidden_response("dismiss evidence links");
+    }
+    if !access.is_owner() && effective_required {
+        return unauthorized_response(&state.auth);
+    }
+    let actor = access.user().unwrap_or("human");
+    let resp = {
+        let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+        match evidence::dismiss_unconfirmed_evidence(&conn, task_id, evidence_id, actor, db::now_ms())
+        {
+            Ok(v) => v,
+            Err(e) => return db_err_response(e),
+        }
+    };
+    state.publish(
+        "inbox_updated",
+        Some(json!({
+            "task_id": task_id,
+            "evidence_id": evidence_id,
+        })),
+    );
+    HttpResponse::json(200, resp)
 }

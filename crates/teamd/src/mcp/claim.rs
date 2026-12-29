@@ -785,6 +785,27 @@ pub(crate) fn check_independent(
     host_id: Option<&str>,
     allow_reporter_fallback: bool,
 ) -> Result<(), DbError> {
+    check_independent_inner(conn, evidence, host_id, allow_reporter_fallback, false)
+}
+
+/// Same checks as [`check_independent`], optionally skipping the idempotency short-circuit
+/// when re-evaluating an already stored `link_unconfirmed` evidence record.
+pub(crate) fn check_independent_without_idempotency(
+    conn: &Connection,
+    evidence: &Value,
+    host_id: Option<&str>,
+    allow_reporter_fallback: bool,
+) -> Result<(), DbError> {
+    check_independent_inner(conn, evidence, host_id, allow_reporter_fallback, true)
+}
+
+fn check_independent_inner(
+    conn: &Connection,
+    evidence: &Value,
+    host_id: Option<&str>,
+    allow_reporter_fallback: bool,
+    skip_idempotency_check: bool,
+) -> Result<(), DbError> {
     let resolved = resolve_evidence_task_id(conn, evidence)?;
     if let Some(id) = resolved.as_deref() {
         check_not_unapproved_proposal(conn, id)?;
@@ -803,7 +824,7 @@ pub(crate) fn check_independent(
         Some(task) => task,
         None => return Ok(()),
     };
-    if is_already_ingested(conn, task_id, evidence) {
+    if !skip_idempotency_check && is_already_ingested(conn, task_id, evidence) {
         return Ok(());
     }
     let worker = worker(conn, &task)?;
@@ -1272,6 +1293,42 @@ pub(super) fn attach_overlaps(
             obj.insert("overlap_notice".to_string(), Value::String(msg));
         } else {
             obj.remove("overlap_notice");
+        }
+    }
+}
+
+/// Return `true` when the caller may record `fork_id` or `target_head` on `task`
+/// for evidence linking: a human caller, the assigned computer/host, or the active claim holder.
+pub(crate) fn can_write_task_link_metadata(
+    conn: &Connection,
+    task: &Value,
+    host_id: Option<&str>,
+    is_human: bool,
+) -> Result<bool, DbError> {
+    if is_human {
+        return Ok(true);
+    }
+    let Some(host) = host_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(false);
+    };
+    let task_id = text(task, "task_id").unwrap_or("");
+    if !task_id.is_empty() && claimed_by(conn, task_id)?.as_deref() == Some(host) {
+        return Ok(true);
+    }
+    if text(task, "assignee_host") == Some(host) {
+        return Ok(true);
+    }
+    is_assigned_computer_match(conn, task, host)
+}
+
+/// Attach `target_head_hint` when `task` carries a `fork_id` without a meaningful `target_head`.
+pub(crate) fn attach_target_head_hint(target: &mut Value, task: &Value) {
+    if db::needs_target_head_hint(task) {
+        if let Some(obj) = target.as_object_mut() {
+            obj.insert(
+                "target_head_hint".to_string(),
+                Value::String(db::TARGET_HEAD_HINT.to_string()),
+            );
         }
     }
 }

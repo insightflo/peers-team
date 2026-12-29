@@ -104,10 +104,11 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
             let status = opt_nonempty(args, "status").unwrap_or("running");
             let actor = opt_nonempty(args, "actor").unwrap_or(&caller.actor_label);
             let close_reason = opt_nonempty(args, "close_reason");
+            let target_head = opt_nonempty(args, "target_head");
 
-            let updated = {
+            let (mut updated, head_written) = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-                match claim::claim_or_transition(
+                let mut u = match claim::claim_or_transition(
                     &conn,
                     task_id,
                     status,
@@ -116,20 +117,64 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                     caller.device_host_id.as_deref(),
                     state.github_client.is_some(),
                 ) {
-                    Ok(mut u) => {
-                        let task_snapshot = u.clone();
-                        claim::attach_overlaps(
-                            &mut u,
-                            &conn,
-                            &task_snapshot,
-                            caller.device_host_id.as_deref(),
-                            None,
-                        );
-                        u
-                    }
+                    Ok(u) => u,
                     Err(e) => return tool_result_err(e.to_string()),
+                };
+                let mut wrote_head = false;
+                if let Some(head) = target_head {
+                    let can_write = claim::can_write_task_link_metadata(
+                        &conn,
+                        &u,
+                        caller.device_host_id.as_deref(),
+                        caller.is_human,
+                    )
+                    .unwrap_or(false);
+                    if can_write {
+                        match db::set_task_target_head(
+                            &conn,
+                            task_id,
+                            head,
+                            actor,
+                            caller.device_host_id.as_deref(),
+                            caller.is_human,
+                            db::now_ms(),
+                        ) {
+                            Ok(changed) => {
+                                wrote_head = changed;
+                                if let Ok(Some(refreshed)) = db::get_task(&conn, task_id) {
+                                    u = refreshed;
+                                }
+                            }
+                            Err(e) => return tool_result_err(e.to_string()),
+                        }
+                    }
                 }
+                let task_snapshot = u.clone();
+                claim::attach_overlaps(
+                    &mut u,
+                    &conn,
+                    &task_snapshot,
+                    caller.device_host_id.as_deref(),
+                    None,
+                );
+                (u, wrote_head)
             };
+            if head_written && crate::server::reevaluate_pending_link_evidence(state, task_id) {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                if let Ok(Some(mut refreshed)) = db::get_task(&conn, task_id) {
+                    let task_snapshot = refreshed.clone();
+                    claim::attach_overlaps(
+                        &mut refreshed,
+                        &conn,
+                        &task_snapshot,
+                        caller.device_host_id.as_deref(),
+                        None,
+                    );
+                    updated = refreshed;
+                }
+            }
+            let hint_snapshot = updated.clone();
+            claim::attach_target_head_hint(&mut updated, &hint_snapshot);
             state.publish(
                 "task_transitioned",
                 Some(json!({
@@ -143,7 +188,7 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
         }
         "heartbeat" => {
             let is_authenticated_device = caller.device_host_id.is_some();
-            // Prevent an authenticated device from spoofing another device's host_id.
+            // Keep authenticated device heartbeats bound to their verified host_id.
             let host_id = match &caller.device_host_id {
                 Some(auth_host) => auth_host.clone(),
                 None => opt_nonempty(args, "host_id")
@@ -153,6 +198,7 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
             let display_name = opt_nonempty(args, "display_name");
             let task_id = opt_nonempty(args, "task_id");
             let fork_id = opt_nonempty(args, "fork_id");
+            let target_head = opt_nonempty(args, "target_head");
             let phase = if is_authenticated_device {
                 opt_nonempty(args, "phase")
             } else {
@@ -165,7 +211,7 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                 claim::UNAUTHENTICATED_HEARTBEAT_VIA
             };
 
-            let result = {
+            let (mut result, reeval_task_id) = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
                 let ts = db::now_ms();
                 let updated_rows = conn
@@ -190,8 +236,45 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                 }
 
                 if let Some(tid) = task_id {
-                    match state_machine::record_heartbeat(
-                        &conn, tid, &host_id, &host_id, fork_id, phase, task_kind, None,
+                    let can_write_link = match db::get_task(&conn, tid) {
+                        Ok(Some(ref task)) => {
+                            if caller.is_human {
+                                true
+                            } else if is_authenticated_device {
+                                claim::can_write_task_link_metadata(
+                                    &conn,
+                                    task,
+                                    Some(&host_id),
+                                    false,
+                                )
+                                .unwrap_or(false)
+                            } else {
+                                false
+                            }
+                        }
+                        _ => false,
+                    };
+                    // Unauthenticated local heartbeats may record fork_id only when unset,
+                    // without attributing fork_id_host or target_head for link confirmation.
+                    let eff_fork_id = if can_write_link || (!is_authenticated_device && !caller.is_human) {
+                        fork_id
+                    } else {
+                        None
+                    };
+                    let eff_target_head = can_write_link.then_some(target_head).flatten();
+                    let eff_fork_host = can_write_link.then_some(host_id.as_str());
+                    match state_machine::record_heartbeat_with_head(
+                        &conn,
+                        tid,
+                        &host_id,
+                        &host_id,
+                        eff_fork_id,
+                        phase,
+                        task_kind,
+                        eff_target_head,
+                        eff_fork_host,
+                        caller.is_human,
+                        None,
                     ) {
                         Ok(u) => {
                             let _ = claim::stamp_heartbeat_via(&conn, tid, &host_id, hb_via);
@@ -208,14 +291,30 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                                 Some(&host_id),
                                 None,
                             );
-                            resp
+                            let needs_reeval = eff_target_head.is_some();
+                            (resp, needs_reeval.then(|| tid.to_string()))
                         }
                         Err(e) => return tool_result_err(e.to_string()),
                     }
                 } else {
-                    json!({ "host_id": host_id, "status": "active", "last_seen_at": ts, "overlaps": [] })
+                    (
+                        json!({ "host_id": host_id, "status": "active", "last_seen_at": ts, "overlaps": [] }),
+                        None,
+                    )
                 }
             };
+
+            if let Some(ref tid) = reeval_task_id {
+                if crate::server::reevaluate_pending_link_evidence(state, tid) {
+                    let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Ok(Some(refreshed)) = db::get_task(&conn, tid) {
+                        result["task"] = refreshed;
+                    }
+                }
+            }
+            if let Some(task_ref) = result.get("task").cloned() {
+                claim::attach_target_head_hint(&mut result, &task_ref);
+            }
 
             state.publish(
                 "heartbeat",

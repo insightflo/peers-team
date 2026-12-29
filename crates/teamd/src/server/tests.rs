@@ -7750,7 +7750,12 @@ fn post_evidence_fork_id_lookup_enforces_independence_and_fails_closed() {
     );
     assert_eq!(c_404, 404, "{b_404:?}");
 
-    // 5) Omitted task_id with unique fork_id and independent verifier succeeds (200 verified).
+    // 5) Omitted task_id with unique fork_id and matching target_head succeeds (200 verified).
+    ann.call(
+        "heartbeat",
+        json!({"task_id": t_unique, "target_head": "abcdef1234567890"}),
+    )
+    .unwrap();
     let (c_ok, b_ok) = http_json(
         "POST",
         &format!("{base}/evidence"),
