@@ -237,8 +237,31 @@ pub fn build_mcp_snippets(mcp_url: &str, token: &str) -> Value {
     })
 }
 
+pub(crate) const DEVICE_ALREADY_REGISTERED_ERROR: &str =
+    "A device with this host_id is already registered. Unregister it in the console first, then re-run.";
+
+/// Return `true` when `host_id` has a non-revoked device row with a non-empty `token_hash`.
+/// Rows with an empty/NULL `token_hash` and revoked rows may be registered.
+pub(crate) fn device_has_active_registration(
+    conn: &rusqlite::Connection,
+    host_id: &str,
+) -> rusqlite::Result<bool> {
+    use rusqlite::OptionalExtension;
+    let existing: Option<(String, String)> = conn
+        .query_row(
+            "SELECT COALESCE(token_hash, ''), COALESCE(status, '') FROM devices WHERE host_id = ?1",
+            params![host_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(matches!(
+        existing,
+        Some((token_hash, status)) if !token_hash.trim().is_empty() && status != "revoked"
+    ))
+}
+
 /// Handle `POST /api/devices/mcp-token` (human-authenticated endpoint that
-/// issues or rotates a device Bearer token and returns zero-install MCP snippets).
+/// registers a device Bearer token and returns zero-install MCP snippets).
 pub(crate) fn handle_issue_mcp_token(
     req: &HttpRequest,
     body: &Value,
@@ -294,17 +317,28 @@ pub(crate) fn handle_issue_mcp_token(
                 (tok, dn)
             }
             Err(db::DbError::Conflict(_)) if explicit_host.is_some() => {
-                match db::rotate_device_token(&conn, &host_id) {
-                    Ok(rot) => {
-                        let tok = rot
-                            .get("token")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        (tok, display_name.clone())
+                match device_has_active_registration(&conn, &host_id) {
+                    Ok(true) => {
+                        return HttpResponse::json(
+                            409,
+                            json!({"error": DEVICE_ALREADY_REGISTERED_ERROR}),
+                        );
                     }
+                    Ok(false) => match db::rotate_device_token(&conn, &host_id) {
+                        Ok(rot) => {
+                            let tok = rot
+                                .get("token")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            (tok, display_name.clone())
+                        }
+                        Err(e) => {
+                            return HttpResponse::json(400, json!({"error": e.to_string()}));
+                        }
+                    },
                     Err(e) => {
-                        return HttpResponse::json(400, json!({"error": e.to_string()}));
+                        return HttpResponse::json(500, json!({"error": e.to_string()}));
                     }
                 }
             }

@@ -5963,3 +5963,193 @@ fn passing_evidence_requires_independent_verifier_and_coder_model() {
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn device_registration_allows_tokenless_placeholder_and_revoked_and_rejects_existing_with_token() {
+    let expected_msg =
+        "A device with this host_id is already registered. Unregister it in the console first, then re-run.";
+    let (handle, dir) = start_test_server(true);
+    let base = format!("http://{}", handle.addr());
+    let db_path = dir.join("teamd.db");
+
+    let open_db = || rusqlite::Connection::open(&db_path).expect("open test db");
+    let token_hash_for = |host_id: &str| -> String {
+        open_db()
+            .query_row(
+                "SELECT token_hash FROM devices WHERE host_id = ?1",
+                [host_id],
+                |r| r.get(0),
+            )
+            .expect("query token_hash")
+    };
+    let issue_code = |display_name: &str| -> String {
+        let (s, resp) = http_json(
+            "POST",
+            &format!("{base}/api/devices/enroll-token"),
+            Some(json!({"os": "linux", "display_name": display_name, "teamd_url": base})),
+            None,
+        );
+        assert_eq!(s, 201, "enroll-token failed: {resp:?}");
+        resp["code"].as_str().unwrap().to_string()
+    };
+
+    // Seed active tokenless placeholder devices (simulating broker-created rows).
+    {
+        let conn = open_db();
+        let now = teamd_core::db::now_ms();
+        for host_id in ["mcp-placeholder", "enroll-placeholder"] {
+            conn.execute(
+                "INSERT INTO devices (host_id, display_name, tailscale_ip, token_hash, status, last_seen_at, created_at)
+                 VALUES (?1, ?1, NULL, '', 'active', ?2, ?2)",
+                rusqlite::params![host_id, now],
+            )
+            .expect("insert placeholder device");
+        }
+    }
+
+    // 1. Tokenless active placeholder first install succeeds for both endpoints.
+    let (s, mcp_ph) = http_json(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"host_id": "mcp-placeholder", "display_name": "MCP Placeholder", "teamd_url": base})),
+        None,
+    );
+    assert_eq!(s, 201, "mcp-token on active tokenless placeholder must succeed: {mcp_ph:?}");
+    let mcp_ph_tok = mcp_ph["token"].as_str().unwrap().to_string();
+    assert!(!mcp_ph_tok.is_empty());
+    let (hb_s, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&mcp_ph_tok));
+    assert_eq!(hb_s, 200);
+
+    let ph_code = issue_code("Enroll Placeholder");
+    let (s, enr_ph) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({"code": ph_code, "host_id": "enroll-placeholder", "display_name": "Enroll Placeholder"})),
+        None,
+    );
+    assert_eq!(s, 201, "enroll on active tokenless placeholder must succeed: {enr_ph:?}");
+    let enr_ph_tok = enr_ph["token"].as_str().unwrap().to_string();
+    assert!(!enr_ph_tok.is_empty());
+    let (hb_s, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&enr_ph_tok));
+    assert_eq!(hb_s, 200);
+
+    // 2. Existing non-revoked device with token (active and non-active) returns 409 and preserves key.
+    let (s, mcp_first) = http_json(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"host_id": "mcp-dup", "display_name": "MCP Dup", "teamd_url": base})),
+        None,
+    );
+    assert_eq!(s, 201, "initial mcp-token failed: {mcp_first:?}");
+    let mcp_orig_tok = mcp_first["token"].as_str().unwrap().to_string();
+    let mcp_orig_hash = token_hash_for("mcp-dup");
+    assert!(!mcp_orig_hash.is_empty());
+
+    let (s, mcp_dup_active) = http_json(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"host_id": "mcp-dup", "display_name": "MCP Dup", "teamd_url": base})),
+        None,
+    );
+    assert_eq!(s, 409, "duplicate active mcp-token must return 409: {mcp_dup_active:?}");
+    assert_eq!(mcp_dup_active["error"], expected_msg);
+    assert_eq!(token_hash_for("mcp-dup"), mcp_orig_hash);
+    let (hb_s, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&mcp_orig_tok));
+    assert_eq!(hb_s, 200);
+
+    open_db()
+        .execute("UPDATE devices SET status = 'offline' WHERE host_id = 'mcp-dup'", [])
+        .expect("mark mcp-dup non-active");
+    let (s, mcp_dup_offline) = http_json(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"host_id": "mcp-dup", "display_name": "MCP Dup", "teamd_url": base})),
+        None,
+    );
+    assert_eq!(s, 409, "duplicate non-active non-revoked mcp-token must return 409: {mcp_dup_offline:?}");
+    assert_eq!(mcp_dup_offline["error"], expected_msg);
+    assert_eq!(token_hash_for("mcp-dup"), mcp_orig_hash);
+
+    let enr_code_1 = issue_code("Enroll Dup");
+    let (s, enr_first) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({"code": enr_code_1, "host_id": "enroll-dup", "display_name": "Enroll Dup"})),
+        None,
+    );
+    assert_eq!(s, 201, "initial enroll failed: {enr_first:?}");
+    let enr_orig_tok = enr_first["token"].as_str().unwrap().to_string();
+    let enr_orig_hash = token_hash_for("enroll-dup");
+    assert!(!enr_orig_hash.is_empty());
+
+    // Invalid code must fail before checking host_id.
+    let (s, _) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({"code": "enr_nonexistent", "host_id": "enroll-dup"})),
+        None,
+    );
+    assert_eq!(s, 404);
+
+    let enr_code_2 = issue_code("Enroll Dup Retry");
+    let (s, enr_dup_active) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({"code": enr_code_2, "host_id": "enroll-dup"})),
+        None,
+    );
+    assert_eq!(s, 409, "duplicate active enroll must return 409: {enr_dup_active:?}");
+    assert_eq!(enr_dup_active["error"], expected_msg);
+    assert_eq!(token_hash_for("enroll-dup"), enr_orig_hash);
+    let (hb_s, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&enr_orig_tok));
+    assert_eq!(hb_s, 200);
+
+    open_db()
+        .execute("UPDATE devices SET status = 'offline' WHERE host_id = 'enroll-dup'", [])
+        .expect("mark enroll-dup non-active");
+    let (s, enr_dup_offline) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({"code": enr_code_2, "host_id": "enroll-dup"})),
+        None,
+    );
+    assert_eq!(s, 409, "duplicate non-active non-revoked enroll must return 409: {enr_dup_offline:?}");
+    assert_eq!(enr_dup_offline["error"], expected_msg);
+    assert_eq!(token_hash_for("enroll-dup"), enr_orig_hash);
+
+    // 3. Unregister then reinstall succeeds (and enroll reuses the unconsumed code).
+    let (s, _) = http_json("POST", &format!("{base}/api/devices/mcp-dup/revoke"), Some(json!({})), None);
+    assert_eq!(s, 200);
+    let (hb_old, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&mcp_orig_tok));
+    assert_eq!(hb_old, 401);
+    let (s, mcp_re) = http_json(
+        "POST",
+        &format!("{base}/api/devices/mcp-token"),
+        Some(json!({"host_id": "mcp-dup", "display_name": "MCP Dup Re", "teamd_url": base})),
+        None,
+    );
+    assert_eq!(s, 201, "mcp-token after revoke must succeed: {mcp_re:?}");
+    let mcp_new_tok = mcp_re["token"].as_str().unwrap().to_string();
+    assert_ne!(mcp_new_tok, mcp_orig_tok);
+    let (hb_new, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&mcp_new_tok));
+    assert_eq!(hb_new, 200);
+
+    let (s, _) = http_json("POST", &format!("{base}/api/devices/enroll-dup/revoke"), Some(json!({})), None);
+    assert_eq!(s, 200);
+    let (hb_old, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&enr_orig_tok));
+    assert_eq!(hb_old, 401);
+    let (s, enr_re) = http_json(
+        "POST",
+        &format!("{base}/api/devices/enroll"),
+        Some(json!({"code": enr_code_2, "host_id": "enroll-dup", "display_name": "Enroll Dup Re"})),
+        None,
+    );
+    assert_eq!(s, 201, "enroll after revoke must succeed using unconsumed code: {enr_re:?}");
+    let enr_new_tok = enr_re["token"].as_str().unwrap().to_string();
+    assert_ne!(enr_new_tok, enr_orig_tok);
+    let (hb_new, _) = http_json("POST", &format!("{base}/heartbeat"), Some(json!({})), Some(&enr_new_tok));
+    assert_eq!(hb_new, 200);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
