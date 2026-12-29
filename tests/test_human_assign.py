@@ -508,11 +508,15 @@ class HumanAssignDbTests(unittest.TestCase):
         )
 
         # assign_task rejects human-assigned task with ConflictError
-        with self.assertRaises(db.ConflictError):
+        with self.assertRaises(db.ConflictError) as assign_ctx:
             state_machine.assign_task(conn, "T-HUM", "mac-coder", actor="mac-coder")
+        assign_msg = str(assign_ctx.exception)
+        self.assertIn("Call next_task for other work.", assign_msg)
+        self.assertIn("다른 할일은 next_task로 받으세요.", assign_msg)
+        self.assertNotIn("Release the assignee first", assign_msg)
 
         # transition_task rejects agent actor reassigning a human-assigned task
-        with self.assertRaises(db.ConflictError):
+        with self.assertRaises(db.ConflictError) as transition_ctx:
             db.transition_task(
                 conn,
                 "T-HUM",
@@ -520,6 +524,10 @@ class HumanAssignDbTests(unittest.TestCase):
                 actor="mac-coder",
                 assignee_id="mac-coder",
             )
+        transition_msg = str(transition_ctx.exception)
+        self.assertIn("Call next_task for other work.", transition_msg)
+        self.assertIn("다른 할일은 next_task로 받으세요.", transition_msg)
+        self.assertNotIn("Release the assignee first", transition_msg)
 
         # transition_task by human preserves human assignee & keeps lease_until None
         still_human = db.transition_task(conn, "T-HUM", "verifying", actor="owner")

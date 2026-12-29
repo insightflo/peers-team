@@ -1045,7 +1045,8 @@ def check_not_human_assigned(conn: sqlite3.Connection, task_id: str) -> None:
         who = "사람"
     raise ConflictError(
         f"Task {task_id} is assigned to a human ({who}); agents cannot claim it. "
-        f"Release the assignee first. (사람 담당자 '{who}'에게 맡겨진 할일은 에이전트가 가져갈 수 없습니다.)"
+        f"Call next_task for other work. "
+        f"(사람 담당자 '{who}'에게 맡겨진 할일은 에이전트가 가져갈 수 없습니다. 다른 할일은 next_task로 받으세요.)"
     )
 
 
