@@ -939,7 +939,182 @@ fn compute_time_breakdown_pct(items: &[Value]) -> Value {
     Value::Object(map)
 }
 
+/// Return an area view whose PR/CI/diff fields are cleared when a task has no `pr_number`,
+/// while keeping structural area metadata (`area_id`, `name`, `branch`, `merge_order`, `branch_state`).
+fn area_for_task(area: &AreaRow, has_pr: bool) -> AreaRow {
+    if has_pr {
+        return area.clone();
+    }
+    AreaRow {
+        area_id: area.area_id.clone(),
+        name: area.name.clone(),
+        branch: area.branch.clone(),
+        merge_order: area.merge_order.clone(),
+        branch_state: area.branch_state.clone(),
+        ci_status: None,
+        mergeable_state: None,
+        area_violation: 0,
+        last_synced_at: None,
+        recent_commits: Value::Array(Vec::new()),
+        pr_title: None,
+        pr_summary: None,
+        pr_additions: 0,
+        pr_deletions: 0,
+        pr_changed_files: 0,
+        pr_files: Value::Array(Vec::new()),
+        ci_checks: Value::Array(Vec::new()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_inflight_item(
+    task: &TaskRow,
+    area: &AreaRow,
+    members: &HashMap<String, MemberRow>,
+    accepted_ev: Option<&AcceptedEvidence>,
+    audits: &[AuditRow],
+    stack_map: &HashMap<String, StackInfo>,
+    current_ms: i64,
+) -> (&'static str, Value) {
+    let tid = &task.task_id;
+    let aid = &task.area_id;
+    let effective_area = area_for_task(area, task.pr_number.is_some());
+    let merge_danger_door = accepted_ev.and_then(|e| e.merge_danger_door.as_deref());
+    let verifier_id = accepted_ev.and_then(|e| e.verifier_id.as_deref());
+    let verifier_model = accepted_ev.and_then(|e| e.verifier_model.as_deref());
+    let verified_at = accepted_ev.and_then(|e| e.reported_at);
+    let done_at = find_done_at(task, audits);
+
+    let has_assignee = task
+        .assignee_id
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let section = classify_section(task, &effective_area, merge_danger_door, done_at, current_ms);
+    let is_failure = has_failure_evidence(task, &effective_area, accepted_ev, audits);
+    let area_violation = effective_area.area_violation;
+    let (need_you, need_you_reason) = compute_need_you(
+        section,
+        area_violation,
+        merge_danger_door,
+        task.status.as_str(),
+        effective_area.ci_status.as_deref(),
+        effective_area.mergeable_state.as_deref(),
+        has_assignee,
+    );
+    let (rail, agent_activity, forecast_live_in_min) =
+        build_rail_and_activity(task, section, is_failure, audits, done_at, current_ms);
+    let path_to_production = build_path_to_production(
+        task,
+        &effective_area,
+        section,
+        is_failure,
+        accepted_ev,
+        audits,
+        done_at,
+    );
+
+    let member = task.assignee_id.as_deref().and_then(|id| members.get(id));
+    let assignee = json!({
+        "peer_id": member.map(|m| m.peer_id.as_str()).or(task.assignee_id.as_deref()),
+        "display_name": member.map(|m| m.display_name.as_str()),
+        "host_id": member.map(|m| m.host_id.as_str()),
+        "active_now": member.is_some_and(|m| m.active != 0)
+            && matches!(task.status.as_str(), "running" | "accepted" | "dispatched"),
+    });
+
+    let recent_events: Vec<Value> = audits
+        .iter()
+        .rev()
+        .take(5)
+        .map(|e| {
+            json!({
+                "seq": e.seq,
+                "at": e.at,
+                "actor": e.actor,
+                "event": e.event,
+                "detail": e.detail,
+            })
+        })
+        .collect();
+
+    let stack_val = stack_map
+        .get(aid)
+        .map(StackInfo::to_value)
+        .unwrap_or_else(|| {
+            json!({
+                "group_id": Value::Null,
+                "position": 1,
+                "total": 1,
+                "blocked_by_areas": [],
+            })
+        });
+
+    let area_name = if effective_area.area_id.is_empty() {
+        aid.as_str()
+    } else {
+        effective_area.name.as_str()
+    };
+
+    let branch_val = task
+        .branch
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| effective_area.branch.as_deref().filter(|s| !s.is_empty()));
+
+    let item = json!({
+        "id": tid,
+        "project_id": task.project_id,
+        "pr_number": task.pr_number,
+        "title": task.title,
+        "branch": branch_val,
+        "area_id": aid,
+        "area_name": area_name,
+        "section": section,
+        "status": task.status,
+        "assignee": assignee,
+        "verifier_id": verifier_id,
+        "verifier_model": verifier_model,
+        "verified_at": verified_at,
+        "stack": stack_val,
+        "ci_status": effective_area.ci_status,
+        "mergeable_state": effective_area.mergeable_state,
+        "area_violation": area_violation,
+        "merge_danger_door": merge_danger_door,
+        "reworks": task.reworks,
+        "attempt": task.attempt,
+        "need_you": need_you,
+        "need_you_reason": need_you_reason,
+        "rail": rail,
+        "agent_activity": agent_activity,
+        "forecast_live_in_min": forecast_live_in_min,
+        "path_to_production": path_to_production,
+        "recent_events": recent_events,
+        // UXI-R02: linked-area PR / commit / CI context (only when task has a PR)
+        "pr_title": effective_area.pr_title,
+        "pr_summary": effective_area.pr_summary,
+        "pr_additions": effective_area.pr_additions,
+        "pr_deletions": effective_area.pr_deletions,
+        "pr_changed_files": effective_area.pr_changed_files,
+        "pr_files": effective_area.pr_files,
+        "ci_checks": effective_area.ci_checks,
+        "recent_commits": effective_area.recent_commits,
+        // UXI-R02: linked-task detail fields
+        "task_description": task.description,
+        "spec_path": task.spec_path,
+        "spec_url": task.spec_url,
+        "issue_number": task.issue_number,
+        "issue_url": task.issue_url,
+        "acceptance_criteria": task.acceptance_criteria,
+    });
+
+    (section, item)
+}
+
 /// Build deterministic inflight PR/deployment timeline board from SQLite state.
+///
+/// Only tasks with a `pr_number` are emitted as PR board rows; active tasks
+/// without a PR are counted separately under `summary.non_pr_active_count` and
+/// `summary.non_pr_breakdown`.
 pub fn build_inflight_board(
     conn: &Connection,
     project_id: Option<&str>,
@@ -951,7 +1126,7 @@ pub fn build_inflight_board(
         "SELECT task_id, project_id, area_id, title, assignee_id, status, attempt, branch, pr_number, merge_sha, last_heartbeat, reworks, created_at, updated_at, \
          description, spec_url, spec_path, issue_url, issue_number, acceptance_criteria_json \
          FROM tasks \
-         WHERE (pr_number IS NOT NULL OR status IN ('running', 'verifying', 'blocked'))",
+         WHERE pr_number IS NOT NULL",
     );
     let mut params: Vec<SqlValue> = Vec::new();
     if let Some(pid) = project_id {
@@ -959,6 +1134,25 @@ pub fn build_inflight_board(
         params.push(SqlValue::Text(pid.to_string()));
     }
     sql.push_str(" ORDER BY sort_order ASC, created_at ASC");
+
+    let mut non_pr_sql = String::from(
+        "SELECT \
+            COUNT(*), \
+            COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0), \
+            COALESCE(SUM(CASE WHEN status = 'verifying' THEN 1 ELSE 0 END), 0), \
+            COALESCE(SUM(CASE WHEN status = 'blocked' THEN 1 ELSE 0 END), 0) \
+         FROM tasks \
+         WHERE pr_number IS NULL AND status IN ('running', 'verifying', 'blocked')",
+    );
+    let mut non_pr_params: Vec<SqlValue> = Vec::new();
+    if let Some(pid) = project_id {
+        non_pr_sql.push_str(" AND project_id = ?1");
+        non_pr_params.push(SqlValue::Text(pid.to_string()));
+    }
+    let (non_pr_active_count, non_pr_running_count, non_pr_verifying_count, non_pr_blocked_count): (i64, i64, i64, i64) =
+        conn.query_row(&non_pr_sql, params_from_iter(non_pr_params), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
 
     let mut stmt = conn.prepare(&sql)?;
     let task_rows: Vec<TaskRow> = stmt
@@ -1002,137 +1196,22 @@ pub fn build_inflight_board(
         .map(|&(key, _)| (key, Vec::new()))
         .collect();
     let mut all_items: Vec<Value> = Vec::new();
+    let default_area = AreaRow::default();
 
     for task in &task_rows {
         let tid = &task.task_id;
-        let aid = &task.area_id;
-        let default_area = AreaRow::default();
-        let area = areas.get(aid).unwrap_or(&default_area);
+        let area = areas.get(&task.area_id).unwrap_or(&default_area);
         let audits = audits_by_task.get(tid).map(Vec::as_slice).unwrap_or(&[]);
         let accepted_ev = latest_evidence.get(tid);
-        let merge_danger_door = accepted_ev.and_then(|e| e.merge_danger_door.as_deref());
-        let verifier_id = accepted_ev.and_then(|e| e.verifier_id.as_deref());
-        let verifier_model = accepted_ev.and_then(|e| e.verifier_model.as_deref());
-        let verified_at = accepted_ev.and_then(|e| e.reported_at);
-        let done_at = find_done_at(task, audits);
-
-        let has_assignee = task
-            .assignee_id
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-        let section = classify_section(task, area, merge_danger_door, done_at, current_ms);
-        let is_failure = has_failure_evidence(task, area, accepted_ev, audits);
-        let area_violation = area.area_violation;
-        let (need_you, need_you_reason) = compute_need_you(
-            section,
-            area_violation,
-            merge_danger_door,
-            task.status.as_str(),
-            area.ci_status.as_deref(),
-            area.mergeable_state.as_deref(),
-            has_assignee,
+        let (section, item) = build_inflight_item(
+            task,
+            area,
+            &members,
+            accepted_ev,
+            audits,
+            &stack_map,
+            current_ms,
         );
-        let (rail, agent_activity, forecast_live_in_min) =
-            build_rail_and_activity(task, section, is_failure, audits, done_at, current_ms);
-        let path_to_production =
-            build_path_to_production(task, area, section, is_failure, accepted_ev, audits, done_at);
-
-        let member = task
-            .assignee_id
-            .as_deref()
-            .and_then(|id| members.get(id));
-        let assignee = json!({
-            "peer_id": member.map(|m| m.peer_id.as_str()).or(task.assignee_id.as_deref()),
-            "display_name": member.map(|m| m.display_name.as_str()),
-            "host_id": member.map(|m| m.host_id.as_str()),
-            "active_now": member.is_some_and(|m| m.active != 0)
-                && matches!(task.status.as_str(), "running" | "accepted" | "dispatched"),
-        });
-
-        let recent_events: Vec<Value> = audits
-            .iter()
-            .rev()
-            .take(5)
-            .map(|e| {
-                json!({
-                    "seq": e.seq,
-                    "at": e.at,
-                    "actor": e.actor,
-                    "event": e.event,
-                    "detail": e.detail,
-                })
-            })
-            .collect();
-
-        let stack_val = stack_map
-            .get(aid)
-            .map(StackInfo::to_value)
-            .unwrap_or_else(|| {
-                json!({
-                    "group_id": Value::Null,
-                    "position": 1,
-                    "total": 1,
-                    "blocked_by_areas": [],
-                })
-            });
-
-        let area_name = if area.area_id.is_empty() {
-            aid.as_str()
-        } else {
-            area.name.as_str()
-        };
-
-        let branch_val = task
-            .branch
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or_else(|| area.branch.as_deref().filter(|s| !s.is_empty()));
-
-        let item = json!({
-            "id": tid,
-            "project_id": task.project_id,
-            "pr_number": task.pr_number,
-            "title": task.title,
-            "branch": branch_val,
-            "area_id": aid,
-            "area_name": area_name,
-            "section": section,
-            "status": task.status,
-            "assignee": assignee,
-            "verifier_id": verifier_id,
-            "verifier_model": verifier_model,
-            "verified_at": verified_at,
-            "stack": stack_val,
-            "ci_status": area.ci_status,
-            "mergeable_state": area.mergeable_state,
-            "area_violation": area_violation,
-            "merge_danger_door": merge_danger_door,
-            "reworks": task.reworks,
-            "attempt": task.attempt,
-            "need_you": need_you,
-            "need_you_reason": need_you_reason,
-            "rail": rail,
-            "agent_activity": agent_activity,
-            "forecast_live_in_min": forecast_live_in_min,
-            "path_to_production": path_to_production,
-            "recent_events": recent_events,
-            // UXI-R02: linked-area PR / commit / CI context
-            "pr_title": area.pr_title,
-            "pr_summary": area.pr_summary,
-            "pr_additions": area.pr_additions,
-            "pr_deletions": area.pr_deletions,
-            "pr_changed_files": area.pr_changed_files,
-            "pr_files": area.pr_files,
-            "ci_checks": area.ci_checks,
-            "recent_commits": area.recent_commits,
-            // UXI-R02: linked-task detail fields
-            "task_description": task.description,
-            "spec_path": task.spec_path,
-            "spec_url": task.spec_url,
-            "issue_number": task.issue_number,
-            "issue_url": task.issue_url,
-            "acceptance_criteria": task.acceptance_criteria,
-        });
 
         if let Some(bucket) = section_buckets.get_mut(section) {
             bucket.push(item.clone());
@@ -1217,6 +1296,12 @@ pub fn build_inflight_board(
             "review_risk": review_risk,
             "failing": failing,
             "blocked": blocked,
+        },
+        "non_pr_active_count": non_pr_active_count,
+        "non_pr_breakdown": {
+            "running": non_pr_running_count,
+            "verifying": non_pr_verifying_count,
+            "blocked": non_pr_blocked_count,
         },
         "next_live": next_live,
         "landed_count": landed_count,
@@ -1751,9 +1836,10 @@ mod tests {
                 status, attempt, pr_number, reworks, created_by, created_at, updated_at
             ) VALUES
                 ('BLK-PLAIN', 'fail-ev', 'area-no-ci', 'Plain blocked no CI', 'P1', '[]', 1, 'blocked', 1, NULL, 0, 'human', ?1, ?2),
-                ('BLK-CI', 'fail-ev', 'area-ci-fail', 'Blocked with CI failing', 'P1', '[]', 2, 'blocked', 1, 401, 0, 'human', ?1, ?2),
-                ('BLK-REWORK', 'fail-ev', 'area-no-ci', 'Blocked with rework', 'P1', '[]', 3, 'blocked', 2, 402, 1, 'human', ?1, ?2),
-                ('BLK-EVFAIL', 'fail-ev', 'area-no-ci', 'Blocked with failing evidence', 'P1', '[]', 4, 'blocked', 1, 403, 0, 'human', ?1, ?2)",
+                ('BLK-PLAIN-PR', 'fail-ev', 'area-no-ci', 'Plain blocked PR no CI', 'P1', '[]', 2, 'blocked', 1, 400, 0, 'human', ?1, ?2),
+                ('BLK-CI', 'fail-ev', 'area-ci-fail', 'Blocked with CI failing', 'P1', '[]', 3, 'blocked', 1, 401, 0, 'human', ?1, ?2),
+                ('BLK-REWORK', 'fail-ev', 'area-no-ci', 'Blocked with rework', 'P1', '[]', 4, 'blocked', 2, 402, 1, 'human', ?1, ?2),
+                ('BLK-EVFAIL', 'fail-ev', 'area-no-ci', 'Blocked with failing evidence', 'P1', '[]', 5, 'blocked', 1, 403, 0, 'human', ?1, ?2)",
             params![now - 30 * MIN_MS, now - 5 * MIN_MS],
         )
         .unwrap();
@@ -1771,8 +1857,52 @@ mod tests {
 
         let board = build_inflight_board(&conn, Some("fail-ev"), Some(now)).unwrap();
 
-        // Plain blocked task with no CI and no rework/fail evidence -> blocked, NOT failed
-        let plain = find_item(&board, "BLK-PLAIN");
+        // PR-less blocked task is excluded from PR board rows and counted separately.
+        let board_ids: Vec<&str> = board["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|s| s["items"].as_array().unwrap().iter())
+            .map(|it| it["id"].as_str().unwrap())
+            .collect();
+        assert!(!board_ids.contains(&"BLK-PLAIN"));
+        assert_eq!(board["summary"]["non_pr_active_count"].as_i64(), Some(1));
+        assert_eq!(board["summary"]["non_pr_breakdown"]["blocked"].as_i64(), Some(1));
+
+        // Direct item build for plain blocked PR-less task: blocked, NOT failed, agent_exec blocked
+        let areas = load_areas(&conn, Some("fail-ev")).unwrap();
+        let no_ci_area = areas.get("area-no-ci").unwrap();
+        let plain_task = TaskRow {
+            task_id: "BLK-PLAIN".to_string(),
+            project_id: "fail-ev".to_string(),
+            area_id: "area-no-ci".to_string(),
+            title: "Plain blocked no CI".to_string(),
+            assignee_id: None,
+            status: "blocked".to_string(),
+            attempt: 1,
+            branch: None,
+            pr_number: None,
+            merge_sha: None,
+            last_heartbeat: None,
+            reworks: 0,
+            created_at: now - 30 * MIN_MS,
+            updated_at: now - 5 * MIN_MS,
+            description: String::new(),
+            spec_url: None,
+            spec_path: None,
+            issue_url: None,
+            issue_number: None,
+            acceptance_criteria: Value::Array(Vec::new()),
+        };
+        let (_, plain) = build_inflight_item(
+            &plain_task,
+            no_ci_area,
+            &HashMap::new(),
+            None,
+            &[],
+            &HashMap::new(),
+            now,
+        );
         let plain_rail = plain["rail"].as_array().unwrap();
         assert_eq!(plain_rail[0]["kind"].as_str(), Some("blocked"));
         assert_eq!(plain_rail[0]["label"].as_str(), Some("Blocked"));
@@ -1784,6 +1914,13 @@ mod tests {
             .find(|s| s["step"] == "agent_exec")
             .unwrap();
         assert_eq!(plain_agent_exec["state"].as_str(), Some("blocked"));
+
+        // Plain blocked PR with no CI and no rework/fail evidence -> blocked, NOT failed
+        let plain_pr = find_item(&board, "BLK-PLAIN-PR");
+        let plain_pr_rail = plain_pr["rail"].as_array().unwrap();
+        assert_eq!(plain_pr_rail[0]["kind"].as_str(), Some("blocked"));
+        assert_eq!(plain_pr_rail[0]["label"].as_str(), Some("Blocked"));
+        assert_eq!(plain_pr_rail[0]["status"].as_str(), Some("blocked"));
 
         // Tasks with CI failing, reworks > 0, or valid fail evidence -> Failed
         for id in ["BLK-CI", "BLK-REWORK", "BLK-EVFAIL"] {
@@ -1949,5 +2086,147 @@ mod tests {
             .find(|seg| seg["kind"] == "deploying")
             .unwrap();
         assert_eq!(deploy_seg["duration_ms"].as_i64(), Some(0));
+    }
+
+    #[test]
+    fn test_tasks_without_pr_excluded_from_board_and_never_inherit_area_pr_metrics() {
+        let conn = setup_db();
+        let now = 1_700_000_000_000_i64;
+        conn.execute(
+            "INSERT INTO projects (project_id, repo, default_branch, ci_ready, drift_warn_n, created_at) VALUES ('pr-only', 'insightflo/pr-only', 'main', 1, 20, ?1)",
+            params![now - 2 * HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO devices (host_id, display_name, token_hash, status, last_seen_at, created_at) VALUES ('mac', 'Mac', 'tok-mac', 'active', ?1, ?1)",
+            params![now - 2 * HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, active, created_at) VALUES ('mac-coder', 'mac', 'ag-mac', 'Mac Coder', 'coder', 1, ?1)",
+            params![now - 2 * HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (
+                area_id, project_id, name, scope_globs, branch, branch_mode,
+                owner_host_id, base_commit, merge_order, branch_state, open_pr_number,
+                ci_status, mergeable_state, area_violation, last_synced_at,
+                recent_commits_json, pr_title, pr_summary,
+                pr_additions, pr_deletions, pr_changed_files,
+                pr_files_json, ci_checks_json, created_at
+            ) VALUES (
+                'core-with-pr', 'pr-only', 'core', '[\"crates/**\"]', 'area/core', 'direct',
+                'mac', 'abc', '[]', 'active', 77,
+                'passing', 'clean', 1, ?1,
+                '[{\"sha\":\"deadbeef\",\"message\":\"area commit\"}]',
+                'feat(core): real PR #77',
+                'Actual area PR summary',
+                120, 14, 6,
+                '[{\"filename\":\"crates/teamd-core/src/lib.rs\",\"additions\":120,\"deletions\":14}]',
+                '[{\"name\":\"cargo test\",\"conclusion\":\"success\"}]',
+                ?2
+            )",
+            params![now - 5 * MIN_MS, now - 2 * HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (
+                task_id, project_id, area_id, title, priority, depends_on, sort_order,
+                assignee_id, status, attempt, pr_number, reworks, created_by, created_at, updated_at
+            ) VALUES
+                ('NO-PR-RUN', 'pr-only', 'core-with-pr', 'Running without PR', 'P1', '[]', 1, 'mac-coder', 'running', 1, NULL, 0, 'human', ?1, ?2),
+                ('NO-PR-VER', 'pr-only', 'core-with-pr', 'Verifying without PR', 'P1', '[]', 2, 'mac-coder', 'verifying', 1, NULL, 0, 'human', ?1, ?2),
+                ('NO-PR-BLK', 'pr-only', 'core-with-pr', 'Blocked without PR', 'P1', '[]', 3, 'mac-coder', 'blocked', 1, NULL, 0, 'human', ?1, ?2),
+                ('WITH-PR-77', 'pr-only', 'core-with-pr', 'Real PR 77 task', 'P1', '[]', 4, 'mac-coder', 'verifying', 1, 77, 0, 'human', ?1, ?2)",
+            params![now - 30 * MIN_MS, now - 5 * MIN_MS],
+        )
+        .unwrap();
+
+        let board = build_inflight_board(&conn, Some("pr-only"), Some(now)).unwrap();
+        let all_ids: Vec<&str> = board["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|s| s["items"].as_array().unwrap().iter())
+            .map(|it| it["id"].as_str().unwrap())
+            .collect();
+
+        // Only the task with a real pr_number appears as a PR row.
+        assert_eq!(all_ids, vec!["WITH-PR-77"]);
+
+        // Non-PR active tasks are preserved in summary counts separately.
+        assert_eq!(board["summary"]["non_pr_active_count"].as_i64(), Some(3));
+        assert_eq!(
+            board["summary"]["non_pr_breakdown"],
+            json!({"running": 1, "verifying": 1, "blocked": 1})
+        );
+
+        // The task with a real PR keeps its real PR metrics and area checks.
+        let with_pr = find_item(&board, "WITH-PR-77");
+        assert_eq!(with_pr["pr_number"].as_i64(), Some(77));
+        assert_eq!(with_pr["pr_title"].as_str(), Some("feat(core): real PR #77"));
+        assert_eq!(with_pr["pr_summary"].as_str(), Some("Actual area PR summary"));
+        assert_eq!(with_pr["pr_additions"].as_i64(), Some(120));
+        assert_eq!(with_pr["pr_deletions"].as_i64(), Some(14));
+        assert_eq!(with_pr["pr_changed_files"].as_i64(), Some(6));
+        assert_eq!(with_pr["pr_files"].as_array().unwrap().len(), 1);
+        assert_eq!(with_pr["ci_checks"].as_array().unwrap().len(), 1);
+        assert_eq!(with_pr["recent_commits"].as_array().unwrap().len(), 1);
+        assert_eq!(with_pr["ci_status"].as_str(), Some("passing"));
+        assert_eq!(with_pr["mergeable_state"].as_str(), Some("clean"));
+        assert_eq!(with_pr["area_violation"].as_i64(), Some(1));
+
+        // Defense in depth: building an item for a task with no pr_number MUST NOT borrow area PR metrics.
+        let areas = load_areas(&conn, Some("pr-only")).unwrap();
+        let members = load_members(&conn).unwrap();
+        let area = areas.get("core-with-pr").unwrap();
+        let no_pr_task = TaskRow {
+            task_id: "NO-PR-RUN".to_string(),
+            project_id: "pr-only".to_string(),
+            area_id: "core-with-pr".to_string(),
+            title: "Running without PR".to_string(),
+            assignee_id: Some("mac-coder".to_string()),
+            status: "running".to_string(),
+            attempt: 1,
+            branch: Some("task/NO-PR-RUN".to_string()),
+            pr_number: None,
+            merge_sha: None,
+            last_heartbeat: None,
+            reworks: 0,
+            created_at: now - 30 * MIN_MS,
+            updated_at: now - 5 * MIN_MS,
+            description: String::new(),
+            spec_url: None,
+            spec_path: None,
+            issue_url: None,
+            issue_number: None,
+            acceptance_criteria: Value::Array(Vec::new()),
+        };
+        let (sec, no_pr_item) =
+            build_inflight_item(&no_pr_task, area, &members, None, &[], &HashMap::new(), now);
+        assert_eq!(sec, "coding");
+        assert!(no_pr_item["pr_number"].is_null());
+        assert!(no_pr_item["ci_status"].is_null());
+        assert!(no_pr_item["mergeable_state"].is_null());
+        assert_eq!(no_pr_item["area_violation"].as_i64(), Some(0));
+        assert_eq!(no_pr_item["need_you"].as_bool(), Some(false));
+        assert!(no_pr_item["need_you_reason"].is_null());
+        assert!(no_pr_item["pr_title"].is_null());
+        assert!(no_pr_item["pr_summary"].is_null());
+        assert_eq!(no_pr_item["pr_additions"].as_i64(), Some(0));
+        assert_eq!(no_pr_item["pr_deletions"].as_i64(), Some(0));
+        assert_eq!(no_pr_item["pr_changed_files"].as_i64(), Some(0));
+        assert_eq!(no_pr_item["pr_files"], json!([]));
+        assert_eq!(no_pr_item["ci_checks"], json!([]));
+        assert_eq!(no_pr_item["recent_commits"], json!([]));
+        let pr_checks_step = no_pr_item["path_to_production"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["step"] == "pr_checks")
+            .unwrap();
+        assert_eq!(pr_checks_step["state"].as_str(), Some("pending"));
+        assert!(pr_checks_step["at_ms"].is_null());
     }
 }

@@ -5,12 +5,12 @@
 
   const TAB_META = {
     portfolio: { label: '홈', num: '0', sub: '지금 상태와 확인할 일, 목표·진척·참여자 현황을 한눈에 봅니다.' },
-    wbs: { label: '목표·일정', num: '①', sub: '마일스톤과 과제의 순서·기간을 조정하고 실행 계획을 만듭니다.' },
-    tasks: { label: '할일', num: '②', sub: '에이전트에게 맡긴 일의 진행 상태와 작업 이력을 관리합니다.' },
-    areas: { label: '영역·브랜치', num: '③', sub: '브랜치 권한·승인·커밋 흐름을 확인하고 경계 위반을 막습니다.' },
-    inflight: { label: 'PR·배포', num: '④', sub: '열린 PR과 배포 위험을 검토해 지금 필요한 결정을 내립니다.' },
-    threads: { label: '결정', num: '⑤', sub: '결정·합의·질문을 모아 사람의 답변이 필요한 논의를 끝냅니다.' },
-    devices: { label: '팀', num: '⑥', sub: '연결된 장치와 프로젝트 참여자·초대를 관리하고 전송 상태를 확인합니다.' }
+    wbs: { label: '목표·일정', num: '1', sub: '마일스톤과 과제의 순서·기간을 조정하고 실행 계획을 만듭니다.' },
+    tasks: { label: '할일', num: '2', sub: '에이전트에게 맡긴 일의 진행 상태와 작업 이력을 관리합니다.' },
+    threads: { label: '결정', num: '3', sub: '결정·합의·질문을 모아 사람의 답변이 필요한 논의를 끝냅니다.' },
+    devices: { label: '팀', num: '4', sub: '연결된 장치와 프로젝트 참여자·초대를 관리하고 전송 상태를 확인합니다.' },
+    areas: { label: '영역·브랜치', num: '', sub: '브랜치 권한·승인·커밋 흐름을 확인하고 경계 위반을 막습니다.' },
+    inflight: { label: 'PR·배포', num: '', sub: '열린 PR과 배포 위험을 검토해 지금 필요한 결정을 내립니다.' }
   };
 
   const LEGACY_TAB_ALIASES = {
@@ -73,7 +73,7 @@
     calCursorMs: Date.now(),
     taskViewMode: 'kanban', // kanban | matrix | table
     areaViewMode: 'map', // map | baalda | table
-    threadViewMode: 'room', // room | lanes | quadrant | table
+    threadViewMode: 'inbox', // inbox | room
     activeThreadId: '',
     roomCategory: 'all', // all | immediate | gate | cross | resolved
     roomPeerFilter: '',
@@ -150,6 +150,19 @@
     mobInstallDismissed: (() => { try { return localStorage.getItem('pt.mob.installDismissed') === '1'; } catch { return false; } })(),
     _mobFocusReturn: new Map(),
     _autoSelecting: false,
+    pfFilter: 'all',
+    wbsQuickFilter: 'all',
+    areaFilter: 'all',
+    infStageFilter: 'all',
+    infOneWayOnly: false,
+    devDeskView: 'all',
+    taskFacets: { status: '', priority: '', area: '', assignee: '', host: '', late: false, blockedOnly: false, withPrOnly: false, mineOnly: false },
+    _pendingRef: null,
+    _suppressHashSync: false,
+    _handlingPopstate: false,
+    _lastPopstateAt: 0,
+    _lastPopstateHash: '',
+    _scrollSaveTimer: null,
     sseConnected: false,
     sseSource: null,
     auth: {
@@ -187,6 +200,129 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  const REF_KIND_ALIASES = Object.freeze({
+    task: 'task',
+    tasks: 'task',
+    milestone: 'milestone',
+    milestones: 'milestone',
+    ms: 'milestone',
+    decision: 'decision',
+    decisions: 'decision',
+    thread: 'thread',
+    threads: 'thread',
+    pr: 'pr',
+    prs: 'pr',
+    inflight: 'pr',
+    device: 'device',
+    devices: 'device',
+    host: 'device',
+    person: 'person',
+    people: 'person',
+    member: 'person',
+    area: 'area',
+    areas: 'area',
+    project: 'project',
+    projects: 'project'
+  });
+
+  function normalizeRefKind(rawKind) {
+    const k = String(rawKind || '').trim().toLowerCase();
+    return REF_KIND_ALIASES[k] || '';
+  }
+
+  function encodeRefFilter(filter) {
+    if (filter === null || filter === undefined || filter === '') return '';
+    if (typeof filter === 'string') return filter.trim();
+    if (typeof filter !== 'object' || Array.isArray(filter)) return '';
+    const cleaned = {};
+    Object.keys(filter).sort().forEach(k => {
+      const v = filter[k];
+      if (v === null || v === undefined || v === '' || v === false) return;
+      cleaned[k] = v;
+    });
+    return Object.keys(cleaned).length ? JSON.stringify(cleaned) : '';
+  }
+
+  function parseRefFilter(raw) {
+    if (!raw) return {};
+    if (typeof raw === 'object' && !Array.isArray(raw)) return { ...raw };
+    const s = String(raw).trim();
+    if (!s) return {};
+    if (s.startsWith('{')) {
+      const parsed = parseJsonSafe(s, null);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    }
+    const out = {};
+    try {
+      const sp = new URLSearchParams(s);
+      sp.forEach((v, k) => {
+        if (k === 'late' || k === 'mine' || k === 'mineOnly' || k === 'blockedOnly' || k === 'withPrOnly' || k === 'oneWayOnly') {
+          out[k] = v === '1' || v === 'true' || v === '';
+        } else {
+          out[k] = v;
+        }
+      });
+    } catch {}
+    return out;
+  }
+
+  function encodeRefExtraAttrs(extraAttrs) {
+    if (!extraAttrs) return '';
+    if (typeof extraAttrs === 'object' && !Array.isArray(extraAttrs)) {
+      return Object.entries(extraAttrs)
+        .filter(([k, v]) => /^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/.test(k) && !/^on/i.test(k) && v !== null && v !== undefined && v !== false)
+        .map(([k, v]) => (v === true ? ` ${k}` : ` ${k}="${esc(v)}"`))
+        .join('');
+    }
+    if (typeof extraAttrs === 'string') {
+      const out = [];
+      const re = /([a-zA-Z_:][a-zA-Z0-9_.:-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+      let m;
+      while ((m = re.exec(extraAttrs)) !== null) {
+        const k = m[1];
+        if (/^on/i.test(k)) continue;
+        const v = m[2] ?? m[3] ?? m[4];
+        out.push(v === undefined ? ` ${k}` : ` ${k}="${esc(v)}"`);
+      }
+      return out.join('');
+    }
+    return '';
+  }
+
+  function refHtml({ kind, id, label, filter, cls = '', title = '', extraAttrs = null } = {}) {
+    const safeKind = normalizeRefKind(kind);
+    const rawId = (id === null || id === undefined) ? '' : String(id).trim();
+    const displayLabel = (label !== undefined && label !== null && String(label) !== '') ? String(label) : (rawId || safeKind);
+    const baseCls = ['pt-ref', String(cls || '').trim()].filter(Boolean).join(' ');
+    const titleAttr = title ? ` title="${esc(title)}"` : '';
+    const extraStr = encodeRefExtraAttrs(extraAttrs);
+    const encodedFilter = encodeRefFilter(filter);
+    const filterAttr = encodedFilter ? ` data-filter="${esc(encodedFilter)}"` : '';
+    if (!safeKind) {
+      return `<span class="${esc(baseCls)}"${titleAttr}${extraStr}>${esc(displayLabel)}</span>`;
+    }
+    if (rawId) {
+      return `<button type="button" class="${esc(baseCls)}" data-ref="${esc(`${safeKind}:${rawId}`)}"${filterAttr}${titleAttr}${extraStr}>${esc(displayLabel)}</button>`;
+    }
+    return `<button type="button" class="${esc(baseCls)}" data-list="${esc(safeKind)}"${filterAttr}${titleAttr}${extraStr}>${esc(displayLabel)}</button>`;
+  }
+
+  function countHtml({ kind, filter, count, label, cls = '', title = '' } = {}) {
+    const safeKind = normalizeRefKind(kind);
+    const rawNum = Number(count);
+    const n = Number.isFinite(rawNum) ? Math.max(0, Math.floor(rawNum)) : 0;
+    const text = (label !== undefined && label !== null && String(label) !== '') ? String(label) : String(n);
+    const titleAttr = title ? ` title="${esc(title)}"` : '';
+    if (n === 0 || !safeKind) {
+      const zeroCls = ['pt-count', 'is-zero', String(cls || '').trim()].filter(Boolean).join(' ');
+      return `<span class="${esc(zeroCls)}" aria-disabled="true" data-noref="zero"${titleAttr}>${esc(text)}</span>`;
+    }
+    const activeCls = ['pt-count', String(cls || '').trim()].filter(Boolean).join(' ');
+    const encodedFilter = encodeRefFilter(filter);
+    const filterAttr = encodedFilter ? ` data-filter="${esc(encodedFilter)}"` : '';
+    return `<button type="button" class="${esc(activeCls)}" data-list="${esc(safeKind)}"${filterAttr}${titleAttr}>${esc(text)}</button>`;
   }
 
   function safeHttpUrl(raw) {
@@ -470,6 +606,15 @@
     if (pid === 'owner') return '대표';
     const hit = (Array.isArray(state.people) ? state.people : []).find(p => p && String(p.person_id || p.id || '').trim() === pid);
     return (hit && String(hit.display_name || hit.name || '').trim()) || pid;
+  }
+
+  function isAreaCommitLate(a) {
+    if (!a || typeof a !== 'object') return false;
+    return String(a.branch_state || '').trim().toLowerCase() === 'drift_warn'
+      || Number(a.area_violation || 0) !== 0
+      || Number(a.drift_count || 0) > 0
+      || Number(a.behind_main || 0) > 0
+      || Number(a.behind_by || 0) > 0;
   }
 
   function getActiveHumanPeople(projectId = '') {

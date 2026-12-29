@@ -84,7 +84,7 @@
 html,body{margin:0;padding:0;width:100%;height:100vh;height:100dvh;overflow:hidden;overscroll-behavior-y:contain;background:var(--frame-bg);color:var(--text);font:12.5px/1.45 var(--sans);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
 a{color:inherit;text-decoration:none}
 button,input,select,textarea{font:inherit;color:inherit}
-button{cursor:pointer;touch-action:manipulation}
+button{appearance:none;-webkit-appearance:none;background:transparent;border:0;cursor:pointer;touch-action:manipulation}
 code,.mono{font-family:var(--mono);font-size:.9em}
 /* DA100-W3b: Korean typography, 6-step scale floor, tabular-nums & keep-all */
 h1,h2,h3,h4,.sec-title,.insp-title,.pf-title,.tc-title,.room-title,.btn,.pf-pill{word-break:keep-all;overflow-wrap:anywhere}
