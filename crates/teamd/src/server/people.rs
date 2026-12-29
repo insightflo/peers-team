@@ -232,6 +232,84 @@ fn too_many_attempts_response() -> HttpResponse {
     )
 }
 
+pub(super) fn is_me_api_path(path: &str) -> bool {
+    path == "/api/me" || path.starts_with("/api/me/")
+}
+
+fn authority_from_url(url: &str) -> Option<&str> {
+    let (_, rest) = url.trim().split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() {
+        None
+    } else {
+        Some(authority)
+    }
+}
+
+/// Strict CSRF check for `/api/me` and `/api/me/*`:
+/// - Rejects mutating requests carrying `Sec-Fetch-Site` other than `same-origin` / `none`.
+/// - When `Origin` is present, requires its authority to match `Host` or `TEAMD_PUBLIC_URL`.
+pub(super) fn is_cross_site_for_me(req: &HttpRequest, public_url: Option<&str>) -> bool {
+    let fetch_site = req
+        .header("sec-fetch-site")
+        .map(|s| s.trim().to_ascii_lowercase());
+    match fetch_site.as_deref() {
+        Some("same-origin" | "none") => {}
+        Some(_) if !matches!(req.method.as_str(), "GET" | "HEAD") => return true,
+        _ => {}
+    }
+    let Some(origin) = req.header("origin").map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(origin_authority) = authority_from_url(origin) else {
+        // `Origin: null` or malformed origin cannot be trusted.
+        return true;
+    };
+    let norm_origin = without_default_port(origin_authority);
+    let matches_host = req
+        .header("host")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|host| norm_origin.eq_ignore_ascii_case(without_default_port(host)));
+    let matches_public = public_url
+        .and_then(authority_from_url)
+        .is_some_and(|pub_auth| norm_origin.eq_ignore_ascii_case(without_default_port(pub_auth)));
+    !(matches_host || matches_public)
+}
+
+/// Route handler for `/api/me` and `/api/me/*`, strictly scoped to `teamd_me_session`.
+pub(super) fn handle_me_route(
+    req: &HttpRequest,
+    state: &ServerState,
+    raw_token: &str,
+    person: Value,
+) -> HttpResponse {
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/me") => HttpResponse::json(
+            200,
+            json!({
+                "person_id": person["person_id"],
+                "display_name": person["display_name"],
+                "allowed_projects": person["allowed_projects"],
+            }),
+        )
+        .with_header("Cache-Control", "no-store"),
+        ("POST", "/api/me/logout") => {
+            let revoked = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                db::revoke_person_session(&conn, raw_token, db::now_ms())
+            };
+            if let Err(e) = revoked {
+                return db_err_response(e);
+            }
+            HttpResponse::json(200, json!({"ok": true}))
+                .with_header("Set-Cookie", clear_me_session_cookie(is_https_request(req)))
+                .with_header("Cache-Control", "no-store")
+        }
+        _ => HttpResponse::json(404, json!({"error": format!("Not found: {}", req.path)})),
+    }
+}
+
 pub(super) fn handle_people_route(
     req: &HttpRequest,
     state: &ServerState,
@@ -281,6 +359,58 @@ pub(super) fn handle_people_route(
                     invalid_invite_response()
                 }
             });
+        }
+        let mode = match body.get("mode") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(s)) => s.trim().to_ascii_lowercase(),
+            Some(_) => {
+                return Some(HttpResponse::json(
+                    400,
+                    json!({"error": "mode must be \"device\" or \"web\"."}),
+                ))
+            }
+        };
+        if mode == "web" {
+            let res = {
+                let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                db::redeem_person_invite_for_web_session(&conn, code, None)
+            };
+            return Some(match res {
+                Ok((raw_token, meta)) => {
+                    state.rate_limiter.clear(&rate_key);
+                    let cookie = issue_me_session_cookie(&raw_token, is_https_request(req));
+                    state.publish(
+                        "person_joined",
+                        Some(json!({"person_id": meta["person_id"], "mode": "web"})),
+                    );
+                    HttpResponse::json(
+                        200,
+                        json!({
+                            "ok": true,
+                            "redirect": "/me",
+                            "person": {
+                                "person_id": meta["person_id"],
+                                "display_name": meta["display_name"],
+                                "allowed_projects": meta["allowed_projects"],
+                                "projects": meta["projects"],
+                                "expires_at": meta["expires_at"],
+                            }
+                        }),
+                    )
+                    .with_header("Set-Cookie", cookie)
+                    .with_header("Cache-Control", "no-store")
+                }
+                Err(_) => {
+                    state.rate_limiter.record_failure(&rate_key);
+                    invalid_invite_response()
+                }
+            });
+        }
+        if !mode.is_empty() && mode != "device" {
+            return Some(HttpResponse::json(
+                400,
+                json!({"error": "mode must be \"device\" or \"web\"."}),
+            ));
         }
         let computer_name = body
             .get("computer_name")

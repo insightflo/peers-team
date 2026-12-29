@@ -4733,3 +4733,262 @@ fn member_human_assign_mine_query_and_agent_exclusion() {
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
+
+#[test]
+fn me_session_login_strict_isolation_csrf_logout_and_removal() {
+    let hub = setup_hub();
+    let base = hub.base.clone();
+
+    // Turn on sign-in so owner endpoints enforce auth.
+    let (s, _) = pj(
+        "PUT",
+        &format!("{base}/api/access/require-sign-in"),
+        Some(json!({"enabled": true})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 200);
+
+    // Pair an owner browser session cookie (`teamd_session`).
+    let (s, pair) = pj(
+        "POST",
+        &format!("{base}/api/access/pair"),
+        Some(json!({"label": "owner-browser"})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 201);
+    let pair_code = pair["code"].as_str().unwrap();
+    let ex_resp = agent()
+        .post(&format!("{base}/api/access/exchange"))
+        .set("Accept", "application/json")
+        .send_json(json!({"code": pair_code, "mode": "browser"}))
+        .expect("owner exchange");
+    let owner_set_cookie = ex_resp
+        .header("set-cookie")
+        .expect("owner Set-Cookie")
+        .to_string();
+    let owner_cookie_kv = owner_set_cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(owner_cookie_kv.starts_with("teamd_session="));
+
+    // Invite a person with access to `peers-bridge` only (NOT hidden project).
+    let (s, inv) = pj(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({"display_name": "Web Member", "project_ids": ["peers-bridge"]})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 201);
+    let person_id = inv["person_id"].as_str().unwrap().to_string();
+    let invite_code = inv["code"].as_str().unwrap().to_string();
+
+    // 1. Redeem invite with mode: "web" over HTTPS header -> verify Set-Cookie attributes & DB hash-only.
+    let redeem_resp = agent()
+        .post(&format!("{base}/join/redeem"))
+        .set("Accept", "application/json")
+        .set("X-Forwarded-Proto", "https")
+        .send_json(json!({"code": invite_code, "mode": "web"}))
+        .expect("web redeem");
+    assert_eq!(redeem_resp.status(), 200);
+    let set_cookie = redeem_resp
+        .header("set-cookie")
+        .expect("teamd_me_session Set-Cookie")
+        .to_string();
+    assert!(set_cookie.starts_with("teamd_me_session=pts_"), "{set_cookie}");
+    assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
+    assert!(set_cookie.contains("SameSite=Lax"), "{set_cookie}");
+    assert!(set_cookie.contains("Path=/api/me"), "{set_cookie}");
+    assert!(set_cookie.contains("Max-Age=2592000"), "{set_cookie}");
+    assert!(set_cookie.contains("Secure"), "{set_cookie}");
+    let me_cookie_kv = set_cookie.split(';').next().unwrap().trim().to_string();
+    let raw_me_token = me_cookie_kv
+        .strip_prefix("teamd_me_session=")
+        .unwrap()
+        .to_string();
+    let redeem_body: Value = redeem_resp.into_json().unwrap();
+    assert_eq!(redeem_body["ok"], true);
+    assert_eq!(redeem_body["redirect"], "/me");
+    assert_eq!(redeem_body["person"]["person_id"], person_id);
+    assert_eq!(redeem_body["person"]["display_name"], "Web Member");
+    assert_eq!(
+        redeem_body["person"]["allowed_projects"],
+        json!(["peers-bridge"])
+    );
+    assert!(!redeem_body.to_string().contains(&raw_me_token));
+
+    // Confirm plaintext token is NOT stored in DB, only SHA-256 hex hash.
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let stored_hash: String = conn
+            .query_row(
+                "SELECT token_hash FROM person_sessions WHERE person_id = ?1",
+                [&person_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_ne!(stored_hash, raw_me_token);
+        assert_eq!(stored_hash, db::hash_token(&raw_me_token));
+        let plain_hits: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM person_sessions WHERE token_hash = ?1",
+                [&raw_me_token],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(plain_hits, 0);
+    }
+
+    // 2. GET /api/me succeeds with teamd_me_session, returns 401 with owner cookie/token or agent token.
+    let (s, me) = pj_headers(
+        "GET",
+        &format!("{base}/api/me"),
+        None,
+        None,
+        &[("Cookie", &me_cookie_kv)],
+    );
+    assert_eq!(s, 200, "{me:?}");
+    assert_eq!(me["person_id"], person_id);
+    assert_eq!(me["display_name"], "Web Member");
+    assert_eq!(me["allowed_projects"], json!(["peers-bridge"]));
+
+    // Owner cookie on /api/me -> 401
+    let (s, _) = pj_headers(
+        "GET",
+        &format!("{base}/api/me"),
+        None,
+        None,
+        &[("Cookie", &owner_cookie_kv)],
+    );
+    assert_eq!(s, 401, "owner teamd_session must get 401 on /api/me");
+    // Owner local token on /api/me -> 401
+    let (s, _) = pj("GET", &format!("{base}/api/me"), None, Some(&hub.owner_token));
+    assert_eq!(s, 401, "owner local token must get 401 on /api/me");
+    // Agent bearer token on /api/me -> 401
+    let (s, _) = pj(
+        "GET",
+        &format!("{base}/api/me"),
+        None,
+        Some(&hub.owner_agent_token),
+    );
+    assert_eq!(s, 401, "agent bearer token must get 401 on /api/me");
+
+    // 3. teamd_me_session on ALL owner/team/mcp routes -> 401 (indistinguishable from unauthenticated).
+    let (anon_status, anon_body) = pj("GET", &format!("{base}/api/tasks"), None, None);
+    assert_eq!(anon_status, 401);
+    for (method, path) in [
+        ("GET", "/api/tasks"),
+        ("GET", "/api/overview"),
+        ("GET", "/api/projects"),
+        ("GET", "/api/people"),
+        ("GET", "/api/inbox"),
+        ("GET", "/api/team/stream"),
+        ("POST", "/mcp"),
+    ] {
+        let body = (path == "/mcp").then(|| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
+        let (st, resp_body) = pj_headers(
+            method,
+            &format!("{base}{path}"),
+            body,
+            None,
+            &[("Cookie", &me_cookie_kv)],
+        );
+        assert_eq!(st, 401, "{method} {path} must reject teamd_me_session with 401: {resp_body:?}");
+        assert_eq!(resp_body, anon_body, "{method} {path} 401 body must match unauthenticated");
+    }
+
+    // 4a. Cross-site Origin / Sec-Fetch-Site on POST /api/me/logout -> 403.
+    let (s, _) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/logout"),
+        Some(json!({})),
+        None,
+        &[("Cookie", &me_cookie_kv), ("Origin", "https://evil.example")],
+    );
+    assert_eq!(s, 403, "cross-site Origin must return 403");
+    let (s, _) = pj_headers(
+        "POST",
+        &format!("{base}/api/me/logout"),
+        Some(json!({})),
+        None,
+        &[("Cookie", &me_cookie_kv), ("Sec-Fetch-Site", "cross-site")],
+    );
+    assert_eq!(s, 403, "cross-site Sec-Fetch-Site must return 403");
+
+    // Origin matching TEAMD_PUBLIC_URL (https://hub.example) is allowed on POST /api/me/logout.
+    let logout_resp = agent()
+        .post(&format!("{base}/api/me/logout"))
+        .set("Accept", "application/json")
+        .set("Cookie", &me_cookie_kv)
+        .set("Origin", "https://hub.example")
+        .send_json(json!({}))
+        .expect("logout with public_url origin");
+    assert_eq!(logout_resp.status(), 200);
+    let clear_cookie = logout_resp
+        .header("set-cookie")
+        .expect("clearing Set-Cookie")
+        .to_string();
+    assert!(clear_cookie.contains("teamd_me_session=;"), "{clear_cookie}");
+    assert!(clear_cookie.contains("Max-Age=0"), "{clear_cookie}");
+    assert!(clear_cookie.contains("Path=/api/me"), "{clear_cookie}");
+
+    // 4b. Logged-out session immediately returns 401 on GET /api/me.
+    let (s, _) = pj_headers(
+        "GET",
+        &format!("{base}/api/me"),
+        None,
+        None,
+        &[("Cookie", &me_cookie_kv)],
+    );
+    assert_eq!(s, 401, "logged-out session must return 401");
+
+    // 4c. Fresh web session revoked immediately when owner calls remove_person.
+    let (s, regen) = pj(
+        "POST",
+        &format!("{base}/api/people/{person_id}/invite"),
+        Some(json!({})),
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 201);
+    let code2 = regen["code"].as_str().unwrap();
+    let redeem2 = agent()
+        .post(&format!("{base}/join/redeem"))
+        .set("Accept", "application/json")
+        .send_json(json!({"code": code2, "mode": "web"}))
+        .expect("second web redeem");
+    assert_eq!(redeem2.status(), 200);
+    let me_cookie_2_full = redeem2.header("set-cookie").unwrap().to_string();
+    assert!(!me_cookie_2_full.contains("Secure"), "plain HTTP should omit Secure: {me_cookie_2_full}");
+    let me_cookie_2 = me_cookie_2_full.split(';').next().unwrap().trim().to_string();
+
+    let (s, _) = pj_headers(
+        "GET",
+        &format!("{base}/api/me"),
+        None,
+        None,
+        &[("Cookie", &me_cookie_2)],
+    );
+    assert_eq!(s, 200);
+
+    let (s, _) = pj(
+        "DELETE",
+        &format!("{base}/api/people/{person_id}"),
+        None,
+        Some(&hub.owner_token),
+    );
+    assert_eq!(s, 200);
+
+    let (s, _) = pj_headers(
+        "GET",
+        &format!("{base}/api/me"),
+        None,
+        None,
+        &[("Cookie", &me_cookie_2)],
+    );
+    assert_eq!(s, 401, "removed person's session must immediately return 401");
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
