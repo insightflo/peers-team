@@ -158,8 +158,10 @@
       password_enabled: false,
       cloudflare_enabled: false,
       user: null,
-      provider: null
-    }
+      provider: null,
+      person_id: null
+    },
+    currentPersonId: null
   };
 
   async function setIncludeArchived(next, opts = {}) {
@@ -429,12 +431,278 @@
     return humanNames.length ? humanNames : dedup;
   }
 
+  function isHumanAssignedTask(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (String(t.assignee_kind || '').trim().toLowerCase() === 'human') return true;
+    if (t.assignee_is_human === true) return true;
+    if (String(t.assignee_person_id || '').trim()) return true;
+    return false;
+  }
+
+  function hasTaskAssignee(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (String(t.assignee_person_id || '').trim()) return true;
+    if (String(t.assignee_id || '').trim()) return true;
+    return false;
+  }
+
+  function getCurrentPersonId() {
+    const direct = String(state.currentPersonId || '').trim();
+    if (direct) return direct;
+    const authPid = String((state.auth && (state.auth.person_id || state.auth.member_person_id)) || '').trim();
+    if (authPid) return authPid;
+    if (state.auth && state.auth.user && typeof state.auth.user === 'object') {
+      const userPid = String(state.auth.user.person_id || '').trim();
+      if (userPid) return userPid;
+    }
+    return 'owner';
+  }
+
+  function isTaskAssignedToMe(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (!isHumanAssignedTask(t)) return false;
+    return String(t.assignee_person_id || '').trim() === getCurrentPersonId();
+  }
+
+  function lookupPersonDisplayName(personId) {
+    const pid = String(personId || '').trim();
+    if (!pid) return '';
+    if (pid === 'owner') return '대표';
+    const hit = (Array.isArray(state.people) ? state.people : []).find(p => p && String(p.person_id || p.id || '').trim() === pid);
+    return (hit && String(hit.display_name || hit.name || '').trim()) || pid;
+  }
+
+  function getActiveHumanPeople(projectId = '') {
+    const list = [{ value: 'human:owner', person_id: 'owner', label: '대표', sub: '소유자' }];
+    const seen = new Set(['owner']);
+    (Array.isArray(state.people) ? state.people : []).forEach(p => {
+      if (!p || typeof p !== 'object') return;
+      if (String(p.status || '').trim().toLowerCase() === 'removed') return;
+      const pid = String(p.person_id || p.id || '').trim();
+      if (!pid || seen.has(pid)) return;
+      if (projectId && Array.isArray(p.projects) && p.projects.length > 0) {
+        const hasAccess = p.projects.some(pr => pr && String(pr.project_id || '') === String(projectId));
+        if (!hasAccess) return;
+      }
+      seen.add(pid);
+      const label = String(p.display_name || p.name || pid).trim();
+      list.push({ value: `human:${pid}`, person_id: pid, label, sub: '사람' });
+    });
+    return list;
+  }
+
+  function getActiveAgentAssignees(projectId = '') {
+    const list = [];
+    const seen = new Set();
+    const push = (peerId, label, sub) => {
+      const id = String(peerId || '').trim();
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      list.push({ value: `agent:${id}`, peer_id: id, label: String(label || id).trim(), sub: String(sub || '').trim() });
+    };
+    (Array.isArray(state.projectParticipants) ? state.projectParticipants : []).forEach(row => {
+      if (projectId && row.project_id && row.project_id !== projectId) return;
+      const peerId = row.peer_id || row.peerId || row.id || '';
+      if (!peerId) return;
+      push(peerId, row.display_name || row.displayName || row.name || peerId, row.host || row.device_host || '');
+    });
+    (Array.isArray(state.devices) ? state.devices : []).forEach(d => {
+      (d.members || []).forEach(m => {
+        if (m && m.peer_id) push(m.peer_id, m.display_name || m.peer_id, d.display_name || d.host_id || d.host || '');
+      });
+    });
+    return list;
+  }
+
+  function getTaskAssigneeValue(t) {
+    if (!t || typeof t !== 'object') return '';
+    if (isHumanAssignedTask(t)) {
+      const pid = String(t.assignee_person_id || '').trim();
+      return pid ? `human:${pid}` : '';
+    }
+    const aid = String(t.assignee_id || '').trim();
+    return aid ? `agent:${aid}` : '';
+  }
+
+  function parseAssigneeSelection(rawValue) {
+    const raw = String(rawValue ?? '').trim();
+    if (!raw || raw === 'none') return { kind: null, assignee_id: null, assignee_person_id: null };
+    if (raw.startsWith('human:')) {
+      const pid = raw.slice(6).trim();
+      return pid ? { kind: 'human', assignee_id: null, assignee_person_id: pid } : { kind: null, assignee_id: null, assignee_person_id: null };
+    }
+    if (raw.startsWith('agent:')) {
+      const aid = raw.slice(6).trim();
+      return aid ? { kind: 'agent', assignee_id: aid, assignee_person_id: null } : { kind: null, assignee_id: null, assignee_person_id: null };
+    }
+    return { kind: 'agent', assignee_id: raw, assignee_person_id: null };
+  }
+
+  function buildAssigneePatchPayload(rawValue) {
+    const parsed = parseAssigneeSelection(rawValue);
+    if (parsed.kind === 'human') {
+      return { assignee_kind: 'human', assignee_person_id: parsed.assignee_person_id };
+    }
+    if (parsed.kind === 'agent') {
+      return { assignee_kind: 'agent', assignee_id: parsed.assignee_id };
+    }
+    return { assignee_kind: null, assignee_id: null, assignee_person_id: null };
+  }
+
+  function buildAssigneeSelectOptionsHtml(projectId = '', selectedValue = '', opts = {}) {
+    const cur = String(selectedValue || '').trim();
+    const humans = getActiveHumanPeople(projectId);
+    const agents = getActiveAgentAssignees(projectId);
+    const includeUnassigned = opts.includeUnassigned !== false;
+    const unassignedLabel = opts.unassignedLabel || '담당 없음';
+    const curMatched = !cur
+      || humans.some(h => h.value === cur)
+      || agents.some(a => a.value === cur);
+    const fallbackExtra = (!curMatched && cur)
+      ? `<option value="${esc(cur)}" selected>${esc(cur.replace(/^(human|agent):/, ''))}</option>`
+      : '';
+    const humanOpts = humans.map(h => `<option value="${esc(h.value)}" ${cur === h.value ? 'selected' : ''}>${esc(h.label)}${h.person_id === 'owner' ? ' (소유자)' : ''}</option>`).join('');
+    const agentOpts = agents.map(a => `<option value="${esc(a.value)}" ${cur === a.value ? 'selected' : ''}>${esc(a.label)}${a.sub ? ` · ${esc(a.sub)}` : ''}</option>`).join('');
+    return [
+      includeUnassigned ? `<option value="" ${!cur ? 'selected' : ''}>${esc(unassignedLabel)}</option>` : '',
+      fallbackExtra,
+      `<optgroup label="사람">${humanOpts}</optgroup>`,
+      agents.length ? `<optgroup label="에이전트">${agentOpts}</optgroup>` : ''
+    ].join('');
+  }
+
+  function formatTaskAssigneeHtml(t, opts = {}) {
+    if (!t || typeof t !== 'object') return '<b>담당자 미정</b>';
+    if (isHumanAssignedTask(t)) {
+      const label = resolvePeerDisplayName(t.assignee_person_id || t.assignee_person || t.assignee_name || '', t);
+      return `<span class="pt-human-assignee" title="사람 담당"><span class="badge pt-human-badge">사람</span> <b>${esc(label)}</b></span>`;
+    }
+    if (t.assignee_host || t.assignee_id) {
+      const hostTxt = t.assignee_host || (opts.dashForMissingHost ? '-' : '미배정');
+      return `${esc(hostTxt)} · <b>${esc(resolvePeerDisplayName(t.assignee_id || '', t))}</b>`;
+    }
+    return '<b>담당자 미정</b>';
+  }
+
+  function isUnassignedRunError(err) {
+    const msg = String((err && err.message) || err || '');
+    return /누가 할지|담당.*먼저|unassigned/i.test(msg);
+  }
+
+  function openAssignBeforeRunModal(task, opts = {}) {
+    const tid = String((task && task.task_id) || '').trim();
+    if (!tid) return;
+    const pid = String((task && task.project_id) || state.projectId || '');
+    const titleTxt = String((task && task.title) || tid);
+    const initialErr = String((opts && opts.initialError) || '');
+    const selHtml = buildAssigneeSelectOptionsHtml(pid, '', { unassignedLabel: '담당자 선택...' });
+    const bodyHtml = `
+      <div class="pt-assign-run-box">
+        <p class="pt-assign-run-msg">누가 할지 먼저 정해 주세요</p>
+        <p class="muted" style="font-size:12px;margin:0">${esc(fmtHumanId(tid, 'task'))} · ${esc(titleTxt)}</p>
+        <div class="f-group" style="margin-top:8px">
+          <label for="assignBeforeRunSel">담당자</label>
+          <select id="assignBeforeRunSel" required>${selHtml}</select>
+        </div>
+        <div id="assignBeforeRunErr" class="pt-inline-err" role="alert" ${initialErr ? '' : 'hidden'}>${esc(initialErr)}</div>
+      </div>
+    `;
+    const onSubmit = async () => {
+      const sel = document.getElementById('assignBeforeRunSel');
+      const errEl = document.getElementById('assignBeforeRunErr');
+      const rawVal = String((sel && sel.value) || '').trim();
+      const parsed = parseAssigneeSelection(rawVal);
+      if (!parsed.kind) {
+        if (errEl) {
+          errEl.textContent = '누가 할지 먼저 정해 주세요.';
+          errEl.hidden = false;
+        }
+        sel?.focus();
+        throw new Error('__INLINE_HANDLED__');
+      }
+      if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+      const bodyPayload = {
+        status: 'running',
+        actor: 'human',
+        ...buildAssigneePatchPayload(rawVal)
+      };
+      try {
+        const r = await api(`/api/tasks/${encodeURIComponent(tid)}/transition`, {
+          method: 'POST',
+          body: JSON.stringify(bodyPayload)
+        });
+        const label = parsed.kind === 'human'
+          ? lookupPersonDisplayName(parsed.assignee_person_id)
+          : resolvePeerDisplayName(parsed.assignee_id);
+        toast(`${fmtHumanId(tid, 'task')} · ${label} 담당으로 시작했습니다`, 'ok', undoToastAction(r?._undoEntryId));
+        closeModal();
+        if (typeof opts.onSuccess === 'function') await opts.onSuccess(r);
+        else await refreshAll();
+      } catch (err) {
+        const msg = String((err && err.message) || '시작 처리에 실패했습니다.');
+        if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+        throw new Error('__INLINE_HANDLED__');
+      }
+    };
+    openModal('담당 정하고 시작', bodyHtml, async () => {
+      try {
+        await onSubmit();
+      } catch (err) {
+        if (err && err.message === '__INLINE_HANDLED__') return false;
+        throw err;
+      }
+    });
+    const okBtn = document.getElementById('btnSubmitModal');
+    if (okBtn) okBtn.textContent = '담당 정하고 시작';
+  }
+
+  async function transitionTaskWithAssigneeGuard(task, targetStatus, opts = {}) {
+    const tid = String((task && task.task_id) || opts.taskId || '').trim();
+    if (!tid) return null;
+    const normSt = String(targetStatus || '').trim().toLowerCase();
+    const resolvedTask = task || (Array.isArray(state.tasks) ? state.tasks.find(x => x.task_id === tid) : null) || { task_id: tid };
+    if (normSt === 'running' && !hasTaskAssignee(resolvedTask)) {
+      if (typeof opts.onNeedAssignee === 'function') {
+        opts.onNeedAssignee(resolvedTask);
+      } else {
+        openAssignBeforeRunModal(resolvedTask, opts);
+      }
+      return { prompted: true };
+    }
+    try {
+      const r = await api(`/api/tasks/${encodeURIComponent(tid)}/transition`, {
+        method: 'POST',
+        body: JSON.stringify({ status: normSt, actor: 'human' })
+      });
+      if (typeof opts.onSuccess === 'function') await opts.onSuccess(r);
+      return r;
+    } catch (err) {
+      if (normSt === 'running' && err && err.status === 400 && isUnassignedRunError(err)) {
+        if (typeof opts.onNeedAssignee === 'function') {
+          opts.onNeedAssignee(resolvedTask, err.message);
+        } else {
+          openAssignBeforeRunModal(resolvedTask, { ...opts, initialError: err.message });
+        }
+        return { prompted: true };
+      }
+      throw err;
+    }
+  }
+
   function resolvePeerDisplayName(idOrName, task = null) {
+    if (task && isHumanAssignedTask(task)) {
+      const explicit = String(task.assignee_person || task.assignee_name || '').trim();
+      if (explicit) return explicit;
+      const pid = String(task.assignee_person_id || '').trim();
+      if (pid) return lookupPersonDisplayName(pid);
+      return '사람';
+    }
     if (task && task.assignee_name) return String(task.assignee_name);
     const id = String(idOrName || '').trim();
     if (!id) return '미할당';
     const low = id.toLowerCase();
     if (low === 'human' || low === 'pm' || id === '대표') return '대표 (PM)';
+    if (low === 'owner') return '대표';
     for (const d of (state.devices || [])) {
       for (const m of (d.members || [])) {
         if (m.peer_id === id || m.agent_id === id || m.display_name === id) {
@@ -625,6 +893,7 @@
 
   function isTaskQuietOrStuck(t) {
     if (!t || typeof t !== 'object') return false;
+    if (isHumanAssignedTask(t)) return false;
     if (typeof t.maybe_stuck === 'boolean') return t.maybe_stuck;
     if (t.device_silent === true) return true;
     if (!ACTIVE_TASK_STATUS_SET.has(String(t.status || '').trim().toLowerCase())) return false;
@@ -634,6 +903,7 @@
 
   function taskStuckReasonKo(t) {
     if (!t || typeof t !== 'object') return '';
+    if (isHumanAssignedTask(t)) return '';
     const explicit = String(t.stuck_reason || '').trim();
     if (explicit) return explicit;
     const dp = String(t.device_presence || '').trim().toLowerCase();
@@ -740,7 +1010,13 @@
       case 'created': return `${actor}님이 과제를 생성했습니다 <span class="uxi-tl-kind">상태: ${esc(taskStatusKo(d.status || 'queued'))}</span>`;
       case 'transition': return `${actor}님이 상태를 ${esc(taskStatusKo(d.from || '-'))} → ${esc(taskStatusKo(d.to || '-'))}(으)로 변경했습니다${reasonHtml}`;
       case 'assigned':
-      case 'assignment': return `${actor}님이 담당을 ${esc(resolvePeerDisplayName(d.assignee_id || d.to || d.assignee || '-'))}(으)로 배정했습니다`;
+      case 'assignment': {
+        const isHumanEvt = String(d.assignee_kind || '').toLowerCase() === 'human' || Boolean(d.assignee_person_id);
+        const targetTxt = isHumanEvt
+          ? `사람 · ${lookupPersonDisplayName(d.assignee_person_id || d.assignee || '')}`
+          : resolvePeerDisplayName(d.assignee_id || d.to || d.assignee || '-');
+        return `${actor}님이 담당을 ${esc(targetTxt)}(으)로 배정했습니다`;
+      }
       case 'evidence_verified': return `${actor}님이 증거를 검증했습니다 · 판정 ${esc(d.decision || '-')} · PR #${esc(d.pr_number || '-')}`;
       case 'rework_requested': return `${actor}님이 재작업을 요청했습니다 (${esc(d.reworks ?? '?')}회) — ${esc(d.reason || '')}`;
       case 'dependency_wait': return `${actor} · 선행 과제 ${esc(d.waiting_for || '-')} 완료를 기다리는 중입니다`;

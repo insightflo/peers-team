@@ -1977,3 +1977,24 @@ p,.onb-helper,.auth-cf-desc{text-wrap:pretty}
   .inspector{width:290px}
   .top-right .btn.sm{padding:0 6px;font-size:10.5px}
 }
+
+/* v0.2.4 PR 5: human assignee badge, mine filter chip, unassigned-to-running inline prompt */
+.pt-human-assignee{display:inline-flex;align-items:center;gap:4px;min-width:0}
+.pt-human-badge{font-size:10px;line-height:1.2;padding:1px 5px;border-radius:4px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);font-weight:700;vertical-align:middle}
+.pt-mine-chip{display:inline-flex;align-items:center;gap:5px;white-space:nowrap;flex-shrink:0}
+.pt-mine-cnt{font-size:10.5px;font-variant-numeric:tabular-nums;padding:0 5px;border-radius:999px;background:var(--surface-2);color:var(--text)}
+.pt-mine-chip.active .pt-mine-cnt{background:var(--surface);color:inherit}
+.pt-insp-status-sec{display:flex;flex-direction:column;gap:8px}
+.pt-insp-status-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.pt-insp-status-btns{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pt-assign-run-inline,.pt-assign-run-box{display:flex;flex-direction:column;gap:6px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2)}
+.pt-assign-run-msg{margin:0;font-size:12.5px;font-weight:700;color:var(--text);text-wrap:balance}
+.pt-assign-run-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pt-assign-run-row select{flex:1;min-width:150px;min-height:32px}
+.pt-inline-err{font-size:11.5px;color:var(--red);line-height:1.35}
+.cir-pop-group{padding:6px 8px 2px;font-size:10.5px;font-weight:700;color:var(--muted);border-top:1px solid var(--border);margin-top:4px}
+.cir-pop-group:first-child{border-top:0;margin-top:0}
+@media (max-width:480px){
+  .pt-assign-run-row{flex-direction:column;align-items:stretch}
+  .pt-assign-run-row select,.pt-assign-run-row .btn{width:100%;min-height:40px}
+}
