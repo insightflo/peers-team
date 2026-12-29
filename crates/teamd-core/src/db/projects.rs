@@ -713,6 +713,10 @@ pub fn archive_project(
         )?;
         c.execute("DELETE FROM threads WHERE project_id = ?1", [project_id])?;
         c.execute("DELETE FROM areas WHERE project_id = ?1", [project_id])?;
+        c.execute(
+            "DELETE FROM milestone_audit WHERE milestone_id IN (SELECT milestone_id FROM milestones WHERE project_id = ?1)",
+            [project_id],
+        )?;
         c.execute("DELETE FROM milestones WHERE project_id = ?1", [project_id])?;
         // A later project with the same id must not inherit prior shares.
         c.execute("DELETE FROM person_projects WHERE project_id = ?1", [project_id])?;

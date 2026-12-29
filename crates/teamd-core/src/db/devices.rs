@@ -1383,6 +1383,8 @@ pub fn get_overview(
                 "health_reasons": m.get("health_reasons").cloned().unwrap_or_else(|| json!([])),
                 "days_left": m.get("days_left").cloned().unwrap_or(Value::Null),
                 "days_overdue": m.get("days_overdue").cloned().unwrap_or(Value::Null),
+                "due_changes": m.get("due_changes").cloned().unwrap_or_else(|| json!([])),
+                "first_due_at": m.get("first_due_at").cloned().unwrap_or(Value::Null),
             })
         })
         .collect();

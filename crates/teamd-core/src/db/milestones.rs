@@ -216,6 +216,42 @@ pub fn list_milestones(
         }
     }
 
+    let mut due_changes_by_ms: HashMap<String, Vec<Value>> = HashMap::new();
+    if !ms_rows.is_empty() {
+        let placeholders = vec!["?"; ms_rows.len()].join(", ");
+        let ms_id_params: Vec<SqlValue> = ms_rows
+            .iter()
+            .map(|r| SqlValue::Text(map_str(r, "milestone_id").unwrap_or("").to_string()))
+            .collect();
+        let audit_rows = query_maps(
+            conn,
+            &format!(
+                "SELECT milestone_id, field, old_value, new_value, actor, at
+                 FROM milestone_audit
+                 WHERE field = 'due_at' AND milestone_id IN ({placeholders})
+                 ORDER BY id ASC"
+            ),
+            &ms_id_params,
+        )?;
+        for ar in audit_rows {
+            let amid = map_str(&ar, "milestone_id").unwrap_or("").to_string();
+            let old_val = ar.get("old_value").cloned().unwrap_or(Value::Null);
+            let new_val = ar.get("new_value").cloned().unwrap_or(Value::Null);
+            let actor = ar
+                .get("actor")
+                .cloned()
+                .unwrap_or_else(|| Value::from("human"));
+            let at = ar.get("at").cloned().unwrap_or(Value::Null);
+            due_changes_by_ms.entry(amid).or_default().push(json!({
+                "field": "due_at",
+                "old_value": old_val,
+                "new_value": new_val,
+                "actor": actor,
+                "at": at,
+            }));
+        }
+    }
+
     let now = now_ms();
     let mut results = Vec::with_capacity(ms_rows.len());
     for mut ms in ms_rows {
@@ -353,6 +389,14 @@ pub fn list_milestones(
         );
         ms.insert("area_progress".into(), Value::Array(area_progress));
         ms.insert("bottlenecks".into(), Value::Array(bottlenecks));
+        let due_changes = due_changes_by_ms.remove(&mid).unwrap_or_default();
+        let first_due_at = due_changes
+            .first()
+            .and_then(|c| c.get("old_value"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        ms.insert("due_changes".into(), Value::Array(due_changes));
+        ms.insert("first_due_at".into(), first_due_at);
 
         results.push(Value::Object(ms));
     }
@@ -454,6 +498,17 @@ pub fn update_milestone(
 
     let mut cols: Vec<&str> = Vec::new();
     let mut vals: Vec<SqlValue> = Vec::new();
+    let mut audit_entries: Vec<(&str, Option<String>, Option<String>)> = Vec::new();
+    let actor = obj
+        .get("actor")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("human")
+        .to_string();
+    let old_status = map_str(&existing, "status").unwrap_or("").to_string();
+    let old_start = map_i64(&existing, "start_at");
+    let old_due = map_i64(&existing, "due_at");
 
     if obj.contains_key("title") {
         let title = data_str_trimmed(obj, "title");
@@ -476,19 +531,36 @@ pub fn update_milestone(
                 "Invalid milestone status: {status}"
             )));
         }
+        if status != old_status {
+            audit_entries.push(("status", Some(old_status.clone()), Some(status.clone())));
+        }
         cols.push("status");
         vals.push(SqlValue::Text(status));
     }
 
-    let mut eff_start = map_i64(&existing, "start_at");
-    let mut eff_due = map_i64(&existing, "due_at");
+    let mut eff_start = old_start;
+    let mut eff_due = old_due;
     if obj.contains_key("start_at") {
         eff_start = parse_optional_int(obj.get("start_at"), "start_at")?;
+        if eff_start != old_start {
+            audit_entries.push((
+                "start_at",
+                old_start.map(|v| v.to_string()),
+                eff_start.map(|v| v.to_string()),
+            ));
+        }
         cols.push("start_at");
         vals.push(opt_int_sql(eff_start));
     }
     if obj.contains_key("due_at") {
         eff_due = parse_optional_int(obj.get("due_at"), "due_at")?;
+        if eff_due != old_due {
+            audit_entries.push((
+                "due_at",
+                old_due.map(|v| v.to_string()),
+                eff_due.map(|v| v.to_string()),
+            ));
+        }
         cols.push("due_at");
         vals.push(opt_int_sql(eff_due));
     }
@@ -526,6 +598,13 @@ pub fn update_milestone(
         );
         with_transaction(conn, |c| {
             c.execute(&sql, params_from_iter(vals.iter()))?;
+            for (field, old_val, new_val) in &audit_entries {
+                c.execute(
+                    "INSERT INTO milestone_audit (milestone_id, field, old_value, new_value, actor, at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![milestone_id, field, old_val, new_val, actor, ts],
+                )?;
+            }
             Ok(())
         })?;
     }

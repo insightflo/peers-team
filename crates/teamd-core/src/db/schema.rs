@@ -199,6 +199,16 @@ CREATE TABLE IF NOT EXISTS task_audit (
   detail    TEXT
 );
 
+CREATE TABLE IF NOT EXISTS milestone_audit (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  milestone_id TEXT NOT NULL,
+  field        TEXT NOT NULL,
+  old_value    TEXT,
+  new_value    TEXT,
+  actor        TEXT NOT NULL,
+  at           INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS threads (
   thread_id      TEXT PRIMARY KEY,
   project_id     TEXT NOT NULL REFERENCES projects(project_id),
@@ -324,6 +334,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_area ON tasks(area_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_assignee_status ON tasks(assignee_id, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_task_audit_task ON task_audit(task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_milestone_audit_ms ON milestone_audit(milestone_id, id);
 CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id);
 CREATE INDEX IF NOT EXISTS idx_threads_area ON threads(area_id);
 CREATE INDEX IF NOT EXISTS idx_threads_status ON threads(status);
