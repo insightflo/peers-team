@@ -227,6 +227,14 @@ pub(super) fn handle_post(
             .with_header("Set-Cookie", cookie);
     }
 
+    if path == "/evidence" {
+        if let Err(msg) =
+            validate_byte_size("evidence payload", req.body.len(), MAX_EVIDENCE_PAYLOAD_BYTES)
+        {
+            return payload_too_large_response(msg);
+        }
+    }
+
     let body = match parse_json_object(req) {
         Ok(b) => b,
         Err(resp) => return resp,
@@ -737,6 +745,14 @@ pub(super) fn handle_post(
 
     // POST /api/tasks
     if path == "/api/tasks" {
+        if let Err(msg) = validate_json_str_size(
+            &body,
+            "description",
+            "task description",
+            MAX_TASK_DESCRIPTION_BYTES,
+        ) {
+            return payload_too_large_response(msg);
+        }
         let status = body.get("status").and_then(Value::as_str).unwrap_or("");
         if !is_person_at_console(req, access) {
             if let Some(refusal) = completion::agent_new_task_refusal(status) {
@@ -766,6 +782,11 @@ pub(super) fn handle_post(
             .filter(|s| !s.is_empty())
             .unwrap_or("human");
         let comment_body = body.get("body").and_then(Value::as_str).unwrap_or("");
+        if let Err(msg) =
+            validate_byte_size("comment body", comment_body.len(), MAX_COMMENT_BODY_BYTES)
+        {
+            return payload_too_large_response(msg);
+        }
         let mentions: Option<Vec<String>> = body
             .get("mentions")
             .and_then(Value::as_array)
@@ -1159,6 +1180,11 @@ pub(super) fn handle_post(
             .filter(|s| !s.is_empty())
             .unwrap_or("human");
         let comment_body = body.get("body").and_then(Value::as_str).unwrap_or("");
+        if let Err(msg) =
+            validate_byte_size("comment body", comment_body.len(), MAX_COMMENT_BODY_BYTES)
+        {
+            return payload_too_large_response(msg);
+        }
         let mentions: Option<Vec<String>> = body
             .get("mentions")
             .and_then(Value::as_array)

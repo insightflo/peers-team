@@ -244,14 +244,15 @@ const UXI_TOOL_DEFINITIONS_JSON: &str = r#"[
     },
     {
         "name": "get_task_timeline",
-        "description": "Read a task's merged worklog/comment/blocker/decision/audit/evidence timeline with optional type filtering and last-N limiting.",
+        "description": "Read a task's merged worklog/comment/blocker/decision/audit/evidence timeline with optional type filtering and pagination (limit default 50, max 200; optional offset).",
         "inputSchema": {
             "type": "object",
             "required": ["task_id"],
             "properties": {
                 "task_id": { "type": "string" },
                 "entry_kind": { "type": "string", "enum": ["all", "worklog", "comment", "blocker", "decision", "audit", "evidence"], "default": "all" },
-                "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Take the last N matching entries; values are clamped to 1..=200." }
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Page size (default 50, clamped to 1..=200). Takes the last N entries when offset is omitted." },
+                "offset": { "type": "integer", "minimum": 0, "description": "Zero-based start offset for forward pagination." }
             }
         }
     },

@@ -14,7 +14,7 @@ use crate::broker_client::{self, BrokerClient, BrokerError};
 use crate::github_sync::{self, GitHubClient};
 use crate::http_proto::{
     serve_sse_with_keepalive, EventBus, HttpParseError, HttpRequest, HttpResponse,
-    DEFAULT_HEADER_READ_TIMEOUT_SEC, DEFAULT_SSE_KEEPALIVE_SEC,
+    DEFAULT_BODY_READ_TIMEOUT_SEC, DEFAULT_HEADER_READ_TIMEOUT_SEC, DEFAULT_SSE_KEEPALIVE_SEC,
 };
 use crate::installer::{self, TargetOs};
 use crate::mcp;
@@ -40,6 +40,7 @@ use teamd_core::state_machine::{self, LeaseWatchdog};
 
 mod access;
 mod interactions;
+pub(crate) mod limits;
 mod mcp_gateway;
 mod people;
 mod routes_get;
@@ -52,6 +53,7 @@ mod tests;
 
 use access::*;
 use interactions::*;
+use limits::*;
 use mcp_gateway::*;
 pub(crate) use people::{is_loopback_url, normalize_public_url};
 use routes_get::*;
@@ -73,8 +75,8 @@ pub const DEFAULT_MAX_CONNS_PER_ACTOR: usize = 192;
 /// header-wait slots are saturated.
 const RESERVE_HEADER_READ_TIMEOUT: Duration = Duration::from_millis(250);
 
-/// Default socket read/write timeout after request headers have completed.
-const BODY_IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default total socket read/write timeout after request headers have completed.
+const BODY_IO_TIMEOUT: Duration = Duration::from_secs(DEFAULT_BODY_READ_TIMEOUT_SEC);
 
 /// Brief backoff after accept errors to prevent CPU spinning.
 const ACCEPT_ERR_BACKOFF: Duration = Duration::from_millis(10);
@@ -388,6 +390,7 @@ pub(crate) struct ServerState {
     pub(crate) trusted_proxy_ips: Vec<TrustedProxy>,
     pub(crate) auth: AuthConfig,
     pub(crate) rate_limiter: Arc<LoginRateLimiter>,
+    pub(crate) member_rate_limiter: Arc<MemberRateLimiter>,
     pub(crate) relay_status: Option<HostUplinkStatus>,
     pub(crate) dpop_replay: DpopReplayCache,
     pub(crate) local_token: LocalAccessToken,
@@ -621,6 +624,7 @@ impl TeamServer {
             trusted_proxy_ips,
             auth,
             rate_limiter: Arc::new(LoginRateLimiter::default()),
+            member_rate_limiter: Arc::new(MemberRateLimiter::default()),
             relay_status,
             dpop_replay: DpopReplayCache::new(),
             local_token,
@@ -890,8 +894,13 @@ fn handle_connection(
     ) {
         Ok(r) => r,
         Err(HttpParseError::EmptyRequest) => return,
-        Err(HttpParseError::RequestTimeout(_)) => {
-            write_reject_response(&mut stream, 408, "request header read timed out");
+        Err(HttpParseError::RequestTimeout(msg)) => {
+            let safe_msg = if msg.contains("body") {
+                "request body read timed out"
+            } else {
+                "request header read timed out"
+            };
+            write_reject_response(&mut stream, 408, safe_msg);
             return;
         }
         Err(HttpParseError::BodyTooLarge(n)) => {
@@ -967,7 +976,7 @@ fn handle_connection(
         return;
     }
 
-    if access.member_person_id().is_some() {
+    if let Some(person_id) = access.member_person_id() {
         let member_allowed = matches!(
             (req.method.as_str(), req.path.as_str()),
             ("OPTIONS", _)
@@ -985,6 +994,12 @@ fn handle_connection(
             );
             let _ = resp.write_to(&mut stream);
             return;
+        }
+        if req.method != "OPTIONS" {
+            if let Err(exceeded) = state.member_rate_limiter.check_request(person_id) {
+                let _ = exceeded.to_http_response().write_to(&mut stream);
+                return;
+            }
         }
     }
 
