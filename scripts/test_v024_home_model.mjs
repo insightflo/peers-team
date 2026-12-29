@@ -1067,6 +1067,78 @@ function run() {
     }
   });
 
+  // 8. 확인할 일 중복 표시 정리: link_unconfirmed가 있는 할일은 검증 기다림 행 생략
+  test('link_unconfirmed deduplicates waiting_verify row for the same task', () => {
+    const m = buildHomeModel({
+      now: NOW,
+      projectId: 'p1',
+      milestones: [],
+      tasks: [
+        {
+          task_id: 't-link-pending',
+          project_id: 'p1',
+          title: '증거 연결 대기 할일',
+          status: 'verifying',
+          updated_at: NOW - 10_000,
+        },
+        {
+          task_id: 't-verify-only',
+          project_id: 'p1',
+          title: '일반 검증 기다림 할일',
+          status: 'verifying',
+          updated_at: NOW - 20_000,
+        },
+      ],
+      inbox: [
+        {
+          id: 'ib-link-1',
+          kind: 'link_unconfirmed',
+          project_id: 'p1',
+          task_id: 't-link-pending',
+          ref_id: 't-link-pending',
+          title: '통과가 왔는데 이 할일의 것인지 확실하지 않아요',
+          created_at: NOW - 15_000,
+          meta: {
+            task_id: 't-link-pending',
+            task_title: '증거 연결 대기 할일',
+            evidence_id: 'ev-101',
+            reporter_host_id: 'mac-dev',
+            target_head: 'abcdef1234567890',
+            fork_id: 'fork-abc',
+          },
+        },
+        {
+          id: 'ib-check-dup',
+          kind: 'check_task',
+          project_id: 'p1',
+          task_id: 't-link-pending',
+          ref_id: 't-link-pending',
+          title: '검증 기다림: 증거 연결 대기 할일',
+          created_at: NOW - 16_000,
+        },
+      ],
+    });
+
+    const linkPendingRows = m.inboxItems.filter(it => it.targetId === 't-link-pending');
+    assert.equal(linkPendingRows.length, 1, 'task with link_unconfirmed must emit only 1 row');
+    assert.equal(linkPendingRows[0].category, 'link_unconfirmed');
+    assert.equal(linkPendingRows[0].kindLabel, '연결 확인');
+    assert.deepEqual(
+      Array.from(linkPendingRows[0].actions, a => a.label),
+      ['이 할일의 통과가 맞아요', '아니에요']
+    );
+
+    const verifyOnlyRows = m.inboxItems.filter(it => it.targetId === 't-verify-only');
+    assert.equal(verifyOnlyRows.length, 1, 'verifying task without link_unconfirmed must still emit 1 row');
+    assert.equal(verifyOnlyRows[0].category, 'waiting_verify');
+    assert.equal(verifyOnlyRows[0].kindLabel, '검증 기다림');
+
+    assert.equal(m.inboxItems.length, 2);
+    assert.equal(m.topInbox.length, 2);
+    assert.equal(m.kpiMap.inboxCount, 2);
+    assert.equal(m.kpis.find(k => k.key === 'inbox').display, '2');
+  });
+
   console.log(`ALL_V024_HOME_MODEL_TESTS_PASS (${passed} checks, html=${htmlPath})`);
 }
 
