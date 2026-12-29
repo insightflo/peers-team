@@ -49,6 +49,10 @@ VALID_THREAD_STATUSES = frozenset({"open", "needs_human", "resolved", "deferred"
 VALID_BRANCH_MODES = frozenset({"two_tier", "direct"})
 VALID_PROJECT_STATUSES = frozenset({"active", "paused", "archived"})
 VALID_MERGE_STRATEGIES = frozenset({"squash", "merge", "rebase"})
+OWNER_PERSON_ID = "owner"
+OWNER_DISPLAY_NAME = "대표"
+VALID_ASSIGNEE_KINDS = frozenset({"agent", "human"})
+HUMAN_THREAD_AUTHOR_NAMES = frozenset({"human", "user", "pm", "owner", "system"})
 
 REPO_PATTERN = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 PROJECT_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -154,6 +158,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   depends_on     TEXT NOT NULL DEFAULT '[]',
   sort_order     INTEGER NOT NULL DEFAULT 0,
   assignee_id    TEXT REFERENCES members(peer_id),
+  assignee_kind  TEXT NOT NULL DEFAULT 'agent',
+  assignee_person_id TEXT,
   verifier_id    TEXT REFERENCES members(peer_id),
   status         TEXT NOT NULL DEFAULT 'queued',
   attempt        INTEGER NOT NULL DEFAULT 0,
@@ -360,6 +366,15 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE tasks ADD COLUMN version INTEGER NOT NULL DEFAULT 1"
         )
+    if "assignee_kind" not in task_cols:
+        conn.execute(
+            "ALTER TABLE tasks ADD COLUMN assignee_kind TEXT NOT NULL DEFAULT 'agent'"
+        )
+    if "assignee_person_id" not in task_cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN assignee_person_id TEXT")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tasks_assignee_person ON tasks(assignee_person_id, status)"
+    )
     conn.execute("PRAGMA foreign_keys=ON;")
 
 
@@ -564,7 +579,7 @@ def _project_summary(conn: sqlite3.Connection, project_id: str) -> dict[str, int
         """
         SELECT t.status, t.pr_number, t.lease_until, t.last_heartbeat, t.updated_at,
                t.proposed_by_person_id, t.approved_at,
-               t.assignee_id,
+               t.assignee_id, t.assignee_kind, t.assignee_person_id,
                d.last_seen_at AS _assignee_device_last_seen_at,
                d.status AS _assignee_device_status
         FROM tasks t
@@ -593,8 +608,10 @@ def _project_summary(conn: sqlite3.Connection, project_id: str) -> dict[str, int
             t["_assignee_device_last_seen_at"],
             t["_assignee_device_status"],
             current_ms,
+            assignee_kind=t["assignee_kind"],
+            assignee_person_id=t["assignee_person_id"],
         )
-        is_quiet_stuck = pres_info["maybe_stuck"]
+        is_quiet_stuck = not is_human_assignee(t) and pres_info["maybe_stuck"]
         if is_quiet_stuck:
             task_quiet_device += 1
         if st not in ("running", "verifying"):
@@ -928,14 +945,126 @@ def is_fresh_liveness_ts(ts: int | str | None, now: int) -> bool:
     )
 
 
+def _is_human_assignee_fields(
+    assignee_kind: str | None, assignee_person_id: str | None
+) -> bool:
+    if (assignee_kind or "").strip() == "human":
+        return True
+    return bool(isinstance(assignee_person_id, str) and assignee_person_id.strip())
+
+
+def is_human_assignee(task: sqlite3.Row | dict[str, Any]) -> bool:
+    """Return True when a task row or dict is assigned to a human."""
+    keys = task.keys() if hasattr(task, "keys") else ()
+    kind = task["assignee_kind"] if "assignee_kind" in keys else None
+    person_id = task["assignee_person_id"] if "assignee_person_id" in keys else None
+    return _is_human_assignee_fields(kind, person_id)
+
+
+def _is_human_actor(actor: str | None) -> bool:
+    return (actor or "").strip().lower() in HUMAN_THREAD_AUTHOR_NAMES
+
+
+def is_task_human_assigned(conn: sqlite3.Connection, task_id: str) -> bool:
+    """Return True when the given task row in SQLite is currently assigned to a human."""
+    row = conn.execute(
+        "SELECT assignee_kind, assignee_person_id FROM tasks WHERE task_id = ?",
+        (task_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    return _is_human_assignee_fields(row["assignee_kind"], row["assignee_person_id"])
+
+
+def validate_human_person_id(
+    conn: sqlite3.Connection, person_id: str, project_id: str
+) -> str:
+    """Validate a human assignee ID ('owner' or an active invited person)."""
+    pid = (person_id or "").strip()
+    if not pid:
+        raise ValueError("사람 담당자 ID(assignee_person_id)를 입력해 주세요.")
+    if pid == OWNER_PERSON_ID:
+        return OWNER_PERSON_ID
+    if _table_exists(conn, "people"):
+        row = conn.execute(
+            "SELECT status FROM people WHERE person_id = ?", (pid,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"등록되지 않은 사람입니다: {pid}")
+        if row["status"] != "active":
+            raise ValueError(f"제외된 사람에게는 할일을 맡길 수 없습니다: {pid}")
+        if _table_exists(conn, "person_projects"):
+            allowed = conn.execute(
+                """
+                SELECT 1
+                FROM people p
+                JOIN person_projects pp ON pp.person_id = p.person_id
+                WHERE p.person_id = ? AND p.status = 'active' AND pp.project_id = ?
+                """,
+                (pid, project_id),
+            ).fetchone()
+            if allowed is None:
+                raise ValueError(f"이 프로젝트에 접근할 수 없는 사람입니다: {pid}")
+    return pid
+
+
+def check_not_human_assigned(conn: sqlite3.Connection, task_id: str) -> None:
+    """Raise ConflictError when a task is assigned to a human."""
+    if _table_exists(conn, "people"):
+        row = conn.execute(
+            """
+            SELECT t.assignee_kind, t.assignee_person_id, hp.display_name
+            FROM tasks t
+            LEFT JOIN people hp ON hp.person_id = t.assignee_person_id
+            WHERE t.task_id = ?
+            """,
+            (task_id,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """
+            SELECT assignee_kind, assignee_person_id, NULL AS display_name
+            FROM tasks
+            WHERE task_id = ?
+            """,
+            (task_id,),
+        ).fetchone()
+    if row is None:
+        return
+    if not _is_human_assignee_fields(row["assignee_kind"], row["assignee_person_id"]):
+        return
+    pid = (row["assignee_person_id"] or "").strip()
+    pname = (row["display_name"] or "").strip()
+    if pid == OWNER_PERSON_ID:
+        who = OWNER_DISPLAY_NAME
+    elif pname:
+        who = pname
+    elif pid:
+        who = pid
+    else:
+        who = "사람"
+    raise ConflictError(
+        f"Task {task_id} is assigned to a human ({who}); agents cannot claim it. "
+        f"Call next_task for other work. "
+        f"(사람 담당자 '{who}'에게 맡겨진 할일은 에이전트가 가져갈 수 없습니다. 다른 할일은 next_task로 받으세요.)"
+    )
+
+
 def _task_device_presence_info(
     status: str | None,
     assignee_id: str | None,
     device_last_seen_at: int | str | None,
     device_status: str | None,
     now: int,
+    *,
+    assignee_kind: str | None = None,
+    assignee_person_id: str | None = None,
 ) -> dict[str, Any]:
-    if not assignee_id or device_status is None:
+    if (
+        _is_human_assignee_fields(assignee_kind, assignee_person_id)
+        or not assignee_id
+        or device_status is None
+    ):
         return {
             "device_presence": None,
             "device_silent": False,
@@ -989,6 +1118,26 @@ def _enrich_task_row(row: sqlite3.Row, now: int | None = None) -> dict[str, Any]
     d["start_at"] = d.get("start_at")
     d["sort_order"] = int(d.get("sort_order") or 0)
     d["version"] = int(d.get("version") or 1)
+    raw_kind = (d.get("assignee_kind") or "agent").strip()
+    raw_person = d.get("assignee_person_id")
+    has_person = bool(isinstance(raw_person, str) and raw_person.strip())
+    has_agent = bool(isinstance(d.get("assignee_id"), str) and d["assignee_id"].strip())
+    if raw_kind == "human" or has_person:
+        d["assignee_kind"] = "human"
+    elif has_agent:
+        d["assignee_kind"] = "agent"
+    else:
+        d["assignee_kind"] = None
+    if "assignee_person_id" not in d:
+        d["assignee_person_id"] = None
+    if "assignee_person" not in d:
+        if d["assignee_kind"] == "human":
+            pid = (raw_person or "").strip()
+            d["assignee_person"] = (
+                OWNER_DISPLAY_NAME if pid == OWNER_PERSON_ID else (pid or None)
+            )
+        else:
+            d["assignee_person"] = None
     current_ms = now_ms() if now is None else int(now)
     pres_info = _task_device_presence_info(
         d.get("status"),
@@ -996,6 +1145,8 @@ def _enrich_task_row(row: sqlite3.Row, now: int | None = None) -> dict[str, Any]
         device_last_seen_at,
         device_status,
         current_ms,
+        assignee_kind=d.get("assignee_kind"),
+        assignee_person_id=d.get("assignee_person_id"),
     )
     d["device_presence"] = pres_info["device_presence"]
     d["device_silent"] = pres_info["device_silent"]
@@ -1269,12 +1420,81 @@ def _close_auto_blocker_threads(
         )
 
 
+def _task_select_sql(conn: sqlite3.Connection, where_sql: str = "", order_sql: str = "") -> str:
+    has_people = _table_exists(conn, "people")
+    if has_people:
+        dev_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(devices)").fetchall()
+        }
+        has_dev_person = "person_id" in dev_cols
+        name_expr = (
+            "CASE "
+            f"WHEN t.assignee_kind = 'human' AND t.assignee_person_id = '{OWNER_PERSON_ID}' THEN '{OWNER_DISPLAY_NAME}' "
+            "WHEN t.assignee_kind = 'human' AND t.assignee_person_id IS NOT NULL THEN COALESCE(hp.display_name, t.assignee_person_id) "
+            "ELSE m.display_name "
+            "END AS assignee_name"
+        )
+        person_else = "ap.display_name" if has_dev_person else "NULL"
+        person_expr = (
+            "CASE "
+            f"WHEN t.assignee_kind = 'human' AND t.assignee_person_id = '{OWNER_PERSON_ID}' THEN '{OWNER_DISPLAY_NAME}' "
+            "WHEN t.assignee_kind = 'human' AND t.assignee_person_id IS NOT NULL THEN COALESCE(hp.display_name, t.assignee_person_id) "
+            f"ELSE {person_else} "
+            "END AS assignee_person"
+        )
+        extra_joins = (
+            "LEFT JOIN people hp ON hp.person_id = t.assignee_person_id\n        "
+            + ("LEFT JOIN people ap ON ap.person_id = d.person_id" if has_dev_person else "")
+        )
+    else:
+        name_expr = (
+            "CASE "
+            f"WHEN t.assignee_kind = 'human' AND t.assignee_person_id = '{OWNER_PERSON_ID}' THEN '{OWNER_DISPLAY_NAME}' "
+            "WHEN t.assignee_kind = 'human' AND t.assignee_person_id IS NOT NULL THEN t.assignee_person_id "
+            "ELSE m.display_name "
+            "END AS assignee_name"
+        )
+        person_expr = (
+            "CASE "
+            f"WHEN t.assignee_kind = 'human' AND t.assignee_person_id = '{OWNER_PERSON_ID}' THEN '{OWNER_DISPLAY_NAME}' "
+            "WHEN t.assignee_kind = 'human' AND t.assignee_person_id IS NOT NULL THEN t.assignee_person_id "
+            "ELSE NULL "
+            "END AS assignee_person"
+        )
+        extra_joins = ""
+
+    is_human_sql = "(t.assignee_kind = 'human' OR (t.assignee_person_id IS NOT NULL AND t.assignee_person_id != ''))"
+    return f"""
+        SELECT
+            t.*,
+            a.name AS area_name,
+            {name_expr},
+            m.host_id AS assignee_host,
+            CASE WHEN {is_human_sql} THEN NULL ELSE d.last_seen_at END AS _assignee_device_last_seen_at,
+            CASE WHEN {is_human_sql} THEN NULL ELSE d.status END AS _assignee_device_status,
+            {person_expr},
+            ms.title AS milestone_title,
+            (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count
+        FROM tasks t
+        LEFT JOIN areas a ON a.area_id = t.area_id
+        LEFT JOIN members m ON m.peer_id = t.assignee_id
+        LEFT JOIN devices d ON d.host_id = m.host_id
+        {extra_joins}
+        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+        {where_sql}
+        {order_sql}
+    """
+
+
 def list_tasks(
     conn: sqlite3.Connection,
     project_id: str | None = None,
     milestone_id: str | None = None,
     status: str | None = None,
     area_id: str | None = None,
+    assignee_kind: str | None = None,
+    assignee_person_id: str | None = None,
+    assignee_id: str | None = None,
     now: int | None = None,
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
@@ -1288,6 +1508,37 @@ def list_tasks(
     if area_id:
         clauses.append("t.area_id = ?")
         params.append(area_id)
+    if assignee_kind is not None:
+        kind = assignee_kind.strip()
+        if kind:
+            if kind == "human":
+                clauses.append(
+                    "(t.assignee_kind = 'human' OR (t.assignee_person_id IS NOT NULL AND t.assignee_person_id != ''))"
+                )
+            elif kind == "agent":
+                clauses.append(
+                    "(COALESCE(t.assignee_kind, 'agent') != 'human' AND t.assignee_id IS NOT NULL AND t.assignee_id != '')"
+                )
+            elif kind in ("none", "unassigned"):
+                clauses.append(
+                    "((t.assignee_id IS NULL OR t.assignee_id = '') "
+                    "AND (t.assignee_person_id IS NULL OR t.assignee_person_id = '') "
+                    "AND COALESCE(t.assignee_kind, 'agent') != 'human')"
+                )
+            else:
+                raise ValueError(f"Invalid assignee_kind filter: {kind}")
+    if assignee_person_id is not None:
+        pid = assignee_person_id.strip()
+        if pid:
+            clauses.append("t.assignee_kind = 'human' AND t.assignee_person_id = ?")
+            params.append(pid)
+    if assignee_id is not None:
+        aid = assignee_id.strip()
+        if aid:
+            clauses.append(
+                "COALESCE(t.assignee_kind, 'agent') != 'human' AND t.assignee_id = ?"
+            )
+            params.append(aid)
     if status:
         statuses = [s.strip() for s in status.split(",") if s.strip()]
         if len(statuses) == 1:
@@ -1299,26 +1550,11 @@ def list_tasks(
             params.extend(statuses)
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    sql = f"""
-        SELECT
-            t.*,
-            a.name AS area_name,
-            m.display_name AS assignee_name,
-            m.host_id AS assignee_host,
-            d.last_seen_at AS _assignee_device_last_seen_at,
-            d.status AS _assignee_device_status,
-            ms.title AS milestone_title,
-            (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count
-        FROM tasks t
-        LEFT JOIN areas a ON a.area_id = t.area_id
-        LEFT JOIN members m ON m.peer_id = t.assignee_id
-        LEFT JOIN devices d ON d.host_id = m.host_id
-        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
-        {where_sql}
-        ORDER BY
-            t.sort_order ASC,
-            t.created_at ASC
-    """
+    sql = _task_select_sql(
+        conn,
+        where_sql=where_sql,
+        order_sql="ORDER BY t.sort_order ASC, t.created_at ASC",
+    )
     rows = conn.execute(sql, params).fetchall()
     current_ms = now_ms() if now is None else int(now)
     tasks = [_enrich_task_row(r, now=current_ms) for r in rows]
@@ -1326,26 +1562,146 @@ def list_tasks(
     return tasks
 
 
+def list_human_tasks(
+    conn: sqlite3.Connection,
+    person_id: str,
+    project_id: str | None = None,
+    status: str | None = None,
+    now: int | None = None,
+) -> list[dict[str, Any]]:
+    """List tasks assigned to a human ('owner' or invited person_id)."""
+    return list_tasks(
+        conn,
+        project_id=project_id,
+        status=status,
+        assignee_kind="human",
+        assignee_person_id=person_id,
+        now=now,
+    )
+
+
+def require_assignee_for_running(
+    conn: sqlite3.Connection,
+    task_id: str,
+    incoming_assignee_id: str | None = None,
+    incoming_assignee_person_id: str | None = None,
+) -> None:
+    """Raise ValueError when transitioning an unassigned task to running."""
+    if _non_empty_trimmed(incoming_assignee_id) or _non_empty_trimmed(
+        incoming_assignee_person_id
+    ):
+        return
+    row = conn.execute(
+        "SELECT assignee_id, assignee_kind, assignee_person_id FROM tasks WHERE task_id = ?",
+        (task_id,),
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"Task not found: {task_id}")
+    has_agent = bool(_non_empty_trimmed(row["assignee_id"]))
+    has_human = (
+        (row["assignee_kind"] or "").strip() == "human"
+        and bool(_non_empty_trimmed(row["assignee_person_id"]))
+    )
+    if has_agent or has_human:
+        return
+    raise ValueError(
+        "누가 할지 먼저 정해 주세요. 담당자를 지정한 뒤 '하는 중'으로 옮길 수 있습니다."
+    )
+
+
+def assign_task_to_human(
+    conn: sqlite3.Connection,
+    task_id: str,
+    person_id: str,
+    actor: str = "human",
+    expected_version: int | None = None,
+) -> dict[str, Any]:
+    """Assign a task directly to a human with CAS expected_version support.
+
+    Clears agent-only assignee_id, lease_until, and broker_msg_id and increments version.
+    """
+    parsed_expected_version = _parse_expected_version(expected_version)
+    with transaction(conn):
+        existing = conn.execute(
+            """
+            SELECT project_id, status, assignee_id, assignee_kind, assignee_person_id, version
+            FROM tasks WHERE task_id = ?
+            """,
+            (task_id,),
+        ).fetchone()
+        if existing is None:
+            raise LookupError(f"Task not found: {task_id}")
+        cur_status = existing["status"]
+        if cur_status in CLOSED_TASK_STATUSES:
+            raise ConflictError(
+                f"Cannot assign closed task {task_id} (status '{cur_status}')."
+            )
+        current_version = int(existing["version"] or 1)
+        cas_version = (
+            parsed_expected_version
+            if parsed_expected_version is not None
+            else current_version
+        )
+        if current_version != cas_version:
+            raise ConflictError(
+                f"Task was updated concurrently (expected version {cas_version}, "
+                f"current {current_version}); please re-read and retry."
+            )
+        valid_person_id = validate_human_person_id(
+            conn, person_id, existing["project_id"]
+        )
+        ts = now_ms()
+        actor_clean = (actor or "human").strip() or "human"
+        cur = conn.execute(
+            """
+            UPDATE tasks
+            SET assignee_kind = 'human',
+                assignee_person_id = ?,
+                assignee_id = NULL,
+                lease_until = NULL,
+                broker_msg_id = NULL,
+                updated_at = ?,
+                version = version + 1
+            WHERE task_id = ? AND version = ?
+            """,
+            (valid_person_id, ts, task_id, cas_version),
+        )
+        if cur.rowcount != 1:
+            raise ConflictError(
+                f"Task was updated concurrently (expected version {cas_version}); "
+                "please re-read and retry."
+            )
+        conn.execute(
+            """
+            INSERT INTO task_audit (task_id, at, actor, event, detail)
+            VALUES (?, ?, ?, 'assigned_human', ?)
+            """,
+            (
+                task_id,
+                ts,
+                actor_clean,
+                json.dumps(
+                    {
+                        "from_assignee_kind": existing["assignee_kind"],
+                        "from_assignee_id": existing["assignee_id"],
+                        "from_assignee_person_id": existing["assignee_person_id"],
+                        "assignee_kind": "human",
+                        "assignee_person_id": valid_person_id,
+                    },
+                    ensure_ascii=False,
+                ),
+            ),
+        )
+
+    updated = get_task(conn, task_id)
+    assert updated is not None
+    return updated
+
+
 def get_task(
     conn: sqlite3.Connection, task_id: str, now: int | None = None
 ) -> dict[str, Any] | None:
-    sql = """
-        SELECT
-            t.*,
-            a.name AS area_name,
-            m.display_name AS assignee_name,
-            m.host_id AS assignee_host,
-            d.last_seen_at AS _assignee_device_last_seen_at,
-            d.status AS _assignee_device_status,
-            ms.title AS milestone_title,
-            (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count
-        FROM tasks t
-        LEFT JOIN areas a ON a.area_id = t.area_id
-        LEFT JOIN members m ON m.peer_id = t.assignee_id
-        LEFT JOIN devices d ON d.host_id = m.host_id
-        LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
-        WHERE t.task_id = ?
-    """
+    sql = _task_select_sql(conn, where_sql="WHERE t.task_id = ?")
     row = conn.execute(sql, (task_id,)).fetchone()
     if row is None:
         return None
@@ -1621,20 +1977,48 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
     if branch is None:
         branch = area["branch"] if area["branch_mode"] == "direct" else f"task/{task_id}"
 
+    raw_assignee_id = _non_empty_trimmed(data.get("assignee_id"))
+    raw_assignee_kind = _non_empty_trimmed(data.get("assignee_kind"))
+    raw_assignee_person_id = _non_empty_trimmed(data.get("assignee_person_id"))
+    if raw_assignee_kind is not None and raw_assignee_kind not in VALID_ASSIGNEE_KINDS:
+        raise ValueError(
+            f"Invalid assignee_kind: {raw_assignee_kind} (expected 'agent' or 'human')."
+        )
+    if raw_assignee_kind == "human" or raw_assignee_person_id is not None:
+        if raw_assignee_id is not None:
+            raise ValueError(
+                "에이전트 담당자(assignee_id)와 사람 담당자(assignee_person_id)를 동시에 지정할 수 없습니다."
+            )
+        if raw_assignee_kind == "agent":
+            raise ValueError(
+                "assignee_kind='agent'일 때는 assignee_person_id를 지정할 수 없습니다."
+            )
+        if raw_assignee_person_id is None:
+            raise ValueError("사람 담당자(assignee_person_id)를 선택해 주세요.")
+        assignee_id = None
+        assignee_kind = "human"
+        assignee_person_id = validate_human_person_id(
+            conn, raw_assignee_person_id, project_id
+        )
+    else:
+        assignee_id = raw_assignee_id
+        assignee_kind = "agent"
+        assignee_person_id = None
+
     with transaction(conn):
         conn.execute(
             """
             INSERT INTO tasks (
                 task_id, project_id, milestone_id, area_id, parent_task_id,
                 title, priority, start_at, due_at, depends_on, sort_order,
-                assignee_id, verifier_id,
+                assignee_id, assignee_kind, assignee_person_id, verifier_id,
                 status, attempt, broker_msg_id, fork_id, target_head, branch,
                 pr_number, merge_sha, lease_until, last_heartbeat, reworks,
                 close_reason, created_by, created_at, updated_at
             ) VALUES (
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?,
-                ?, ?,
+                ?, ?, ?, ?,
                 ?, ?, ?, ?, ?, ?,
                 ?, ?, ?, ?, ?,
                 ?, ?, ?, ?
@@ -1652,7 +2036,9 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
                 due_at,
                 json.dumps(depends_on, ensure_ascii=False),
                 sort_order,
-                data.get("assignee_id"),
+                assignee_id,
+                assignee_kind,
+                assignee_person_id,
                 data.get("verifier_id"),
                 status,
                 int(data.get("attempt") or 0),
@@ -1797,23 +2183,113 @@ def update_task(
             if area["area_id"] != existing["area_id"]:
                 changes["area_id"] = {"from": existing["area_id"], "to": area["area_id"]}
 
-        if "assignee_id" in data:
-            raw_assignee = data.get("assignee_id")
-            if raw_assignee is None or raw_assignee == "":
-                assignee_id = None
-            else:
-                assignee_id = str(raw_assignee).strip()
+        if (
+            "assignee_id" in data
+            or "assignee_kind" in data
+            or "assignee_person_id" in data
+        ):
+            old_assignee = existing["assignee_id"]
+            old_kind = (existing["assignee_kind"] or "agent").strip()
+            old_person = existing["assignee_person_id"]
+
+            has_kind = "assignee_kind" in data
+            has_person = "assignee_person_id" in data
+            has_agent = "assignee_id" in data
+
+            req_kind_raw: str | None = None
+            if has_kind:
+                raw_k = data.get("assignee_kind")
+                req_kind_raw = "" if raw_k is None else str(raw_k).strip()
+                if req_kind_raw and req_kind_raw not in VALID_ASSIGNEE_KINDS:
+                    raise ValueError(
+                        f"Invalid assignee_kind: {req_kind_raw} (expected 'agent' or 'human')."
+                    )
+
+            req_agent_present = False
+            req_agent_val: str | None = None
+            if has_agent:
+                req_agent_present = True
+                raw_a = data.get("assignee_id")
+                s_a = "" if raw_a is None else str(raw_a).strip()
+                req_agent_val = s_a or None
+
+            req_person_present = False
+            req_person_val: str | None = None
+            if has_person:
+                req_person_present = True
+                raw_p = data.get("assignee_person_id")
+                s_p = "" if raw_p is None else str(raw_p).strip()
+                req_person_val = s_p or None
+
+            if req_agent_val is not None and req_person_val is not None:
+                raise ValueError(
+                    "에이전트 담당자(assignee_id)와 사람 담당자(assignee_person_id)를 동시에 지정할 수 없습니다."
+                )
+            if req_kind_raw == "human" and req_agent_val is not None:
+                raise ValueError(
+                    "assignee_kind='human'일 때는 assignee_id를 지정할 수 없습니다."
+                )
+            if req_kind_raw == "agent" and req_person_val is not None:
+                raise ValueError(
+                    "assignee_kind='agent'일 때는 assignee_person_id를 지정할 수 없습니다."
+                )
+
+            clear_agent_lease = False
+            if req_kind_raw == "human" or req_person_val is not None:
+                if req_person_present:
+                    if req_person_val is None:
+                        raise ValueError(
+                            "사람 담당자(assignee_person_id)를 선택해 주세요."
+                        )
+                    target_person = req_person_val
+                else:
+                    if not old_person:
+                        raise ValueError(
+                            "사람 담당자(assignee_person_id)를 선택해 주세요."
+                        )
+                    target_person = old_person
+                valid_person = validate_human_person_id(
+                    conn, target_person, existing["project_id"]
+                )
+                new_assignee = None
+                new_kind = "human"
+                new_person: str | None = valid_person
+                clear_agent_lease = True
+            elif req_agent_val is not None:
                 mem = conn.execute(
-                    "SELECT 1 FROM members WHERE peer_id = ?", (assignee_id,)
+                    "SELECT 1 FROM members WHERE peer_id = ?", (req_agent_val,)
                 ).fetchone()
                 if mem is None:
-                    raise ValueError(f"Unknown assignee_id: {assignee_id}")
-            updates["assignee_id"] = assignee_id
-            if assignee_id != existing["assignee_id"]:
-                changes["assignee_id"] = {
-                    "from": existing["assignee_id"],
-                    "to": assignee_id,
-                }
+                    raise ValueError(f"Unknown assignee_id: {req_agent_val}")
+                new_assignee = req_agent_val
+                new_kind = "agent"
+                new_person = None
+            elif (
+                req_kind_raw == ""
+                or (req_agent_present and req_agent_val is None)
+                or (req_person_present and req_person_val is None)
+            ):
+                new_assignee = None
+                new_kind = "agent"
+                new_person = None
+                clear_agent_lease = old_kind == "human"
+            else:
+                new_assignee = old_assignee
+                new_kind = "agent"
+                new_person = None
+
+            updates["assignee_id"] = new_assignee
+            updates["assignee_kind"] = new_kind
+            updates["assignee_person_id"] = new_person
+            if clear_agent_lease:
+                updates["lease_until"] = None
+                updates["broker_msg_id"] = None
+            if new_assignee != old_assignee:
+                changes["assignee_id"] = {"from": old_assignee, "to": new_assignee}
+            if new_kind != old_kind:
+                changes["assignee_kind"] = {"from": old_kind, "to": new_kind}
+            if new_person != old_person:
+                changes["assignee_person_id"] = {"from": old_person, "to": new_person}
 
         if "priority" in data:
             priority = data.get("priority")
@@ -1956,6 +2432,15 @@ def transition_task(
             )
 
         old_status = existing["status"]
+        existing_is_human = is_human_assignee(existing)
+        incoming_assignee = _non_empty_trimmed(assignee_id)
+        if (
+            incoming_assignee is not None
+            and existing_is_human
+            and not _is_human_actor(actor)
+        ):
+            check_not_human_assigned(conn, task_id)
+
         ts = now_ms()
         new_attempt = existing["attempt"] + (1 if new_status == "requeued" else 0)
         effective_close_reason = (
@@ -1963,12 +2448,23 @@ def transition_task(
             if new_status in ("cancelled", "human_closed")
             else existing["close_reason"]
         )
-        effective_assignee = (
-            assignee_id if assignee_id is not None else existing["assignee_id"]
-        )
+        if incoming_assignee is not None:
+            effective_assignee = incoming_assignee
+            effective_assignee_kind = "agent"
+            effective_assignee_person = None
+            effective_is_human = False
+        else:
+            effective_assignee = existing["assignee_id"]
+            effective_assignee_kind = (existing["assignee_kind"] or "agent").strip()
+            effective_assignee_person = existing["assignee_person_id"]
+            effective_is_human = existing_is_human
         effective_priority = priority if priority is not None else existing["priority"]
-        effective_lease = lease_after_status_change(
-            old_status, new_status, existing["lease_until"], ts
+        effective_lease = (
+            None
+            if effective_is_human
+            else lease_after_status_change(
+                old_status, new_status, existing["lease_until"], ts
+            )
         )
         # Back in the queue, or restarted after a block, the task gets a new run; evidence of
         # the old one comes too late.
@@ -1984,6 +2480,8 @@ def transition_task(
                 attempt = ?,
                 close_reason = ?,
                 assignee_id = ?,
+                assignee_kind = ?,
+                assignee_person_id = ?,
                 priority = ?,
                 lease_until = ?,
                 fork_id = ?,
@@ -1996,6 +2494,8 @@ def transition_task(
                 new_attempt,
                 effective_close_reason,
                 effective_assignee,
+                effective_assignee_kind,
+                effective_assignee_person,
                 effective_priority,
                 effective_lease,
                 effective_fork_id,
@@ -3142,6 +3642,26 @@ def resolve_thread(
     }
 
 
+def _task_assignee_name_sql(conn: sqlite3.Connection) -> tuple[str, str]:
+    """Return (assignee_name SQL expr, optional LEFT JOIN people clause) for alias ``t``/``m``."""
+    has_person = "(t.assignee_person_id IS NOT NULL AND TRIM(t.assignee_person_id) != '')"
+    if _table_exists(conn, "people"):
+        human_val = "COALESCE(NULLIF(TRIM(hp.display_name), ''), TRIM(t.assignee_person_id))"
+        people_join = "LEFT JOIN people hp ON hp.person_id = t.assignee_person_id"
+    else:
+        human_val = "TRIM(t.assignee_person_id)"
+        people_join = ""
+    name_expr = (
+        "CASE "
+        f"WHEN TRIM(t.assignee_person_id) = '{OWNER_PERSON_ID}' THEN '{OWNER_DISPLAY_NAME}' "
+        f"WHEN {has_person} THEN {human_val} "
+        "WHEN t.assignee_kind = 'human' THEN NULL "
+        "ELSE m.display_name "
+        "END AS assignee_name"
+    )
+    return name_expr, people_join
+
+
 def list_inbox(
     conn: sqlite3.Connection, project_id: str | None = None
 ) -> list[dict[str, Any]]:
@@ -3150,6 +3670,20 @@ def list_inbox(
     proj_filter_a = "AND a.project_id = ?" if project_id else ""
     proj_filter_th = "AND th.project_id = ?" if project_id else ""
     proj_filter_t = "AND t.project_id = ?" if project_id else ""
+    assignee_name_expr, people_join = _task_assignee_name_sql(conn)
+    dev_cols = {
+        r["name"] for r in conn.execute("PRAGMA table_info(devices)").fetchall()
+    }
+    has_member_check = "person_id" in dev_cols and _table_exists(conn, "evidence")
+    member_check_exists = (
+        "EXISTS ("
+        "SELECT 1 FROM evidence e "
+        "JOIN devices d ON d.host_id = e.reporter_host_id "
+        "WHERE e.task_id = t.task_id "
+        "AND e.reject_reason = 'member_check_pending' "
+        "AND d.person_id IS NOT NULL"
+        ")"
+    )
 
     area_name_rows = conn.execute("SELECT area_id, name FROM areas").fetchall()
     id_to_name = {r["area_id"]: r["name"] for r in area_name_rows}
@@ -3197,11 +3731,12 @@ def list_inbox(
         f"""
         SELECT t.*,
                a.name AS area_name,
-               m.display_name AS assignee_name,
+               {assignee_name_expr},
                ms.title AS milestone_title
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
+        {people_join}
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         WHERE t.status = 'blocked' {proj_filter_t}
         """,
@@ -3286,7 +3821,7 @@ def list_inbox(
             else "warn"
         )
         area_label = t["area_name"] or t["area_id"]
-        assignee = t["assignee_name"] or "미배정"
+        assignee = (t["assignee_name"] or "").strip() or "미배정"
         attempt = t["attempt"]
         reworks = t["reworks"]
         block_reason = block_reasons.get(tid)
@@ -3330,11 +3865,12 @@ def list_inbox(
         f"""
         SELECT t.*,
                a.name AS area_name,
-               m.display_name AS assignee_name,
+               {assignee_name_expr},
                ms.title AS milestone_title
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
+        {people_join}
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         WHERE t.status = 'verified' {proj_filter_t}
         """,
@@ -3346,6 +3882,7 @@ def list_inbox(
             continue
         sla_breached = (t["updated_at"] or t["created_at"]) < cutoff_24h
         area_label = t["area_name"] or t["area_id"]
+        assignee = (t["assignee_name"] or "").strip() or "미배정"
         items.append(
             {
                 "id": f"inbox-merge-{t['task_id']}",
@@ -3356,7 +3893,7 @@ def list_inbox(
                     if t["pr_number"]
                     else f"완료 확인 대기: {t['title']} (연결된 PR 없음)"
                 ),
-                "subtitle": f"영역: {area_label} · 담당: {t['assignee_name'] or '미배정'}",
+                "subtitle": f"영역: {area_label} · 담당: {assignee}",
                 "ref_id": t["task_id"],
                 "area_id": t["area_id"],
                 "area_name": area_label,
@@ -3374,21 +3911,73 @@ def list_inbox(
             }
         )
 
-    # 5. check_task (finished work whose check is overdue)
+    # 5. member_check (verifying tasks carrying evidence from an invited member device)
+    if has_member_check:
+        member_check_rows = conn.execute(
+            f"""
+            SELECT t.*,
+                   a.name AS area_name,
+                   {assignee_name_expr},
+                   ms.title AS milestone_title
+            FROM tasks t
+            LEFT JOIN areas a ON a.area_id = t.area_id
+            LEFT JOIN members m ON m.peer_id = t.assignee_id
+            {people_join}
+            LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+            WHERE t.status = 'verifying'
+              AND {member_check_exists} {proj_filter_t}
+            """,
+            params,
+        ).fetchall()
+        for t in member_check_rows:
+            if t["task_id"] in blocked_task_ids:
+                continue
+            area_label = t["area_name"] or t["area_id"]
+            assignee = (t["assignee_name"] or "").strip() or "미배정"
+            items.append(
+                {
+                    "id": f"inbox-member-check-{t['task_id']}",
+                    "kind": "member_check",
+                    "severity": "warn",
+                    "title": f"팀원 검증 확인 대기: {t['title']}",
+                    "subtitle": (
+                        f"영역: {area_label} · 담당: {assignee}"
+                        " · 주인 컴퓨터의 검증 또는 확인이 필요합니다"
+                    ),
+                    "ref_id": t["task_id"],
+                    "area_id": t["area_id"],
+                    "area_name": area_label,
+                    "created_at": t["updated_at"] or t["created_at"],
+                    "meta": {
+                        "milestone_id": t["milestone_id"],
+                        "milestone_title": t["milestone_title"],
+                        "affected_areas": [area_label] if area_label else [],
+                        "task_id": t["task_id"],
+                        "task_title": t["title"],
+                        "pr_number": t["pr_number"],
+                        "branch": t["branch"],
+                    },
+                }
+            )
+
+    # 6. check_task (finished work whose check is overdue, excluding member_check items)
     # Imported here because state_machine imports this module at load time.
     from .state_machine import TTL_VERIFYING_MS
 
+    not_member_check_sql = f"AND NOT {member_check_exists}" if has_member_check else ""
     overdue_rows = conn.execute(
         f"""
         SELECT t.*,
                a.name AS area_name,
-               m.display_name AS assignee_name,
+               {assignee_name_expr},
                ms.title AS milestone_title
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
+        {people_join}
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         WHERE t.status = 'verifying'
+          {not_member_check_sql}
           AND COALESCE(t.lease_until, t.updated_at + {TTL_VERIFYING_MS}) <= {now_ms()} {proj_filter_t}
         """,
         params,
@@ -3397,6 +3986,7 @@ def list_inbox(
         if t["task_id"] in blocked_task_ids:
             continue
         area_label = t["area_name"] or t["area_id"]
+        assignee = (t["assignee_name"] or "").strip() or "미배정"
         items.append(
             {
                 "id": f"inbox-check-{t['task_id']}",
@@ -3404,7 +3994,7 @@ def list_inbox(
                 "severity": "warn",
                 "title": f"검증 기다림: {t['title']}",
                 "subtitle": (
-                    f"영역: {area_label} · 담당: {t['assignee_name'] or '미배정'}"
+                    f"영역: {area_label} · 담당: {assignee}"
                     " · 다른 에이전트의 검증이 필요합니다"
                 ),
                 "ref_id": t["task_id"],
@@ -3507,12 +4097,14 @@ def list_devices(
                 SELECT COUNT(*)
                 FROM tasks t
                 WHERE t.assignee_id = m.peer_id
+                  AND COALESCE(t.assignee_kind, 'agent') != 'human'
                   AND t.status IN ({active_placeholders})
             ) AS active_tasks,
             (
                 SELECT COUNT(*)
                 FROM tasks t
                 WHERE t.assignee_id = m.peer_id
+                  AND COALESCE(t.assignee_kind, 'agent') != 'human'
                   AND t.status IN ({stuck_placeholders})
             ) AS _stuck_eligible_tasks
         FROM members m
@@ -3616,7 +4208,7 @@ def get_overview(
             "stuck_reason": t.get("stuck_reason"),
         }
         for t in countable_tasks
-        if t.get("maybe_stuck")
+        if not is_human_assignee(t) and t.get("maybe_stuck")
     ]
     stuck_task_count = len(stuck_tasks)
     verified_tasks = sum(1 for t in countable_tasks if t["status"] == "verified")

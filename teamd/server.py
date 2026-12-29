@@ -281,6 +281,17 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/tasks":
+                mine_flag = (self._qparam(query, "mine") or "").lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                )
+                assignee_kind = self._qparam(query, "assignee_kind")
+                assignee_person_id = self._qparam(query, "assignee_person_id")
+                if mine_flag:
+                    assignee_kind = "human"
+                    if not assignee_person_id:
+                        assignee_person_id = db.OWNER_PERSON_ID
                 with self.teamd.db_lock:
                     data = db.list_tasks(
                         self.teamd.conn,
@@ -288,6 +299,9 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                         milestone_id=self._qparam(query, "milestone_id"),
                         status=self._qparam(query, "status"),
                         area_id=self._qparam(query, "area_id"),
+                        assignee_kind=assignee_kind,
+                        assignee_person_id=assignee_person_id,
+                        assignee_id=self._qparam(query, "assignee_id"),
                     )
                 self._send_json(HTTPStatus.OK, {"tasks": data})
                 return
@@ -522,7 +536,65 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
             # POST /api/tasks/<id>/assign
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "tasks" and parts[3] == "assign":
                 task_id = parts[2]
-                assignee_id = body.get("assignee_id")
+                raw_kind = body.get("assignee_kind")
+                if raw_kind is not None and not isinstance(raw_kind, str):
+                    raise ValueError("Invalid assignee_kind (expected 'agent' or 'human').")
+                assignee_kind = (
+                    raw_kind.strip().lower()
+                    if isinstance(raw_kind, str) and raw_kind.strip()
+                    else None
+                )
+                raw_person_id = body.get("assignee_person_id")
+                if raw_person_id is not None and not isinstance(raw_person_id, str):
+                    raise ValueError("assignee_person_id must be a string.")
+                assignee_person_id = (
+                    raw_person_id.strip()
+                    if isinstance(raw_person_id, str) and raw_person_id.strip()
+                    else None
+                )
+                raw_assignee_id = body.get("assignee_id")
+                if raw_assignee_id is not None and not isinstance(raw_assignee_id, str):
+                    raise ValueError("assignee_id must be a string.")
+                assignee_id = raw_assignee_id.strip() if isinstance(raw_assignee_id, str) else ""
+                actor = str(body.get("actor") or "human")
+
+                if assignee_kind is not None and assignee_kind not in db.VALID_ASSIGNEE_KINDS:
+                    raise ValueError(
+                        f"Invalid assignee_kind: {assignee_kind} (expected 'agent' or 'human')."
+                    )
+
+                if assignee_kind == "human" or assignee_person_id is not None:
+                    if assignee_kind == "agent":
+                        raise ValueError(
+                            "assignee_kind='agent'일 때 assignee_person_id를 함께 지정할 수 없습니다."
+                        )
+                    if assignee_id:
+                        raise ValueError(
+                            "에이전트 담당자(assignee_id)와 사람 담당자(assignee_person_id)를 동시에 지정할 수 없습니다."
+                        )
+                    if not assignee_person_id:
+                        raise ValueError("assignee_person_id is required.")
+                    with self.teamd.db_lock:
+                        updated = db.assign_task_to_human(
+                            self.teamd.conn,
+                            task_id=task_id,
+                            person_id=assignee_person_id,
+                            actor=actor,
+                            expected_version=body.get("expected_version"),
+                        )
+                    self.teamd.bus.publish(
+                        "task_assigned",
+                        {
+                            "task_id": task_id,
+                            "assignee_kind": updated.get("assignee_kind"),
+                            "assignee_id": updated.get("assignee_id"),
+                            "assignee_person_id": updated.get("assignee_person_id"),
+                            "status": updated.get("status"),
+                        },
+                    )
+                    self._send_json(HTTPStatus.OK, updated)
+                    return
+
                 if not assignee_id:
                     raise ValueError("assignee_id is required.")
                 dispatch_broker = bool(body.get("dispatch_broker", False))
@@ -530,9 +602,9 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                     updated = state_machine.assign_task(
                         self.teamd.conn,
                         task_id=task_id,
-                        assignee_id=str(assignee_id),
+                        assignee_id=assignee_id,
                         verifier_id=body.get("verifier_id"),
-                        actor=str(body.get("actor") or "human"),
+                        actor=actor,
                         broker_msg_id=body.get("broker_msg_id"),
                     )
                     if dispatch_broker and self.teamd.broker_client is not None:
@@ -547,7 +619,9 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                     "task_assigned",
                     {
                         "task_id": task_id,
+                        "assignee_kind": updated.get("assignee_kind"),
                         "assignee_id": updated.get("assignee_id"),
+                        "assignee_person_id": updated.get("assignee_person_id"),
                         "status": updated.get("status"),
                     },
                 )
@@ -560,6 +634,48 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 new_status = body.get("status")
                 if not new_status:
                     raise ValueError("status is required.")
+                new_status_str = str(new_status)
+                actor = str(body.get("actor") or "human")
+                raw_kind = body.get("assignee_kind")
+                if raw_kind is not None and not isinstance(raw_kind, str):
+                    raise ValueError("Invalid assignee_kind (expected 'agent' or 'human').")
+                assignee_kind = (
+                    raw_kind.strip().lower()
+                    if isinstance(raw_kind, str) and raw_kind.strip()
+                    else None
+                )
+                raw_person_id = body.get("assignee_person_id")
+                if raw_person_id is not None and not isinstance(raw_person_id, str):
+                    raise ValueError("assignee_person_id must be a string.")
+                assignee_person_id = (
+                    raw_person_id.strip()
+                    if isinstance(raw_person_id, str) and raw_person_id.strip()
+                    else None
+                )
+                raw_assignee_id = body.get("assignee_id")
+                if raw_assignee_id is not None and not isinstance(raw_assignee_id, str):
+                    raise ValueError("assignee_id must be a string.")
+                assignee_id = (
+                    raw_assignee_id.strip()
+                    if isinstance(raw_assignee_id, str) and raw_assignee_id.strip()
+                    else None
+                )
+
+                if assignee_kind is not None and assignee_kind not in db.VALID_ASSIGNEE_KINDS:
+                    raise ValueError(
+                        f"Invalid assignee_kind: {assignee_kind} (expected 'agent' or 'human')."
+                    )
+                if assignee_id is not None and assignee_person_id is not None:
+                    raise ValueError(
+                        "에이전트 담당자(assignee_id)와 사람 담당자(assignee_person_id)를 동시에 지정할 수 없습니다."
+                    )
+                if assignee_kind == "human" and assignee_person_id is None:
+                    raise ValueError("사람 담당자(assignee_person_id)를 선택해 주세요.")
+                if assignee_kind == "agent" and assignee_person_id is not None:
+                    raise ValueError(
+                        "assignee_kind='agent'일 때 assignee_person_id를 함께 지정할 수 없습니다."
+                    )
+
                 with self.teamd.db_lock:
                     if not is_person_at_console(self.headers):
                         task = db.get_task(self.teamd.conn, task_id)
@@ -567,22 +683,41 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                             raise LookupError(f"Task not found: {task_id}")
                         refusal = completion.agent_refusal(
                             task,
-                            str(new_status),
+                            new_status_str,
                             github_connected=self.teamd.github_client is not None,
                         )
                         if refusal is not None:
                             self._send_agent_cannot_finish(refusal)
                             return
-                    updated = db.transition_task(
-                        self.teamd.conn,
-                        task_id=task_id,
-                        new_status=str(new_status),
-                        actor=str(body.get("actor") or "human"),
-                        close_reason=body.get("close_reason"),
-                        assignee_id=body.get("assignee_id"),
-                        priority=body.get("priority"),
-                        expected_version=body.get("expected_version"),
-                    )
+                    with db.transaction(self.teamd.conn):
+                        if new_status_str == "running":
+                            db.require_assignee_for_running(
+                                self.teamd.conn,
+                                task_id,
+                                incoming_assignee_id=assignee_id,
+                                incoming_assignee_person_id=assignee_person_id,
+                            )
+                        if assignee_person_id is not None:
+                            db.assign_task_to_human(
+                                self.teamd.conn,
+                                task_id=task_id,
+                                person_id=assignee_person_id,
+                                actor=actor,
+                                expected_version=body.get("expected_version"),
+                            )
+                            transition_expected_version = None
+                        else:
+                            transition_expected_version = body.get("expected_version")
+                        updated = db.transition_task(
+                            self.teamd.conn,
+                            task_id=task_id,
+                            new_status=new_status_str,
+                            actor=actor,
+                            close_reason=body.get("close_reason"),
+                            assignee_id=assignee_id,
+                            priority=body.get("priority"),
+                            expected_version=transition_expected_version,
+                        )
                 self.teamd.bus.publish("task_transition", {"task_id": task_id, "status": updated["status"]})
                 self._send_json(HTTPStatus.OK, updated)
                 return
