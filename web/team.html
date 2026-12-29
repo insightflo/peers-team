@@ -5427,6 +5427,34 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 .uxi-signpost .uxi-home-chip{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 .uxi-signpost .uxi-home-chip.danger{border-color:var(--red-bd);color:var(--red)}
 .uxi-signpost .uxi-home-chip.warn{border-color:var(--amber-bd);color:var(--amber)}
+.uxi-ms-health-strip{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:8px 12px;margin-bottom:10px;
+}
+.uxi-ms-health-strip.has-late{border-color:var(--red-bd);background:var(--red-bg)}
+.uxi-ms-health-strip.only-risk{border-color:var(--amber-bd);background:var(--amber-bg)}
+.uxi-ms-health-strip .uxi-ms-health-lead{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;
+  font-size:12.5px;color:var(--text);white-space:nowrap;
+}
+.uxi-ms-health-strip .uxi-ms-health-items{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;flex:1;
+}
+.uxi-ms-health-strip .uxi-ms-health-chip{
+  display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;max-width:100%;
+  background:var(--surface);border:1px solid var(--border-2);color:var(--text);
+  border-radius:8px;padding:4px 9px;font-size:12px;line-height:1.35;text-align:left;cursor:pointer;
+}
+.uxi-ms-health-strip .uxi-ms-health-chip.is-late{border-color:var(--red-bd)}
+.uxi-ms-health-strip .uxi-ms-health-chip.is-at-risk{border-color:var(--amber-bd)}
+.uxi-ms-health-strip .uxi-ms-health-chip:hover{background:var(--surface-2)}
+.uxi-ms-health-strip .uxi-ms-h-tag{font-size:11px;font-weight:700;white-space:nowrap}
+.uxi-ms-health-strip .uxi-ms-health-chip.is-late .uxi-ms-h-tag{color:var(--red)}
+.uxi-ms-health-strip .uxi-ms-health-chip.is-at-risk .uxi-ms-h-tag{color:var(--amber)}
+.uxi-ms-health-strip .uxi-ms-h-days{font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
+.uxi-ms-health-strip .uxi-ms-health-chip.is-late .uxi-ms-h-days{color:var(--red)}
+.uxi-ms-health-strip .uxi-ms-health-chip.is-at-risk .uxi-ms-h-days{color:var(--amber)}
+.uxi-ms-health-strip .uxi-ms-h-reasons{color:var(--soft);font-size:11.5px;overflow-wrap:anywhere}
 .uxi-proj-roster{
   background:var(--surface);border:1px solid var(--border);border-radius:12px;
   padding:14px 16px;margin-bottom:14px;min-width:0;
@@ -7101,6 +7129,81 @@ p,.onb-helper{text-wrap:pretty}
   function fmtMilestoneProgressLabel(obj) {
     const mp = readHubProgress(obj);
     return mp.total === 0 ? '할일 없음' : `${mp.pct}% (${mp.done}/${mp.total})`;
+  }
+
+  const VALID_MILESTONE_HEALTHS = new Set(['done', 'no_date', 'late', 'at_risk', 'on_track']);
+
+  function resolveMilestoneHealth(m) {
+    const src = m && typeof m === 'object' ? m : {};
+    const rawHealth = String(src.health || '').trim().toLowerCase();
+    const st = String(src.status || '').trim().toLowerCase();
+    const hasHubHealth = VALID_MILESTONE_HEALTHS.has(rawHealth);
+    const health = hasHubHealth
+      ? rawHealth
+      : (st === 'done' ? 'done' : st === 'at_risk' ? 'at_risk' : (!src.due_at ? 'no_date' : 'on_track'));
+    const reasons = Array.isArray(src.health_reasons)
+      ? src.health_reasons.map(r => String(r || '').trim()).filter(Boolean)
+      : [];
+    const daysLeft = (src.days_left !== null && src.days_left !== undefined && src.days_left !== '' && Number.isFinite(Number(src.days_left)))
+      ? Number(src.days_left)
+      : null;
+    const daysOverdue = (src.days_overdue !== null && src.days_overdue !== undefined && src.days_overdue !== '' && Number.isFinite(Number(src.days_overdue)))
+      ? Number(src.days_overdue)
+      : null;
+    return { health, reasons, daysLeft, daysOverdue, hasHubHealth };
+  }
+
+  function fmtMilestoneHealthDelta(m) {
+    const h = resolveMilestoneHealth(m);
+    if (h.health === 'done') return '';
+    if (h.health === 'late') {
+      return (h.daysOverdue !== null && h.daysOverdue > 0) ? `D+${h.daysOverdue}` : '지연';
+    }
+    if (h.daysLeft !== null) {
+      if (h.daysLeft > 0) return `D-${h.daysLeft}`;
+      if (h.daysLeft === 0) return 'D-0';
+      return `D+${Math.abs(h.daysLeft)}`;
+    }
+    if (h.health === 'no_date') return '';
+    if (m && m.due_at) {
+      const dDays = Math.ceil((Number(m.due_at) - Date.now()) / 86400000);
+      return dDays >= 0 ? `D-${dDays}` : `D+${Math.abs(dDays)}`;
+    }
+    return '';
+  }
+
+  function milestoneHealthBadge(m) {
+    const h = resolveMilestoneHealth(m);
+    if (!h.hasHubHealth && typeof statusBadge === 'function') {
+      return statusBadge(m?.status);
+    }
+    const meta = {
+      done: ['ok', '완료'],
+      late: ['danger', '지연'],
+      at_risk: ['warn', '위험'],
+      no_date: ['', '마감 미정'],
+      on_track: ['ok', '정상']
+    }[h.health] || ['', h.health || '-'];
+    const tip = h.reasons.length ? ` title="${esc(h.reasons.join(' · '))}"` : '';
+    return `<span class="badge ${meta[0]}"${tip}>${esc(meta[1])}</span>`;
+  }
+
+  function pickNearestIncompleteMilestone(msList) {
+    const incomplete = (Array.isArray(msList) ? msList : []).filter(m => {
+      if (!m) return false;
+      const st = String(m.status || '').trim().toLowerCase();
+      if (st === 'done' || st === 'cancelled') return false;
+      return resolveMilestoneHealth(m).health !== 'done';
+    });
+    if (!incomplete.length) return null;
+    incomplete.sort((a, b) => {
+      const aHas = a.due_at !== null && a.due_at !== undefined && a.due_at !== '' && Number.isFinite(Number(a.due_at)) && Number(a.due_at) > 0;
+      const bHas = b.due_at !== null && b.due_at !== undefined && b.due_at !== '' && Number.isFinite(Number(b.due_at)) && Number(b.due_at) > 0;
+      if (aHas !== bHas) return aHas ? -1 : 1;
+      if (aHas && bHas) return Number(a.due_at) - Number(b.due_at);
+      return Number(a.sort_order ?? 10) - Number(b.sort_order ?? 10);
+    });
+    return incomplete[0];
   }
 
   function taskStatusKo(st) {
@@ -9527,9 +9630,12 @@ p,.onb-helper{text-wrap:pretty}
         ${msList.length ? msList.map(m => {
           const msSideLbl = fmtMilestoneLabel(m, 28);
           const msSideProg = readHubProgress(m);
+          const mh = resolveMilestoneHealth(m);
+          const msDotCls = mh.health === 'late' ? 'danger' : mh.health === 'at_risk' ? 'warn' : mh.health === 'done' ? 'ok' : '';
+          const msTip = `${m.title || m.milestone_id} (${m.milestone_id})${mh.reasons.length ? ` · ${mh.reasons.join(' · ')}` : ''}`;
           return `
-          <button class="tree-item ${state.milestoneId === m.milestone_id ? 'active' : ''}" data-side-ms="${esc(m.milestone_id)}" title="${esc(m.title || m.milestone_id)} (${esc(m.milestone_id)})">
-            <span class="t-left"><span class="dot ${m.status === 'at_risk' ? 'warn' : m.status === 'done' ? 'ok' : ''}"></span><span class="t-txt">${esc(msSideLbl)}</span></span>
+          <button class="tree-item ${state.milestoneId === m.milestone_id ? 'active' : ''}" data-side-ms="${esc(m.milestone_id)}" title="${esc(msTip)}">
+            <span class="t-left"><span class="dot ${msDotCls}"></span><span class="t-txt">${esc(msSideLbl)}</span></span>
             <span class="t-cnt">${msSideProg.total === 0 ? '할일 없음' : `${msSideProg.pct}%`}</span>
           </button>
         `;
@@ -9611,26 +9717,6 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelector('#sideToggleArchived')?.addEventListener('click', async () => {
       await setIncludeArchived(!state.includeArchived);
     });
-    const cssEsc = s => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
-      ? CSS.escape(String(s || ''))
-      : String(s || '').replace(/["\\]/g, '\\$&');
-    const focusMainItem = selectors => {
-      const list = Array.isArray(selectors) ? selectors : [selectors];
-      requestAnimationFrame(() => {
-        let target = null;
-        for (const sel of list) {
-          target = document.querySelector(`#mainView ${sel}`);
-          if (target) break;
-        }
-        if (!target) return;
-        try { target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); }
-        catch { try { target.scrollIntoView({ block: 'center' }); } catch {} }
-        target.classList.remove('side-focus-pulse');
-        void target.offsetWidth;
-        target.classList.add('side-focus-pulse');
-        setTimeout(() => target.classList.remove('side-focus-pulse'), 1500);
-      });
-    };
 
     el.querySelectorAll('[data-side-need-thread]').forEach(b => b.addEventListener('click', async () => {
       const tid = b.dataset.sideNeedThread;
@@ -9665,29 +9751,8 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelectorAll('[data-side-ops]').forEach(b => b.addEventListener('click', () => {
       switchTab(b.dataset.sideOps);
     }));
-    el.querySelectorAll('[data-side-ms]').forEach(b => b.addEventListener('click', async () => {
-      const mid = b.dataset.sideMs;
-      const msHint = (state.overview?.milestones || []).find(m => m.milestone_id === mid)
-        || (state.wbs?.milestones || []).find(m => m.milestone_id === mid);
-      if (msHint && msHint.project_id && state.projectId !== msHint.project_id) {
-        state.projectId = msHint.project_id;
-      }
-      state.milestoneId = mid;
-      state.tab = 'wbs';
-      state.wbsViewMode = 'gantt';
-      state.mobWbsPane = 'tree';
-      state.wbsQuickFilter = 'all';
-      state.wbsCollapsed.delete(`M:${mid}`);
-      syncTabUi();
-      await refreshAll();
-      const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === mid)
-        || (state.overview?.milestones || []).find(m => m.milestone_id === mid);
-      if (ms) {
-        openMilestoneInspector(ms);
-        renderMainView();
-        renderSidebarTree();
-      }
-      focusMainItem(`[data-wbs-row="ms"][data-id="${cssEsc(mid)}"]`);
+    el.querySelectorAll('[data-side-ms]').forEach(b => b.addEventListener('click', () => {
+      navigateToMilestone(b.dataset.sideMs);
     }));
     el.querySelectorAll('[data-side-area]').forEach(b => b.addEventListener('click', async () => {
       const aid = b.dataset.sideArea;
@@ -9703,6 +9768,56 @@ p,.onb-helper{text-wrap:pretty}
       }
       focusMainItem([`[data-aid="${cssEsc(aid)}"]`, `[data-baalda-area="${cssEsc(aid)}"]`, `[data-area-row="${cssEsc(aid)}"]`]);
     }));
+  }
+
+  function cssEsc(s) {
+    return (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+      ? CSS.escape(String(s || ''))
+      : String(s || '').replace(/["\\]/g, '\\$&');
+  }
+
+  function focusMainItem(selectors) {
+    const list = Array.isArray(selectors) ? selectors : [selectors];
+    requestAnimationFrame(() => {
+      let target = null;
+      for (const sel of list) {
+        target = document.querySelector(`#mainView ${sel}`);
+        if (target) break;
+      }
+      if (!target) return;
+      try { target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); }
+      catch { try { target.scrollIntoView({ block: 'center' }); } catch {} }
+      target.classList.remove('side-focus-pulse');
+      void target.offsetWidth;
+      target.classList.add('side-focus-pulse');
+      setTimeout(() => target.classList.remove('side-focus-pulse'), 1500);
+    });
+  }
+
+  async function navigateToMilestone(mid, projectIdHint = '') {
+    if (!mid) return;
+    const msHint = (state.overview?.milestones || []).find(m => m.milestone_id === mid)
+      || (state.wbs?.milestones || []).find(m => m.milestone_id === mid);
+    const targetProj = projectIdHint || msHint?.project_id || '';
+    if (targetProj && state.projectId !== targetProj) {
+      state.projectId = targetProj;
+    }
+    state.milestoneId = mid;
+    state.tab = 'wbs';
+    state.wbsViewMode = 'gantt';
+    state.mobWbsPane = 'tree';
+    state.wbsQuickFilter = 'all';
+    state.wbsCollapsed.delete(`M:${mid}`);
+    syncTabUi();
+    await refreshAll();
+    const ms = (state.wbs?.milestones || []).find(m => m.milestone_id === mid)
+      || (state.overview?.milestones || []).find(m => m.milestone_id === mid);
+    if (ms) {
+      openMilestoneInspector(ms);
+      renderMainView();
+      renderSidebarTree();
+    }
+    focusMainItem(`[data-wbs-row="ms"][data-id="${cssEsc(mid)}"]`);
   }
 
   function syncContextualTopChrome() {
@@ -11507,6 +11622,69 @@ p,.onb-helper{text-wrap:pretty}
       activeSlots += Number(m.active_tasks || 0);
     }));
     const msAll = state.overview?.milestones || [];
+    const hubKpi = state.overview?.kpi || {};
+    const healthAlertMs = msAll
+      .filter(m => {
+        if (!m) return false;
+        const st = String(m.status || '').trim().toLowerCase();
+        if (st === 'done' || st === 'cancelled') return false;
+        const h = resolveMilestoneHealth(m).health;
+        return h === 'late' || h === 'at_risk';
+      })
+      .sort((a, b) => {
+        const ha = resolveMilestoneHealth(a);
+        const hb = resolveMilestoneHealth(b);
+        const rDiff = (ha.health === 'late' ? 0 : 1) - (hb.health === 'late' ? 0 : 1);
+        if (rDiff !== 0) return rDiff;
+        if (ha.health === 'late') {
+          const oa = ha.daysOverdue ?? -1;
+          const ob = hb.daysOverdue ?? -1;
+          if (oa !== ob) return ob - oa;
+        }
+        const la = ha.daysLeft ?? 1e9;
+        const lb = hb.daysLeft ?? 1e9;
+        if (la !== lb) return la - lb;
+        return Number(a.due_at || 0) - Number(b.due_at || 0);
+      });
+    const lateFromList = healthAlertMs.filter(m => resolveMilestoneHealth(m).health === 'late').length;
+    const riskFromList = healthAlertMs.filter(m => resolveMilestoneHealth(m).health === 'at_risk').length;
+    const kpiLate = (hubKpi.late_milestones !== undefined && hubKpi.late_milestones !== null && Number.isFinite(Number(hubKpi.late_milestones)))
+      ? Math.max(0, Number(hubKpi.late_milestones))
+      : lateFromList;
+    const kpiAtRiskRaw = hubKpi.at_risk_milestones ?? hubKpi.at_risk;
+    const kpiAtRisk = (kpiAtRiskRaw !== undefined && kpiAtRiskRaw !== null && Number.isFinite(Number(kpiAtRiskRaw)))
+      ? Math.max(0, Number(kpiAtRiskRaw))
+      : riskFromList;
+    const milestoneHealthStripHtml = (healthAlertMs.length > 0 || kpiLate > 0 || kpiAtRisk > 0) ? `
+      <section class="uxi-ms-health-strip uxi-signpost ${kpiLate > 0 ? 'has-late' : 'only-risk'}" aria-label="지연·위험 마일스톤 알림">
+        <div class="uxi-ms-health-lead">
+          <span class="dot ${kpiLate > 0 ? 'danger' : 'warn'}" aria-hidden="true"></span>
+          <b>마일스톤 주의</b>
+          ${kpiLate > 0 ? `<span class="badge danger">지연 ${kpiLate}</span>` : ''}
+          ${kpiAtRisk > 0 ? `<span class="badge warn">위험 ${kpiAtRisk}</span>` : ''}
+        </div>
+        ${healthAlertMs.length ? `<div class="uxi-ms-health-items" role="group" aria-label="지연·위험 마일스톤 바로가기">${healthAlertMs.map(m => {
+          const mh = resolveMilestoneHealth(m);
+          const isLate = mh.health === 'late';
+          const tagLbl = isLate ? '지연' : '위험';
+          const daysLbl = isLate
+            ? (mh.daysOverdue !== null && mh.daysOverdue > 0 ? `${mh.daysOverdue}일 지남` : '마감 지남')
+            : (mh.daysLeft !== null
+              ? (mh.daysLeft > 0 ? `${mh.daysLeft}일 남음` : (mh.daysLeft === 0 ? '오늘 마감' : `${Math.abs(mh.daysLeft)}일 지남`))
+              : '');
+          const filteredReasons = mh.reasons.filter(r => {
+            if (!daysLbl) return true;
+            if (r === daysLbl || r.includes(daysLbl)) return false;
+            if (isLate && /마감\s*(?:\d+\s*일\s*)?지남/.test(r)) return false;
+            if (!isLate && mh.daysLeft !== null && /(?:오늘\s*마감|\d+\s*일\s*(?:남음|지남))/.test(r)) return false;
+            return true;
+          });
+          const reasonsTxt = filteredReasons.join(' · ');
+          const msName = m.title || fmtHumanId(m.milestone_id, 'milestone');
+          const tip = [msName, daysLbl, reasonsTxt].filter(Boolean).join(' · ');
+          return `<button type="button" class="uxi-ms-health-chip ${isLate ? 'is-late' : 'is-at-risk'}" data-jump-ms="${esc(m.milestone_id)}" data-jump-ms-proj="${esc(m.project_id || '')}" title="${esc(tip)}"><span class="uxi-ms-h-tag">${tagLbl}</span><b>${esc(msName)}</b>${daysLbl ? `<span class="uxi-ms-h-days">${esc(daysLbl)}</span>` : ''}${reasonsTxt ? `<span class="uxi-ms-h-reasons">${esc(reasonsTxt)}</span>` : ''}<span aria-hidden="true">→</span></button>`;
+        }).join('')}</div>` : ''}
+      </section>` : '';
     const ringR = 22, ringC = +(2 * Math.PI * ringR).toFixed(2);
 
     const sparkBarHtml = s => {
@@ -11611,15 +11789,20 @@ p,.onb-helper{text-wrap:pretty}
           const pinned = prefs.pinned.has(p.project_id);
           const act = getProjectLiveActivity(p);
 
-          const pMs = msAll.filter(m => m.project_id === p.project_id).sort((a, b) => (a.due_at || 0) - (b.due_at || 0))[0];
+          const pMs = pickNearestIncompleteMilestone(msAll.filter(m => m.project_id === p.project_id));
           let dDayTxt = `마일스톤 ${s.milestone_count || 0}개`;
           let dDayTitle = dDayTxt;
-          if (pMs && pMs.due_at) {
-            const dDays = Math.ceil((Number(pMs.due_at) - Date.now()) / 86400000);
+          if (pMs) {
+            const pmh = resolveMilestoneHealth(pMs);
             const msLbl = fmtMilestoneLabel(pMs, 22, { compactShortId: true });
-            const dTag = dDays >= 0 ? `D-${dDays}` : `D+${Math.abs(dDays)}`;
-            dDayTxt = `${msLbl} ${dTag}`;
-            dDayTitle = `${pMs.title || pMs.milestone_id} (${pMs.milestone_id}) · ${dTag}`;
+            const dTag = fmtMilestoneHealthDelta(pMs) || (pmh.health === 'at_risk' ? '위험' : '');
+            if (dTag) {
+              dDayTxt = `${msLbl} ${dTag}`;
+              dDayTitle = `${pMs.title || pMs.milestone_id} (${pMs.milestone_id}) · ${dTag}${pmh.reasons.length ? ` · ${pmh.reasons.join(' · ')}` : ''}`;
+            } else {
+              dDayTxt = msLbl;
+              dDayTitle = `${pMs.title || pMs.milestone_id} (${pMs.milestone_id})`;
+            }
           }
           const runCnt = s.task_running || 0;
           const rt = s.repo_todos;
@@ -11719,13 +11902,15 @@ p,.onb-helper{text-wrap:pretty}
 
       ${obStripHtml}
 
+      ${milestoneHealthStripHtml}
+
       ${homeSignpostHtml}
 
       <div class="kpi-grid-4">
         <div class="kpi-card clickable ${prefs.filter === 'all' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성 프로젝트</span><span class="k-val">${activeCnt}/${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
         <div class="kpi-card clickable ${prefs.filter === 'done' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="done" title="완료 프로젝트 필터"><span class="k-lbl">전체 진척</span><span class="k-val">${avgPct}%</span><span class="k-sub">완료 ${tDone} / 전체 ${tTotal} 과제</span></div>
         <div class="kpi-card clickable" role="button" tabindex="0" data-kpi-act="devices" title="⑥ 팀원·장치로 이동"><span class="k-lbl">온라인 장치</span><span class="k-val">${onlineDevs}/${totalDevs}</span><span class="k-sub">가동 슬롯 ${activeSlots}/${totalSlots}</span></div>
-        <div class="kpi-card w2-kpi-secondary clickable ${(inboxTotal + blockedTotal + driftTotal) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단·위험</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 커밋 지연 ${driftTotal}</span></div>
+        <div class="kpi-card w2-kpi-secondary clickable ${(inboxTotal + blockedTotal + driftTotal + kpiLate + kpiAtRisk) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단·위험</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 커밋 지연 ${driftTotal}${(kpiLate > 0 || kpiAtRisk > 0) ? ` · 마일스톤 지연 ${kpiLate}·위험 ${kpiAtRisk}` : ''}</span></div>
       </div>
 
       <div class="pf-filter-bar">
@@ -11787,6 +11972,9 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelector('#btnAddProject').addEventListener('click', () => openProjectModal(null));
     el.querySelector('#btnOpenOnboarding')?.addEventListener('click', () => openOnboardingHome());
     el.querySelectorAll('[data-home-jump]').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.homeJump)));
+    el.querySelectorAll('[data-jump-ms]').forEach(b => b.addEventListener('click', () => {
+      navigateToMilestone(b.dataset.jumpMs, b.dataset.jumpMsProj || '');
+    }));
     el.querySelector('#btnPfOpenObStrip')?.addEventListener('click', () => openOnboardingHome());
     el.querySelector('#btnPfHideObStrip')?.addEventListener('click', () => {
       try { localStorage.setItem('pt.onboarding.bannerHidden', '1'); } catch {}
@@ -12121,10 +12309,16 @@ p,.onb-helper{text-wrap:pretty}
     const nowMs = Date.now();
     const DAY = 86400000;
     const isRowOverdue = r => {
+      if (r.kind === 'milestone' && r.data && r.data.health) {
+        return r.data.health === 'late';
+      }
       const st = r.data.status;
       return Boolean(r.data.due_at && Number(r.data.due_at) < nowMs && st !== 'done' && st !== 'human_closed' && st !== 'cancelled');
     };
-    const isRowBlocked = r => r.data.status === 'blocked' || r.data.status === 'failed' || r.data.status === 'at_risk';
+    const isRowBlocked = r => {
+      if (r.kind !== 'task') return false;
+      return r.data.status === 'blocked' || r.data.status === 'failed' || r.data.status === 'at_risk';
+    };
     const isRowRunning = r => r.data.status === 'running' || r.data.status === 'verifying' || r.data.status === 'active';
     state.wbsQuickFilter = state.wbsQuickFilter || 'all';
     state.wbsCriticalOnly = Boolean(state.wbsCriticalOnly);
@@ -12346,9 +12540,9 @@ p,.onb-helper{text-wrap:pretty}
                   <div class="mob-wbs-ms-bar" aria-hidden="true"><span style="width:${mp.total === 0 ? 0 : mp.pct}%"></span></div>
                   <div class="wbs-c-owner tabular-nums" title="${esc(mpLbl)}">${esc(mpLbl)}</div>
                   <div class="wbs-c-dates">
-                    <button type="button" class="wbs-date-pill" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (클릭해 편집)">${fmtDateRange(m.start_at, m.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">D+${Math.max(1, Math.ceil((nowMs - Number(m.due_at)) / DAY))}</span>` : ''}
+                    <button type="button" class="wbs-date-pill" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (클릭해 편집)">${fmtDateRange(m.start_at, m.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">${esc(fmtMilestoneHealthDelta(m) || `D+${Math.max(1, Math.ceil((nowMs - Number(m.due_at)) / DAY))}`)}</span>` : ''}
                   </div>
-                  <div class="wbs-c-stat">${statusBadge(m.status)}</div>
+                  <div class="wbs-c-stat">${milestoneHealthBadge(m)}</div>
                   <div class="wbs-c-act">
                     <button class="btn xs cyan" data-wbs-bcast="${esc(m.milestone_id)}" title="연결된 에이전트에게 이 마일스톤 목표 공지">팀 공지</button>
                   </div>
@@ -12428,7 +12622,16 @@ p,.onb-helper{text-wrap:pretty}
                 const msProg = r.kind === 'milestone' ? readHubProgress(r.data) : null;
                 const taskBarPct = isTaskProgressDoneStatus(r.data.status) ? 100 : r.data.status === 'verified' ? 95 : r.data.status === 'verifying' ? 80 : ['running','accepted','dispatched'].includes(r.data.status || '') ? 50 : ['blocked','failed'].includes(r.data.status || '') ? 35 : 12;
                 const tipOwner = r.kind === 'milestone' ? fmtMilestoneProgressLabel(r.data) : (r.data.assignee_id ? resolvePeerDisplayName(r.data.assignee_id, r.data) : (r.data.area_name || '미배정'));
-                const tipDelta = r.data.due_at ? (Number(r.data.due_at) < nowMs ? `D+${Math.max(1, Math.ceil((nowMs - Number(r.data.due_at)) / DAY))} 지연` : `D-${Math.max(0, Math.ceil((Number(r.data.due_at) - nowMs) / DAY))}`) : '기한 없음';
+                const tipDelta = r.kind === 'milestone'
+                  ? (() => {
+                      const mh = resolveMilestoneHealth(r.data);
+                      if (mh.health === 'done') return '완료';
+                      const d = fmtMilestoneHealthDelta(r.data);
+                      if (mh.health === 'late') return d ? `${d} 지연` : '마감 지남';
+                      if (mh.health === 'at_risk') return d ? `${d} 위험` : '위험';
+                      return d || '기한 없음';
+                    })()
+                  : (r.data.due_at ? (Number(r.data.due_at) < nowMs ? `D+${Math.max(1, Math.ceil((nowMs - Number(r.data.due_at)) / DAY))} 지연` : `D-${Math.max(0, Math.ceil((Number(r.data.due_at) - nowMs) / DAY))}`) : '기한 없음');
                 return `
                   <div class="gantt-row ${isSel ? 'selected' : ''} ${state.wbsCriticalOnly && !isCrit ? 'gantt-dimmed' : ''}">
                     <span class="mob-gantt-row-lbl" title="${esc(r.id)}">${esc(fmtHumanId(r.id, r.kind))} · ${esc(truncText(tipTitle, 18))}</span>
@@ -19280,6 +19483,8 @@ p,.onb-helper{text-wrap:pretty}
     state._autoSelecting = true;
     try {
       const needNow = Number(kpi.inbox_count || 0) + Number(kpi.drift_count || 0);
+      const msLate = Number(kpi.late_milestones || 0);
+      const msRisk = Number(kpi.at_risk_milestones ?? kpi.at_risk ?? 0);
       setInspector('관제 요약', '지금 확인할 현황', `
         <div class="insp-sec">
           <h4>핵심 지표</h4>
@@ -19288,6 +19493,7 @@ p,.onb-helper{text-wrap:pretty}
             <div class="mini-cell"><b>${kpi.inbox_count || 0}</b><span>확인 필요</span></div>
             <div class="mini-cell"><b>${kpi.online_devices || 0}/${kpi.total_devices || 0}</b><span>온라인 장치</span></div>
             <div class="mini-cell"><b>${kpi.drift_count || 0}</b><span>커밋 지연</span></div>
+            ${(msLate > 0 || msRisk > 0) ? `<div class="mini-cell"><b>${msLate}</b><span>지연 마일스톤</span></div><div class="mini-cell"><b>${msRisk}</b><span>위험 마일스톤</span></div>` : ''}
           </div>
           <button type="button" class="btn sm primary" id="btnOverviewQuickCta" style="width:100%;margin-top:4px">${needNow > 0 ? `확인 필요 항목 보기 (${needNow}건) →` : '+ 새 할일 등록'}</button>
         </div>
@@ -19399,7 +19605,13 @@ p,.onb-helper{text-wrap:pretty}
     const msIssueCnt = msTasks.filter(x => x.issue_number || x.issue_url).length;
     setInspector('마일스톤', `${fmtHumanId(m.milestone_id, 'milestone')} · ${m.title}`, `
       <div class="insp-sec">
-        <h4>목표 · 진행 현황</h4>
+        <h4>목표 · 진행 현황 ${m.health ? milestoneHealthBadge(m) : ''}</h4>
+        ${(() => {
+          const mh = resolveMilestoneHealth(m);
+          return mh.hasHubHealth && mh.reasons.length
+            ? `<div class="muted" style="font-size:11.5px;margin-bottom:4px">${esc(mh.reasons.join(' · '))}</div>`
+            : '';
+        })()}
         <div class="uxi-ms-goal ${m.goal_criteria ? '' : 'uxi-empty'}">${m.goal_criteria ? esc(m.goal_criteria) : '목표 기준(Goal Criteria)이 아직 등록되지 않았습니다.'}</div>
         <div class="uxi-ms-bar" role="img" aria-label="${msTotal === 0 ? '할일 없음' : `마일스톤 완료 ${msPct}%`}"><span style="width:${msTotal === 0 ? 0 : msPct}%"></span></div>
         <div class="uxi-ms-meta tabular-nums">${msTotal === 0 ? '할일 없음' : `과제 ${msDone}/${msTotal} 완료 (${msPct}%)`} · 설계 연결 ${msSpecCnt}건 · 이슈 연결 ${msIssueCnt}건</div>
@@ -23165,6 +23377,54 @@ p,.onb-helper{text-wrap:pretty}
   document.addEventListener('focusout', () => setTimeout(flushPendingSseRefresh, 60));
   document.addEventListener('selectionchange', () => setTimeout(flushPendingSseRefresh, 60));
 
+  const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+  const MOD_KEY_LABEL = IS_MAC ? '⌘K' : 'Ctrl+K';
+
+  function openShortcutCheatsheet() {
+    const body = `
+      <div class="shortcut-grid">
+        <div class="shortcut-sec">
+          <h4>전역 내비게이션</h4>
+          <div class="shortcut-row"><span>글로벌 커맨드 팔레트</span><span class="shortcut-keys"><span class="kbd-cap">${esc(MOD_KEY_LABEL)}</span></span></div>
+          <div class="shortcut-row"><span>빠른 필터 검색창 포커스</span><span class="shortcut-keys"><span class="kbd-cap">/</span></span></div>
+          <div class="shortcut-row"><span>단축키 치트시트 열기</span><span class="shortcut-keys"><span class="kbd-cap">?</span></span></div>
+          <div class="shortcut-row"><span>모달·팔레트·선택 닫기</span><span class="shortcut-keys"><span class="kbd-cap">Esc</span></span></div>
+        </div>
+        <div class="shortcut-sec">
+          <h4>탭 코드 점프 (G → 숫자)</h4>
+          <div class="shortcut-row"><span>0 포트폴리오 · ① WBS</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">0</span> / <span class="kbd-cap">1</span></span></div>
+          <div class="shortcut-row"><span>② 할일 보드 · ③ 영역</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">2</span> / <span class="kbd-cap">3</span></span></div>
+          <div class="shortcut-row"><span>④ PR·배포 · ⑤ 결정·논의</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">4</span> / <span class="kbd-cap">5</span></span></div>
+          <div class="shortcut-row"><span>⑥ 팀원·장치 토폴로지</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">6</span></span></div>
+        </div>
+        <div class="shortcut-sec">
+          <h4>빠른 생성 액션</h4>
+          <div class="shortcut-row"><span>새 할일 과제 만들기</span><span class="shortcut-keys"><span class="kbd-cap">C</span></span></div>
+          <div class="shortcut-row"><span>새 결정·논의 스레드</span><span class="shortcut-keys"><span class="kbd-cap">N</span></span></div>
+          <div class="shortcut-row"><span>새 마일스톤 등록</span><span class="shortcut-keys"><span class="kbd-cap">M</span></span></div>
+          <div class="shortcut-row"><span>새 장치 / 무설치 MCP 연결</span><span class="shortcut-keys"><span class="kbd-cap">D</span></span></div>
+        </div>
+        <div class="shortcut-sec">
+          <h4>리스트·보드 탐색</h4>
+          <div class="shortcut-row"><span>다음 항목 커서 이동</span><span class="shortcut-keys"><span class="kbd-cap">J</span></span></div>
+          <div class="shortcut-row"><span>이전 항목 커서 이동</span><span class="shortcut-keys"><span class="kbd-cap">K</span></span></div>
+          <div class="shortcut-row"><span>선택 항목 인스펙터 열기</span><span class="shortcut-keys"><span class="kbd-cap">Enter</span></span></div>
+          <div class="shortcut-row"><span>시작하기 홈 단계 이동</span><span class="shortcut-keys"><span class="kbd-cap">1</span>-<span class="kbd-cap">5</span></span></div>
+        </div>
+      </div>
+      <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <span class="muted" style="font-size:11.5px">5분 빠른 시작, MCP 비교표, 핵심 용어, 실시간 자가 진단을 인앱에서 바로 확인할 수 있습니다.</span>
+        <button type="button" class="btn sm primary" id="btnShortcutOpenGuide">${f4Icon('book', 13)} 인앱 매뉴얼 · 자가 진단 열기</button>
+      </div>`;
+    openModal('키보드 단축키 안내', body, async () => { closeModal(); });
+    const subBtn = document.getElementById('btnSubmitModal');
+    if (subBtn) subBtn.textContent = '확인';
+    document.getElementById('btnShortcutOpenGuide')?.addEventListener('click', () => {
+      closeModal(true);
+      openGuideModal('quickstart');
+    });
+  }
+
   function init() {
     // 레일 & 폴더 탭
     document.querySelectorAll('.rail-btn[data-tab], .folder-tab[data-tab]').forEach(b => {
@@ -23308,8 +23568,6 @@ p,.onb-helper{text-wrap:pretty}
       renderMainView();
     });
     // UIX-R01: 글로벌 커맨드 팔레트 · 키보드 퍼스트 내비게이션
-    const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
-    const MOD_KEY_LABEL = IS_MAC ? '⌘K' : 'Ctrl+K';
     if (sKbd) sKbd.textContent = MOD_KEY_LABEL;
 
     const CMD_RECENT_KEY = 'pt.cmd.recent';
@@ -23592,51 +23850,6 @@ p,.onb-helper{text-wrap:pretty}
       saveRecentCmd(item.id);
       closeCommandPalette(false);
       try { await item.run(); } catch (err) { toast(err.message || '명령 실행 실패', 'err'); }
-    }
-
-    function openShortcutCheatsheet() {
-      const body = `
-        <div class="shortcut-grid">
-          <div class="shortcut-sec">
-            <h4>전역 내비게이션</h4>
-            <div class="shortcut-row"><span>글로벌 커맨드 팔레트</span><span class="shortcut-keys"><span class="kbd-cap">${esc(MOD_KEY_LABEL)}</span></span></div>
-            <div class="shortcut-row"><span>빠른 필터 검색창 포커스</span><span class="shortcut-keys"><span class="kbd-cap">/</span></span></div>
-            <div class="shortcut-row"><span>단축키 치트시트 열기</span><span class="shortcut-keys"><span class="kbd-cap">?</span></span></div>
-            <div class="shortcut-row"><span>모달·팔레트·선택 닫기</span><span class="shortcut-keys"><span class="kbd-cap">Esc</span></span></div>
-          </div>
-          <div class="shortcut-sec">
-            <h4>탭 코드 점프 (G → 숫자)</h4>
-            <div class="shortcut-row"><span>0 포트폴리오 · ① WBS</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">0</span> / <span class="kbd-cap">1</span></span></div>
-            <div class="shortcut-row"><span>② 할일 보드 · ③ 영역</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">2</span> / <span class="kbd-cap">3</span></span></div>
-            <div class="shortcut-row"><span>④ PR·배포 · ⑤ 결정·논의</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">4</span> / <span class="kbd-cap">5</span></span></div>
-            <div class="shortcut-row"><span>⑥ 팀원·장치 토폴로지</span><span class="shortcut-keys"><span class="kbd-cap">G</span><span class="kbd-cap">6</span></span></div>
-          </div>
-          <div class="shortcut-sec">
-            <h4>빠른 생성 액션</h4>
-            <div class="shortcut-row"><span>새 할일 과제 만들기</span><span class="shortcut-keys"><span class="kbd-cap">C</span></span></div>
-            <div class="shortcut-row"><span>새 결정·논의 스레드</span><span class="shortcut-keys"><span class="kbd-cap">N</span></span></div>
-            <div class="shortcut-row"><span>새 마일스톤 등록</span><span class="shortcut-keys"><span class="kbd-cap">M</span></span></div>
-            <div class="shortcut-row"><span>새 장치 / 무설치 MCP 연결</span><span class="shortcut-keys"><span class="kbd-cap">D</span></span></div>
-          </div>
-          <div class="shortcut-sec">
-            <h4>리스트·보드 탐색</h4>
-            <div class="shortcut-row"><span>다음 항목 커서 이동</span><span class="shortcut-keys"><span class="kbd-cap">J</span></span></div>
-            <div class="shortcut-row"><span>이전 항목 커서 이동</span><span class="shortcut-keys"><span class="kbd-cap">K</span></span></div>
-            <div class="shortcut-row"><span>선택 항목 인스펙터 열기</span><span class="shortcut-keys"><span class="kbd-cap">Enter</span></span></div>
-            <div class="shortcut-row"><span>시작하기 홈 단계 이동</span><span class="shortcut-keys"><span class="kbd-cap">1</span>-<span class="kbd-cap">5</span></span></div>
-          </div>
-        </div>
-        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <span class="muted" style="font-size:11.5px">5분 빠른 시작, MCP 비교표, 핵심 용어, 실시간 자가 진단을 인앱에서 바로 확인할 수 있습니다.</span>
-          <button type="button" class="btn sm primary" id="btnShortcutOpenGuide">${f4Icon('book', 13)} 인앱 매뉴얼 · 자가 진단 열기</button>
-        </div>`;
-      openModal('키보드 단축키 안내', body, async () => { closeModal(); });
-      const subBtn = document.getElementById('btnSubmitModal');
-      if (subBtn) subBtn.textContent = '확인';
-      document.getElementById('btnShortcutOpenGuide')?.addEventListener('click', () => {
-        closeModal(true);
-        openGuideModal('quickstart');
-      });
     }
 
     function getNavigableMainItems() {

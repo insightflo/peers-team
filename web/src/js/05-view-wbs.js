@@ -77,10 +77,16 @@
     const nowMs = Date.now();
     const DAY = 86400000;
     const isRowOverdue = r => {
+      if (r.kind === 'milestone' && r.data && r.data.health) {
+        return r.data.health === 'late';
+      }
       const st = r.data.status;
       return Boolean(r.data.due_at && Number(r.data.due_at) < nowMs && st !== 'done' && st !== 'human_closed' && st !== 'cancelled');
     };
-    const isRowBlocked = r => r.data.status === 'blocked' || r.data.status === 'failed' || r.data.status === 'at_risk';
+    const isRowBlocked = r => {
+      if (r.kind !== 'task') return false;
+      return r.data.status === 'blocked' || r.data.status === 'failed' || r.data.status === 'at_risk';
+    };
     const isRowRunning = r => r.data.status === 'running' || r.data.status === 'verifying' || r.data.status === 'active';
     state.wbsQuickFilter = state.wbsQuickFilter || 'all';
     state.wbsCriticalOnly = Boolean(state.wbsCriticalOnly);
@@ -302,9 +308,9 @@
                   <div class="mob-wbs-ms-bar" aria-hidden="true"><span style="width:${mp.total === 0 ? 0 : mp.pct}%"></span></div>
                   <div class="wbs-c-owner tabular-nums" title="${esc(mpLbl)}">${esc(mpLbl)}</div>
                   <div class="wbs-c-dates">
-                    <button type="button" class="wbs-date-pill" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (클릭해 편집)">${fmtDateRange(m.start_at, m.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">D+${Math.max(1, Math.ceil((nowMs - Number(m.due_at)) / DAY))}</span>` : ''}
+                    <button type="button" class="wbs-date-pill" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (클릭해 편집)">${fmtDateRange(m.start_at, m.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">${esc(fmtMilestoneHealthDelta(m) || `D+${Math.max(1, Math.ceil((nowMs - Number(m.due_at)) / DAY))}`)}</span>` : ''}
                   </div>
-                  <div class="wbs-c-stat">${statusBadge(m.status)}</div>
+                  <div class="wbs-c-stat">${milestoneHealthBadge(m)}</div>
                   <div class="wbs-c-act">
                     <button class="btn xs cyan" data-wbs-bcast="${esc(m.milestone_id)}" title="연결된 에이전트에게 이 마일스톤 목표 공지">팀 공지</button>
                   </div>
@@ -384,7 +390,16 @@
                 const msProg = r.kind === 'milestone' ? readHubProgress(r.data) : null;
                 const taskBarPct = isTaskProgressDoneStatus(r.data.status) ? 100 : r.data.status === 'verified' ? 95 : r.data.status === 'verifying' ? 80 : ['running','accepted','dispatched'].includes(r.data.status || '') ? 50 : ['blocked','failed'].includes(r.data.status || '') ? 35 : 12;
                 const tipOwner = r.kind === 'milestone' ? fmtMilestoneProgressLabel(r.data) : (r.data.assignee_id ? resolvePeerDisplayName(r.data.assignee_id, r.data) : (r.data.area_name || '미배정'));
-                const tipDelta = r.data.due_at ? (Number(r.data.due_at) < nowMs ? `D+${Math.max(1, Math.ceil((nowMs - Number(r.data.due_at)) / DAY))} 지연` : `D-${Math.max(0, Math.ceil((Number(r.data.due_at) - nowMs) / DAY))}`) : '기한 없음';
+                const tipDelta = r.kind === 'milestone'
+                  ? (() => {
+                      const mh = resolveMilestoneHealth(r.data);
+                      if (mh.health === 'done') return '완료';
+                      const d = fmtMilestoneHealthDelta(r.data);
+                      if (mh.health === 'late') return d ? `${d} 지연` : '마감 지남';
+                      if (mh.health === 'at_risk') return d ? `${d} 위험` : '위험';
+                      return d || '기한 없음';
+                    })()
+                  : (r.data.due_at ? (Number(r.data.due_at) < nowMs ? `D+${Math.max(1, Math.ceil((nowMs - Number(r.data.due_at)) / DAY))} 지연` : `D-${Math.max(0, Math.ceil((Number(r.data.due_at) - nowMs) / DAY))}`) : '기한 없음');
                 return `
                   <div class="gantt-row ${isSel ? 'selected' : ''} ${state.wbsCriticalOnly && !isCrit ? 'gantt-dimmed' : ''}">
                     <span class="mob-gantt-row-lbl" title="${esc(r.id)}">${esc(fmtHumanId(r.id, r.kind))} · ${esc(truncText(tipTitle, 18))}</span>

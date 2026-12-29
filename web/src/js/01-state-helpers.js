@@ -394,6 +394,81 @@
     return mp.total === 0 ? '할일 없음' : `${mp.pct}% (${mp.done}/${mp.total})`;
   }
 
+  const VALID_MILESTONE_HEALTHS = new Set(['done', 'no_date', 'late', 'at_risk', 'on_track']);
+
+  function resolveMilestoneHealth(m) {
+    const src = m && typeof m === 'object' ? m : {};
+    const rawHealth = String(src.health || '').trim().toLowerCase();
+    const st = String(src.status || '').trim().toLowerCase();
+    const hasHubHealth = VALID_MILESTONE_HEALTHS.has(rawHealth);
+    const health = hasHubHealth
+      ? rawHealth
+      : (st === 'done' ? 'done' : st === 'at_risk' ? 'at_risk' : (!src.due_at ? 'no_date' : 'on_track'));
+    const reasons = Array.isArray(src.health_reasons)
+      ? src.health_reasons.map(r => String(r || '').trim()).filter(Boolean)
+      : [];
+    const daysLeft = (src.days_left !== null && src.days_left !== undefined && src.days_left !== '' && Number.isFinite(Number(src.days_left)))
+      ? Number(src.days_left)
+      : null;
+    const daysOverdue = (src.days_overdue !== null && src.days_overdue !== undefined && src.days_overdue !== '' && Number.isFinite(Number(src.days_overdue)))
+      ? Number(src.days_overdue)
+      : null;
+    return { health, reasons, daysLeft, daysOverdue, hasHubHealth };
+  }
+
+  function fmtMilestoneHealthDelta(m) {
+    const h = resolveMilestoneHealth(m);
+    if (h.health === 'done') return '';
+    if (h.health === 'late') {
+      return (h.daysOverdue !== null && h.daysOverdue > 0) ? `D+${h.daysOverdue}` : '지연';
+    }
+    if (h.daysLeft !== null) {
+      if (h.daysLeft > 0) return `D-${h.daysLeft}`;
+      if (h.daysLeft === 0) return 'D-0';
+      return `D+${Math.abs(h.daysLeft)}`;
+    }
+    if (h.health === 'no_date') return '';
+    if (m && m.due_at) {
+      const dDays = Math.ceil((Number(m.due_at) - Date.now()) / 86400000);
+      return dDays >= 0 ? `D-${dDays}` : `D+${Math.abs(dDays)}`;
+    }
+    return '';
+  }
+
+  function milestoneHealthBadge(m) {
+    const h = resolveMilestoneHealth(m);
+    if (!h.hasHubHealth && typeof statusBadge === 'function') {
+      return statusBadge(m?.status);
+    }
+    const meta = {
+      done: ['ok', '완료'],
+      late: ['danger', '지연'],
+      at_risk: ['warn', '위험'],
+      no_date: ['', '마감 미정'],
+      on_track: ['ok', '정상']
+    }[h.health] || ['', h.health || '-'];
+    const tip = h.reasons.length ? ` title="${esc(h.reasons.join(' · '))}"` : '';
+    return `<span class="badge ${meta[0]}"${tip}>${esc(meta[1])}</span>`;
+  }
+
+  function pickNearestIncompleteMilestone(msList) {
+    const incomplete = (Array.isArray(msList) ? msList : []).filter(m => {
+      if (!m) return false;
+      const st = String(m.status || '').trim().toLowerCase();
+      if (st === 'done' || st === 'cancelled') return false;
+      return resolveMilestoneHealth(m).health !== 'done';
+    });
+    if (!incomplete.length) return null;
+    incomplete.sort((a, b) => {
+      const aHas = a.due_at !== null && a.due_at !== undefined && a.due_at !== '' && Number.isFinite(Number(a.due_at)) && Number(a.due_at) > 0;
+      const bHas = b.due_at !== null && b.due_at !== undefined && b.due_at !== '' && Number.isFinite(Number(b.due_at)) && Number(b.due_at) > 0;
+      if (aHas !== bHas) return aHas ? -1 : 1;
+      if (aHas && bHas) return Number(a.due_at) - Number(b.due_at);
+      return Number(a.sort_order ?? 10) - Number(b.sort_order ?? 10);
+    });
+    return incomplete[0];
+  }
+
   function taskStatusKo(st) {
     const map = {
       queued: '대기', requeued: '재대기', assigned: '배정됨', dispatched: '전달됨', accepted: '수락됨',

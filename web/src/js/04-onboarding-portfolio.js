@@ -1156,6 +1156,69 @@
       activeSlots += Number(m.active_tasks || 0);
     }));
     const msAll = state.overview?.milestones || [];
+    const hubKpi = state.overview?.kpi || {};
+    const healthAlertMs = msAll
+      .filter(m => {
+        if (!m) return false;
+        const st = String(m.status || '').trim().toLowerCase();
+        if (st === 'done' || st === 'cancelled') return false;
+        const h = resolveMilestoneHealth(m).health;
+        return h === 'late' || h === 'at_risk';
+      })
+      .sort((a, b) => {
+        const ha = resolveMilestoneHealth(a);
+        const hb = resolveMilestoneHealth(b);
+        const rDiff = (ha.health === 'late' ? 0 : 1) - (hb.health === 'late' ? 0 : 1);
+        if (rDiff !== 0) return rDiff;
+        if (ha.health === 'late') {
+          const oa = ha.daysOverdue ?? -1;
+          const ob = hb.daysOverdue ?? -1;
+          if (oa !== ob) return ob - oa;
+        }
+        const la = ha.daysLeft ?? 1e9;
+        const lb = hb.daysLeft ?? 1e9;
+        if (la !== lb) return la - lb;
+        return Number(a.due_at || 0) - Number(b.due_at || 0);
+      });
+    const lateFromList = healthAlertMs.filter(m => resolveMilestoneHealth(m).health === 'late').length;
+    const riskFromList = healthAlertMs.filter(m => resolveMilestoneHealth(m).health === 'at_risk').length;
+    const kpiLate = (hubKpi.late_milestones !== undefined && hubKpi.late_milestones !== null && Number.isFinite(Number(hubKpi.late_milestones)))
+      ? Math.max(0, Number(hubKpi.late_milestones))
+      : lateFromList;
+    const kpiAtRiskRaw = hubKpi.at_risk_milestones ?? hubKpi.at_risk;
+    const kpiAtRisk = (kpiAtRiskRaw !== undefined && kpiAtRiskRaw !== null && Number.isFinite(Number(kpiAtRiskRaw)))
+      ? Math.max(0, Number(kpiAtRiskRaw))
+      : riskFromList;
+    const milestoneHealthStripHtml = (healthAlertMs.length > 0 || kpiLate > 0 || kpiAtRisk > 0) ? `
+      <section class="uxi-ms-health-strip uxi-signpost ${kpiLate > 0 ? 'has-late' : 'only-risk'}" aria-label="지연·위험 마일스톤 알림">
+        <div class="uxi-ms-health-lead">
+          <span class="dot ${kpiLate > 0 ? 'danger' : 'warn'}" aria-hidden="true"></span>
+          <b>마일스톤 주의</b>
+          ${kpiLate > 0 ? `<span class="badge danger">지연 ${kpiLate}</span>` : ''}
+          ${kpiAtRisk > 0 ? `<span class="badge warn">위험 ${kpiAtRisk}</span>` : ''}
+        </div>
+        ${healthAlertMs.length ? `<div class="uxi-ms-health-items" role="group" aria-label="지연·위험 마일스톤 바로가기">${healthAlertMs.map(m => {
+          const mh = resolveMilestoneHealth(m);
+          const isLate = mh.health === 'late';
+          const tagLbl = isLate ? '지연' : '위험';
+          const daysLbl = isLate
+            ? (mh.daysOverdue !== null && mh.daysOverdue > 0 ? `${mh.daysOverdue}일 지남` : '마감 지남')
+            : (mh.daysLeft !== null
+              ? (mh.daysLeft > 0 ? `${mh.daysLeft}일 남음` : (mh.daysLeft === 0 ? '오늘 마감' : `${Math.abs(mh.daysLeft)}일 지남`))
+              : '');
+          const filteredReasons = mh.reasons.filter(r => {
+            if (!daysLbl) return true;
+            if (r === daysLbl || r.includes(daysLbl)) return false;
+            if (isLate && /마감\s*(?:\d+\s*일\s*)?지남/.test(r)) return false;
+            if (!isLate && mh.daysLeft !== null && /(?:오늘\s*마감|\d+\s*일\s*(?:남음|지남))/.test(r)) return false;
+            return true;
+          });
+          const reasonsTxt = filteredReasons.join(' · ');
+          const msName = m.title || fmtHumanId(m.milestone_id, 'milestone');
+          const tip = [msName, daysLbl, reasonsTxt].filter(Boolean).join(' · ');
+          return `<button type="button" class="uxi-ms-health-chip ${isLate ? 'is-late' : 'is-at-risk'}" data-jump-ms="${esc(m.milestone_id)}" data-jump-ms-proj="${esc(m.project_id || '')}" title="${esc(tip)}"><span class="uxi-ms-h-tag">${tagLbl}</span><b>${esc(msName)}</b>${daysLbl ? `<span class="uxi-ms-h-days">${esc(daysLbl)}</span>` : ''}${reasonsTxt ? `<span class="uxi-ms-h-reasons">${esc(reasonsTxt)}</span>` : ''}<span aria-hidden="true">→</span></button>`;
+        }).join('')}</div>` : ''}
+      </section>` : '';
     const ringR = 22, ringC = +(2 * Math.PI * ringR).toFixed(2);
 
     const sparkBarHtml = s => {
@@ -1260,15 +1323,20 @@
           const pinned = prefs.pinned.has(p.project_id);
           const act = getProjectLiveActivity(p);
 
-          const pMs = msAll.filter(m => m.project_id === p.project_id).sort((a, b) => (a.due_at || 0) - (b.due_at || 0))[0];
+          const pMs = pickNearestIncompleteMilestone(msAll.filter(m => m.project_id === p.project_id));
           let dDayTxt = `마일스톤 ${s.milestone_count || 0}개`;
           let dDayTitle = dDayTxt;
-          if (pMs && pMs.due_at) {
-            const dDays = Math.ceil((Number(pMs.due_at) - Date.now()) / 86400000);
+          if (pMs) {
+            const pmh = resolveMilestoneHealth(pMs);
             const msLbl = fmtMilestoneLabel(pMs, 22, { compactShortId: true });
-            const dTag = dDays >= 0 ? `D-${dDays}` : `D+${Math.abs(dDays)}`;
-            dDayTxt = `${msLbl} ${dTag}`;
-            dDayTitle = `${pMs.title || pMs.milestone_id} (${pMs.milestone_id}) · ${dTag}`;
+            const dTag = fmtMilestoneHealthDelta(pMs) || (pmh.health === 'at_risk' ? '위험' : '');
+            if (dTag) {
+              dDayTxt = `${msLbl} ${dTag}`;
+              dDayTitle = `${pMs.title || pMs.milestone_id} (${pMs.milestone_id}) · ${dTag}${pmh.reasons.length ? ` · ${pmh.reasons.join(' · ')}` : ''}`;
+            } else {
+              dDayTxt = msLbl;
+              dDayTitle = `${pMs.title || pMs.milestone_id} (${pMs.milestone_id})`;
+            }
           }
           const runCnt = s.task_running || 0;
           const rt = s.repo_todos;
@@ -1368,13 +1436,15 @@
 
       ${obStripHtml}
 
+      ${milestoneHealthStripHtml}
+
       ${homeSignpostHtml}
 
       <div class="kpi-grid-4">
         <div class="kpi-card clickable ${prefs.filter === 'all' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성 프로젝트</span><span class="k-val">${activeCnt}/${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
         <div class="kpi-card clickable ${prefs.filter === 'done' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="done" title="완료 프로젝트 필터"><span class="k-lbl">전체 진척</span><span class="k-val">${avgPct}%</span><span class="k-sub">완료 ${tDone} / 전체 ${tTotal} 과제</span></div>
         <div class="kpi-card clickable" role="button" tabindex="0" data-kpi-act="devices" title="⑥ 팀원·장치로 이동"><span class="k-lbl">온라인 장치</span><span class="k-val">${onlineDevs}/${totalDevs}</span><span class="k-sub">가동 슬롯 ${activeSlots}/${totalSlots}</span></div>
-        <div class="kpi-card w2-kpi-secondary clickable ${(inboxTotal + blockedTotal + driftTotal) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단·위험</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 커밋 지연 ${driftTotal}</span></div>
+        <div class="kpi-card w2-kpi-secondary clickable ${(inboxTotal + blockedTotal + driftTotal + kpiLate + kpiAtRisk) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단·위험</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 커밋 지연 ${driftTotal}${(kpiLate > 0 || kpiAtRisk > 0) ? ` · 마일스톤 지연 ${kpiLate}·위험 ${kpiAtRisk}` : ''}</span></div>
       </div>
 
       <div class="pf-filter-bar">
@@ -1436,6 +1506,9 @@
     el.querySelector('#btnAddProject').addEventListener('click', () => openProjectModal(null));
     el.querySelector('#btnOpenOnboarding')?.addEventListener('click', () => openOnboardingHome());
     el.querySelectorAll('[data-home-jump]').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.homeJump)));
+    el.querySelectorAll('[data-jump-ms]').forEach(b => b.addEventListener('click', () => {
+      navigateToMilestone(b.dataset.jumpMs, b.dataset.jumpMsProj || '');
+    }));
     el.querySelector('#btnPfOpenObStrip')?.addEventListener('click', () => openOnboardingHome());
     el.querySelector('#btnPfHideObStrip')?.addEventListener('click', () => {
       try { localStorage.setItem('pt.onboarding.bannerHidden', '1'); } catch {}
