@@ -2,10 +2,44 @@
   // =========================================================
   // 뷰 ① 목표·일정 — 자유 조정 WBS 트리 + 인터랙티브 간트 차트
   // =========================================================
+  function getActiveWbsMilestoneFilter() {
+    const fromState = String((state && (state.milestoneId || state.selectedMilestone)) || '').trim();
+    if (fromState) return fromState;
+    try {
+      const h = String(window.location.hash || '');
+      const qi = h.indexOf('?');
+      if (qi >= 0) {
+        const hm = new URLSearchParams(h.slice(qi + 1)).get('milestone');
+        if (hm && hm.trim()) return hm.trim();
+      }
+      if (state && state.milestoneId === undefined && state.selectedMilestone === undefined) {
+        const sm = new URLSearchParams(window.location.search || '').get('milestone');
+        if (sm && sm.trim()) return sm.trim();
+      }
+    } catch {}
+    return '';
+  }
+
+  function fmtWbsTaskOwner(t) {
+    if (!hasTaskAssignee(t)) return { label: '맡은 쪽 없음', isHuman: false, unassigned: true };
+    const isHuman = isHumanAssignedTask(t);
+    const rawId = isHuman ? (t.assignee_person_id || t.assignee_id || '') : (t.assignee_id || '');
+    const resolved = resolvePeerDisplayName(rawId, t);
+    if (!resolved || resolved === '-') return { label: '맡은 쪽 없음', isHuman: false, unassigned: true };
+    return { label: resolved, isHuman, unassigned: false };
+  }
+
   function buildWbsRows() {
     const wbs = state.wbs || { milestones: [], unscheduled_tasks: [], edges: [], range: {} };
+    const activeMsId = getActiveWbsMilestoneFilter();
+    const milestones = activeMsId
+      ? (wbs.milestones || []).filter(ms => String(ms.milestone_id || '') === activeMsId)
+      : (wbs.milestones || []);
+    const unscheduled = activeMsId
+      ? (wbs.unscheduled_tasks || []).filter(t => String(t.milestone_id || '') === activeMsId)
+      : (wbs.unscheduled_tasks || []);
     const rows = [];
-    (wbs.milestones || []).forEach(ms => {
+    milestones.forEach(ms => {
       const msCollapsed = state.wbsCollapsed.has(`M:${ms.milestone_id}`);
       rows.push({ kind: 'milestone', id: ms.milestone_id, data: ms, depth: 0, collapsed: msCollapsed });
       if (!msCollapsed) {
@@ -43,8 +77,8 @@
         roots.forEach(r => walk(r, 1));
       }
     });
-    if ((wbs.unscheduled_tasks || []).length) {
-      wbs.unscheduled_tasks.forEach(t => {
+    if (unscheduled.length) {
+      unscheduled.forEach(t => {
         if (matchSearch(t.task_id, t.title, t.area_name, t.assignee_id)) {
           rows.push({ kind: 'task', id: t.task_id, data: t, depth: 0, hasKids: false, collapsed: false });
         }
@@ -103,7 +137,10 @@
     const cntRunning = allRows.filter(isRowRunning).length;
     const cntSpec = allRows.filter(r => r.kind === 'task' && (r.data.spec_path || r.data.spec_url)).length;
 
-    const msList = wbs.milestones || [];
+    const activeMsId = getActiveWbsMilestoneFilter();
+    const msList = activeMsId
+      ? (wbs.milestones || []).filter(m => String(m.milestone_id || '') === activeMsId)
+      : (wbs.milestones || []);
     const broadcastedCnt = msList.filter(m => m.last_broadcast_at).length;
 
     // 타임라인 범위 계산
@@ -324,6 +361,10 @@
             if (t.issue_number) wbsCtx.push(`#${t.issue_number}`);
             if (Number(t.checklist_total || 0) > 0) wbsCtx.push(`✓ ${t.checklist_done || 0}/${t.checklist_total}`);
             if (Number(t.comment_count || 0) > 0) wbsCtx.push(`댓글 ${t.comment_count}`);
+            const ownerInfo = fmtWbsTaskOwner(t);
+            const ownerHtml = ownerInfo.unassigned
+              ? '<span class="muted">맡은 쪽 없음</span>'
+              : (ownerInfo.isHuman ? `<span class="badge pt-human-badge">사람</span> ${esc(ownerInfo.label)}` : esc(ownerInfo.label));
             return `
               <div class="wbs-row ${isSel ? 'selected' : ''}" data-wbs-row="task" data-id="${esc(t.task_id)}" data-task-id="${esc(t.task_id)}">
                 <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
@@ -333,7 +374,7 @@
                   <span class="wbs-title-txt" data-wbs-edit="task:${esc(t.task_id)}" title="더블클릭으로 제목 수정: ${esc(t.title)}">${esc(t.title)}</span>
                   ${wbsCtx.length ? `<span class="uxi-card-ctx uxi-wbs-ctx">${wbsCtx.map(c => `<span class="uxi-ctx-chip">${esc(c)}</span>`).join('')}</span>` : ''}
                 </div>
-                <div class="wbs-c-owner" title="${esc(hasTaskAssignee(t) ? resolvePeerDisplayName(t.assignee_id || t.assignee_person_id || '', t) : (t.area_name || '-'))}">${isHumanAssignedTask(t) ? `<span class="badge pt-human-badge">사람</span> ${esc(resolvePeerDisplayName(t.assignee_person_id || '', t))}` : esc(t.assignee_id ? resolvePeerDisplayName(t.assignee_id, t) : (t.area_name || '-'))}</div>
+                <div class="wbs-c-owner" title="${esc(ownerInfo.label)}">${ownerHtml}</div>
                 <div class="wbs-c-dates">
                   <button type="button" class="wbs-date-pill" data-wbs-open-date="task:${esc(t.task_id)}" title="${fmtIsoInput(t.start_at)} ~ ${fmtIsoInput(t.due_at)} (클릭해 편집)">${fmtDateRange(t.start_at, t.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">D+${Math.max(1, Math.ceil((nowMs - Number(t.due_at)) / DAY))}</span>` : ''}
                 </div>
@@ -390,7 +431,7 @@
                 const tipTitle = r.data.title || r.id;
                 const msProg = r.kind === 'milestone' ? readHubProgress(r.data) : null;
                 const taskBarPct = isTaskProgressDoneStatus(r.data.status) ? 100 : r.data.status === 'verified' ? 95 : r.data.status === 'verifying' ? 80 : ['running','accepted','dispatched'].includes(r.data.status || '') ? 50 : ['blocked','failed'].includes(r.data.status || '') ? 35 : 12;
-                const tipOwner = r.kind === 'milestone' ? fmtMilestoneProgressLabel(r.data) : (hasTaskAssignee(r.data) ? resolvePeerDisplayName(r.data.assignee_id || r.data.assignee_person_id || '', r.data) : (r.data.area_name || '미배정'));
+                const tipOwner = r.kind === 'milestone' ? fmtMilestoneProgressLabel(r.data) : fmtWbsTaskOwner(r.data).label;
                 const tipDelta = r.kind === 'milestone'
                   ? (() => {
                       const mh = resolveMilestoneHealth(r.data);
@@ -898,7 +939,10 @@
   function renderWbsCalendarView(el) {
     renderPreservingScroll(el, () => {
     const wbs = state.wbs || { milestones: [], unscheduled_tasks: [] };
-    const msList = wbs.milestones || [];
+    const activeMsId = getActiveWbsMilestoneFilter();
+    const msList = activeMsId
+      ? (wbs.milestones || []).filter(m => String(m.milestone_id || '') === activeMsId)
+      : (wbs.milestones || []);
     const allTasks = [];
     const seenT = new Set();
     const collectTasks = list => {
@@ -908,7 +952,10 @@
       });
     };
     msList.forEach(m => collectTasks(m.tasks || []));
-    collectTasks(wbs.unscheduled_tasks || []);
+    const unscheduled = activeMsId
+      ? (wbs.unscheduled_tasks || []).filter(t => String(t.milestone_id || '') === activeMsId)
+      : (wbs.unscheduled_tasks || []);
+    collectTasks(unscheduled);
     const filteredTasks = allTasks.filter(t => matchSearch(t.task_id, t.title, t.area_name, t.assignee_id));
 
     const cur = new Date(state.calCursorMs || Date.now());
@@ -1074,7 +1121,7 @@
           <div class="mob-cal-agenda-item" data-agenda-task="${esc(t.task_id)}" role="button" tabindex="0">
             <div style="min-width:0;flex:1">
               <div style="display:flex;align-items:center;gap:6px">${statusBadge(t.status)}<b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title)}</b></div>
-              <div class="mono muted" style="font-size:11px">${esc(fmtHumanId(t.task_id, 'task'))} · ${isHumanAssignedTask(t) ? `사람 ${esc(resolvePeerDisplayName(t.assignee_person_id || '', t))}` : esc(resolvePeerDisplayName(t.assignee_id || '', t))}</div>
+              <div class="mono muted" style="font-size:11px">${esc(fmtHumanId(t.task_id, 'task'))} · ${(() => { const oi = fmtWbsTaskOwner(t); return oi.isHuman ? `사람 ${esc(oi.label)}` : esc(oi.label); })()}</div>
             </div>
             <div style="display:flex;gap:4px;flex-shrink:0">
               <button type="button" class="btn xs" data-shift-task="${esc(t.task_id)}" data-delta="-1" aria-label="하루 앞당기기">◀</button>
