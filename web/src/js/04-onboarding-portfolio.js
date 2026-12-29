@@ -815,8 +815,8 @@
     if (raw === 'failing' || raw === 'failed' || raw === 'error') return { key: 'fail', label: 'CI 실패' };
     if (needYou) return { key: 'await', label: '결단 대기' };
     if (raw === 'pending') return { key: 'run', label: 'CI 실행중' };
-    if (raw === 'passing' || raw === 'passed') return { key: 'pass', label: 'CI 통과' };
-    return { key: 'none', label: 'CI 대기' };
+    if (raw === 'passing' || raw === 'passed' || raw === 'success') return { key: 'pass', label: 'CI 통과' };
+    return { key: 'none', label: 'CI 기록 없음' };
   }
 
   function wsGlyphInfo(area, areaTasks, items, ciInfo) {
@@ -1170,7 +1170,17 @@
 
     const urgentPrIds = new Set();
     (state.inflight?.sections || []).forEach(sec => (sec.items || []).forEach(it => {
-      if (it.need_you || String(it.ci_status || '') === 'failing') urgentPrIds.add(String(it.id || it.pr_number || `${it.area_id || ''}:${it.title || ''}`));
+      const hasPr = it && it.pr_number !== null && it.pr_number !== undefined && it.pr_number !== '';
+      if (!hasPr) return;
+      const ciRaw = String(it.ci_status != null ? it.ci_status : '').trim().toLowerCase();
+      const ciFail = ciRaw === 'failing' || ciRaw === 'failed' || ciRaw === 'error';
+      const mergeDirty = String(it.mergeable_state || '').trim().toLowerCase() === 'dirty';
+      const oneWay = it.merge_danger_door === 'one-way';
+      const isReview = sec.key === 'ready_review' || sec.key === 'to_approve' || it.section === 'ready_review' || it.section === 'to_approve';
+      const blockedNoCiFail = String(it.status || '').trim().toLowerCase() === 'blocked' && !ciFail && !mergeDirty && !oneWay && !isReview;
+      if (!blockedNoCiFail && (it.need_you || ciFail || mergeDirty || oneWay || isReview)) {
+        urgentPrIds.add(String(it.id || it.pr_number || `${it.area_id || ''}:${it.title || ''}`));
+      }
     }));
     const urgentAreaCount = (state.areas || []).filter(a => !a.approved_by).length;
     const urgentTaskCount = (state.tasks || []).filter(t => t.status === 'blocked' || t.status === 'failed').length;
