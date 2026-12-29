@@ -101,7 +101,7 @@ Examples:
   # Zero-downtime upgrade (preserves existing /etc/peers-team/relay.env):
   sudo ./deploy/install-relay-linux.sh \
     --binary ./peers-relay \
-    --version v0.2.1
+    --version v0.2.2
 
   # Read-only post-install inspection:
   ./deploy/install-relay-linux.sh --check-only
