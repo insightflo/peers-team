@@ -109,7 +109,8 @@ pub fn list_areas(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         conn,
         &format!(
             "SELECT t.task_id, t.area_id, t.title, t.branch, t.status, t.priority,
-                    t.pr_number, t.assignee_id, m.display_name AS assignee_name
+                    t.pr_number, t.assignee_id, m.display_name AS assignee_name,
+                    t.proposed_by_person_id, t.approved_at
              FROM tasks t
              LEFT JOIN members m ON m.peer_id = t.assignee_id
              {task_where}
@@ -123,17 +124,19 @@ pub fn list_areas(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
 
     for tr in &task_rows {
         let aid = map_str(tr, "area_id").unwrap_or("").to_string();
-        let entry = counts_by_area.entry(aid.clone()).or_insert((0, 0, 0, 0));
-        entry.0 += 1; // total
         let st = map_str(tr, "status").unwrap_or("");
-        if st == "done" {
-            entry.1 += 1; // done
-        }
-        if ACTIVE_TASK_STATUSES.contains(&st) {
-            entry.2 += 1; // active
-        }
-        if st == "blocked" {
-            entry.3 += 1; // blocked
+        if is_countable_progress_task_map(tr) {
+            let entry = counts_by_area.entry(aid.clone()).or_insert((0, 0, 0, 0));
+            entry.0 += 1; // total
+            if PROGRESS_DONE_STATUSES.contains(&st) {
+                entry.1 += 1; // done
+            }
+            if ACTIVE_TASK_STATUSES.contains(&st) {
+                entry.2 += 1; // active
+            }
+            if st == "blocked" {
+                entry.3 += 1; // blocked
+            }
         }
 
         let branch = map_str(tr, "branch").unwrap_or("");

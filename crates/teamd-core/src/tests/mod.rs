@@ -45,3 +45,6 @@ mod schema_core;
 mod access_mcp;
 mod threads_wake;
 mod hdb_liveness;
+mod progress_counts;
+mod milestone_health;
+mod device_presence;
