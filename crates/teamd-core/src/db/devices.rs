@@ -1048,10 +1048,48 @@ pub fn get_overview(
     milestone_id: Option<&str>,
 ) -> Result<Value, DbError> {
     let projects = list_projects(conn, false)?;
-    let milestones = list_milestones(conn, project_id)?;
-    let tasks = list_tasks(conn, project_id, milestone_id, None, None)?;
-    let areas = list_areas(conn, project_id)?;
-    let inbox = list_inbox(conn, project_id)?;
+    let eff_project_id = project_id.filter(|s| !s.is_empty());
+    let active_project_ids: Option<HashSet<String>> = if eff_project_id.is_none() {
+        Some(
+            projects
+                .iter()
+                .filter_map(|p| p.get("project_id").and_then(|v| v.as_str()).map(str::to_string))
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let in_scope = |item: &Value| -> bool {
+        match &active_project_ids {
+            None => true,
+            Some(ids) => item
+                .get("project_id")
+                .and_then(|v| v.as_str())
+                .map(|pid| ids.contains(pid))
+                .unwrap_or(false),
+        }
+    };
+    let milestones: Vec<Value> = list_milestones(conn, eff_project_id)?
+        .into_iter()
+        .filter(|m| in_scope(m))
+        .collect();
+    let tasks: Vec<Value> = list_tasks(conn, eff_project_id, milestone_id, None, None)?
+        .into_iter()
+        .filter(|t| in_scope(t))
+        .collect();
+    let areas: Vec<Value> = list_areas(conn, eff_project_id)?
+        .into_iter()
+        .filter(|a| in_scope(a))
+        .collect();
+    let inbox: Vec<Value> = if let Some(ids) = &active_project_ids {
+        let mut combined = Vec::new();
+        for pid in ids {
+            combined.extend(list_inbox(conn, Some(pid))?);
+        }
+        combined
+    } else {
+        list_inbox(conn, eff_project_id)?
+    };
     let devices = list_devices(conn)?;
 
     let countable_tasks: Vec<&Value> = tasks

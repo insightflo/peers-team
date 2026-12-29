@@ -40,7 +40,17 @@ pub fn compute_milestone_health(
     let human_at_risk = status == "at_risk";
     let all_tasks_done = total_count > 0 && done_count == total_count;
 
-    // 1. done: explicitly marked done OR all countable tasks completed
+    // 1. cancelled: explicitly cancelled by human (never counted as late or at_risk)
+    if status == "cancelled" {
+        return MilestoneHealth {
+            health: "cancelled",
+            health_reasons: vec!["취소됨".to_string()],
+            days_left: None,
+            days_overdue: None,
+        };
+    }
+
+    // 2. done: explicitly marked done OR all countable tasks completed
     if status == "done" || all_tasks_done {
         let reason = if status == "done" {
             "완료 처리됨".to_string()
@@ -55,7 +65,7 @@ pub fn compute_milestone_health(
         };
     }
 
-    // 2. no_date: missing due date (unless human explicitly flagged at_risk)
+    // 3. no_date: missing due date (unless human explicitly flagged at_risk)
     let Some(due_ms) = due_at else {
         if human_at_risk {
             let mut reasons = vec!["담당자 위험 표시".to_string()];
@@ -90,13 +100,17 @@ pub fn compute_milestone_health(
         (left, 0)
     };
 
-    // 3. late: due date passed AND remaining countable tasks > 0
-    if is_past_due && remaining_count > 0 {
-        let mut reasons = vec![if days_overdue > 0 {
-            format!("마감 {days_overdue}일 지남")
+    // 4. late: due date passed AND (remaining countable tasks > 0 OR zero tasks)
+    if is_past_due && (remaining_count > 0 || total_count == 0) {
+        let mut reasons = if total_count == 0 {
+            vec!["할일 없이 마감이 지남".to_string()]
         } else {
-            "마감 지남".to_string()
-        }];
+            vec![if days_overdue > 0 {
+                format!("마감 {days_overdue}일 지남")
+            } else {
+                "마감 지남".to_string()
+            }]
+        };
         if blocked_count > 0 {
             reasons.push(format!("차단 과제 {blocked_count}건"));
         }
@@ -111,7 +125,7 @@ pub fn compute_milestone_health(
         };
     }
 
-    // 4. at_risk: blocked near deadline, low progress near deadline, or human flag
+    // 5. at_risk: blocked near deadline, low progress near deadline, or human flag
     let mut risk_reasons = Vec::new();
     if days_left <= HEALTH_AT_RISK_BLOCKED_DAYS && blocked_count > 0 {
         risk_reasons.push(format!("차단 과제 {blocked_count}건"));

@@ -213,7 +213,7 @@ fn unblocking_and_reaching_7_of_10_turns_b_on_track() {
 }
 
 #[test]
-fn zero_task_milestone_never_triggers_late_even_with_past_due_date() {
+fn zero_task_milestone_past_due_is_late_with_reason_unless_done_or_cancelled() {
     let conn = setup_empty();
     let pid = "health-zero";
     let now = now_ms();
@@ -234,6 +234,28 @@ fn zero_task_milestone_never_triggers_late_even_with_past_due_date() {
         &conn,
         &json!({
             "project_id": pid,
+            "milestone_id": "MS-PAST-EMPTY-DONE",
+            "title": "Past Empty Done",
+            "status": "done",
+            "due_at": now - 2 * DAY_MS,
+        }),
+    )
+    .expect("create past empty done");
+    create_milestone(
+        &conn,
+        &json!({
+            "project_id": pid,
+            "milestone_id": "MS-PAST-EMPTY-CANCELLED",
+            "title": "Past Empty Cancelled",
+            "status": "cancelled",
+            "due_at": now - 2 * DAY_MS,
+        }),
+    )
+    .expect("create past empty cancelled");
+    create_milestone(
+        &conn,
+        &json!({
+            "project_id": pid,
             "milestone_id": "MS-FUTURE-EMPTY",
             "title": "Future Empty",
             "status": "planned",
@@ -243,12 +265,149 @@ fn zero_task_milestone_never_triggers_late_even_with_past_due_date() {
     .expect("create future empty");
 
     let ms = list_milestones(&conn, Some(pid)).expect("list_milestones");
-    assert_eq!(find_ms(&ms, "MS-PAST-EMPTY")["health"], "on_track");
+    let past_empty = find_ms(&ms, "MS-PAST-EMPTY");
+    assert_eq!(past_empty["health"], "late");
+    assert!(reasons_of(past_empty).contains(&"할일 없이 마감이 지남"));
+    assert_eq!(past_empty["days_overdue"], 2);
+    assert_eq!(past_empty["days_left"], -2);
+    assert_eq!(find_ms(&ms, "MS-PAST-EMPTY-DONE")["health"], "done");
+    assert_eq!(
+        find_ms(&ms, "MS-PAST-EMPTY-CANCELLED")["health"],
+        "cancelled"
+    );
     assert_eq!(find_ms(&ms, "MS-FUTURE-EMPTY")["health"], "on_track");
+
+    let ov = get_overview(&conn, Some(pid), None).expect("get_overview");
+    assert_eq!(ov["kpi"]["late_milestones"], 1);
+    assert_eq!(ov["kpi"]["at_risk_milestones"], 0);
+}
+
+#[test]
+fn cancelled_milestone_is_cancelled_health_and_excluded_from_late_and_at_risk_counts() {
+    let conn = setup_empty();
+    let pid = "health-cancelled";
+    let now = now_ms();
+    setup_health_project(&conn, pid);
+
+    create_milestone(
+        &conn,
+        &json!({
+            "project_id": pid,
+            "milestone_id": "MS-CANCELLED-PAST",
+            "title": "Cancelled Past",
+            "status": "cancelled",
+            "due_at": now - 5 * DAY_MS,
+        }),
+    )
+    .expect("create cancelled past");
+    add_ms_task(&conn, pid, "MS-CANCELLED-PAST", "TC-1", "running", "P0");
+    add_ms_task(&conn, pid, "MS-CANCELLED-PAST", "TC-2", "blocked", "P0");
+
+    create_milestone(
+        &conn,
+        &json!({
+            "project_id": pid,
+            "milestone_id": "MS-CANCELLED-DONE-TASKS",
+            "title": "Cancelled Done Tasks",
+            "status": "cancelled",
+            "due_at": now + 1 * DAY_MS,
+        }),
+    )
+    .expect("create cancelled done tasks");
+    add_ms_task(&conn, pid, "MS-CANCELLED-DONE-TASKS", "TC-3", "done", "P1");
+
+    create_milestone(
+        &conn,
+        &json!({
+            "project_id": pid,
+            "milestone_id": "MS-CANCELLED-NODATE",
+            "title": "Cancelled No Date",
+            "status": "cancelled",
+        }),
+    )
+    .expect("create cancelled nodate");
+
+    let ms = list_milestones(&conn, Some(pid)).expect("list_milestones");
+    for id in [
+        "MS-CANCELLED-PAST",
+        "MS-CANCELLED-DONE-TASKS",
+        "MS-CANCELLED-NODATE",
+    ] {
+        let m = find_ms(&ms, id);
+        assert_eq!(m["health"], "cancelled");
+        assert!(m["days_left"].is_null());
+        assert!(m["days_overdue"].is_null());
+    }
 
     let ov = get_overview(&conn, Some(pid), None).expect("get_overview");
     assert_eq!(ov["kpi"]["late_milestones"], 0);
     assert_eq!(ov["kpi"]["at_risk_milestones"], 0);
+    assert_eq!(ov["kpi"]["at_risk"], 0);
+}
+
+#[test]
+fn archived_project_milestones_excluded_from_overview_unless_explicitly_selected() {
+    let conn = setup_empty();
+    let active_pid = "health-active-proj";
+    let arch_pid = "health-archived-proj";
+    let now = now_ms();
+    setup_health_project(&conn, active_pid);
+    setup_health_project(&conn, arch_pid);
+
+    // Active project: 1 on-track milestone with 1 queued task
+    create_milestone(
+        &conn,
+        &json!({
+            "project_id": active_pid,
+            "milestone_id": "MS-ACT",
+            "title": "Active MS",
+            "status": "active",
+            "due_at": now + 10 * DAY_MS,
+        }),
+    )
+    .expect("create active ms");
+    add_ms_task(&conn, active_pid, "MS-ACT", "TA-1", "queued", "P1");
+
+    // Archived project: 1 past-due milestone with 1 blocked task
+    create_milestone(
+        &conn,
+        &json!({
+            "project_id": arch_pid,
+            "milestone_id": "MS-ARCH",
+            "title": "Archived MS",
+            "status": "active",
+            "due_at": now - 3 * DAY_MS,
+        }),
+    )
+    .expect("create archived ms");
+    add_ms_task(&conn, arch_pid, "MS-ARCH", "TX-1", "blocked", "P0");
+    archive_project(&conn, arch_pid, false).expect("archive project");
+
+    // Global overview (None and empty string) excludes archived project
+    for filter in [None, Some("")] {
+        let ov_all = get_overview(&conn, filter, None).expect("get_overview global");
+        assert_eq!(ov_all["kpi"]["late_milestones"], 0);
+        assert_eq!(ov_all["kpi"]["at_risk_milestones"], 0);
+        assert_eq!(ov_all["kpi"]["total_tasks"], 1);
+        assert_eq!(ov_all["kpi"]["blocked_tasks"], 0);
+        let ms_ids: Vec<&str> = ov_all["milestones"]
+            .as_array()
+            .expect("milestones array")
+            .iter()
+            .filter_map(|m| m["milestone_id"].as_str())
+            .collect();
+        assert_eq!(ms_ids, vec!["MS-ACT"]);
+    }
+
+    // Explicit selection keeps archived project's milestones and KPI intact
+    let ov_arch = get_overview(&conn, Some(arch_pid), None).expect("get_overview archived");
+    assert_eq!(ov_arch["kpi"]["late_milestones"], 1);
+    assert_eq!(ov_arch["kpi"]["total_tasks"], 1);
+    assert_eq!(ov_arch["kpi"]["blocked_tasks"], 1);
+    let arch_ms = ov_arch["milestones"].as_array().expect("milestones array");
+    assert_eq!(arch_ms.len(), 1);
+    assert_eq!(arch_ms[0]["milestone_id"], "MS-ARCH");
+    assert_eq!(arch_ms[0]["health"], "late");
 }
 
 #[test]
