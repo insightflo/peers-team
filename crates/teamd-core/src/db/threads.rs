@@ -2168,7 +2168,25 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         }));
     }
 
-    // 5. member_check (verifying tasks carrying evidence from an invited member device)
+    // 5. member_check (verifying tasks carrying evidence from an invited member device,
+    // or marked done by an invited member via /me web "다 했어요")
+    const HAS_MEMBER_CHECK_EVIDENCE_SQL: &str = "EXISTS (
+        SELECT 1 FROM evidence e
+        JOIN devices d ON d.host_id = e.reporter_host_id
+        WHERE e.task_id = t.task_id
+          AND e.reject_reason = 'member_check_pending'
+          AND d.person_id IS NOT NULL
+    )";
+    const LATEST_VERIFYING_IS_ME_WEB_SQL: &str = "COALESCE((
+        SELECT json_extract(ta.detail, '$.via')
+        FROM task_audit ta
+        WHERE ta.task_id = t.task_id
+          AND ta.event = 'transition'
+          AND json_extract(ta.detail, '$.to') = 'verifying'
+        ORDER BY ta.seq DESC
+        LIMIT 1
+    ), '') = 'me_web'";
+
     let member_check_rows = query_maps(
         conn,
         &format!(
@@ -2176,20 +2194,15 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
                     a.name AS area_name,
                     m.display_name AS assignee_name,
                     hp.display_name AS assignee_person_name,
-                    ms.title AS milestone_title
+                    ms.title AS milestone_title,
+                    CASE WHEN {HAS_MEMBER_CHECK_EVIDENCE_SQL} THEN 1 ELSE 0 END AS has_member_evidence
              FROM tasks t
              LEFT JOIN areas a ON a.area_id = t.area_id
              LEFT JOIN members m ON m.peer_id = t.assignee_id
              LEFT JOIN people hp ON hp.person_id = t.assignee_person_id
              LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
              WHERE t.status = 'verifying'
-               AND EXISTS (
-                   SELECT 1 FROM evidence e
-                   JOIN devices d ON d.host_id = e.reporter_host_id
-                   WHERE e.task_id = t.task_id
-                     AND e.reject_reason = 'member_check_pending'
-                     AND d.person_id IS NOT NULL
-               ) {proj_filter_t}",
+               AND ({HAS_MEMBER_CHECK_EVIDENCE_SQL} OR {LATEST_VERIFYING_IS_ME_WEB_SQL}) {proj_filter_t}",
         ),
         &params,
     )?;
@@ -2202,12 +2215,18 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
         let title = map_str(&t, "title").unwrap_or("");
         let assignee = resolve_inbox_assignee(&t);
+        let has_member_evidence = map_i64(&t, "has_member_evidence").unwrap_or(0) != 0;
+        let subtitle = if has_member_evidence {
+            format!("영역: {area_label} · 담당: {assignee} · 주인 컴퓨터의 검증 또는 확인이 필요합니다")
+        } else {
+            format!("영역: {area_label} · 담당: {assignee} · 팀원이 완료를 알렸습니다. 확인이 필요합니다")
+        };
         items.push(json!({
             "id": format!("inbox-member-check-{tid}"),
             "kind": "member_check",
             "severity": "warn",
             "title": format!("팀원 검증 확인 대기: {title}"),
-            "subtitle": format!("영역: {area_label} · 담당: {assignee} · 주인 컴퓨터의 검증 또는 확인이 필요합니다"),
+            "subtitle": subtitle,
             "ref_id": tid,
             "area_id": aid,
             "area_name": area_label,
@@ -2289,13 +2308,7 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
              LEFT JOIN people hp ON hp.person_id = t.assignee_person_id
              LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
              WHERE t.status = 'verifying'
-               AND NOT EXISTS (
-                   SELECT 1 FROM evidence e
-                   JOIN devices d ON d.host_id = e.reporter_host_id
-                   WHERE e.task_id = t.task_id
-                     AND e.reject_reason = 'member_check_pending'
-                     AND d.person_id IS NOT NULL
-               )
+               AND NOT ({HAS_MEMBER_CHECK_EVIDENCE_SQL} OR {LATEST_VERIFYING_IS_ME_WEB_SQL})
                AND COALESCE(t.lease_until, t.updated_at + {TTL_VERIFYING_MS}) <= {now} {proj_filter_t}",
             now = now_ms(),
         ),
