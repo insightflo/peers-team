@@ -1936,7 +1936,7 @@
         if (['interaction_created', 'interaction_answered', 'interaction_dismissed', 'threads_bulk_reply', 'agent_wake'].includes(reason) && state.activeThreadId) {
           try { await ensureThreadDetail(state.activeThreadId, true); } catch { /* ignore */ }
         }
-        if (userHoldsUi()) {
+        if (userHoldsUi() || (typeof hasUnsavedReplyDraft === 'function' && hasUnsavedReplyDraft())) {
           state.pendingSseRefresh = true;
           return;
         }
@@ -2736,7 +2736,7 @@
       if (!state.sseConnected || reason === 'clock-jump') {
         connectSse();
       }
-      if (userHoldsUi()) {
+      if (userHoldsUi() || (typeof hasUnsavedReplyDraft === 'function' && hasUnsavedReplyDraft())) {
         state.pendingSseRefresh = true;
       } else {
         await refreshAll();

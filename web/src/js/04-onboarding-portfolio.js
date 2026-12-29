@@ -1588,13 +1588,25 @@
           }
           return null;
         };
+        const closeInlineSlot = slot => {
+          if (!slot) return;
+          slot.hidden = true;
+          slot.innerHTML = '';
+          if (slot.dataset) slot.dataset.mode = '';
+        };
+        const flushAfterInlineClose = () => {
+          if (typeof flushPendingSseRefresh === 'function') flushPendingSseRefresh();
+        };
         if (act === 'unblock') {
           if (!targetId) throw new Error('대상 할일 ID가 없습니다.');
           const slotEl = itemEl ? itemEl.querySelector('.hm-inline-slot') : null;
           if (!slotEl) throw new Error('입력 영역을 열지 못했어요.');
           const wasOpen = !slotEl.hidden && slotEl.dataset.mode === 'unblock';
-          el.querySelectorAll('.hm-inline-slot').forEach(s => { s.hidden = true; s.innerHTML = ''; s.dataset.mode = ''; });
-          if (wasOpen) return;
+          el.querySelectorAll('.hm-inline-slot').forEach(closeInlineSlot);
+          if (wasOpen) {
+            flushAfterInlineClose();
+            return;
+          }
           slotEl.dataset.mode = 'unblock';
           slotEl.hidden = false;
           slotEl.innerHTML = `
@@ -1626,17 +1638,23 @@
                 body: JSON.stringify({ status: nextSt, actor: 'human' }),
               });
               toast(`${fmtHumanId(targetId, 'task')} 막힘을 풀었습니다.`, 'ok', undoToastAction(r?._undoEntryId));
-              await refreshAll();
+              closeInlineSlot(slotEl);
+              const hadPending = Boolean(state.pendingSseRefresh);
+              flushAfterInlineClose();
+              if (!hadPending || state.pendingSseRefresh) {
+                state.pendingSseRefresh = false;
+                await refreshAll();
+              }
             } catch (e2) {
               setErr((e2 && e2.message) ? e2.message : '막힘 해제에 실패했어요.');
               confirmBtn.disabled = false;
             }
           };
           confirmBtn?.addEventListener('click', doUnblock);
-          cancelBtn?.addEventListener('click', () => { slotEl.hidden = true; slotEl.innerHTML = ''; slotEl.dataset.mode = ''; });
+          cancelBtn?.addEventListener('click', () => { closeInlineSlot(slotEl); flushAfterInlineClose(); });
           inp?.addEventListener('keydown', e2 => {
             if (e2.key === 'Enter') { e2.preventDefault(); doUnblock(); }
-            else if (e2.key === 'Escape') { slotEl.hidden = true; slotEl.innerHTML = ''; slotEl.dataset.mode = ''; }
+            else if (e2.key === 'Escape') { closeInlineSlot(slotEl); flushAfterInlineClose(); }
           });
           inp?.focus();
           return;
@@ -1644,9 +1662,10 @@
           if (!targetId) throw new Error('대상 할일 ID가 없습니다.');
           const tk = findTask(targetId);
           const st = String((tk && tk.status) || '').trim().toLowerCase();
+          const tkHasPr = Boolean(tk && tk.pr_number !== null && tk.pr_number !== undefined && tk.pr_number !== '' && typeof tk.pr_number !== 'boolean' && Number.isFinite(Number(tk.pr_number)) && Number(tk.pr_number) > 0);
           // Guard: never 1-click close PR-attached, member_check, or non-verified tasks
-          if (!tk || tk.pr_number || inboxKind === 'member_check' || inboxKind === 'merge_pr' || st !== 'verified') {
-            if (inboxKind === 'merge_pr' || (tk && tk.pr_number)) {
+          if (!tk || tkHasPr || inboxKind === 'member_check' || st !== 'verified') {
+            if (tkHasPr) {
               const inf = findInflight(targetId);
               if (inf) { await openInflightInspector(inf); return; }
             }
@@ -1674,8 +1693,11 @@
           const slotEl = itemEl ? itemEl.querySelector('.hm-inline-slot') : null;
           if (!slotEl) throw new Error('확인 영역을 열지 못했어요.');
           const wasOpen = !slotEl.hidden && slotEl.dataset.mode === 'reassign';
-          el.querySelectorAll('.hm-inline-slot').forEach(s => { s.hidden = true; s.innerHTML = ''; s.dataset.mode = ''; });
-          if (wasOpen) return;
+          el.querySelectorAll('.hm-inline-slot').forEach(closeInlineSlot);
+          if (wasOpen) {
+            flushAfterInlineClose();
+            return;
+          }
           const ownerLbl = (typeof hmAssigneeLabel === 'function')
             ? hmAssigneeLabel(tk)
             : (tk.assignee_person || tk.assignee_host || tk.assignee_id || '현재 담당');
@@ -1711,13 +1733,19 @@
               tk.assignee_id = null;
               tk.assignee_person_id = null;
               toast(`${fmtHumanId(tk.task_id, 'task')} 담당을 떼어 다시 맡길 수 있게 했어요.`, 'ok');
-              await refreshAll();
+              closeInlineSlot(slotEl);
+              const hadPending = Boolean(state.pendingSseRefresh);
+              flushAfterInlineClose();
+              if (!hadPending || state.pendingSseRefresh) {
+                state.pendingSseRefresh = false;
+                await refreshAll();
+              }
             } catch (e2) {
               setErr((e2 && e2.message) ? e2.message : '다시 맡기기 처리에 실패했어요.');
               confirmBtn.disabled = false;
             }
           });
-          cancelBtn?.addEventListener('click', () => { slotEl.hidden = true; slotEl.innerHTML = ''; slotEl.dataset.mode = ''; });
+          cancelBtn?.addEventListener('click', () => { closeInlineSlot(slotEl); flushAfterInlineClose(); });
           confirmBtn?.focus();
           return;
         } else if (act === 'decide') {
@@ -1874,6 +1902,7 @@
         const mainEl = document.getElementById('mainView');
         if (!mainEl || !mainEl.querySelector('.pf-spinner')) return;
         if (typeof userHoldsUi === 'function' && userHoldsUi()) return;
+        if (typeof hasUnsavedReplyDraft === 'function' && hasUnsavedReplyDraft()) return;
         if (document.activeElement && mainEl.contains(document.activeElement)) return;
         if (typeof isAnyModalOrOverlayOpen === 'function' && isAnyModalOrOverlayOpen()) return;
         renderMainView();

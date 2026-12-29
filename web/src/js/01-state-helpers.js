@@ -306,10 +306,22 @@
 
   function hasUnsavedReplyDraft() {
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
-    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText');
+    const isHidden = el => !el || el.hidden || (typeof el.closest === 'function' && Boolean(el.closest('[hidden]')));
+    const slots = document.querySelectorAll('.hm-inline-slot');
+    if (slots) {
+      for (const slot of slots) {
+        if (isHidden(slot)) continue;
+        const hasMode = Boolean(slot.dataset && String(slot.dataset.mode || '').trim().length > 0);
+        const hasContent = (typeof slot.innerHTML === 'string' && slot.innerHTML.trim().length > 0)
+          || Boolean(slot.children && slot.children.length > 0)
+          || (typeof slot.textContent === 'string' && slot.textContent.trim().length > 0);
+        if (hasMode || hasContent) return true;
+      }
+    }
+    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText, .hm-inline-inp');
     if (!els) return false;
     for (const el of els) {
-      if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) continue;
+      if (isHidden(el)) continue;
       if (typeof el.value === 'string' && el.value.trim().length > 0) return true;
     }
     return false;

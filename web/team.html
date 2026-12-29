@@ -7168,10 +7168,22 @@ p,.onb-helper{text-wrap:pretty}
 
   function hasUnsavedReplyDraft() {
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
-    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText');
+    const isHidden = el => !el || el.hidden || (typeof el.closest === 'function' && Boolean(el.closest('[hidden]')));
+    const slots = document.querySelectorAll('.hm-inline-slot');
+    if (slots) {
+      for (const slot of slots) {
+        if (isHidden(slot)) continue;
+        const hasMode = Boolean(slot.dataset && String(slot.dataset.mode || '').trim().length > 0);
+        const hasContent = (typeof slot.innerHTML === 'string' && slot.innerHTML.trim().length > 0)
+          || Boolean(slot.children && slot.children.length > 0)
+          || (typeof slot.textContent === 'string' && slot.textContent.trim().length > 0);
+        if (hasMode || hasContent) return true;
+      }
+    }
+    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText, .hm-inline-inp');
     if (!els) return false;
     for (const el of els) {
-      if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) continue;
+      if (isHidden(el)) continue;
       if (typeof el.value === 'string' && el.value.trim().length > 0) return true;
     }
     return false;
@@ -10953,6 +10965,12 @@ p,.onb-helper{text-wrap:pretty}
     return Math.trunc(n);
   }
 
+  function hmHasPositivePrNumber(v) {
+    if (v === null || v === undefined || v === '' || typeof v === 'boolean') return false;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0;
+  }
+
   function hmTaskDone(st) {
     const s = String(st || '').trim().toLowerCase();
     return s === 'done' || s === 'human_closed';
@@ -11770,12 +11788,13 @@ p,.onb-helper{text-wrap:pretty}
             ],
           });
         } else if (kind === 'member_check' || kind === 'merge_pr' || kind === 'unattributed_check') {
-          const isPr = kind === 'merge_pr';
           const isMemberCheck = kind === 'member_check';
-          const hasPr = Boolean(isPr || it.pr_number || meta.pr_number || (linkedTask && linkedTask.pr_number));
+          const hasPr = hmHasPositivePrNumber(it.pr_number)
+            || hmHasPositivePrNumber(meta.pr_number)
+            || Boolean(linkedTask && hmHasPositivePrNumber(linkedTask.pr_number));
           const isVerified = Boolean(linkedTask && String(linkedTask.status || '').trim().toLowerCase() === 'verified');
           const canOneClickClose = !isMemberCheck && !hasPr && isVerified;
-          const inspectTarget = isPr ? 'inflight' : 'task';
+          const inspectTarget = hasPr ? 'inflight' : 'task';
           const reason = humanRowReason(
             it.subtitle,
             createdAt,
@@ -11911,7 +11930,7 @@ p,.onb-helper{text-wrap:pretty}
             ],
           });
         } else if (st === 'verified') {
-          const hasPr = Boolean(t.pr_number);
+          const hasPr = hmHasPositivePrNumber(t.pr_number);
           const isMemberCheck = Boolean(
             t.member_check
             || String(t.verify_kind || '').trim().toLowerCase() === 'member_check'
@@ -13751,13 +13770,25 @@ p,.onb-helper{text-wrap:pretty}
           }
           return null;
         };
+        const closeInlineSlot = slot => {
+          if (!slot) return;
+          slot.hidden = true;
+          slot.innerHTML = '';
+          if (slot.dataset) slot.dataset.mode = '';
+        };
+        const flushAfterInlineClose = () => {
+          if (typeof flushPendingSseRefresh === 'function') flushPendingSseRefresh();
+        };
         if (act === 'unblock') {
           if (!targetId) throw new Error('대상 할일 ID가 없습니다.');
           const slotEl = itemEl ? itemEl.querySelector('.hm-inline-slot') : null;
           if (!slotEl) throw new Error('입력 영역을 열지 못했어요.');
           const wasOpen = !slotEl.hidden && slotEl.dataset.mode === 'unblock';
-          el.querySelectorAll('.hm-inline-slot').forEach(s => { s.hidden = true; s.innerHTML = ''; s.dataset.mode = ''; });
-          if (wasOpen) return;
+          el.querySelectorAll('.hm-inline-slot').forEach(closeInlineSlot);
+          if (wasOpen) {
+            flushAfterInlineClose();
+            return;
+          }
           slotEl.dataset.mode = 'unblock';
           slotEl.hidden = false;
           slotEl.innerHTML = `
@@ -13789,17 +13820,23 @@ p,.onb-helper{text-wrap:pretty}
                 body: JSON.stringify({ status: nextSt, actor: 'human' }),
               });
               toast(`${fmtHumanId(targetId, 'task')} 막힘을 풀었습니다.`, 'ok', undoToastAction(r?._undoEntryId));
-              await refreshAll();
+              closeInlineSlot(slotEl);
+              const hadPending = Boolean(state.pendingSseRefresh);
+              flushAfterInlineClose();
+              if (!hadPending || state.pendingSseRefresh) {
+                state.pendingSseRefresh = false;
+                await refreshAll();
+              }
             } catch (e2) {
               setErr((e2 && e2.message) ? e2.message : '막힘 해제에 실패했어요.');
               confirmBtn.disabled = false;
             }
           };
           confirmBtn?.addEventListener('click', doUnblock);
-          cancelBtn?.addEventListener('click', () => { slotEl.hidden = true; slotEl.innerHTML = ''; slotEl.dataset.mode = ''; });
+          cancelBtn?.addEventListener('click', () => { closeInlineSlot(slotEl); flushAfterInlineClose(); });
           inp?.addEventListener('keydown', e2 => {
             if (e2.key === 'Enter') { e2.preventDefault(); doUnblock(); }
-            else if (e2.key === 'Escape') { slotEl.hidden = true; slotEl.innerHTML = ''; slotEl.dataset.mode = ''; }
+            else if (e2.key === 'Escape') { closeInlineSlot(slotEl); flushAfterInlineClose(); }
           });
           inp?.focus();
           return;
@@ -13807,9 +13844,10 @@ p,.onb-helper{text-wrap:pretty}
           if (!targetId) throw new Error('대상 할일 ID가 없습니다.');
           const tk = findTask(targetId);
           const st = String((tk && tk.status) || '').trim().toLowerCase();
+          const tkHasPr = Boolean(tk && tk.pr_number !== null && tk.pr_number !== undefined && tk.pr_number !== '' && typeof tk.pr_number !== 'boolean' && Number.isFinite(Number(tk.pr_number)) && Number(tk.pr_number) > 0);
           // Guard: never 1-click close PR-attached, member_check, or non-verified tasks
-          if (!tk || tk.pr_number || inboxKind === 'member_check' || inboxKind === 'merge_pr' || st !== 'verified') {
-            if (inboxKind === 'merge_pr' || (tk && tk.pr_number)) {
+          if (!tk || tkHasPr || inboxKind === 'member_check' || st !== 'verified') {
+            if (tkHasPr) {
               const inf = findInflight(targetId);
               if (inf) { await openInflightInspector(inf); return; }
             }
@@ -13837,8 +13875,11 @@ p,.onb-helper{text-wrap:pretty}
           const slotEl = itemEl ? itemEl.querySelector('.hm-inline-slot') : null;
           if (!slotEl) throw new Error('확인 영역을 열지 못했어요.');
           const wasOpen = !slotEl.hidden && slotEl.dataset.mode === 'reassign';
-          el.querySelectorAll('.hm-inline-slot').forEach(s => { s.hidden = true; s.innerHTML = ''; s.dataset.mode = ''; });
-          if (wasOpen) return;
+          el.querySelectorAll('.hm-inline-slot').forEach(closeInlineSlot);
+          if (wasOpen) {
+            flushAfterInlineClose();
+            return;
+          }
           const ownerLbl = (typeof hmAssigneeLabel === 'function')
             ? hmAssigneeLabel(tk)
             : (tk.assignee_person || tk.assignee_host || tk.assignee_id || '현재 담당');
@@ -13874,13 +13915,19 @@ p,.onb-helper{text-wrap:pretty}
               tk.assignee_id = null;
               tk.assignee_person_id = null;
               toast(`${fmtHumanId(tk.task_id, 'task')} 담당을 떼어 다시 맡길 수 있게 했어요.`, 'ok');
-              await refreshAll();
+              closeInlineSlot(slotEl);
+              const hadPending = Boolean(state.pendingSseRefresh);
+              flushAfterInlineClose();
+              if (!hadPending || state.pendingSseRefresh) {
+                state.pendingSseRefresh = false;
+                await refreshAll();
+              }
             } catch (e2) {
               setErr((e2 && e2.message) ? e2.message : '다시 맡기기 처리에 실패했어요.');
               confirmBtn.disabled = false;
             }
           });
-          cancelBtn?.addEventListener('click', () => { slotEl.hidden = true; slotEl.innerHTML = ''; slotEl.dataset.mode = ''; });
+          cancelBtn?.addEventListener('click', () => { closeInlineSlot(slotEl); flushAfterInlineClose(); });
           confirmBtn?.focus();
           return;
         } else if (act === 'decide') {
@@ -14037,6 +14084,7 @@ p,.onb-helper{text-wrap:pretty}
         const mainEl = document.getElementById('mainView');
         if (!mainEl || !mainEl.querySelector('.pf-spinner')) return;
         if (typeof userHoldsUi === 'function' && userHoldsUi()) return;
+        if (typeof hasUnsavedReplyDraft === 'function' && hasUnsavedReplyDraft()) return;
         if (document.activeElement && mainEl.contains(document.activeElement)) return;
         if (typeof isAnyModalOrOverlayOpen === 'function' && isAnyModalOrOverlayOpen()) return;
         renderMainView();
@@ -24783,7 +24831,7 @@ p,.onb-helper{text-wrap:pretty}
         if (['interaction_created', 'interaction_answered', 'interaction_dismissed', 'threads_bulk_reply', 'agent_wake'].includes(reason) && state.activeThreadId) {
           try { await ensureThreadDetail(state.activeThreadId, true); } catch { /* ignore */ }
         }
-        if (userHoldsUi()) {
+        if (userHoldsUi() || (typeof hasUnsavedReplyDraft === 'function' && hasUnsavedReplyDraft())) {
           state.pendingSseRefresh = true;
           return;
         }
@@ -25583,7 +25631,7 @@ p,.onb-helper{text-wrap:pretty}
       if (!state.sseConnected || reason === 'clock-jump') {
         connectSse();
       }
-      if (userHoldsUi()) {
+      if (userHoldsUi() || (typeof hasUnsavedReplyDraft === 'function' && hasUnsavedReplyDraft())) {
         state.pendingSseRefresh = true;
       } else {
         await refreshAll();

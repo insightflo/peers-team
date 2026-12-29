@@ -82,6 +82,12 @@
     return Math.trunc(n);
   }
 
+  function hmHasPositivePrNumber(v) {
+    if (v === null || v === undefined || v === '' || typeof v === 'boolean') return false;
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0;
+  }
+
   function hmTaskDone(st) {
     const s = String(st || '').trim().toLowerCase();
     return s === 'done' || s === 'human_closed';
@@ -899,12 +905,13 @@
             ],
           });
         } else if (kind === 'member_check' || kind === 'merge_pr' || kind === 'unattributed_check') {
-          const isPr = kind === 'merge_pr';
           const isMemberCheck = kind === 'member_check';
-          const hasPr = Boolean(isPr || it.pr_number || meta.pr_number || (linkedTask && linkedTask.pr_number));
+          const hasPr = hmHasPositivePrNumber(it.pr_number)
+            || hmHasPositivePrNumber(meta.pr_number)
+            || Boolean(linkedTask && hmHasPositivePrNumber(linkedTask.pr_number));
           const isVerified = Boolean(linkedTask && String(linkedTask.status || '').trim().toLowerCase() === 'verified');
           const canOneClickClose = !isMemberCheck && !hasPr && isVerified;
-          const inspectTarget = isPr ? 'inflight' : 'task';
+          const inspectTarget = hasPr ? 'inflight' : 'task';
           const reason = humanRowReason(
             it.subtitle,
             createdAt,
@@ -1040,7 +1047,7 @@
             ],
           });
         } else if (st === 'verified') {
-          const hasPr = Boolean(t.pr_number);
+          const hasPr = hmHasPositivePrNumber(t.pr_number);
           const isMemberCheck = Boolean(
             t.member_check
             || String(t.verify_kind || '').trim().toLowerCase() === 'member_check'
