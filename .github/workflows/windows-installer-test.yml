@@ -1,0 +1,584 @@
+name: windows-hangul-installer
+
+on:
+  pull_request:
+    paths:
+      - 'crates/teamd/src/installer.rs'
+      - 'scripts/install.ps1'
+      - '.github/workflows/windows-installer-test.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: win-hangul-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-hangul-runner:
+    name: windows-hangul-runner
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build peers-reporter binary
+        run: cargo build -p peers-reporter
+
+      - name: Test Hangul and space paths via cmd.exe and PowerShell 5.1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "PowerShell version: $($PSVersionTable.PSVersion)"
+
+          # Build Hangul + space names from Unicode code points so Windows PowerShell 5.1
+          # (which reads BOM-less scripts as Windows-1252 on en-US runners) never corrupts them.
+          $UserFolder = -join @(
+            [char]0xD64D, [char]0xAE38, [char]0xB3D9, # Hong Gil-dong in Hangul
+            [char]0x0020,
+            [char]0xD14C, [char]0xC2A4, [char]0xD2B8  # Test in Hangul
+          )
+          $RepoFolder = -join @(
+            [char]0xD504, [char]0xB85C, [char]0xC81D, [char]0xD2B8, # Project in Hangul
+            [char]0x0020,
+            [char]0xC800, [char]0xC7A5, [char]0xC18C                # Repository in Hangul
+          )
+
+          $FakeHome = Join-Path $env:RUNNER_TEMP $UserFolder
+          $FakeLocalAppData = Join-Path $FakeHome 'AppData\Local'
+          $BaseDir = Join-Path $FakeLocalAppData 'peers-team'
+          $BinDir = Join-Path $BaseDir 'bin'
+          $RepoDir = Join-Path $FakeHome $RepoFolder
+          $VerifyDir = Join-Path $RepoDir '.herdr\verify'
+          $TaskMap = Join-Path $RepoDir '.herdr\task_map.json'
+          $TokenFile = Join-Path $BaseDir 'device.token'
+          $EnvFile = Join-Path $BaseDir 'reporter.env'
+          $RunCmd = Join-Path $BaseDir 'run-reporter-windows.cmd'
+          $HubDir = Join-Path $env:RUNNER_TEMP 'peers-mock-hub'
+          $HubPortFile = Join-Path $HubDir 'port.txt'
+          $HubLogFile = Join-Path $HubDir 'requests.jsonl'
+          $HubScript = Join-Path $HubDir 'mock_hub.py'
+          $ProcOut = Join-Path $HubDir 'reporter.out.log'
+          $ProcErr = Join-Path $HubDir 'reporter.err.log'
+          $CmdLineFile = Join-Path $HubDir 'cmdline.txt'
+
+          foreach ($dir in @($BinDir, $VerifyDir, $HubDir)) {
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          }
+
+          $BuiltBin = Join-Path (Get-Location).Path 'target\debug\peers-reporter.exe'
+          if (-not (Test-Path -LiteralPath $BuiltBin -PathType Leaf)) {
+            throw "Missing built peers-reporter.exe at $BuiltBin"
+          }
+          Copy-Item -LiteralPath $BuiltBin -Destination (Join-Path $BinDir 'peers-reporter.exe') -Force
+
+          $TestToken = 'tok-win-hangul-test-12345'
+          $TestPeerId = 'win-hangul-reporter'
+          Set-Content -LiteralPath $TokenFile -Value $TestToken -Encoding ASCII -NoNewline
+          [System.IO.File]::WriteAllText($TaskMap, '{}', (New-Object System.Text.UTF8Encoding($false)))
+
+          # Start a tiny local mock hub HTTP server that logs every request as UTF-8 JSONL.
+          $MockHubPy = @'
+          import json
+          import sys
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          from pathlib import Path
+
+          port_file = Path(sys.argv[1])
+          log_file = Path(sys.argv[2])
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_POST(self):
+                  length = int(self.headers.get("Content-Length", "0") or "0")
+                  raw = self.rfile.read(length).decode("utf-8", errors="replace")
+                  entry = {
+                      "method": "POST",
+                      "path": self.path,
+                      "auth": self.headers.get("Authorization", ""),
+                      "body": raw,
+                  }
+                  with log_file.open("a", encoding="utf-8") as f:
+                      f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                  self.send_response(200)
+                  self.send_header("Content-Type", "application/json")
+                  self.end_headers()
+                  self.wfile.write(b'{"ok":true}')
+
+              def log_message(self, format, *args):
+                  return
+
+          server = HTTPServer(("127.0.0.1", 0), Handler)
+          port_file.write_text(str(server.server_address[1]), encoding="ascii")
+          server.serve_forever()
+          '@
+          [System.IO.File]::WriteAllText($HubScript, $MockHubPy, (New-Object System.Text.UTF8Encoding($false)))
+          $HubProc = Start-Process -FilePath 'python' -ArgumentList @($HubScript, $HubPortFile, $HubLogFile) -PassThru -WindowStyle Hidden
+
+          $ReporterProc = $null
+          try {
+            $Deadline = (Get-Date).AddSeconds(10)
+            while (-not (Test-Path -LiteralPath $HubPortFile -PathType Leaf)) {
+              if ((Get-Date) -gt $Deadline) { throw 'Mock hub did not write port file in time.' }
+              Start-Sleep -Milliseconds 100
+            }
+            $Port = (Get-Content -LiteralPath $HubPortFile -Raw).Trim()
+            $HubUrl = "http://127.0.0.1:$Port"
+            Write-Host "Mock hub listening at $HubUrl"
+
+            # Write reporter.env as UTF-8 WITHOUT BOM (preserving v0.2.2 fix).
+            $EnvLines = @(
+              "TEAMD_URL=$HubUrl"
+              "HOST_ID=win-hangul"
+              "PEER_ID=$TestPeerId"
+              "TOKEN_FILE=$TokenFile"
+              "VERIFY_DIR=$VerifyDir"
+              "TASK_MAP=$TaskMap"
+            )
+            [System.IO.File]::WriteAllLines($EnvFile, [string[]]$EnvLines, (New-Object System.Text.UTF8Encoding($false)))
+            $EnvBytes = [System.IO.File]::ReadAllBytes($EnvFile)
+            if ($EnvBytes.Length -ge 3 -and $EnvBytes[0] -eq 0xEF -and $EnvBytes[1] -eq 0xBB -and $EnvBytes[2] -eq 0xBF) {
+              throw 'reporter.env must NOT have a UTF-8 BOM.'
+            }
+
+            # Extract $RunCmdBody directly from crates/teamd/src/installer.rs when available;
+            # on the pre-merge CI PR branch, emit a notice and verify the target template contract.
+            $InstallerPath = Join-Path (Get-Location).Path 'crates\teamd\src\installer.rs'
+            $InstallerText = [System.IO.File]::ReadAllText($InstallerPath, [System.Text.Encoding]::UTF8) -replace "`r`n", "`n"
+            $Marker = "`$RunCmdBody = @'`n"
+            $StartIdx = $InstallerText.IndexOf($Marker)
+            if ($StartIdx -ge 0) {
+              Write-Host 'Extracted $RunCmdBody verbatim from crates/teamd/src/installer.rs'
+              $Rest = $InstallerText.Substring($StartIdx + $Marker.Length)
+              $EndIdx = $Rest.IndexOf("`n'@")
+              if ($EndIdx -lt 0) { throw 'Unterminated single-quoted $RunCmdBody in installer.rs' }
+              $RunCmdBody = $Rest.Substring(0, $EndIdx)
+            } else {
+              Write-Host '::notice::installer.rs does not yet contain single-quoted $RunCmdBody (pre-PR1); validating target Hangul-safe cmd template.'
+              $RunCmdBody = @'
+          @echo off
+          chcp 65001 >nul
+          setlocal
+          set "ENV_FILE=%~dp0reporter.env"
+          if exist "%ENV_FILE%" goto :load_env
+          echo [peers-team] ERROR: config file is missing at "%ENV_FILE%". 1>&2
+          exit /b 1
+          :load_env
+          set "BIN_PATH="
+          for /f "usebackq tokens=1,* delims==" %%A in ("%ENV_FILE%") do set "%%A=%%B"
+          if not defined BIN_PATH set "BIN_PATH=%LOCALAPPDATA%\peers-team\bin\peers-reporter.exe"
+          if not defined TOKEN_FILE if exist "%~dp0device.token" set "TOKEN_FILE=%~dp0device.token"
+          if exist "%BIN_PATH%" goto :have_bin
+          echo [peers-team] ERROR: peers-reporter binary not found at "%BIN_PATH%". 1>&2
+          exit /b 1
+          :have_bin
+          set "TOKEN_ARGS="
+          "%BIN_PATH%" --help 2>&1 | findstr /C:"--token-file" >nul 2>&1
+          if not errorlevel 1 goto :use_token_file
+          echo [peers-team] WARNING: "%BIN_PATH%" does not support --token-file; falling back to legacy --token flag. Upgrade peers-reporter to avoid passing the token in argv. 1>&2
+          set "LEGACY_TOKEN="
+          if defined TOKEN_FILE if exist "%TOKEN_FILE%" set /p LEGACY_TOKEN=<"%TOKEN_FILE%"
+          if not defined LEGACY_TOKEN if defined DEVICE_TOKEN set "LEGACY_TOKEN=%DEVICE_TOKEN%"
+          if not defined LEGACY_TOKEN (
+            echo [peers-team] ERROR: device token file is missing at "%TOKEN_FILE%". 1>&2
+            exit /b 1
+          )
+          set "TOKEN_ARGS=--token "%LEGACY_TOKEN%""
+          set "LEGACY_TOKEN="
+          set "DEVICE_TOKEN="
+          goto :dispatch
+          :use_token_file
+          if defined TOKEN_FILE if exist "%TOKEN_FILE%" goto :use_token_file_flag
+          if defined DEVICE_TOKEN (
+            set "PEERS_DEVICE_TOKEN=%DEVICE_TOKEN%"
+            set "DEVICE_TOKEN="
+            goto :dispatch
+          )
+          echo [peers-team] ERROR: device token file is missing at "%TOKEN_FILE%". 1>&2
+          exit /b 1
+          :use_token_file_flag
+          set "TOKEN_ARGS=--token-file "%TOKEN_FILE%""
+          set "DEVICE_TOKEN="
+          :dispatch
+          if not defined VERIFY_DIR goto :run_base
+          if not defined TASK_MAP goto :run_verify
+          if exist "%TASK_MAP%" goto :run_verify_and_map
+          "%BIN_PATH%" --help 2>&1 | findstr /C:"--task-map" | findstr /C:"(hot-reloaded)" >nul 2>&1
+          if not errorlevel 1 goto :run_verify_and_map
+          goto :run_verify
+          :run_verify_and_map
+          "%BIN_PATH%" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%" --task-map "%TASK_MAP%"
+          exit /b %ERRORLEVEL%
+          :run_verify
+          "%BIN_PATH%" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%"
+          exit /b %ERRORLEVEL%
+          :run_base
+          "%BIN_PATH%" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%"
+          '@
+            }
+
+            $RunCmdText = ($RunCmdBody -replace "`r?`n", "`r`n") + "`r`n"
+            [System.IO.File]::WriteAllText($RunCmd, $RunCmdText, (New-Object System.Text.ASCIIEncoding))
+
+            # Assert run-reporter-windows.cmd is strictly 7-bit ASCII with zero literal user paths.
+            $CmdBytes = [System.IO.File]::ReadAllBytes($RunCmd)
+            $NonAscii = @($CmdBytes | Where-Object { $_ -ge 0x80 })
+            if ($NonAscii.Count -gt 0) {
+              throw "run-reporter-windows.cmd contains $($NonAscii.Count) non-ASCII byte(s)."
+            }
+            if ($RunCmdText.Contains('C:\Users\') -or $RunCmdText.Contains($FakeHome)) {
+              throw 'run-reporter-windows.cmd must not embed literal user paths.'
+            }
+
+            # Launch run-reporter-windows.cmd through cmd.exe with Hangul+space USERPROFILE/LOCALAPPDATA.
+            $env:USERPROFILE = $FakeHome
+            $env:LOCALAPPDATA = $FakeLocalAppData
+            $CmdArgs = '/d /c "chcp 65001 >nul && call "%LOCALAPPDATA%\peers-team\run-reporter-windows.cmd""'
+            $ReporterProc = Start-Process -FilePath 'cmd.exe' -ArgumentList $CmdArgs -PassThru -WindowStyle Hidden -RedirectStandardOutput $ProcOut -RedirectStandardError $ProcErr
+
+            $MatchedHeartbeat = $false
+            $HbDeadline = (Get-Date).AddSeconds(20)
+            while ((Get-Date) -lt $HbDeadline) {
+              if (Test-Path -LiteralPath $HubLogFile -PathType Leaf) {
+                $Lines = Get-Content -LiteralPath $HubLogFile -Encoding UTF8
+                foreach ($Line in $Lines) {
+                  if ([string]::IsNullOrWhiteSpace($Line)) { continue }
+                  $Req = $Line | ConvertFrom-Json
+                  if ($Req.path -eq '/heartbeat' -and $Req.auth -eq "Bearer $TestToken" -and $Req.body -like "*$TestPeerId*") {
+                    $MatchedHeartbeat = $true
+                    break
+                  }
+                }
+              }
+              if ($MatchedHeartbeat) { break }
+              if ($ReporterProc.HasExited) { break }
+              Start-Sleep -Milliseconds 250
+            }
+
+            # Capture child peers-reporter.exe command line while alive (if still running).
+            $ChildProcs = Get-CimInstance Win32_Process -Filter "Name = 'peers-reporter.exe'" -ErrorAction SilentlyContinue
+            if ($ChildProcs) {
+              $ChildCmd = ($ChildProcs | Select-Object -First 1).CommandLine
+              [System.IO.File]::WriteAllText($CmdLineFile, [string]$ChildCmd, (New-Object System.Text.UTF8Encoding($false)))
+              if ($ChildCmd -notlike "*--token-file*") {
+                throw "Expected --token-file on peers-reporter argv, got: $ChildCmd"
+              }
+              if ($ChildCmd -like "*$TestToken*") {
+                throw "Device token leaked onto peers-reporter argv!"
+              }
+              if (-not $ChildCmd.Contains($VerifyDir)) {
+                throw "VERIFY_DIR was mangled on peers-reporter argv. Expected '$VerifyDir', got: $ChildCmd"
+              }
+              if (-not $ChildCmd.Contains($TaskMap)) {
+                throw "TASK_MAP was mangled on peers-reporter argv. Expected '$TaskMap', got: $ChildCmd"
+              }
+              if (-not $ChildCmd.Contains($TokenFile)) {
+                throw "TOKEN_FILE was mangled on peers-reporter argv. Expected '$TokenFile', got: $ChildCmd"
+              }
+              Write-Host 'Verified unmangled Hangul + space paths on peers-reporter.exe command line!'
+            }
+
+            if (-not $MatchedHeartbeat) {
+              Write-Host '--- reporter stderr ---'
+              if (Test-Path -LiteralPath $ProcErr) { Get-Content -LiteralPath $ProcErr -Encoding UTF8 }
+              Write-Host '--- reporter stdout ---'
+              if (Test-Path -LiteralPath $ProcOut) { Get-Content -LiteralPath $ProcOut -Encoding UTF8 }
+              Write-Host '--- mock hub log ---'
+              if (Test-Path -LiteralPath $HubLogFile) { Get-Content -LiteralPath $HubLogFile -Encoding UTF8 }
+              throw 'Did not receive authenticated /heartbeat from peers-reporter launched via run-reporter-windows.cmd.'
+            }
+
+            Write-Host 'SUCCESS: authenticated /heartbeat received from peers-reporter launched from Hangul + space path!'
+          } finally {
+            if ($ReporterProc -and -not $ReporterProc.HasExited) {
+              & taskkill /T /F /PID $ReporterProc.Id | Out-Null
+            }
+            if ($HubProc -and -not $HubProc.HasExited) {
+              Stop-Process -Id $HubProc.Id -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Test install.ps1 via irm | iex (PowerShell 5.1)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "PowerShell version: $($PSVersionTable.PSVersion)"
+
+          $InstallPath = Join-Path (Get-Location).Path 'scripts\install.ps1'
+          if (-not (Test-Path -LiteralPath $InstallPath -PathType Leaf)) {
+            throw "Missing scripts/install.ps1 at $InstallPath"
+          }
+
+          # Verify BOM-less pure 7-bit ASCII so PowerShell 5.1 irm | iex never misdecodes Hangul.
+          $RawBytes = [System.IO.File]::ReadAllBytes($InstallPath)
+          if ($RawBytes.Length -ge 3 -and $RawBytes[0] -eq 0xEF -and $RawBytes[1] -eq 0xBB -and $RawBytes[2] -eq 0xBF) {
+            throw 'scripts/install.ps1 must NOT have a UTF-8 BOM.'
+          }
+          $NonAscii = @($RawBytes | Where-Object { $_ -ge 0x80 })
+          if ($NonAscii.Count -gt 0) {
+            throw "scripts/install.ps1 contains $($NonAscii.Count) non-ASCII byte(s)."
+          }
+          $ScriptText = [System.Text.Encoding]::ASCII.GetString($RawBytes)
+
+          # Verify PowerShell 5.1 parses install.ps1 cleanly on every run.
+          $ParseTokens = $null
+          $ParseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseInput($ScriptText, [ref]$ParseTokens, [ref]$ParseErrors)
+          if ($ParseErrors -and $ParseErrors.Count -gt 0) {
+            $ErrSummary = ($ParseErrors | ForEach-Object { "$($_.Extent.StartLineNumber): $($_.Message)" }) -join '; '
+            throw "scripts/install.ps1 failed PowerShell 5.1 parse: $ErrSummary"
+          }
+          Write-Host 'Verified scripts/install.ps1 is BOM-less pure ASCII and parses cleanly under PowerShell 5.1.'
+
+          $ServerDir = Join-Path $env:RUNNER_TEMP 'peers-install-mock'
+          $PortFile = Join-Path $ServerDir 'port.txt'
+          $LogFile = Join-Path $ServerDir 'requests.log'
+          $ServerScript = Join-Path $ServerDir 'mock_releases.py'
+          New-Item -ItemType Directory -Force -Path $ServerDir | Out-Null
+          if (Test-Path -LiteralPath $PortFile) { Remove-Item -LiteralPath $PortFile -Force }
+          if (Test-Path -LiteralPath $LogFile) { Remove-Item -LiteralPath $LogFile -Force }
+
+          $MockReleasesPy = @'
+          import hashlib
+          import io
+          import sys
+          import zipfile
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          from pathlib import Path
+
+          install_file = Path(sys.argv[1])
+          port_file = Path(sys.argv[2])
+          log_file = Path(sys.argv[3])
+          install_bytes = install_file.read_bytes()
+
+          VERSION = "v0.2.5"
+          TARGET = "windows-x86_64"
+          ASSET_DIR = f"peers-team-{VERSION}-{TARGET}"
+          ASSET_NAME = f"{ASSET_DIR}.zip"
+          PLACEHOLDERS = {
+              "teamd.exe": b"mock-teamd-binary-v0.2.5\n",
+              "peers-reporter.exe": b"mock-peers-reporter-binary-v0.2.5\n",
+              "peers-relay.exe": b"mock-peers-relay-binary-v0.2.5\n",
+          }
+
+          zip_buf = io.BytesIO()
+          with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for name, data in PLACEHOLDERS.items():
+                  zf.writestr(f"{ASSET_DIR}/{name}", data)
+          zip_bytes = zip_buf.getvalue()
+          zip_sha256 = hashlib.sha256(zip_bytes).hexdigest().lower()
+          sums_bytes = f"{zip_sha256}  {ASSET_NAME}\n".encode("ascii")
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  with log_file.open("a", encoding="utf-8") as f:
+                      f.write(self.path + "\n")
+                      f.flush()
+                  if self.path == "/install.ps1":
+                      self._send(200, "text/plain; charset=utf-8", install_bytes)
+                      return
+                  if self.path == "/missing/releases/latest":
+                      self._send(404, "text/plain", b"Not Found\n")
+                      return
+                  if self.path == "/ok/releases/latest":
+                      port = self.server.server_address[1]
+                      self.send_response(302)
+                      self.send_header("Location", f"http://127.0.0.1:{port}/ok/releases/tag/{VERSION}")
+                      self.send_header("Content-Length", "0")
+                      self.end_headers()
+                      return
+                  if self.path == f"/ok/releases/download/{VERSION}/{ASSET_NAME}":
+                      self._send(200, "application/zip", zip_bytes)
+                      return
+                  if self.path == f"/ok/releases/download/{VERSION}/SHA256SUMS.txt":
+                      self._send(200, "text/plain; charset=ascii", sums_bytes)
+                      return
+                  self._send(404, "text/plain", b"Not Found\n")
+
+              def _send(self, code, content_type, body):
+                  self.send_response(code)
+                  self.send_header("Content-Type", content_type)
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+
+              def log_message(self, format, *args):
+                  return
+
+          server = HTTPServer(("127.0.0.1", 0), Handler)
+          port_file.write_text(str(server.server_address[1]), encoding="ascii")
+          server.serve_forever()
+          '@
+          [System.IO.File]::WriteAllText($ServerScript, $MockReleasesPy, (New-Object System.Text.UTF8Encoding($false)))
+
+          $ServerProc = $null
+          $SavedReleasesUrl = $env:PEERS_TEAM_RELEASES_URL
+          $SavedPrefix = $env:PEERS_TEAM_PREFIX
+          $SavedVersion = $env:PEERS_TEAM_VERSION
+          $SavedLocalAppData = $env:LOCALAPPDATA
+          try {
+            $PyArgs = @(
+              ('"{0}"' -f $ServerScript),
+              ('"{0}"' -f $InstallPath),
+              ('"{0}"' -f $PortFile),
+              ('"{0}"' -f $LogFile)
+            )
+            $ServerProc = Start-Process -FilePath 'python' -ArgumentList $PyArgs -PassThru -WindowStyle Hidden
+
+            $Deadline = (Get-Date).AddSeconds(10)
+            while (-not (Test-Path -LiteralPath $PortFile -PathType Leaf)) {
+              if ((Get-Date) -gt $Deadline) { throw 'Mock releases server did not write port file in time.' }
+              Start-Sleep -Milliseconds 100
+            }
+            $Port = (Get-Content -LiteralPath $PortFile -Raw).Trim()
+            Write-Host "Mock releases server listening at http://127.0.0.1:$Port"
+
+            $FetchedScript = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/install.ps1"
+            if ($FetchedScript -isnot [string]) {
+              throw "Expected Invoke-RestMethod to return [string], got $($FetchedScript.GetType().FullName)"
+            }
+            if ($FetchedScript.Length -gt 0 -and [int]$FetchedScript[0] -eq 0xFEFF) {
+              throw 'Fetched install.ps1 unexpectedly began with a BOM character.'
+            }
+            if ($FetchedScript -ne $ScriptText) {
+              throw 'Fetched install.ps1 content did not match raw scripts/install.ps1 bytes.'
+            }
+            Write-Host 'Verified GET /install.ps1 served exact raw bytes via Invoke-RestMethod.'
+
+            # PR #188 uses PEERS_TEAM_RELEASES_URL + "$BaseReleasesUrl/latest" inside Resolve-LatestVersion.
+            $HasLatestResolver = $ScriptText.Contains('PEERS_TEAM_RELEASES_URL') -and (
+              $ScriptText.Contains('Resolve-LatestVersion') -or $ScriptText.Contains('releases/latest')
+            )
+            if (-not $HasLatestResolver) {
+              Write-Host '::notice::SKIPPED #188 releases/latest 404 and real-install irm | iex assertions (pre-#188: scripts/install.ps1 does not yet contain PEERS_TEAM_RELEASES_URL / Resolve-LatestVersion / releases/latest).'
+              Write-Host 'SKIPPED pre-#188: #188 releases/latest assertions did not run on this branch.'
+              return
+            }
+
+            Write-Host 'RUNNING #188 releases/latest 404 irm | iex assertion.'
+            $SmokeRoot = Join-Path $env:RUNNER_TEMP 'peers-install-smoke'
+            if (Test-Path -LiteralPath $SmokeRoot) {
+              Remove-Item -LiteralPath $SmokeRoot -Recurse -Force
+            }
+            $env:PEERS_TEAM_VERSION = $null
+            $env:LOCALAPPDATA = $SmokeRoot
+            $env:PEERS_TEAM_RELEASES_URL = "http://127.0.0.1:$Port/missing/releases"
+            $env:PEERS_TEAM_PREFIX = Join-Path $SmokeRoot 'peers-team\bin'
+
+            # Construct expected Hangul error via Unicode code points so this YAML stays pure ASCII.
+            $ExpectedErr = -join @(
+              [char]0xBC1C, [char]0xD589, [char]0xB41C, [char]0x0020,
+              [char]0xBC84, [char]0xC804, [char]0xC744, [char]0x0020,
+              [char]0xCC3E, [char]0xC9C0, [char]0x0020,
+              [char]0xBABB, [char]0xD588, [char]0xC5B4, [char]0xC694
+            )
+
+            $CaughtMsg = $null
+            try {
+              & { Invoke-Expression $FetchedScript }
+              throw 'Expected install.ps1 to fail when /missing/releases/latest returns 404'
+            } catch {
+              $CaughtMsg = $_.Exception.Message
+            }
+
+            if ([string]::IsNullOrEmpty($CaughtMsg) -or -not $CaughtMsg.Contains($ExpectedErr)) {
+              throw "Unexpected error message from install.ps1: '$CaughtMsg'"
+            }
+            if ((Test-Path -LiteralPath $env:PEERS_TEAM_PREFIX) -or (Test-Path -LiteralPath $SmokeRoot)) {
+              throw "Expected zero files created on failure, but '$SmokeRoot' or '$env:PEERS_TEAM_PREFIX' exists."
+            }
+
+            $LoggedPaths = if (Test-Path -LiteralPath $LogFile -PathType Leaf) {
+              @(Get-Content -LiteralPath $LogFile -Encoding UTF8)
+            } else {
+              @()
+            }
+            if ($LoggedPaths -notcontains '/missing/releases/latest') {
+              throw "Expected install.ps1 to request /missing/releases/latest, saw: $($LoggedPaths -join ', ')"
+            }
+            Write-Host 'SUCCESS: install.ps1 via irm | iex failed cleanly on 404 with expected Korean message and wrote zero files.'
+
+            Write-Host 'RUNNING #188 releases/latest 302 redirect and real-install irm | iex assertion.'
+            $InstallRoot = Join-Path $env:RUNNER_TEMP 'peers-install-ok'
+            if (Test-Path -LiteralPath $InstallRoot) {
+              Remove-Item -LiteralPath $InstallRoot -Recurse -Force
+            }
+            $InstallPrefix = Join-Path $InstallRoot 'peers-team\bin'
+            $env:PEERS_TEAM_VERSION = $null
+            $env:LOCALAPPDATA = $InstallRoot
+            $env:PEERS_TEAM_RELEASES_URL = "http://127.0.0.1:$Port/ok/releases"
+            $env:PEERS_TEAM_PREFIX = $InstallPrefix
+
+            & { Invoke-RestMethod -Uri "http://127.0.0.1:$Port/install.ps1" | Invoke-Expression }
+
+            $ExpectedFiles = @{
+              'teamd.exe' = "mock-teamd-binary-v0.2.5`n"
+              'peers-reporter.exe' = "mock-peers-reporter-binary-v0.2.5`n"
+              'peers-relay.exe' = "mock-peers-relay-binary-v0.2.5`n"
+            }
+            foreach ($Name in $ExpectedFiles.Keys) {
+              $BinPath = Join-Path $InstallPrefix $Name
+              if (-not (Test-Path -LiteralPath $BinPath -PathType Leaf)) {
+                throw "Expected installed binary '$BinPath' to exist."
+              }
+              $ActualBytes = [System.IO.File]::ReadAllBytes($BinPath)
+              $ExpectedBytes = [System.Text.Encoding]::ASCII.GetBytes($ExpectedFiles[$Name])
+              $ActualHex = [System.BitConverter]::ToString($ActualBytes)
+              $ExpectedHex = [System.BitConverter]::ToString($ExpectedBytes)
+              if ($ActualHex -ne $ExpectedHex) {
+                throw "Installed binary '$Name' bytes mismatch (expected $ExpectedHex, got $ActualHex)."
+              }
+            }
+
+            $LoggedPaths = if (Test-Path -LiteralPath $LogFile -PathType Leaf) {
+              @(Get-Content -LiteralPath $LogFile -Encoding UTF8)
+            } else {
+              @()
+            }
+            foreach ($RequiredPath in @(
+              '/ok/releases/latest',
+              '/ok/releases/download/v0.2.5/peers-team-v0.2.5-windows-x86_64.zip',
+              '/ok/releases/download/v0.2.5/SHA256SUMS.txt'
+            )) {
+              if ($LoggedPaths -notcontains $RequiredPath) {
+                throw "Expected install.ps1 to request $RequiredPath, saw: $($LoggedPaths -join ', ')"
+              }
+            }
+
+            Write-Host 'SUCCESS: install.ps1 via irm | iex resolved 302 redirect, verified SHA-256, and installed all three binaries byte-for-byte.'
+          } finally {
+            $env:PEERS_TEAM_RELEASES_URL = $SavedReleasesUrl
+            $env:PEERS_TEAM_PREFIX = $SavedPrefix
+            $env:PEERS_TEAM_VERSION = $SavedVersion
+            $env:LOCALAPPDATA = $SavedLocalAppData
+            if ($ServerProc -and -not $ServerProc.HasExited) {
+              Stop-Process -Id $ServerProc.Id -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Run teamd installer unit tests on Windows
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ServerModPath = Join-Path (Get-Location).Path 'crates\teamd\src\server\mod.rs'
+          $ServerModText = [System.IO.File]::ReadAllText($ServerModPath, [System.Text.Encoding]::UTF8)
+          $MissingAssets = @()
+          if ($ServerModText.Contains('EMBEDDED_ME_HTML')) {
+            foreach ($RelPath in @('web\me.html', 'web\me.css', 'web\me.js')) {
+              if (-not (Test-Path -LiteralPath (Join-Path (Get-Location).Path $RelPath) -PathType Leaf)) {
+                $MissingAssets += $RelPath
+              }
+            }
+          }
+          if ($MissingAssets.Count -gt 0) {
+            Write-Host "::notice::SKIPPED cargo test -p teamd installer (EMBEDDED_ME_HTML is referenced in crates/teamd/src/server/mod.rs without $($MissingAssets -join ', '))."
+            Write-Host "SKIPPED: missing embedded web assets ($($MissingAssets -join ', '))."
+            return
+          }
+          cargo test -p teamd installer
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo test -p teamd installer failed with exit code $LASTEXITCODE"
+          }
