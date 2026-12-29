@@ -99,7 +99,7 @@
 html,body{margin:0;padding:0;width:100%;height:100vh;height:100dvh;overflow:hidden;overscroll-behavior-y:contain;background:var(--frame-bg);color:var(--text);font:12.5px/1.45 var(--sans);-webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
 a{color:inherit;text-decoration:none}
 button,input,select,textarea{font:inherit;color:inherit}
-button{cursor:pointer;touch-action:manipulation}
+button{appearance:none;-webkit-appearance:none;background:transparent;border:0;cursor:pointer;touch-action:manipulation}
 code,.mono{font-family:var(--mono);font-size:.9em}
 /* DA100-W3b: Korean typography, 6-step scale floor, tabular-nums & keep-all */
 h1,h2,h3,h4,.sec-title,.insp-title,.pf-title,.tc-title,.room-title,.btn,.pf-pill{word-break:keep-all;overflow-wrap:anywhere}
@@ -409,6 +409,7 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
   display:flex;flex-direction:column;overflow:hidden;position:relative;
 }
 .main-scroll{flex:1;min-height:0;overflow-y:auto;padding:14px 16px 24px;display:flex;flex-direction:column;gap:12px}
+#mainView > *{flex-shrink:0}
 
 /* 우측 고정 인스펙터 (410px, 둥근 순백 면, 오버레이 절대 금지!) */
 .inspector{
@@ -3157,6 +3158,29 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   background:var(--surface);text-align:center;color:var(--muted);font-size:11.5px;
 }
 
+.tc-unblock-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  min-height:26px;padding:0 9px;border-radius:7px;
+  border:1px solid var(--red-bd);background:var(--red-bg);color:var(--red);
+  font-size:11px;font-weight:700;line-height:1;flex-shrink:0;white-space:nowrap;
+  transition:background-color .14s ease,border-color .14s ease,color .14s ease;
+}
+.tc-unblock-btn:hover{border-color:var(--red);background:var(--surface)}
+.tc-unblock-btn:active{transform:scale(.97)}
+:root[data-theme="dark"] .tc-unblock-btn{border-color:rgba(248,113,113,.4);background:rgba(239,68,68,.14);color:#fca5a5}
+:root[data-theme="dark"] .tc-unblock-btn:hover{border-color:rgba(248,113,113,.7);background:rgba(239,68,68,.24)}
+.mob-dev-sum-chip{
+  display:inline-flex;align-items:center;justify-content:center;min-height:28px;padding:0 10px;
+  border-radius:var(--r-pill);border:1px solid var(--border-2);background:var(--surface);color:var(--text);
+  font-size:11.5px;font-weight:600;white-space:nowrap;flex-shrink:0;
+  transition:background-color .14s ease,border-color .14s ease,color .14s ease;
+}
+.mob-dev-sum-chip:hover:not(:disabled){background:var(--surface-2);border-color:var(--klic-control-border-hover)}
+.mob-dev-sum-chip:disabled{opacity:.5;cursor:default}
+.mob-dev-sum-chip.has-stale{border-color:var(--amber-bd);background:var(--amber-bg);color:var(--amber)}
+.mob-dev-sum-chip.has-stale:hover:not(:disabled){border-color:var(--amber)}
+.mob-dev-sum-chip.active{border-color:var(--charcoal);background:var(--charcoal);color:var(--charcoal-text)}
+
 /* R03-05: 터치 전용 기기에서 hover-only 액션 상시 노출 (데스크톱 터치 전용; 모바일은 헤더 핀/스누즈 사용) */
 @media (hover: none), (pointer: coarse){
   .cal-bar-shift{display:inline-flex!important}
@@ -4947,11 +4971,11 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
   .mob-dev-sum-acts{display:flex;align-items:center;gap:6px;flex-shrink:0}
   .mob-dev-sum-chip{
     display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:0 9px;
-    border-radius:999px;border:0;background:var(--surface-2);color:var(--text);
+    border-radius:999px;border:1px solid var(--border-2);background:var(--surface);color:var(--text);
     font-size:12px;font-weight:700;white-space:nowrap;flex-shrink:0;
   }
-  .mob-dev-sum-chip.has-stale{background:var(--amber-bg);color:var(--amber)}
-  .mob-dev-sum-chip.active{background:var(--charcoal);color:var(--charcoal-text)}
+  .mob-dev-sum-chip.has-stale{border-color:var(--amber-bd);background:var(--amber-bg);color:var(--amber)}
+  .mob-dev-sum-chip.active{border-color:var(--charcoal);background:var(--charcoal);color:var(--charcoal-text)}
 
   .dev-toolbar{padding:0!important;margin:0!important;gap:0!important}
   .dev-toolbar .toolbar-left,.dev-sync-desktop,.dev-collapse-desktop{display:none!important}
@@ -5869,7 +5893,7 @@ p,.onb-helper{text-wrap:pretty}
 
 .kpi-grid-4{
   gap:1px;background:var(--border);border:1px solid var(--border);
-  border-radius:var(--r-card);overflow:hidden;box-shadow:var(--shadow-sm);
+  border-radius:var(--r-card);overflow:hidden;box-shadow:var(--shadow-sm);flex-shrink:0;
 }
 .kpi-card{border:0;border-radius:0;background:var(--surface);box-shadow:none;padding:13px 16px}
 .kpi-card.clickable:hover{background:var(--surface-2)}
@@ -6457,7 +6481,7 @@ p,.onb-helper{text-wrap:pretty}
 .hm-status.tone-muted .hm-status-dot{background:var(--muted)}
 .hm-status.tone-unknown{border-left-color:var(--border-2);background:var(--surface-2)}
 .hm-status.tone-unknown .hm-status-dot{background:var(--muted)}
-.hm-kpi-grid{margin-bottom:10px}
+.hm-kpi-grid{margin-bottom:10px;flex-shrink:0}
 .hm-kpi-grid .kpi-card.hm-kpi-danger .k-val{color:var(--red)}
 .hm-inbox{
   background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);
@@ -6825,24 +6849,24 @@ button.hm-inbox-cnt:hover{background:var(--surface);border-color:var(--border-2)
 .hm-inline-ref:hover{text-decoration-color:var(--klic-accent)}
 .hm-inline-ref:focus-visible{outline:2px solid var(--klic-accent);outline-offset:1px}
 
-.pt-ref-title{
-  appearance:none;border:0;background:transparent;color:var(--text);font:inherit;
+:where(.pt-ref-title){
+  appearance:none;-webkit-appearance:none;border:0;background:transparent;color:var(--text);font:inherit;
   padding:0;margin:0;text-align:left;cursor:pointer;border-radius:var(--r-sm);
   max-width:100%;overflow:hidden;text-overflow:ellipsis;
 }
-.pt-ref-title:hover{color:var(--klic-accent);text-decoration:underline;text-underline-offset:2px}
-.pt-ref-title:focus-visible{outline:2px solid var(--klic-accent);outline-offset:2px}
+:where(.pt-ref-title):hover{color:var(--klic-accent);text-decoration:underline;text-underline-offset:2px}
+:where(.pt-ref-title):focus-visible{outline:2px solid var(--klic-accent);outline-offset:2px}
 
-.pt-ref-link{
-  appearance:none;border:0;background:transparent;color:var(--soft);font:inherit;
+:where(.pt-ref-link){
+  appearance:none;-webkit-appearance:none;border:0;background:transparent;color:var(--soft);font:inherit;
   padding:0;margin:0;text-align:left;cursor:pointer;border-radius:var(--r-sm);
   font-variant-numeric:tabular-nums;
 }
-.pt-ref-link:hover{color:var(--klic-accent);text-decoration:underline;text-underline-offset:2px}
-.pt-ref-link:focus-visible{outline:2px solid var(--klic-accent);outline-offset:1px}
+:where(.pt-ref-link):hover{color:var(--klic-accent);text-decoration:underline;text-underline-offset:2px}
+:where(.pt-ref-link):focus-visible{outline:2px solid var(--klic-accent);outline-offset:1px}
 
-.pt-ref-block{
-  appearance:none;border:0;background:transparent;color:inherit;font:inherit;
+:where(.pt-ref-block){
+  appearance:none;-webkit-appearance:none;border:0;background:transparent;color:inherit;font:inherit;
   display:block;width:100%;padding:0;margin:0;text-align:left;cursor:pointer;
   border-radius:var(--r-sm);
 }
@@ -6851,9 +6875,18 @@ button.hm-overlap-note.pt-ref-block{
   padding:7px 10px;background:var(--amber-bg);border:1px solid var(--amber-bd);
 }
 button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
-.pt-ref-block:hover .hm-overlap-txt{color:var(--klic-accent);text-decoration:underline;text-underline-offset:2px}
-.pt-ref-block:hover:not(.hm-overlap-note){color:var(--klic-accent)}
-.pt-ref-block:focus-visible{outline:2px solid var(--klic-accent);outline-offset:1px}
+:where(.pt-ref-block):hover .hm-overlap-txt{color:var(--klic-accent);text-decoration:underline;text-underline-offset:2px}
+:where(.pt-ref-block):hover:not(.hm-overlap-note){color:var(--klic-accent)}
+:where(.pt-ref-block):focus-visible{outline:2px solid var(--klic-accent);outline-offset:1px}
+
+:where(.pt-count){
+  appearance:none;-webkit-appearance:none;border:0;background:transparent;color:inherit;font:inherit;
+  padding:0;margin:0;cursor:pointer;border-radius:var(--r-sm);
+  font-variant-numeric:tabular-nums;
+}
+:where(.pt-count):hover:not(.is-zero):not([aria-disabled="true"]){color:var(--klic-accent);text-decoration:underline;text-underline-offset:2px}
+:where(.pt-count).is-zero{cursor:default}
+:where(.pt-count):focus-visible{outline:2px solid var(--klic-accent);outline-offset:1px}
 
 .hm-seg-cnt-btn{
   appearance:none;border:0;background:transparent;color:inherit;font:inherit;

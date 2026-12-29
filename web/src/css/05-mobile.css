@@ -130,6 +130,29 @@
   background:var(--surface);text-align:center;color:var(--muted);font-size:11.5px;
 }
 
+.tc-unblock-btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  min-height:26px;padding:0 9px;border-radius:7px;
+  border:1px solid var(--red-bd);background:var(--red-bg);color:var(--red);
+  font-size:11px;font-weight:700;line-height:1;flex-shrink:0;white-space:nowrap;
+  transition:background-color .14s ease,border-color .14s ease,color .14s ease;
+}
+.tc-unblock-btn:hover{border-color:var(--red);background:var(--surface)}
+.tc-unblock-btn:active{transform:scale(.97)}
+:root[data-theme="dark"] .tc-unblock-btn{border-color:rgba(248,113,113,.4);background:rgba(239,68,68,.14);color:#fca5a5}
+:root[data-theme="dark"] .tc-unblock-btn:hover{border-color:rgba(248,113,113,.7);background:rgba(239,68,68,.24)}
+.mob-dev-sum-chip{
+  display:inline-flex;align-items:center;justify-content:center;min-height:28px;padding:0 10px;
+  border-radius:var(--r-pill);border:1px solid var(--border-2);background:var(--surface);color:var(--text);
+  font-size:11.5px;font-weight:600;white-space:nowrap;flex-shrink:0;
+  transition:background-color .14s ease,border-color .14s ease,color .14s ease;
+}
+.mob-dev-sum-chip:hover:not(:disabled){background:var(--surface-2);border-color:var(--klic-control-border-hover)}
+.mob-dev-sum-chip:disabled{opacity:.5;cursor:default}
+.mob-dev-sum-chip.has-stale{border-color:var(--amber-bd);background:var(--amber-bg);color:var(--amber)}
+.mob-dev-sum-chip.has-stale:hover:not(:disabled){border-color:var(--amber)}
+.mob-dev-sum-chip.active{border-color:var(--charcoal);background:var(--charcoal);color:var(--charcoal-text)}
+
 /* R03-05: 터치 전용 기기에서 hover-only 액션 상시 노출 (데스크톱 터치 전용; 모바일은 헤더 핀/스누즈 사용) */
 @media (hover: none), (pointer: coarse){
   .cal-bar-shift{display:inline-flex!important}
@@ -1920,11 +1943,11 @@
   .mob-dev-sum-acts{display:flex;align-items:center;gap:6px;flex-shrink:0}
   .mob-dev-sum-chip{
     display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:0 9px;
-    border-radius:999px;border:0;background:var(--surface-2);color:var(--text);
+    border-radius:999px;border:1px solid var(--border-2);background:var(--surface);color:var(--text);
     font-size:12px;font-weight:700;white-space:nowrap;flex-shrink:0;
   }
-  .mob-dev-sum-chip.has-stale{background:var(--amber-bg);color:var(--amber)}
-  .mob-dev-sum-chip.active{background:var(--charcoal);color:var(--charcoal-text)}
+  .mob-dev-sum-chip.has-stale{border-color:var(--amber-bd);background:var(--amber-bg);color:var(--amber)}
+  .mob-dev-sum-chip.active{border-color:var(--charcoal);background:var(--charcoal);color:var(--charcoal-text)}
 
   .dev-toolbar{padding:0!important;margin:0!important;gap:0!important}
   .dev-toolbar .toolbar-left,.dev-sync-desktop,.dev-collapse-desktop{display:none!important}

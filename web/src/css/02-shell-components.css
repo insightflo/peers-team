@@ -293,6 +293,7 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
   display:flex;flex-direction:column;overflow:hidden;position:relative;
 }
 .main-scroll{flex:1;min-height:0;overflow-y:auto;padding:14px 16px 24px;display:flex;flex-direction:column;gap:12px}
+#mainView > *{flex-shrink:0}
 
 /* 우측 고정 인스펙터 (410px, 둥근 순백 면, 오버레이 절대 금지!) */
 .inspector{
