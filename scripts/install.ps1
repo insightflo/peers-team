@@ -7,12 +7,12 @@
   irm https://raw.githubusercontent.com/insightflo/peers-team/main/scripts/install.ps1 | iex
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun -Version v0.2.3
+  powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun -Version v0.2.4
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
   [switch]$DryRun,
-  [string]$Version = 'v0.2.3',
+  [string]$Version = 'v0.2.4',
   [string]$Prefix = '',
   [switch]$Uninstall
 )
