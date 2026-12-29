@@ -3641,6 +3641,26 @@ def resolve_thread(
     }
 
 
+def _task_assignee_name_sql(conn: sqlite3.Connection) -> tuple[str, str]:
+    """Return (assignee_name SQL expr, optional LEFT JOIN people clause) for alias ``t``/``m``."""
+    has_person = "(t.assignee_person_id IS NOT NULL AND TRIM(t.assignee_person_id) != '')"
+    if _table_exists(conn, "people"):
+        human_val = "COALESCE(NULLIF(TRIM(hp.display_name), ''), TRIM(t.assignee_person_id))"
+        people_join = "LEFT JOIN people hp ON hp.person_id = t.assignee_person_id"
+    else:
+        human_val = "TRIM(t.assignee_person_id)"
+        people_join = ""
+    name_expr = (
+        "CASE "
+        f"WHEN TRIM(t.assignee_person_id) = '{OWNER_PERSON_ID}' THEN '{OWNER_DISPLAY_NAME}' "
+        f"WHEN {has_person} THEN {human_val} "
+        "WHEN t.assignee_kind = 'human' THEN NULL "
+        "ELSE m.display_name "
+        "END AS assignee_name"
+    )
+    return name_expr, people_join
+
+
 def list_inbox(
     conn: sqlite3.Connection, project_id: str | None = None
 ) -> list[dict[str, Any]]:
@@ -3649,6 +3669,20 @@ def list_inbox(
     proj_filter_a = "AND a.project_id = ?" if project_id else ""
     proj_filter_th = "AND th.project_id = ?" if project_id else ""
     proj_filter_t = "AND t.project_id = ?" if project_id else ""
+    assignee_name_expr, people_join = _task_assignee_name_sql(conn)
+    dev_cols = {
+        r["name"] for r in conn.execute("PRAGMA table_info(devices)").fetchall()
+    }
+    has_member_check = "person_id" in dev_cols and _table_exists(conn, "evidence")
+    member_check_exists = (
+        "EXISTS ("
+        "SELECT 1 FROM evidence e "
+        "JOIN devices d ON d.host_id = e.reporter_host_id "
+        "WHERE e.task_id = t.task_id "
+        "AND e.reject_reason = 'member_check_pending' "
+        "AND d.person_id IS NOT NULL"
+        ")"
+    )
 
     area_name_rows = conn.execute("SELECT area_id, name FROM areas").fetchall()
     id_to_name = {r["area_id"]: r["name"] for r in area_name_rows}
@@ -3696,11 +3730,12 @@ def list_inbox(
         f"""
         SELECT t.*,
                a.name AS area_name,
-               m.display_name AS assignee_name,
+               {assignee_name_expr},
                ms.title AS milestone_title
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
+        {people_join}
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         WHERE t.status = 'blocked' {proj_filter_t}
         """,
@@ -3785,7 +3820,7 @@ def list_inbox(
             else "warn"
         )
         area_label = t["area_name"] or t["area_id"]
-        assignee = t["assignee_name"] or "미배정"
+        assignee = (t["assignee_name"] or "").strip() or "미배정"
         attempt = t["attempt"]
         reworks = t["reworks"]
         block_reason = block_reasons.get(tid)
@@ -3829,11 +3864,12 @@ def list_inbox(
         f"""
         SELECT t.*,
                a.name AS area_name,
-               m.display_name AS assignee_name,
+               {assignee_name_expr},
                ms.title AS milestone_title
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
+        {people_join}
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         WHERE t.status = 'verified' {proj_filter_t}
         """,
@@ -3845,6 +3881,7 @@ def list_inbox(
             continue
         sla_breached = (t["updated_at"] or t["created_at"]) < cutoff_24h
         area_label = t["area_name"] or t["area_id"]
+        assignee = (t["assignee_name"] or "").strip() or "미배정"
         items.append(
             {
                 "id": f"inbox-merge-{t['task_id']}",
@@ -3855,7 +3892,7 @@ def list_inbox(
                     if t["pr_number"]
                     else f"완료 확인 대기: {t['title']} (연결된 PR 없음)"
                 ),
-                "subtitle": f"영역: {area_label} · 담당: {t['assignee_name'] or '미배정'}",
+                "subtitle": f"영역: {area_label} · 담당: {assignee}",
                 "ref_id": t["task_id"],
                 "area_id": t["area_id"],
                 "area_name": area_label,
@@ -3873,21 +3910,73 @@ def list_inbox(
             }
         )
 
-    # 5. check_task (finished work whose check is overdue)
+    # 5. member_check (verifying tasks carrying evidence from an invited member device)
+    if has_member_check:
+        member_check_rows = conn.execute(
+            f"""
+            SELECT t.*,
+                   a.name AS area_name,
+                   {assignee_name_expr},
+                   ms.title AS milestone_title
+            FROM tasks t
+            LEFT JOIN areas a ON a.area_id = t.area_id
+            LEFT JOIN members m ON m.peer_id = t.assignee_id
+            {people_join}
+            LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+            WHERE t.status = 'verifying'
+              AND {member_check_exists} {proj_filter_t}
+            """,
+            params,
+        ).fetchall()
+        for t in member_check_rows:
+            if t["task_id"] in blocked_task_ids:
+                continue
+            area_label = t["area_name"] or t["area_id"]
+            assignee = (t["assignee_name"] or "").strip() or "미배정"
+            items.append(
+                {
+                    "id": f"inbox-member-check-{t['task_id']}",
+                    "kind": "member_check",
+                    "severity": "warn",
+                    "title": f"팀원 검증 확인 대기: {t['title']}",
+                    "subtitle": (
+                        f"영역: {area_label} · 담당: {assignee}"
+                        " · 주인 컴퓨터의 검증 또는 확인이 필요합니다"
+                    ),
+                    "ref_id": t["task_id"],
+                    "area_id": t["area_id"],
+                    "area_name": area_label,
+                    "created_at": t["updated_at"] or t["created_at"],
+                    "meta": {
+                        "milestone_id": t["milestone_id"],
+                        "milestone_title": t["milestone_title"],
+                        "affected_areas": [area_label] if area_label else [],
+                        "task_id": t["task_id"],
+                        "task_title": t["title"],
+                        "pr_number": t["pr_number"],
+                        "branch": t["branch"],
+                    },
+                }
+            )
+
+    # 6. check_task (finished work whose check is overdue, excluding member_check items)
     # Imported here because state_machine imports this module at load time.
     from .state_machine import TTL_VERIFYING_MS
 
+    not_member_check_sql = f"AND NOT {member_check_exists}" if has_member_check else ""
     overdue_rows = conn.execute(
         f"""
         SELECT t.*,
                a.name AS area_name,
-               m.display_name AS assignee_name,
+               {assignee_name_expr},
                ms.title AS milestone_title
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
+        {people_join}
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         WHERE t.status = 'verifying'
+          {not_member_check_sql}
           AND COALESCE(t.lease_until, t.updated_at + {TTL_VERIFYING_MS}) <= {now_ms()} {proj_filter_t}
         """,
         params,
@@ -3896,6 +3985,7 @@ def list_inbox(
         if t["task_id"] in blocked_task_ids:
             continue
         area_label = t["area_name"] or t["area_id"]
+        assignee = (t["assignee_name"] or "").strip() or "미배정"
         items.append(
             {
                 "id": f"inbox-check-{t['task_id']}",
@@ -3903,7 +3993,7 @@ def list_inbox(
                 "severity": "warn",
                 "title": f"검증 기다림: {t['title']}",
                 "subtitle": (
-                    f"영역: {area_label} · 담당: {t['assignee_name'] or '미배정'}"
+                    f"영역: {area_label} · 담당: {assignee}"
                     " · 다른 에이전트의 검증이 필요합니다"
                 ),
                 "ref_id": t["task_id"],

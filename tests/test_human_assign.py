@@ -622,6 +622,331 @@ class HumanAssignDbTests(unittest.TestCase):
         self.assertFalse(by_id["T-HUMAN-RUN"]["device_silent"])
         self.assertIsNone(by_id["T-HUMAN-RUN"]["device_presence"])
 
+    def _insert_member_check_evidence(
+        self,
+        conn: sqlite3.Connection,
+        task_id: str,
+        *,
+        host_id: str = "member-mac",
+        person_id: str = "p-alice",
+    ) -> None:
+        _add_people_tables(conn)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO people (person_id, display_name, status)
+            VALUES (?, 'Alice Kim', 'active')
+            """,
+            (person_id,),
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO devices (
+                host_id, display_name, tailscale_ip, token_hash, status,
+                last_seen_at, created_at, person_id
+            ) VALUES (?, 'Alice Mac', NULL, 'hash-alice', 'active', ?, ?, ?)
+            """,
+            (host_id, BASE_NOW_MS, BASE_NOW_MS, person_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO evidence (
+                evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                target_head, decision, producer_model, merge_danger_door,
+                merge_danger_rad, reporter_host_id, reporter_peer_id,
+                verdict_sha256, payload_path, valid, reject_reason,
+                reported_at, received_at
+            ) VALUES (?, ?, ?, 'fk_1', 'pass', 'deadbeef', 'pass', 'codex', 'two-way', 'low', ?, 'alice-bot', ?, '/tmp/ev.json', 0, 'member_check_pending', ?, ?)
+            """,
+            (
+                f"EV-{task_id}",
+                f"idem-{task_id}",
+                task_id,
+                host_id,
+                "0" * 64,
+                BASE_NOW_MS,
+                BASE_NOW_MS,
+            ),
+        )
+
+    def test_list_inbox_blocked_task_resolves_human_assignee(self) -> None:
+        conn, project_id, area_id, milestone_id = _setup_db()
+        _add_people_tables(conn)
+        conn.execute(
+            "INSERT INTO people (person_id, display_name, status) VALUES ('p-alice', 'Alice Kim', 'active')"
+        )
+        conn.execute(
+            "INSERT INTO person_projects (person_id, project_id) VALUES ('p-alice', ?)",
+            (project_id,),
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-BLK-OWNER",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Blocked owner task",
+                "status": "blocked",
+                "assignee_kind": "human",
+                "assignee_person_id": "owner",
+            },
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-BLK-ALICE",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Blocked alice task",
+                "status": "blocked",
+                "assignee_kind": "human",
+                "assignee_person_id": "p-alice",
+            },
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-BLK-AGENT",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Blocked agent task",
+                "status": "blocked",
+                "assignee_id": "mac-coder",
+            },
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-BLK-FREE",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Blocked unassigned task",
+                "status": "blocked",
+            },
+        )
+
+        by_ref = {
+            i["ref_id"]: i
+            for i in db.list_inbox(conn, project_id=project_id)
+            if i["kind"] == "blocked_task"
+        }
+        self.assertIn("담당: 대표", by_ref["T-BLK-OWNER"]["subtitle"])
+        self.assertNotIn("미배정", by_ref["T-BLK-OWNER"]["subtitle"])
+        self.assertIn("담당: Alice Kim", by_ref["T-BLK-ALICE"]["subtitle"])
+        self.assertNotIn("미배정", by_ref["T-BLK-ALICE"]["subtitle"])
+        self.assertIn("담당: Mac Coder", by_ref["T-BLK-AGENT"]["subtitle"])
+        self.assertIn("담당: 미배정", by_ref["T-BLK-FREE"]["subtitle"])
+
+    def test_list_inbox_merge_pr_resolves_human_assignee(self) -> None:
+        conn, project_id, area_id, milestone_id = _setup_db()
+        _add_people_tables(conn)
+        conn.execute(
+            "INSERT INTO people (person_id, display_name, status) VALUES ('p-alice', 'Alice Kim', 'active')"
+        )
+        conn.execute(
+            "INSERT INTO person_projects (person_id, project_id) VALUES ('p-alice', ?)",
+            (project_id,),
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-VER-OWNER",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Verified owner task",
+                "status": "verified",
+                "assignee_kind": "human",
+                "assignee_person_id": "owner",
+            },
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-VER-ALICE",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Verified alice task",
+                "status": "verified",
+                "assignee_kind": "human",
+                "assignee_person_id": "p-alice",
+            },
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-VER-FALLBACK",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Verified fallback task",
+                "status": "verified",
+            },
+        )
+        conn.execute(
+            "UPDATE tasks SET assignee_kind = 'human', assignee_person_id = 'bob-id' WHERE task_id = 'T-VER-FALLBACK'"
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-VER-FREE",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Verified unassigned task",
+                "status": "verified",
+            },
+        )
+
+        by_ref = {
+            i["ref_id"]: i
+            for i in db.list_inbox(conn, project_id=project_id)
+            if i["kind"] == "merge_pr"
+        }
+        self.assertIn("담당: 대표", by_ref["T-VER-OWNER"]["subtitle"])
+        self.assertNotIn("미배정", by_ref["T-VER-OWNER"]["subtitle"])
+        self.assertIn("담당: Alice Kim", by_ref["T-VER-ALICE"]["subtitle"])
+        self.assertNotIn("미배정", by_ref["T-VER-ALICE"]["subtitle"])
+        self.assertIn("담당: bob-id", by_ref["T-VER-FALLBACK"]["subtitle"])
+        self.assertNotIn("미배정", by_ref["T-VER-FALLBACK"]["subtitle"])
+        self.assertIn("담당: 미배정", by_ref["T-VER-FREE"]["subtitle"])
+
+    def test_list_inbox_member_check_resolves_human_assignee(self) -> None:
+        conn, project_id, area_id, milestone_id = _setup_db()
+        _add_people_tables(conn)
+        conn.execute(
+            "INSERT INTO people (person_id, display_name, status) VALUES ('p-alice', 'Alice Kim', 'active')"
+        )
+        conn.execute(
+            "INSERT INTO person_projects (person_id, project_id) VALUES ('p-alice', ?)",
+            (project_id,),
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-MC-OWNER",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Member check owner task",
+                "status": "verifying",
+                "assignee_kind": "human",
+                "assignee_person_id": "owner",
+            },
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-MC-ALICE",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Member check alice task",
+                "status": "verifying",
+                "assignee_kind": "human",
+                "assignee_person_id": "p-alice",
+            },
+        )
+        self._insert_member_check_evidence(conn, "T-MC-OWNER")
+        self._insert_member_check_evidence(conn, "T-MC-ALICE")
+        # Force overdue lease to verify member_check does NOT double-emit as check_task
+        conn.execute(
+            "UPDATE tasks SET lease_until = ? WHERE task_id IN ('T-MC-OWNER', 'T-MC-ALICE')",
+            (BASE_NOW_MS - 10_000,),
+        )
+
+        inbox = db.list_inbox(conn, project_id=project_id)
+        by_ref = {i["ref_id"]: i for i in inbox if i["kind"] == "member_check"}
+        self.assertIn("T-MC-OWNER", by_ref)
+        self.assertIn("T-MC-ALICE", by_ref)
+        self.assertIn("담당: 대표", by_ref["T-MC-OWNER"]["subtitle"])
+        self.assertNotIn("미배정", by_ref["T-MC-OWNER"]["subtitle"])
+        self.assertIn("담당: Alice Kim", by_ref["T-MC-ALICE"]["subtitle"])
+        self.assertNotIn("미배정", by_ref["T-MC-ALICE"]["subtitle"])
+        check_ids = {i["ref_id"] for i in inbox if i["kind"] == "check_task"}
+        self.assertNotIn("T-MC-OWNER", check_ids)
+        self.assertNotIn("T-MC-ALICE", check_ids)
+
+    def test_list_inbox_check_task_resolves_human_assignee(self) -> None:
+        conn, project_id, area_id, milestone_id = _setup_db()
+        _add_people_tables(conn)
+        conn.execute(
+            "INSERT INTO people (person_id, display_name, status) VALUES ('p-alice', 'Alice Kim', 'active')"
+        )
+        conn.execute(
+            "INSERT INTO person_projects (person_id, project_id) VALUES ('p-alice', ?)",
+            (project_id,),
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-CHK-OWNER",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Check owner task",
+                "status": "verifying",
+                "assignee_kind": "human",
+                "assignee_person_id": "owner",
+            },
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-CHK-ALICE",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Check alice task",
+                "status": "verifying",
+                "assignee_kind": "human",
+                "assignee_person_id": "p-alice",
+            },
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-CHK-AGENT",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Check agent task",
+                "status": "verifying",
+                "assignee_id": "mac-coder",
+            },
+        )
+        db.create_task(
+            conn,
+            {
+                "task_id": "T-CHK-FREE",
+                "project_id": project_id,
+                "area_id": area_id,
+                "milestone_id": milestone_id,
+                "title": "Check unassigned task",
+                "status": "verifying",
+            },
+        )
+        conn.execute(
+            "UPDATE tasks SET lease_until = ? WHERE task_id IN ('T-CHK-OWNER', 'T-CHK-ALICE', 'T-CHK-AGENT', 'T-CHK-FREE')",
+            (BASE_NOW_MS - 10_000,),
+        )
+
+        by_ref = {
+            i["ref_id"]: i
+            for i in db.list_inbox(conn, project_id=project_id)
+            if i["kind"] == "check_task"
+        }
+        self.assertIn("담당: 대표", by_ref["T-CHK-OWNER"]["subtitle"])
+        self.assertNotIn("미배정", by_ref["T-CHK-OWNER"]["subtitle"])
+        self.assertIn("담당: Alice Kim", by_ref["T-CHK-ALICE"]["subtitle"])
+        self.assertNotIn("미배정", by_ref["T-CHK-ALICE"]["subtitle"])
+        self.assertIn("담당: Mac Coder", by_ref["T-CHK-AGENT"]["subtitle"])
+        self.assertIn("담당: 미배정", by_ref["T-CHK-FREE"]["subtitle"])
+
 
 class HumanAssignHttpTests(unittest.TestCase):
     def setUp(self) -> None:
