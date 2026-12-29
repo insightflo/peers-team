@@ -93,20 +93,39 @@ def http_json(
     return status, resp_headers, parsed
 
 
-def wait_for_health(base_url: str, proc: subprocess.Popen[bytes], timeout_sec: float = 10.0) -> None:
+def wait_for_health(
+    base_url: str,
+    proc: subprocess.Popen[bytes],
+    timeout_sec: float = 10.0,
+    paths: tuple[str, ...] = ("/health",),
+) -> None:
     deadline = time.monotonic() + timeout_sec
     last_err = ""
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            raise RuntimeError(f"teamd exited prematurely with code {proc.returncode}")
-        try:
-            status, _, data = http_json(base_url, "GET", "/health")
-            if status == 200 and isinstance(data, dict) and data.get("ok") is True:
-                return
-        except Exception as exc:  # noqa: BLE001
-            last_err = str(exc)
+            stderr_tail = ""
+            if proc.stderr is not None:
+                try:
+                    stderr_tail = proc.stderr.read().decode("utf-8", errors="replace").strip()[-400:]
+                except Exception:  # noqa: BLE001
+                    pass
+            raise RuntimeError(
+                f"teamd exited prematurely with code {proc.returncode}"
+                + (f": {stderr_tail}" if stderr_tail else "")
+            )
+        for path in paths:
+            try:
+                status, _, data = http_json(base_url, "GET", path)
+                if status == 200 and isinstance(data, dict):
+                    if path != "/health" or data.get("ok") is True:
+                        return
+                    last_err = f"{path} returned {data}"
+                else:
+                    last_err = f"{path} returned status={status}"
+            except Exception as exc:  # noqa: BLE001
+                last_err = str(exc)
         time.sleep(0.15)
-    raise RuntimeError(f"Timed out waiting for teamd /health ({last_err})")
+    raise RuntimeError(f"Timed out waiting for teamd readiness ({last_err})")
 
 
 def create_dgate_db(db_path: Path, fork_id: str, target_head: str, assignee_model: str) -> None:
@@ -147,6 +166,262 @@ def create_dgate_db(db_path: Path, fork_id: str, target_head: str, assignee_mode
         conn.commit()
     finally:
         conn.close()
+
+
+DUAL_HUB_ENDPOINTS: tuple[str, ...] = (
+    "/api/team/overview",
+    "/api/overview",
+    "/api/milestones",
+    "/api/projects",
+    "/api/areas",
+    "/api/devices",
+    "/api/inflight",
+    "/api/tasks",
+    "/api/inbox",
+)
+
+# Ephemeral wall-clock / runtime fields whose exact value naturally differs
+# between two independently started server processes.
+VOLATILE_JSON_KEYS: frozenset[str] = frozenset(
+    {
+        "generated_at",
+        "server_time",
+        "checked_at",
+        "now",
+        "uptime_sec",
+        "elapsed_sec",
+        "age_sec",
+    }
+)
+
+
+def normalize_json_for_parity(value: Any, *, drop_volatile: bool = True) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: normalize_json_for_parity(v, drop_volatile=drop_volatile)
+            for k, v in value.items()
+            if not (drop_volatile and k in VOLATILE_JSON_KEYS)
+        }
+    if isinstance(value, list):
+        return [normalize_json_for_parity(item, drop_volatile=drop_volatile) for item in value]
+    return value
+
+
+def diff_json(rust_val: Any, py_val: Any, path: str = "$", max_diffs: int = 15) -> list[str]:
+    diffs: list[str] = []
+
+    def walk(a: Any, b: Any, cur: str) -> None:
+        if len(diffs) >= max_diffs:
+            return
+        if type(a) is not type(b):
+            diffs.append(f"{cur}: rust={a!r} ({type(a).__name__}) vs python={b!r} ({type(b).__name__})")
+            return
+        if isinstance(a, dict):
+            a_keys = set(a.keys())
+            b_keys = set(b.keys())
+            for k in sorted(a_keys - b_keys):
+                if len(diffs) >= max_diffs:
+                    return
+                diffs.append(f"{cur}.{k}: only in rust ({a[k]!r})")
+            for k in sorted(b_keys - a_keys):
+                if len(diffs) >= max_diffs:
+                    return
+                diffs.append(f"{cur}.{k}: only in python ({b[k]!r})")
+            for k in sorted(a_keys & b_keys):
+                walk(a[k], b[k], f"{cur}.{k}")
+        elif isinstance(a, list):
+            if len(a) != len(b):
+                diffs.append(f"{cur}.length: rust={len(a)} vs python={len(b)}")
+            for idx in range(min(len(a), len(b))):
+                walk(a[idx], b[idx], f"{cur}[{idx}]")
+        elif a != b:
+            diffs.append(f"{cur}: rust={a!r} vs python={b!r}")
+
+    walk(rust_val, py_val, path)
+    return diffs
+
+
+def snapshot_sqlite_db(src_path: Path, dst_path: Path) -> None:
+    """Create a consistent standalone SQLite snapshot using the backup API."""
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    if dst_path.exists():
+        dst_path.unlink()
+    src_conn = sqlite3.connect(str(src_path), timeout=15.0)
+    try:
+        dst_conn = sqlite3.connect(str(dst_path))
+        try:
+            src_conn.backup(dst_conn)
+            dst_conn.execute("PRAGMA journal_mode=DELETE;")
+            dst_conn.commit()
+        finally:
+            dst_conn.close()
+    finally:
+        src_conn.close()
+
+
+def terminate_proc(proc: subprocess.Popen[bytes] | None) -> None:
+    if proc is None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def run_dual_hub_parity(
+    teamd_bin: Path,
+    source_db: Path | None = None,
+    *,
+    strict_volatile: bool = False,
+    runner: CheckRunner | None = None,
+    raise_on_fail: bool = False,
+) -> tuple[int, int, int]:
+    """Compare JSON responses from Rust and Python teamd on identical DB snapshots.
+
+    Returns (passed, skipped, failed).
+    """
+    if not teamd_bin.is_file():
+        raise FileNotFoundError(f"teamd binary not found: {teamd_bin}")
+    if source_db is not None and not source_db.is_file():
+        raise FileNotFoundError(f"source SQLite DB not found: {source_db}")
+
+    if runner is None:
+        runner = CheckRunner()
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="peers_team_dual_parity_"))
+    py_proc: subprocess.Popen[bytes] | None = None
+    rust_proc: subprocess.Popen[bytes] | None = None
+    passed_start = runner.passed
+    skipped = 0
+    failed = 0
+
+    try:
+        repo_root = Path(__file__).resolve().parents[1]
+        base_db = tmp_dir / "source_snapshot.db"
+
+        if source_db is not None:
+            snapshot_sqlite_db(source_db, base_db)
+            print(f"Dual-hub DB snapshot created from {source_db}")
+        else:
+            # Seed a deterministic snapshot using Python teamd's schema/seed module.
+            seed_env = dict(os.environ)
+            seed_env["PYTHONPATH"] = str(repo_root)
+            seed_db = tmp_dir / "seed.db"
+            init_cmd = [
+                sys.executable,
+                "-c",
+                (
+                    "import sys; from teamd import db, seed; "
+                    "conn = db.connect(sys.argv[1]); db.init_db(conn); "
+                    "seed.seed_demo_data(conn, force=False); conn.close()"
+                ),
+                str(seed_db),
+            ]
+            res = subprocess.run(init_cmd, env=seed_env, capture_output=True, text=True)
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"Failed to seed dual-hub DB snapshot (rc={res.returncode}): {res.stderr.strip()}"
+                )
+            snapshot_sqlite_db(seed_db, base_db)
+            print("Dual-hub DB snapshot seeded via teamd.seed")
+
+        rust_db = tmp_dir / "rust.db"
+        py_db = tmp_dir / "python.db"
+        snapshot_sqlite_db(base_db, rust_db)
+        snapshot_sqlite_db(base_db, py_db)
+
+        rust_ev = tmp_dir / "rust_evidence"
+        py_ev = tmp_dir / "py_evidence"
+        rust_ev.mkdir(parents=True, exist_ok=True)
+        py_ev.mkdir(parents=True, exist_ok=True)
+
+        rust_port = find_free_port()
+        py_port = find_free_port()
+        while py_port == rust_port:
+            py_port = find_free_port()
+        rust_url = f"http://127.0.0.1:{rust_port}"
+        py_url = f"http://127.0.0.1:{py_port}"
+
+        print(f"Starting Rust teamd on {rust_url} and Python teamd on {py_url}...")
+        rust_proc = subprocess.Popen(
+            [
+                str(teamd_bin),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(rust_port),
+                "--db",
+                str(rust_db),
+                "--evidence-dir",
+                str(rust_ev),
+                "--watchdog-sec",
+                "0",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        py_env = dict(os.environ)
+        py_env["PYTHONPATH"] = str(repo_root)
+        py_proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "teamd.server",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(py_port),
+                "--db",
+                str(py_db),
+                "--evidence-dir",
+                str(py_ev),
+                "--watchdog-sec",
+                "0",
+            ],
+            cwd=str(repo_root),
+            env=py_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        wait_for_health(rust_url, rust_proc)
+        wait_for_health(py_url, py_proc, paths=("/health", "/api/team/overview"))
+
+        for path in DUAL_HUB_ENDPOINTS:
+            r_status, _, r_body = http_json(rust_url, "GET", path)
+            p_status, _, p_body = http_json(py_url, "GET", path)
+            if r_status == 404 or p_status == 404:
+                skipped += 1
+                print(f"  [SKIP] dual GET {path} (absent: rust={r_status}, python={p_status})")
+                continue
+            if r_status != 200 or p_status != 200:
+                failed += 1
+                print(
+                    f"  [FAIL] dual GET {path}: status mismatch rust={r_status} vs python={p_status}"
+                )
+                continue
+            r_norm = normalize_json_for_parity(r_body, drop_volatile=not strict_volatile)
+            p_norm = normalize_json_for_parity(p_body, drop_volatile=not strict_volatile)
+            diffs = diff_json(r_norm, p_norm)
+            if diffs:
+                failed += 1
+                print(f"  [FAIL] dual GET {path}: {len(diffs)} mismatch(es):")
+                for d in diffs:
+                    print(f"         - {d}")
+            else:
+                runner.check(f"dual GET {path}", True)
+
+        passed = runner.passed - passed_start
+        print(f"Dual-hub summary: {passed} passed, {skipped} skipped, {failed} failed.")
+        if raise_on_fail and failed > 0:
+            raise AssertionError(f"Dual-hub parity found {failed} mismatched endpoint(s)")
+        return passed, skipped, failed
+    finally:
+        terminate_proc(rust_proc)
+        terminate_proc(py_proc)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def run_parity_suite(teamd_bin: Path, reporter_bin: Path) -> int:
@@ -627,8 +902,50 @@ def main() -> int:
     parser.add_argument(
         "--reporter-bin", default="target/release/peers-reporter", help="Path to peers-reporter binary"
     )
+    parser.add_argument(
+        "--dual-db",
+        nargs="?",
+        const="__SEED__",
+        default=None,
+        metavar="DB_PATH",
+        help=(
+            "Run dual-hub Rust vs Python JSON parity comparison against identical snapshots "
+            "of DB_PATH (or a freshly seeded DB when no path is given)."
+        ),
+    )
+    parser.add_argument(
+        "--dual-only",
+        action="store_true",
+        help="Run only the dual-hub comparison (skip the full E2E CRUD/reporter suite).",
+    )
+    parser.add_argument(
+        "--dual-strict",
+        action="store_true",
+        help="Also compare ephemeral server-clock fields during dual-hub parity checks.",
+    )
     args = parser.parse_args()
-    return run_parity_suite(Path(args.teamd_bin), Path(args.reporter_bin))
+
+    teamd_bin = Path(args.teamd_bin)
+    reporter_bin = Path(args.reporter_bin)
+
+    if args.dual_only and args.dual_db is None:
+        args.dual_db = "__SEED__"
+
+    if not args.dual_only:
+        rc = run_parity_suite(teamd_bin, reporter_bin)
+        if rc != 0:
+            return rc
+
+    if args.dual_db is not None:
+        source_db = None if args.dual_db == "__SEED__" else Path(args.dual_db)
+        _, _, failed = run_dual_hub_parity(
+            teamd_bin,
+            source_db=source_db,
+            strict_volatile=args.dual_strict,
+        )
+        if failed > 0:
+            return 1
+    return 0
 
 
 if __name__ == "__main__":
