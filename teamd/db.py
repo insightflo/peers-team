@@ -1579,6 +1579,35 @@ def list_human_tasks(
     )
 
 
+def require_assignee_for_running(
+    conn: sqlite3.Connection,
+    task_id: str,
+    incoming_assignee_id: str | None = None,
+    incoming_assignee_person_id: str | None = None,
+) -> None:
+    """Raise ValueError when transitioning an unassigned task to running."""
+    if _non_empty_trimmed(incoming_assignee_id) or _non_empty_trimmed(
+        incoming_assignee_person_id
+    ):
+        return
+    row = conn.execute(
+        "SELECT assignee_id, assignee_kind, assignee_person_id FROM tasks WHERE task_id = ?",
+        (task_id,),
+    ).fetchone()
+    if row is None:
+        raise LookupError(f"Task not found: {task_id}")
+    has_agent = bool(_non_empty_trimmed(row["assignee_id"]))
+    has_human = (
+        (row["assignee_kind"] or "").strip() == "human"
+        and bool(_non_empty_trimmed(row["assignee_person_id"]))
+    )
+    if has_agent or has_human:
+        return
+    raise ValueError(
+        "누가 할지 먼저 정해 주세요. 담당자를 지정한 뒤 '하는 중'으로 옮길 수 있습니다."
+    )
+
+
 def assign_task_to_human(
     conn: sqlite3.Connection,
     task_id: str,

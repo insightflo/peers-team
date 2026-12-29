@@ -715,32 +715,97 @@ class HumanAssignHttpTests(unittest.TestCase):
         self.assertEqual(owner_task["assignee_name"], "대표")
         self.assertEqual(owner_task["assignee_person"], "대표")
 
-        # Assign T-FREE to alice via POST /api/tasks/<id>/assign-human
-        status, missing = _http_json(
-            self.base_url, "POST", "/api/tasks/T-FREE/assign-human", {}
-        )
-        self.assertEqual(status, 400)
-        self.assertIn("error", missing)
-
-        status, stale = _http_json(
+        # Legacy POST /api/tasks/<id>/assign-human endpoint is removed
+        status, _ = _http_json(
             self.base_url,
             "POST",
             "/api/tasks/T-FREE/assign-human",
-            {"person_id": "alice", "expected_version": 9},
+            {"assignee_person_id": "alice"},
         )
-        self.assertEqual(status, 409)
-        self.assertIn("error", stale)
+        self.assertEqual(status, 404)
 
-        status, alice = _http_json(
-            self.base_url,
-            "POST",
-            "/api/tasks/T-FREE/assign-human",
-            {"person_id": "alice", "expected_version": 1},
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(alice["assignee_kind"], "human")
-        self.assertEqual(alice["assignee_person_id"], "alice")
-        self.assertEqual(alice["version"], 2)
+        # Subscribe to SSE bus to assert task_assigned event parity
+        sub = self.srv.bus.subscribe()
+        try:
+            # Assign T-FREE to alice via unified POST /api/tasks/<id>/assign
+            status, missing = _http_json(
+                self.base_url,
+                "POST",
+                "/api/tasks/T-FREE/assign",
+                {"assignee_kind": "human"},
+            )
+            self.assertEqual(status, 400)
+            self.assertIn("error", missing)
+
+            status, bogus = _http_json(
+                self.base_url,
+                "POST",
+                "/api/tasks/T-FREE/assign",
+                {"assignee_kind": "bogus", "assignee_person_id": "alice"},
+            )
+            self.assertEqual(status, 400)
+            self.assertIn("error", bogus)
+
+            status, conflict_both = _http_json(
+                self.base_url,
+                "POST",
+                "/api/tasks/T-FREE/assign",
+                {"assignee_id": "mac-coder", "assignee_person_id": "alice"},
+            )
+            self.assertEqual(status, 400)
+            self.assertIn("error", conflict_both)
+
+            status, conflict_kind = _http_json(
+                self.base_url,
+                "POST",
+                "/api/tasks/T-FREE/assign",
+                {"assignee_kind": "agent", "assignee_person_id": "alice"},
+            )
+            self.assertEqual(status, 400)
+            self.assertIn("error", conflict_kind)
+
+            status, stale = _http_json(
+                self.base_url,
+                "POST",
+                "/api/tasks/T-FREE/assign",
+                {
+                    "assignee_kind": "human",
+                    "assignee_person_id": "alice",
+                    "expected_version": 9,
+                },
+            )
+            self.assertEqual(status, 409)
+            self.assertIn("error", stale)
+
+            status, alice = _http_json(
+                self.base_url,
+                "POST",
+                "/api/tasks/T-FREE/assign",
+                {
+                    "assignee_kind": "human",
+                    "assignee_person_id": "alice",
+                    "expected_version": 1,
+                },
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(alice["assignee_kind"], "human")
+            self.assertEqual(alice["assignee_person_id"], "alice")
+            self.assertIsNone(alice["assignee_id"])
+            self.assertEqual(alice["version"], 2)
+
+            frame = sub.get(timeout=2)
+            data_line = next(
+                line for line in frame.splitlines() if line.startswith("data: ")
+            )
+            evt = json.loads(data_line[len("data: ") :])
+            self.assertEqual(evt["reason"], "task_assigned")
+            self.assertEqual(evt["task_id"], "T-FREE")
+            self.assertEqual(evt["assignee_kind"], "human")
+            self.assertIsNone(evt["assignee_id"])
+            self.assertEqual(evt["assignee_person_id"], "alice")
+            self.assertEqual(evt["status"], "queued")
+        finally:
+            self.srv.bus.unsubscribe(sub)
 
         # Agent assign endpoint rejects human-assigned task with 409 Conflict
         status, err = _http_json(
@@ -783,6 +848,202 @@ class HumanAssignHttpTests(unittest.TestCase):
         )
         self.assertEqual(overview["kpi"]["quiet_tasks"], 1)
         self.assertEqual(overview["counts"]["quiet_tasks"], 1)
+
+    def test_http_transition_running_guard_and_atomic_human_assign(self) -> None:
+        status, _ = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks",
+            {"task_id": "T-UNASSIGNED", "project_id": "p1", "area_id": "a1", "title": "Unassigned"},
+        )
+        self.assertEqual(status, 201)
+        status, _ = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks",
+            {"task_id": "T-PREASSIGNED", "project_id": "p1", "area_id": "a1", "title": "Preassigned"},
+        )
+        self.assertEqual(status, 201)
+
+        # Unassigned task cannot move to running without assignee in DB or body
+        status, prompt = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks/T-UNASSIGNED/transition",
+            {"status": "running"},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(
+            prompt["error"],
+            "누가 할지 먼저 정해 주세요. 담당자를 지정한 뒤 '하는 중'으로 옮길 수 있습니다.",
+        )
+
+        # Conflicting agent + human assignees rejected with 400
+        status, conflict_both = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks/T-UNASSIGNED/transition",
+            {
+                "status": "running",
+                "assignee_id": "mac-coder",
+                "assignee_person_id": "owner",
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("error", conflict_both)
+
+        # assignee_kind='agent' + assignee_person_id rejected with 400
+        status, conflict_kind = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks/T-UNASSIGNED/transition",
+            {
+                "status": "running",
+                "assignee_kind": "agent",
+                "assignee_person_id": "owner",
+            },
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("error", conflict_kind)
+
+        # assignee_kind='human' without assignee_person_id rejected with 400
+        status, missing_person = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks/T-UNASSIGNED/transition",
+            {"status": "running", "assignee_kind": "human"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("error", missing_person)
+
+        # Invalid status with assignee_person_id rolls back atomically
+        status, invalid_st = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks/T-UNASSIGNED/transition",
+            {"status": "not_a_status", "assignee_person_id": "owner"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("error", invalid_st)
+        status, tasks_res = _http_json(self.base_url, "GET", "/api/tasks?project_id=p1")
+        self.assertEqual(status, 200)
+        after_rollback = next(
+            t for t in tasks_res["tasks"] if t["task_id"] == "T-UNASSIGNED"
+        )
+        self.assertEqual(after_rollback["status"], "queued")
+        self.assertIsNone(after_rollback["assignee_person_id"])
+        self.assertEqual(after_rollback["version"], 1)
+
+        # Stale expected_version with assignee_person_id returns 409 and rolls back
+        status, stale = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks/T-UNASSIGNED/transition",
+            {
+                "status": "running",
+                "assignee_person_id": "owner",
+                "expected_version": 99,
+            },
+        )
+        self.assertEqual(status, 409)
+        self.assertIn("error", stale)
+        status, tasks_res = _http_json(self.base_url, "GET", "/api/tasks?project_id=p1")
+        self.assertEqual(status, 200)
+        after_stale = next(
+            t for t in tasks_res["tasks"] if t["task_id"] == "T-UNASSIGNED"
+        )
+        self.assertEqual(after_stale["status"], "queued")
+        self.assertIsNone(after_stale["assignee_person_id"])
+        self.assertEqual(after_stale["version"], 1)
+
+        # Transition with assignee_person_id (no assignee_kind) persists atomically
+        status, started = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks/T-UNASSIGNED/transition",
+            {
+                "status": "running",
+                "assignee_person_id": "owner",
+                "expected_version": 1,
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(started["status"], "running")
+        self.assertEqual(started["assignee_kind"], "human")
+        self.assertEqual(started["assignee_person_id"], "owner")
+        self.assertIsNone(started["assignee_id"])
+        self.assertIsNone(started["lease_until"])
+
+        # Transition with assignee_kind='human' + assignee_person_id also persists atomically
+        status, started2 = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks/T-PREASSIGNED/transition",
+            {
+                "status": "running",
+                "assignee_kind": "human",
+                "assignee_person_id": "alice",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(started2["status"], "running")
+        self.assertEqual(started2["assignee_kind"], "human")
+        self.assertEqual(started2["assignee_person_id"], "alice")
+        self.assertIsNone(started2["lease_until"])
+
+        # Already human-assigned task can transition to running without repeating assignee
+        status, _ = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks/T-PREASSIGNED/transition",
+            {"status": "queued"},
+        )
+        self.assertEqual(status, 200)
+        status, resumed = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks/T-PREASSIGNED/transition",
+            {"status": "running"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(resumed["status"], "running")
+        self.assertEqual(resumed["assignee_kind"], "human")
+        self.assertEqual(resumed["assignee_person_id"], "alice")
+
+    def test_http_agent_assign_publishes_task_assigned_event(self) -> None:
+        status, _ = _http_json(
+            self.base_url,
+            "POST",
+            "/api/tasks",
+            {"task_id": "T-AGENT-SSE", "project_id": "p1", "area_id": "a1", "title": "Agent SSE"},
+        )
+        self.assertEqual(status, 201)
+
+        sub = self.srv.bus.subscribe()
+        try:
+            status, assigned = _http_json(
+                self.base_url,
+                "POST",
+                "/api/tasks/T-AGENT-SSE/assign",
+                {"assignee_id": "mac-coder"},
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(assigned["assignee_kind"], "agent")
+            self.assertEqual(assigned["assignee_id"], "mac-coder")
+            self.assertIsNone(assigned["assignee_person_id"])
+
+            frame = sub.get(timeout=2)
+            data_line = next(
+                line for line in frame.splitlines() if line.startswith("data: ")
+            )
+            evt = json.loads(data_line[len("data: ") :])
+            self.assertEqual(evt["reason"], "task_assigned")
+            self.assertEqual(evt["task_id"], "T-AGENT-SSE")
+            self.assertEqual(evt["assignee_kind"], "agent")
+            self.assertEqual(evt["assignee_id"], "mac-coder")
+            self.assertIsNone(evt["assignee_person_id"])
+        finally:
+            self.srv.bus.unsubscribe(sub)
 
 
 if __name__ == "__main__":
