@@ -3588,3 +3588,514 @@ fn invite_url_reports_warning_when_configured_public_url_is_loopback() {
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rework_reason_visible_in_timelines_and_member_next_task_and_owner_continue_unblocks() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+    let owner_agent = hub.owner_agent_token.clone();
+    let hidden_task = hub.hidden_task.clone();
+
+    let task_id = {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let task = db::create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "rework flow task",
+                "depends_on": [hidden_task.as_str()],
+            }),
+        )
+        .unwrap();
+        let id = task["task_id"].as_str().unwrap().to_string();
+        db::transition_task(&conn, &id, "running", &mia.host, None, Some(&mia.host), None)
+            .unwrap();
+        db::transition_task(&conn, &id, "verifying", &mia.host, None, Some(&mia.host), None)
+            .unwrap();
+        id
+    };
+
+    let reason = "단위 테스트 2건 실패";
+    let findings = json!(["case A", "case B"]);
+    let ev_resp = mcp_tool(
+        &base,
+        &owner_agent,
+        "submit_evidence",
+        json!({
+            "task_id": task_id,
+            "fork_id": "fk-rework-flow",
+            "target_head": "deadbeef1234",
+            "decision": "fail",
+            "producer_model": "openai/gpt-5",
+            "coder_model": "anthropic/claude-sonnet-4",
+            "reason": reason,
+            "findings": findings,
+            "checked_commands": ["cargo test"],
+            "merge_danger": {"door": "two-way", "blast_radius": "isolated"},
+            "idempotency_key": "ev-fail-flow-1",
+        }),
+    );
+    tool_ok(&ev_resp, "owner fail evidence");
+    let ev_sc = &ev_resp["result"]["structuredContent"];
+    assert_eq!(ev_sc["task_status"], "blocked", "{ev_sc:?}");
+    let evidence_id = ev_sc["evidence_id"].as_str().unwrap().to_string();
+    let thread_id = ev_sc["auto_thread_id"].as_str().unwrap().to_string();
+
+    // (1a) Owner MCP get_task_timeline surfaces reason and findings on evidence and audit entries.
+    let owner_tl = mcp_tool(
+        &base,
+        &owner_agent,
+        "get_task_timeline",
+        json!({"task_id": task_id}),
+    );
+    tool_ok(&owner_tl, "owner get_task_timeline");
+    let owner_entries = owner_tl["result"]["structuredContent"]["entries"]
+        .as_array()
+        .unwrap();
+    let owner_ev = owner_entries
+        .iter()
+        .find(|e| e["type"] == "evidence" && e["evidence_id"] == evidence_id)
+        .expect("owner evidence entry");
+    assert_eq!(owner_ev["reason"], json!(reason));
+    assert_eq!(owner_ev["findings"], findings);
+    let owner_aud = owner_entries
+        .iter()
+        .find(|e| e["type"] == "audit" && e["event"] == "evidence_blocked")
+        .expect("owner evidence_blocked audit");
+    assert_eq!(owner_aud["detail"]["reason"], json!(reason));
+    assert_eq!(owner_aud["detail"]["findings"], findings);
+
+    // (1b) Owner HTTP GET /api/tasks/<id>/timeline also exposes reason and findings.
+    let (http_s, http_tl) = pj(
+        "GET",
+        &format!("{base}/api/tasks/{task_id}/timeline"),
+        None,
+        Some(&owner),
+    );
+    assert_eq!(http_s, 200, "{http_tl:?}");
+    let http_ev = http_tl["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["type"] == "evidence" && e["evidence_id"] == evidence_id)
+        .expect("http evidence entry");
+    assert_eq!(http_ev["reason"], json!(reason));
+    assert_eq!(http_ev["findings"], findings);
+
+    // (1c) Member MCP get_task_timeline surfaces reason/findings without leaking sensitive fields or hidden tasks.
+    let member_tl = mcp_tool(
+        &base,
+        &mia.token,
+        "get_task_timeline",
+        json!({"task_id": task_id}),
+    );
+    tool_ok(&member_tl, "member get_task_timeline");
+    let m_sc = &member_tl["result"]["structuredContent"];
+    let m_ev = m_sc["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["evidence_id"] == evidence_id)
+        .expect("member evidence entry");
+    assert_eq!(m_ev["reason"], json!(reason));
+    assert_eq!(m_ev["findings"], findings);
+    assert!(m_ev.get("payload_path").is_none(), "{m_ev:?}");
+    assert!(m_ev.get("cost_usd").is_none(), "{m_ev:?}");
+    let m_aud = m_sc["audit"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event"] == "evidence_blocked")
+        .expect("member evidence_blocked audit");
+    assert_eq!(m_aud["detail"]["reason"], json!(reason));
+    assert_eq!(m_aud["detail"]["findings"], findings);
+    assert_eq!(m_sc["task"]["depends_on"], json!([MASKED_DEP]));
+    assert_no_leak("member get_task_timeline", &member_tl, &[hidden_task.as_str(), SENTINEL]);
+
+    // (2) Member next_task surfaces the blocked-after-fail task labeled for rework with reason/findings.
+    let next_before = mcp_tool(
+        &base,
+        &mia.token,
+        "next_task",
+        json!({"project_id": "peers-bridge"}),
+    );
+    tool_ok(&next_before, "member next_task before continue");
+    let actionable = next_before["result"]["structuredContent"]["actionable_tasks"]
+        .as_array()
+        .unwrap();
+    let rework_item = actionable
+        .iter()
+        .find(|t| t["task_id"] == task_id)
+        .expect("rework task missing from member next_task");
+    assert_eq!(rework_item["action"], json!("rework"));
+    assert_eq!(rework_item["action_label"], json!("고쳐서 다시 제출"));
+    assert_eq!(rework_item["rework_decision"], json!("fail"));
+    assert_eq!(rework_item["rework_evidence_id"], json!(evidence_id));
+    assert_eq!(rework_item["rework_reason"], json!(reason));
+    assert_eq!(rework_item["rework_findings"], findings);
+    assert_eq!(rework_item["requires_owner_continue"], json!(true));
+    assert_eq!(rework_item["depends_on"], json!([MASKED_DEP]));
+    assert_no_leak("member next_task before continue", &next_before, &[hidden_task.as_str(), SENTINEL]);
+
+    // (3a) Machine/member tokens cannot unblock via thread reply.
+    let (m_status, _) = pj(
+        "POST",
+        &format!("{base}/api/threads/{thread_id}/comments"),
+        Some(json!({"body": "계속", "author": "human"})),
+        Some(&owner_agent),
+    );
+    assert_eq!(m_status, 401);
+    let (mem_status, _) = pj(
+        "POST",
+        &format!("{base}/api/threads/{thread_id}/comments"),
+        Some(json!({"body": "계속", "author": "human"})),
+        Some(&mia.token),
+    );
+    assert_eq!(mem_status, 403);
+
+    // (3b) Negated/ambiguous owner remark must NOT auto-unblock.
+    let (neg_s, neg_body) = pj(
+        "POST",
+        &format!("{base}/api/threads/{thread_id}/comments"),
+        Some(json!({"body": "계속 실패하면 보류해", "author": "human"})),
+        Some(&owner),
+    );
+    assert_eq!(neg_s, 201, "{neg_body:?}");
+    assert!(neg_body.get("unblocked_task_id").is_none(), "{neg_body:?}");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let st = db::get_task(&conn, &task_id).unwrap().unwrap();
+        assert_eq!(st["status"], "blocked");
+    }
+
+    // (3c) Unambiguous owner "계속" unblocks the task to requeued and records an audit event.
+    let (ok_s, ok_body) = pj(
+        "POST",
+        &format!("{base}/api/threads/{thread_id}/comments"),
+        Some(json!({"body": "계속", "author": "human"})),
+        Some(&owner),
+    );
+    assert_eq!(ok_s, 201, "{ok_body:?}");
+    assert_eq!(ok_body["unblocked_task_id"], json!(task_id));
+    assert_eq!(ok_body["unblocked_task_status"], json!("requeued"));
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let st = db::get_task(&conn, &task_id).unwrap().unwrap();
+        assert_eq!(st["status"], "requeued");
+        assert_eq!(st["assignee_id"], json!(mia.host));
+        let audits = db::list_task_audit(&conn, &task_id).unwrap();
+        let unblock_ev = audits
+            .iter()
+            .find(|a| a["event"] == "owner_thread_unblocked")
+            .expect("owner_thread_unblocked audit missing");
+        assert_eq!(unblock_ev["detail"]["from"], json!("blocked"));
+        assert_eq!(unblock_ev["detail"]["to"], json!("requeued"));
+        assert_eq!(unblock_ev["detail"]["thread_id"], json!(thread_id));
+        assert_eq!(unblock_ev["detail"]["reply"], json!("계속"));
+        assert_eq!(unblock_ev["detail"]["evidence_id"], json!(evidence_id));
+    }
+
+    // Second "계속" after unblocking is a no-op.
+    let (dup_s, dup_body) = pj(
+        "POST",
+        &format!("{base}/api/threads/{thread_id}/comments"),
+        Some(json!({"body": "계속", "author": "human"})),
+        Some(&owner),
+    );
+    assert_eq!(dup_s, 201, "{dup_body:?}");
+    assert!(dup_body.get("unblocked_task_id").is_none(), "{dup_body:?}");
+
+    // Member next_task still labels the unblocked task as rework, now without requires_owner_continue.
+    let next_after = mcp_tool(
+        &base,
+        &mia.token,
+        "next_task",
+        json!({"project_id": "peers-bridge"}),
+    );
+    tool_ok(&next_after, "member next_task after continue");
+    let rework_after = next_after["result"]["structuredContent"]["actionable_tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["task_id"] == task_id)
+        .expect("rework task missing after continue");
+    assert_eq!(rework_after["status"], json!("requeued"));
+    assert_eq!(rework_after["action"], json!("rework"));
+    assert_eq!(rework_after["action_label"], json!("고쳐서 다시 제출"));
+    assert_eq!(rework_after["rework_reason"], json!(reason));
+    assert!(rework_after.get("requires_owner_continue").is_none(), "{rework_after:?}");
+
+    // Unfinished hidden dependency still blocks claiming without leaking its ID.
+    let blocked_claim = mcp_tool(
+        &base,
+        &mia.token,
+        "claim_task",
+        json!({"task_id": task_id, "status": "running"}),
+    );
+    let blocked_claim_err = tool_err(&blocked_claim, "member claim with hidden dep");
+    assert!(blocked_claim_err.contains(MASKED_DEP), "{blocked_claim_err}");
+    assert!(!blocked_claim_err.contains(&hidden_task), "{blocked_claim_err}");
+
+    // Once the dependency is done, the member can claim the unblocked rework task to running.
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        db::transition_task(&conn, &hidden_task, "running", "owner-host", None, None, None).unwrap();
+        db::transition_task(&conn, &hidden_task, "done", "human", None, None, None).unwrap();
+    }
+    let claim_resp = mcp_tool(
+        &base,
+        &mia.token,
+        "claim_task",
+        json!({"task_id": task_id, "status": "running"}),
+    );
+    tool_ok(&claim_resp, "member claim after continue");
+    assert_eq!(claim_resp["result"]["structuredContent"]["status"], json!("running"));
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+#[test]
+fn member_rework_evidence_before_cap_and_privacy_boundaries() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+    let owner_agent = hub.owner_agent_token.clone();
+    let hidden_task = hub.hidden_task.clone();
+
+    // (1) Non-blocking rework (no auto-thread created) surfaces reason/findings from payload JSON.
+    let t_rw = create_task_in(&hub, "peers-bridge", "api", "soft rework task");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        db::transition_task(&conn, &t_rw, "running", &mia.host, None, Some(&mia.host), None).unwrap();
+        db::transition_task(&conn, &t_rw, "verifying", &mia.host, None, Some(&mia.host), None)
+            .unwrap();
+    }
+    let rw_reason = "문서 오탈자 및 경계값 검증 보완 필요";
+    let rw_findings = json!(["edge case empty input"]);
+    let rw_ev = mcp_tool(
+        &base,
+        &owner_agent,
+        "submit_evidence",
+        json!({
+            "task_id": t_rw,
+            "fork_id": "fk-soft-rw",
+            "target_head": "abc1234",
+            "decision": "rework",
+            "producer_model": "openai/gpt-5",
+            "coder_model": "anthropic/claude-sonnet-4",
+            "reason": rw_reason,
+            "findings": rw_findings,
+            "merge_danger": {"door": "two-way", "blast_radius": "low"},
+            "idempotency_key": "ev-soft-rw-1",
+        }),
+    );
+    tool_ok(&rw_ev, "soft rework evidence");
+    assert_eq!(rw_ev["result"]["structuredContent"]["task_status"], "running");
+    assert!(rw_ev["result"]["structuredContent"]["auto_thread_id"].is_null());
+
+    let m_tl = mcp_tool(&base, &mia.token, "get_task_timeline", json!({"task_id": t_rw}));
+    tool_ok(&m_tl, "member timeline soft rework");
+    let m_ev = &m_tl["result"]["structuredContent"]["evidence"][0];
+    assert_eq!(m_ev["reason"], json!(rw_reason));
+    assert_eq!(m_ev["findings"], rw_findings);
+
+    let m_next = mcp_tool(&base, &mia.token, "next_task", json!({"project_id": "peers-bridge"}));
+    tool_ok(&m_next, "member next_task soft rework");
+    let item = m_next["result"]["structuredContent"]["actionable_tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["task_id"] == t_rw)
+        .expect("soft rework task in next_task");
+    assert_eq!(item["action"], json!("rework"));
+    assert_eq!(item["action_label"], json!("고쳐서 다시 제출"));
+    assert_eq!(item["rework_reason"], json!(rw_reason));
+    assert_eq!(item["rework_findings"], rw_findings);
+    assert!(item.get("requires_owner_continue").is_none());
+
+    // (2) Private/unshared task rejected with fail and secret reason NEVER leaks to member.
+    let secret_reason = "PRIVATE-REJECT-REASON-99182";
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        db::transition_task(&conn, &hidden_task, "running", "owner-host", None, None, None).unwrap();
+        db::transition_task(&conn, &hidden_task, "verifying", "owner-host", None, None, None)
+            .unwrap();
+    }
+    let priv_ev = mcp_tool(
+        &base,
+        &owner_agent,
+        "submit_evidence",
+        json!({
+            "task_id": hidden_task,
+            "fork_id": "fk-priv-fail",
+            "target_head": "cafebabe",
+            "decision": "fail",
+            "producer_model": "openai/gpt-5",
+            "coder_model": "anthropic/claude-sonnet-4",
+            "reason": secret_reason,
+            "merge_danger": {"door": "two-way", "blast_radius": "low"},
+            "idempotency_key": "ev-priv-fail-1",
+        }),
+    );
+    tool_ok(&priv_ev, "private fail evidence");
+    let m_tl_priv = mcp_tool(
+        &base,
+        &mia.token,
+        "get_task_timeline",
+        json!({"task_id": hidden_task}),
+    );
+    assert!(tool_err(&m_tl_priv, "member private timeline").contains("Task not found"));
+    let m_next_all = mcp_tool(&base, &mia.token, "next_task", json!({}));
+    tool_ok(&m_next_all, "member next_task all");
+    assert_no_leak(
+        "member next_task private fail",
+        &m_next_all,
+        &[hidden_task.as_str(), secret_reason, SENTINEL],
+    );
+
+    // (3) Manual block and decision=human block are NOT surfaced as rework and NOT auto-unblocked.
+    let t_human = create_task_in(&hub, "peers-bridge", "api", "human decision task");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        db::transition_task(&conn, &t_human, "running", &mia.host, None, Some(&mia.host), None)
+            .unwrap();
+        db::transition_task(&conn, &t_human, "verifying", &mia.host, None, Some(&mia.host), None)
+            .unwrap();
+    }
+    let h_ev = mcp_tool(
+        &base,
+        &owner_agent,
+        "submit_evidence",
+        json!({
+            "task_id": t_human,
+            "fork_id": "fk-human-blk",
+            "target_head": "12345678",
+            "decision": "human",
+            "producer_model": "openai/gpt-5",
+            "coder_model": "anthropic/claude-sonnet-4",
+            "reason": "사람 검토 필요",
+            "merge_danger": {"door": "one-way", "blast_radius": "schema"},
+            "idempotency_key": "ev-human-blk-1",
+        }),
+    );
+    tool_ok(&h_ev, "human decision evidence");
+    let h_tid = h_ev["result"]["structuredContent"]["auto_thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let m_next_h = mcp_tool(&base, &mia.token, "next_task", json!({"project_id": "peers-bridge"}));
+    tool_ok(&m_next_h, "member next_task human block");
+    assert!(
+        !m_next_h["result"]["structuredContent"]["actionable_tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == t_human),
+        "decision=human block must not be flagged as rework: {m_next_h:?}"
+    );
+    let (hs, h_body) = pj(
+        "POST",
+        &format!("{base}/api/threads/{h_tid}/comments"),
+        Some(json!({"body": "계속", "author": "human"})),
+        Some(&owner),
+    );
+    assert_eq!(hs, 201, "{h_body:?}");
+    assert!(h_body.get("unblocked_task_id").is_none(), "{h_body:?}");
+
+    let t_manual = create_task_in(&hub, "peers-bridge", "api", "manual block task");
+    let manual_tid = {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        let tr = db::transition_task(&conn, &t_manual, "blocked", "human", None, Some(&mia.host), None)
+            .unwrap();
+        tr["auto_thread_id"].as_str().map(String::from)
+    };
+    let m_next_m = mcp_tool(&base, &mia.token, "next_task", json!({"project_id": "peers-bridge"}));
+    tool_ok(&m_next_m, "member next_task manual block");
+    assert!(
+        !m_next_m["result"]["structuredContent"]["actionable_tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["task_id"] == t_manual),
+        "manual block must not be flagged as rework: {m_next_m:?}"
+    );
+    if let Some(mtid) = manual_tid {
+        let (ms, m_body) = pj(
+            "POST",
+            &format!("{base}/api/threads/{mtid}/comments"),
+            Some(json!({"body": "계속", "author": "human"})),
+            Some(&owner),
+        );
+        assert_eq!(ms, 201, "{m_body:?}");
+        assert!(m_body.get("unblocked_task_id").is_none(), "{m_body:?}");
+    }
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+#[test]
+fn owner_bulk_reply_continue_unblocks_fail_blocked_task() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let base = hub.base.clone();
+    let owner = hub.owner_token.clone();
+    let owner_agent = hub.owner_agent_token.clone();
+
+    let task_id = create_task_in(&hub, "peers-bridge", "api", "bulk reply rework task");
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        db::transition_task(&conn, &task_id, "running", &mia.host, None, Some(&mia.host), None)
+            .unwrap();
+        db::transition_task(&conn, &task_id, "verifying", &mia.host, None, Some(&mia.host), None)
+            .unwrap();
+    }
+    let ev_resp = mcp_tool(
+        &base,
+        &owner_agent,
+        "submit_evidence",
+        json!({
+            "task_id": task_id,
+            "fork_id": "fk-bulk-fail",
+            "target_head": "feedface",
+            "decision": "fail",
+            "producer_model": "openai/gpt-5",
+            "coder_model": "anthropic/claude-sonnet-4",
+            "reason": "재검토 필요",
+            "merge_danger": {"door": "two-way", "blast_radius": "low"},
+            "idempotency_key": "ev-bulk-fail-1",
+        }),
+    );
+    tool_ok(&ev_resp, "bulk fail evidence");
+    let thread_id = ev_resp["result"]["structuredContent"]["auto_thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (s, body) = pj(
+        "POST",
+        &format!("{base}/api/threads/bulk-reply"),
+        Some(json!({
+            "thread_ids": [thread_id],
+            "body": "진행",
+            "author": "human",
+            "notify_last_agent": false,
+        })),
+        Some(&owner),
+    );
+    assert_eq!(s, 200, "{body:?}");
+    assert_eq!(body["delivered"][0]["unblocked_task_id"], json!(task_id));
+    assert_eq!(body["delivered"][0]["unblocked_task_status"], json!("requeued"));
+
+    let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+    let st = db::get_task(&conn, &task_id).unwrap().unwrap();
+    assert_eq!(st["status"], "requeued");
+    let audits = db::list_task_audit(&conn, &task_id).unwrap();
+    assert!(audits.iter().any(|a| a["event"] == "owner_thread_unblocked"));
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}

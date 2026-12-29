@@ -885,20 +885,19 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                 Err(e) => return tool_result_err(e),
             };
 
-            let entries = {
+            let mut entries = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-                match db::get_task_timeline(&conn, task_id) {
+                let mut rows = match db::get_task_timeline(&conn, task_id) {
                     Ok(e) => e,
                     Err(e) => return tool_result_err(e.to_string()),
-                }
+                };
+                rework::enrich_timeline_entries(&conn, &state.evidence_dir, task_id, &mut rows);
+                rows
             };
-            let mut entries: Vec<Value> = entries
-                .into_iter()
-                .filter(|entry| {
-                    entry_kind == "all"
-                        || entry.get("type").and_then(Value::as_str) == Some(entry_kind)
-                })
-                .collect();
+            entries.retain(|entry| {
+                entry_kind == "all"
+                    || entry.get("type").and_then(Value::as_str) == Some(entry_kind)
+            });
             if let Some(limit) = limit {
                 if entries.len() > limit {
                     entries = entries.split_off(entries.len() - limit);
