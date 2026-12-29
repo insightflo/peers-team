@@ -25,6 +25,26 @@ pub const DEFAULT_SESSION_TTL_SEC: u64 = 86_400;
 /// Cookie name used for signed local password sessions.
 pub const SESSION_COOKIE_NAME: &str = "teamd_session";
 
+/// Cookie name used exclusively for invited-person `/api/me` web sessions.
+pub const ME_SESSION_COOKIE_NAME: &str = "teamd_me_session";
+
+/// Lifetime of `teamd_me_session` cookies in seconds (30 days).
+pub const ME_SESSION_MAX_AGE_SEC: u64 = 2_592_000;
+
+/// Build the `Set-Cookie` header value for an invited-person `/api/me` session.
+pub fn issue_me_session_cookie(raw_token: &str, is_https: bool) -> String {
+    let secure = if is_https { "; Secure" } else { "" };
+    format!(
+        "{ME_SESSION_COOKIE_NAME}={raw_token}; HttpOnly; SameSite=Lax; Path=/api/me; Max-Age={ME_SESSION_MAX_AGE_SEC}{secure}"
+    )
+}
+
+/// Build the clearing `Set-Cookie` header value that immediately expires `teamd_me_session`.
+pub fn clear_me_session_cookie(is_https: bool) -> String {
+    let secure = if is_https { "; Secure" } else { "" };
+    format!("{ME_SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/api/me; Max-Age=0{secure}")
+}
+
 /// Cookie name used by Cloudflare Access.
 pub const CF_AUTH_COOKIE_NAME: &str = "CF_Authorization";
 

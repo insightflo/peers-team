@@ -319,7 +319,7 @@ PY
 # ---------------------------------------------------------------------------
 SMOKE_RAN=0
 if [[ -x "$REPO_ROOT/scripts/install.sh" ]]; then
-  bash "$REPO_ROOT/scripts/install.sh" --dry-run >/dev/null || { echo "[onboarding-gate] BLOCKED (exit 14): scripts/install.sh --dry-run failed" >&2; exit 14; }
+  bash "$REPO_ROOT/scripts/install.sh" --dry-run --version v0.0.0 >/dev/null || { echo "[onboarding-gate] BLOCKED (exit 14): scripts/install.sh --dry-run failed" >&2; exit 14; }
   SMOKE_RAN=$((SMOKE_RAN + 1))
 fi
 if [[ -x "$REPO_ROOT/scripts/peers-doctor.sh" ]]; then

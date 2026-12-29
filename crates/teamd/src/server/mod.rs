@@ -4,11 +4,12 @@
 //! with the Python reference server (`teamd/server.py`).
 
 use crate::auth::{
-    client_rate_key_with_proxies, dpop_ath, extract_cookie, generate_pairing_code,
-    generate_random_hex, hash_pairing_code, is_https_request, is_trusted_proxy_peer,
-    is_well_formed_pairing_code, now_unix_sec, parse_trusted_proxy_list, verify_dpop_proof,
-    verify_dpop_proof_for_jkt, AuthConfig, DpopReplayCache, LocalAccessToken, LoginRateLimiter,
-    TrustedProxy, CREDENTIAL_PREFIX, SESSION_COOKIE_NAME,
+    clear_me_session_cookie, client_rate_key_with_proxies, dpop_ath, extract_cookie,
+    generate_pairing_code, generate_random_hex, hash_pairing_code, is_https_request,
+    is_trusted_proxy_peer, is_well_formed_pairing_code, issue_me_session_cookie, now_unix_sec,
+    parse_trusted_proxy_list, verify_dpop_proof, verify_dpop_proof_for_jkt, AuthConfig,
+    DpopReplayCache, LocalAccessToken, LoginRateLimiter, TrustedProxy, CREDENTIAL_PREFIX,
+    ME_SESSION_COOKIE_NAME, SESSION_COOKIE_NAME,
 };
 use crate::broker_client::{self, BrokerClient, BrokerError};
 use crate::github_sync::{self, GitHubClient};
@@ -61,6 +62,9 @@ use routes_mutate::*;
 use routes_post::*;
 
 pub const EMBEDDED_TEAM_HTML: &str = include_str!("../../../../web/team.html");
+pub const EMBEDDED_ME_HTML: &str = include_str!("../../../../web/me.html");
+pub const EMBEDDED_ME_CSS: &str = include_str!("../../../../web/me.css");
+pub const EMBEDDED_ME_JS: &str = include_str!("../../../../web/me.js");
 
 /// Default maximum number of concurrent open client connections.
 pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
@@ -928,6 +932,47 @@ fn handle_connection(
 
     // Header reading is complete; free the header-wait slot immediately.
     permit.release_header_slot();
+
+    // Strict `/api/me` boundary: accept ONLY `teamd_me_session` (never owner cookies,
+    // local tokens, or device bearer tokens).
+    if people::is_me_api_path(&req.path) {
+        if req.method == "OPTIONS" {
+            let _ = HttpResponse::empty(204).write_to(&mut stream);
+            return;
+        }
+        if people::is_cross_site_for_me(&req, state.public_url.as_deref()) {
+            let _ = cross_site_response().write_to(&mut stream);
+            return;
+        }
+        let Some(raw_token) = extract_cookie(req.header("cookie"), ME_SESSION_COOKIE_NAME) else {
+            let _ = unauthorized_response(&state.auth).write_to(&mut stream);
+            return;
+        };
+        let session = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            db::authenticate_person_session(&conn, raw_token, db::now_ms())
+        };
+        let Ok(Some(person)) = session else {
+            let _ = unauthorized_response(&state.auth).write_to(&mut stream);
+            return;
+        };
+        let person_id = person["person_id"].as_str().unwrap_or("").to_string();
+        if !permit.promote_to_actor(&format!("person:{person_id}")) {
+            write_reject_response(
+                &mut stream,
+                503,
+                "too many concurrent connections for this account",
+            );
+            return;
+        }
+        if let Err(exceeded) = state.member_rate_limiter.check_request(&person_id) {
+            let _ = exceeded.to_http_response().write_to(&mut stream);
+            return;
+        }
+        let resp = people::handle_me_route(&req, state, raw_token, person);
+        let _ = resp.write_to(&mut stream);
+        return;
+    }
 
     let is_health = req.method == "GET" && req.path == "/health";
     let require_sign_in = {

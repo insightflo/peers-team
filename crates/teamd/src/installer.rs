@@ -978,7 +978,10 @@ if (-not (Test-Path $BinPath)) {{
   throw '[peers-team] Could not get peers-reporter.exe. Nothing was registered; run the same command again after fixing the problem.'
 }}
 
-$BaseDir = Join-Path $env:USERPROFILE '.peers-team'
+if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {{
+  throw '[peers-team] LOCALAPPDATA is not set.'
+}}
+$BaseDir = Join-Path $env:LOCALAPPDATA 'peers-team'
 New-Item -ItemType Directory -Force -Path $BaseDir | Out-Null
 
 $MachineId = ''
@@ -1062,6 +1065,9 @@ $EnvLines = @(
   "PEER_ID=$PeerId"
   "TOKEN_FILE=$TokenFile"
 )
+if ($BinPath -ine $ReleaseBin) {{
+  $EnvLines += "BIN_PATH=$BinPath"
+}}
 if (-not [string]::IsNullOrWhiteSpace($VerifyDir)) {{
   $EnvLines += "VERIFY_DIR=$VerifyDir"
 }}
@@ -1072,14 +1078,27 @@ if (-not [string]::IsNullOrWhiteSpace($TaskMap)) {{
 & icacls $EnvFile /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
 
 $RunCmd = Join-Path $BaseDir 'run-reporter-windows.cmd'
-$RunCmdBody = @"
+$RunCmdBody = @'
 @echo off
+chcp 65001 >nul
 setlocal
-for /f "usebackq tokens=1,* delims==" %%A in ("$EnvFile") do set "%%A=%%B"
+set "ENV_FILE=%~dp0reporter.env"
+if exist "%ENV_FILE%" goto :load_env
+echo [peers-team] ERROR: config file is missing at "%ENV_FILE%". 1>&2
+exit /b 1
+:load_env
+set "BIN_PATH="
+for /f "usebackq tokens=1,* delims==" %%A in ("%ENV_FILE%") do set "%%A=%%B"
+if not defined BIN_PATH set "BIN_PATH=%LOCALAPPDATA%\peers-team\bin\peers-reporter.exe"
+if not defined TOKEN_FILE if exist "%~dp0device.token" set "TOKEN_FILE=%~dp0device.token"
+if exist "%BIN_PATH%" goto :have_bin
+echo [peers-team] ERROR: peers-reporter binary not found at "%BIN_PATH%". 1>&2
+exit /b 1
+:have_bin
 set "TOKEN_ARGS="
-"$BinPath" --help 2>&1 | findstr /C:"--token-file" >nul 2>&1
+"%BIN_PATH%" --help 2>&1 | findstr /C:"--token-file" >nul 2>&1
 if not errorlevel 1 goto :use_token_file
-echo [peers-team] WARNING: "$BinPath" does not support --token-file; falling back to legacy --token flag. Upgrade peers-reporter to avoid passing the token in argv. 1>&2
+echo [peers-team] WARNING: "%BIN_PATH%" does not support --token-file; falling back to legacy --token flag. Upgrade peers-reporter to avoid passing the token in argv. 1>&2
 set "LEGACY_TOKEN="
 if defined TOKEN_FILE if exist "%TOKEN_FILE%" set /p LEGACY_TOKEN=<"%TOKEN_FILE%"
 if not defined LEGACY_TOKEN if defined DEVICE_TOKEN set "LEGACY_TOKEN=%DEVICE_TOKEN%"
@@ -1107,29 +1126,46 @@ set "DEVICE_TOKEN="
 if not defined VERIFY_DIR goto :run_base
 if not defined TASK_MAP goto :run_verify
 if exist "%TASK_MAP%" goto :run_verify_and_map
-"$BinPath" --help 2>&1 | findstr /C:"--task-map" | findstr /C:"(hot-reloaded)" >nul 2>&1
+"%BIN_PATH%" --help 2>&1 | findstr /C:"--task-map" | findstr /C:"(hot-reloaded)" >nul 2>&1
 if not errorlevel 1 goto :run_verify_and_map
 goto :run_verify
 :run_verify_and_map
-"$BinPath" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%" --task-map "%TASK_MAP%"
+"%BIN_PATH%" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%" --task-map "%TASK_MAP%"
 exit /b %ERRORLEVEL%
 :run_verify
-"$BinPath" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%"
+"%BIN_PATH%" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%" --verify-dir "%VERIFY_DIR%"
 exit /b %ERRORLEVEL%
 :run_base
-"$BinPath" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%"
-"@
-Set-Content -Path $RunCmd -Value $RunCmdBody -Encoding ASCII
+"%BIN_PATH%" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%"
+'@
+$RunCmdText = ($RunCmdBody -replace "`r?`n", "`r`n") + "`r`n"
+[System.IO.File]::WriteAllText($RunCmd, $RunCmdText, (New-Object System.Text.ASCIIEncoding))
 
+$EscHostId = $HostId.Replace("'", "''")
+$EscTeamdUrl = $TeamdUrl.Replace("'", "''")
 $UninstallPs1 = Join-Path $BaseDir 'uninstall-windows.ps1'
 $UninstallBody = @"
 `$ErrorActionPreference = 'SilentlyContinue'
+& cmd.exe /d /c "chcp 65001 >nul" | Out-Null
+`$HostId = '$EscHostId'
+`$TeamdUrl = '$EscTeamdUrl'
+`$BaseDir = if (-not [string]::IsNullOrWhiteSpace(`$PSScriptRoot)) {{ `$PSScriptRoot }} else {{ Join-Path `$env:LOCALAPPDATA 'peers-team' }}
+`$EnvFile = Join-Path `$BaseDir 'reporter.env'
+`$TokenFile = Join-Path `$BaseDir 'device.token'
+`$RunCmd = Join-Path `$BaseDir 'run-reporter-windows.cmd'
+`$UninstallPs1 = Join-Path `$BaseDir 'uninstall-windows.ps1'
 & schtasks /end /tn PeersTeamReporter | Out-Null
 & schtasks /delete /f /tn PeersTeamReporter | Out-Null
-Remove-Item -Force -Path '$EnvFile', '$TokenFile', '$RunCmd', '$UninstallPs1'
+Remove-Item -Force -LiteralPath `$EnvFile, `$TokenFile, `$RunCmd, `$UninstallPs1 -ErrorAction SilentlyContinue
+if (-not [string]::IsNullOrWhiteSpace(`$env:USERPROFILE)) {{
+  `$LegacyDir = Join-Path `$env:USERPROFILE '.peers-team'
+  if (`$LegacyDir -ine `$BaseDir) {{
+    Remove-Item -Force -LiteralPath (Join-Path `$LegacyDir 'reporter.env'), (Join-Path `$LegacyDir 'device.token'), (Join-Path `$LegacyDir 'run-reporter-windows.cmd'), (Join-Path `$LegacyDir 'uninstall-windows.ps1') -ErrorAction SilentlyContinue
+  }}
+}}
 `$RevokeFailed = `$false
 try {{
-  Invoke-RestMethod -Method Delete -Uri '$TeamdUrl/api/devices/${{HostId}}?purge=1' -ErrorAction Stop | Out-Null
+  Invoke-RestMethod -Method Delete -Uri "`$TeamdUrl/api/devices/`${{HostId}}?purge=1" -ErrorAction Stop | Out-Null
 }} catch {{
   `$StatusCode = `$null
   if (`$_.Exception.Response -and `$_.Exception.Response.StatusCode) {{
@@ -1138,22 +1174,30 @@ try {{
   if (`$StatusCode -eq 404) {{
     # Device is already absent/revoked on the server.
   }} elseif (`$StatusCode) {{
-    [Console]::Error.WriteLine("[peers-team] ERROR: failed to revoke device '$HostId' at '$TeamdUrl' (HTTP `$StatusCode).")
+    [Console]::Error.WriteLine("[peers-team] ERROR: failed to revoke device '`$HostId' at '`$TeamdUrl' (HTTP `$StatusCode).")
     `$RevokeFailed = `$true
   }} else {{
-    [Console]::Error.WriteLine("[peers-team] ERROR: failed to revoke device '$HostId' at '$TeamdUrl' (`$(`$_.Exception.Message)).")
+    [Console]::Error.WriteLine("[peers-team] ERROR: failed to revoke device '`$HostId' at '`$TeamdUrl' (`$(`$_.Exception.Message)).")
     `$RevokeFailed = `$true
   }}
 }}
 if (`$RevokeFailed) {{
-  [Console]::Error.WriteLine("[peers-team] Local reporter files were removed, but server-side revoke FAILED for '$HostId'. Remove it manually in the peers-team console.")
+  [Console]::Error.WriteLine("[peers-team] Local reporter files were removed, but server-side revoke FAILED for '`$HostId'. Remove it manually in the peers-team console.")
   exit 1
 }}
-Write-Host '[peers-team] Uninstalled reporter for $HostId.'
+Write-Host "[peers-team] Uninstalled reporter for `$HostId."
 "@
-Set-Content -Path $UninstallPs1 -Value $UninstallBody -Encoding UTF8
+[System.IO.File]::WriteAllText($UninstallPs1, $UninstallBody, (New-Object System.Text.UTF8Encoding($false)))
 
-& schtasks /create /f /tn PeersTeamReporter /tr "`"$RunCmd`"" /sc onlogon | Out-Null
+$TaskArgs = '/d /c "chcp 65001 >nul && call "%LOCALAPPDATA%\peers-team\run-reporter-windows.cmd""'
+if (Get-Command 'Register-ScheduledTask' -ErrorAction SilentlyContinue) {{
+  $TaskAction = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $TaskArgs
+  $TaskTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+  Register-ScheduledTask -TaskName 'PeersTeamReporter' -Action $TaskAction -Trigger $TaskTrigger -Force | Out-Null
+}} else {{
+  $SchtasksTr = 'cmd.exe /d /c \"chcp 65001 >nul && call \"%LOCALAPPDATA%\peers-team\run-reporter-windows.cmd\"\"'
+  & schtasks /create /f /tn PeersTeamReporter /tr $SchtasksTr /sc onlogon | Out-Null
+}}
 & schtasks /run /tn PeersTeamReporter | Out-Null
 
 try {{
@@ -1268,14 +1312,20 @@ fn render_windows_uninstaller(host_id: &str, teamd_url: &str) -> String {
     let q_url = ps_single_quote(teamd_url.trim_end_matches('/'));
     format!(
         r#"$ErrorActionPreference = 'SilentlyContinue'
+& cmd.exe /d /c "chcp 65001 >nul" | Out-Null
 
 $HostId = {q_host}
 $TeamdUrl = {q_url}
-$BaseDir = Join-Path $env:USERPROFILE '.peers-team'
-$EnvFile = Join-Path $BaseDir 'reporter.env'
-$TokenFile = Join-Path $BaseDir 'device.token'
-$RunCmd = Join-Path $BaseDir 'run-reporter-windows.cmd'
-$UninstallPs1 = Join-Path $BaseDir 'uninstall-windows.ps1'
+$BaseDir = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {{
+  Join-Path $env:LOCALAPPDATA 'peers-team'
+}} else {{
+  Join-Path $env:USERPROFILE '.peers-team'
+}}
+$ScriptDir = if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {{ $PSScriptRoot }} else {{ $BaseDir }}
+$EnvFile = Join-Path $ScriptDir 'reporter.env'
+$TokenFile = Join-Path $ScriptDir 'device.token'
+$RunCmd = Join-Path $ScriptDir 'run-reporter-windows.cmd'
+$UninstallPs1 = Join-Path $ScriptDir 'uninstall-windows.ps1'
 
 if ([string]::IsNullOrWhiteSpace($HostId)) {{
   $HostId = ($env:COMPUTERNAME.ToLower() -replace '[^a-z0-9._-]+', '-').Trim('-')
@@ -1283,7 +1333,13 @@ if ([string]::IsNullOrWhiteSpace($HostId)) {{
 
 & schtasks /end /tn PeersTeamReporter | Out-Null
 & schtasks /delete /f /tn PeersTeamReporter | Out-Null
-Remove-Item -Force -Path $EnvFile, $TokenFile, $RunCmd, $UninstallPs1
+Remove-Item -Force -LiteralPath $EnvFile, $TokenFile, $RunCmd, $UninstallPs1 -ErrorAction SilentlyContinue
+if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE)) {{
+  $LegacyDir = Join-Path $env:USERPROFILE '.peers-team'
+  if ($LegacyDir -ine $ScriptDir) {{
+    Remove-Item -Force -LiteralPath (Join-Path $LegacyDir 'reporter.env'), (Join-Path $LegacyDir 'device.token'), (Join-Path $LegacyDir 'run-reporter-windows.cmd'), (Join-Path $LegacyDir 'uninstall-windows.ps1') -ErrorAction SilentlyContinue
+  }}
+}}
 
 $RevokeFailed = $false
 if (-not [string]::IsNullOrWhiteSpace($TeamdUrl) -and -not [string]::IsNullOrWhiteSpace($HostId)) {{
@@ -1908,7 +1964,7 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
         );
         assert!(
             win_inst.contains(
-                r#""$BinPath" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%""#
+                r#""%BIN_PATH%" --teamd-url "%TEAMD_URL%" %TOKEN_ARGS% --peer-id "%PEER_ID%""#
             ),
             "windows launch line should not embed --token directly"
         );
@@ -1989,16 +2045,152 @@ printf '%s\n' "$@" > "$HOME/args.log""#,
     }
 
     fn extract_windows_run_cmd_body(win_installer: &str) -> &str {
-        let marker = "$RunCmdBody = @\"\n";
+        let marker = "$RunCmdBody = @'\n";
         let start = win_installer
             .find(marker)
-            .expect("windows installer should define $RunCmdBody")
+            .expect("windows installer should define single-quoted $RunCmdBody")
+            + marker.len();
+        let rest = &win_installer[start..];
+        let end = rest
+            .find("\n'@")
+            .expect("windows installer should terminate $RunCmdBody here-string");
+        &rest[..end]
+    }
+
+    fn extract_windows_uninstall_body(win_installer: &str) -> &str {
+        let marker = "$UninstallBody = @\"\n";
+        let start = win_installer
+            .find(marker)
+            .expect("windows installer should define $UninstallBody")
             + marker.len();
         let rest = &win_installer[start..];
         let end = rest
             .find("\n\"@")
-            .expect("windows installer should terminate $RunCmdBody here-string");
+            .expect("windows installer should terminate $UninstallBody here-string");
         &rest[..end]
+    }
+
+    #[test]
+    fn windows_hangul_and_space_path_safety() {
+        let (_, win_inst) = render_installer_with_repo(
+            TargetOs::Windows,
+            "enr_once",
+            "http://hub.test:8787",
+            "box",
+            Some(r"C:\Users\홍길동 테스트\peers_team"),
+        );
+
+        // 1. run-reporter-windows.cmd: pure ASCII, no expanded user path, chcp 65001 before parsing, %~dp0 & %LOCALAPPDATA%, quoted args.
+        let cmd_body = extract_windows_run_cmd_body(&win_inst);
+        assert!(
+            cmd_body.is_ascii(),
+            "run-reporter-windows.cmd must contain only ASCII characters:\n{cmd_body}"
+        );
+        for forbidden in ["C:\\Users\\", "홍길동", "$EnvFile", "$BinPath", "$TokenFile", "$BaseDir", "$RunCmd"] {
+            assert!(
+                !cmd_body.contains(forbidden),
+                "run-reporter-windows.cmd must not contain '{forbidden}':\n{cmd_body}"
+            );
+        }
+        let chcp_pos = cmd_body.find("chcp 65001 >nul").expect("chcp 65001 >nul missing");
+        let for_pos = cmd_body.find("for /f ").expect("for /f env loader missing");
+        let bin_pos = cmd_body.find("\"%BIN_PATH%\"").expect("quoted %BIN_PATH% missing");
+        assert!(chcp_pos < for_pos, "chcp 65001 must run before reading reporter.env");
+        assert!(chcp_pos < bin_pos, "chcp 65001 must run before invoking %BIN_PATH%");
+        assert!(cmd_body.contains("%~dp0reporter.env"), "must use %~dp0 for reporter.env");
+        assert!(cmd_body.contains("%~dp0device.token"), "must use %~dp0 for device.token fallback");
+        assert!(
+            cmd_body.contains(r"%LOCALAPPDATA%\peers-team\bin\peers-reporter.exe"),
+            "must use %LOCALAPPDATA% for default peers-reporter.exe path"
+        );
+        for quoted in [
+            "\"%ENV_FILE%\"",
+            "\"%BIN_PATH%\"",
+            "\"%TOKEN_FILE%\"",
+            "\"%VERIFY_DIR%\"",
+            "\"%TASK_MAP%\"",
+            "\"%TEAMD_URL%\"",
+            "\"%PEER_ID%\"",
+        ] {
+            assert!(
+                cmd_body.contains(quoted),
+                "run-reporter-windows.cmd must double-quote {quoted}:\n{cmd_body}"
+            );
+        }
+        assert!(
+            win_inst.contains("[System.IO.File]::WriteAllText($RunCmd, $RunCmdText, (New-Object System.Text.ASCIIEncoding))"),
+            "run-reporter-windows.cmd must be written as BOM-free ASCII"
+        );
+        assert!(
+            win_inst.contains("($RunCmdBody -replace \"`r?`n\", \"`r`n\")"),
+            "run-reporter-windows.cmd must normalize CRLF line endings for cmd.exe"
+        );
+        assert!(
+            win_inst.contains("if ($BinPath -ine $ReleaseBin)"),
+            "BIN_PATH should only be written to reporter.env when different from $ReleaseBin"
+        );
+
+        // 2. Embedded uninstall-windows.ps1: pure ASCII, no expanded user path, chcp 65001, $PSScriptRoot & $env:LOCALAPPDATA, UTF-8 no BOM.
+        let uninst_body = extract_windows_uninstall_body(&win_inst);
+        assert!(
+            uninst_body.is_ascii(),
+            "embedded uninstall-windows.ps1 must contain only ASCII characters:\n{uninst_body}"
+        );
+        for forbidden in ["C:\\Users\\", "홍길동", "'$EnvFile'", "'$TokenFile'", "'$RunCmd'", "'$UninstallPs1'"] {
+            assert!(
+                !uninst_body.contains(forbidden),
+                "embedded uninstall-windows.ps1 must not contain '{forbidden}':\n{uninst_body}"
+            );
+        }
+        let u_chcp = uninst_body.find("chcp 65001 >nul").expect("embedded uninstaller missing chcp 65001");
+        let u_rm = uninst_body.find("Remove-Item").expect("embedded uninstaller missing Remove-Item");
+        assert!(u_chcp < u_rm, "embedded uninstaller must run chcp 65001 before file cleanup");
+        assert!(uninst_body.contains("$PSScriptRoot"), "embedded uninstaller must use $PSScriptRoot");
+        assert!(uninst_body.contains("$env:LOCALAPPDATA"), "embedded uninstaller must use $env:LOCALAPPDATA");
+        assert!(uninst_body.contains("-LiteralPath"), "embedded uninstaller must use -LiteralPath");
+        assert!(uninst_body.contains("${HostId}?purge=1"), "embedded uninstaller must brace HostId before ?purge=1");
+        assert!(uninst_body.contains("$StatusCode -eq 404"), "embedded uninstaller must treat 404 as success");
+        assert!(
+            win_inst.contains("[System.IO.File]::WriteAllText($UninstallPs1, $UninstallBody, (New-Object System.Text.UTF8Encoding($false)))"),
+            "embedded uninstall-windows.ps1 must be written as BOM-free UTF-8"
+        );
+
+        // 3. Standalone uninstaller: pure ASCII, no C:\Users\, chcp 65001, $PSScriptRoot & $env:LOCALAPPDATA, -LiteralPath.
+        let (_, win_uninst) = render_uninstaller(TargetOs::Windows, "win-box", "http://hub.test:8787");
+        assert!(win_uninst.is_ascii(), "standalone windows uninstaller must be pure ASCII");
+        assert!(!win_uninst.contains("C:\\Users\\"), "standalone uninstaller must not hardcode C:\\Users\\");
+        assert!(win_uninst.contains("chcp 65001 >nul"), "standalone uninstaller must run chcp 65001");
+        assert!(win_uninst.contains("$PSScriptRoot"), "standalone uninstaller must use $PSScriptRoot");
+        assert!(win_uninst.contains("$env:LOCALAPPDATA"), "standalone uninstaller must use $env:LOCALAPPDATA");
+        assert!(win_uninst.contains("-LiteralPath"), "standalone uninstaller must use -LiteralPath");
+
+        // 4. Scheduled task registration uses chcp 65001 and %LOCALAPPDATA% with no literal user path.
+        assert!(
+            win_inst.contains("New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $TaskArgs"),
+            "installer must register scheduled task via New-ScheduledTaskAction"
+        );
+        assert!(
+            win_inst.contains(r#"$TaskArgs = '/d /c "chcp 65001 >nul && call "%LOCALAPPDATA%\peers-team\run-reporter-windows.cmd""'"#),
+            "scheduled task args must invoke chcp 65001 and quoted %LOCALAPPDATA% path"
+        );
+        assert!(
+            win_inst.contains(r#"schtasks /create /f /tn PeersTeamReporter /tr $SchtasksTr /sc onlogon"#),
+            "schtasks fallback must use quoted %LOCALAPPDATA% /TR"
+        );
+        assert!(
+            win_inst.contains(r#"chcp 65001 >nul && call \"%LOCALAPPDATA%\peers-team\run-reporter-windows.cmd\"\"'"#),
+            "schtasks fallback must invoke chcp 65001 and escaped quoted %LOCALAPPDATA% path"
+        );
+        assert!(
+            !win_inst.contains(r#"/tr "`"$RunCmd`"""#),
+            "installer must not embed expanded $RunCmd directly in schtasks /tr"
+        );
+        let (_, win_inst_default) =
+            render_installer(TargetOs::Windows, "enr_once", "http://hub.test:8787", "box");
+        assert!(
+            !win_inst_default.contains("C:\\Users\\"),
+            "windows installer template must not hardcode C:\\Users\\"
+        );
     }
 
     fn has_unescaped_paren(line: &str) -> bool {

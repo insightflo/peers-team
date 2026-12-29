@@ -1,0 +1,1359 @@
+(() => {
+  "use strict";
+
+  const POLL_INTERVAL_MS = 30000;
+  const MAX_DEVICES_FALLBACK = 5;
+
+  const CLOSED_STATUSES = new Set(["done", "human_closed", "cancelled"]);
+  const START_DISABLED_STATUSES = new Set(["running", "verified", "done", "human_closed", "cancelled"]);
+  const DONE_DISABLED_STATUSES = new Set(["verifying", "verified", "done", "human_closed", "cancelled"]);
+
+  const STATUS_GROUPS = {
+    running: { key: "running", label: "하는 중" },
+    queued: { key: "waiting", label: "기다리는 중" },
+    requeued: { key: "waiting", label: "기다리는 중" },
+    dispatched: { key: "waiting", label: "기다리는 중" },
+    accepted: { key: "waiting", label: "기다리는 중" },
+    blocked: { key: "blocked", label: "막힘" },
+    verifying: { key: "checking", label: "확인 기다림" },
+    verified: { key: "checking", label: "확인 기다림" },
+    done: { key: "closed", label: "완료" },
+    human_closed: { key: "closed", label: "마감됨" },
+    cancelled: { key: "closed", label: "취소됨" },
+  };
+
+  const STATUS_LABELS = {
+    running: "하는 중",
+    queued: "기다리는 중",
+    requeued: "다시 대기",
+    dispatched: "전달됨",
+    accepted: "수락됨",
+    blocked: "막힘",
+    verifying: "확인 기다림",
+    verified: "확인 완료",
+    done: "완료",
+    human_closed: "마감됨",
+    cancelled: "취소됨",
+  };
+
+  const PRIORITY_LABELS = {
+    p0: "긴급",
+    p1: "중요",
+    p2: "보통",
+    p3: "낮음",
+  };
+
+  const DEVICE_STATUS_LABELS = {
+    active: "연결됨",
+    online: "온라인",
+    offline: "오프라인",
+    revoked: "해제됨",
+  };
+
+  const state = {
+    profile: null,
+    tasks: [],
+    devices: [],
+    maxDevices: MAX_DEVICES_FALLBACK,
+    activeTab: "tasks",
+    selectedTaskId: null,
+    taskDetails: new Map(),
+    commentDrafts: new Map(),
+    blockDrafts: new Map(),
+    blockFormOpenFor: null,
+    lastNoticeByTask: new Map(),
+    signedOut: false,
+    loadedOnce: false,
+    refreshInFlight: false,
+    lastRefreshedAt: 0,
+    lastFocusedBeforeDrawer: null,
+    pollTimerId: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function showError(id, msg) {
+    const node = $(id);
+    if (!node) return;
+    if (!msg) {
+      node.textContent = "";
+      node.hidden = true;
+      return;
+    }
+    node.textContent = String(msg);
+    node.hidden = false;
+  }
+
+  function showNotice(id, msg) {
+    const node = $(id);
+    if (!node) return;
+    if (!msg) {
+      node.textContent = "";
+      node.hidden = true;
+      return;
+    }
+    node.textContent = String(msg);
+    node.hidden = false;
+  }
+
+  function taskIdOf(task) {
+    if (!task || typeof task !== "object") return "";
+    return String(task.task_id ?? task.id ?? "");
+  }
+
+  function shortTaskId(id) {
+    const str = String(id || "").trim();
+    if (!str) return "";
+    return `#${str.length > 6 ? str.slice(-5) : str}`;
+  }
+
+  function groupForStatus(status) {
+    const normalized = String(status || "queued").trim().toLowerCase();
+    if (CLOSED_STATUSES.has(normalized)) return "closed";
+    return STATUS_GROUPS[normalized] ? STATUS_GROUPS[normalized].key : "waiting";
+  }
+
+  function labelForStatus(status) {
+    const normalized = String(status || "queued").trim().toLowerCase();
+    if (STATUS_LABELS[normalized]) return STATUS_LABELS[normalized];
+    if (normalized && /^[a-z0-9_]+$/.test(normalized)) return "기타 상태";
+    return normalized || "기다리는 중";
+  }
+
+  function labelForPriority(priority) {
+    const raw = String(priority || "").trim();
+    if (!raw) return "";
+    return PRIORITY_LABELS[raw.toLowerCase()] || raw;
+  }
+
+  function labelForDeviceStatus(status) {
+    const raw = String(status || "").trim();
+    if (!raw) return "";
+    return DEVICE_STATUS_LABELS[raw.toLowerCase()] || raw;
+  }
+
+  function withSubjectParticle(name) {
+    const str = String(name || "").trim();
+    if (!str) return "내 에이전트가";
+    const lastChar = str.charCodeAt(str.length - 1);
+    if (lastChar >= 0xac00 && lastChar <= 0xd7a3) {
+      const hasBatchim = (lastChar - 0xac00) % 28 !== 0;
+      return `${str}${hasBatchim ? "이" : "가"}`;
+    }
+    return `${str}가`;
+  }
+
+  function isAssignedToAgent(task) {
+    if (!task || typeof task !== "object") return false;
+    const kind = String(task.assignee_kind || "").trim().toLowerCase();
+    if (kind === "agent") return true;
+    const assigneeId = String(task.assignee_id || "").trim();
+    if (!assigneeId) return false;
+    const myPersonId = String(state.profile?.personId || "").trim();
+    if (myPersonId) return assigneeId !== myPersonId;
+    return kind !== "human";
+  }
+
+  function getAgentDisplayName(task) {
+    const explicit = String(task?.assignee_name || "").trim();
+    if (explicit) return explicit;
+    const assigneeId = String(task?.assignee_id || "").trim();
+    if (assigneeId) {
+      const matched = state.devices.find((d) => d && String(d.host_id || "") === assigneeId);
+      const devName = String(matched?.display_name || matched?.computer_name || matched?.name || "").trim();
+      if (devName) return devName;
+    }
+    return "내 에이전트";
+  }
+
+  function parseTimestamp(value) {
+    if (value === null || value === undefined || value === "") return null;
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value < 1e12 ? value * 1000 : value;
+    }
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (!trimmed) return null;
+      if (/^\d+$/.test(trimmed)) {
+        const n = Number(trimmed);
+        return n < 1e12 ? n * 1000 : n;
+      }
+      const parsed = Date.parse(trimmed);
+      return Number.isNaN(parsed) ? null : parsed;
+    }
+    return null;
+  }
+
+  function formatDate(value) {
+    const ms = parseTimestamp(value);
+    if (ms === null) return "-";
+    const d = new Date(ms);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function formatDateTime(value) {
+    const ms = parseTimestamp(value);
+    if (ms === null) return "";
+    const d = new Date(ms);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return `${y}-${m}-${day} ${hh}:${mm}`;
+  }
+
+  function formatClock(ms) {
+    const d = new Date(ms);
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  }
+
+  function isTaskOverdue(task) {
+    const status = String(task?.status || "").toLowerCase();
+    if (CLOSED_STATUSES.has(status) || status === "verified") {
+      return false;
+    }
+    const dueMs = parseTimestamp(task?.due_at ?? task?.due_date);
+    if (dueMs === null) return false;
+    return dueMs < Date.now();
+  }
+
+  function parseAcceptanceCriteria(task) {
+    const raw = task?.acceptance_criteria ?? task?.acceptance_criteria_json;
+    let items = [];
+    if (Array.isArray(raw)) {
+      items = raw;
+    } else if (typeof raw === "string" && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) items = parsed;
+      } catch {
+        items = raw
+          .split(/\r?\n/)
+          .map((line) => line.replace(/^[-*]\s+/, "").trim())
+          .filter(Boolean);
+      }
+    }
+    return items
+      .map((item) => {
+        if (typeof item === "string") {
+          return { text: item, done: false };
+        }
+        if (item && typeof item === "object") {
+          return {
+            text: String(item.text ?? item.label ?? item.title ?? item.criterion ?? ""),
+            done: Boolean(item.done ?? item.checked ?? item.passed),
+          };
+        }
+        return null;
+      })
+      .filter((item) => item && item.text.trim());
+  }
+
+  function resolveActorName(rawActor, explicitName, actorNames) {
+    const explicit = String(explicitName || "").trim();
+    if (explicit) return explicit;
+    const raw = String(rawActor || "").trim();
+    if (raw && actorNames && typeof actorNames === "object" && actorNames[raw]) {
+      const mapped = String(actorNames[raw]).trim();
+      if (mapped) return mapped;
+    }
+    const lower = raw.toLowerCase();
+    if (lower === "human") return "대표";
+    if (!raw || lower === "teamd" || lower === "system") return "시스템";
+    if (state.profile?.personId && raw === state.profile.personId) {
+      return state.profile.displayName || "나";
+    }
+    const dev = state.devices.find((d) => d && String(d.host_id || "") === raw);
+    if (dev) {
+      const devName = String(dev.display_name || dev.computer_name || dev.name || "").trim();
+      if (devName) return devName;
+    }
+    if (/^PER-/i.test(raw)) return "팀원";
+    return raw;
+  }
+
+  function parseAuditDetail(rawDetail) {
+    if (rawDetail && typeof rawDetail === "object") return rawDetail;
+    if (typeof rawDetail === "string") {
+      const trimmed = rawDetail.trim();
+      if (!trimmed) return null;
+      if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          return parsed && typeof parsed === "object" ? parsed : null;
+        } catch {
+          return null;
+        }
+      }
+      return trimmed;
+    }
+    return null;
+  }
+
+  function formatAuditText(entry, actorLabel, actorNames) {
+    const event = String(entry?.event || "").trim().toLowerCase();
+    const detail = parseAuditDetail(entry?.detail);
+    const detailObj = detail && typeof detail === "object" && !Array.isArray(detail) ? detail : null;
+    const who = actorLabel || "시스템";
+
+    if (event === "transition") {
+      const to = String(detailObj?.to || entry?.to_status || entry?.status || "").trim().toLowerCase();
+      const reason = String(detailObj?.reason || detailObj?.block_reason || "").trim();
+      if (to === "running") return `${who}님이 시작했어요`;
+      if (to === "verifying") return `${who}님이 확인을 요청했어요`;
+      if (to === "blocked") {
+        return reason ? `${who}님이 막힘으로 표시했어요: ${reason}` : `${who}님이 막힘으로 표시했어요`;
+      }
+      if (to === "queued" || to === "requeued") return `${who}님이 대기로 돌렸어요`;
+      if (to === "verified") return `${who}님이 확인을 마쳤어요`;
+      if (to === "done" || to === "human_closed") return `${who}님이 마감했어요`;
+      if (to === "cancelled") return `${who}님이 취소했어요`;
+      if (to) return `${who}님이 상태를 '${labelForStatus(to)}'(으)로 바꿨어요`;
+      return `${who}님이 상태를 바꿨어요`;
+    }
+    if (event === "handed_to_agent") {
+      const toHost = String(detailObj?.to_host_id || detailObj?.host_id || "").trim();
+      const devName = toHost
+        ? resolveActorName(toHost, detailObj?.to_host_name || detailObj?.device_name, actorNames)
+        : "내 에이전트";
+      return `${who}님이 ${devName}에 맡겼어요`;
+    }
+    if (event === "created" || event === "task_created") {
+      return `${who}님이 할일을 만들었어요`;
+    }
+    if (event === "assigned" || event === "human_assigned") {
+      return `${who}님이 담당을 바꿨어요`;
+    }
+    if (event === "proposal_approved") {
+      return `${who}님이 제안을 승인했어요`;
+    }
+    if (typeof detail === "string" && detail.trim()) {
+      return detail.trim();
+    }
+    const fallbackEvents = {
+      comment_added: `${who}님이 댓글을 남겼어요`,
+      updated: `${who}님이 할일을 수정했어요`,
+      reopened: `${who}님이 할일을 다시 열었어요`,
+      closed: `${who}님이 할일을 마감했어요`,
+      verified: `${who}님이 확인을 마쳤어요`,
+    };
+    if (fallbackEvents[event]) return fallbackEvents[event];
+    return `${who}님이 변경 사항을 남겼어요`;
+  }
+
+  function parseTimeline(task) {
+    const actorNames = task?.actor_names && typeof task.actor_names === "object" ? task.actor_names : {};
+    const hasComments = Array.isArray(task?.comments) && task.comments.length > 0;
+    const hasAudit = Array.isArray(task?.audit) && task.audit.length > 0;
+    const rawEntries = [];
+
+    if (Array.isArray(task?.comments)) {
+      for (const c of task.comments) {
+        if (c && typeof c === "object") rawEntries.push({ kind: "comment", entry: c });
+      }
+    }
+    if (Array.isArray(task?.audit)) {
+      for (const a of task.audit) {
+        if (a && typeof a === "object") rawEntries.push({ kind: "audit", entry: a });
+      }
+    }
+    if (!hasComments && !hasAudit) {
+      if (Array.isArray(task?.timeline)) {
+        for (const t of task.timeline) {
+          if (t && typeof t === "object") {
+            const kind = t.event && t.body === undefined && t.text === undefined && t.message === undefined
+              ? "audit"
+              : "comment";
+            rawEntries.push({ kind, entry: t });
+          }
+        }
+      } else if (Array.isArray(task?.events)) {
+        for (const e of task.events) {
+          if (e && typeof e === "object") rawEntries.push({ kind: "audit", entry: e });
+        }
+      }
+    }
+
+    const seen = new Set();
+    return rawEntries
+      .map(({ kind, entry }) => {
+        const rawActor = entry.actor ?? entry.author ?? entry.created_by ?? "";
+        const explicitName = entry.author_name ?? entry.actor_name ?? "";
+        const author = resolveActorName(rawActor, explicitName, actorNames);
+        const treatAsAudit =
+          kind === "audit" ||
+          (Boolean(entry.event) && entry.body === undefined && entry.text === undefined && entry.message === undefined);
+        let body = "";
+        if (treatAsAudit) {
+          body = formatAuditText(entry, author, actorNames);
+        } else {
+          const rawBody = entry.body ?? entry.text ?? entry.message ?? "";
+          body = typeof rawBody === "object"
+            ? formatAuditText(entry, author, actorNames)
+            : String(rawBody).trim();
+        }
+        if (!body || body === "[object Object]") return null;
+        const at = entry.created_at ?? entry.at ?? entry.timestamp ?? null;
+        const key = `${treatAsAudit ? "audit" : "comment"}|${author}|${at || ""}|${body}`;
+        if (seen.has(key)) return null;
+        seen.add(key);
+        return { kind: treatAsAudit ? "audit" : "comment", author, body, at, ms: parseTimestamp(at) ?? 0 };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.ms - b.ms);
+  }
+
+  function getBlockedReason(task) {
+    const raw =
+      task?.block_reason ??
+      task?.blocked_reason ??
+      task?.blocker_reason ??
+      task?.reason ??
+      (String(task?.status || "").toLowerCase() === "blocked" ? task?.close_reason : "") ??
+      "";
+    return String(raw || "").trim();
+  }
+
+  function mergeTaskData(listTask) {
+    const id = taskIdOf(listTask);
+    const detail = state.taskDetails.get(id);
+    if (!detail) return listTask;
+    return {
+      ...detail,
+      ...listTask,
+      description: listTask.description || detail.description || "",
+      acceptance_criteria: listTask.acceptance_criteria ?? detail.acceptance_criteria,
+      acceptance_criteria_json: listTask.acceptance_criteria_json ?? detail.acceptance_criteria_json,
+      comments: Array.isArray(listTask.comments) && listTask.comments.length
+        ? listTask.comments
+        : detail.comments,
+      audit: Array.isArray(listTask.audit) && listTask.audit.length
+        ? listTask.audit
+        : detail.audit,
+      evidence: Array.isArray(listTask.evidence) && listTask.evidence.length
+        ? listTask.evidence
+        : detail.evidence,
+      timeline: Array.isArray(listTask.timeline) && listTask.timeline.length
+        ? listTask.timeline
+        : detail.timeline,
+      actor_names: listTask.actor_names && typeof listTask.actor_names === "object"
+        ? { ...(detail.actor_names || {}), ...listTask.actor_names }
+        : detail.actor_names,
+    };
+  }
+
+  function findTaskById(id) {
+    const found = state.tasks.find((t) => taskIdOf(t) === id);
+    if (found) return mergeTaskData(found);
+    return state.taskDetails.get(id) || null;
+  }
+
+  async function apiFetch(url, options = {}) {
+    const init = {
+      credentials: "same-origin",
+      headers: {
+        Accept: "application/json",
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...(options.headers || {}),
+      },
+      ...options,
+    };
+    const resp = await fetch(url, init);
+    const data = await resp.json().catch(() => null);
+    return { ok: resp.ok, status: resp.status, data };
+  }
+
+  function errorTextFrom(data, fallback) {
+    if (data && typeof data === "object") {
+      if (typeof data.error === "string" && data.error.trim()) return data.error.trim();
+      if (typeof data.message === "string" && data.message.trim()) return data.message.trim();
+    }
+    return fallback;
+  }
+
+  function setSignedOut(message) {
+    state.signedOut = true;
+    closeDrawer({ skipFocusRestore: true });
+    $("workspaceView").hidden = true;
+    $("authView").hidden = false;
+    $("authMessage").textContent =
+      message || "초대 링크로 다시 접속하거나 대표에게 새 초대 링크를 요청해 주세요.";
+    $("greetingHeading").textContent = "내 할일";
+    $("summaryLine").textContent = "로그인이 필요합니다";
+    $("refreshStatus").textContent = "";
+    $("logoutBtn").hidden = true;
+    $("refreshBtn").hidden = true;
+  }
+
+  function setSignedIn() {
+    state.signedOut = false;
+    $("workspaceView").hidden = false;
+    $("authView").hidden = true;
+    $("logoutBtn").hidden = false;
+    $("refreshBtn").hidden = false;
+  }
+
+  function switchTab(tab) {
+    state.activeTab = tab === "devices" ? "devices" : "tasks";
+    const isTasks = state.activeTab === "tasks";
+    $("tabTasks").setAttribute("aria-selected", String(isTasks));
+    $("tabDevices").setAttribute("aria-selected", String(!isTasks));
+    $("panelTasks").hidden = !isTasks;
+    $("panelDevices").hidden = isTasks;
+  }
+
+  function applyProfile(data) {
+    if (!data || typeof data !== "object") return;
+    const person = data.person && typeof data.person === "object" ? data.person : data;
+    const displayName = String(person.display_name ?? person.name ?? data.display_name ?? data.name ?? "").trim();
+    state.profile = {
+      displayName: displayName || "팀원",
+      personId: String(person.person_id ?? data.person_id ?? ""),
+    };
+    if (Number.isFinite(Number(data.max_devices)) && Number(data.max_devices) > 0) {
+      state.maxDevices = Number(data.max_devices);
+    }
+    if (Array.isArray(data.devices)) {
+      state.devices = data.devices;
+    }
+    $("greetingHeading").textContent = `안녕하세요, ${state.profile.displayName}님`;
+    document.title = `${state.profile.displayName}님의 할일 — peers-team`;
+  }
+
+  function renderTaskCard(task) {
+    const id = taskIdOf(task);
+    const groupKey = groupForStatus(task.status);
+    const overdue = isTaskOverdue(task);
+    const btn = el("button", `task-card is-${groupKey}`);
+    btn.type = "button";
+    btn.dataset.taskId = id;
+    if (state.selectedTaskId === id) {
+      btn.classList.add("is-selected");
+    }
+
+    const top = el("div", "task-card-top");
+    if (id) {
+      const idSpan = el("span", "task-id-mono", shortTaskId(id));
+      idSpan.title = id;
+      top.appendChild(idSpan);
+    }
+    if (groupKey === "closed") {
+      top.appendChild(el("span", "task-meta-chip", labelForStatus(task.status)));
+    }
+    if (overdue) top.appendChild(el("span", "overdue-badge", "기한 지남"));
+    if (task.priority) top.appendChild(el("span", "task-meta-chip", labelForPriority(task.priority)));
+    const scope = String(task.project_name || task.project_id || "").trim();
+    if (scope) top.appendChild(el("span", "task-meta-chip", scope));
+    btn.appendChild(top);
+
+    btn.appendChild(el("div", "task-card-title", String(task.title || "(제목 없음)")));
+
+    const blockedReason = groupKey === "blocked" ? getBlockedReason(task) : "";
+    if (blockedReason) {
+      btn.appendChild(el("div", "task-reason-preview", `막힌 이유: ${blockedReason}`));
+    }
+
+    const foot = el("div", "task-card-foot");
+    const dueVal = task.due_at ?? task.due_date;
+    if (dueVal !== null && dueVal !== undefined && dueVal !== "") {
+      const dueClass = overdue ? "task-meta-due is-overdue" : "task-meta-due";
+      foot.appendChild(el("span", dueClass, `마감 ${formatDate(dueVal)}`));
+    }
+    const areaName = String(task.area_name || task.area_id || "").trim();
+    if (areaName) foot.appendChild(el("span", "", areaName));
+    if (isAssignedToAgent(task)) {
+      foot.appendChild(el("span", "task-meta-chip", `에이전트: ${getAgentDisplayName(task)}`));
+    }
+    if (foot.childNodes.length > 0) {
+      btn.appendChild(foot);
+    }
+
+    btn.addEventListener("click", () => {
+      openTaskDrawer(id, btn);
+    });
+    return btn;
+  }
+
+  function renderTasks() {
+    const groups = {
+      running: [],
+      waiting: [],
+      blocked: [],
+      checking: [],
+    };
+    const closedTasks = [];
+    let overdueCount = 0;
+
+    for (const task of state.tasks) {
+      const key = groupForStatus(task.status);
+      if (key === "closed") {
+        closedTasks.push(task);
+        continue;
+      }
+      groups[key].push(task);
+      if (isTaskOverdue(task)) overdueCount += 1;
+    }
+
+    const total =
+      groups.running.length +
+      groups.waiting.length +
+      groups.blocked.length +
+      groups.checking.length;
+    const closedCount = closedTasks.length;
+
+    $("tabTasksCount").textContent = String(total);
+    $("statRunning").textContent = String(groups.running.length);
+    $("statWaiting").textContent = String(groups.waiting.length);
+    $("statBlocked").textContent = String(groups.blocked.length);
+    $("statChecking").textContent = String(groups.checking.length);
+
+    let summary = `총 ${total}건 · 하는 중 ${groups.running.length} · 기다리는 중 ${groups.waiting.length} · 막힘 ${groups.blocked.length} · 확인 기다림 ${groups.checking.length}`;
+    if (overdueCount > 0) {
+      summary += ` · 기한 지남 ${overdueCount}`;
+    }
+    $("summaryLine").textContent = summary;
+
+    $("loadingSkeleton").hidden = true;
+    $("emptyAllView").hidden = total > 0 || closedCount > 0;
+    $("emptyActiveNotice").hidden = !(total === 0 && closedCount > 0);
+    $("taskSections").hidden = total === 0;
+
+    for (const key of ["running", "waiting", "blocked", "checking"]) {
+      const items = groups[key];
+      $(`count-${key}`).textContent = String(items.length);
+      const listEl = $(`list-${key}`);
+      const frag = document.createDocumentFragment();
+      for (const task of items) {
+        frag.appendChild(renderTaskCard(task));
+      }
+      listEl.replaceChildren(frag);
+      $(`empty-${key}`).hidden = items.length > 0;
+    }
+
+    $("closedTasksCount").textContent = String(closedCount);
+    const closedSection = $("closedTasksSection");
+    closedSection.hidden = closedCount === 0;
+    const closedFrag = document.createDocumentFragment();
+    for (const task of closedTasks) {
+      closedFrag.appendChild(renderTaskCard(task));
+    }
+    $("list-closed").replaceChildren(closedFrag);
+
+    if (state.selectedTaskId && !$("taskDrawer").hidden) {
+      const updated = findTaskById(state.selectedTaskId);
+      if (updated) {
+        renderDrawerData(updated, { preserveInputs: true });
+      }
+    }
+  }
+
+  function renderDevices() {
+    const count = state.devices.length;
+    const max = state.maxDevices || MAX_DEVICES_FALLBACK;
+    $("tabDevicesCount").textContent = `${count}/${max}`;
+    $("deviceLimitPill").textContent = `${count} / ${max}`;
+
+    const listEl = $("deviceList");
+    const frag = document.createDocumentFragment();
+    for (const dev of state.devices) {
+      const li = el("li", "device-item");
+      const name = String(dev.display_name ?? dev.computer_name ?? dev.name ?? dev.host_id ?? "장치");
+      li.appendChild(el("span", "device-name", name));
+
+      const metaParts = [];
+      const statusLabel = labelForDeviceStatus(dev.status);
+      const presenceLabel = labelForDeviceStatus(dev.presence);
+      if (statusLabel) metaParts.push(statusLabel);
+      if (presenceLabel && presenceLabel !== statusLabel) metaParts.push(presenceLabel);
+      if (dev.last_seen_at) metaParts.push(`최근 확인 ${formatDateTime(dev.last_seen_at)}`);
+      else if (dev.created_at) metaParts.push(`등록 ${formatDate(dev.created_at)}`);
+      li.appendChild(el("span", "device-meta", metaParts.join(" · ") || "등록됨"));
+      frag.appendChild(li);
+    }
+    listEl.replaceChildren(frag);
+    $("deviceListEmpty").hidden = count > 0;
+
+    const atLimit = count >= max;
+    $("addDeviceBtn").disabled = atLimit;
+    $("deviceNameInput").disabled = atLimit;
+    $("deviceLimitHint").hidden = !atLimit;
+  }
+
+  function updateRefreshStatus() {
+    if (!state.lastRefreshedAt) {
+      $("refreshStatus").textContent = "30초마다 자동 새로고침";
+      return;
+    }
+    $("refreshStatus").textContent = `업데이트 ${formatClock(state.lastRefreshedAt)} · 30초 자동 새로고침`;
+  }
+
+  function renderDrawerData(task, options = {}) {
+    const preserveInputs = Boolean(options.preserveInputs);
+    const id = taskIdOf(task);
+    const groupKey = groupForStatus(task.status);
+    const overdue = isTaskOverdue(task);
+
+    const statusPill = $("drawerStatusPill");
+    statusPill.className = `status-pill is-${groupKey}`;
+    statusPill.textContent = labelForStatus(task.status);
+
+    $("drawerOverdueBadge").hidden = !overdue;
+    const drawerIdEl = $("drawerTaskId");
+    drawerIdEl.textContent = shortTaskId(id);
+    drawerIdEl.title = id;
+    $("drawerTitle").textContent = String(task.title || "(제목 없음)");
+    $("drawerProject").textContent = String(task.project_name || task.project_id || "-");
+    $("drawerArea").textContent = String(task.area_name || task.area_id || "-");
+
+    const dueEl = $("drawerDue");
+    const dueVal = task.due_at ?? task.due_date;
+    dueEl.textContent = dueVal ? formatDate(dueVal) : "-";
+    dueEl.classList.toggle("is-overdue", overdue);
+
+    $("drawerPriority").textContent = labelForPriority(task.priority) || "-";
+
+    const blockedReason = getBlockedReason(task);
+    const blockedSec = $("drawerBlockedReasonSection");
+    if (groupKey === "blocked" && blockedReason) {
+      $("drawerBlockedReasonText").textContent = blockedReason;
+      blockedSec.hidden = false;
+    } else {
+      $("drawerBlockedReasonText").textContent = "";
+      blockedSec.hidden = true;
+    }
+
+    const notice = state.lastNoticeByTask.get(id) || "";
+    showNotice("drawerNotice", notice);
+
+    const desc = String(task.description || "").trim();
+    $("drawerDescription").textContent = desc || "설명이 없습니다.";
+
+    const checklist = parseAcceptanceCriteria(task);
+    const clEl = $("drawerChecklist");
+    const clFrag = document.createDocumentFragment();
+    for (const item of checklist) {
+      const li = el("li", "checklist-item");
+      const mark = el("span", item.done ? "check-mark is-done" : "check-mark", item.done ? "✓" : "");
+      mark.setAttribute("aria-hidden", "true");
+      li.appendChild(mark);
+      li.appendChild(el("span", "", item.text));
+      clFrag.appendChild(li);
+    }
+    clEl.replaceChildren(clFrag);
+    $("drawerChecklistEmpty").hidden = checklist.length > 0;
+
+    const timeline = parseTimeline(task);
+    const tlEl = $("drawerTimeline");
+    const tlFrag = document.createDocumentFragment();
+    for (const entry of timeline) {
+      const li = el("li", entry.kind === "audit" ? "timeline-item is-audit" : "timeline-item is-comment");
+      const head = el("div", "timeline-head");
+      head.appendChild(el("span", "timeline-author", entry.author));
+      if (entry.at) {
+        head.appendChild(el("span", "timeline-time", formatDateTime(entry.at)));
+      }
+      li.appendChild(head);
+      li.appendChild(el("p", "timeline-body", entry.body));
+      tlFrag.appendChild(li);
+    }
+    tlEl.replaceChildren(tlFrag);
+    $("drawerTimelineEmpty").hidden = timeline.length > 0;
+
+    const statusLower = String(task.status || "").toLowerCase();
+    const isClosed = CLOSED_STATUSES.has(statusLower);
+    const assignedToAgent = isAssignedToAgent(task);
+    const agentNoticeEl = $("drawerAgentAssignedNotice");
+    const actionGridEl = $("drawerActionGrid");
+    const noDeviceWrap = $("noDeviceConnectWrap");
+
+    if (assignedToAgent) {
+      const agentName = getAgentDisplayName(task);
+      const subject = withSubjectParticle(agentName);
+      let agentMsg = `${subject} 하고 있어요`;
+      if (isClosed) {
+        agentMsg = `${subject} 맡았던 할일이에요`;
+      } else if (statusLower === "verifying" || statusLower === "verified") {
+        agentMsg = `${subject} 마치고 확인을 기다리고 있어요`;
+      }
+      agentNoticeEl.textContent = agentMsg;
+      agentNoticeEl.hidden = false;
+      actionGridEl.hidden = true;
+      $("blockForm").hidden = true;
+      $("btnBlockToggle").setAttribute("aria-expanded", "false");
+      noDeviceWrap.hidden = true;
+    } else {
+      agentNoticeEl.textContent = "";
+      agentNoticeEl.hidden = true;
+      actionGridEl.hidden = false;
+      noDeviceWrap.hidden = !(state.devices.length === 0 && !isClosed);
+    }
+
+    $("btnStart").disabled = START_DISABLED_STATUSES.has(statusLower);
+    $("btnDone").disabled = DONE_DISABLED_STATUSES.has(statusLower);
+
+    if (!preserveInputs) {
+      const blockOpen = !assignedToAgent && state.blockFormOpenFor === id;
+      $("blockForm").hidden = !blockOpen;
+      $("btnBlockToggle").setAttribute("aria-expanded", String(blockOpen));
+      $("commentInput").value = state.commentDrafts.get(id) || "";
+      $("blockReasonInput").value = state.blockDrafts.get(id) || "";
+      showError("drawerActionError", "");
+      showError("blockError", "");
+      showError("commentError", "");
+    }
+  }
+
+  async function fetchTaskDetail(id) {
+    if (!id || state.signedOut) return;
+    const res = await apiFetch(`/api/me/tasks/${encodeURIComponent(id)}`).catch(() => null);
+    if (!res) return;
+    if (res.status === 401) {
+      setSignedOut();
+      return;
+    }
+    if (res.status === 403) {
+      showError("drawerActionError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+      await refreshTasks({ silent: true });
+      return;
+    }
+    if (!res.ok || !res.data || typeof res.data !== "object") return;
+    const baseTask = res.data.task && typeof res.data.task === "object" ? res.data.task : res.data;
+    const mergedDetail = {
+      ...baseTask,
+      ...(Array.isArray(res.data.comments) ? { comments: res.data.comments } : {}),
+      ...(Array.isArray(res.data.audit) ? { audit: res.data.audit } : {}),
+      ...(Array.isArray(res.data.timeline) ? { timeline: res.data.timeline } : {}),
+      ...(Array.isArray(res.data.evidence) ? { evidence: res.data.evidence } : {}),
+      ...(res.data.actor_names && typeof res.data.actor_names === "object" ? { actor_names: res.data.actor_names } : {}),
+    };
+    state.taskDetails.set(id, mergedDetail);
+    if (state.selectedTaskId === id && !$("taskDrawer").hidden) {
+      const merged = findTaskById(id) || mergedDetail;
+      renderDrawerData(merged, { preserveInputs: true });
+    }
+  }
+
+  function openTaskDrawer(id, triggerEl) {
+    const task = findTaskById(id);
+    if (!task) return;
+    state.lastFocusedBeforeDrawer = triggerEl || document.activeElement;
+    state.selectedTaskId = id;
+    renderTasks();
+    renderDrawerData(task, { preserveInputs: false });
+    $("drawerBackdrop").hidden = false;
+    $("taskDrawer").hidden = false;
+    document.body.classList.add("drawer-open");
+    $("drawerCloseBtn").focus();
+    fetchTaskDetail(id);
+  }
+
+  function closeDrawer(options = {}) {
+    $("drawerBackdrop").hidden = true;
+    $("taskDrawer").hidden = true;
+    document.body.classList.remove("drawer-open");
+    state.selectedTaskId = null;
+    state.blockFormOpenFor = null;
+    const cards = document.querySelectorAll(".task-card.is-selected");
+    cards.forEach((c) => c.classList.remove("is-selected"));
+    if (!options.skipFocusRestore && state.lastFocusedBeforeDrawer && typeof state.lastFocusedBeforeDrawer.focus === "function") {
+      state.lastFocusedBeforeDrawer.focus();
+    }
+  }
+
+  async function refreshTasks({ silent = false } = {}) {
+    if (state.refreshInFlight || state.signedOut) return;
+    state.refreshInFlight = true;
+    if (!silent) {
+      showError("tasksError", "");
+    }
+    try {
+      const res = await apiFetch("/api/me/tasks");
+      if (res.status === 401) {
+        setSignedOut();
+        return;
+      }
+      if (res.status === 403) {
+        if (!state.loadedOnce) {
+          $("loadingSkeleton").hidden = true;
+        }
+        showError("tasksError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+        return;
+      }
+      if (!res.ok) {
+        showError("tasksError", errorTextFrom(res.data, "할일 목록을 불러오지 못했습니다."));
+        return;
+      }
+      setSignedIn();
+      const payload = res.data;
+      if (Array.isArray(payload)) {
+        state.tasks = payload;
+      } else if (payload && typeof payload === "object") {
+        state.tasks = Array.isArray(payload.tasks) ? payload.tasks : [];
+        if (payload.person || payload.display_name || payload.name) {
+          applyProfile(payload);
+        }
+        if (Array.isArray(payload.devices)) {
+          state.devices = payload.devices;
+          renderDevices();
+        }
+      }
+      state.loadedOnce = true;
+      state.lastRefreshedAt = Date.now();
+      showError("tasksError", "");
+      renderTasks();
+      updateRefreshStatus();
+    } catch {
+      if (!state.loadedOnce) {
+        $("loadingSkeleton").hidden = true;
+      }
+      showError("tasksError", "허브에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+    } finally {
+      state.refreshInFlight = false;
+    }
+  }
+
+  async function refreshDevices() {
+    if (state.signedOut) return;
+    const res = await apiFetch("/api/me/devices").catch(() => null);
+    if (!res) return;
+    if (res.status === 401) {
+      setSignedOut();
+      return;
+    }
+    if (res.status === 403) {
+      showError("deviceError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+      await refreshTasks({ silent: true });
+      return;
+    }
+    if (!res.ok || !res.data) return;
+    if (Array.isArray(res.data)) {
+      state.devices = res.data;
+    } else if (Array.isArray(res.data.devices)) {
+      state.devices = res.data.devices;
+      if (Number.isFinite(Number(res.data.max_devices)) && Number(res.data.max_devices) > 0) {
+        state.maxDevices = Number(res.data.max_devices);
+      }
+    }
+    renderDevices();
+    if (state.selectedTaskId && !$("taskDrawer").hidden) {
+      const updated = findTaskById(state.selectedTaskId);
+      if (updated) renderDrawerData(updated, { preserveInputs: true });
+    }
+  }
+
+  async function loadInitial() {
+    try {
+      const meRes = await apiFetch("/api/me");
+      if (meRes.status === 401) {
+        setSignedOut();
+        return;
+      }
+      if (meRes.status === 403) {
+        showError("tasksError", errorTextFrom(meRes.data, "이 작업을 수행할 권한이 없습니다."));
+        await refreshTasks({ silent: true });
+        return;
+      }
+      if (meRes.ok && meRes.data) {
+        setSignedIn();
+        applyProfile(meRes.data);
+        renderDevices();
+      }
+    } catch {
+      // Fall through to /api/me/tasks to surface connection error cleanly.
+    }
+    await refreshTasks();
+    if (!state.signedOut) {
+      refreshDevices();
+    }
+  }
+
+  async function updateTaskStatus(payload, successNotice) {
+    const id = state.selectedTaskId;
+    if (!id) return false;
+    showError("drawerActionError", "");
+    showError("blockError", "");
+
+    const buttons = [$("btnStart"), $("btnDone"), $("btnBlockToggle"), $("btnBlockSubmit"), $("btnHandToAgent")];
+    buttons.forEach((b) => { b.disabled = true; });
+    try {
+      const res = await apiFetch(`/api/me/tasks/${encodeURIComponent(id)}/status`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 401) {
+        setSignedOut();
+        return false;
+      }
+      if (res.status === 403) {
+        const errId = payload.status === "blocked" ? "blockError" : "drawerActionError";
+        showError(errId, errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+        await refreshTasks({ silent: true });
+        await fetchTaskDetail(id);
+        return false;
+      }
+      if (!res.ok) {
+        const errId = payload.status === "blocked" ? "blockError" : "drawerActionError";
+        showError(errId, errorTextFrom(res.data, "상태를 바꾸지 못했습니다."));
+        return false;
+      }
+      if (res.data && typeof res.data === "object") {
+        const updatedTask = res.data.task && typeof res.data.task === "object" ? res.data.task : res.data;
+        if (taskIdOf(updatedTask)) {
+          const idx = state.tasks.findIndex((t) => taskIdOf(t) === id);
+          if (idx >= 0) state.tasks[idx] = { ...state.tasks[idx], ...updatedTask };
+          state.taskDetails.set(id, { ...(state.taskDetails.get(id) || {}), ...updatedTask });
+        }
+      }
+      if (successNotice) {
+        state.lastNoticeByTask.set(id, successNotice);
+      }
+      if (payload.status === "blocked") {
+        state.blockDrafts.delete(id);
+        state.blockFormOpenFor = null;
+        $("blockReasonInput").value = "";
+        $("blockForm").hidden = true;
+        $("btnBlockToggle").setAttribute("aria-expanded", "false");
+      }
+      renderTasks();
+      await refreshTasks({ silent: true });
+      await fetchTaskDetail(id);
+      return true;
+    } catch {
+      const errId = payload.status === "blocked" ? "blockError" : "drawerActionError";
+      showError(errId, "허브에 연결하지 못했습니다.");
+      return false;
+    } finally {
+      buttons.forEach((b) => { b.disabled = false; });
+      const current = findTaskById(id);
+      if (current) {
+        const st = String(current.status || "").toLowerCase();
+        $("btnStart").disabled = START_DISABLED_STATUSES.has(st);
+        $("btnDone").disabled = DONE_DISABLED_STATUSES.has(st);
+      }
+    }
+  }
+
+  async function handleHandToAgent() {
+    const id = state.selectedTaskId;
+    if (!id) return;
+    showError("drawerActionError", "");
+    if (state.devices.length === 0) {
+      showError("drawerActionError", "연결된 에이전트가 없습니다. '내 에이전트 연결' 탭에서 먼저 연결해 주세요.");
+      return;
+    }
+    const btn = $("btnHandToAgent");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch(`/api/me/tasks/${encodeURIComponent(id)}/hand-to-my-agent`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      if (res.status === 401) {
+        setSignedOut();
+        return;
+      }
+      if (res.status === 403) {
+        showError("drawerActionError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+        await refreshTasks({ silent: true });
+        await fetchTaskDetail(id);
+        return;
+      }
+      if (!res.ok) {
+        showError("drawerActionError", errorTextFrom(res.data, "내 에이전트에게 넘기지 못했습니다."));
+        return;
+      }
+      state.lastNoticeByTask.set(id, "내 에이전트에게 넘겼습니다.");
+      showNotice("drawerNotice", "내 에이전트에게 넘겼습니다.");
+      await refreshTasks({ silent: true });
+      await fetchTaskDetail(id);
+    } catch {
+      showError("drawerActionError", "허브에 연결하지 못했습니다.");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleCommentSubmit(ev) {
+    ev.preventDefault();
+    const id = state.selectedTaskId;
+    if (!id) return;
+    showError("commentError", "");
+    const input = $("commentInput");
+    const body = input.value.trim();
+    if (!body) {
+      showError("commentError", "댓글 내용을 입력해 주세요.");
+      input.focus();
+      return;
+    }
+    const btn = $("commentSubmitBtn");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch(`/api/me/tasks/${encodeURIComponent(id)}/comments`, {
+        method: "POST",
+        body: JSON.stringify({ body }),
+      });
+      if (res.status === 401) {
+        setSignedOut();
+        return;
+      }
+      if (res.status === 403) {
+        showError("commentError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+        await refreshTasks({ silent: true });
+        await fetchTaskDetail(id);
+        return;
+      }
+      if (!res.ok) {
+        showError("commentError", errorTextFrom(res.data, "댓글을 등록하지 못했습니다."));
+        return;
+      }
+      input.value = "";
+      state.commentDrafts.delete(id);
+      if (res.data && typeof res.data === "object") {
+        const current = state.taskDetails.get(id) || findTaskById(id) || {};
+        const prevComments = Array.isArray(current.comments) ? current.comments : [];
+        const newComment = res.data.comment || {
+          author: state.profile?.displayName || "나",
+          body,
+          created_at: Date.now(),
+        };
+        state.taskDetails.set(id, { ...current, comments: [...prevComments, newComment] });
+      }
+      const updated = findTaskById(id);
+      if (updated) renderDrawerData(updated, { preserveInputs: true });
+      await fetchTaskDetail(id);
+    } catch {
+      showError("commentError", "허브에 연결하지 못했습니다.");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function handleDeviceSubmit(ev) {
+    ev.preventDefault();
+    showError("deviceError", "");
+    const input = $("deviceNameInput");
+    const computerName = input.value.trim();
+    if (!computerName) {
+      showError("deviceError", "컴퓨터 이름을 입력해 주세요.");
+      input.focus();
+      return;
+    }
+    if (computerName.length > 80) {
+      showError("deviceError", "컴퓨터 이름은 80자 이내로 입력해 주세요.");
+      input.focus();
+      return;
+    }
+    const max = state.maxDevices || MAX_DEVICES_FALLBACK;
+    if (state.devices.length >= max) {
+      showError("deviceError", `최대 ${max}대까지 연결할 수 있습니다.`);
+      return;
+    }
+
+    const btn = $("addDeviceBtn");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/me/devices", {
+        method: "POST",
+        body: JSON.stringify({ computer_name: computerName }),
+      });
+      if (res.status === 401) {
+        setSignedOut();
+        return;
+      }
+      if (res.status === 403) {
+        showError("deviceError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+        await refreshTasks({ silent: true });
+        return;
+      }
+      if (!res.ok) {
+        showError("deviceError", errorTextFrom(res.data, "연결 설정을 발급하지 못했습니다."));
+        return;
+      }
+      const data = res.data || {};
+      const snippet = data.mcp_config !== undefined ? data.mcp_config : data;
+      $("mcpConfigOutput").textContent = JSON.stringify(snippet, null, 2);
+      $("mcpResultBox").hidden = false;
+      $("copyMcpStatus").textContent = "";
+      input.value = "";
+      if (Array.isArray(data.devices)) {
+        state.devices = data.devices;
+      } else {
+        state.devices = [
+          ...state.devices,
+          {
+            display_name: data.display_name || computerName,
+            host_id: data.host_id || "",
+            status: "active",
+            created_at: Date.now(),
+          },
+        ];
+      }
+      renderDevices();
+      refreshDevices();
+    } catch {
+      showError("deviceError", "허브에 연결하지 못했습니다.");
+    } finally {
+      btn.disabled = state.devices.length >= (state.maxDevices || MAX_DEVICES_FALLBACK);
+    }
+  }
+
+  async function handleLogout() {
+    showError("topbarError", "");
+    const btn = $("logoutBtn");
+    btn.disabled = true;
+    try {
+      const res = await apiFetch("/api/me/logout", { method: "POST" });
+      if (!res.ok && res.status !== 401) {
+        showError("topbarError", errorTextFrom(res.data, "로그아웃에 실패했습니다."));
+        return;
+      }
+      setSignedOut("로그아웃되었습니다. 다시 보려면 초대 링크로 접속해 주세요.");
+    } catch {
+      showError("topbarError", "허브에 연결하지 못했습니다.");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function bindEvents() {
+    $("tabTasks").addEventListener("click", () => switchTab("tasks"));
+    $("tabDevices").addEventListener("click", () => switchTab("devices"));
+    $("emptyConnectAgentBtn").addEventListener("click", () => {
+      switchTab("devices");
+      $("deviceNameInput").focus();
+    });
+    $("btnConnectAgentFromDrawer").addEventListener("click", () => {
+      closeDrawer({ skipFocusRestore: true });
+      switchTab("devices");
+      $("deviceNameInput").focus();
+    });
+
+    $("refreshBtn").addEventListener("click", () => refreshTasks());
+    $("logoutBtn").addEventListener("click", handleLogout);
+
+    document.querySelectorAll(".stat-card[data-scroll-target]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = $(btn.dataset.scrollTarget);
+        if (target && !target.hidden) {
+          target.scrollIntoView({ behavior: "auto", block: "start" });
+        }
+      });
+    });
+
+    $("drawerBackdrop").addEventListener("click", () => closeDrawer());
+    $("drawerCloseBtn").addEventListener("click", () => closeDrawer());
+
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && !$("taskDrawer").hidden) {
+        closeDrawer();
+      }
+    });
+
+    $("btnStart").addEventListener("click", () => {
+      updateTaskStatus({ status: "running" }, "할일을 시작했습니다.");
+    });
+
+    $("btnDone").addEventListener("click", () => {
+      updateTaskStatus({ status: "verifying" }, "대표가 확인하면 끝나요");
+    });
+
+    $("btnBlockToggle").addEventListener("click", () => {
+      const id = state.selectedTaskId;
+      if (!id) return;
+      const form = $("blockForm");
+      const openNow = form.hidden;
+      form.hidden = !openNow;
+      state.blockFormOpenFor = openNow ? id : null;
+      $("btnBlockToggle").setAttribute("aria-expanded", String(openNow));
+      showError("blockError", "");
+      if (openNow) {
+        $("blockReasonInput").value = state.blockDrafts.get(id) || "";
+        $("blockReasonInput").focus();
+      }
+    });
+
+    $("btnBlockCancel").addEventListener("click", () => {
+      state.blockFormOpenFor = null;
+      $("blockForm").hidden = true;
+      $("btnBlockToggle").setAttribute("aria-expanded", "false");
+      showError("blockError", "");
+    });
+
+    $("blockReasonInput").addEventListener("input", () => {
+      if (state.selectedTaskId) {
+        state.blockDrafts.set(state.selectedTaskId, $("blockReasonInput").value);
+      }
+      showError("blockError", "");
+    });
+
+    $("blockForm").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const reason = $("blockReasonInput").value.trim();
+      if (!reason) {
+        showError("blockError", "막힌 이유를 한 줄로 입력해 주세요.");
+        $("blockReasonInput").focus();
+        return;
+      }
+      await updateTaskStatus({ status: "blocked", reason }, "막힘 상태로 등록했습니다.");
+    });
+
+    $("btnHandToAgent").addEventListener("click", handleHandToAgent);
+
+    $("commentInput").addEventListener("input", () => {
+      if (state.selectedTaskId) {
+        state.commentDrafts.set(state.selectedTaskId, $("commentInput").value);
+      }
+      showError("commentError", "");
+    });
+
+    $("commentForm").addEventListener("submit", handleCommentSubmit);
+    $("deviceForm").addEventListener("submit", handleDeviceSubmit);
+
+    $("copyMcpBtn").addEventListener("click", async () => {
+      const text = $("mcpConfigOutput").textContent || "";
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        $("copyMcpStatus").textContent = "복사되었습니다.";
+      } catch {
+        $("copyMcpStatus").textContent = "직접 선택해서 복사해 주세요.";
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (
+        document.visibilityState === "visible" &&
+        !state.signedOut &&
+        Date.now() - state.lastRefreshedAt >= POLL_INTERVAL_MS
+      ) {
+        refreshTasks({ silent: true });
+      }
+    });
+  }
+
+  function startPolling() {
+    if (state.pollTimerId !== null) return;
+    state.pollTimerId = window.setInterval(() => {
+      if (document.visibilityState === "visible" && !state.signedOut) {
+        refreshTasks({ silent: true });
+      }
+    }, POLL_INTERVAL_MS);
+  }
+
+  bindEvents();
+  updateRefreshStatus();
+  loadInitial().then(startPolling);
+})();

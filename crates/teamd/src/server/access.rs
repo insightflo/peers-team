@@ -5,7 +5,7 @@ pub(super) fn is_auth_exempt(method: &str, path: &str) -> bool {
         return true;
     }
     match (method, path) {
-        ("GET", "/health" | "/" | "/team.html" | "/web/team.html" | "/join") => true,
+        ("GET", "/health" | "/" | "/team.html" | "/web/team.html" | "/join" | "/me" | "/me.css" | "/me.js") => true,
         ("POST", "/join/preview" | "/join/redeem") => true,
         ("GET", "/api/auth/me") => true,
         ("GET", "/api/access/session") => true,
@@ -51,7 +51,7 @@ pub(super) fn is_cross_site_request(req: &HttpRequest) -> bool {
     }
 }
 
-fn without_default_port(authority: &str) -> &str {
+pub(super) fn without_default_port(authority: &str) -> &str {
     authority
         .strip_suffix(":80")
         .or_else(|| authority.strip_suffix(":443"))
