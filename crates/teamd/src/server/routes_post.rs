@@ -4,6 +4,157 @@ use super::*;
 /// same limit (`hbClass` in `web/src/js/10-view-devices.js`).
 const DEVICE_ONLINE_MS: i64 = 120_000;
 
+/// Max characters of an idempotency key shown in waiting-evidence 409 blocker notes.
+const EVIDENCE_KEY_DISPLAY_MAX_CHARS: usize = 24;
+
+struct WaitingEvidenceAlert {
+    task_id: String,
+    task_title: String,
+    note: String,
+    area_id: Option<String>,
+}
+
+/// Truncate `value` to at most `max_chars` Unicode scalar values, appending `"..."` if cut.
+fn truncate_key(value: &str, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+/// Build a Korean informational push message without `[선택지]` quick-reply buttons.
+fn format_waiting_evidence_push_message(
+    task_id: &str,
+    task_title: &str,
+    area_id: Option<&str>,
+    note: &str,
+) -> String {
+    let title_clean = task_title.trim();
+    let header_title = if title_clean.is_empty() {
+        task_id
+    } else {
+        title_clean
+    };
+    let mut lines = vec![format!("[peers-team · 증빙 대기 안내] {header_title}")];
+    let mut meta = vec![format!("태스크: {task_id}")];
+    if let Some(area) = area_id.map(str::trim).filter(|s| !s.is_empty()) {
+        meta.push(format!("영역: {area}"));
+    }
+    lines.push(meta.join(" · "));
+    lines.push(note.to_string());
+    lines.join("\n")
+}
+
+/// Return the latest `task_audit.seq` representing a task creation or status transition.
+///
+/// Using `seq` avoids same-millisecond collisions between a status transition and an
+/// immediately following waiting-evidence 409 rejection.
+fn last_status_transition_seq(conn: &rusqlite::Connection, task_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(MAX(seq), 0)
+           FROM task_audit
+          WHERE task_id = ?1
+            AND (
+              event IN ('created', 'dispatched', 'merged')
+              OR CASE
+                   WHEN json_valid(detail) THEN
+                     json_extract(detail, '$.to') IS NOT NULL
+                     AND COALESCE(json_extract(detail, '$.from'), '') != json_extract(detail, '$.to')
+                   ELSE 0
+                 END
+            )",
+        [task_id],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
+/// Record a deduplicated human-visible blocker note when `POST /evidence` hits a
+/// 409 `"no recorded worker yet"` rejection while a task is waiting without a worker.
+///
+/// Deduplicates per `(task_id, status)` within the current status stay (keyed by the
+/// latest status-transition `task_audit.seq`), so retries with new idempotency keys do
+/// not spam alerts until the task transitions status again.
+fn record_waiting_evidence_alert(
+    conn: &rusqlite::Connection,
+    body: &Value,
+    host_id: &str,
+) -> Option<WaitingEvidenceAlert> {
+    let task_id = body
+        .get("task_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let task = db::get_task(conn, task_id).ok().flatten()?;
+    let status = task
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let task_title = task
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(task_id)
+        .to_string();
+    let area_id = task
+        .get("area_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let transition_seq = last_status_transition_seq(conn, task_id);
+    let dedup_ref = format!("evidence-409-status:{status}:seq:{transition_seq}");
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM task_comments
+                 WHERE task_id = ?1
+                   AND entry_kind = 'blocker'
+                   AND evidence_ref = ?2
+             )",
+            rusqlite::params![task_id, dedup_ref],
+            |r| r.get(0),
+        )
+        .ok()?;
+    if exists {
+        return None;
+    }
+    let reporter = host_id.trim();
+    let reporter = if reporter.is_empty() {
+        "unknown"
+    } else {
+        reporter
+    };
+    let key_clause = evidence::resolve_idempotency_key(conn, task_id, body)
+        .ok()
+        .map(|k| truncate_key(&k, EVIDENCE_KEY_DISPLAY_MAX_CHARS))
+        .filter(|k| !k.is_empty())
+        .map(|k| format!(" (키: `{k}`)"))
+        .unwrap_or_default();
+    let note = format!(
+        "`{task_title}` ({task_id}) 작업이 현재 `{status}` 상태로 기록된 작업자가 없어, `{reporter}`의 증빙 제출{key_clause} 요청이 409로 거절되었습니다. 작업을 클레임하거나 `verifying` 상태로 옮긴 뒤 다시 제출해 주세요."
+    );
+    db::add_task_comment(
+        conn,
+        task_id,
+        "teamd",
+        &note,
+        None,
+        Some(&dedup_ref),
+        Some("blocker"),
+    )
+    .ok()?;
+    Some(WaitingEvidenceAlert {
+        task_id: task_id.to_string(),
+        task_title,
+        note,
+        area_id,
+    })
+}
+
 pub(super) fn handle_post(
     req: &HttpRequest,
     state: &ServerState,
@@ -134,6 +285,30 @@ pub(super) fn handle_post(
                                     "error": msg,
                                 }),
                             );
+                        }
+                        if matches!(e, DbError::Conflict(_))
+                            && msg.contains("no recorded worker yet")
+                        {
+                            let alert = record_waiting_evidence_alert(&conn, &body, host_id);
+                            drop(conn);
+                            if let Some(alert) = alert {
+                                state.publish(
+                                    "task_comment",
+                                    Some(json!({"task_id": alert.task_id})),
+                                );
+                                if let Some(client) = state.broker_client.clone() {
+                                    let push_text = format_waiting_evidence_push_message(
+                                        &alert.task_id,
+                                        &alert.task_title,
+                                        alert.area_id.as_deref(),
+                                        &alert.note,
+                                    );
+                                    thread::spawn(move || {
+                                        let _ = client.notify_human(&push_text, &[]);
+                                    });
+                                }
+                            }
+                            return db_err_response(e);
                         }
                         return db_err_response(e);
                     }

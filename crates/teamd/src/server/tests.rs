@@ -7928,3 +7928,273 @@ fn zero_install_evidence_and_unauthenticated_heartbeat_guards() {
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn waiting_evidence_409_records_deduplicated_blocker_note() {
+    use std::sync::Mutex;
+
+    // Mock broker capturing every proactive push sent via POST /send-message.
+    let mock_listener = TcpListener::bind("127.0.0.1:0").expect("bind mock broker");
+    let mock_addr = mock_listener.local_addr().unwrap();
+    mock_listener.set_nonblocking(true).unwrap();
+    let mock_stop = Arc::new(AtomicBool::new(false));
+    let mock_stop_bg = mock_stop.clone();
+    let sent_pushes: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let sent_pushes_bg = sent_pushes.clone();
+
+    let mock_thread = thread::spawn(move || {
+        while !mock_stop_bg.load(Ordering::Relaxed) {
+            match mock_listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    if let Ok(req) = HttpRequest::parse(&mut stream) {
+                        if req.method == "POST" && req.path == "/send-message" {
+                            if let Ok(body) = serde_json::from_slice::<Value>(&req.body) {
+                                if let Some(text) = body.get("text").and_then(Value::as_str) {
+                                    sent_pushes_bg.lock().unwrap().push(text.to_string());
+                                }
+                            }
+                            let _ = HttpResponse::json(200, json!({"ok": true, "id": 1}))
+                                .write_to(&mut stream);
+                        } else {
+                            let _ = HttpResponse::json(404, json!({"error": "not found"}))
+                                .write_to(&mut stream);
+                        }
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "teamd_waiting_ev_409_test_{}_{}",
+        std::process::id(),
+        id
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let config = ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: false,
+        evidence_dir: dir.join("evidence"),
+        broker_url: Some(format!("http://{mock_addr}")),
+        watchdog_sec: 0,
+        ..ServerConfig::default()
+    };
+    let handle = TeamServer::bind(config)
+        .expect("bind waiting evidence test server")
+        .serve_in_background();
+    let base = format!("http://{}", handle.addr());
+    let make_task = hub_with_docs_area(&base);
+    let bob = McpAgent::connect(&base, "bob");
+
+    let task_title = "결제 알림 검증 태스크";
+    let task_id = make_task(json!({"status": "queued", "title": task_title}));
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        db::transition_task(&conn, &task_id, "requeued", "teamd", None, None, None).unwrap();
+    }
+
+    let payload = |idem_key: Option<&str>| {
+        let mut v = json!({
+            "task_id": task_id,
+            "fork_id": format!("fork-{task_id}"),
+            "coder_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "abcdef1234567890",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        });
+        if let Some(k) = idem_key {
+            v["idempotency_key"] = json!(k);
+        }
+        v
+    };
+
+    let blocker_notes = || -> Vec<Value> {
+        let (code, tl) = http_json(
+            "GET",
+            &format!("{base}/api/tasks/{task_id}/timeline"),
+            None,
+            None,
+        );
+        assert_eq!(code, 200, "timeline failed: {tl:?}");
+        tl["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "blocker")
+            .cloned()
+            .collect()
+    };
+
+    let wait_for_pushes = |expected: usize| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if sent_pushes.lock().unwrap().len() >= expected {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    };
+
+    // 1st 409 uses a very long key (200 chars, multi-byte UTF-8) to verify safe truncation.
+    let long_key = "키".repeat(200);
+    let expected_prefix = "키".repeat(24);
+    let (c1, b1) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(payload(Some(&long_key))),
+        Some(&bob.token),
+    );
+    assert_eq!(c1, 409, "expected 409: {b1:?}");
+    assert!(
+        b1["error"].as_str().unwrap_or("").contains("no recorded worker yet"),
+        "unexpected error body: {b1:?}"
+    );
+
+    // Send 39 more distinct idempotency_keys while the task stays in `requeued` (40 total).
+    for i in 2..=40 {
+        let key = format!("idem-req-{i}-distinct");
+        let (ci, bi) = http_json(
+            "POST",
+            &format!("{base}/evidence"),
+            Some(payload(Some(&key))),
+            Some(&bob.token),
+        );
+        assert_eq!(ci, 409, "expected 409 on request {i}: {bi:?}");
+    }
+    // Also send a request without an explicit idempotency_key.
+    let (c_none, _) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(payload(None)),
+        Some(&bob.token),
+    );
+    assert_eq!(c_none, 409);
+
+    wait_for_pushes(1);
+    thread::sleep(Duration::from_millis(80));
+
+    let notes1 = blocker_notes();
+    assert_eq!(
+        notes1.len(),
+        1,
+        "40 distinct keys in same status must emit exactly 1 blocker note: {notes1:?}"
+    );
+    assert_eq!(notes1[0]["author"], "teamd");
+    let ref1 = notes1[0]["evidence_ref"].as_str().unwrap_or("");
+    assert!(
+        ref1.starts_with("evidence-409-status:requeued:seq:"),
+        "unexpected evidence_ref: {ref1}"
+    );
+    let body_text = notes1[0]["body"].as_str().unwrap_or("");
+    assert!(body_text.contains(task_title), "missing task title: {body_text}");
+    assert!(body_text.contains(&task_id), "missing task id: {body_text}");
+    assert!(body_text.contains("requeued"), "missing status: {body_text}");
+    assert!(body_text.contains("bob"), "missing reporter: {body_text}");
+    assert!(
+        body_text.contains(&format!("{expected_prefix}...")),
+        "expected truncated key prefix: {body_text}"
+    );
+    assert!(
+        !body_text.contains(&long_key),
+        "full 200-char key must not appear: {body_text}"
+    );
+    assert!(
+        body_text.contains("409로 거절"),
+        "expected Korean blocker wording: {body_text}"
+    );
+
+    let pushes1 = sent_pushes.lock().unwrap().clone();
+    assert_eq!(
+        pushes1.len(),
+        1,
+        "40 distinct keys in same status must emit exactly 1 push: {pushes1:?}"
+    );
+    let push1 = &pushes1[0];
+    assert!(push1.contains(task_title), "push missing title: {push1}");
+    assert!(push1.contains(&task_id), "push missing task_id: {push1}");
+    assert!(push1.contains("증빙 대기 안내"), "push missing Korean header: {push1}");
+    assert!(!push1.contains("[선택지]"), "push must not contain [선택지]: {push1}");
+    assert!(!push1.contains("위험 감수 승인"), "push must not contain fake choice: {push1}");
+    assert!(!push1.contains("수정 후 재검증"), "push must not contain fake choice: {push1}");
+    assert!(!push1.contains("작업 보류"), "push must not contain fake choice: {push1}");
+    assert!(!push1.contains(&long_key), "push must not contain full long key: {push1}");
+
+    // Transitioning away and back (`requeued` -> `queued` -> `running` -> `requeued`)
+    // resets dedup cleanly so a fresh waiting-evidence 409 emits exactly one new alert.
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        db::transition_task(&conn, &task_id, "queued", "teamd", None, None, None).unwrap();
+        db::transition_task(&conn, &task_id, "dispatched", "teamd", None, None, None).unwrap();
+        db::transition_task(&conn, &task_id, "accepted", "teamd", None, None, None).unwrap();
+        db::transition_task(&conn, &task_id, "running", "teamd", None, None, None).unwrap();
+        db::transition_task(&conn, &task_id, "requeued", "teamd", None, None, None).unwrap();
+    }
+
+    // No-op transition (`requeued` -> `requeued`) will be checked after the fresh alert.
+    let (cr1, br1) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(payload(Some("after-transition-1"))),
+        Some(&bob.token),
+    );
+    assert_eq!(cr1, 409, "expected 409 after transition back: {br1:?}");
+
+    {
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        db::transition_task(&conn, &task_id, "requeued", "teamd", None, None, None).unwrap();
+    }
+    let (cr2, _) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(payload(Some("after-transition-2"))),
+        Some(&bob.token),
+    );
+    assert_eq!(cr2, 409);
+
+    wait_for_pushes(2);
+    thread::sleep(Duration::from_millis(80));
+
+    let notes2 = blocker_notes();
+    assert_eq!(
+        notes2.len(),
+        2,
+        "transition round-trip must allow exactly 1 fresh blocker note: {notes2:?}"
+    );
+    let ref2 = notes2
+        .iter()
+        .find_map(|n| {
+            let r = n["evidence_ref"].as_str()?;
+            (r != ref1).then_some(r)
+        })
+        .expect("second note must have a new transition seq evidence_ref");
+    assert!(
+        ref2.starts_with("evidence-409-status:requeued:seq:"),
+        "unexpected second evidence_ref: {ref2}"
+    );
+    assert_eq!(
+        sent_pushes.lock().unwrap().len(),
+        2,
+        "transition round-trip must emit exactly 1 fresh push"
+    );
+
+    handle.shutdown();
+    mock_stop.store(true, Ordering::Relaxed);
+    let _ = mock_thread.join();
+    let _ = std::fs::remove_dir_all(&dir);
+}
