@@ -543,7 +543,7 @@
       { key: 'due_at', id: 'itDue', norm: v => String(v ?? '').trim(), fromTask: tk => fmtIsoInput(tk.due_at) },
       { key: 'depends_on', id: 'itDeps', norm: v => String(v ?? '').split(',').map(s => s.trim()).filter(Boolean).join(','), fromTask: tk => parseList(tk.depends_on).join(', ') },
       { key: 'parent_task_id', id: 'itParent', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.parent_task_id ?? '') },
-      { key: 'assignee_id', id: 'itAssignee', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.assignee_id ?? '') },
+      { key: 'assignee_id', id: 'itAssignee', norm: v => String(v ?? '').trim(), fromTask: tk => getTaskAssigneeValue(tk) },
       { key: 'priority', id: 'itPrio', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.priority ?? 'P1') },
       { key: 'description', id: 'itDesc', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.description ?? '') },
       { key: 'spec_path', id: 'itSpecPath', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.spec_path ?? '') },
@@ -579,7 +579,18 @@
       const nextBaseline = snapshotTaskBaseline(fresh);
       for (const f of TASK_FORM_FIELDS) {
         const el = document.getElementById(f.id);
-        if (!el || dirtyKeys.has(f.key)) continue;
+        if (!el) continue;
+        if (f.id === 'itAssignee') {
+          const targetVal = dirtyKeys.has(f.key) ? String(el.value ?? '').trim() : nextBaseline[f.key];
+          el.innerHTML = buildAssigneeSelectOptionsHtml(
+            fresh.project_id || t.project_id || state.projectId,
+            targetVal,
+            { unassignedLabel: '담당 없음' }
+          );
+          el.value = targetVal;
+          continue;
+        }
+        if (dirtyKeys.has(f.key)) continue;
         el.value = nextBaseline[f.key];
       }
       formBaseline = nextBaseline;
