@@ -282,6 +282,103 @@ pub(super) fn resolve_credential_token(
     })
 }
 
+pub(super) fn init_revoked_sessions_table(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS revoked_sessions (
+            token_hash TEXT PRIMARY KEY,
+            expires_at INTEGER NOT NULL,
+            revoked_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_revoked_sessions_expires_at
+            ON revoked_sessions(expires_at);",
+    )
+}
+
+pub(super) fn revoke_session_token(
+    conn: &Connection,
+    token: &str,
+    expires_at_sec: u64,
+    now_sec: u64,
+) -> Result<(), rusqlite::Error> {
+    let token_hash = db::hash_token(token);
+    let expires_i64 = i64::try_from(expires_at_sec).unwrap_or(i64::MAX);
+    let now_i64 = i64::try_from(now_sec).unwrap_or(i64::MAX);
+    conn.execute(
+        "DELETE FROM revoked_sessions WHERE expires_at <= ?1",
+        [now_i64],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO revoked_sessions (token_hash, expires_at, revoked_at)
+         VALUES (?1, ?2, ?3)",
+        rusqlite::params![token_hash, expires_i64, now_i64],
+    )?;
+    Ok(())
+}
+
+pub(super) fn is_session_token_revoked(conn: &Connection, token: &str, now_sec: u64) -> bool {
+    let token_hash = db::hash_token(token);
+    let now_i64 = i64::try_from(now_sec).unwrap_or(i64::MAX);
+    let res: Result<bool, rusqlite::Error> = conn
+        .query_row(
+            "SELECT 1 FROM revoked_sessions WHERE token_hash = ?1 AND expires_at > ?2 LIMIT 1",
+            rusqlite::params![token_hash, now_i64],
+            |_| Ok(true),
+        )
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(false),
+            other => Err(other),
+        });
+    // Fail closed if the revocation lookup encounters a database error.
+    res.unwrap_or(true)
+}
+
+/// Invalidate the caller's `teamd_session` cookie server-side on logout.
+///
+/// Handles both paired browser credentials (`cred.<hex>`) and signed password
+/// session cookies. Invalid or expired cookies are ignored without writing to DB.
+pub(super) fn invalidate_session_on_logout(
+    req: &HttpRequest,
+    state: &ServerState,
+) -> Result<(), HttpResponse> {
+    let Some(cookie_val) = req
+        .header("cookie")
+        .and_then(|c| extract_cookie(Some(c), SESSION_COOKIE_NAME))
+    else {
+        return Ok(());
+    };
+    if cookie_val.starts_with(CREDENTIAL_PREFIX) {
+        let secret_hash = db::hash_token(cookie_val);
+        let revoked_cred_id = {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            let row = db::lookup_access_credential_by_secret_hash(&conn, &secret_hash)
+                .map_err(db_err_response)?;
+            match row.as_ref().and_then(|r| r.get("cred_id")).and_then(Value::as_str) {
+                Some(cred_id) => {
+                    let revoked = db::revoke_access_credential(&conn, cred_id, db::now_ms())
+                        .map_err(db_err_response)?;
+                    revoked.then(|| cred_id.to_string())
+                }
+                None => None,
+            }
+        };
+        if let Some(cred_id) = revoked_cred_id {
+            state.publish(
+                "access_credential_revoked",
+                Some(json!({"credential_id": cred_id})),
+            );
+        }
+        return Ok(());
+    }
+    if state.auth.mode.password_enabled() {
+        if let Some(exp) = state.auth.verified_session_expiry(cookie_val) {
+            let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+            revoke_session_token(&conn, cookie_val, exp, now_unix_sec())
+                .map_err(|e| HttpResponse::json(500, json!({"error": e.to_string()})))?;
+        }
+    }
+    Ok(())
+}
+
 /// Resolve the effective caller identity of a request, strongest signal first.
 pub(super) fn resolve_access(req: &HttpRequest, state: &ServerState, _peer_ip: &str) -> RequestAccess {
     // 1. Owner credential presented as a Bearer token (`cred.<hex>`).
@@ -311,7 +408,7 @@ pub(super) fn resolve_access(req: &HttpRequest, state: &ServerState, _peer_ip: &
     // 3. Human owner session (password cookie / Cloudflare Access JWT). Skipped in
     //    open (`none`) mode, where `authenticate_human` would authenticate everyone.
     if state.auth.mode.is_enabled() {
-        if let Some(id) = state.auth.authenticate_human(req) {
+        if let Some(id) = state.authenticate_human(req) {
             return RequestAccess::OwnerSession {
                 user: id.user,
                 provider: id.provider.to_string(),

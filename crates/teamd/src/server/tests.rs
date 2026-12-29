@@ -1230,7 +1230,7 @@ fn dual_auth_both_mode_password_cloudflare_rate_limit_and_device_exemptions() {
     assert_eq!(me_pw["user"], "admin");
     assert_eq!(me_pw["provider"], "password");
 
-    // 6. POST /api/auth/logout clears cookie
+    // 6. POST /api/auth/logout clears cookie and invalidates the session server-side
     let (s, clear_cookie, logout_res) = http_json_with_headers(
         "POST",
         &format!("{base}/api/auth/logout"),
@@ -1243,6 +1243,15 @@ fn dual_auth_both_mode_password_cloudflare_rate_limit_and_device_exemptions() {
     let clear_hdr = clear_cookie.expect("expected clearing Set-Cookie");
     assert!(clear_hdr.starts_with("teamd_session=;"));
     assert!(clear_hdr.contains("Max-Age=0"));
+
+    // Reusing the logged-out cookie is rejected.
+    let (s, _, _) = http_json_with_headers(
+        "GET",
+        &format!("{base}/api/projects"),
+        None,
+        &[("Cookie", &cookie_pair)],
+    );
+    assert_eq!(s, 401);
 
     // 7. Cloudflare Access RS256-verified JWT via Cf-Access-Jwt-Assertion header -> 200
     let (s, _, _) = http_json_with_headers(
@@ -1301,7 +1310,20 @@ fn dual_auth_both_mode_password_cloudflare_rate_limit_and_device_exemptions() {
     let _ = crate::auth::unregister_cf_jwks_verifier(test_domain);
 
     // 8. Device /heartbeat exempt from human login gate (uses device Bearer token)
-    // First create a task & device using authenticated admin session
+    // Log in again to get a fresh session for creating the test task & device.
+    let (s, fresh_set_cookie, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/auth/login"),
+        Some(json!({"username": "admin", "password": "correct-horse-battery"})),
+        &[("X-Forwarded-For", "198.51.100.10")],
+    );
+    assert_eq!(s, 200);
+    let active_cookie = fresh_set_cookie
+        .expect("expected Set-Cookie header")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
     let (s, _, created_task) = http_json_with_headers(
         "POST",
         &format!("{base}/api/tasks"),
@@ -1311,7 +1333,7 @@ fn dual_auth_both_mode_password_cloudflare_rate_limit_and_device_exemptions() {
             "title": "Auth exempt device heartbeat test",
             "priority": "P1"
         })),
-        &[("Cookie", &cookie_pair)],
+        &[("Cookie", &active_cookie)],
     );
     assert_eq!(s, 201);
     let task_id = created_task["task_id"].as_str().unwrap().to_string();
@@ -1324,7 +1346,7 @@ fn dual_auth_both_mode_password_cloudflare_rate_limit_and_device_exemptions() {
             "display_name": "Auth Test Worker",
             "tailscale_ip": "100.64.9.55"
         })),
-        &[("Cookie", &cookie_pair)],
+        &[("Cookie", &active_cookie)],
     );
     assert_eq!(s, 201);
     let dev_token = dev["token"].as_str().unwrap().to_string();
@@ -3197,6 +3219,272 @@ fn dpop_credential_pairing_proof_and_revocation_e2e() {
     assert_eq!(s, 200);
     assert_eq!(me["authenticated"], false);
     assert_eq!(me["require_sign_in"], true);
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn logout_invalidates_password_session_and_keeps_other_sessions() {
+    let pw_hash = crate::auth::hash_password_with_iterations("correct-horse-battery", 1_000);
+    let auth = AuthConfig {
+        mode: AuthMode::Password,
+        admin_user: "admin".to_string(),
+        admin_password_hash: Some(pw_hash),
+        session_secret: "test-session-secret-0123456789abcdef".to_string(),
+        session_ttl_sec: 3600,
+        ..AuthConfig::default()
+    };
+
+    let (handle, dir) = start_test_server_with_auth(true, auth.clone());
+    let base = format!("http://{}", handle.addr());
+
+    // Issue two independent sessions back-to-back.
+    let (s1, sc1, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/auth/login"),
+        Some(json!({"username": "admin", "password": "correct-horse-battery"})),
+        &[],
+    );
+    assert_eq!(s1, 200);
+    let cookie_1 = sc1.unwrap().split(';').next().unwrap().to_string();
+
+    let (s2, sc2, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/auth/login"),
+        Some(json!({"username": "admin", "password": "correct-horse-battery"})),
+        &[],
+    );
+    assert_eq!(s2, 200);
+    let cookie_2 = sc2.unwrap().split(';').next().unwrap().to_string();
+    assert_ne!(cookie_1, cookie_2, "each login must issue a distinct session token");
+
+    // Both sessions work before logout.
+    for cookie in [&cookie_1, &cookie_2] {
+        let (s, _, _) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/projects"),
+            None,
+            &[("Cookie", cookie)],
+        );
+        assert_eq!(s, 200);
+        let (s, _, me) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/auth/me"),
+            None,
+            &[("Cookie", cookie)],
+        );
+        assert_eq!(s, 200);
+        assert_eq!(me["authenticated"], true);
+    }
+
+    // Log out session 1.
+    let (s, clear_cookie, logout_res) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/auth/logout"),
+        None,
+        &[("Cookie", &cookie_1)],
+    );
+    assert_eq!(s, 200);
+    assert_eq!(logout_res["ok"], true);
+    assert_eq!(logout_res["authenticated"], false);
+    assert!(clear_cookie.unwrap().contains("Max-Age=0"));
+
+    // Reusing session 1 must be rejected on protected routes and MCP, and unauthenticated on /api/auth/me.
+    let (s, _, _) = http_json_with_headers(
+        "GET",
+        &format!("{base}/api/projects"),
+        None,
+        &[("Cookie", &cookie_1)],
+    );
+    assert_eq!(s, 401, "logged-out session cookie must return 401 on /api/projects");
+
+    let (s, _, _) = http_json_with_headers(
+        "GET",
+        &format!("{base}/api/team/stream"),
+        None,
+        &[("Cookie", &cookie_1)],
+    );
+    assert_eq!(s, 401, "logged-out session cookie must return 401 on /api/team/stream");
+
+    let (s, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/mcp"),
+        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})),
+        &[("Cookie", &cookie_1)],
+    );
+    assert_eq!(s, 401, "logged-out session cookie must return 401 on /mcp");
+
+    let (s, _, me_after) = http_json_with_headers(
+        "GET",
+        &format!("{base}/api/auth/me"),
+        None,
+        &[("Cookie", &cookie_1)],
+    );
+    assert_eq!(s, 200);
+    assert_eq!(me_after["authenticated"], false);
+
+    // Session 2 remains active.
+    let (s, _, _) = http_json_with_headers(
+        "GET",
+        &format!("{base}/api/projects"),
+        None,
+        &[("Cookie", &cookie_2)],
+    );
+    assert_eq!(s, 200, "second independent session must remain valid");
+    let (s, _, me_2) = http_json_with_headers(
+        "GET",
+        &format!("{base}/api/auth/me"),
+        None,
+        &[("Cookie", &cookie_2)],
+    );
+    assert_eq!(s, 200);
+    assert_eq!(me_2["authenticated"], true);
+
+    // Invalid cookie logout clears the browser cookie without inserting revocation rows.
+    let (s, clear_bogus, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/auth/logout"),
+        None,
+        &[("Cookie", "teamd_session=not-a-valid-token.sig")],
+    );
+    assert_eq!(s, 200);
+    assert!(clear_bogus.unwrap().contains("Max-Age=0"));
+
+    let db_path = dir.join("teamd.db");
+    {
+        let conn = db::connect(&db_path).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM revoked_sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1, "only valid signed session token should be recorded");
+    }
+
+    // Revocation persists across server restart with the same DB and session_secret.
+    handle.shutdown();
+    let restart_cfg = ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path,
+        seed: false,
+        evidence_dir: dir.join("evidence"),
+        web_dir: None,
+        github_token: None,
+        broker_url: None,
+        broker_token: None,
+        watchdog_sec: 0,
+        github_sync_sec: 0,
+        require_cross_device: false,
+        sse_keepalive_sec: 2,
+        trust_proxy_headers: false,
+        auth,
+        relay_url: None,
+        relay_key_file: None,
+    };
+    let restarted = TeamServer::bind(restart_cfg)
+        .expect("restart server")
+        .serve_in_background();
+    let rbase = format!("http://{}", restarted.addr());
+
+    let (s, _, _) = http_json_with_headers(
+        "GET",
+        &format!("{rbase}/api/projects"),
+        None,
+        &[("Cookie", &cookie_1)],
+    );
+    assert_eq!(s, 401, "revoked session must remain invalid after restart");
+    let (s, _, _) = http_json_with_headers(
+        "GET",
+        &format!("{rbase}/api/projects"),
+        None,
+        &[("Cookie", &cookie_2)],
+    );
+    assert_eq!(s, 200, "active session must remain valid after restart");
+
+    restarted.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn logout_invalidates_paired_browser_session_cookie() {
+    let auth = AuthConfig {
+        mode: AuthMode::Password,
+        admin_user: "admin".to_string(),
+        admin_password_hash: Some(crate::auth::hash_password_with_iterations("correct-horse-battery", 1_000)),
+        session_secret: "test-session-secret-0123456789abcdef".to_string(),
+        session_ttl_sec: 3600,
+        ..AuthConfig::default()
+    };
+    let (handle, dir) = start_test_server_with_auth(true, auth);
+    let base = format!("http://{}", handle.addr());
+
+    let (_, pw_set_cookie, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/auth/login"),
+        Some(json!({"username": "admin", "password": "correct-horse-battery"})),
+        &[],
+    );
+    let pw_cookie = pw_set_cookie.unwrap().split(';').next().unwrap().to_string();
+
+    let pair_exchange = |label: &str| {
+        let (s, _, pair) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/pair"),
+            Some(json!({"label": label})),
+            &[("Cookie", &pw_cookie)],
+        );
+        assert_eq!(s, 201);
+        let code = pair["code"].as_str().unwrap().to_string();
+        let (s, sc, _) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/exchange"),
+            Some(json!({"code": code, "mode": "browser", "label": label})),
+            &[],
+        );
+        assert_eq!(s, 200);
+        sc.unwrap().split(';').next().unwrap().to_string()
+    };
+
+    let pair_1 = pair_exchange("browser-1");
+    let pair_2 = pair_exchange("browser-2");
+    assert_ne!(pair_1, pair_2);
+
+    // Both paired browser cookies work initially.
+    for cookie in [&pair_1, &pair_2] {
+        let (s, _, _) = http_json_with_headers(
+            "GET",
+            &format!("{base}/api/projects"),
+            None,
+            &[("Cookie", cookie)],
+        );
+        assert_eq!(s, 200);
+    }
+
+    // Logging out with paired cookie 1 revokes it immediately.
+    let (s, clear_cookie, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/auth/logout"),
+        None,
+        &[("Cookie", &pair_1)],
+    );
+    assert_eq!(s, 200);
+    assert!(clear_cookie.unwrap().contains("Max-Age=0"));
+
+    let (s, _, _) = http_json_with_headers(
+        "GET",
+        &format!("{base}/api/projects"),
+        None,
+        &[("Cookie", &pair_1)],
+    );
+    assert_eq!(s, 401, "logged-out paired browser cookie must return 401");
+
+    let (s, _, _) = http_json_with_headers(
+        "GET",
+        &format!("{base}/api/projects"),
+        None,
+        &[("Cookie", &pair_2)],
+    );
+    assert_eq!(s, 200, "second paired browser cookie must remain valid");
 
     handle.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
