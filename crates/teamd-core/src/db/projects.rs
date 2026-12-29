@@ -97,15 +97,19 @@ fn project_summary(
 
     let task_rows = query_maps(
         conn,
-        "SELECT status, pr_number, lease_until, last_heartbeat, updated_at FROM tasks WHERE project_id = ?",
+        "SELECT status, pr_number, lease_until, last_heartbeat, updated_at, proposed_by_person_id, approved_at FROM tasks WHERE project_id = ?",
         &[SqlValue::Text(project_id.to_string())],
     )?;
-    let task_total = task_rows.len();
-    let task_done = task_rows
+    let countable_tasks: Vec<&Map<String, Value>> = task_rows
         .iter()
-        .filter(|t| map_str(t, "status") == Some("done"))
+        .filter(|t| is_countable_progress_task_map(t))
+        .collect();
+    let task_total = countable_tasks.len();
+    let task_done = countable_tasks
+        .iter()
+        .filter(|t| is_done_progress_task_map(t))
         .count();
-    let task_running = task_rows
+    let task_running = countable_tasks
         .iter()
         .filter(|t| {
             map_str(t, "status")
@@ -113,7 +117,7 @@ fn project_summary(
                 .unwrap_or(false)
         })
         .count();
-    let task_blocked = task_rows
+    let task_blocked = countable_tasks
         .iter()
         .filter(|t| map_str(t, "status") == Some("blocked"))
         .count();
@@ -127,7 +131,7 @@ fn project_summary(
     let mut task_queued = 0usize;
     let mut live_lease_until: Option<i64> = None;
     let mut last_active_at: Option<i64> = None;
-    for task in &task_rows {
+    for task in &countable_tasks {
         let status = map_str(task, "status").unwrap_or("");
         if matches!(status, "dispatched" | "accepted") {
             task_assigned_waiting += 1;
