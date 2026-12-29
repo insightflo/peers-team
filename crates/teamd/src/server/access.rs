@@ -521,6 +521,7 @@ pub(super) fn handle_auth_me(state: &ServerState, access: &RequestAccess) -> Htt
         "password_enabled": state.auth.mode.password_enabled(),
         "cloudflare_enabled": state.auth.mode.cloudflare_enabled(),
         "require_sign_in": require_sign_in,
+        "public_url_configured": state.public_url.is_some(),
         "credential_id": access.credential_id(),
         "via": access.via(),
     });

@@ -28,6 +28,7 @@ fn start_test_server_with_auth(seed: bool, auth: AuthConfig) -> (ServerHandle, P
         seed,
         evidence_dir,
         web_dir: None,
+        public_url: None,
         github_token: None,
         broker_url: None,
         broker_token: None,

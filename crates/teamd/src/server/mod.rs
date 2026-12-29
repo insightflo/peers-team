@@ -55,6 +55,7 @@ use access::*;
 use interactions::*;
 use limits::*;
 use mcp_gateway::*;
+pub(crate) use people::{is_loopback_url, normalize_public_url};
 use routes_get::*;
 use routes_mutate::*;
 use routes_post::*;
@@ -311,6 +312,8 @@ pub struct ServerConfig {
     pub seed: bool,
     pub evidence_dir: PathBuf,
     pub web_dir: Option<PathBuf>,
+    /// Public hub base URL used when constructing invite and join links (`TEAMD_PUBLIC_URL`).
+    pub public_url: Option<String>,
     pub github_token: Option<String>,
     pub broker_url: Option<String>,
     pub broker_token: Option<String>,
@@ -346,6 +349,7 @@ impl Default for ServerConfig {
             seed: false,
             evidence_dir: PathBuf::from(".teamd-evidence"),
             web_dir: None,
+            public_url: None,
             github_token: None,
             broker_url: None,
             broker_token: None,
@@ -373,6 +377,7 @@ pub(crate) struct ServerState {
     pub(crate) github_sync_lock: Mutex<()>,
     pub(crate) bus: EventBus,
     pub(crate) web_dir: Option<PathBuf>,
+    pub(crate) public_url: Option<String>,
     pub(crate) evidence_dir: PathBuf,
     pub(crate) github_client: Option<GitHubClient>,
     pub(crate) github_sync_every: Option<Duration>,
@@ -582,6 +587,18 @@ impl TeamServer {
         let relay_status = relay_uplink.as_ref().map(HostUplinkHandle::status);
 
         let trusted_proxy_ips = parse_trusted_proxy_list(&config.trusted_proxy_ips)?;
+        let public_url = match config
+            .public_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => Some(
+                normalize_public_url(raw)
+                    .map_err(|e| format!("invalid public_url '{raw}': {e}"))?,
+            ),
+            None => None,
+        };
 
         let state = Arc::new(ServerState {
             db: Mutex::new(conn),
@@ -589,6 +606,7 @@ impl TeamServer {
             github_sync_lock: Mutex::new(()),
             bus,
             web_dir: config.web_dir,
+            public_url,
             evidence_dir: config.evidence_dir,
             github_client,
             github_sync_every: (config.github_sync_sec > 0)
