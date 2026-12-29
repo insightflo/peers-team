@@ -7,7 +7,7 @@ import sqlite3
 from typing import Any
 
 from .db import (
-    _task_device_silent_info,
+    _task_device_presence_info,
     now_ms as _db_now_ms,
 )
 
@@ -612,13 +612,15 @@ def build_inflight_board(
         assignee_id = task.get("assignee_id")
         member = members.get(assignee_id) if assignee_id else None
         dev = devices.get(member["host_id"]) if member and member.get("host_id") else None
-        device_silent, device_silent_minutes = _task_device_silent_info(
+        pres_info = _task_device_presence_info(
             task.get("status"),
             assignee_id,
             dev.get("last_seen_at") if dev else None,
             dev.get("status") if dev else None,
             current_ms,
         )
+        device_silent = pres_info["device_silent"]
+        device_silent_minutes = pres_info["device_silent_minutes"]
         assignee = {
             "peer_id": member["peer_id"] if member else assignee_id,
             "display_name": member["display_name"] if member else None,
@@ -660,8 +662,11 @@ def build_inflight_board(
             "mergeable_state": area.get("mergeable_state"),
             "area_violation": area_violation,
             "merge_danger_door": merge_danger_door,
+            "device_presence": pres_info["device_presence"],
             "device_silent": device_silent,
             "device_silent_minutes": device_silent_minutes,
+            "maybe_stuck": pres_info["maybe_stuck"],
+            "stuck_reason": pres_info["stuck_reason"],
             "reworks": int(task.get("reworks") or 0),
             "attempt": int(task.get("attempt") or 0),
             "need_you": need_you,

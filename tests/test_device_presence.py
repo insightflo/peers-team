@@ -166,7 +166,7 @@ class TestDevicePresence(unittest.TestCase):
 
         skew = db.compute_device_presence(BASE_NOW_MS + 5_000, now=BASE_NOW_MS)
         self.assertEqual(
-            skew, {"presence": "online", "age_ms": 0, "silent_minutes": 0}
+            skew, {"presence": "online", "age_ms": 0, "silent_minutes": None}
         )
 
         at_online = db.compute_device_presence(
@@ -177,7 +177,7 @@ class TestDevicePresence(unittest.TestCase):
             {
                 "presence": "online",
                 "age_ms": db.PRESENCE_ONLINE_MS,
-                "silent_minutes": 2,
+                "silent_minutes": None,
             },
         )
 
@@ -185,6 +185,7 @@ class TestDevicePresence(unittest.TestCase):
             BASE_NOW_MS - db.PRESENCE_ONLINE_MS - 1, now=BASE_NOW_MS
         )
         self.assertEqual(past_online["presence"], "slow")
+        self.assertIsNone(past_online["silent_minutes"])
 
         at_slow = db.compute_device_presence(
             BASE_NOW_MS - db.PRESENCE_SLOW_MS, now=BASE_NOW_MS
@@ -194,7 +195,7 @@ class TestDevicePresence(unittest.TestCase):
             {
                 "presence": "slow",
                 "age_ms": db.PRESENCE_SLOW_MS,
-                "silent_minutes": 10,
+                "silent_minutes": None,
             },
         )
 
@@ -203,6 +204,20 @@ class TestDevicePresence(unittest.TestCase):
         )
         self.assertEqual(past_slow["presence"], "silent")
         self.assertEqual(past_slow["silent_minutes"], 10)
+
+        revoked = db.compute_device_presence(
+            BASE_NOW_MS - 50 * MIN_MS, status="revoked", now=BASE_NOW_MS
+        )
+        self.assertEqual(
+            revoked,
+            {"presence": "revoked", "age_ms": None, "silent_minutes": None},
+        )
+
+        zero_ts = db.compute_device_presence(0, now=BASE_NOW_MS)
+        self.assertEqual(
+            zero_ts,
+            {"presence": "never", "age_ms": None, "silent_minutes": None},
+        )
 
     def test_repro_five_devices_one_silent_50m_and_fresh_heartbeat_recovery(
         self,
@@ -256,27 +271,51 @@ class TestDevicePresence(unittest.TestCase):
                 self.assertEqual(ov["kpi"]["silent_devices"], 1)
                 self.assertEqual(ov["kpi"]["never_devices"], 0)
                 self.assertEqual(ov["kpi"]["total_devices"], 5)
-                self.assertEqual(ov["kpi"]["active_tasks"], 0)
+                # active_tasks is counted by status only; live_working_tasks/stuck_tasks split it.
+                self.assertEqual(ov["kpi"]["active_tasks"], 1)
+                self.assertEqual(ov["kpi"]["live_working_tasks"], 0)
+                self.assertEqual(ov["kpi"]["stuck_tasks"], 1)
+                self.assertEqual(ov["kpi"]["quiet_tasks"], 1)
+                self.assertEqual(ov["counts"]["stuck_tasks"], 1)
+                self.assertEqual(ov["counts"]["quiet_tasks"], 1)
+                self.assertEqual(ov["counts"]["external_waiting_threads"], 0)
+                self.assertEqual(len(ov["stuck_tasks"]), 1)
+                self.assertEqual(ov["stuck_tasks"][0]["task_id"], "T-SILENT")
+                self.assertTrue(ov["stuck_tasks"][0]["maybe_stuck"])
+                self.assertEqual(ov["stuck_tasks"][0]["stuck_reason"], "50분째 신호 없음")
+                self.assertEqual(ov["stuck_tasks"][0]["device_presence"], "silent")
+                self.assertEqual(devices["d5"]["members"][0]["quiet_tasks"], 1)
 
                 tasks = {t["task_id"]: t for t in db.list_tasks(conn, project_id=pid)}
+                self.assertEqual(tasks["T-SILENT"]["device_presence"], "silent")
                 self.assertTrue(tasks["T-SILENT"]["device_silent"])
                 self.assertEqual(tasks["T-SILENT"]["device_silent_minutes"], 50)
+                self.assertTrue(tasks["T-SILENT"]["maybe_stuck"])
+                self.assertEqual(tasks["T-SILENT"]["stuck_reason"], "50분째 신호 없음")
+                self.assertEqual(tasks["T-QUEUED"]["device_presence"], "silent")
                 self.assertFalse(tasks["T-QUEUED"]["device_silent"])
                 self.assertIsNone(tasks["T-QUEUED"]["device_silent_minutes"])
+                self.assertFalse(tasks["T-QUEUED"]["maybe_stuck"])
+                self.assertIsNone(tasks["T-QUEUED"]["stuck_reason"])
                 self.assertFalse(tasks["T-DONE"]["device_silent"])
                 self.assertIsNone(tasks["T-DONE"]["device_silent_minutes"])
+                self.assertFalse(tasks["T-DONE"]["maybe_stuck"])
 
                 single = db.get_task(conn, "T-SILENT")
                 assert single is not None
+                self.assertEqual(single["device_presence"], "silent")
                 self.assertTrue(single["device_silent"])
                 self.assertEqual(single["device_silent_minutes"], 50)
+                self.assertTrue(single["maybe_stuck"])
+                self.assertEqual(single["stuck_reason"], "50분째 신호 없음")
 
                 proj = db.get_project(conn, pid)
                 assert proj is not None
-                self.assertEqual(proj["summary"]["task_running"], 0)
+                self.assertEqual(proj["summary"]["task_running"], 1)
+                self.assertEqual(proj["summary"]["task_quiet_device"], 1)
 
                 ms = db.list_milestones(conn, project_id=pid)[0]
-                self.assertEqual(ms["running_count"], 0)
+                self.assertEqual(ms["running_count"], 1)
 
                 board = inflight.build_inflight_board(
                     conn, project_id=pid, now=BASE_NOW_MS
@@ -285,8 +324,11 @@ class TestDevicePresence(unittest.TestCase):
                     it for sec in board["sections"] for it in sec["items"]
                 ]
                 silent_item = next(it for it in items if it["id"] == "T-SILENT")
+                self.assertEqual(silent_item["device_presence"], "silent")
                 self.assertTrue(silent_item["device_silent"])
                 self.assertEqual(silent_item["device_silent_minutes"], 50)
+                self.assertTrue(silent_item["maybe_stuck"])
+                self.assertEqual(silent_item["stuck_reason"], "50분째 신호 없음")
                 self.assertFalse(silent_item["assignee"]["active_now"])
 
                 # Lease reassignment rules remain untouched: active lease stays running.
@@ -308,11 +350,17 @@ class TestDevicePresence(unittest.TestCase):
                 self.assertEqual(ov_after["kpi"]["silent_devices"], 0)
                 self.assertEqual(ov_after["kpi"]["total_devices"], 5)
                 self.assertEqual(ov_after["kpi"]["active_tasks"], 1)
+                self.assertEqual(ov_after["kpi"]["live_working_tasks"], 1)
+                self.assertEqual(ov_after["kpi"]["stuck_tasks"], 0)
+                self.assertEqual(ov_after["stuck_tasks"], [])
 
                 task_after = db.get_task(conn, "T-SILENT")
                 assert task_after is not None
+                self.assertEqual(task_after["device_presence"], "online")
                 self.assertFalse(task_after["device_silent"])
                 self.assertIsNone(task_after["device_silent_minutes"])
+                self.assertFalse(task_after["maybe_stuck"])
+                self.assertIsNone(task_after["stuck_reason"])
 
                 board_after = inflight.build_inflight_board(
                     conn, project_id=pid, now=BASE_NOW_MS
@@ -391,13 +439,17 @@ class TestDevicePresence(unittest.TestCase):
             with mock.patch("teamd.db.now_ms", return_value=BASE_NOW_MS):
                 devices = {d["host_id"]: d for d in db.list_devices(conn)}
                 self.assertEqual(devices["online-1"]["presence"], "online")
+                self.assertIsNone(devices["online-1"]["silent_minutes"])
                 self.assertEqual(devices["slow-1"]["presence"], "slow")
-                self.assertEqual(devices["slow-1"]["silent_minutes"], 5)
+                self.assertIsNone(devices["slow-1"]["silent_minutes"])
                 self.assertEqual(devices["never-1"]["presence"], "never")
                 self.assertIsNone(devices["never-1"]["age_ms"])
                 self.assertIsNone(devices["never-1"]["silent_minutes"])
                 self.assertEqual(devices["silent-1"]["presence"], "silent")
                 self.assertEqual(devices["silent-1"]["silent_minutes"], 20)
+                self.assertEqual(devices["rev-silent"]["presence"], "revoked")
+                self.assertIsNone(devices["rev-silent"]["age_ms"])
+                self.assertIsNone(devices["rev-silent"]["silent_minutes"])
 
                 ov = db.get_overview(conn, project_id=pid)
                 self.assertEqual(ov["kpi"]["online_devices"], 1)
@@ -405,13 +457,126 @@ class TestDevicePresence(unittest.TestCase):
                 self.assertEqual(ov["kpi"]["silent_devices"], 1)
                 self.assertEqual(ov["kpi"]["never_devices"], 1)
                 self.assertEqual(ov["kpi"]["total_devices"], 4)
-                # slow, never, and revoked tasks are not flagged as device_silent.
+                # slow, never, and revoked tasks are not flagged as device_silent / stuck.
                 self.assertEqual(ov["kpi"]["active_tasks"], 3)
+                self.assertEqual(ov["kpi"]["stuck_tasks"], 0)
+                self.assertEqual(ov["kpi"]["quiet_tasks"], 0)
+                self.assertEqual(ov["stuck_tasks"], [])
+                self.assertEqual(devices["never-1"]["members"][0]["quiet_tasks"], 0)
 
                 tasks = {t["task_id"]: t for t in db.list_tasks(conn, project_id=pid)}
                 for tid in ("T-SLOW", "T-NEVER", "T-REV"):
                     self.assertFalse(tasks[tid]["device_silent"])
                     self.assertIsNone(tasks[tid]["device_silent_minutes"])
+                    self.assertFalse(tasks[tid]["maybe_stuck"])
+                    self.assertIsNone(tasks[tid]["stuck_reason"])
+        finally:
+            conn.close()
+
+    def test_status_only_active_counts_and_verifying_not_maybe_stuck(self) -> None:
+        conn, pid, aid, mid = _setup_db()
+        try:
+            _insert_device(
+                conn,
+                "online-host",
+                last_seen_at=BASE_NOW_MS - 30_000,
+                created_offset=1,
+            )
+            _insert_device(
+                conn,
+                "silent-host",
+                last_seen_at=BASE_NOW_MS - 45 * MIN_MS,
+                created_offset=2,
+            )
+            _insert_member(conn, "m-on", "online-host")
+            _insert_member(conn, "m-si", "silent-host")
+
+            # 2 active tasks on online host + 2 active tasks on silent host = 4 total active
+            _insert_task(
+                conn,
+                "T-ON-RUN",
+                pid,
+                aid,
+                mid,
+                status="running",
+                assignee_id="m-on",
+                lease_until=BASE_NOW_MS + 10 * MIN_MS,
+            )
+            _insert_task(
+                conn,
+                "T-ON-VER",
+                pid,
+                aid,
+                mid,
+                status="verifying",
+                assignee_id="m-on",
+                lease_until=BASE_NOW_MS + 10 * MIN_MS,
+            )
+            _insert_task(
+                conn,
+                "T-SI-DISP",
+                pid,
+                aid,
+                mid,
+                status="dispatched",
+                assignee_id="m-si",
+            )
+            _insert_task(
+                conn,
+                "T-SI-RUN",
+                pid,
+                aid,
+                mid,
+                status="running",
+                assignee_id="m-si",
+            )
+            # verifying task on silent device must NOT be flagged maybe_stuck
+            _insert_task(
+                conn,
+                "T-SI-VER",
+                pid,
+                aid,
+                mid,
+                status="verifying",
+                assignee_id="m-si",
+                lease_until=BASE_NOW_MS + 10 * MIN_MS,
+            )
+
+            with mock.patch("teamd.db.now_ms", return_value=BASE_NOW_MS):
+                tasks = {t["task_id"]: t for t in db.list_tasks(conn, project_id=pid)}
+                self.assertTrue(tasks["T-SI-DISP"]["maybe_stuck"])
+                self.assertTrue(tasks["T-SI-RUN"]["maybe_stuck"])
+                self.assertFalse(tasks["T-SI-VER"]["maybe_stuck"])
+                self.assertFalse(tasks["T-SI-VER"]["device_silent"])
+                self.assertIsNone(tasks["T-SI-VER"]["stuck_reason"])
+                self.assertEqual(tasks["T-SI-VER"]["device_presence"], "silent")
+
+                # Status-only active count includes all 5 tasks; stuck only counts 2 (not verifying).
+                ov = db.get_overview(conn, project_id=pid)
+                self.assertEqual(ov["kpi"]["active_tasks"], 5)
+                self.assertEqual(ov["kpi"]["live_working_tasks"], 3)
+                self.assertEqual(ov["kpi"]["stuck_tasks"], 2)
+                self.assertEqual(ov["kpi"]["quiet_tasks"], 2)
+                self.assertEqual(
+                    {t["task_id"] for t in ov["stuck_tasks"]},
+                    {"T-SI-DISP", "T-SI-RUN"},
+                )
+
+                proj = db.get_project(conn, pid)
+                assert proj is not None
+                self.assertEqual(proj["summary"]["task_running"], 5)
+                self.assertEqual(proj["summary"]["task_live_running"], 1)
+                self.assertEqual(proj["summary"]["task_live_verifying"], 2)
+                self.assertEqual(proj["summary"]["task_live_working"], 3)
+                self.assertEqual(proj["summary"]["task_stale_active"], 1)
+                self.assertEqual(proj["summary"]["task_quiet_device"], 2)
+
+                ms = db.list_milestones(conn, project_id=pid)[0]
+                self.assertEqual(ms["running_count"], 5)
+
+                devices = {d["host_id"]: d for d in db.list_devices(conn)}
+                self.assertEqual(devices["silent-host"]["members"][0]["active_tasks"], 3)
+                self.assertEqual(devices["silent-host"]["members"][0]["quiet_tasks"], 2)
         finally:
             conn.close()
 

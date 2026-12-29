@@ -39,6 +39,9 @@ _HEALTH_DAY_MS = 24 * 60 * 60 * 1000
 PRESENCE_ONLINE_MS = 2 * 60 * 1000
 PRESENCE_SLOW_MS = 10 * 60 * 1000
 _PRESENCE_MIN_MS = 60 * 1000
+LIVE_WORK_WINDOW_MS = 10 * 60 * 1000
+MAX_CLOCK_SKEW_MS = 2 * 60 * 1000
+STUCK_ELIGIBLE_TASK_STATUSES = frozenset({"dispatched", "accepted", "running"})
 VALID_PRIORITIES = frozenset({"P0", "P1", "P2"})
 VALID_THREAD_KINDS = frozenset({"risk", "agreement", "blocker", "decision"})
 VALID_THREAD_SEVERITIES = frozenset({"info", "warn", "critical"})
@@ -554,7 +557,8 @@ def _project_summary(conn: sqlite3.Connection, project_id: str) -> dict[str, int
 
     task_rows = conn.execute(
         """
-        SELECT t.status, t.pr_number, t.proposed_by_person_id, t.approved_at,
+        SELECT t.status, t.pr_number, t.lease_until, t.last_heartbeat, t.updated_at,
+               t.proposed_by_person_id, t.approved_at,
                t.assignee_id,
                d.last_seen_at AS _assignee_device_last_seen_at,
                d.status AS _assignee_device_status
@@ -570,17 +574,39 @@ def _project_summary(conn: sqlite3.Connection, project_id: str) -> dict[str, int
     task_total = len(countable_tasks)
     task_done = sum(1 for t in countable_tasks if t["status"] in DONE_PROGRESS_STATUSES)
     task_running = sum(
-        1
-        for t in countable_tasks
-        if t["status"] in ACTIVE_TASK_STATUSES
-        and not _task_device_silent_info(
-            t["status"],
+        1 for t in countable_tasks if t["status"] in ACTIVE_TASK_STATUSES
+    )
+    task_live_running = 0
+    task_live_verifying = 0
+    task_stale_active = 0
+    task_quiet_device = 0
+    for t in countable_tasks:
+        st = t["status"]
+        pres_info = _task_device_presence_info(
+            st,
             t["assignee_id"],
             t["_assignee_device_last_seen_at"],
             t["_assignee_device_status"],
             current_ms,
-        )[0]
-    )
+        )
+        is_quiet_stuck = pres_info["maybe_stuck"]
+        if is_quiet_stuck:
+            task_quiet_device += 1
+        if st not in ("running", "verifying"):
+            continue
+        lease_live = (
+            t["lease_until"] is not None and int(t["lease_until"]) > current_ms
+        )
+        heartbeat_live = is_fresh_liveness_ts(t["last_heartbeat"], current_ms)
+        updated_live = is_fresh_liveness_ts(t["updated_at"], current_ms)
+        if not is_quiet_stuck and (lease_live or heartbeat_live or updated_live):
+            if st == "running":
+                task_live_running += 1
+            else:
+                task_live_verifying += 1
+        else:
+            task_stale_active += 1
+    task_live_working = task_live_running + task_live_verifying
     task_blocked = sum(1 for t in countable_tasks if t["status"] == "blocked")
 
     open_prs: set[int] = set()
@@ -600,6 +626,11 @@ def _project_summary(conn: sqlite3.Connection, project_id: str) -> dict[str, int
         "task_total": task_total,
         "task_done": task_done,
         "task_running": task_running,
+        "task_live_running": task_live_running,
+        "task_live_verifying": task_live_verifying,
+        "task_live_working": task_live_working,
+        "task_stale_active": task_stale_active,
+        "task_quiet_device": task_quiet_device,
         "task_blocked": task_blocked,
         "open_pr_count": len(open_prs),
         "inbox_count": inbox_count,
@@ -876,6 +907,62 @@ def _validate_date_range(start_at: int | None, due_at: int | None) -> None:
         raise ValueError("start_at cannot be greater than due_at.")
 
 
+def is_fresh_liveness_ts(ts: int | str | None, now: int) -> bool:
+    if ts is None or isinstance(ts, bool):
+        return False
+    if isinstance(ts, str) and not ts.strip():
+        return False
+    try:
+        ts_val = int(ts)
+    except (TypeError, ValueError):
+        return False
+    return (
+        ts_val > 0
+        and ts_val <= now + MAX_CLOCK_SKEW_MS
+        and (now - ts_val) <= LIVE_WORK_WINDOW_MS
+    )
+
+
+def _task_device_presence_info(
+    status: str | None,
+    assignee_id: str | None,
+    device_last_seen_at: int | str | None,
+    device_status: str | None,
+    now: int,
+) -> dict[str, Any]:
+    if not assignee_id or device_status is None:
+        return {
+            "device_presence": None,
+            "device_silent": False,
+            "device_silent_minutes": None,
+            "maybe_stuck": False,
+            "stuck_reason": None,
+        }
+    pres = compute_device_presence(
+        device_last_seen_at, status=device_status, now=now
+    )
+    is_stuck = (
+        status in STUCK_ELIGIBLE_TASK_STATUSES and pres["presence"] == "silent"
+    )
+    if is_stuck:
+        mins = pres["silent_minutes"]
+        reason = f"{mins}분째 신호 없음" if mins is not None else "신호 없음"
+        return {
+            "device_presence": pres["presence"],
+            "device_silent": True,
+            "device_silent_minutes": mins,
+            "maybe_stuck": True,
+            "stuck_reason": reason,
+        }
+    return {
+        "device_presence": pres["presence"],
+        "device_silent": False,
+        "device_silent_minutes": None,
+        "maybe_stuck": False,
+        "stuck_reason": None,
+    }
+
+
 def _task_device_silent_info(
     status: str | None,
     assignee_id: str | None,
@@ -883,18 +970,10 @@ def _task_device_silent_info(
     device_status: str | None,
     now: int,
 ) -> tuple[bool, int | None]:
-    if (
-        assignee_id
-        and device_status is not None
-        and device_status != "revoked"
-        and status in ACTIVE_TASK_STATUSES
-    ):
-        pres = compute_device_presence(
-            device_last_seen_at, status=device_status, now=now
-        )
-        if pres["presence"] == "silent":
-            return True, pres["silent_minutes"]
-    return False, None
+    info = _task_device_presence_info(
+        status, assignee_id, device_last_seen_at, device_status, now
+    )
+    return info["device_silent"], info["device_silent_minutes"]
 
 
 def _enrich_task_row(row: sqlite3.Row, now: int | None = None) -> dict[str, Any]:
@@ -905,15 +984,18 @@ def _enrich_task_row(row: sqlite3.Row, now: int | None = None) -> dict[str, Any]
     d["start_at"] = d.get("start_at")
     d["sort_order"] = int(d.get("sort_order") or 0)
     current_ms = now_ms() if now is None else int(now)
-    is_silent, silent_minutes = _task_device_silent_info(
+    pres_info = _task_device_presence_info(
         d.get("status"),
         d.get("assignee_id"),
         device_last_seen_at,
         device_status,
         current_ms,
     )
-    d["device_silent"] = is_silent
-    d["device_silent_minutes"] = silent_minutes
+    d["device_presence"] = pres_info["device_presence"]
+    d["device_silent"] = pres_info["device_silent"]
+    d["device_silent_minutes"] = pres_info["device_silent_minutes"]
+    d["maybe_stuck"] = pres_info["maybe_stuck"]
+    d["stuck_reason"] = pres_info["stuck_reason"]
     return d
 
 
@@ -1702,16 +1784,7 @@ def list_milestones(
         )
         blocked_count = sum(1 for t in countable_tasks if t["status"] == "blocked")
         running_count = sum(
-            1
-            for t in countable_tasks
-            if t["status"] in ACTIVE_TASK_STATUSES
-            and not _task_device_silent_info(
-                t["status"],
-                t["assignee_id"],
-                t["_assignee_device_last_seen_at"],
-                t["_assignee_device_status"],
-                now,
-            )[0]
+            1 for t in countable_tasks if t["status"] in ACTIVE_TASK_STATUSES
         )
         queued_count = sum(
             1 for t in countable_tasks if t["status"] in ("queued", "requeued")
@@ -2796,8 +2869,13 @@ def compute_device_presence(
     status: str = "active",
     now: int | None = None,
 ) -> dict[str, Any]:
-    """Derive live device presence from ``last_seen_at`` without mutating ``status``."""
-    _ = status  # revoked filtering is applied at count sites
+    """Derive live device presence from registration ``status`` and ``last_seen_at``."""
+    if status == "revoked":
+        return {
+            "presence": "revoked",
+            "age_ms": None,
+            "silent_minutes": None,
+        }
     current_ms = now_ms() if now is None else int(now)
     if last_seen_at is None or (
         isinstance(last_seen_at, str) and not last_seen_at.strip()
@@ -2807,18 +2885,30 @@ def compute_device_presence(
             "age_ms": None,
             "silent_minutes": None,
         }
-    age_ms = max(0, current_ms - int(last_seen_at))
-    silent_minutes = age_ms // _PRESENCE_MIN_MS
+    ts = int(last_seen_at)
+    if ts <= 0:
+        return {
+            "presence": "never",
+            "age_ms": None,
+            "silent_minutes": None,
+        }
+    age_ms = max(0, current_ms - ts)
     if age_ms <= PRESENCE_ONLINE_MS:
-        presence = "online"
-    elif age_ms <= PRESENCE_SLOW_MS:
-        presence = "slow"
-    else:
-        presence = "silent"
+        return {
+            "presence": "online",
+            "age_ms": age_ms,
+            "silent_minutes": None,
+        }
+    if age_ms <= PRESENCE_SLOW_MS:
+        return {
+            "presence": "slow",
+            "age_ms": age_ms,
+            "silent_minutes": None,
+        }
     return {
-        "presence": presence,
+        "presence": "silent",
         "age_ms": age_ms,
-        "silent_minutes": silent_minutes,
+        "silent_minutes": age_ms // _PRESENCE_MIN_MS,
     }
 
 
@@ -2830,7 +2920,9 @@ def list_devices(
         "SELECT host_id, display_name, tailscale_ip, status, last_seen_at, created_at FROM devices ORDER BY created_at ASC"
     ).fetchall()
 
-    placeholders = ",".join("?" for _ in ACTIVE_TASK_STATUSES)
+    active_placeholders = ",".join("?" for _ in ACTIVE_TASK_STATUSES)
+    stuck_statuses = tuple(sorted(STUCK_ELIGIBLE_TASK_STATUSES))
+    stuck_placeholders = ",".join("?" for _ in stuck_statuses)
     mem_rows = conn.execute(
         f"""
         SELECT
@@ -2847,12 +2939,18 @@ def list_devices(
                 SELECT COUNT(*)
                 FROM tasks t
                 WHERE t.assignee_id = m.peer_id
-                  AND t.status IN ({placeholders})
-            ) AS active_tasks
+                  AND t.status IN ({active_placeholders})
+            ) AS active_tasks,
+            (
+                SELECT COUNT(*)
+                FROM tasks t
+                WHERE t.assignee_id = m.peer_id
+                  AND t.status IN ({stuck_placeholders})
+            ) AS _stuck_eligible_tasks
         FROM members m
         ORDER BY m.created_at ASC
         """,
-        ACTIVE_TASK_STATUSES,
+        (*ACTIVE_TASK_STATUSES, *stuck_statuses),
     ).fetchall()
 
     members_by_host: dict[str, list[dict[str, Any]]] = {}
@@ -2860,6 +2958,7 @@ def list_devices(
         md = dict(mr)
         md["skills"] = _parse_json(md.get("skills"), [])
         md["active_tasks"] = int(md["active_tasks"])
+        md["_stuck_eligible_tasks"] = int(md["_stuck_eligible_tasks"])
         members_by_host.setdefault(mr["host_id"], []).append(md)
 
     devices: list[dict[str, Any]] = []
@@ -2870,10 +2969,17 @@ def list_devices(
             status=dd.get("status") or "active",
             now=current_ms,
         )
+        is_silent = pres["presence"] == "silent"
+        mems: list[dict[str, Any]] = []
+        for md in members_by_host.get(dr["host_id"], []):
+            entry = dict(md)
+            eligible = entry.pop("_stuck_eligible_tasks", 0)
+            entry["quiet_tasks"] = eligible if is_silent else 0
+            mems.append(entry)
         dd["presence"] = pres["presence"]
         dd["age_ms"] = pres["age_ms"]
         dd["silent_minutes"] = pres["silent_minutes"]
-        dd["members"] = members_by_host.get(dr["host_id"], [])
+        dd["members"] = mems
         devices.append(dd)
     return devices
 
@@ -2912,10 +3018,39 @@ def get_overview(
     )
     blocked_tasks = sum(1 for t in countable_tasks if t["status"] == "blocked")
     active_tasks = sum(
+        1 for t in countable_tasks if t["status"] in ACTIVE_TASK_STATUSES
+    )
+    live_working_tasks = sum(
         1
         for t in countable_tasks
-        if t["status"] in ACTIVE_TASK_STATUSES and not t.get("device_silent")
+        if t["status"] in ("running", "verifying")
+        and not t.get("device_silent")
+        and (
+            (t.get("lease_until") is not None and int(t["lease_until"]) > current_ms)
+            or is_fresh_liveness_ts(t.get("last_heartbeat"), current_ms)
+            or is_fresh_liveness_ts(t.get("updated_at"), current_ms)
+        )
     )
+    stuck_tasks = [
+        {
+            "task_id": t.get("task_id"),
+            "project_id": t.get("project_id"),
+            "milestone_id": t.get("milestone_id"),
+            "title": t.get("title"),
+            "status": t.get("status"),
+            "assignee_id": t.get("assignee_id"),
+            "assignee_name": t.get("assignee_name"),
+            "assignee_host": t.get("assignee_host"),
+            "device_presence": t.get("device_presence"),
+            "device_silent": bool(t.get("device_silent")),
+            "device_silent_minutes": t.get("device_silent_minutes"),
+            "maybe_stuck": bool(t.get("maybe_stuck")),
+            "stuck_reason": t.get("stuck_reason"),
+        }
+        for t in countable_tasks
+        if t.get("maybe_stuck")
+    ]
+    stuck_task_count = len(stuck_tasks)
     verified_tasks = sum(1 for t in countable_tasks if t["status"] == "verified")
     pct = round((done_tasks / total_tasks) * 100) if total_tasks > 0 else 0
 
@@ -2961,6 +3096,9 @@ def get_overview(
         "drift_count": drift_areas,
         "blocked_tasks": blocked_tasks,
         "active_tasks": active_tasks,
+        "live_working_tasks": live_working_tasks,
+        "stuck_tasks": stuck_task_count,
+        "quiet_tasks": stuck_task_count,
         "verified_tasks": verified_tasks,
         "unapproved_areas": unapproved_areas,
         "online_devices": online_devices,
@@ -2970,10 +3108,36 @@ def get_overview(
         "total_devices": total_devices,
     }
 
+    thread_cols = {
+        r["name"] for r in conn.execute("PRAGMA table_info(threads)").fetchall()
+    }
+    if "waiting_on" in thread_cols:
+        if project_id:
+            external_waiting_threads = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM threads WHERE status NOT IN ('resolved', 'deferred') AND waiting_on = 'external' AND project_id = ?",
+                    (project_id,),
+                ).fetchone()[0]
+            )
+        else:
+            external_waiting_threads = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM threads WHERE status NOT IN ('resolved', 'deferred') AND waiting_on = 'external'"
+                ).fetchone()[0]
+            )
+    else:
+        external_waiting_threads = 0
+
     return {
         "filters": {"project_id": project_id, "milestone_id": milestone_id},
         "kpi": kpi,
         "inbox_counts": inbox_counts,
+        "counts": {
+            "external_waiting_threads": external_waiting_threads,
+            "stuck_tasks": stuck_task_count,
+            "quiet_tasks": stuck_task_count,
+        },
+        "stuck_tasks": stuck_tasks,
         "task_counts_by_status": status_counts,
         "projects": projects,
         "milestones": [
