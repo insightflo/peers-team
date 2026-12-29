@@ -173,8 +173,11 @@ fn agent_cannot_claim_or_take_over_human_assigned_task_until_released() {
     // check_not_human_assigned rejects with Conflict.
     let guard_err = check_not_human_assigned(&conn, tid).unwrap_err();
     assert!(matches!(guard_err, DbError::Conflict(_)));
-    assert!(guard_err.to_string().contains("human"));
-    assert!(guard_err.to_string().contains(OWNER_DISPLAY_NAME));
+    let guard_msg = guard_err.to_string();
+    assert!(guard_msg.contains("human"));
+    assert!(guard_msg.contains(OWNER_DISPLAY_NAME));
+    assert!(guard_msg.contains("다른 할일은 next_task로 받으세요"));
+    assert!(!guard_msg.contains("Release the assignee first"));
 
     // state_machine::assign_task rejects claiming a human-assigned task.
     let assign_err =
