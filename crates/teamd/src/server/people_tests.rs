@@ -75,7 +75,32 @@ struct Member {
     person_id: String,
 }
 
-fn spawn_hub() -> (ServerHandle, PathBuf) {
+fn pj_headers(
+    method: &str,
+    url: &str,
+    body: Option<Value>,
+    bearer: Option<&str>,
+    headers: &[(&str, &str)],
+) -> (u16, Value) {
+    let mut req = agent().request(method, url).set("Accept", "application/json");
+    if let Some(tok) = bearer {
+        req = req.set("Authorization", &format!("Bearer {tok}"));
+    }
+    for (k, v) in headers {
+        req = req.set(k, v);
+    }
+    let resp = match body {
+        Some(b) => req.send_json(b),
+        None => req.call(),
+    };
+    match resp {
+        Ok(r) => (r.status(), r.into_json().unwrap_or(Value::Null)),
+        Err(ureq::Error::Status(status, r)) => (status, r.into_json().unwrap_or(Value::Null)),
+        Err(e) => panic!("HTTP {method} {url} failed: {e}"),
+    }
+}
+
+fn spawn_hub_with_public_url(public_url: Option<String>) -> (ServerHandle, PathBuf) {
     let id = PEOPLE_TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
     let dir = std::env::temp_dir().join(format!("teamd_p2_test_{}_{}", std::process::id(), id));
     let _ = std::fs::remove_dir_all(&dir);
@@ -86,12 +111,17 @@ fn spawn_hub() -> (ServerHandle, PathBuf) {
         db_path: dir.join("teamd.db"),
         seed: true,
         evidence_dir: dir.join("evidence"),
+        public_url,
         watchdog_sec: 0,
         github_sync_sec: 0,
         ..ServerConfig::default()
     })
     .expect("bind member test server");
     (server.serve_in_background(), dir)
+}
+
+fn spawn_hub() -> (ServerHandle, PathBuf) {
+    spawn_hub_with_public_url(Some("https://hub.example".to_string()))
 }
 
 /// Insert a project with one pre-approved area straight into the hub database.
@@ -2738,6 +2768,7 @@ fn member_question_notifications_tag_sanitize_cap_and_summarize() {
         db_path: dir.join("teamd.db"),
         seed: true,
         evidence_dir: dir.join("evidence"),
+        public_url: Some("https://hub.example".to_string()),
         broker_url: Some(mock_url),
         broker_token: Some("mock-tok".to_string()),
         watchdog_sec: 0,
@@ -3309,4 +3340,251 @@ fn schedule_updated_audit_filters_non_visible_task_refs() {
 
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
+}
+
+#[test]
+fn invite_url_uses_configured_public_url_over_loopback_host() {
+    let (handle, dir) = spawn_hub_with_public_url(Some("https://hub.example/".to_string()));
+    let base = format!("http://{}", handle.addr());
+    let owner = std::fs::read_to_string(dir.join(crate::auth::LOCAL_ACCESS_TOKEN_FILE))
+        .expect("read local access token")
+        .trim()
+        .to_string();
+
+    let (s, _) = pj(
+        "PUT",
+        &format!("{base}/api/access/require-sign-in"),
+        Some(json!({"enabled": true})),
+        Some(&owner),
+    );
+    assert_eq!(s, 200);
+
+    let (s, me) = pj("GET", &format!("{base}/api/auth/me"), None, None);
+    assert_eq!(s, 200);
+    assert_eq!(me["public_url_configured"], true, "{me:?}");
+
+    let (s, people) = pj("GET", &format!("{base}/api/people"), None, Some(&owner));
+    assert_eq!(s, 200);
+    assert_eq!(people["public_url"], "https://hub.example", "{people:?}");
+    assert_eq!(people["public_url_configured"], true, "{people:?}");
+    assert_eq!(people["is_loopback_url"], false, "{people:?}");
+    assert!(people["warning"].is_null(), "{people:?}");
+
+    let (s, inv) = pj_headers(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({
+            "display_name": "Remote Member",
+            "project_ids": ["peers-bridge"],
+            "public_url": "https://ignored.example"
+        })),
+        Some(&owner),
+        &[("Host", "127.0.0.1:8787")],
+    );
+    assert_eq!(s, 201, "{inv:?}");
+    let code = inv["code"].as_str().unwrap();
+    assert_eq!(inv["join_url"], format!("https://hub.example/join#{code}"), "{inv:?}");
+    assert_eq!(inv["public_url_configured"], true, "{inv:?}");
+    assert_eq!(inv["is_loopback_url"], false, "{inv:?}");
+    assert!(inv.get("warning").is_none(), "{inv:?}");
+
+    let (s, joined) = pj(
+        "POST",
+        &format!("{base}/join/redeem"),
+        Some(json!({"code": code, "computer_name": "remote-pc"})),
+        None,
+    );
+    assert_eq!(s, 201, "{joined:?}");
+    assert_eq!(joined["mcp_url"], "https://hub.example/mcp", "{joined:?}");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn invite_url_rejects_loopback_without_public_url_and_allows_override_or_non_loopback() {
+    let (handle, dir) = spawn_hub_with_public_url(None);
+    let base = format!("http://{}", handle.addr());
+    let owner = std::fs::read_to_string(dir.join(crate::auth::LOCAL_ACCESS_TOKEN_FILE))
+        .expect("read local access token")
+        .trim()
+        .to_string();
+
+    let (s, _) = pj(
+        "PUT",
+        &format!("{base}/api/access/require-sign-in"),
+        Some(json!({"enabled": true})),
+        Some(&owner),
+    );
+    assert_eq!(s, 200);
+
+    let (s, me) = pj("GET", &format!("{base}/api/auth/me"), None, None);
+    assert_eq!(s, 200);
+    assert_eq!(me["public_url_configured"], false, "{me:?}");
+
+    let (s, people) = pj("GET", &format!("{base}/api/people"), None, Some(&owner));
+    assert_eq!(s, 200);
+    assert!(people["public_url"].is_null(), "{people:?}");
+    assert_eq!(people["public_url_configured"], false, "{people:?}");
+    assert_eq!(people["is_loopback_url"], true, "{people:?}");
+    assert!(
+        people["warning"].as_str().unwrap_or("").contains("TEAMD_PUBLIC_URL"),
+        "{people:?}"
+    );
+
+    // Loopback hosts are rejected before creating any person/invite row.
+    for host in ["127.0.0.1:8787", "localhost:8787", "[::1]:8787", "[::ffff:127.0.0.1]:8787"] {
+        let (s, err) = pj_headers(
+            "POST",
+            &format!("{base}/api/people/invite"),
+            Some(json!({"display_name": "Blocked Member", "project_ids": ["peers-bridge"]})),
+            Some(&owner),
+            &[("Host", host)],
+        );
+        assert_eq!(s, 400, "host={host} got {s}: {err:?}");
+        assert_eq!(err["code"], "public_url_not_configured", "host={host}: {err:?}");
+        assert_eq!(err["public_url_configured"], false, "host={host}: {err:?}");
+        assert_eq!(err["is_loopback_url"], true, "host={host}: {err:?}");
+        assert!(
+            err["error"].as_str().unwrap_or("").contains("TEAMD_PUBLIC_URL"),
+            "host={host}: {err:?}"
+        );
+    }
+
+    let (_, people_after) = pj("GET", &format!("{base}/api/people"), None, Some(&owner));
+    assert_eq!(
+        people_after["people"].as_array().map(Vec::len),
+        Some(0),
+        "rejected invite must not create a person row: {people_after:?}"
+    );
+
+    // Invalid per-request override is rejected cleanly.
+    let (s, bad) = pj(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({
+            "display_name": "Bad Override",
+            "project_ids": ["peers-bridge"],
+            "public_url": "ftp://hub.example"
+        })),
+        Some(&owner),
+    );
+    assert_eq!(s, 400, "{bad:?}");
+    assert_eq!(bad["code"], "invalid_public_url", "{bad:?}");
+
+    let (s, bad_type) = pj(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({
+            "display_name": "Bad Type",
+            "project_ids": ["peers-bridge"],
+            "public_url": 123
+        })),
+        Some(&owner),
+    );
+    assert_eq!(s, 400, "{bad_type:?}");
+    assert_eq!(bad_type["code"], "invalid_public_url", "{bad_type:?}");
+
+    // Non-loopback Host works cleanly when public_url is unset.
+    let (s, people_remote) = pj_headers(
+        "GET",
+        &format!("{base}/api/people"),
+        None,
+        Some(&owner),
+        &[("Host", "team.example.com"), ("X-Forwarded-Proto", "https")],
+    );
+    assert_eq!(s, 200);
+    assert_eq!(people_remote["public_url_configured"], false, "{people_remote:?}");
+    assert_eq!(people_remote["is_loopback_url"], false, "{people_remote:?}");
+    assert!(people_remote["warning"].is_null(), "{people_remote:?}");
+
+    let (s, inv) = pj_headers(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({"display_name": "Via Proxy", "project_ids": ["peers-bridge"]})),
+        Some(&owner),
+        &[("Host", "team.example.com"), ("X-Forwarded-Proto", "https")],
+    );
+    assert_eq!(s, 201, "{inv:?}");
+    let person_id = inv["person_id"].as_str().unwrap().to_string();
+    let code = inv["code"].as_str().unwrap().to_string();
+    assert_eq!(inv["join_url"], format!("https://team.example.com/join#{code}"), "{inv:?}");
+    assert_eq!(inv["public_url_configured"], false, "{inv:?}");
+    assert_eq!(inv["is_loopback_url"], false, "{inv:?}");
+    assert!(inv.get("warning").is_none(), "{inv:?}");
+
+    // Regenerating from loopback without public_url rejects BEFORE revoking the existing code.
+    let (s, regen_err) = pj_headers(
+        "POST",
+        &format!("{base}/api/people/{person_id}/invite"),
+        None,
+        Some(&owner),
+        &[("Host", "127.0.0.1:8787")],
+    );
+    assert_eq!(s, 400, "{regen_err:?}");
+    assert_eq!(regen_err["code"], "public_url_not_configured", "{regen_err:?}");
+    let (s, preview) = pj(
+        "POST",
+        &format!("{base}/join/preview"),
+        Some(json!({"code": code})),
+        None,
+    );
+    assert_eq!(s, 200, "existing pending invite must remain valid: {preview:?}");
+
+    // Explicit per-request public_url override succeeds (and warns if loopback).
+    let (s, regen_ok) = pj_headers(
+        "POST",
+        &format!("{base}/api/people/{person_id}/invite"),
+        Some(json!({"public_url": "http://127.0.0.1:8787/"})),
+        Some(&owner),
+        &[("Host", "127.0.0.1:8787")],
+    );
+    assert_eq!(s, 201, "{regen_ok:?}");
+    let code2 = regen_ok["code"].as_str().unwrap().to_string();
+    assert_eq!(regen_ok["join_url"], format!("http://127.0.0.1:8787/join#{code2}"), "{regen_ok:?}");
+    assert_eq!(regen_ok["public_url_configured"], false, "{regen_ok:?}");
+    assert_eq!(regen_ok["is_loopback_url"], true, "{regen_ok:?}");
+    assert!(regen_ok["warning"].as_str().is_some(), "{regen_ok:?}");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn invite_url_reports_warning_when_configured_public_url_is_loopback() {
+    let (handle, dir) = spawn_hub_with_public_url(Some("http://127.0.0.1:8787".to_string()));
+    let base = format!("http://{}", handle.addr());
+    let owner = std::fs::read_to_string(dir.join(crate::auth::LOCAL_ACCESS_TOKEN_FILE))
+        .expect("read local access token")
+        .trim()
+        .to_string();
+
+    let (s, _) = pj(
+        "PUT",
+        &format!("{base}/api/access/require-sign-in"),
+        Some(json!({"enabled": true})),
+        Some(&owner),
+    );
+    assert_eq!(s, 200);
+
+    let (s, people) = pj("GET", &format!("{base}/api/people"), None, Some(&owner));
+    assert_eq!(s, 200);
+    assert_eq!(people["public_url"], "http://127.0.0.1:8787", "{people:?}");
+    assert_eq!(people["public_url_configured"], true, "{people:?}");
+    assert_eq!(people["is_loopback_url"], true, "{people:?}");
+    assert!(people["warning"].as_str().is_some(), "{people:?}");
+
+    let (s, inv) = pj(
+        "POST",
+        &format!("{base}/api/people/invite"),
+        Some(json!({"display_name": "Local Only", "project_ids": ["peers-bridge"]})),
+        Some(&owner),
+    );
+    assert_eq!(s, 201, "{inv:?}");
+    assert_eq!(inv["public_url_configured"], true, "{inv:?}");
+    assert_eq!(inv["is_loopback_url"], true, "{inv:?}");
+    assert!(inv["warning"].as_str().is_some(), "{inv:?}");
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
 }
