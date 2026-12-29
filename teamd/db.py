@@ -30,6 +30,7 @@ VALID_TASK_STATUSES = frozenset(
     }
 )
 CLOSED_TASK_STATUSES = frozenset({"done", "cancelled", "human_closed"})
+DONE_PROGRESS_STATUSES = frozenset({"done", "human_closed"})
 VALID_MILESTONE_STATUSES = frozenset({"planned", "active", "at_risk", "done", "cancelled"})
 VALID_PRIORITIES = frozenset({"P0", "P1", "P2"})
 VALID_THREAD_KINDS = frozenset({"risk", "agreement", "blocker", "decision"})
@@ -158,7 +159,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   close_reason   TEXT,
   created_by     TEXT NOT NULL,
   created_at     INTEGER NOT NULL,
-  updated_at     INTEGER NOT NULL
+  updated_at     INTEGER NOT NULL,
+  proposed_by_person_id TEXT,
+  approved_at    INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS evidence (
@@ -338,6 +341,10 @@ def init_db(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE tasks ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"
         )
+    if "proposed_by_person_id" not in task_cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN proposed_by_person_id TEXT")
+    if "approved_at" not in task_cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN approved_at INTEGER")
     conn.execute("PRAGMA foreign_keys=ON;")
 
 
@@ -505,6 +512,23 @@ def _parse_drift_warn_n(value: Any, default: int = 20) -> int:
     return parsed
 
 
+def _is_unapproved_proposal(task: sqlite3.Row | dict[str, Any]) -> bool:
+    """Return True when a task row is an unapproved member proposal."""
+    keys = task.keys()
+    if "proposed_by_person_id" not in keys:
+        return False
+    proposed_by = task["proposed_by_person_id"]
+    if not proposed_by or not str(proposed_by).strip():
+        return False
+    approved_at = task["approved_at"] if "approved_at" in keys else None
+    return approved_at is None
+
+
+def _counts_toward_progress(task: sqlite3.Row | dict[str, Any]) -> bool:
+    """Return True when a task belongs in progress denominators."""
+    return task["status"] != "cancelled" and not _is_unapproved_proposal(task)
+
+
 def _project_summary(conn: sqlite3.Connection, project_id: str) -> dict[str, int]:
     milestone_count = int(
         conn.execute(
@@ -522,13 +546,16 @@ def _project_summary(conn: sqlite3.Connection, project_id: str) -> dict[str, int
     )
 
     task_rows = conn.execute(
-        "SELECT status, pr_number FROM tasks WHERE project_id = ?",
+        "SELECT status, pr_number, proposed_by_person_id, approved_at FROM tasks WHERE project_id = ?",
         (project_id,),
     ).fetchall()
-    task_total = len(task_rows)
-    task_done = sum(1 for t in task_rows if t["status"] == "done")
-    task_running = sum(1 for t in task_rows if t["status"] in ACTIVE_TASK_STATUSES)
-    task_blocked = sum(1 for t in task_rows if t["status"] == "blocked")
+    countable_tasks = [t for t in task_rows if _counts_toward_progress(t)]
+    task_total = len(countable_tasks)
+    task_done = sum(1 for t in countable_tasks if t["status"] in DONE_PROGRESS_STATUSES)
+    task_running = sum(
+        1 for t in countable_tasks if t["status"] in ACTIVE_TASK_STATUSES
+    )
+    task_blocked = sum(1 for t in countable_tasks if t["status"] == "blocked")
 
     open_prs: set[int] = set()
     for a in area_rows:
@@ -1469,17 +1496,24 @@ def list_milestones(
     for ms in ms_rows:
         m = dict(ms)
         m_tasks = tasks_by_ms.get(ms["milestone_id"], [])
-        total_count = len(m_tasks)
-        done_count = sum(1 for t in m_tasks if t["status"] == "done")
-        blocked_count = sum(1 for t in m_tasks if t["status"] == "blocked")
-        running_count = sum(1 for t in m_tasks if t["status"] in ACTIVE_TASK_STATUSES)
-        queued_count = sum(1 for t in m_tasks if t["status"] in ("queued", "requeued"))
-        verified_count = sum(1 for t in m_tasks if t["status"] == "verified")
+        countable_tasks = [t for t in m_tasks if _counts_toward_progress(t)]
+        total_count = len(countable_tasks)
+        done_count = sum(
+            1 for t in countable_tasks if t["status"] in DONE_PROGRESS_STATUSES
+        )
+        blocked_count = sum(1 for t in countable_tasks if t["status"] == "blocked")
+        running_count = sum(
+            1 for t in countable_tasks if t["status"] in ACTIVE_TASK_STATUSES
+        )
+        queued_count = sum(
+            1 for t in countable_tasks if t["status"] in ("queued", "requeued")
+        )
+        verified_count = sum(1 for t in countable_tasks if t["status"] == "verified")
         pct = round((done_count / total_count) * 100) if total_count > 0 else 0
 
         # Area breakdown
         area_stats: dict[str, dict[str, Any]] = {}
-        for t in m_tasks:
+        for t in countable_tasks:
             aname = t["area_name"] or t["area_id"]
             entry = area_stats.setdefault(
                 aname,
@@ -1492,7 +1526,7 @@ def list_milestones(
                 },
             )
             entry["total"] += 1
-            if t["status"] == "done":
+            if t["status"] in DONE_PROGRESS_STATUSES:
                 entry["done"] += 1
             if t["status"] == "blocked":
                 entry["blocked"] += 1
@@ -1778,7 +1812,8 @@ def list_areas(
     task_rows = conn.execute(
         f"""
         SELECT t.task_id, t.area_id, t.title, t.branch, t.status, t.priority,
-               t.pr_number, t.assignee_id, m.display_name AS assignee_name
+               t.pr_number, t.assignee_id, t.proposed_by_person_id, t.approved_at,
+               m.display_name AS assignee_name
         FROM tasks t
         LEFT JOIN members m ON m.peer_id = t.assignee_id
         {task_where}
@@ -1791,14 +1826,17 @@ def list_areas(
     counts_by_area: dict[str, dict[str, int]] = {}
     for tr in task_rows:
         aid = tr["area_id"]
-        c = counts_by_area.setdefault(aid, {"total": 0, "done": 0, "active": 0, "blocked": 0})
-        c["total"] += 1
-        if tr["status"] == "done":
-            c["done"] += 1
-        if tr["status"] in ACTIVE_TASK_STATUSES:
-            c["active"] += 1
-        if tr["status"] == "blocked":
-            c["blocked"] += 1
+        if _counts_toward_progress(tr):
+            c = counts_by_area.setdefault(
+                aid, {"total": 0, "done": 0, "active": 0, "blocked": 0}
+            )
+            c["total"] += 1
+            if tr["status"] in DONE_PROGRESS_STATUSES:
+                c["done"] += 1
+            if tr["status"] in ACTIVE_TASK_STATUSES:
+                c["active"] += 1
+            if tr["status"] == "blocked":
+                c["blocked"] += 1
 
         branch = tr["branch"] or ""
         if branch.startswith("task/") or tr["status"] not in CLOSED_TASK_STATUSES:
@@ -2589,11 +2627,16 @@ def get_overview(
     inbox = list_inbox(conn, project_id=project_id)
     devices = list_devices(conn)
 
-    total_tasks = len(tasks)
-    done_tasks = sum(1 for t in tasks if t["status"] == "done")
-    blocked_tasks = sum(1 for t in tasks if t["status"] == "blocked")
-    active_tasks = sum(1 for t in tasks if t["status"] in ACTIVE_TASK_STATUSES)
-    verified_tasks = sum(1 for t in tasks if t["status"] == "verified")
+    countable_tasks = [t for t in tasks if _counts_toward_progress(t)]
+    total_tasks = len(countable_tasks)
+    done_tasks = sum(
+        1 for t in countable_tasks if t["status"] in DONE_PROGRESS_STATUSES
+    )
+    blocked_tasks = sum(1 for t in countable_tasks if t["status"] == "blocked")
+    active_tasks = sum(
+        1 for t in countable_tasks if t["status"] in ACTIVE_TASK_STATUSES
+    )
+    verified_tasks = sum(1 for t in countable_tasks if t["status"] == "verified")
     pct = round((done_tasks / total_tasks) * 100) if total_tasks > 0 else 0
 
     status_counts: dict[str, int] = {}
