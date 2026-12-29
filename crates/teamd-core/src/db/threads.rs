@@ -1837,6 +1837,27 @@ pub fn add_task_comment(
     }))
 }
 
+fn format_blocked_subtitle(
+    block_reason: Option<&str>,
+    assignee: &str,
+    attempt: i64,
+    reworks: i64,
+) -> String {
+    let base = format!("담당: {assignee} · attempt {attempt} · reworks {reworks}");
+    let Some(reason) = block_reason.map(str::trim).filter(|s| !s.is_empty()) else {
+        return base;
+    };
+    let single_line = reason.lines().next().unwrap_or(reason).trim();
+    let preview: String = if single_line.chars().count() > 120 {
+        let mut s: String = single_line.chars().take(120).collect();
+        s.push('…');
+        s
+    } else {
+        single_line.to_string()
+    };
+    format!("{preview} · {base}")
+}
+
 pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Value>, DbError> {
     let mut items: Vec<Value> = Vec::new();
     let params: Vec<SqlValue> = match project_id.filter(|s| !s.is_empty()) {
@@ -1893,6 +1914,32 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         }));
     }
 
+    // Load blocked tasks first so linked `blocker` threads and any duplicate task/PR
+    // entries collapse into one canonical `blocked_task` inbox item per task.
+    let blk_rows = query_maps(
+        conn,
+        &format!(
+            "SELECT t.*,
+                    a.name AS area_name,
+                    m.display_name AS assignee_name,
+                    ms.title AS milestone_title
+             FROM tasks t
+             LEFT JOIN areas a ON a.area_id = t.area_id
+             LEFT JOIN members m ON m.peer_id = t.assignee_id
+             LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+             WHERE t.status = 'blocked' {proj_filter_t}"
+        ),
+        &params,
+    )?;
+    let blocked_task_ids: HashSet<String> = blk_rows
+        .iter()
+        .filter_map(|t| map_str(t, "task_id").filter(|s| !s.is_empty()).map(str::to_string))
+        .collect();
+    let blocked_id_list: Vec<String> = blocked_task_ids.iter().cloned().collect();
+    let block_reasons = load_block_reasons(conn, &blocked_id_list)?;
+    let mut linked_blocker_threads: HashMap<String, Vec<String>> = HashMap::new();
+    let mut critical_blocker_tasks: HashSet<String> = HashSet::new();
+
     // 2. thread (needs_human)
     let th_rows = query_maps(
         conn,
@@ -1909,11 +1956,30 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
              LEFT JOIN tasks t ON t.task_id = th.task_id
              LEFT JOIN milestones ms ON ms.milestone_id = COALESCE(th.milestone_id, t.milestone_id)
              WHERE th.status = 'needs_human'
-               AND COALESCE(th.waiting_on, '') != 'external' {proj_filter_th}"
+               AND COALESCE(th.waiting_on, '') != 'external' {proj_filter_th}
+             ORDER BY COALESCE(th.updated_at, th.created_at) DESC, th.thread_id DESC"
         ),
         &params,
     )?;
     for th in th_rows {
+        let tid = map_str(&th, "thread_id").unwrap_or("");
+        let kind = map_str(&th, "kind").unwrap_or("");
+        let severity = map_str(&th, "severity").filter(|s| !s.is_empty()).unwrap_or("warn");
+        let created_by = map_str(&th, "created_by").unwrap_or("");
+        if kind == "blocker" && created_by == "teamd" {
+            if let Some(task_id) = map_str(&th, "task_id").filter(|s| blocked_task_ids.contains(*s)) {
+                if !tid.is_empty() {
+                    linked_blocker_threads
+                        .entry(task_id.to_string())
+                        .or_default()
+                        .push(tid.to_string());
+                }
+                if severity == "critical" {
+                    critical_blocker_tasks.insert(task_id.to_string());
+                }
+                continue;
+            }
+        }
         let related = parse_json_str(th.get("related_areas"), Value::Array(Vec::new()));
         let related_names: Vec<String> = match &related {
             Value::Array(arr) => arr
@@ -1930,11 +1996,7 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         } else {
             Vec::new()
         };
-        let tid = map_str(&th, "thread_id").unwrap_or("");
-        let kind = map_str(&th, "kind").unwrap_or("");
-        let severity = map_str(&th, "severity").filter(|s| !s.is_empty()).unwrap_or("warn");
         let comment_count = map_i64(&th, "comment_count").unwrap_or(0);
-        let created_by = map_str(&th, "created_by").unwrap_or("");
         let area_name = map_str(&th, "area_name").filter(|s| !s.is_empty()).unwrap_or("공용");
         let created_at = map_i64(&th, "updated_at").or_else(|| map_i64(&th, "created_at"));
         let eff_ms_id = match th.get("milestone_id") {
@@ -1965,25 +2027,14 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
     }
 
     // 3. blocked_task
-    let blk_rows = query_maps(
-        conn,
-        &format!(
-            "SELECT t.*,
-                    a.name AS area_name,
-                    m.display_name AS assignee_name,
-                    ms.title AS milestone_title
-             FROM tasks t
-             LEFT JOIN areas a ON a.area_id = t.area_id
-             LEFT JOIN members m ON m.peer_id = t.assignee_id
-             LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
-             WHERE t.status = 'blocked' {proj_filter_t}"
-        ),
-        &params,
-    )?;
     for t in blk_rows {
         let prio = map_str(&t, "priority").unwrap_or("P1");
-        let sev = if prio == "P0" { "critical" } else { "warn" };
         let tid = map_str(&t, "task_id").unwrap_or("");
+        let sev = if prio == "P0" || critical_blocker_tasks.contains(tid) {
+            "critical"
+        } else {
+            "warn"
+        };
         let aid = map_str(&t, "area_id").unwrap_or("");
         let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
         let title = map_str(&t, "title").unwrap_or("");
@@ -1998,16 +2049,24 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         } else {
             vec![area_label]
         };
+        let block_reason = block_reasons.get(tid).cloned();
+        let linked_threads = linked_blocker_threads.remove(tid).unwrap_or_default();
+        let primary_thread_id = linked_threads.first().cloned();
+        let subtitle = format_blocked_subtitle(block_reason.as_deref(), assignee, attempt, reworks);
         items.push(json!({
             "id": format!("inbox-blocked-{tid}"),
             "kind": "blocked_task",
             "severity": sev,
             "title": format!("[{prio}] 막힘: {title}"),
-            "subtitle": format!("담당: {assignee} · attempt {attempt} · reworks {reworks}"),
+            "subtitle": subtitle,
             "ref_id": tid,
             "area_id": aid,
             "area_name": area_label,
             "created_at": created_at,
+            "task_id": tid,
+            "thread_id": primary_thread_id,
+            "linked_thread_ids": linked_threads,
+            "block_reason": block_reason,
             "meta": {
                 "priority": prio,
                 "attempt": attempt,
@@ -2017,6 +2076,9 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
                 "affected_areas": affected,
                 "task_id": tid,
                 "task_title": title,
+                "thread_id": primary_thread_id,
+                "linked_thread_ids": linked_threads,
+                "block_reason": block_reason,
                 "pr_number": t.get("pr_number").cloned().unwrap_or(Value::Null),
             },
         }));
@@ -2046,6 +2108,9 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
         let sla_breached = updated_or_created < cutoff_24h;
         let pr = map_i64(&t, "pr_number").filter(|&pr| pr != 0);
         let tid = map_str(&t, "task_id").unwrap_or("");
+        if blocked_task_ids.contains(tid) {
+            continue;
+        }
         let aid = map_str(&t, "area_id").unwrap_or("");
         let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
         let title = map_str(&t, "title").unwrap_or("");
@@ -2108,6 +2173,9 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
     )?;
     for t in member_check_rows {
         let tid = map_str(&t, "task_id").unwrap_or("");
+        if blocked_task_ids.contains(tid) {
+            continue;
+        }
         let aid = map_str(&t, "area_id").unwrap_or("");
         let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
         let title = map_str(&t, "title").unwrap_or("");
@@ -2156,6 +2224,9 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
     )?;
     for t in proposal_rows {
         let tid = map_str(&t, "task_id").unwrap_or("");
+        if blocked_task_ids.contains(tid) {
+            continue;
+        }
         let aid = map_str(&t, "area_id").unwrap_or("");
         let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
         let title = map_str(&t, "title").unwrap_or("");
@@ -2210,6 +2281,9 @@ pub fn list_inbox(conn: &Connection, project_id: Option<&str>) -> Result<Vec<Val
     )?;
     for t in overdue_rows {
         let tid = map_str(&t, "task_id").unwrap_or("");
+        if blocked_task_ids.contains(tid) {
+            continue;
+        }
         let aid = map_str(&t, "area_id").unwrap_or("");
         let area_label = map_str(&t, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
         let title = map_str(&t, "title").unwrap_or("");
