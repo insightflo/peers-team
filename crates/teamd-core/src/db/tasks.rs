@@ -117,6 +117,223 @@ fn attach_cancelled_dependencies(task: &mut Value, cancelled_ids: &HashSet<Strin
     obj.insert("cancelled_dependencies".into(), Value::Array(cancelled));
 }
 
+fn task_row_visible_for_dep(
+    allowed_projects: Option<&HashSet<String>>,
+    person_id: Option<&str>,
+    project_id: &str,
+    proposed_by_person_id: Option<&str>,
+    approved_at: Option<i64>,
+) -> bool {
+    let Some(allowed) = allowed_projects else {
+        return true;
+    };
+    if !allowed.contains(project_id) {
+        return false;
+    }
+    let is_unapproved =
+        proposed_by_person_id.is_some_and(|s| !s.is_empty()) && approved_at.is_none();
+    if is_unapproved {
+        person_id.is_some() && proposed_by_person_id == person_id
+    } else {
+        true
+    }
+}
+
+fn escape_sql_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn resolve_dependency_task_id(
+    conn: &Connection,
+    raw_entry: &str,
+    allowed_projects: Option<&HashSet<String>>,
+    person_id: Option<&str>,
+) -> Result<String, DbError> {
+    // 1. Exact canonical task_id match first.
+    let exact: Option<(String, String, Option<String>, Option<i64>)> = query_one_map(
+        conn,
+        "SELECT task_id, project_id, proposed_by_person_id, approved_at
+         FROM tasks
+         WHERE task_id = ?",
+        &[SqlValue::Text(raw_entry.to_string())],
+    )?
+    .and_then(|row| {
+        let tid = map_str(&row, "task_id")?.to_string();
+        let pid = map_str(&row, "project_id").unwrap_or("").to_string();
+        let proposer = map_str(&row, "proposed_by_person_id").map(|s| s.to_string());
+        let approved_at = map_i64(&row, "approved_at");
+        Some((tid, pid, proposer, approved_at))
+    });
+    if let Some((tid, pid, proposer, approved_at)) = exact {
+        if task_row_visible_for_dep(
+            allowed_projects,
+            person_id,
+            &pid,
+            proposer.as_deref(),
+            approved_at,
+        ) {
+            return Ok(tid);
+        }
+        // Fail identically to a missing task so non-visible IDs are not leaked.
+        return Err(DbError::Validation(format!(
+            "Unknown depends_on task_id: {raw_entry}"
+        )));
+    }
+
+    // 2. Short ID / suffix match (optional single leading '#').
+    let suffix = raw_entry.strip_prefix('#').unwrap_or(raw_entry);
+    if suffix.is_empty() || suffix.chars().any(char::is_whitespace) {
+        return Err(DbError::Validation(format!(
+            "Unknown depends_on task_id: {raw_entry}"
+        )));
+    }
+    let suffix_lower = suffix.to_ascii_lowercase();
+    let like_pattern = format!("%{}", escape_sql_like(suffix));
+    let candidates = query_maps(
+        conn,
+        "SELECT task_id, project_id, proposed_by_person_id, approved_at
+         FROM tasks
+         WHERE task_id LIKE ? ESCAPE '\\'
+         ORDER BY task_id ASC",
+        &[SqlValue::Text(like_pattern)],
+    )?;
+    let mut matches: Vec<String> = Vec::new();
+    for row in candidates {
+        let Some(tid) = map_str(&row, "task_id") else {
+            continue;
+        };
+        if !tid.to_ascii_lowercase().ends_with(&suffix_lower) {
+            continue;
+        }
+        let pid = map_str(&row, "project_id").unwrap_or("");
+        let proposer = map_str(&row, "proposed_by_person_id");
+        let approved_at = map_i64(&row, "approved_at");
+        if task_row_visible_for_dep(allowed_projects, person_id, pid, proposer, approved_at) {
+            matches.push(tid.to_string());
+        }
+    }
+
+    match matches.len() {
+        1 => Ok(matches.into_iter().next().unwrap()),
+        0 => Err(DbError::Validation(format!(
+            "Unknown depends_on task_id: {raw_entry}"
+        ))),
+        n => Err(DbError::Validation(format!(
+            "Ambiguous depends_on task_id '{raw_entry}': matches {n} tasks; use the full task_id."
+        ))),
+    }
+}
+
+fn find_dependency_cycle(
+    conn: &Connection,
+    start_task_id: &str,
+    dep_id: &str,
+) -> Result<Option<Vec<String>>, DbError> {
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut stack: Vec<(String, Vec<String>)> =
+        vec![(dep_id.to_string(), vec![start_task_id.to_string(), dep_id.to_string()])];
+    while let Some((cur_id, path)) = stack.pop() {
+        if !visited.insert(cur_id.clone()) {
+            continue;
+        }
+        let Some(row) = query_one_map(
+            conn,
+            "SELECT depends_on FROM tasks WHERE task_id = ?",
+            &[SqlValue::Text(cur_id)],
+        )?
+        else {
+            continue;
+        };
+        let deps = parse_json_str(row.get("depends_on"), Value::Array(Vec::new()));
+        let Some(arr) = deps.as_array() else {
+            continue;
+        };
+        for next in arr.iter().filter_map(Value::as_str).map(str::trim) {
+            if next.is_empty() {
+                continue;
+            }
+            if next == start_task_id {
+                let mut cycle = path;
+                cycle.push(start_task_id.to_string());
+                return Ok(Some(cycle));
+            }
+            if !visited.contains(next) {
+                let mut next_path = path.clone();
+                next_path.push(next.to_string());
+                stack.push((next.to_string(), next_path));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Resolve and validate a `depends_on` JSON array against existing tasks.
+///
+/// - Rejects non-array inputs and non-string entries with `DbError::Validation`.
+/// - Resolves exact canonical `task_id` first; otherwise resolves a short ID
+///   (optional single leading `#`, e.g. `#8666`) matching **exactly one**
+///   visible existing task ID as a suffix (case-insensitive ASCII). Fails
+///   closed on 0 or >1 matches.
+/// - When `allowed_projects` is `Some(set)`, visibility matches member scope
+///   (`project_id` in `set`, and unapproved proposals visible only when
+///   `proposed_by_person_id == person_id`). Missing and non-visible IDs produce
+///   the exact same `DbError::Validation` message to avoid existence leaks.
+/// - Rejects self-dependencies and any reachable cycle (`A -> B -> A`,
+///   `A -> B -> C -> A`, ...) without leaking hidden intermediate task IDs
+///   when `allowed_projects` is set.
+/// - Deduplicates resolved canonical IDs while preserving input order.
+pub fn validate_and_resolve_depends_on(
+    conn: &Connection,
+    task_id: &str,
+    raw_depends_on: &Value,
+    allowed_projects: Option<&HashSet<String>>,
+    person_id: Option<&str>,
+) -> Result<Vec<String>, DbError> {
+    let raw_deps = raw_depends_on.as_array().ok_or_else(|| {
+        DbError::Validation("depends_on must be a list of task IDs.".to_string())
+    })?;
+    let mut resolved: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for item in raw_deps {
+        let Some(s) = item.as_str() else {
+            return Err(DbError::Validation(
+                "depends_on entries must be task ID strings.".to_string(),
+            ));
+        };
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let canonical = resolve_dependency_task_id(conn, trimmed, allowed_projects, person_id)?;
+        if canonical == task_id {
+            return Err(DbError::Validation(format!(
+                "Task '{task_id}' cannot depend on itself."
+            )));
+        }
+        if let Some(cycle) = find_dependency_cycle(conn, task_id, &canonical)? {
+            let msg = if allowed_projects.is_some() {
+                format!(
+                    "Cyclic depends_on detected: '{task_id}' -> '{canonical}' creates a dependency cycle."
+                )
+            } else {
+                format!("Cyclic depends_on detected: {}.", cycle.join(" -> "))
+            };
+            return Err(DbError::Validation(msg));
+        }
+        if seen.insert(canonical.clone()) {
+            resolved.push(canonical);
+        }
+    }
+    Ok(resolved)
+}
+
 fn has_any_dependencies(tasks: &[Value]) -> bool {
     tasks.iter().any(|t| {
         t.get("depends_on")
@@ -369,14 +586,13 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
         return Err(DbError::Validation(format!("Invalid task status: {status}")));
     }
 
+    let task_id = data_opt_str(obj, "task_id")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| new_id("T-"));
+
     let depends_on = match obj.get("depends_on") {
-        None | Some(Value::Null) => Value::Array(Vec::new()),
-        Some(v @ Value::Array(_)) => v.clone(),
-        _ => {
-            return Err(DbError::Validation(
-                "depends_on must be a list of task IDs.".to_string(),
-            ))
-        }
+        None | Some(Value::Null) => Vec::new(),
+        Some(raw) => validate_and_resolve_depends_on(conn, &task_id, raw, None, None)?,
     };
 
     let start_at = parse_optional_int(obj.get("start_at"), "start_at")?;
@@ -384,9 +600,6 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
     validate_date_range(start_at, due_at)?;
     let sort_order = parse_sort_order(obj.get("sort_order"), 0)?;
 
-    let task_id = data_opt_str(obj, "task_id")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| new_id("T-"));
     let parent_task_id = data_opt_str(obj, "parent_task_id").filter(|s| !s.is_empty());
     if parent_task_id.as_deref() == Some(task_id.as_str()) {
         return Err(DbError::Validation(
@@ -735,32 +948,8 @@ pub fn update_task(
     }
     validate_date_range(eff_start, eff_due)?;
 
-    if obj.contains_key("depends_on") {
-        let raw_deps = obj
-            .get("depends_on")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| {
-                DbError::Validation("depends_on must be a list of task IDs.".to_string())
-            })?;
-        let mut deps: Vec<String> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        for dep in raw_deps {
-            let dep_str = match dep {
-                Value::String(s) => s.trim().to_string(),
-                other => other.to_string().trim().to_string(),
-            };
-            if dep_str.is_empty() {
-                continue;
-            }
-            if dep_str == task_id {
-                return Err(DbError::Validation(
-                    "Task cannot depend on itself.".to_string(),
-                ));
-            }
-            if seen.insert(dep_str.clone()) {
-                deps.push(dep_str);
-            }
-        }
+    if let Some(raw_deps) = obj.get("depends_on") {
+        let deps = validate_and_resolve_depends_on(conn, task_id, raw_deps, None, None)?;
         let old_deps = parse_json_str(existing.get("depends_on"), Value::Array(Vec::new()));
         let new_deps_val = Value::from(deps.clone());
         if new_deps_val != old_deps {
@@ -1261,13 +1450,25 @@ mod tests {
         let closed_child_id = closed_child["task_id"].as_str().unwrap().to_string();
         transition_task(&conn, &closed_child_id, "done", "human", None, None, None).unwrap();
 
+        let other_dep = create_task(
+            &conn,
+            &json!({
+                "task_id": format!("{dep_id}-2"),
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "접두사만 같은 선행 과제"
+            }),
+        )
+        .unwrap();
+        let other_dep_id = other_dep["task_id"].as_str().unwrap().to_string();
+
         let prefix_unrelated = create_task(
             &conn,
             &json!({
                 "project_id": "peers-bridge",
                 "area_id": "api",
                 "title": "다른 선행 과제",
-                "depends_on": [format!("{dep_id}-2")]
+                "depends_on": [other_dep_id]
             }),
         )
         .unwrap();
@@ -1489,5 +1690,359 @@ mod tests {
         assert!(!timeline_json.contains(prop_title));
         assert!(!timeline_json.contains(prop_reason));
         assert!(!timeline_json.contains("dependency_title"));
+    }
+
+    #[test]
+    fn depends_on_rejects_missing_and_non_string_entries_on_create_and_update() {
+        let conn = setup();
+
+        let err = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "missing dep create",
+                "depends_on": ["T-DOES-NOT-EXIST"]
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("T-DOES-NOT-EXIST"), "{err}");
+
+        let err = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "bad type create",
+                "depends_on": [123]
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+
+        let task = create_task(
+            &conn,
+            &json!({"project_id": "peers-bridge", "area_id": "api", "title": "base task"}),
+        )
+        .unwrap();
+        let tid = task["task_id"].as_str().unwrap();
+
+        let err = update_task(
+            &conn,
+            tid,
+            &json!({"depends_on": ["T-MISSING-UPDATE"]}),
+            "human",
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("T-MISSING-UPDATE"), "{err}");
+
+        let err = update_task(&conn, tid, &json!({"depends_on": Value::Null}), "human")
+            .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+    }
+
+    #[test]
+    fn depends_on_resolves_unique_short_id_and_rejects_missing_or_ambiguous() {
+        let conn = setup();
+        let target = create_task(
+            &conn,
+            &json!({
+                "task_id": "T-01JABC000000000000866A",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "short id target"
+            }),
+        )
+        .unwrap();
+        let target_id = target["task_id"].as_str().unwrap().to_string();
+
+        // Unique short ID with '#' resolves to canonical ID on create (and deduplicates).
+        let created = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "created with short id",
+                "depends_on": ["#866A", target_id.clone()]
+            }),
+        )
+        .unwrap();
+        assert_eq!(created["depends_on"], json!([target_id.clone()]));
+
+        // Unique short ID (bare lowercase suffix) resolves to canonical ID on update.
+        let other = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "updated with short id"
+            }),
+        )
+        .unwrap();
+        let other_id = other["task_id"].as_str().unwrap();
+        let updated = update_task(
+            &conn,
+            other_id,
+            &json!({"depends_on": ["866a"]}),
+            "human",
+        )
+        .unwrap();
+        assert_eq!(updated["depends_on"], json!([target_id.clone()]));
+
+        // Nonexistent short ID and lone '#' fail closed with 400.
+        for bad in ["#9999", "#"] {
+            let err = create_task(
+                &conn,
+                &json!({
+                    "project_id": "peers-bridge",
+                    "area_id": "api",
+                    "title": "bad short id",
+                    "depends_on": [bad]
+                }),
+            )
+            .unwrap_err();
+            assert!(matches!(err, DbError::Validation(_)), "{bad}: {err:?}");
+            assert!(err.to_string().contains(bad), "{bad}: {err}");
+        }
+
+        // LIKE wildcard characters must not match arbitrary tasks.
+        let err = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "wildcard short id",
+                "depends_on": ["%"]
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+
+        // Second task with same suffix makes '#866a' ambiguous -> 400 on create & update.
+        create_task(
+            &conn,
+            &json!({
+                "task_id": "T-01JXYZ000000000000866a",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "ambiguous twin"
+            }),
+        )
+        .unwrap();
+        let err = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "ambiguous create",
+                "depends_on": ["#866a"]
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("#866a"), "{err}");
+
+        let err = update_task(&conn, other_id, &json!({"depends_on": ["#866a"]}), "human")
+            .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("#866a"), "{err}");
+    }
+
+    #[test]
+    fn depends_on_rejects_self_two_node_and_three_node_cycles() {
+        let conn = setup();
+
+        // Self-dependency on create.
+        let err = create_task(
+            &conn,
+            &json!({
+                "task_id": "T-SELF-CREATE",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "self create",
+                "depends_on": ["T-SELF-CREATE"]
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("T-SELF-CREATE"), "{err}");
+
+        let a = create_task(
+            &conn,
+            &json!({"task_id": "T-CYC-A", "project_id": "peers-bridge", "area_id": "api", "title": "A"}),
+        )
+        .unwrap();
+        let a_id = a["task_id"].as_str().unwrap();
+        let b = create_task(
+            &conn,
+            &json!({"task_id": "T-CYC-B", "project_id": "peers-bridge", "area_id": "api", "title": "B", "depends_on": [a_id]}),
+        )
+        .unwrap();
+        let b_id = b["task_id"].as_str().unwrap();
+        let c = create_task(
+            &conn,
+            &json!({"task_id": "T-CYC-C", "project_id": "peers-bridge", "area_id": "api", "title": "C", "depends_on": [b_id]}),
+        )
+        .unwrap();
+        let c_id = c["task_id"].as_str().unwrap();
+
+        // Self-dependency on update.
+        let err = update_task(&conn, a_id, &json!({"depends_on": [a_id]}), "human").unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains(a_id), "{err}");
+
+        // 2-node cycle on update: A -> B -> A.
+        let err = update_task(&conn, a_id, &json!({"depends_on": [b_id]}), "human").unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains(a_id) && err.to_string().contains(b_id), "{err}");
+
+        // 3-node cycle on update: A -> C -> B -> A.
+        let err = update_task(&conn, a_id, &json!({"depends_on": [c_id]}), "human").unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains(a_id) && err.to_string().contains(c_id), "{err}");
+
+        // 2-node cycle on create when a legacy row already points to the new task ID.
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, depends_on, status, created_by, created_at, updated_at)
+             VALUES ('T-LEGACY-PTR', 'peers-bridge', 'api', 'legacy ptr', '[\"T-NEW-CYC\"]', 'queued', 'human', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let err = create_task(
+            &conn,
+            &json!({
+                "task_id": "T-NEW-CYC",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "new cyc",
+                "depends_on": ["T-LEGACY-PTR"]
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(
+            err.to_string().contains("T-NEW-CYC") && err.to_string().contains("T-LEGACY-PTR"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn depends_on_scope_prevents_leaking_hidden_tasks_and_detects_hidden_cycles() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, created_at)
+             VALUES ('secret-proj', 'Secret', 'acme/secret', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, approved_by, approved_at, created_at)
+             VALUES ('secret-api', 'secret-proj', 'api', '[]', 'area/api', 'human', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        let person =
+            create_person_and_invite(&conn, "Bob", &["peers-bridge".into()], Some(10)).unwrap();
+        let bob_id = person["person_id"].as_str().unwrap().to_string();
+        let allowed: HashSet<String> = ["peers-bridge".to_string()].into_iter().collect();
+
+        create_task(
+            &conn,
+            &json!({
+                "task_id": "T-PUB-7777",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "Public"
+            }),
+        )
+        .unwrap();
+        create_task(
+            &conn,
+            &json!({
+                "task_id": "T-SEC-7777",
+                "project_id": "secret-proj",
+                "area_id": "secret-api",
+                "title": "SecretTitle"
+            }),
+        )
+        .unwrap();
+
+        // Scoped caller cannot reference hidden task by full ID (same error as missing).
+        let err_hidden = validate_and_resolve_depends_on(
+            &conn,
+            "T-CALLER",
+            &json!(["T-SEC-7777"]),
+            Some(&allowed),
+            Some(&bob_id),
+        )
+        .unwrap_err();
+        let err_missing = validate_and_resolve_depends_on(
+            &conn,
+            "T-CALLER",
+            &json!(["T-NOPE-7777"]),
+            Some(&allowed),
+            Some(&bob_id),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_hidden.to_string().replace("T-SEC-7777", "X"),
+            err_missing.to_string().replace("T-NOPE-7777", "X")
+        );
+        assert!(!err_hidden.to_string().contains("SecretTitle"), "{err_hidden}");
+
+        // Scoped short ID resolves to the single visible task without ambiguity oracle leak.
+        let resolved = validate_and_resolve_depends_on(
+            &conn,
+            "T-CALLER",
+            &json!(["#7777"]),
+            Some(&allowed),
+            Some(&bob_id),
+        )
+        .unwrap();
+        assert_eq!(resolved, vec!["T-PUB-7777".to_string()]);
+
+        // Cycle through a hidden task is still rejected without leaking the hidden task ID.
+        update_task(&conn, "T-SEC-7777", &json!({"depends_on": ["T-PUB-7777"]}), "human").unwrap();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, depends_on, status, created_by, created_at, updated_at)
+             VALUES ('T-PUB-BRIDGE', 'peers-bridge', 'api', 'bridge', '[\"T-SEC-7777\"]', 'queued', 'human', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let err_cyc = validate_and_resolve_depends_on(
+            &conn,
+            "T-PUB-7777",
+            &json!(["T-PUB-BRIDGE"]),
+            Some(&allowed),
+            Some(&bob_id),
+        )
+        .unwrap_err();
+        assert!(matches!(err_cyc, DbError::Validation(_)), "{err_cyc:?}");
+        assert!(!err_cyc.to_string().contains("T-SEC-7777"), "{err_cyc}");
+    }
+
+    #[test]
+    fn legacy_invalid_and_cyclic_depends_on_rows_load_cleanly() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, depends_on, status, created_by, created_at, updated_at)
+             VALUES
+               ('T-LEG-A', 'peers-bridge', 'api', 'legacy A', '[\"T-LEG-B\", \"#8666\", \"T-GHOST\"]', 'queued', 'human', 1, 1),
+               ('T-LEG-B', 'peers-bridge', 'api', 'legacy B', '[\"T-LEG-A\"]', 'queued', 'human', 2, 2)",
+            [],
+        )
+        .unwrap();
+
+        let got_a = get_task(&conn, "T-LEG-A").unwrap().unwrap();
+        assert_eq!(got_a["depends_on"], json!(["T-LEG-B", "#8666", "T-GHOST"]));
+        let got_b = get_task(&conn, "T-LEG-B").unwrap().unwrap();
+        assert_eq!(got_b["depends_on"], json!(["T-LEG-A"]));
+
+        let listed = list_tasks(&conn, Some("peers-bridge"), None, None, None).unwrap();
+        assert!(listed.iter().any(|t| t["task_id"] == "T-LEG-A"));
+        assert!(listed.iter().any(|t| t["task_id"] == "T-LEG-B"));
     }
 }
