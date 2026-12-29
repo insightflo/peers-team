@@ -1475,6 +1475,15 @@ def compute_milestone_health(
     human_at_risk = status == "at_risk"
     all_tasks_done = total_count > 0 and done_count == total_count
 
+    # 0. cancelled: explicitly cancelled milestone is never done/late/at_risk
+    if status == "cancelled":
+        return {
+            "health": "cancelled",
+            "health_reasons": ["취소됨"],
+            "days_left": None,
+            "days_overdue": None,
+        }
+
     # 1. done: explicitly marked done OR all countable tasks completed
     if status == "done" or all_tasks_done:
         reason = "완료 처리됨" if status == "done" else f"모든 과제 완료 ({done_count}/{total_count})"
@@ -1519,11 +1528,21 @@ def compute_milestone_health(
         days_left = (diff_ms + _HEALTH_DAY_MS - 1) // _HEALTH_DAY_MS
         days_overdue = 0
 
-    # 3. late: due date passed AND remaining countable tasks > 0
+    # 3. late: due date passed AND (remaining countable tasks > 0 OR zero countable tasks)
     if is_past_due and remaining_count > 0:
         reasons = [f"마감 {days_overdue}일 지남" if days_overdue > 0 else "마감 지남"]
         if blocked_count > 0:
             reasons.append(f"차단 과제 {blocked_count}건")
+        if human_at_risk:
+            reasons.append("담당자 위험 표시")
+        return {
+            "health": "late",
+            "health_reasons": reasons,
+            "days_left": days_left,
+            "days_overdue": days_overdue,
+        }
+    if is_past_due and total_count == 0:
+        reasons = ["할일 없이 마감이 지남"]
         if human_at_risk:
             reasons.append("담당자 위험 표시")
         return {
@@ -2750,6 +2769,17 @@ def get_overview(
     areas = list_areas(conn, project_id=project_id)
     inbox = list_inbox(conn, project_id=project_id)
     devices = list_devices(conn)
+
+    if project_id is None:
+        active_project_ids = {p["project_id"] for p in projects}
+        milestones = [m for m in milestones if m["project_id"] in active_project_ids]
+        tasks = [t for t in tasks if t["project_id"] in active_project_ids]
+        areas = [a for a in areas if a["project_id"] in active_project_ids]
+        inbox = [
+            i
+            for i in inbox
+            if i.get("project_id") is None or i["project_id"] in active_project_ids
+        ]
 
     countable_tasks = [t for t in tasks if _counts_toward_progress(t)]
     total_tasks = len(countable_tasks)

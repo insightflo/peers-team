@@ -207,7 +207,7 @@ class MilestoneHealthTest(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_past_due_zero_task_and_excluded_tasks_are_not_late(self) -> None:
+    def test_past_due_zero_task_and_excluded_tasks_are_late(self) -> None:
         conn, pid, aid = _setup_db()
         try:
             _insert_milestone(
@@ -234,10 +234,95 @@ class MilestoneHealthTest(unittest.TestCase):
 
             for mid in ("M-empty", "M-excl"):
                 self.assertEqual(milestones[mid]["total_count"], 0)
-                self.assertEqual(milestones[mid]["health"], "on_track")
-                self.assertEqual(milestones[mid]["health_reasons"], [])
+                self.assertEqual(milestones[mid]["health"], "late")
+                self.assertEqual(milestones[mid]["health_reasons"], ["할일 없이 마감이 지남"])
+                self.assertEqual(milestones[mid]["days_left"], -3)
+                self.assertEqual(milestones[mid]["days_overdue"], 3)
+            self.assertEqual(overview["kpi"]["late_milestones"], 2)
+            self.assertEqual(overview["kpi"]["at_risk_milestones"], 0)
+        finally:
+            conn.close()
+
+    def test_cancelled_milestone_is_cancelled_and_excluded_from_risk_counts(self) -> None:
+        conn, pid, aid = _setup_db()
+        try:
+            _insert_milestone(
+                conn, "M-canc-past", pid, status="cancelled", due_at=BASE_NOW_MS - 5 * DAY_MS, sort_order=1
+            )
+            _insert_task(conn, "CP-1", pid, aid, "M-canc-past", "queued")
+            _insert_milestone(
+                conn, "M-canc-empty", pid, status="cancelled", due_at=BASE_NOW_MS - 2 * DAY_MS, sort_order=2
+            )
+            _insert_milestone(
+                conn, "M-canc-done", pid, status="cancelled", due_at=BASE_NOW_MS + 1 * DAY_MS, sort_order=3
+            )
+            _insert_task(conn, "CD-1", pid, aid, "M-canc-done", "done")
+            _insert_milestone(
+                conn, "M-canc-nodate", pid, status="cancelled", due_at=None, sort_order=4
+            )
+
+            with mock.patch.object(db, "now_ms", return_value=BASE_NOW_MS):
+                milestones = {m["milestone_id"]: m for m in db.list_milestones(conn, project_id=pid)}
+                overview = db.get_overview(conn, project_id=pid)
+
+            for mid in ("M-canc-past", "M-canc-empty", "M-canc-done", "M-canc-nodate"):
+                self.assertEqual(milestones[mid]["status"], "cancelled")
+                self.assertEqual(milestones[mid]["health"], "cancelled")
+                self.assertEqual(milestones[mid]["health_reasons"], ["취소됨"])
+                self.assertIsNone(milestones[mid]["days_left"])
+                self.assertIsNone(milestones[mid]["days_overdue"])
             self.assertEqual(overview["kpi"]["late_milestones"], 0)
             self.assertEqual(overview["kpi"]["at_risk_milestones"], 0)
+        finally:
+            conn.close()
+
+    def test_overview_excludes_archived_projects_unless_selected(self) -> None:
+        conn, pid, aid = _setup_db()
+        try:
+            # Active project milestone (on_track)
+            _insert_milestone(
+                conn, "M-active", pid, status="active", due_at=BASE_NOW_MS + 20 * DAY_MS, sort_order=1
+            )
+            _insert_task(conn, "ACT-1", pid, aid, "M-active", "queued")
+
+            # Archived project with late milestone and blocked task
+            arch_pid = "proj-archived"
+            arch_aid = "area-arch"
+            conn.execute(
+                "INSERT INTO projects (project_id, name, repo, status, created_at) VALUES (?, ?, ?, ?, ?)",
+                (arch_pid, "Archived", "owner/arch", "archived", BASE_NOW_MS),
+            )
+            conn.execute(
+                """
+                INSERT INTO areas (
+                    area_id, project_id, name, scope_globs, branch, base_commit,
+                    approved_by, approved_at, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (arch_aid, arch_pid, "python", '["teamd/**"]', "area/python", "def456", "human", BASE_NOW_MS, BASE_NOW_MS),
+            )
+            _insert_milestone(
+                conn, "M-arch-late", arch_pid, status="active", due_at=BASE_NOW_MS - 4 * DAY_MS, sort_order=1
+            )
+            _insert_task(conn, "AR-1", arch_pid, arch_aid, "M-arch-late", "blocked")
+
+            with mock.patch.object(db, "now_ms", return_value=BASE_NOW_MS):
+                ov_all = db.get_overview(conn)
+                ov_arch = db.get_overview(conn, project_id=arch_pid)
+
+            all_ms_ids = {m["milestone_id"] for m in ov_all["milestones"]}
+            self.assertEqual(all_ms_ids, {"M-active"})
+            self.assertEqual(ov_all["kpi"]["total_tasks"], 1)
+            self.assertEqual(ov_all["kpi"]["blocked_tasks"], 0)
+            self.assertEqual(ov_all["kpi"]["late_milestones"], 0)
+            self.assertEqual(ov_all["kpi"]["at_risk_milestones"], 0)
+
+            arch_ms_ids = {m["milestone_id"] for m in ov_arch["milestones"]}
+            self.assertEqual(arch_ms_ids, {"M-arch-late"})
+            self.assertEqual(ov_arch["kpi"]["total_tasks"], 1)
+            self.assertEqual(ov_arch["kpi"]["blocked_tasks"], 1)
+            self.assertEqual(ov_arch["kpi"]["late_milestones"], 1)
         finally:
             conn.close()
 
