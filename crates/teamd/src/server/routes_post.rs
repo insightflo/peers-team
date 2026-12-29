@@ -74,10 +74,32 @@ pub(super) fn handle_post(
         {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(Some(dev)) = evidence::authenticate_device_token(&conn, token) {
-                let is_member = dev
+                let person_id = dev
                     .get("person_id")
                     .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty());
+                    .filter(|s| !s.is_empty());
+                let is_member = person_id.is_some();
+                if let Some(pid) = person_id {
+                    let task_id = body
+                        .get("task_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or("");
+                    if let Ok(Some(task)) = db::get_task(&conn, task_id) {
+                        let task_pid = task.get("project_id").and_then(Value::as_str).unwrap_or("");
+                        let same_proposer =
+                            task.get("proposed_by_person_id").and_then(Value::as_str) == Some(pid);
+                        if same_proposer
+                            && db::person_can_access_project(&conn, pid, task_pid).unwrap_or(false)
+                        {
+                            if let Err(e) =
+                                crate::mcp::claim::check_not_unapproved_proposal(&conn, task_id)
+                            {
+                                return db_err_response(e);
+                            }
+                        }
+                    }
+                }
                 if !is_member {
                     let host_id = dev.get("host_id").and_then(Value::as_str).unwrap_or("");
                     let is_dedicated = if host_id.is_empty() {
@@ -682,23 +704,32 @@ pub(super) fn handle_post(
 
         let updated = {
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            let existing = db::get_task(&conn, task_id);
-            let prev_status = existing
-                .as_ref()
-                .ok()
-                .and_then(|o| o.as_ref())
-                .and_then(|t| t.get("status").and_then(Value::as_str))
+            let task = match db::get_task(&conn, task_id) {
+                Ok(Some(task)) => task,
+                Ok(None) => {
+                    let msg = format!("Task not found: {task_id}");
+                    return HttpResponse::json(404, json!({"error": msg}));
+                }
+                Err(e) => return db_err_response(e),
+            };
+            // Reject direct status transitions on unapproved member proposals until approved;
+            // cancelling remains allowed so owners can dismiss a proposal without approving it.
+            if db::is_unapproved_proposal(&task) && new_status != "cancelled" {
+                return HttpResponse::json(
+                    409,
+                    json!({
+                        "error": format!(
+                            "Task {task_id} is an unapproved proposal. Approve it via /api/tasks/{task_id}/approve-proposal before transitioning."
+                        )
+                    }),
+                );
+            }
+            let prev_status = task
+                .get("status")
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
             if !is_person_at_console(req, access) {
-                let task = match existing {
-                    Ok(Some(task)) => task,
-                    Ok(None) => {
-                        let msg = format!("Task not found: {task_id}");
-                        return HttpResponse::json(404, json!({"error": msg}));
-                    }
-                    Err(e) => return db_err_response(e),
-                };
                 let github = state.github_client.is_some();
                 if let Some(refusal) = completion::agent_refusal(&task, new_status, github) {
                     return agent_cannot_finish_response(refusal);
@@ -707,9 +738,7 @@ pub(super) fn handle_post(
                     return HttpResponse::json(200, task);
                 }
             } else if new_status == "verifying" && prev_status == "verifying" {
-                if let Ok(Some(task)) = existing {
-                    return HttpResponse::json(200, task);
-                }
+                return HttpResponse::json(200, task);
             }
             let transitioned = match db::transition_task(
                 &conn,

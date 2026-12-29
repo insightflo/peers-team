@@ -700,6 +700,25 @@ fn resolve_evidence_task_id(
     }
 }
 
+/// Reject evidence submissions on unapproved member proposals until the owner approves them.
+pub(crate) fn check_not_unapproved_proposal(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<(), DbError> {
+    if task_id.is_empty() {
+        return Ok(());
+    }
+    let Some(task) = db::get_task(conn, task_id)? else {
+        return Ok(());
+    };
+    if db::is_unapproved_proposal(&task) {
+        return Err(DbError::Conflict(format!(
+            "Task {task_id} is an unapproved proposal. Approve it via /api/tasks/{task_id}/approve-proposal before submitting evidence."
+        )));
+    }
+    Ok(())
+}
+
 /// Refuse a passing check that cannot prove an independent verifier on a different model.
 pub(crate) fn check_independent(
     conn: &Connection,
@@ -707,6 +726,10 @@ pub(crate) fn check_independent(
     host_id: Option<&str>,
     allow_reporter_fallback: bool,
 ) -> Result<(), DbError> {
+    let resolved = resolve_evidence_task_id(conn, evidence)?;
+    if let Some(id) = resolved.as_deref() {
+        check_not_unapproved_proposal(conn, id)?;
+    }
     let verdict = &evidence["verdict"];
     let decision = trimmed_text(verdict, "decision")
         .or_else(|| trimmed_text(evidence, "decision"))
@@ -714,10 +737,9 @@ pub(crate) fn check_independent(
     if decision != "pass" {
         return Ok(());
     }
-    let Some(task_id) = resolve_evidence_task_id(conn, evidence)? else {
+    let Some(task_id) = resolved.as_deref() else {
         return Ok(());
     };
-    let task_id = task_id.as_str();
     let task = match db::get_task(conn, task_id)? {
         Some(task) => task,
         None => return Ok(()),
