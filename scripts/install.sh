@@ -343,8 +343,14 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 
 TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t peers-team-install)"
+STAGE_DIR=""
 cleanup() {
-  rm -rf "$TMP_DIR"
+  if [ -n "${STAGE_DIR:-}" ]; then
+    rm -rf "$STAGE_DIR"
+  fi
+  if [ -n "${TMP_DIR:-}" ]; then
+    rm -rf "$TMP_DIR"
+  fi
 }
 trap cleanup EXIT HUP INT TERM
 
@@ -376,14 +382,66 @@ for bin in teamd peers-relay peers-reporter; do
 done
 
 mkdir -p "$PREFIX"
+STAGE_DIR="$PREFIX/.peers-team-staging.$$"
+rm -rf "$STAGE_DIR"
+mkdir -p "$STAGE_DIR"
+
 for bin in teamd peers-relay peers-reporter; do
   if have install; then
-    install -m 0755 "$ARCHIVE_ROOT/$bin" "$PREFIX/$bin"
+    install -m 0755 "$ARCHIVE_ROOT/$bin" "$STAGE_DIR/$bin"
   else
-    cp "$ARCHIVE_ROOT/$bin" "$PREFIX/$bin"
-    chmod 0755 "$PREFIX/$bin"
+    cp "$ARCHIVE_ROOT/$bin" "$STAGE_DIR/$bin"
+    chmod 0755 "$STAGE_DIR/$bin"
   fi
 done
+
+# Smoke-check staged binaries inside $PREFIX (avoids /tmp noexec) before swapping.
+for bin in teamd peers-relay peers-reporter; do
+  if [ "$bin" = "peers-relay" ]; then
+    flag="--version"
+  else
+    flag="--help"
+  fi
+  err_file="$TMP_DIR/${bin}.stderr"
+  if "$STAGE_DIR/$bin" "$flag" >/dev/null 2>"$err_file"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    err_text="$(cat "$err_file" 2>/dev/null || true)"
+    err_snippet="$(awk 'NR<=5 {print}' "$err_file" 2>/dev/null || true)"
+    printf '[install] ERROR: Staged binary %s failed smoke check (%s %s exited %s).\n' "$bin" "$bin" "$flag" "$rc" >&2
+    if [ -n "$err_snippet" ]; then
+      printf '[install]   stderr: %s\n' "$err_snippet" >&2
+    fi
+    case "$err_text" in
+      *GLIBC_*|*glibc*|*libc.so*)
+        printf "[install]   This Linux system's GLIBC is older than required (GLIBC 2.34+ required, e.g. Ubuntu 22.04+, Debian 12+, RHEL/AlmaLinux 9+).\n" >&2
+        if have ldd; then
+          ldd_line="$(ldd --version 2>&1 | awk 'NR==1 {print}' || true)"
+          if [ -n "$ldd_line" ]; then
+            printf '[install]   Detected: %s\n' "$ldd_line" >&2
+          fi
+        fi
+        printf '[install]   Next steps: upgrade to an OS with GLIBC 2.34+, or build from source with:\n' >&2
+        printf '[install]     cargo build --release --locked\n' >&2
+        ;;
+      *)
+        printf '[install]   The downloaded binary failed to start.\n' >&2
+        printf '[install]   Check that OS/architecture (%s) matches this host, or check for Permission denied (e.g. a noexec mount on %s).\n' "$TARGET" "$PREFIX" >&2
+        ;;
+    esac
+    printf '[install]   Existing binaries in %s were not modified.\n' "$PREFIX" >&2
+    exit 1
+  fi
+done
+
+for bin in teamd peers-relay peers-reporter; do
+  mv -f "$STAGE_DIR/$bin" "$PREFIX/$bin"
+done
+rm -rf "$STAGE_DIR"
+STAGE_DIR=""
 
 printf '\n[install] peers-team %s installed successfully.\n' "$VERSION"
 printf '  Install dir: %s\n' "$PREFIX"
