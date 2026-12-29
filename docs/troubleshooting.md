@@ -19,7 +19,7 @@ curl -i --max-time 5 "<TEAM_URL>/health"
 Healthy checkpoint:
 
 ```json
-{"ok":true,"engine":"rust","version":"0.2.5"}
+{"ok":true,"engine":"rust","version":"0.2.6"}
 ```
 
 Interpretation:
@@ -37,7 +37,7 @@ curl -i --max-time 5 "https://relay.example.com/healthz"
 Healthy checkpoint:
 
 ```json
-{"ok":true,"version":"0.2.5","relay":"peers-relay","contract":"1.13","passes":"off"}
+{"ok":true,"version":"0.2.6","relay":"peers-relay","contract":"1.13","passes":"off"}
 ```
 
 The contract value is the string `"1.13"`, not the number `13`.
