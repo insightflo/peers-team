@@ -64,3 +64,11 @@ jobs:
               subprocess.run(["node", "--check", f.name], check=True)
           print(f"OK: checked {len(scripts)} inline script block(s) in web/team.html")
           PY
+
+      - name: Check undeclared identifiers in web/team.html
+        run: |
+          if [ -f scripts/check_web_undef.mjs ]; then
+            node scripts/check_web_undef.mjs web/team.html
+          else
+            echo "SKIP: scripts/check_web_undef.mjs not present yet"
+          fi
