@@ -412,6 +412,14 @@
     return Math.max(0, Math.floor(Number(fallbackCount) || 0));
   }
 
+  function isHubAutoBlockerForBlockedTask(th, tasks) {
+    if (!th || th.created_by !== 'teamd' || th.kind !== 'blocker') return false;
+    const tid = th.task_id;
+    if (!tid) return false;
+    const list = Array.isArray(tasks) ? tasks : [];
+    return list.some(tk => tk && tk.task_id === tid && tk.status === 'blocked');
+  }
+
   function resolveBlockReasonLabel(obj) {
     const raw = obj && (obj.block_reason ?? (obj.meta && obj.meta.block_reason));
     const txt = String(raw ?? '').trim();

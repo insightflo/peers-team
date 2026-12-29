@@ -1285,7 +1285,7 @@
     }));
     const urgentAreaCount = (state.areas || []).filter(a => !a.approved_by).length;
     const urgentTaskCount = (state.tasks || []).filter(t => t.status === 'blocked' || t.status === 'failed').length;
-    const urgentThreadCount = (state.threads || []).filter(t => t.status !== 'resolved' && t.status !== 'deferred' && (t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker' || t.kind === 'decision')).length;
+    const urgentThreadCount = (state.threads || []).filter(t => t.status !== 'resolved' && t.status !== 'deferred' && (t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker' || t.kind === 'decision') && !isHubAutoBlockerForBlockedTask(t, state.tasks)).length;
     const stuckTasksList = resolveStuckTasks(state.tasks, state.overview);
     const kpiStuckRaw = hubKpi.stuck_tasks ?? hubKpi.quiet_tasks ?? state.overview?.counts?.stuck_tasks ?? state.overview?.counts?.quiet_tasks;
     const stuckTaskCount = (kpiStuckRaw !== undefined && kpiStuckRaw !== null && Number.isFinite(Number(kpiStuckRaw)))

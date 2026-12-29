@@ -510,13 +510,66 @@
         box.hidden = true;
       }
     };
-    const handleTaskConflictReload = async (errSlotId) => {
+    const TASK_FORM_FIELDS = [
+      { key: 'title', id: 'itTitle', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.title ?? '') },
+      { key: 'start_at', id: 'itStart', norm: v => String(v ?? '').trim(), fromTask: tk => fmtIsoInput(tk.start_at) },
+      { key: 'due_at', id: 'itDue', norm: v => String(v ?? '').trim(), fromTask: tk => fmtIsoInput(tk.due_at) },
+      { key: 'depends_on', id: 'itDeps', norm: v => String(v ?? '').split(',').map(s => s.trim()).filter(Boolean).join(','), fromTask: tk => parseList(tk.depends_on).join(', ') },
+      { key: 'parent_task_id', id: 'itParent', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.parent_task_id ?? '') },
+      { key: 'assignee_id', id: 'itAssignee', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.assignee_id ?? '') },
+      { key: 'priority', id: 'itPrio', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.priority ?? 'P1') },
+      { key: 'description', id: 'itDesc', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.description ?? '') },
+      { key: 'spec_path', id: 'itSpecPath', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.spec_path ?? '') },
+      { key: 'spec_url', id: 'itSpecUrl', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.spec_url ?? '') },
+      { key: 'issue_number', id: 'itIssueNum', norm: v => String(v ?? '').trim(), fromTask: tk => (tk.issue_number === null || tk.issue_number === undefined ? '' : String(tk.issue_number)) },
+      { key: 'issue_url', id: 'itIssueUrl', norm: v => String(v ?? '').trim(), fromTask: tk => String(tk.issue_url ?? '') }
+    ];
+    const snapshotTaskBaseline = tk => {
+      const snap = {};
+      for (const f of TASK_FORM_FIELDS) snap[f.key] = f.fromTask(tk);
+      return snap;
+    };
+    let formBaseline = snapshotTaskBaseline(t);
+
+    const handleTaskConflictReload = async (errSlotId, pendingCriteria) => {
       const conflictMsg = '그사이 바뀌었어요';
       showInlineTaskErr(errSlotId, conflictMsg);
-      toast(`${conflictMsg} — 최신 내용으로 다시 불러왔습니다.`, 'warn');
+      toast(`${conflictMsg} — 입력한 내용은 유지하고 최신 버전으로 맞췄습니다.`, 'warn');
+      // Capture which fields the user actually edited relative to the opened baseline
+      const dirtyKeys = new Set();
+      for (const f of TASK_FORM_FIELDS) {
+        const el = document.getElementById(f.id);
+        if (!el) continue;
+        if (f.norm(el.value) !== f.norm(formBaseline[f.key])) {
+          dirtyKeys.add(f.key);
+        }
+      }
       await refreshAll();
       const fresh = (state.tasks || []).find(x => x.task_id === t.task_id);
-      if (fresh) await openTaskInspector(fresh, { notice: conflictMsg });
+      if (!fresh) return;
+      // Advance stored task & expected_version to the latest server revision
+      Object.assign(t, fresh);
+      const nextBaseline = snapshotTaskBaseline(fresh);
+      for (const f of TASK_FORM_FIELDS) {
+        const el = document.getElementById(f.id);
+        if (!el || dirtyKeys.has(f.key)) continue;
+        el.value = nextBaseline[f.key];
+      }
+      formBaseline = nextBaseline;
+      // Preserve pending acceptance_criteria attempt when 409 occurred on checklist edit
+      const srcAc = Array.isArray(pendingCriteria)
+        ? pendingCriteria
+        : (Array.isArray(fresh.acceptance_criteria) ? fresh.acceptance_criteria : []);
+      uxiAcItems.length = 0;
+      srcAc.filter(i => i && i.text).forEach(i => uxiAcItems.push({ ...i }));
+      t.checklist_done = uxiAcItems.filter(i => i.done).length;
+      t.checklist_total = uxiAcItems.length;
+      uxiRefreshChecklist();
+      const headTitle = document.getElementById('inspTitle');
+      if (headTitle && !dirtyKeys.has('title')) {
+        headTitle.textContent = `${fmtHumanId(t.task_id, 'task')} · ${t.title}`;
+      }
+      showInlineTaskErr(errSlotId, conflictMsg);
     };
 
     document.getElementById('btnSaveTaskInsp').addEventListener('click', async () => {
@@ -541,7 +594,15 @@
             issue_url: document.getElementById('itIssueUrl').value.trim() || null
           }))
         });
-        if (r && r.version !== undefined && r.version !== null) t.version = r.version;
+        if (r && typeof r === 'object') {
+          if (r.version !== undefined && r.version !== null) t.version = r.version;
+          const savedSnap = {};
+          for (const f of TASK_FORM_FIELDS) {
+            const el = document.getElementById(f.id);
+            savedSnap[f.key] = el ? el.value : f.fromTask(t);
+          }
+          formBaseline = savedSnap;
+        }
         toast('과제가 저장되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
       } catch (err) {
@@ -628,19 +689,20 @@
       const cb = ev.target.closest('input[type="checkbox"][data-uxi-ac-idx]');
       if (!cb) return;
       const idx = Number(cb.dataset.uxiAcIdx);
+      const nextAc = uxiAcItems.map((it, i) => (i === idx ? { ...it, done: cb.checked } : { ...it }));
       showInlineTaskErr('uxiAcInlineErr', '');
       try {
-        const r = await uxiPatchCriteria(uxiAcItems.map((it, i) => (i === idx ? { ...it, done: cb.checked } : { ...it })));
+        const r = await uxiPatchCriteria(nextAc);
         cb.closest('.uxi-check-row')?.classList.toggle('is-done', cb.checked);
         uxiRefreshChecklist();
         toast('완료 기준이 갱신되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         renderMainView();
       } catch (err) {
-        cb.checked = !cb.checked;
         if (err && err.status === 409) {
-          await handleTaskConflictReload('uxiAcInlineErr');
+          await handleTaskConflictReload('uxiAcInlineErr', nextAc);
           return;
         }
+        cb.checked = !cb.checked;
         const msg = String(err?.message || '완료 기준 갱신 실패');
         showInlineTaskErr('uxiAcInlineErr', msg);
         toast(msg, 'err');
@@ -650,16 +712,17 @@
       const inp = document.getElementById('uxiAcNewInp');
       const txt = (inp?.value || '').trim();
       if (!txt) return toast('완료 기준 내용을 입력하세요.', 'err');
+      const nextAc = [...uxiAcItems.map(it => ({ ...it })), { id: `ac-${uxiAcItems.length + 1}`, text: txt, done: false }];
       showInlineTaskErr('uxiAcInlineErr', '');
       try {
-        const r = await uxiPatchCriteria([...uxiAcItems.map(it => ({ ...it })), { id: `ac-${uxiAcItems.length + 1}`, text: txt, done: false }]);
+        const r = await uxiPatchCriteria(nextAc);
         if (inp) inp.value = '';
         uxiRefreshChecklist();
         toast('완료 기준이 추가되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         renderMainView();
       } catch (err) {
         if (err && err.status === 409) {
-          await handleTaskConflictReload('uxiAcInlineErr');
+          await handleTaskConflictReload('uxiAcInlineErr', nextAc);
           return;
         }
         const msg = String(err?.message || '완료 기준 추가 실패');
