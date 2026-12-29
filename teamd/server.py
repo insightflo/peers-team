@@ -242,6 +242,21 @@ class TeamdRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, data)
                 return
 
+            if path == "/api/team/flow":
+                days_raw = self._qparam(query, "days")
+                tz_raw = self._qparam(query, "tz_offset_min")
+                days = 14 if days_raw is None else int(days_raw)
+                tz_offset_min = 540 if tz_raw is None else int(tz_raw)
+                with self.teamd.db_lock:
+                    data = db.get_team_flow(
+                        self.teamd.conn,
+                        project_id=self._qparam(query, "project_id"),
+                        days=days,
+                        tz_offset_min=tz_offset_min,
+                    )
+                self._send_json(HTTPStatus.OK, data)
+                return
+
             if path == "/api/projects":
                 include_archived = (
                     self._qparam(query, "include_archived") or ""
