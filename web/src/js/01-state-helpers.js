@@ -304,25 +304,48 @@
     return Boolean(sel && sel.rangeCount && !sel.isCollapsed && String(sel).trim().length > 0);
   }
 
+  const HM_INLINE_EMPTY_IDLE_MS = 2 * 60 * 1000;
+
   function hasUnsavedReplyDraft() {
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
     const isHidden = el => !el || el.hidden || (typeof el.closest === 'function' && Boolean(el.closest('[hidden]')));
+    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText, .hm-inline-inp');
+    if (els) {
+      for (const el of els) {
+        if (isHidden(el)) continue;
+        if (typeof el.value === 'string' && el.value.trim().length > 0) return true;
+      }
+    }
     const slots = document.querySelectorAll('.hm-inline-slot');
     if (slots) {
+      const now = Date.now();
+      let hasActiveEmptySlot = false;
       for (const slot of slots) {
         if (isHidden(slot)) continue;
         const hasMode = Boolean(slot.dataset && String(slot.dataset.mode || '').trim().length > 0);
         const hasContent = (typeof slot.innerHTML === 'string' && slot.innerHTML.trim().length > 0)
           || Boolean(slot.children && slot.children.length > 0)
           || (typeof slot.textContent === 'string' && slot.textContent.trim().length > 0);
-        if (hasMode || hasContent) return true;
+        if (!hasMode && !hasContent) continue;
+        const rawTouched = slot.dataset ? slot.dataset.lastTouchedAt : undefined;
+        const touchedAt = Number(rawTouched);
+        if (rawTouched === undefined || rawTouched === null || String(rawTouched).trim() === '' || !Number.isFinite(touchedAt) || touchedAt <= 0) {
+          if (slot.dataset) slot.dataset.lastTouchedAt = String(now);
+          hasActiveEmptySlot = true;
+          continue;
+        }
+        if ((now - touchedAt) < HM_INLINE_EMPTY_IDLE_MS) {
+          hasActiveEmptySlot = true;
+          continue;
+        }
+        slot.hidden = true;
+        slot.innerHTML = '';
+        if (slot.dataset) {
+          delete slot.dataset.mode;
+          delete slot.dataset.lastTouchedAt;
+        }
       }
-    }
-    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText, .hm-inline-inp');
-    if (!els) return false;
-    for (const el of els) {
-      if (isHidden(el)) continue;
-      if (typeof el.value === 'string' && el.value.trim().length > 0) return true;
+      if (hasActiveEmptySlot) return true;
     }
     return false;
   }

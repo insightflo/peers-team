@@ -1592,7 +1592,22 @@
           if (!slot) return;
           slot.hidden = true;
           slot.innerHTML = '';
-          if (slot.dataset) slot.dataset.mode = '';
+          if (slot.dataset) {
+            delete slot.dataset.mode;
+            delete slot.dataset.lastTouchedAt;
+          }
+        };
+        const touchInlineSlot = slot => {
+          if (!slot || slot.hidden || !slot.dataset) return;
+          if (!String(slot.dataset.mode || '').trim()) return;
+          slot.dataset.lastTouchedAt = String(Date.now());
+        };
+        const bindInlineSlotTouch = slot => {
+          if (!slot || slot._hmTouchBound || typeof slot.addEventListener !== 'function') return;
+          slot._hmTouchBound = true;
+          for (const evt of ['input', 'keydown', 'pointerdown', 'click', 'focusin']) {
+            slot.addEventListener(evt, () => touchInlineSlot(slot));
+          }
         };
         const flushAfterInlineClose = () => {
           if (typeof flushPendingSseRefresh === 'function') flushPendingSseRefresh();
@@ -1608,6 +1623,8 @@
             return;
           }
           slotEl.dataset.mode = 'unblock';
+          slotEl.dataset.lastTouchedAt = String(Date.now());
+          bindInlineSlotTouch(slotEl);
           slotEl.hidden = false;
           slotEl.innerHTML = `
             <div class="hm-inline-panel" role="form" aria-label="막힘 풀어 주기">
@@ -1702,6 +1719,8 @@
             ? hmAssigneeLabel(tk)
             : (tk.assignee_person || tk.assignee_host || tk.assignee_id || '현재 담당');
           slotEl.dataset.mode = 'reassign';
+          slotEl.dataset.lastTouchedAt = String(Date.now());
+          bindInlineSlotTouch(slotEl);
           slotEl.hidden = false;
           slotEl.innerHTML = `
             <div class="hm-inline-panel" role="region" aria-label="다시 맡기기 확인">

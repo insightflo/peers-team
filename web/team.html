@@ -7166,25 +7166,48 @@ p,.onb-helper{text-wrap:pretty}
     return Boolean(sel && sel.rangeCount && !sel.isCollapsed && String(sel).trim().length > 0);
   }
 
+  const HM_INLINE_EMPTY_IDLE_MS = 2 * 60 * 1000;
+
   function hasUnsavedReplyDraft() {
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
     const isHidden = el => !el || el.hidden || (typeof el.closest === 'function' && Boolean(el.closest('[hidden]')));
+    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText, .hm-inline-inp');
+    if (els) {
+      for (const el of els) {
+        if (isHidden(el)) continue;
+        if (typeof el.value === 'string' && el.value.trim().length > 0) return true;
+      }
+    }
     const slots = document.querySelectorAll('.hm-inline-slot');
     if (slots) {
+      const now = Date.now();
+      let hasActiveEmptySlot = false;
       for (const slot of slots) {
         if (isHidden(slot)) continue;
         const hasMode = Boolean(slot.dataset && String(slot.dataset.mode || '').trim().length > 0);
         const hasContent = (typeof slot.innerHTML === 'string' && slot.innerHTML.trim().length > 0)
           || Boolean(slot.children && slot.children.length > 0)
           || (typeof slot.textContent === 'string' && slot.textContent.trim().length > 0);
-        if (hasMode || hasContent) return true;
+        if (!hasMode && !hasContent) continue;
+        const rawTouched = slot.dataset ? slot.dataset.lastTouchedAt : undefined;
+        const touchedAt = Number(rawTouched);
+        if (rawTouched === undefined || rawTouched === null || String(rawTouched).trim() === '' || !Number.isFinite(touchedAt) || touchedAt <= 0) {
+          if (slot.dataset) slot.dataset.lastTouchedAt = String(now);
+          hasActiveEmptySlot = true;
+          continue;
+        }
+        if ((now - touchedAt) < HM_INLINE_EMPTY_IDLE_MS) {
+          hasActiveEmptySlot = true;
+          continue;
+        }
+        slot.hidden = true;
+        slot.innerHTML = '';
+        if (slot.dataset) {
+          delete slot.dataset.mode;
+          delete slot.dataset.lastTouchedAt;
+        }
       }
-    }
-    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText, .hm-inline-inp');
-    if (!els) return false;
-    for (const el of els) {
-      if (isHidden(el)) continue;
-      if (typeof el.value === 'string' && el.value.trim().length > 0) return true;
+      if (hasActiveEmptySlot) return true;
     }
     return false;
   }
@@ -13774,7 +13797,22 @@ p,.onb-helper{text-wrap:pretty}
           if (!slot) return;
           slot.hidden = true;
           slot.innerHTML = '';
-          if (slot.dataset) slot.dataset.mode = '';
+          if (slot.dataset) {
+            delete slot.dataset.mode;
+            delete slot.dataset.lastTouchedAt;
+          }
+        };
+        const touchInlineSlot = slot => {
+          if (!slot || slot.hidden || !slot.dataset) return;
+          if (!String(slot.dataset.mode || '').trim()) return;
+          slot.dataset.lastTouchedAt = String(Date.now());
+        };
+        const bindInlineSlotTouch = slot => {
+          if (!slot || slot._hmTouchBound || typeof slot.addEventListener !== 'function') return;
+          slot._hmTouchBound = true;
+          for (const evt of ['input', 'keydown', 'pointerdown', 'click', 'focusin']) {
+            slot.addEventListener(evt, () => touchInlineSlot(slot));
+          }
         };
         const flushAfterInlineClose = () => {
           if (typeof flushPendingSseRefresh === 'function') flushPendingSseRefresh();
@@ -13790,6 +13828,8 @@ p,.onb-helper{text-wrap:pretty}
             return;
           }
           slotEl.dataset.mode = 'unblock';
+          slotEl.dataset.lastTouchedAt = String(Date.now());
+          bindInlineSlotTouch(slotEl);
           slotEl.hidden = false;
           slotEl.innerHTML = `
             <div class="hm-inline-panel" role="form" aria-label="막힘 풀어 주기">
@@ -13884,6 +13924,8 @@ p,.onb-helper{text-wrap:pretty}
             ? hmAssigneeLabel(tk)
             : (tk.assignee_person || tk.assignee_host || tk.assignee_id || '현재 담당');
           slotEl.dataset.mode = 'reassign';
+          slotEl.dataset.lastTouchedAt = String(Date.now());
+          bindInlineSlotTouch(slotEl);
           slotEl.hidden = false;
           slotEl.innerHTML = `
             <div class="hm-inline-panel" role="region" aria-label="다시 맡기기 확인">
