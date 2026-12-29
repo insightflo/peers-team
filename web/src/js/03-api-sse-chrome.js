@@ -416,6 +416,7 @@
     if (state.milestoneId) p.set('milestone', state.milestoneId);
     if (f.area) p.set('area', f.area);
     if (f.assignee) p.set('assignee', f.assignee);
+    if (f.host) p.set('host', f.host);
     if (f.priority) p.set('priority', f.priority);
     if (f.late || (state.tab === 'wbs' && state.wbsQuickFilter === 'overdue')) p.set('late', '1');
     if (status) p.set('status', status);
@@ -561,6 +562,7 @@
     const lateFlag = getParam('late') === '1' || getParam('late') === 'true';
     const areaVal = getParam('area');
     const assigneeVal = getParam('assignee');
+    const hostVal = getParam('host');
     const prioVal = getParam('priority').toUpperCase();
     const mineOnly = getParam('mine') === '1';
 
@@ -599,7 +601,7 @@
       priority: prioVal,
       area: areaVal,
       assignee: assigneeVal,
-      host: '',
+      host: hostVal,
       late: lateFlag,
       blockedOnly: false,
       withPrOnly: false,
@@ -879,7 +881,9 @@
     const el = document.getElementById('subSidebarTree');
     const msList = (state.overview && state.overview.milestones) || [];
     const arList = state.areas || [];
-    const activeTasks = (state.tasks || []).filter(t => (t.status === 'running' || t.status === 'verifying') && !isTaskQuietOrStuck(t));
+    const activeTasks = (state.tasks || []).filter(t => typeof tasksIsDoing === 'function'
+      ? tasksIsDoing(t)
+      : (t && (t.status === 'running' || t.status === 'dispatched' || t.status === 'accepted')));
     const sidebarHomeModel = (typeof buildCurrentHomeModel === 'function')
       ? buildCurrentHomeModel(Date.now())
       : null;
@@ -915,23 +919,6 @@
         `).join('')}
         </div>
       </div>
-      <div class="tree-sec ${collapsed.has('ops') ? 'collapsed' : ''}">
-        ${secHdr('ops', '운영 도구', '', 'PR·배포, 영역 경계, 팀원·장치 운영 화면으로 바로 이동합니다')}
-        <div class="tree-sec-body">
-          <button class="tree-item" data-side-ops="inflight" title="PR·배포 파이프라인 열기">
-            <span class="t-left"><span class="dot ${opsNeedYou > 0 ? 'warn' : 'ok'}"></span><span class="t-txt">PR·배포</span></span>
-            <span class="t-cnt">${opsNeedYou > 0 ? opsNeedYou : ''}</span>
-          </button>
-          <button class="tree-item" data-side-ops="areas" title="영역·브랜치 경계 열기">
-            <span class="t-left"><span class="dot"></span><span class="t-txt">영역·브랜치</span></span>
-            <span class="t-cnt">${arList.length}</span>
-          </button>
-          <button class="tree-item" data-side-ops="devices" title="팀원·장치 현황 열기">
-            <span class="t-left"><span class="dot ${activeDeviceCount > 0 ? 'ok' : ''}"></span><span class="t-txt">팀원·장치</span></span>
-            <span class="t-cnt">${activeDeviceCount}·${activeMemberCount}</span>
-          </button>
-        </div>
-      </div>
       <div class="tree-sec ${collapsed.has('need') ? 'collapsed' : ''}">
         ${secHdr('need', `확인할 일 (${needCount})`, needCount > 0 ? '<span class="dot warn pulse"></span>' : '', '홈·결정 화면과 동일한 확인할 일 목록입니다')}
         <div class="tree-sec-body">
@@ -951,8 +938,8 @@
         <div class="tree-sec-body">
         ${activeTasks.slice(0, 5).map(tk => `
           <button class="tree-item" data-side-task="${esc(tk.task_id)}" title="${esc(tk.title)}">
-            <span class="t-left"><span class="dot ${tk.status === 'verifying' ? 'warn' : 'ok'} pulse"></span><span class="t-txt">${esc(truncText(tk.title, 24))}</span></span>
-            <span class="t-cnt">${tk.status === 'verifying' ? '검증 기다림' : '하는 중'}</span>
+            <span class="t-left"><span class="dot ok pulse"></span><span class="t-txt">${esc(truncText(tk.title, 24))}</span></span>
+            <span class="t-cnt">하는 중</span>
           </button>
         `).join('')}
         </div>
@@ -1224,7 +1211,7 @@
         }
         if (task) {
           found = true;
-          await openTaskInspector(task);
+          await openTaskInspector(task, opts.taskOpts || {});
           focusSelectors = `[data-task-id="${cssEsc(task.task_id)}"]`;
         } else {
           closeInspectorDrawer();
@@ -1310,9 +1297,12 @@
       } else if (kind === 'device') {
         targetTab = 'devices';
         cleanupTabTransitionOverlays(targetTab);
+        const alreadyOnDevices = state.tab === 'devices';
         state.tab = targetTab;
-        state.devDeskView = 'topo';
-        state.mobDevPane = 'cards';
+        if (!fromPopstate && !alreadyOnDevices) {
+          state.devDeskView = 'topo';
+          state.mobDevPane = 'cards';
+        }
         syncTabUi();
         let dev = (state.devices || []).find(d => d && (d.host_id === id || d.display_name === id));
         if (!dev) {
@@ -1321,7 +1311,7 @@
         }
         if (dev) {
           found = true;
-          openDeviceInspector(dev);
+          openDeviceInspector(dev, opts.deviceOpts || {});
           focusSelectors = `[data-host-id="${cssEsc(dev.host_id)}"]`;
         } else {
           closeInspectorDrawer();
@@ -1330,9 +1320,12 @@
       } else if (kind === 'person') {
         targetTab = 'devices';
         cleanupTabTransitionOverlays(targetTab);
+        const alreadyOnDevices = state.tab === 'devices';
         state.tab = targetTab;
-        state.devDeskView = 'roster';
-        state.mobDevPane = 'roster';
+        if (!fromPopstate && !alreadyOnDevices) {
+          state.devDeskView = 'roster';
+          state.mobDevPane = 'roster';
+        }
         syncTabUi();
         await loadActiveViewData();
         const findMember = () => {

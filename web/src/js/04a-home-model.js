@@ -130,6 +130,8 @@
     if (/^(?:decision|question|proposal|blocker|risk|area[-_ ]?violation|thread|task|member_check|merge_pr|check_task|unattributed_check|stalled_assignment|link_unconfirmed|link_conflict)\s*[·|•-]\s*작성\s*:/i.test(s)) return true;
     if (/작성\s*:\s*(?:mcp-|peer-|claude-|codex-|cursor-)/i.test(s)) return true;
     if (/\b(?:mcp-[a-z0-9-]+|peer-[a-z0-9-]+)\b/i.test(s)) return true;
+    if (/(?:^|[\s·|])scope\s*:/i.test(s)) return true;
+    if (/\bmode\s*:\s*(?:two_tier|one_tier|strict|auto|manual|[a-z0-9_-]+)\b/i.test(s)) return true;
     return false;
   }
 
@@ -1816,6 +1818,19 @@
           const isArea = kind === 'area_approval';
           const targetType = isArea ? 'area' : 'task';
           const targetId = isArea ? (aid || String(it.ref_id || '')) : (tid || String(it.ref_id || ''));
+          const areaObj = isArea ? rawAreas.find(a => a && a.area_id === targetId) : null;
+          const areaScopeFolders = (() => {
+            if (!isArea) return [];
+            const rawSub = String(it.subtitle || '');
+            const scopeMatch = rawSub.match(/scope\s*:\s*([^·|]+?)(?:\s*[·|]|$)/i);
+            const rawList = scopeMatch
+              ? scopeMatch[1].split(',')
+              : (Array.isArray(areaObj && areaObj.scope_globs) ? areaObj.scope_globs : []);
+            return Array.from(new Set(rawList.map(g => String(g || '').trim().replace(/\/?\*\*.*$/, '').replace(/\/\*.*$/, '').replace(/\/+$/, '').trim()).filter(Boolean))).slice(0, 3);
+          })();
+          const areaPlainReason = areaScopeFolders.length
+            ? `${areaScopeFolders.join(', ')} 폴더를 맡는 영역이에요. 승인하면 작업을 이어갈 수 있어요.`
+            : '영역 경계를 승인해야 작업을 이어갈 수 있어요.';
           pushItem({
             key: `${targetType}:${targetId || it.id}`,
             category: 'approval',
@@ -1828,11 +1843,9 @@
             kindLabel: '승인 대기',
             tone: 'info',
             title: hmCleanTitle(isArea ? (it.area_name || it.title) : (meta.task_title || it.title), targetId || '승인 요청'),
-            reason: humanRowReason(
-              it.subtitle,
-              createdAt,
-              isArea ? '영역 경계를 승인해야 작업을 이어갈 수 있어요.' : '제안된 할일을 승인하면 진행 목록에 올라가요.'
-            ),
+            reason: isArea
+              ? (hmIsRawMetaSubtitle(it.subtitle) ? areaPlainReason : humanRowReason(it.subtitle, createdAt, areaPlainReason))
+              : humanRowReason(it.subtitle, createdAt, '제안된 할일을 승인하면 진행 목록에 올라가요.'),
             targetType,
             targetId,
             projectId: projId || null,

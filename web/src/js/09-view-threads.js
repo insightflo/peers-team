@@ -188,9 +188,9 @@
       return {
         kind: 'thread_resolve',
         targetId: thread.thread_id,
-        headline: `${thread.created_by || '에이전트'}가 [${thread.title}] 안건에 대한 대표 결단(ADR)을 기다리고 있습니다`,
-        code: `thread: ${thread.thread_id} · severity: ${thread.severity || 'critical'}\nimpact_areas: ${areas.join(' ↔ ') || 'shared'} · kind: ${thread.kind || 'decision'}`,
-        approveLabel: '승인 · ADR 확정',
+        headline: `${thread.created_by || '에이전트'}가 [${thread.title}] 안건에 대한 결정을 기다리고 있습니다`,
+        code: '',
+        approveLabel: '승인 · 결정 확정',
         waitingOn
       };
     }
@@ -238,7 +238,9 @@
       failed: '실패', at_risk: '위험', cancelled: '취소', paused: '일시중지', active: '진행중'
     };
     const stLbl = ST_LBL[st] || st;
-    return `<button type="button" class="inline-task-card" data-md-task="${esc(id)}" title="${esc(truncText(t.title || '할일', 90))} — 할일 상세 열기"><span class="itc-status s-${esc(st)}">${esc(stLbl)}</span><span class="itc-title">${esc(truncText(t.title || '할일', 48))}</span>${t.assignee_id && !/^mcp-/i.test(t.assignee_id) ? `<span class="itc-assignee">@${esc(truncText(t.assignee_id, 16))}</span>` : ''}</button>`;
+    const rawAssignee = t.assignee_id && !/^mcp-/i.test(t.assignee_id) ? resolvePeerDisplayName(t.assignee_id, t) : '';
+    const cleanAssignee = rawAssignee && !/^mcp-/i.test(rawAssignee) ? rawAssignee : '';
+    return `<button type="button" class="inline-task-card" data-md-task="${esc(id)}" title="${esc(truncText(t.title || '할일', 90))} — 할일 상세 열기"><span class="itc-status s-${esc(st)}">${esc(stLbl)}</span><span class="itc-title">${esc(truncText(t.title || '할일', 48))}</span>${cleanAssignee ? `<span class="itc-assignee">@${esc(truncText(cleanAssignee, 16))}</span>` : ''}</button>`;
   }
 
   function renderMarkdownLite(rawText) {
@@ -560,6 +562,18 @@
     };
   }
 
+  function renderDecisionOptionsHtml(prof, radioName = 'dbriefOpt') {
+    const opts = (prof && Array.isArray(prof.options)) ? prof.options : [];
+    if (!opts.length) return '';
+    const defaultOptIdx = Math.max(0, opts.findIndex(o => o.recommended));
+    return `
+      <div class="db-section-label">선택지</div>
+      <div class="db-opts" role="radiogroup" aria-label="결정 선택지">${opts.map((o, i) => {
+        const isDefault = i === defaultOptIdx;
+        return `<label class="db-opt db-opt-radio"><input type="radio" name="${esc(radioName)}" value="${esc(o.id)}" data-opt-label="${esc(o.label)}" ${isDefault ? 'checked' : ''}><span><b>${esc(o.label)}</b>${o.recommended ? ' <span class="badge ok">★ 추천</span>' : ''}${o.detail ? `<small>${esc(o.detail)}</small>` : ''}</span></label>`;
+      }).join('')}</div>`;
+  }
+
   function renderInlineDecisionBriefHtml(thr, gate, linkedTask, linkedArea, visibleMsgs) {
     const prof = threadDecisionProfile(thr, linkedTask);
     const areaNames = resolveAreaNames(thr);
@@ -581,13 +595,7 @@
               ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
               : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>';
     const impacts = areaNames.length ? areaNames : ['공통 영역'];
-    const defaultOptIdx = Math.max(0, prof.options.findIndex(o => o.recommended));
-    const optionHtml = prof.options.length ? `
-      <div class="db-section-label">선택지</div>
-      <div class="db-opts" role="radiogroup" aria-label="결정 선택지">${prof.options.map((o, i) => {
-        const isDefault = i === defaultOptIdx;
-        return `<label class="db-opt db-opt-radio"><input type="radio" name="dbriefOpt" value="${esc(o.id)}" data-opt-label="${esc(o.label)}" ${isDefault ? 'checked' : ''}><span><b>${esc(o.label)}</b>${o.recommended ? ' <span class="badge ok">★ 추천</span>' : ''}${o.detail ? `<small>${esc(o.detail)}</small>` : ''}</span></label>`;
-      }).join('')}</div>` : '';
+    const optionHtml = renderDecisionOptionsHtml(prof, 'dbriefOpt');
     const evidenceSafe = safeHttpUrl(prof.evidence);
     const evidenceHtml = prof.evidence ? `
       <div class="db-evidence">${evidenceSafe ? `<a class="badge cyan" href="${esc(evidenceSafe)}" target="_blank" rel="noopener noreferrer">근거 열기 ↗</a>` : `<span class="badge">근거: ${esc(truncText(prof.evidence, 54))}</span>`}</div>` : '';
@@ -939,11 +947,11 @@
                 </div>
                 <div class="room-head-right">
                   <button type="button" class="btn xs ghost" data-toggle-thread-logs aria-pressed="${state.threadShowLogs ? 'true' : 'false'}">${state.threadShowLogs ? '세부 로그 숨기기' : '세부 로그 보기'}</button>
-                  <button type="button" class="btn xs emerald" id="btnToggleAdrDrawer">ADR 요약 · 확정</button>
+                  <button type="button" class="btn xs emerald" id="btnToggleAdrDrawer">결정 요약 · 확정</button>
                 </div>
               </div>
               <details class="mob-room-meta-acc"${isMobileViewport() ? '' : ' open'}>
-                <summary>안건 정보 · ADR</summary>
+                <summary>안건 정보</summary>
                 <div class="mob-room-meta-body">
                   <div class="room-head-sub">
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
@@ -952,31 +960,20 @@
                       ${linkedArea ? `<button type="button" class="md-ref-chip" data-md-area="${esc(linkedArea.area_id)}" title="연결된 영역 인스펙터 열기">영역 ${esc(linkedArea.name)} ↗</button>` : ''}
                       ${state.roomPeerFilter ? `<button type="button" class="badge warn" id="btnClearPeerFilter" style="cursor:pointer">필터: ${esc(state.roomPeerFilter)} ✕</button>` : ''}
                     </div>
-                    <div class="av-stack" title="참여 에이전트">
-                      ${displayPeers.slice(0, 4).map(p => agentAvatarHtml(p.peer_id, 24, false)).join('')}
-                      <span class="av-stack-cnt">${displayPeers.length} agents +</span>
-                    </div>
                   </div>
                   ${thrObj.resolution ? `
                     <div class="adr-confirmed-card">
                       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-                        <span class="badge ok">✓ 확정 ADR</span>
-                        <span class="mono muted" style="font-size:11px" title="${esc(thrObj.thread_id)}">${esc(thrObj.decided_by || 'human')} · ${esc(fmtTimeAgo(thrObj.resolved_at || thrObj.updated_at))}</span>
+                        <span class="badge ok">✓ 확정됨</span>
+                        <span class="mono muted" style="font-size:11px">${esc(resolvePeerDisplayName(thrObj.decided_by || 'human'))} · ${esc(fmtTimeAgo(thrObj.resolved_at || thrObj.updated_at))}</span>
                       </div>
                       <div style="font-weight:600;line-height:1.4">${esc(thrObj.resolution)}</div>
                     </div>
-                  ` : `
-                    <div class="adr-banner draft">
-                      <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">
-                        <span class="adr-pill">대표(PM) + AI 에이전트 공동 합의 문서</span>
-                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">초안 논의 중 · 합의 완료 시 [ADR 요약 · 확정]으로 전 영역에 전파됩니다.</span>
-                      </div>
-                    </div>
-                  `}
+                  ` : ''}
                 </div>
               </details>
               ${thrObj.status !== 'resolved' && !showDecisionCard ? `
-                <div class="mob-adr-action-bar" role="group" aria-label="빠른 ADR 결정 액션">
+                <div class="mob-adr-action-bar" role="group" aria-label="빠른 결정 액션">
                   <button type="button" class="btn sm emerald" id="btnMobAdrApprove" data-mob-adr-tid="${esc(thrObj.thread_id)}">✓ 승인</button>
                   <button type="button" class="btn sm amber" id="btnMobAdrHold" data-mob-adr-tid="${esc(thrObj.thread_id)}">${icoSvg('clock', 12)} 보류</button>
                   <button type="button" class="btn sm primary" id="btnMobAdrResolve" data-mob-adr-tid="${esc(thrObj.thread_id)}">해결</button>
@@ -1081,18 +1078,18 @@
                 </div>
                 <div class="composer-foot">
                   <span class="composer-hint mob-hide-kbd">@ 멘션 자동완성 · Enter / ⌘+Enter 전송 · P 핀</span>
-                  <label class="wake-chk" for="chkRoomWakeAgent" title="유휴 중인 마지막 응답 에이전트를 깨워 즉시 반응을 받습니다"><input type="checkbox" id="chkRoomWakeAgent" ${state.roomNotifyWake !== false ? 'checked' : ''}><span>에이전트 깨우기</span></label>${showDecisionCard ? '' : '<button type="button" class="btn xs emerald" id="btnRoomAdrQuick">ADR 확정</button>'}
+                  <label class="wake-chk" for="chkRoomWakeAgent" title="유휴 중인 마지막 응답 에이전트를 깨워 즉시 반응을 받습니다"><input type="checkbox" id="chkRoomWakeAgent" ${state.roomNotifyWake !== false ? 'checked' : ''}><span>에이전트 깨우기</span></label>${showDecisionCard ? '' : '<button type="button" class="btn xs emerald" id="btnRoomAdrQuick">결정 확정</button>'}
                 </div>
                 ${state.adrDrawerOpen ? `
                   <div class="adr-inline-panel" id="adrInlinePanel">
                     <div style="display:flex;justify-content:space-between;align-items:center;font:700 11px var(--sans);color:var(--emerald-dark)">
-                      <span>ADR 결론 확정 및 전 영역 전파</span>
+                      <span>결론 확정 및 공유</span>
                       <button type="button" class="btn xs ghost" id="btnCloseAdrInline">✕</button>
                     </div>
-                    <textarea id="roomAdrInput" rows="2" placeholder="합의된 아키텍처/실행 결론을 입력하세요...">${esc(thrObj.resolution || '')}</textarea>
+                    <textarea id="roomAdrInput" rows="2" placeholder="합의된 결론을 입력하세요...">${esc(thrObj.resolution || '')}</textarea>
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-                      <label style="font-size:11px;display:flex;align-items:center;gap:5px"><input type="checkbox" id="roomAdrFollowup"> 후속 과제 자동 생성</label>
-                      <button type="button" class="btn xs emerald" id="btnRoomAdrSubmit">ADR 확정 · 전파</button>
+                      <label style="font-size:11px;display:flex;align-items:center;gap:5px"><input type="checkbox" id="roomAdrFollowup"> 후속 할일 자동 생성</label>
+                      <button type="button" class="btn xs emerald" id="btnRoomAdrSubmit">결정 확정 · 공유</button>
                     </div>
                   </div>
                 ` : ''}
@@ -1102,7 +1099,7 @@
             <div style="display:grid;place-items:center;height:100%;padding:24px;text-align:center">
               ${renderEmptyCoachingBox({
                 title: '열린 논의 채널이 없습니다',
-                hint: 'DB·보안·배포 같은 승인 필수 변경이나 설계 합의가 필요할 때 새 안건 채널을 열어 ADR로 확정하세요.',
+                hint: 'DB·보안·배포 같은 승인 필수 변경이나 설계 합의가 필요할 때 새 안건 채널을 열어 결정을 확정하세요.',
                 ctaId: 'btnEmptyNewChannel',
                 ctaLabel: '+ 새 안건 채널 열기',
                 guideTab: 'glossary'
@@ -1459,7 +1456,7 @@
             body: JSON.stringify({ resolution: '모바일 대표(PM) 승인 확정', decided_by: 'human' })
           });
           await ensureThreadDetail(tid, true);
-          toast('승인 및 ADR 확정되었습니다.', 'ok');
+          toast('승인 및 결정 확정되었습니다.', 'ok');
           await refreshAll();
         } catch (err) { toast(err.message, 'err'); }
       });
@@ -1630,7 +1627,7 @@
       el.querySelector('#btnCloseAdrInline')?.addEventListener('click', () => { state.adrDrawerOpen = false; renderThreadsView(el); });
       el.querySelector('#btnRoomAdrSubmit')?.addEventListener('click', async () => {
         const resTxt = el.querySelector('#roomAdrInput')?.value.trim();
-        if (!resTxt) return toast('ADR 결론 내용을 입력하세요.', 'err');
+        if (!resTxt) return toast('결정 결론 내용을 입력하세요.', 'err');
         const followup = Boolean(el.querySelector('#roomAdrFollowup')?.checked);
         const thr = state.threads.find(x => x.thread_id === state.activeThreadId);
         try {
@@ -1640,13 +1637,13 @@
               resolution: resTxt,
               decided_by: 'human',
               create_followup_task: followup,
-              followup_title: thr ? `[후속] ${thr.title}` : '[후속] ADR 실행',
+              followup_title: thr ? `[후속] ${thr.title}` : '[후속] 결정 실행',
               followup_area_id: thr?.area_id || undefined
             })
           });
           state.adrDrawerOpen = false;
           await ensureThreadDetail(state.activeThreadId, true);
-          toast('ADR이 확정되어 전 영역에 전파되었습니다.', 'ok');
+          toast('결정이 확정되어 공유되었습니다.', 'ok');
           await refreshAll();
         } catch (err) { toast(err.message, 'err'); }
       });
@@ -1706,7 +1703,7 @@
               method: 'POST',
               body: JSON.stringify(payload)
             });
-            toast(selectedOpt ? '선택한 안으로 확정되었습니다.' : '안건이 승인·ADR 확정되었습니다.', 'ok');
+            toast(selectedOpt ? '선택한 안으로 확정되었습니다.' : '안건이 승인·확정되었습니다.', 'ok');
           }
           await ensureThreadDetail(state.activeThreadId, true);
           await refreshAll();
@@ -1891,9 +1888,13 @@
         <h4>직접 메시지 발송 (peers-bridge)</h4>
         <div class="field-grid">
           <div class="f-group full">
-            <label>수신 피어</label>
+            <label>받는 팀원</label>
             <select id="inspBridgeTo">
-              ${peerIds.map(pid => `<option value="${esc(pid)}" ${(filterPeerId === pid || pairPeerId === pid) ? 'selected' : ''}>${esc(pid)}</option>`).join('') || '<option value="">아직 팀원이 없어요</option>'}
+              ${peerIds.map(pid => {
+                const rawLbl = resolvePeerDisplayName(pid);
+                const dispLbl = /^mcp-[a-f0-9-]+$/i.test(rawLbl) ? '연결된 에이전트' : rawLbl;
+                return `<option value="${esc(pid)}" ${(filterPeerId === pid || pairPeerId === pid) ? 'selected' : ''}>${esc(dispLbl)}</option>`;
+              }).join('') || '<option value="">아직 팀원이 없어요</option>'}
             </select>
           </div>
           <div class="f-group full">

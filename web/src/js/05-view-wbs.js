@@ -602,7 +602,7 @@
           } else if (act === 'sub') {
             openAddTaskModal(tid);
           } else if (act === 'insp') {
-            openTaskInspector(t);
+            openRef({ kind: 'task', id: tid });
           }
         }));
       });
@@ -708,14 +708,13 @@
       if (e.target.closest('button,input')) return;
       const kind = row.dataset.wbsRow;
       const id = row.dataset.id;
+      if (!id) return;
+      e.preventDefault();
       if (kind === 'ms') {
-        const m = msList.find(x => x.milestone_id === id);
-        if (m) openMilestoneInspector(m);
+        openRef({ kind: 'milestone', id });
       } else {
-        const t = findWbsTask(id);
-        if (t) openTaskInspector(t);
+        openRef({ kind: 'task', id });
       }
-      renderWbsView(el);
     }));
     // 더블클릭 인라인 제목 편집
     el.querySelectorAll('[data-wbs-edit]').forEach(span => span.addEventListener('dblclick', e => {
@@ -746,16 +745,16 @@
     }));
     // 컴팩트 날짜 클릭 → 인스펙터 날짜 입력 포커스
     el.querySelectorAll('[data-wbs-open-date]').forEach(btn => btn.addEventListener('click', async e => {
+      e.preventDefault();
       e.stopPropagation();
       const [kind, id] = btn.dataset.wbsOpenDate.split(':');
       if (kind === 'ms') {
-        const m = msList.find(x => x.milestone_id === id);
-        if (m) { openMilestoneInspector(m); document.getElementById('imStart')?.focus(); }
+        await openRef({ kind: 'milestone', id });
+        document.getElementById('imStart')?.focus();
       } else {
-        const t = findWbsTask(id);
-        if (t) { await openTaskInspector(t); document.getElementById('itStart')?.focus(); }
+        await openRef({ kind: 'task', id });
+        document.getElementById('itStart')?.focus();
       }
-      renderWbsView(el);
     }));
     // 전파 / 순서이동 / 하위작업
     el.querySelectorAll('[data-wbs-bcast]').forEach(b => b.addEventListener('click', async e => {
@@ -820,12 +819,9 @@
           if (!moved) {
             const kind = bar.dataset.ganttKind;
             const id = bar.dataset.ganttId;
-            if (kind === 'milestone') {
-              const m = msList.find(x => x.milestone_id === id);
-              if (m) openMilestoneInspector(m);
-            } else {
-              const t = findWbsTask(id);
-              if (t) openTaskInspector(t);
+            if (id) {
+              if (kind === 'milestone') openRef({ kind: 'milestone', id });
+              else openRef({ kind: 'task', id });
             }
             return;
           }
@@ -1211,14 +1207,14 @@
     el.querySelector('#btnMobCalAgendaAdd')?.addEventListener('click', () => {
       openCalQuickAddPopover(selIso, window.innerWidth / 2, window.innerHeight / 2);
     });
-    el.querySelectorAll('[data-agenda-ms]').forEach(row => row.addEventListener('click', () => {
-      const m = msList.find(x => x.milestone_id === row.dataset.agendaMs);
-      if (m) openMilestoneInspector(m);
+    el.querySelectorAll('[data-agenda-ms]').forEach(row => row.addEventListener('click', e => {
+      const mid = row.dataset.agendaMs;
+      if (mid) { e.preventDefault(); openRef({ kind: 'milestone', id: mid }); }
     }));
     el.querySelectorAll('[data-agenda-task]').forEach(row => row.addEventListener('click', e => {
       if (e.target.closest('button')) return;
-      const t = findWbsTask(row.dataset.agendaTask);
-      if (t) openTaskInspector(t);
+      const tid = row.dataset.agendaTask;
+      if (tid) { e.preventDefault(); openRef({ kind: 'task', id: tid }); }
     }));
     el.querySelectorAll('#wbsModeSwitch button[data-wbsmode]').forEach(b => b.addEventListener('click', () => {
       state.wbsViewMode = b.dataset.wbsmode;
@@ -1268,9 +1264,10 @@
     // 마일스톤 / 과제 클릭 → 인스펙터
     el.querySelectorAll('[data-cal-ms]').forEach(flag => {
       flag.addEventListener('click', e => {
+        e.preventDefault();
         e.stopPropagation();
-        const m = msList.find(x => x.milestone_id === flag.dataset.calMs);
-        if (m) { openMilestoneInspector(m); renderWbsCalendarView(el); }
+        const mid = flag.dataset.calMs;
+        if (mid) openRef({ kind: 'milestone', id: mid });
       });
       flag.addEventListener('dragstart', e => {
         e.dataTransfer.setData('text/plain', JSON.stringify({ kind: 'ms', id: flag.dataset.calMs }));
@@ -1278,9 +1275,10 @@
     });
     el.querySelectorAll('[data-cal-task]').forEach(bar => {
       bar.addEventListener('click', e => {
+        e.preventDefault();
         e.stopPropagation();
-        const t = findWbsTask(bar.dataset.calTask);
-        if (t) { openTaskInspector(t); renderWbsCalendarView(el); }
+        const tid = bar.dataset.calTask;
+        if (tid) openRef({ kind: 'task', id: tid });
       });
       bar.addEventListener('dragstart', e => {
         e.dataTransfer.setData('text/plain', JSON.stringify({ kind: 'task', id: bar.dataset.calTask }));
@@ -1368,9 +1366,9 @@
       setTimeout(() => { if (!closed) document.addEventListener('click', onDocClick); }, 0);
       pop.querySelector('#btnCloseCalMore')?.addEventListener('click', closeMore);
       pop.querySelectorAll('[data-pop-task]').forEach(b => b.addEventListener('click', () => {
-        const t = findWbsTask(b.dataset.popTask);
+        const tid = b.dataset.popTask;
         closeMore();
-        if (t) openTaskInspector(t);
+        if (tid) openRef({ kind: 'task', id: tid });
       }));
     }));
     });

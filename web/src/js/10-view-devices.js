@@ -1153,7 +1153,7 @@
       triggerMobHaptic();
       renderDevicesView(el);
     };
-    const focusQuietDevice = () => {
+    const focusQuietDevice = async () => {
       const scopedQuiet = projectScoped && state.devShowProjectOnly
         ? quietDevs.filter(deviceInCurrentProject)
         : quietDevs;
@@ -1168,8 +1168,7 @@
         try { localStorage.setItem('pt.topo.hideOffline', '0'); } catch {}
       }
       triggerMobHaptic();
-      openDeviceInspector(target);
-      renderDevicesView(el);
+      await openRef({ kind: 'device', id: target.host_id });
       requestAnimationFrame(() => {
         const escId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
           ? CSS.escape(target.host_id)
@@ -1218,24 +1217,27 @@
     el.querySelector('#btnMobTopoFull')?.addEventListener('click', () => setTopoFullscreen(!state.mobTopoFullscreen));
     el.querySelector('#btnMobTopoFsClose')?.addEventListener('click', () => setTopoFullscreen(false));
     el.querySelectorAll('[data-dev-handoff]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const d = state.devices.find(x => x.host_id === btn.dataset.devHandoff);
-      if (d) openDeviceInspector(d, { openHandoff: true });
+      const hid = btn.dataset.devHandoff;
+      if (hid) openRef({ kind: 'device', id: hid }, { deviceOpts: { openHandoff: true } });
     }));
     el.querySelectorAll('[data-mob-dev-card]').forEach(card => card.addEventListener('click', e => {
       if (e.target.closest('button')) return;
-      const d = state.devices.find(x => x.host_id === card.dataset.mobDevCard);
-      if (d) openDeviceInspector(d);
+      const hid = card.dataset.mobDevCard;
+      if (hid) { e.preventDefault(); openRef({ kind: 'device', id: hid }); }
     }));
     el.querySelectorAll('[data-mob-dev-inspect]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const d = state.devices.find(x => x.host_id === btn.dataset.mobDevInspect);
-      if (d) openDeviceInspector(d);
+      const hid = btn.dataset.mobDevInspect;
+      if (hid) openRef({ kind: 'device', id: hid });
     }));
     el.querySelectorAll('[data-mob-dev-manage]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const d = state.devices.find(x => x.host_id === btn.dataset.mobDevManage);
-      if (d) openDeviceInspector(d, { openUnreg: false });
+      const hid = btn.dataset.mobDevManage;
+      if (hid) openRef({ kind: 'device', id: hid }, { deviceOpts: { openUnreg: false } });
     }));
     el.querySelector('#btnBrokerSync')?.addEventListener('click', syncBroker);
     el.querySelector('#btnTopoHideOffline')?.addEventListener('click', toggleOfflineDevices);
@@ -1273,20 +1275,17 @@
     }
     el.querySelector('#topoHubNode')?.addEventListener('click', () => { openHubInspector(); renderDevicesView(el); });
     el.querySelectorAll('[data-rotate-tok]').forEach(b => b.addEventListener('click', () => rotateDeviceToken(b.dataset.rotateTok)));
-    el.querySelectorAll('[data-unreg-dev]').forEach(b => b.addEventListener('click', () => {
-      const d = state.devices.find(x => x.host_id === b.dataset.unregDev);
-      if (d) openDeviceInspector(d, { openUnreg: true });
+    el.querySelectorAll('[data-unreg-dev]').forEach(b => b.addEventListener('click', e => {
+      const hid = b.dataset.unregDev;
+      if (hid) { e.preventDefault(); openRef({ kind: 'device', id: hid }, { deviceOpts: { openUnreg: true } }); }
     }));
-    el.querySelectorAll('[data-topo-dev]').forEach(g => g.addEventListener('click', () => {
-      const d = state.devices.find(x => x.host_id === g.dataset.topoDev);
-      if (d) { openDeviceInspector(d); renderDevicesView(el); }
+    el.querySelectorAll('[data-topo-dev]').forEach(g => g.addEventListener('click', e => {
+      const hid = g.dataset.topoDev;
+      if (hid) { e.preventDefault(); openRef({ kind: 'device', id: hid }); }
     }));
-    el.querySelectorAll('[data-topo-member]').forEach(g => g.addEventListener('click', () => {
+    el.querySelectorAll('[data-topo-member]').forEach(g => g.addEventListener('click', e => {
       const pid = g.dataset.topoMember;
-      for (const d of state.devices) {
-        const m = (d.members || []).find(x => x.peer_id === pid);
-        if (m) { openMemberInspector(m, d); renderDevicesView(el); break; }
-      }
+      if (pid) { e.preventDefault(); openRef({ kind: 'person', id: pid }); }
     }));
     el.querySelectorAll('[data-topo-pair]').forEach(g => g.addEventListener('click', () => {
       const [fromId, toId] = String(g.dataset.topoPair || '').split('|');

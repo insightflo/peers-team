@@ -546,9 +546,14 @@
       try { await navigator.clipboard.writeText(txt); toast(`복사됨: ${txt}`, 'ok'); }
       catch { toast(txt, 'info'); }
     }));
-    el.querySelectorAll('[data-inf-jump]').forEach(b => b.addEventListener('click', () => {
+    el.querySelectorAll('[data-inf-jump]').forEach(b => b.addEventListener('click', e => {
       const found = allItems.find(x => x.id === b.dataset.infJump);
-      if (found) { openInflightInspector(found); renderInflightView(el); }
+      if (found) {
+        e.preventDefault();
+        const refId = String(found.id || found.pr_number || '');
+        if (openRefFn && refId) openRefFn({ kind: 'pr', id: refId });
+        else { openInflightInspector(found); renderInflightView(el); }
+      }
     }));
     el.querySelectorAll('[data-inf-sec]').forEach(h => h.addEventListener('click', () => {
       const k = h.dataset.infSec;
@@ -578,7 +583,12 @@
         found = (s.items || []).find(x => x.id === id);
         if (found) break;
       }
-      if (found) { openInflightInspector(found); renderInflightView(el); }
+      if (found) {
+        e.preventDefault();
+        const refId = String(found.id || found.pr_number || '');
+        if (openRefFn && refId) openRefFn({ kind: 'pr', id: refId });
+        else { openInflightInspector(found); renderInflightView(el); }
+      }
     }));
     bindAllViewBackBar(el);
   }

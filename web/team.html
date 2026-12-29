@@ -6974,7 +6974,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         <div class="w2-util-pop" role="menu">
           <button class="btn sm ghost" id="btnToggleSidebarMenu" role="menuitem">사이드바 열기</button>
           <button class="btn sm ghost" id="btnToggleInspMenu" role="menuitem">상세 패널 열기</button>
-          <button class="btn sm ghost" id="btnPeerMap" role="menuitem" title="⑥ 팀원·장치 토폴로지 열기">피어 지도 ↗</button>
+          <button class="btn sm ghost" id="btnPeerMap" role="menuitem" title="팀원·장치 열기">팀원·장치 ↗</button>
           <button class="btn sm ghost" id="btnDensityToggle" type="button" role="menuitem" title="표시 밀도 전환 (표준 / 좁게)" aria-label="표시 밀도 전환">표시 밀도: 표준</button>
           <button class="btn sm ghost" id="btnResetDemo" role="menuitem" title="데모 시드 초기화" hidden>데모 초기화</button>
         </div>
@@ -10747,6 +10747,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     if (state.milestoneId) p.set('milestone', state.milestoneId);
     if (f.area) p.set('area', f.area);
     if (f.assignee) p.set('assignee', f.assignee);
+    if (f.host) p.set('host', f.host);
     if (f.priority) p.set('priority', f.priority);
     if (f.late || (state.tab === 'wbs' && state.wbsQuickFilter === 'overdue')) p.set('late', '1');
     if (status) p.set('status', status);
@@ -10892,6 +10893,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     const lateFlag = getParam('late') === '1' || getParam('late') === 'true';
     const areaVal = getParam('area');
     const assigneeVal = getParam('assignee');
+    const hostVal = getParam('host');
     const prioVal = getParam('priority').toUpperCase();
     const mineOnly = getParam('mine') === '1';
 
@@ -10930,7 +10932,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       priority: prioVal,
       area: areaVal,
       assignee: assigneeVal,
-      host: '',
+      host: hostVal,
       late: lateFlag,
       blockedOnly: false,
       withPrOnly: false,
@@ -11210,7 +11212,9 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     const el = document.getElementById('subSidebarTree');
     const msList = (state.overview && state.overview.milestones) || [];
     const arList = state.areas || [];
-    const activeTasks = (state.tasks || []).filter(t => (t.status === 'running' || t.status === 'verifying') && !isTaskQuietOrStuck(t));
+    const activeTasks = (state.tasks || []).filter(t => typeof tasksIsDoing === 'function'
+      ? tasksIsDoing(t)
+      : (t && (t.status === 'running' || t.status === 'dispatched' || t.status === 'accepted')));
     const sidebarHomeModel = (typeof buildCurrentHomeModel === 'function')
       ? buildCurrentHomeModel(Date.now())
       : null;
@@ -11246,23 +11250,6 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         `).join('')}
         </div>
       </div>
-      <div class="tree-sec ${collapsed.has('ops') ? 'collapsed' : ''}">
-        ${secHdr('ops', '운영 도구', '', 'PR·배포, 영역 경계, 팀원·장치 운영 화면으로 바로 이동합니다')}
-        <div class="tree-sec-body">
-          <button class="tree-item" data-side-ops="inflight" title="PR·배포 파이프라인 열기">
-            <span class="t-left"><span class="dot ${opsNeedYou > 0 ? 'warn' : 'ok'}"></span><span class="t-txt">PR·배포</span></span>
-            <span class="t-cnt">${opsNeedYou > 0 ? opsNeedYou : ''}</span>
-          </button>
-          <button class="tree-item" data-side-ops="areas" title="영역·브랜치 경계 열기">
-            <span class="t-left"><span class="dot"></span><span class="t-txt">영역·브랜치</span></span>
-            <span class="t-cnt">${arList.length}</span>
-          </button>
-          <button class="tree-item" data-side-ops="devices" title="팀원·장치 현황 열기">
-            <span class="t-left"><span class="dot ${activeDeviceCount > 0 ? 'ok' : ''}"></span><span class="t-txt">팀원·장치</span></span>
-            <span class="t-cnt">${activeDeviceCount}·${activeMemberCount}</span>
-          </button>
-        </div>
-      </div>
       <div class="tree-sec ${collapsed.has('need') ? 'collapsed' : ''}">
         ${secHdr('need', `확인할 일 (${needCount})`, needCount > 0 ? '<span class="dot warn pulse"></span>' : '', '홈·결정 화면과 동일한 확인할 일 목록입니다')}
         <div class="tree-sec-body">
@@ -11282,8 +11269,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         <div class="tree-sec-body">
         ${activeTasks.slice(0, 5).map(tk => `
           <button class="tree-item" data-side-task="${esc(tk.task_id)}" title="${esc(tk.title)}">
-            <span class="t-left"><span class="dot ${tk.status === 'verifying' ? 'warn' : 'ok'} pulse"></span><span class="t-txt">${esc(truncText(tk.title, 24))}</span></span>
-            <span class="t-cnt">${tk.status === 'verifying' ? '검증 기다림' : '하는 중'}</span>
+            <span class="t-left"><span class="dot ok pulse"></span><span class="t-txt">${esc(truncText(tk.title, 24))}</span></span>
+            <span class="t-cnt">하는 중</span>
           </button>
         `).join('')}
         </div>
@@ -11555,7 +11542,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         }
         if (task) {
           found = true;
-          await openTaskInspector(task);
+          await openTaskInspector(task, opts.taskOpts || {});
           focusSelectors = `[data-task-id="${cssEsc(task.task_id)}"]`;
         } else {
           closeInspectorDrawer();
@@ -11641,9 +11628,12 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       } else if (kind === 'device') {
         targetTab = 'devices';
         cleanupTabTransitionOverlays(targetTab);
+        const alreadyOnDevices = state.tab === 'devices';
         state.tab = targetTab;
-        state.devDeskView = 'topo';
-        state.mobDevPane = 'cards';
+        if (!fromPopstate && !alreadyOnDevices) {
+          state.devDeskView = 'topo';
+          state.mobDevPane = 'cards';
+        }
         syncTabUi();
         let dev = (state.devices || []).find(d => d && (d.host_id === id || d.display_name === id));
         if (!dev) {
@@ -11652,7 +11642,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         }
         if (dev) {
           found = true;
-          openDeviceInspector(dev);
+          openDeviceInspector(dev, opts.deviceOpts || {});
           focusSelectors = `[data-host-id="${cssEsc(dev.host_id)}"]`;
         } else {
           closeInspectorDrawer();
@@ -11661,9 +11651,12 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       } else if (kind === 'person') {
         targetTab = 'devices';
         cleanupTabTransitionOverlays(targetTab);
+        const alreadyOnDevices = state.tab === 'devices';
         state.tab = targetTab;
-        state.devDeskView = 'roster';
-        state.mobDevPane = 'roster';
+        if (!fromPopstate && !alreadyOnDevices) {
+          state.devDeskView = 'roster';
+          state.mobDevPane = 'roster';
+        }
         syncTabUi();
         await loadActiveViewData();
         const findMember = () => {
@@ -12640,6 +12633,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     if (/^(?:decision|question|proposal|blocker|risk|area[-_ ]?violation|thread|task|member_check|merge_pr|check_task|unattributed_check|stalled_assignment|link_unconfirmed|link_conflict)\s*[·|•-]\s*작성\s*:/i.test(s)) return true;
     if (/작성\s*:\s*(?:mcp-|peer-|claude-|codex-|cursor-)/i.test(s)) return true;
     if (/\b(?:mcp-[a-z0-9-]+|peer-[a-z0-9-]+)\b/i.test(s)) return true;
+    if (/(?:^|[\s·|])scope\s*:/i.test(s)) return true;
+    if (/\bmode\s*:\s*(?:two_tier|one_tier|strict|auto|manual|[a-z0-9_-]+)\b/i.test(s)) return true;
     return false;
   }
 
@@ -14326,6 +14321,19 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           const isArea = kind === 'area_approval';
           const targetType = isArea ? 'area' : 'task';
           const targetId = isArea ? (aid || String(it.ref_id || '')) : (tid || String(it.ref_id || ''));
+          const areaObj = isArea ? rawAreas.find(a => a && a.area_id === targetId) : null;
+          const areaScopeFolders = (() => {
+            if (!isArea) return [];
+            const rawSub = String(it.subtitle || '');
+            const scopeMatch = rawSub.match(/scope\s*:\s*([^·|]+?)(?:\s*[·|]|$)/i);
+            const rawList = scopeMatch
+              ? scopeMatch[1].split(',')
+              : (Array.isArray(areaObj && areaObj.scope_globs) ? areaObj.scope_globs : []);
+            return Array.from(new Set(rawList.map(g => String(g || '').trim().replace(/\/?\*\*.*$/, '').replace(/\/\*.*$/, '').replace(/\/+$/, '').trim()).filter(Boolean))).slice(0, 3);
+          })();
+          const areaPlainReason = areaScopeFolders.length
+            ? `${areaScopeFolders.join(', ')} 폴더를 맡는 영역이에요. 승인하면 작업을 이어갈 수 있어요.`
+            : '영역 경계를 승인해야 작업을 이어갈 수 있어요.';
           pushItem({
             key: `${targetType}:${targetId || it.id}`,
             category: 'approval',
@@ -14338,11 +14346,9 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
             kindLabel: '승인 대기',
             tone: 'info',
             title: hmCleanTitle(isArea ? (it.area_name || it.title) : (meta.task_title || it.title), targetId || '승인 요청'),
-            reason: humanRowReason(
-              it.subtitle,
-              createdAt,
-              isArea ? '영역 경계를 승인해야 작업을 이어갈 수 있어요.' : '제안된 할일을 승인하면 진행 목록에 올라가요.'
-            ),
+            reason: isArea
+              ? (hmIsRawMetaSubtitle(it.subtitle) ? areaPlainReason : humanRowReason(it.subtitle, createdAt, areaPlainReason))
+              : humanRowReason(it.subtitle, createdAt, '제안된 할일을 승인하면 진행 목록에 올라가요.'),
             targetType,
             targetId,
             projectId: projId || null,
@@ -15853,7 +15859,12 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         const metaChips = [];
         if (showMeta) {
           if (areasList.length >= 2) metaChips.push(`<span class="badge" data-noref="impact-summary">영향: ${esc(areasList.join(', '))}</span>`);
-          else if (areasList.length === 1) metaChips.push(refHtml({ kind: 'area', id: areasList[0], label: areasList[0], cls: 'badge' }));
+          else if (areasList.length === 1) {
+            const aName = areasList[0];
+            const realArea = (aName === '공용' || aName === '공통') ? null : (state.areas || []).find(x => x && (x.area_id === aName || x.name === aName));
+            if (realArea) metaChips.push(refHtml({ kind: 'area', id: realArea.area_id, label: aName, cls: 'badge' }));
+            else metaChips.push(`<span class="badge" data-noref="${esc(aName)}">${esc(aName)}</span>`);
+          }
           if (row.waitAgeLabel) metaChips.push(`<span class="muted tabular-nums" data-noref="wait-age" style="font-size:11px">${esc(row.waitAgeLabel)}</span>`);
         } else if (areasList.length >= 2) {
           metaChips.push(`<span class="badge" data-noref="impact-summary">영향: ${esc(areasList.join(', '))}</span>`);
@@ -16218,6 +16229,16 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       }
       return Number((s && s.task_running) || 0);
     };
+    const liveRunOfProject = p => {
+      const pid = p && p.project_id;
+      const pTasks = pid ? (state.tasks || []).filter(t => t && t.project_id === pid) : [];
+      if (pTasks.length > 0) {
+        return pTasks.filter(t => typeof tasksIsDoing === 'function'
+          ? tasksIsDoing(t)
+          : (t.status === 'running' || t.status === 'dispatched' || t.status === 'accepted')).length;
+      }
+      return liveRunOfSummary(p && p.summary);
+    };
     projs.sort((a, b) => {
       const pinDiff = Number(prefs.pinned.has(b.project_id)) - Number(prefs.pinned.has(a.project_id));
       if (pinDiff !== 0) return pinDiff;
@@ -16536,8 +16557,11 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
                 const compCell = devRefId
                   ? refHtml({ kind: 'device', id: devRefId, label: p.computer, cls: 'hm-person-comp pt-ref-link' })
                   : `<span class="hm-person-comp" data-noref="no-device">${esc(p.computer)}</span>`;
+                const moreAssigneeFilter = p.kind === 'human'
+                  ? `human:${personRefId}`
+                  : (p.hostId ? `agent:${personRefId}` : personRefId);
                 const workCell = p.currentTaskId
-                  ? `${refHtml({ kind: 'task', id: p.currentTaskId, label: p.currentTaskTitle || p.currentWork, cls: 'hm-work-link' })}${p.activeCount > 1 ? ` ${countHtml({ kind: 'task', filter: { assignee: personRefId }, count: p.activeCount, label: `+${p.activeCount - 1}`, cls: 'hm-work-more' })}` : ''}`
+                  ? `${refHtml({ kind: 'task', id: p.currentTaskId, label: p.currentTaskTitle || p.currentWork, cls: 'hm-work-link' })}${p.activeCount > 1 ? ` ${countHtml({ kind: 'task', filter: { assignee: moreAssigneeFilter }, count: p.activeCount, label: `+${p.activeCount - 1}`, cls: 'hm-work-more' })}` : ''}`
                   : `<span class="muted" data-noref="idle">${esc(p.currentWork)}</span>`;
                 const statusCell = refHtml({ kind: 'person', id: personRefId, label: p.statusLabel, cls: `hm-kind-pill sm tone-${p.statusTone}` });
                 const sigCell = devRefId
@@ -16557,7 +16581,13 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
             </tbody>
           </table>
         </div>`;
-    const hmUnassignedFilter = { host: '__unassigned__', status: 'queued', ...(state.projectId ? { project: state.projectId } : {}) };
+    const hmUnassignedFilter = {
+      assignee: '__unassigned__',
+      host: '__unassigned__',
+      status: 'queued|requeued',
+      ...(hmUnassignedList.length > 0 ? { ids: hmUnassignedList.map(t => t.taskId).filter(Boolean).join(',') } : {}),
+      ...(state.projectId ? { project: state.projectId } : {})
+    };
     const hmUnassignedHtml = hmUnassignedCnt !== null
       ? `<div class="hm-unassigned-strip">
           <div class="hm-unassigned-left">
@@ -16650,7 +16680,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           dDayTitle = `${pMs.title || pMs.milestone_id}`;
         }
       }
-      const runCnt = liveRunOfSummary(s);
+      const runCnt = liveRunOfProject(p);
       const doneCnt = s.task_done || 0;
       const blockedCnt = s.task_blocked || 0;
       const openPrCnt = s.open_pr_count || 0;
@@ -16778,7 +16808,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
                     <td data-label="프로젝트"><div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap"><span style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0"></span>${refHtml({ kind: 'project', id: p.project_id, label: p.name, cls: 'pt-ref-title' })}<span class="mono muted" style="font-size:10.5px">${esc(p.repo)}</span></div></td>
                     <td data-label="상태"><span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}" data-noref="status-label">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span></td>
                     <td data-label="진척률" class="num" style="min-width:110px"><div style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><b class="mono tabular-nums">${pct}%</b><div style="flex:1;max-width:120px">${sparkBarHtml(s)}</div></div></td>
-                    <td data-label="할일 (완/중/막)" class="num mono tabular-nums">${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'done' }, count: s.task_done || 0 })} / ${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'running' }, count: liveRunOfSummary(s) })} / ${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'blocked' }, count: s.task_blocked || 0 })}</td>
+                    <td data-label="할일 (완/중/막)" class="num mono tabular-nums">${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'done' }, count: s.task_done || 0 })} / ${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'running' }, count: liveRunOfProject(p) })} / ${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'blocked' }, count: s.task_blocked || 0 })}</td>
                     <td data-label="오픈 TODO" class="num mono tabular-nums">${oTodo > 0 ? `<span class="badge cyan" data-noref="todo-count">${oTodo}건</span>` : '<span class="muted" data-noref="zero">0</span>'}</td>
                     <td data-label="확인할 일·지연" class="num mono tabular-nums">${countHtml({ kind: 'decision', filter: { project: p.project_id, view: 'inbox' }, count: projInboxCnt })} · <span data-noref="drift">${s.drift_count || 0}</span></td>
                     <td><button class="btn xs primary" data-open-ws="${esc(p.project_id)}">진입</button></td>
@@ -16881,11 +16911,11 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     el.querySelector('#btnAddProject').addEventListener('click', () => openProjectModal(null));
     el.querySelector('#btnOpenOnboarding')?.addEventListener('click', () => openOnboardingHome());
     el.querySelectorAll('[data-home-jump]').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.homeJump)));
-    el.querySelectorAll('[data-jump-stuck-task]').forEach(b => b.addEventListener('click', () => {
+    el.querySelectorAll('[data-jump-stuck-task]').forEach(b => b.addEventListener('click', async e => {
+      e.preventDefault();
       const tid = b.dataset.jumpStuckTask;
-      const hit = tid ? (state.tasks || []).find(t => t.task_id === tid) : null;
-      switchTab('tasks');
-      if (hit && typeof openTaskInspector === 'function') openTaskInspector(hit);
+      if (tid) await openRef({ kind: 'task', id: tid });
+      else await openList({ kind: 'task', filter: state.projectId ? { project: state.projectId } : {} });
     }));
     el.querySelectorAll('[data-jump-ms]').forEach(b => b.addEventListener('click', () => {
       navigateToMilestone(b.dataset.jumpMs, b.dataset.jumpMsProj || '');
@@ -16900,11 +16930,11 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     el.querySelector('#btnHmRetryFlow')?.addEventListener('click', async () => {
       await refreshAll();
     });
-    el.querySelectorAll('[data-hm-jump-task]').forEach(b => b.addEventListener('click', async () => {
+    el.querySelectorAll('[data-hm-jump-task]').forEach(b => b.addEventListener('click', async e => {
+      e.preventDefault();
       const tid = b.dataset.hmJumpTask;
-      const hit = tid ? (state.tasks || []).find(t => t && t.task_id === tid) : null;
-      await switchTab('tasks');
-      if (hit && typeof openTaskInspector === 'function') await openTaskInspector(hit);
+      if (tid) await openRef({ kind: 'task', id: tid });
+      else await openList({ kind: 'task', filter: state.projectId ? { project: state.projectId } : {} });
     }));
     el.querySelectorAll('[data-hm-working-status]').forEach(btn => btn.addEventListener('click', async ev => {
       ev.stopPropagation();
@@ -17060,8 +17090,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     el.querySelectorAll('[data-proj-card], [data-proj-row]').forEach(c => c.addEventListener('click', e => {
       if (e.target.closest('button, a')) return;
       const pid = c.dataset.projCard || c.dataset.projRow;
-      const p = state.projects.find(x => x.project_id === pid);
-      if (p) openProjectInspector(p);
+      if (pid) { e.preventDefault(); openRef({ kind: 'project', id: pid }); }
     }));
     if (!window._ptPfLiveTick) {
       window._ptPfLiveTick = setInterval(() => {
@@ -17089,18 +17118,21 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     }));
     // ---- BB-11: 워크스페이스 매트릭스 상호작용 (열기 · PR 상세 · 1클릭 재전송/이어하기) ----
     el.querySelectorAll('[data-ws-open-area]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const a = (state.areas || []).find(x => x.area_id === b.dataset.wsOpenArea);
-      if (a) openAreaInspector(a);
+      const aid = b.dataset.wsOpenArea;
+      const a = (state.areas || []).find(x => x.area_id === aid);
+      if (a) openRef({ kind: 'area', id: a.area_id });
       else toast('해당 영역 정보를 찾을 수 없습니다.', 'err');
     }));
     el.querySelectorAll('[data-ws-pr]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
       const area = (state.areas || []).find(x => x.area_id === b.dataset.wsPr);
       const items = area ? wsInflightItemsForArea(area) : [];
       const item = items.find(it => it && it.pr_number) || items[0] || null;
-      if (item) openInflightInspector(item);
-      else switchTab('inflight');
+      if (item) openRef({ kind: 'pr', id: String(item.id || item.pr_number) });
+      else openList({ kind: 'pr', filter: state.projectId ? { project: state.projectId } : {} });
     }));
     el.querySelectorAll('[data-ws-retry]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
@@ -17117,9 +17149,10 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         sec.className = 'w4-mob-recent-feed';
         sec.setAttribute('aria-label', '최근 에이전트 활동');
         sec.innerHTML = `<h3>최근 에이전트 활동</h3>${recentTasks.map(t => `<button type="button" class="w4-mob-recent-row" data-w4-recent-task="${esc(t.task_id)}" title="${esc(t.task_id)}"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(fmtHumanId(t.task_id, 'task'))}</b> · ${esc(t.title)}</span><small>${esc(taskStatusKo(t.status))}</small></button>`).join('')}`;
-        sec.querySelectorAll('[data-w4-recent-task]').forEach(btn => btn.addEventListener('click', () => {
-          const tk = (state.tasks || []).find(x => x.task_id === btn.dataset.w4RecentTask);
-          if (tk) openTaskInspector(tk);
+        sec.querySelectorAll('[data-w4-recent-task]').forEach(btn => btn.addEventListener('click', e => {
+          e.preventDefault();
+          const tid = btn.dataset.w4RecentTask;
+          if (tid) openRef({ kind: 'task', id: tid });
         }));
         el.appendChild(sec);
       }
@@ -17179,7 +17212,14 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       });
     });
     openPrItems.sort((a, b) => a.rank - b.rank || Number(Boolean(b.it.need_you)) - Number(Boolean(a.it.need_you)) || Number(b.it.pr_number || 0) - Number(a.it.pr_number || 0));
-    const openPrCount = Math.max(openPrItems.length, Number(s.open_pr_count || 0));
+    const inflightLoaded = Boolean(state.inflight && Array.isArray(state.inflight.sections));
+    const openPrCount = inflightLoaded ? openPrItems.length : Number(s.open_pr_count || 0);
+    const projInboxCount = (() => {
+      const pm = buildCurrentHomeModel(Date.now(), p.project_id);
+      return pm && pm.kpiMap && pm.kpiMap.inboxCount !== null ? pm.kpiMap.inboxCount : pm.inboxItems.length;
+    })();
+    const projDriftCount = projectAreas.filter(a => Number(a.drift_count || 0) > 0).length;
+    const projDriftDisplay = projDriftCount > 0 ? projDriftCount : Number(s.drift_count || 0);
     const topPrs = openPrItems.slice(0, 5);
     const prListHtml = topPrs.length
       ? `<div class="insp-ref-list">${topPrs.map(({ it, secKey }) => {
@@ -17201,8 +17241,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           return `<div class="insp-ref-row">
             <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-ref="${esc(`area:${a.area_id}`)}" data-insp-proj-area="${esc(a.area_id)}" title="${esc(a.name || a.area_id)} 영역 열기">${esc(a.name || a.area_name || a.area_id)}</button></div>
             <div class="insp-ref-row-meta">
-              <span class="badge">${activeCnt}건 진행</span>
-              ${driftCnt > 0 ? `<span class="badge danger">지연 ${driftCnt}</span>` : ''}
+              <span class="badge">남은 할일 ${activeCnt}건</span>
+              ${driftCnt > 0 ? `<span class="badge danger">늦음 ${driftCnt}</span>` : ''}
               <span class="badge ${approved ? 'ok' : 'warn'}">${approved ? '승인' : '미승인'}</span>
             </div>
           </div>`;
@@ -17212,16 +17252,22 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       <div class="insp-sec">
         <h4>프로젝트 속성</h4>
         <div class="cir-prop-list">
-          <div class="cir-prop-row"><div class="cir-prop-k">상태</div><div class="cir-prop-v">${statusBadge(p.status)} <span class="badge">${esc(p.merge_strategy || 'squash')}</span></div></div>
-          <div class="cir-prop-row"><div class="cir-prop-k">진척도</div><div class="cir-prop-v">${cirCapacityRingHtml(pct)} <b>${pct}%</b> <span>(${pDone}/${pTotal})</span></div></div>
+          <div class="cir-prop-row"><div class="cir-prop-k">상태</div><div class="cir-prop-v">${statusBadge(p.status)}</div></div>
+          <div class="cir-prop-row"><div class="cir-prop-k">진척도</div><div class="cir-prop-v"><button type="button" class="pt-ref-inline" data-list="task" data-filter="${esc(encodeRefFilter({ project: p.project_id, status: 'done' }))}" title="끝난 할일 보기">${cirCapacityRingHtml(pct)} <b>${pct}%</b> <span>(${pDone}/${pTotal})</span></button></div></div>
           <div class="cir-prop-row"><div class="cir-prop-k">배포 URL</div><div class="cir-prop-v">${deployHtml}</div></div>
           <div class="cir-prop-row"><div class="cir-prop-k">저장소</div><div class="cir-prop-v">${esc(p.repo || '-')} · ${esc(p.default_branch || 'main')}</div></div>
           <div class="cir-prop-row"><div class="cir-prop-k">참여 팀원</div><div class="cir-prop-v"><b>${esc(String(memberCount))}</b>명</div></div>
         </div>
         <div class="mini-4" style="grid-template-columns:repeat(3,1fr);margin-top:6px">
-          <div class="mini-cell"><b>${openPrCount}</b><span>열린 PR</span></div>
-          <div class="mini-cell"><b>${(() => { const pm = buildCurrentHomeModel(Date.now(), p.project_id); return pm && pm.kpiMap && pm.kpiMap.inboxCount !== null ? pm.kpiMap.inboxCount : pm.inboxItems.length; })()}</b><span>확인할 일</span></div>
-          <div class="mini-cell"><b>${s.drift_count || 0}</b><span>커밋 지연</span></div>
+          ${openPrCount > 0
+            ? `<button type="button" class="mini-cell" data-list="pr" data-filter="${esc(encodeRefFilter({ project: p.project_id }))}" title="열린 PR 보기"><b class="tabular-nums">${openPrCount}</b><span>열린 PR</span></button>`
+            : `<div class="mini-cell is-zero" aria-disabled="true" data-noref="zero"><b class="tabular-nums">0</b><span>열린 PR</span></div>`}
+          ${projInboxCount > 0
+            ? `<button type="button" class="mini-cell" data-list="decision" data-filter="${esc(encodeRefFilter({ project: p.project_id, view: 'inbox' }))}" title="확인할 일 보기"><b class="tabular-nums">${projInboxCount}</b><span>확인할 일</span></button>`
+            : `<div class="mini-cell is-zero" aria-disabled="true" data-noref="zero"><b class="tabular-nums">0</b><span>확인할 일</span></div>`}
+          ${projDriftDisplay > 0
+            ? `<button type="button" class="mini-cell" data-list="area" data-filter="${esc(encodeRefFilter({ project: p.project_id, status: 'drift' }))}" title="커밋 늦은 영역 보기"><b class="tabular-nums">${projDriftDisplay}</b><span>커밋 늦음</span></button>`
+            : `<div class="mini-cell is-zero" aria-disabled="true" data-noref="zero"><b class="tabular-nums">0</b><span>커밋 늦음</span></div>`}
         </div>
         <div style="display:flex;gap:6px;margin-top:4px">
           <button class="btn sm primary" id="btnInspEnterWs" style="flex:1">작업 현황 보기 (WBS)</button>
@@ -17251,9 +17297,9 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       <div class="insp-sec">
         <h4>체크리스트</h4>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <span class="badge ${p.ci_ready ? 'ok' : 'warn'}">${p.ci_ready ? '✓ CI 파이프라인' : '○ CI 미설정'}</span>
-          <span class="badge ${p.ruleset_ready ? 'ok' : 'warn'}">${p.ruleset_ready ? '✓ Branch Ruleset' : '○ Ruleset 미설정'}</span>
-          <span class="badge">커밋 지연 경고 ${p.drift_warn_n ?? 20}커밋</span>
+          ${p.ci_ready ? '<span class="badge ok">✓ CI 연결됨</span>' : ''}
+          ${p.ruleset_ready ? '<span class="badge ok">✓ Branch Ruleset</span>' : ''}
+          <span class="badge">커밋 늦음 경고 ${p.drift_warn_n ?? 20}커밋</span>
         </div>
       </div>
     `, { type: 'project', id: p.project_id, title: p.name, data: p });
@@ -17911,7 +17957,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           } else if (act === 'sub') {
             openAddTaskModal(tid);
           } else if (act === 'insp') {
-            openTaskInspector(t);
+            openRef({ kind: 'task', id: tid });
           }
         }));
       });
@@ -18017,14 +18063,13 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       if (e.target.closest('button,input')) return;
       const kind = row.dataset.wbsRow;
       const id = row.dataset.id;
+      if (!id) return;
+      e.preventDefault();
       if (kind === 'ms') {
-        const m = msList.find(x => x.milestone_id === id);
-        if (m) openMilestoneInspector(m);
+        openRef({ kind: 'milestone', id });
       } else {
-        const t = findWbsTask(id);
-        if (t) openTaskInspector(t);
+        openRef({ kind: 'task', id });
       }
-      renderWbsView(el);
     }));
     // 더블클릭 인라인 제목 편집
     el.querySelectorAll('[data-wbs-edit]').forEach(span => span.addEventListener('dblclick', e => {
@@ -18055,16 +18100,16 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     }));
     // 컴팩트 날짜 클릭 → 인스펙터 날짜 입력 포커스
     el.querySelectorAll('[data-wbs-open-date]').forEach(btn => btn.addEventListener('click', async e => {
+      e.preventDefault();
       e.stopPropagation();
       const [kind, id] = btn.dataset.wbsOpenDate.split(':');
       if (kind === 'ms') {
-        const m = msList.find(x => x.milestone_id === id);
-        if (m) { openMilestoneInspector(m); document.getElementById('imStart')?.focus(); }
+        await openRef({ kind: 'milestone', id });
+        document.getElementById('imStart')?.focus();
       } else {
-        const t = findWbsTask(id);
-        if (t) { await openTaskInspector(t); document.getElementById('itStart')?.focus(); }
+        await openRef({ kind: 'task', id });
+        document.getElementById('itStart')?.focus();
       }
-      renderWbsView(el);
     }));
     // 전파 / 순서이동 / 하위작업
     el.querySelectorAll('[data-wbs-bcast]').forEach(b => b.addEventListener('click', async e => {
@@ -18129,12 +18174,9 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           if (!moved) {
             const kind = bar.dataset.ganttKind;
             const id = bar.dataset.ganttId;
-            if (kind === 'milestone') {
-              const m = msList.find(x => x.milestone_id === id);
-              if (m) openMilestoneInspector(m);
-            } else {
-              const t = findWbsTask(id);
-              if (t) openTaskInspector(t);
+            if (id) {
+              if (kind === 'milestone') openRef({ kind: 'milestone', id });
+              else openRef({ kind: 'task', id });
             }
             return;
           }
@@ -18520,14 +18562,14 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     el.querySelector('#btnMobCalAgendaAdd')?.addEventListener('click', () => {
       openCalQuickAddPopover(selIso, window.innerWidth / 2, window.innerHeight / 2);
     });
-    el.querySelectorAll('[data-agenda-ms]').forEach(row => row.addEventListener('click', () => {
-      const m = msList.find(x => x.milestone_id === row.dataset.agendaMs);
-      if (m) openMilestoneInspector(m);
+    el.querySelectorAll('[data-agenda-ms]').forEach(row => row.addEventListener('click', e => {
+      const mid = row.dataset.agendaMs;
+      if (mid) { e.preventDefault(); openRef({ kind: 'milestone', id: mid }); }
     }));
     el.querySelectorAll('[data-agenda-task]').forEach(row => row.addEventListener('click', e => {
       if (e.target.closest('button')) return;
-      const t = findWbsTask(row.dataset.agendaTask);
-      if (t) openTaskInspector(t);
+      const tid = row.dataset.agendaTask;
+      if (tid) { e.preventDefault(); openRef({ kind: 'task', id: tid }); }
     }));
     el.querySelectorAll('#wbsModeSwitch button[data-wbsmode]').forEach(b => b.addEventListener('click', () => {
       state.wbsViewMode = b.dataset.wbsmode;
@@ -18577,9 +18619,10 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     // 마일스톤 / 과제 클릭 → 인스펙터
     el.querySelectorAll('[data-cal-ms]').forEach(flag => {
       flag.addEventListener('click', e => {
+        e.preventDefault();
         e.stopPropagation();
-        const m = msList.find(x => x.milestone_id === flag.dataset.calMs);
-        if (m) { openMilestoneInspector(m); renderWbsCalendarView(el); }
+        const mid = flag.dataset.calMs;
+        if (mid) openRef({ kind: 'milestone', id: mid });
       });
       flag.addEventListener('dragstart', e => {
         e.dataTransfer.setData('text/plain', JSON.stringify({ kind: 'ms', id: flag.dataset.calMs }));
@@ -18587,9 +18630,10 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     });
     el.querySelectorAll('[data-cal-task]').forEach(bar => {
       bar.addEventListener('click', e => {
+        e.preventDefault();
         e.stopPropagation();
-        const t = findWbsTask(bar.dataset.calTask);
-        if (t) { openTaskInspector(t); renderWbsCalendarView(el); }
+        const tid = bar.dataset.calTask;
+        if (tid) openRef({ kind: 'task', id: tid });
       });
       bar.addEventListener('dragstart', e => {
         e.dataTransfer.setData('text/plain', JSON.stringify({ kind: 'task', id: bar.dataset.calTask }));
@@ -18677,9 +18721,9 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       setTimeout(() => { if (!closed) document.addEventListener('click', onDocClick); }, 0);
       pop.querySelector('#btnCloseCalMore')?.addEventListener('click', closeMore);
       pop.querySelectorAll('[data-pop-task]').forEach(b => b.addEventListener('click', () => {
-        const t = findWbsTask(b.dataset.popTask);
+        const tid = b.dataset.popTask;
         closeMore();
-        if (t) openTaskInspector(t);
+        if (tid) openRef({ kind: 'task', id: tid });
       }));
     }));
     });
@@ -18912,7 +18956,13 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     }
     if (v.startsWith('host:')) {
       const hid = v.slice(5).trim();
-      return String(t.assignee_host || '').trim() === hid;
+      if (String(t.assignee_host || t.host_id || '').trim() === hid) return true;
+      const dev = (state.devices || []).find(d => d && String(d.host_id || '').trim() === hid);
+      if (dev && !isHumanAssignedTask(t) && t.assignee_id) {
+        const aid = String(t.assignee_id).trim();
+        return (dev.members || []).some(m => m && (String(m.peer_id || '').trim() === aid || String(m.agent_id || '').trim() === aid));
+      }
+      return false;
     }
     if (v.startsWith('agent:')) {
       const aid = v.slice(6).trim();
@@ -19040,7 +19090,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     let tasks = (includeCancelledInList ? rawBaseTasks : countableBase).filter(matchesTaskFilters);
     const cancelledItems = (includeCancelledInList || state.taskViewMode === 'table')
       ? []
-      : rawBaseTasks.filter(t => t.status === 'cancelled' && (!state.milestoneId || String(t.milestone_id || '') === String(state.milestoneId)));
+      : rawBaseTasks.filter(t => t.status === 'cancelled' && matchesTaskFilters(t));
 
     const prioRank = p => ({ P0: 0, P1: 1, P2: 2, P3: 3 }[String(p || 'P1').toUpperCase()] ?? 4);
     tasks.sort((a, b) => {
@@ -19076,8 +19126,13 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       ...humanOpts.map(h => h.value),
       ...deviceOpts.map(d => `host:${d.host_id}`)
     ]);
-    const extraAssigneeOpt = (effectiveAssignee && !knownAssigneeVals.has(effectiveAssignee))
-      ? `<option value="${esc(effectiveAssignee)}" selected>${esc(resolvePeerDisplayName(effectiveAssignee.replace(/^(human|agent|host):/, '')) || '선택된 담당')}</option>`
+    const bareEffectiveAssignee = effectiveAssignee.replace(/^(human|agent|host):/, '');
+    const knownBareIds = new Set([
+      ...humanOpts.map(h => String(h.person_id || h.value.replace(/^human:/, ''))),
+      ...deviceOpts.map(d => String(d.host_id || ''))
+    ]);
+    const extraAssigneeOpt = (effectiveAssignee && !knownAssigneeVals.has(effectiveAssignee) && !knownBareIds.has(bareEffectiveAssignee))
+      ? `<option value="${esc(effectiveAssignee)}" selected>${esc(resolvePeerDisplayName(bareEffectiveAssignee) || '선택된 담당')}</option>`
       : '';
     const assigneeSelectOptionsHtml = [
       `<option value="" ${!effectiveAssignee ? 'selected' : ''}>담당: 전체</option>`,
@@ -19124,7 +19179,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
                   <td><input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${state.selectedTasks.has(t.task_id) ? 'checked' : ''} aria-label="${esc(t.title)} 선택"></td>
                   ${plnCols.id ? `<td class="mono muted">${esc(fmtHumanId(t.task_id, 'task'))}</td>` : ''}
                   ${plnCols.assignee ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="assignee" data-task-id="${esc(t.task_id)}" title="눌러서 담당 바꾸기" aria-haspopup="menu">${tasksAssigneeDisplayHtml(t)}</button></td>` : ''}
-                  ${plnCols.area ? `<td>${t.area_id ? refHtml({ kind: 'area', id: t.area_id, label: t.area_name || t.area_id, cls: 'pt-ref-inline' }) : esc(t.area_name || '-')}</td>` : ''}
+                  ${plnCols.area ? `<td>${(t.area_id && t.area_name !== '공용' && t.area_name !== '공통') ? refHtml({ kind: 'area', id: t.area_id, label: t.area_name || t.area_id, cls: 'pt-ref-inline' }) : `<span data-noref="${esc(t.area_name || 'area')}">${esc(t.area_name || '-')}</span>`}</td>` : ''}
                   <td><b>${esc(t.title)}</b>${tasksIsLate(t, nowMs) ? ' <span class="badge warn">늦음</span>' : ''}</td>
                   ${plnCols.priority ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="priority" data-task-id="${esc(t.task_id)}" title="눌러서 중요도 바꾸기" aria-haspopup="menu"><span class="badge">${esc(t.priority)}</span></button></td>` : ''}
                   ${plnCols.status ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="status" data-task-id="${esc(t.task_id)}" title="눌러서 상태 바꾸기" aria-haspopup="menu">${statusBadge(t.status)}</button></td>` : ''}
@@ -19437,9 +19492,9 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         : '<div class="muted" style="padding:12px 4px;font-size:14px">지금 하는 중인 할일이 없어요.</div>';
       openMobActionSheet(`하는 중 (${liveTasks.length})`, body, '', sheetBody => {
         sheetBody.querySelectorAll('[data-mob-live-tid]').forEach(b => b.addEventListener('click', () => {
-          const t = state.tasks.find(x => x.task_id === b.dataset.mobLiveTid);
+          const tid = b.dataset.mobLiveTid;
           closeMobActionSheet();
-          if (t) openTaskInspector(t);
+          if (tid) openRef({ kind: 'task', id: tid });
         }));
       });
     });
@@ -19673,9 +19728,10 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
 
     // UXI-R04 (#56): 차단 카드 → 인스펙터 타임라인 즉시 열기
     el.querySelectorAll('[data-tc-blockreason]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const t = (state.tasks || []).find(x => x.task_id === b.dataset.tcBlockreason);
-      if (t) openTaskInspector(t, { focusTimeline: true });
+      const tid = b.dataset.tcBlockreason;
+      if (tid) openRef({ kind: 'task', id: tid }, { taskOpts: { focusTimeline: true } });
     }));
 
     // R05-04: 모바일 과제 카드 가로 스와이프 (오른쪽 -> 이동 시트 / 왼쪽 -> 인스펙터 시트; 칸반 열 가로 스크롤과 공존)
@@ -19706,8 +19762,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         if (dx > 72 && tid) {
           openMobTaskMoveSheet(tid);
         } else if (dx < -72 && tid) {
-          const t = state.tasks.find(x => x.task_id === tid);
-          if (t) openTaskInspector(t);
+          openRef({ kind: 'task', id: tid });
         }
         locked = null; dx = 0;
       }, { passive: true });
@@ -19761,10 +19816,18 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         ? f.area
         : (projAreas.find(a => a.approved_by)?.area_id || state.areas.find(a => a.approved_by)?.area_id || '');
       if (!areaId) {
-        toast('먼저 승인된 영역을 1개 이상 준비하세요.', 'err', {
-          label: '영역 추가하기',
-          onClick: () => openAddAreaModal()
-        });
+        const pendingArea = projAreas.find(a => !a.approved_by) || (state.areas || []).find(a => !a.approved_by);
+        if (pendingArea) {
+          toast(`승인 대기 중인 영역("${pendingArea.name || '영역'}")을 먼저 승인해 주세요.`, 'err', {
+            label: '영역 보기',
+            onClick: () => openRef({ kind: 'area', id: pendingArea.area_id })
+          });
+        } else {
+          toast('먼저 영역을 추가하고 승인해 주세요.', 'err', {
+            label: '영역 추가하기',
+            onClick: () => openAddAreaModal()
+          });
+        }
         return;
       }
       try {
@@ -19869,7 +19932,21 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       const areaId = (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by))
         ? f.area
         : (projAreas.find(a => a.approved_by)?.area_id || state.areas.find(a => a.approved_by)?.area_id || '');
-      if (!areaId) { toast('먼저 승인된 영역을 1개 이상 준비하세요.', 'err'); return; }
+      if (!areaId) {
+        const pendingArea = projAreas.find(a => !a.approved_by) || (state.areas || []).find(a => !a.approved_by);
+        if (pendingArea) {
+          toast(`승인 대기 중인 영역("${pendingArea.name || '영역'}")을 먼저 승인해 주세요.`, 'err', {
+            label: '영역 보기',
+            onClick: () => openRef({ kind: 'area', id: pendingArea.area_id })
+          });
+        } else {
+          toast('먼저 영역을 추가하고 승인해 주세요.', 'err', {
+            label: '영역 추가하기',
+            onClick: () => openAddAreaModal()
+          });
+        }
+        return;
+      }
       try {
         await api('/api/tasks', {
           method: 'POST',
@@ -19965,8 +20042,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
 
     el.querySelectorAll('[data-task-id]').forEach(c => c.addEventListener('click', e => {
       if (e.target.closest('button, input')) return;
-      const t = state.tasks.find(x => x.task_id === c.dataset.taskId);
-      if (t) { openTaskInspector(t); renderTasksView(el); }
+      const tid = c.dataset.taskId;
+      if (tid) { e.preventDefault(); openRef({ kind: 'task', id: tid }); }
     }));
     }, { resetTop: changedMode });
   }
@@ -20884,11 +20961,9 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       state.areaViewMode = 'baalda';
       renderAreasView(el);
     });
-    el.querySelectorAll('[data-baalda-area]').forEach(b => b.addEventListener('click', () => {
+    el.querySelectorAll('[data-baalda-area]').forEach(b => b.addEventListener('click', e => {
       state.baaldaAreaId = b.dataset.baaldaArea;
-      const a = state.areas.find(x => x.area_id === state.baaldaAreaId);
-      if (a) openAreaInspector(a);
-      renderAreasView(el);
+      if (state.baaldaAreaId) { e.preventDefault(); openRef({ kind: 'area', id: state.baaldaAreaId }); }
     }));
     el.querySelector('#mobBaaldaAreaSel')?.addEventListener('change', e => {
       state.baaldaAreaId = e.target.value;
@@ -20896,9 +20971,10 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       renderAreasView(el);
     });
     el.querySelectorAll('[data-inspect-area]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const a = state.areas.find(x => x.area_id === b.dataset.inspectArea);
-      if (a) { state.baaldaAreaId = a.area_id; openAreaInspector(a); }
+      const aid = b.dataset.inspectArea;
+      if (aid) { state.baaldaAreaId = aid; openRef({ kind: 'area', id: aid }); }
     }));
     el.querySelector('#btnSyncGh')?.addEventListener('click', () => syncGithub());
     el.querySelector('#btnAddArea')?.addEventListener('click', openAddAreaModal);
@@ -20913,12 +20989,12 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     el.querySelectorAll('[data-area-card]').forEach(c => c.addEventListener('click', e => {
       // UXI-R05: 규칙 details 토글·SHA 복사 시에는 인스펙터를 열지 않는다
       if (e.target.closest('[data-approve-area], button, details.uxi-area-rules, .uxi-sha')) return;
-      const a = state.areas.find(x => x.area_id === c.dataset.areaCard);
-      if (a) { state.baaldaAreaId = a.area_id; openAreaInspector(a); renderAreasView(el); }
+      const aid = c.dataset.areaCard;
+      if (aid) { e.preventDefault(); state.baaldaAreaId = aid; openRef({ kind: 'area', id: aid }); }
     }));
-    el.querySelectorAll('[data-task-jump]').forEach(n => n.addEventListener('click', () => {
-      const t = state.tasks.find(x => x.task_id === n.dataset.taskJump);
-      if (t) openTaskInspector(t);
+    el.querySelectorAll('[data-task-jump]').forEach(n => n.addEventListener('click', e => {
+      const tid = n.dataset.taskJump;
+      if (tid) { e.preventDefault(); openRef({ kind: 'task', id: tid }); }
     }));
     initAreasPanZoomViewports(el);
     bindAllViewBackBar(el);
@@ -21471,9 +21547,14 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       try { await navigator.clipboard.writeText(txt); toast(`복사됨: ${txt}`, 'ok'); }
       catch { toast(txt, 'info'); }
     }));
-    el.querySelectorAll('[data-inf-jump]').forEach(b => b.addEventListener('click', () => {
+    el.querySelectorAll('[data-inf-jump]').forEach(b => b.addEventListener('click', e => {
       const found = allItems.find(x => x.id === b.dataset.infJump);
-      if (found) { openInflightInspector(found); renderInflightView(el); }
+      if (found) {
+        e.preventDefault();
+        const refId = String(found.id || found.pr_number || '');
+        if (openRefFn && refId) openRefFn({ kind: 'pr', id: refId });
+        else { openInflightInspector(found); renderInflightView(el); }
+      }
     }));
     el.querySelectorAll('[data-inf-sec]').forEach(h => h.addEventListener('click', () => {
       const k = h.dataset.infSec;
@@ -21503,7 +21584,12 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         found = (s.items || []).find(x => x.id === id);
         if (found) break;
       }
-      if (found) { openInflightInspector(found); renderInflightView(el); }
+      if (found) {
+        e.preventDefault();
+        const refId = String(found.id || found.pr_number || '');
+        if (openRefFn && refId) openRefFn({ kind: 'pr', id: refId });
+        else { openInflightInspector(found); renderInflightView(el); }
+      }
     }));
     bindAllViewBackBar(el);
   }
@@ -21697,9 +21783,9 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       return {
         kind: 'thread_resolve',
         targetId: thread.thread_id,
-        headline: `${thread.created_by || '에이전트'}가 [${thread.title}] 안건에 대한 대표 결단(ADR)을 기다리고 있습니다`,
-        code: `thread: ${thread.thread_id} · severity: ${thread.severity || 'critical'}\nimpact_areas: ${areas.join(' ↔ ') || 'shared'} · kind: ${thread.kind || 'decision'}`,
-        approveLabel: '승인 · ADR 확정',
+        headline: `${thread.created_by || '에이전트'}가 [${thread.title}] 안건에 대한 결정을 기다리고 있습니다`,
+        code: '',
+        approveLabel: '승인 · 결정 확정',
         waitingOn
       };
     }
@@ -21747,7 +21833,9 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       failed: '실패', at_risk: '위험', cancelled: '취소', paused: '일시중지', active: '진행중'
     };
     const stLbl = ST_LBL[st] || st;
-    return `<button type="button" class="inline-task-card" data-md-task="${esc(id)}" title="${esc(truncText(t.title || '할일', 90))} — 할일 상세 열기"><span class="itc-status s-${esc(st)}">${esc(stLbl)}</span><span class="itc-title">${esc(truncText(t.title || '할일', 48))}</span>${t.assignee_id && !/^mcp-/i.test(t.assignee_id) ? `<span class="itc-assignee">@${esc(truncText(t.assignee_id, 16))}</span>` : ''}</button>`;
+    const rawAssignee = t.assignee_id && !/^mcp-/i.test(t.assignee_id) ? resolvePeerDisplayName(t.assignee_id, t) : '';
+    const cleanAssignee = rawAssignee && !/^mcp-/i.test(rawAssignee) ? rawAssignee : '';
+    return `<button type="button" class="inline-task-card" data-md-task="${esc(id)}" title="${esc(truncText(t.title || '할일', 90))} — 할일 상세 열기"><span class="itc-status s-${esc(st)}">${esc(stLbl)}</span><span class="itc-title">${esc(truncText(t.title || '할일', 48))}</span>${cleanAssignee ? `<span class="itc-assignee">@${esc(truncText(cleanAssignee, 16))}</span>` : ''}</button>`;
   }
 
   function renderMarkdownLite(rawText) {
@@ -22069,6 +22157,18 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     };
   }
 
+  function renderDecisionOptionsHtml(prof, radioName = 'dbriefOpt') {
+    const opts = (prof && Array.isArray(prof.options)) ? prof.options : [];
+    if (!opts.length) return '';
+    const defaultOptIdx = Math.max(0, opts.findIndex(o => o.recommended));
+    return `
+      <div class="db-section-label">선택지</div>
+      <div class="db-opts" role="radiogroup" aria-label="결정 선택지">${opts.map((o, i) => {
+        const isDefault = i === defaultOptIdx;
+        return `<label class="db-opt db-opt-radio"><input type="radio" name="${esc(radioName)}" value="${esc(o.id)}" data-opt-label="${esc(o.label)}" ${isDefault ? 'checked' : ''}><span><b>${esc(o.label)}</b>${o.recommended ? ' <span class="badge ok">★ 추천</span>' : ''}${o.detail ? `<small>${esc(o.detail)}</small>` : ''}</span></label>`;
+      }).join('')}</div>`;
+  }
+
   function renderInlineDecisionBriefHtml(thr, gate, linkedTask, linkedArea, visibleMsgs) {
     const prof = threadDecisionProfile(thr, linkedTask);
     const areaNames = resolveAreaNames(thr);
@@ -22090,13 +22190,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
               ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
               : '<span class="db-badge db-calm">' + icoSvg('gear', 12) + ' 에이전트 작업 중</span>';
     const impacts = areaNames.length ? areaNames : ['공통 영역'];
-    const defaultOptIdx = Math.max(0, prof.options.findIndex(o => o.recommended));
-    const optionHtml = prof.options.length ? `
-      <div class="db-section-label">선택지</div>
-      <div class="db-opts" role="radiogroup" aria-label="결정 선택지">${prof.options.map((o, i) => {
-        const isDefault = i === defaultOptIdx;
-        return `<label class="db-opt db-opt-radio"><input type="radio" name="dbriefOpt" value="${esc(o.id)}" data-opt-label="${esc(o.label)}" ${isDefault ? 'checked' : ''}><span><b>${esc(o.label)}</b>${o.recommended ? ' <span class="badge ok">★ 추천</span>' : ''}${o.detail ? `<small>${esc(o.detail)}</small>` : ''}</span></label>`;
-      }).join('')}</div>` : '';
+    const optionHtml = renderDecisionOptionsHtml(prof, 'dbriefOpt');
     const evidenceSafe = safeHttpUrl(prof.evidence);
     const evidenceHtml = prof.evidence ? `
       <div class="db-evidence">${evidenceSafe ? `<a class="badge cyan" href="${esc(evidenceSafe)}" target="_blank" rel="noopener noreferrer">근거 열기 ↗</a>` : `<span class="badge">근거: ${esc(truncText(prof.evidence, 54))}</span>`}</div>` : '';
@@ -22448,11 +22542,11 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
                 </div>
                 <div class="room-head-right">
                   <button type="button" class="btn xs ghost" data-toggle-thread-logs aria-pressed="${state.threadShowLogs ? 'true' : 'false'}">${state.threadShowLogs ? '세부 로그 숨기기' : '세부 로그 보기'}</button>
-                  <button type="button" class="btn xs emerald" id="btnToggleAdrDrawer">ADR 요약 · 확정</button>
+                  <button type="button" class="btn xs emerald" id="btnToggleAdrDrawer">결정 요약 · 확정</button>
                 </div>
               </div>
               <details class="mob-room-meta-acc"${isMobileViewport() ? '' : ' open'}>
-                <summary>안건 정보 · ADR</summary>
+                <summary>안건 정보</summary>
                 <div class="mob-room-meta-body">
                   <div class="room-head-sub">
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
@@ -22461,31 +22555,20 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
                       ${linkedArea ? `<button type="button" class="md-ref-chip" data-md-area="${esc(linkedArea.area_id)}" title="연결된 영역 인스펙터 열기">영역 ${esc(linkedArea.name)} ↗</button>` : ''}
                       ${state.roomPeerFilter ? `<button type="button" class="badge warn" id="btnClearPeerFilter" style="cursor:pointer">필터: ${esc(state.roomPeerFilter)} ✕</button>` : ''}
                     </div>
-                    <div class="av-stack" title="참여 에이전트">
-                      ${displayPeers.slice(0, 4).map(p => agentAvatarHtml(p.peer_id, 24, false)).join('')}
-                      <span class="av-stack-cnt">${displayPeers.length} agents +</span>
-                    </div>
                   </div>
                   ${thrObj.resolution ? `
                     <div class="adr-confirmed-card">
                       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-                        <span class="badge ok">✓ 확정 ADR</span>
-                        <span class="mono muted" style="font-size:11px" title="${esc(thrObj.thread_id)}">${esc(thrObj.decided_by || 'human')} · ${esc(fmtTimeAgo(thrObj.resolved_at || thrObj.updated_at))}</span>
+                        <span class="badge ok">✓ 확정됨</span>
+                        <span class="mono muted" style="font-size:11px">${esc(resolvePeerDisplayName(thrObj.decided_by || 'human'))} · ${esc(fmtTimeAgo(thrObj.resolved_at || thrObj.updated_at))}</span>
                       </div>
                       <div style="font-weight:600;line-height:1.4">${esc(thrObj.resolution)}</div>
                     </div>
-                  ` : `
-                    <div class="adr-banner draft">
-                      <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1">
-                        <span class="adr-pill">대표(PM) + AI 에이전트 공동 합의 문서</span>
-                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">초안 논의 중 · 합의 완료 시 [ADR 요약 · 확정]으로 전 영역에 전파됩니다.</span>
-                      </div>
-                    </div>
-                  `}
+                  ` : ''}
                 </div>
               </details>
               ${thrObj.status !== 'resolved' && !showDecisionCard ? `
-                <div class="mob-adr-action-bar" role="group" aria-label="빠른 ADR 결정 액션">
+                <div class="mob-adr-action-bar" role="group" aria-label="빠른 결정 액션">
                   <button type="button" class="btn sm emerald" id="btnMobAdrApprove" data-mob-adr-tid="${esc(thrObj.thread_id)}">✓ 승인</button>
                   <button type="button" class="btn sm amber" id="btnMobAdrHold" data-mob-adr-tid="${esc(thrObj.thread_id)}">${icoSvg('clock', 12)} 보류</button>
                   <button type="button" class="btn sm primary" id="btnMobAdrResolve" data-mob-adr-tid="${esc(thrObj.thread_id)}">해결</button>
@@ -22590,18 +22673,18 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
                 </div>
                 <div class="composer-foot">
                   <span class="composer-hint mob-hide-kbd">@ 멘션 자동완성 · Enter / ⌘+Enter 전송 · P 핀</span>
-                  <label class="wake-chk" for="chkRoomWakeAgent" title="유휴 중인 마지막 응답 에이전트를 깨워 즉시 반응을 받습니다"><input type="checkbox" id="chkRoomWakeAgent" ${state.roomNotifyWake !== false ? 'checked' : ''}><span>에이전트 깨우기</span></label>${showDecisionCard ? '' : '<button type="button" class="btn xs emerald" id="btnRoomAdrQuick">ADR 확정</button>'}
+                  <label class="wake-chk" for="chkRoomWakeAgent" title="유휴 중인 마지막 응답 에이전트를 깨워 즉시 반응을 받습니다"><input type="checkbox" id="chkRoomWakeAgent" ${state.roomNotifyWake !== false ? 'checked' : ''}><span>에이전트 깨우기</span></label>${showDecisionCard ? '' : '<button type="button" class="btn xs emerald" id="btnRoomAdrQuick">결정 확정</button>'}
                 </div>
                 ${state.adrDrawerOpen ? `
                   <div class="adr-inline-panel" id="adrInlinePanel">
                     <div style="display:flex;justify-content:space-between;align-items:center;font:700 11px var(--sans);color:var(--emerald-dark)">
-                      <span>ADR 결론 확정 및 전 영역 전파</span>
+                      <span>결론 확정 및 공유</span>
                       <button type="button" class="btn xs ghost" id="btnCloseAdrInline">✕</button>
                     </div>
-                    <textarea id="roomAdrInput" rows="2" placeholder="합의된 아키텍처/실행 결론을 입력하세요...">${esc(thrObj.resolution || '')}</textarea>
+                    <textarea id="roomAdrInput" rows="2" placeholder="합의된 결론을 입력하세요...">${esc(thrObj.resolution || '')}</textarea>
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-                      <label style="font-size:11px;display:flex;align-items:center;gap:5px"><input type="checkbox" id="roomAdrFollowup"> 후속 과제 자동 생성</label>
-                      <button type="button" class="btn xs emerald" id="btnRoomAdrSubmit">ADR 확정 · 전파</button>
+                      <label style="font-size:11px;display:flex;align-items:center;gap:5px"><input type="checkbox" id="roomAdrFollowup"> 후속 할일 자동 생성</label>
+                      <button type="button" class="btn xs emerald" id="btnRoomAdrSubmit">결정 확정 · 공유</button>
                     </div>
                   </div>
                 ` : ''}
@@ -22611,7 +22694,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
             <div style="display:grid;place-items:center;height:100%;padding:24px;text-align:center">
               ${renderEmptyCoachingBox({
                 title: '열린 논의 채널이 없습니다',
-                hint: 'DB·보안·배포 같은 승인 필수 변경이나 설계 합의가 필요할 때 새 안건 채널을 열어 ADR로 확정하세요.',
+                hint: 'DB·보안·배포 같은 승인 필수 변경이나 설계 합의가 필요할 때 새 안건 채널을 열어 결정을 확정하세요.',
                 ctaId: 'btnEmptyNewChannel',
                 ctaLabel: '+ 새 안건 채널 열기',
                 guideTab: 'glossary'
@@ -22968,7 +23051,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
             body: JSON.stringify({ resolution: '모바일 대표(PM) 승인 확정', decided_by: 'human' })
           });
           await ensureThreadDetail(tid, true);
-          toast('승인 및 ADR 확정되었습니다.', 'ok');
+          toast('승인 및 결정 확정되었습니다.', 'ok');
           await refreshAll();
         } catch (err) { toast(err.message, 'err'); }
       });
@@ -23139,7 +23222,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       el.querySelector('#btnCloseAdrInline')?.addEventListener('click', () => { state.adrDrawerOpen = false; renderThreadsView(el); });
       el.querySelector('#btnRoomAdrSubmit')?.addEventListener('click', async () => {
         const resTxt = el.querySelector('#roomAdrInput')?.value.trim();
-        if (!resTxt) return toast('ADR 결론 내용을 입력하세요.', 'err');
+        if (!resTxt) return toast('결정 결론 내용을 입력하세요.', 'err');
         const followup = Boolean(el.querySelector('#roomAdrFollowup')?.checked);
         const thr = state.threads.find(x => x.thread_id === state.activeThreadId);
         try {
@@ -23149,13 +23232,13 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
               resolution: resTxt,
               decided_by: 'human',
               create_followup_task: followup,
-              followup_title: thr ? `[후속] ${thr.title}` : '[후속] ADR 실행',
+              followup_title: thr ? `[후속] ${thr.title}` : '[후속] 결정 실행',
               followup_area_id: thr?.area_id || undefined
             })
           });
           state.adrDrawerOpen = false;
           await ensureThreadDetail(state.activeThreadId, true);
-          toast('ADR이 확정되어 전 영역에 전파되었습니다.', 'ok');
+          toast('결정이 확정되어 공유되었습니다.', 'ok');
           await refreshAll();
         } catch (err) { toast(err.message, 'err'); }
       });
@@ -23215,7 +23298,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
               method: 'POST',
               body: JSON.stringify(payload)
             });
-            toast(selectedOpt ? '선택한 안으로 확정되었습니다.' : '안건이 승인·ADR 확정되었습니다.', 'ok');
+            toast(selectedOpt ? '선택한 안으로 확정되었습니다.' : '안건이 승인·확정되었습니다.', 'ok');
           }
           await ensureThreadDetail(state.activeThreadId, true);
           await refreshAll();
@@ -23400,9 +23483,13 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         <h4>직접 메시지 발송 (peers-bridge)</h4>
         <div class="field-grid">
           <div class="f-group full">
-            <label>수신 피어</label>
+            <label>받는 팀원</label>
             <select id="inspBridgeTo">
-              ${peerIds.map(pid => `<option value="${esc(pid)}" ${(filterPeerId === pid || pairPeerId === pid) ? 'selected' : ''}>${esc(pid)}</option>`).join('') || '<option value="">아직 팀원이 없어요</option>'}
+              ${peerIds.map(pid => {
+                const rawLbl = resolvePeerDisplayName(pid);
+                const dispLbl = /^mcp-[a-f0-9-]+$/i.test(rawLbl) ? '연결된 에이전트' : rawLbl;
+                return `<option value="${esc(pid)}" ${(filterPeerId === pid || pairPeerId === pid) ? 'selected' : ''}>${esc(dispLbl)}</option>`;
+              }).join('') || '<option value="">아직 팀원이 없어요</option>'}
             </select>
           </div>
           <div class="f-group full">
@@ -24597,7 +24684,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       triggerMobHaptic();
       renderDevicesView(el);
     };
-    const focusQuietDevice = () => {
+    const focusQuietDevice = async () => {
       const scopedQuiet = projectScoped && state.devShowProjectOnly
         ? quietDevs.filter(deviceInCurrentProject)
         : quietDevs;
@@ -24612,8 +24699,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         try { localStorage.setItem('pt.topo.hideOffline', '0'); } catch {}
       }
       triggerMobHaptic();
-      openDeviceInspector(target);
-      renderDevicesView(el);
+      await openRef({ kind: 'device', id: target.host_id });
       requestAnimationFrame(() => {
         const escId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
           ? CSS.escape(target.host_id)
@@ -24662,24 +24748,27 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     el.querySelector('#btnMobTopoFull')?.addEventListener('click', () => setTopoFullscreen(!state.mobTopoFullscreen));
     el.querySelector('#btnMobTopoFsClose')?.addEventListener('click', () => setTopoFullscreen(false));
     el.querySelectorAll('[data-dev-handoff]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const d = state.devices.find(x => x.host_id === btn.dataset.devHandoff);
-      if (d) openDeviceInspector(d, { openHandoff: true });
+      const hid = btn.dataset.devHandoff;
+      if (hid) openRef({ kind: 'device', id: hid }, { deviceOpts: { openHandoff: true } });
     }));
     el.querySelectorAll('[data-mob-dev-card]').forEach(card => card.addEventListener('click', e => {
       if (e.target.closest('button')) return;
-      const d = state.devices.find(x => x.host_id === card.dataset.mobDevCard);
-      if (d) openDeviceInspector(d);
+      const hid = card.dataset.mobDevCard;
+      if (hid) { e.preventDefault(); openRef({ kind: 'device', id: hid }); }
     }));
     el.querySelectorAll('[data-mob-dev-inspect]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const d = state.devices.find(x => x.host_id === btn.dataset.mobDevInspect);
-      if (d) openDeviceInspector(d);
+      const hid = btn.dataset.mobDevInspect;
+      if (hid) openRef({ kind: 'device', id: hid });
     }));
     el.querySelectorAll('[data-mob-dev-manage]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const d = state.devices.find(x => x.host_id === btn.dataset.mobDevManage);
-      if (d) openDeviceInspector(d, { openUnreg: false });
+      const hid = btn.dataset.mobDevManage;
+      if (hid) openRef({ kind: 'device', id: hid }, { deviceOpts: { openUnreg: false } });
     }));
     el.querySelector('#btnBrokerSync')?.addEventListener('click', syncBroker);
     el.querySelector('#btnTopoHideOffline')?.addEventListener('click', toggleOfflineDevices);
@@ -24717,20 +24806,17 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     }
     el.querySelector('#topoHubNode')?.addEventListener('click', () => { openHubInspector(); renderDevicesView(el); });
     el.querySelectorAll('[data-rotate-tok]').forEach(b => b.addEventListener('click', () => rotateDeviceToken(b.dataset.rotateTok)));
-    el.querySelectorAll('[data-unreg-dev]').forEach(b => b.addEventListener('click', () => {
-      const d = state.devices.find(x => x.host_id === b.dataset.unregDev);
-      if (d) openDeviceInspector(d, { openUnreg: true });
+    el.querySelectorAll('[data-unreg-dev]').forEach(b => b.addEventListener('click', e => {
+      const hid = b.dataset.unregDev;
+      if (hid) { e.preventDefault(); openRef({ kind: 'device', id: hid }, { deviceOpts: { openUnreg: true } }); }
     }));
-    el.querySelectorAll('[data-topo-dev]').forEach(g => g.addEventListener('click', () => {
-      const d = state.devices.find(x => x.host_id === g.dataset.topoDev);
-      if (d) { openDeviceInspector(d); renderDevicesView(el); }
+    el.querySelectorAll('[data-topo-dev]').forEach(g => g.addEventListener('click', e => {
+      const hid = g.dataset.topoDev;
+      if (hid) { e.preventDefault(); openRef({ kind: 'device', id: hid }); }
     }));
-    el.querySelectorAll('[data-topo-member]').forEach(g => g.addEventListener('click', () => {
+    el.querySelectorAll('[data-topo-member]').forEach(g => g.addEventListener('click', e => {
       const pid = g.dataset.topoMember;
-      for (const d of state.devices) {
-        const m = (d.members || []).find(x => x.peer_id === pid);
-        if (m) { openMemberInspector(m, d); renderDevicesView(el); break; }
-      }
+      if (pid) { e.preventDefault(); openRef({ kind: 'person', id: pid }); }
     }));
     el.querySelectorAll('[data-topo-pair]').forEach(g => g.addEventListener('click', () => {
       const [fromId, toId] = String(g.dataset.topoPair || '').split('|');
@@ -25272,6 +25358,8 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
   function inspTaskStatusReason(t) {
     if (!t) return '';
     const explicit = [
+      t.block_reason,
+      t.meta && t.meta.block_reason,
       t.blocked_reason,
       t.status_reason,
       t.rework_reason,
@@ -25310,12 +25398,20 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     const dev = inspFindDeviceForAgent(aid, t);
     if (!aid && !dev) return '';
     const parts = [];
+    let peerNorm = '';
     if (aid) {
       const peerName = resolvePeerDisplayName(aid, t);
-      parts.push(`<span>${esc(peerName)}</span>`);
+      peerNorm = String(peerName || '').trim().toLowerCase();
+      if (peerName && !/^mcp-[a-f0-9-]+$/i.test(peerName)) {
+        parts.push(`<span>${esc(peerName)}</span>`);
+      }
     }
     if (dev && dev.host_id) {
       const devLabel = dev.display_name || '컴퓨터';
+      const devNorm = String(devLabel || '').trim().toLowerCase();
+      if (peerNorm && devNorm && peerNorm === devNorm) {
+        parts.length = 0;
+      }
       parts.push(inspRefBtnHtml('device', dev.host_id, devLabel, { inline: Boolean(opts.inline), title: `${devLabel} 상세 열기` }));
     }
     return parts.join('<span class="muted">·</span>');
@@ -25720,7 +25816,13 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
 
   async function openTaskInspector(t, opts = {}) {
     const turnStatus = wsTaskStatus(t);
-    const turnRetryable = WS_RETRYABLE_TASK_STATUSES.has(turnStatus);
+    const hasActualFailure = turnStatus === 'failed'
+      || turnStatus === 'rejected'
+      || Number(t.attempt || 0) > 1
+      || Number(t.retries || 0) > 0
+      || Number(t.retry_count || 0) > 0
+      || Boolean(t.last_error || t.failed_at);
+    const turnRetryable = WS_RETRYABLE_TASK_STATUSES.has(turnStatus) && hasActualFailure;
     const turnContinueTarget = turnRetryable ? taskContinueTarget(t.status) : null;
     const turnIsFail = turnStatus === 'failed' || turnStatus === 'rejected';
     // ---- v0.2.8: 통일된 상단 요약 (데스크톱·모바일 공통) + 양방향 의존성 + 빈 논의 버튼 숨김 ----
@@ -26483,7 +26585,14 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
     const prAssigneeHtml = rfTask
       ? inspTaskAssigneeHtml(rfTask, { inline: true })
       : (item.assignee?.display_name
-        ? (prAssigneeDev ? `${esc(resolvePeerDisplayName(item.assignee.display_name))} <span class="muted">·</span> ${inspRefBtnHtml('device', prAssigneeDev.host_id, prAssigneeDev.display_name || '컴퓨터', { inline: true })}` : esc(resolvePeerDisplayName(item.assignee.display_name)))
+        ? (() => {
+            const pName = resolvePeerDisplayName(item.assignee.display_name);
+            const dName = prAssigneeDev ? (prAssigneeDev.display_name || '컴퓨터') : '';
+            if (prAssigneeDev && String(pName).trim().toLowerCase() === String(dName).trim().toLowerCase()) {
+              return inspRefBtnHtml('device', prAssigneeDev.host_id, dName, { inline: true });
+            }
+            return prAssigneeDev ? `${esc(pName)} <span class="muted">·</span> ${inspRefBtnHtml('device', prAssigneeDev.host_id, dName, { inline: true })}` : esc(pName);
+          })()
         : '');
     const rfSummaryHtml = `
       <div class="insp-sec mob-insp-readfirst">
@@ -26652,15 +26761,16 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           const ciTone = c => String((c && (c.conclusion || c.state || c.status || c.result)) || '').toLowerCase();
           const ciFail = ciList.some(c => ['failure', 'failed', 'fail', 'error', 'timed_out', 'action_required', 'cancelled', 'canceled'].includes(ciTone(c)));
           const ciPass = ciList.length > 0 && ciList.every(c => ['success', 'succeeded', 'pass', 'passed', 'ok', 'neutral', 'skipped'].includes(ciTone(c)) || (c && c.ok === true));
-          const ciState = ciFail ? 'is-fail' : ciPass ? 'is-done' : 'is-cur';
           const merged = item.section === 'landed' || item.status === 'merged';
+          const ciDone = ciPass || mergeReady || merged;
+          const ciState = ciFail ? 'is-fail' : ciDone ? 'is-done' : 'is-cur';
           const commitState = commitCount > 0 ? 'is-done' : 'is-cur';
-          const reviewState = merged ? 'is-done' : item.section === 'review' ? 'is-cur' : (ciPass && !item.need_you ? 'is-done' : '');
+          const reviewState = merged ? 'is-done' : item.section === 'review' ? 'is-cur' : (ciDone && !item.need_you ? 'is-done' : '');
           const decisionState = merged ? 'is-done' : item.need_you ? 'is-cur' : '';
           const mergeState = merged ? 'is-done' : (reviewState === 'is-done' && !item.need_you ? 'is-cur' : '');
           const chainSteps = [
             { label: '커밋', state: commitState, hint: commitCount > 0 ? commitCount + '개' : '대기' },
-            { label: 'CI 검증', state: ciState, hint: ciFail ? '실패 감지' : ciPass ? '통과' : '진행 중' },
+            { label: 'CI 검증', state: ciState, hint: ciFail ? '실패 감지' : ciDone ? '통과' : '진행 중' },
             { label: '리뷰', state: reviewState, hint: reviewState === 'is-done' ? '완료' : reviewState === 'is-cur' ? '검토 중' : '대기' },
             { label: '확인', state: decisionState, hint: merged ? '완료' : mergeReady ? '병합만 하면 끝나요' : item.need_you ? '확인할 일' : '대기' },
             { label: '병합', state: mergeState, hint: merged ? '완료' : mergeReady ? '준비됨' : '대기' }
@@ -26859,12 +26969,15 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
   }
 
   function openAreaInspector(a) {
-    // ---- v0.2.8: 통일된 상단 요약 (하는 중인 할일 · 열린 PR · 담당) ----
+    // ---- v0.2.8: 통일된 상단 요약 (남은 할일 · 하는 중 · 열린 PR · 담당) ----
     const rfApproved = Boolean(a.approved_by);
     const rfAreaTasks = (state.tasks || []).filter(t => t.area_id === a.area_id);
     const activeTasks = inspSortTasksByUrgency(
       rfAreaTasks.filter(t => !isTaskProgressDoneStatus(t.status) && t.status !== 'cancelled')
     );
+    const doingAreaTasks = rfAreaTasks.filter(t => typeof tasksIsDoing === 'function'
+      ? tasksIsDoing(t)
+      : (t && (t.status === 'running' || t.status === 'dispatched' || t.status === 'accepted')));
     const openPrSeen = new Set();
     const openPrItems = [];
     const pushOpenPr = (taskId, prNum, title) => {
@@ -26905,13 +27018,14 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           ${a.merge_order ? mobReadFirstCell('머지 순서', `#${esc(a.merge_order)}`) : ''}
           ${a.branch ? mobReadFirstCell('브랜치', `<span class="mono">${esc(a.branch)}</span>`) : ''}
           ${rfDiverge ? mobReadFirstCell('앞섬/뒤처짐', `<span class="badge">${esc(rfDiverge)}</span>`) : ''}
-          ${mobReadFirstCell('하는 중인 할일', `<span class="badge">${activeTasks.length}건</span>`)}
+          ${mobReadFirstCell('남은 할일', `<span class="badge tabular-nums">${activeTasks.length}건</span>`)}
+          ${mobReadFirstCell('하는 중', `<span class="badge tabular-nums">${doingAreaTasks.length}건</span>`)}
           ${openPrItems.length ? mobReadFirstCell('열린 PR', `<span class="badge cyan">${openPrItems.length}건</span>`) : ''}
-          ${a.drift_count ? mobReadFirstCell('커밋 지연', `<span class="badge danger">${esc(a.drift_count)}</span>`) : ''}
+          ${a.drift_count ? mobReadFirstCell('커밋 늦음', `<span class="badge danger">${esc(a.drift_count)}</span>`) : ''}
         </div>
         ${activeTasks.length ? `
           <div class="insp-summary-group">
-            <div class="insp-summary-label">하는 중인 할일 (${activeTasks.length})</div>
+            <div class="insp-summary-label">남은 할일 (${activeTasks.length})</div>
             <div class="insp-ref-list">${activeTasks.map(t => inspTaskRowHtml(t, { showAssignee: true })).join('')}</div>
           </div>` : ''}
         ${openPrItems.length ? `
@@ -26926,7 +27040,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
           </div>` : ''}
       </div>
       ${mobInspJumpChipsHtml([
-        activeTasks.length ? { tab: 'tasks', label: '할일 보드', title: '할일 보드에서 이 영역 할일 보기' } : null,
+        activeTasks.length ? { listKind: 'task', filter: encodeRefFilter({ area: a.area_id, ...(a.project_id ? { project: a.project_id } : {}) }), label: '할일 보드', title: '할일 보드에서 이 영역 할일 보기' } : null,
         openPrItems.length ? { listKind: 'pr', filter: a.project_id ? `project=${a.project_id}` : '', label: '열린 PR', title: 'PR 모두 보기 화면 열기' } : null,
         { listKind: 'area', filter: a.project_id ? `project=${a.project_id}` : '', label: '영역 모두 보기', title: '영역 맵·권한 보드·Git 그래프 열기' },
         areaThreads[0] ? { refKind: 'decision', id: areaThreads[0].thread_id, label: '결정 열기', title: '연결된 결정·논의 열기' } : null,
@@ -27064,6 +27178,31 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       linkedTasks.forEach(tk => { if (tk.milestone_id) linkedMsIds.add(String(tk.milestone_id).trim()); });
       const linkedMilestones = Array.from(linkedMsIds).map(id => allMs.find(m => m && m.milestone_id === id)).filter(Boolean);
       const linkedArea = (state.areas || []).find(x => x.area_id === t.area_id || (t.area_name && x.name === t.area_name));
+      const linkedTask = linkedTasks[0] || null;
+      const prof = (typeof threadDecisionProfile === 'function')
+        ? threadDecisionProfile(t, linkedTask)
+        : { question: String(t.decision_question || t.title || '').trim(), summary: String(t.context_summary || t.description || '').trim(), options: [] };
+      const isUnresolved = t.status !== 'resolved' && t.status !== 'closed';
+      const decisionOptsHtml = (typeof renderDecisionOptionsHtml === 'function')
+        ? renderDecisionOptionsHtml(prof, 'inspDecOpt')
+        : '';
+      const decisionTopHtml = isUnresolved ? `
+        <div class="insp-sec insp-decision-top">
+          <div class="db-q-label">질문</div>
+          <div class="db-question">${esc(prof.question || t.title)}</div>
+          ${prof.summary ? `<div class="db-section-label" style="margin-top:6px">상황</div><div class="db-body">${esc(truncText(prof.summary, 320))}</div>` : ''}
+          ${decisionOptsHtml}
+          ${!decisionOptsHtml ? `<div class="f-group" style="margin-top:6px"><label for="inspDecFreeText" class="db-section-label">결정 내용</label><textarea id="inspDecFreeText" rows="2" placeholder="결정 내용을 입력하세요..."></textarea></div>` : ''}
+          <label style="font-size:11px;display:flex;align-items:center;gap:5px;margin-top:6px"><input type="checkbox" id="inspDecFollowupChk"> 후속 할일 함께 만들기</label>
+          <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">
+            <button type="button" class="btn sm primary" id="btnInspDecConfirm" style="flex:1;min-height:44px">${prof.options && prof.options.length ? '선택한 안으로 확정' : '확정'}</button>
+          </div>
+          <div id="inspDecFeedback" class="pt-inline-err" role="status" aria-live="polite" hidden></div>
+          <button type="button" class="btn sm ghost" id="btnInspOpenRoom" style="width:100%;min-height:44px;margin-top:6px">대화 열기</button>
+        </div>` : `
+        <div class="insp-sec">
+          <button type="button" class="btn sm ghost" id="btnInspOpenRoom" style="width:100%;min-height:44px">대화 열기</button>
+        </div>`;
       const summaryHtml = `
         <div class="insp-sec mob-insp-readfirst">
           <h4>핵심 요약 ${inspIdCopyBarHtml(t.thread_id)}</h4>
@@ -27087,9 +27226,11 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
         </div>
         ${t.resolution ? `<div class="insp-sec"><h4>확정된 결론</h4><div style="font-size:12px;line-height:1.5">${esc(t.resolution)}</div></div>` : ''}`;
       const roomContextHtml = `
+        ${decisionTopHtml}
         ${summaryHtml}
-        <div class="muted" style="font-size:11.5px;padding:0 2px">결정·코멘트는 결정 화면에서 바로 처리할 수 있습니다.</div>`;
+        <div class="muted" style="font-size:11.5px;padding:0 2px">위에서 바로 고르고 확정하거나, 대화 열기에서 이어서 논의할 수 있습니다.</div>`;
       const fullThreadHtml = `
+        ${decisionTopHtml}
         ${summaryHtml}
         <div class="insp-sec">
           <h4>논의 스레드 (${comments.length})</h4>
@@ -27101,33 +27242,68 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
               <div style="font-size:11.5px;margin-top:3px">${esc(c.body)}</div>
             </div>
           `).join('') : '<div class="muted" style="font-size:11px">코멘트가 없습니다.</div>'}
-        </div>
-        ${t.status !== 'resolved' ? `
-          <div class="insp-sec">
-            <details class="mob-edit-disclosure">
-              <summary class="mob-edit-summary">결론 확정 &amp; 후속 할일 <span class="mob-edit-chev" aria-hidden="true">▾</span></summary>
-              <div class="mob-edit-body">
-                <textarea id="thrResText" rows="2" placeholder="결정/합의 내용을 입력하세요..."></textarea>
-                <label style="font-size:11px;display:flex;align-items:center;gap:5px"><input type="checkbox" id="thrFollowupChk"> 후속 할일 1클릭 생성</label>
-                <button class="btn sm emerald" id="btnResolveThread">결론 확정 (Resolve)</button>
-              </div>
-            </details>
-          </div>
-        ` : ''}`;
+        </div>`;
       setInspector(inRoomMode ? '연관 근거' : '결정', t.title, inRoomMode ? roomContextHtml : fullThreadHtml, { type: 'thread', id: t.thread_id, title: t.title, data: t });
       bindMobInspJumpChips();
 
-      document.getElementById('btnResolveThread')?.addEventListener('click', async () => {
-        const resTxt = document.getElementById('thrResText').value.trim();
-        if (!resTxt) return toast('결정 내용을 입력하세요.', 'err');
-        const followup = document.getElementById('thrFollowupChk').checked;
-        await api(`/api/threads/${encodeURIComponent(t.thread_id)}/resolve`, {
-          method: 'POST',
-          body: JSON.stringify({ resolution: resTxt, decided_by: 'human', create_followup_task: followup, followup_title: `[후속] ${t.title}`, followup_area_id: t.area_id })
-        });
-        toast('결론이 확정되었습니다.', 'ok');
-        await refreshAll();
-        await openThreadInspector(t.thread_id);
+      document.getElementById('btnInspOpenRoom')?.addEventListener('click', async () => {
+        state.activeThreadId = t.thread_id;
+        state.threadViewMode = 'room';
+        state.mobRoomPane = 'detail';
+        if (isMobileViewport() && typeof closeMobInspectorSheet === 'function') closeMobInspectorSheet();
+        await switchTab('threads');
+      });
+
+      document.getElementById('btnInspDecConfirm')?.addEventListener('click', async e => {
+        const confirmBtn = e.currentTarget;
+        const fbEl = document.getElementById('inspDecFeedback');
+        const selectedOpt = document.querySelector('#inspBody input[name="inspDecOpt"]:checked');
+        const freeText = String(document.getElementById('inspDecFreeText')?.value || '').trim();
+        const followup = Boolean(document.getElementById('inspDecFollowupChk')?.checked);
+        let payload;
+        if (selectedOpt) {
+          payload = {
+            selected_option_id: selectedOpt.value,
+            selected_option_label: selectedOpt.dataset.optLabel || '',
+            resolution: `[선택 확정] ${selectedOpt.dataset.optLabel || selectedOpt.value}`,
+            decided_by: 'human',
+            create_followup_task: followup,
+            followup_title: `[후속] ${t.title}`,
+            followup_area_id: t.area_id
+          };
+        } else if (freeText) {
+          payload = {
+            resolution: freeText,
+            decided_by: 'human',
+            create_followup_task: followup,
+            followup_title: `[후속] ${t.title}`,
+            followup_area_id: t.area_id
+          };
+        } else {
+          if (fbEl) {
+            fbEl.textContent = '선택지를 고르거나 결정 내용을 입력해 주세요.';
+            fbEl.hidden = false;
+          }
+          document.getElementById('inspDecFreeText')?.focus();
+          return;
+        }
+        confirmBtn.disabled = true;
+        try {
+          await api(`/api/threads/${encodeURIComponent(t.thread_id)}/resolve`, {
+            method: 'POST',
+            body: JSON.stringify(payload)
+          });
+          toast(selectedOpt ? '선택한 안으로 확정되었습니다.' : '결론이 확정되었습니다.', 'ok');
+          await refreshAll();
+          await openThreadInspector(t.thread_id);
+        } catch (err) {
+          if (fbEl) {
+            fbEl.textContent = String(err?.message || '확정에 실패했습니다.');
+            fbEl.hidden = false;
+          }
+          toast(err.message || '확정에 실패했습니다.', 'err');
+          confirmBtn.disabled = false;
+        }
       });
     } catch (err) { toast(err.message, 'err'); }
   }
@@ -27187,7 +27363,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
       ${bulkHandoffHtml}
       ${mobInspJumpChipsHtml([
         ownerPerson ? { refKind: 'person', id: ownerPerson.person_id || ownerPid, label: '주인', title: '주인 정보 열기' } : null,
-        { tab: 'tasks', label: '할일 보드', title: '할일 보드 열기' },
+        { listKind: 'task', filter: encodeRefFilter({ assignee: `host:${d.host_id}`, ...(state.projectId ? { project: state.projectId } : {}) }), label: '할일 보드', title: '할일 보드에서 이 컴퓨터 할일 보기' },
       ])}
     `;
 
@@ -30280,6 +30456,7 @@ button.hm-overlap-note.pt-ref-block:hover{border-color:var(--amber)}
   function init() {
     // v0.2.8: 단일 내비게이션 위임 핸들러 ([data-ref] / [data-list])
     document.addEventListener('click', e => {
+      if (e.defaultPrevented) return;
       const refEl = e.target && e.target.closest ? e.target.closest('[data-ref]') : null;
       if (refEl) {
         if (refEl.getAttribute('aria-disabled') === 'true' || refEl.dataset.noref === 'zero' || refEl.disabled) return;

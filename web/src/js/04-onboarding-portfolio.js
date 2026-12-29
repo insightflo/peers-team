@@ -1147,7 +1147,12 @@
         const metaChips = [];
         if (showMeta) {
           if (areasList.length >= 2) metaChips.push(`<span class="badge" data-noref="impact-summary">영향: ${esc(areasList.join(', '))}</span>`);
-          else if (areasList.length === 1) metaChips.push(refHtml({ kind: 'area', id: areasList[0], label: areasList[0], cls: 'badge' }));
+          else if (areasList.length === 1) {
+            const aName = areasList[0];
+            const realArea = (aName === '공용' || aName === '공통') ? null : (state.areas || []).find(x => x && (x.area_id === aName || x.name === aName));
+            if (realArea) metaChips.push(refHtml({ kind: 'area', id: realArea.area_id, label: aName, cls: 'badge' }));
+            else metaChips.push(`<span class="badge" data-noref="${esc(aName)}">${esc(aName)}</span>`);
+          }
           if (row.waitAgeLabel) metaChips.push(`<span class="muted tabular-nums" data-noref="wait-age" style="font-size:11px">${esc(row.waitAgeLabel)}</span>`);
         } else if (areasList.length >= 2) {
           metaChips.push(`<span class="badge" data-noref="impact-summary">영향: ${esc(areasList.join(', '))}</span>`);
@@ -1512,6 +1517,16 @@
       }
       return Number((s && s.task_running) || 0);
     };
+    const liveRunOfProject = p => {
+      const pid = p && p.project_id;
+      const pTasks = pid ? (state.tasks || []).filter(t => t && t.project_id === pid) : [];
+      if (pTasks.length > 0) {
+        return pTasks.filter(t => typeof tasksIsDoing === 'function'
+          ? tasksIsDoing(t)
+          : (t.status === 'running' || t.status === 'dispatched' || t.status === 'accepted')).length;
+      }
+      return liveRunOfSummary(p && p.summary);
+    };
     projs.sort((a, b) => {
       const pinDiff = Number(prefs.pinned.has(b.project_id)) - Number(prefs.pinned.has(a.project_id));
       if (pinDiff !== 0) return pinDiff;
@@ -1830,8 +1845,11 @@
                 const compCell = devRefId
                   ? refHtml({ kind: 'device', id: devRefId, label: p.computer, cls: 'hm-person-comp pt-ref-link' })
                   : `<span class="hm-person-comp" data-noref="no-device">${esc(p.computer)}</span>`;
+                const moreAssigneeFilter = p.kind === 'human'
+                  ? `human:${personRefId}`
+                  : (p.hostId ? `agent:${personRefId}` : personRefId);
                 const workCell = p.currentTaskId
-                  ? `${refHtml({ kind: 'task', id: p.currentTaskId, label: p.currentTaskTitle || p.currentWork, cls: 'hm-work-link' })}${p.activeCount > 1 ? ` ${countHtml({ kind: 'task', filter: { assignee: personRefId }, count: p.activeCount, label: `+${p.activeCount - 1}`, cls: 'hm-work-more' })}` : ''}`
+                  ? `${refHtml({ kind: 'task', id: p.currentTaskId, label: p.currentTaskTitle || p.currentWork, cls: 'hm-work-link' })}${p.activeCount > 1 ? ` ${countHtml({ kind: 'task', filter: { assignee: moreAssigneeFilter }, count: p.activeCount, label: `+${p.activeCount - 1}`, cls: 'hm-work-more' })}` : ''}`
                   : `<span class="muted" data-noref="idle">${esc(p.currentWork)}</span>`;
                 const statusCell = refHtml({ kind: 'person', id: personRefId, label: p.statusLabel, cls: `hm-kind-pill sm tone-${p.statusTone}` });
                 const sigCell = devRefId
@@ -1851,7 +1869,13 @@
             </tbody>
           </table>
         </div>`;
-    const hmUnassignedFilter = { host: '__unassigned__', status: 'queued', ...(state.projectId ? { project: state.projectId } : {}) };
+    const hmUnassignedFilter = {
+      assignee: '__unassigned__',
+      host: '__unassigned__',
+      status: 'queued|requeued',
+      ...(hmUnassignedList.length > 0 ? { ids: hmUnassignedList.map(t => t.taskId).filter(Boolean).join(',') } : {}),
+      ...(state.projectId ? { project: state.projectId } : {})
+    };
     const hmUnassignedHtml = hmUnassignedCnt !== null
       ? `<div class="hm-unassigned-strip">
           <div class="hm-unassigned-left">
@@ -1944,7 +1968,7 @@
           dDayTitle = `${pMs.title || pMs.milestone_id}`;
         }
       }
-      const runCnt = liveRunOfSummary(s);
+      const runCnt = liveRunOfProject(p);
       const doneCnt = s.task_done || 0;
       const blockedCnt = s.task_blocked || 0;
       const openPrCnt = s.open_pr_count || 0;
@@ -2072,7 +2096,7 @@
                     <td data-label="프로젝트"><div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap"><span style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0"></span>${refHtml({ kind: 'project', id: p.project_id, label: p.name, cls: 'pt-ref-title' })}<span class="mono muted" style="font-size:10.5px">${esc(p.repo)}</span></div></td>
                     <td data-label="상태"><span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}" data-noref="status-label">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span></td>
                     <td data-label="진척률" class="num" style="min-width:110px"><div style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><b class="mono tabular-nums">${pct}%</b><div style="flex:1;max-width:120px">${sparkBarHtml(s)}</div></div></td>
-                    <td data-label="할일 (완/중/막)" class="num mono tabular-nums">${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'done' }, count: s.task_done || 0 })} / ${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'running' }, count: liveRunOfSummary(s) })} / ${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'blocked' }, count: s.task_blocked || 0 })}</td>
+                    <td data-label="할일 (완/중/막)" class="num mono tabular-nums">${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'done' }, count: s.task_done || 0 })} / ${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'running' }, count: liveRunOfProject(p) })} / ${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'blocked' }, count: s.task_blocked || 0 })}</td>
                     <td data-label="오픈 TODO" class="num mono tabular-nums">${oTodo > 0 ? `<span class="badge cyan" data-noref="todo-count">${oTodo}건</span>` : '<span class="muted" data-noref="zero">0</span>'}</td>
                     <td data-label="확인할 일·지연" class="num mono tabular-nums">${countHtml({ kind: 'decision', filter: { project: p.project_id, view: 'inbox' }, count: projInboxCnt })} · <span data-noref="drift">${s.drift_count || 0}</span></td>
                     <td><button class="btn xs primary" data-open-ws="${esc(p.project_id)}">진입</button></td>
@@ -2175,11 +2199,11 @@
     el.querySelector('#btnAddProject').addEventListener('click', () => openProjectModal(null));
     el.querySelector('#btnOpenOnboarding')?.addEventListener('click', () => openOnboardingHome());
     el.querySelectorAll('[data-home-jump]').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.homeJump)));
-    el.querySelectorAll('[data-jump-stuck-task]').forEach(b => b.addEventListener('click', () => {
+    el.querySelectorAll('[data-jump-stuck-task]').forEach(b => b.addEventListener('click', async e => {
+      e.preventDefault();
       const tid = b.dataset.jumpStuckTask;
-      const hit = tid ? (state.tasks || []).find(t => t.task_id === tid) : null;
-      switchTab('tasks');
-      if (hit && typeof openTaskInspector === 'function') openTaskInspector(hit);
+      if (tid) await openRef({ kind: 'task', id: tid });
+      else await openList({ kind: 'task', filter: state.projectId ? { project: state.projectId } : {} });
     }));
     el.querySelectorAll('[data-jump-ms]').forEach(b => b.addEventListener('click', () => {
       navigateToMilestone(b.dataset.jumpMs, b.dataset.jumpMsProj || '');
@@ -2194,11 +2218,11 @@
     el.querySelector('#btnHmRetryFlow')?.addEventListener('click', async () => {
       await refreshAll();
     });
-    el.querySelectorAll('[data-hm-jump-task]').forEach(b => b.addEventListener('click', async () => {
+    el.querySelectorAll('[data-hm-jump-task]').forEach(b => b.addEventListener('click', async e => {
+      e.preventDefault();
       const tid = b.dataset.hmJumpTask;
-      const hit = tid ? (state.tasks || []).find(t => t && t.task_id === tid) : null;
-      await switchTab('tasks');
-      if (hit && typeof openTaskInspector === 'function') await openTaskInspector(hit);
+      if (tid) await openRef({ kind: 'task', id: tid });
+      else await openList({ kind: 'task', filter: state.projectId ? { project: state.projectId } : {} });
     }));
     el.querySelectorAll('[data-hm-working-status]').forEach(btn => btn.addEventListener('click', async ev => {
       ev.stopPropagation();
@@ -2354,8 +2378,7 @@
     el.querySelectorAll('[data-proj-card], [data-proj-row]').forEach(c => c.addEventListener('click', e => {
       if (e.target.closest('button, a')) return;
       const pid = c.dataset.projCard || c.dataset.projRow;
-      const p = state.projects.find(x => x.project_id === pid);
-      if (p) openProjectInspector(p);
+      if (pid) { e.preventDefault(); openRef({ kind: 'project', id: pid }); }
     }));
     if (!window._ptPfLiveTick) {
       window._ptPfLiveTick = setInterval(() => {
@@ -2383,18 +2406,21 @@
     }));
     // ---- BB-11: 워크스페이스 매트릭스 상호작용 (열기 · PR 상세 · 1클릭 재전송/이어하기) ----
     el.querySelectorAll('[data-ws-open-area]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const a = (state.areas || []).find(x => x.area_id === b.dataset.wsOpenArea);
-      if (a) openAreaInspector(a);
+      const aid = b.dataset.wsOpenArea;
+      const a = (state.areas || []).find(x => x.area_id === aid);
+      if (a) openRef({ kind: 'area', id: a.area_id });
       else toast('해당 영역 정보를 찾을 수 없습니다.', 'err');
     }));
     el.querySelectorAll('[data-ws-pr]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
       const area = (state.areas || []).find(x => x.area_id === b.dataset.wsPr);
       const items = area ? wsInflightItemsForArea(area) : [];
       const item = items.find(it => it && it.pr_number) || items[0] || null;
-      if (item) openInflightInspector(item);
-      else switchTab('inflight');
+      if (item) openRef({ kind: 'pr', id: String(item.id || item.pr_number) });
+      else openList({ kind: 'pr', filter: state.projectId ? { project: state.projectId } : {} });
     }));
     el.querySelectorAll('[data-ws-retry]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
@@ -2411,9 +2437,10 @@
         sec.className = 'w4-mob-recent-feed';
         sec.setAttribute('aria-label', '최근 에이전트 활동');
         sec.innerHTML = `<h3>최근 에이전트 활동</h3>${recentTasks.map(t => `<button type="button" class="w4-mob-recent-row" data-w4-recent-task="${esc(t.task_id)}" title="${esc(t.task_id)}"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(fmtHumanId(t.task_id, 'task'))}</b> · ${esc(t.title)}</span><small>${esc(taskStatusKo(t.status))}</small></button>`).join('')}`;
-        sec.querySelectorAll('[data-w4-recent-task]').forEach(btn => btn.addEventListener('click', () => {
-          const tk = (state.tasks || []).find(x => x.task_id === btn.dataset.w4RecentTask);
-          if (tk) openTaskInspector(tk);
+        sec.querySelectorAll('[data-w4-recent-task]').forEach(btn => btn.addEventListener('click', e => {
+          e.preventDefault();
+          const tid = btn.dataset.w4RecentTask;
+          if (tid) openRef({ kind: 'task', id: tid });
         }));
         el.appendChild(sec);
       }
@@ -2473,7 +2500,14 @@
       });
     });
     openPrItems.sort((a, b) => a.rank - b.rank || Number(Boolean(b.it.need_you)) - Number(Boolean(a.it.need_you)) || Number(b.it.pr_number || 0) - Number(a.it.pr_number || 0));
-    const openPrCount = Math.max(openPrItems.length, Number(s.open_pr_count || 0));
+    const inflightLoaded = Boolean(state.inflight && Array.isArray(state.inflight.sections));
+    const openPrCount = inflightLoaded ? openPrItems.length : Number(s.open_pr_count || 0);
+    const projInboxCount = (() => {
+      const pm = buildCurrentHomeModel(Date.now(), p.project_id);
+      return pm && pm.kpiMap && pm.kpiMap.inboxCount !== null ? pm.kpiMap.inboxCount : pm.inboxItems.length;
+    })();
+    const projDriftCount = projectAreas.filter(a => Number(a.drift_count || 0) > 0).length;
+    const projDriftDisplay = projDriftCount > 0 ? projDriftCount : Number(s.drift_count || 0);
     const topPrs = openPrItems.slice(0, 5);
     const prListHtml = topPrs.length
       ? `<div class="insp-ref-list">${topPrs.map(({ it, secKey }) => {
@@ -2495,8 +2529,8 @@
           return `<div class="insp-ref-row">
             <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-ref="${esc(`area:${a.area_id}`)}" data-insp-proj-area="${esc(a.area_id)}" title="${esc(a.name || a.area_id)} 영역 열기">${esc(a.name || a.area_name || a.area_id)}</button></div>
             <div class="insp-ref-row-meta">
-              <span class="badge">${activeCnt}건 진행</span>
-              ${driftCnt > 0 ? `<span class="badge danger">지연 ${driftCnt}</span>` : ''}
+              <span class="badge">남은 할일 ${activeCnt}건</span>
+              ${driftCnt > 0 ? `<span class="badge danger">늦음 ${driftCnt}</span>` : ''}
               <span class="badge ${approved ? 'ok' : 'warn'}">${approved ? '승인' : '미승인'}</span>
             </div>
           </div>`;
@@ -2506,16 +2540,22 @@
       <div class="insp-sec">
         <h4>프로젝트 속성</h4>
         <div class="cir-prop-list">
-          <div class="cir-prop-row"><div class="cir-prop-k">상태</div><div class="cir-prop-v">${statusBadge(p.status)} <span class="badge">${esc(p.merge_strategy || 'squash')}</span></div></div>
-          <div class="cir-prop-row"><div class="cir-prop-k">진척도</div><div class="cir-prop-v">${cirCapacityRingHtml(pct)} <b>${pct}%</b> <span>(${pDone}/${pTotal})</span></div></div>
+          <div class="cir-prop-row"><div class="cir-prop-k">상태</div><div class="cir-prop-v">${statusBadge(p.status)}</div></div>
+          <div class="cir-prop-row"><div class="cir-prop-k">진척도</div><div class="cir-prop-v"><button type="button" class="pt-ref-inline" data-list="task" data-filter="${esc(encodeRefFilter({ project: p.project_id, status: 'done' }))}" title="끝난 할일 보기">${cirCapacityRingHtml(pct)} <b>${pct}%</b> <span>(${pDone}/${pTotal})</span></button></div></div>
           <div class="cir-prop-row"><div class="cir-prop-k">배포 URL</div><div class="cir-prop-v">${deployHtml}</div></div>
           <div class="cir-prop-row"><div class="cir-prop-k">저장소</div><div class="cir-prop-v">${esc(p.repo || '-')} · ${esc(p.default_branch || 'main')}</div></div>
           <div class="cir-prop-row"><div class="cir-prop-k">참여 팀원</div><div class="cir-prop-v"><b>${esc(String(memberCount))}</b>명</div></div>
         </div>
         <div class="mini-4" style="grid-template-columns:repeat(3,1fr);margin-top:6px">
-          <div class="mini-cell"><b>${openPrCount}</b><span>열린 PR</span></div>
-          <div class="mini-cell"><b>${(() => { const pm = buildCurrentHomeModel(Date.now(), p.project_id); return pm && pm.kpiMap && pm.kpiMap.inboxCount !== null ? pm.kpiMap.inboxCount : pm.inboxItems.length; })()}</b><span>확인할 일</span></div>
-          <div class="mini-cell"><b>${s.drift_count || 0}</b><span>커밋 지연</span></div>
+          ${openPrCount > 0
+            ? `<button type="button" class="mini-cell" data-list="pr" data-filter="${esc(encodeRefFilter({ project: p.project_id }))}" title="열린 PR 보기"><b class="tabular-nums">${openPrCount}</b><span>열린 PR</span></button>`
+            : `<div class="mini-cell is-zero" aria-disabled="true" data-noref="zero"><b class="tabular-nums">0</b><span>열린 PR</span></div>`}
+          ${projInboxCount > 0
+            ? `<button type="button" class="mini-cell" data-list="decision" data-filter="${esc(encodeRefFilter({ project: p.project_id, view: 'inbox' }))}" title="확인할 일 보기"><b class="tabular-nums">${projInboxCount}</b><span>확인할 일</span></button>`
+            : `<div class="mini-cell is-zero" aria-disabled="true" data-noref="zero"><b class="tabular-nums">0</b><span>확인할 일</span></div>`}
+          ${projDriftDisplay > 0
+            ? `<button type="button" class="mini-cell" data-list="area" data-filter="${esc(encodeRefFilter({ project: p.project_id, status: 'drift' }))}" title="커밋 늦은 영역 보기"><b class="tabular-nums">${projDriftDisplay}</b><span>커밋 늦음</span></button>`
+            : `<div class="mini-cell is-zero" aria-disabled="true" data-noref="zero"><b class="tabular-nums">0</b><span>커밋 늦음</span></div>`}
         </div>
         <div style="display:flex;gap:6px;margin-top:4px">
           <button class="btn sm primary" id="btnInspEnterWs" style="flex:1">작업 현황 보기 (WBS)</button>
@@ -2545,9 +2585,9 @@
       <div class="insp-sec">
         <h4>체크리스트</h4>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <span class="badge ${p.ci_ready ? 'ok' : 'warn'}">${p.ci_ready ? '✓ CI 파이프라인' : '○ CI 미설정'}</span>
-          <span class="badge ${p.ruleset_ready ? 'ok' : 'warn'}">${p.ruleset_ready ? '✓ Branch Ruleset' : '○ Ruleset 미설정'}</span>
-          <span class="badge">커밋 지연 경고 ${p.drift_warn_n ?? 20}커밋</span>
+          ${p.ci_ready ? '<span class="badge ok">✓ CI 연결됨</span>' : ''}
+          ${p.ruleset_ready ? '<span class="badge ok">✓ Branch Ruleset</span>' : ''}
+          <span class="badge">커밋 늦음 경고 ${p.drift_warn_n ?? 20}커밋</span>
         </div>
       </div>
     `, { type: 'project', id: p.project_id, title: p.name, data: p });

@@ -912,11 +912,9 @@
       state.areaViewMode = 'baalda';
       renderAreasView(el);
     });
-    el.querySelectorAll('[data-baalda-area]').forEach(b => b.addEventListener('click', () => {
+    el.querySelectorAll('[data-baalda-area]').forEach(b => b.addEventListener('click', e => {
       state.baaldaAreaId = b.dataset.baaldaArea;
-      const a = state.areas.find(x => x.area_id === state.baaldaAreaId);
-      if (a) openAreaInspector(a);
-      renderAreasView(el);
+      if (state.baaldaAreaId) { e.preventDefault(); openRef({ kind: 'area', id: state.baaldaAreaId }); }
     }));
     el.querySelector('#mobBaaldaAreaSel')?.addEventListener('change', e => {
       state.baaldaAreaId = e.target.value;
@@ -924,9 +922,10 @@
       renderAreasView(el);
     });
     el.querySelectorAll('[data-inspect-area]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const a = state.areas.find(x => x.area_id === b.dataset.inspectArea);
-      if (a) { state.baaldaAreaId = a.area_id; openAreaInspector(a); }
+      const aid = b.dataset.inspectArea;
+      if (aid) { state.baaldaAreaId = aid; openRef({ kind: 'area', id: aid }); }
     }));
     el.querySelector('#btnSyncGh')?.addEventListener('click', () => syncGithub());
     el.querySelector('#btnAddArea')?.addEventListener('click', openAddAreaModal);
@@ -941,12 +940,12 @@
     el.querySelectorAll('[data-area-card]').forEach(c => c.addEventListener('click', e => {
       // UXI-R05: 규칙 details 토글·SHA 복사 시에는 인스펙터를 열지 않는다
       if (e.target.closest('[data-approve-area], button, details.uxi-area-rules, .uxi-sha')) return;
-      const a = state.areas.find(x => x.area_id === c.dataset.areaCard);
-      if (a) { state.baaldaAreaId = a.area_id; openAreaInspector(a); renderAreasView(el); }
+      const aid = c.dataset.areaCard;
+      if (aid) { e.preventDefault(); state.baaldaAreaId = aid; openRef({ kind: 'area', id: aid }); }
     }));
-    el.querySelectorAll('[data-task-jump]').forEach(n => n.addEventListener('click', () => {
-      const t = state.tasks.find(x => x.task_id === n.dataset.taskJump);
-      if (t) openTaskInspector(t);
+    el.querySelectorAll('[data-task-jump]').forEach(n => n.addEventListener('click', e => {
+      const tid = n.dataset.taskJump;
+      if (tid) { e.preventDefault(); openRef({ kind: 'task', id: tid }); }
     }));
     initAreasPanZoomViewports(el);
     bindAllViewBackBar(el);

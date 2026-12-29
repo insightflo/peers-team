@@ -157,7 +157,13 @@
     }
     if (v.startsWith('host:')) {
       const hid = v.slice(5).trim();
-      return String(t.assignee_host || '').trim() === hid;
+      if (String(t.assignee_host || t.host_id || '').trim() === hid) return true;
+      const dev = (state.devices || []).find(d => d && String(d.host_id || '').trim() === hid);
+      if (dev && !isHumanAssignedTask(t) && t.assignee_id) {
+        const aid = String(t.assignee_id).trim();
+        return (dev.members || []).some(m => m && (String(m.peer_id || '').trim() === aid || String(m.agent_id || '').trim() === aid));
+      }
+      return false;
     }
     if (v.startsWith('agent:')) {
       const aid = v.slice(6).trim();
@@ -285,7 +291,7 @@
     let tasks = (includeCancelledInList ? rawBaseTasks : countableBase).filter(matchesTaskFilters);
     const cancelledItems = (includeCancelledInList || state.taskViewMode === 'table')
       ? []
-      : rawBaseTasks.filter(t => t.status === 'cancelled' && (!state.milestoneId || String(t.milestone_id || '') === String(state.milestoneId)));
+      : rawBaseTasks.filter(t => t.status === 'cancelled' && matchesTaskFilters(t));
 
     const prioRank = p => ({ P0: 0, P1: 1, P2: 2, P3: 3 }[String(p || 'P1').toUpperCase()] ?? 4);
     tasks.sort((a, b) => {
@@ -321,8 +327,13 @@
       ...humanOpts.map(h => h.value),
       ...deviceOpts.map(d => `host:${d.host_id}`)
     ]);
-    const extraAssigneeOpt = (effectiveAssignee && !knownAssigneeVals.has(effectiveAssignee))
-      ? `<option value="${esc(effectiveAssignee)}" selected>${esc(resolvePeerDisplayName(effectiveAssignee.replace(/^(human|agent|host):/, '')) || '선택된 담당')}</option>`
+    const bareEffectiveAssignee = effectiveAssignee.replace(/^(human|agent|host):/, '');
+    const knownBareIds = new Set([
+      ...humanOpts.map(h => String(h.person_id || h.value.replace(/^human:/, ''))),
+      ...deviceOpts.map(d => String(d.host_id || ''))
+    ]);
+    const extraAssigneeOpt = (effectiveAssignee && !knownAssigneeVals.has(effectiveAssignee) && !knownBareIds.has(bareEffectiveAssignee))
+      ? `<option value="${esc(effectiveAssignee)}" selected>${esc(resolvePeerDisplayName(bareEffectiveAssignee) || '선택된 담당')}</option>`
       : '';
     const assigneeSelectOptionsHtml = [
       `<option value="" ${!effectiveAssignee ? 'selected' : ''}>담당: 전체</option>`,
@@ -369,7 +380,7 @@
                   <td><input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${state.selectedTasks.has(t.task_id) ? 'checked' : ''} aria-label="${esc(t.title)} 선택"></td>
                   ${plnCols.id ? `<td class="mono muted">${esc(fmtHumanId(t.task_id, 'task'))}</td>` : ''}
                   ${plnCols.assignee ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="assignee" data-task-id="${esc(t.task_id)}" title="눌러서 담당 바꾸기" aria-haspopup="menu">${tasksAssigneeDisplayHtml(t)}</button></td>` : ''}
-                  ${plnCols.area ? `<td>${t.area_id ? refHtml({ kind: 'area', id: t.area_id, label: t.area_name || t.area_id, cls: 'pt-ref-inline' }) : esc(t.area_name || '-')}</td>` : ''}
+                  ${plnCols.area ? `<td>${(t.area_id && t.area_name !== '공용' && t.area_name !== '공통') ? refHtml({ kind: 'area', id: t.area_id, label: t.area_name || t.area_id, cls: 'pt-ref-inline' }) : `<span data-noref="${esc(t.area_name || 'area')}">${esc(t.area_name || '-')}</span>`}</td>` : ''}
                   <td><b>${esc(t.title)}</b>${tasksIsLate(t, nowMs) ? ' <span class="badge warn">늦음</span>' : ''}</td>
                   ${plnCols.priority ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="priority" data-task-id="${esc(t.task_id)}" title="눌러서 중요도 바꾸기" aria-haspopup="menu"><span class="badge">${esc(t.priority)}</span></button></td>` : ''}
                   ${plnCols.status ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="status" data-task-id="${esc(t.task_id)}" title="눌러서 상태 바꾸기" aria-haspopup="menu">${statusBadge(t.status)}</button></td>` : ''}
@@ -682,9 +693,9 @@
         : '<div class="muted" style="padding:12px 4px;font-size:14px">지금 하는 중인 할일이 없어요.</div>';
       openMobActionSheet(`하는 중 (${liveTasks.length})`, body, '', sheetBody => {
         sheetBody.querySelectorAll('[data-mob-live-tid]').forEach(b => b.addEventListener('click', () => {
-          const t = state.tasks.find(x => x.task_id === b.dataset.mobLiveTid);
+          const tid = b.dataset.mobLiveTid;
           closeMobActionSheet();
-          if (t) openTaskInspector(t);
+          if (tid) openRef({ kind: 'task', id: tid });
         }));
       });
     });
@@ -918,9 +929,10 @@
 
     // UXI-R04 (#56): 차단 카드 → 인스펙터 타임라인 즉시 열기
     el.querySelectorAll('[data-tc-blockreason]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const t = (state.tasks || []).find(x => x.task_id === b.dataset.tcBlockreason);
-      if (t) openTaskInspector(t, { focusTimeline: true });
+      const tid = b.dataset.tcBlockreason;
+      if (tid) openRef({ kind: 'task', id: tid }, { taskOpts: { focusTimeline: true } });
     }));
 
     // R05-04: 모바일 과제 카드 가로 스와이프 (오른쪽 -> 이동 시트 / 왼쪽 -> 인스펙터 시트; 칸반 열 가로 스크롤과 공존)
@@ -951,8 +963,7 @@
         if (dx > 72 && tid) {
           openMobTaskMoveSheet(tid);
         } else if (dx < -72 && tid) {
-          const t = state.tasks.find(x => x.task_id === tid);
-          if (t) openTaskInspector(t);
+          openRef({ kind: 'task', id: tid });
         }
         locked = null; dx = 0;
       }, { passive: true });
@@ -1006,10 +1017,18 @@
         ? f.area
         : (projAreas.find(a => a.approved_by)?.area_id || state.areas.find(a => a.approved_by)?.area_id || '');
       if (!areaId) {
-        toast('먼저 승인된 영역을 1개 이상 준비하세요.', 'err', {
-          label: '영역 추가하기',
-          onClick: () => openAddAreaModal()
-        });
+        const pendingArea = projAreas.find(a => !a.approved_by) || (state.areas || []).find(a => !a.approved_by);
+        if (pendingArea) {
+          toast(`승인 대기 중인 영역("${pendingArea.name || '영역'}")을 먼저 승인해 주세요.`, 'err', {
+            label: '영역 보기',
+            onClick: () => openRef({ kind: 'area', id: pendingArea.area_id })
+          });
+        } else {
+          toast('먼저 영역을 추가하고 승인해 주세요.', 'err', {
+            label: '영역 추가하기',
+            onClick: () => openAddAreaModal()
+          });
+        }
         return;
       }
       try {
@@ -1114,7 +1133,21 @@
       const areaId = (f.area && projAreas.some(a => a.area_id === f.area && a.approved_by))
         ? f.area
         : (projAreas.find(a => a.approved_by)?.area_id || state.areas.find(a => a.approved_by)?.area_id || '');
-      if (!areaId) { toast('먼저 승인된 영역을 1개 이상 준비하세요.', 'err'); return; }
+      if (!areaId) {
+        const pendingArea = projAreas.find(a => !a.approved_by) || (state.areas || []).find(a => !a.approved_by);
+        if (pendingArea) {
+          toast(`승인 대기 중인 영역("${pendingArea.name || '영역'}")을 먼저 승인해 주세요.`, 'err', {
+            label: '영역 보기',
+            onClick: () => openRef({ kind: 'area', id: pendingArea.area_id })
+          });
+        } else {
+          toast('먼저 영역을 추가하고 승인해 주세요.', 'err', {
+            label: '영역 추가하기',
+            onClick: () => openAddAreaModal()
+          });
+        }
+        return;
+      }
       try {
         await api('/api/tasks', {
           method: 'POST',
@@ -1210,8 +1243,8 @@
 
     el.querySelectorAll('[data-task-id]').forEach(c => c.addEventListener('click', e => {
       if (e.target.closest('button, input')) return;
-      const t = state.tasks.find(x => x.task_id === c.dataset.taskId);
-      if (t) { openTaskInspector(t); renderTasksView(el); }
+      const tid = c.dataset.taskId;
+      if (tid) { e.preventDefault(); openRef({ kind: 'task', id: tid }); }
     }));
     }, { resetTop: changedMode });
   }

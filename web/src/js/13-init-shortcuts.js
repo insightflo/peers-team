@@ -49,6 +49,7 @@
   function init() {
     // v0.2.8: 단일 내비게이션 위임 핸들러 ([data-ref] / [data-list])
     document.addEventListener('click', e => {
+      if (e.defaultPrevented) return;
       const refEl = e.target && e.target.closest ? e.target.closest('[data-ref]') : null;
       if (refEl) {
         if (refEl.getAttribute('aria-disabled') === 'true' || refEl.dataset.noref === 'zero' || refEl.disabled) return;
