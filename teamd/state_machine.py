@@ -11,11 +11,19 @@ from typing import Any, Callable
 
 from teamd.db import (
     ACTIVE_TASK_STATUSES,
+    FORK_ID_SKIP_NOTICE,
+    TARGET_HEAD_HINT,
+    TARGET_HEAD_SKIP_NOTICE,
+    _cleared_link_fields,
+    _non_empty_trimmed,
     check_not_human_assigned,
     connect,
     create_thread,
     get_task,
+    is_meaningful_target_head,
+    needs_target_head_hint,
     now_ms,
+    resolve_target_head_update,
     transaction,
 )
 
@@ -243,6 +251,36 @@ def assign_task(
             broker_msg_id if broker_msg_id is not None else task["broker_msg_id"]
         )
 
+        effective_fork_id = task["fork_id"]
+        effective_fork_id_host = task["fork_id_host"]
+        effective_fork_id_at = task["fork_id_at"]
+        effective_target_head = task["target_head"]
+        effective_target_head_source = task["target_head_source"]
+        effective_target_head_host = task["target_head_host"]
+        effective_target_head_at = task["target_head_at"]
+        effective_target_head_stage = task["target_head_stage"]
+        if (
+            task["assignee_id"] is not None
+            and task["assignee_id"] != assignee_id
+            and task["fork_id"] is not None
+        ):
+            (
+                effective_fork_id,
+                effective_fork_id_host,
+                effective_fork_id_at,
+                effective_target_head,
+                effective_target_head_source,
+                effective_target_head_host,
+                effective_target_head_at,
+                effective_target_head_stage,
+            ) = _cleared_link_fields(
+                effective_target_head,
+                effective_target_head_source,
+                effective_target_head_host,
+                effective_target_head_at,
+                effective_target_head_stage,
+            )
+
         conn.execute(
             """
             UPDATE tasks
@@ -253,6 +291,14 @@ def assign_task(
                 status = ?,
                 broker_msg_id = ?,
                 lease_until = ?,
+                fork_id = ?,
+                fork_id_host = ?,
+                fork_id_at = ?,
+                target_head = ?,
+                target_head_source = ?,
+                target_head_host = ?,
+                target_head_at = ?,
+                target_head_stage = ?,
                 version = version + 1,
                 updated_at = ?
             WHERE task_id = ?
@@ -263,6 +309,14 @@ def assign_task(
                 new_status,
                 effective_broker_msg_id,
                 lease_until,
+                effective_fork_id,
+                effective_fork_id_host,
+                effective_fork_id_at,
+                effective_target_head,
+                effective_target_head_source,
+                effective_target_head_host,
+                effective_target_head_at,
+                effective_target_head_stage,
                 ts,
                 task_id,
             ),
@@ -286,6 +340,8 @@ def assign_task(
 
     updated = get_task(conn, task_id)
     assert updated is not None
+    if needs_target_head_hint(updated):
+        updated["target_head_hint"] = TARGET_HEAD_HINT
     return updated
 
 
@@ -298,6 +354,8 @@ def record_heartbeat(
     phase: str | None = None,
     task_kind: str = "coding",
     now: int | None = None,
+    target_head: str | None = None,
+    is_human: bool = False,
 ) -> dict[str, Any]:
     """Process a reporter heartbeat for an active task.
 
@@ -317,6 +375,29 @@ def record_heartbeat(
 
         cur_status = task["status"]
         cur_fork_id = task["fork_id"]
+        clean_fork_id = _non_empty_trimmed(fork_id)
+        raw_target_head = _non_empty_trimmed(target_head)
+
+        cur_assignee = _non_empty_trimmed(task["assignee_id"])
+        assignee_host: str | None = None
+        if cur_assignee is not None:
+            member_row = conn.execute(
+                "SELECT host_id FROM members WHERE peer_id = ?", (cur_assignee,)
+            ).fetchone()
+            if member_row is not None:
+                assignee_host = _non_empty_trimmed(member_row["host_id"])
+        is_assigned_to_caller = cur_assignee is not None and (
+            cur_assignee == peer_id
+            or (assignee_host is not None and assignee_host == host_id)
+            or (assignee_host is None and cur_assignee == host_id)
+        )
+        unassigned_agent = (not is_human) and (not is_assigned_to_caller)
+        skipped_fork_id = (
+            unassigned_agent
+            and clean_fork_id is not None
+            and clean_fork_id != cur_fork_id
+        )
+        skipped_target_head = unassigned_agent and raw_target_head is not None
 
         # Reject heartbeats for non-active tasks or mismatched fork_id
         if cur_status not in _LEASE_STATUSES:
@@ -358,13 +439,54 @@ def record_heartbeat(
                 },
             )
         else:
-            if cur_status in ("dispatched", "accepted") and fork_id is not None:
+            effective_fork_arg = None if unassigned_agent else fork_id
+            effective_target_head_arg = None if unassigned_agent else target_head
+
+            if cur_status in ("dispatched", "accepted") and effective_fork_arg is not None:
                 assert_transition(cur_status, "running")
                 new_status = "running"
-                new_fork_id = fork_id
+                new_fork_id = effective_fork_arg
             else:
                 new_status = cur_status
-                new_fork_id = cur_fork_id if cur_fork_id is not None else fork_id
+                new_fork_id = (
+                    cur_fork_id if cur_fork_id is not None else effective_fork_arg
+                )
+
+            if new_fork_id is not None and new_fork_id != cur_fork_id:
+                new_fork_id_host = host_id
+                new_fork_id_at = ts
+            else:
+                new_fork_id_host = task["fork_id_host"]
+                new_fork_id_at = task["fork_id_at"]
+
+            new_head = task["target_head"]
+            new_head_source = task["target_head_source"]
+            new_head_host = task["target_head_host"]
+            new_head_at = task["target_head_at"]
+            new_head_stage = task["target_head_stage"]
+            target_head_audit: dict[str, Any] | None = None
+            if effective_target_head_arg is not None:
+                (
+                    new_head,
+                    new_head_source,
+                    new_head_host,
+                    new_head_at,
+                    new_head_stage,
+                    target_head_audit,
+                ) = resolve_target_head_update(
+                    existing_head=new_head,
+                    existing_source=new_head_source,
+                    existing_host=new_head_host,
+                    existing_at=new_head_at,
+                    existing_stage=new_head_stage,
+                    existing_status=cur_status,
+                    target_status=new_status,
+                    incoming_target_head=effective_target_head_arg,
+                    is_human=is_human,
+                    host_id=host_id,
+                    ts=ts,
+                    allow_human_clear=False,
+                )
 
             new_lease = compute_lease_until(new_status, ts, task_kind=task_kind)
             conn.execute(
@@ -372,12 +494,33 @@ def record_heartbeat(
                 UPDATE tasks
                 SET status = ?,
                     fork_id = ?,
+                    fork_id_host = ?,
+                    fork_id_at = ?,
+                    target_head = ?,
+                    target_head_source = ?,
+                    target_head_host = ?,
+                    target_head_at = ?,
+                    target_head_stage = ?,
                     last_heartbeat = ?,
                     lease_until = ?,
                     updated_at = ?
                 WHERE task_id = ?
                 """,
-                (new_status, new_fork_id, ts, new_lease, ts, task_id),
+                (
+                    new_status,
+                    new_fork_id,
+                    new_fork_id_host,
+                    new_fork_id_at,
+                    new_head,
+                    new_head_source,
+                    new_head_host,
+                    new_head_at,
+                    new_head_stage,
+                    ts,
+                    new_lease,
+                    ts,
+                    task_id,
+                ),
             )
             conn.execute(
                 "UPDATE devices SET last_seen_at = ? WHERE host_id = ?",
@@ -401,9 +544,26 @@ def record_heartbeat(
                     "lease_until": new_lease,
                 },
             )
+            if target_head_audit is not None:
+                _append_audit(
+                    conn,
+                    task_id=task_id,
+                    at=ts,
+                    actor=peer_id,
+                    event="target_head_updated",
+                    detail=target_head_audit,
+                )
 
     updated = get_task(conn, task_id)
     assert updated is not None
+    if skipped_fork_id or skipped_target_head:
+        updated["link_metadata_skipped"] = True
+        if skipped_fork_id:
+            updated["fork_id_notice"] = FORK_ID_SKIP_NOTICE
+        if skipped_target_head:
+            updated["target_head_notice"] = TARGET_HEAD_SKIP_NOTICE
+    if needs_target_head_hint(updated):
+        updated["target_head_hint"] = TARGET_HEAD_HINT
     return updated
 
 
@@ -476,6 +636,13 @@ def sweep_expired_leases(
                         attempt = ?,
                         lease_until = NULL,
                         fork_id = NULL,
+                        fork_id_host = NULL,
+                        fork_id_at = NULL,
+                        target_head = CASE WHEN COALESCE(target_head_source, '') = 'human' THEN target_head ELSE NULL END,
+                        target_head_source = CASE WHEN COALESCE(target_head_source, '') = 'human' THEN target_head_source ELSE NULL END,
+                        target_head_host = CASE WHEN COALESCE(target_head_source, '') = 'human' THEN target_head_host ELSE NULL END,
+                        target_head_at = CASE WHEN COALESCE(target_head_source, '') = 'human' THEN target_head_at ELSE NULL END,
+                        target_head_stage = CASE WHEN COALESCE(target_head_source, '') = 'human' THEN target_head_stage ELSE NULL END,
                         assignee_id = NULL,
                         broker_msg_id = NULL,
                         version = version + 1,

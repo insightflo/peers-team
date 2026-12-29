@@ -515,13 +515,18 @@ class EvidenceVerifierTest(unittest.TestCase):
         )
         self.assertFalse(r1["valid"])
         self.assertEqual(r1["reject_reason"], "target_head_mismatch")
-        self.assertEqual(r1["task_status"], "blocked")
+        self.assertEqual(r1["task_status"], "verifying")
+        self.assertIsNone(r1["auto_thread_id"])
+        self.assertEqual(
+            r1["message"],
+            f"넘긴 커밋은 {self.target_head}인데 deadbeefdeadbeef를 확인했어요. "
+            f"{self.target_head}를 확인하거나, 맡은 에이전트에게 새 커밋을 target_head로 알려 달라고 하세요.",
+        )
 
         empty_cmds_payload = self._make_payload(
             idempotency_key="empty-cmds",
             verdict={"checked_commands": []},
         )
-        db.transition_task(self.conn, self.task_id, "verifying")
         r2 = ingest_evidence(
             self.conn,
             empty_cmds_payload,
