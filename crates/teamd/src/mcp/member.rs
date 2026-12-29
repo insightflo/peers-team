@@ -795,7 +795,9 @@ pub(super) fn execute_member_tool(
             let mut waiting = Vec::new();
             for t in all {
                 let tp = t.get("project_id").and_then(Value::as_str).unwrap_or("");
-                if !allowed.contains(tp) || !task_visible_to_member(&t, person_id) {
+                // Unapproved proposals stay visible to their proposer in list_tasks,
+                // but are excluded from actionable recommendations until approved.
+                if !allowed.contains(tp) || db::is_unapproved_proposal(&t) {
                     continue;
                 }
                 let status = t.get("status").and_then(Value::as_str).unwrap_or("");
