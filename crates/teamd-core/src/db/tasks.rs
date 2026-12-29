@@ -2023,9 +2023,18 @@ pub fn transition_task(
     } else {
         existing_close_reason
     };
+    let explicit_new_assignee = assignee_id.map(str::trim).filter(|a| !a.is_empty());
+    let clears_agent_assignee = matches!(new_status, "queued" | "requeued")
+        && matches!(
+            old_status.as_str(),
+            "dispatched" | "accepted" | "running" | "verifying" | "verified"
+        )
+        && explicit_new_assignee.is_none()
+        && !existing_is_human;
     let (effective_assignee, effective_assignee_kind, effective_assignee_person, effective_is_human) =
-        match assignee_id.filter(|a| !a.trim().is_empty()) {
+        match explicit_new_assignee {
             Some(a) => (Some(a.to_string()), "agent".to_string(), None, false),
+            None if clears_agent_assignee => (None, "agent".to_string(), None, false),
             None => (
                 existing_assignee.clone(),
                 existing_assignee_kind,
@@ -2048,10 +2057,17 @@ pub fn transition_task(
     if let Some(cr) = close_reason {
         audit_detail.insert("close_reason".into(), Value::from(cr));
     }
-    if let Some(a) = assignee_id {
-        if existing_assignee.as_deref() != Some(a) {
-            audit_detail.insert("assignee_id".into(), Value::from(a));
+    if effective_assignee != existing_assignee {
+        if let Some(prev) = existing_assignee.as_deref().filter(|s| !s.is_empty()) {
+            audit_detail.insert("previous_assignee_id".into(), Value::from(prev));
         }
+        audit_detail.insert(
+            "assignee_id".into(),
+            effective_assignee
+                .as_deref()
+                .map(Value::from)
+                .unwrap_or(Value::Null),
+        );
     }
     if let Some(p) = priority {
         if existing_priority != p {

@@ -508,6 +508,7 @@ fn test_manual_restart_does_not_inherit_the_expired_lease() {
 
     let parked = transition_task(&conn, &task_id, "queued", "human", None, None, None).unwrap();
     assert!(parked["lease_until"].is_null());
+    assert!(parked["assignee_id"].is_null());
     let restarted = transition_task(&conn, &task_id, "running", "human", None, None, None).unwrap();
     assert!(restarted["lease_until"].is_null());
 
@@ -515,7 +516,7 @@ fn test_manual_restart_does_not_inherit_the_expired_lease() {
     let kept = get_task(&conn, &task_id).unwrap().unwrap();
     assert_eq!(kept["status"], "running");
     assert_eq!(kept["attempt"], 1);
-    assert_eq!(kept["assignee_id"], "a1-coder");
+    assert!(kept["assignee_id"].is_null());
 }
 
 #[test]
