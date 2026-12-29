@@ -7,12 +7,12 @@
   irm https://raw.githubusercontent.com/insightflo/peers-team/main/scripts/install.ps1 | iex
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun -Version v0.2.4
+  powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun -Version <tag>
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
   [switch]$DryRun,
-  [string]$Version = 'v0.2.4',
+  [string]$Version = '',
   [string]$Prefix = '',
   [switch]$Uninstall
 )
@@ -21,6 +21,11 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $Repo = 'insightflo/peers-team'
+$ReleasesUrl = if (-not [string]::IsNullOrWhiteSpace($env:PEERS_TEAM_RELEASES_URL)) {
+  $env:PEERS_TEAM_RELEASES_URL.TrimEnd('/')
+} else {
+  "https://github.com/$Repo/releases"
+}
 $Target = 'windows-x86_64'
 if ([string]::IsNullOrWhiteSpace($Prefix)) {
   if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
@@ -33,16 +38,62 @@ function Write-Info([string]$Message) {
   Write-Host "[install] $Message"
 }
 
+function ConvertFrom-CodePoints([int[]]$CodePoints) {
+  return -join ($CodePoints | ForEach-Object { [char]$_ })
+}
+
 function Get-AssetName([string]$Tag) {
   return "peers-team-$Tag-$Target.zip"
 }
 
 function Get-ReleaseUrls([string]$Tag, [string]$Asset) {
-  $base = "https://github.com/$Repo/releases/download/$Tag"
+  $base = "$ReleasesUrl/download/$Tag"
   return @{
     Download = "$base/$Asset"
     Checksum = "$base/SHA256SUMS.txt"
   }
+}
+
+function Resolve-LatestVersion([string]$BaseReleasesUrl) {
+  $currentUrl = "$BaseReleasesUrl/latest"
+  for ($hop = 0; $hop -lt 5; $hop++) {
+    $response = $null
+    try {
+      $request = [System.Net.HttpWebRequest]::Create($currentUrl)
+      $request.Method = 'GET'
+      $request.AllowAutoRedirect = $false
+      $request.Timeout = 30000
+      try {
+        $response = $request.GetResponse()
+      } catch [System.Net.WebException] {
+        $response = $_.Exception.Response
+        if ($null -eq $response) { return $null }
+      }
+      $statusCode = [int]$response.StatusCode
+      if ($statusCode -notin @(301, 302, 303, 307, 308)) {
+        return $null
+      }
+      $location = $response.Headers['Location']
+      if ([string]::IsNullOrWhiteSpace($location)) {
+        return $null
+      }
+      $resolvedUri = New-Object System.Uri([System.Uri]$currentUrl, $location)
+      $path = $resolvedUri.AbsolutePath
+      if ($path -match '/releases/tag/([^/]+?)/?$') {
+        $tag = $matches[1]
+        if (-not [string]::IsNullOrWhiteSpace($tag) -and $tag -match '^[A-Za-z0-9._-]+$') {
+          return $tag
+        }
+        return $null
+      }
+      $currentUrl = $resolvedUri.AbsoluteUri
+    } catch {
+      return $null
+    } finally {
+      if ($null -ne $response) { $response.Close() }
+    }
+  }
+  return $null
 }
 
 function Assert-ValidTag([string]$Tag) {
@@ -101,16 +152,12 @@ function Resolve-BinaryPath([string]$Root, [string]$Name) {
   throw "Archive is missing expected binary: $Name.exe"
 }
 
-Assert-ValidTag $Version
 if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
   throw 'install.ps1 supports Windows x86_64 only. Use scripts/install.sh on macOS/Linux.'
 }
 if ([System.Environment]::Is64BitOperatingSystem -eq $false) {
   throw 'install.ps1 requires 64-bit Windows (windows-x86_64).'
 }
-
-$asset = Get-AssetName $Version
-$urls = Get-ReleaseUrls $Version $asset
 
 if ($Uninstall) {
   $files = @('teamd.exe', 'peers-relay.exe', 'peers-reporter.exe', 'teamd', 'peers-relay', 'peers-reporter') | ForEach-Object { Join-Path $Prefix $_ }
@@ -128,6 +175,30 @@ if ($Uninstall) {
   Write-Info "Removed peers-team binaries from $Prefix (configuration and data were not touched)."
   return
 }
+
+if (-not $PSBoundParameters.ContainsKey('Version') -and [string]::IsNullOrWhiteSpace($Version)) {
+  if (-not [string]::IsNullOrWhiteSpace($env:PEERS_TEAM_VERSION)) {
+    $Version = $env:PEERS_TEAM_VERSION
+  } else {
+    $Version = Resolve-LatestVersion $ReleasesUrl
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+      # UTF-16 code points preserve the Korean message while keeping this script pure 7-bit ASCII (no BOM) for PS 5.1 irm | iex.
+      $errPrefix = ConvertFrom-CodePoints @(
+        0xBC1C, 0xD589, 0xB41C, 0x0020, 0xBC84, 0xC804, 0xC744, 0x0020,
+        0xCC3E, 0xC9C0, 0x0020, 0xBABB, 0xD588, 0xC5B4, 0xC694, 0x002E, 0x0020
+      )
+      $errSuffix = ConvertFrom-CodePoints @(
+        0xC73C, 0xB85C, 0x0020, 0xC801, 0xC5B4, 0x0020, 0xC8FC, 0xC138, 0xC694
+      )
+      throw ($errPrefix + '-Version' + $errSuffix)
+    }
+  }
+}
+
+Assert-ValidTag $Version
+
+$asset = Get-AssetName $Version
+$urls = Get-ReleaseUrls $Version $asset
 
 if ($DryRun) {
   Show-Plan $Version $asset $urls $Prefix
