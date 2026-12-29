@@ -2284,7 +2284,7 @@
     document.getElementById('btnInspEditProj').addEventListener('click', () => openProjectModal(p));
     document.querySelectorAll('.cir-area-cap-row').forEach(btn => btn.addEventListener('click', async () => {
       state.projectId = p.project_id;
-      state.taskFacets = Object.assign({ status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false }, state.taskFacets || {});
+      state.taskFacets = Object.assign({ status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false, mineOnly: false }, state.taskFacets || {});
       state.taskFacets.area = btn.dataset.cirArea || '';
       await switchTab('tasks');
       await refreshAll();

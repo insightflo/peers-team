@@ -61,9 +61,7 @@
     if (t.issue_number) uxiCtx.push({ icon: '', text: `#${t.issue_number}` });
     if (Number(t.checklist_total || 0) > 0) uxiCtx.push({ icon: '', text: `✓ ${t.checklist_done || 0}/${t.checklist_total}` });
     if (Number(t.comment_count || 0) > 0) uxiCtx.push({ icon: 'chat', text: `${t.comment_count}` });
-    const uxiAssigneeHtml = (t.assignee_host || t.assignee_id)
-      ? `${esc(t.assignee_host || '미배정')} · <b>${esc(resolvePeerDisplayName(t.assignee_id || '', t))}</b>`
-      : '<b>담당자 미정</b>';
+    const uxiAssigneeHtml = formatTaskAssigneeHtml(t);
     const isBlockedCard = t.status === 'blocked' || t.status === 'failed';
     return `
       <div class="task-card ${isSel ? 'selected' : ''} ${isChecked ? 'is-checked' : ''} ${prefs.compact ? 'compact-card' : ''}" data-task-id="${esc(t.task_id)}" draggable="true">
@@ -107,12 +105,14 @@
     renderPreservingScroll(el, () => {
     state.selectedTasks = state.selectedTasks || new Set();
     state.kanbanCollapsedCols = state.kanbanCollapsedCols || new Set();
-    state.taskFacets = state.taskFacets || { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
+    state.taskFacets = state.taskFacets || { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false, mineOnly: false };
     const prefs = loadTaskBoardPrefs();
 
-    const baseTasks = state.tasks.filter(t => matchSearch(t.task_id, t.title, t.assignee_id, t.area_name, t.branch || t.branch_name));
+    const baseTasks = state.tasks.filter(t => matchSearch(t.task_id, t.title, t.assignee_id, t.assignee_person_id, t.assignee_person, t.assignee_name, t.area_name, t.branch || t.branch_name));
+    const mineCount = baseTasks.filter(t => isTaskAssignedToMe(t)).length;
     const f = state.taskFacets;
     let tasks = baseTasks.filter(t => {
+      if (f.mineOnly && !isTaskAssignedToMe(t)) return false;
       if (f.status && (f.status === 'done' ? !isTaskProgressDoneStatus(t.status) : t.status !== f.status)) return false;
       if (f.priority && String(t.priority || 'P1').toUpperCase() !== f.priority) return false;
       if (f.area && (t.area_id || t.area_name || '') !== f.area) return false;
@@ -131,8 +131,8 @@
       return blkDiff || (prioRank(a.priority) - prioRank(b.priority)) || Number(b.updated_at || 0) - Number(a.updated_at || 0);
     });
 
-    const liveTasks = tasks.filter(t => (t.status === 'running' || t.status === 'verifying' || t.status === 'accepted' || t.status === 'dispatched') && !isTaskQuietOrStuck(t));
-    const activeFacetCount = [f.status, f.priority, f.area, f.host, f.blockedOnly ? '1' : '', f.withPrOnly ? '1' : ''].filter(Boolean).length;
+    const liveTasks = tasks.filter(t => !isHumanAssignedTask(t) && (t.status === 'running' || t.status === 'verifying' || t.status === 'accepted' || t.status === 'dispatched') && !isTaskQuietOrStuck(t));
+    const activeFacetCount = [f.status, f.priority, f.area, f.host, f.blockedOnly ? '1' : '', f.withPrOnly ? '1' : '', f.mineOnly ? '1' : ''].filter(Boolean).length;
     const areaOpts = Array.from(new Map(state.areas.map(a => [a.area_id, a.name || a.area_id])).entries());
     const hostOpts = Array.from(new Set(state.devices.map(d => d.host_id).concat(baseTasks.map(t => t.assignee_host).filter(Boolean))));
 
@@ -155,7 +155,7 @@
                 <tr data-task-id="${esc(t.task_id)}" style="cursor:pointer" class="${state.selectedTasks.has(t.task_id) ? 'active-row' : ''}">
                   <td><input type="checkbox" class="tc-chk" data-tc-chk="${esc(t.task_id)}" ${state.selectedTasks.has(t.task_id) ? 'checked' : ''} aria-label="${esc(t.title)} 선택"></td>
                   ${plnCols.id ? `<td class="mono" title="${esc(t.task_id)}">${esc(fmtHumanId(t.task_id, 'task'))}</td>` : ''}
-                  ${plnCols.assignee ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="assignee" data-task-id="${esc(t.task_id)}" title="클릭하여 담당자 바로 변경" aria-haspopup="menu">${esc(t.assignee_host || '-')} · <b>${esc(resolvePeerDisplayName(t.assignee_id || '', t))}</b></button></td>` : ''}
+                  ${plnCols.assignee ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="assignee" data-task-id="${esc(t.task_id)}" title="클릭하여 담당자 바로 변경" aria-haspopup="menu">${formatTaskAssigneeHtml(t, { dashForMissingHost: true })}</button></td>` : ''}
                   ${plnCols.area ? `<td class="mono">${esc(t.area_name || t.area_id)}</td>` : ''}
                   <td><b>${esc(t.title)}</b></td>
                   ${plnCols.priority ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="priority" data-task-id="${esc(t.task_id)}" title="클릭하여 우선순위 바로 변경" aria-haspopup="menu"><span class="badge">${esc(t.priority)}</span></button></td>` : ''}
@@ -338,7 +338,6 @@
     }
 
     const selCount = state.selectedTasks.size;
-    const bulkAssignees = typeof collectCirAssignees === 'function' ? collectCirAssignees(activeProjectIdFallback()) : [{ value: '', label: '미할당' }];
     const bulkMsList = (state.overview && Array.isArray(state.overview.milestones)) ? state.overview.milestones : [];
     const bulkBarHtml = selCount > 0 ? `
       <div style="display:flex;justify-content:center">
@@ -350,7 +349,7 @@
           <button type="button" class="btn xs danger" data-bulk-st="blocked">→ 차단</button>
           <span class="pln-bulk-sep" aria-hidden="true"></span>
           <select id="selBulkPriority" class="pln-bulk-sel" aria-label="일괄 우선순위 변경"><option value="">우선순위…</option><option value="P0">P0 긴급</option><option value="P1">P1 높음</option><option value="P2">P2 보통</option></select>
-          <select id="selBulkAssignee" class="pln-bulk-sel" aria-label="일괄 담당자 배정"><option value="__none__">담당자…</option>${bulkAssignees.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('')}</select>
+          <select id="selBulkAssignee" class="pln-bulk-sel" aria-label="일괄 담당자 배정"><option value="__none__">담당자…</option>${buildAssigneeSelectOptionsHtml(activeProjectIdFallback(), '', { unassignedLabel: '담당 없음' })}</select>
           <select id="selBulkMilestone" class="pln-bulk-sel" aria-label="일괄 마일스톤 이동"><option value="__none__">마일스톤…</option><option value="">마일스톤 해제</option>${bulkMsList.map(m => `<option value="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${esc(truncText(m.title, 18))}</option>`).join('')}</select>
           <button type="button" class="btn xs ghost" id="btnBulkClear" style="color:inherit">선택 해제 (Esc)</button>
         </div>
@@ -409,6 +408,7 @@
             <button type="button" data-tmode="matrix" class="${state.taskViewMode === 'matrix' ? 'active' : ''}">스윔레인</button>
             <button type="button" data-tmode="table" class="${state.taskViewMode === 'table' ? 'active' : ''}">표</button>
           </div>
+          <button type="button" class="pf-pill pt-mine-chip ${f.mineOnly ? 'active' : ''}" id="btnFacetMine" aria-pressed="${f.mineOnly ? 'true' : 'false'}">내 할일 <span class="mono tabular-nums pt-mine-cnt">${mineCount}</span></button>
           <button type="button" class="btn xs desk-task-filter-btn ${state.deskTaskFiltersOpen || activeFacetCount > 0 ? 'primary' : ''}" id="btnDeskTaskFilters" aria-expanded="${state.deskTaskFiltersOpen || activeFacetCount > 0 ? 'true' : 'false'}">필터${activeFacetCount > 0 ? ` (${activeFacetCount})` : ''} ▾</button>
           <button type="button" class="btn sm mob-task-filter-btn ${activeFacetCount > 0 ? 'primary' : ''}" id="btnMobTaskFilter">필터${activeFacetCount > 0 ? ` (${activeFacetCount})` : ''}</button>
           <button type="button" class="btn sm mob-only ${state.mobTaskSelectMode ? 'primary' : ''}" id="btnMobTaskSelect" aria-pressed="${state.mobTaskSelectMode ? 'true' : 'false'}">선택</button>
@@ -558,10 +558,11 @@
     el.querySelector('#facetStatus')?.addEventListener('change', e => { f.status = e.target.value; syncUrlHashState(); renderTasksView(el); });
     el.querySelector('#facetArea')?.addEventListener('change', e => { f.area = e.target.value; renderTasksView(el); });
     el.querySelector('#facetHost')?.addEventListener('change', e => { f.host = e.target.value; renderTasksView(el); });
+    el.querySelector('#btnFacetMine')?.addEventListener('click', () => { f.mineOnly = !f.mineOnly; syncUrlHashState(); renderTasksView(el); });
     el.querySelector('#btnFacetBlocked')?.addEventListener('click', () => { f.blockedOnly = !f.blockedOnly; renderTasksView(el); });
     el.querySelector('#btnFacetPr')?.addEventListener('click', () => { f.withPrOnly = !f.withPrOnly; renderTasksView(el); });
     el.querySelector('#btnClearTaskFacets')?.addEventListener('click', () => {
-      state.taskFacets = { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
+      state.taskFacets = { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false, mineOnly: false };
       syncUrlHashState();
       renderTasksView(el);
     });
@@ -612,6 +613,7 @@
             ${sortList.map(([k, lbl]) => `<button type="button" class="pf-pill ${draft.sort === k ? 'active' : ''}" data-mf-sort="${k}">${lbl}</button>`).join('')}
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+            <button type="button" class="pf-pill ${draft.mineOnly ? 'active' : ''}" id="mfMine">내 할일 <span class="mono tabular-nums">${mineCount}</span></button>
             <button type="button" class="pf-pill ${draft.blockedOnly ? 'active' : ''}" id="mfBlocked">차단만</button>
             <button type="button" class="pf-pill ${draft.withPrOnly ? 'active' : ''}" id="mfPr">PR·증거 있음</button>
             <button type="button" class="pf-pill ${draft.compact ? 'active' : ''}" id="mfCompact">컴팩트 카드</button>
@@ -628,6 +630,7 @@
           body.querySelectorAll('[data-mf-area]').forEach(b => b.addEventListener('click', () => { draft.area = b.dataset.mfArea; refreshBody(); }));
           body.querySelectorAll('[data-mf-host]').forEach(b => b.addEventListener('click', () => { draft.host = b.dataset.mfHost; refreshBody(); }));
           body.querySelectorAll('[data-mf-sort]').forEach(b => b.addEventListener('click', () => { draft.sort = b.dataset.mfSort; refreshBody(); }));
+          body.querySelector('#mfMine')?.addEventListener('click', () => { draft.mineOnly = !draft.mineOnly; refreshBody(); });
           body.querySelector('#mfBlocked')?.addEventListener('click', () => { draft.blockedOnly = !draft.blockedOnly; refreshBody(); });
           body.querySelector('#mfPr')?.addEventListener('click', () => { draft.withPrOnly = !draft.withPrOnly; refreshBody(); });
           body.querySelector('#mfCompact')?.addEventListener('click', () => { draft.compact = !draft.compact; refreshBody(); });
@@ -635,7 +638,7 @@
         };
         wireBody();
         foot.querySelector('#btnMobFacetReset')?.addEventListener('click', () => {
-          state.taskFacets = { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false };
+          state.taskFacets = { status: '', priority: '', area: '', host: '', blockedOnly: false, withPrOnly: false, mineOnly: false };
           try {
             localStorage.setItem('pt.tasks.sort', 'priority');
             localStorage.setItem('pt.tasks.compact', '0');
@@ -645,7 +648,7 @@
           renderTasksView(el);
         });
         foot.querySelector('#btnMobFacetApply')?.addEventListener('click', () => {
-          state.taskFacets = { status: draft.status, priority: draft.priority, area: draft.area, host: draft.host, blockedOnly: draft.blockedOnly, withPrOnly: draft.withPrOnly };
+          state.taskFacets = { status: draft.status, priority: draft.priority, area: draft.area, host: draft.host, blockedOnly: draft.blockedOnly, withPrOnly: draft.withPrOnly, mineOnly: Boolean(draft.mineOnly) };
           try {
             localStorage.setItem('pt.tasks.sort', draft.sort);
             localStorage.setItem('pt.tasks.compact', draft.compact ? '1' : '0');
@@ -832,9 +835,20 @@
     el.querySelectorAll('[data-bulk-st]').forEach(b => b.addEventListener('click', async () => {
       const targetSt = b.dataset.bulkSt;
       const ids = Array.from(state.selectedTasks);
+      if (targetSt === 'running' && ids.length === 1) {
+        const one = (state.tasks || []).find(x => x.task_id === ids[0]);
+        if (one && !hasTaskAssignee(one)) {
+          openAssignBeforeRunModal(one, {
+            onSuccess: async () => { state.selectedTasks.clear(); await refreshAll(); }
+          });
+          return;
+        }
+      }
       const batchItems = [];
-      let ok = 0, fail = 0;
+      let ok = 0, fail = 0, skippedUnassigned = 0;
       for (const id of ids) {
+        const tk = (state.tasks || []).find(x => x.task_id === id);
+        if (targetSt === 'running' && tk && !hasTaskAssignee(tk)) { skippedUnassigned++; continue; }
         try {
           await api(`/api/tasks/${encodeURIComponent(id)}/transition`, {
             method: 'POST', body: JSON.stringify({ status: targetSt, actor: 'human' }), _undoCollector: batchItems
@@ -844,7 +858,8 @@
       }
       const batchUndoId = commitUndoBatch(`일괄 상태 변경(${taskStatusKo(targetSt)})`, batchItems);
       state.selectedTasks.clear();
-      toast(`일괄 전이(${taskStatusKo(targetSt)}): 성공 ${ok}건${fail ? ` · 불가 ${fail}건` : ''}`, fail ? 'info' : 'ok', undoToastAction(batchUndoId));
+      const skipTxt = skippedUnassigned ? ` · 담당 미정 ${skippedUnassigned}건 제외(누가 할지 먼저 정해 주세요)` : '';
+      toast(`일괄 전이(${taskStatusKo(targetSt)}): 성공 ${ok}건${fail ? ` · 불가 ${fail}건` : ''}${skipTxt}`, (fail || skippedUnassigned) ? 'info' : 'ok', undoToastAction(batchUndoId));
       await refreshAll();
     }));
 
@@ -870,7 +885,7 @@
     });
     el.querySelector('#selBulkAssignee')?.addEventListener('change', async e => {
       if (e.target.value === '__none__') return;
-      await runPlnBulkPatch({ assignee_id: e.target.value }, '담당자 변경');
+      await runPlnBulkPatch(buildAssigneePatchPayload(e.target.value), '담당자 변경');
     });
     el.querySelector('#selBulkMilestone')?.addEventListener('change', async e => {
       if (e.target.value === '__none__') return;
@@ -961,16 +976,19 @@
     el.querySelectorAll('[data-tc-adv]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
       const id = b.dataset.tcAdv, st = b.dataset.tcNext;
+      const tk = (state.tasks || []).find(x => x.task_id === id) || { task_id: id };
       try {
-        const r = await api(`/api/tasks/${encodeURIComponent(id)}/transition`, {
-          method: 'POST', body: JSON.stringify({ status: st, actor: 'human' })
+        const r = await transitionTaskWithAssigneeGuard(tk, st, {
+          onSuccess: async res => {
+            if (st !== 'blocked' && st !== 'failed') {
+              const localTask = (state.tasks || []).find(x => x.task_id === id);
+              if (localTask) localTask.block_reason = null;
+            }
+            toast(`${fmtHumanId(id, 'task')} → ${taskStatusKo(st)} 전이됨`, 'ok', undoToastAction(res?._undoEntryId));
+            await refreshAll();
+          }
         });
-        if (st !== 'blocked' && st !== 'failed') {
-          const localTask = (state.tasks || []).find(x => x.task_id === id);
-          if (localTask) localTask.block_reason = null;
-        }
-        toast(`${fmtHumanId(id, 'task')} → ${taskStatusKo(st)} 전이됨`, 'ok', undoToastAction(r?._undoEntryId));
-        await refreshAll();
+        if (r && r.prompted) return;
       } catch (err) { toast(err.message, 'err'); }
     }));
     el.querySelectorAll('[data-tc-copy]').forEach(b => b.addEventListener('click', async e => {
@@ -996,12 +1014,15 @@
         const tid = e.dataTransfer.getData('text/plain');
         const targetSt = col.dataset.dropCol;
         if (!tid || !targetSt) return;
+        const tk = (state.tasks || []).find(x => x.task_id === tid) || { task_id: tid };
         try {
-          const r = await api(`/api/tasks/${encodeURIComponent(tid)}/transition`, {
-            method: 'POST', body: JSON.stringify({ status: targetSt, actor: 'human' })
+          const r = await transitionTaskWithAssigneeGuard(tk, targetSt, {
+            onSuccess: async res => {
+              toast(`${fmtHumanId(tid, 'task')} → ${taskStatusKo(targetSt)} 이동됨`, 'ok', undoToastAction(res?._undoEntryId));
+              await refreshAll();
+            }
           });
-          toast(`${fmtHumanId(tid, 'task')} → ${taskStatusKo(targetSt)} 이동됨`, 'ok', undoToastAction(r?._undoEntryId));
-          await refreshAll();
+          if (r && r.prompted) return;
         } catch (err) { toast(`전이 불가: ${err.message}`, 'err'); }
       });
     });
