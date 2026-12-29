@@ -127,7 +127,7 @@
   function hmIsRawMetaSubtitle(raw) {
     const s = String(raw || '').trim();
     if (!s) return true;
-    if (/^(?:decision|question|proposal|blocker|risk|area[-_ ]?violation|thread|task|member_check|merge_pr|check_task|unattributed_check|stalled_assignment)\s*[·|•-]\s*작성\s*:/i.test(s)) return true;
+    if (/^(?:decision|question|proposal|blocker|risk|area[-_ ]?violation|thread|task|member_check|merge_pr|check_task|unattributed_check|stalled_assignment|link_unconfirmed|link_conflict)\s*[·|•-]\s*작성\s*:/i.test(s)) return true;
     if (/작성\s*:\s*(?:mcp-|peer-|claude-|codex-|cursor-)/i.test(s)) return true;
     if (/\b(?:mcp-[a-z0-9-]+|peer-[a-z0-9-]+)\b/i.test(s)) return true;
     return false;
@@ -1437,6 +1437,7 @@
     const queue = [];
     const seenKeys = new Set();
     const linkedBlockedThreadIds = new Set();
+    const linkUnconfirmedTaskIds = new Set();
     const sevRank = s => {
       const k = String(s || '').toLowerCase();
       if (k === 'critical' || k === 'danger') return 0;
@@ -1539,6 +1540,98 @@
             actions: [
               { action: 'unblock', label: '풀어 주기', primary: true, targetType: 'task', targetId: tid || String(it.ref_id || ''), inboxKind: kind },
             ],
+          });
+        } else if (kind === 'link_unconfirmed') {
+          const taskId = tid || String(it.ref_id || '').trim();
+          if (taskId) linkUnconfirmedTaskIds.add(taskId);
+          const evidenceId = String(meta.evidence_id || it.evidence_id || '').trim();
+          const taskTitle = hmCleanTitle(meta.task_title || (linkedTask && linkedTask.title) || '', taskId || '할일');
+          const reporterHostId = String(meta.reporter_host_id || '').trim();
+          const targetHead = String(meta.target_head || '').trim();
+          const shortHead = targetHead ? targetHead.slice(0, 7) : '';
+          const forkId = String(meta.fork_id || '').trim();
+          const areaLabel = String(meta.area_label || it.area_name || '').trim();
+          const reasonParts = [taskTitle];
+          if (reporterHostId) reasonParts.push(`보낸 컴퓨터: ${reporterHostId}`);
+          if (shortHead) reasonParts.push(`커밋: ${shortHead}`);
+          if (forkId) reasonParts.push(`fork_id: ${forkId}`);
+          const reason = reasonParts.filter(Boolean).join(' · ')
+            || humanRowReason(it.subtitle, createdAt, '통과가 왔는데 이 할일의 것인지 확실하지 않아요.');
+          pushItem({
+            key: `link_unconfirmed:${evidenceId || it.id || taskId}`,
+            category: 'link_unconfirmed',
+            priority: 2,
+            severityRank: sevRank(it.severity || 'warn'),
+            waitingCount: 0,
+            createdAt,
+            kindLabel: '연결 확인',
+            tone: 'warn',
+            title: hmCleanTitle(it.title, '통과가 왔는데 이 할일의 것인지 확실하지 않아요'),
+            reason,
+            targetType: 'task',
+            targetId: taskId,
+            projectId: projId || null,
+            linkMeta: {
+              taskId,
+              taskTitle,
+              evidenceId,
+              reporterHostId,
+              targetHead,
+              shortHead,
+              forkId,
+              areaLabel,
+            },
+            actions: [
+              {
+                action: 'confirm_link',
+                label: '이 할일의 통과가 맞아요',
+                primary: true,
+                targetType: 'task',
+                targetId: taskId,
+                evidenceId,
+                inboxKind: kind,
+              },
+              {
+                action: 'dismiss_link',
+                label: '아니에요',
+                primary: false,
+                targetType: 'task',
+                targetId: taskId,
+                evidenceId,
+                inboxKind: kind,
+              },
+            ],
+          });
+        } else if (kind === 'link_conflict') {
+          const taskId = tid || String(it.ref_id || '').trim();
+          const forkId = String(meta.fork_id || '').trim();
+          const rawConflictIds = Array.isArray(meta.conflicting_task_ids) ? meta.conflicting_task_ids : [];
+          const conflictingTaskIds = Array.from(new Set(rawConflictIds.map(x => String(x || '').trim()).filter(Boolean)));
+          const reasonParts = [];
+          if (forkId) reasonParts.push(`fork_id: ${forkId}`);
+          if (conflictingTaskIds.length) reasonParts.push(`충돌 할일: ${conflictingTaskIds.join(', ')}`);
+          const reason = reasonParts.join(' · ')
+            || humanRowReason(it.subtitle, createdAt, '같은 fork_id가 적힌 할일들을 확인해 주세요.');
+          pushItem({
+            key: `link_conflict:${forkId || it.id}:${taskId}`,
+            category: 'link_conflict',
+            priority: 2,
+            severityRank: sevRank(it.severity || 'warn'),
+            waitingCount: 0,
+            createdAt,
+            kindLabel: 'fork_id 충돌',
+            tone: 'warn',
+            title: hmCleanTitle(it.title, '같은 fork_id가 여러 할일에 적혀 있어요'),
+            reason,
+            targetType: 'task',
+            targetId: taskId,
+            projectId: projId || null,
+            conflictMeta: {
+              taskId,
+              forkId,
+              conflictingTaskIds,
+            },
+            actions: [],
           });
         } else if (kind === 'member_check' || kind === 'merge_pr' || kind === 'unattributed_check') {
           const isMemberCheck = kind === 'member_check';
@@ -1800,6 +1893,7 @@
 
     const filteredQueue = queue.filter(it => {
       if (it.category === 'decision' && it.targetId && linkedBlockedThreadIds.has(it.targetId)) return false;
+      if (it.category === 'waiting_verify' && it.targetId && linkUnconfirmedTaskIds.has(it.targetId)) return false;
       return true;
     });
 

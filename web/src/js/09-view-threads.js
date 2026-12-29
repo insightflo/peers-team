@@ -19,12 +19,60 @@
     return `<span class="badge ${cls}">${esc(uxiThreadKindLabel(it.kind))}</span>`;
   }
 
+  function renderLinkUnconfirmedMetaHtml(ib) {
+    const meta = (ib && ib.meta && typeof ib.meta === 'object') ? ib.meta : {};
+    const taskId = String(meta.task_id || ib?.ref_id || '').trim();
+    const taskTitle = String(meta.task_title || taskId || '—').trim();
+    const reporterHostId = String(meta.reporter_host_id || '').trim();
+    const targetHead = String(meta.target_head || '').trim();
+    const shortHead = targetHead ? targetHead.slice(0, 7) : '';
+    const forkId = String(meta.fork_id || '').trim();
+    const areaLabel = String(meta.area_label || ib?.area_name || '').trim();
+    return `<div class="hm-link-meta">
+      <span class="hm-link-field"><b>할일 이름</b> ${esc(taskTitle)}${areaLabel ? ` <span class="muted">(${esc(areaLabel)})</span>` : ''}</span>
+      <span class="hm-link-field"><b>보낸 컴퓨터</b> ${esc(reporterHostId || '—')}</span>
+      <span class="hm-link-field"><b>커밋</b> ${targetHead ? `<code class="hm-link-code tabular-nums" title="${esc(targetHead)}">${esc(shortHead)}</code>` : '—'}</span>
+      <span class="hm-link-field"><b>fork_id</b> <code class="hm-link-code">${esc(forkId || '—')}</code></span>
+    </div>`;
+  }
+
+  function renderLinkConflictMetaHtml(ib) {
+    const meta = (ib && ib.meta && typeof ib.meta === 'object') ? ib.meta : {};
+    const forkId = String(meta.fork_id || '').trim();
+    const rawIds = Array.isArray(meta.conflicting_task_ids) ? meta.conflicting_task_ids : [];
+    const conflictingTaskIds = Array.from(new Set(rawIds.map(x => String(x || '').trim()).filter(Boolean)));
+    return `<div class="hm-link-meta is-conflict" role="note">
+      <span class="hm-link-field"><b>fork_id</b> <code class="hm-link-code">${esc(forkId || '—')}</code></span>
+      <span class="hm-link-field"><b>충돌 할일</b> ${conflictingTaskIds.length
+        ? conflictingTaskIds.map(cid => `<button type="button" class="hm-link-task-link tabular-nums" data-link-jump-task="${esc(cid)}">${esc(cid)}</button>`).join(' ')
+        : '—'}</span>
+    </div>`;
+  }
+
+  function renderLinkUnconfirmedActionsHtml(ib, headingText) {
+    const meta = (ib && ib.meta && typeof ib.meta === 'object') ? ib.meta : {};
+    const taskId = String(meta.task_id || ib?.ref_id || '').trim();
+    const evidenceId = String(meta.evidence_id || ib?.evidence_id || '').trim();
+    const labelPrefix = String(headingText || ib?.title || '통과 연결 확인').trim();
+    return `<div class="thr-card-acts uxi-link-bar-acts">
+      <button type="button" class="btn xs primary" data-link-confirm="1" data-task-id="${esc(taskId)}" data-evidence-id="${esc(evidenceId)}" aria-label="${esc(`${labelPrefix} — 이 할일의 통과가 맞아요`)}">이 할일의 통과가 맞아요</button>
+      <button type="button" class="btn xs" data-link-dismiss="1" data-task-id="${esc(taskId)}" data-evidence-id="${esc(evidenceId)}" aria-label="${esc(`${labelPrefix} — 아니에요`)}">아니에요</button>
+    </div>
+    <div class="hm-row-err" role="alert" hidden></div>`;
+  }
+
   function decisionCardInboxActionsHtml(it) {
     if (it.kind === 'task_proposal') {
       return `<div class="thr-card-acts"><button type="button" class="btn xs primary" data-proposal-approve="${esc(it.refId)}" title="제안된 과제를 승인해 프로젝트에 반영합니다">제안 승인</button></div>`;
     }
     if (it.kind === 'member_check') {
       return `<div class="thr-card-hint" role="note">${icoSvg('shield', 11)} 주인 컴퓨터의 검증·확인이 필요합니다 — 카드를 누르면 과제 상세가 열립니다.</div>`;
+    }
+    if (it.kind === 'link_unconfirmed') {
+      return `${renderLinkUnconfirmedMetaHtml(it.raw)}${renderLinkUnconfirmedActionsHtml(it.raw, it.title)}`;
+    }
+    if (it.kind === 'link_conflict') {
+      return renderLinkConflictMetaHtml(it.raw);
     }
     return '';
   }
@@ -63,7 +111,9 @@
     // 인박스 관문/차단 항목 (중복 제거)
     (state.inbox || []).forEach(ib => {
       if (ib.kind === 'thread' && seen.has(`thread:${ib.ref_id}`)) return;
-      if (!matchSearch(ib.id, ib.title, ib.area_name, ib.ref_id)) return;
+      const meta = (ib.meta && typeof ib.meta === 'object') ? ib.meta : {};
+      const conflictIdsTxt = Array.isArray(meta.conflicting_task_ids) ? meta.conflicting_task_ids.join(' ') : '';
+      if (!matchSearch(ib.id, ib.title, ib.area_name, ib.ref_id, meta.fork_id, meta.reporter_host_id, meta.target_head, meta.task_title, conflictIdsTxt)) return;
       const areas = [...new Set([ib.area_name || ib.area_id, ...(ib.meta?.affected_areas || [])].filter(Boolean))];
       const ageHrs = Math.max(0, Math.round((Date.now() - Number(ib.created_at || Date.now())) / 3600000));
       const lane = (ib.severity === 'critical' || ib.kind === 'blocked_task') ? 'immediate' : 'gate';
@@ -1127,7 +1177,7 @@
                   <td class="mono">${esc(it.refId)}</td>
                   <td><span class="badge ${it.lane === 'immediate' ? 'danger' : it.lane === 'gate' ? 'warn' : it.lane === 'resolved' ? 'ok' : 'indigo'}">${esc(it.lane)}</span></td>
                   <td class="mono">${esc(uxiThreadKindLabel(it.kind))}</td>
-                  <td><b>${esc(it.title)}</b>${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}</td>
+                  <td><b>${esc(it.title)}</b>${it.kind === 'blocked_task' ? `<div class="muted" style="font-size:11px">차단 이유: ${esc(resolveBlockReasonLabel(it.raw))}</div>` : ''}${it.kind === 'link_unconfirmed' ? `${renderLinkUnconfirmedMetaHtml(it.raw)}${renderLinkUnconfirmedActionsHtml(it.raw, it.title)}` : ''}${it.kind === 'link_conflict' ? renderLinkConflictMetaHtml(it.raw) : ''}</td>
                   <td>${it.areas.map(a => `<span class="badge">${esc(a)}</span>`).join(' ')}</td>
                   <td class="mono">${it.ageHrs}h</td>
                 </tr>
@@ -1313,16 +1363,48 @@
       }) : ''}
       ${state.threadViewMode === 'room' ? (() => {
         const proposals = (state.inbox || []).filter(ib => ib.kind === 'task_proposal');
-        if (!proposals.length) return '';
-        return `<div class="uxi-proposal-bar" role="region" aria-label="제안 승인 대기">
-          <div class="uxi-proposal-bar-head">제안 승인 대기 <b>${proposals.length}건</b></div>
-          <div class="uxi-proposal-bar-list">${proposals.map(ib => `
-            <div class="uxi-proposal-bar-item">
-              <span class="uxi-proposal-bar-title">${esc(ib.title || ib.ref_id)}</span>
-              <button type="button" class="btn xs primary" data-proposal-approve="${esc(ib.ref_id)}">제안 승인</button>
-            </div>`).join('')}
-          </div>
-        </div>`;
+        const linkPending = (state.inbox || []).filter(ib => ib.kind === 'link_unconfirmed');
+        const linkConflicts = (state.inbox || []).filter(ib => ib.kind === 'link_conflict');
+        const bars = [];
+        if (linkPending.length) {
+          bars.push(`<div class="uxi-link-bar" role="region" aria-label="통과 연결 확인 대기">
+            <div class="uxi-link-bar-head">통과 연결 확인 대기 <b class="tabular-nums">${linkPending.length}건</b></div>
+            <div class="uxi-link-bar-list">${linkPending.map(ib => `
+              <div class="uxi-link-bar-item" data-link-item="${esc(ib.id || ib.ref_id)}">
+                <div class="uxi-link-bar-copy">
+                  <div class="uxi-link-bar-title">${esc(ib.title || '통과가 왔는데 이 할일의 것인지 확실하지 않아요')}</div>
+                  ${renderLinkUnconfirmedMetaHtml(ib)}
+                </div>
+                ${renderLinkUnconfirmedActionsHtml(ib, ib.title)}
+              </div>`).join('')}
+            </div>
+          </div>`);
+        }
+        if (linkConflicts.length) {
+          bars.push(`<div class="uxi-link-bar uxi-link-bar-warn" role="region" aria-label="fork_id 충돌 경고">
+            <div class="uxi-link-bar-head">fork_id 충돌 경고 <b class="tabular-nums">${linkConflicts.length}건</b></div>
+            <div class="uxi-link-bar-list">${linkConflicts.map(ib => `
+              <div class="uxi-link-bar-item is-readonly">
+                <div class="uxi-link-bar-copy">
+                  <div class="uxi-link-bar-title">${esc(ib.title || '같은 fork_id가 여러 할일에 적혀 있어요')}</div>
+                  ${renderLinkConflictMetaHtml(ib)}
+                </div>
+              </div>`).join('')}
+            </div>
+          </div>`);
+        }
+        if (proposals.length) {
+          bars.push(`<div class="uxi-proposal-bar" role="region" aria-label="제안 승인 대기">
+            <div class="uxi-proposal-bar-head">제안 승인 대기 <b>${proposals.length}건</b></div>
+            <div class="uxi-proposal-bar-list">${proposals.map(ib => `
+              <div class="uxi-proposal-bar-item">
+                <span class="uxi-proposal-bar-title">${esc(ib.title || ib.ref_id)}</span>
+                <button type="button" class="btn xs primary" data-proposal-approve="${esc(ib.ref_id)}">제안 승인</button>
+              </div>`).join('')}
+            </div>
+          </div>`);
+        }
+        return bars.join('');
       })() : ''}
       ${bodyHtml}
     `;
@@ -1386,7 +1468,7 @@
         } else {
           await openThreadInspector(it.refId);
         }
-      } else if (['blocked_task', 'merge_pr', 'check_task', 'unattributed_check', 'task_proposal', 'member_check', 'stalled_assignment'].includes(it.kind)) {
+      } else if (['blocked_task', 'merge_pr', 'check_task', 'unattributed_check', 'task_proposal', 'member_check', 'stalled_assignment', 'link_unconfirmed', 'link_conflict'].includes(it.kind)) {
         const t = state.tasks.find(x => x.task_id === it.refId);
         if (t) await openTaskInspector(t);
         const relThr = state.threads.find(x => x.task_id === it.refId);
@@ -1413,6 +1495,55 @@
         toast(`${fmtHumanId(tid, 'task')} 작업 제안을 승인했습니다.`, 'ok');
         await refreshAll();
       } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
+    }));
+
+    // 증거 연결 확인·제외 (POST /api/tasks/{task_id}/evidence/{evidence_id}/confirm-link | dismiss-link)
+    const handleLinkAction = async (btn, isConfirm) => {
+      const taskId = btn.dataset.taskId || '';
+      const evidenceId = btn.dataset.evidenceId || '';
+      const host = btn.closest('.uxi-link-bar-item, .thread-card, td, tr') || btn.parentElement;
+      const errEl = host ? host.querySelector('.hm-row-err') : null;
+      const siblingBtns = host ? Array.from(host.querySelectorAll('[data-link-confirm], [data-link-dismiss]')) : [btn];
+      if (errEl) {
+        errEl.textContent = '';
+        errEl.hidden = true;
+      }
+      if (!taskId || !evidenceId) {
+        const msg = '할일 ID 또는 증거 ID가 없습니다.';
+        if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+        toast(msg, 'err');
+        return;
+      }
+      siblingBtns.forEach(b => { b.disabled = true; });
+      const endpoint = isConfirm ? 'confirm-link' : 'dismiss-link';
+      try {
+        await api(`/api/tasks/${encodeURIComponent(taskId)}/evidence/${encodeURIComponent(evidenceId)}/${endpoint}`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        toast(isConfirm ? '이 할일의 통과로 연결을 확인했어요.' : '연결 후보를 제외했어요.', 'ok');
+        await refreshAll();
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : '처리에 실패했어요. 잠시 후 다시 시도해 주세요.';
+        if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+        toast(msg, 'err');
+        siblingBtns.forEach(b => { b.disabled = false; });
+      }
+    };
+    el.querySelectorAll('[data-link-confirm]').forEach(btn => btn.addEventListener('click', e => {
+      e.stopPropagation();
+      handleLinkAction(btn, true);
+    }));
+    el.querySelectorAll('[data-link-dismiss]').forEach(btn => btn.addEventListener('click', e => {
+      e.stopPropagation();
+      handleLinkAction(btn, false);
+    }));
+    el.querySelectorAll('[data-link-jump-task]').forEach(btn => btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const tid = btn.dataset.linkJumpTask || '';
+      const t = (state.tasks || []).find(x => x && x.task_id === tid);
+      if (t) await openTaskInspector(t);
+      else toast(`할일 ${tid}를 현재 프로젝트에서 찾을 수 없습니다.`, 'info');
     }));
 
     // 회의실 이벤트 바인딩
