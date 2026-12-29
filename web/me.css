@@ -128,7 +128,8 @@ a {
 .task-id-mono,
 .task-meta-due,
 .timeline-time,
-.device-meta {
+.device-meta,
+.closed-more-btn {
   font-variant-numeric: tabular-nums;
 }
 
@@ -658,6 +659,17 @@ a {
 
 .closed-task-list {
   padding: 12px;
+}
+
+.closed-more-wrap {
+  padding: 0 12px 12px;
+  display: flex;
+  justify-content: center;
+}
+
+.closed-more-btn {
+  width: 100%;
+  min-height: 44px;
 }
 
 .task-card-top {

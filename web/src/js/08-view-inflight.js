@@ -16,32 +16,39 @@
     };
     const openRefFn = (typeof window !== 'undefined' && typeof window.openRef === 'function')
       ? window.openRef
-      : ((typeof globalThis !== 'undefined' && typeof globalThis.openRef === 'function') ? globalThis.openRef : null);
-    const infSecOrder = { failing: 0, ready_review: 1, verifying: 2, merge_queue: 3, coding: 4, shipping: 5, landed: 6 };
-    const rawSections = [...(inf.sections || [])]
+      : ((typeof globalThis !== 'undefined' && typeof globalThis.openRef === 'function')
+        ? globalThis.openRef
+        : (typeof openRef === 'function' ? openRef : null));
+    const infSecOrder = { failing: 0, merge_queue: 1, ready_review: 2, verifying: 3, coding: 4, shipping: 5, landed: 6 };
+    const rawSectionsAll = [...(inf.sections || [])]
       .sort((a, b) => (infSecOrder[a.key] ?? 99) - (infSecOrder[b.key] ?? 99))
       .map(sec => ({
         ...sec,
         items: (sec.items || []).filter(hasPrNumber),
       }));
+    state.infStageFilter = state.infStageFilter || 'all';
+    state.infOneWayOnly = Boolean(state.infOneWayOnly);
+    const rawSections = rawSectionsAll.map(sec => ({
+      ...sec,
+      items: (sec.items || []).filter(it => state.infStageFilter === 'landed' || !isMergedPrItem(it, sec.key)),
+    }));
     const infSecLabel = sec => ({
-      failing: '확인 필요 · 실패',
-      ready_review: '리뷰 대기',
-      verifying: '검증 중',
+      failing: '확인할 일 · 실패',
+      ready_review: '확인 대기',
+      verifying: '검증 기다림',
       merge_queue: '병합 대기',
-      coding: '작성 중',
+      coding: '하는 중',
       shipping: '배포 중',
       landed: '완료'
     }[sec.key] || sec.label || sec.key);
     const infSecIconMap = { failing: 'alert', ready_review: 'eye', verifying: 'gear', merge_queue: 'rocket', coding: 'edit', shipping: 'box', landed: 'check' };
     const infSecIcon = key => (infSecIconMap[key] ? icoSvg(infSecIconMap[key], 12) : '');
-    state.infStageFilter = state.infStageFilter || 'all';
-    state.infOneWayOnly = Boolean(state.infOneWayOnly);
     const pid = activeProjectIdFallback();
     const proj = state.projects.find(p => p.project_id === pid);
     const ghSlug = proj && isSafeGithubSlug(proj.repo) ? proj.repo.trim() : '';
 
-    const allItems = rawSections.flatMap(sec => (sec.items || []).map(it => ({ ...it, _secKey: sec.key })));
+    const allItems = rawSectionsAll.flatMap(sec => (sec.items || []).map(it => ({ ...it, _secKey: sec.key })));
+    const openItems = allItems.filter(it => !isMergedPrItem(it, it._secKey));
     const isOneWayItem = it => it.merge_danger_door === 'one-way' || String(it.need_you_reason || '').toLowerCase().includes('one-way');
     const isCiFailing = it => {
       const raw = String(it && it.ci_status != null ? it.ci_status : '').trim().toLowerCase();
@@ -52,32 +59,34 @@
     const isFailingItem = it => it._secKey === 'failing' || it.section === 'failing' || isCiFailing(it) || isBlockedItem(it);
     const isReviewItem = it => it._secKey === 'ready_review' || it._secKey === 'to_approve' || it.section === 'ready_review';
     const isShippingItem = it => it._secKey === 'shipping' || it.section === 'shipping';
-    const isLandedItem = it => it._secKey === 'shipped' || it._secKey === 'landed' || it.section === 'shipped';
+    const isLandedItem = it => it._secKey === 'shipped' || it._secKey === 'landed' || it.section === 'shipped' || isMergedPrItem(it, it._secKey);
 
     const matchStageFilter = it => {
       if (state.infOneWayOnly && !isOneWayItem(it)) return false;
-      if (state.infStageFilter === 'need_you') return Boolean(it.need_you);
-      if (state.infStageFilter === 'failing') return isFailingItem(it);
-      if (state.infStageFilter === 'review') return isReviewItem(it);
-      if (state.infStageFilter === 'shipping') return isShippingItem(it);
+      if (state.infStageFilter === 'need_you') return Boolean(it.need_you || isPrMergeReady(it, it._secKey)) && !isMergedPrItem(it, it._secKey);
+      if (state.infStageFilter === 'failing') return isFailingItem(it) && !isMergedPrItem(it, it._secKey);
+      if (state.infStageFilter === 'review') return (isReviewItem(it) || isPrMergeReady(it, it._secKey)) && !isMergedPrItem(it, it._secKey);
+      if (state.infStageFilter === 'shipping') return isShippingItem(it) && !isMergedPrItem(it, it._secKey);
       if (state.infStageFilter === 'landed') return isLandedItem(it);
       if (state.infStageFilter === 'coding') return !isFailingItem(it) && !isReviewItem(it) && !isShippingItem(it) && !isLandedItem(it);
-      return true;
+      return !isMergedPrItem(it, it._secKey);
     };
 
-    const sections = rawSections.map(sec => ({
-      ...sec,
-      items: (sec.items || []).filter(it => matchSearch(it.id, it.title, it.area_name, it.pr_number, it.assignee?.display_name) && matchStageFilter({ ...it, _secKey: sec.key })),
-    }));
+    const sections = rawSections
+      .filter(sec => state.infStageFilter === 'landed' || (sec.key !== 'landed' && sec.key !== 'shipped'))
+      .map(sec => ({
+        ...sec,
+        items: (sec.items || []).filter(it => matchSearch(it.id, it.title, it.area_name, it.pr_number, it.assignee?.display_name) && matchStageFilter({ ...it, _secKey: sec.key })),
+      }));
 
-    const cntAll = allItems.length;
-    const cntNeed = allItems.filter(it => it.need_you).length;
-    const cntFail = allItems.filter(isFailingItem).length;
-    const cntReview = allItems.filter(isReviewItem).length;
-    const cntShip = allItems.filter(isShippingItem).length;
+    const cntAll = openItems.length;
+    const cntNeed = openItems.filter(it => it.need_you || isPrMergeReady(it, it._secKey)).length;
+    const cntFail = openItems.filter(isFailingItem).length;
+    const cntReview = openItems.filter(it => isReviewItem(it) || isPrMergeReady(it, it._secKey)).length;
+    const cntShip = openItems.filter(isShippingItem).length;
     const cntLanded = allItems.filter(isLandedItem).length;
-    const cntCoding = Math.max(0, cntAll - cntFail - cntReview - cntShip - cntLanded);
-    const urgentPr = allItems.find(it => it.need_you || isOneWayItem(it) || isFailingItem(it));
+    const cntCoding = Math.max(0, cntAll - cntFail - openItems.filter(isReviewItem).length - cntShip);
+    const urgentPr = openItems.find(it => isPrMergeReady(it, it._secKey) || it.need_you || isOneWayItem(it) || isFailingItem(it));
     const projDeployUrl = safeHttpUrl(proj && proj.deploy_url);
     const inflightMs = ((state.overview && state.overview.milestones) || (state.wbs && state.wbs.milestones) || [])
       .filter(m => !pid || !m.project_id || m.project_id === pid);
@@ -86,19 +95,19 @@
     const visibleInflightPrCount = sections.reduce((acc, sec) => acc + (sec.items || []).length, 0);
     const deployStripHtml = proj ? `
       <div class="uxi-deploy-strip${visibleInflightPrCount ? ' uxi-deploy-strip-has-prs' : ''}" role="region" aria-label="배포 대상 요약">
-        ${projDeployUrl ? `<a class="deploy-chip" href="${esc(projDeployUrl)}" target="_blank" rel="noopener noreferrer" title="실제 배포 URL 열기">${icoSvg('globe', 12)} 배포 URL</a>` : '<span class="deploy-chip">' + icoSvg('globe', 12) + ' 배포 URL 미등록</span>'}
-        <span class="deploy-chip">환경 ${esc(proj.deploy_env || '미지정')}</span>
-        <span class="deploy-chip">브랜치 ${esc(proj.default_branch || 'main')}</span>
-        <span class="deploy-ms">마일스톤 ${msDoneCnt}/${inflightMs.length} 완료 · 평균 ${msPctAvg}%</span>
+        ${projDeployUrl ? `<a class="deploy-chip" href="${esc(projDeployUrl)}" target="_blank" rel="noopener noreferrer" title="실제 배포 URL 열기">${icoSvg('globe', 12)} 배포 URL</a>` : '<span class="deploy-chip" data-noref="no-url">' + icoSvg('globe', 12) + ' 배포 URL 미등록</span>'}
+        <span class="deploy-chip" data-noref="meta">환경 ${esc(proj.deploy_env || '미지정')}</span>
+        <span class="deploy-chip" data-noref="meta">브랜치 ${esc(proj.default_branch || 'main')}</span>
+        <span class="deploy-ms" data-noref="summary">목표 ${msDoneCnt}/${inflightMs.length} 완료 · 평균 ${msPctAvg}%</span>
       </div>` : '';
 
     const p2pStages = [
-      { key: 'coding', num: '1', label: '코드 작성', cnt: cntCoding, tip: '에이전트 구현·커밋 진행' },
-      { key: 'failing', num: '2', label: 'CI 검증/차단', cnt: cntFail, tip: 'CI 검사 실패·차단 항목' },
-      { key: 'review', num: '3', label: '리뷰·승인', cnt: cntReview, tip: '대표·이종 모델 최종 검토' },
-      { key: 'need_you', num: '4', label: '결단 대기', cnt: cntNeed, tip: '승인 필수·영역 위반 승인' },
+      { key: 'coding', num: '1', label: '하는 중', cnt: cntCoding, tip: '에이전트 구현·커밋 진행' },
+      { key: 'failing', num: '2', label: '막힘 · 실패', cnt: cntFail, tip: 'CI 검사 실패·막힘 항목' },
+      { key: 'review', num: '3', label: '확인 대기', cnt: cntReview, tip: '검토·병합 대기 항목' },
+      { key: 'need_you', num: '4', label: '확인할 일', cnt: cntNeed, tip: '승인 필수·병합 대기' },
       { key: 'shipping', num: '5', label: '배포 중', cnt: cntShip, tip: '머지 큐·배포 진행' },
-      { key: 'landed', num: '6', label: '라이브 완료', cnt: cntLanded, tip: 'main 병합·배포 완료' },
+      { key: 'landed', num: '6', label: '완료', cnt: cntLanded, tip: 'main 병합·배포 완료' },
     ];
 
     // NOW 기준선을 ~72% 지점에 배치하고, 우측 28% 예측 영역(최소 now + 45분) 확보
@@ -128,19 +137,22 @@
 
     const stageIndexOf = (it, secKey) => {
       const obj = { ...it, _secKey: secKey };
-      if (isLandedItem(obj)) return { idx: 6, label: '라이브 완료', tone: 'ok' };
+      if (isLandedItem(obj)) return { idx: 6, label: '완료', tone: 'ok' };
       if (isShippingItem(obj)) return { idx: 5, label: '배포 중', tone: 'cyan' };
-      if (it.need_you) return { idx: 4, label: '결단 대기', tone: 'warn' };
-      if (isReviewItem(obj)) return { idx: 3, label: '리뷰·승인', tone: 'indigo' };
+      if (isPrMergeReady(it, secKey)) return { idx: 4, label: '병합만 하면 끝나요', tone: 'ok' };
+      if (it.need_you) return { idx: 4, label: '확인할 일', tone: 'warn' };
+      if (isReviewItem(obj)) return { idx: 3, label: '확인 대기', tone: 'indigo' };
       if (isCiFailing(obj)) return { idx: 2, label: 'CI 실패', tone: 'danger' };
       if (isBlockedItem(obj)) return { idx: 2, label: '막힘', tone: 'warn' };
-      if (isFailingItem(obj)) return { idx: 2, label: '확인 필요', tone: 'danger' };
-      return { idx: 1, label: '코드 작성', tone: 'soft' };
+      if (isFailingItem(obj)) return { idx: 2, label: '확인할 일', tone: 'danger' };
+      return { idx: 1, label: '하는 중', tone: 'soft' };
     };
     const urgentReasonTxt = urgentPr
-      ? ((isBlockedItem(urgentPr) && !isCiFailing(urgentPr))
-        ? (urgentPr.need_you_reason && !/CI\s*실패/i.test(String(urgentPr.need_you_reason)) ? urgentPr.need_you_reason : '막힘')
-        : (urgentPr.need_you_reason || (isCiFailing(urgentPr) ? 'CI 실패' : '대표 확인 필요')))
+      ? (isPrMergeReady(urgentPr, urgentPr._secKey)
+        ? '병합만 하면 끝나요'
+        : ((isBlockedItem(urgentPr) && !isCiFailing(urgentPr))
+          ? (urgentPr.need_you_reason && !/CI\s*실패/i.test(String(urgentPr.need_you_reason)) ? urgentPr.need_you_reason : '막힘')
+          : (urgentPr.need_you_reason || (isCiFailing(urgentPr) ? 'CI 실패' : '확인할 일'))))
       : '';
 
     el.innerHTML = `
@@ -169,8 +181,8 @@
       ${urgentPr ? `
         <div class="inf-need-banner" role="alert">
           <div class="inf-need-main">
-            <span class="inf-need-headline"><span class="dot danger pulse" aria-hidden="true"></span> <b>대표 확인 ${cntNeed}건</b><span class="inf-need-pr-inline"> · ${hasPrNumber(urgentPr) ? `PR #${urgentPr.pr_number}` : 'PR 없음'}</span></span>
-            <span class="inf-need-desc-desktop">${hasPrNumber(urgentPr) ? `PR #${urgentPr.pr_number} ` : 'PR 없음 · '}${esc(truncText(urgentPr.title, 48))} (${esc(urgentReasonTxt)})</span>
+            <span class="inf-need-headline"><span class="dot danger pulse" aria-hidden="true"></span> <b class="tabular-nums">확인할 일 ${cntNeed}건</b><span class="inf-need-pr-inline"> · ${hasPrNumber(urgentPr) ? `PR #${urgentPr.pr_number}` : 'PR 없음'}</span></span>
+            <span class="inf-need-desc-desktop">${hasPrNumber(urgentPr) ? `PR #${urgentPr.pr_number} ` : ''}${esc(truncText(urgentPr.title, 48))} (${esc(urgentReasonTxt)})</span>
           </div>
           <button type="button" class="btn xs danger inf-need-cta" data-inf-jump="${esc(urgentPr.id)}">확인</button>
         </div>
@@ -187,19 +199,19 @@
 
       <div class="pf-filter-bar inf-stage-bar ${state.infStageFilter !== 'all' ? 'inf-stage-filtered' : ''}">
         <div class="pf-pills mob-scroll-strip" role="group" aria-label="파이프라인 단계 필터">
-          <button type="button" class="pf-pill ${state.infStageFilter === 'all' ? 'active' : ''}" data-inf-stage="all">전체 <span class="cnt">${cntAll}</span></button>
-          <button type="button" class="pf-pill ${state.infStageFilter === 'need_you' ? 'active' : ''}" data-inf-stage="need_you">결단 <span class="cnt">${cntNeed}</span></button>
-          <button type="button" class="pf-pill ${state.infStageFilter === 'failing' ? 'active' : ''}" data-inf-stage="failing">막힘·실패 <span class="cnt">${cntFail}</span></button>
-          <button type="button" class="pf-pill ${state.infStageFilter === 'review' ? 'active' : ''}" data-inf-stage="review">리뷰 <span class="cnt">${cntReview}</span></button>
-          <button type="button" class="pf-pill ${state.infStageFilter === 'coding' ? 'active' : ''}" data-inf-stage="coding">작성 <span class="cnt">${cntCoding}</span></button>
-          <button type="button" class="pf-pill ${state.infStageFilter === 'landed' ? 'active' : ''}" data-inf-stage="landed">완료 <span class="cnt">${cntLanded}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'all' ? 'active' : ''}" data-inf-stage="all">전체 <span class="cnt tabular-nums">${cntAll}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'need_you' ? 'active' : ''}" data-inf-stage="need_you">확인할 일 <span class="cnt tabular-nums">${cntNeed}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'failing' ? 'active' : ''}" data-inf-stage="failing">막힘 · 실패 <span class="cnt tabular-nums">${cntFail}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'review' ? 'active' : ''}" data-inf-stage="review">확인 대기 <span class="cnt tabular-nums">${cntReview}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'coding' ? 'active' : ''}" data-inf-stage="coding">하는 중 <span class="cnt tabular-nums">${cntCoding}</span></button>
+          <button type="button" class="pf-pill ${state.infStageFilter === 'landed' ? 'active' : ''}" data-inf-stage="landed">완료 <span class="cnt tabular-nums">${cntLanded}</span></button>
         </div>
-        <span class="mono muted inf-stage-count-desktop" style="font-size:10.5px">표시 중: ${sections.reduce((a, s) => a + s.items.length, 0)}/${cntAll}건</span>
+        <span class="mono muted inf-stage-count-desktop tabular-nums" style="font-size:10.5px" data-noref="summary">표시 중: ${sections.reduce((a, s) => a + s.items.length, 0)}/${cntAll}건</span>
         <button type="button" class="btn xs inf-stage-clear" data-inf-stage="all" title="단계 필터 해제">필터 해제</button>
       </div>
 
       <div class="mob-inf-telemetry mob-scroll-strip" role="region" aria-label="파이프라인 요약 및 빠른 필터">
-        <span class="mob-inf-stat">${nextLiveMin !== null ? `예상 <b>${esc(fmtMin(nextLiveMin))}</b> · ` : ''}완료 <b>${sum.landed_count || 0}건</b> · ${esc(lastSyncTxt)}</span>
+        <span class="mob-inf-stat">${nextLiveMin !== null ? `예상 <b class="tabular-nums">${esc(fmtMin(nextLiveMin))}</b> · ` : ''}완료 <b class="tabular-nums">${cntLanded}건</b> · ${esc(lastSyncTxt)}</span>
         <div class="mob-inf-chips">
           <button type="button" class="mob-inf-chip ${state.infOneWayOnly ? 'active-danger' : ''}" id="btnMobInfOneWay" aria-pressed="${state.infOneWayOnly ? 'true' : 'false'}">${icoSvg('shield', 12)} 승인 필수</button>
           <button type="button" class="mob-inf-chip" id="btnMobInfSync" aria-label="GitHub 동기화">↻ 동기화</button>
@@ -207,45 +219,45 @@
       </div>
 
       <details class="kdx-inf-meta-fold">
-        <summary><span>배포·요약 · 필요 <b>${cntNeed}건</b>${nextLiveMin !== null ? ` · 예상 <b>${esc(fmtMin(nextLiveMin))}</b>` : ''} · 완료 <b>${sum.landed_count || 0}건</b></span><span class="muted">상세 펼치기 ▾</span></summary>
+        <summary><span>배포·요약 · 확인할 일 <b class="tabular-nums">${cntNeed}건</b>${nextLiveMin !== null ? ` · 예상 <b class="tabular-nums">${esc(fmtMin(nextLiveMin))}</b>` : ''} · 완료 <b class="tabular-nums">${cntLanded}건</b></span><span class="muted">상세 펼치기 ▾</span></summary>
         ${deployStripHtml}
         <div class="inflight-summary">
         <div>
-          <div class="muted" style="font:700 11.5px var(--sans)">확인 필요</div>
-          <div style="font:800 18px var(--sans);color:${(sum.need_you_count || 0) > 0 ? 'var(--amber)' : 'var(--text)'}">${sum.need_you_count || 0}건</div>
-          <div class="muted" style="font-size:11.5px">승인 ${bd.to_approve || 0} · 실패 ${bd.failing || 0} · 위험 ${bd.review_risk || 0}</div>
+          <div class="muted" style="font:700 11.5px var(--sans)">확인할 일</div>
+          <div class="tabular-nums" style="font:800 18px var(--sans);color:${cntNeed > 0 ? 'var(--amber)' : 'var(--text)'}">${cntNeed}건</div>
+          <div class="muted tabular-nums" style="font-size:11.5px">승인 ${bd.to_approve || 0} · 실패 ${bd.failing || 0} · 늦어질 수 있음 ${bd.review_risk || 0}</div>
         </div>
         <div>
           <div class="muted" style="font:700 11.5px var(--sans)">배포 일정</div>
-          <div style="font:800 18px var(--sans);color:${nextLiveMin !== null ? 'var(--cyan)' : 'var(--muted)'}">${nextLiveMin !== null ? `예상 ${fmtMin(nextLiveMin)}` : '-'}</div>
+          <div class="tabular-nums" style="font:800 18px var(--sans);color:${nextLiveMin !== null ? 'var(--cyan)' : 'var(--muted)'}">${nextLiveMin !== null ? `예상 ${fmtMin(nextLiveMin)}` : '-'}</div>
           <div class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${nextLiveMin !== null ? esc(`#${sum.next_live.pr_number || ''} ${sum.next_live.title}`) : '예측 기록 없음'}</div>
         </div>
         <div>
           <div class="muted" style="font:700 11.5px var(--sans)">배포 완료</div>
-          <div style="font:800 18px var(--sans);color:var(--emerald-dark)">${sum.landed_count || 0}건</div>
+          <div class="tabular-nums" style="font:800 18px var(--sans);color:var(--emerald-dark)">${cntLanded}건</div>
           <div class="muted" style="font-size:11.5px">최근 병합 완료</div>
         </div>
         <div>
           <div class="muted" style="font:600 10px var(--mono)">시간 분포</div>
-          <div class="dist-bar" title="작업 ${tb.agent_work || 0}% / 검증 ${tb.verifying || 0}% / 대기 ${tb.ready_wait || 0}% / 실패 ${tb.failing || 0}%">
+          <div class="dist-bar" title="하는 중 ${tb.agent_work || 0}% / 검증 기다림 ${tb.verifying || 0}% / 확인 대기 ${tb.ready_wait || 0}% / 실패 ${tb.failing || 0}%">
             <div style="width:${tb.agent_work || 0}%;background:var(--muted)"></div>
             <div style="width:${tb.verifying || 0}%;background:var(--violet)"></div>
             <div style="width:${tb.ready_wait || 0}%;background:var(--emerald)"></div>
             <div style="width:${tb.failing || 0}%;background:var(--red)"></div>
             <div style="width:${tb.shipping || 0}%;background:var(--cyan)"></div>
           </div>
-          <div class="muted" style="font:500 10px var(--mono);margin-top:4px">작업 ${tb.agent_work || 0}% · 대기 ${tb.ready_wait || 0}% · 실패 ${tb.failing || 0}%</div>
+          <div class="muted tabular-nums" style="font:500 10px var(--mono);margin-top:4px">하는 중 ${tb.agent_work || 0}% · 대기 ${tb.ready_wait || 0}% · 실패 ${tb.failing || 0}%</div>
         </div>
       </div>
       </details>
 
       ${sections.reduce((a, s) => a + s.items.length, 0) === 0 ? renderEmptyCoachingBox({
-        title: cntAll === 0 ? '진행 중인 PR·배포 파이프라인이 없습니다' : '선택한 단계에 해당하는 PR이 없습니다',
+        title: cntAll === 0 ? '열린 PR이 없습니다' : '선택한 단계에 해당하는 PR이 없습니다',
         hint: cntAll === 0
-          ? '에이전트가 과제를 수임해 브랜치와 PR을 열면 CI·리뷰·배포 예측 타임라인이 자동 표시됩니다.'
-          : '단계 필터를 전체로 전환하면 모든 파이프라인 항목을 볼 수 있습니다.',
+          ? '에이전트가 할일을 맡아 브랜치와 PR을 열면 CI·확인·병합 상태가 자동으로 표시됩니다.'
+          : '단계 필터를 전체로 전환하면 모든 열린 PR을 볼 수 있습니다.',
         ctaAttr: cntAll === 0 ? 'data-empty-act="go-tasks"' : 'data-inf-stage="all"',
-        ctaLabel: cntAll === 0 ? '② 할일 보드 열기' : '전체 단계 보기',
+        ctaLabel: cntAll === 0 ? '할일 보드 열기' : '전체 단계 보기',
         guideTab: 'quickstart'
       }) : ''}
 
@@ -293,20 +305,25 @@
                 const deltaPill = hasItemForecast
                   ? `<span class="badge ${itemForecastMin > 60 ? 'warn' : 'indigo'}">예상 +${itemForecastMin}m</span>`
                   : '';
-                const rawReasonBase = String(it.need_you_reason || '').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능').trim();
+                const mergeReady = isPrMergeReady(it, sec.key);
+                const rawReasonBase = String(it.need_you_reason || '').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능').replace(/대표\s*확인\s*필요/g, '확인할 일').replace(/작업\s*차단됨/g, '막힘').trim();
                 const rawReason = hasOwnPr ? rawReasonBase : rawReasonBase.replace(/영역\s*위반/g, '').trim();
-                const needYouTxt = blockedOnly
-                  ? (rawReason && !/CI\s*실패/i.test(rawReason) ? rawReason : '막힘')
-                  : (rawReason || (ciFail ? 'CI 실패 — 확인 필요' : '대표 확인 필요'));
+                const needYouTxt = mergeReady
+                  ? '병합만 하면 끝나요'
+                  : (blockedOnly
+                    ? (rawReason && !/CI\s*실패/i.test(rawReason) ? rawReason : '막힘')
+                    : (rawReason || (ciFail ? 'CI 실패 — 확인할 일' : '확인할 일')));
                 const blockedLabel = needYouTxt === '막힘' ? '막힘' : (needYouTxt.includes('막힘') ? needYouTxt : `막힘 · ${needYouTxt}`);
-                const badgeHtml = blockedOnly
-                  ? `<span class="badge warn" title="${esc(needYouTxt)}">${esc(blockedLabel)}</span>`
-                  : (it.need_you && (hasOwnPr || rawReason)
-                    ? `<span class="badge ${(ciFail || it.section === 'failing') ? 'danger' : 'warn'}" title="${esc(needYouTxt)}">${esc(needYouTxt)}</span>`
-                    : (ciPass ? '<span class="badge ok">정상</span>' : '<span class="badge">상태 기록 없음</span>'));
+                const badgeHtml = mergeReady
+                  ? `<span class="badge ok" title="GitHub에서 병합하면 완료됩니다">병합만 하면 끝나요</span>`
+                  : (blockedOnly
+                    ? `<span class="badge warn" title="${esc(needYouTxt)}">${esc(blockedLabel)}</span>`
+                    : (it.need_you && (hasOwnPr || rawReason)
+                      ? `<span class="badge ${(ciFail || it.section === 'failing') ? 'danger' : 'warn'}" title="${esc(needYouTxt)}">${esc(needYouTxt)}</span>`
+                      : (ciPass ? '<span class="badge ok">정상</span>' : '<span class="badge" data-noref="no-status">상태 기록 없음</span>')));
                 const verifierModel = typeof it.verifier_model === 'string' ? it.verifier_model.trim() : '';
                 const verifierId = typeof it.verifier_id === 'string' ? it.verifier_id.trim() : '';
-                const verifierLabel = verifierModel || verifierId || '아직 검증 없음';
+                const verifierLabel = verifierModel || (verifierId ? resolvePeerDisplayName(verifierId) : '아직 검증 없음');
                 const verifierPill = `<span class="kdx-meta-chip">· ${esc(verifierLabel)}</span>`;
                 const copyRef = hasOwnPr ? `#${it.pr_number}` : (it.branch || it.id);
                 const shaShort = it.head_sha ? String(it.head_sha).slice(0, 7) : '';
@@ -316,7 +333,7 @@
                 const ciChecksArr = hasOwnPr && Array.isArray(it.ci_checks) ? it.ci_checks : [];
                 const changedFilesCnt = hasOwnPr ? Number(it.pr_changed_files || prFilesArr.length || 0) : 0;
                 const diffPill = hasOwnPr && changedFilesCnt > 0
-                  ? `<span class="badge indigo" title="변경 규모">+${Number(it.pr_additions || 0)} -${Number(it.pr_deletions || 0)} · ${changedFilesCnt}파일</span>`
+                  ? `<span class="badge indigo tabular-nums" title="변경 규모">+${Number(it.pr_additions || 0)} -${Number(it.pr_deletions || 0)} · ${changedFilesCnt}파일</span>`
                   : '';
                 const firstFailedCheck = hasOwnPr
                   ? ciChecksArr.find(c => String(c.conclusion || c.status || '').toLowerCase() === 'failure' || String(c.conclusion || '').toLowerCase() === 'failed')
@@ -325,47 +342,51 @@
                   ? `<span class="badge danger inf-pr-fail" title="실패한 CI 체크">✕ ${esc(firstFailedCheck.name || 'CI')} 실패</span>`
                   : '';
                 const issueUrl = safeHttpUrl(it.issue_url);
-                const shortInfId = fmtHumanId(it.id, 'task');
                 const prRefAttr = (openRefFn && hasOwnPr) ? ` data-ref="pr:${esc(String(it.pr_number))}"` : '';
-                const taskRefAttr = (openRefFn && it.id) ? ` data-ref="task:${esc(String(it.id))}"` : '';
                 const issuePill = it.issue_number
-                  ? (it.issue_url && issueUrl ? `<a class="badge cyan" href="${esc(issueUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="연결된 이슈 열기">#${esc(it.issue_number)} 이슈</a>` : `<span class="badge cyan">#${esc(it.issue_number)} 이슈</span>`)
-                  : (hasOwnPr ? `<span class="badge"${taskRefAttr} title="원본 ID: ${esc(it.id)}">${esc(shortInfId)}</span>` : '');
+                  ? (it.issue_url && issueUrl ? `<a class="badge cyan" href="${esc(issueUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="연결된 이슈 열기">#${esc(it.issue_number)} 이슈</a>` : `<span class="badge cyan" data-noref="no-url">#${esc(it.issue_number)} 이슈</span>`)
+                  : '';
                 const prSummaryLine = hasOwnPr ? String(it.pr_summary || it.task_description || '').replace(/\s+/g, ' ').trim() : String(it.task_description || '').replace(/\s+/g, ' ').trim();
+                const ghPrUrl = safeGithubPrUrl(it.pr_url || it.pr_html_url || (ghSlug && hasOwnPr ? `https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}` : ''));
+                const showStackPill = it.stack && Number(it.stack.total || 0) > 1;
+                const hasGlance = Boolean(prSummaryLine || diffPill || failCheckPill || issuePill);
+                const areaRefAttr = (openRefFn && it.area_id) ? ` data-ref="area:${esc(String(it.area_id))}"` : '';
+                const itIsHuman = isHumanAssignedTask(it) || String(it.assignee?.kind || '').trim().toLowerCase() === 'human';
+                const nameTxt = itIsHuman
+                  ? resolvePeerDisplayName(it.assignee_person_id || it.assignee?.display_name || '', it)
+                  : resolvePeerDisplayName(it.assignee?.display_name || it.assignee?.peer_id || '', it);
+                const assigneeRefAttr = (openRefFn && itIsHuman && it.assignee_person_id)
+                  ? ` data-ref="person:${esc(String(it.assignee_person_id))}"`
+                  : ((openRefFn && !itIsHuman && (it.assignee?.host_id || it.host_id)) ? ` data-ref="device:${esc(String(it.assignee?.host_id || it.host_id))}"` : '');
                 return `
                   <div class="inf-item ${isSel ? 'selected' : ''}" data-inf-item="${esc(it.id)}">
                     <div class="inf-line1">
-                      <span class="inf-pr-num"${prRefAttr} title="원본 ID: ${esc(it.id)}">${hasOwnPr ? `#${it.pr_number}` : 'PR 없음'}</span>
+                      <span class="inf-pr-num tabular-nums"${prRefAttr}>${hasOwnPr ? `#${it.pr_number}` : 'PR 없음'}</span>
                       <span class="inf-pr-title" title="${esc(it.title)}">${esc(it.title)}</span>
                       <span class="inf-mob-risk">${dangerPill}</span>
                       <span class="inf-copy-bar">
                         <button type="button" class="inf-copy-btn" data-inf-copy="${esc(copyRef)}" title="PR/브랜치 복사" aria-label="PR 번호 또는 브랜치 복사">⧉</button>
                         ${shaShort ? `<button type="button" class="inf-copy-btn" data-inf-copy="${esc(shaShort)}" title="커밋 SHA 복사" aria-label="커밋 SHA 복사">${esc(shaShort)}</button>` : ''}
-                        ${ghSlug && hasOwnPr ? `<a class="inf-copy-btn" href="https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}" target="_blank" rel="noopener noreferrer" title="GitHub PR 열기" aria-label="GitHub PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
+                        ${ghPrUrl ? `<a class="inf-copy-btn" href="${esc(ghPrUrl)}" target="_blank" rel="noopener noreferrer" title="GitHub에서 병합하기" aria-label="GitHub에서 PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
                       </span>
                     </div>
+                    ${hasGlance ? `
                     <div class="inf-pr-glance">
-                      ${prSummaryLine ? `<span class="inf-pr-summary" title="${esc(prSummaryLine)}">${esc(prSummaryLine)}</span>` : '<span class="inf-pr-summary">변경 목적 요약 동기화 대기</span>'}
+                      ${prSummaryLine ? `<span class="inf-pr-summary" title="${esc(prSummaryLine)}">${esc(prSummaryLine)}</span>` : ''}
                       <span class="inf-pr-quick">${diffPill}${failCheckPill}${issuePill}</span>
-                    </div>
+                    </div>` : ''}
                     <div class="inf-line2">
-                      <span>${esc(it.area_name || '-')}</span> ·
-                      ${(() => {
-                        const itIsHuman = isHumanAssignedTask(it) || String(it.assignee?.kind || '').trim().toLowerCase() === 'human';
-                        const nameTxt = itIsHuman
-                          ? resolvePeerDisplayName(it.assignee_person_id || it.assignee?.display_name || '', it)
-                          : (it.assignee?.display_name || it.assignee?.peer_id || '-');
-                        return `<span>${itIsHuman ? '<span class="badge pt-human-badge">사람</span> ' : (it.assignee?.active_now && !it.device_silent ? '<span class="dot ok pulse"></span> ' : '')}${esc(nameTxt)}${!itIsHuman && it.device_silent ? ` <span class="badge warn" title="${esc(taskStuckReasonKo(it))}">멈춘 것 같음</span>` : ''}</span>`;
-                      })()}
+                      ${it.area_name ? `<span${areaRefAttr}>${esc(it.area_name)}</span> · ` : ''}
+                      <span${assigneeRefAttr}>${itIsHuman ? '<span class="badge pt-human-badge">사람</span> ' : (it.assignee?.active_now && !it.device_silent ? '<span class="dot ok pulse"></span> ' : '')}${esc(nameTxt || '-')}${!itIsHuman && it.device_silent ? ` <span class="badge warn" title="${esc(taskStuckReasonKo(it))}">신호 없음</span>` : ''}</span>
                       <span class="inf-mob-verifier">· ${esc(verifierLabel)}</span>
                       <span class="inf-mob-ci">${ciPill}</span>
-                      ${it.stack ? `<span class="stack-pill">Stack ${it.stack.position}/${it.stack.total}${it.stack.position < it.stack.total ? ` → ${it.stack.position + 1}/${it.stack.total}` : ''}</span>` : ''}
+                      ${showStackPill ? `<span class="stack-pill tabular-nums">Stack ${it.stack.position}/${it.stack.total}${it.stack.position < it.stack.total ? ` → ${it.stack.position + 1}/${it.stack.total}` : ''}</span>` : ''}
                     </div>
                     <div class="inf-mob-progress" aria-label="단계 ${stMeta.idx}/6 ${esc(stMeta.label)}">
                       <span class="inf-mob-dots">${dotsHtml}</span>
                       <span class="inf-mob-stage-lbl tone-${stMeta.tone}">${esc(stMeta.label)}</span>
-                      ${hasItemForecast ? `<span class="inf-mob-eta">+${itemForecastMin}m</span>` : ''}
-                      <button type="button" class="btn xs ${it.need_you || ciFail || blockedOnly ? 'danger' : 'primary'} inf-mob-cta" data-inf-jump="${esc(it.id)}">${it.need_you ? '검토·승인' : (ciFail ? '실패 확인' : (blockedOnly ? '막힘 확인' : '상세'))}</button>
+                      ${hasItemForecast ? `<span class="inf-mob-eta tabular-nums">+${itemForecastMin}m</span>` : ''}
+                      <button type="button" class="btn xs ${mergeReady ? 'emerald' : (it.need_you || ciFail || blockedOnly ? 'danger' : 'primary')} inf-mob-cta" data-inf-jump="${esc(it.id)}">${mergeReady ? '병합 확인' : (it.need_you ? '확인하기' : (ciFail ? '실패 확인' : (blockedOnly ? '막힘 확인' : '상세')))}</button>
                     </div>
                     <div class="inf-line3" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">${ciPill}${verifierPill}${dangerPill}${deltaPill}${badgeHtml}</div>
                   </div>
@@ -525,9 +546,14 @@
       try { await navigator.clipboard.writeText(txt); toast(`복사됨: ${txt}`, 'ok'); }
       catch { toast(txt, 'info'); }
     }));
-    el.querySelectorAll('[data-inf-jump]').forEach(b => b.addEventListener('click', () => {
+    el.querySelectorAll('[data-inf-jump]').forEach(b => b.addEventListener('click', e => {
       const found = allItems.find(x => x.id === b.dataset.infJump);
-      if (found) { openInflightInspector(found); renderInflightView(el); }
+      if (found) {
+        e.preventDefault();
+        const refId = String(found.id || found.pr_number || '');
+        if (openRefFn && refId) openRefFn({ kind: 'pr', id: refId });
+        else { openInflightInspector(found); renderInflightView(el); }
+      }
     }));
     el.querySelectorAll('[data-inf-sec]').forEach(h => h.addEventListener('click', () => {
       const k = h.dataset.infSec;
@@ -539,9 +565,17 @@
       if (e.target.closest('button, a')) return;
       const refEl = e.target.closest('[data-ref]');
       if (refEl && openRefFn) {
-        e.stopPropagation();
-        openRefFn(refEl.dataset.ref);
-        return;
+        const rawRef = String(refEl.dataset.ref || '').trim();
+        const colonIdx = rawRef.indexOf(':');
+        if (colonIdx > 0) {
+          const kind = rawRef.slice(0, colonIdx).trim();
+          const id = rawRef.slice(colonIdx + 1).trim();
+          if (kind && id) {
+            e.stopPropagation();
+            openRefFn({ kind, id });
+            return;
+          }
+        }
       }
       const id = row.dataset.infItem;
       let found = null;
@@ -549,7 +583,12 @@
         found = (s.items || []).find(x => x.id === id);
         if (found) break;
       }
-      if (found) { openInflightInspector(found); renderInflightView(el); }
+      if (found) {
+        e.preventDefault();
+        const refId = String(found.id || found.pr_number || '');
+        if (openRefFn && refId) openRefFn({ kind: 'pr', id: refId });
+        else { openInflightInspector(found); renderInflightView(el); }
+      }
     }));
     bindAllViewBackBar(el);
   }

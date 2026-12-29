@@ -20,10 +20,10 @@
         </div>
         <div class="shortcut-sec">
           <h4>빠른 생성 액션</h4>
-          <div class="shortcut-row"><span>새 할일 과제 만들기</span><span class="shortcut-keys"><span class="kbd-cap">C</span></span></div>
-          <div class="shortcut-row"><span>새 결정·논의 스레드</span><span class="shortcut-keys"><span class="kbd-cap">N</span></span></div>
-          <div class="shortcut-row"><span>새 마일스톤 등록</span><span class="shortcut-keys"><span class="kbd-cap">M</span></span></div>
-          <div class="shortcut-row"><span>새 장치 / 무설치 MCP 연결</span><span class="shortcut-keys"><span class="kbd-cap">D</span></span></div>
+          <div class="shortcut-row"><span>새 할일 만들기</span><span class="shortcut-keys"><span class="kbd-cap">C</span></span></div>
+          <div class="shortcut-row"><span>새 결정 열기</span><span class="shortcut-keys"><span class="kbd-cap">N</span></span></div>
+          <div class="shortcut-row"><span>새 목표 등록</span><span class="shortcut-keys"><span class="kbd-cap">M</span></span></div>
+          <div class="shortcut-row"><span>새 컴퓨터 / 무설치 MCP 연결</span><span class="shortcut-keys"><span class="kbd-cap">D</span></span></div>
         </div>
         <div class="shortcut-sec">
           <h4>리스트·보드 탐색</h4>
@@ -49,6 +49,7 @@
   function init() {
     // v0.2.8: 단일 내비게이션 위임 핸들러 ([data-ref] / [data-list])
     document.addEventListener('click', e => {
+      if (e.defaultPrevented) return;
       const refEl = e.target && e.target.closest ? e.target.closest('[data-ref]') : null;
       if (refEl) {
         if (refEl.getAttribute('aria-disabled') === 'true' || refEl.dataset.noref === 'zero' || refEl.disabled) return;
@@ -171,11 +172,7 @@
       await refreshAll();
     });
     document.getElementById('topAlertChip').addEventListener('click', () => {
-      const humanWaitingThreads = state.threads.filter(t =>
-        (t.status === 'open' || t.status === 'needs_human') &&
-        t.waiting_on !== 'external' && t.waiting_on !== 'agent'
-      ).length;
-      switchTab(humanWaitingThreads > 0 ? 'threads' : 'inflight');
+      openList({ kind: 'decision', filter: { view: 'inbox', ...(state.projectId ? { project: state.projectId } : {}) } });
     });
     document.getElementById('btnRefreshAll').addEventListener('click', refreshAll);
     document.getElementById('btnResetDemo').addEventListener('click', async () => {

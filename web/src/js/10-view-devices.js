@@ -41,61 +41,63 @@
 
   function rosterHostStatusHtml(p) {
     const mp = resolveMemberHostPresence(p);
-    if (mp.presence === 'revoked') return '<span class="badge danger">해지됨</span>';
-    if (mp.presence === 'online') return '<span class="badge ok">장치 온라인</span>';
-    if (mp.presence === 'slow') return '<span class="badge warn">응답 지연</span>';
+    if (mp.presence === 'revoked') return '<span class="badge danger" data-noref="status">해지됨</span>';
+    if (mp.presence === 'online') return '<span class="badge ok" data-noref="status">켜짐</span>';
+    if (mp.presence === 'slow') return '<span class="badge warn" data-noref="status">신호 느림</span>';
     if (mp.presence === 'silent') {
-      return `<span class="badge warn">${esc(mp.silentMinutes !== null ? `${mp.silentMinutes}분째 신호 없음` : '신호 없음')}</span>`;
+      return `<span class="badge warn" data-noref="status">${esc(mp.silentMinutes !== null ? `${mp.silentMinutes}분째 신호 없음` : '신호 없음')}</span>`;
     }
-    return '<span class="badge warn">아직 신호 없음</span>';
+    return '<span class="badge warn" data-noref="status">신호 없음</span>';
   }
 
   function rosterAreasHtml(p) {
     const areas = Array.isArray(p.owned_areas) ? p.owned_areas : [];
-    if (!areas.length) return '<span class="uxi-roster-empty">아직 담당 영역 없음</span>';
+    if (!areas.length) return '';
     return areas.slice(0, 4).map(a => `
-      <button type="button" class="uxi-roster-chip" data-roster-area="${esc(a.area_id || '')}" title="영역 상세 보기">
-        ${esc(a.name || a.area_id || '')}<span class="uxi-roster-chip-chev" aria-hidden="true">›</span>
-      </button>`).join('') + (areas.length > 4 ? `<span class="badge">+${areas.length - 4}</span>` : '');
+      <button type="button" class="uxi-roster-chip" data-roster-area="${esc(a.area_id || '')}" data-ref="area:${esc(a.area_id || '')}" title="영역 상세 보기">
+        ${esc(a.name || '영역')}<span class="uxi-roster-chip-chev" aria-hidden="true">›</span>
+      </button>`).join('') + (areas.length > 4 ? `<span class="badge tabular-nums">+${areas.length - 4}</span>` : '');
   }
 
   function rosterTasksHtml(p) {
     const tasks = Array.isArray(p.active_tasks) ? p.active_tasks : [];
-    if (!tasks.length) return '<span class="uxi-roster-empty">진행 중인 과제 없음</span>';
+    if (!tasks.length) return '';
     return tasks.slice(0, 3).map(t => `
-      <button type="button" class="uxi-roster-chip task" data-roster-task="${esc(t.task_id || '')}" title="과제 상세 보기">
-        ${esc(fmtHumanId(t.task_id || '', 'task'))}<span class="uxi-roster-chip-title">${esc(truncText(t.title || '', 24))}</span><span class="uxi-roster-chip-chev" aria-hidden="true">›</span>
-      </button>`).join('') + (tasks.length > 3 ? `<span class="badge">+${tasks.length - 3}</span>` : '');
+      <button type="button" class="uxi-roster-chip task" data-roster-task="${esc(t.task_id || '')}" data-ref="task:${esc(t.task_id || '')}" title="할일 상세 보기">
+        <span class="uxi-roster-chip-title">${esc(truncText(t.title || '할일', 28))}</span><span class="uxi-roster-chip-chev" aria-hidden="true">›</span>
+      </button>`).join('') + (tasks.length > 3 ? `<span class="badge tabular-nums">+${tasks.length - 3}</span>` : '');
   }
 
   function renderProjectRosterHtml(mobDevPane) {
     const participants = projectParticipantList();
     const scoped = Boolean(state.projectId);
     const hiddenOnMobile = !scoped && mobDevPane !== 'roster';
-    const title = scoped ? `${projectNameById(state.projectId)} 참여자 · 담당` : '전체 프로젝트 참여자 · 담당';
+    const title = scoped ? `${projectNameById(state.projectId)} 에이전트` : '전체 에이전트';
     const sub = scoped
-      ? '이 프로젝트에 직접 배정되었거나 영역·과제·논의 활동으로 참여 중인 에이전트입니다. 아래 호스트 풀은 전체 실행 장치를 함께 보여줍니다.'
-      : '전체 프로젝트에서 활동 중인 에이전트를 모아 보여줍니다. 프로젝트를 선택하면 배정·제외를 바로 관리할 수 있습니다.';
+      ? '이 프로젝트에 참여 중인 에이전트입니다.'
+      : '전체 프로젝트에서 활동 중인 에이전트입니다.';
     const cards = participants.map(p => {
       const peer = String(p.peer_id || '');
       const pCol = peerColor(peer);
-      const hostName = p.host_name || p.host_id || '-';
-      const activeCnt = Number(p.active_task_count || (Array.isArray(p.active_tasks) ? p.active_tasks.length : 0) || 0);
+      const hostName = p.host_name || '컴퓨터';
+      const areas = Array.isArray(p.owned_areas) ? p.owned_areas : [];
+      const activeTasks = Array.isArray(p.active_tasks) ? p.active_tasks : [];
+      const activeCnt = Number(p.active_task_count || activeTasks.length || 0);
       const explicit = p.source === 'explicit';
+      const cleanName = (p.display_name && !/^mcp-/i.test(p.display_name)) ? p.display_name : rosterRoleText(p);
       return `
         <article class="uxi-member-card" data-roster-peer="${esc(peer)}">
           <div class="uxi-member-head">
-            <span class="uxi-member-avatar" style="background:${pCol.bg}" aria-hidden="true">${esc(peerInitials(peer))}</span>
+            <span class="uxi-member-avatar" style="background:${pCol.bg}" aria-hidden="true">${esc(peerInitials(cleanName || peer))}</span>
             <div class="uxi-member-idbox">
-              <b>${esc(p.display_name || peer)}</b>
-              <span class="mono">${esc(peer)} · ${esc(hostName)}</span>
+              <button type="button" class="insp-ref-row-title" data-ref="person:${esc(peer)}" style="font-weight:700">${esc(cleanName)}</button>
+              <span class="muted">${esc(rosterRoleText(p))} · ${esc(hostName)}</span>
             </div>
             <div class="uxi-member-statuses">
               ${rosterHostStatusHtml(p)}
-              <span class="badge ${explicit ? 'cyan' : ''}">${explicit ? '직접 배정' : '활동 기반'}</span>
               ${scoped ? `
                 <details class="w2-member-menu">
-                  <summary title="참여자 관리" aria-label="${esc(p.display_name || peer)} 관리 메뉴">⋯</summary>
+                  <summary title="에이전트 관리" aria-label="${esc(cleanName)} 관리 메뉴">⋯</summary>
                   <div class="w2-member-menu-pop" role="menu" onclick="event.stopPropagation()">
                     <button type="button" class="btn xs ghost" role="menuitem" data-roster-edit="${esc(peer)}">역할·영역 수정</button>
                     ${explicit ? `<button type="button" class="btn xs danger-outline" role="menuitem" data-roster-delete="${esc(peer)}">프로젝트에서 제외</button>` : ''}
@@ -103,35 +105,31 @@
                 </details>` : ''}
             </div>
           </div>
-          <div class="uxi-member-role-row">
-            <span class="uxi-roster-label">프로젝트 역할</span>
-            <b>${esc(rosterRoleText(p))}</b>
-            <span class="uxi-roster-sep" aria-hidden="true">·</span>
-            <span>${esc(p.agent_id || 'agent')}</span>
-          </div>
+          ${areas.length ? `
           <div class="uxi-roster-block">
-            <div class="uxi-roster-block-head"><span>담당 영역</span><b>${(p.owned_areas || []).length}</b></div>
+            <div class="uxi-roster-block-head"><span>담당 영역</span><b class="tabular-nums">${areas.length}</b></div>
             <div class="uxi-roster-chip-row">${rosterAreasHtml(p)}</div>
-          </div>
+          </div>` : ''}
+          ${activeCnt > 0 ? `
           <div class="uxi-roster-block">
-            <div class="uxi-roster-block-head"><span>진행 중 과제</span><b>${activeCnt}</b></div>
+            <div class="uxi-roster-block-head"><span>하는 중 할일</span><b class="tabular-nums">${activeCnt}</b></div>
             <div class="uxi-roster-chip-row">${rosterTasksHtml(p)}</div>
-          </div>
+          </div>` : ''}
         </article>`;
     }).join('');
     return `
-      <section class="uxi-proj-roster uxi-roster-sec" data-mob-hidden="${hiddenOnMobile ? '1' : '0'}" aria-label="프로젝트 참여자 및 담당 현황">
+      <section class="uxi-proj-roster uxi-roster-sec" data-mob-hidden="${hiddenOnMobile ? '1' : '0'}" aria-label="에이전트 현황">
         <div class="uxi-roster-head">
           <div class="uxi-roster-titlebox">
-            <h2 class="sec-title">${esc(title)} <span class="badge cyan">${participants.length}명</span></h2>
+            <h2 class="sec-title">${esc(title)} <span class="badge cyan tabular-nums">${participants.length}명</span></h2>
             <p>${esc(sub)}</p>
           </div>
-          <button type="button" class="btn sm primary" id="btnAssignProjMember" data-uxi-assign-member="1">+ 참여자 배정</button>
+          <button type="button" class="btn sm primary" id="btnAssignProjMember" data-uxi-assign-member="1" style="min-height:44px">+ 참여자 배정</button>
         </div>
         ${participants.length ? `<div class="uxi-member-grid">${cards}</div>` : `
           <div class="uxi-roster-emptybox">
-            <b>아직 이 범위에 표시할 참여자가 없습니다.</b>
-            <span>참여자를 배정하거나 에이전트가 영역·과제를 시작하면 이곳에 자동으로 나타납니다.</span>
+            <b>아직 참여 중인 에이전트가 없습니다.</b>
+            <span>참여자를 배정하거나 에이전트가 할일을 시작하면 이곳에 나타납니다.</span>
           </div>`}
       </section>`;
   }
@@ -212,7 +210,7 @@
           <span class="f-label">담당 영역 (선택)</span>
           <div class="uxi-pm-area-list" id="pmAreaList">${renderPmAreaChecklistHtml(defaultProject, state.areas || [], initialAreas)}</div>
         </div>
-        <div class="uxi-pm-help">저장하면 이 프로젝트의 명시적 참여자로 등록됩니다. 이미 활동 중인 에이전트는 제외해도 과거 활동 기반 참여 이력은 남을 수 있습니다.</div>
+        <div class="uxi-pm-help">저장하면 이 프로젝트의 명시적 참여자로 등록됩니다.</div>
       </div>
     `, async () => {
       const pid = (document.getElementById('pmProjectFixed')?.value || document.getElementById('pmProject')?.value || '').trim();
@@ -302,13 +300,13 @@
 
   function personDeviceSummaryHtml(p) {
     const devs = Array.isArray(p.devices) ? p.devices.filter(d => !isDeviceRevoked(d)) : [];
-    if (!devs.length) return '<span class="badge">연결 장치 없음</span>';
+    if (!devs.length) return '<span class="badge" data-noref="no-device">연결 컴퓨터 없음</span>';
     const dc = summarizeDevicePresence(devs);
     const online = dc.online;
     const latest = devs.find(d => isDeviceOnline(d)) || devs[0];
-    const nameTxt = online ? ` · ${esc(latest && (latest.display_name || latest.host_id) || '')}` : '';
-    const quietTxt = dc.quiet > 0 ? ` · 조용한 장치 ${dc.quiet}` : '';
-    return `<span class="badge ${online ? 'ok' : (dc.quiet > 0 ? 'warn' : '')}" title="참여 장치 ${dc.total}대 중 온라인 ${online}대">장치 ${dc.total}대 · 온라인 ${online}${quietTxt}${nameTxt}</span>`;
+    const nameTxt = online ? ` · ${esc(latest && latest.display_name || '컴퓨터')}` : '';
+    const quietTxt = dc.quiet > 0 ? ` · 신호 없음 ${dc.quiet}` : '';
+    return `<span class="badge ${online ? 'ok' : (dc.quiet > 0 ? 'warn' : '')} tabular-nums" title="참여 컴퓨터 ${dc.total}대 중 켜짐 ${online}대">컴퓨터 ${dc.total}대 · 켜짐 ${online}${quietTxt}${nameTxt}</span>`;
   }
 
   function renderInvitedPeopleHtml(mobDevPane) {
@@ -320,90 +318,99 @@
     const projects = state.projects || [];
     const warnHtml = signOn ? '' : `
       <div class="uxi-people-warn" role="alert">
-        <b>${icoSvg('lock', 13)} 초대 링크를 만들려면 먼저 로그인 필수(Require Sign-In)를 켜야 합니다</b>
-        <span>로그인 요구가 꺼져 있으면 사람 팀원 초대가 만들어지지 않습니다. 기기 로그인 설정에서 켠 뒤 다시 시도해 주세요.</span>
+        <b>${icoSvg('lock', 13)} 초대 링크를 만들려면 먼저 로그인 필수를 켜야 합니다</b>
+        <span>기기 로그인 설정에서 켠 뒤 다시 시도해 주세요.</span>
         <div class="uxi-people-warn-acts">
-          <button type="button" class="btn xs" data-people-open-access>${icoSvg('gear', 12)} 로그인 기기 · QR 설정 열기</button>
+          <button type="button" class="btn xs" data-people-open-access style="min-height:44px">${icoSvg('gear', 12)} 로그인 기기 · QR 설정 열기</button>
         </div>
       </div>`;
     const loopbackWarnHtml = state.peopleIsLoopbackUrl ? `
       <div class="uxi-people-warn uxi-people-loopback-warn" role="alert" data-people-loopback-warn>
-        <b>${icoSvg('alert', 13)} 초대 주소가 로컬(loopback)입니다 — 외부 팀원이 접속할 수 없습니다</b>
-        <span>${esc(state.peopleUrlWarning || '초대 링크를 만들기 전에 public_url을 외부에서 접속 가능한 주소(도메인·터널 URL)로 설정하세요.')}${state.peoplePublicUrl ? ` (현재: <code>${esc(state.peoplePublicUrl)}</code>)` : ''}</span>
+        <b>${icoSvg('alert', 13)} 초대 주소가 로컬이라 외부에서 접속할 수 없습니다</b>
+        <span>${esc(state.peopleUrlWarning || 'public_url을 외부에서 접속 가능한 주소로 설정하세요.')}</span>
       </div>` : '';
     const joinHtml = join ? `
       <div class="uxi-join-result" role="status">
         <b>${icoSvg('check', 12)} ${esc(join.label)} 초대 링크가 만들어졌습니다 (1회용)</b>
         <div class="uxi-join-row">
           <input type="text" class="mono" readonly value="${esc(join.url)}" aria-label="1회용 초대 링크" onclick="this.select()">
-          <button type="button" class="btn sm" data-people-copy-join>${icoSvg('clipboard', 12)} 복사</button>
+          <button type="button" class="btn sm" data-people-copy-join style="min-height:44px">${icoSvg('clipboard', 12)} 복사</button>
         </div>
-        <span class="muted">만료: ${fmtCompactDate(join.expiresAt)} · 링크는 한 번만 사용할 수 있고 새 링크를 발급하면 기존 링크는 무효화됩니다.</span>
+        <span class="muted">만료: ${fmtCompactDate(join.expiresAt)}</span>
       </div>` : '';
     const inviteProjChecks = projects.length ? projects.map(pr => `
       <label class="uxi-people-proj">
         <input type="checkbox" data-people-invite-proj value="${esc(pr.project_id)}" ${state.projectId === pr.project_id ? 'checked' : ''}>
-        <span>${esc(pr.name || pr.project_id)}</span>
+        <span>${esc(pr.name || '프로젝트')}</span>
       </label>`).join('') : '<span class="uxi-roster-empty">등록된 프로젝트가 없습니다.</span>';
     const inviteBtnAttrs = signOn ? '' : ' disabled title="로그인 필수를 먼저 켜야 합니다" aria-disabled="true"';
     const cards = people.map(p => {
       const pid = String(p.person_id || '');
       const active = String(p.status || '') !== 'removed';
       const col = peerColor(pid);
+      const displayName = String(p.display_name || '팀원').trim();
       const projIds = new Set((Array.isArray(p.projects) ? p.projects : []).map(x => x.project_id));
       const projToggles = projects.length ? projects.map(pr => `
         <label class="uxi-people-proj sm">
           <input type="checkbox" data-person-proj="${esc(pid)}" value="${esc(pr.project_id)}" ${projIds.has(pr.project_id) ? 'checked' : ''}>
-          <span>${esc(pr.name || pr.project_id)}</span>
+          <span>${esc(pr.name || '프로젝트')}</span>
         </label>`).join('') : '<span class="uxi-roster-empty">프로젝트가 아직 없습니다.</span>';
       return `
         <article class="uxi-member-card uxi-person-card${active ? '' : ' is-removed'}" data-person-card="${esc(pid)}">
           <div class="uxi-member-head">
-            <span class="uxi-member-avatar" style="background:${col.bg}" aria-hidden="true">${esc(peerInitials(pid))}</span>
+            <span class="uxi-member-avatar" style="background:${col.bg}" aria-hidden="true">${esc(peerInitials(displayName))}</span>
             <div class="uxi-member-idbox">
-              <b>${esc(p.display_name || pid)}</b>
-              <span class="mono">${esc(pid)} · 초대 ${fmtTimeAgo(p.created_at)}</span>
+              <button type="button" class="insp-ref-row-title" data-ref="person:${esc(pid)}" style="font-weight:700">${esc(displayName)}</button>
+              <span class="muted">사람 · 초대 ${fmtTimeAgo(p.created_at)}</span>
             </div>
             <div class="uxi-member-statuses">
-              <span class="badge ${active ? 'ok' : 'danger'}">${active ? '활성' : '내보냄'}</span>
+              <span class="badge ${active ? 'ok' : 'danger'}">${active ? '참여 중' : '내보냄'}</span>
               ${personInviteBadgeHtml(p.invite)}
             </div>
           </div>
           <div class="uxi-person-dev-row">${personDeviceSummaryHtml(p)}</div>
           ${active ? `
-          <div class="uxi-roster-block uxi-person-projects">
-            <div class="uxi-roster-block-head"><span>프로젝트 접근</span><button type="button" class="btn xs" data-person-save="${esc(pid)}" disabled>저장</button></div>
-            <div class="uxi-people-proj-list">${projToggles}</div>
-          </div>
-          <div class="uxi-member-actions">
-            <button type="button" class="btn xs" data-person-newlink="${esc(pid)}" data-person-name="${esc(p.display_name || pid)}" title="기존 링크를 무효화하고 새 1회용 링크를 발급합니다">${icoSvg('link', 11)} 새 링크</button>
-            <button type="button" class="btn xs danger-outline" data-person-remove="${esc(pid)}" data-person-name="${esc(p.display_name || pid)}">내보내기</button>
-          </div>` : ''}
+          <details class="mob-edit-disclosure" style="margin-top:6px">
+            <summary class="mob-edit-summary">관리 · 프로젝트 접근 <span class="mob-edit-chev" aria-hidden="true">▾</span></summary>
+            <div class="mob-edit-body">
+              <div class="uxi-roster-block uxi-person-projects">
+                <div class="uxi-roster-block-head"><span>프로젝트 접근</span><button type="button" class="btn xs" data-person-save="${esc(pid)}" data-person-name="${esc(displayName)}" disabled>저장</button></div>
+                <div class="uxi-people-proj-list">${projToggles}</div>
+              </div>
+              <div class="uxi-member-actions">
+                <button type="button" class="btn xs" data-person-newlink="${esc(pid)}" data-person-name="${esc(displayName)}" title="새 1회용 링크를 발급합니다">${icoSvg('link', 11)} 새 링크</button>
+                <button type="button" class="btn xs danger-outline" data-person-remove="${esc(pid)}" data-person-name="${esc(displayName)}">내보내기</button>
+              </div>
+            </div>
+          </details>` : ''}
         </article>`;
     }).join('');
     return `
-      <section class="uxi-proj-roster uxi-roster-sec uxi-people-sec" data-mob-hidden="${hiddenOnMobile ? '1' : '0'}" aria-label="초대된 팀원 관리">
+      <section class="uxi-proj-roster uxi-roster-sec uxi-people-sec" data-mob-hidden="${hiddenOnMobile ? '1' : '0'}" aria-label="사람 팀원 관리">
         <div class="uxi-roster-head">
           <div class="uxi-roster-titlebox">
-            <h2 class="sec-title">초대된 팀원 <span class="badge cyan">${people.length}명</span></h2>
-            <p>1회용 초대 링크로 사람 팀원을 콘솔에 합류시키고, 프로젝트 접근 범위와 참여 장치를 관리합니다.</p>
+            <h2 class="sec-title">사람 <span class="badge cyan tabular-nums">${people.length}명</span></h2>
           </div>
         </div>
-        ${warnHtml}
-        ${loopbackWarnHtml}
         ${joinHtml}
-        <div class="uxi-people-form" role="group" aria-label="팀원 초대 링크 만들기">
-          <div class="uxi-people-form-fields">
-            <input type="text" id="peopleInviteName" maxlength="40" placeholder="표시 이름 (예: 홍길동)" autocomplete="off" aria-label="초대할 팀원 표시 이름">
-            <button type="button" class="btn sm primary" id="btnPeopleInvite"${inviteBtnAttrs}>${icoSvg('link', 12)} 초대 링크 만들기</button>
+        <details class="mob-edit-disclosure"${(!signOn || state.peopleIsLoopbackUrl || !people.length) ? ' open' : ''} style="margin-bottom:8px">
+          <summary class="mob-edit-summary">${icoSvg('link', 12)} 사람 초대하기 <span class="mob-edit-chev" aria-hidden="true">▾</span></summary>
+          <div class="mob-edit-body">
+            ${warnHtml}
+            ${loopbackWarnHtml}
+            <div class="uxi-people-form" role="group" aria-label="팀원 초대 링크 만들기">
+              <div class="uxi-people-form-fields">
+                <input type="text" id="peopleInviteName" maxlength="40" placeholder="표시 이름 (예: 홍길동)" autocomplete="off" aria-label="초대할 팀원 표시 이름">
+                <button type="button" class="btn sm primary" id="btnPeopleInvite"${inviteBtnAttrs} style="min-height:44px">${icoSvg('link', 12)} 초대 링크 만들기</button>
+              </div>
+              <div class="uxi-people-proj-list">${inviteProjChecks}</div>
+              <span class="uxi-people-form-note">체크한 프로젝트에만 접근할 수 있는 1회용 링크가 만들어집니다.</span>
+            </div>
           </div>
-          <div class="uxi-people-proj-list">${inviteProjChecks}</div>
-          <span class="uxi-people-form-note">체크한 프로젝트에만 접근할 수 있는 1회용 링크가 만들어집니다. 최소 1개 프로젝트를 선택해야 합니다.</span>
-        </div>
+        </details>
         ${people.length ? `<div class="uxi-member-grid">${cards}</div>` : `
           <div class="uxi-roster-emptybox">
-            <b>아직 초대된 팀원이 없습니다.</b>
-            <span>위 폼에서 표시 이름을 입력하고 "초대 링크 만들기"를 누르면 1회용 참여 링크가 만들어집니다.</span>
+            <b>아직 초대한 사람이 없습니다.</b>
           </div>`}
       </section>`;
   }
@@ -487,7 +494,7 @@
       const pid = btn.dataset.personRemove;
       const name = btn.dataset.personName || pid;
       if (!pid) return;
-      if (!confirm(`${name} 팀원을 콘솔에서 내보낼까요?\n\n· 이 팀원의 장치 연결이 해지되어 더 이상 접근할 수 없습니다.\n· 배정된 과제는 해제되며 작업 이력은 남습니다.`)) return;
+      if (!confirm(`${name} 팀원을 콘솔에서 내보낼까요?\n\n· 이 팀원의 컴퓨터 연결이 해지되어 더 이상 접근할 수 없습니다.\n· 맡은 할일은 담당이 해제되며 이력은 남습니다.`)) return;
       try {
         await api(`/api/people/${encodeURIComponent(pid)}`, { method: 'DELETE' });
         toast(`${name} 팀원을 내보냈습니다.`, 'ok');
@@ -507,7 +514,7 @@
     const projectScoped = Boolean(state.projectId);
     const participantPeers = projectParticipantPeerIds();
     const nowTs = Date.now();
-    const hbClass = d => devicePresenceMeta(d, nowTs);
+    const hbClass = d => ptDevicePresenceDisplay(d, nowTs);
     const revokedAllDevs = allDevs.filter(d => isDeviceRevoked(d));
     const liveAllDevs = allDevs.filter(d => !isDeviceRevoked(d));
     const devCounts = summarizeDevicePresence(liveAllDevs, null, nowTs);
@@ -589,8 +596,20 @@
         const leaseCol = leasePct > 85 ? '#dc2626' : leasePct > 50 ? '#d97706' : '#10b981';
         const hbAge = (devPres.presence === 'online' || devPres.presence === 'slow') ? fmtTimeAgo(d.last_seen_at) : devPres.lbl;
         const isDevSel = state.selected?.type === 'device' && state.selected?.id === d.host_id;
-        const devNameDisp = truncSvgText(d.display_name || d.host_id, 17);
-        const devHostDisp = truncSvgText(d.tailscale_ip || d.host_id, 15);
+        const rawOsFallback = (() => {
+          const raw = `${d.os || ''} ${d.platform || ''} ${d.host_id || ''} ${d.display_name || ''}`.toLowerCase();
+          if (raw.includes('mac') || raw.includes('darwin')) return 'macOS';
+          if (raw.includes('win')) return 'Windows';
+          if (raw.includes('linux') || raw.includes('ubuntu') || raw.includes('a1')) return 'Linux';
+          return d.os || '컴퓨터';
+        })();
+        const devNameDisp = truncSvgText(d.display_name || d.hostname || rawOsFallback, 17);
+        const cleanHostLbl = d.tailscale_ip
+          || (d.hostname && !/^mcp-/i.test(d.hostname) ? d.hostname : '')
+          || (d.host_id && !/^mcp-/i.test(d.host_id) ? d.host_id : '')
+          || (d.display_name && !/^mcp-/i.test(d.display_name) ? d.display_name : '')
+          || rawOsFallback;
+        const devHostDisp = truncSvgText(cleanHostLbl, 15);
 
         const canHorizontalMembers = members.length <= 1 || (!isMultiRow && rowPitch >= members.length * 134 + 12);
         const memberNodes = members.map((m, mi) => {
@@ -794,223 +813,290 @@
       return d.os || 'Host';
     };
 
-    const rosterHtml = renderProjectRosterHtml(mobDevPane);
-    const peopleHtml = renderInvitedPeopleHtml(mobDevPane);
+    const TEAM_STATUS_FILTER_META = {
+      working: { label: '일하는 중', tone: 'ok' },
+      silent: { label: '신호 없음', tone: 'warn' },
+      blocked: { label: '막힘', tone: 'danger' },
+      verify: { label: '검증 기다림', tone: 'info' },
+      idle: { label: '쉬는 중', tone: 'muted' }
+    };
+    const teamFilterKey = String(state.teamStatusFilter || '').trim().toLowerCase();
+    const teamFilterMeta = TEAM_STATUS_FILTER_META[teamFilterKey] || null;
+    const filteredHomeParticipants = (teamFilterMeta && typeof buildCurrentHomeModel === 'function')
+      ? (buildCurrentHomeModel(nowTs).participants || []).filter(p => p.statusLabel === teamFilterMeta.label)
+      : null;
+    const teamStatusFilterBarHtml = teamFilterMeta ? `
+      <div class="dev-status-filter-bar" role="region" aria-label="참여자 상태 거르기">
+        <div class="dev-status-filter-copy">
+          <span class="hm-kind-pill sm tone-${esc(teamFilterMeta.tone)}">${esc(teamFilterMeta.label)}</span>
+          <span class="tabular-nums"><b>${filteredHomeParticipants ? filteredHomeParticipants.length : 0}명</b> 표시 중</span>
+        </div>
+        <button type="button" class="btn xs" id="btnClearTeamStatusFilter">전체 보기</button>
+      </div>` : '';
+    const filteredParticipantsSectionHtml = teamFilterMeta ? `
+      <section class="uxi-proj-roster uxi-roster-sec dev-filtered-participants" data-mob-hidden="0" aria-label="${esc(teamFilterMeta.label)} 참여자">
+        ${filteredHomeParticipants && filteredHomeParticipants.length ? `<div class="uxi-member-grid">${filteredHomeParticipants.map(p => {
+          const personRefId = p.refId || p.name;
+          const col = peerColor(personRefId);
+          const taskHtml = p.currentTaskId
+            ? `<div class="uxi-roster-block"><div class="uxi-roster-block-head"><span>하는 일</span>${p.activeCount > 1 ? `<b class="tabular-nums">${p.activeCount}</b>` : ''}</div><div class="uxi-roster-chip-row"><button type="button" class="uxi-roster-chip task" data-ref="task:${esc(p.currentTaskId)}" title="할일 상세 보기"><span class="uxi-roster-chip-title">${esc(truncText(p.currentTaskTitle || p.currentWork, 28))}</span><span class="uxi-roster-chip-chev" aria-hidden="true">›</span></button></div></div>`
+            : `<div class="muted" style="font-size:12px">${esc(p.currentWork || '지금 하는 일 없음')}</div>`;
+          const compHtml = p.hostId
+            ? `<button type="button" class="pt-ref-link" data-ref="device:${esc(p.hostId)}">${esc(p.computer)}</button>`
+            : `<span>${esc(p.computer || (p.kind === 'human' ? '사람' : '컴퓨터'))}</span>`;
+          return `<article class="uxi-member-card" data-filtered-person="${esc(personRefId)}">
+            <div class="uxi-member-head">
+              <span class="uxi-member-avatar" style="background:${col.bg}" aria-hidden="true">${esc(peerInitials(p.name || personRefId))}</span>
+              <div class="uxi-member-idbox">
+                <button type="button" class="insp-ref-row-title" data-ref="person:${esc(personRefId)}" style="font-weight:700">${esc(p.name)}</button>
+                <span class="muted">${compHtml}${p.lastSignal ? ` · <span class="tabular-nums">${esc(p.lastSignal)}</span>` : ''}</span>
+              </div>
+              <div class="uxi-member-statuses">
+                <span class="hm-kind-pill sm tone-${esc(p.statusTone || teamFilterMeta.tone)}">${esc(p.statusLabel)}</span>
+              </div>
+            </div>
+            ${taskHtml}
+          </article>`;
+        }).join('')}</div>` : `
+          <div class="uxi-roster-emptybox">
+            <b>${esc(teamFilterMeta.label)} 상태인 참여자가 없어요.</b>
+            <button type="button" class="btn sm" id="btnClearTeamStatusFilterEmpty">전체 보기</button>
+          </div>`}
+      </section>` : '';
+
+    const rosterHtml = teamFilterMeta ? '' : renderProjectRosterHtml(mobDevPane);
+    const peopleHtml = teamFilterMeta ? '' : renderInvitedPeopleHtml(mobDevPane);
     const showRosterPaneBtn = !projectScoped;
     el.innerHTML = `
-      ${rosterHtml}
-
-      ${peopleHtml}
-
-      <div class="mob-dev-seg ${showRosterPaneBtn ? 'has-roster' : ''}" role="tablist" aria-label="모바일 장치 보기 전환">
-        <button type="button" role="tab" aria-selected="${mobDevPane === 'cards' ? 'true' : 'false'}" class="${mobDevPane === 'cards' ? 'active' : ''}" data-mob-dev-pane="cards">장치 목록 (${devs.length})</button>
-        ${showRosterPaneBtn ? `<button type="button" role="tab" aria-selected="${mobDevPane === 'roster' ? 'true' : 'false'}" class="${mobDevPane === 'roster' ? 'active' : ''}" data-mob-dev-pane="roster">참여자·담당</button>` : ''}
-        <button type="button" role="tab" aria-selected="${mobDevPane === 'topo' ? 'true' : 'false'}" class="${mobDevPane === 'topo' ? 'active' : ''}" data-mob-dev-pane="topo">토폴로지 맵</button>
-      </div>
-
-      <div class="mob-dev-summary-strip mob-scroll-strip" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" role="region" aria-label="네트워크 요약">
-        <span class="mob-dev-sum-txt">${brokerConnected
-          ? (totalMsgs > 0
-            ? `온라인 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 조용한 장치 <b>${quietCnt}</b>` : ''} · 시그널 <b>${totalMsgs}건</b> · 대기열 <b>${queuedCnt}건</b>`
-            : `온라인 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 조용한 장치 <b>${quietCnt}</b>` : ''} · 시그널 기록 없음`)
-          : `온라인 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 조용한 장치 <b>${quietCnt}</b>` : ''} · 브로커 연결 안 됨`}</span>
-        <div class="mob-dev-sum-acts">
-          <button type="button" class="mob-dev-sum-chip ${quietCnt > 0 ? 'has-stale' : ''}" id="btnMobDevQuiet" data-focus-quiet-dev="1"${quietCnt > 0 ? ' title="클릭해 조용한 장치 상세 확인"' : ' disabled'}>조용한 장치 ${quietCnt}</button>
-          ${(quietCnt > 0 || state.topoHideOffline) ? `<button type="button" class="mob-dev-sum-chip ${state.topoHideOffline ? 'active' : ''}" id="btnMobDevHideOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}" title="목록·토폴로지에서 조용한 장치 숨기기/표시">${state.topoHideOffline ? '숨김 해제' : '숨기기'}</button>` : ''}
-          <button type="button" class="mob-dev-sum-chip" id="btnMobBrokerSync" aria-label="브로커 동기화">↻</button>
-        </div>
-      </div>
-
       <div class="toolbar dev-toolbar">
         <div class="toolbar-left">
-          <h2 class="sec-title">실행 장치 · 호스트 풀 · 라이브 토폴로지</h2>
-          <div class="seg-pill mob-hide-kbd" id="devDeskSeg" role="group" aria-label="팀원·장치 표시 범위">
-            <button type="button" data-dev-desk="all" class="${(state.devDeskView || 'all') === 'all' ? 'active' : ''}">전체</button>
-            <button type="button" data-dev-desk="roster" class="${state.devDeskView === 'roster' ? 'active' : ''}">팀원</button>
-            <button type="button" data-dev-desk="topo" class="${state.devDeskView === 'topo' ? 'active' : ''}">장치·토폴로지</button>
-          </div>
+          <h2 class="sec-title">팀 · 사람과 컴퓨터</h2>
         </div>
         <div class="toolbar-right dev-toolbar-acts">
           <div class="dev-cta-row">
-            <button class="btn sm primary" id="btnAddDevice">+ 새 장치 연결</button>
-            <button type="button" class="btn sm" id="btnOpenDeviceAccess">${icoSvg('lock', 13)} 로그인 기기 · QR</button>
+            <button class="btn sm primary" id="btnAddDevice" style="min-height:44px">+ 새 컴퓨터 연결</button>
+            <button type="button" class="btn sm" id="btnOpenDeviceAccess" style="min-height:44px">${icoSvg('lock', 13)} 로그인 기기 · QR</button>
           </div>
-          <button type="button" class="btn sm dev-proj-filter mob-hide-kbd ${state.devShowProjectOnly ? 'primary' : ''}" id="btnDevProjectOnly" ${projectScoped ? '' : 'hidden'} aria-pressed="${state.devShowProjectOnly ? 'true' : 'false'}">${state.devShowProjectOnly ? '이 프로젝트만 보는 중' : '이 프로젝트 장치만 보기'}</button>
-          <button class="btn sm dev-sync-desktop" id="btnBrokerSync">브로커 동기화</button>
+          <button type="button" class="btn sm dev-proj-filter mob-hide-kbd ${state.devShowProjectOnly ? 'primary' : ''}" id="btnDevProjectOnly" ${projectScoped ? '' : 'hidden'} aria-pressed="${state.devShowProjectOnly ? 'true' : 'false'}">${state.devShowProjectOnly ? '이 프로젝트만 보는 중' : '이 프로젝트 컴퓨터만 보기'}</button>
         </div>
       </div>
 
-      <div class="topo-box full-topo dev-topo-section ${state.topoPaused ? 'topo-paused' : ''} ${state.mobTopoFullscreen ? 'mob-fullscreen' : ''}" id="topoBox" data-mob-hidden="${mobDevPane !== 'topo' && !state.mobTopoFullscreen ? '1' : '0'}">
-        <div class="mob-fs-topbar">
-          <b>라이브 토폴로지 (${onlineDevs}/${totalLiveDevs} 온라인)</b>
-          <button type="button" class="mob-ico-btn" id="btnMobTopoFsClose" aria-label="토폴로지 전체화면 닫기">×</button>
-        </div>
-        <div class="pb-metrics">
-          ${brokerConnected
-            ? (totalMsgs > 0
-              ? `
-                <div class="pb-delivery">
-                  <div class="pb-delivery-top">
-                    <span>peers-bridge 전달</span>
-                    <strong>${deliveredCnt}/${totalMsgs}건</strong>
-                  </div>
-                  <div class="pb-fuel" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${deliveryPct}">
-                    <span style="width:${deliveryPct}%"></span>
-                  </div>
-                </div>
-                <span class="pb-stat-pill ${queuedCnt > 0 ? 'warn' : 'ok'}">대기열 ${queuedCnt}건</span>
-                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${totalLiveDevs}</span>
-                ${quietCnt > 0 ? `<button type="button" class="pb-stat-pill warn" data-focus-quiet-dev="1" style="cursor:pointer" title="클릭해 조용한 장치 상세 확인">조용한 장치 ${quietCnt}</button>` : ''}
-                <span class="pb-stat-pill">시그널 ${totalMsgs}건</span>
-              `
-              : `
-                <span class="pb-stat-pill">시그널 기록 없음</span>
-                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${totalLiveDevs}</span>
-                ${quietCnt > 0 ? `<button type="button" class="pb-stat-pill warn" data-focus-quiet-dev="1" style="cursor:pointer" title="클릭해 조용한 장치 상세 확인">조용한 장치 ${quietCnt}</button>` : ''}
-              `)
-            : `
-              <span class="pb-stat-pill">브로커 연결 안 됨</span>
-              <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${totalLiveDevs}</span>
-              ${quietCnt > 0 ? `<button type="button" class="pb-stat-pill warn" data-focus-quiet-dev="1" style="cursor:pointer" title="클릭해 조용한 장치 상세 확인">조용한 장치 ${quietCnt}</button>` : ''}
-            `}
+      ${teamStatusFilterBarHtml}
+      ${filteredParticipantsSectionHtml}
 
-          <div class="pb-toggles">
-            <button type="button" class="btn xs ${state.topoHideOffline ? 'primary' : ''}" id="btnTopoHideOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}" title="목록·토폴로지에서 조용한 장치 숨기기/표시">${state.topoHideOffline ? '숨긴 장치 표시' : '조용한 장치 숨기기'}</button>
-            <button type="button" class="btn xs ${state.topoPairLinks ? 'primary' : ''}" id="btnTopoPairLinks">피어 링크 ${state.topoPairLinks ? 'ON' : 'OFF'}</button>
-            <button type="button" class="btn xs ${state.topoBubbles ? 'primary' : ''}" id="btnTopoBubbles">메시지 버블 ${state.topoBubbles ? 'ON' : 'OFF'}</button>
-            <button type="button" class="btn xs" id="btnTopoPause">${state.topoPaused ? '▶ 재개' : '⏸ 정지'}</button>
-            <div class="svg-pz-zoom-group" role="toolbar" aria-label="토폴로지 확대 및 맞춤 도구">
-              <button type="button" class="btn xs" id="btnTopoZoomOut" aria-label="토폴로지 축소" title="축소 (-)">−</button>
-              <button type="button" class="btn xs svg-pz-pct" id="btnTopoActual" aria-label="토폴로지 100% 원본 크기" title="100% 실제 크기">${Math.round((state.topoZoom || 1) * 100)}%</button>
-              <button type="button" class="btn xs" id="btnTopoZoomIn" aria-label="토폴로지 확대" title="확대 (+)">+</button>
-              <button type="button" class="btn xs active" id="btnTopoReset" aria-label="토폴로지 화면 맞춤 (Fit)" aria-pressed="true" title="전체 토폴로지 화면 맞춤 (Fit / 0)">맞춤</button>
-            </div>
-          </div>
-        </div>
-        <div class="topo-canvas full-topo-canvas svg-pz-viewport" id="topoViewport" tabindex="0" role="region" aria-label="실시간 네트워크 토폴로지 캔버스" data-graph-w="${svgW}" data-graph-h="${svgH}" data-graph-key="topo:${svgW}x${svgH}:${devs.length}:${state.topoBubbles ? 1 : 0}">
-          <div class="svg-pz-stage" id="topoStage" style="width:${svgW}px;height:${svgH}px">
-            <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" preserveAspectRatio="xMidYMid meet">
-              <defs>
-                <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--cyan)"/>
-                </marker>
-                ${arcDefs.join('')}
-              </defs>
-              <g class="topo-node" id="topoHubNode" style="cursor:pointer">
-                <rect x="${hubX - hubW / 2}" y="${hubTop}" width="${hubW}" height="${hubH}" rx="12" fill="var(--surface-2)" stroke="var(--cyan)" stroke-width="2"/>
-                <text x="${hubX}" y="${hubTop + 23}" text-anchor="middle" font-size="12.5" font-weight="800" fill="var(--text)">teamd 중앙 허브</text>
-                <text x="${hubX}" y="${hubTop + 40}" text-anchor="middle" font-size="10" font-family="monospace" fill="var(--cyan)">:8787 · ${state.sseConnected ? 'SSE LIVE' : 'HTTP'}</text>
-              </g>
-              ${svgNodes}
-              ${pairArcsSvg}
-              ${bubblesSvg}
-            </svg>
-          </div>
-          <div class="svg-pz-hint" aria-hidden="true">휠·두 손가락 줌 · 드래그 이동 · 더블클릭 100%/맞춤</div>
-        </div>
-        <div class="mob-topo-bar" role="toolbar" aria-label="모바일 토폴로지 줌 및 전체화면">
-          <button type="button" class="btn sm" id="btnMobTopoOut" aria-label="토폴로지 축소">−</button>
-          <button type="button" class="btn sm" id="btnMobTopoActual" aria-label="토폴로지 100% 실제 크기">100%</button>
-          <button type="button" class="btn sm" id="btnMobTopoFit" aria-label="토폴로지 화면 맞춤">Fit</button>
-          <button type="button" class="btn sm" id="btnMobTopoIn" aria-label="토폴로지 확대">+</button>
-          <button type="button" class="btn sm primary" id="btnMobTopoFull" aria-label="토폴로지 전체화면 전환" aria-pressed="${state.mobTopoFullscreen ? 'true' : 'false'}">${state.mobTopoFullscreen ? '축소' : '전체화면'}</button>
-        </div>
-        <div class="topo-legend-bar">
-          <div class="topo-legend-items">
-            <span><span class="dot ok"></span> 정상 작동 중 (${freshCnt})</span>
-            <span><span class="dot warn"></span> 응답 지연 (${agingCnt})</span>
-            <span><span class="dot stale"></span> 조용한 장치 (${quietCnt})</span>
-            <span class="mob-hide-kbd">활성 슬롯 작업 ${totalActiveTasks}건</span>
-          </div>
-          <span class="mob-hide-kbd">노드 호버: 연결 스포트라이트 · ${state.sseConnected ? 'SSE 실시간 연결' : 'HTTP 폴링'}</span>
+      <div class="mob-dev-seg ${showRosterPaneBtn ? 'has-roster' : ''}" role="tablist" aria-label="팀 보기 전환"${teamFilterMeta ? ' hidden' : ''}>
+        <button type="button" role="tab" aria-selected="${mobDevPane === 'cards' ? 'true' : 'false'}" class="${mobDevPane === 'cards' ? 'active' : ''}" data-mob-dev-pane="cards">사람과 컴퓨터</button>
+        ${showRosterPaneBtn ? `<button type="button" role="tab" aria-selected="${mobDevPane === 'roster' ? 'true' : 'false'}" class="${mobDevPane === 'roster' ? 'active' : ''}" data-mob-dev-pane="roster">에이전트</button>` : ''}
+        <button type="button" role="tab" aria-selected="${mobDevPane === 'topo' ? 'true' : 'false'}" class="${mobDevPane === 'topo' ? 'active' : ''}" data-mob-dev-pane="topo">연결 지도</button>
+      </div>
+
+      <div class="mob-dev-summary-strip mob-scroll-strip" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" role="region" aria-label="컴퓨터 요약">
+        <span class="mob-dev-sum-txt tabular-nums">켜짐 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 신호 없음 <b>${quietCnt}</b>` : ''} · 하는 중 할일 <b>${totalActiveTasks}건</b></span>
+        <div class="mob-dev-sum-acts">
+          <button type="button" class="mob-dev-sum-chip ${quietCnt > 0 ? 'has-stale' : ''}" id="btnMobDevQuiet" data-focus-quiet-dev="1"${quietCnt > 0 ? ' title="눌러서 신호 없는 컴퓨터 상세 열기"' : ' disabled'}>신호 없음 ${quietCnt}</button>
+          ${(quietCnt > 0 || state.topoHideOffline) ? `<button type="button" class="mob-dev-sum-chip ${state.topoHideOffline ? 'active' : ''}" id="btnMobDevHideOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}" title="목록에서 신호 없는 컴퓨터 숨기기/표시">${state.topoHideOffline ? '숨김 해제' : '숨기기'}</button>` : ''}
+          <button type="button" class="mob-dev-sum-chip" id="btnMobBrokerSync" aria-label="연결 상태 새로고침">↻</button>
         </div>
       </div>
 
       ${allDevs.length === 0 ? renderEmptyCoachingBox({
-        title: '연결된 에이전트 · 장치가 아직 없습니다',
-        hint: '무설치 MCP URL + 토큰 1줄로 Claude Code · Codex · Cursor · Windsurf를 1분 안에 연결할 수 있습니다.',
+        title: '연결된 컴퓨터가 아직 없습니다',
+        hint: '무설치 MCP URL과 토큰 한 줄로 컴퓨터를 바로 연결할 수 있습니다.',
         ctaAttr: 'data-empty-act="add-device"',
-        ctaLabel: '⚡ 첫 에이전트 연결 (MCP)',
+        ctaLabel: '첫 컴퓨터 연결하기',
         guideTab: 'mcp'
       }) : ''}
 
-      <button type="button" class="collapse-bar dev-collapse-desktop" id="btnToggleDevTable">
-        <span>${state.deviceTableOpen ? '▾' : '▸'} 장치 상세 표 ${state.deviceTableOpen ? '접기' : '펼치기'} (${devs.length}대)</span>
-        <span class="mono muted" style="font-size:10.5px">하트비트 신선도 · Tailscale IP · 토큰 재발급</span>
-      </button>
+      <section class="uxi-proj-roster uxi-roster-sec dev-cards-section" id="mobDevCardsSec" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" aria-label="컴퓨터 목록">
+        <div class="uxi-roster-head">
+          <div class="uxi-roster-titlebox">
+            <h2 class="sec-title">컴퓨터 <span class="badge cyan tabular-nums">${devs.length}대</span></h2>
+          </div>
+          ${(quietCnt > 0 || state.topoHideOffline) ? `<button type="button" class="btn xs ${state.topoHideOffline ? 'primary' : 'ghost'}" id="btnInlineHideOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}">${state.topoHideOffline ? '신호 없음 표시' : '신호 없음 숨기기'}</button>` : ''}
+        </div>
+        <div class="dev-cards-grid">
+          ${devs.map(d => {
+            const hb = hbClass(d);
+            const dMembers = d.members || [];
+            const activeDevTasks = getActiveDeviceTasks(d);
+            const handoffCnt = activeDevTasks.length;
+            const osLbl = inferDevOs(d);
+            const isOnline = hb.presence === 'online';
+            const devName = d.display_name || '컴퓨터';
+            return `
+              <article class="mob-dev-card" data-mob-dev-card="${esc(d.host_id)}">
+                <div class="mob-dev-card-head">
+                  <div class="mob-dev-card-title-row">
+                    <span class="dot ${hb.dot || (isOnline ? 'ok' : 'stale')} ${isOnline ? 'pulse' : ''}"></span>
+                    <button type="button" class="insp-ref-row-title mob-dev-card-title" data-ref="device:${esc(d.host_id)}" style="font-weight:700">${esc(devName)}</button>
+                    <span class="badge mob-dev-os-pill">${esc(osLbl)}</span>
+                    ${deviceProjectBadgeHtml(d)}
+                  </div>
+                  <span class="mob-dev-hb-time tabular-nums">${esc(hb.presence === 'never' ? '신호 없음' : fmtTimeAgo(d.last_seen_at))}</span>
+                  <span class="mob-dev-chevron" aria-hidden="true">›</span>
+                </div>
+                <div class="mob-dev-card-mid">
+                  ${dMembers.length ? `<div class="mob-dev-agents">${dMembers.map(m => {
+                    const c = peerColor(m.peer_id);
+                    const lbl = (m.display_name && !/^mcp-/i.test(m.display_name)) ? m.display_name : humanRoleLabel(m.role || 'coder');
+                    return `<span class="badge mob-agent-chip" style="background:${c.soft};color:${c.tx || c.bg}">${esc(lbl)}</span>`;
+                  }).join('')}</div>` : ''}
+                  <div class="mob-dev-card-meta">
+                    <span class="tabular-nums">맡은 할일 ${handoffCnt}개</span>
+                    <span class="badge ${hb.cls}">${esc(hb.lbl)}</span>
+                  </div>
+                </div>
+                <div class="mob-dev-card-acts" style="gap:6px;flex-wrap:wrap">
+                  ${hb.quiet && handoffCnt > 0 ? `<button type="button" class="btn sm danger" data-dev-handoff="${esc(d.host_id)}" style="min-height:44px">맡은 할일 ${handoffCnt}개 모두 넘기기</button>` : ''}
+                  <button type="button" class="btn sm ghost mob-dev-manage-chip" data-mob-dev-manage="${esc(d.host_id)}" aria-label="${esc(devName)} 상세 열기" style="min-height:44px">관리 ⋯</button>
+                </div>
+              </article>
+            `;
+          }).join('') || '<div class="muted" style="text-align:center;padding:16px;font-size:13px">표시할 컴퓨터가 없습니다.</div>'}
+        </div>
+      </section>
 
-      <div class="mob-dev-cards dev-cards-section" id="mobDevCardsSec" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" aria-label="모바일 장치 카드 목록">
-        ${devs.map(d => {
-          const hb = hbClass(d);
-          const dMembers = d.members || [];
-          const outboxCnt = msgs.filter(m => !m.delivered && dMembers.some(mm => mm.peer_id === m.to_id || mm.peer_id === m.from_id)).length;
-          const totalCap = dMembers.reduce((s, m) => s + Number(m.capacity || 1), 0) || Math.max(1, dMembers.length);
-          const activeTasks = dMembers.reduce((s, m) => s + Number(m.active_tasks || 0), 0);
-          const osLbl = inferDevOs(d);
-          const isOnline = hb.presence === 'online';
-          return `
-            <article class="mob-dev-card" data-mob-dev-card="${esc(d.host_id)}">
-              <div class="mob-dev-card-head">
-                <div class="mob-dev-card-title-row">
-                  <span class="dot ${hb.dot || (isOnline ? 'ok' : 'stale')} ${isOnline ? 'pulse' : ''}"></span>
-                  <b class="mob-dev-card-title">${esc(d.display_name || d.host_id)}</b>
-                  <span class="badge mob-dev-os-pill">${esc(osLbl)}</span>
-                  ${deviceProjectBadgeHtml(d)}
-                </div>
-                <span class="mob-dev-hb-time">${esc(fmtTimeAgo(d.last_seen_at))}</span>
-                <span class="mob-dev-chevron" aria-hidden="true">›</span>
-              </div>
-              <div class="mob-dev-card-mid">
-                ${dMembers.length ? `<div class="mob-dev-agents">${dMembers.map(m => { const c = peerColor(m.peer_id); return `<span class="badge mob-agent-chip" style="background:${c.soft};color:${c.tx || c.bg}">${esc(m.peer_id)}</span>`; }).join('')}</div>` : ''}
-                <div class="mob-dev-card-meta">
-                  <span class="tabular-nums">작업 ${activeTasks}/${totalCap} · 전송 대기 ${outboxCnt}건</span>
-                  <span class="badge ${hb.cls}">${esc(hb.lbl)}</span>
-                </div>
-              </div>
-              <div class="mob-dev-card-acts">
-                <button type="button" class="btn sm ghost mob-dev-manage-chip" data-mob-dev-manage="${esc(d.host_id)}" aria-label="장치 관리">관리 ⋯</button>
-              </div>
-            </article>
-          `;
-        }).join('') || '<div class="muted" style="text-align:center;padding:16px;font-size:13px">표시할 장치가 없습니다.</div>'}
-      </div>
+      ${peopleHtml}
+
+      ${rosterHtml}
 
       ${revokedDevs.length ? `
         <details class="uxi-revoked-devices">
-          <summary>해지된 장치 ${revokedDevs.length}대 보기 (기본 숨김)</summary>
-          <div class="uxi-revoked-dev-list">${revokedDevs.map(d => `<div class="uxi-revoked-dev-row"><span class="badge danger">해지됨</span><b>${esc(d.display_name || d.host_id)}</b><span class="mono muted">${esc(d.host_id)}</span><span class="muted">${esc(fmtTimeAgo(d.last_seen_at))}</span></div>`).join('')}</div>
+          <summary>해지된 컴퓨터 ${revokedDevs.length}대 보기</summary>
+          <div class="uxi-revoked-dev-list">${revokedDevs.map(d => `<div class="uxi-revoked-dev-row"><span class="badge danger">해지됨</span><b>${esc(d.display_name || '컴퓨터')}</b><span class="muted">${esc(fmtTimeAgo(d.last_seen_at))}</span></div>`).join('')}</div>
         </details>` : ''}
 
-      ${state.deviceTableOpen ? `
-        <div class="tbl-wrap dev-tbl-desktop">
-          <table>
-            <thead><tr><th>Host ID</th><th>표시명</th><th>Tailscale IP</th><th>상태</th><th>프로젝트</th><th>소속 팀원</th><th>상태 신호</th><th>관리</th></tr></thead>
-            <tbody>
-              ${devs.map(d => {
-                const hb = hbClass(d);
-                return `
-                <tr>
-                  <td class="mono"><b>${esc(d.host_id)}</b></td>
-                  <td>${esc(d.display_name)}</td>
-                  <td class="mono">${esc(d.tailscale_ip || '-')}</td>
-                  <td><span class="badge ${d.status === 'revoked' ? 'danger' : 'ok'}">${d.status === 'revoked' ? '해지됨' : '등록됨'}</span></td>
-                  <td>${deviceProjectBadgeHtml(d) || '<span class="muted">전체</span>'}</td>
-                  <td>${(d.members || []).map(m => { const c = peerColor(m.peer_id); return `<span class="badge" style="border-color:${c.bd};color:${c.tx || c.bg}">${esc(m.peer_id)}</span>`; }).join(' ') || '-'}</td>
-                  <td><span class="hb-meter"><span class="dot ${hb.dot}"></span><span class="badge ${hb.cls}">${hb.lbl}</span><span class="muted">${fmtTimeAgo(d.last_seen_at)}</span></span></td>
-                  <td style="white-space:nowrap">
-                    <button class="btn xs" data-rotate-tok="${esc(d.host_id)}">토큰 재발급</button>
-                    <button class="btn xs danger-outline" data-unreg-dev="${esc(d.host_id)}">해지</button>
-                  </td>
-                </tr>
-              `;
-              }).join('')}
-            </tbody>
-          </table>
+      <details class="mob-edit-disclosure dev-fold-sec" id="devTopoDetails"${mobDevPane === 'topo' || state.mobTopoFullscreen ? ' open' : ''} style="margin-top:12px">
+        <summary class="mob-edit-summary">연결 지도 · 에이전트 메시지 <span class="muted tabular-nums" style="font-weight:400;margin-left:6px">켜짐 ${onlineDevs}/${totalLiveDevs}${brokerConnected && totalMsgs > 0 ? ` · 메시지 ${totalMsgs}건` : ''}</span><span class="mob-edit-chev" aria-hidden="true">▾</span></summary>
+        <div class="mob-edit-body">
+          <div class="topo-box full-topo dev-topo-section ${state.topoPaused ? 'topo-paused' : ''} ${state.mobTopoFullscreen ? 'mob-fullscreen' : ''}" id="topoBox" data-mob-hidden="${mobDevPane !== 'topo' && !state.mobTopoFullscreen ? '1' : '0'}">
+            <div class="mob-fs-topbar">
+              <b>연결 지도 (${onlineDevs}/${totalLiveDevs} 켜짐)</b>
+              <button type="button" class="mob-ico-btn" id="btnMobTopoFsClose" aria-label="연결 지도 전체화면 닫기">×</button>
+            </div>
+            <div class="pb-metrics">
+              ${brokerConnected
+                ? (totalMsgs > 0
+                  ? `
+                    <div class="pb-delivery">
+                      <div class="pb-delivery-top">
+                        <span>메시지 전달</span>
+                        <strong class="tabular-nums">${deliveredCnt}/${totalMsgs}건</strong>
+                      </div>
+                      <div class="pb-fuel" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${deliveryPct}">
+                        <span style="width:${deliveryPct}%"></span>
+                      </div>
+                    </div>
+                    <span class="pb-stat-pill ${queuedCnt > 0 ? 'warn' : 'ok'} tabular-nums">대기 ${queuedCnt}건</span>
+                    <span class="pb-stat-pill ok tabular-nums">켜짐 ${onlineDevs}/${totalLiveDevs}</span>
+                    ${quietCnt > 0 ? `<button type="button" class="pb-stat-pill warn tabular-nums" data-focus-quiet-dev="1" style="cursor:pointer" title="눌러서 신호 없는 컴퓨터 상세 열기">신호 없음 ${quietCnt}</button>` : ''}
+                    <span class="pb-stat-pill tabular-nums">메시지 ${totalMsgs}건</span>
+                  `
+                  : `
+                    <span class="pb-stat-pill">메시지 기록 없음</span>
+                    <span class="pb-stat-pill ok tabular-nums">켜짐 ${onlineDevs}/${totalLiveDevs}</span>
+                    ${quietCnt > 0 ? `<button type="button" class="pb-stat-pill warn tabular-nums" data-focus-quiet-dev="1" style="cursor:pointer" title="눌러서 신호 없는 컴퓨터 상세 열기">신호 없음 ${quietCnt}</button>` : ''}
+                  `)
+                : `
+                  <span class="pb-stat-pill">브로커 연결 안 됨</span>
+                  <span class="pb-stat-pill ok tabular-nums">켜짐 ${onlineDevs}/${totalLiveDevs}</span>
+                  ${quietCnt > 0 ? `<button type="button" class="pb-stat-pill warn tabular-nums" data-focus-quiet-dev="1" style="cursor:pointer" title="눌러서 신호 없는 컴퓨터 상세 열기">신호 없음 ${quietCnt}</button>` : ''}
+                `}
+
+              <div class="pb-toggles">
+                <button type="button" class="btn xs" id="btnBrokerSync">브로커 동기화</button>
+                <button type="button" class="btn xs ${state.topoHideOffline ? 'primary' : ''}" id="btnTopoHideOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}" title="목록·지도에서 신호 없는 컴퓨터 숨기기/표시">${state.topoHideOffline ? '숨긴 컴퓨터 표시' : '신호 없음 숨기기'}</button>
+                <button type="button" class="btn xs ${state.topoPairLinks ? 'primary' : ''}" id="btnTopoPairLinks">연결 선 ${state.topoPairLinks ? 'ON' : 'OFF'}</button>
+                <button type="button" class="btn xs ${state.topoBubbles ? 'primary' : ''}" id="btnTopoBubbles">메시지 버블 ${state.topoBubbles ? 'ON' : 'OFF'}</button>
+                <button type="button" class="btn xs" id="btnTopoPause">${state.topoPaused ? '▶ 재개' : '⏸ 정지'}</button>
+                <div class="svg-pz-zoom-group" role="toolbar" aria-label="지도 확대 및 맞춤 도구">
+                  <button type="button" class="btn xs" id="btnTopoZoomOut" aria-label="지도 축소" title="축소 (-)">−</button>
+                  <button type="button" class="btn xs svg-pz-pct tabular-nums" id="btnTopoActual" aria-label="지도 100% 원본 크기" title="100% 실제 크기">${Math.round((state.topoZoom || 1) * 100)}%</button>
+                  <button type="button" class="btn xs" id="btnTopoZoomIn" aria-label="지도 확대" title="확대 (+)">+</button>
+                  <button type="button" class="btn xs active" id="btnTopoReset" aria-label="지도 화면 맞춤" aria-pressed="true" title="전체 지도 화면 맞춤">맞춤</button>
+                </div>
+              </div>
+            </div>
+            <div class="topo-canvas full-topo-canvas svg-pz-viewport" id="topoViewport" tabindex="0" role="region" aria-label="컴퓨터 연결 지도 캔버스" data-graph-w="${svgW}" data-graph-h="${svgH}" data-graph-key="topo:${svgW}x${svgH}:${devs.length}:${state.topoBubbles ? 1 : 0}">
+              <div class="svg-pz-stage" id="topoStage" style="width:${svgW}px;height:${svgH}px">
+                <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" preserveAspectRatio="xMidYMid meet">
+                  <defs>
+                    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--cyan)"/>
+                    </marker>
+                    ${arcDefs.join('')}
+                  </defs>
+                  <g class="topo-node" id="topoHubNode" style="cursor:pointer">
+                    <rect x="${hubX - hubW / 2}" y="${hubTop}" width="${hubW}" height="${hubH}" rx="12" fill="var(--surface-2)" stroke="var(--cyan)" stroke-width="2"/>
+                    <text x="${hubX}" y="${hubTop + 23}" text-anchor="middle" font-size="12.5" font-weight="800" fill="var(--text)">teamd 중앙 허브</text>
+                    <text x="${hubX}" y="${hubTop + 40}" text-anchor="middle" font-size="10" font-family="monospace" fill="var(--cyan)">:8787 · ${state.sseConnected ? 'SSE LIVE' : 'HTTP'}</text>
+                  </g>
+                  ${svgNodes}
+                  ${pairArcsSvg}
+                  ${bubblesSvg}
+                </svg>
+              </div>
+              <div class="svg-pz-hint" aria-hidden="true">휠·두 손가락 줌 · 드래그 이동 · 더블클릭 100%/맞춤</div>
+            </div>
+            <div class="mob-topo-bar" role="toolbar" aria-label="모바일 지도 줌 및 전체화면">
+              <button type="button" class="btn sm" id="btnMobTopoOut" aria-label="지도 축소">−</button>
+              <button type="button" class="btn sm" id="btnMobTopoActual" aria-label="지도 100% 실제 크기">100%</button>
+              <button type="button" class="btn sm" id="btnMobTopoFit" aria-label="지도 화면 맞춤">맞춤</button>
+              <button type="button" class="btn sm" id="btnMobTopoIn" aria-label="지도 확대">+</button>
+              <button type="button" class="btn sm primary" id="btnMobTopoFull" aria-label="지도 전체화면 전환" aria-pressed="${state.mobTopoFullscreen ? 'true' : 'false'}">${state.mobTopoFullscreen ? '축소' : '전체화면'}</button>
+            </div>
+            <div class="topo-legend-bar">
+              <div class="topo-legend-items tabular-nums">
+                <span><span class="dot ok"></span> 켜짐 (${freshCnt})</span>
+                <span><span class="dot warn"></span> 신호 느림 (${agingCnt})</span>
+                <span><span class="dot stale"></span> 신호 없음 (${quietCnt})</span>
+                <span class="mob-hide-kbd">하는 중 할일 ${totalActiveTasks}건</span>
+              </div>
+              <span class="mob-hide-kbd">${state.sseConnected ? 'SSE 실시간 연결' : 'HTTP 폴링'}</span>
+            </div>
+          </div>
         </div>
-      ` : ''}
+      </details>
+
+      <details class="mob-edit-disclosure dev-fold-sec" id="devTechTableDetails"${state.deviceTableOpen ? ' open' : ''} style="margin-top:8px">
+        <summary class="mob-edit-summary" id="btnToggleDevTable">상세 기술 표 · Tailscale IP · 토큰 (${devs.length}대) <span class="mob-edit-chev" aria-hidden="true">▾</span></summary>
+        <div class="mob-edit-body">
+          <div class="tbl-wrap dev-tbl-desktop">
+            <table>
+              <thead><tr><th>표시명</th><th>Tailscale IP</th><th>상태</th><th>프로젝트</th><th>소속 에이전트</th><th>신호</th><th>관리</th></tr></thead>
+              <tbody>
+                ${devs.map(d => {
+                  const hb = hbClass(d);
+                  return `
+                  <tr>
+                    <td><button type="button" class="insp-ref-row-title" data-ref="device:${esc(d.host_id)}"><b>${esc(d.display_name || '컴퓨터')}</b></button></td>
+                    <td class="mono">${esc(d.tailscale_ip || '-')}</td>
+                    <td><span class="badge ${d.status === 'revoked' ? 'danger' : 'ok'}">${d.status === 'revoked' ? '해지됨' : '등록됨'}</span></td>
+                    <td>${deviceProjectBadgeHtml(d) || '<span class="muted">전체</span>'}</td>
+                    <td>${(d.members || []).map(m => { const c = peerColor(m.peer_id); const lbl = (m.display_name && !/^mcp-/i.test(m.display_name)) ? m.display_name : humanRoleLabel(m.role || 'coder'); return `<span class="badge" style="border-color:${c.bd};color:${c.tx || c.bg}">${esc(lbl)}</span>`; }).join(' ') || '-'}</td>
+                    <td><span class="hb-meter"><span class="dot ${hb.dot}"></span><span class="badge ${hb.cls}">${esc(hb.lbl)}</span><span class="muted">${fmtTimeAgo(d.last_seen_at)}</span></span></td>
+                    <td style="white-space:nowrap">
+                      <button class="btn xs" data-rotate-tok="${esc(d.host_id)}">토큰 재발급</button>
+                      <button class="btn xs danger-outline" data-unreg-dev="${esc(d.host_id)}">해지</button>
+                    </td>
+                  </tr>
+                `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
     `;
 
     el.querySelector('#btnAddDevice').addEventListener('click', openAddDeviceModal);
+    const clearTeamFilter = () => {
+      state.teamStatusFilter = '';
+      syncUrlHashState({ mode: 'replace' });
+      renderDevicesView(el);
+    };
+    el.querySelector('#btnClearTeamStatusFilter')?.addEventListener('click', clearTeamFilter);
+    el.querySelector('#btnClearTeamStatusFilterEmpty')?.addEventListener('click', clearTeamFilter);
     el.querySelectorAll('#devDeskSeg [data-dev-desk]').forEach(b => b.addEventListener('click', () => {
       state.devDeskView = b.dataset.devDesk || 'all';
       el.setAttribute('data-dev-desk', state.devDeskView);
@@ -1035,6 +1121,7 @@
     el.querySelectorAll('[data-roster-area]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
       const areaId = b.dataset.rosterArea;
+      if (areaId && typeof openRef === 'function') { await openRef({ kind: 'area', id: areaId }); return; }
       state.tab = 'areas';
       syncTabUi();
       await refreshAll();
@@ -1044,6 +1131,7 @@
     el.querySelectorAll('[data-roster-task]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
       const taskId = b.dataset.rosterTask;
+      if (taskId && typeof openRef === 'function') { await openRef({ kind: 'task', id: taskId }); return; }
       state.tab = 'tasks';
       syncTabUi();
       await refreshAll();
@@ -1065,7 +1153,7 @@
       triggerMobHaptic();
       renderDevicesView(el);
     };
-    const focusQuietDevice = () => {
+    const focusQuietDevice = async () => {
       const scopedQuiet = projectScoped && state.devShowProjectOnly
         ? quietDevs.filter(deviceInCurrentProject)
         : quietDevs;
@@ -1080,8 +1168,7 @@
         try { localStorage.setItem('pt.topo.hideOffline', '0'); } catch {}
       }
       triggerMobHaptic();
-      openDeviceInspector(target);
-      renderDevicesView(el);
+      await openRef({ kind: 'device', id: target.host_id });
       requestAnimationFrame(() => {
         const escId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
           ? CSS.escape(target.host_id)
@@ -1094,9 +1181,19 @@
     };
     el.querySelectorAll('[data-focus-quiet-dev]').forEach(btn => btn.addEventListener('click', focusQuietDevice));
     el.querySelector('#btnMobDevHideOffline')?.addEventListener('click', toggleOfflineDevices);
+    el.querySelector('#btnInlineHideOffline')?.addEventListener('click', toggleOfflineDevices);
     el.querySelector('#btnMobBrokerSync')?.addEventListener('click', syncBroker);
+    const devTopoDetails = el.querySelector('#devTopoDetails');
+    devTopoDetails?.addEventListener('toggle', () => {
+      if (devTopoDetails.open) requestAnimationFrame(() => el.querySelector('#btnTopoReset')?.click());
+    });
+    const devTechDetails = el.querySelector('#devTechTableDetails');
+    devTechDetails?.addEventListener('toggle', () => {
+      state.deviceTableOpen = devTechDetails.open;
+    });
     const setTopoFullscreen = (open) => {
       state.mobTopoFullscreen = Boolean(open);
+      if (state.mobTopoFullscreen && devTopoDetails) devTopoDetails.open = true;
       const box = el.querySelector('#topoBox');
       if (box) box.classList.toggle('mob-fullscreen', state.mobTopoFullscreen);
       const fullBtn = el.querySelector('#btnMobTopoFull');
@@ -1119,20 +1216,28 @@
     el.querySelector('#btnMobTopoFit')?.addEventListener('click', () => el.querySelector('#btnTopoReset')?.click());
     el.querySelector('#btnMobTopoFull')?.addEventListener('click', () => setTopoFullscreen(!state.mobTopoFullscreen));
     el.querySelector('#btnMobTopoFsClose')?.addEventListener('click', () => setTopoFullscreen(false));
+    el.querySelectorAll('[data-dev-handoff]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const hid = btn.dataset.devHandoff;
+      if (hid) openRef({ kind: 'device', id: hid }, { deviceOpts: { openHandoff: true } });
+    }));
     el.querySelectorAll('[data-mob-dev-card]').forEach(card => card.addEventListener('click', e => {
       if (e.target.closest('button')) return;
-      const d = state.devices.find(x => x.host_id === card.dataset.mobDevCard);
-      if (d) openDeviceInspector(d);
+      const hid = card.dataset.mobDevCard;
+      if (hid) { e.preventDefault(); openRef({ kind: 'device', id: hid }); }
     }));
     el.querySelectorAll('[data-mob-dev-inspect]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const d = state.devices.find(x => x.host_id === btn.dataset.mobDevInspect);
-      if (d) openDeviceInspector(d);
+      const hid = btn.dataset.mobDevInspect;
+      if (hid) openRef({ kind: 'device', id: hid });
     }));
     el.querySelectorAll('[data-mob-dev-manage]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const d = state.devices.find(x => x.host_id === btn.dataset.mobDevManage);
-      if (d) openDeviceInspector(d, { openUnreg: false });
+      const hid = btn.dataset.mobDevManage;
+      if (hid) openRef({ kind: 'device', id: hid }, { deviceOpts: { openUnreg: false } });
     }));
     el.querySelector('#btnBrokerSync')?.addEventListener('click', syncBroker);
     el.querySelector('#btnTopoHideOffline')?.addEventListener('click', toggleOfflineDevices);
@@ -1146,9 +1251,9 @@
         topoNodes.forEach(other => other.classList.remove('topo-dim'));
       });
     });
-    el.querySelector('#btnTopoPairLinks').addEventListener('click', () => { state.topoPairLinks = !state.topoPairLinks; renderDevicesView(el); });
-    el.querySelector('#btnTopoBubbles').addEventListener('click', () => { state.topoBubbles = !state.topoBubbles; renderDevicesView(el); });
-    el.querySelector('#btnTopoPause').addEventListener('click', () => { state.topoPaused = !state.topoPaused; renderDevicesView(el); });
+    el.querySelector('#btnTopoPairLinks')?.addEventListener('click', () => { state.topoPairLinks = !state.topoPairLinks; renderDevicesView(el); });
+    el.querySelector('#btnTopoBubbles')?.addEventListener('click', () => { state.topoBubbles = !state.topoBubbles; renderDevicesView(el); });
+    el.querySelector('#btnTopoPause')?.addEventListener('click', () => { state.topoPaused = !state.topoPaused; renderDevicesView(el); });
     flushPanZoomCleanups();
     const topoVp = el.querySelector('#topoViewport');
     const topoStage = el.querySelector('#topoStage');
@@ -1168,23 +1273,19 @@
         onTransform: vs => { state.topoZoom = vs.scale; }
       });
     }
-    el.querySelector('#btnToggleDevTable').addEventListener('click', () => { state.deviceTableOpen = !state.deviceTableOpen; renderDevicesView(el); });
     el.querySelector('#topoHubNode')?.addEventListener('click', () => { openHubInspector(); renderDevicesView(el); });
     el.querySelectorAll('[data-rotate-tok]').forEach(b => b.addEventListener('click', () => rotateDeviceToken(b.dataset.rotateTok)));
-    el.querySelectorAll('[data-unreg-dev]').forEach(b => b.addEventListener('click', () => {
-      const d = state.devices.find(x => x.host_id === b.dataset.unregDev);
-      if (d) openDeviceInspector(d, { openUnreg: true });
+    el.querySelectorAll('[data-unreg-dev]').forEach(b => b.addEventListener('click', e => {
+      const hid = b.dataset.unregDev;
+      if (hid) { e.preventDefault(); openRef({ kind: 'device', id: hid }, { deviceOpts: { openUnreg: true } }); }
     }));
-    el.querySelectorAll('[data-topo-dev]').forEach(g => g.addEventListener('click', () => {
-      const d = state.devices.find(x => x.host_id === g.dataset.topoDev);
-      if (d) { openDeviceInspector(d); renderDevicesView(el); }
+    el.querySelectorAll('[data-topo-dev]').forEach(g => g.addEventListener('click', e => {
+      const hid = g.dataset.topoDev;
+      if (hid) { e.preventDefault(); openRef({ kind: 'device', id: hid }); }
     }));
-    el.querySelectorAll('[data-topo-member]').forEach(g => g.addEventListener('click', () => {
+    el.querySelectorAll('[data-topo-member]').forEach(g => g.addEventListener('click', e => {
       const pid = g.dataset.topoMember;
-      for (const d of state.devices) {
-        const m = (d.members || []).find(x => x.peer_id === pid);
-        if (m) { openMemberInspector(m, d); renderDevicesView(el); break; }
-      }
+      if (pid) { e.preventDefault(); openRef({ kind: 'person', id: pid }); }
     }));
     el.querySelectorAll('[data-topo-pair]').forEach(g => g.addEventListener('click', () => {
       const [fromId, toId] = String(g.dataset.topoPair || '').split('|');
@@ -1210,10 +1311,15 @@
       <div class="insp-sec">
         <h4>실시간 연결 상태</h4>
         <div style="font-size:11.5px"><b>SSE 스트림:</b> ${state.sseConnected ? '연결됨 (LIVE)' : '폴링/대기'}</div>
-        <div style="font-size:11.5px"><b>온라인 장치:</b> ${dc.online} / ${dc.total}대${dc.quiet > 0 ? ` · 조용한 장치 ${dc.quiet}대` : ''}</div>
-        <button class="btn sm primary" id="btnHubAddDev">+ 새 장치 등록</button>
+        <div style="font-size:11.5px" class="tabular-nums"><b>켜진 컴퓨터:</b> ${dc.online} / ${dc.total}대${dc.quiet > 0 ? ` · 신호 없음 ${dc.quiet}대` : ''}</div>
+        <button class="btn sm primary" id="btnHubAddDev">+ 새 컴퓨터 등록</button>
       </div>
-      ${renderBridgeInspectorSection('', '')}
+      <div class="insp-sec">
+        <details class="mob-edit-disclosure">
+          <summary class="mob-edit-summary">주고받은 메시지 <span class="mob-edit-chev" aria-hidden="true">▾</span></summary>
+          <div class="mob-edit-body">${renderBridgeInspectorSection('', '')}</div>
+        </details>
+      </div>
     `, { type: 'hub', id: 'teamd', title: 'teamd :8787', data: {} });
     document.getElementById('btnHubAddDev')?.addEventListener('click', openAddDeviceModal);
     bindBridgeInspectorEvents(openHubInspector);
@@ -1221,26 +1327,34 @@
 
   function openMemberInspector(m, d) {
     const skills = parseList(m.skills);
-    const assigned = state.tasks.filter(t => t.assignee_id === m.peer_id);
-    const dp = devicePresenceMeta(d);
-    setInspector('에이전트 팀원', `${m.display_name || m.peer_id} (${m.peer_id})`, `
-      <div class="insp-sec">
+    const assigned = state.tasks.filter(t => t.assignee_id === m.peer_id && !isHumanAssignedTask(t));
+    const dp = ptDevicePresenceDisplay(d);
+    const cleanName = (m.display_name && !/^mcp-/i.test(m.display_name)) ? m.display_name : humanRoleLabel(m.role || 'coder');
+    const devName = d.display_name || '컴퓨터';
+    setInspector('에이전트', cleanName, `
+      <div class="insp-sec mob-insp-readfirst">
+        <h4>핵심 요약 ${inspIdCopyBarHtml(m.peer_id)}</h4>
         <div style="display:flex;align-items:center;gap:9px">
           ${agentAvatarHtml(m.peer_id, 34, true, dp.presence === 'online')}
           <div>
-            <div style="font:800 12.5px var(--sans)">${esc(m.peer_id)}</div>
-            <div class="mono muted" style="font-size:10.5px">${esc(d.display_name)} (${esc(d.host_id)}) · ${esc(humanRoleLabel(m.role || 'coder'))}</div>
+            <div style="font:800 12.5px var(--sans)">${esc(cleanName)}</div>
+            <div class="muted" style="font-size:11.5px">${inspRefBtnHtml('device', d.host_id, devName, { inline: true })} · ${esc(humanRoleLabel(m.role || 'coder'))}</div>
           </div>
         </div>
-        <div style="font-size:11.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b>장치 신호:</b> <span class="badge ${dp.cls}">${esc(dp.lbl)}</span></div>
-        <div style="font-size:11.5px"><b>에이전트 ID:</b> <code>${esc(m.agent_id || '-')}</code> · 슬롯 ${m.active_tasks || 0}/${m.capacity || 1}${Number(m.quiet_tasks || 0) > 0 ? ` · 멈춘 것 같음 ${Number(m.quiet_tasks)}` : ''}</div>
-        <div style="display:flex;gap:4px;flex-wrap:wrap">${skills.map(s => `<span class="badge cyan">${esc(s)}</span>`).join('')}</div>
+        <div style="font-size:11.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px"><b>컴퓨터 신호:</b> <span class="badge ${dp.cls}">${esc(dp.lbl)}</span></div>
+        <div style="font-size:11.5px" class="tabular-nums"><b>하는 중 할일:</b> ${m.active_tasks || 0}/${m.capacity || 1}${Number(m.quiet_tasks || 0) > 0 ? ` · 신호 없음 ${Number(m.quiet_tasks)}` : ''}</div>
+        ${skills.length ? `<div style="display:flex;gap:4px;flex-wrap:wrap">${skills.map(s => `<span class="badge cyan">${esc(s)}</span>`).join('')}</div>` : ''}
       </div>
       <div class="insp-sec">
-        <h4>할당 과제 (${assigned.length})</h4>
-        ${assigned.length ? assigned.map(t => `<div style="font-size:11px"><b>${esc(fmtHumanId(t.task_id, 'task'))}</b> ${esc(t.title)} ${statusBadge(t.status)}</div>`).join('') : '<div class="muted" style="font-size:11px">할당된 과제가 없습니다.</div>'}
+        <h4 class="tabular-nums">맡은 할일 (${assigned.length})</h4>
+        ${assigned.length ? `<div class="insp-ref-list">${assigned.map(t => inspTaskRowHtml(t, { showDue: true })).join('')}</div>` : '<div class="muted" style="font-size:11.5px">맡은 할일이 없습니다.</div>'}
       </div>
-      ${renderBridgeInspectorSection(m.peer_id, '')}
-    `, { type: 'member', id: m.peer_id, title: m.peer_id, data: m });
+      <div class="insp-sec">
+        <details class="mob-edit-disclosure">
+          <summary class="mob-edit-summary">주고받은 메시지 <span class="mob-edit-chev" aria-hidden="true">▾</span></summary>
+          <div class="mob-edit-body">${renderBridgeInspectorSection(m.peer_id, '')}</div>
+        </details>
+      </div>
+    `, { type: 'member', id: m.peer_id, title: cleanName, data: m });
     bindBridgeInspectorEvents(() => openMemberInspector(m, d));
   }

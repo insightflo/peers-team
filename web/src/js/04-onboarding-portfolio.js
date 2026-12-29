@@ -1089,25 +1089,360 @@
     return Array.from(byId.values());
   }
 
-  function buildCurrentHomeModel(nowMs) {
+  function buildCurrentHomeModel(nowMs, projectIdOverride = undefined) {
     const homeMilestones = hmMergeMilestones(
       state.overview?.milestones,
       state.milestones,
       state.wbs && state.wbs.milestones
     );
+    const scopePid = projectIdOverride !== undefined ? String(projectIdOverride || '') : (state.projectId || '');
     return buildHomeModel({
       tasks: Array.isArray(state.tasks) ? state.tasks : null,
       milestones: homeMilestones,
       devices: Array.isArray(state.devices) ? state.devices : null,
       inbox: Array.isArray(state.inbox) ? state.inbox : null,
+      threads: Array.isArray(state.threads) ? state.threads : [],
       flow: state.flow ?? state.overview?.flow ?? null,
       projects: Array.isArray(state.projects) ? state.projects : [],
       areas: Array.isArray(state.areas) ? state.areas : [],
       people: Array.isArray(state.people) ? state.people : [],
-      projectId: state.projectId || '',
+      projectId: scopePid,
       now: nowMs !== undefined ? nowMs : Date.now(),
-      overview: state.overview || null,
+      overview: projectIdOverride !== undefined ? null : (state.overview || null),
     });
+  }
+
+  // v0.2.8 item 3 & 14: 홈과 결정 화면("확인할 일")이 공유하는 단일 목록 렌더러 & 인라인 액션 바인더
+  function renderUnifiedInboxListHtml(rows, opts = {}) {
+    const list = Array.isArray(rows) ? rows : [];
+    const listId = opts.id ? ` id="${esc(opts.id)}"` : '';
+    const showMeta = Boolean(opts.showMeta);
+    const resolveConflictTitle = cid => {
+      const hit = (state.tasks || []).find(t => t && t.task_id === cid);
+      return (hit && hit.title) ? hit.title : cid;
+    };
+    return `<div class="hm-inbox-list"${listId}>
+      ${list.map((row, idx) => {
+        const refKind = row.targetType === 'inflight' ? 'pr' : (row.targetType || 'task');
+        const refId = String(row.targetId || '').trim();
+        const inboxKindAttr = row.actions[0]?.inboxKind || (row.linkMeta ? 'link_unconfirmed' : (row.conflictMeta ? 'link_conflict' : ''));
+        const detailHtml = row.linkMeta
+          ? `<div class="hm-link-meta">
+              <span class="hm-link-field"><b>할일</b> ${row.linkMeta.taskId ? refHtml({ kind: 'task', id: row.linkMeta.taskId, label: row.linkMeta.taskTitle || '할일', cls: 'hm-link-task-link' }) : esc(row.linkMeta.taskTitle || '—')}${row.linkMeta.areaLabel ? ` <span class="muted">(${esc(row.linkMeta.areaLabel)})</span>` : ''}</span>
+              <span class="hm-link-field"><b>보낸 컴퓨터</b> ${row.linkMeta.reporterHostId ? refHtml({ kind: 'device', id: row.linkMeta.reporterHostId, label: row.linkMeta.reporterHostId, cls: 'hm-link-task-link' }) : '—'}</span>
+              <span class="hm-link-field"><b>커밋</b> ${row.linkMeta.targetHead ? `<code class="hm-link-code tabular-nums" title="${esc(row.linkMeta.targetHead)}">${esc(row.linkMeta.shortHead)}</code>` : '—'}</span>
+              <span class="hm-link-field"><b>fork_id</b> <code class="hm-link-code">${esc(row.linkMeta.forkId || '—')}</code></span>
+            </div>`
+          : row.conflictMeta
+            ? `<div class="hm-link-meta is-conflict">
+                <span class="hm-link-field"><b>fork_id</b> <code class="hm-link-code">${esc(row.conflictMeta.forkId || '—')}</code></span>
+                <span class="hm-link-field"><b>충돌 할일</b> ${row.conflictMeta.conflictingTaskIds.length
+                  ? row.conflictMeta.conflictingTaskIds.map(cid => refHtml({ kind: 'task', id: cid, label: resolveConflictTitle(cid), cls: 'hm-link-task-link' })).join(' ')
+                  : '—'}</span>
+              </div>`
+            : (refId
+              ? `<button type="button" class="hm-inbox-reason pt-ref-block" data-ref="${esc(`${refKind}:${refId}`)}">${esc(row.reason)}</button>`
+              : `<div class="hm-inbox-reason" data-noref="no-target">${esc(row.reason)}</div>`);
+        const areasList = Array.isArray(row.areas) ? row.areas.filter(Boolean) : [];
+        const metaChips = [];
+        if (showMeta) {
+          if (areasList.length >= 2) metaChips.push(`<span class="badge" data-noref="impact-summary">영향: ${esc(areasList.join(', '))}</span>`);
+          else if (areasList.length === 1) {
+            const aName = areasList[0];
+            const realArea = (aName === '공용' || aName === '공통') ? null : (state.areas || []).find(x => x && (x.area_id === aName || x.name === aName));
+            if (realArea) metaChips.push(refHtml({ kind: 'area', id: realArea.area_id, label: aName, cls: 'badge' }));
+            else metaChips.push(`<span class="badge" data-noref="${esc(aName)}">${esc(aName)}</span>`);
+          }
+          if (row.waitAgeLabel) metaChips.push(`<span class="muted tabular-nums" data-noref="wait-age" style="font-size:11px">${esc(row.waitAgeLabel)}</span>`);
+        } else if (areasList.length >= 2) {
+          metaChips.push(`<span class="badge" data-noref="impact-summary">영향: ${esc(areasList.join(', '))}</span>`);
+        }
+        const titleHtml = refId
+          ? refHtml({ kind: refKind, id: refId, label: row.title, cls: 'hm-inbox-title pt-ref-title', title: `${row.title} 열기` })
+          : `<div class="hm-inbox-title" title="${esc(row.title)}" data-noref="no-target">${esc(row.title)}</div>`;
+        return `
+        <div class="hm-inbox-item" data-hm-row="${idx}" data-hm-key="${esc(row.key)}" data-hm-target-id="${esc(refId)}" data-hm-target-type="${esc(row.targetType)}" data-hm-inbox-kind="${esc(inboxKindAttr)}">
+          <div class="hm-inbox-row">
+            <span class="hm-kind-pill tone-${esc(row.tone)}" data-noref="status-label">${esc(row.kindLabel)}</span>
+            <div class="hm-inbox-copy">
+              ${titleHtml}
+              ${detailHtml}
+              ${metaChips.length ? `<div class="hm-inbox-meta" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:4px">${metaChips.join('')}</div>` : ''}
+            </div>
+            ${row.actions.length ? `<div class="hm-inbox-acts">
+              ${row.actions.map(act => `<button type="button" class="btn sm ${act.primary ? 'primary' : ''}" data-hm-act="${esc(act.action)}" data-hm-target-type="${esc(act.targetType)}" data-hm-target-id="${esc(act.targetId)}" data-hm-evidence-id="${esc(act.evidenceId || '')}" data-hm-inbox-kind="${esc(act.inboxKind || '')}" data-hm-proj="${esc(row.projectId || '')}" aria-label="${esc(`${row.title} ${act.label}`)}">${esc(act.label)}</button>`).join('')}
+            </div>` : ''}
+          </div>
+          <div class="hm-inline-slot" hidden></div>
+          <div class="hm-row-err" role="alert" hidden></div>
+        </div>`;
+      }).join('')}
+    </div>`;
+  }
+
+  function bindUnifiedInboxActions(rootEl, opts = {}) {
+    if (!rootEl) return;
+    const stayOnInbox = Boolean(opts.stayOnInbox);
+    rootEl.querySelectorAll('[data-hm-act]').forEach(btn => btn.addEventListener('click', async ev => {
+      ev.stopPropagation();
+      const act = btn.dataset.hmAct;
+      const targetType = btn.dataset.hmTargetType;
+      const targetId = btn.dataset.hmTargetId;
+      const evidenceId = btn.dataset.hmEvidenceId || '';
+      const inboxKind = btn.dataset.hmInboxKind || '';
+      const itemEl = btn.closest('.hm-inbox-item');
+      const siblingBtns = itemEl ? Array.from(itemEl.querySelectorAll('[data-hm-act]')) : [btn];
+      const errEl = itemEl ? itemEl.querySelector('.hm-row-err') : null;
+      const setErr = msg => {
+        if (errEl) {
+          errEl.textContent = msg || '';
+          errEl.hidden = !msg;
+        }
+      };
+      setErr('');
+      const origTxt = btn.textContent;
+      siblingBtns.forEach(b => { b.disabled = true; });
+      try {
+        const findTask = id => (state.tasks || []).find(t => t && t.task_id === id) || null;
+        const findInflight = id => {
+          const secs = (state.inflight && Array.isArray(state.inflight.sections)) ? state.inflight.sections : [];
+          for (const sec of secs) {
+            const hit = (sec.items || []).find(it => it && (String(it.id || '') === String(id) || String(it.task_id || '') === String(id)));
+            if (hit) return hit;
+          }
+          return null;
+        };
+        const closeInlineSlot = slot => {
+          if (!slot) return;
+          slot.hidden = true;
+          slot.innerHTML = '';
+          if (slot.dataset) {
+            delete slot.dataset.mode;
+            delete slot.dataset.lastTouchedAt;
+          }
+        };
+        const touchInlineSlot = slot => {
+          if (!slot || slot.hidden || !slot.dataset) return;
+          if (!String(slot.dataset.mode || '').trim()) return;
+          slot.dataset.lastTouchedAt = String(Date.now());
+        };
+        const bindInlineSlotTouch = slot => {
+          if (!slot || slot._hmTouchBound || typeof slot.addEventListener !== 'function') return;
+          slot._hmTouchBound = true;
+          for (const evt of ['input', 'keydown', 'pointerdown', 'click', 'focusin']) {
+            slot.addEventListener(evt, () => touchInlineSlot(slot));
+          }
+        };
+        const flushAfterInlineClose = () => {
+          if (typeof flushPendingSseRefresh === 'function') flushPendingSseRefresh();
+        };
+        if (act === 'unblock') {
+          if (!targetId) throw new Error('대상 할일 ID가 없습니다.');
+          const slotEl = itemEl ? itemEl.querySelector('.hm-inline-slot') : null;
+          if (!slotEl) throw new Error('입력 영역을 열지 못했어요.');
+          const wasOpen = !slotEl.hidden && slotEl.dataset.mode === 'unblock';
+          rootEl.querySelectorAll('.hm-inline-slot').forEach(closeInlineSlot);
+          if (wasOpen) {
+            flushAfterInlineClose();
+            return;
+          }
+          slotEl.dataset.mode = 'unblock';
+          slotEl.dataset.lastTouchedAt = String(Date.now());
+          bindInlineSlotTouch(slotEl);
+          slotEl.hidden = false;
+          slotEl.innerHTML = `
+            <div class="hm-inline-panel" role="form" aria-label="막힘 풀어 주기">
+              <input type="text" class="hm-inline-inp" placeholder="풀어 주는 이유나 답글 (선택)" maxlength="300" aria-label="풀어 주는 이유나 답글">
+              <div class="hm-inline-acts">
+                <button type="button" class="btn sm primary" data-hm-unblock-confirm="1">확인</button>
+                <button type="button" class="btn sm ghost" data-hm-inline-cancel="1">취소</button>
+              </div>
+            </div>`;
+          const inp = slotEl.querySelector('.hm-inline-inp');
+          const confirmBtn = slotEl.querySelector('[data-hm-unblock-confirm]');
+          const cancelBtn = slotEl.querySelector('[data-hm-inline-cancel]');
+          const doUnblock = async () => {
+            setErr('');
+            const note = String((inp && inp.value) || '').trim();
+            confirmBtn.disabled = true;
+            try {
+              if (note) {
+                await api(`/api/tasks/${encodeURIComponent(targetId)}/comments`, {
+                  method: 'POST',
+                  body: JSON.stringify({ author: 'human', body: note, entry_kind: 'comment' }),
+                });
+              }
+              const tk = findTask(targetId);
+              const nextSt = (tk && taskContinueTarget(tk.status)) || 'queued';
+              const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
+                method: 'POST',
+                body: JSON.stringify({ status: nextSt, actor: 'human' }),
+              });
+              toast(`${(tk && tk.title) || '할일'} 막힘을 풀었어요.`, 'ok', undoToastAction(r?._undoEntryId));
+              closeInlineSlot(slotEl);
+              const hadPending = Boolean(state.pendingSseRefresh);
+              flushAfterInlineClose();
+              if (!hadPending || state.pendingSseRefresh) {
+                state.pendingSseRefresh = false;
+                await refreshAll();
+              }
+            } catch (e2) {
+              setErr((e2 && e2.message) ? e2.message : '막힘 해제에 실패했어요.');
+              confirmBtn.disabled = false;
+            }
+          };
+          confirmBtn?.addEventListener('click', doUnblock);
+          cancelBtn?.addEventListener('click', () => { closeInlineSlot(slotEl); flushAfterInlineClose(); });
+          inp?.addEventListener('keydown', e2 => {
+            if (e2.key === 'Enter') { e2.preventDefault(); doUnblock(); }
+            else if (e2.key === 'Escape') { closeInlineSlot(slotEl); flushAfterInlineClose(); }
+          });
+          inp?.focus();
+          return;
+        } else if (act === 'close') {
+          if (!targetId) throw new Error('대상 할일 ID가 없습니다.');
+          const tk = findTask(targetId);
+          const st = String((tk && tk.status) || '').trim().toLowerCase();
+          const tkHasPr = Boolean(tk && tk.pr_number !== null && tk.pr_number !== undefined && tk.pr_number !== '' && typeof tk.pr_number !== 'boolean' && Number.isFinite(Number(tk.pr_number)) && Number(tk.pr_number) > 0);
+          if (!tk || tkHasPr || inboxKind === 'member_check' || st !== 'verified') {
+            if (tkHasPr) {
+              const inf = findInflight(targetId);
+              if (inf) { await openInflightInspector(inf); return; }
+            }
+            if (tk) { await openRef({ kind: 'task', id: tk.task_id }); return; }
+            await openList({ kind: 'task', filter: state.projectId ? { project: state.projectId } : {} });
+            return;
+          }
+          const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
+            method: 'POST',
+            body: JSON.stringify({ status: 'done', actor: 'human' }),
+          });
+          toast(`${tk.title || '할일'} 마감 처리했어요.`, 'ok', undoToastAction(r?._undoEntryId));
+          await refreshAll();
+        } else if (act === 'inspect') {
+          if (targetType === 'inflight' || inboxKind === 'merge_pr') {
+            const inf = findInflight(targetId);
+            if (inf) { await openRef({ kind: 'pr', id: inf.id || inf.pr_number }); return; }
+          }
+          const tk = findTask(targetId);
+          if (tk) { await openRef({ kind: 'task', id: tk.task_id }); return; }
+          await openList({ kind: 'task', filter: state.projectId ? { project: state.projectId } : {} });
+        } else if (act === 'reassign') {
+          const tk = findTask(targetId);
+          if (!tk) throw new Error('해당 할일을 찾을 수 없습니다.');
+          const slotEl = itemEl ? itemEl.querySelector('.hm-inline-slot') : null;
+          if (!slotEl) throw new Error('확인 영역을 열지 못했어요.');
+          const wasOpen = !slotEl.hidden && slotEl.dataset.mode === 'reassign';
+          rootEl.querySelectorAll('.hm-inline-slot').forEach(closeInlineSlot);
+          if (wasOpen) {
+            flushAfterInlineClose();
+            return;
+          }
+          const ownerLbl = (typeof hmAssigneeLabel === 'function')
+            ? hmAssigneeLabel(tk)
+            : (tk.assignee_person || tk.assignee_host || tk.assignee_id || '현재 담당');
+          slotEl.dataset.mode = 'reassign';
+          slotEl.dataset.lastTouchedAt = String(Date.now());
+          bindInlineSlotTouch(slotEl);
+          slotEl.hidden = false;
+          slotEl.innerHTML = `
+            <div class="hm-inline-panel" role="region" aria-label="다시 맡기기 확인">
+              <p class="hm-inline-msg">${esc(ownerLbl)}에서 떼어 다른 쪽이 맡게 할까요?</p>
+              <div class="hm-inline-acts">
+                <button type="button" class="btn sm primary" data-hm-reassign-confirm="1">떼고 다시 맡기기</button>
+                <button type="button" class="btn sm ghost" data-hm-inline-cancel="1">취소</button>
+              </div>
+            </div>`;
+          const confirmBtn = slotEl.querySelector('[data-hm-reassign-confirm]');
+          const cancelBtn = slotEl.querySelector('[data-hm-inline-cancel]');
+          confirmBtn?.addEventListener('click', async () => {
+            setErr('');
+            confirmBtn.disabled = true;
+            try {
+              const curSt = String(tk.status || '').trim().toLowerCase();
+              const canRequeue = ['dispatched', 'accepted', 'running', 'verifying', 'verified', 'blocked'].includes(curSt);
+              if (canRequeue) {
+                await api(`/api/tasks/${encodeURIComponent(tk.task_id)}/transition`, {
+                  method: 'POST',
+                  body: JSON.stringify({ status: 'requeued', actor: 'human' }),
+                });
+              }
+              await api(`/api/tasks/${encodeURIComponent(tk.task_id)}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ assignee_id: null, actor: 'human' }),
+              });
+              tk.status = canRequeue ? 'requeued' : tk.status;
+              tk.assignee_id = null;
+              tk.assignee_person_id = null;
+              toast(`${tk.title || '할일'} 담당을 떼어 다시 맡길 수 있게 했어요.`, 'ok');
+              closeInlineSlot(slotEl);
+              const hadPending = Boolean(state.pendingSseRefresh);
+              flushAfterInlineClose();
+              if (!hadPending || state.pendingSseRefresh) {
+                state.pendingSseRefresh = false;
+                await refreshAll();
+              }
+            } catch (e2) {
+              setErr((e2 && e2.message) ? e2.message : '다시 맡기기 처리에 실패했어요.');
+              confirmBtn.disabled = false;
+            }
+          });
+          cancelBtn?.addEventListener('click', () => { closeInlineSlot(slotEl); flushAfterInlineClose(); });
+          confirmBtn?.focus();
+          return;
+        } else if (act === 'decide') {
+          if (!targetId) {
+            await openList({ kind: 'decision', filter: { view: 'room' } });
+            return;
+          }
+          if (stayOnInbox) {
+            state.activeThreadId = targetId;
+            await ensureThreadDetail(targetId, true);
+            await openThreadInspector(targetId);
+            return;
+          }
+          state.activeThreadId = targetId;
+          await openRef({ kind: 'thread', id: targetId });
+        } else if (act === 'approve') {
+          if (!targetId) throw new Error('승인 대상 ID가 없습니다.');
+          if (targetType === 'area' || inboxKind === 'area_approval') {
+            await api(`/api/areas/${encodeURIComponent(targetId)}/approve`, {
+              method: 'POST',
+              body: JSON.stringify({ approved_by: 'human' }),
+            });
+            toast('영역 경계를 승인했어요.', 'ok');
+          } else {
+            await api(`/api/tasks/${encodeURIComponent(targetId)}/approve-proposal`, {
+              method: 'POST',
+              body: JSON.stringify({}),
+            });
+            const tk = findTask(targetId);
+            toast(`${(tk && tk.title) || '제안된 할일'} 승인했어요.`, 'ok');
+          }
+          await refreshAll();
+        } else if (act === 'confirm_link' || act === 'dismiss_link') {
+          if (!targetId || !evidenceId) throw new Error('할일 ID 또는 증거 ID가 없습니다.');
+          const isConfirm = act === 'confirm_link';
+          const endpoint = isConfirm ? 'confirm-link' : 'dismiss-link';
+          await api(`/api/tasks/${encodeURIComponent(targetId)}/evidence/${encodeURIComponent(evidenceId)}/${endpoint}`, {
+            method: 'POST',
+            body: JSON.stringify({}),
+          });
+          toast(isConfirm ? '이 할일의 통과로 연결을 확인했어요.' : '연결 후보를 제외했어요.', 'ok');
+          await refreshAll();
+        } else if (act === 'view_task') {
+          if (targetId) await openRef({ kind: 'task', id: targetId });
+          else await openList({ kind: 'task', filter: state.projectId ? { project: state.projectId } : {} });
+        }
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : '처리에 실패했어요. 잠시 후 다시 시도해 주세요.';
+        setErr(msg);
+        toast(msg, 'err');
+      } finally {
+        siblingBtns.forEach(b => { b.disabled = false; });
+        btn.textContent = origTxt;
+      }
+    }));
   }
 
   function renderPortfolioView(el) {
@@ -1182,6 +1517,16 @@
       }
       return Number((s && s.task_running) || 0);
     };
+    const liveRunOfProject = p => {
+      const pid = p && p.project_id;
+      const pTasks = pid ? (state.tasks || []).filter(t => t && t.project_id === pid) : [];
+      if (pTasks.length > 0) {
+        return pTasks.filter(t => typeof tasksIsDoing === 'function'
+          ? tasksIsDoing(t)
+          : (t.status === 'running' || t.status === 'dispatched' || t.status === 'accepted')).length;
+      }
+      return liveRunOfSummary(p && p.summary);
+    };
     projs.sort((a, b) => {
       const pinDiff = Number(prefs.pinned.has(b.project_id)) - Number(prefs.pinned.has(a.project_id));
       if (pinDiff !== 0) return pinDiff;
@@ -1201,32 +1546,83 @@
 
     const hmStatus = homeModel.status;
     const hmStatusCtaHtml = hmStatus.milestoneId
-      ? `<button type="button" class="btn sm hm-status-cta" data-jump-ms="${esc(hmStatus.milestoneId)}" data-jump-ms-proj="${esc(hmStatus.projectId || '')}">목표 보기 →</button>`
+      ? refHtml({ kind: 'milestone', id: hmStatus.milestoneId, label: '목표 보기 →', cls: 'btn sm hm-status-cta' })
       : ((hmStatus.rule === 3 || hmStatus.rule === 4)
-        ? `<button type="button" class="btn sm hm-status-cta" data-home-jump="tasks">할일 보기 →</button>`
+        ? `<button type="button" class="btn sm hm-status-cta" data-list="task" data-filter="${esc(encodeRefFilter({ ...(state.projectId ? { project: state.projectId } : {}), ...(hmStatus.rule === 3 ? { status: 'blocked' } : { status: 'verified' }) }))}">할일 보기 →</button>`
         : '');
+    const hmStatusSubHtml = (() => {
+      if (!hmStatus.subtext) return '';
+      let html = esc(hmStatus.subtext);
+      if (hmStatus.blockerTaskId && hmStatus.blockerTitle) {
+        const rawBlk = esc(hmStatus.blockerTitle);
+        const linkBlk = refHtml({ kind: 'task', id: hmStatus.blockerTaskId, label: hmStatus.blockerTitle, cls: 'hm-inline-ref' });
+        html = html.replace(rawBlk, linkBlk);
+      }
+      if (hmStatus.waitingCount > 0 && Array.isArray(hmStatus.waitingTaskIds) && hmStatus.waitingTaskIds.length > 0) {
+        const waitTxt = `${hmStatus.waitingCount}개가 움직여요`;
+        const linkWait = countHtml({
+          kind: 'task',
+          filter: {
+            ...(hmStatus.milestoneId ? { milestone: hmStatus.milestoneId } : {}),
+            ids: hmStatus.waitingTaskIds.join(','),
+          },
+          count: hmStatus.waitingCount,
+          label: waitTxt,
+          cls: 'hm-inline-ref',
+        });
+        html = html.replace(esc(waitTxt), linkWait);
+      }
+      return `<p class="hm-status-sub">${html}</p>`;
+    })();
     const hmStatusHtml = `
       <section class="hm-status tone-${esc(hmStatus.tone)}" role="status" aria-live="polite" aria-label="현재 상태 요약">
         <div class="hm-status-main">
           <span class="hm-status-dot" aria-hidden="true"></span>
           <div class="hm-status-copy">
             <h3 class="hm-status-headline">${esc(hmStatus.headline)}</h3>
-            ${hmStatus.subtext ? `<p class="hm-status-sub">${esc(hmStatus.subtext)}</p>` : ''}
+            ${hmStatusSubHtml}
           </div>
         </div>
         ${hmStatusCtaHtml ? `<div class="hm-status-acts">${hmStatusCtaHtml}</div>` : ''}
       </section>`;
 
+    const hmWorkingRestCounts = homeModel.workingCounts || {};
+    const hmWorkingRestDefs = [
+      { label: '신호 없음', key: 'silent', count: hmWorkingRestCounts['신호 없음'] || 0 },
+      { label: '막힘', key: 'blocked', count: hmWorkingRestCounts['막힘'] || 0 },
+      { label: '검증 기다림', key: 'verify', count: hmWorkingRestCounts['검증 기다림'] || 0 },
+      { label: '쉬는 중', key: 'idle', count: hmWorkingRestCounts['쉬는 중'] || 0 },
+    ].filter(x => x.count > 0);
     const hmKpiHtml = `
       <section class="kpi-grid-4 hm-kpi-grid" aria-label="핵심 지표 4개">
         ${homeModel.kpis.map(k => {
+          const isZero = k.value === 0;
           const isActive = (k.key === 'progress' && prefs.filter === 'done') || (k.key === 'late' && prefs.filter === 'risk');
           const toneCls = k.tone === 'danger' ? 'hm-kpi-danger' : (k.tone === 'warn' ? 'warn' : '');
           const ariaLabel = `${k.label}: ${k.display}${k.sub ? ` (${k.sub})` : ''}`;
+          const subHtml = k.key === 'working' && hmWorkingRestDefs.length > 0
+            ? `<span class="k-sub hm-working-sub">${hmWorkingRestDefs.map(d => `<button type="button" class="hm-working-sub-btn pt-count" data-hm-working-status="${esc(d.key)}" data-noref-check="ok">${esc(d.label)} <b class="tabular-nums">${d.count}</b></button>`).join('<span class="hm-sep" aria-hidden="true"> · </span>')}</span>`
+            : `<span class="k-sub">${esc(k.sub)}</span>`;
+          if (k.key === 'working') {
+            return `<div class="kpi-card ${toneCls} ${isActive ? 'kpi-active' : ''}" data-hm-kpi-wrap="${esc(k.key)}">
+              <button type="button" class="hm-kpi-hit" data-hm-kpi="${esc(k.key)}"${isZero ? ' aria-disabled="true" data-noref="zero" disabled' : ''} aria-label="${esc(ariaLabel)}">
+                <span class="k-lbl">${esc(k.label)}</span>
+                <span class="k-val tabular-nums" data-noref="parent-hit">${esc(k.display)}</span>
+              </button>
+              ${subHtml}
+            </div>`;
+          }
+          if (isZero && (k.key === 'late' || k.key === 'inbox')) {
+            return `<div class="kpi-card is-zero ${toneCls}" aria-disabled="true" data-noref="zero" aria-label="${esc(ariaLabel)}">
+              <span class="k-lbl">${esc(k.label)}</span>
+              <span class="k-val tabular-nums" data-noref="zero">${esc(k.display)}</span>
+              ${subHtml}
+            </div>`;
+          }
           return `<div class="kpi-card clickable ${toneCls} ${isActive ? 'kpi-active' : ''}" role="button" tabindex="0" data-hm-kpi="${esc(k.key)}" aria-label="${esc(ariaLabel)}">
             <span class="k-lbl">${esc(k.label)}</span>
-            <span class="k-val tabular-nums">${esc(k.display)}</span>
-            <span class="k-sub">${esc(k.sub)}</span>
+            <span class="k-val tabular-nums" data-noref="parent-hit">${esc(k.display)}</span>
+            ${subHtml}
           </div>`;
         }).join('')}
       </section>`;
@@ -1235,41 +1631,7 @@
       ? `상위 5 / ${homeModel.inboxItems.length}건`
       : (homeModel.inboxHasData ? `${homeModel.inboxItems.length}건` : '집계 없음');
     const hmInboxBodyHtml = homeModel.topInbox.length > 0
-      ? `<div class="hm-inbox-list" id="homeInboxList">
-          ${homeModel.topInbox.map((row, idx) => {
-            const inboxKindAttr = row.actions[0]?.inboxKind || (row.linkMeta ? 'link_unconfirmed' : (row.conflictMeta ? 'link_conflict' : ''));
-            const detailHtml = row.linkMeta
-              ? `<div class="hm-link-meta">
-                  <span class="hm-link-field"><b>할일</b> ${esc(row.linkMeta.taskTitle || row.linkMeta.taskId || '—')}${row.linkMeta.areaLabel ? ` <span class="muted">(${esc(row.linkMeta.areaLabel)})</span>` : ''}</span>
-                  <span class="hm-link-field"><b>보낸 컴퓨터</b> ${esc(row.linkMeta.reporterHostId || '—')}</span>
-                  <span class="hm-link-field"><b>커밋</b> ${row.linkMeta.targetHead ? `<code class="hm-link-code tabular-nums" title="${esc(row.linkMeta.targetHead)}">${esc(row.linkMeta.shortHead)}</code>` : '—'}</span>
-                  <span class="hm-link-field"><b>fork_id</b> <code class="hm-link-code">${esc(row.linkMeta.forkId || '—')}</code></span>
-                </div>`
-              : row.conflictMeta
-                ? `<div class="hm-link-meta is-conflict">
-                    <span class="hm-link-field"><b>fork_id</b> <code class="hm-link-code">${esc(row.conflictMeta.forkId || '—')}</code></span>
-                    <span class="hm-link-field"><b>충돌 할일</b> ${row.conflictMeta.conflictingTaskIds.length
-                      ? row.conflictMeta.conflictingTaskIds.map(cid => `<button type="button" class="hm-link-task-link tabular-nums" data-hm-jump-task="${esc(cid)}">${esc(cid)}</button>`).join(' ')
-                      : '—'}</span>
-                  </div>`
-                : `<div class="hm-inbox-reason">${esc(row.reason)}</div>`;
-            return `
-            <div class="hm-inbox-item" data-hm-row="${idx}" data-hm-key="${esc(row.key)}" data-hm-target-id="${esc(row.targetId)}" data-hm-target-type="${esc(row.targetType)}" data-hm-inbox-kind="${esc(inboxKindAttr)}">
-              <div class="hm-inbox-row">
-                <span class="hm-kind-pill tone-${esc(row.tone)}">${esc(row.kindLabel)}</span>
-                <div class="hm-inbox-copy">
-                  <div class="hm-inbox-title" title="${esc(row.title)}">${esc(row.title)}</div>
-                  ${detailHtml}
-                </div>
-                ${row.actions.length ? `<div class="hm-inbox-acts">
-                  ${row.actions.map(act => `<button type="button" class="btn sm ${act.primary ? 'primary' : ''}" data-hm-act="${esc(act.action)}" data-hm-target-type="${esc(act.targetType)}" data-hm-target-id="${esc(act.targetId)}" data-hm-evidence-id="${esc(act.evidenceId || '')}" data-hm-inbox-kind="${esc(act.inboxKind || '')}" data-hm-proj="${esc(row.projectId || '')}" aria-label="${esc(`${row.title} ${act.label}`)}">${esc(act.label)}</button>`).join('')}
-                </div>` : ''}
-              </div>
-              <div class="hm-inline-slot" hidden></div>
-              <div class="hm-row-err" role="alert" hidden></div>
-            </div>`;
-          }).join('')}
-        </div>`
+      ? renderUnifiedInboxListHtml(homeModel.topInbox, { id: 'homeInboxList' })
       : (!homeModel.inboxHasData
         ? `<div class="hm-inbox-empty">
             <p>확인할 일 집계를 아직 불러오지 못했어요.</p>
@@ -1277,21 +1639,24 @@
           </div>`
         : `<div class="hm-inbox-empty">
             <p>지금 확인할 일이 없어요.</p>
-            <button type="button" class="btn sm" data-home-jump="tasks">할일 보드 보기</button>
+            <button type="button" class="btn sm" data-list="task"${state.projectId ? ` data-filter="${esc(encodeRefFilter({ project: state.projectId }))}"` : ''}>할일 보드 보기</button>
           </div>`);
     const hmInboxHtml = `
       <section class="hm-inbox" aria-label="확인할 일">
         <div class="hm-inbox-head">
           <div class="hm-inbox-head-left">
             <h3 class="hm-inbox-heading">확인할 일</h3>
-            <span class="hm-inbox-cnt tabular-nums">${esc(hmInboxCountLbl)}</span>
+            ${homeModel.inboxHasData && homeModel.inboxItems.length > 0
+              ? `<button type="button" class="hm-inbox-cnt tabular-nums" data-list="decision" data-filter="${esc(encodeRefFilter({ view: 'inbox', ...(state.projectId ? { project: state.projectId } : {}) }))}" title="확인할 일 전체 보기">${esc(hmInboxCountLbl)}</button>`
+              : `<span class="hm-inbox-cnt tabular-nums" data-noref="section-count">${esc(hmInboxCountLbl)}</span>`}
           </div>
-          ${homeModel.inboxOverflowCount > 0 ? `<button type="button" class="btn xs ghost" data-home-jump="threads">전체 보기 (+${homeModel.inboxOverflowCount}) →</button>` : ''}
+          ${homeModel.inboxOverflowCount > 0 ? `<button type="button" class="btn xs ghost" data-list="decision" data-filter="${esc(encodeRefFilter({ view: 'inbox', ...(state.projectId ? { project: state.projectId } : {}) }))}">전체 보기 (+${homeModel.inboxOverflowCount}) →</button>` : ''}
         </div>
         ${hmInboxBodyHtml}
       </section>`;
 
     const hmMsTone = h => (h === 'late' ? 'danger' : (h === 'at_risk' ? 'warn' : (h === 'done' ? 'ok' : (h === 'on_track' ? 'info' : 'muted'))));
+    const hmSegStatusMap = { done: 'done', active: 'running', verify: 'verifying|verified', blocked: 'blocked', todo: 'todo' };
     const hmMsList = Array.isArray(homeModel.milestones) ? homeModel.milestones : [];
     const hmMsActive = hmMsList.filter(ms => ms.health !== 'done');
     const hmMsDone = hmMsList.filter(ms => ms.health === 'done');
@@ -1313,16 +1678,24 @@
           </div>`
         : '';
       const countsHtml = ms.isEmpty
-        ? `<span class="hm-ms-meta-empty">할일 없음</span>`
-        : `<div class="hm-ms-legend">${ms.segmentList.map(seg => `<span class="hm-ms-leg-item${seg.count === 0 ? ' is-zero' : ''}"><i class="hm-leg-dot seg-${esc(seg.key)}" aria-hidden="true"></i>${esc(seg.label)} <b class="tabular-nums">${seg.count}</b></span>`).join('')}</div>`;
+        ? `<span class="hm-ms-meta-empty" data-noref="empty">할일 없음</span>`
+        : `<div class="hm-ms-legend">${ms.segmentList.map(seg => {
+            const stFilter = hmSegStatusMap[seg.key] || seg.key;
+            const filterObj = { milestone: ms.milestoneId || '', status: stFilter };
+            if (ms.projectId) filterObj.project = ms.projectId;
+            return `<span class="hm-ms-leg-item${seg.count === 0 ? ' is-zero' : ''}"><i class="hm-leg-dot seg-${esc(seg.key)}" aria-hidden="true"></i>${countHtml({ kind: 'task', filter: filterObj, count: seg.count, label: `${seg.label} ${seg.count}`, cls: 'hm-seg-cnt-btn' })}</span>`;
+          }).join('')}</div>`;
       const rightMeta = ms.isEmpty
-        ? `<span class="hm-ms-pct tabular-nums">—</span>`
-        : `<span class="hm-ms-pct tabular-nums">${ms.pct}%</span><span class="hm-ms-frac tabular-nums">${ms.done}/${ms.total}</span>`;
-      return `<button type="button" class="hm-ms-row" data-jump-ms="${esc(ms.milestoneId || '')}" data-jump-ms-proj="${esc(ms.projectId || '')}">
+        ? `<span class="hm-ms-pct tabular-nums" data-noref="empty">—</span>`
+        : `<span class="hm-ms-pct tabular-nums">${ms.pct}%</span>${countHtml({ kind: 'task', filter: { milestone: ms.milestoneId || '', status: 'done', ...(ms.projectId ? { project: ms.projectId } : {}) }, count: ms.done, label: `${ms.done}/${ms.total}`, cls: 'hm-ms-frac tabular-nums' })}`;
+      const titleBtn = ms.milestoneId
+        ? refHtml({ kind: 'milestone', id: ms.milestoneId, label: ms.label, cls: 'hm-ms-title pt-ref-title', title: `${ms.label} 열기` })
+        : `<span class="hm-ms-title" title="${esc(ms.label)}" data-noref="no-id">${esc(ms.label)}</span>`;
+      return `<div class="hm-ms-row" data-hm-ms-id="${esc(ms.milestoneId || '')}">
         <div class="hm-ms-top">
           <div class="hm-ms-title-grp">
-            <span class="hm-kind-pill sm tone-${esc(hmMsTone(ms.health))}">${esc(ms.healthLabel)}</span>
-            <span class="hm-ms-title" title="${esc(ms.label)}">${esc(ms.label)}</span>
+            <span class="hm-kind-pill sm tone-${esc(hmMsTone(ms.health))}" data-noref="status-label">${esc(ms.healthLabel)}</span>
+            ${titleBtn}
           </div>
           <div class="hm-ms-due tabular-nums">
             <span>${esc(ms.dueLabel)}</span>
@@ -1334,7 +1707,7 @@
         ${timelineHtml}
         ${ms.dueChangeLabel ? `<div class="hm-ms-due-change">${esc(ms.dueChangeLabel)}</div>` : ''}
         ${countsHtml}
-      </button>`;
+      </div>`;
     };
     const hmMilestonesBodyHtml = !homeModel.hasData
       ? `<div class="hm-inbox-empty"><p>목표 정보를 아직 불러오지 못했어요.</p></div>`
@@ -1350,9 +1723,11 @@
         <div class="hm-card-head">
           <div class="hm-inbox-head-left">
             <h3 class="hm-inbox-heading">목표와 일정</h3>
-            <span class="hm-inbox-cnt tabular-nums">${homeModel.hasData ? `${hmMsList.length}개` : '집계 없음'}</span>
+            ${homeModel.hasData && hmMsList.length > 0
+              ? `<button type="button" class="hm-inbox-cnt tabular-nums" data-list="milestone"${state.projectId ? ` data-filter="${esc(encodeRefFilter({ project: state.projectId }))}"` : ''} title="목표 전체 보기">${hmMsList.length}개</button>`
+              : `<span class="hm-inbox-cnt tabular-nums" data-noref="section-count">${homeModel.hasData ? `${hmMsList.length}개` : '집계 없음'}</span>`}
           </div>
-          <button type="button" class="btn xs ghost" data-home-jump="wbs">전체 일정 →</button>
+          <button type="button" class="btn xs ghost" data-list="milestone"${state.projectId ? ` data-filter="${esc(encodeRefFilter({ project: state.projectId }))}"` : ''}>전체 일정 →</button>
         </div>
         ${hmMilestonesBodyHtml}
       </section>`;
@@ -1435,7 +1810,7 @@
         <div class="hm-card-head">
           <div class="hm-inbox-head-left">
             <h3 class="hm-inbox-heading">지난 2주 진척</h3>
-            ${hmFlow && hmFlow.hasPoints ? `<span class="hm-inbox-cnt tabular-nums">${hmFlow.days.length}일</span>` : ''}
+            ${hmFlow && hmFlow.hasPoints ? `<span class="hm-inbox-cnt tabular-nums" data-noref="section-count">${hmFlow.days.length}일</span>` : ''}
           </div>
         </div>
         ${hmFlowBodyHtml}
@@ -1446,15 +1821,15 @@
     const hmUnassignedCnt = homeModel.unassignedReadyCount;
     const hmUnassignedList = Array.isArray(homeModel.unassignedReadyTasks) ? homeModel.unassignedReadyTasks : [];
     const hmOverlapHtml = hmOverlaps.length > 0
-      ? `<div class="hm-overlap-list" role="note" aria-label="겹칠 수 있는 작업">
-          ${hmOverlaps.map(ov => `<div class="hm-overlap-note">
+      ? `<div class="hm-overlap-list" role="note" aria-label="겹칠 수 있는 할일">
+          ${hmOverlaps.map(ov => `<button type="button" class="hm-overlap-note pt-ref-block" data-list="task" data-filter="${esc(encodeRefFilter({ area: ov.areaId, ids: (ov.taskIds || []).join(',') }))}">
             <span class="hm-kind-pill sm tone-warn">겹칠 수 있어요</span>
             <span class="hm-overlap-txt">${esc(ov.summary)}</span>
-          </div>`).join('')}
+          </button>`).join('')}
         </div>`
       : '';
     const hmPeopleBodyHtml = hmParticipants.length === 0
-      ? `<div class="hm-inbox-empty"><p>연결된 참여자가 없어요.</p><button type="button" class="btn sm" data-home-jump="devices">팀원·장치 열기</button></div>`
+      ? `<div class="hm-inbox-empty"><p>연결된 참여자가 없어요.</p><button type="button" class="btn sm" data-home-jump="devices">팀 화면 열기</button></div>`
       : `<div class="hm-people-wrap">
           <table class="hm-people-table">
             <thead>
@@ -1467,27 +1842,52 @@
               </tr>
             </thead>
             <tbody>
-              ${hmParticipants.map(p => `<tr class="hm-person-row" data-hm-person-kind="${esc(p.kind)}">
-                <td data-label="이름">
-                  <span class="hm-person-name">${esc(p.name)}</span>
-                  ${p.kind === 'human' ? '<span class="hm-person-tag">사람</span>' : ''}
-                </td>
-                <td data-label="컴퓨터 / 초대" class="hm-person-comp">${esc(p.computer)}</td>
-                <td data-label="하는 일" class="hm-person-work">${p.currentTaskId ? `<button type="button" class="hm-work-link" data-hm-jump-task="${esc(p.currentTaskId)}">${esc(p.currentWork)}</button>` : `<span class="muted">${esc(p.currentWork)}</span>`}</td>
-                <td data-label="상태"><span class="hm-kind-pill sm tone-${esc(p.statusTone)}">${esc(p.statusLabel)}</span></td>
-                <td data-label="마지막 신호" class="num hm-person-sig tabular-nums">${esc(p.lastSignal)}</td>
-              </tr>`).join('')}
+              ${hmParticipants.map(p => {
+                const personRefId = p.refId || p.name;
+                const devRefId = p.hostId || '';
+                const nameCell = refHtml({ kind: 'person', id: personRefId, label: p.name, cls: 'hm-person-name pt-ref-title' });
+                const compCell = devRefId
+                  ? refHtml({ kind: 'device', id: devRefId, label: p.computer, cls: 'hm-person-comp pt-ref-link' })
+                  : `<span class="hm-person-comp" data-noref="no-device">${esc(p.computer)}</span>`;
+                const moreAssigneeFilter = p.kind === 'human'
+                  ? `human:${personRefId}`
+                  : (p.hostId ? `agent:${personRefId}` : personRefId);
+                const workCell = p.currentTaskId
+                  ? `${refHtml({ kind: 'task', id: p.currentTaskId, label: p.currentTaskTitle || p.currentWork, cls: 'hm-work-link' })}${p.activeCount > 1 ? ` ${countHtml({ kind: 'task', filter: { assignee: moreAssigneeFilter }, count: p.activeCount, label: `+${p.activeCount - 1}`, cls: 'hm-work-more' })}` : ''}`
+                  : `<span class="muted" data-noref="idle">${esc(p.currentWork)}</span>`;
+                const statusCell = refHtml({ kind: 'person', id: personRefId, label: p.statusLabel, cls: `hm-kind-pill sm tone-${p.statusTone}` });
+                const sigCell = devRefId
+                  ? refHtml({ kind: 'device', id: devRefId, label: p.lastSignal, cls: 'hm-person-sig tabular-nums pt-ref-link' })
+                  : `<span class="hm-person-sig tabular-nums" data-noref="human">${esc(p.lastSignal)}</span>`;
+                return `<tr class="hm-person-row" data-hm-person-kind="${esc(p.kind)}">
+                  <td data-label="이름">
+                    ${nameCell}
+                    ${p.kind === 'human' ? '<span class="hm-person-tag" data-noref="role-tag">사람</span>' : ''}
+                  </td>
+                  <td data-label="컴퓨터 / 초대">${compCell}</td>
+                  <td data-label="하는 일" class="hm-person-work">${workCell}</td>
+                  <td data-label="상태">${statusCell}</td>
+                  <td data-label="마지막 신호" class="num">${sigCell}</td>
+                </tr>`;
+              }).join('')}
             </tbody>
           </table>
         </div>`;
+    const hmUnassignedFilter = {
+      assignee: '__unassigned__',
+      host: '__unassigned__',
+      status: 'queued|requeued',
+      ...(hmUnassignedList.length > 0 ? { ids: hmUnassignedList.map(t => t.taskId).filter(Boolean).join(',') } : {}),
+      ...(state.projectId ? { project: state.projectId } : {})
+    };
     const hmUnassignedHtml = hmUnassignedCnt !== null
       ? `<div class="hm-unassigned-strip">
           <div class="hm-unassigned-left">
             <span class="hm-unassigned-lbl">맡은 쪽 없는 할일</span>
-            <b class="hm-unassigned-cnt tabular-nums">${hmUnassignedCnt}개</b>
-            ${hmUnassignedCnt > 0 ? `<div class="hm-unassigned-chips">${hmUnassignedList.slice(0, 3).map(t => `<button type="button" class="hm-unassigned-chip" data-hm-jump-task="${esc(t.taskId)}">${esc(t.title)}</button>`).join('')}${hmUnassignedCnt > 3 ? `<span class="hm-unassigned-more tabular-nums">+${hmUnassignedCnt - 3}</span>` : ''}</div>` : `<span class="hm-unassigned-none">바로 시작할 수 있는 미배정 할일이 없어요</span>`}
+            ${countHtml({ kind: 'task', filter: hmUnassignedFilter, count: hmUnassignedCnt, label: `${hmUnassignedCnt}개`, cls: 'hm-unassigned-cnt tabular-nums' })}
+            ${hmUnassignedCnt > 0 ? `<div class="hm-unassigned-chips">${hmUnassignedList.slice(0, 3).map(t => refHtml({ kind: 'task', id: t.taskId, label: t.title, cls: 'hm-unassigned-chip' })).join('')}${hmUnassignedCnt > 3 ? countHtml({ kind: 'task', filter: hmUnassignedFilter, count: hmUnassignedCnt, label: `+${hmUnassignedCnt - 3}`, cls: 'hm-unassigned-more tabular-nums' }) : ''}</div>` : `<span class="hm-unassigned-none" data-noref="empty">바로 시작할 수 있는 미배정 할일이 없어요</span>`}
           </div>
-          ${hmUnassignedCnt > 0 ? `<button type="button" class="btn xs ghost" data-home-jump="tasks">할일 배정 →</button>` : ''}
+          ${hmUnassignedCnt > 0 ? `<button type="button" class="btn xs ghost" data-list="task" data-filter="${esc(encodeRefFilter(hmUnassignedFilter))}">할일 배정 →</button>` : ''}
         </div>`
       : '';
     const hmPeopleHtml = `
@@ -1495,9 +1895,11 @@
         <div class="hm-card-head">
           <div class="hm-inbox-head-left">
             <h3 class="hm-inbox-heading">누가 무엇을</h3>
-            <span class="hm-inbox-cnt tabular-nums">${hmParticipants.length}명</span>
+            ${hmParticipants.length > 0
+              ? `<button type="button" class="hm-inbox-cnt tabular-nums" data-list="person"${state.projectId ? ` data-filter="${esc(encodeRefFilter({ project: state.projectId }))}"` : ''} title="참여자 전체 보기">${hmParticipants.length}명</button>`
+              : `<span class="hm-inbox-cnt tabular-nums" data-noref="section-count">${hmParticipants.length}명</span>`}
           </div>
-          <button type="button" class="btn xs ghost" data-home-jump="devices">팀원·장치 →</button>
+          <button type="button" class="btn xs ghost" data-home-jump="devices">팀 →</button>
         </div>
         ${hmOverlapHtml}
         ${hmPeopleBodyHtml}
@@ -1538,11 +1940,154 @@
           guideTab: 'quickstart'
         });
 
+    // v0.2.8 item 3 & 8: 프로젝트 카드별 단일 확인할 일 수 계산 + 선택 시 다른 카드 접기
+    const projInboxCountMap = new Map();
+    projs.forEach(p => {
+      if (!p || !p.project_id) return;
+      const pm = buildCurrentHomeModel(Date.now(), p.project_id);
+      const cnt = pm && pm.kpiMap && pm.kpiMap.inboxCount !== null ? pm.kpiMap.inboxCount : pm.inboxItems.length;
+      projInboxCountMap.set(p.project_id, cnt);
+    });
+    const renderProjCard = p => {
+      const s = p.summary || {};
+      const pct = readHubProgress(s, { doneKey: 'task_done', totalKey: 'task_total' }).pct;
+      const inspOpen = isMobileViewport()
+        ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
+        : Boolean(state.desktopInspOpen);
+      const isInspecting = inspOpen && state.selected?.type === 'project' && state.selected?.id === p.project_id;
+      const pinned = prefs.pinned.has(p.project_id);
+      const act = getProjectLiveActivity(p);
+      const projInboxCnt = projInboxCountMap.has(p.project_id) ? projInboxCountMap.get(p.project_id) : (s.inbox_count || 0);
+
+      const pMs = pickNearestIncompleteMilestone(msAll.filter(m => m.project_id === p.project_id));
+      let dDayTxt = `목표 ${s.milestone_count || 0}개`;
+      let dDayTitle = dDayTxt;
+      if (pMs) {
+        const pmh = resolveMilestoneHealth(pMs);
+        const msLbl = fmtMilestoneLabel(pMs, 22, { compactShortId: true });
+        const dTag = fmtMilestoneHealthDelta(pMs) || (pmh.health === 'at_risk' ? '늦어질 수 있음' : '');
+        if (dTag) {
+          dDayTxt = `${msLbl} ${dTag}`;
+          dDayTitle = `${pMs.title || pMs.milestone_id} · ${dTag}${pmh.reasons.length ? ` · ${pmh.reasons.join(' · ')}` : ''}`;
+        } else {
+          dDayTxt = msLbl;
+          dDayTitle = `${pMs.title || pMs.milestone_id}`;
+        }
+      }
+      const runCnt = liveRunOfProject(p);
+      const doneCnt = s.task_done || 0;
+      const blockedCnt = s.task_blocked || 0;
+      const openPrCnt = s.open_pr_count || 0;
+      const rt = s.repo_todos;
+      const rtHas = Boolean(rt && rt.total > 0);
+      const rtIsGh = Boolean(rtHas && rt.source === 'github');
+      const rtOpenItems = rtHas && Array.isArray(rt.open_items) ? rt.open_items : [];
+      const rtExpanded = state.pfExpandedTodos.has(p.project_id);
+      const rtSourcesTxt = rtHas ? (rt.sources || []).map(x => `${x.path} ${x.done}/${x.total}`).join(', ') : '';
+      const rtTitle = rtHas
+        ? `${rtIsGh ? 'GitHub 원격 TODO' : '로컬 TODO'} (${rt.done}/${rt.total})${rtSourcesTxt ? ` · ${rtSourcesTxt}` : ''}`
+        : '';
+      const pfProfile = parseProjectDescription(p.description);
+      const pfTagMap = new Map(pfProfile.rows.map(r => [r.key, r.value]));
+      // v0.2.8 item 8: 비어 있는 "작품 —", "신청 ID —" 행 제거
+      const pfBriefRows = [
+        { key: '개요', value: pfTagMap.get('개요') || pfProfile.plain || '' },
+        { key: '작품', value: pfTagMap.get('작품') || pfTagMap.get('아이디어') || '' },
+        { key: '신청 ID', value: pfTagMap.get('신청 ID') || '' },
+      ].filter(r => Boolean(String(r.value || '').trim()));
+      const pfTaggedDeploy = (pfTagMap.get('배포') || '').trim();
+      const pfTaggedDeployUrl = /^https?:\/\/\S+$/i.test(pfTaggedDeploy) ? pfTaggedDeploy : '';
+      const pfDeployUrl = safeHttpUrl(p.deploy_url || pfTaggedDeployUrl);
+      const pfTaggedStatus = pfTagMap.get('상태') || '';
+      const pfOp = projectOperationalStatus(p, pfTaggedStatus);
+      const pfSubFull = `${p.repo} · ${p.default_branch} · ${pfOp.label}`;
+      // v0.2.8 item 8: 비어 있는 "squash · CI 미설정" 제거
+      const pfEnvPart = String(p.deploy_env || '').trim();
+      const pfMetaParts = [];
+      if (pMs && pMs.milestone_id) {
+        pfMetaParts.push(refHtml({ kind: 'milestone', id: pMs.milestone_id, label: clipCardText(dDayTxt, 18), cls: 'pf-meta-jump', title: dDayTitle }));
+      } else if ((s.milestone_count || 0) > 0) {
+        pfMetaParts.push(countHtml({ kind: 'milestone', filter: { project: p.project_id }, count: s.milestone_count, label: `목표 ${s.milestone_count}개`, cls: 'pf-meta-jump' }));
+      }
+      if (runCnt > 0) {
+        pfMetaParts.push(countHtml({ kind: 'person', filter: { project: p.project_id, status: 'working' }, count: runCnt, label: `에이전트 ${runCnt}명`, cls: 'pf-meta-jump' }));
+      }
+      if (pfEnvPart) pfMetaParts.push(esc(clipCardText(pfEnvPart, 12)));
+      if (p.ci_ready) pfMetaParts.push('CI 연결됨');
+
+      const blockedBadgeHtml = blockedCnt > 0
+        ? countHtml({ kind: 'task', filter: { project: p.project_id, status: 'blocked' }, count: blockedCnt, label: `막힘 ${blockedCnt}`, cls: 'badge danger' })
+        : ((s.drift_count || 0) > 0 ? `<span class="badge warn" data-noref="drift">지연 ${s.drift_count}</span>` : '');
+
+      const metricCell = ({ kind, filter, count, display, label, title, isLive = false }) => {
+        if (!count || count <= 0) {
+          return `<div class="mini-cell is-zero" aria-disabled="true" data-noref="zero" title="${esc(title)}"><b class="tabular-nums">${display}</b><span>${esc(label)}</span></div>`;
+        }
+        return `<button type="button" class="mini-cell${isLive ? ' is-live' : ''}" data-list="${esc(kind)}" data-filter="${esc(encodeRefFilter(filter))}" title="${esc(title)}"><b class="tabular-nums">${isLive ? '<span class="pf-spinner xs" aria-hidden="true"></span>' : ''}${display}</b><span>${esc(label)}</span></button>`;
+      };
+
+      return `
+        <article class="amos-card pf-card ${isInspecting ? 'is-inspecting' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
+          <div class="amos-head">
+            <div class="pf-card-head-col" style="min-width:0;flex:1">
+              <div class="pf-card-top-row">
+                <button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" title="${pinned ? '즐겨찾기 해제' : '상단 고정'}" aria-label="프로젝트 상단 고정 토글">${pinned ? '★' : '☆'}</button>
+                <span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}" data-noref="status-label">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span>
+                ${blockedBadgeHtml}
+                ${isInspecting ? '<span class="badge pf-inspect-badge pf-badge-extra" data-noref="status-label">열람 중</span>' : ''}
+                <span class="pf-mob-pct tabular-nums">${pct}%</span>
+              </div>
+              <div class="amos-title pf-title" title="${esc(p.name)}">${refHtml({ kind: 'project', id: p.project_id, label: clipCardText(p.name, 26), cls: 'pt-ref-title' })}</div>
+              <div class="amos-sub pf-sub-row">
+                <span class="pf-sub-txt" title="${esc(pfSubFull)}">${esc(clipCardText(pfSubFull, 30))}</span>
+                ${(isSafeGithubSlug(p.repo) || pfDeployUrl) ? `<span class="pf-sub-links">${isSafeGithubSlug(p.repo) ? `<a class="pf-gh-link" href="https://github.com/${encodeURI(p.repo.trim())}" target="_blank" rel="noopener noreferrer" title="GitHub 저장소 열기" onclick="event.stopPropagation()">GH ↗</a>` : ''}${pfDeployUrl ? `<a class="pf-deploy-live-badge" href="${esc(pfDeployUrl)}" target="_blank" rel="noopener noreferrer" title="실제 배포 URL 열기" onclick="event.stopPropagation()">배포 ↗</a>` : ''}</span>` : ''}
+              </div>
+            </div>
+            <div class="w2-pf-pct-head" title="진척률 ${pct}% (${doneCnt}/${s.task_total || 0})">
+              <span class="tabular-nums">${pct}%</span>
+              <small class="tabular-nums">${doneCnt}/${s.task_total || 0} 완료</small>
+            </div>
+          </div>
+
+          ${pfBriefRows.length ? `<div class="pf-kv-list">${pfBriefRows.map(row => `<div class="pf-kv-row"><span class="pf-kv-k">${esc(row.key)}</span><span class="pf-kv-v" title="${esc(row.value)}">${esc(clipCardText(row.value, 28))}</span></div>`).join('')}</div>` : ''}
+
+          ${sparkBarHtml(s)}
+
+          <div class="mini-4">
+            ${metricCell({ kind: 'task', filter: { project: p.project_id, status: 'done' }, count: doneCnt, display: `${doneCnt}/${s.task_total || 0}`, label: '완료', title: '끝난 할일 보기' })}
+            ${metricCell({ kind: 'task', filter: { project: p.project_id, status: 'running' }, count: runCnt, display: `${runCnt}`, label: '하는 중', title: act.title, isLive: act.spinning })}
+            ${metricCell({ kind: 'pr', filter: { project: p.project_id }, count: openPrCnt, display: `${openPrCnt}`, label: 'PR', title: '이 프로젝트의 열린 PR 보기' })}
+            ${metricCell({ kind: 'decision', filter: { project: p.project_id, view: 'inbox' }, count: projInboxCnt, display: `${projInboxCnt}`, label: '확인할 일', title: '이 프로젝트의 확인할 일 보기' })}
+          </div>
+
+          ${(pfMetaParts.length || rtHas || (s.telemetry && ((s.telemetry.total_cost_usd || 0) > 0 || (s.telemetry.total_input_tokens || 0) > 0 || (s.telemetry.total_output_tokens || 0) > 0))) ? `
+          <div class="pf-card-badges w2-pf-meta-line">
+            ${pfMetaParts.length ? `<span class="pf-meta-txt">${pfMetaParts.join(' · ')}</span>` : ''}
+            ${rtHas ? (rtOpenItems.length ? `<button type="button" class="badge cyan tabular-nums" data-toggle-todo="${esc(p.project_id)}" aria-expanded="${rtExpanded ? 'true' : 'false'}" title="${esc(rtTitle)}" style="cursor:pointer">TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0} ${rtExpanded ? '▴' : '▾'}</button>` : `<span class="muted tabular-nums" data-noref="todo-count" title="${esc(rtTitle)}">· TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0}</span>`) : ''}
+            ${(s.telemetry && ((s.telemetry.total_cost_usd || 0) > 0 || (s.telemetry.total_input_tokens || 0) > 0 || (s.telemetry.total_output_tokens || 0) > 0)) ? `<span class="muted tabular-nums" data-noref="telemetry" title="dgate 워커 토큰·비용 집계">· ${esc(fmtUsd(s.telemetry.total_cost_usd))}</span>` : ''}
+          </div>` : ''}
+
+          ${rtExpanded && rtOpenItems.length ? `
+            <div class="pf-todo-drawer">
+              <div class="pf-todo-hdr">미완료 TODO 미리보기 (${rtOpenItems.length}건)</div>
+              ${rtOpenItems.slice(0, 5).map(it => `<div class="pf-todo-line"><code>□</code><span>${esc(typeof it === 'string' ? it : (it.text || it.title || ''))}</span></div>`).join('')}
+            </div>
+          ` : ''}
+
+          <div class="amos-foot">
+            <button class="btn sm primary" data-open-ws="${esc(p.project_id)}">목표·일정 보기</button>
+            ${rtHas && rtOpenItems.length ? `<button type="button" class="btn sm mob-only" data-toggle-todo-foot="${esc(p.project_id)}" aria-expanded="${rtExpanded ? 'true' : 'false'}" aria-label="TODO 미리보기">TODO</button>` : ''}
+            <button class="btn sm" data-edit-proj="${esc(p.project_id)}">관리</button>
+            <button type="button" class="btn sm mob-pf-more mob-only" data-edit-proj="${esc(p.project_id)}" aria-label="프로젝트 관리 · 편집" title="프로젝트 관리">⋯</button>
+          </div>
+        </article>
+      `;
+    };
     const bodyHtml = prefs.view === 'table'
       ? (projs.length ? `
         <div class="pf-table-wrap">
           <table class="pf-table">
-            <thead><tr><th></th><th>프로젝트</th><th>상태</th><th>진척률</th><th>과제 (완/실/차)</th><th>오픈 TODO</th><th>미결정·커밋 지연</th><th>동작</th></tr></thead>
+            <thead><tr><th></th><th>프로젝트</th><th>상태</th><th>진척률</th><th>할일 (완/중/막)</th><th>오픈 TODO</th><th>확인할 일·지연</th><th>동작</th></tr></thead>
             <tbody>
               ${projs.map(p => {
                 const s = p.summary || {};
@@ -1550,15 +2095,16 @@
                 const pinned = prefs.pinned.has(p.project_id);
                 const act = getProjectLiveActivity(p);
                 const oTodo = openTodosOf(p);
+                const projInboxCnt = projInboxCountMap.has(p.project_id) ? projInboxCountMap.get(p.project_id) : (s.inbox_count || 0);
                 return `
                   <tr data-proj-row="${esc(p.project_id)}" class="${state.projectId === p.project_id ? 'active-row' : ''}">
                     <td data-label="고정"><button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" aria-label="즐겨찾기 토글">${pinned ? '★' : '☆'}</button></td>
-                    <td data-label="프로젝트"><div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap"><span style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0"></span><b>${esc(p.name)}</b><span class="mono muted" style="font-size:10.5px">${esc(p.repo)}</span></div></td>
-                    <td data-label="상태"><span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span></td>
-                    <td data-label="진척률" class="num" style="min-width:110px"><div style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><b class="mono">${pct}%</b><div style="flex:1;max-width:120px">${sparkBarHtml(s)}</div></div></td>
-                    <td data-label="과제 (완/실/차)" class="num mono">${s.task_done || 0} / ${liveRunOfSummary(s)} / <span style="color:${(s.task_blocked || 0) > 0 ? 'var(--red)' : 'inherit'}">${s.task_blocked || 0}</span></td>
-                    <td data-label="오픈 TODO" class="num mono">${oTodo > 0 ? `<span class="badge cyan">${oTodo}건</span>` : '<span class="muted">0</span>'}</td>
-                    <td data-label="미결정·커밋 지연" class="num mono">${s.inbox_count || 0} · ${s.drift_count || 0}</td>
+                    <td data-label="프로젝트"><div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap"><span style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0"></span>${refHtml({ kind: 'project', id: p.project_id, label: p.name, cls: 'pt-ref-title' })}<span class="mono muted" style="font-size:10.5px">${esc(p.repo)}</span></div></td>
+                    <td data-label="상태"><span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}" data-noref="status-label">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span></td>
+                    <td data-label="진척률" class="num" style="min-width:110px"><div style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><b class="mono tabular-nums">${pct}%</b><div style="flex:1;max-width:120px">${sparkBarHtml(s)}</div></div></td>
+                    <td data-label="할일 (완/중/막)" class="num mono tabular-nums">${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'done' }, count: s.task_done || 0 })} / ${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'running' }, count: liveRunOfProject(p) })} / ${countHtml({ kind: 'task', filter: { project: p.project_id, status: 'blocked' }, count: s.task_blocked || 0 })}</td>
+                    <td data-label="오픈 TODO" class="num mono tabular-nums">${oTodo > 0 ? `<span class="badge cyan" data-noref="todo-count">${oTodo}건</span>` : '<span class="muted" data-noref="zero">0</span>'}</td>
+                    <td data-label="확인할 일·지연" class="num mono tabular-nums">${countHtml({ kind: 'decision', filter: { project: p.project_id, view: 'inbox' }, count: projInboxCnt })} · <span data-noref="drift">${s.drift_count || 0}</span></td>
                     <td><button class="btn xs primary" data-open-ws="${esc(p.project_id)}">진입</button></td>
                   </tr>`;
               }).join('')}
@@ -1567,116 +2113,16 @@
         </div>` : emptyHtml)
       : prefs.view === 'workspaces'
         ? (projs.length ? renderWorkspaceMatrixHtml(projs) : emptyHtml)
-        : `<div class="grid-4 ${projs.length === 1 ? 'pf-grid-single' : projs.length === 2 ? 'pf-grid-pair' : ''}">
-        ${projs.length ? projs.map(p => {
-          const s = p.summary || {};
-          const pct = readHubProgress(s, { doneKey: 'task_done', totalKey: 'task_total' }).pct;
-          const offset = +(ringC * (1 - pct / 100)).toFixed(2);
-          const inspOpen = isMobileViewport()
-            ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
-            : Boolean(state.desktopInspOpen);
-          const isInspecting = inspOpen && state.selected?.type === 'project' && state.selected?.id === p.project_id;
-          const pinned = prefs.pinned.has(p.project_id);
-          const act = getProjectLiveActivity(p);
-
-          const pMs = pickNearestIncompleteMilestone(msAll.filter(m => m.project_id === p.project_id));
-          let dDayTxt = `마일스톤 ${s.milestone_count || 0}개`;
-          let dDayTitle = dDayTxt;
-          if (pMs) {
-            const pmh = resolveMilestoneHealth(pMs);
-            const msLbl = fmtMilestoneLabel(pMs, 22, { compactShortId: true });
-            const dTag = fmtMilestoneHealthDelta(pMs) || (pmh.health === 'at_risk' ? '위험' : '');
-            if (dTag) {
-              dDayTxt = `${msLbl} ${dTag}`;
-              dDayTitle = `${pMs.title || pMs.milestone_id} (${pMs.milestone_id}) · ${dTag}${pmh.reasons.length ? ` · ${pmh.reasons.join(' · ')}` : ''}`;
-            } else {
-              dDayTxt = msLbl;
-              dDayTitle = `${pMs.title || pMs.milestone_id} (${pMs.milestone_id})`;
-            }
-          }
-          const runCnt = liveRunOfSummary(s);
-          const rt = s.repo_todos;
-          const rtHas = Boolean(rt && rt.total > 0);
-          const rtIsGh = Boolean(rtHas && rt.source === 'github');
-          const rtOpenItems = rtHas && Array.isArray(rt.open_items) ? rt.open_items : [];
-          const rtExpanded = state.pfExpandedTodos.has(p.project_id);
-          const rtSourcesTxt = rtHas ? (rt.sources || []).map(x => `${x.path} ${x.done}/${x.total}`).join(', ') : '';
-          const rtTitle = rtHas
-            ? `${rtIsGh ? 'GitHub 원격 TODO' : '로컬 TODO'} (${rt.done}/${rt.total})${rtSourcesTxt ? ` · ${rtSourcesTxt}` : ''}`
-            : '';
-          const pfProfile = parseProjectDescription(p.description);
-          const pfTagMap = new Map(pfProfile.rows.map(r => [r.key, r.value]));
-          const pfBriefRows = [
-            { key: '개요', value: pfTagMap.get('개요') || pfProfile.plain || '' },
-            { key: '작품', value: pfTagMap.get('작품') || pfTagMap.get('아이디어') || '' },
-            { key: '신청 ID', value: pfTagMap.get('신청 ID') || '' },
-          ];
-          const pfAllBriefEmpty = pfBriefRows.every(r => !r.value);
-          const pfTaggedDeploy = (pfTagMap.get('배포') || '').trim();
-          const pfTaggedDeployUrl = /^https?:\/\/\S+$/i.test(pfTaggedDeploy) ? pfTaggedDeploy : '';
-          const pfDeployUrl = safeHttpUrl(p.deploy_url || pfTaggedDeployUrl);
-          const pfTaggedStatus = pfTagMap.get('상태') || '';
-          const pfOp = projectOperationalStatus(p, pfTaggedStatus);
-          const pfSubFull = `${p.repo} · ${p.default_branch} · ${pfOp.label}`;
-          const pfEnvFull = String(p.deploy_env || p.merge_strategy || 'squash');
-
-          return `
-            <article class="amos-card pf-card ${isInspecting ? 'is-inspecting' : ''}" data-proj-card="${esc(p.project_id)}" style="cursor:pointer">
-              <div class="amos-head">
-                <div class="pf-card-head-col" style="min-width:0;flex:1">
-                  <div class="pf-card-top-row">
-                    <button type="button" class="pf-pin-btn ${pinned ? 'pinned' : ''}" data-pin-proj="${esc(p.project_id)}" title="${pinned ? '즐겨찾기 해제' : '상단 고정'}" aria-label="프로젝트 상단 고정 토글">${pinned ? '★' : '☆'}</button>
-                    <span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span>
-                    ${(s.task_blocked || 0) > 0 ? `<span class="badge danger">차단 ${s.task_blocked}</span>` : ((s.drift_count || 0) > 0 ? `<span class="badge warn">지연 ${s.drift_count}</span>` : '')}
-                    ${isInspecting ? '<span class="badge pf-inspect-badge pf-badge-extra">열람 중</span>' : ''}
-                    <span class="pf-mob-pct">${pct}%</span>
-                  </div>
-                  <div class="amos-title pf-title" title="${esc(p.name)}">${esc(clipCardText(p.name, 26))}</div>
-                  <div class="amos-sub pf-sub-row">
-                    <span class="pf-sub-txt" title="${esc(pfSubFull)}">${esc(clipCardText(pfSubFull, 30))}</span>
-                    ${(isSafeGithubSlug(p.repo) || pfDeployUrl) ? `<span class="pf-sub-links">${isSafeGithubSlug(p.repo) ? `<a class="pf-gh-link" href="https://github.com/${encodeURI(p.repo.trim())}" target="_blank" rel="noopener noreferrer" title="GitHub 저장소 열기" onclick="event.stopPropagation()">GH ↗</a>` : ''}${pfDeployUrl ? `<a class="pf-deploy-live-badge" href="${esc(pfDeployUrl)}" target="_blank" rel="noopener noreferrer" title="실제 배포 URL 열기" onclick="event.stopPropagation()">배포 ↗</a>` : ''}</span>` : ''}
-                  </div>
-                </div>
-                <div class="w2-pf-pct-head" title="진척률 ${pct}% (${s.task_done || 0}/${s.task_total || 0})">
-                  <span>${pct}%</span>
-                  <small>${s.task_done || 0}/${s.task_total || 0} 완료</small>
-                </div>
-              </div>
-
-              <div class="pf-kv-list${pfAllBriefEmpty ? ' is-empty' : ''}">${pfBriefRows.map(row => `<div class="pf-kv-row"><span class="pf-kv-k">${esc(row.key)}</span>${row.value ? `<span class="pf-kv-v" title="${esc(row.value)}">${esc(clipCardText(row.value, 28))}</span>` : `<span class="pf-kv-v is-missing">—</span>`}</div>`).join('')}</div>
-
-              ${sparkBarHtml(s)}
-
-              <div class="mini-4">
-                <div class="mini-cell" role="button" tabindex="0" data-pf-metric="done" data-pf-proj="${esc(p.project_id)}" title="할일 보드 — 완료 과제 확인"><b>${s.task_done || 0}/${s.task_total || 0}</b><span>완료</span></div>
-                <div class="mini-cell${act.spinning ? ' is-live' : ''}" role="button" tabindex="0" data-pf-metric="run" data-pf-proj="${esc(p.project_id)}" title="${esc(act.title)}"><b>${act.spinning ? '<span class="pf-spinner xs" aria-hidden="true"></span>' : ''}${runCnt}</b><span>실행</span></div>
-                <div class="mini-cell" role="button" tabindex="0" data-pf-metric="pr" data-pf-proj="${esc(p.project_id)}" title="진행중 PR·배포 파이프라인 열기"><b>${s.open_pr_count || 0}</b><span>PR</span></div>
-                <div class="mini-cell" role="button" tabindex="0" data-pf-metric="inbox" data-pf-proj="${esc(p.project_id)}" title="결정·논의 대기 항목 열기"><b>${s.inbox_count || 0}</b><span>미결정</span></div>
-              </div>
-
-              <div class="pf-card-badges w2-pf-meta-line">
-                <span class="pf-meta-txt" title="${esc(`${dDayTitle} · 에이전트 ${runCnt}명 · ${pfEnvFull} · ${p.ci_ready ? 'CI 연결됨' : 'CI 미설정'}`)}">${esc(clipCardText(dDayTxt, 14))} · <button type="button" class="pf-meta-jump" data-pf-jump-devices="${esc(p.project_id)}" title="이 프로젝트의 팀원·장치 현황 열기">에이전트 ${runCnt}명</button> · ${esc(clipCardText(pfEnvFull, 12))} · ${p.ci_ready ? 'CI 연결됨' : 'CI 미설정'}</span>
-                ${rtHas ? (rtOpenItems.length ? `<button type="button" class="badge cyan tabular-nums" data-toggle-todo="${esc(p.project_id)}" aria-expanded="${rtExpanded ? 'true' : 'false'}" title="${esc(rtTitle)}" style="cursor:pointer">TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0} ${rtExpanded ? '▴' : '▾'}</button>` : `<span class="muted tabular-nums" title="${esc(rtTitle)}">· TODO ${Number(rt.done) || 0}/${Number(rt.total) || 0}</span>`) : ''}
-                ${(s.telemetry && ((s.telemetry.total_cost_usd || 0) > 0 || (s.telemetry.total_input_tokens || 0) > 0 || (s.telemetry.total_output_tokens || 0) > 0)) ? `<span class="muted" title="dgate 워커 토큰·비용 집계">· ${esc(fmtUsd(s.telemetry.total_cost_usd))}</span>` : ''}
-              </div>
-
-              ${rtExpanded && rtOpenItems.length ? `
-                <div class="pf-todo-drawer">
-                  <div class="pf-todo-hdr">미완료 TODO 미리보기 (${rtOpenItems.length}건)</div>
-                  ${rtOpenItems.slice(0, 5).map(it => `<div class="pf-todo-line"><code>□</code><span>${esc(typeof it === 'string' ? it : (it.text || it.title || ''))}</span></div>`).join('')}
-                </div>
-              ` : ''}
-
-              <div class="amos-foot">
-                <button class="btn sm primary" data-open-ws="${esc(p.project_id)}">작업 현황 보기</button>
-                ${rtHas && rtOpenItems.length ? `<button type="button" class="btn sm mob-only" data-toggle-todo-foot="${esc(p.project_id)}" aria-expanded="${rtExpanded ? 'true' : 'false'}" aria-label="TODO 미리보기">TODO</button>` : ''}
-                <button class="btn sm" data-edit-proj="${esc(p.project_id)}">관리</button>
-                <button type="button" class="btn sm mob-pf-more mob-only" data-edit-proj="${esc(p.project_id)}" aria-label="프로젝트 관리 · 편집" title="프로젝트 관리">⋯</button>
-              </div>
-            </article>
-          `;
-        }).join('') : emptyHtml}
-      </div>`;
+        : (projs.length ? (() => {
+            const focusedProjs = state.projectId ? projs.filter(p => p.project_id === state.projectId) : projs;
+            const otherProjs = state.projectId ? projs.filter(p => p.project_id !== state.projectId) : [];
+            const primaryList = focusedProjs.length > 0 ? focusedProjs : projs;
+            const restList = focusedProjs.length > 0 ? otherProjs : [];
+            return `<div class="grid-4 ${primaryList.length === 1 ? 'pf-grid-single' : primaryList.length === 2 ? 'pf-grid-pair' : ''}">
+              ${primaryList.map(renderProjCard).join('')}
+            </div>
+            ${restList.length ? `<details class="pf-other-projects-fold" style="margin-top:12px"><summary style="cursor:pointer;font-size:13px;font-weight:600;padding:8px 4px">다른 프로젝트 ${restList.length}개 보기</summary><div class="grid-4 ${restList.length === 1 ? 'pf-grid-single' : restList.length === 2 ? 'pf-grid-pair' : ''}" style="margin-top:8px">${restList.map(renderProjCard).join('')}</div></details>` : ''}`;
+          })() : `<div class="grid-4">${emptyHtml}</div>`);
 
     const pfSortLabels = { risk: '위험순', pct: '진척순', todos: 'TODO순', active: '활성순', name: '이름순' };
     el.innerHTML = `
@@ -1759,11 +2205,11 @@
     el.querySelector('#btnAddProject').addEventListener('click', () => openProjectModal(null));
     el.querySelector('#btnOpenOnboarding')?.addEventListener('click', () => openOnboardingHome());
     el.querySelectorAll('[data-home-jump]').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.homeJump)));
-    el.querySelectorAll('[data-jump-stuck-task]').forEach(b => b.addEventListener('click', () => {
+    el.querySelectorAll('[data-jump-stuck-task]').forEach(b => b.addEventListener('click', async e => {
+      e.preventDefault();
       const tid = b.dataset.jumpStuckTask;
-      const hit = tid ? (state.tasks || []).find(t => t.task_id === tid) : null;
-      switchTab('tasks');
-      if (hit && typeof openTaskInspector === 'function') openTaskInspector(hit);
+      if (tid) await openRef({ kind: 'task', id: tid });
+      else await openList({ kind: 'task', filter: state.projectId ? { project: state.projectId } : {} });
     }));
     el.querySelectorAll('[data-jump-ms]').forEach(b => b.addEventListener('click', () => {
       navigateToMilestone(b.dataset.jumpMs, b.dataset.jumpMsProj || '');
@@ -1778,38 +2224,48 @@
     el.querySelector('#btnHmRetryFlow')?.addEventListener('click', async () => {
       await refreshAll();
     });
-    el.querySelectorAll('[data-hm-jump-task]').forEach(b => b.addEventListener('click', async () => {
+    el.querySelectorAll('[data-hm-jump-task]').forEach(b => b.addEventListener('click', async e => {
+      e.preventDefault();
       const tid = b.dataset.hmJumpTask;
-      const hit = tid ? (state.tasks || []).find(t => t && t.task_id === tid) : null;
-      await switchTab('tasks');
-      if (hit && typeof openTaskInspector === 'function') await openTaskInspector(hit);
+      if (tid) await openRef({ kind: 'task', id: tid });
+      else await openList({ kind: 'task', filter: state.projectId ? { project: state.projectId } : {} });
+    }));
+    el.querySelectorAll('[data-hm-working-status]').forEach(btn => btn.addEventListener('click', async ev => {
+      ev.stopPropagation();
+      const statusKey = btn.dataset.hmWorkingStatus || '';
+      const labelMap = { silent: '신호 없음', blocked: '막힘', verify: '검증 기다림', idle: '쉬는 중', working: '일하는 중' };
+      const targetLabel = labelMap[statusKey] || '';
+      const matched = (homeModel.participants || []).filter(p => p.statusLabel === targetLabel);
+      const pid = state.projectId || '';
+      if (matched.length === 1) {
+        const one = matched[0];
+        if (statusKey === 'silent' && one.hostId) {
+          await openRef({ kind: 'device', id: one.hostId });
+        } else {
+          await openRef({ kind: 'person', id: one.refId || one.name });
+        }
+        return;
+      }
+      await openList({ kind: 'person', filter: { status: statusKey, ...(pid ? { project: pid } : {}) } });
     }));
     el.querySelectorAll('[data-hm-kpi]').forEach(c => {
       const runKpi = async () => {
         const key = c.dataset.hmKpi;
+        const pid = state.projectId || '';
         if (key === 'working') {
-          if (isMobileViewport()) await mobNavigateWithReturn('devices');
-          else await switchTab('devices');
+          await openList({ kind: 'device', filter: { status: 'working', ...(pid ? { project: pid } : {}) } });
           return;
         }
         if (key === 'late') {
-          if (isMobileViewport()) await mobNavigateWithReturn('wbs');
-          else await switchTab('wbs');
+          await openList({ kind: 'milestone', filter: { late: true, ...(pid ? { project: pid } : {}) } });
           return;
         }
         if (key === 'inbox') {
-          const listEl = el.querySelector('#homeInboxList');
-          if (listEl) {
-            listEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-            return;
-          }
-          if (isMobileViewport()) openMobInboxSheet();
-          else await switchTab('threads');
+          await openList({ kind: 'decision', filter: { view: 'inbox', ...(pid ? { project: pid } : {}) } });
           return;
         }
         if (key === 'progress') {
-          if (isMobileViewport()) await mobNavigateWithReturn('tasks');
-          else await switchTab('tasks');
+          await openList({ kind: 'task', filter: { status: 'done', ...(pid ? { project: pid } : {}) } });
         }
       };
       c.addEventListener('click', runKpi);
@@ -1817,259 +2273,7 @@
         if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); runKpi(); }
       });
     });
-    el.querySelectorAll('[data-hm-act]').forEach(btn => btn.addEventListener('click', async ev => {
-      ev.stopPropagation();
-      const act = btn.dataset.hmAct;
-      const targetType = btn.dataset.hmTargetType;
-      const targetId = btn.dataset.hmTargetId;
-      const evidenceId = btn.dataset.hmEvidenceId || '';
-      const inboxKind = btn.dataset.hmInboxKind || '';
-      const itemEl = btn.closest('.hm-inbox-item');
-      const siblingBtns = itemEl ? Array.from(itemEl.querySelectorAll('[data-hm-act]')) : [btn];
-      const errEl = itemEl ? itemEl.querySelector('.hm-row-err') : null;
-      const setErr = msg => {
-        if (errEl) {
-          errEl.textContent = msg || '';
-          errEl.hidden = !msg;
-        }
-      };
-      setErr('');
-      const origTxt = btn.textContent;
-      siblingBtns.forEach(b => { b.disabled = true; });
-      try {
-        const findTask = id => (state.tasks || []).find(t => t && t.task_id === id) || null;
-        const findInflight = id => {
-          const secs = (state.inflight && Array.isArray(state.inflight.sections)) ? state.inflight.sections : [];
-          for (const sec of secs) {
-            const hit = (sec.items || []).find(it => it && (String(it.id || '') === String(id) || String(it.task_id || '') === String(id)));
-            if (hit) return hit;
-          }
-          return null;
-        };
-        const closeInlineSlot = slot => {
-          if (!slot) return;
-          slot.hidden = true;
-          slot.innerHTML = '';
-          if (slot.dataset) {
-            delete slot.dataset.mode;
-            delete slot.dataset.lastTouchedAt;
-          }
-        };
-        const touchInlineSlot = slot => {
-          if (!slot || slot.hidden || !slot.dataset) return;
-          if (!String(slot.dataset.mode || '').trim()) return;
-          slot.dataset.lastTouchedAt = String(Date.now());
-        };
-        const bindInlineSlotTouch = slot => {
-          if (!slot || slot._hmTouchBound || typeof slot.addEventListener !== 'function') return;
-          slot._hmTouchBound = true;
-          for (const evt of ['input', 'keydown', 'pointerdown', 'click', 'focusin']) {
-            slot.addEventListener(evt, () => touchInlineSlot(slot));
-          }
-        };
-        const flushAfterInlineClose = () => {
-          if (typeof flushPendingSseRefresh === 'function') flushPendingSseRefresh();
-        };
-        if (act === 'unblock') {
-          if (!targetId) throw new Error('대상 할일 ID가 없습니다.');
-          const slotEl = itemEl ? itemEl.querySelector('.hm-inline-slot') : null;
-          if (!slotEl) throw new Error('입력 영역을 열지 못했어요.');
-          const wasOpen = !slotEl.hidden && slotEl.dataset.mode === 'unblock';
-          el.querySelectorAll('.hm-inline-slot').forEach(closeInlineSlot);
-          if (wasOpen) {
-            flushAfterInlineClose();
-            return;
-          }
-          slotEl.dataset.mode = 'unblock';
-          slotEl.dataset.lastTouchedAt = String(Date.now());
-          bindInlineSlotTouch(slotEl);
-          slotEl.hidden = false;
-          slotEl.innerHTML = `
-            <div class="hm-inline-panel" role="form" aria-label="막힘 풀어 주기">
-              <input type="text" class="hm-inline-inp" placeholder="풀어 주는 이유나 답글 (선택)" maxlength="300" aria-label="풀어 주는 이유나 답글">
-              <div class="hm-inline-acts">
-                <button type="button" class="btn sm primary" data-hm-unblock-confirm="1">확인</button>
-                <button type="button" class="btn sm ghost" data-hm-inline-cancel="1">취소</button>
-              </div>
-            </div>`;
-          const inp = slotEl.querySelector('.hm-inline-inp');
-          const confirmBtn = slotEl.querySelector('[data-hm-unblock-confirm]');
-          const cancelBtn = slotEl.querySelector('[data-hm-inline-cancel]');
-          const doUnblock = async () => {
-            setErr('');
-            const note = String((inp && inp.value) || '').trim();
-            confirmBtn.disabled = true;
-            try {
-              if (note) {
-                await api(`/api/tasks/${encodeURIComponent(targetId)}/comments`, {
-                  method: 'POST',
-                  body: JSON.stringify({ author: 'human', body: note, entry_kind: 'comment' }),
-                });
-              }
-              const tk = findTask(targetId);
-              const nextSt = (tk && taskContinueTarget(tk.status)) || 'queued';
-              const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
-                method: 'POST',
-                body: JSON.stringify({ status: nextSt, actor: 'human' }),
-              });
-              toast(`${fmtHumanId(targetId, 'task')} 막힘을 풀었습니다.`, 'ok', undoToastAction(r?._undoEntryId));
-              closeInlineSlot(slotEl);
-              const hadPending = Boolean(state.pendingSseRefresh);
-              flushAfterInlineClose();
-              if (!hadPending || state.pendingSseRefresh) {
-                state.pendingSseRefresh = false;
-                await refreshAll();
-              }
-            } catch (e2) {
-              setErr((e2 && e2.message) ? e2.message : '막힘 해제에 실패했어요.');
-              confirmBtn.disabled = false;
-            }
-          };
-          confirmBtn?.addEventListener('click', doUnblock);
-          cancelBtn?.addEventListener('click', () => { closeInlineSlot(slotEl); flushAfterInlineClose(); });
-          inp?.addEventListener('keydown', e2 => {
-            if (e2.key === 'Enter') { e2.preventDefault(); doUnblock(); }
-            else if (e2.key === 'Escape') { closeInlineSlot(slotEl); flushAfterInlineClose(); }
-          });
-          inp?.focus();
-          return;
-        } else if (act === 'close') {
-          if (!targetId) throw new Error('대상 할일 ID가 없습니다.');
-          const tk = findTask(targetId);
-          const st = String((tk && tk.status) || '').trim().toLowerCase();
-          const tkHasPr = Boolean(tk && tk.pr_number !== null && tk.pr_number !== undefined && tk.pr_number !== '' && typeof tk.pr_number !== 'boolean' && Number.isFinite(Number(tk.pr_number)) && Number(tk.pr_number) > 0);
-          // Guard: never 1-click close PR-attached, member_check, or non-verified tasks
-          if (!tk || tkHasPr || inboxKind === 'member_check' || st !== 'verified') {
-            if (tkHasPr) {
-              const inf = findInflight(targetId);
-              if (inf) { await openInflightInspector(inf); return; }
-            }
-            if (tk) { await openTaskInspector(tk); return; }
-            await switchTab('tasks');
-            return;
-          }
-          const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
-            method: 'POST',
-            body: JSON.stringify({ status: 'done', actor: 'human' }),
-          });
-          toast(`${fmtHumanId(targetId, 'task')} 마감 처리했습니다.`, 'ok', undoToastAction(r?._undoEntryId));
-          await refreshAll();
-        } else if (act === 'inspect') {
-          if (targetType === 'inflight' || inboxKind === 'merge_pr') {
-            const inf = findInflight(targetId);
-            if (inf) { await openInflightInspector(inf); return; }
-          }
-          const tk = findTask(targetId);
-          if (tk) { await openTaskInspector(tk); return; }
-          await switchTab('tasks');
-        } else if (act === 'reassign') {
-          const tk = findTask(targetId);
-          if (!tk) throw new Error('해당 할일을 찾을 수 없습니다.');
-          const slotEl = itemEl ? itemEl.querySelector('.hm-inline-slot') : null;
-          if (!slotEl) throw new Error('확인 영역을 열지 못했어요.');
-          const wasOpen = !slotEl.hidden && slotEl.dataset.mode === 'reassign';
-          el.querySelectorAll('.hm-inline-slot').forEach(closeInlineSlot);
-          if (wasOpen) {
-            flushAfterInlineClose();
-            return;
-          }
-          const ownerLbl = (typeof hmAssigneeLabel === 'function')
-            ? hmAssigneeLabel(tk)
-            : (tk.assignee_person || tk.assignee_host || tk.assignee_id || '현재 담당');
-          slotEl.dataset.mode = 'reassign';
-          slotEl.dataset.lastTouchedAt = String(Date.now());
-          bindInlineSlotTouch(slotEl);
-          slotEl.hidden = false;
-          slotEl.innerHTML = `
-            <div class="hm-inline-panel" role="region" aria-label="다시 맡기기 확인">
-              <p class="hm-inline-msg">${esc(ownerLbl)}에서 떼어 다른 쪽이 맡게 할까요?</p>
-              <div class="hm-inline-acts">
-                <button type="button" class="btn sm primary" data-hm-reassign-confirm="1">떼고 다시 맡기기</button>
-                <button type="button" class="btn sm ghost" data-hm-inline-cancel="1">취소</button>
-              </div>
-            </div>`;
-          const confirmBtn = slotEl.querySelector('[data-hm-reassign-confirm]');
-          const cancelBtn = slotEl.querySelector('[data-hm-inline-cancel]');
-          confirmBtn?.addEventListener('click', async () => {
-            setErr('');
-            confirmBtn.disabled = true;
-            try {
-              const curSt = String(tk.status || '').trim().toLowerCase();
-              const canRequeue = ['dispatched', 'accepted', 'running', 'verifying', 'verified', 'blocked'].includes(curSt);
-              if (canRequeue) {
-                await api(`/api/tasks/${encodeURIComponent(tk.task_id)}/transition`, {
-                  method: 'POST',
-                  body: JSON.stringify({ status: 'requeued', actor: 'human' }),
-                });
-              }
-              await api(`/api/tasks/${encodeURIComponent(tk.task_id)}`, {
-                method: 'PATCH',
-                body: JSON.stringify({ assignee_id: null, actor: 'human' }),
-              });
-              tk.status = canRequeue ? 'requeued' : tk.status;
-              tk.assignee_id = null;
-              tk.assignee_person_id = null;
-              toast(`${fmtHumanId(tk.task_id, 'task')} 담당을 떼어 다시 맡길 수 있게 했어요.`, 'ok');
-              closeInlineSlot(slotEl);
-              const hadPending = Boolean(state.pendingSseRefresh);
-              flushAfterInlineClose();
-              if (!hadPending || state.pendingSseRefresh) {
-                state.pendingSseRefresh = false;
-                await refreshAll();
-              }
-            } catch (e2) {
-              setErr((e2 && e2.message) ? e2.message : '다시 맡기기 처리에 실패했어요.');
-              confirmBtn.disabled = false;
-            }
-          });
-          cancelBtn?.addEventListener('click', () => { closeInlineSlot(slotEl); flushAfterInlineClose(); });
-          confirmBtn?.focus();
-          return;
-        } else if (act === 'decide') {
-          if (!targetId) { await switchTab('threads'); return; }
-          state.activeThreadId = targetId;
-          await switchTab('threads');
-          await ensureThreadDetail(targetId, true);
-        } else if (act === 'approve') {
-          if (!targetId) throw new Error('승인 대상 ID가 없습니다.');
-          if (targetType === 'area' || inboxKind === 'area_approval') {
-            await api(`/api/areas/${encodeURIComponent(targetId)}/approve`, {
-              method: 'POST',
-              body: JSON.stringify({ approved_by: 'human' }),
-            });
-            toast('영역 경계를 승인했습니다.', 'ok');
-          } else {
-            await api(`/api/tasks/${encodeURIComponent(targetId)}/approve-proposal`, {
-              method: 'POST',
-              body: JSON.stringify({}),
-            });
-            toast(`${fmtHumanId(targetId, 'task')} 제안을 승인했습니다.`, 'ok');
-          }
-          await refreshAll();
-        } else if (act === 'confirm_link' || act === 'dismiss_link') {
-          if (!targetId || !evidenceId) throw new Error('할일 ID 또는 증거 ID가 없습니다.');
-          const isConfirm = act === 'confirm_link';
-          const endpoint = isConfirm ? 'confirm-link' : 'dismiss-link';
-          await api(`/api/tasks/${encodeURIComponent(targetId)}/evidence/${encodeURIComponent(evidenceId)}/${endpoint}`, {
-            method: 'POST',
-            body: JSON.stringify({}),
-          });
-          toast(isConfirm ? '이 할일의 통과로 연결을 확인했어요.' : '연결 후보를 제외했어요.', 'ok');
-          await refreshAll();
-        } else if (act === 'view_task') {
-          const tk = findTask(targetId);
-          await switchTab('tasks');
-          if (tk && typeof openTaskInspector === 'function') await openTaskInspector(tk);
-        }
-      } catch (err) {
-        const msg = (err && err.message) ? err.message : '처리에 실패했어요. 잠시 후 다시 시도해 주세요.';
-        setErr(msg);
-        toast(msg, 'err');
-      } finally {
-        siblingBtns.forEach(b => { b.disabled = false; });
-        btn.textContent = origTxt;
-      }
-    }));
+    bindUnifiedInboxActions(el, { stayOnInbox: false });
     el.querySelector('#btnPfOpenObStrip')?.addEventListener('click', () => openOnboardingHome());
     el.querySelector('#btnPfHideObStrip')?.addEventListener('click', () => {
       try { localStorage.setItem('pt.onboarding.bannerHidden', '1'); } catch {}
@@ -2180,8 +2384,7 @@
     el.querySelectorAll('[data-proj-card], [data-proj-row]').forEach(c => c.addEventListener('click', e => {
       if (e.target.closest('button, a')) return;
       const pid = c.dataset.projCard || c.dataset.projRow;
-      const p = state.projects.find(x => x.project_id === pid);
-      if (p) openProjectInspector(p);
+      if (pid) { e.preventDefault(); openRef({ kind: 'project', id: pid }); }
     }));
     if (!window._ptPfLiveTick) {
       window._ptPfLiveTick = setInterval(() => {
@@ -2209,18 +2412,21 @@
     }));
     // ---- BB-11: 워크스페이스 매트릭스 상호작용 (열기 · PR 상세 · 1클릭 재전송/이어하기) ----
     el.querySelectorAll('[data-ws-open-area]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
-      const a = (state.areas || []).find(x => x.area_id === b.dataset.wsOpenArea);
-      if (a) openAreaInspector(a);
+      const aid = b.dataset.wsOpenArea;
+      const a = (state.areas || []).find(x => x.area_id === aid);
+      if (a) openRef({ kind: 'area', id: a.area_id });
       else toast('해당 영역 정보를 찾을 수 없습니다.', 'err');
     }));
     el.querySelectorAll('[data-ws-pr]').forEach(b => b.addEventListener('click', e => {
+      e.preventDefault();
       e.stopPropagation();
       const area = (state.areas || []).find(x => x.area_id === b.dataset.wsPr);
       const items = area ? wsInflightItemsForArea(area) : [];
       const item = items.find(it => it && it.pr_number) || items[0] || null;
-      if (item) openInflightInspector(item);
-      else switchTab('inflight');
+      if (item) openRef({ kind: 'pr', id: String(item.id || item.pr_number) });
+      else openList({ kind: 'pr', filter: state.projectId ? { project: state.projectId } : {} });
     }));
     el.querySelectorAll('[data-ws-retry]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
@@ -2236,10 +2442,11 @@
         const sec = document.createElement('section');
         sec.className = 'w4-mob-recent-feed';
         sec.setAttribute('aria-label', '최근 에이전트 활동');
-        sec.innerHTML = `<h3>최근 에이전트 활동</h3>${recentTasks.map(t => `<button type="button" class="w4-mob-recent-row" data-w4-recent-task="${esc(t.task_id)}" title="${esc(t.task_id)}"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(fmtHumanId(t.task_id, 'task'))}</b> · ${esc(t.title)}</span><small>${esc(taskStatusKo(t.status))}</small></button>`).join('')}`;
-        sec.querySelectorAll('[data-w4-recent-task]').forEach(btn => btn.addEventListener('click', () => {
-          const tk = (state.tasks || []).find(x => x.task_id === btn.dataset.w4RecentTask);
-          if (tk) openTaskInspector(tk);
+        sec.innerHTML = `<h3>최근 에이전트 활동</h3>${recentTasks.map(t => `<button type="button" class="w4-mob-recent-row" data-w4-recent-task="${esc(t.task_id)}"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title || '이름 없는 할일')}</span><small>${esc(taskStatusKo(t.status))}</small></button>`).join('')}`;
+        sec.querySelectorAll('[data-w4-recent-task]').forEach(btn => btn.addEventListener('click', e => {
+          e.preventDefault();
+          const tid = btn.dataset.w4RecentTask;
+          if (tid) openRef({ kind: 'task', id: tid });
         }));
         el.appendChild(sec);
       }
@@ -2299,7 +2506,17 @@
       });
     });
     openPrItems.sort((a, b) => a.rank - b.rank || Number(Boolean(b.it.need_you)) - Number(Boolean(a.it.need_you)) || Number(b.it.pr_number || 0) - Number(a.it.pr_number || 0));
-    const openPrCount = Math.max(openPrItems.length, Number(s.open_pr_count || 0));
+    const inflightLoaded = Boolean(state.inflight && Array.isArray(state.inflight.sections));
+    const openPrCount = inflightLoaded ? openPrItems.length : Number(s.open_pr_count || 0);
+    const projInboxCount = (() => {
+      const pm = buildCurrentHomeModel(Date.now(), p.project_id);
+      return pm && pm.kpiMap && pm.kpiMap.inboxCount !== null ? pm.kpiMap.inboxCount : pm.inboxItems.length;
+    })();
+    const areasLoadedForProject = projectAreas.length > 0
+      || (Number(s.area_count || 0) === 0 && (!state.projectId || state.projectId === p.project_id));
+    const projDriftDisplay = areasLoadedForProject
+      ? projectAreas.filter(isAreaCommitLate).length
+      : Number(s.drift_count || 0);
     const topPrs = openPrItems.slice(0, 5);
     const prListHtml = topPrs.length
       ? `<div class="insp-ref-list">${topPrs.map(({ it, secKey }) => {
@@ -2307,7 +2524,7 @@
           const prId = String(it.id || it.task_id || it.pr_number || '');
           const prLabel = it.pr_number ? `#${it.pr_number} · ${it.title || 'PR'}` : (it.title || prId);
           return `<div class="insp-ref-row">
-            <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-insp-proj-pr="${esc(prId)}" title="${esc(prLabel)} 열기">${esc(prLabel)}</button></div>
+            <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-ref="${esc(`pr:${prId}`)}" data-insp-proj-pr="${esc(prId)}" title="${esc(prLabel)} 열기">${esc(prLabel)}</button></div>
             <div class="insp-ref-row-meta"><span class="badge ${tone.cls}">${esc(tone.txt)}</span></div>
           </div>`;
         }).join('')}</div>`
@@ -2318,11 +2535,12 @@
           const activeCnt = areaTasks.filter(t => !isTaskProgressDoneStatus(t.status)).length;
           const approved = Boolean(a.approved_by);
           const driftCnt = Number(a.drift_count || 0);
+          const isLate = isAreaCommitLate(a);
           return `<div class="insp-ref-row">
-            <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-insp-proj-area="${esc(a.area_id)}" title="${esc(a.name || a.area_id)} 영역 열기">${esc(a.name || a.area_name || a.area_id)}</button></div>
+            <div class="insp-ref-row-main"><button type="button" class="insp-ref-row-title" data-ref="${esc(`area:${a.area_id}`)}" data-insp-proj-area="${esc(a.area_id)}" title="${esc(a.name || a.area_id)} 영역 열기">${esc(a.name || a.area_name || a.area_id)}</button></div>
             <div class="insp-ref-row-meta">
-              <span class="badge">${activeCnt}건 진행</span>
-              ${driftCnt > 0 ? `<span class="badge danger">지연 ${driftCnt}</span>` : ''}
+              <span class="badge">남은 할일 ${activeCnt}건</span>
+              ${isLate ? `<span class="badge danger">${driftCnt > 0 ? `늦음 ${driftCnt}` : '늦음'}</span>` : ''}
               <span class="badge ${approved ? 'ok' : 'warn'}">${approved ? '승인' : '미승인'}</span>
             </div>
           </div>`;
@@ -2332,16 +2550,22 @@
       <div class="insp-sec">
         <h4>프로젝트 속성</h4>
         <div class="cir-prop-list">
-          <div class="cir-prop-row"><div class="cir-prop-k">상태</div><div class="cir-prop-v">${statusBadge(p.status)} <span class="badge">${esc(p.merge_strategy || 'squash')}</span></div></div>
-          <div class="cir-prop-row"><div class="cir-prop-k">진척도</div><div class="cir-prop-v">${cirCapacityRingHtml(pct)} <b>${pct}%</b> <span>(${pDone}/${pTotal})</span></div></div>
+          <div class="cir-prop-row"><div class="cir-prop-k">상태</div><div class="cir-prop-v">${statusBadge(p.status)}</div></div>
+          <div class="cir-prop-row"><div class="cir-prop-k">진척도</div><div class="cir-prop-v"><button type="button" class="pt-ref-inline" data-list="task" data-filter="${esc(encodeRefFilter({ project: p.project_id, status: 'done' }))}" title="끝난 할일 보기">${cirCapacityRingHtml(pct)} <b>${pct}%</b> <span>(${pDone}/${pTotal})</span></button></div></div>
           <div class="cir-prop-row"><div class="cir-prop-k">배포 URL</div><div class="cir-prop-v">${deployHtml}</div></div>
           <div class="cir-prop-row"><div class="cir-prop-k">저장소</div><div class="cir-prop-v">${esc(p.repo || '-')} · ${esc(p.default_branch || 'main')}</div></div>
           <div class="cir-prop-row"><div class="cir-prop-k">참여 팀원</div><div class="cir-prop-v"><b>${esc(String(memberCount))}</b>명</div></div>
         </div>
         <div class="mini-4" style="grid-template-columns:repeat(3,1fr);margin-top:6px">
-          <div class="mini-cell"><b>${openPrCount}</b><span>열린 PR</span></div>
-          <div class="mini-cell"><b>${s.inbox_count || 0}</b><span>확인 필요</span></div>
-          <div class="mini-cell"><b>${s.drift_count || 0}</b><span>커밋 지연</span></div>
+          ${openPrCount > 0
+            ? `<button type="button" class="mini-cell" data-list="pr" data-filter="${esc(encodeRefFilter({ project: p.project_id }))}" title="열린 PR 보기"><b class="tabular-nums">${openPrCount}</b><span>열린 PR</span></button>`
+            : `<div class="mini-cell is-zero" aria-disabled="true" data-noref="zero"><b class="tabular-nums">0</b><span>열린 PR</span></div>`}
+          ${projInboxCount > 0
+            ? `<button type="button" class="mini-cell" data-list="decision" data-filter="${esc(encodeRefFilter({ project: p.project_id, view: 'inbox' }))}" title="확인할 일 보기"><b class="tabular-nums">${projInboxCount}</b><span>확인할 일</span></button>`
+            : `<div class="mini-cell is-zero" aria-disabled="true" data-noref="zero"><b class="tabular-nums">0</b><span>확인할 일</span></div>`}
+          ${projDriftDisplay > 0
+            ? `<button type="button" class="mini-cell" data-list="area" data-filter="${esc(encodeRefFilter({ project: p.project_id, status: 'drift' }))}" title="커밋 늦은 영역 보기"><b class="tabular-nums">${projDriftDisplay}</b><span>커밋 늦음</span></button>`
+            : `<div class="mini-cell is-zero" aria-disabled="true" data-noref="zero"><b class="tabular-nums">0</b><span>커밋 늦음</span></div>`}
         </div>
         <div style="display:flex;gap:6px;margin-top:4px">
           <button class="btn sm primary" id="btnInspEnterWs" style="flex:1">작업 현황 보기 (WBS)</button>
@@ -2371,9 +2595,9 @@
       <div class="insp-sec">
         <h4>체크리스트</h4>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <span class="badge ${p.ci_ready ? 'ok' : 'warn'}">${p.ci_ready ? '✓ CI 파이프라인' : '○ CI 미설정'}</span>
-          <span class="badge ${p.ruleset_ready ? 'ok' : 'warn'}">${p.ruleset_ready ? '✓ Branch Ruleset' : '○ Ruleset 미설정'}</span>
-          <span class="badge">커밋 지연 경고 ${p.drift_warn_n ?? 20}커밋</span>
+          ${p.ci_ready ? '<span class="badge ok">✓ CI 연결됨</span>' : ''}
+          ${p.ruleset_ready ? '<span class="badge ok">✓ Branch Ruleset</span>' : ''}
+          <span class="badge">커밋 늦음 경고 ${p.drift_warn_n ?? 20}커밋</span>
         </div>
       </div>
     `, { type: 'project', id: p.project_id, title: p.name, data: p });

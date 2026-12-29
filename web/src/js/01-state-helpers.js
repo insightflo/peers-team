@@ -73,7 +73,7 @@
     calCursorMs: Date.now(),
     taskViewMode: 'kanban', // kanban | matrix | table
     areaViewMode: 'map', // map | baalda | table
-    threadViewMode: 'room', // room | lanes | quadrant | table
+    threadViewMode: 'inbox', // inbox | room
     activeThreadId: '',
     roomCategory: 'all', // all | immediate | gate | cross | resolved
     roomPeerFilter: '',
@@ -606,6 +606,15 @@
     if (pid === 'owner') return '대표';
     const hit = (Array.isArray(state.people) ? state.people : []).find(p => p && String(p.person_id || p.id || '').trim() === pid);
     return (hit && String(hit.display_name || hit.name || '').trim()) || pid;
+  }
+
+  function isAreaCommitLate(a) {
+    if (!a || typeof a !== 'object') return false;
+    return String(a.branch_state || '').trim().toLowerCase() === 'drift_warn'
+      || Number(a.area_violation || 0) !== 0
+      || Number(a.drift_count || 0) > 0
+      || Number(a.behind_main || 0) > 0
+      || Number(a.behind_by || 0) > 0;
   }
 
   function getActiveHumanPeople(projectId = '') {
