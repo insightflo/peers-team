@@ -132,13 +132,9 @@
       : '';
 
     el.innerHTML = `
+      ${renderAllViewBackBarHtml('PR 모두 보기')}
       <div class="toolbar inf-toolbar-desktop">
         <div class="toolbar-left">
-          <div class="seg-pill work-view-seg" role="group" aria-label="할일 하위 보기 전환">
-            <button type="button" data-work-subtab="tasks" aria-pressed="false">할일</button>
-            <button type="button" data-work-subtab="areas" aria-pressed="false">영역·브랜치</button>
-            <button type="button" data-work-subtab="inflight" class="active" aria-pressed="true">PR·배포</button>
-          </div>
           <h2 class="sec-title">PR · 배포 파이프라인</h2>
           <button type="button" class="btn xs ghost" id="btnInfExpandAll">모두 펼침</button>
           <button type="button" class="btn xs ghost" id="btnInfCollapseAll">모두 접기</button>
@@ -531,4 +527,5 @@
       }
       if (found) { openInflightInspector(found); renderInflightView(el); }
     }));
+    bindAllViewBackBar(el);
   }

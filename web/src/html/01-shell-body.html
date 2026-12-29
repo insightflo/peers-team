@@ -101,25 +101,7 @@
           <button class="folder-tab ft-axis-primary" data-tab="tasks" role="tab" aria-selected="false">할일</button>
           <button class="folder-tab ft-axis-primary" data-tab="threads" role="tab" aria-selected="false">결정<span class="ft-badge zero" id="tabThreadBadge">0</span></button>
           <button class="folder-tab ft-axis-primary ft-last" data-tab="devices" role="tab" aria-selected="false">팀</button>
-          <button class="folder-tab ft-ops-tab" data-tab="areas" role="tab" aria-selected="false">영역·브랜치</button>
-          <button class="folder-tab ft-ops-tab" data-tab="inflight" role="tab" aria-selected="false">PR·배포</button>
         </div>
-        <details class="ft-ops-menu" id="opsToolsMenu">
-          <summary class="ft-ops-trigger" aria-label="운영 도구 메뉴 열기" aria-expanded="false">
-            <span>운영 도구</span>
-            <span class="ft-badge zero" id="opsToolsBadge">0</span>
-            <span class="ft-ops-chev" aria-hidden="true">▾</span>
-          </summary>
-          <div class="ft-ops-pop" role="menu" aria-label="운영 도구 목록">
-            <button type="button" class="ft-ops-item" role="menuitem" data-ops-jump="inflight">
-              <span class="ft-ops-item-main"><b>PR·배포</b><small>병합·CI·릴리스 파이프라인</small></span>
-              <span class="ft-badge zero" id="opsMenuInflightBadge">0</span>
-            </button>
-            <button type="button" class="ft-ops-item" role="menuitem" data-ops-jump="areas">
-              <span class="ft-ops-item-main"><b>영역·브랜치</b><small>코드 소유 경계·커밋 이력</small></span>
-            </button>
-          </div>
-        </details>
       </div>
       <div class="view-subtitle uxi-view-sub" id="viewSubtitle" aria-live="polite"></div>
 

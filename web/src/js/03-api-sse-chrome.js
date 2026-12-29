@@ -296,16 +296,6 @@
       tThr.className = `ft-badge ${openThreads === 0 ? 'zero' : ''}`;
     }
 
-    const opsToolsBadge = document.getElementById('opsToolsBadge');
-    if (opsToolsBadge) {
-      opsToolsBadge.textContent = needYou;
-      opsToolsBadge.className = `ft-badge ${needYou === 0 ? 'zero' : ''}`;
-    }
-    const opsMenuInflightBadge = document.getElementById('opsMenuInflightBadge');
-    if (opsMenuInflightBadge) {
-      opsMenuInflightBadge.textContent = needYou;
-      opsMenuInflightBadge.className = `ft-badge ${needYou === 0 ? 'zero' : ''}`;
-    }
     syncContextualTopChrome();
 
     // 피드 카운트
@@ -326,8 +316,6 @@
       state._mobInboxCount = collectMobUrgentActions().length;
       syncMobAlertBadge();
     }
-    const mobInfBadge = document.getElementById('mobInflightBadge');
-    if (mobInfBadge) { mobInfBadge.textContent = needYou; mobInfBadge.hidden = needYou === 0; }
     const mobThrBadge = document.getElementById('mobThreadBadge');
     if (mobThrBadge) { mobThrBadge.textContent = openThreads; mobThrBadge.hidden = openThreads === 0; }
     const mobMoreSseTxt = document.getElementById('mobMoreSseTxt');
@@ -396,6 +384,7 @@
       pf: state.pfFilter || 'all',
       istg: state.infStageFilter || 'all',
       rkind: state.roomKindFilter || 'all',
+      threadViewMode: state.threadViewMode || 'lanes',
       mine: Boolean(f.mineOnly),
       host: f.host || '',
       blockedOnly: Boolean(f.blockedOnly),
@@ -496,6 +485,11 @@
       state.infOneWayOnly = Boolean(snap.infOneWayOnly);
       state.roomKindFilter = ['all', 'blocker', 'risk', 'decision', 'discussion'].includes(snap.rkind) ? snap.rkind : 'all';
       state.roomCategory = ['all', 'immediate', 'gate', 'cross', 'resolved'].includes(snap.roomCategory) ? snap.roomCategory : 'all';
+      if (state.tab === 'threads') {
+        state.threadViewMode = ['lanes', 'room', 'quadrant', 'table'].includes(snap.threadViewMode)
+          ? snap.threadViewMode
+          : (state.roomKindFilter !== 'all' ? 'room' : 'lanes');
+      }
       state.roomPeerFilter = String(snap.roomPeerFilter || '');
       state.devDeskView = ['all', 'roster', 'topo'].includes(snap.devDeskView) ? snap.devDeskView : 'all';
       state.mobDevPane = ['cards', 'roster', 'topo'].includes(snap.mobDevPane) ? snap.mobDevPane : 'cards';
@@ -574,6 +568,16 @@
     const rkind = getParam('rkind');
     state.roomKindFilter = ['all', 'blocker', 'risk', 'decision', 'discussion'].includes(rkind) ? rkind : 'all';
     state.roomCategory = (state.tab === 'threads' && ['all', 'immediate', 'gate', 'cross', 'resolved'].includes(statusClean)) ? statusClean : 'all';
+    if (state.tab === 'threads') {
+      const modeParam = getParam('mode') || getParam('view');
+      if (state.roomKindFilter !== 'all') {
+        state.threadViewMode = 'room';
+      } else if (['lanes', 'room', 'quadrant', 'table'].includes(modeParam)) {
+        state.threadViewMode = modeParam;
+      } else {
+        state.threadViewMode = 'lanes';
+      }
+    }
     if (state.tab === 'threads' && assigneeVal) state.roomPeerFilter = assigneeVal;
     else state.roomPeerFilter = '';
 
@@ -813,6 +817,49 @@
     try { localStorage.setItem('pt.saved.views', JSON.stringify(arr.slice(0, 12))); } catch {}
   }
 
+  async function applySavedView(sv) {
+    if (!sv) return;
+    const rawTab = String(sv.tab || 'portfolio').trim().toLowerCase();
+    const canonicalTab = resolveLegacyTab(rawTab);
+    const nextProj = String(sv.projectId ?? sv.project ?? '');
+    const nextMs = String(sv.milestoneId ?? sv.milestone ?? '');
+    const nextQ = String(sv.search ?? sv.q ?? '');
+    const rkind = String(sv.rkind ?? sv.roomKindFilter ?? '').trim().toLowerCase();
+    const istg = String(sv.istg ?? sv.infStageFilter ?? '').trim().toLowerCase();
+    const areaFilter = String(sv.areaFilter ?? '').trim().toLowerCase();
+    const status = String(sv.status ?? '').trim().toLowerCase();
+    const roomCat = String(sv.roomCategory ?? '').trim().toLowerCase();
+    const hasRkindFilter = ['blocker', 'risk', 'decision', 'discussion'].includes(rkind);
+
+    const filter = { project: nextProj, milestone: nextMs, q: nextQ };
+    if (canonicalTab === 'inflight') {
+      const st = ['all', 'need_you', 'failing', 'review', 'shipping', 'landed', 'coding'].includes(istg) ? istg : status;
+      if (st && st !== 'all') filter.status = st;
+      await openList({ kind: 'pr', filter });
+    } else if (canonicalTab === 'areas') {
+      const st = ['all', 'pending', 'drift', 'approved'].includes(areaFilter) ? areaFilter : status;
+      if (st && st !== 'all') filter.status = st;
+      await openList({ kind: 'area', filter });
+    } else if (canonicalTab === 'threads') {
+      const st = ['all', 'immediate', 'gate', 'cross', 'resolved'].includes(roomCat) ? roomCat : status;
+      if (st && st !== 'all') filter.status = st;
+      if (hasRkindFilter) {
+        filter.rkind = rkind;
+        filter.view = 'room';
+      } else {
+        filter.view = 'lanes';
+      }
+      await openList({ kind: 'decision', filter });
+    } else {
+      state.projectId = nextProj;
+      state.milestoneId = nextMs;
+      state.search = nextQ;
+      syncSearchInputUi();
+      await switchTab(canonicalTab || 'portfolio');
+    }
+    await refreshAll();
+  }
+
   function renderSidebarTree() {
     const el = document.getElementById('subSidebarTree');
     const msList = (state.overview && state.overview.milestones) || [];
@@ -972,7 +1019,18 @@
         const name = (document.getElementById('svNameInput')?.value || '').trim();
         if (!name) return;
         const list = loadSavedViews();
-        list.unshift({ name, tab: state.tab, projectId: state.projectId, milestoneId: state.milestoneId, search: state.search });
+        list.unshift({
+          name,
+          tab: state.tab,
+          projectId: state.projectId,
+          milestoneId: state.milestoneId,
+          search: state.search,
+          istg: state.infStageFilter || 'all',
+          areaFilter: state.areaFilter || 'all',
+          rkind: state.roomKindFilter || 'all',
+          roomCategory: state.roomCategory || 'all',
+          threadViewMode: state.threadViewMode || 'lanes'
+        });
         saveSavedViews(list);
         closeModal();
         renderSidebarTree();
@@ -982,12 +1040,7 @@
     el.querySelectorAll('[data-apply-view]').forEach(btn => btn.addEventListener('click', async () => {
       const sv = loadSavedViews()[Number(btn.dataset.applyView)];
       if (!sv) return;
-      state.projectId = sv.projectId || '';
-      state.milestoneId = sv.milestoneId || '';
-      state.search = sv.search || '';
-      syncSearchInputUi();
-      await switchTab(sv.tab || 'portfolio');
-      await refreshAll();
+      await applySavedView(sv);
       toast(`저장된 뷰 "${sv.name}" 적용`, 'ok');
     }));
     el.querySelectorAll('[data-del-view]').forEach(btn => btn.addEventListener('click', () => {
@@ -1016,7 +1069,10 @@
       await refreshAll();
     }));
     el.querySelectorAll('[data-side-ops]').forEach(b => b.addEventListener('click', () => {
-      switchTab(b.dataset.sideOps);
+      const ops = b.dataset.sideOps;
+      if (ops === 'inflight') openList({ kind: 'pr', filter: state.projectId ? { project: state.projectId } : {} });
+      else if (ops === 'areas') openList({ kind: 'area', filter: state.projectId ? { project: state.projectId } : {} });
+      else switchTab(ops);
     }));
     el.querySelectorAll('[data-side-ms]').forEach(b => b.addEventListener('click', () => {
       navigateToMilestone(b.dataset.sideMs);
@@ -1413,6 +1469,9 @@
         if (['all', 'immediate', 'gate', 'cross', 'resolved'].includes(statusVal)) state.roomCategory = statusVal;
         const rk = String(filter.rkind || filter.threadKind || '').trim();
         if (['all', 'blocker', 'risk', 'decision', 'discussion'].includes(rk)) state.roomKindFilter = rk;
+        if (['blocker', 'risk', 'decision', 'discussion'].includes(rk)) state.threadViewMode = 'room';
+        else if (filter.view === 'room' || filter.mode === 'room') state.threadViewMode = 'room';
+        else if (opts.resetFilters !== false) state.threadViewMode = 'lanes';
         if (assigneeVal) state.roomPeerFilter = assigneeVal;
       } else if (targetTab === 'devices') {
         state.devDeskView = kind === 'person' ? 'roster' : (filter.pane === 'topo' ? 'topo' : 'all');
@@ -1476,10 +1535,47 @@
     if (editBtn) editBtn.classList.toggle('is-ctx-hidden', !state.projectId);
   }
 
+  function renderAllViewBackBarHtml(listTitle) {
+    const curProj = (state.projects || []).find(p => p.project_id === state.projectId);
+    const backLbl = curProj ? `← ${curProj.name}` : '← 전체 프로젝트';
+    return `
+      <div class="allview-back-bar" role="region" aria-label="${esc(listTitle)} 내비게이션">
+        <div class="allview-back-left">
+          <button type="button" class="btn sm ghost allview-back-btn" data-allview-back>${esc(backLbl)}</button>
+          <span class="allview-back-sep" aria-hidden="true">/</span>
+          <span class="allview-back-title">${esc(listTitle)}</span>
+        </div>
+        <div class="allview-back-right">
+          ${curProj
+            ? `<button type="button" class="btn xs ghost allview-all-btn" data-allview-allproj>전체 프로젝트 보기</button>`
+            : `<span class="badge">전체 프로젝트</span>`}
+        </div>
+      </div>
+    `;
+  }
+
+  function bindAllViewBackBar(el) {
+    if (!el) return;
+    el.querySelector('[data-allview-back]')?.addEventListener('click', async () => {
+      if (state.projectId) {
+        await openRef({ kind: 'project', id: state.projectId });
+      } else {
+        await switchTab('portfolio');
+      }
+    });
+    el.querySelector('[data-allview-allproj]')?.addEventListener('click', async () => {
+      state.projectId = '';
+      state.milestoneId = '';
+      syncUrlHashState({ mode: 'replace' });
+      await refreshAll();
+    });
+  }
+
   function syncTabUi() {
     if (state.tab === 'wbs' || state.tab === 'tasks') state.lastWorkTab = state.tab;
+    const highlightedTab = (state.tab === 'areas' || state.tab === 'inflight') ? 'tasks' : state.tab;
     document.querySelectorAll('.folder-tab[data-tab]').forEach(b => {
-      const sel = b.dataset.tab === state.tab;
+      const sel = b.dataset.tab === highlightedTab;
       b.setAttribute('aria-selected', sel ? 'true' : 'false');
       b.setAttribute('tabindex', sel ? '0' : '-1');
       b.classList.remove('is-work-tab-active');
@@ -1489,14 +1585,14 @@
     });
     const mobPrimary = new Set(['portfolio', 'wbs', 'tasks', 'threads', 'devices']);
     document.querySelectorAll('#mobBottomNav [data-mob-tab]').forEach(b => {
-      const sel = b.dataset.mobTab === state.tab;
+      const sel = b.dataset.mobTab === highlightedTab;
       b.classList.toggle('active', sel);
       if (sel) b.setAttribute('aria-current', 'page');
       else b.removeAttribute('aria-current');
     });
     const mobDrawerBtn = document.getElementById('btnMobDrawer');
     if (mobDrawerBtn) {
-      mobDrawerBtn.classList.toggle('active', !mobPrimary.has(state.tab));
+      mobDrawerBtn.classList.toggle('active', !mobPrimary.has(highlightedTab));
     }
     const mobViewTitle = document.getElementById('mobViewTitle');
     if (mobViewTitle) {
@@ -1504,14 +1600,6 @@
     }
     const viewSubtitle = document.getElementById('viewSubtitle');
     if (viewSubtitle) viewSubtitle.textContent = (TAB_META[state.tab] && TAB_META[state.tab].sub) || '';
-    const opsMenu = document.getElementById('opsToolsMenu');
-    const isOpsTab = ['inflight', 'areas'].includes(state.tab);
-    if (opsMenu) opsMenu.classList.toggle('has-active-ops', isOpsTab);
-    document.querySelectorAll('[data-ops-jump]').forEach(b => {
-      const active = b.dataset.opsJump === state.tab;
-      b.classList.toggle('active', active);
-      b.classList.toggle('is-active', active);
-    });
     syncContextualTopChrome();
     updateBreadcrumb();
   }

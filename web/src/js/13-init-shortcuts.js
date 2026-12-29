@@ -81,10 +81,6 @@
         switchTab(b.dataset.tab);
       });
     });
-    document.querySelectorAll('[data-ops-jump]').forEach(b => b.addEventListener('click', () => {
-      document.getElementById('opsToolsMenu')?.removeAttribute('open');
-      switchTab(b.dataset.opsJump);
-    }));
     document.addEventListener('click', e => {
       const workBtn = e.target.closest('[data-work-subtab]');
       if (!workBtn) return;
@@ -98,13 +94,13 @@
         state.wbsViewMode = 'gantt';
         state.mobWbsPane = 'tree';
         switchTab('wbs');
+      } else if (target === 'areas') {
+        openList({ kind: 'area', filter: state.projectId ? { project: state.projectId } : {} });
+      } else if (target === 'inflight') {
+        openList({ kind: 'pr', filter: state.projectId ? { project: state.projectId } : {} });
       } else {
         switchTab(target);
       }
-    });
-    document.getElementById('opsToolsMenu')?.addEventListener('toggle', e => {
-      const trigger = e.currentTarget.querySelector('.ft-ops-trigger');
-      if (trigger) trigger.setAttribute('aria-expanded', e.currentTarget.open ? 'true' : 'false');
     });
     document.getElementById('btnToggleSidebarTop')?.addEventListener('click', () => {
       setLayoutMode(state.layoutMode === 'full' ? 'rail' : 'full');
@@ -165,7 +161,7 @@
       if (p) openProjectModal(p);
     });
     document.addEventListener('click', e => {
-    document.querySelectorAll('#topUtilMenu[open],#bottomHelpMenu[open],#opsToolsMenu[open],.w2-member-menu[open]').forEach(d => {
+    document.querySelectorAll('#topUtilMenu[open],#bottomHelpMenu[open],.w2-member-menu[open]').forEach(d => {
       if (!d.contains(e.target) || e.target.closest('button')) d.removeAttribute('open');
     });
   });
@@ -379,10 +375,7 @@
           title: ar.name || ar.area_id,
           sub: `${ar.branch || '-'} · ${ar.approved_by ? '승인됨' : '미승인'}`,
           kbd: '',
-          run: async () => {
-            if (state.tab !== 'areas') await switchTab('areas');
-            openAreaInspector(ar);
-          },
+          run: () => openRef({ kind: 'area', id: ar.area_id }),
         });
       });
       // 7. 장치
@@ -618,12 +611,6 @@
         if (cmdBd && !cmdBd.hidden) { e.preventDefault(); closeCommandPalette(); return; }
         if (mb && !mb.hidden) { e.preventDefault(); closeModal(); return; }
         if (!isMobileViewport() && !isEditableTarget(document.activeElement) && !isAnyModalOrOverlayOpen()) {
-          const opsMenu = document.getElementById('opsToolsMenu');
-          if (opsMenu?.open) {
-            e.preventDefault();
-            opsMenu.removeAttribute('open');
-            return;
-          }
           if (getPlnPeekMode() !== 'side') {
             e.preventDefault();
             setPlnPeekMode('side');
@@ -1063,10 +1050,7 @@
 
     // UIX-R10: 폴더 탭 화살표/Home/End roving tabindex, 모달 포커스 트랩 & 하단 UI 설정 초기화
     const folderTabs = Array.from(document.querySelectorAll('.folder-tab[data-tab]'));
-    const getVisibleFolderTabs = () => folderTabs.filter(t =>
-      !t.classList.contains('ft-work-hidden') &&
-      (!t.classList.contains('ft-ops-tab') || t.getAttribute('aria-selected') === 'true')
-    );
+    const getVisibleFolderTabs = () => folderTabs.filter(t => !t.classList.contains('ft-work-hidden'));
     folderTabs.forEach(tab => {
       tab.addEventListener('keydown', e => {
         const visTabs = getVisibleFolderTabs();
@@ -1181,10 +1165,6 @@
     document.getElementById('mobProjFilterInput')?.addEventListener('input', e => renderMobProjSheetList(e.target.value));
     document.getElementById('btnMobProjNew')?.addEventListener('click', () => { closeMobProjSheet(); openProjectModal(null); });
 
-    document.querySelectorAll('[data-mob-more-tab]').forEach(b => b.addEventListener('click', () => {
-      closeMobMoreSheet();
-      switchTab(b.dataset.mobMoreTab);
-    }));
     document.getElementById('btnMobMoreOnboarding')?.addEventListener('click', () => { closeMobMoreSheet(); openOnboardingHome(); });
     document.getElementById('btnMobMoreGuide')?.addEventListener('click', () => { closeMobMoreSheet(); openGuideModal('quickstart'); });
     document.getElementById('btnMobMoreAccess')?.addEventListener('click', () => { closeMobMoreSheet(); openDeviceAccessModal(); });
