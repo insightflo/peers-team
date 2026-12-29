@@ -99,6 +99,7 @@ fn project_summary(
         conn,
         "SELECT t.status, t.pr_number, t.lease_until, t.last_heartbeat, t.updated_at,
                 t.proposed_by_person_id, t.approved_at,
+                t.assignee_kind, t.assignee_person_id,
                 ad.status AS assignee_device_status,
                 ad.last_seen_at AS assignee_device_last_seen_at
          FROM tasks t
@@ -141,14 +142,16 @@ fn project_summary(
     let mut last_active_at: Option<i64> = None;
     for task in &countable_tasks {
         let status = map_str(task, "status").unwrap_or("");
-        let device_quiet = map_str(task, "assignee_device_status").is_some_and(|dev_status| {
-            compute_device_presence(
-                dev_status,
-                map_i64(task, "assignee_device_last_seen_at"),
-                now,
-            )
-            .is_quiet()
-        });
+        let is_human = is_human_assignee_map(task);
+        let device_quiet = !is_human
+            && map_str(task, "assignee_device_status").is_some_and(|dev_status| {
+                compute_device_presence(
+                    dev_status,
+                    map_i64(task, "assignee_device_last_seen_at"),
+                    now,
+                )
+                .is_quiet()
+            });
         let is_quiet_stuck = STUCK_ELIGIBLE_TASK_STATUSES.contains(&status) && device_quiet;
         if is_quiet_stuck {
             task_quiet_device += 1;

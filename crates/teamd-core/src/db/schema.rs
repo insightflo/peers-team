@@ -134,6 +134,8 @@ CREATE TABLE IF NOT EXISTS tasks (
   depends_on     TEXT NOT NULL DEFAULT '[]',
   sort_order     INTEGER NOT NULL DEFAULT 0,
   assignee_id    TEXT REFERENCES members(peer_id),
+  assignee_kind  TEXT NOT NULL DEFAULT 'agent',
+  assignee_person_id TEXT,
   verifier_id    TEXT REFERENCES members(peer_id),
   status         TEXT NOT NULL DEFAULT 'queued',
   attempt        INTEGER NOT NULL DEFAULT 0,
@@ -544,6 +546,17 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
         &task_cols,
         "version",
         "INTEGER NOT NULL DEFAULT 1",
+    )?;
+    ensure_column(
+        conn,
+        "tasks",
+        &task_cols,
+        "assignee_kind",
+        "TEXT NOT NULL DEFAULT 'agent'",
+    )?;
+    ensure_column(conn, "tasks", &task_cols, "assignee_person_id", "TEXT")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_tasks_assignee_person ON tasks(assignee_person_id, status);",
     )?;
 
     let dev_cols = table_columns(conn, "devices")?;

@@ -1,6 +1,7 @@
 //! Task CRUD, status transitions, audit log, and timeline queries.
 
 use super::*;
+use rusqlite::OptionalExtension;
 
 /// Parse and normalize an acceptance-criteria payload.
 ///
@@ -75,6 +76,22 @@ fn enrich_task_row(mut row: Map<String, Value>) -> Value {
     let version = map_i64(&row, "version").unwrap_or(1);
     row.insert("version".into(), Value::from(version));
 
+    // Normalized assignee_kind JSON field: "human" | "agent" | null
+    let raw_kind = map_str(&row, "assignee_kind").unwrap_or("agent");
+    let has_person = map_str(&row, "assignee_person_id").is_some_and(|s| !s.trim().is_empty());
+    let has_agent = map_str(&row, "assignee_id").is_some_and(|s| !s.trim().is_empty());
+    let norm_kind = if raw_kind == "human" || has_person {
+        Value::from("human")
+    } else if has_agent {
+        Value::from("agent")
+    } else {
+        Value::Null
+    };
+    row.insert("assignee_kind".into(), norm_kind);
+    if !row.contains_key("assignee_person_id") {
+        row.insert("assignee_person_id".into(), Value::Null);
+    }
+
     // Parsed acceptance criteria + derived checklist counts
     let criteria = match parse_acceptance_criteria(row.get("acceptance_criteria_json")) {
         Ok(opt) => opt.unwrap_or_default(),
@@ -120,6 +137,7 @@ fn attach_cancelled_dependencies(task: &mut Value, cancelled_ids: &HashSet<Strin
 }
 
 fn attach_device_presence(task: &mut Value, now: i64) {
+    let is_human = is_human_assignee(task);
     let Some(obj) = task.as_object_mut() else {
         return;
     };
@@ -134,14 +152,15 @@ fn attach_device_presence(task: &mut Value, now: i64) {
         .and_then(Value::as_str)
         .is_some_and(|s| STUCK_ELIGIBLE_TASK_STATUSES.contains(&s));
 
-    let Some(status) = dev_status else {
+    if is_human || dev_status.is_none() {
         obj.insert("device_presence".into(), Value::Null);
         obj.insert("device_silent".into(), Value::from(false));
         obj.insert("device_silent_minutes".into(), Value::Null);
         obj.insert("maybe_stuck".into(), Value::from(false));
         obj.insert("stuck_reason".into(), Value::Null);
         return;
-    };
+    }
+    let status = dev_status.unwrap();
 
     let p = compute_device_presence(&status, dev_last_seen, now);
     let is_quiet_active = is_stuck_eligible && p.is_quiet();
@@ -686,29 +705,236 @@ fn notify_cancelled_dependency_dependents(
     Ok(())
 }
 
-pub fn list_tasks(
+/// Return true when a task JSON object is assigned to a human (owner or invited person).
+pub fn is_human_assignee(task: &Value) -> bool {
+    if task.get("assignee_kind").and_then(Value::as_str) == Some("human") {
+        return true;
+    }
+    task.get("assignee_person_id")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+pub(crate) fn is_human_assignee_map(task: &Map<String, Value>) -> bool {
+    if map_str(task, "assignee_kind") == Some("human") {
+        return true;
+    }
+    map_str(task, "assignee_person_id").is_some_and(|s| !s.trim().is_empty())
+}
+
+fn is_human_actor(actor: &str) -> bool {
+    let lower = actor.trim().to_ascii_lowercase();
+    HUMAN_THREAD_AUTHOR_NAMES
+        .iter()
+        .any(|name| *name == lower.as_str())
+}
+
+/// Return true when the given task row in SQLite is currently assigned to a human.
+pub fn is_task_human_assigned(conn: &Connection, task_id: &str) -> Result<bool, DbError> {
+    let row: Option<(Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT assignee_kind, assignee_person_id FROM tasks WHERE task_id = ?1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(matches!(
+        row,
+        Some((kind, person))
+            if kind.as_deref() == Some("human")
+                || person.as_deref().is_some_and(|s| !s.trim().is_empty())
+    ))
+}
+
+/// Validate a human assignee ID (`OWNER_PERSON_ID` or an active invited person with project access).
+pub(crate) fn validate_human_person_id(
     conn: &Connection,
-    project_id: Option<&str>,
-    milestone_id: Option<&str>,
-    status: Option<&str>,
-    area_id: Option<&str>,
+    person_id: &str,
+    project_id: &str,
+) -> Result<String, DbError> {
+    let pid = person_id.trim();
+    if pid.is_empty() {
+        return Err(DbError::Validation(
+            "사람 담당자 ID(assignee_person_id)를 입력해 주세요.".to_string(),
+        ));
+    }
+    if pid == OWNER_PERSON_ID {
+        return Ok(OWNER_PERSON_ID.to_string());
+    }
+    let status: Option<String> = conn
+        .query_row(
+            "SELECT status FROM people WHERE person_id = ?1",
+            [pid],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match status.as_deref() {
+        None => {
+            return Err(DbError::Validation(format!(
+                "등록되지 않은 사람입니다: {pid}"
+            )));
+        }
+        Some("active") => {}
+        Some(_) => {
+            return Err(DbError::Validation(format!(
+                "제외된 사람에게는 할일을 맡길 수 없습니다: {pid}"
+            )));
+        }
+    }
+    if !person_can_access_project(conn, pid, project_id)? {
+        return Err(DbError::Validation(format!(
+            "이 프로젝트에 접근할 수 없는 사람입니다: {pid}"
+        )));
+    }
+    Ok(pid.to_string())
+}
+
+/// Return a conflict error when a task is assigned to a human (owner or invited person).
+///
+/// Used by `state_machine::assign_task` and server MCP `claim_task` / `next_task` guards
+/// so agents never claim or take over human-assigned work until it is explicitly released.
+pub fn check_not_human_assigned(conn: &Connection, task_id: &str) -> Result<(), DbError> {
+    let row: Option<(Option<String>, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT t.assignee_kind, t.assignee_person_id, hp.display_name
+             FROM tasks t
+             LEFT JOIN people hp ON hp.person_id = t.assignee_person_id
+             WHERE t.task_id = ?1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((kind, person_id, person_name)) = row else {
+        return Ok(());
+    };
+    let is_human = kind.as_deref() == Some("human")
+        || person_id.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if !is_human {
+        return Ok(());
+    }
+    let who = match (person_id.as_deref(), person_name.as_deref()) {
+        (Some(OWNER_PERSON_ID), _) => OWNER_DISPLAY_NAME.to_string(),
+        (_, Some(name)) if !name.trim().is_empty() => name.trim().to_string(),
+        (Some(pid), _) if !pid.trim().is_empty() => pid.trim().to_string(),
+        _ => "사람".to_string(),
+    };
+    Err(DbError::Conflict(format!(
+        "Task {task_id} is assigned to a human ({who}); agents cannot claim it. Call next_task for other work. (사람 담당자 '{who}'에게 맡겨진 할일은 에이전트가 가져갈 수 없습니다. 다른 할일은 next_task로 받으세요.)"
+    )))
+}
+
+/// Validate that moving `task_id` to `running` has an assignee (either already assigned
+/// on the task as an agent or human, or supplied on this transition).
+///
+/// Legacy `transition_task` stays permissive for internal/legacy callers; human-originated
+/// transitions call this guard before moving a task to `"running"` (`"하는 중"`).
+pub fn require_assignee_for_running(
+    conn: &Connection,
+    task_id: &str,
+    incoming_assignee_id: Option<&str>,
+    incoming_assignee_person_id: Option<&str>,
+) -> Result<(), DbError> {
+    if incoming_assignee_id.is_some_and(|s| !s.trim().is_empty())
+        || incoming_assignee_person_id.is_some_and(|s| !s.trim().is_empty())
+    {
+        return Ok(());
+    }
+    let row: Option<(Option<String>, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT assignee_id, assignee_kind, assignee_person_id FROM tasks WHERE task_id = ?1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((agent_id, kind, person_id)) = row else {
+        return Err(DbError::NotFound(format!("Task not found: {task_id}")));
+    };
+    let has_agent = agent_id.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let has_human = kind.as_deref() == Some("human")
+        && person_id.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if has_agent || has_human {
+        return Ok(());
+    }
+    Err(DbError::Validation(
+        "누가 할지 먼저 정해 주세요. 담당자를 지정한 뒤 '하는 중'으로 옮길 수 있습니다.".to_string(),
+    ))
+}
+
+/// Filter options for [`list_tasks_filtered`], including human `"내 할일"` queries.
+#[derive(Debug, Default, Clone)]
+pub struct TaskFilter<'a> {
+    pub project_id: Option<&'a str>,
+    pub milestone_id: Option<&'a str>,
+    pub status: Option<&'a str>,
+    pub area_id: Option<&'a str>,
+    /// Filter by normalized assignee kind: `"human"`, `"agent"`, or `"none"`/`"unassigned"`.
+    pub assignee_kind: Option<&'a str>,
+    /// Filter by human assignee ID (`OWNER_PERSON_ID` = `"owner"` or `people.person_id`).
+    pub assignee_person_id: Option<&'a str>,
+    /// Filter by agent peer ID (`members.peer_id`).
+    pub assignee_id: Option<&'a str>,
+}
+
+/// List tasks matching optional project, milestone, status, area, and assignee filters.
+pub fn list_tasks_filtered(
+    conn: &Connection,
+    filter: &TaskFilter<'_>,
 ) -> Result<Vec<Value>, DbError> {
     let mut clauses: Vec<String> = Vec::new();
     let mut params: Vec<SqlValue> = Vec::new();
 
-    if let Some(pid) = project_id.filter(|s| !s.is_empty()) {
+    if let Some(pid) = filter.project_id.filter(|s| !s.is_empty()) {
         clauses.push("t.project_id = ?".to_string());
         params.push(SqlValue::Text(pid.to_string()));
     }
-    if let Some(mid) = milestone_id.filter(|s| !s.is_empty()) {
+    if let Some(mid) = filter.milestone_id.filter(|s| !s.is_empty()) {
         clauses.push("t.milestone_id = ?".to_string());
         params.push(SqlValue::Text(mid.to_string()));
     }
-    if let Some(aid) = area_id.filter(|s| !s.is_empty()) {
+    if let Some(aid) = filter.area_id.filter(|s| !s.is_empty()) {
         clauses.push("t.area_id = ?".to_string());
         params.push(SqlValue::Text(aid.to_string()));
     }
-    if let Some(st) = status.filter(|s| !s.is_empty()) {
+    if let Some(kind) = filter.assignee_kind.map(str::trim).filter(|s| !s.is_empty()) {
+        match kind {
+            "human" => {
+                clauses.push(
+                    "(t.assignee_kind = 'human' OR (t.assignee_person_id IS NOT NULL AND t.assignee_person_id != ''))"
+                        .to_string(),
+                );
+            }
+            "agent" => {
+                clauses.push(
+                    "(t.assignee_kind != 'human' AND t.assignee_id IS NOT NULL AND t.assignee_id != '')"
+                        .to_string(),
+                );
+            }
+            "none" | "unassigned" => {
+                clauses.push(
+                    "((t.assignee_id IS NULL OR t.assignee_id = '') AND (t.assignee_person_id IS NULL OR t.assignee_person_id = '') AND t.assignee_kind != 'human')"
+                        .to_string(),
+                );
+            }
+            other => {
+                return Err(DbError::Validation(format!(
+                    "Invalid assignee_kind filter: {other}"
+                )));
+            }
+        }
+    }
+    if let Some(person_id) = filter
+        .assignee_person_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        clauses.push("t.assignee_kind = 'human' AND t.assignee_person_id = ?".to_string());
+        params.push(SqlValue::Text(person_id.to_string()));
+    }
+    if let Some(agent_id) = filter.assignee_id.map(str::trim).filter(|s| !s.is_empty()) {
+        clauses.push("t.assignee_kind != 'human' AND t.assignee_id = ?".to_string());
+        params.push(SqlValue::Text(agent_id.to_string()));
+    }
+    if let Some(st) = filter.status.filter(|s| !s.is_empty()) {
         let statuses: Vec<String> = st
             .split(',')
             .map(|s| s.trim().to_string())
@@ -735,20 +961,35 @@ pub fn list_tasks(
         "SELECT
             t.*,
             a.name AS area_name,
-            m.display_name AS assignee_name,
+            CASE
+                WHEN t.assignee_kind = 'human' AND t.assignee_person_id = 'owner' THEN '대표'
+                WHEN t.assignee_kind = 'human' AND t.assignee_person_id IS NOT NULL THEN COALESCE(hp.display_name, t.assignee_person_id)
+                ELSE m.display_name
+            END AS assignee_name,
             m.host_id AS assignee_host,
-            ad.status AS assignee_device_status,
-            ad.last_seen_at AS assignee_device_last_seen_at,
+            CASE
+                WHEN t.assignee_kind = 'human' THEN NULL
+                ELSE ad.status
+            END AS assignee_device_status,
+            CASE
+                WHEN t.assignee_kind = 'human' THEN NULL
+                ELSE ad.last_seen_at
+            END AS assignee_device_last_seen_at,
             COALESCE(ms.title, t.milestone_id) AS milestone_title,
             (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count,
             (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count,
             pr.display_name AS proposed_by_name,
-            ap.display_name AS assignee_person
+            CASE
+                WHEN t.assignee_kind = 'human' AND t.assignee_person_id = 'owner' THEN '대표'
+                WHEN t.assignee_kind = 'human' AND t.assignee_person_id IS NOT NULL THEN COALESCE(hp.display_name, t.assignee_person_id)
+                ELSE ap.display_name
+            END AS assignee_person
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
         LEFT JOIN devices ad ON ad.host_id = m.host_id
         LEFT JOIN people ap ON ap.person_id = ad.person_id
+        LEFT JOIN people hp ON hp.person_id = t.assignee_person_id
         LEFT JOIN people pr ON pr.person_id = t.proposed_by_person_id
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         {where_sql}
@@ -772,24 +1013,161 @@ pub fn list_tasks(
     Ok(tasks)
 }
 
+/// Convenience helper for `"내 할일"` queries scoped to a human (`OWNER_PERSON_ID` or `person_id`).
+pub fn list_human_tasks(
+    conn: &Connection,
+    person_id: &str,
+    project_id: Option<&str>,
+    status: Option<&str>,
+) -> Result<Vec<Value>, DbError> {
+    list_tasks_filtered(
+        conn,
+        &TaskFilter {
+            project_id,
+            status,
+            assignee_kind: Some("human"),
+            assignee_person_id: Some(person_id),
+            ..Default::default()
+        },
+    )
+}
+
+/// Assign a task directly to a human (`OWNER_PERSON_ID` or an active invited person with
+/// access to the task's project). Increments `tasks.version` (supporting `expected_version` CAS)
+/// and clears agent-only `assignee_id`, `lease_until`, and `broker_msg_id`.
+pub fn assign_task_to_human(
+    conn: &Connection,
+    task_id: &str,
+    person_id: &str,
+    actor: &str,
+    expected_version: Option<i64>,
+) -> Result<Value, DbError> {
+    if let Some(v) = expected_version {
+        if v < 1 {
+            return Err(DbError::Validation(
+                "expected_version must be an integer >= 1.".to_string(),
+            ));
+        }
+    }
+    with_transaction(conn, |c| {
+        let existing = query_one_map(
+            c,
+            "SELECT project_id, status, assignee_id, assignee_kind, assignee_person_id, version
+             FROM tasks WHERE task_id = ?",
+            &[SqlValue::Text(task_id.to_string())],
+        )?
+        .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))?;
+
+        let cur_status = map_str(&existing, "status").unwrap_or("");
+        if CLOSED_TASK_STATUSES.contains(&cur_status) {
+            return Err(DbError::Conflict(format!(
+                "Cannot assign closed task {task_id} (status '{cur_status}')."
+            )));
+        }
+
+        let current_version = map_i64(&existing, "version").unwrap_or(1);
+        let cas_version = expected_version.unwrap_or(current_version);
+        if current_version != cas_version {
+            return Err(DbError::Conflict(format!(
+                "Task was updated concurrently (expected version {cas_version}, current {current_version}); please re-read and retry."
+            )));
+        }
+
+        let project_id = map_str(&existing, "project_id").unwrap_or("");
+        let valid_person_id = validate_human_person_id(c, person_id, project_id)?;
+
+        let ts = now_ms();
+        let actor_clean = {
+            let s = actor.trim();
+            if s.is_empty() { "human" } else { s }
+        };
+        let affected = c.execute(
+            "UPDATE tasks
+             SET assignee_kind = 'human',
+                 assignee_person_id = ?1,
+                 assignee_id = NULL,
+                 lease_until = NULL,
+                 broker_msg_id = NULL,
+                 updated_at = ?2,
+                 version = version + 1
+             WHERE task_id = ?3 AND version = ?4",
+            rusqlite::params![valid_person_id, ts, task_id, cas_version],
+        )?;
+        if affected != 1 {
+            return Err(DbError::Conflict(format!(
+                "Task was updated concurrently (expected version {cas_version}); please re-read and retry."
+            )));
+        }
+        let detail = json!({
+            "from_assignee_kind": map_str(&existing, "assignee_kind"),
+            "from_assignee_id": map_str(&existing, "assignee_id"),
+            "from_assignee_person_id": map_str(&existing, "assignee_person_id"),
+            "assignee_kind": "human",
+            "assignee_person_id": valid_person_id,
+        })
+        .to_string();
+        c.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail)
+             VALUES (?1, ?2, ?3, 'assigned_human', ?4)",
+            rusqlite::params![task_id, ts, actor_clean, detail],
+        )?;
+
+        get_task(c, task_id)?.ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))
+    })
+}
+
+pub fn list_tasks(
+    conn: &Connection,
+    project_id: Option<&str>,
+    milestone_id: Option<&str>,
+    status: Option<&str>,
+    area_id: Option<&str>,
+) -> Result<Vec<Value>, DbError> {
+    list_tasks_filtered(
+        conn,
+        &TaskFilter {
+            project_id,
+            milestone_id,
+            status,
+            area_id,
+            ..Default::default()
+        },
+    )
+}
+
 pub fn get_task(conn: &Connection, task_id: &str) -> Result<Option<Value>, DbError> {
     let sql = "SELECT
             t.*,
             a.name AS area_name,
-            m.display_name AS assignee_name,
+            CASE
+                WHEN t.assignee_kind = 'human' AND t.assignee_person_id = 'owner' THEN '대표'
+                WHEN t.assignee_kind = 'human' AND t.assignee_person_id IS NOT NULL THEN COALESCE(hp.display_name, t.assignee_person_id)
+                ELSE m.display_name
+            END AS assignee_name,
             m.host_id AS assignee_host,
-            ad.status AS assignee_device_status,
-            ad.last_seen_at AS assignee_device_last_seen_at,
+            CASE
+                WHEN t.assignee_kind = 'human' THEN NULL
+                ELSE ad.status
+            END AS assignee_device_status,
+            CASE
+                WHEN t.assignee_kind = 'human' THEN NULL
+                ELSE ad.last_seen_at
+            END AS assignee_device_last_seen_at,
             COALESCE(ms.title, t.milestone_id) AS milestone_title,
             (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count,
             (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count,
             pr.display_name AS proposed_by_name,
-            ap.display_name AS assignee_person
+            CASE
+                WHEN t.assignee_kind = 'human' AND t.assignee_person_id = 'owner' THEN '대표'
+                WHEN t.assignee_kind = 'human' AND t.assignee_person_id IS NOT NULL THEN COALESCE(hp.display_name, t.assignee_person_id)
+                ELSE ap.display_name
+            END AS assignee_person
         FROM tasks t
         LEFT JOIN areas a ON a.area_id = t.area_id
         LEFT JOIN members m ON m.peer_id = t.assignee_id
         LEFT JOIN devices ad ON ad.host_id = m.host_id
         LEFT JOIN people ap ON ap.person_id = ad.person_id
+        LEFT JOIN people hp ON hp.person_id = t.assignee_person_id
         LEFT JOIN people pr ON pr.person_id = t.proposed_by_person_id
         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
         WHERE t.task_id = ?";
@@ -911,7 +1289,41 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
             ));
         }
     }
-    let assignee_id = data_opt_str(obj, "assignee_id").filter(|s| !s.is_empty());
+    let raw_assignee_id = data_opt_str(obj, "assignee_id").filter(|s| !s.trim().is_empty());
+    let raw_assignee_kind = data_opt_str(obj, "assignee_kind").map(|s| s.trim().to_string());
+    let raw_assignee_person_id =
+        data_opt_str(obj, "assignee_person_id").filter(|s| !s.trim().is_empty());
+    if let Some(ref kind) = raw_assignee_kind {
+        if !kind.is_empty() && !VALID_ASSIGNEE_KINDS.contains(&kind.as_str()) {
+            return Err(DbError::Validation(format!(
+                "Invalid assignee_kind: {kind} (expected 'agent' or 'human')."
+            )));
+        }
+    }
+    let (assignee_id, assignee_kind, assignee_person_id) =
+        if raw_assignee_kind.as_deref() == Some("human") || raw_assignee_person_id.is_some() {
+            if raw_assignee_id.is_some() {
+                return Err(DbError::Validation(
+                    "에이전트 담당자(assignee_id)와 사람 담당자(assignee_person_id)를 동시에 지정할 수 없습니다."
+                        .to_string(),
+                ));
+            }
+            if raw_assignee_kind.as_deref() == Some("agent") {
+                return Err(DbError::Validation(
+                    "assignee_kind='agent'일 때는 assignee_person_id를 지정할 수 없습니다."
+                        .to_string(),
+                ));
+            }
+            let pid = raw_assignee_person_id.ok_or_else(|| {
+                DbError::Validation(
+                    "사람 담당자(assignee_person_id)를 선택해 주세요.".to_string(),
+                )
+            })?;
+            let valid_pid = validate_human_person_id(conn, &pid, &project_id)?;
+            (None, "human".to_string(), Some(valid_pid))
+        } else {
+            (raw_assignee_id, "agent".to_string(), None)
+        };
     let verifier_id = data_opt_str(obj, "verifier_id").filter(|s| !s.is_empty());
     let attempt = parse_optional_int(obj.get("attempt"), "attempt")?.unwrap_or(0);
     let broker_msg_id = parse_optional_int(obj.get("broker_msg_id"), "broker_msg_id")?;
@@ -956,7 +1368,7 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
             "INSERT INTO tasks (
                 task_id, project_id, milestone_id, area_id, parent_task_id,
                 title, priority, start_at, due_at, depends_on, sort_order,
-                assignee_id, verifier_id,
+                assignee_id, assignee_kind, assignee_person_id, verifier_id,
                 status, attempt, broker_msg_id, fork_id, target_head, branch,
                 pr_number, merge_sha, lease_until, last_heartbeat, reworks,
                 close_reason, created_by, created_at, updated_at,
@@ -965,11 +1377,12 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, ?9, ?10, ?11,
-                ?12, ?13,
-                ?14, ?15, ?16, ?17, ?18, ?19,
-                ?20, ?21, ?22, ?23, ?24,
-                ?25, ?26, ?27, ?28,
-                ?29, ?30, ?31, ?32, ?33, ?34
+                ?12, ?13, ?14, ?15,
+                ?16, ?17, ?18, ?19, ?20, ?21,
+                ?22, ?23, ?24, ?25, ?26,
+                ?27, ?28, ?29, ?30,
+                ?31, ?32, ?33, ?34, ?35,
+                ?36
             )",
             rusqlite::params![
                 task_id,
@@ -984,6 +1397,8 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
                 deps_json,
                 sort_order,
                 assignee_id,
+                assignee_kind,
+                assignee_person_id,
                 verifier_id,
                 status,
                 attempt,
@@ -1180,30 +1595,137 @@ pub fn update_task(
             update_vals.push(SqlValue::Text(new_aid));
         }
 
-        if obj.contains_key("assignee_id") {
-            let raw_assignee = data_str_trimmed(obj, "assignee_id");
-            let assignee_id = if raw_assignee.is_empty() {
-                None
+        if obj.contains_key("assignee_id")
+            || obj.contains_key("assignee_kind")
+            || obj.contains_key("assignee_person_id")
+        {
+            let old_assignee = map_str(&existing, "assignee_id").map(|s| s.to_string());
+            let old_kind = map_str(&existing, "assignee_kind")
+                .unwrap_or("agent")
+                .to_string();
+            let old_person = map_str(&existing, "assignee_person_id").map(|s| s.to_string());
+
+            let has_kind = obj.contains_key("assignee_kind");
+            let has_person = obj.contains_key("assignee_person_id");
+            let has_agent = obj.contains_key("assignee_id");
+
+            let req_kind_raw = if has_kind {
+                Some(data_str_trimmed(obj, "assignee_kind"))
             } else {
-                if query_one_map(
-                    conn,
-                    "SELECT 1 AS x FROM members WHERE peer_id = ?",
-                    &[SqlValue::Text(raw_assignee.clone())],
-                )?
-                .is_none()
-                {
+                None
+            };
+            if let Some(ref k) = req_kind_raw {
+                if !k.is_empty() && !VALID_ASSIGNEE_KINDS.contains(&k.as_str()) {
                     return Err(DbError::Validation(format!(
-                        "Unknown assignee_id: {raw_assignee}"
+                        "Invalid assignee_kind: {k} (expected 'agent' or 'human')."
                     )));
                 }
-                Some(raw_assignee)
+            }
+            let req_agent_opt = if has_agent {
+                let s = data_str_trimmed(obj, "assignee_id");
+                Some(if s.is_empty() { None } else { Some(s) })
+            } else {
+                None
             };
-            let old = map_str(&existing, "assignee_id").map(|s| s.to_string());
-            if assignee_id != old {
-                changes.insert("assignee_id".into(), json!({"from": old, "to": assignee_id}));
+            let req_person_opt = if has_person {
+                let s = data_str_trimmed(obj, "assignee_person_id");
+                Some(if s.is_empty() { None } else { Some(s) })
+            } else {
+                None
+            };
+
+            let req_agent_nonempty = matches!(&req_agent_opt, Some(Some(_)));
+            let req_person_nonempty = matches!(&req_person_opt, Some(Some(_)));
+            if req_agent_nonempty && req_person_nonempty {
+                return Err(DbError::Validation(
+                    "에이전트 담당자(assignee_id)와 사람 담당자(assignee_person_id)를 동시에 지정할 수 없습니다."
+                        .to_string(),
+                ));
+            }
+            if req_kind_raw.as_deref() == Some("human") && req_agent_nonempty {
+                return Err(DbError::Validation(
+                    "assignee_kind='human'일 때는 assignee_id를 지정할 수 없습니다.".to_string(),
+                ));
+            }
+            if req_kind_raw.as_deref() == Some("agent") && req_person_nonempty {
+                return Err(DbError::Validation(
+                    "assignee_kind='agent'일 때는 assignee_person_id를 지정할 수 없습니다."
+                        .to_string(),
+                ));
+            }
+
+            let (new_assignee, new_kind, new_person, clear_agent_lease) =
+                if req_kind_raw.as_deref() == Some("human") || req_person_nonempty {
+                    let target_person = match req_person_opt {
+                        Some(Some(p)) => p,
+                        Some(None) => {
+                            return Err(DbError::Validation(
+                                "사람 담당자(assignee_person_id)를 선택해 주세요.".to_string(),
+                            ));
+                        }
+                        None => old_person.clone().ok_or_else(|| {
+                            DbError::Validation(
+                                "사람 담당자(assignee_person_id)를 선택해 주세요.".to_string(),
+                            )
+                        })?,
+                    };
+                    let valid_person =
+                        validate_human_person_id(conn, &target_person, &existing_project_id)?;
+                    (None, "human".to_string(), Some(valid_person), true)
+                } else if req_agent_nonempty {
+                    let raw_assignee = req_agent_opt.flatten().unwrap();
+                    if query_one_map(
+                        conn,
+                        "SELECT 1 AS x FROM members WHERE peer_id = ?",
+                        &[SqlValue::Text(raw_assignee.clone())],
+                    )?
+                    .is_none()
+                    {
+                        return Err(DbError::Validation(format!(
+                            "Unknown assignee_id: {raw_assignee}"
+                        )));
+                    }
+                    (Some(raw_assignee), "agent".to_string(), None, false)
+                } else if matches!(req_kind_raw.as_deref(), Some(""))
+                    || matches!(req_agent_opt, Some(None))
+                    || matches!(req_person_opt, Some(None))
+                {
+                    (None, "agent".to_string(), None, old_kind == "human")
+                } else {
+                    // e.g. assignee_kind = "agent" with no assignee_id supplied
+                    (old_assignee.clone(), "agent".to_string(), None, false)
+                };
+
+            if new_assignee != old_assignee {
+                changes.insert(
+                    "assignee_id".into(),
+                    json!({"from": old_assignee, "to": new_assignee}),
+                );
+            }
+            if new_kind != old_kind {
+                changes.insert(
+                    "assignee_kind".into(),
+                    json!({"from": old_kind, "to": new_kind}),
+                );
+            }
+            if new_person != old_person {
+                changes.insert(
+                    "assignee_person_id".into(),
+                    json!({"from": old_person, "to": new_person}),
+                );
             }
             update_cols.push("assignee_id");
-            update_vals.push(opt_text_sql(assignee_id));
+            update_vals.push(opt_text_sql(new_assignee));
+            update_cols.push("assignee_kind");
+            update_vals.push(SqlValue::Text(new_kind));
+            update_cols.push("assignee_person_id");
+            update_vals.push(opt_text_sql(new_person));
+            if clear_agent_lease {
+                update_cols.push("lease_until");
+                update_vals.push(SqlValue::Null);
+                update_cols.push("broker_msg_id");
+                update_vals.push(SqlValue::Null);
+            }
         }
 
         if obj.contains_key("priority") {
@@ -1468,12 +1990,26 @@ pub fn transition_task(
     let existing_attempt = map_i64(&existing, "attempt").unwrap_or(0);
     let existing_close_reason = map_str(&existing, "close_reason").map(|s| s.to_string());
     let existing_assignee = map_str(&existing, "assignee_id").map(|s| s.to_string());
+    let existing_assignee_kind = map_str(&existing, "assignee_kind")
+        .unwrap_or("agent")
+        .to_string();
+    let existing_assignee_person = map_str(&existing, "assignee_person_id").map(|s| s.to_string());
+    let existing_is_human = is_human_assignee_map(&existing);
     let existing_priority = map_str(&existing, "priority").unwrap_or("P1").to_string();
     let existing_project_id = map_str(&existing, "project_id").unwrap_or("").to_string();
     let existing_area_id = map_str(&existing, "area_id").unwrap_or("").to_string();
     let existing_milestone_id = map_str(&existing, "milestone_id").map(|s| s.to_string());
     let existing_title = map_str(&existing, "title").unwrap_or("").to_string();
     let existing_is_unapproved = is_unapproved_proposal(&Value::Object(existing.clone()));
+
+    // Prevent non-human actors (agents) from taking over a human-assigned task via transition_task.
+    if assignee_id.is_some_and(|a| !a.trim().is_empty())
+        && existing_is_human
+        && !is_human_actor(actor)
+    {
+        check_not_human_assigned(conn, task_id)?;
+    }
+
     // Back in the queue, or restarted after a block, the task gets a new run; evidence of
     // the old one comes too late.
     let ends_run = matches!(new_status, "queued" | "requeued")
@@ -1487,15 +2023,24 @@ pub fn transition_task(
     } else {
         existing_close_reason
     };
-    let effective_assignee = match assignee_id {
-        Some(a) => Some(a.to_string()),
-        None => existing_assignee.clone(),
-    };
+    let (effective_assignee, effective_assignee_kind, effective_assignee_person, effective_is_human) =
+        match assignee_id.filter(|a| !a.trim().is_empty()) {
+            Some(a) => (Some(a.to_string()), "agent".to_string(), None, false),
+            None => (
+                existing_assignee.clone(),
+                existing_assignee_kind,
+                existing_assignee_person,
+                existing_is_human,
+            ),
+        };
     let effective_priority = priority
         .map(|s| s.to_string())
         .unwrap_or_else(|| existing_priority.clone());
-    let effective_lease =
-        lease_after_status_change(&old_status, new_status, map_i64(&existing, "lease_until"), ts);
+    let effective_lease = if effective_is_human {
+        None
+    } else {
+        lease_after_status_change(&old_status, new_status, map_i64(&existing, "lease_until"), ts)
+    };
 
     let mut audit_detail = Map::new();
     audit_detail.insert("from".into(), Value::from(old_status.clone()));
@@ -1527,17 +2072,21 @@ pub fn transition_task(
                  attempt = ?2,
                  close_reason = ?3,
                  assignee_id = ?4,
-                 priority = ?5,
-                 lease_until = ?6,
-                 fork_id = CASE WHEN ?7 THEN NULL ELSE fork_id END,
-                 updated_at = ?8,
+                 assignee_kind = ?5,
+                 assignee_person_id = ?6,
+                 priority = ?7,
+                 lease_until = ?8,
+                 fork_id = CASE WHEN ?9 THEN NULL ELSE fork_id END,
+                 updated_at = ?10,
                  version = version + 1
-             WHERE task_id = ?9",
+             WHERE task_id = ?11",
             rusqlite::params![
                 new_status,
                 new_attempt,
                 effective_close_reason,
                 effective_assignee,
+                effective_assignee_kind,
+                effective_assignee_person,
                 effective_priority,
                 effective_lease,
                 ends_run,
