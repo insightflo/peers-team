@@ -127,7 +127,13 @@ class Sprint0ApiTest(unittest.TestCase):
         self.assertEqual(overview["kpi"]["at_risk"], 1)
         self.assertEqual(overview["kpi"]["drift_areas"], 1)
         self.assertEqual(overview["kpi"]["drift_count"], 1)
-        self.assertEqual(overview["kpi"]["online_devices"], 3)
+        self.assertEqual(overview["kpi"]["total_devices"], 3)
+        self.assertGreaterEqual(overview["kpi"]["online_devices"], 1)
+        self.assertEqual(
+            overview["kpi"]["online_devices"] + overview["kpi"]["slow_devices"], 3
+        )
+        self.assertEqual(overview["kpi"]["silent_devices"], 0)
+        self.assertEqual(overview["kpi"]["never_devices"], 0)
 
         # Milestones
         status, ms_data = self._request("GET", "/api/milestones")
