@@ -294,7 +294,12 @@ pub(super) fn handle_interaction_dismiss(
 }
 
 /// `POST /api/threads/bulk-reply`
-pub(super) fn handle_threads_bulk_reply(state: &ServerState, body: &Value) -> HttpResponse {
+pub(super) fn handle_threads_bulk_reply(
+    req: &HttpRequest,
+    state: &ServerState,
+    access: &RequestAccess,
+    body: &Value,
+) -> HttpResponse {
     let Some(raw_ids) = body.get("thread_ids").and_then(Value::as_array) else {
         return HttpResponse::json(
             400,
@@ -357,6 +362,7 @@ pub(super) fn handle_threads_bulk_reply(state: &ServerState, body: &Value) -> Ht
         }
     }
 
+    let owner_reply_authorized = is_authorized_owner_thread_reply(req, state, access, &author);
     let mut delivered: Vec<Value> = Vec::new();
     let mut failed: Vec<Value> = Vec::new();
     for tid in &unique_ids {
@@ -366,28 +372,56 @@ pub(super) fn handle_threads_bulk_reply(state: &ServerState, body: &Value) -> Ht
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             match db::add_thread_comment(&conn, tid, &author, reply_body, None, None) {
                 Ok(comment) => {
+                    let unblocked = if owner_reply_authorized {
+                        crate::mcp::rework::maybe_unblock_task_from_owner_reply(
+                            &conn,
+                            &state.evidence_dir,
+                            tid,
+                            comment.get("comment_id").and_then(Value::as_str),
+                            &author,
+                            reply_body,
+                        )
+                    } else {
+                        None
+                    };
                     let peer = if notify {
                         db::find_last_agent_peer_for_thread(&conn, tid).ok().flatten()
                     } else {
                         None
                     };
-                    Ok((comment, peer))
+                    Ok((comment, peer, unblocked))
                 }
                 Err(e) => Err(e.to_string()),
             }
         };
         match outcome {
-            Ok((comment, peer)) => {
+            Ok((comment, peer, unblocked)) => {
+                if let Some((unblocked_task_id, unblocked_status)) = &unblocked {
+                    state.publish(
+                        "task_updated",
+                        Some(json!({
+                            "task_id": unblocked_task_id,
+                            "status": unblocked_status,
+                            "reason": "owner_thread_unblocked",
+                            "thread_id": tid,
+                        })),
+                    );
+                }
                 let woken_peer = if notify {
                     attempt_agent_wake(state, "thread", tid, peer, &mode, reply_body, &author)
                 } else {
                     None
                 };
-                delivered.push(json!({
+                let mut item = json!({
                     "thread_id": tid,
                     "comment_id": comment.get("comment_id").cloned().unwrap_or(Value::Null),
                     "woken_peer": woken_peer,
-                }));
+                });
+                if let Some((unblocked_task_id, unblocked_status)) = unblocked {
+                    item["unblocked_task_id"] = json!(unblocked_task_id);
+                    item["unblocked_task_status"] = json!(unblocked_status);
+                }
+                delivered.push(item);
             }
             Err(error) => {
                 failed.push(json!({"thread_id": tid, "error": error}));

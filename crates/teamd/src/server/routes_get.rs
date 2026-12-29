@@ -301,7 +301,13 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
         let task_id = parts[2];
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
         return match db::get_task_timeline(&conn, task_id) {
-            Ok(entries) => {
+            Ok(mut entries) => {
+                crate::mcp::rework::enrich_timeline_entries(
+                    &conn,
+                    &state.evidence_dir,
+                    task_id,
+                    &mut entries,
+                );
                 HttpResponse::json(200, json!({"task_id": task_id, "entries": entries}))
             }
             Err(e) => db_err_response(e),
