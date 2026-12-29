@@ -399,10 +399,10 @@
 
       <div class="toolbar tasks-toolbar">
         <div class="toolbar-left mob-scroll-strip">
-          <div class="seg-pill work-view-seg" role="group" aria-label="작업 보기 방식 전환">
-            <button type="button" data-work-subtab="wbs" aria-pressed="false">WBS·간트</button>
-            <button type="button" data-work-subtab="calendar" aria-pressed="false">캘린더</button>
-            <button type="button" data-work-subtab="tasks" class="active" aria-pressed="true">할일 보드</button>
+          <div class="seg-pill work-view-seg" role="group" aria-label="할일 하위 보기 전환">
+            <button type="button" data-work-subtab="tasks" class="active" aria-pressed="true">할일</button>
+            <button type="button" data-work-subtab="areas" aria-pressed="false">영역·브랜치</button>
+            <button type="button" data-work-subtab="inflight" aria-pressed="false">PR·배포</button>
           </div>
           <div class="seg-pill" id="taskModeSwitch">
             <button type="button" data-tmode="kanban" class="${state.taskViewMode === 'kanban' ? 'active' : ''}">칸반</button>

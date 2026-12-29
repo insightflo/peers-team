@@ -331,6 +331,11 @@
 
     const mobPane = state.areaViewMode === 'baalda' ? 'baalda' : (state.mobAreaPane || 'cards');
     const modeSwitchHtml = `
+      <div class="seg-pill work-view-seg" role="group" aria-label="할일 하위 보기 전환">
+        <button type="button" data-work-subtab="tasks" aria-pressed="false">할일</button>
+        <button type="button" data-work-subtab="areas" class="active" aria-pressed="true">영역·브랜치</button>
+        <button type="button" data-work-subtab="inflight" aria-pressed="false">PR·배포</button>
+      </div>
       <div class="seg-pill" id="areaModeSwitch">
         <button type="button" data-amode="map" class="${state.areaViewMode === 'map' ? 'active' : ''}">영역·브랜치 맵 (기본)</button>
         <button type="button" data-amode="baalda" class="${state.areaViewMode === 'baalda' ? 'active' : ''}">영역 권한 보드</button>
