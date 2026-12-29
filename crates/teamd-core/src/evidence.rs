@@ -250,8 +250,28 @@ pub fn heads_match(doc_head: Option<&str>, expected_head: Option<&str>) -> bool 
     a.len().min(b.len()) >= MIN_HEAD_PREFIX_LEN && (a.starts_with(&b) || b.starts_with(&a))
 }
 
+fn normalize_repo_name(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim().trim_end_matches('/').to_ascii_lowercase();
+    let without_git = trimmed.strip_suffix(".git").unwrap_or(&trimmed).trim();
+    if without_git.is_empty() {
+        None
+    } else {
+        Some(without_git.to_string())
+    }
+}
+
+fn repos_match(evidence_repo: Option<&str>, task_repo: Option<&str>) -> bool {
+    match (
+        normalize_repo_name(evidence_repo),
+        normalize_repo_name(task_repo),
+    ) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Map an `ingest_evidence` / `submit_evidence` result payload to its HTTP status code
-/// (`200` when valid, idempotent, or late; `422` when rejected).
+/// (`200` when valid, idempotent, late, or pending_link; `422` when rejected).
 pub fn evidence_result_status_code(result: &Value) -> u16 {
     let valid = result.get("valid").and_then(Value::as_bool).unwrap_or(false);
     let idempotent = result
@@ -259,7 +279,11 @@ pub fn evidence_result_status_code(result: &Value) -> u16 {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let late = result.get("late").and_then(Value::as_bool).unwrap_or(false);
-    if valid || idempotent || late {
+    let pending_link = result
+        .get("pending_link")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if valid || idempotent || late || pending_link {
         200
     } else {
         422
@@ -455,6 +479,12 @@ pub fn ingest_evidence(
         payload.get("head"),
     ])
     .unwrap_or_default();
+    let evidence_repo = first_truthy_string(&[
+        verdict.get("repo"),
+        payload.get("repo"),
+        verdict.get("repository"),
+        payload.get("repository"),
+    ]);
     let decision = first_truthy_string(&[verdict.get("decision")]).unwrap_or_default();
     let producer_model = verdict
         .get("producer_model")
@@ -536,10 +566,12 @@ pub fn ingest_evidence(
     // 1) Task existence check
     let task = conn
         .query_row(
-            "SELECT task_id, project_id, area_id, milestone_id, title, status,
-                    fork_id, target_head, assignee_id, reworks, lease_until
-             FROM tasks
-             WHERE task_id = ?1",
+            "SELECT t.task_id, t.project_id, t.area_id, t.milestone_id, t.title, t.status,
+                    t.fork_id, t.target_head, t.assignee_id, t.reworks, t.lease_until,
+                    p.repo
+             FROM tasks t
+             LEFT JOIN projects p ON p.project_id = t.project_id
+             WHERE t.task_id = ?1",
             params![task_id],
             |row| {
                 Ok(TaskSnapshot {
@@ -554,6 +586,7 @@ pub fn ingest_evidence(
                     assignee_id: row.get(8)?,
                     reworks: row.get(9)?,
                     lease_until: row.get(10)?,
+                    project_repo: row.get(11)?,
                 })
             },
         )
@@ -750,9 +783,20 @@ pub fn ingest_evidence(
 
     // Evaluate remaining verification rules (Rules 2b, 3, 4, 5)
     let (md_ok, md_door, md_rad) = validate_merge_danger(verdict);
+    let repo_matched = repos_match(evidence_repo.as_deref(), task.project_repo.as_deref());
+    let head_matched = task
+        .target_head
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .is_some_and(|expected_head| heads_match(Some(&target_head), Some(expected_head)));
+    // Evidence linked solely by fork_id promotes a task to verified only when repo and commit match.
+    let fork_link_pending =
+        resolved_from_fork && decision == "pass" && !(repo_matched && head_matched);
     let mut reject_reason: Option<&'static str> = None;
 
-    if task
+    if fork_link_pending {
+        reject_reason = Some("fork_link_unconfirmed");
+    } else if task
         .target_head
         .as_deref()
         .filter(|s| !s.is_empty())
@@ -813,8 +857,21 @@ pub fn ingest_evidence(
     audit_detail.insert("from".to_string(), json!(task.status));
 
     let mut thread_spec: Option<AutoThreadSpec> = None;
+    let link_note = fork_link_pending
+        .then_some("Evidence linked by fork_id only; task stays verifying until repository and commit match.");
 
-    if valid == 0 {
+    if fork_link_pending {
+        new_status = "verifying";
+        audit_event = "evidence_link_pending";
+        audit_detail.insert("to".to_string(), json!("verifying"));
+        audit_detail.insert("reason".to_string(), json!("fork_link_unconfirmed"));
+        audit_detail.insert("matched_by".to_string(), json!("fork_id"));
+        audit_detail.insert("repo_matched".to_string(), json!(repo_matched));
+        audit_detail.insert("head_matched".to_string(), json!(head_matched));
+        if let Some(note) = link_note {
+            audit_detail.insert("note".to_string(), json!(note));
+        }
+    } else if valid == 0 {
         let reason_str = reject_reason.unwrap_or("unknown");
         new_status = "blocked";
         audit_event = "evidence_rejected";
@@ -951,10 +1008,11 @@ pub fn ingest_evidence(
         Ok(tid)
     })?;
 
-    Ok(json!({
-        "ok": valid != 0,
+    let mut response = json!({
+        "ok": valid != 0 || fork_link_pending,
         "idempotent": false,
         "late": false,
+        "pending_link": fork_link_pending,
         "evidence_id": evidence_id,
         "task_id": task_id,
         "task_status": new_status,
@@ -963,7 +1021,11 @@ pub fn ingest_evidence(
         "payload_path": payload_path,
         "auto_thread_id": auto_thread_id,
         "reworks": new_reworks,
-    }))
+    });
+    if let (Some(note), Some(obj)) = (link_note, response.as_object_mut()) {
+        obj.insert("link_note".to_string(), json!(note));
+    }
+    Ok(response)
 }
 
 /// Return all submitted evidence records for a given task, newest first.
@@ -1023,6 +1085,7 @@ struct TaskSnapshot {
     assignee_id: Option<String>,
     reworks: i64,
     lease_until: Option<i64>,
+    project_repo: Option<String>,
 }
 
 struct AutoThreadSpec {
@@ -2441,6 +2504,7 @@ mod tests {
         // Empty task_id resolves via top-level fork_id and writes normalized task_id to disk
         let mut empty_tid = env.make_payload();
         empty_tid["task_id"] = json!("");
+        empty_tid["repo"] = json!("insightflo/peers-bridge");
         let res = submit_evidence(
             &env.conn,
             &empty_tid,
@@ -2469,6 +2533,7 @@ mod tests {
         let mut omitted_tid = env.make_payload();
         omitted_tid.as_object_mut().unwrap().remove("task_id");
         omitted_tid.as_object_mut().unwrap().remove("fork_id");
+        omitted_tid["repo"] = json!("insightflo/peers-bridge");
         let replay = submit_evidence(
             &env.conn,
             &omitted_tid,
@@ -2597,5 +2662,148 @@ mod tests {
             )
             .unwrap();
         assert_eq!(v_after, v_before + 1);
+    }
+
+    #[test]
+    fn fork_matched_evidence_requires_repo_and_commit_match() {
+        let env = TestEnv::new("fork_link_mismatch");
+
+        // Missing repo -> stored, task stays verifying, audit note recorded
+        let mut missing_repo = env.make_payload();
+        missing_repo.as_object_mut().unwrap().remove("task_id");
+        missing_repo["idempotency_key"] = json!("fork-missing-repo");
+        let r_missing = submit_evidence(
+            &env.conn,
+            &missing_repo,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_002_000),
+        )
+        .unwrap();
+        assert_eq!(r_missing["ok"], json!(true));
+        assert_eq!(r_missing["pending_link"], json!(true));
+        assert_eq!(r_missing["valid"], json!(false));
+        assert_eq!(r_missing["reject_reason"], json!("fork_link_unconfirmed"));
+        assert_eq!(r_missing["task_status"], json!("verifying"));
+        assert_eq!(evidence_result_status_code(&r_missing), 200);
+        assert!(r_missing["link_note"].as_str().unwrap().contains("verifying"));
+
+        // Mismatched repo -> stored, task stays verifying
+        let mut wrong_repo = env.make_payload();
+        wrong_repo.as_object_mut().unwrap().remove("task_id");
+        wrong_repo["idempotency_key"] = json!("fork-wrong-repo");
+        wrong_repo["repo"] = json!("other-org/other-repo");
+        let r_repo = submit_evidence(
+            &env.conn,
+            &wrong_repo,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_003_000),
+        )
+        .unwrap();
+        assert_eq!(r_repo["pending_link"], json!(true));
+        assert_eq!(r_repo["task_status"], json!("verifying"));
+        assert_eq!(evidence_result_status_code(&r_repo), 200);
+
+        // Mismatched commit -> stored, task stays verifying (not blocked, not verified)
+        let mut wrong_head = env.make_payload();
+        wrong_head.as_object_mut().unwrap().remove("task_id");
+        wrong_head["idempotency_key"] = json!("fork-wrong-head");
+        wrong_head["repo"] = json!("insightflo/peers-bridge");
+        wrong_head["target_head"] = json!("deadbeefdeadbeef");
+        wrong_head["verdict"]["target_head"] = json!("deadbeefdeadbeef");
+        let r_head = submit_evidence(
+            &env.conn,
+            &wrong_head,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_004_000),
+        )
+        .unwrap();
+        assert_eq!(r_head["pending_link"], json!(true));
+        assert_eq!(r_head["task_status"], json!("verifying"));
+        assert_eq!(evidence_result_status_code(&r_head), 200);
+
+        // All three evidence records were stored and task stayed verifying
+        let stored = list_task_evidence(&env.conn, &env.task_id).unwrap();
+        assert_eq!(stored.len(), 3);
+        let status: String = env
+            .conn
+            .query_row(
+                "SELECT status FROM tasks WHERE task_id = ?1",
+                params![env.task_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "verifying");
+
+        let audit_events: Vec<(String, String)> = {
+            let mut stmt = env
+                .conn
+                .prepare(
+                    "SELECT event, detail FROM task_audit WHERE task_id = ?1 ORDER BY seq ASC",
+                )
+                .unwrap();
+            stmt.query_map(params![env.task_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(audit_events.len(), 3);
+        for (event, detail_str) in audit_events {
+            assert_eq!(event, "evidence_link_pending");
+            let detail: Value = serde_json::from_str(&detail_str).unwrap();
+            assert_eq!(detail["matched_by"], json!("fork_id"));
+            assert_eq!(detail["to"], json!("verifying"));
+            assert!(detail["note"].as_str().unwrap().contains("repository and commit"));
+        }
+    }
+
+    #[test]
+    fn fork_matched_evidence_with_matching_repo_and_commit_verifies() {
+        let env = TestEnv::new("fork_link_match");
+
+        let mut payload = env.make_payload();
+        payload.as_object_mut().unwrap().remove("task_id");
+        payload["verdict"]["repo"] = json!("InsightFlo/Peers-Bridge.git");
+        let res = submit_evidence(
+            &env.conn,
+            &payload,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_005_000),
+        )
+        .unwrap();
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["valid"], json!(true));
+        assert_eq!(res["pending_link"], json!(false));
+        assert_eq!(res["task_status"], json!("verified"));
+        assert_eq!(evidence_result_status_code(&res), 200);
+    }
+
+    #[test]
+    fn direct_task_id_evidence_verifies_normally() {
+        let env = TestEnv::new("direct_task_id_verifies");
+
+        // Explicit task_id keeps existing verified behavior even without repo field
+        let payload = env.make_payload();
+        let res = submit_evidence(
+            &env.conn,
+            &payload,
+            Some("Bearer dev-token-a1-demo"),
+            &env.evidence_dir,
+            false,
+            Some(1_730_000_006_000),
+        )
+        .unwrap();
+        assert_eq!(res["ok"], json!(true));
+        assert_eq!(res["valid"], json!(true));
+        assert_eq!(res["pending_link"], json!(false));
+        assert_eq!(res["task_status"], json!("verified"));
+        assert_eq!(evidence_result_status_code(&res), 200);
     }
 }
