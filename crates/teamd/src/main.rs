@@ -10,7 +10,7 @@ pub mod mcp;
 pub mod mcp_gateway;
 pub mod server;
 
-use crate::auth::{parse_allowed_emails, AuthConfig, AuthMode};
+use crate::auth::{parse_allowed_emails, parse_trusted_proxy_ips, AuthConfig, AuthMode};
 use crate::server::{ServerConfig, TeamServer};
 use std::env;
 use std::io::{self, Read};
@@ -37,9 +37,9 @@ fn print_help() {
            --github-sync-sec <SECS>       Sync branches and pull requests this often when a GitHub token is\n\
                                           set, 0 disables (default: TEAMD_GITHUB_SYNC_SEC or 300)\n\
            --web-dir <DIR>                Optional directory containing team.html override\n\
-           --trust-proxy-headers          Count login failures by the last X-Forwarded-For address from any\n\
-                                          peer; set it when a reverse proxy runs in another container or host\n\
-                                          (default: TEAMD_TRUST_PROXY_HEADERS=1; a local proxy needs no setting)\n\
+           --trust-proxy-headers          Honor the last X-Forwarded-For address from trusted proxy peers\n\
+                                          (default: TEAMD_TRUST_PROXY_HEADERS=1; loopback only unless\n\
+                                          TEAMD_TRUSTED_PROXY_IPS is set)\n\
            --require-cross-device         Accept evidence only from another device than the assignee's\n\
                                           (default: TEAMD_REQUIRE_CROSS_DEVICE or off)\n\
          \n\
@@ -85,6 +85,31 @@ fn parse_sync_interval(raw: &str) -> Result<u64, String> {
     }
 }
 
+fn parse_positive_usize(raw: &str, name: &str) -> Result<usize, String> {
+    match raw.trim().parse::<usize>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => Err(format!("invalid {name}: {raw} (must be a positive integer)")),
+    }
+}
+
+fn parse_positive_u64(raw: &str, name: &str) -> Result<u64, String> {
+    match raw.trim().parse::<u64>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => Err(format!("invalid {name}: {raw} (must be a positive integer)")),
+    }
+}
+
+fn parse_trusted_proxy_list_raw(raw: &str) -> Result<Vec<String>, String> {
+    let entries: Vec<String> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    parse_trusted_proxy_ips(raw)?;
+    Ok(entries)
+}
+
 fn parse_args<I>(args: I) -> Result<ParseOutcome, String>
 where
     I: IntoIterator<Item = String>,
@@ -124,8 +149,28 @@ where
             Some(raw) => parse_sync_interval(&raw)?,
             None => ServerConfig::default().github_sync_sec,
         },
+        header_read_timeout_sec: match env_non_empty("TEAMD_HEADER_READ_TIMEOUT_SEC") {
+            Some(raw) => parse_positive_u64(&raw, "TEAMD_HEADER_READ_TIMEOUT_SEC")?,
+            None => ServerConfig::default().header_read_timeout_sec,
+        },
+        max_connections: match env_non_empty("TEAMD_MAX_CONNECTIONS") {
+            Some(raw) => parse_positive_usize(&raw, "TEAMD_MAX_CONNECTIONS")?,
+            None => ServerConfig::default().max_connections,
+        },
+        max_conns_per_ip: match env_non_empty("TEAMD_MAX_CONNS_PER_IP") {
+            Some(raw) => parse_positive_usize(&raw, "TEAMD_MAX_CONNS_PER_IP")?,
+            None => ServerConfig::default().max_conns_per_ip,
+        },
+        max_conns_per_actor: match env_non_empty("TEAMD_MAX_CONNS_PER_ACTOR") {
+            Some(raw) => parse_positive_usize(&raw, "TEAMD_MAX_CONNS_PER_ACTOR")?,
+            None => ServerConfig::default().max_conns_per_actor,
+        },
         trust_proxy_headers: env_non_empty("TEAMD_TRUST_PROXY_HEADERS")
             .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes")),
+        trusted_proxy_ips: match env_non_empty("TEAMD_TRUSTED_PROXY_IPS") {
+            Some(raw) => parse_trusted_proxy_list_raw(&raw)?,
+            None => Vec::new(),
+        },
         auth: auth_cfg,
         ..ServerConfig::default()
     };
@@ -456,5 +501,22 @@ mod tests {
         assert_eq!(warnings(&["--auth-mode=both"]).len(), 2);
         let ready = ["--auth-mode=password", "--admin-password-hash=x", "--host=0.0.0.0"];
         assert!(warnings(&ready).is_empty());
+    }
+
+    #[test]
+    fn validates_connection_limit_env_values() {
+        assert_eq!(parse_positive_usize("128", "TEAMD_MAX_CONNECTIONS").unwrap(), 128);
+        assert_eq!(parse_positive_usize(" 64 ", "TEAMD_MAX_CONNS_PER_IP").unwrap(), 64);
+        assert_eq!(parse_positive_usize("192", "TEAMD_MAX_CONNS_PER_ACTOR").unwrap(), 192);
+        assert_eq!(parse_positive_u64("3", "TEAMD_HEADER_READ_TIMEOUT_SEC").unwrap(), 3);
+        assert!(parse_positive_u64("0", "TEAMD_HEADER_READ_TIMEOUT_SEC").is_err());
+        assert!(parse_positive_usize("0", "TEAMD_MAX_CONNECTIONS").is_err());
+        assert!(parse_positive_usize("-1", "TEAMD_MAX_CONNECTIONS").is_err());
+        assert!(parse_positive_usize("abc", "TEAMD_MAX_CONNS_PER_IP").is_err());
+        assert_eq!(
+            parse_trusted_proxy_list_raw("127.0.0.1, 10.0.0.0/8").unwrap(),
+            vec!["127.0.0.1".to_string(), "10.0.0.0/8".to_string()]
+        );
+        assert!(parse_trusted_proxy_list_raw("127.0.0.1, invalid").is_err());
     }
 }

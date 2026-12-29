@@ -516,6 +516,40 @@ pub(crate) fn handle_mcp_request(
     }
 }
 
+fn execute_mcp_tool_http(
+    tool_name: &str,
+    args: &Value,
+    caller: &McpCaller,
+    state: &ServerState,
+    id: Value,
+    session_id: &str,
+) -> HttpResponse {
+    let proposal_permit = if tool_name == "create_task" {
+        if let Some(person_id) = caller.person_id.as_deref() {
+            match state.member_rate_limiter.try_acquire_proposal(person_id) {
+                Ok(permit) => Some(permit),
+                Err(exceeded) => {
+                    let msg = exceeded.message();
+                    let retry_after = exceeded.retry_after_sec.to_string();
+                    return jsonrpc_error(429, id, -32029, msg, Some(session_id))
+                        .with_header("Retry-After", retry_after);
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let result = execute_tool(tool_name, args, caller, state);
+    if let Some(permit) = proposal_permit {
+        if !result.get("isError").and_then(Value::as_bool).unwrap_or(false) {
+            permit.commit();
+        }
+    }
+    jsonrpc_ok(id, result, session_id)
+}
+
 fn handle_mcp_post(
     req: &HttpRequest,
     state: &ServerState,
@@ -709,7 +743,7 @@ fn handle_mcp_post(
                         );
                     }
                 };
-                return jsonrpc_ok(id, execute_tool(target, &inner, &caller, state), &session_id);
+                return execute_mcp_tool_http(target, &inner, &caller, state, id, &session_id);
             }
             if !MCP_TOOL_NAMES.contains(&tool_name) {
                 return jsonrpc_error(
@@ -733,8 +767,7 @@ fn handle_mcp_post(
                     );
                 }
             };
-            let result = execute_tool(tool_name, &args, &caller, state);
-            jsonrpc_ok(id, result, &session_id)
+            execute_mcp_tool_http(tool_name, &args, &caller, state, id, &session_id)
         }
         other => jsonrpc_error(
             200,

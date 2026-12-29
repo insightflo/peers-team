@@ -190,6 +190,9 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
         }
         "submit_evidence" => {
             let payload = super::verdict::evidence_payload(args);
+            if let Err(msg) = crate::server::limits::validate_evidence_payload_json(&payload) {
+                return tool_result_err(msg);
+            }
             {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
                 if let Err(e) = claim::check_independent(
@@ -700,6 +703,14 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
             if let Err(e) = set_validated_url(args, &mut payload, "issue_url") {
                 return tool_result_err(e);
             }
+            if let Err(msg) = crate::server::limits::validate_json_str_size(
+                &payload,
+                "description",
+                "task description",
+                crate::server::limits::MAX_TASK_DESCRIPTION_BYTES,
+            ) {
+                return tool_result_err(msg);
+            }
 
             let mut created = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -790,6 +801,14 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
             if let Err(e) = set_validated_url(args, &mut payload, "issue_url") {
                 return tool_result_err(e);
             }
+            if let Err(msg) = crate::server::limits::validate_json_str_size(
+                &payload,
+                "description",
+                "task description",
+                crate::server::limits::MAX_TASK_DESCRIPTION_BYTES,
+            ) {
+                return tool_result_err(msg);
+            }
 
             let mut updated = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -826,6 +845,13 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
             let Some(body) = opt_nonempty(args, "body") else {
                 return tool_result_err("body is required.");
             };
+            if let Err(msg) = crate::server::limits::validate_byte_size(
+                "comment body",
+                body.len(),
+                crate::server::limits::MAX_COMMENT_BODY_BYTES,
+            ) {
+                return tool_result_err(msg);
+            }
             let entry_kind = opt_nonempty(args, "entry_kind").unwrap_or("worklog");
             if !matches!(entry_kind, "worklog" | "comment" | "blocker" | "decision") {
                 return tool_result_err(format!(
@@ -882,7 +908,16 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                 ));
             }
             let limit = match optional_integer_arg(args, "limit") {
-                Ok(v) => v.map(|n| n.clamp(1, 200) as usize),
+                Ok(v) => v
+                    .map(|n| n.clamp(1, crate::server::limits::MAX_TIMELINE_LIMIT as i64) as usize)
+                    .unwrap_or(crate::server::limits::DEFAULT_TIMELINE_LIMIT),
+                Err(e) => return tool_result_err(e),
+            };
+            let offset = match optional_integer_arg(args, "offset") {
+                Ok(Some(n)) if n < 0 => {
+                    return tool_result_err("offset must be a non-negative integer.");
+                }
+                Ok(v) => v.map(|n| n as usize),
                 Err(e) => return tool_result_err(e),
             };
 
@@ -893,23 +928,26 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                     Err(e) => return tool_result_err(e.to_string()),
                 }
             };
-            let mut entries: Vec<Value> = entries
+            let entries: Vec<Value> = entries
                 .into_iter()
                 .filter(|entry| {
                     entry_kind == "all"
                         || entry.get("type").and_then(Value::as_str) == Some(entry_kind)
                 })
                 .collect();
-            if let Some(limit) = limit {
-                if entries.len() > limit {
-                    entries = entries.split_off(entries.len() - limit);
-                }
-            }
-            let count = entries.len();
+            let page = match offset {
+                Some(off) => crate::server::limits::paginate_vec(entries, limit, off),
+                None => crate::server::limits::paginate_tail(entries, limit),
+            };
+            let count = page.items.len();
             tool_result_ok(json!({
                 "task_id": task_id,
-                "entries": entries,
+                "entries": page.items,
                 "count": count,
+                "total": page.total,
+                "limit": page.limit,
+                "offset": page.offset,
+                "has_more": page.has_more,
             }))
         }
         "list_area_commits" => {

@@ -68,6 +68,14 @@ pub(super) fn handle_patch(req: &HttpRequest, state: &ServerState) -> HttpRespon
     // PATCH /api/tasks/<task_id>
     if parts.len() == 3 && parts[0] == "api" && parts[1] == "tasks" {
         let task_id = parts[2];
+        if let Err(msg) = validate_json_str_size(
+            &body,
+            "description",
+            "task description",
+            MAX_TASK_DESCRIPTION_BYTES,
+        ) {
+            return payload_too_large_response(msg);
+        }
         let actor = body
             .get("actor")
             .and_then(Value::as_str)
