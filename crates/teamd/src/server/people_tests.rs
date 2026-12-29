@@ -4733,3 +4733,125 @@ fn member_human_assign_mine_query_and_agent_exclusion() {
     hub.handle.shutdown();
     let _ = std::fs::remove_dir_all(&hub.dir);
 }
+
+#[test]
+fn member_overlaps_never_leak_unshared_project_or_other_unapproved_proposal() {
+    let (hub, mia) = setup_member_hub(&["peers-bridge"]);
+    let bob = invite_member(&hub, "Bob Member", &["peers-bridge"]);
+    let base = hub.base.clone();
+
+    let shared_mia_task = create_task_in(&hub, "peers-bridge", "api", "미아 공유 작업");
+    let shared_bob_task = create_task_in(&hub, "peers-bridge", "api", "밥 공유 작업");
+    let secret_same_area_task = create_task_in(
+        &hub,
+        &hub.hidden_project,
+        &hub.hidden_area,
+        &format!("{SENTINEL} 비밀 작업"),
+    );
+    let bob_unapproved_proposal = create_task_in(
+        &hub,
+        "peers-bridge",
+        "api",
+        &format!("{SENTINEL} 미승인 제안"),
+    );
+
+    {
+        let conn = db::connect(&hub.dir.join("teamd.db")).unwrap();
+        // Force an unshared-project task to carry the exact same area_id string (`api`)
+        // to prove member overlap filtering checks allowed_projects and never relies on FK uniqueness.
+        conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
+        conn.execute(
+            "UPDATE tasks
+             SET area_id = 'api', status = 'running', assignee_id = 'secret-agent', branch = 'secret/branch-94827'
+             WHERE task_id = ?1",
+            [&secret_same_area_task],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tasks
+             SET status = 'running', assignee_id = ?1, proposed_by_person_id = ?2, approved_at = NULL, branch = 'prop/bob'
+             WHERE task_id = ?3",
+            rusqlite::params![&bob.host, &bob.person_id, &bob_unapproved_proposal],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tasks SET branch = 'feat/mia-api' WHERE task_id = ?1",
+            [&shared_mia_task],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tasks SET branch = 'feat/bob-api' WHERE task_id = ?1",
+            [&shared_bob_task],
+        )
+        .unwrap();
+        conn.execute("PRAGMA foreign_keys = ON", []).unwrap();
+    }
+
+    // Mia claims her shared task: neither the unshared project task nor Bob's unapproved proposal may leak.
+    let claimed_mia_resp = mcp_tool(
+        &base,
+        &mia.token,
+        "claim_task",
+        json!({"task_id": shared_mia_task, "status": "running"}),
+    );
+    tool_ok(&claimed_mia_resp, "mia claim_task");
+    let claimed_mia = &claimed_mia_resp["result"]["structuredContent"];
+    assert_eq!(claimed_mia["overlaps"], json!([]));
+    assert!(claimed_mia.get("overlap_notice").is_none());
+    assert_no_leak(
+        "member claim_task overlaps",
+        claimed_mia,
+        &[SENTINEL, "secret/branch-94827", &secret_same_area_task, &bob_unapproved_proposal],
+    );
+
+    // Bob claims his shared task -> non-blocking, sees Mia's shared task, still never sees secret task.
+    let claimed_bob_resp = mcp_tool(
+        &base,
+        &bob.token,
+        "claim_task",
+        json!({"task_id": shared_bob_task, "status": "running"}),
+    );
+    tool_ok(&claimed_bob_resp, "bob claim_task");
+    let claimed_bob = &claimed_bob_resp["result"]["structuredContent"];
+    let bob_overlap_ids: Vec<&str> = claimed_bob["overlaps"]
+        .as_array()
+        .expect("bob overlaps array")
+        .iter()
+        .filter_map(|v| v["task_id"].as_str())
+        .collect();
+    assert!(bob_overlap_ids.contains(&shared_mia_task.as_str()));
+    assert!(!bob_overlap_ids.contains(&secret_same_area_task.as_str()));
+    assert_no_leak(
+        "bob claim_task overlaps",
+        claimed_bob,
+        &[SENTINEL, "secret/branch-94827", &secret_same_area_task],
+    );
+
+    // Mia's heartbeat sees Bob's approved shared task, and still never sees the secret task or Bob's unapproved proposal.
+    let hb_mia_resp = mcp_tool(
+        &base,
+        &mia.token,
+        "heartbeat",
+        json!({"task_id": shared_mia_task}),
+    );
+    tool_ok(&hb_mia_resp, "mia heartbeat");
+    let hb_mia = &hb_mia_resp["result"]["structuredContent"];
+    let mia_overlaps = hb_mia["overlaps"].as_array().expect("mia overlaps array");
+    assert_eq!(mia_overlaps.len(), 1, "{mia_overlaps:?}");
+    assert_eq!(mia_overlaps[0]["task_id"], json!(shared_bob_task));
+    assert_eq!(mia_overlaps[0]["branch"], json!("feat/bob-api"));
+    assert!(
+        hb_mia["overlap_notice"]
+            .as_str()
+            .is_some_and(|s| s.contains("같은 영역에서 '밥 공유 작업'를 하고 있어요. 고칠 파일이 겹치지 않는지 먼저 확인하세요.")),
+        "{hb_mia:?}"
+    );
+    assert_no_leak(
+        "mia heartbeat overlaps",
+        hb_mia,
+        &[SENTINEL, "secret/branch-94827", &secret_same_area_task, &bob_unapproved_proposal],
+    );
+
+    hub.handle.shutdown();
+    let _ = std::fs::remove_dir_all(&hub.dir);
+}

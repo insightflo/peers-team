@@ -968,15 +968,23 @@ pub(super) fn execute_member_tool(
                             None,
                         );
                     }
-                    let refreshed = db::get_task(&conn, task_id).ok().flatten().unwrap_or(updated);
+                    let mut refreshed = db::get_task(&conn, task_id).ok().flatten().unwrap_or(updated);
+                    let scope = super::claim::OverlapScope {
+                        allowed_projects: &allowed,
+                        person_id,
+                    };
+                    refreshed = mask_hidden_deps(&conn, &allowed, person_id, refreshed);
+                    let task_snapshot = refreshed.clone();
+                    super::claim::attach_overlaps(
+                        &mut refreshed,
+                        &conn,
+                        &task_snapshot,
+                        (!host_id.is_empty()).then_some(host_id),
+                        Some(&scope),
+                    );
                     drop(conn);
                     state.publish("task_updated", Some(json!({"task_id": task_id})));
-                    tool_result_ok(mask_hidden_deps(
-                        &state.db.lock().unwrap_or_else(|e| e.into_inner()),
-                        &allowed,
-                        person_id,
-                        refreshed,
-                    ))
+                    tool_result_ok(refreshed)
                 }
                 Err(e) => tool_result_err(e.to_string()),
             }
@@ -1000,8 +1008,20 @@ pub(super) fn execute_member_tool(
             match state_machine::record_heartbeat(
                 &conn, task_id, host_id, host_id, None, phase, task_kind, None,
             ) {
-                Ok(v) => {
+                Ok(mut v) => {
                     let _ = super::claim::stamp_heartbeat_via(&conn, task_id, host_id, "mcp");
+                    let scope = super::claim::OverlapScope {
+                        allowed_projects: &allowed,
+                        person_id,
+                    };
+                    let task_snapshot = v.clone();
+                    super::claim::attach_overlaps(
+                        &mut v,
+                        &conn,
+                        &task_snapshot,
+                        (!host_id.is_empty()).then_some(host_id),
+                        Some(&scope),
+                    );
                     tool_result_ok(v)
                 }
                 Err(e) => tool_result_err(e.to_string()),
