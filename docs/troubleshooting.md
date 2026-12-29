@@ -251,13 +251,13 @@ Causes:
 - wrong teamd environment;
 - device identity reused incorrectly.
 
-Fix in one line:
+Fix in one line (rotate the existing device token; calling `POST /api/devices/mcp-token` for an already-registered `host_id` returns HTTP `409 Conflict` unless you unregister it first):
 
 ```bash
-curl -fsS -X POST "<TEAM_URL>/api/devices/mcp-token" -H 'Content-Type: application/json' -d '{"display_name":"<agent-name>","teamd_url":"<TEAM_URL>"}'
+curl -fsS -X POST "<TEAM_URL>/api/devices/<host_id>/rotate-token"
 ```
 
-Then update the client config with the new raw token and verify `initialize`. In authenticated production mode, issue through the console or an authenticated human session rather than unauthenticated API access.
+Then update the client config (or token file) with the new raw token and verify `initialize`. In authenticated production mode, rotate through the console or an authenticated human session rather than unauthenticated API access.
 
 ---
 
@@ -432,13 +432,20 @@ Default reporter outbox:
 A growing backlog means delivery is failing, not merely delayed. Run a one-shot flush/scanned delivery when the binary is configured:
 
 ```bash
+# Create the token file (mode 0600) without putting the token in shell history:
+mkdir -p ~/.config/peers-team && chmod 700 ~/.config/peers-team
+(umask 077 && trap 'stty echo' EXIT && printf 'Token: ' >&2 && stty -echo && IFS= read -r tok && printf '\n' >&2 && printf '%s' "$tok" > ~/.config/peers-team/device.token)
+chmod 600 ~/.config/peers-team/device.token
+
 peers-reporter \
   --teamd-url "<TEAM_URL>" \
-  --token "<DEVICE_TOKEN>" \
+  --token-file "$HOME/.config/peers-team/device.token" \
   --peer-id "<PEER_ID>" \
   --outbox "$HOME/.peers-team/outbox" \
   --flush-once
 ```
+
+Pass credentials via `--token-file <PATH>` (`0600` recommended) or the `PEERS_DEVICE_TOKEN` environment variable (env fallback order: `PEERS_TEAM_TOKEN`, `PEERS_DEVICE_TOKEN`, `TEAMD_DEVICE_TOKEN`) rather than `--token` on argv so tokens are not exposed in process listings. Optional flags: `--verify-dir <DIR>` scans `.herdr/verify` artifacts and `--task-map <PATH>` maps `fork_id` to `task_id` via JSON.
 
 For relay mode, include `--relay-url`, `--relay-host-id`, and `--relay-host-pub` instead of relying on direct `<TEAM_URL>` access.
 
@@ -448,7 +455,7 @@ For relay mode, include `--relay-url`, `--relay-host-id`, and `--relay-host-pub`
 |---|---|---|
 | Service not running | no launchd/systemd/schtasks row | reinstall/start service, then verify device appears |
 | Linux user service stopped at logout | the device goes offline when you log out | `sudo loginctl enable-linger "$(id -un)"` |
-| Token revoked/rotated | repeated 401 in reporter logs | rotate/reissue token and update service env/file |
+| Token revoked/rotated | repeated 401 in reporter logs | rotate via `POST /api/devices/<host_id>/rotate-token` (duplicate `mcp-token` registration returns `409`) and update service env/file |
 | Wrong teamd URL | connection refused/DNS/TLS errors | correct `<TEAM_URL>` or relay settings |
 | Clock skew | timestamps/lease behavior inconsistent | enable OS time sync and retry |
 | Outbox full/corrupt path | flush errors or backlog at `--max-files` | inspect files, fix auth/network, then flush; do not delete evidence casually |
@@ -522,7 +529,7 @@ Do not paste `~/.peers-team/outbox` into a native Windows service command and as
 | Symptom | Most likely cause | First fix |
 |---|---|---|
 | HTML instead of JSON | Cloudflare/reverse proxy intercept | verify `/mcp` bypass and exact path |
-| `401` JSON | missing/invalid/revoked Bearer | reissue token and rerun `initialize` |
+| `401` JSON | missing/invalid/revoked Bearer | rotate via `POST /api/devices/<host_id>/rotate-token` (duplicate `mcp-token` registration returns `409`) and rerun `initialize` |
 | `403` HTML | edge access denied | narrow `/mcp` machine bypass; do not bypass whole console |
 | `404` | wrong endpoint | use `<TEAM_URL>/mcp` |
 | `-32602` | invalid tool params | include required `task_id`; make `arguments` an object |
