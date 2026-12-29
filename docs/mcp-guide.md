@@ -105,7 +105,7 @@ curl -fsS -X POST "<TEAM_URL>/mcp" -H "Content-Type: application/json" -H "Autho
 Expected success checkpoint:
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"peers-team","version":"0.2.4"},"instructions":"peers-team zero-install MCP server. ..."}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"peers-team","version":"0.2.5"},"instructions":"peers-team zero-install MCP server. ..."}}
 ```
 
 Also verify the tool inventory:
@@ -1035,7 +1035,7 @@ Expected health checkpoint:
 
 ```bash
 curl -fsS https://relay.example.com/healthz
-# {"ok":true,"version":"0.2.4","relay":"peers-relay","contract":"1.13","passes":"off"}
+# {"ok":true,"version":"0.2.5","relay":"peers-relay","contract":"1.13","passes":"off"}
 ```
 
 Exact proxy/TLS deployment variants are in [the deployment guide](./deploy.md).
