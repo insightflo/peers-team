@@ -9,8 +9,21 @@
     const tb = sum.time_breakdown_pct || {};
     const nowMs = sum.now_ms || Date.now();
     const range = sum.range || { min_ms: nowMs - 3600000, max_ms: nowMs + 2700000 };
+    const hasPrNumber = it => {
+      if (!it || it.pr_number === null || it.pr_number === undefined || it.pr_number === '') return false;
+      const n = Number(it.pr_number);
+      return Number.isFinite(n) && n > 0;
+    };
+    const openRefFn = (typeof window !== 'undefined' && typeof window.openRef === 'function')
+      ? window.openRef
+      : ((typeof globalThis !== 'undefined' && typeof globalThis.openRef === 'function') ? globalThis.openRef : null);
     const infSecOrder = { failing: 0, ready_review: 1, verifying: 2, merge_queue: 3, coding: 4, shipping: 5, landed: 6 };
-    const rawSections = [...(inf.sections || [])].sort((a, b) => (infSecOrder[a.key] ?? 99) - (infSecOrder[b.key] ?? 99));
+    const rawSections = [...(inf.sections || [])]
+      .sort((a, b) => (infSecOrder[a.key] ?? 99) - (infSecOrder[b.key] ?? 99))
+      .map(sec => ({
+        ...sec,
+        items: (sec.items || []).filter(hasPrNumber),
+      }));
     const infSecLabel = sec => ({
       failing: '확인 필요 · 실패',
       ready_review: '리뷰 대기',
@@ -35,7 +48,6 @@
       return raw === 'failing';
     };
     const isBlockedItem = it => String(it && it.status || '').trim().toLowerCase() === 'blocked';
-    const hasPrNumber = it => Boolean(it && it.pr_number !== null && it.pr_number !== undefined && it.pr_number !== '');
     const hasValidForecastMin = val => val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val));
     const isFailingItem = it => it._secKey === 'failing' || it.section === 'failing' || isCiFailing(it) || isBlockedItem(it);
     const isReviewItem = it => it._secKey === 'ready_review' || it._secKey === 'to_approve' || it.section === 'ready_review';
@@ -264,7 +276,8 @@
                   ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
                   : Boolean(state.desktopInspOpen);
                 const isSel = inspOpen && state.selected && state.selected.id === `INF:${it.id}`;
-                const ciRaw = String(it.ci_status != null ? it.ci_status : '').trim().toLowerCase();
+                const hasOwnPr = hasPrNumber(it);
+                const ciRaw = hasOwnPr ? String(it.ci_status != null ? it.ci_status : '').trim().toLowerCase() : '';
                 const ciFail = ciRaw === 'failing';
                 const ciPending = ciRaw === 'pending';
                 const ciPass = ciRaw === 'passing' || ciRaw === 'passed' || ciRaw === 'success';
@@ -284,50 +297,55 @@
                 const deltaPill = hasItemForecast
                   ? `<span class="badge ${itemForecastMin > 60 ? 'warn' : 'indigo'}">예상 +${itemForecastMin}m</span>`
                   : '';
-                const rawReason = String(it.need_you_reason || '').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능').trim();
+                const rawReasonBase = String(it.need_you_reason || '').replace(/one-way/gi, '승인 필수').replace(/two-way/gi, '자동 가능').trim();
+                const rawReason = hasOwnPr ? rawReasonBase : rawReasonBase.replace(/영역\s*위반/g, '').trim();
                 const needYouTxt = blockedOnly
                   ? (rawReason && !/CI\s*실패/i.test(rawReason) ? rawReason : '막힘')
                   : (rawReason || (ciFail ? 'CI 실패 — 확인 필요' : '대표 확인 필요'));
                 const blockedLabel = needYouTxt === '막힘' ? '막힘' : (needYouTxt.includes('막힘') ? needYouTxt : `막힘 · ${needYouTxt}`);
                 const badgeHtml = blockedOnly
                   ? `<span class="badge warn" title="${esc(needYouTxt)}">${esc(blockedLabel)}</span>`
-                  : (it.need_you
+                  : (it.need_you && (hasOwnPr || rawReason)
                     ? `<span class="badge ${(ciFail || it.section === 'failing') ? 'danger' : 'warn'}" title="${esc(needYouTxt)}">${esc(needYouTxt)}</span>`
                     : (ciPass ? '<span class="badge ok">정상</span>' : '<span class="badge">상태 기록 없음</span>'));
                 const verifierModel = typeof it.verifier_model === 'string' ? it.verifier_model.trim() : '';
                 const verifierId = typeof it.verifier_id === 'string' ? it.verifier_id.trim() : '';
                 const verifierLabel = verifierModel || verifierId || '아직 검증 없음';
                 const verifierPill = `<span class="kdx-meta-chip">· ${esc(verifierLabel)}</span>`;
-                const copyRef = hasPrNumber(it) ? `#${it.pr_number}` : (it.branch || it.id);
+                const copyRef = hasOwnPr ? `#${it.pr_number}` : (it.branch || it.id);
                 const shaShort = it.head_sha ? String(it.head_sha).slice(0, 7) : '';
                 const stMeta = stageIndexOf(it, sec.key);
                 const dotsHtml = [1, 2, 3, 4, 5, 6].map(n => `<span class="inf-dot ${n < stMeta.idx ? 'done' : n === stMeta.idx ? `cur tone-${stMeta.tone}` : ''}"></span>`).join('');
-                const prFilesArr = Array.isArray(it.pr_files) ? it.pr_files : [];
-                const ciChecksArr = Array.isArray(it.ci_checks) ? it.ci_checks : [];
-                const changedFilesCnt = Number(it.pr_changed_files || prFilesArr.length || 0);
-                const diffPill = changedFilesCnt > 0
+                const prFilesArr = hasOwnPr && Array.isArray(it.pr_files) ? it.pr_files : [];
+                const ciChecksArr = hasOwnPr && Array.isArray(it.ci_checks) ? it.ci_checks : [];
+                const changedFilesCnt = hasOwnPr ? Number(it.pr_changed_files || prFilesArr.length || 0) : 0;
+                const diffPill = hasOwnPr && changedFilesCnt > 0
                   ? `<span class="badge indigo" title="변경 규모">+${Number(it.pr_additions || 0)} -${Number(it.pr_deletions || 0)} · ${changedFilesCnt}파일</span>`
                   : '';
-                const firstFailedCheck = ciChecksArr.find(c => String(c.conclusion || c.status || '').toLowerCase() === 'failure' || String(c.conclusion || '').toLowerCase() === 'failed');
+                const firstFailedCheck = hasOwnPr
+                  ? ciChecksArr.find(c => String(c.conclusion || c.status || '').toLowerCase() === 'failure' || String(c.conclusion || '').toLowerCase() === 'failed')
+                  : null;
                 const failCheckPill = firstFailedCheck
                   ? `<span class="badge danger inf-pr-fail" title="실패한 CI 체크">✕ ${esc(firstFailedCheck.name || 'CI')} 실패</span>`
                   : '';
                 const issueUrl = safeHttpUrl(it.issue_url);
                 const shortInfId = fmtHumanId(it.id, 'task');
+                const prRefAttr = (openRefFn && hasOwnPr) ? ` data-ref="pr:${esc(String(it.pr_number))}"` : '';
+                const taskRefAttr = (openRefFn && it.id) ? ` data-ref="task:${esc(String(it.id))}"` : '';
                 const issuePill = it.issue_number
                   ? (it.issue_url && issueUrl ? `<a class="badge cyan" href="${esc(issueUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="연결된 이슈 열기">#${esc(it.issue_number)} 이슈</a>` : `<span class="badge cyan">#${esc(it.issue_number)} 이슈</span>`)
-                  : (hasPrNumber(it) ? `<span class="badge" title="원본 ID: ${esc(it.id)}">${esc(shortInfId)}</span>` : '');
-                const prSummaryLine = String(it.pr_summary || it.task_description || '').replace(/\s+/g, ' ').trim();
+                  : (hasOwnPr ? `<span class="badge"${taskRefAttr} title="원본 ID: ${esc(it.id)}">${esc(shortInfId)}</span>` : '');
+                const prSummaryLine = hasOwnPr ? String(it.pr_summary || it.task_description || '').replace(/\s+/g, ' ').trim() : String(it.task_description || '').replace(/\s+/g, ' ').trim();
                 return `
                   <div class="inf-item ${isSel ? 'selected' : ''}" data-inf-item="${esc(it.id)}">
                     <div class="inf-line1">
-                      <span class="inf-pr-num" title="원본 ID: ${esc(it.id)}">${hasPrNumber(it) ? `#${it.pr_number}` : 'PR 없음'}</span>
+                      <span class="inf-pr-num"${prRefAttr} title="원본 ID: ${esc(it.id)}">${hasOwnPr ? `#${it.pr_number}` : 'PR 없음'}</span>
                       <span class="inf-pr-title" title="${esc(it.title)}">${esc(it.title)}</span>
                       <span class="inf-mob-risk">${dangerPill}</span>
                       <span class="inf-copy-bar">
                         <button type="button" class="inf-copy-btn" data-inf-copy="${esc(copyRef)}" title="PR/브랜치 복사" aria-label="PR 번호 또는 브랜치 복사">⧉</button>
                         ${shaShort ? `<button type="button" class="inf-copy-btn" data-inf-copy="${esc(shaShort)}" title="커밋 SHA 복사" aria-label="커밋 SHA 복사">${esc(shaShort)}</button>` : ''}
-                        ${ghSlug && hasPrNumber(it) ? `<a class="inf-copy-btn" href="https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}" target="_blank" rel="noopener noreferrer" title="GitHub PR 열기" aria-label="GitHub PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
+                        ${ghSlug && hasOwnPr ? `<a class="inf-copy-btn" href="https://github.com/${encodeURI(ghSlug)}/pull/${Number(it.pr_number)}" target="_blank" rel="noopener noreferrer" title="GitHub PR 열기" aria-label="GitHub PR 열기" onclick="event.stopPropagation()">↗ GH</a>` : ''}
                       </span>
                     </div>
                     <div class="inf-pr-glance">
@@ -523,6 +541,12 @@
     }));
     el.querySelectorAll('[data-inf-item]').forEach(row => row.addEventListener('click', e => {
       if (e.target.closest('button, a')) return;
+      const refEl = e.target.closest('[data-ref]');
+      if (refEl && openRefFn) {
+        e.stopPropagation();
+        openRefFn(refEl.dataset.ref);
+        return;
+      }
       const id = row.dataset.infItem;
       let found = null;
       for (const s of sections) {

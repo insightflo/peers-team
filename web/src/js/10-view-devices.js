@@ -526,6 +526,7 @@
         return mAcc + Math.max(0, rawActive - quietTasks);
       }, 0);
     }, 0);
+    const quietDevs = liveAllDevs.filter(d => hbClass(d).quiet);
     const devsBase = state.topoHideOffline ? liveAllDevs.filter(d => isDeviceOnline(d, nowTs)) : liveAllDevs;
     const devs = projectScoped && state.devShowProjectOnly ? devsBase.filter(deviceInCurrentProject) : devsBase;
     const revokedDevs = projectScoped && state.devShowProjectOnly ? revokedAllDevs.filter(deviceInCurrentProject) : revokedAllDevs;
@@ -814,7 +815,8 @@
             : `온라인 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 조용한 장치 <b>${quietCnt}</b>` : ''} · 시그널 기록 없음`)
           : `온라인 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 조용한 장치 <b>${quietCnt}</b>` : ''} · 브로커 연결 안 됨`}</span>
         <div class="mob-dev-sum-acts">
-          <button type="button" class="mob-dev-sum-chip ${quietCnt > 0 ? 'has-stale' : ''} ${state.topoHideOffline ? 'active' : ''}" id="btnMobDevOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}">조용한 장치 ${quietCnt}${state.topoHideOffline ? ' 숨김' : ''}</button>
+          <button type="button" class="mob-dev-sum-chip ${quietCnt > 0 ? 'has-stale' : ''}" id="btnMobDevQuiet" data-focus-quiet-dev="1"${quietCnt > 0 ? ' title="클릭해 조용한 장치 상세 확인"' : ' disabled'}>조용한 장치 ${quietCnt}</button>
+          ${(quietCnt > 0 || state.topoHideOffline) ? `<button type="button" class="mob-dev-sum-chip ${state.topoHideOffline ? 'active' : ''}" id="btnMobDevHideOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}" title="목록·토폴로지에서 조용한 장치 숨기기/표시">${state.topoHideOffline ? '숨김 해제' : '숨기기'}</button>` : ''}
           <button type="button" class="mob-dev-sum-chip" id="btnMobBrokerSync" aria-label="브로커 동기화">↻</button>
         </div>
       </div>
@@ -858,22 +860,22 @@
                 </div>
                 <span class="pb-stat-pill ${queuedCnt > 0 ? 'warn' : 'ok'}">대기열 ${queuedCnt}건</span>
                 <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${totalLiveDevs}</span>
-                ${quietCnt > 0 ? `<span class="pb-stat-pill warn">조용한 장치 ${quietCnt}</span>` : ''}
+                ${quietCnt > 0 ? `<button type="button" class="pb-stat-pill warn" data-focus-quiet-dev="1" style="cursor:pointer" title="클릭해 조용한 장치 상세 확인">조용한 장치 ${quietCnt}</button>` : ''}
                 <span class="pb-stat-pill">시그널 ${totalMsgs}건</span>
               `
               : `
                 <span class="pb-stat-pill">시그널 기록 없음</span>
                 <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${totalLiveDevs}</span>
-                ${quietCnt > 0 ? `<span class="pb-stat-pill warn">조용한 장치 ${quietCnt}</span>` : ''}
+                ${quietCnt > 0 ? `<button type="button" class="pb-stat-pill warn" data-focus-quiet-dev="1" style="cursor:pointer" title="클릭해 조용한 장치 상세 확인">조용한 장치 ${quietCnt}</button>` : ''}
               `)
             : `
               <span class="pb-stat-pill">브로커 연결 안 됨</span>
               <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${totalLiveDevs}</span>
-              ${quietCnt > 0 ? `<span class="pb-stat-pill warn">조용한 장치 ${quietCnt}</span>` : ''}
+              ${quietCnt > 0 ? `<button type="button" class="pb-stat-pill warn" data-focus-quiet-dev="1" style="cursor:pointer" title="클릭해 조용한 장치 상세 확인">조용한 장치 ${quietCnt}</button>` : ''}
             `}
 
           <div class="pb-toggles">
-            <button type="button" class="btn xs ${state.topoHideOffline ? 'primary' : ''}" id="btnTopoHideOffline">조용한 장치 ${state.topoHideOffline ? '숨김' : '표시'}</button>
+            <button type="button" class="btn xs ${state.topoHideOffline ? 'primary' : ''}" id="btnTopoHideOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}" title="목록·토폴로지에서 조용한 장치 숨기기/표시">${state.topoHideOffline ? '숨긴 장치 표시' : '조용한 장치 숨기기'}</button>
             <button type="button" class="btn xs ${state.topoPairLinks ? 'primary' : ''}" id="btnTopoPairLinks">피어 링크 ${state.topoPairLinks ? 'ON' : 'OFF'}</button>
             <button type="button" class="btn xs ${state.topoBubbles ? 'primary' : ''}" id="btnTopoBubbles">메시지 버블 ${state.topoBubbles ? 'ON' : 'OFF'}</button>
             <button type="button" class="btn xs" id="btnTopoPause">${state.topoPaused ? '▶ 재개' : '⏸ 정지'}</button>
@@ -1063,7 +1065,35 @@
       triggerMobHaptic();
       renderDevicesView(el);
     };
-    el.querySelector('#btnMobDevOffline')?.addEventListener('click', toggleOfflineDevices);
+    const focusQuietDevice = () => {
+      const scopedQuiet = projectScoped && state.devShowProjectOnly
+        ? quietDevs.filter(deviceInCurrentProject)
+        : quietDevs;
+      const list = scopedQuiet.length ? scopedQuiet : quietDevs;
+      if (!list.length) return;
+      const rawIdx = Number(state._quietFocusIdx);
+      const idx = Number.isFinite(rawIdx) ? (Math.abs(Math.floor(rawIdx)) % list.length) : 0;
+      const target = list[idx];
+      state._quietFocusIdx = (idx + 1) % list.length;
+      if (state.topoHideOffline) {
+        state.topoHideOffline = false;
+        try { localStorage.setItem('pt.topo.hideOffline', '0'); } catch {}
+      }
+      triggerMobHaptic();
+      openDeviceInspector(target);
+      renderDevicesView(el);
+      requestAnimationFrame(() => {
+        const escId = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+          ? CSS.escape(target.host_id)
+          : String(target.host_id || '').replace(/["\\]/g, '\\$&');
+        const targetEl = el.querySelector(`[data-mob-dev-card="${escId}"]`) || el.querySelector(`[data-topo-dev="${escId}"]`);
+        if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      });
+    };
+    el.querySelectorAll('[data-focus-quiet-dev]').forEach(btn => btn.addEventListener('click', focusQuietDevice));
+    el.querySelector('#btnMobDevHideOffline')?.addEventListener('click', toggleOfflineDevices);
     el.querySelector('#btnMobBrokerSync')?.addEventListener('click', syncBroker);
     const setTopoFullscreen = (open) => {
       state.mobTopoFullscreen = Boolean(open);
