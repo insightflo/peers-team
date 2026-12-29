@@ -20,12 +20,64 @@
     return '';
   }
 
+  // 홈(04a-home-model.js)의 세는 법과 일치: 취소됨·승인 전 제안 제외
+  function wbsIsUnapprovedProposal(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (t.pending_approval === true) return true;
+    if (String(t.proposal_status || '').trim().toLowerCase() === 'pending') return true;
+    const proposer = String(t.proposed_by_person_id || '').trim();
+    if (!proposer) return false;
+    const approvedAt = t.approved_at;
+    const isApproved = approvedAt !== null && approvedAt !== undefined && approvedAt !== '' && Number.isFinite(Number(approvedAt));
+    return !isApproved;
+  }
+
+  function wbsIsCountableTask(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (String(t.status || '').trim().toLowerCase() === 'cancelled') return false;
+    return !wbsIsUnapprovedProposal(t);
+  }
+
+  function wbsIsDoingTask(t) {
+    if (!wbsIsCountableTask(t)) return false;
+    const st = String(t.status || '').trim().toLowerCase();
+    return st === 'running' || st === 'dispatched' || st === 'accepted';
+  }
+
+  function wbsStatusLabel(st) {
+    const map = {
+      queued: '대기',
+      requeued: '다시 대기',
+      assigned: '맡음',
+      dispatched: '하는 중',
+      accepted: '하는 중',
+      running: '하는 중',
+      verifying: '검증 기다림',
+      verified: '확인 대기',
+      blocked: '막힘',
+      failed: '실패',
+      done: '끝남',
+      human_closed: '사람이 끝냄',
+      cancelled: '취소됨',
+      active: '하는 중',
+      at_risk: '늦어질 수 있음'
+    };
+    return map[String(st || '').trim().toLowerCase()] || taskStatusKo(st);
+  }
+
+  function wbsFormatDaysLate(dueAt, nowMs = Date.now(), dayMs = 86400000) {
+    const n = Math.max(1, Math.ceil((nowMs - Number(dueAt)) / dayMs));
+    return `${n}일 지남`;
+  }
+
   function fmtWbsTaskOwner(t) {
     if (!hasTaskAssignee(t)) return { label: '맡은 쪽 없음', isHuman: false, unassigned: true };
     const isHuman = isHumanAssignedTask(t);
     const rawId = isHuman ? (t.assignee_person_id || t.assignee_id || '') : (t.assignee_id || '');
     const resolved = resolvePeerDisplayName(rawId, t);
-    if (!resolved || resolved === '-') return { label: '맡은 쪽 없음', isHuman: false, unassigned: true };
+    if (!resolved || resolved === '-' || /^mcp-[a-f0-9-]+$/i.test(resolved)) {
+      return { label: isHuman ? '사람' : '컴퓨터', isHuman, unassigned: false };
+    }
     return { label: resolved, isHuman, unassigned: false };
   }
 
@@ -114,14 +166,15 @@
       if (r.kind === 'milestone' && r.data && r.data.health) {
         return r.data.health === 'late';
       }
+      if (r.kind === 'task' && !wbsIsCountableTask(r.data)) return false;
       const st = r.data.status;
       return Boolean(r.data.due_at && Number(r.data.due_at) < nowMs && st !== 'done' && st !== 'human_closed' && st !== 'cancelled');
     };
     const isRowBlocked = r => {
-      if (r.kind !== 'task') return false;
-      return r.data.status === 'blocked' || r.data.status === 'failed' || r.data.status === 'at_risk';
+      if (r.kind !== 'task' || !wbsIsCountableTask(r.data)) return false;
+      return r.data.status === 'blocked' || r.data.status === 'failed';
     };
-    const isRowRunning = r => r.data.status === 'running' || r.data.status === 'verifying' || r.data.status === 'active';
+    const isRowRunning = r => r.kind === 'task' && wbsIsDoingTask(r.data);
     state.wbsQuickFilter = state.wbsQuickFilter || 'all';
     state.wbsCriticalOnly = Boolean(state.wbsCriticalOnly);
 
@@ -132,15 +185,31 @@
       if (state.wbsQuickFilter === 'spec') return r.kind === 'milestone' || Boolean(r.data.spec_path || r.data.spec_url);
       return true;
     });
-    const cntOverdue = allRows.filter(isRowOverdue).length;
-    const cntBlocked = allRows.filter(isRowBlocked).length;
-    const cntRunning = allRows.filter(isRowRunning).length;
-    const cntSpec = allRows.filter(r => r.kind === 'task' && (r.data.spec_path || r.data.spec_url)).length;
-
     const activeMsId = getActiveWbsMilestoneFilter();
     const msList = activeMsId
       ? (wbs.milestones || []).filter(m => String(m.milestone_id || '') === activeMsId)
       : (wbs.milestones || []);
+    const countableTasksMap = new Map();
+    const collectCountable = list => {
+      (list || []).forEach(t => {
+        if (!t || !t.task_id) return;
+        if (!countableTasksMap.has(t.task_id) && matchSearch(t.task_id, t.title, t.area_name, t.assignee_id) && wbsIsCountableTask(t)) {
+          countableTasksMap.set(t.task_id, t);
+        }
+        if (Array.isArray(t.children) && t.children.length) collectCountable(t.children);
+      });
+    };
+    msList.forEach(m => collectCountable(m.tasks || []));
+    const unschedForCount = activeMsId
+      ? (wbs.unscheduled_tasks || []).filter(t => String(t.milestone_id || '') === activeMsId)
+      : (wbs.unscheduled_tasks || []);
+    collectCountable(unschedForCount);
+    const countableTasksArr = Array.from(countableTasksMap.values());
+    const cntTotal = countableTasksArr.length;
+    const cntRunning = countableTasksArr.filter(wbsIsDoingTask).length;
+    const cntBlocked = countableTasksArr.filter(t => t.status === 'blocked' || t.status === 'failed').length;
+    const cntOverdue = allRows.filter(isRowOverdue).length;
+    const cntSpec = countableTasksArr.filter(t => t.spec_path || t.spec_url).length;
     const broadcastedCnt = msList.filter(m => m.last_broadcast_at).length;
 
     // 타임라인 범위 계산
@@ -267,8 +336,8 @@
             <button type="button" data-wbsmode="gantt" class="${state.wbsViewMode === 'gantt' ? 'active' : ''}" aria-pressed="${state.wbsViewMode === 'gantt' ? 'true' : 'false'}">WBS·간트</button>
             <button type="button" data-wbsmode="calendar" class="${state.wbsViewMode === 'calendar' ? 'active' : ''}" aria-pressed="${state.wbsViewMode === 'calendar' ? 'true' : 'false'}">캘린더</button>
           </div>
-          <button class="btn sm primary" id="btnWbsAddMs">+ 마일스톤</button>
-          <button class="btn sm" id="btnWbsAddTask">+ 과제</button>
+          <button class="btn sm primary" id="btnWbsAddMs">+ 목표</button>
+          <button class="btn sm" id="btnWbsAddTask">+ 할일</button>
           <div class="seg-pill" id="wbsZoomSwitch" title="단축키: + / - / 0">
             <button type="button" data-zoom="day" class="${state.wbsZoom === 'day' ? 'active' : ''}">일간</button>
             <button type="button" data-zoom="week" class="${state.wbsZoom === 'week' ? 'active' : ''}">주간</button>
@@ -276,25 +345,25 @@
           </div>
           <button class="btn sm" id="btnWbsToday" title="오늘 기준선으로 스크롤">오늘로</button>
           <details class="wbs-opts-menu" id="wbsOptsMenu">
-            <summary class="btn xs ghost" title="저빈도 표시 옵션 열기">표시 ▾</summary>
+            <summary class="btn xs ghost" title="표시 옵션 열기">표시 ▾</summary>
             <div class="wbs-opts-pop">
-              <button class="btn xs ghost" id="btnWbsExpandAll" title="모든 마일스톤·작업 펼치기">펼침</button>
-              <button class="btn xs ghost" id="btnWbsCollapseAll" title="모든 마일스톤 접기">접기</button>
-              <button class="btn xs ${state.wbsCriticalOnly ? 'danger' : ''}" id="btnWbsCritOnly" aria-pressed="${state.wbsCriticalOnly ? 'true' : 'false'}" title="지연·차단 임계경로 강조">차단·지연 강조</button>
+              <button class="btn xs ghost" id="btnWbsExpandAll" title="모든 목표·할일 펼치기">펼침</button>
+              <button class="btn xs ghost" id="btnWbsCollapseAll" title="모든 목표 접기">접기</button>
+              <button class="btn xs ${state.wbsCriticalOnly ? 'danger' : ''}" id="btnWbsCritOnly" aria-pressed="${state.wbsCriticalOnly ? 'true' : 'false'}" title="늦음·막힘 강조">막힘·늦음 강조</button>
               <button type="button" class="btn xs ghost" id="btnWbsCurveToggle" title="의존선 모양 전환 (유선형 ↔ 직각선)">${state.wbsCurveMode === 'ortho' ? '└ 직각선' : '〰 유선형'}</button>
-              <button type="button" class="pf-pill ${state.wbsQuickFilter === 'spec' ? 'active' : ''}" data-wbs-qf="spec">설계 연결됨 <span class="cnt">${cntSpec}</span></button>
+              <button type="button" class="pf-pill ${state.wbsQuickFilter === 'spec' ? 'active' : ''}" data-wbs-qf="spec">설계 연결됨 <span class="cnt tabular-nums">${cntSpec}</span></button>
             </div>
           </details>
         </div>
         <div class="toolbar-right mob-scroll-strip">
-          <div class="pf-pills" role="group" aria-label="WBS 빠른 필터">
-            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'all' ? 'active' : ''}" data-wbs-qf="all">전체 <span class="cnt">${allRows.length}</span></button>
-            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'running' ? 'active' : ''}" data-wbs-qf="running">진행 <span class="cnt">${cntRunning}</span></button>
-            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'blocked' ? 'active' : ''}" data-wbs-qf="blocked">차단 <span class="cnt">${cntBlocked}</span></button>
-            ${(cntOverdue > 0 || state.wbsQuickFilter === 'overdue') ? `<button type="button" class="pf-pill ${state.wbsQuickFilter === 'overdue' ? 'active' : ''}" data-wbs-qf="overdue">지연 <span class="cnt">${cntOverdue}</span></button>` : ''}
-            ${wbsQfActive ? `<button type="button" class="btn xs danger-outline wbs-qf-clear-chip mob-only" id="btnWbsQfClear">필터 1 해제 ×</button>` : ''}
+          <div class="pf-pills" role="group" aria-label="목표·일정 거르기">
+            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'all' ? 'active' : ''}" data-wbs-qf="all">전체 <span class="cnt tabular-nums">${cntTotal}</span></button>
+            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'running' ? 'active' : ''}" data-wbs-qf="running">하는 중 <span class="cnt tabular-nums">${cntRunning}</span></button>
+            <button type="button" class="pf-pill ${state.wbsQuickFilter === 'blocked' ? 'active' : ''}" data-wbs-qf="blocked">막힘 <span class="cnt tabular-nums">${cntBlocked}</span></button>
+            ${(cntOverdue > 0 || state.wbsQuickFilter === 'overdue') ? `<button type="button" class="pf-pill ${state.wbsQuickFilter === 'overdue' ? 'active' : ''}" data-wbs-qf="overdue">늦음 <span class="cnt tabular-nums">${cntOverdue}</span></button>` : ''}
+            ${wbsQfActive ? `<button type="button" class="btn xs danger-outline wbs-qf-clear-chip mob-only" id="btnWbsQfClear">거르기 해제 ×</button>` : ''}
           </div>
-          <span class="badge wbs-bcast-summary ${broadcastedCnt === msList.length && msList.length > 0 ? 'ok' : 'warn'}" title="연결된 에이전트에게 목표가 공유된 마일스톤 수">에이전트 공유 ${broadcastedCnt}/${msList.length}</span>
+          <span class="badge wbs-bcast-summary tabular-nums ${broadcastedCnt === msList.length && msList.length > 0 ? 'ok' : 'warn'}" title="컴퓨터에 공지된 목표 수">팀 공지 ${broadcastedCnt}/${msList.length}</span>
         </div>
       </div>
 
@@ -319,7 +388,7 @@
       })()}">
         <div class="wbs-left">
           <div class="wbs-thead">
-            <div class="wbs-c-name">WBS 작업명</div>
+            <div class="wbs-c-name">할일</div>
             <div class="wbs-c-owner"><span class="wbs-col-resizer is-left" data-wbs-col-resize="owner" data-wbs-col-edge="left" title="좌우로 드래그해 담당 폭 조절 (더블클릭 초기화)"></span>담당</div>
             <div class="wbs-c-dates"><span class="wbs-col-resizer is-left" data-wbs-col-resize="dates" data-wbs-col-edge="left" title="좌우로 드래그해 일정 폭 조절 (더블클릭 초기화)"></span>시작~마감</div>
             <div class="wbs-c-stat"><span class="wbs-col-resizer is-left" data-wbs-col-resize="stat" data-wbs-col-edge="left" title="좌우로 드래그해 상태 폭 조절 (더블클릭 초기화)"></span>상태</div>
@@ -334,23 +403,22 @@
               const mpLbl = fmtMilestoneProgressLabel(m);
               const dueChangeLbl = fmtMilestoneDueChangeLabel(m);
               return `
-                <div class="wbs-row wbs-ms-row ms-row ${isSel ? 'selected' : ''}" data-wbs-row="ms" data-id="${esc(m.milestone_id)}">
+                <div class="wbs-row wbs-ms-row ms-row ${isSel ? 'selected' : ''}" data-wbs-row="ms" data-id="${esc(m.milestone_id)}" data-ref="milestone:${esc(m.milestone_id)}">
                   <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
-                    <button class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}" style="width:18px;padding:0" aria-label="마일스톤 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>
-                    <span class="badge dark" title="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))}</span>
+                    <button class="btn xs ghost" data-wbs-toggle="M:${esc(m.milestone_id)}" style="width:18px;padding:0" aria-label="목표 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>
                     <span class="wbs-title-txt" data-wbs-edit="ms:${esc(m.milestone_id)}" title="더블클릭으로 제목 수정">${esc(m.title)}</span>
                     ${dueChangeLbl ? `<span class="wbs-due-change-note" title="${esc(dueChangeLbl)}">${esc(dueChangeLbl)}</span>` : ''}
-                    ${m.last_broadcast_at ? `<span class="badge ok">${icoSvg('megaphone', 11)} ${m.notified_count || 0}</span>` : ''}
-                    <span class="wbs-ms-pct-pill mob-only">${mp.total === 0 ? '할일 없음' : `${mp.pct}%`}</span>
+                    ${m.last_broadcast_at ? `<span class="badge ok tabular-nums">${icoSvg('megaphone', 11)} ${m.notified_count || 0}</span>` : ''}
+                    <span class="wbs-ms-pct-pill mob-only tabular-nums">${mp.total === 0 ? '할일 없음' : `${mp.pct}%`}</span>
                   </div>
                   <div class="mob-wbs-ms-bar" aria-hidden="true"><span style="width:${mp.total === 0 ? 0 : mp.pct}%"></span></div>
                   <div class="wbs-c-owner tabular-nums" title="${esc(mpLbl)}">${esc(mpLbl)}</div>
                   <div class="wbs-c-dates">
-                    <button type="button" class="wbs-date-pill" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (클릭해 편집)">${fmtDateRange(m.start_at, m.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">${esc(fmtMilestoneHealthDelta(m) || `D+${Math.max(1, Math.ceil((nowMs - Number(m.due_at)) / DAY))}`)}</span>` : ''}
+                    <button type="button" class="wbs-date-pill tabular-nums" data-wbs-open-date="ms:${esc(m.milestone_id)}" title="${fmtIsoInput(m.start_at)} ~ ${fmtIsoInput(m.due_at)} (눌러서 바꾸기)">${fmtDateRange(m.start_at, m.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag tabular-nums" title="마감 지남">${esc(wbsFormatDaysLate(m.due_at, nowMs, DAY))}</span>` : ''}
                   </div>
                   <div class="wbs-c-stat">${milestoneHealthBadge(m)}</div>
                   <div class="wbs-c-act">
-                    <button class="btn xs cyan" data-wbs-bcast="${esc(m.milestone_id)}" title="연결된 에이전트에게 이 마일스톤 목표 공지">팀 공지</button>
+                    <button type="button" class="btn xs cyan" data-wbs-bcast="${esc(m.milestone_id)}" title="받는 쪽과 보낼 글을 확인한 뒤 공지합니다">팀 공지</button>
                   </div>
                 </div>
               `;
@@ -366,34 +434,33 @@
               ? '<span class="muted">맡은 쪽 없음</span>'
               : (ownerInfo.isHuman ? `<span class="badge pt-human-badge">사람</span> ${esc(ownerInfo.label)}` : esc(ownerInfo.label));
             return `
-              <div class="wbs-row ${isSel ? 'selected' : ''}" data-wbs-row="task" data-id="${esc(t.task_id)}" data-task-id="${esc(t.task_id)}">
+              <div class="wbs-row ${isSel ? 'selected' : ''}" data-wbs-row="task" data-id="${esc(t.task_id)}" data-task-id="${esc(t.task_id)}" data-ref="task:${esc(t.task_id)}">
                 <div class="wbs-c-name" style="padding-left:${pad}px;--wbs-depth:${r.depth}">
                   ${r.depth >= 2 ? '<span class="wbs-indent-guide" aria-hidden="true"></span>' : ''}
-                  ${r.hasKids ? `<button class="btn xs ghost" data-wbs-toggle="T:${esc(t.task_id)}" style="width:18px;padding:0" aria-label="하위 작업 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>` : (r.depth >= 2 ? '' : '<span style="width:14px;display:inline-block;flex-shrink:0"></span>')}
-                  <span class="mono muted wbs-task-id-lbl" style="flex-shrink:0" title="${esc(t.task_id)}">${esc(fmtHumanId(t.task_id, 'task'))}</span>
+                  ${r.hasKids ? `<button class="btn xs ghost" data-wbs-toggle="T:${esc(t.task_id)}" style="width:18px;padding:0" aria-label="하위 할일 접기 또는 펼치기">${r.collapsed ? '▸' : '▾'}</button>` : (r.depth >= 2 ? '' : '<span style="width:14px;display:inline-block;flex-shrink:0"></span>')}
                   <span class="wbs-title-txt" data-wbs-edit="task:${esc(t.task_id)}" title="더블클릭으로 제목 수정: ${esc(t.title)}">${esc(t.title)}</span>
                   ${wbsCtx.length ? `<span class="uxi-card-ctx uxi-wbs-ctx">${wbsCtx.map(c => `<span class="uxi-ctx-chip">${esc(c)}</span>`).join('')}</span>` : ''}
                 </div>
                 <div class="wbs-c-owner" title="${esc(ownerInfo.label)}">${ownerHtml}</div>
                 <div class="wbs-c-dates">
-                  <button type="button" class="wbs-date-pill" data-wbs-open-date="task:${esc(t.task_id)}" title="${fmtIsoInput(t.start_at)} ~ ${fmtIsoInput(t.due_at)} (클릭해 편집)">${fmtDateRange(t.start_at, t.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag" title="마감 초과">D+${Math.max(1, Math.ceil((nowMs - Number(t.due_at)) / DAY))}</span>` : ''}
+                  <button type="button" class="wbs-date-pill tabular-nums" data-wbs-open-date="task:${esc(t.task_id)}" title="${fmtIsoInput(t.start_at)} ~ ${fmtIsoInput(t.due_at)} (눌러서 바꾸기)">${fmtDateRange(t.start_at, t.due_at)}</button>${isRowOverdue(r) ? `<span class="wbs-overdue-tag tabular-nums" title="마감 지남">${esc(wbsFormatDaysLate(t.due_at, nowMs, DAY))}</span>` : ''}
                 </div>
-                <div class="wbs-c-stat"><button type="button" class="cir-inline-pick" data-cir-pick="status" data-task-id="${esc(t.task_id)}" title="클릭하여 상태 바로 변경" aria-haspopup="menu">${statusBadge(t.status)}</button></div>
+                <div class="wbs-c-stat"><button type="button" class="cir-inline-pick" data-cir-pick="status" data-task-id="${esc(t.task_id)}" title="눌러서 상태 바꾸기" aria-haspopup="menu">${statusBadge(t.status)}</button></div>
                 <div class="wbs-c-act">
                   <span class="wbs-act-desktop" style="display:inline-flex;gap:3px">
-                    <button class="btn xs ghost" data-wbs-move="up:${esc(t.task_id)}" title="위로">↑</button>
-                    <button class="btn xs ghost" data-wbs-move="dn:${esc(t.task_id)}" title="아래로">↓</button>
-                    <button class="btn xs ghost" data-wbs-sub="${esc(t.task_id)}" title="하위 작업 추가">+</button>
+                    <button type="button" class="btn xs ghost" data-wbs-move="up:${esc(t.task_id)}" title="위로" aria-label="위로 옮기기">↑</button>
+                    <button type="button" class="btn xs ghost" data-wbs-move="dn:${esc(t.task_id)}" title="아래로" aria-label="아래로 옮기기">↓</button>
+                    <button type="button" class="btn xs ghost" data-wbs-sub="${esc(t.task_id)}" title="하위 할일 추가" aria-label="하위 할일 추가">+</button>
                   </span>
-                  <button type="button" class="mob-wbs-more-btn" data-wbs-row-menu="${esc(t.task_id)}" aria-label="${esc(t.title)} 작업 조작">⋯</button>
+                  <button type="button" class="mob-wbs-more-btn" data-wbs-row-menu="${esc(t.task_id)}" aria-label="${esc(t.title)} 할일 조작">⋯</button>
                 </div>
               </div>
             `;
           }).join('') : renderEmptyCoachingBox({
-            title: 'WBS 마일스톤과 과제가 아직 없습니다',
-            hint: '첫 마일스톤을 등록하면 에이전트 일정과 의존성이 간트 타임라인에 자동으로 표시됩니다.',
+            title: '아직 등록된 목표와 할일이 없어요',
+            hint: '첫 목표를 만들면 일정과 의존성이 여기에 함께 표시돼요.',
             ctaAttr: 'data-empty-act="new-ms"',
-            ctaLabel: '+ 새 마일스톤 추가',
+            ctaLabel: '+ 새 목표 추가',
             guideTab: 'quickstart'
           })}
         </div>
@@ -435,29 +502,28 @@
                 const tipDelta = r.kind === 'milestone'
                   ? (() => {
                       const mh = resolveMilestoneHealth(r.data);
-                      if (mh.health === 'done') return '완료';
-                      const d = fmtMilestoneHealthDelta(r.data);
-                      if (mh.health === 'late') return d ? `${d} 지연` : '마감 지남';
-                      if (mh.health === 'at_risk') return d ? `${d} 위험` : '위험';
-                      return d || '기한 없음';
+                      if (mh.health === 'done') return '끝남';
+                      if (mh.health === 'late') return r.data.due_at ? wbsFormatDaysLate(r.data.due_at, nowMs, DAY) : '마감 지남';
+                      if (mh.health === 'at_risk') return '늦어질 수 있음';
+                      return r.data.due_at ? `${Math.max(0, Math.ceil((Number(r.data.due_at) - nowMs) / DAY))}일 남음` : '마감 없음';
                     })()
-                  : (r.data.due_at ? (Number(r.data.due_at) < nowMs ? `D+${Math.max(1, Math.ceil((nowMs - Number(r.data.due_at)) / DAY))} 지연` : `D-${Math.max(0, Math.ceil((Number(r.data.due_at) - nowMs) / DAY))}`) : '기한 없음');
+                  : (r.data.due_at ? (Number(r.data.due_at) < nowMs ? wbsFormatDaysLate(r.data.due_at, nowMs, DAY) : `${Math.max(0, Math.ceil((Number(r.data.due_at) - nowMs) / DAY))}일 남음`) : '마감 없음');
                 return `
                   <div class="gantt-row ${isSel ? 'selected' : ''} ${state.wbsCriticalOnly && !isCrit ? 'gantt-dimmed' : ''}">
-                    <span class="mob-gantt-row-lbl" title="${esc(r.id)}">${esc(fmtHumanId(r.id, r.kind))} · ${esc(truncText(tipTitle, 18))}</span>
+                    <span class="mob-gantt-row-lbl">${esc(truncText(tipTitle, 20))}</span>
                     <div class="gantt-bar ${cls} ${overdue ? 'overdue' : ''} ${(overdue || ['blocked','failed'].includes(r.data.status || '')) ? 'kdx-crit-bar' : ''}"
                       data-gantt-kind="${r.kind}" data-gantt-id="${esc(r.id)}"
                       data-start-ms="${Number(s)}" data-end-ms="${Number(e)}"
                       data-tip-title="${esc(tipTitle)}" data-tip-range="${esc(fmtDateRange(s, e))}"
-                      data-tip-stat="${esc(r.data.status || '')}" data-tip-owner="${esc(tipOwner)}"
+                      data-tip-stat="${esc(wbsStatusLabel(r.data.status || ''))}" data-tip-owner="${esc(tipOwner)}"
                       data-tip-delta="${esc(tipDelta)}"
                       style="left:${left}px;width:${width}px">
                       <div class="kdx-gantt-fill" style="width:${r.kind === 'milestone' ? (msProg.total === 0 ? 0 : msProg.pct) : taskBarPct}%" aria-hidden="true"></div>
                       <div class="gantt-handle left" data-handle="left"></div>
-                      <span class="kdx-gantt-lbl">${width >= 66 && (overdue || ['blocked','failed'].includes(r.data.status || '')) ? '<span class="kdx-crit-badge">임계</span>' : ''}${esc(r.kind === 'milestone' ? (msProg.total === 0 ? `${fmtHumanId(r.id, 'milestone')} · 할일 없음` : `${fmtHumanId(r.id, 'milestone')} (${msProg.pct}%)`) : (width >= 76 ? `${fmtHumanId(r.id, 'task')} · ${taskBarPct}%` : fmtHumanId(r.id, 'task')))}</span>
+                      <span class="kdx-gantt-lbl">${width >= 66 && (overdue || ['blocked','failed'].includes(r.data.status || '')) ? '<span class="kdx-crit-badge">막힘·늦음</span>' : ''}${esc(r.kind === 'milestone' ? (msProg.total === 0 ? `${truncText(tipTitle, 14)} · 할일 없음` : `${truncText(tipTitle, 14)} (${msProg.pct}%)`) : (width >= 76 ? `${truncText(tipTitle, 12)} · ${taskBarPct}%` : truncText(tipTitle, 10)))}</span>
                       <div class="gantt-handle right" data-handle="right"></div>
                     </div>
-                    ${r.kind === 'milestone' && r.data.due_at ? `<div class="gantt-diamond" style="left:${Math.min(canvasWidth - 10, msToX(r.data.due_at) + 6)}px" title="마일스톤 마감 (${esc(fmtDate(r.data.due_at))})"></div>` : ''}
+                    ${r.kind === 'milestone' && r.data.due_at ? `<div class="gantt-diamond" style="left:${Math.min(canvasWidth - 10, msToX(r.data.due_at) + 6)}px" title="목표 마감 (${esc(fmtDate(r.data.due_at))})"></div>` : ''}
                   </div>
                 `;
               }).join('')}
@@ -517,13 +583,13 @@
       const t = findWbsTask(tid);
       if (!t) return;
       const menuHtml = `
-        <div style="font-size:13px;color:var(--soft);padding-bottom:4px"><b class="mono">${esc(fmtHumanId(t.task_id, 'task'))}</b> · ${esc(t.title)}</div>
-        <button type="button" class="mob-sheet-row" data-wbs-act="up"><span><b>↑ 위로 이동</b><br><small>WBS 표시 순서를 한 칸 위로 올립니다</small></span></button>
-        <button type="button" class="mob-sheet-row" data-wbs-act="dn"><span><b>↓ 아래로 이동</b><br><small>WBS 표시 순서를 한 칸 아래로 내립니다</small></span></button>
-        <button type="button" class="mob-sheet-row" data-wbs-act="sub"><span><b>+ 하위 작업 추가</b><br><small>이 과제 아래에 새 하위 과제를 생성합니다</small></span></button>
-        <button type="button" class="mob-sheet-row" data-wbs-act="insp"><span><b>상세 인스펙터 열기</b><br><small>일정·담당·상태를 자세히 편집합니다</small></span></button>
+        <div style="font-size:13px;color:var(--soft);padding-bottom:4px"><b>${esc(t.title)}</b></div>
+        <button type="button" class="mob-sheet-row" data-wbs-act="up"><span><b>↑ 위로 옮기기</b><br><small>표시 순서를 한 칸 위로 올립니다</small></span></button>
+        <button type="button" class="mob-sheet-row" data-wbs-act="dn"><span><b>↓ 아래로 옮기기</b><br><small>표시 순서를 한 칸 아래로 내립니다</small></span></button>
+        <button type="button" class="mob-sheet-row" data-wbs-act="sub"><span><b>+ 하위 할일 추가</b><br><small>이 할일 아래에 새 할일을 만듭니다</small></span></button>
+        <button type="button" class="mob-sheet-row" data-wbs-act="insp"><span><b>상세 열기</b><br><small>일정·담당·상태를 자세히 바꿉니다</small></span></button>
       `;
-      openMobActionSheet('WBS 작업 조작', menuHtml, '', sheetBody => {
+      openMobActionSheet('할일 조작', menuHtml, '', sheetBody => {
         sheetBody.querySelectorAll('[data-wbs-act]').forEach(btn => btn.addEventListener('click', async () => {
           const act = btn.dataset.wbsAct;
           closeMobActionSheet();
@@ -1026,14 +1092,14 @@
           </div>
           ${dayMs.map(m => {
             const dDays = Math.ceil((Number(m.due_at) - Date.now()) / DAY);
-            const dLbl = dDays >= 0 ? `D-${dDays}` : `D+${Math.abs(dDays)}`;
-            return `<div class="cal-ms-flag" draggable="true" data-cal-ms="${esc(m.milestone_id)}" title="${esc(m.title)}">◆ ${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${dLbl}</div>`;
+            const dLbl = dDays >= 0 ? `${dDays}일 남음` : `${Math.abs(dDays)}일 지남`;
+            return `<div class="cal-ms-flag" draggable="true" data-cal-ms="${esc(m.milestone_id)}" title="${esc(m.title)}">◆ ${esc(truncText(m.title, 14))} · ${dLbl}</div>`;
           }).join('')}
           ${dayTasks.slice(0, state.calMode === 'week' ? 8 : 3).map(t => {
             const isSel = state.selected?.id === t.task_id;
             return `
-              <div class="cal-bar st-${esc(t.status || 'queued')} ${isSel ? 'selected' : ''}" draggable="true" data-cal-task="${esc(t.task_id)}" title="${esc(t.task_id)}: ${esc(t.title)}">
-                <span class="cal-bar-lbl">${esc(fmtHumanId(t.task_id, 'task'))} ${esc(t.title)}</span>
+              <div class="cal-bar st-${esc(t.status || 'queued')} ${isSel ? 'selected' : ''}" draggable="true" data-cal-task="${esc(t.task_id)}" title="${esc(t.title)}">
+                <span class="cal-bar-lbl">${esc(t.title)}</span>
                 <span class="cal-bar-shift">
                   <button type="button" class="cal-shift-btn" data-shift-task="${esc(t.task_id)}" data-delta="-1" title="-1일">◀</button>
                   <button type="button" class="cal-shift-btn" data-shift-task="${esc(t.task_id)}" data-delta="1" title="+1일">▶</button>
@@ -1089,10 +1155,10 @@
       </div>
 
       ${(msList.length === 0 && filteredTasks.length === 0) ? renderEmptyCoachingBox({
-        title: '캘린더에 표시할 일정이 없습니다',
-        hint: '마일스톤을 등록하거나 빈 날짜 칸을 클릭해 첫 일정을 빠르게 추가해 보세요.',
+        title: '캘린더에 표시할 일정이 없어요',
+        hint: '목표를 추가하거나 빈 날짜 칸을 눌러 첫 일정을 만들어 보세요.',
         ctaAttr: 'data-empty-act="new-ms"',
-        ctaLabel: '+ 새 마일스톤 추가',
+        ctaLabel: '+ 새 목표 추가',
         guideTab: 'quickstart'
       }) : ''}
 
@@ -1111,8 +1177,8 @@
         ${agendaMs.map(m => `
           <div class="mob-cal-agenda-item" data-agenda-ms="${esc(m.milestone_id)}" role="button" tabindex="0">
             <div style="min-width:0;flex:1">
-              <div style="display:flex;align-items:center;gap:6px"><span class="badge warn">◆ 마일스톤</span><b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.title)}</b></div>
-              <div class="mono muted" style="font-size:11px">${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${(() => { const mp = readHubProgress(m); return mp.total === 0 ? '할일 없음' : `${mp.pct}%`; })()}</div>
+              <div style="display:flex;align-items:center;gap:6px"><span class="badge warn">◆ 목표</span><b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(m.title)}</b></div>
+              <div class="mono muted tabular-nums" style="font-size:11px">${(() => { const mp = readHubProgress(m); return mp.total === 0 ? '할일 없음' : `${mp.pct}%`; })()}</div>
             </div>
             <span>→</span>
           </div>
@@ -1121,7 +1187,7 @@
           <div class="mob-cal-agenda-item" data-agenda-task="${esc(t.task_id)}" role="button" tabindex="0">
             <div style="min-width:0;flex:1">
               <div style="display:flex;align-items:center;gap:6px">${statusBadge(t.status)}<b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title)}</b></div>
-              <div class="mono muted" style="font-size:11px">${esc(fmtHumanId(t.task_id, 'task'))} · ${(() => { const oi = fmtWbsTaskOwner(t); return oi.isHuman ? `사람 ${esc(oi.label)}` : esc(oi.label); })()}</div>
+              <div class="mono muted" style="font-size:11px">${(() => { const oi = fmtWbsTaskOwner(t); return oi.isHuman ? `사람 ${esc(oi.label)}` : esc(oi.label); })()}</div>
             </div>
             <div style="display:flex;gap:4px;flex-shrink:0">
               <button type="button" class="btn xs" data-shift-task="${esc(t.task_id)}" data-delta="-1" aria-label="하루 앞당기기">◀</button>
@@ -1194,7 +1260,7 @@
       const nd = Number(t.due_at || ns + DAY) + delta;
       try {
         const r = await api(`/api/tasks/${encodeURIComponent(tid)}`, { method: 'PATCH', body: JSON.stringify({ start_at: ns, due_at: nd }) });
-        toast(`${fmtHumanId(tid, 'task')} 일정이 ${delta > 0 ? '+1일' : '-1일'} 이동되었습니다.`, 'ok', undoToastAction(r?._undoEntryId));
+        toast(`"${t.title || '할일'}" 일정이 ${delta > 0 ? '+1일' : '-1일'} 옮겨졌어요.`, 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
       } catch (err) { toast(err.message, 'err'); }
     }));
@@ -1328,8 +1394,8 @@
         <button type="button" class="btn xs ghost" id="btnCloseCalPop" aria-label="닫기">✕</button>
       </div>
       <div class="seg-pill" id="calPopKind" style="align-self:flex-start">
-        <button type="button" data-ck="task" class="active">과제</button>
-        <button type="button" data-ck="ms">마일스톤</button>
+        <button type="button" data-ck="task" class="active">할일</button>
+        <button type="button" data-ck="ms">목표</button>
       </div>
       <div class="f-group"><label>제목</label><input id="calPopTitle" placeholder="제목 입력..." autofocus></div>
       <div class="f-group" id="calPopAreaWrap"><label>영역</label>

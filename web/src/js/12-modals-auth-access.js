@@ -2,12 +2,97 @@
   // =========================================================
   // 액션 & 모달
   // =========================================================
-  async function broadcastMilestone(milestoneId) {
-    try {
+  function resolveMilestoneBroadcastPreview(milestoneId) {
+    const wbsMs = (state.wbs && Array.isArray(state.wbs.milestones))
+      ? state.wbs.milestones.find(m => String(m.milestone_id) === String(milestoneId))
+      : null;
+    const ovMs = (state.overview && Array.isArray(state.overview.milestones))
+      ? state.overview.milestones.find(m => String(m.milestone_id) === String(milestoneId))
+      : null;
+    const ms = wbsMs || ovMs || { milestone_id: milestoneId, title: '목표' };
+    const title = String(ms.title || '목표').trim();
+    const prog = readHubProgress(ms);
+    const remaining = Math.max(0, Number(prog.total || 0) - Number(prog.done || 0));
+    const dueTxt = ms.due_at ? fmtDate(ms.due_at) : '마감 없음';
+    const criteria = String(ms.goal_criteria || '').trim();
+    const scopePid = String(ms.project_id || activeProjectIdFallback() || '').trim();
+    const activeDevices = (state.devices || []).filter(d => d && !isDeviceRevoked(d));
+    const recipientNames = [];
+    const seenNames = new Set();
+    activeDevices.forEach(d => {
+      const raw = String(d.display_name || d.host_id || '').trim();
+      const label = (!raw || /^mcp-[a-f0-9-]+$/i.test(raw)) ? '컴퓨터' : raw;
+      if (!seenNames.has(label)) {
+        seenNames.add(label);
+        recipientNames.push(label);
+      }
+    });
+    const activeHumans = typeof getActiveHumanPeople === 'function' ? getActiveHumanPeople(scopePid) : [];
+    const msgLines = [
+      `[목표 공지] ${title}`,
+      `마감: ${dueTxt} · 남은 할일 ${remaining}개 (끝남 ${prog.done || 0}/${prog.total || 0})`
+    ];
+    if (criteria) msgLines.push(`완료 기준: ${criteria}`);
+    return {
+      title,
+      recipientNames,
+      recipientCount: activeDevices.length,
+      humanCount: activeHumans.length,
+      messageText: msgLines.join('\n')
+    };
+  }
+
+  async function broadcastMilestone(milestoneId, opts = {}) {
+    if (!milestoneId) return;
+    if (opts && opts.skipConfirm) {
       const r = await api(`/api/milestones/${encodeURIComponent(milestoneId)}/broadcast`, { method: 'POST', body: '{}' });
-      toast(`목표 전파 완료 (${r.notified_count || 0}명)`, 'ok');
+      toast(`목표 공지를 보냈어요 (${r.notified_count || 0}명)`, 'ok');
       await refreshAll();
-    } catch (err) { toast(err.message, 'err'); }
+      return r;
+    }
+    const preview = resolveMilestoneBroadcastPreview(milestoneId);
+    const recipientHtml = preview.recipientNames.length
+      ? preview.recipientNames.map(nm => `<span class="badge">${esc(nm)}</span>`).join('')
+      : '<span class="muted">지금 연결된 컴퓨터가 없어요</span>';
+    const recipientMeta = preview.recipientCount > 0
+      ? `컴퓨터 ${preview.recipientCount}대${preview.humanCount > 0 ? ` · 사람 ${preview.humanCount}명` : ''}`
+      : '연결된 컴퓨터 없음';
+    const bodyHtml = `
+      <div class="pt-bcast-preview">
+        <div class="pt-bcast-sec">
+          <div class="pt-bcast-label">받는 쪽 (${esc(recipientMeta)})</div>
+          <div class="pt-bcast-recipients">${recipientHtml}</div>
+        </div>
+        <div class="pt-bcast-sec">
+          <div class="pt-bcast-label">보낼 글</div>
+          <pre class="pt-bcast-msg">${esc(preview.messageText)}</pre>
+        </div>
+        <div id="bcastInlineErr" class="pt-modal-inline-err" role="alert" hidden></div>
+      </div>
+    `;
+    openModal('팀 공지 보내기', bodyHtml, async () => {
+      const errEl = document.getElementById('bcastInlineErr');
+      const submitBtn = document.getElementById('btnSubmitModal');
+      if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const r = await api(`/api/milestones/${encodeURIComponent(milestoneId)}/broadcast`, { method: 'POST', body: '{}' });
+        closeModal(true);
+        toast(`목표 공지를 보냈어요 (${r.notified_count || 0}명)`, 'ok');
+        await refreshAll();
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err && err.message ? err.message : '공지를 보내지 못했어요.';
+          errEl.hidden = false;
+        } else {
+          toast(err.message, 'err');
+        }
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+    const submitBtn = document.getElementById('btnSubmitModal');
+    if (submitBtn) submitBtn.textContent = '팀 공지 보내기';
   }
 
   async function syncGithub() {
@@ -38,7 +123,7 @@
           title: `[rebase] ${areaName} 브랜치 최신화`, priority: 'P1'
         })
       });
-      toast('리베이스 과제가 생성되었습니다.', 'ok');
+      toast('리베이스 할일이 추가됐어요.', 'ok');
       await refreshAll();
     } catch (err) { toast(err.message, 'err'); }
   }
@@ -55,7 +140,7 @@
     try {
       const q = purge ? '?purge=1' : '';
       await api(`/api/devices/${encodeURIComponent(hostId)}${q}`, { method: 'DELETE' });
-      toast(purge ? `장치 '${hostId}' 등록 해지 및 삭제 완료` : `장치 '${hostId}' 토큰 폐기 및 해지 완료`, 'ok');
+      toast(purge ? `컴퓨터 '${hostId}' 등록 해지 및 삭제 완료` : `컴퓨터 '${hostId}' 토큰 폐기 및 해지 완료`, 'ok');
       state.selected = null;
       await refreshAll();
       if (!purge) {
@@ -70,7 +155,7 @@
     if (btn) btn.disabled = true;
     try {
       const r = await api('/api/broker/sync', { method: 'POST', body: '{}' });
-      toast(`브로커 동기화 완료 (호스트 ${r.hosts_synced ?? 0} · 팀원 ${r.members_synced ?? 0} · 총 ${r.total_peers ?? 0}명)`, 'ok');
+      toast(`브로커 동기화 완료 (컴퓨터 ${r.hosts_synced ?? 0} · 팀원 ${r.members_synced ?? 0} · 총 ${r.total_peers ?? 0}명)`, 'ok');
       await refreshAll();
     } catch (err) {
       toast(err.message, 'err');
@@ -174,7 +259,7 @@
     const PROJ_PRESETS = {
       monorepo: {
         label: '모노레포 팀 프로젝트',
-        sub: '멀티 패키지 · Squash · 커밋 지연 20',
+        sub: '멀티 패키지 · Squash · 커밋 늦음 20',
         branch: 'main',
         env: 'staging',
         merge: 'squash',
@@ -188,7 +273,7 @@
         env: 'production',
         merge: 'squash',
         drift: 15,
-        desc: '웹 UI와 API 서버를 분리해 스키마·보안 변경 시 ADR 승인 흐름을 유지하는 서비스 프로젝트'
+        desc: '웹 UI와 API 서버를 분리해 스키마·보안 변경 시 결정 승인 흐름을 유지하는 서비스 프로젝트'
       },
       'solo-auto': {
         label: '1인 자동화 스크립트',
@@ -226,7 +311,7 @@
         <div class="f-group"><label for="mpEnv">배포 환경</label><input id="mpEnv" value="${esc(proj?.deploy_env || '')}" placeholder="production"></div>
         <div class="f-group"><label for="mpUrl">배포 URL</label><input id="mpUrl" value="${esc(proj?.deploy_url || '')}" placeholder="https://team.example.com"></div>
         <div class="f-group full"><label for="mpLocalPath">로컬 저장소 경로 (TODO·.sdd·.todo-flow 자동 스캔, 선택)</label><input id="mpLocalPath" value="${esc(proj?.local_path || '')}" placeholder="/path/to/local/repo"></div>
-        <div class="f-group"><label for="mpDrift">커밋 지연 경고 임계(N)</label><input id="mpDrift" type="number" value="${proj?.drift_warn_n ?? 20}"></div>
+        <div class="f-group"><label for="mpDrift">커밋 늦음 경고 임계(N)</label><input id="mpDrift" type="number" value="${proj?.drift_warn_n ?? 20}"></div>
         <div class="f-group"><label for="mpMerge">머지 전략</label>
           <select id="mpMerge">${['squash', 'merge', 'rebase'].map(s => `<option value="${s}" ${proj?.merge_strategy === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
         </div>
@@ -294,9 +379,9 @@
 
   function openAddMilestoneModal() {
     const pid = activeProjectIdFallback();
-    openModal('새 마일스톤 추가', `
+    openModal('새 목표 추가', `
       <div class="field-grid">
-        <div class="f-group"><label>마일스톤 ID</label><input id="mmId" placeholder="예: M3"></div>
+        <div class="f-group"><label>목표 번호 (선택)</label><input id="mmId" placeholder="비워 두면 자동 생성"></div>
         <div class="f-group"><label>제목</label><input id="mmTitle" required></div>
         <div class="f-group"><label>시작일</label><input id="mmStart" type="date"></div>
         <div class="f-group"><label>마감일</label><input id="mmDue" type="date"></div>
@@ -314,7 +399,7 @@
           goal_criteria: document.getElementById('mmCrit').value.trim()
         })
       });
-      toast('마일스톤이 추가되었습니다.', 'ok');
+      toast('목표가 추가됐어요.', 'ok');
       closeModal();
       await refreshAll();
     });
@@ -330,26 +415,26 @@
       { label: '버그 수정', title: '재현 케이스 추가 및 원인 수정', prio: 'P1' },
       { label: '문서·정리', title: '운영 가이드·릴리즈 노트 갱신', prio: 'P2' }
     ];
-    openModal(parentTaskId ? `하위 과제 추가 (상위: ${fmtHumanId(parentTaskId, 'task')})` : '새 과제 추가', `
-      <div class="mob-starter-presets" role="group" aria-label="빠른 과제 프리셋">
-        <span class="mob-starter-presets-lbl">✦ 빠른 스타터 프리셋</span>
+    openModal(parentTaskId ? '하위 할일 추가' : '새 할일 추가', `
+      <div class="mob-starter-presets" role="group" aria-label="빠른 할일 예시">
+        <span class="mob-starter-presets-lbl">빠른 예시</span>
         ${TASK_PRESETS.map((p, i) => `<button type="button" class="mob-starter-chip" data-task-preset="${i}">${esc(p.label)}</button>`).join('')}
       </div>
       <div class="field-grid">
-        <div class="f-group full"><label for="mtTitle">과제 제목</label><input id="mtTitle" required placeholder="예: API 인증 미들웨어 검증"></div>
+        <div class="f-group full"><label for="mtTitle">할일 이름</label><input id="mtTitle" required placeholder="예: API 인증 미들웨어 검증"></div>
         <div class="f-group"><label for="mtArea">영역</label>
           <select id="mtArea">${arList.map(a => `<option value="${esc(a.area_id)}">${esc(a.name)}</option>`).join('')}</select>
         </div>
-        <div class="f-group"><label for="mtMs">마일스톤</label>
-          <select id="mtMs"><option value="">없음</option>${msList.map(m => `<option value="${esc(m.milestone_id)}">${esc(fmtHumanId(m.milestone_id, 'milestone'))} · ${esc(m.title)}</option>`).join('')}</select>
+        <div class="f-group"><label for="mtMs">목표</label>
+          <select id="mtMs"><option value="">없음</option>${msList.map(m => `<option value="${esc(m.milestone_id)}">${esc(m.title || '목표')}</option>`).join('')}</select>
         </div>
-        <div class="f-group"><label for="mtPrio">우선순위</label>
+        <div class="f-group"><label for="mtPrio">중요도</label>
           <select id="mtPrio"><option value="P0">P0</option><option value="P1" selected>P1</option><option value="P2">P2</option></select>
         </div>
-        <div class="f-group"><label for="mtAssignee">담당자</label>
-          <select id="mtAssignee">${buildAssigneeSelectOptionsHtml(pid, '', { unassignedLabel: '담당 없음' })}</select>
+        <div class="f-group"><label for="mtAssignee">담당</label>
+          <select id="mtAssignee">${buildAssigneeSelectOptionsHtml(pid, '', { unassignedLabel: '맡은 쪽 없음' })}</select>
         </div>
-        <div class="f-group"><label for="mtParent">상위 작업 ID</label><input id="mtParent" value="${esc(parentTaskId || '')}"></div>
+        <div class="f-group"><label for="mtParent">상위 할일 번호 (선택)</label><input id="mtParent" value="${esc(parentTaskId || '')}"></div>
         <div class="f-group"><label for="mtStart">시작일</label><input id="mtStart" type="date"></div>
         <div class="f-group"><label for="mtDue">마감일</label><input id="mtDue" type="date"></div>
         <div class="f-group full"><label for="mtDesc">상세 설명</label><textarea id="mtDesc" rows="3" placeholder="무엇을·왜·어떻게 할지 한 단락으로..."></textarea></div>
@@ -389,7 +474,7 @@
         method: 'POST',
         body: JSON.stringify(taskBody)
       });
-      toast('과제가 추가되었습니다.', 'ok');
+      toast('할일이 추가됐어요.', 'ok');
       closeModal();
       await refreshAll();
     });
@@ -409,7 +494,7 @@
     openModal('새 영역 경계 제안', `
       <div class="field-grid">
         <div class="f-group"><label>영역명</label><input id="maName" required placeholder="예: billing"></div>
-        <div class="f-group"><label>소유 장치</label><input id="maHost" placeholder="예: mac"></div>
+        <div class="f-group"><label>담당 컴퓨터</label><input id="maHost" placeholder="예: mac"></div>
         <div class="f-group full"><label>경계 Glob (쉼표 구분)</label><input id="maGlobs" required placeholder="src/billing/**"></div>
       </div>
     `, async () => {
@@ -433,18 +518,18 @@
     const pid = activeProjectIdFallback();
     const arList = state.areas || [];
     const THR_PRESETS = [
-      { label: '승인 필수 요청', title: 'DB·보안 승인 필수 변경 요청', kind: 'decision', sev: 'critical' },
-      { label: '차단 이슈', title: '의존성/테스트 차단 원인 해결 협의', kind: 'blocker', sev: 'critical' },
+      { label: '확인 요청', title: 'DB·보안 변경 확인 요청', kind: 'decision', sev: 'critical' },
+      { label: '막힘 이슈', title: '의존성·테스트 막힘 원인 해결', kind: 'blocker', sev: 'critical' },
       { label: '영역 합의', title: '교차 영역 API 계약 변경 합의', kind: 'agreement', sev: 'warn' }
     ];
-    openModal('새 결정·논의 열기', `
-      <div class="mob-starter-presets" role="group" aria-label="빠른 논의 프리셋">
-        <span class="mob-starter-presets-lbl">✦ 빠른 안건 프리셋</span>
+    openModal('새 결정 열기', `
+      <div class="mob-starter-presets" role="group" aria-label="빠른 결정 예시">
+        <span class="mob-starter-presets-lbl">빠른 예시</span>
         ${THR_PRESETS.map((p, i) => `<button type="button" class="mob-starter-chip" data-thr-preset="${i}">${esc(p.label)}</button>`).join('')}
       </div>
       <div class="field-grid">
-        <div class="f-group full"><label for="mthTitle">제목</label><input id="mthTitle" required placeholder="예: API 스키마 변경 ADR"></div>
-        <div class="f-group"><label for="mthKind">유형</label><select id="mthKind"><option value="decision">확정</option><option value="risk">위험</option><option value="agreement">협의</option><option value="blocker">막힘</option></select></div>
+        <div class="f-group full"><label for="mthTitle">제목</label><input id="mthTitle" required placeholder="예: API 스키마 변경 결정"></div>
+        <div class="f-group"><label for="mthKind">종류</label><select id="mthKind"><option value="decision">확정</option><option value="risk">늦어질 수 있음</option><option value="agreement">협의</option><option value="blocker">막힘</option></select></div>
         <div class="f-group"><label for="mthSev">심각도</label><select id="mthSev"><option value="info">info</option><option value="warn" selected>warn</option><option value="critical">critical</option></select></div>
         <div class="f-group full"><label for="mthArea">영역</label><select id="mthArea"><option value="">없음</option>${arList.map(a => `<option value="${esc(a.area_id)}">${esc(a.name)}</option>`).join('')}</select></div>
         <div class="f-group full"><label for="mthQuestion">핵심 결정 질문 <span class="muted">(선택)</span></label><input id="mthQuestion" placeholder="예: 외부 API 계약을 v2로 올릴까요?"></div>
@@ -466,7 +551,7 @@
           created_by: 'human'
         })
       });
-      toast('논의가 등록되었습니다.', 'ok');
+      toast('결정이 등록됐어요.', 'ok');
       closeModal();
       await refreshAll();
     });
@@ -589,7 +674,7 @@
       return `export PEERS_RELAY_URL="${rUrl}"\nexport PEERS_RELAY_HOST_ID="${rHost}"\nexport PEERS_RELAY_HOST_PUB="${rPub}"`;
     }
 
-    openModal('새 에이전트 · 장치 연결', `
+    openModal('새 에이전트 · 컴퓨터 연결', `
       <div class="onb-stepper" id="onbStepper" aria-label="연결 진행 단계">
         <div class="onb-step-pill is-active" data-onb-st="1"><span aria-hidden="true">①</span><span>이름 지정</span></div>
         <div class="onb-step-pill" data-onb-st="2"><span aria-hidden="true">②</span><span>키 발급</span></div>
@@ -622,7 +707,7 @@
 
       <div class="onb-live-bar" role="region" aria-label="실시간 연결 도달성 점검">
         <div class="onb-live-result" id="onbLiveCheckResult" aria-live="polite">
-          <span>발급 전 <code>/health</code> 연결 상태와 지연(ms)을 읽기 전용으로 점검할 수 있습니다.</span>
+          <span>발급 전 <code>/health</code> 연결 상태와 응답 시간(ms)을 읽기 전용으로 점검할 수 있어요.</span>
         </div>
         <button type="button" class="btn xs" id="btnOnbLiveCheck">${f4Icon('stethoscope', 13)} 연결 테스트</button>
       </div>
@@ -647,7 +732,7 @@
 
         <div class="field-grid">
           <div class="f-group">
-            <label for="onbMcpDisplayName">에이전트 / 장치 이름 (선택)</label>
+            <label for="onbMcpDisplayName">에이전트 / 컴퓨터 이름 (선택)</label>
             <input id="onbMcpDisplayName" type="text" placeholder="예: win-claude" autocomplete="off">
           </div>
           <div class="f-group">
@@ -720,7 +805,7 @@
 
         <div class="field-grid">
           <div class="f-group">
-            <label for="onbDisplayName">장치 표시명 (선택)</label>
+            <label for="onbDisplayName">컴퓨터 이름 (선택)</label>
             <input id="onbDisplayName" type="text" placeholder="예: linux-worker" autocomplete="off">
           </div>
           <div class="f-group">
@@ -794,7 +879,7 @@
         </div>
 
         <details class="onb-adv">
-          <summary>고급: 수동 장치 등록 (직접 Host ID/토큰 발급)</summary>
+          <summary>고급: 수동 컴퓨터 등록 (직접 Host ID/토큰 발급)</summary>
           <div class="field-grid" style="margin-top:10px">
             <div class="f-group"><label for="mdHost">Host ID</label><input id="mdHost" type="text" placeholder="예: win-gpu" autocomplete="off"></div>
             <div class="f-group"><label for="mdName">표시명</label><input id="mdName" type="text" placeholder="예: Windows GPU" autocomplete="off"></div>
@@ -1301,33 +1386,33 @@
     let activeTab = validTabs.includes(initialTab) ? initialTab : 'quickstart';
     const obModel = computeOnboardingModel();
     const MCP_TOOLS_DOC = [
-      { name: 'team_overview', desc: '현재 프로젝트·마일스톤·할일 KPI·대기 결단 요약 조회' },
-      { name: 'list_tasks', desc: '프로젝트·마일스톤·영역·상태별 할일 목록과 상세 설계·완료 기준 조회' },
-      { name: 'next_task', desc: '바로 착수 가능한 할일·열린 인박스·최근 확정 ADR 조회' },
-      { name: 'claim_task', desc: '할일 수임 및 상태 전이(running/verifying/blocked). 완료는 검증과 병합, 또는 사람만 가능' },
+      { name: 'team_overview', desc: '현재 프로젝트·목표·할일 수·확인할 일 요약 조회' },
+      { name: 'list_tasks', desc: '프로젝트·목표·영역·상태별 할일 목록과 상세 설계·완료 기준 조회' },
+      { name: 'next_task', desc: '바로 시작할 수 있는 할일·확인할 일·최근 결정 조회' },
+      { name: 'claim_task', desc: '할일 수임 및 상태 바꾸기(하는 중/검증 기다림/막힘). 끝남은 검증과 병합, 또는 사람만 가능' },
       { name: 'create_task', desc: '설명·설계·이슈·완료 기준 체크리스트를 포함한 새 할일 생성' },
       { name: 'update_task', desc: '할일 상세·설계/이슈 링크·완료 기준 체크리스트 수정과 완료 체크' },
-      { name: 'log_task_entry', desc: '작업 이력·코멘트·차단 사유·결정 메모를 통합 타임라인에 기록' },
-      { name: 'get_task_timeline', desc: '작업 이력·상태 변경 감사 로그·검증 증빙 통합 타임라인 조회' },
+      { name: 'log_task_entry', desc: '진행 기록·코멘트·막힌 까닭·결정 메모를 타임라인에 기록' },
+      { name: 'get_task_timeline', desc: '할일 이력·상태 변경 기록·검증 증빙 타임라인 조회' },
       { name: 'list_area_commits', desc: '영역·브랜치별 최근 커밋·PR 변경 파일·개별 CI 체크 조회' },
-      { name: 'update_area', desc: '영역 역할 설명(description) 갱신(범위·호스트 변경은 사람 승인)' },
-      { name: 'update_project', desc: '프로젝트 구조화 요약([개요]/[작품]/[신청 ID])·배포 URL 갱신(관리 설정은 사람 승인)' },
+      { name: 'update_area', desc: '영역 역할 설명(description) 갱신(범위·컴퓨터 변경은 사람 확인)' },
+      { name: 'update_project', desc: '프로젝트 구조화 요약([개요]/[작품]/[신청 ID])·배포 URL 갱신(관리 설정은 사람 확인)' },
       { name: 'list_project_members', desc: '현재 프로젝트 참여자·담당 영역·역할 로스터 조회' },
       { name: 'assign_project_member', desc: '프로젝트 참여자 역할·담당 영역·메모 배정 또는 해제' },
-      { name: 'heartbeat', desc: '에이전트·장치 온라인 생존 신호 및 활성 작업 리스 갱신' },
+      { name: 'heartbeat', desc: '에이전트·컴퓨터 온라인 신호 및 할일 수임 갱신' },
       { name: 'submit_evidence', desc: '독립 검증 6단계 증빙(checked_commands·artifacts·merge_danger) 제출' },
-      { name: 'open_decision', desc: '사람 승인이 필요한 결정·위험·차단(ADR) 카드 개설' },
-      { name: 'update_decision', desc: '결정 카드의 질문·맥락·선택지·추천·대기 상태 갱신(해결은 사람 승인)' },
-      { name: 'check_decisions', desc: '열린 인박스·스레드 결정·질문 카드 답변 상태 확인' },
+      { name: 'open_decision', desc: '사람 확인이 필요한 결정·늦어질 수 있음·막힘 카드 개설' },
+      { name: 'update_decision', desc: '결정 카드의 질문·맥락·선택지·추천·대기 상태 갱신(해결은 사람 확인)' },
+      { name: 'check_decisions', desc: '확인할 일·결정·질문 카드 답변 상태 확인' },
       { name: 'ask_user_question', desc: '사람에게 구조화된 선택지/질문 카드 전송 및 답변 대기' },
       { name: 'gateway_list_connections', desc: '중앙 MCP 게이트웨이 업스트림 연결 및 3계층 ACL 요약 조회' },
       { name: 'gateway_call_tool', desc: '3계층 ACL 검증 후 중앙 게이트웨이 경유 업스트림 MCP 도구 호출' }
     ];
     const GLOSSARY_ITEMS = [
-      { term: '영역 (Area)', desc: '멀티 에이전트가 충돌 없이 병렬 개발할 수 있도록 파일 경로(glob)와 브랜치 소유권을 구분한 작업 경계입니다.' },
-      { term: '리스 (Lease)', desc: '에이전트가 과제를 수임할 때 부여되는 시간 임대 계약입니다. 하트비트가 끊기면 자동 회수되어 유령 잠금을 방지합니다.' },
-      { term: '증빙 (Evidence)', desc: '과제 완료 전 제출하는 테스트 출력, 게이트 통과 로그, PR 링크 등 객관적 검증 근거입니다.' },
-      { term: '결정 기록 (ADR)', desc: '아키텍처·보안·정책 합의 사항을 스레드에서 확정해 영구 기록하고 관련 에이전트에 전파하는 문서입니다.' },
+      { term: '영역 (Area)', desc: '여러 에이전트가 충돌 없이 함께 일할 수 있도록 파일 경로(glob)와 브랜치 담당을 나눈 경계예요.' },
+      { term: '리스 (Lease)', desc: '에이전트가 할일을 맡을 때 부여되는 시간 제한이에요. 신호가 끊기면 자동으로 회수돼요.' },
+      { term: '증빙 (Evidence)', desc: '할일을 끝내기 전 제출하는 테스트 출력, 검증 통과 기록, PR 링크 같은 근거예요.' },
+      { term: '결정 기록', desc: '구조·보안·정책 합의 사항을 결정에서 확정해 남기고 관련 에이전트에 알리는 기록이에요.' },
       { term: '승인 필수 변경', desc: 'DB 스키마 변경, 권한/보안 정책, 프로덕션 배포 등 되돌리기 어려운 변경입니다. 반드시 사람 승인을 거칩니다.' },
       { term: 'Blind E2EE Relay', desc: '릴레이 서버가 내용을 복호화할 수 없는 종단간 암호화(E2EE) 아웃바운드 터널로 원격 머신을 안전하게 잇습니다.' },
       { term: 'Outbox', desc: '설치형 리포터가 네트워크 단절 중 발생한 하트비트·증빙 이벤트를 로컬에 보관했다가 재연결 시 자동 재전송하는 큐입니다.' }
@@ -1414,10 +1499,10 @@
         },
         {
           id: 'devices',
-          name: '온라인 장치 / 에이전트',
+          name: '온라인 컴퓨터 / 에이전트',
           status: onlineDevs > 0 ? (devCounts.quiet > 0 ? 'warn' : 'ok') : 'warn',
-          badge: `${onlineDevs} / ${devCounts.total} 온라인${devCounts.quiet > 0 ? ` · 조용한 장치 ${devCounts.quiet}` : ''}`,
-          detail: onlineDevs > 0 ? (devCounts.quiet > 0 ? `활성 하트비트 장치 ${onlineDevs}대, 조용한 장치 ${devCounts.quiet}대가 있습니다.` : '활성 하트비트를 보내는 장치가 연결되어 있습니다.') : '연결된 온라인 장치가 없습니다. 무설치 MCP로 첫 에이전트를 연결하세요.'
+          badge: `${onlineDevs} / ${devCounts.total} 온라인${devCounts.quiet > 0 ? ` · 신호 없음 ${devCounts.quiet}` : ''}`,
+          detail: onlineDevs > 0 ? (devCounts.quiet > 0 ? `신호가 있는 컴퓨터 ${onlineDevs}대, 신호 없음 ${devCounts.quiet}대가 있어요.` : '신호를 보내는 컴퓨터가 연결돼 있어요.') : '연결된 온라인 컴퓨터가 없어요. 무설치 MCP로 첫 에이전트를 연결하세요.'
         },
         {
           id: 'areas',
@@ -1486,18 +1571,18 @@
             <button type="button" class="btn sm primary" id="btnGuideGoProject">+ 프로젝트 등록</button>
           </div>
           <div class="guide-card">
-            <div class="guide-card-head"><b>2. 에이전트 · 장치 연결</b><span class="badge ${obModel.steps[1].done ? 'ok' : ''}">${obModel.steps[1].done ? '완료' : '~2분'}</span></div>
-            <p>무설치 MCP 1줄 명령으로 Claude Code · Codex · Cursor · Windsurf를 즉시 연결합니다.</p>
-            <button type="button" class="btn sm primary" id="btnGuideGoDevice">${f4Icon('bolt', 13)} 새 장치 연결</button>
+            <div class="guide-card-head"><b>2. 에이전트 · 컴퓨터 연결</b><span class="badge ${obModel.steps[1].done ? 'ok' : ''}">${obModel.steps[1].done ? '완료' : '~2분'}</span></div>
+            <p>무설치 MCP 1줄 명령으로 Claude Code · Codex · Cursor · Windsurf를 바로 연결해요.</p>
+            <button type="button" class="btn sm primary" id="btnGuideGoDevice">${f4Icon('bolt', 13)} 새 컴퓨터 연결</button>
           </div>
           <div class="guide-card">
             <div class="guide-card-head"><b>3. 시작하기 홈 위저드</b><span class="badge cyan">5단계 가이드</span></div>
-            <p>역할별 추천 체크리스트, 한 줄 과제 초안 작성기, 6종 스타터 템플릿을 한 화면에서 진행합니다.</p>
+            <p>역할별 추천 체크리스트, 한 줄 할일 초안 작성기, 6종 시작 틀을 한 화면에서 진행해요.</p>
             <button type="button" class="btn sm" id="btnGuideGoOnb">✦ 시작하기 홈 열기</button>
           </div>
           <div class="guide-card">
             <div class="guide-card-head"><b>4. 환경 자가 진단</b><span class="badge">읽기 전용</span></div>
-            <p>API 지연, SSE 스트림, 인증, 릴레이, 장치 상태를 즉시 점검하고 마스킹 리포트를 복사합니다.</p>
+            <p>API 응답 시간, SSE 스트림, 인증, 릴레이, 컴퓨터 상태를 바로 점검하고 마스킹 리포트를 복사해요.</p>
             <button type="button" class="btn sm" id="btnGuideJumpDoctor">${f4Icon('stethoscope', 13)} Doctor 탭 열기</button>
           </div>
         </div>
@@ -1663,8 +1748,8 @@
 
   function showTokenModal(hostId, token) {
     const masked = token.length > 10 ? `${token.slice(0, 6)}••••••••${token.slice(-4)}` : '••••••••••••';
-    openModal(`1회성 장치 토큰 (${hostId})`, `
-      <div class="muted" style="font-size:11.5px;text-wrap:pretty">이 토큰은 다시 조회할 수 없습니다. 지금 복사해 MCP 설정 또는 reporter 환경변수에 저장하세요. 분실 시 장치 인스펙터에서 즉시 재발급할 수 있습니다.</div>
+    openModal(`1회성 컴퓨터 토큰 (${hostId})`, `
+      <div class="muted" style="font-size:11.5px;text-wrap:pretty">이 토큰은 다시 조회할 수 없어요. 지금 복사해 MCP 설정 또는 리포터 환경변수에 저장하세요. 잃어버리면 컴퓨터 상세에서 다시 발급할 수 있어요.</div>
       <div class="term-box" id="tokRevealBox" style="user-select:all;letter-spacing:.3px">${esc(masked)}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button type="button" class="btn sm" id="btnTokReveal" aria-pressed="false">원문 보기</button>
@@ -1686,7 +1771,7 @@
       try {
         await navigator.clipboard.writeText(token);
         btn.textContent = '✓ 복사됨';
-        toast('장치 토큰이 클립보드에 복사되었습니다.', 'ok');
+        toast('컴퓨터 토큰이 복사됐어요.', 'ok');
         setTimeout(() => { btn.textContent = '토큰 복사'; }, 1800);
       } catch { toast('복사 권한이 없어 원문을 직접 선택해 복사하세요.', 'info'); }
     });
