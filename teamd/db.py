@@ -3728,3 +3728,22 @@ def get_overview(
             for m in milestones
         ],
     }
+
+
+def get_team_flow(
+    conn: sqlite3.Connection,
+    project_id: str | None = None,
+    days: int = 14,
+    tz_offset_min: int = 540,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Compute daily cumulative task flow (total/done) and last-7-day counts."""
+    from .flow import get_team_flow as _get_team_flow
+
+    return _get_team_flow(
+        conn,
+        project_id=project_id,
+        days=days,
+        tz_offset_min=tz_offset_min,
+        now=now,
+    )
