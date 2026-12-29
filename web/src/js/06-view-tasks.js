@@ -84,6 +84,7 @@
           ${t.pr_number ? `<span class="badge cyan tc-id">PR #${t.pr_number}</span>` : `<span class="mono muted tc-id" title="${esc(t.task_id)}">${esc(fmtHumanId(t.task_id, 'task'))}</span>`}
         </div>
         <div class="tc-title task-title">${esc(t.title)}</div>
+        ${isBlockedCard ? `<div class="tc-block-reason muted" style="font-size:11px;margin-top:3px">차단 이유: ${esc(resolveBlockReasonLabel(t))}</div>` : ''}
         ${uxiCtx.length ? `<div class="uxi-card-ctx">${uxiCtx.map(c => `<span class="uxi-ctx-chip">${c.icon ? `${icoSvg(c.icon, 11)} ` : ''}${esc(c.text)}</span>`).join('')}</div>` : ''}
         <div class="tc-lease-wrap">${leaseBarHtml(t)}</div>
         <div class="tc-foot">
@@ -964,6 +965,10 @@
         const r = await api(`/api/tasks/${encodeURIComponent(id)}/transition`, {
           method: 'POST', body: JSON.stringify({ status: st, actor: 'human' })
         });
+        if (st !== 'blocked' && st !== 'failed') {
+          const localTask = (state.tasks || []).find(x => x.task_id === id);
+          if (localTask) localTask.block_reason = null;
+        }
         toast(`${fmtHumanId(id, 'task')} → ${taskStatusKo(st)} 전이됨`, 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
       } catch (err) { toast(err.message, 'err'); }
