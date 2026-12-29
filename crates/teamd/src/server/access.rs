@@ -51,7 +51,7 @@ pub(super) fn is_cross_site_request(req: &HttpRequest) -> bool {
     }
 }
 
-fn without_default_port(authority: &str) -> &str {
+pub(super) fn without_default_port(authority: &str) -> &str {
     authority
         .strip_suffix(":80")
         .or_else(|| authority.strip_suffix(":443"))
