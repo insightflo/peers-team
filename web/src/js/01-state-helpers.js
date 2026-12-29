@@ -189,13 +189,7 @@
     const s = String(rawId || '').trim();
     if (!s) return '';
     if (s.length <= 6) return s;
-    let h = 2166136261 >>> 0;
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 16777619) >>> 0;
-    }
-    if (kind === 'milestone') return `#${100 + (h % 900)}`;
-    return `#${1000 + (h % 9000)}`;
+    return `#${s.slice(-5)}`;
   }
 
   const ICO_SVG_PATHS = Object.freeze({
@@ -305,8 +299,19 @@
     return Boolean(sel && sel.rangeCount && !sel.isCollapsed && String(sel).trim().length > 0);
   }
 
+  function hasUnsavedReplyDraft() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
+    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText');
+    if (!els) return false;
+    for (const el of els) {
+      if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) continue;
+      if (typeof el.value === 'string' && el.value.trim().length > 0) return true;
+    }
+    return false;
+  }
+
   function flushPendingSseRefresh() {
-    if (!state.pendingSseRefresh || userHoldsUi()) return;
+    if (!state.pendingSseRefresh || userHoldsUi() || hasUnsavedReplyDraft()) return;
     state.pendingSseRefresh = false;
     refreshAll();
   }
@@ -395,6 +400,147 @@
   }
 
   const VALID_MILESTONE_HEALTHS = new Set(['done', 'no_date', 'late', 'at_risk', 'on_track']);
+  const DEVICE_PRESENCE_ONLINE_MS = 2 * 60 * 1000;
+  const DEVICE_PRESENCE_SLOW_MS = 10 * 60 * 1000;
+  const VALID_DEVICE_PRESENCES = new Set(['online', 'slow', 'silent', 'never', 'revoked']);
+  const ACTIVE_TASK_STATUS_SET = new Set(['dispatched', 'accepted', 'running', 'verifying']);
+
+  function isDeviceRevoked(d) {
+    return Boolean(d && (
+      String(d.status || '').trim().toLowerCase() === 'revoked'
+      || String(d.presence || '').trim().toLowerCase() === 'revoked'
+    ));
+  }
+
+  function resolveDevicePresence(d, nowMs = Date.now()) {
+    if (!d || typeof d !== 'object') {
+      return { presence: 'never', ageMs: null, silentMinutes: null, hasHubPresence: false };
+    }
+    if (isDeviceRevoked(d)) {
+      return { presence: 'revoked', ageMs: null, silentMinutes: null, hasHubPresence: true };
+    }
+    const raw = String(d.presence || '').trim().toLowerCase();
+    if (VALID_DEVICE_PRESENCES.has(raw) && raw !== 'revoked') {
+      const ageMs = (d.age_ms !== null && d.age_ms !== undefined && d.age_ms !== '' && Number.isFinite(Number(d.age_ms)))
+        ? Math.max(0, Number(d.age_ms))
+        : null;
+      let silentMinutes = (d.silent_minutes !== null && d.silent_minutes !== undefined && d.silent_minutes !== '' && Number.isFinite(Number(d.silent_minutes)))
+        ? Math.max(0, Math.floor(Number(d.silent_minutes)))
+        : null;
+      if (raw === 'silent' && silentMinutes === null && ageMs !== null) {
+        silentMinutes = Math.floor(ageMs / 60000);
+      }
+      return { presence: raw, ageMs, silentMinutes, hasHubPresence: true };
+    }
+    const ts = Number(d.last_seen_at || 0);
+    if (!Number.isFinite(ts) || ts <= 0) {
+      return { presence: 'never', ageMs: null, silentMinutes: null, hasHubPresence: false };
+    }
+    const ageMs = Math.max(0, nowMs - ts);
+    if (ageMs <= DEVICE_PRESENCE_ONLINE_MS) {
+      return { presence: 'online', ageMs, silentMinutes: null, hasHubPresence: false };
+    }
+    if (ageMs <= DEVICE_PRESENCE_SLOW_MS) {
+      return { presence: 'slow', ageMs, silentMinutes: null, hasHubPresence: false };
+    }
+    return { presence: 'silent', ageMs, silentMinutes: Math.floor(ageMs / 60000), hasHubPresence: false };
+  }
+
+  function isDeviceOnline(d, nowMs = Date.now()) {
+    if (!d || isDeviceRevoked(d)) return false;
+    return resolveDevicePresence(d, nowMs).presence === 'online';
+  }
+
+  function resolveMemberHostPresence(p, nowMs = Date.now()) {
+    if (!p || typeof p !== 'object') {
+      return { presence: 'never', ageMs: null, silentMinutes: null, hasHubPresence: false };
+    }
+    const raw = String(p.host_presence || p.presence || '').trim().toLowerCase();
+    if (VALID_DEVICE_PRESENCES.has(raw)) {
+      return resolveDevicePresence({
+        status: p.host_status || (raw === 'revoked' ? 'revoked' : 'active'),
+        presence: raw,
+        age_ms: p.host_age_ms ?? p.age_ms,
+        silent_minutes: p.host_silent_minutes ?? p.silent_minutes,
+        last_seen_at: p.host_last_seen_at ?? p.last_seen_at,
+      }, nowMs);
+    }
+    const dev = p.host_id && typeof state !== 'undefined'
+      ? (state.devices || []).find(d => d && d.host_id === p.host_id)
+      : null;
+    if (dev) return resolveDevicePresence(dev, nowMs);
+    return resolveDevicePresence({
+      status: p.host_status || 'active',
+      last_seen_at: p.host_last_seen_at ?? p.last_seen_at,
+    }, nowMs);
+  }
+
+  function devicePresenceMeta(d, nowMs = Date.now()) {
+    const p = resolveDevicePresence(d, nowMs);
+    if (p.presence === 'revoked') return { ...p, cls: 'danger', dot: '', lbl: '해지됨', quiet: false };
+    if (p.presence === 'online') return { ...p, cls: 'ok', dot: 'ok', lbl: '정상 작동 중', quiet: false };
+    if (p.presence === 'slow') return { ...p, cls: 'warn', dot: 'warn', lbl: '응답 지연', quiet: false };
+    if (p.presence === 'silent') {
+      const lbl = p.silentMinutes !== null ? `${p.silentMinutes}분째 신호 없음` : '신호 없음';
+      return { ...p, cls: 'warn', dot: 'warn', lbl, quiet: true };
+    }
+    return { ...p, cls: 'warn', dot: 'stale', lbl: '아직 신호 없음', quiet: true };
+  }
+
+  function summarizeDevicePresence(devices, kpi = null, nowMs = Date.now()) {
+    const live = (Array.isArray(devices) ? devices : []).filter(d => !isDeviceRevoked(d));
+    const counts = { online: 0, slow: 0, silent: 0, never: 0, total: live.length };
+    live.forEach(d => {
+      const pres = resolveDevicePresence(d, nowMs).presence;
+      if (pres === 'online') counts.online += 1;
+      else if (pres === 'slow') counts.slow += 1;
+      else if (pres === 'silent') counts.silent += 1;
+      else if (pres === 'never') counts.never += 1;
+    });
+    const readNum = (obj, key) => (obj && obj[key] !== null && obj[key] !== undefined && obj[key] !== '' && Number.isFinite(Number(obj[key])))
+      ? Math.max(0, Math.floor(Number(obj[key])))
+      : null;
+    if (kpi && typeof kpi === 'object') {
+      const hasHubCounts = readNum(kpi, 'online_devices') !== null
+        && readNum(kpi, 'total_devices') !== null
+        && (readNum(kpi, 'slow_devices') !== null || readNum(kpi, 'silent_devices') !== null || readNum(kpi, 'never_devices') !== null);
+      if (hasHubCounts) {
+        counts.online = readNum(kpi, 'online_devices');
+        counts.slow = readNum(kpi, 'slow_devices') ?? counts.slow;
+        counts.silent = readNum(kpi, 'silent_devices') ?? counts.silent;
+        counts.never = readNum(kpi, 'never_devices') ?? counts.never;
+        counts.total = readNum(kpi, 'total_devices');
+      }
+    }
+    counts.quiet = counts.silent + counts.never;
+    return counts;
+  }
+
+  function isTaskQuietOrStuck(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (typeof t.maybe_stuck === 'boolean') return t.maybe_stuck;
+    if (t.device_silent === true) return true;
+    if (!ACTIVE_TASK_STATUS_SET.has(String(t.status || '').trim().toLowerCase())) return false;
+    const dp = String(t.device_presence || '').trim().toLowerCase();
+    return dp === 'silent' || dp === 'never';
+  }
+
+  function taskStuckReasonKo(t) {
+    if (!t || typeof t !== 'object') return '';
+    const explicit = String(t.stuck_reason || '').trim();
+    if (explicit) return explicit;
+    const dp = String(t.device_presence || '').trim().toLowerCase();
+    if (dp === 'never') return '아직 신호 없음';
+    if (t.device_silent_minutes !== null && t.device_silent_minutes !== undefined && t.device_silent_minutes !== '' && Number.isFinite(Number(t.device_silent_minutes))) {
+      return `${Math.max(0, Math.floor(Number(t.device_silent_minutes)))}분째 신호 없음`;
+    }
+    return '신호 없음';
+  }
+
+  function resolveStuckTasks(tasks, overview = null) {
+    if (overview && Array.isArray(overview.stuck_tasks)) return overview.stuck_tasks;
+    return (Array.isArray(tasks) ? tasks : []).filter(t => isTaskQuietOrStuck(t));
+  }
 
   function resolveMilestoneHealth(m) {
     const src = m && typeof m === 'object' ? m : {};
@@ -598,6 +744,7 @@
 
   function isTaskLiveWorking(t, nowMs = Date.now()) {
     if (!t || (t.status !== 'running' && t.status !== 'verifying')) return false;
+    if (isTaskQuietOrStuck(t)) return false;
     const lease = Number(t.lease_until || 0);
     if (Number.isFinite(lease) && lease > nowMs) return true;
     return isFreshLivenessTs(taskLatestSignalMs(t, nowMs), nowMs);
@@ -614,7 +761,7 @@
     const hasInbox = (s.inbox_count || 0) > 0;
     const { done, total } = readHubProgress(s, { doneKey: 'task_done', totalKey: 'task_total' });
 
-    let liveRunCnt = 0, liveVerCnt = 0, staleCnt = 0, assignedCnt = 0, queuedCnt = 0;
+    let liveRunCnt = 0, liveVerCnt = 0, staleCnt = 0, quietDevCnt = 0, assignedCnt = 0, queuedCnt = 0;
     let latestTs = 0, liveLease = 0, sampleRun = '', sampleVer = '', sampleStale = '', sampleAssigned = '', nextQueue = '';
 
     if (useSummary) {
@@ -629,6 +776,7 @@
       liveRunCnt = sumStillLive ? rawLiveRun : 0;
       liveVerCnt = sumStillLive ? rawLiveVer : 0;
       staleCnt = rawStale + (sumStillLive ? 0 : (rawLiveRun + rawLiveVer));
+      quietDevCnt = Number(s.task_quiet_device || 0);
       assignedCnt = Number(s.task_assigned_waiting || 0);
       queuedCnt = Number(s.task_queued || 0);
       latestTs = sumLastAt;
@@ -636,14 +784,16 @@
     } else {
       const runningTasks = pTasks.filter(t => t.status === 'running');
       const verifyingTasks = pTasks.filter(t => t.status === 'verifying');
+      const quietTasks = pTasks.filter(t => isTaskQuietOrStuck(t));
       const liveRunning = runningTasks.filter(t => isTaskLiveWorking(t, nowMs));
       const liveVerifying = verifyingTasks.filter(t => isTaskLiveWorking(t, nowMs));
-      const staleActive = [...runningTasks, ...verifyingTasks].filter(t => !isTaskLiveWorking(t, nowMs));
+      const staleActive = [...runningTasks, ...verifyingTasks].filter(t => !isTaskLiveWorking(t, nowMs) && !isTaskQuietOrStuck(t));
       const assignedTasks = pTasks.filter(t => t.status === 'dispatched' || t.status === 'accepted');
       const queuedTasks = pTasks.filter(t => t.status === 'queued');
       liveRunCnt = liveRunning.length;
       liveVerCnt = liveVerifying.length;
       staleCnt = staleActive.length;
+      quietDevCnt = quietTasks.length;
       assignedCnt = assignedTasks.length;
       queuedCnt = queuedTasks.length;
       if (liveRunning.length) {
@@ -686,6 +836,16 @@
         dotCls: 'ok',
         label: '검증 중',
         title: `실제 검증 중 ${liveVerCnt}건 (${recency})${sampleVer ? ` · ${sampleVer}` : ''}`,
+      };
+    }
+    if (quietDevCnt > 0) {
+      return {
+        spinning: false,
+        kind: 'stuck',
+        pillCls: 'is-stale',
+        dotCls: 'warn',
+        label: hasBlocked ? '병목·멈춤 의심' : '멈춘 것 같음',
+        title: `담당 장치 신호 없음으로 멈춘 것 같은 과제 ${quietDevCnt}건`,
       };
     }
     if (staleCnt > 0) {

@@ -331,7 +331,7 @@
                     </div>
                     <div class="inf-line2">
                       <span>${esc(it.area_name || '-')}</span> ·
-                      <span>${it.assignee?.active_now ? '<span class="dot ok pulse"></span> ' : ''}${esc(it.assignee?.display_name || it.assignee?.peer_id || '-')}</span>
+                      <span>${it.assignee?.active_now && !it.device_silent ? '<span class="dot ok pulse"></span> ' : ''}${esc(it.assignee?.display_name || it.assignee?.peer_id || '-')}${it.device_silent ? ` <span class="badge warn" title="${esc(taskStuckReasonKo(it))}">멈춘 것 같음</span>` : ''}</span>
                       <span class="inf-mob-verifier">· ${esc(verifierLabel)}</span>
                       <span class="inf-mob-ci">${ciPill}</span>
                       ${it.stack ? `<span class="stack-pill">Stack ${it.stack.position}/${it.stack.total}${it.stack.position < it.stack.total ? ` → ${it.stack.position + 1}/${it.stack.total}` : ''}</span>` : ''}

@@ -837,7 +837,7 @@
       let matched = null;
       if (watchedHostId) {
         const d = devs.find(x => x.host_id === watchedHostId);
-        if (d && (d.status === 'active' || (d.last_seen_at && d.last_seen_at > (watchBaseline.get(d.host_id) || 0)))) {
+        if (d && !isDeviceRevoked(d) && (isDeviceOnline(d) || (d.last_seen_at && d.last_seen_at > (watchBaseline.get(d.host_id) || 0)))) {
           matched = d;
         }
       } else {
@@ -1355,7 +1355,8 @@
     function buildDoctorChecks() {
       const hs = state.healthSnap;
       const devs = state.devices || [];
-      const onlineDevs = devs.filter(d => d.status === 'active').length;
+      const devCounts = summarizeDevicePresence(devs);
+      const onlineDevs = devCounts.online;
       const areas = state.areas || [];
       const approvedAreas = areas.filter(a => a.status === 'approved' || a.approved_by).length;
       let lsOk = true;
@@ -1401,9 +1402,9 @@
         {
           id: 'devices',
           name: '온라인 장치 / 에이전트',
-          status: onlineDevs > 0 ? 'ok' : 'warn',
-          badge: `${onlineDevs} / ${devs.length} 온라인`,
-          detail: onlineDevs > 0 ? '활성 하트비트를 보내는 장치가 연결되어 있습니다.' : '연결된 온라인 장치가 없습니다. 무설치 MCP로 첫 에이전트를 연결하세요.'
+          status: onlineDevs > 0 ? (devCounts.quiet > 0 ? 'warn' : 'ok') : 'warn',
+          badge: `${onlineDevs} / ${devCounts.total} 온라인${devCounts.quiet > 0 ? ` · 조용한 장치 ${devCounts.quiet}` : ''}`,
+          detail: onlineDevs > 0 ? (devCounts.quiet > 0 ? `활성 하트비트 장치 ${onlineDevs}대, 조용한 장치 ${devCounts.quiet}대가 있습니다.` : '활성 하트비트를 보내는 장치가 연결되어 있습니다.') : '연결된 온라인 장치가 없습니다. 무설치 MCP로 첫 에이전트를 연결하세요.'
         },
         {
           id: 'areas',
@@ -2748,7 +2749,36 @@
     }
   }
 
+  const PRESENCE_REFRESH_INTERVAL_MS = 60_000;
+  let _presenceRefreshTimer = null;
+
+  function stopPresenceRefreshTimer() {
+    if (_presenceRefreshTimer !== null) {
+      clearInterval(_presenceRefreshTimer);
+      _presenceRefreshTimer = null;
+    }
+  }
+
+  function startPresenceRefreshTimer() {
+    stopPresenceRefreshTimer();
+    _presenceRefreshTimer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (!state.auth || !state.auth.authenticated) return;
+      if ((typeof userHoldsUi === 'function' && userHoldsUi()) ||
+          (typeof hasUnsavedReplyDraft === 'function' && hasUnsavedReplyDraft())) {
+        state.pendingSseRefresh = true;
+        return;
+      }
+      if (typeof refreshAll === 'function') refreshAll();
+    }, PRESENCE_REFRESH_INTERVAL_MS);
+  }
+
   function startWakeWatch() {
+    if (startWakeWatch._started) {
+      startPresenceRefreshTimer();
+      return;
+    }
+    startWakeWatch._started = true;
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') handleWakeReconnect('visible');
     });
@@ -2760,6 +2790,8 @@
         handleWakeReconnect('pageshow');
       }
     });
+    window.addEventListener('pagehide', stopPresenceRefreshTimer);
+    window.addEventListener('beforeunload', stopPresenceRefreshTimer);
     window.addEventListener('online', () => {
       const ob = document.getElementById('offlineBanner');
       if (ob) ob.hidden = true;
@@ -2777,6 +2809,7 @@
         handleWakeReconnect('clock-jump');
       }
     }, 2000);
+    startPresenceRefreshTimer();
   }
 
   document.addEventListener('focusout', () => setTimeout(flushPendingSseRefresh, 60));

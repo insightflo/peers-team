@@ -78,6 +78,7 @@
             </label>
             ${areaColorBadge(t.area_name || t.area_id)}
             ${isOneWay ? `<span class="badge danger" title="사람 승인 필수 / P0 주의">승인필수</span>` : `<span class="badge">${esc(t.priority || 'P1')}</span>`}
+            ${isTaskQuietOrStuck(t) ? `<span class="badge warn" title="${esc(taskStuckReasonKo(t))}">멈춘 것 같음</span>` : ''}
             ${t.status === 'human_closed' ? statusBadge('human_closed') : ''}
           </div>
           ${t.pr_number ? `<span class="badge cyan tc-id">PR #${t.pr_number}</span>` : `<span class="mono muted tc-id" title="${esc(t.task_id)}">${esc(fmtHumanId(t.task_id, 'task'))}</span>`}
@@ -129,7 +130,7 @@
       return blkDiff || (prioRank(a.priority) - prioRank(b.priority)) || Number(b.updated_at || 0) - Number(a.updated_at || 0);
     });
 
-    const liveTasks = tasks.filter(t => t.status === 'running' || t.status === 'verifying' || t.status === 'accepted' || t.status === 'dispatched');
+    const liveTasks = tasks.filter(t => (t.status === 'running' || t.status === 'verifying' || t.status === 'accepted' || t.status === 'dispatched') && !isTaskQuietOrStuck(t));
     const activeFacetCount = [f.status, f.priority, f.area, f.host, f.blockedOnly ? '1' : '', f.withPrOnly ? '1' : ''].filter(Boolean).length;
     const areaOpts = Array.from(new Map(state.areas.map(a => [a.area_id, a.name || a.area_id])).entries());
     const hostOpts = Array.from(new Set(state.devices.map(d => d.host_id).concat(baseTasks.map(t => t.assignee_host).filter(Boolean))));

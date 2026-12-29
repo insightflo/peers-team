@@ -59,8 +59,18 @@
   function allPeerMembers() {
     const list = [];
     (state.devices || []).forEach(d => {
+      if (isDeviceRevoked(d)) return;
+      const p = resolveDevicePresence(d);
       (d.members || []).forEach(m => {
-        list.push({ ...m, host_id: d.host_id, host_name: d.display_name, host_status: d.status });
+        list.push({
+          ...m,
+          host_id: d.host_id,
+          host_name: d.display_name,
+          host_status: d.status,
+          host_presence: p.presence,
+          host_silent_minutes: p.silentMinutes,
+          host_last_seen_at: d.last_seen_at,
+        });
       });
     });
     return list;
@@ -608,11 +618,12 @@
     const arList = state.areas || [];
     const needThreads = (state.threads || []).filter(t => t.waiting_on !== 'external' && t.waiting_on !== 'agent' && (t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision'))));
     const blockedTasks = (state.tasks || []).filter(t => t.status === 'blocked');
-    const activeTasks = (state.tasks || []).filter(t => t.status === 'running' || t.status === 'verifying');
+    const activeTasks = (state.tasks || []).filter(t => (t.status === 'running' || t.status === 'verifying') && !isTaskQuietOrStuck(t));
     const needCount = needThreads.length + blockedTasks.length;
     const opsNeedYou = state.inflight?.summary?.need_you_count || 0;
-    const activeDeviceCount = (state.devices || []).filter(d => d.status === 'active').length;
-    const activeMemberCount = (state.devices || []).filter(d => d.status === 'active').reduce((acc, d) => acc + ((d.members || []).length), 0);
+    const onlineDevsList = (state.devices || []).filter(d => isDeviceOnline(d));
+    const activeDeviceCount = onlineDevsList.length;
+    const activeMemberCount = onlineDevsList.reduce((acc, d) => acc + ((d.members || []).length), 0);
     const collapsed = loadSideCollapsed();
     const savedViews = loadSavedViews();
     const pinnedSet = new Set((() => { try { return JSON.parse(localStorage.getItem('pt.proj.pinned') || '[]'); } catch { return []; } })());

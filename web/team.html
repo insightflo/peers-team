@@ -5427,6 +5427,19 @@ details.auth-help-details p{margin:6px 0 0;line-height:1.45}
 .uxi-signpost .uxi-home-chip{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 .uxi-signpost .uxi-home-chip.danger{border-color:var(--red-bd);color:var(--red)}
 .uxi-signpost .uxi-home-chip.warn{border-color:var(--amber-bd);color:var(--amber)}
+.uxi-stuck-tasks-row{
+  display:flex;align-items:center;gap:6px;flex-wrap:wrap;width:100%;min-width:0;
+  padding-top:4px;border-top:1px dashed var(--amber-bd);
+}
+.uxi-stuck-chip{
+  display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;max-width:100%;
+  background:var(--surface);border:1px solid var(--amber-bd);color:var(--text);
+  border-radius:8px;padding:4px 9px;font-size:12px;line-height:1.35;text-align:left;cursor:pointer;
+}
+.uxi-stuck-chip:hover{background:var(--surface-2)}
+.uxi-stuck-tag{font-size:11px;font-weight:700;color:var(--amber);white-space:nowrap}
+.uxi-stuck-meta{color:var(--soft);font-size:11.5px;white-space:nowrap}
+.uxi-stuck-reason{color:var(--amber);font-size:11.5px;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
 .uxi-ms-health-strip{
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;
   padding:8px 12px;margin-bottom:10px;
@@ -6926,13 +6939,7 @@ p,.onb-helper{text-wrap:pretty}
     const s = String(rawId || '').trim();
     if (!s) return '';
     if (s.length <= 6) return s;
-    let h = 2166136261 >>> 0;
-    for (let i = 0; i < s.length; i++) {
-      h ^= s.charCodeAt(i);
-      h = Math.imul(h, 16777619) >>> 0;
-    }
-    if (kind === 'milestone') return `#${100 + (h % 900)}`;
-    return `#${1000 + (h % 9000)}`;
+    return `#${s.slice(-5)}`;
   }
 
   const ICO_SVG_PATHS = Object.freeze({
@@ -7042,8 +7049,19 @@ p,.onb-helper{text-wrap:pretty}
     return Boolean(sel && sel.rangeCount && !sel.isCollapsed && String(sel).trim().length > 0);
   }
 
+  function hasUnsavedReplyDraft() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
+    const els = document.querySelectorAll('#roomMsgInput, #bulkMsgInput, #inlineRejectInput, #inspBridgeText, #thrResText');
+    if (!els) return false;
+    for (const el of els) {
+      if (!el || el.hidden || (typeof el.closest === 'function' && el.closest('[hidden]'))) continue;
+      if (typeof el.value === 'string' && el.value.trim().length > 0) return true;
+    }
+    return false;
+  }
+
   function flushPendingSseRefresh() {
-    if (!state.pendingSseRefresh || userHoldsUi()) return;
+    if (!state.pendingSseRefresh || userHoldsUi() || hasUnsavedReplyDraft()) return;
     state.pendingSseRefresh = false;
     refreshAll();
   }
@@ -7132,6 +7150,147 @@ p,.onb-helper{text-wrap:pretty}
   }
 
   const VALID_MILESTONE_HEALTHS = new Set(['done', 'no_date', 'late', 'at_risk', 'on_track']);
+  const DEVICE_PRESENCE_ONLINE_MS = 2 * 60 * 1000;
+  const DEVICE_PRESENCE_SLOW_MS = 10 * 60 * 1000;
+  const VALID_DEVICE_PRESENCES = new Set(['online', 'slow', 'silent', 'never', 'revoked']);
+  const ACTIVE_TASK_STATUS_SET = new Set(['dispatched', 'accepted', 'running', 'verifying']);
+
+  function isDeviceRevoked(d) {
+    return Boolean(d && (
+      String(d.status || '').trim().toLowerCase() === 'revoked'
+      || String(d.presence || '').trim().toLowerCase() === 'revoked'
+    ));
+  }
+
+  function resolveDevicePresence(d, nowMs = Date.now()) {
+    if (!d || typeof d !== 'object') {
+      return { presence: 'never', ageMs: null, silentMinutes: null, hasHubPresence: false };
+    }
+    if (isDeviceRevoked(d)) {
+      return { presence: 'revoked', ageMs: null, silentMinutes: null, hasHubPresence: true };
+    }
+    const raw = String(d.presence || '').trim().toLowerCase();
+    if (VALID_DEVICE_PRESENCES.has(raw) && raw !== 'revoked') {
+      const ageMs = (d.age_ms !== null && d.age_ms !== undefined && d.age_ms !== '' && Number.isFinite(Number(d.age_ms)))
+        ? Math.max(0, Number(d.age_ms))
+        : null;
+      let silentMinutes = (d.silent_minutes !== null && d.silent_minutes !== undefined && d.silent_minutes !== '' && Number.isFinite(Number(d.silent_minutes)))
+        ? Math.max(0, Math.floor(Number(d.silent_minutes)))
+        : null;
+      if (raw === 'silent' && silentMinutes === null && ageMs !== null) {
+        silentMinutes = Math.floor(ageMs / 60000);
+      }
+      return { presence: raw, ageMs, silentMinutes, hasHubPresence: true };
+    }
+    const ts = Number(d.last_seen_at || 0);
+    if (!Number.isFinite(ts) || ts <= 0) {
+      return { presence: 'never', ageMs: null, silentMinutes: null, hasHubPresence: false };
+    }
+    const ageMs = Math.max(0, nowMs - ts);
+    if (ageMs <= DEVICE_PRESENCE_ONLINE_MS) {
+      return { presence: 'online', ageMs, silentMinutes: null, hasHubPresence: false };
+    }
+    if (ageMs <= DEVICE_PRESENCE_SLOW_MS) {
+      return { presence: 'slow', ageMs, silentMinutes: null, hasHubPresence: false };
+    }
+    return { presence: 'silent', ageMs, silentMinutes: Math.floor(ageMs / 60000), hasHubPresence: false };
+  }
+
+  function isDeviceOnline(d, nowMs = Date.now()) {
+    if (!d || isDeviceRevoked(d)) return false;
+    return resolveDevicePresence(d, nowMs).presence === 'online';
+  }
+
+  function resolveMemberHostPresence(p, nowMs = Date.now()) {
+    if (!p || typeof p !== 'object') {
+      return { presence: 'never', ageMs: null, silentMinutes: null, hasHubPresence: false };
+    }
+    const raw = String(p.host_presence || p.presence || '').trim().toLowerCase();
+    if (VALID_DEVICE_PRESENCES.has(raw)) {
+      return resolveDevicePresence({
+        status: p.host_status || (raw === 'revoked' ? 'revoked' : 'active'),
+        presence: raw,
+        age_ms: p.host_age_ms ?? p.age_ms,
+        silent_minutes: p.host_silent_minutes ?? p.silent_minutes,
+        last_seen_at: p.host_last_seen_at ?? p.last_seen_at,
+      }, nowMs);
+    }
+    const dev = p.host_id && typeof state !== 'undefined'
+      ? (state.devices || []).find(d => d && d.host_id === p.host_id)
+      : null;
+    if (dev) return resolveDevicePresence(dev, nowMs);
+    return resolveDevicePresence({
+      status: p.host_status || 'active',
+      last_seen_at: p.host_last_seen_at ?? p.last_seen_at,
+    }, nowMs);
+  }
+
+  function devicePresenceMeta(d, nowMs = Date.now()) {
+    const p = resolveDevicePresence(d, nowMs);
+    if (p.presence === 'revoked') return { ...p, cls: 'danger', dot: '', lbl: '해지됨', quiet: false };
+    if (p.presence === 'online') return { ...p, cls: 'ok', dot: 'ok', lbl: '정상 작동 중', quiet: false };
+    if (p.presence === 'slow') return { ...p, cls: 'warn', dot: 'warn', lbl: '응답 지연', quiet: false };
+    if (p.presence === 'silent') {
+      const lbl = p.silentMinutes !== null ? `${p.silentMinutes}분째 신호 없음` : '신호 없음';
+      return { ...p, cls: 'warn', dot: 'warn', lbl, quiet: true };
+    }
+    return { ...p, cls: 'warn', dot: 'stale', lbl: '아직 신호 없음', quiet: true };
+  }
+
+  function summarizeDevicePresence(devices, kpi = null, nowMs = Date.now()) {
+    const live = (Array.isArray(devices) ? devices : []).filter(d => !isDeviceRevoked(d));
+    const counts = { online: 0, slow: 0, silent: 0, never: 0, total: live.length };
+    live.forEach(d => {
+      const pres = resolveDevicePresence(d, nowMs).presence;
+      if (pres === 'online') counts.online += 1;
+      else if (pres === 'slow') counts.slow += 1;
+      else if (pres === 'silent') counts.silent += 1;
+      else if (pres === 'never') counts.never += 1;
+    });
+    const readNum = (obj, key) => (obj && obj[key] !== null && obj[key] !== undefined && obj[key] !== '' && Number.isFinite(Number(obj[key])))
+      ? Math.max(0, Math.floor(Number(obj[key])))
+      : null;
+    if (kpi && typeof kpi === 'object') {
+      const hasHubCounts = readNum(kpi, 'online_devices') !== null
+        && readNum(kpi, 'total_devices') !== null
+        && (readNum(kpi, 'slow_devices') !== null || readNum(kpi, 'silent_devices') !== null || readNum(kpi, 'never_devices') !== null);
+      if (hasHubCounts) {
+        counts.online = readNum(kpi, 'online_devices');
+        counts.slow = readNum(kpi, 'slow_devices') ?? counts.slow;
+        counts.silent = readNum(kpi, 'silent_devices') ?? counts.silent;
+        counts.never = readNum(kpi, 'never_devices') ?? counts.never;
+        counts.total = readNum(kpi, 'total_devices');
+      }
+    }
+    counts.quiet = counts.silent + counts.never;
+    return counts;
+  }
+
+  function isTaskQuietOrStuck(t) {
+    if (!t || typeof t !== 'object') return false;
+    if (typeof t.maybe_stuck === 'boolean') return t.maybe_stuck;
+    if (t.device_silent === true) return true;
+    if (!ACTIVE_TASK_STATUS_SET.has(String(t.status || '').trim().toLowerCase())) return false;
+    const dp = String(t.device_presence || '').trim().toLowerCase();
+    return dp === 'silent' || dp === 'never';
+  }
+
+  function taskStuckReasonKo(t) {
+    if (!t || typeof t !== 'object') return '';
+    const explicit = String(t.stuck_reason || '').trim();
+    if (explicit) return explicit;
+    const dp = String(t.device_presence || '').trim().toLowerCase();
+    if (dp === 'never') return '아직 신호 없음';
+    if (t.device_silent_minutes !== null && t.device_silent_minutes !== undefined && t.device_silent_minutes !== '' && Number.isFinite(Number(t.device_silent_minutes))) {
+      return `${Math.max(0, Math.floor(Number(t.device_silent_minutes)))}분째 신호 없음`;
+    }
+    return '신호 없음';
+  }
+
+  function resolveStuckTasks(tasks, overview = null) {
+    if (overview && Array.isArray(overview.stuck_tasks)) return overview.stuck_tasks;
+    return (Array.isArray(tasks) ? tasks : []).filter(t => isTaskQuietOrStuck(t));
+  }
 
   function resolveMilestoneHealth(m) {
     const src = m && typeof m === 'object' ? m : {};
@@ -7335,6 +7494,7 @@ p,.onb-helper{text-wrap:pretty}
 
   function isTaskLiveWorking(t, nowMs = Date.now()) {
     if (!t || (t.status !== 'running' && t.status !== 'verifying')) return false;
+    if (isTaskQuietOrStuck(t)) return false;
     const lease = Number(t.lease_until || 0);
     if (Number.isFinite(lease) && lease > nowMs) return true;
     return isFreshLivenessTs(taskLatestSignalMs(t, nowMs), nowMs);
@@ -7351,7 +7511,7 @@ p,.onb-helper{text-wrap:pretty}
     const hasInbox = (s.inbox_count || 0) > 0;
     const { done, total } = readHubProgress(s, { doneKey: 'task_done', totalKey: 'task_total' });
 
-    let liveRunCnt = 0, liveVerCnt = 0, staleCnt = 0, assignedCnt = 0, queuedCnt = 0;
+    let liveRunCnt = 0, liveVerCnt = 0, staleCnt = 0, quietDevCnt = 0, assignedCnt = 0, queuedCnt = 0;
     let latestTs = 0, liveLease = 0, sampleRun = '', sampleVer = '', sampleStale = '', sampleAssigned = '', nextQueue = '';
 
     if (useSummary) {
@@ -7366,6 +7526,7 @@ p,.onb-helper{text-wrap:pretty}
       liveRunCnt = sumStillLive ? rawLiveRun : 0;
       liveVerCnt = sumStillLive ? rawLiveVer : 0;
       staleCnt = rawStale + (sumStillLive ? 0 : (rawLiveRun + rawLiveVer));
+      quietDevCnt = Number(s.task_quiet_device || 0);
       assignedCnt = Number(s.task_assigned_waiting || 0);
       queuedCnt = Number(s.task_queued || 0);
       latestTs = sumLastAt;
@@ -7373,14 +7534,16 @@ p,.onb-helper{text-wrap:pretty}
     } else {
       const runningTasks = pTasks.filter(t => t.status === 'running');
       const verifyingTasks = pTasks.filter(t => t.status === 'verifying');
+      const quietTasks = pTasks.filter(t => isTaskQuietOrStuck(t));
       const liveRunning = runningTasks.filter(t => isTaskLiveWorking(t, nowMs));
       const liveVerifying = verifyingTasks.filter(t => isTaskLiveWorking(t, nowMs));
-      const staleActive = [...runningTasks, ...verifyingTasks].filter(t => !isTaskLiveWorking(t, nowMs));
+      const staleActive = [...runningTasks, ...verifyingTasks].filter(t => !isTaskLiveWorking(t, nowMs) && !isTaskQuietOrStuck(t));
       const assignedTasks = pTasks.filter(t => t.status === 'dispatched' || t.status === 'accepted');
       const queuedTasks = pTasks.filter(t => t.status === 'queued');
       liveRunCnt = liveRunning.length;
       liveVerCnt = liveVerifying.length;
       staleCnt = staleActive.length;
+      quietDevCnt = quietTasks.length;
       assignedCnt = assignedTasks.length;
       queuedCnt = queuedTasks.length;
       if (liveRunning.length) {
@@ -7423,6 +7586,16 @@ p,.onb-helper{text-wrap:pretty}
         dotCls: 'ok',
         label: '검증 중',
         title: `실제 검증 중 ${liveVerCnt}건 (${recency})${sampleVer ? ` · ${sampleVer}` : ''}`,
+      };
+    }
+    if (quietDevCnt > 0) {
+      return {
+        spinning: false,
+        kind: 'stuck',
+        pillCls: 'is-stale',
+        dotCls: 'warn',
+        label: hasBlocked ? '병목·멈춤 의심' : '멈춘 것 같음',
+        title: `담당 장치 신호 없음으로 멈춘 것 같은 과제 ${quietDevCnt}건`,
       };
     }
     if (staleCnt > 0) {
@@ -8993,8 +9166,18 @@ p,.onb-helper{text-wrap:pretty}
   function allPeerMembers() {
     const list = [];
     (state.devices || []).forEach(d => {
+      if (isDeviceRevoked(d)) return;
+      const p = resolveDevicePresence(d);
       (d.members || []).forEach(m => {
-        list.push({ ...m, host_id: d.host_id, host_name: d.display_name, host_status: d.status });
+        list.push({
+          ...m,
+          host_id: d.host_id,
+          host_name: d.display_name,
+          host_status: d.status,
+          host_presence: p.presence,
+          host_silent_minutes: p.silentMinutes,
+          host_last_seen_at: d.last_seen_at,
+        });
       });
     });
     return list;
@@ -9542,11 +9725,12 @@ p,.onb-helper{text-wrap:pretty}
     const arList = state.areas || [];
     const needThreads = (state.threads || []).filter(t => t.waiting_on !== 'external' && t.waiting_on !== 'agent' && (t.status === 'needs_human' || (t.status === 'open' && (t.kind === 'blocker' || t.kind === 'risk' || t.kind === 'decision'))));
     const blockedTasks = (state.tasks || []).filter(t => t.status === 'blocked');
-    const activeTasks = (state.tasks || []).filter(t => t.status === 'running' || t.status === 'verifying');
+    const activeTasks = (state.tasks || []).filter(t => (t.status === 'running' || t.status === 'verifying') && !isTaskQuietOrStuck(t));
     const needCount = needThreads.length + blockedTasks.length;
     const opsNeedYou = state.inflight?.summary?.need_you_count || 0;
-    const activeDeviceCount = (state.devices || []).filter(d => d.status === 'active').length;
-    const activeMemberCount = (state.devices || []).filter(d => d.status === 'active').reduce((acc, d) => acc + ((d.members || []).length), 0);
+    const onlineDevsList = (state.devices || []).filter(d => isDeviceOnline(d));
+    const activeDeviceCount = onlineDevsList.length;
+    const activeMemberCount = onlineDevsList.reduce((acc, d) => acc + ((d.members || []).length), 0);
     const collapsed = loadSideCollapsed();
     const savedViews = loadSavedViews();
     const pinnedSet = new Set((() => { try { return JSON.parse(localStorage.getItem('pt.proj.pinned') || '[]'); } catch { return []; } })());
@@ -10629,7 +10813,9 @@ p,.onb-helper{text-wrap:pretty}
   function computeOnboardingModel() {
     const projs = state.projects || [];
     const devs = state.devices || [];
-    const onlineDevs = devs.filter(d => d.status === 'active').length;
+    const devCounts = summarizeDevicePresence(devs);
+    const onlineDevs = devCounts.online;
+    const totalLiveDevs = devCounts.total;
     const areas = state.areas || [];
     const approvedAreas = areas.filter(a => a.status === 'approved' || a.approved_by);
     const totalTasks = projs.reduce((acc, p) => acc + ((p.summary && p.summary.task_total) || 0), 0) || (state.tasks || []).length;
@@ -10654,8 +10840,8 @@ p,.onb-helper{text-wrap:pretty}
         id: 'device',
         estMin: 2,
         title: '에이전트 · 장치 연결 (MCP / 리포터)',
-        done: devs.length > 0,
-        subDone: `${onlineDevs}/${devs.length}대 장치 연결됨`,
+        done: totalLiveDevs > 0,
+        subDone: `${onlineDevs}/${totalLiveDevs}대 장치 온라인${devCounts.quiet > 0 ? ` · 조용한 장치 ${devCounts.quiet}` : ''}`,
         subTodo: 'Claude Code · Codex · Cursor · Windsurf를 1줄 무설치 MCP 또는 리포터로 연결하세요',
         whyGuide: '무설치 MCP URL + 토큰 1줄만 붙여넣으면 별도 데몬 없이도 에이전트가 과제를 조회·수임하고 하트비트와 증빙을 자동 보고합니다.',
         cta: '무설치 MCP 연결',
@@ -10846,9 +11032,10 @@ p,.onb-helper{text-wrap:pretty}
     const sseTxt = state.sseConnected ? 'SSE: LIVE' : 'SSE: HTTP 폴링';
     const sseCls = state.sseConnected ? 'ok' : 'warn';
     const devs = state.devices || [];
-    const onlineDevs = devs.filter(d => d.status === 'active').length;
-    const devTxt = `장치: ${onlineDevs}/${devs.length} 온라인`;
-    const devCls = onlineDevs > 0 ? 'ok' : (devs.length > 0 ? 'warn' : 'info');
+    const devCounts = summarizeDevicePresence(devs);
+    const onlineDevs = devCounts.online;
+    const devTxt = `장치: ${onlineDevs}/${devCounts.total} 온라인${devCounts.quiet > 0 ? ` · 조용한 장치 ${devCounts.quiet}` : ''}`;
+    const devCls = onlineDevs > 0 ? (devCounts.quiet > 0 ? 'warn' : 'ok') : (devCounts.total > 0 ? 'warn' : 'info');
     return `
       <span class="ob-ready-pill ${engCls}"><span class="dot ${engCls === 'ok' ? 'ok' : engCls === 'danger' ? 'danger' : ''}" aria-hidden="true"></span>${esc(engTxt)}</span>
       <span class="ob-ready-pill ${authCls}">${esc(authTxt)}</span>
@@ -11450,7 +11637,7 @@ p,.onb-helper{text-wrap:pretty}
       projAreas.forEach(a => areaAgents(a).forEach(pid => peerIds.add(pid)));
       const onlineCnt = [...peerIds].filter(pid => {
         const m = members.find(x => x.peer_id === pid);
-        return m && m.host_status === 'active';
+        return m && resolveMemberHostPresence(m).presence === 'online';
       }).length;
 
       const rows = projAreas.map(a => {
@@ -11480,7 +11667,7 @@ p,.onb-helper{text-wrap:pretty}
           ? `<span class="ws-diff-add" title="추가 라인">+${r.diff.add}</span><span class="ws-diff-del" title="삭제 라인">-${r.diff.del}</span>`
           : `<span class="ws-diff-wait" title="PR/증거 diff 집계가 아직 제공되지 않음">diff 대기</span>`;
         const peerHtml = r.assigneePid
-          ? `<span class="ws-peer-pill" title="담당: ${esc(r.assigneePid)}${r.assigneeMember ? ` · ${esc(r.assigneeMember.host_name || '')}` : ''}">${agentAvatarHtml(r.assigneePid, 15, false, r.assigneeMember ? r.assigneeMember.host_status !== 'offline' : true)}<span class="pp-id">${esc(r.assigneePid)}</span>${r.assigneeMember && r.assigneeMember.host_name ? `<span class="pp-host">· ${esc(r.assigneeMember.host_name)}</span>` : ''}</span>`
+          ? `<span class="ws-peer-pill" title="담당: ${esc(r.assigneePid)}${r.assigneeMember ? ` · ${esc(r.assigneeMember.host_name || '')}` : ''}">${agentAvatarHtml(r.assigneePid, 15, false, r.assigneeMember ? resolveMemberHostPresence(r.assigneeMember).presence === 'online' : false)}<span class="pp-id">${esc(r.assigneePid)}</span>${r.assigneeMember && r.assigneeMember.host_name ? `<span class="pp-host">· ${esc(r.assigneeMember.host_name)}</span>` : ''}</span>`
           : `<span class="ws-peer-pill" title="아직 담당 에이전트가 없습니다"><span class="pp-id">미배정</span></span>`;
         const retryHtml = r.retryTask
           ? `<button type="button" class="btn xs trb-resend" data-ws-retry="${esc(r.retryTask.task_id)}" title="중단 과제 ${esc(r.retryTask.task_id)} 체크포인트부터 이어하기 / 담당 에이전트 재전송" aria-label="워크스페이스 중단 과제 이어하기 또는 재전송">재전송/이어하기</button>`
@@ -11592,14 +11779,20 @@ p,.onb-helper{text-wrap:pretty}
       const rt = p.summary?.repo_todos;
       return rt ? Math.max(0, (Number(rt.total) || 0) - (Number(rt.done) || 0)) : 0;
     };
+    const liveRunOfSummary = s => {
+      if (s && s.task_live_running !== undefined && s.task_live_running !== null && Number.isFinite(Number(s.task_live_running))) {
+        return Math.max(0, Number(s.task_live_running));
+      }
+      return Number((s && s.task_running) || 0);
+    };
     projs.sort((a, b) => {
       const pinDiff = Number(prefs.pinned.has(b.project_id)) - Number(prefs.pinned.has(a.project_id));
       if (pinDiff !== 0) return pinDiff;
       if (prefs.sort === 'pct') return pctOf(b) - pctOf(a);
       if (prefs.sort === 'todos') return openTodosOf(b) - openTodosOf(a);
-      if (prefs.sort === 'active') return (b.summary?.task_running || 0) - (a.summary?.task_running || 0);
+      if (prefs.sort === 'active') return liveRunOfSummary(b.summary) - liveRunOfSummary(a.summary);
       if (prefs.sort === 'name') return String(a.name || '').localeCompare(String(b.name || ''));
-      return riskScore(b) - riskScore(a) || (b.summary?.task_running || 0) - (a.summary?.task_running || 0);
+      return riskScore(b) - riskScore(a) || liveRunOfSummary(b.summary) - liveRunOfSummary(a.summary);
     });
 
     const activeCnt = baseProjs.filter(p => p.status === 'active').length;
@@ -11614,15 +11807,42 @@ p,.onb-helper{text-wrap:pretty}
       openTodoTotal += openTodosOf(p);
     });
     const avgPct = tTotal ? Math.round((tDone / tTotal) * 100) : 0;
-    const onlineDevs = state.devices.filter(d => d.status === 'active').length;
-    const totalDevs = state.devices.length;
-    let totalSlots = 0, activeSlots = 0;
-    state.devices.forEach(d => (d.members || []).forEach(m => {
-      totalSlots += Number(m.capacity || 1);
-      activeSlots += Number(m.active_tasks || 0);
-    }));
-    const msAll = state.overview?.milestones || [];
     const hubKpi = state.overview?.kpi || {};
+    const liveDevsList = (state.devices || []).filter(d => !isDeviceRevoked(d));
+    const devCounts = summarizeDevicePresence(liveDevsList, hubKpi);
+    const onlineDevs = devCounts.online;
+    const totalDevs = devCounts.total;
+    const quietDevs = devCounts.quiet;
+    const quietDevsList = liveDevsList
+      .map(d => ({ d, meta: devicePresenceMeta(d) }))
+      .filter(x => x.meta.quiet);
+    let totalSlots = 0, activeSlots = 0;
+    liveDevsList.forEach(d => {
+      const devQuiet = devicePresenceMeta(d).quiet;
+      (d.members || []).forEach(m => {
+        totalSlots += Number(m.capacity || 1);
+        const rawActive = Number(m.active_tasks || 0);
+        const quietTasks = (m.quiet_tasks !== undefined && m.quiet_tasks !== null && Number.isFinite(Number(m.quiet_tasks)))
+          ? Math.max(0, Number(m.quiet_tasks))
+          : (devQuiet ? rawActive : 0);
+        activeSlots += Math.max(0, rawActive - quietTasks);
+      });
+    });
+    const devKpiSubParts = [];
+    if (devCounts.slow > 0) devKpiSubParts.push(`응답 지연 ${devCounts.slow}`);
+    if (quietDevs > 0) {
+      if (quietDevs === 1 && quietDevsList.length === 1) {
+        devKpiSubParts.push(`조용한 장치 1 (${quietDevsList[0].meta.lbl})`);
+      } else {
+        devKpiSubParts.push(`조용한 장치 ${quietDevs}`);
+      }
+    }
+    devKpiSubParts.push(`가동 슬롯 ${activeSlots}/${totalSlots}`);
+    const devKpiSub = devKpiSubParts.join(' · ');
+    const devKpiTitle = quietDevsList.length
+      ? `⑥ 팀원·장치로 이동 — ${quietDevsList.map(x => `${x.d.display_name || x.d.host_id}: ${x.meta.lbl}`).join(', ')}`
+      : '⑥ 팀원·장치로 이동';
+    const msAll = state.overview?.milestones || [];
     const healthAlertMs = msAll
       .filter(m => {
         if (!m) return false;
@@ -11690,10 +11910,11 @@ p,.onb-helper{text-wrap:pretty}
     const sparkBarHtml = s => {
       const tot = Math.max(1, s.task_total || 0);
       const d = Math.round(((s.task_done || 0) / tot) * 100);
-      const r = Math.round(((s.task_running || 0) / tot) * 100);
+      const liveRun = liveRunOfSummary(s);
+      const r = Math.round((liveRun / tot) * 100);
       const blk = Math.round(((s.task_blocked || 0) / tot) * 100);
       const q = Math.max(0, 100 - d - r - blk);
-      const tip = `완료 ${s.task_done || 0} · 실행 ${s.task_running || 0} · 차단 ${s.task_blocked || 0} · 대기 ${Math.max(0, (s.task_total || 0) - (s.task_done || 0) - (s.task_running || 0) - (s.task_blocked || 0))}`;
+      const tip = `완료 ${s.task_done || 0} · 실행 ${liveRun} · 차단 ${s.task_blocked || 0} · 대기 ${Math.max(0, (s.task_total || 0) - (s.task_done || 0) - liveRun - (s.task_blocked || 0))}`;
       return `<div class="pf-spark" title="${esc(tip)}" aria-label="${esc(tip)}">${d ? `<span class="pf-spark-seg done" style="width:${d}%"></span>` : ''}${r ? `<span class="pf-spark-seg run" style="width:${r}%"></span>` : ''}${blk ? `<span class="pf-spark-seg blk" style="width:${blk}%"></span>` : ''}${q ? `<span class="pf-spark-seg q" style="width:${q}%"></span>` : ''}</div>`;
     };
 
@@ -11714,22 +11935,39 @@ p,.onb-helper{text-wrap:pretty}
     const urgentAreaCount = (state.areas || []).filter(a => !a.approved_by).length;
     const urgentTaskCount = (state.tasks || []).filter(t => t.status === 'blocked' || t.status === 'failed').length;
     const urgentThreadCount = (state.threads || []).filter(t => t.status !== 'resolved' && t.status !== 'deferred' && (t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker' || t.kind === 'decision')).length;
-    const urgentCounts = { pr: urgentPrIds.size, area: urgentAreaCount, task: urgentTaskCount, thread: urgentThreadCount };
-    const urgentTotal = urgentCounts.pr + urgentCounts.area + urgentCounts.task + urgentCounts.thread;
+    const stuckTasksList = resolveStuckTasks(state.tasks, state.overview);
+    const kpiStuckRaw = hubKpi.stuck_tasks ?? hubKpi.quiet_tasks ?? state.overview?.counts?.stuck_tasks ?? state.overview?.counts?.quiet_tasks;
+    const stuckTaskCount = (kpiStuckRaw !== undefined && kpiStuckRaw !== null && Number.isFinite(Number(kpiStuckRaw)))
+      ? Math.max(0, Math.floor(Number(kpiStuckRaw)))
+      : stuckTasksList.length;
+    const urgentCounts = { pr: urgentPrIds.size, area: urgentAreaCount, task: urgentTaskCount, thread: urgentThreadCount, stuck: stuckTaskCount };
+    const urgentTotal = urgentCounts.pr + urgentCounts.area + urgentCounts.task + urgentCounts.thread + urgentCounts.stuck;
+    const stuckTasksRowHtml = stuckTasksList.length > 0 ? `
+        <div class="uxi-stuck-tasks-row" role="group" aria-label="멈춘 것 같은 과제 목록">
+          ${stuckTasksList.slice(0, 5).map(st => {
+            const reason = taskStuckReasonKo(st);
+            const who = st.assignee_host || st.assignee_name || st.assignee_id || '';
+            const label = st.title || fmtHumanId(st.task_id || '', 'task');
+            const tip = [label, who, reason].filter(Boolean).join(' · ');
+            return `<button type="button" class="uxi-stuck-chip" data-jump-stuck-task="${esc(st.task_id || '')}" title="${esc(tip)}"><span class="uxi-stuck-tag">멈춘 것 같음</span><b>${esc(label)}</b>${who ? `<span class="uxi-stuck-meta">${esc(who)}</span>` : ''}${reason ? `<span class="uxi-stuck-reason">${esc(reason)}</span>` : ''}<span aria-hidden="true">→</span></button>`;
+          }).join('')}
+        </div>` : '';
     const homeSignpostHtml = urgentTotal > 0 ? `
       <section class="uxi-home-signpost uxi-signpost" aria-label="지금 확인 필요 항목 요약">
         <div class="uxi-home-signpost-lead">
           <span class="dot ${urgentTotal ? 'warn' : 'ok'}" aria-hidden="true"></span>
           <b>지금 확인 필요</b>
           <strong>${urgentTotal}건</strong>
-          <span>${urgentTotal ? 'PR·승인·차단·논의 중 사람의 확인이 필요한 항목입니다.' : '지금은 사람이 바로 확인할 항목이 없습니다.'}</span>
+          <span>${urgentCounts.stuck > 0 ? 'PR·승인·차단·논의·조용한 장치 중 사람의 확인이 필요한 항목입니다.' : 'PR·승인·차단·논의 중 사람의 확인이 필요한 항목입니다.'}</span>
         </div>
         <div class="uxi-home-signpost-actions" role="group" aria-label="확인 항목 바로가기">
+          ${urgentCounts.stuck ? `<button type="button" class="uxi-home-chip warn" data-home-jump="tasks">멈춘 것 같음 <b>${urgentCounts.stuck}</b><span aria-hidden="true">→</span></button>` : ''}
           ${urgentCounts.pr ? `<button type="button" class="uxi-home-chip danger" data-home-jump="inflight">PR 확인 <b>${urgentCounts.pr}</b><span aria-hidden="true">→</span></button>` : ''}
           ${urgentCounts.area ? `<button type="button" class="uxi-home-chip warn" data-home-jump="areas">영역 승인 <b>${urgentCounts.area}</b><span aria-hidden="true">→</span></button>` : ''}
           ${urgentCounts.task ? `<button type="button" class="uxi-home-chip danger" data-home-jump="tasks">차단 보기 <b>${urgentCounts.task}</b><span aria-hidden="true">→</span></button>` : ''}
           ${urgentCounts.thread ? `<button type="button" class="uxi-home-chip warn" data-home-jump="threads">논의 보기 <b>${urgentCounts.thread}</b><span aria-hidden="true">→</span></button>` : ''}
         </div>
+        ${stuckTasksRowHtml}
       </section>` : '';
 
     const emptyHtml = state.projects.length === 0
@@ -11766,7 +12004,7 @@ p,.onb-helper{text-wrap:pretty}
                     <td data-label="프로젝트"><div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap"><span style="width:8px;height:8px;border-radius:50%;background:${peerColor(p.project_id).bg};flex-shrink:0"></span><b>${esc(p.name)}</b><span class="mono muted" style="font-size:10.5px">${esc(p.repo)}</span></div></td>
                     <td data-label="상태"><span class="traffic-pill ${act.pillCls}" title="${esc(act.title)}">${act.spinning ? '<span class="pf-spinner" aria-hidden="true"></span>' : `<span class="dot ${act.dotCls}" aria-hidden="true"></span>`}${esc(act.label)}</span></td>
                     <td data-label="진척률" class="num" style="min-width:110px"><div style="display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end"><b class="mono">${pct}%</b><div style="flex:1;max-width:120px">${sparkBarHtml(s)}</div></div></td>
-                    <td data-label="과제 (완/실/차)" class="num mono">${s.task_done || 0} / ${s.task_running || 0} / <span style="color:${(s.task_blocked || 0) > 0 ? 'var(--red)' : 'inherit'}">${s.task_blocked || 0}</span></td>
+                    <td data-label="과제 (완/실/차)" class="num mono">${s.task_done || 0} / ${liveRunOfSummary(s)} / <span style="color:${(s.task_blocked || 0) > 0 ? 'var(--red)' : 'inherit'}">${s.task_blocked || 0}</span></td>
                     <td data-label="오픈 TODO" class="num mono">${oTodo > 0 ? `<span class="badge cyan">${oTodo}건</span>` : '<span class="muted">0</span>'}</td>
                     <td data-label="미결정·커밋 지연" class="num mono">${s.inbox_count || 0} · ${s.drift_count || 0}</td>
                     <td><button class="btn xs primary" data-open-ws="${esc(p.project_id)}">진입</button></td>
@@ -11804,7 +12042,7 @@ p,.onb-helper{text-wrap:pretty}
               dDayTitle = `${pMs.title || pMs.milestone_id} (${pMs.milestone_id})`;
             }
           }
-          const runCnt = s.task_running || 0;
+          const runCnt = liveRunOfSummary(s);
           const rt = s.repo_todos;
           const rtHas = Boolean(rt && rt.total > 0);
           const rtIsGh = Boolean(rtHas && rt.source === 'github');
@@ -11909,7 +12147,7 @@ p,.onb-helper{text-wrap:pretty}
       <div class="kpi-grid-4">
         <div class="kpi-card clickable ${prefs.filter === 'all' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성 프로젝트</span><span class="k-val">${activeCnt}/${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
         <div class="kpi-card clickable ${prefs.filter === 'done' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="done" title="완료 프로젝트 필터"><span class="k-lbl">전체 진척</span><span class="k-val">${avgPct}%</span><span class="k-sub">완료 ${tDone} / 전체 ${tTotal} 과제</span></div>
-        <div class="kpi-card clickable" role="button" tabindex="0" data-kpi-act="devices" title="⑥ 팀원·장치로 이동"><span class="k-lbl">온라인 장치</span><span class="k-val">${onlineDevs}/${totalDevs}</span><span class="k-sub">가동 슬롯 ${activeSlots}/${totalSlots}</span></div>
+        <div class="kpi-card clickable ${quietDevs > 0 ? 'warn' : ''}" role="button" tabindex="0" data-kpi-act="devices" title="${esc(devKpiTitle)}"><span class="k-lbl">온라인 장치</span><span class="k-val">${onlineDevs}/${totalDevs}</span><span class="k-sub">${esc(devKpiSub)}</span></div>
         <div class="kpi-card w2-kpi-secondary clickable ${(inboxTotal + blockedTotal + driftTotal + kpiLate + kpiAtRisk) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단·위험</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 커밋 지연 ${driftTotal}${(kpiLate > 0 || kpiAtRisk > 0) ? ` · 마일스톤 지연 ${kpiLate}·위험 ${kpiAtRisk}` : ''}</span></div>
       </div>
 
@@ -11972,6 +12210,12 @@ p,.onb-helper{text-wrap:pretty}
     el.querySelector('#btnAddProject').addEventListener('click', () => openProjectModal(null));
     el.querySelector('#btnOpenOnboarding')?.addEventListener('click', () => openOnboardingHome());
     el.querySelectorAll('[data-home-jump]').forEach(b => b.addEventListener('click', () => switchTab(b.dataset.homeJump)));
+    el.querySelectorAll('[data-jump-stuck-task]').forEach(b => b.addEventListener('click', () => {
+      const tid = b.dataset.jumpStuckTask;
+      const hit = tid ? (state.tasks || []).find(t => t.task_id === tid) : null;
+      switchTab('tasks');
+      if (hit && typeof openTaskInspector === 'function') openTaskInspector(hit);
+    }));
     el.querySelectorAll('[data-jump-ms]').forEach(b => b.addEventListener('click', () => {
       navigateToMilestone(b.dataset.jumpMs, b.dataset.jumpMsProj || '');
     }));
@@ -13643,6 +13887,7 @@ p,.onb-helper{text-wrap:pretty}
             </label>
             ${areaColorBadge(t.area_name || t.area_id)}
             ${isOneWay ? `<span class="badge danger" title="사람 승인 필수 / P0 주의">승인필수</span>` : `<span class="badge">${esc(t.priority || 'P1')}</span>`}
+            ${isTaskQuietOrStuck(t) ? `<span class="badge warn" title="${esc(taskStuckReasonKo(t))}">멈춘 것 같음</span>` : ''}
             ${t.status === 'human_closed' ? statusBadge('human_closed') : ''}
           </div>
           ${t.pr_number ? `<span class="badge cyan tc-id">PR #${t.pr_number}</span>` : `<span class="mono muted tc-id" title="${esc(t.task_id)}">${esc(fmtHumanId(t.task_id, 'task'))}</span>`}
@@ -13694,7 +13939,7 @@ p,.onb-helper{text-wrap:pretty}
       return blkDiff || (prioRank(a.priority) - prioRank(b.priority)) || Number(b.updated_at || 0) - Number(a.updated_at || 0);
     });
 
-    const liveTasks = tasks.filter(t => t.status === 'running' || t.status === 'verifying' || t.status === 'accepted' || t.status === 'dispatched');
+    const liveTasks = tasks.filter(t => (t.status === 'running' || t.status === 'verifying' || t.status === 'accepted' || t.status === 'dispatched') && !isTaskQuietOrStuck(t));
     const activeFacetCount = [f.status, f.priority, f.area, f.host, f.blockedOnly ? '1' : '', f.withPrOnly ? '1' : ''].filter(Boolean).length;
     const areaOpts = Array.from(new Map(state.areas.map(a => [a.area_id, a.name || a.area_id])).entries());
     const hostOpts = Array.from(new Set(state.devices.map(d => d.host_id).concat(baseTasks.map(t => t.assignee_host).filter(Boolean))));
@@ -15854,7 +16099,7 @@ p,.onb-helper{text-wrap:pretty}
                     </div>
                     <div class="inf-line2">
                       <span>${esc(it.area_name || '-')}</span> ·
-                      <span>${it.assignee?.active_now ? '<span class="dot ok pulse"></span> ' : ''}${esc(it.assignee?.display_name || it.assignee?.peer_id || '-')}</span>
+                      <span>${it.assignee?.active_now && !it.device_silent ? '<span class="dot ok pulse"></span> ' : ''}${esc(it.assignee?.display_name || it.assignee?.peer_id || '-')}${it.device_silent ? ` <span class="badge warn" title="${esc(taskStuckReasonKo(it))}">멈춘 것 같음</span>` : ''}</span>
                       <span class="inf-mob-verifier">· ${esc(verifierLabel)}</span>
                       <span class="inf-mob-ci">${ciPill}</span>
                       ${it.stack ? `<span class="stack-pill">Stack ${it.stack.position}/${it.stack.total}${it.stack.position < it.stack.total ? ` → ${it.stack.position + 1}/${it.stack.total}` : ''}</span>` : ''}
@@ -16742,10 +16987,10 @@ p,.onb-helper{text-wrap:pretty}
 
     const peers = allPeerMembers();
     const displayPeers = peers.length ? peers : [
-      { peer_id: 'a1-coder', role: 'coder', host_name: 'A1', host_status: 'active' },
-      { peer_id: 'mac-coder', role: 'coder', host_name: 'Mac', host_status: 'active' },
-      { peer_id: 'mac-verifier', role: 'verifier', host_name: 'Mac', host_status: 'active' },
-      { peer_id: 'win-coder', role: 'coder', host_name: 'Win', host_status: 'active' }
+      { peer_id: 'a1-coder', role: 'coder', host_name: 'A1', host_status: 'active', host_presence: 'online' },
+      { peer_id: 'mac-coder', role: 'coder', host_name: 'Mac', host_status: 'active', host_presence: 'online' },
+      { peer_id: 'mac-verifier', role: 'verifier', host_name: 'Mac', host_status: 'active', host_presence: 'online' },
+      { peer_id: 'win-coder', role: 'coder', host_name: 'Win', host_status: 'active', host_presence: 'online' }
     ];
 
     const impactAreas = thrObj ? resolveAreaNames(thrObj) : [];
@@ -16918,13 +17163,23 @@ p,.onb-helper{text-wrap:pretty}
                 <div style="display:flex;flex-direction:column;gap:3px;padding-top:3px">
                   ${displayPeers.map(p => {
                     const isAct = state.roomPeerFilter === p.peer_id;
-                    const online = p.host_status !== 'offline';
+                    const mp = resolveMemberHostPresence(p);
+                    const online = mp.presence === 'online';
+                    const presLbl = mp.presence === 'online'
+                      ? 'online'
+                      : mp.presence === 'slow'
+                        ? '응답 지연'
+                        : mp.presence === 'silent'
+                          ? (mp.silentMinutes !== null ? `${mp.silentMinutes}분째 신호 없음` : '신호 없음')
+                          : mp.presence === 'revoked'
+                            ? '해지됨'
+                            : '아직 신호 없음';
                     return `
                       <button type="button" class="peer-dm-btn ${isAct ? 'active' : ''}" data-room-peer="${esc(p.peer_id)}">
                         ${agentAvatarHtml(p.peer_id, 26, true, online)}
                         <div class="peer-dm-meta">
                           <div class="peer-dm-name"><span>${esc(p.peer_id)}</span><span class="mono muted" style="font-size:9.5px">${esc(p.host_name || '')}</span></div>
-                          <div class="peer-dm-sub">${esc(humanRoleLabel(p.role || 'coder'))} · ${online ? 'online' : 'offline'}</div>
+                          <div class="peer-dm-sub">${esc(humanRoleLabel(p.role || 'coder'))} · ${esc(presLbl)}</div>
                         </div>
                       </button>
                     `;
@@ -18206,8 +18461,14 @@ p,.onb-helper{text-wrap:pretty}
   }
 
   function rosterHostStatusHtml(p) {
-    const active = String(p.host_status || '') === 'active';
-    return `<span class="badge ${active ? 'ok' : 'danger'}">${active ? '장치 온라인' : '장치 오프라인'}</span>`;
+    const mp = resolveMemberHostPresence(p);
+    if (mp.presence === 'revoked') return '<span class="badge danger">해지됨</span>';
+    if (mp.presence === 'online') return '<span class="badge ok">장치 온라인</span>';
+    if (mp.presence === 'slow') return '<span class="badge warn">응답 지연</span>';
+    if (mp.presence === 'silent') {
+      return `<span class="badge warn">${esc(mp.silentMinutes !== null ? `${mp.silentMinutes}분째 신호 없음` : '신호 없음')}</span>`;
+    }
+    return '<span class="badge warn">아직 신호 없음</span>';
   }
 
   function rosterAreasHtml(p) {
@@ -18457,12 +18718,14 @@ p,.onb-helper{text-wrap:pretty}
   }
 
   function personDeviceSummaryHtml(p) {
-    const devs = Array.isArray(p.devices) ? p.devices : [];
+    const devs = Array.isArray(p.devices) ? p.devices.filter(d => !isDeviceRevoked(d)) : [];
     if (!devs.length) return '<span class="badge">연결 장치 없음</span>';
-    const online = devs.filter(d => d.status === 'active').length;
-    const latest = devs[0];
+    const dc = summarizeDevicePresence(devs);
+    const online = dc.online;
+    const latest = devs.find(d => isDeviceOnline(d)) || devs[0];
     const nameTxt = online ? ` · ${esc(latest && (latest.display_name || latest.host_id) || '')}` : '';
-    return `<span class="badge ${online ? 'ok' : ''}" title="참여 장치 ${devs.length}대 중 연결된 장치 ${online}대">장치 ${devs.length}대 · 연결됨 ${online}${nameTxt}</span>`;
+    const quietTxt = dc.quiet > 0 ? ` · 조용한 장치 ${dc.quiet}` : '';
+    return `<span class="badge ${online ? 'ok' : (dc.quiet > 0 ? 'warn' : '')}" title="참여 장치 ${dc.total}대 중 온라인 ${online}대">장치 ${dc.total}대 · 온라인 ${online}${quietTxt}${nameTxt}</span>`;
   }
 
   function renderInvitedPeopleHtml(mobDevPane) {
@@ -18655,23 +18918,28 @@ p,.onb-helper{text-wrap:pretty}
     const projectScoped = Boolean(state.projectId);
     const participantPeers = projectParticipantPeerIds();
     const nowTs = Date.now();
-    const hbClass = d => {
-      if (d.status !== 'active' || !d.last_seen_at) return { cls: 'danger', dot: '', lbl: '오프라인' };
-      const ageMs = Math.max(0, nowTs - Number(d.last_seen_at));
-      if (ageMs < 120000) return { cls: 'ok', dot: 'ok', lbl: '정상 작동 중' };
-      if (ageMs < 600000) return { cls: 'warn', dot: 'warn', lbl: '응답 지연' };
-      return { cls: 'danger', dot: 'danger', lbl: '오프라인' };
-    };
-    const freshCnt = allDevs.filter(d => hbClass(d).cls === 'ok').length;
-    const agingCnt = allDevs.filter(d => hbClass(d).cls === 'warn').length;
-    const staleCnt = allDevs.length - freshCnt - agingCnt;
-    const totalActiveTasks = allDevs.reduce((s, d) => s + (d.members || []).reduce((mAcc, m) => mAcc + Number(m.active_tasks || 0), 0), 0);
-    const onlineDevs = allDevs.filter(d => d.status === 'active').length;
-    const devsBaseAll = state.topoHideOffline ? allDevs.filter(d => d.status === 'active') : allDevs;
-    const revokedDevsBase = devsBaseAll.filter(d => d.status === 'revoked');
-    const devsBase = devsBaseAll.filter(d => d.status !== 'revoked');
+    const hbClass = d => devicePresenceMeta(d, nowTs);
+    const revokedAllDevs = allDevs.filter(d => isDeviceRevoked(d));
+    const liveAllDevs = allDevs.filter(d => !isDeviceRevoked(d));
+    const devCounts = summarizeDevicePresence(liveAllDevs, null, nowTs);
+    const freshCnt = devCounts.online;
+    const agingCnt = devCounts.slow;
+    const quietCnt = devCounts.quiet;
+    const totalLiveDevs = devCounts.total;
+    const onlineDevs = freshCnt;
+    const totalActiveTasks = liveAllDevs.reduce((s, d) => {
+      const devQuiet = devicePresenceMeta(d, nowTs).quiet;
+      return s + (d.members || []).reduce((mAcc, m) => {
+        const rawActive = Number(m.active_tasks || 0);
+        const quietTasks = (m.quiet_tasks !== undefined && m.quiet_tasks !== null && Number.isFinite(Number(m.quiet_tasks)))
+          ? Math.max(0, Number(m.quiet_tasks))
+          : (devQuiet ? rawActive : 0);
+        return mAcc + Math.max(0, rawActive - quietTasks);
+      }, 0);
+    }, 0);
+    const devsBase = state.topoHideOffline ? liveAllDevs.filter(d => isDeviceOnline(d, nowTs)) : liveAllDevs;
     const devs = projectScoped && state.devShowProjectOnly ? devsBase.filter(deviceInCurrentProject) : devsBase;
-    const revokedDevs = projectScoped && state.devShowProjectOnly ? revokedDevsBase.filter(deviceInCurrentProject) : revokedDevsBase;
+    const revokedDevs = projectScoped && state.devShowProjectOnly ? revokedAllDevs.filter(deviceInCurrentProject) : revokedAllDevs;
     const brokerConnected = Boolean(state.brokerConnected || (state.overview && state.overview.broker_connected));
     const msgs = buildBridgeMessages();
     const totalMsgs = msgs.length;
@@ -18684,8 +18952,15 @@ p,.onb-helper{text-wrap:pretty}
     const maxPerRow = 4;
     const devW = 175, devH = 98, gapX = 28, colPitch = devW + gapX;
 
+    const presenceRank = d => {
+      const p = resolveDevicePresence(d, nowTs).presence;
+      if (p === 'online') return 0;
+      if (p === 'slow') return 1;
+      if (p === 'silent') return 2;
+      return 3;
+    };
     // 온라인/활성 장치를 상단 행(Row 1) 우선 배치, 이후 나머지 장치 균형 멀티로우(최대 4대/행)
-    const topoDevs = [...devs].sort((a, b) => (a.status === 'active' ? 0 : 1) - (b.status === 'active' ? 0 : 1));
+    const topoDevs = [...devs].sort((a, b) => presenceRank(a) - presenceRank(b));
     const rows = [];
     for (let i = 0; i < topoDevs.length; i += maxPerRow) {
       rows.push(topoDevs.slice(i, i + maxPerRow));
@@ -18715,13 +18990,14 @@ p,.onb-helper{text-wrap:pretty}
 
       const rowNodesSvg = rowDevs.map((d, colIdx) => {
         const dx = hubX + (colIdx - (n - 1) / 2) * rowPitch;
-        const online = d.status === 'active';
+        const devPres = hbClass(d);
+        const online = devPres.presence === 'online';
         const members = d.members || [];
         const totalCap = members.reduce((s, m) => s + Number(m.capacity || 1), 0) || 1;
         const activeTasks = members.reduce((s, m) => s + Number(m.active_tasks || 0), 0);
         const leasePct = Math.min(100, Math.round((activeTasks / totalCap) * 100));
         const leaseCol = leasePct > 85 ? '#dc2626' : leasePct > 50 ? '#d97706' : '#10b981';
-        const hbAge = fmtTimeAgo(d.last_seen_at);
+        const hbAge = (devPres.presence === 'online' || devPres.presence === 'slow') ? fmtTimeAgo(d.last_seen_at) : devPres.lbl;
         const isDevSel = state.selected?.type === 'device' && state.selected?.id === d.host_id;
         const devNameDisp = truncSvgText(d.display_name || d.host_id, 17);
         const devHostDisp = truncSvgText(d.tailscale_ip || d.host_id, 15);
@@ -18799,11 +19075,11 @@ p,.onb-helper{text-wrap:pretty}
         return `
           <path class="flow-line" d="M ${hubX} ${busY} L ${dx} ${busY} L ${dx} ${rowDevTop - 4}" fill="none" stroke="var(--cyan)" stroke-opacity="${devOutProj ? '0.24' : '1'}" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-cyan)"/>
           <g class="topo-node" data-topo-dev="${esc(d.host_id)}" style="cursor:pointer"${devOpacity}>
-            <title>${esc(d.display_name || d.host_id)} (${esc(d.host_id)}${d.tailscale_ip ? ` · ${esc(d.tailscale_ip)}` : ''})</title>
+            <title>${esc(d.display_name || d.host_id)} (${esc(d.host_id)}${d.tailscale_ip ? ` · ${esc(d.tailscale_ip)}` : ''}) · ${esc(devPres.lbl)}</title>
             <rect x="${dx - devW / 2}" y="${rowDevTop}" width="${devW}" height="${devH}" rx="12" fill="var(--surface-2)" stroke="${devStroke}" stroke-width="${isDevSel ? 2.4 : 1.6}"/>
             <rect x="${dx - 18}" y="${rowDevTop + 10}" width="36" height="22" rx="4" fill="var(--surface-3)" stroke="var(--soft)" stroke-width="1.3"/>
             <path d="M${dx - 8} ${rowDevTop + 36}h16M${dx} ${rowDevTop + 32}v4" stroke="var(--soft)" stroke-width="1.3"/>
-            <circle cx="${dx + devW / 2 - 14}" cy="${rowDevTop + 14}" r="4.5" fill="${online ? 'var(--emerald)' : 'var(--red)'}"/>
+            <circle cx="${dx + devW / 2 - 14}" cy="${rowDevTop + 14}" r="4.5" fill="${online ? 'var(--emerald)' : (devPres.presence === 'never' ? 'var(--muted)' : 'var(--amber)')}"/>
             <text x="${dx - devW / 2 + 12}" y="${rowDevTop + 17}" font-size="9" font-family="monospace" fill="var(--muted)">${esc(hbAge)}</text>
             <text x="${dx}" y="${rowDevTop + 53}" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">${esc(devNameDisp)}</text>
             <text x="${dx}" y="${rowDevTop + 68}" text-anchor="middle" font-size="9.2" font-family="monospace" fill="var(--muted)">${esc(devHostDisp)} · 슬롯 ${activeTasks}/${totalCap}</text>
@@ -18945,11 +19221,11 @@ p,.onb-helper{text-wrap:pretty}
       <div class="mob-dev-summary-strip mob-scroll-strip" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" role="region" aria-label="네트워크 요약">
         <span class="mob-dev-sum-txt">${brokerConnected
           ? (totalMsgs > 0
-            ? `온라인 <b>${onlineDevs}/${allDevs.length}</b> · 시그널 <b>${totalMsgs}건</b> · 대기열 <b>${queuedCnt}건</b>`
-            : `온라인 <b>${onlineDevs}/${allDevs.length}</b> · 시그널 기록 없음`)
-          : `온라인 <b>${onlineDevs}/${allDevs.length}</b> · 브로커 연결 안 됨`}</span>
+            ? `온라인 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 조용한 장치 <b>${quietCnt}</b>` : ''} · 시그널 <b>${totalMsgs}건</b> · 대기열 <b>${queuedCnt}건</b>`
+            : `온라인 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 조용한 장치 <b>${quietCnt}</b>` : ''} · 시그널 기록 없음`)
+          : `온라인 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 조용한 장치 <b>${quietCnt}</b>` : ''} · 브로커 연결 안 됨`}</span>
         <div class="mob-dev-sum-acts">
-          <button type="button" class="mob-dev-sum-chip ${staleCnt > 0 ? 'has-stale' : ''} ${state.topoHideOffline ? 'active' : ''}" id="btnMobDevOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}">오프라인 ${staleCnt}${state.topoHideOffline ? ' 숨김' : ''}</button>
+          <button type="button" class="mob-dev-sum-chip ${quietCnt > 0 ? 'has-stale' : ''} ${state.topoHideOffline ? 'active' : ''}" id="btnMobDevOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}">조용한 장치 ${quietCnt}${state.topoHideOffline ? ' 숨김' : ''}</button>
           <button type="button" class="mob-dev-sum-chip" id="btnMobBrokerSync" aria-label="브로커 동기화">↻</button>
         </div>
       </div>
@@ -18975,7 +19251,7 @@ p,.onb-helper{text-wrap:pretty}
 
       <div class="topo-box full-topo dev-topo-section ${state.topoPaused ? 'topo-paused' : ''} ${state.mobTopoFullscreen ? 'mob-fullscreen' : ''}" id="topoBox" data-mob-hidden="${mobDevPane !== 'topo' && !state.mobTopoFullscreen ? '1' : '0'}">
         <div class="mob-fs-topbar">
-          <b>라이브 토폴로지 (${onlineDevs}/${allDevs.length} 온라인)</b>
+          <b>라이브 토폴로지 (${onlineDevs}/${totalLiveDevs} 온라인)</b>
           <button type="button" class="mob-ico-btn" id="btnMobTopoFsClose" aria-label="토폴로지 전체화면 닫기">×</button>
         </div>
         <div class="pb-metrics">
@@ -18992,20 +19268,23 @@ p,.onb-helper{text-wrap:pretty}
                   </div>
                 </div>
                 <span class="pb-stat-pill ${queuedCnt > 0 ? 'warn' : 'ok'}">대기열 ${queuedCnt}건</span>
-                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
+                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${totalLiveDevs}</span>
+                ${quietCnt > 0 ? `<span class="pb-stat-pill warn">조용한 장치 ${quietCnt}</span>` : ''}
                 <span class="pb-stat-pill">시그널 ${totalMsgs}건</span>
               `
               : `
                 <span class="pb-stat-pill">시그널 기록 없음</span>
-                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
+                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${totalLiveDevs}</span>
+                ${quietCnt > 0 ? `<span class="pb-stat-pill warn">조용한 장치 ${quietCnt}</span>` : ''}
               `)
             : `
               <span class="pb-stat-pill">브로커 연결 안 됨</span>
-              <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
+              <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${totalLiveDevs}</span>
+              ${quietCnt > 0 ? `<span class="pb-stat-pill warn">조용한 장치 ${quietCnt}</span>` : ''}
             `}
 
           <div class="pb-toggles">
-            <button type="button" class="btn xs ${state.topoHideOffline ? 'primary' : ''}" id="btnTopoHideOffline">오프라인 ${state.topoHideOffline ? '숨김' : '표시'}</button>
+            <button type="button" class="btn xs ${state.topoHideOffline ? 'primary' : ''}" id="btnTopoHideOffline">조용한 장치 ${state.topoHideOffline ? '숨김' : '표시'}</button>
             <button type="button" class="btn xs ${state.topoPairLinks ? 'primary' : ''}" id="btnTopoPairLinks">피어 링크 ${state.topoPairLinks ? 'ON' : 'OFF'}</button>
             <button type="button" class="btn xs ${state.topoBubbles ? 'primary' : ''}" id="btnTopoBubbles">메시지 버블 ${state.topoBubbles ? 'ON' : 'OFF'}</button>
             <button type="button" class="btn xs" id="btnTopoPause">${state.topoPaused ? '▶ 재개' : '⏸ 정지'}</button>
@@ -19049,7 +19328,7 @@ p,.onb-helper{text-wrap:pretty}
           <div class="topo-legend-items">
             <span><span class="dot ok"></span> 정상 작동 중 (${freshCnt})</span>
             <span><span class="dot warn"></span> 응답 지연 (${agingCnt})</span>
-            <span><span class="dot danger"></span> 오프라인 (${staleCnt})</span>
+            <span><span class="dot stale"></span> 조용한 장치 (${quietCnt})</span>
             <span class="mob-hide-kbd">활성 슬롯 작업 ${totalActiveTasks}건</span>
           </div>
           <span class="mob-hide-kbd">노드 호버: 연결 스포트라이트 · ${state.sseConnected ? 'SSE 실시간 연결' : 'HTTP 폴링'}</span>
@@ -19077,12 +19356,12 @@ p,.onb-helper{text-wrap:pretty}
           const totalCap = dMembers.reduce((s, m) => s + Number(m.capacity || 1), 0) || Math.max(1, dMembers.length);
           const activeTasks = dMembers.reduce((s, m) => s + Number(m.active_tasks || 0), 0);
           const osLbl = inferDevOs(d);
-          const isOnline = d.status === 'active';
+          const isOnline = hb.presence === 'online';
           return `
             <article class="mob-dev-card" data-mob-dev-card="${esc(d.host_id)}">
               <div class="mob-dev-card-head">
                 <div class="mob-dev-card-title-row">
-                  <span class="dot ${hb.dot || (isOnline ? 'ok' : 'danger')} ${isOnline ? 'pulse' : ''}"></span>
+                  <span class="dot ${hb.dot || (isOnline ? 'ok' : 'stale')} ${isOnline ? 'pulse' : ''}"></span>
                   <b class="mob-dev-card-title">${esc(d.display_name || d.host_id)}</b>
                   <span class="badge mob-dev-os-pill">${esc(osLbl)}</span>
                   ${deviceProjectBadgeHtml(d)}
@@ -19123,7 +19402,7 @@ p,.onb-helper{text-wrap:pretty}
                   <td class="mono"><b>${esc(d.host_id)}</b></td>
                   <td>${esc(d.display_name)}</td>
                   <td class="mono">${esc(d.tailscale_ip || '-')}</td>
-                  <td><span class="badge ${d.status === 'active' ? 'ok' : 'danger'}">${d.status === 'revoked' ? '해지됨' : esc(d.status)}</span></td>
+                  <td><span class="badge ${d.status === 'revoked' ? 'danger' : 'ok'}">${d.status === 'revoked' ? '해지됨' : '등록됨'}</span></td>
                   <td>${deviceProjectBadgeHtml(d) || '<span class="muted">전체</span>'}</td>
                   <td>${(d.members || []).map(m => { const c = peerColor(m.peer_id); return `<span class="badge" style="border-color:${c.bd};color:${c.tx || c.bg}">${esc(m.peer_id)}</span>`; }).join(' ') || '-'}</td>
                   <td><span class="hb-meter"><span class="dot ${hb.dot}"></span><span class="badge ${hb.cls}">${hb.lbl}</span><span class="muted">${fmtTimeAgo(d.last_seen_at)}</span></span></td>
@@ -19307,12 +19586,12 @@ p,.onb-helper{text-wrap:pretty}
   }
 
   function openHubInspector() {
-    const online = state.devices.filter(d => d.status === 'active').length;
+    const dc = summarizeDevicePresence(state.devices);
     setInspector('중앙 허브', 'teamd :8787 중앙 허브', `
       <div class="insp-sec">
         <h4>실시간 연결 상태</h4>
         <div style="font-size:11.5px"><b>SSE 스트림:</b> ${state.sseConnected ? '연결됨 (LIVE)' : '폴링/대기'}</div>
-        <div style="font-size:11.5px"><b>온라인 장치:</b> ${online} / ${state.devices.length}대</div>
+        <div style="font-size:11.5px"><b>온라인 장치:</b> ${dc.online} / ${dc.total}대${dc.quiet > 0 ? ` · 조용한 장치 ${dc.quiet}대` : ''}</div>
         <button class="btn sm primary" id="btnHubAddDev">+ 새 장치 등록</button>
       </div>
       ${renderBridgeInspectorSection('', '')}
@@ -19324,16 +19603,18 @@ p,.onb-helper{text-wrap:pretty}
   function openMemberInspector(m, d) {
     const skills = parseList(m.skills);
     const assigned = state.tasks.filter(t => t.assignee_id === m.peer_id);
+    const dp = devicePresenceMeta(d);
     setInspector('에이전트 팀원', `${m.display_name || m.peer_id} (${m.peer_id})`, `
       <div class="insp-sec">
         <div style="display:flex;align-items:center;gap:9px">
-          ${agentAvatarHtml(m.peer_id, 34, true, d.status === 'active')}
+          ${agentAvatarHtml(m.peer_id, 34, true, dp.presence === 'online')}
           <div>
             <div style="font:800 12.5px var(--sans)">${esc(m.peer_id)}</div>
             <div class="mono muted" style="font-size:10.5px">${esc(d.display_name)} (${esc(d.host_id)}) · ${esc(humanRoleLabel(m.role || 'coder'))}</div>
           </div>
         </div>
-        <div style="font-size:11.5px"><b>에이전트 ID:</b> <code>${esc(m.agent_id || '-')}</code> · 슬롯 ${m.active_tasks || 0}/${m.capacity || 1}</div>
+        <div style="font-size:11.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b>장치 신호:</b> <span class="badge ${dp.cls}">${esc(dp.lbl)}</span></div>
+        <div style="font-size:11.5px"><b>에이전트 ID:</b> <code>${esc(m.agent_id || '-')}</code> · 슬롯 ${m.active_tasks || 0}/${m.capacity || 1}${Number(m.quiet_tasks || 0) > 0 ? ` · 멈춘 것 같음 ${Number(m.quiet_tasks)}` : ''}</div>
         <div style="display:flex;gap:4px;flex-wrap:wrap">${skills.map(s => `<span class="badge cyan">${esc(s)}</span>`).join('')}</div>
       </div>
       <div class="insp-sec">
@@ -19485,14 +19766,21 @@ p,.onb-helper{text-wrap:pretty}
       const needNow = Number(kpi.inbox_count || 0) + Number(kpi.drift_count || 0);
       const msLate = Number(kpi.late_milestones || 0);
       const msRisk = Number(kpi.at_risk_milestones ?? kpi.at_risk ?? 0);
+      const hubDev = summarizeDevicePresence(state.devices, kpi);
+      const stuckCntRaw = kpi.stuck_tasks ?? kpi.quiet_tasks ?? state.overview?.counts?.stuck_tasks ?? state.overview?.counts?.quiet_tasks;
+      const hubStuck = (stuckCntRaw !== undefined && stuckCntRaw !== null && Number.isFinite(Number(stuckCntRaw)))
+        ? Math.max(0, Math.floor(Number(stuckCntRaw)))
+        : resolveStuckTasks(state.tasks, state.overview).length;
       setInspector('관제 요약', '지금 확인할 현황', `
         <div class="insp-sec">
           <h4>핵심 지표</h4>
           <div class="mini-4" style="grid-template-columns:repeat(2,1fr)">
             <div class="mini-cell"><b>${kpi.done || 0}/${kpi.total || 0}</b><span>완료 과제 (${kpi.pct || 0}%)</span></div>
             <div class="mini-cell"><b>${kpi.inbox_count || 0}</b><span>확인 필요</span></div>
-            <div class="mini-cell"><b>${kpi.online_devices || 0}/${kpi.total_devices || 0}</b><span>온라인 장치</span></div>
+            <div class="mini-cell"><b>${hubDev.online}/${hubDev.total}</b><span>온라인 장치</span></div>
             <div class="mini-cell"><b>${kpi.drift_count || 0}</b><span>커밋 지연</span></div>
+            ${hubDev.quiet > 0 ? `<div class="mini-cell"><b>${hubDev.quiet}</b><span>조용한 장치</span></div>` : ''}
+            ${hubStuck > 0 ? `<div class="mini-cell"><b>${hubStuck}</b><span>멈춘 것 같음</span></div>` : ''}
             ${(msLate > 0 || msRisk > 0) ? `<div class="mini-cell"><b>${msLate}</b><span>지연 마일스톤</span></div><div class="mini-cell"><b>${msRisk}</b><span>위험 마일스톤</span></div>` : ''}
           </div>
           <button type="button" class="btn sm primary" id="btnOverviewQuickCta" style="width:100%;margin-top:4px">${needNow > 0 ? `확인 필요 항목 보기 (${needNow}건) →` : '+ 새 할일 등록'}</button>
@@ -20528,16 +20816,19 @@ p,.onb-helper{text-wrap:pretty}
     const firstPeer = (d.members || [])[0]?.peer_id || '';
     const baseUrl = API_BASE || location.origin;
     const uninstUrl = os => `${API_BASE}/api/devices/uninstaller?os=${os}&host_id=${encodeURIComponent(d.host_id)}&teamd_url=${encodeURIComponent(baseUrl)}`;
-    const statusLabel = d.status === 'revoked' ? '<span class="badge danger">해지됨</span>' : `<span class="badge ${d.status === 'active' ? 'ok' : 'warn'}">${esc(d.status)}</span>`;
+    const statusLabel = isDeviceRevoked(d) ? '<span class="badge danger">해지됨</span>' : '<span class="badge ok">등록됨</span>';
+    const dp = devicePresenceMeta(d);
+    const presenceBadge = `<span class="badge ${dp.cls}">${esc(dp.lbl)}</span>`;
     // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
     const rfSummaryHtml = `
       <div class="insp-sec mob-insp-readfirst">
         <h4>핵심 요약</h4>
         <div class="mob-rf-grid">
-          ${mobReadFirstCell('상태', statusLabel)}
+          ${mobReadFirstCell('등록 상태', statusLabel)}
+          ${mobReadFirstCell('신호 상태', presenceBadge)}
           ${mobReadFirstCell('Tailscale IP', `<span class="mono">${esc(d.tailscale_ip || '-')}</span>`)}
           ${mobReadFirstCell('소속 피어', `<span class="badge">${(d.members || []).length}명</span>`)}
-          ${mobReadFirstCell('마지막 신호', esc(fmtTimeAgo(d.last_seen_at)))}
+          ${mobReadFirstCell('마지막 신호', esc(dp.presence === 'never' ? '아직 신호 없음' : fmtTimeAgo(d.last_seen_at)))}
         </div>
       </div>
       ${mobInspJumpChipsHtml([
@@ -20550,7 +20841,7 @@ p,.onb-helper{text-wrap:pretty}
       <div class="insp-sec">
         <h4>장치 상세</h4>
         <div style="font-size:11.5px"><b>Tailscale IP:</b> <code>${esc(d.tailscale_ip || '-')}</code></div>
-        <div style="font-size:11.5px;display:flex;align-items:center;gap:6px"><b>상태:</b> ${statusLabel} <span>· 소속 피어 ${(d.members || []).length}명</span></div>
+        <div style="font-size:11.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b>등록:</b> ${statusLabel} <b>신호:</b> ${presenceBadge} <span>· 소속 피어 ${(d.members || []).length}명</span></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="btn sm" id="btnInspRotateTok">토큰 재발급</button>
           <button class="btn sm danger-outline" id="btnInspUnregister">장치 등록 해지</button>
@@ -21432,7 +21723,7 @@ p,.onb-helper{text-wrap:pretty}
       let matched = null;
       if (watchedHostId) {
         const d = devs.find(x => x.host_id === watchedHostId);
-        if (d && (d.status === 'active' || (d.last_seen_at && d.last_seen_at > (watchBaseline.get(d.host_id) || 0)))) {
+        if (d && !isDeviceRevoked(d) && (isDeviceOnline(d) || (d.last_seen_at && d.last_seen_at > (watchBaseline.get(d.host_id) || 0)))) {
           matched = d;
         }
       } else {
@@ -21950,7 +22241,8 @@ p,.onb-helper{text-wrap:pretty}
     function buildDoctorChecks() {
       const hs = state.healthSnap;
       const devs = state.devices || [];
-      const onlineDevs = devs.filter(d => d.status === 'active').length;
+      const devCounts = summarizeDevicePresence(devs);
+      const onlineDevs = devCounts.online;
       const areas = state.areas || [];
       const approvedAreas = areas.filter(a => a.status === 'approved' || a.approved_by).length;
       let lsOk = true;
@@ -21996,9 +22288,9 @@ p,.onb-helper{text-wrap:pretty}
         {
           id: 'devices',
           name: '온라인 장치 / 에이전트',
-          status: onlineDevs > 0 ? 'ok' : 'warn',
-          badge: `${onlineDevs} / ${devs.length} 온라인`,
-          detail: onlineDevs > 0 ? '활성 하트비트를 보내는 장치가 연결되어 있습니다.' : '연결된 온라인 장치가 없습니다. 무설치 MCP로 첫 에이전트를 연결하세요.'
+          status: onlineDevs > 0 ? (devCounts.quiet > 0 ? 'warn' : 'ok') : 'warn',
+          badge: `${onlineDevs} / ${devCounts.total} 온라인${devCounts.quiet > 0 ? ` · 조용한 장치 ${devCounts.quiet}` : ''}`,
+          detail: onlineDevs > 0 ? (devCounts.quiet > 0 ? `활성 하트비트 장치 ${onlineDevs}대, 조용한 장치 ${devCounts.quiet}대가 있습니다.` : '활성 하트비트를 보내는 장치가 연결되어 있습니다.') : '연결된 온라인 장치가 없습니다. 무설치 MCP로 첫 에이전트를 연결하세요.'
         },
         {
           id: 'areas',
@@ -23343,7 +23635,36 @@ p,.onb-helper{text-wrap:pretty}
     }
   }
 
+  const PRESENCE_REFRESH_INTERVAL_MS = 60_000;
+  let _presenceRefreshTimer = null;
+
+  function stopPresenceRefreshTimer() {
+    if (_presenceRefreshTimer !== null) {
+      clearInterval(_presenceRefreshTimer);
+      _presenceRefreshTimer = null;
+    }
+  }
+
+  function startPresenceRefreshTimer() {
+    stopPresenceRefreshTimer();
+    _presenceRefreshTimer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (!state.auth || !state.auth.authenticated) return;
+      if ((typeof userHoldsUi === 'function' && userHoldsUi()) ||
+          (typeof hasUnsavedReplyDraft === 'function' && hasUnsavedReplyDraft())) {
+        state.pendingSseRefresh = true;
+        return;
+      }
+      if (typeof refreshAll === 'function') refreshAll();
+    }, PRESENCE_REFRESH_INTERVAL_MS);
+  }
+
   function startWakeWatch() {
+    if (startWakeWatch._started) {
+      startPresenceRefreshTimer();
+      return;
+    }
+    startWakeWatch._started = true;
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') handleWakeReconnect('visible');
     });
@@ -23355,6 +23676,8 @@ p,.onb-helper{text-wrap:pretty}
         handleWakeReconnect('pageshow');
       }
     });
+    window.addEventListener('pagehide', stopPresenceRefreshTimer);
+    window.addEventListener('beforeunload', stopPresenceRefreshTimer);
     window.addEventListener('online', () => {
       const ob = document.getElementById('offlineBanner');
       if (ob) ob.hidden = true;
@@ -23372,6 +23695,7 @@ p,.onb-helper{text-wrap:pretty}
         handleWakeReconnect('clock-jump');
       }
     }, 2000);
+    startPresenceRefreshTimer();
   }
 
   document.addEventListener('focusout', () => setTimeout(flushPendingSseRefresh, 60));
