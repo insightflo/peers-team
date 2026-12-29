@@ -177,11 +177,14 @@ function extractHomeModelBlock(html) {
   const idleConstMatch = html.match(/(?:^|\n)\s*const\s+HM_INLINE_EMPTY_IDLE_MS\s*=\s*[^;]+;/);
   const idleConst = idleConstMatch ? idleConstMatch[0].trim() : '';
   const draftFn = extractFunction(html, 'hasUnsavedReplyDraft');
-  return { block, idleConst, draftFn };
+  const holdsFn = extractFunction(html, 'userHoldsUi');
+  return { block, idleConst, draftFn, holdsFn };
 }
 
 function createMockDocument(elements = []) {
   return {
+    body: {},
+    activeElement: null,
     querySelectorAll(selector) {
       const tokens = String(selector || '')
         .split(',')
@@ -197,7 +200,7 @@ function createMockDocument(elements = []) {
 }
 
 function loadVm(html) {
-  const { block, idleConst, draftFn } = extractHomeModelBlock(html);
+  const { block, idleConst, draftFn, holdsFn } = extractHomeModelBlock(html);
   const ctxObj = {
     console,
     Date,
@@ -215,14 +218,18 @@ function loadVm(html) {
     NaN,
     isFinite,
     isNaN,
+    state: {},
+    window: { getSelection: () => null },
     document: createMockDocument([]),
   };
   ctxObj.globalThis = ctxObj;
   const ctx = vm.createContext(ctxObj);
-  vm.runInContext(`${block}\n${idleConst}\n${draftFn}\nglobalThis.hasUnsavedReplyDraft = hasUnsavedReplyDraft;`, ctx, {
-    filename: 'extracted-home-model.js',
-  });
-  return { ctx, draftFn };
+  vm.runInContext(
+    `${block}\n${idleConst}\n${holdsFn}\n${draftFn}\nglobalThis.userHoldsUi = userHoldsUi;\nglobalThis.hasUnsavedReplyDraft = hasUnsavedReplyDraft;`,
+    ctx,
+    { filename: 'extracted-home-model.js' }
+  );
+  return { ctx, draftFn, holdsFn };
 }
 
 const HOUR_MS = 3600000;
@@ -488,8 +495,8 @@ function clone(v) {
 function run() {
   const { htmlPath } = parseArgs(process.argv.slice(2));
   const html = fs.readFileSync(htmlPath, 'utf8');
-  const { ctx, draftFn } = loadVm(html);
-  const { buildHomeModel, deriveParticipantStatus, hmDueCalendarMeta, hasUnsavedReplyDraft } = ctx;
+  const { ctx, draftFn, holdsFn } = loadVm(html);
+  const { buildHomeModel, deriveParticipantStatus, hmDueCalendarMeta, userHoldsUi, hasUnsavedReplyDraft } = ctx;
 
   let passed = 0;
   function test(name, fn) {
@@ -985,6 +992,78 @@ function run() {
       }
     } else {
       console.log('SKIP hm-inline-slot / hm-inline-inp guard not present in target hasUnsavedReplyDraft');
+    }
+  });
+
+  // 7. userHoldsUi focused empty .hm-inline-inp idle release + draft preservation
+  test('userHoldsUi: focused empty .hm-inline-inp releases hold after 2m idle while preserving drafts', () => {
+    const hasFocusIdleGuard = /hm-inline-inp/.test(holdsFn) && /lastTouchedAt|last-touched-at/.test(holdsFn);
+    if (!hasFocusIdleGuard) {
+      console.log('SKIP userHoldsUi focused empty .hm-inline-inp idle guard not present in target');
+      return;
+    }
+    const realNow = Date.now;
+    const fixedNow = NOW;
+    Date.now = () => fixedNow;
+    try {
+      const makeFocusedSlot = ({ lastTouchedAt, value = '' }) => {
+        const dataset = { mode: 'unblock', lastTouchedAt: String(lastTouchedAt) };
+        const inp = {
+          tagName: 'INPUT',
+          classes: ['hm-inline-inp'],
+          classList: { contains: cls => cls === 'hm-inline-inp' },
+          matches: sel => sel === '.hm-inline-inp',
+          hidden: false,
+          value,
+        };
+        const slot = {
+          classes: ['hm-inline-slot'],
+          hidden: false,
+          dataset,
+          innerHTML: `<input class="hm-inline-inp" value="${value}">`,
+          textContent: '막힘 풀기',
+          children: [inp],
+          getAttribute: name => (name === 'data-last-touched-at' ? dataset.lastTouchedAt ?? null : name === 'data-mode' ? dataset.mode ?? null : null),
+          setAttribute: (name, val) => {
+            if (name === 'data-last-touched-at') dataset.lastTouchedAt = String(val);
+            if (name === 'data-mode') dataset.mode = String(val);
+          },
+          removeAttribute: name => {
+            if (name === 'data-last-touched-at') delete dataset.lastTouchedAt;
+            if (name === 'data-mode') delete dataset.mode;
+          },
+          closest: () => null,
+        };
+        inp.closest = sel => (sel === '.hm-inline-slot' ? slot : sel === '[hidden]' ? (slot.hidden ? slot : null) : null);
+        return { slot, inp };
+      };
+
+      // Case A: Focused empty .hm-inline-inp idle 1m -> userHoldsUi() stays true
+      const active = makeFocusedSlot({ lastTouchedAt: fixedNow - 60_000, value: '' });
+      ctx.document = createMockDocument([active.slot, active.inp]);
+      ctx.document.activeElement = active.inp;
+      assert.equal(userHoldsUi(), true, 'focused empty .hm-inline-inp at 1m idle must hold UI');
+
+      // Case B: Focused empty .hm-inline-inp idle >2m -> userHoldsUi() returns false, hasUnsavedReplyDraft() auto-closes & returns false
+      const stale = makeFocusedSlot({ lastTouchedAt: fixedNow - 120_001, value: '' });
+      ctx.document = createMockDocument([stale.slot, stale.inp]);
+      ctx.document.activeElement = stale.inp;
+      assert.equal(userHoldsUi(), false, 'focused empty .hm-inline-inp past 2m idle must release UI hold');
+      assert.equal(hasUnsavedReplyDraft(), false, 'hasUnsavedReplyDraft must auto-close stale empty slot and return false');
+      assert.equal(stale.slot.hidden, true, 'stale empty slot must be hidden after auto-close');
+      assert.equal(String(stale.slot.innerHTML || '').trim(), '', 'stale empty slot innerHTML must be cleared');
+      assert.equal(String(stale.slot.dataset.mode || '').trim(), '', 'stale empty slot mode must be cleared');
+
+      // Case C: Focused non-empty .hm-inline-inp idle 30m -> both userHoldsUi() and hasUnsavedReplyDraft() stay true, text intact
+      const draft = makeFocusedSlot({ lastTouchedAt: fixedNow - 30 * 60_000, value: '재할당 사유 작성 중' });
+      ctx.document = createMockDocument([draft.slot, draft.inp]);
+      ctx.document.activeElement = draft.inp;
+      assert.equal(userHoldsUi(), true, 'focused non-empty .hm-inline-inp must hold UI even after 30m idle');
+      assert.equal(hasUnsavedReplyDraft(), true, 'focused non-empty .hm-inline-inp must block refresh even after 30m idle');
+      assert.equal(draft.slot.hidden, false, 'focused non-empty slot must stay open even after 30m idle');
+      assert.equal(draft.inp.value, '재할당 사유 작성 중', 'focused non-empty input text must stay intact');
+    } finally {
+      Date.now = realNow;
     }
   });
 
