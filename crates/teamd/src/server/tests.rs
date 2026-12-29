@@ -10702,3 +10702,299 @@ fn console_html_security_headers_and_csp_compatibility() {
         }
     }
 }
+
+#[test]
+fn human_assign_filters_agent_exclusion_and_console_running_prompt() {
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+    let make_task = hub_with_docs_area(&base);
+    let bob = McpAgent::connect(&base, "bob");
+
+    // 1. POST /api/tasks forwards assignee_kind/assignee_person_id.
+    let (s, t_created) = http_json(
+        "POST",
+        &format!("{base}/api/tasks"),
+        Some(json!({
+            "project_id": "shop",
+            "area_id": "docs",
+            "title": "대표 직접 할일",
+            "assignee_kind": "human",
+            "assignee_person_id": "owner",
+        })),
+        None,
+    );
+    assert_eq!(s, 201, "{t_created:?}");
+    let t_owner_created = t_created["task_id"].as_str().unwrap().to_string();
+    assert_eq!(t_created["assignee_kind"], "human");
+    assert_eq!(t_created["assignee_person_id"], "owner");
+    assert_eq!(t_created["assignee_name"], "대표");
+
+    // 2. POST /api/tasks/<id>/assign supports human assignment and expected_version CAS (409).
+    let t_assign = make_task(json!({"status": "queued"}));
+    let v_init = http_json("GET", &format!("{base}/api/tasks/{t_assign}"), None, None)
+        .1["version"]
+        .as_i64()
+        .unwrap();
+    let (s_conflict, conflict_body) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_assign}/assign"),
+        Some(json!({
+            "assignee_kind": "human",
+            "assignee_person_id": "owner",
+            "expected_version": v_init + 99,
+        })),
+        None,
+    );
+    assert_eq!(s_conflict, 409, "{conflict_body:?}");
+
+    let (s_assign, assigned) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_assign}/assign"),
+        Some(json!({
+            "assignee_kind": "human",
+            "assignee_person_id": "owner",
+            "expected_version": v_init,
+        })),
+        None,
+    );
+    assert_eq!(s_assign, 200, "{assigned:?}");
+    assert_eq!(assigned["assignee_kind"], "human");
+    assert_eq!(assigned["assignee_person_id"], "owner");
+    assert!(assigned["assignee_id"].is_null());
+    assert_eq!(assigned["version"].as_i64().unwrap(), v_init + 1);
+
+    // Agent assign on a human-assigned task fails with 409.
+    {
+        let (s_dev, _) = http_json(
+            "POST",
+            &format!("{base}/api/devices"),
+            Some(json!({"host_id": "host-x", "display_name": "Host X"})),
+            None,
+        );
+        assert_eq!(s_dev, 201);
+        let conn = db::connect(&dir.join("teamd.db")).unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, skills, capacity, active, created_at)
+             VALUES ('agent-x', 'host-x', 'agent-x', 'Agent X', 'coder', '[]', 2, 1, ?1)",
+            [db::now_ms()],
+        )
+        .unwrap();
+    }
+    let (s_hijack, hijack_body) = http_json(
+        "POST",
+        &format!("{base}/api/tasks/{t_assign}/assign"),
+        Some(json!({"assignee_id": "agent-x"})),
+        None,
+    );
+    assert_eq!(s_hijack, 409, "{hijack_body:?}");
+
+    // 3. PATCH /api/tasks/<id> forwards assignee_kind/assignee_person_id and clearing.
+    let t_patch = make_task(json!({"status": "queued"}));
+    let (s_patch, patched) = http_json(
+        "PATCH",
+        &format!("{base}/api/tasks/{t_patch}"),
+        Some(json!({"assignee_kind": "human", "assignee_person_id": "owner"})),
+        None,
+    );
+    assert_eq!(s_patch, 200, "{patched:?}");
+    assert_eq!(patched["assignee_kind"], "human");
+    assert_eq!(patched["assignee_person_id"], "owner");
+    let (s_clear, cleared) = http_json(
+        "PATCH",
+        &format!("{base}/api/tasks/{t_patch}"),
+        Some(json!({"assignee_person_id": Value::Null})),
+        None,
+    );
+    assert_eq!(s_clear, 200, "{cleared:?}");
+    assert!(cleared["assignee_kind"].is_null());
+    assert!(cleared["assignee_person_id"].is_null());
+
+    let t_agent = make_task(json!({"status": "queued", "assignee_id": "agent-x"}));
+
+    // 4. GET /api/tasks filters: mine=1, assignee_kind, assignee_person_id, invalid.
+    let (s_mine, mine_body) = http_json("GET", &format!("{base}/api/tasks?mine=1"), None, None);
+    assert_eq!(s_mine, 200, "{mine_body:?}");
+    let mine_ids: Vec<&str> = mine_body["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(mine_ids.contains(&t_owner_created.as_str()));
+    assert!(mine_ids.contains(&t_assign.as_str()));
+    assert!(!mine_ids.contains(&t_patch.as_str()));
+    assert!(!mine_ids.contains(&t_agent.as_str()));
+
+    let (s_human, human_body) =
+        http_json("GET", &format!("{base}/api/tasks?assignee_kind=human"), None, None);
+    assert_eq!(s_human, 200);
+    assert_eq!(human_body["tasks"].as_array().unwrap().len(), mine_ids.len());
+
+    let (s_ag, ag_body) =
+        http_json("GET", &format!("{base}/api/tasks?assignee_kind=agent"), None, None);
+    assert_eq!(s_ag, 200);
+    let ag_ids: Vec<&str> = ag_body["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(ag_ids.contains(&t_agent.as_str()));
+    assert!(!ag_ids.contains(&t_assign.as_str()));
+
+    let (s_none, none_body) =
+        http_json("GET", &format!("{base}/api/tasks?assignee_kind=unassigned"), None, None);
+    assert_eq!(s_none, 200);
+    let none_ids: Vec<&str> = none_body["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(none_ids.contains(&t_patch.as_str()));
+    assert!(!none_ids.contains(&t_assign.as_str()));
+    assert!(!none_ids.contains(&t_agent.as_str()));
+
+    let (s_bad, _) =
+        http_json("GET", &format!("{base}/api/tasks?assignee_kind=bogus"), None, None);
+    assert_eq!(s_bad, 400);
+
+    // 5. Agent MCP next_task skips human-assigned tasks; claim_task rejects them.
+    let next = bob.call("next_task", json!({"limit": 50})).unwrap();
+    let actionable_ids: Vec<&str> = next["actionable_tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(!actionable_ids.contains(&t_owner_created.as_str()));
+    assert!(!actionable_ids.contains(&t_assign.as_str()));
+    assert!(actionable_ids.contains(&t_patch.as_str()));
+
+    let claim_err = bob
+        .call("claim_task", json!({"task_id": t_assign, "status": "running"}))
+        .unwrap_err();
+    assert!(
+        claim_err.contains("human") || claim_err.contains("사람"),
+        "unexpected claim_task error: {claim_err}"
+    );
+
+    // Also owner MCP list_tasks(mine=true) returns human-assigned owner tasks.
+    let mcp_mine = bob
+        .call("list_tasks", json!({"mine": true}))
+        .unwrap();
+    let mcp_mine_ids: Vec<&str> = mcp_mine["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(mcp_mine_ids.contains(&t_assign.as_str()));
+    assert!(!mcp_mine_ids.contains(&t_patch.as_str()));
+
+    // 6. Owner MCP create_task / update_task support human assignee fields.
+    let mcp_created = bob
+        .call(
+            "create_task",
+            json!({
+                "project_id": "shop",
+                "area_id": "docs",
+                "title": "MCP 사람 할일",
+                "assignee_kind": "human",
+                "assignee_person_id": "owner",
+            }),
+        )
+        .unwrap();
+    let t_mcp_human = mcp_created["task_id"].as_str().unwrap().to_string();
+    assert_eq!(mcp_created["assignee_kind"], "human");
+    assert_eq!(mcp_created["assignee_person_id"], "owner");
+    let mcp_cleared = bob
+        .call(
+            "update_task",
+            json!({
+                "task_id": t_mcp_human,
+                "assignee_person_id": Value::Null,
+            }),
+        )
+        .unwrap();
+    assert!(mcp_cleared["assignee_person_id"].is_null());
+
+    // 7. Human-assigned task in running has device_silent=false, maybe_stuck=false, stuck_reason=null.
+    let (s_run, _, run_body) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{t_assign}/transition"),
+        Some(json!({"status": "running", "actor": "human"})),
+        &[("Sec-Fetch-Site", "same-origin")],
+    );
+    assert_eq!(s_run, 200, "{run_body:?}");
+    assert_eq!(run_body["status"], "running");
+    assert_eq!(run_body["assignee_kind"], "human");
+    assert_eq!(run_body["device_silent"], false);
+    assert_eq!(run_body["maybe_stuck"], false);
+    assert!(run_body["stuck_reason"].is_null());
+    assert!(run_body["lease_until"].is_null());
+
+    // 8. Console unassigned transition to running returns 400 with Korean prompt.
+    let (s_prompt, _, prompt_body) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{t_patch}/transition"),
+        Some(json!({"status": "running", "actor": "human"})),
+        &[("Sec-Fetch-Site", "same-origin")],
+    );
+    assert_eq!(s_prompt, 400, "{prompt_body:?}");
+    assert!(
+        prompt_body["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("누가 할지 먼저 정해 주세요"),
+        "expected Korean prompt, got: {prompt_body:?}"
+    );
+
+    // 9. Console transition with both assignee_id and assignee_person_id returns 400.
+    let (s_both, _, both_body) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{t_patch}/transition"),
+        Some(json!({
+            "status": "running",
+            "assignee_id": "agent-x",
+            "assignee_person_id": "owner",
+        })),
+        &[("Sec-Fetch-Site", "same-origin")],
+    );
+    assert_eq!(s_both, 400, "{both_body:?}");
+
+    // 10. Console transition with invalid status rolls back assignee_person_id atomically.
+    let (s_inv, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{t_patch}/transition"),
+        Some(json!({
+            "status": "not_a_status",
+            "assignee_person_id": "owner",
+        })),
+        &[("Sec-Fetch-Site", "same-origin")],
+    );
+    assert_eq!(s_inv, 400);
+    let (_, after_inv) = http_json("GET", &format!("{base}/api/tasks/{t_patch}"), None, None);
+    assert!(after_inv["assignee_person_id"].is_null(), "{after_inv:?}");
+
+    // 11. Console transition with assignee_person_id succeeds and moves to running.
+    let (s_ok, _, ok_body) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/tasks/{t_patch}/transition"),
+        Some(json!({
+            "status": "running",
+            "assignee_person_id": "owner",
+        })),
+        &[("Sec-Fetch-Site", "same-origin")],
+    );
+    assert_eq!(s_ok, 200, "{ok_body:?}");
+    assert_eq!(ok_body["status"], "running");
+    assert_eq!(ok_body["assignee_kind"], "human");
+    assert_eq!(ok_body["assignee_person_id"], "owner");
+    assert_eq!(ok_body["device_silent"], false);
+    assert_eq!(ok_body["maybe_stuck"], false);
+    assert!(ok_body["stuck_reason"].is_null());
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

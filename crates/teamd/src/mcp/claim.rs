@@ -294,6 +294,9 @@ fn check_claimable(
             "Task {task_id} is a proposal awaiting owner approval."
         )));
     }
+    if db::is_human_assignee(task) {
+        db::check_not_human_assigned(conn, task_id)?;
+    }
     let reserved_for = match text(task, "assignee_id") {
         Some(assignee) => assigned_computer(conn, assignee)?,
         None => None,
@@ -820,6 +823,9 @@ pub(super) fn claim_or_transition(
     if let Some(refusal) = completion::agent_refusal(&task, status, github_connected) {
         return Err(DbError::Conflict(refusal));
     }
+    if db::is_human_assignee(&task) {
+        db::check_not_human_assigned(conn, task_id)?;
+    }
     if status == "verifying" && text(&task, "status") == Some("verifying") {
         // Already verifying; preserve the existing handover marker.
         return Ok(task);
@@ -915,7 +921,7 @@ pub(super) fn next_tasks(
     let mut to_check: Vec<Value> = Vec::new();
     let mut waiting: Vec<Value> = Vec::new();
     for task in tasks {
-        if db::is_unapproved_proposal(&task) {
+        if db::is_unapproved_proposal(&task) || db::is_human_assignee(&task) {
             continue;
         }
         let status = text(&task, "status").unwrap_or("").to_string();

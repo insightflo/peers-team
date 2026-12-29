@@ -54,7 +54,11 @@ fn refresh_remote_todos(
         .flatten()
 }
 
-pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse {
+pub(super) fn handle_get(
+    req: &HttpRequest,
+    state: &ServerState,
+    access: &RequestAccess,
+) -> HttpResponse {
     let path = req.path.as_str();
     let parts = path_segments(path);
 
@@ -237,13 +241,30 @@ pub(super) fn handle_get(req: &HttpRequest, state: &ServerState) -> HttpResponse
     }
 
     if path == "/api/tasks" {
+        let mine_person_id =
+            parse_bool_query(req, "mine").then(|| access.member_person_id().unwrap_or(db::OWNER_PERSON_ID));
+        let assignee_person_id = req
+            .query_param("assignee_person_id")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(mine_person_id);
+        let assignee_kind = req
+            .query_param("assignee_kind")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| mine_person_id.map(|_| "human"));
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-        return match db::list_tasks(
+        return match db::list_tasks_filtered(
             &conn,
-            req.query_param("project_id"),
-            req.query_param("milestone_id"),
-            req.query_param("status"),
-            req.query_param("area_id"),
+            &db::TaskFilter {
+                project_id: req.query_param("project_id"),
+                milestone_id: req.query_param("milestone_id"),
+                status: req.query_param("status"),
+                area_id: req.query_param("area_id"),
+                assignee_kind,
+                assignee_person_id,
+                ..Default::default()
+            },
         ) {
             Ok(mut data) => {
                 if let Some(host) = req.query_param("assignee_host") {

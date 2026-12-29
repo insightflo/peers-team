@@ -46,8 +46,24 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
             let mid = opt_nonempty(args, "milestone_id");
             let st = opt_nonempty(args, "status");
             let area = opt_nonempty(args, "area_id");
+            let mine = args.get("mine").and_then(Value::as_bool).unwrap_or(false);
+            let assignee_person_id = opt_nonempty(args, "assignee_person_id")
+                .or_else(|| mine.then_some(db::OWNER_PERSON_ID));
+            let assignee_kind = opt_nonempty(args, "assignee_kind")
+                .or_else(|| mine.then_some("human"));
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
-            match db::list_tasks(&conn, pid, mid, st, area) {
+            match db::list_tasks_filtered(
+                &conn,
+                &db::TaskFilter {
+                    project_id: pid,
+                    milestone_id: mid,
+                    status: st,
+                    area_id: area,
+                    assignee_kind,
+                    assignee_person_id,
+                    ..Default::default()
+                },
+            ) {
                 Ok(tasks) => tool_result_ok(json!({ "tasks": tasks, "count": tasks.len() })),
                 Err(e) => tool_result_err(e.to_string()),
             }
@@ -685,6 +701,8 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                     "priority",
                     "status",
                     "assignee_id",
+                    "assignee_kind",
+                    "assignee_person_id",
                     "verifier_id",
                     "description",
                     "spec_url",
@@ -788,6 +806,9 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                     "issue_number",
                     "acceptance_criteria",
                     "priority",
+                    "assignee_id",
+                    "assignee_kind",
+                    "assignee_person_id",
                     "area_id",
                     "milestone_id",
                     "start_at",
