@@ -288,8 +288,12 @@
     };
 
     const includeCancelledInList = f.status === 'cancelled';
+    const hasAnyFilter = Boolean(
+      f.status || f.priority || f.area || f.assignee || f.host ||
+      state.milestoneId || f.late || f.blockedOnly || f.withPrOnly || f.mineOnly || activeIdsSet
+    );
     let tasks = (includeCancelledInList ? rawBaseTasks : countableBase).filter(matchesTaskFilters);
-    const cancelledItems = (includeCancelledInList || state.taskViewMode === 'table')
+    const cancelledItems = (includeCancelledInList || hasAnyFilter || state.taskViewMode === 'table')
       ? []
       : rawBaseTasks.filter(t => t.status === 'cancelled' && matchesTaskFilters(t));
 

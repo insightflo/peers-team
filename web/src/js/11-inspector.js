@@ -1858,7 +1858,7 @@
             return `<div class="uxi-pr-what" style="margin-top:4px;color:var(--soft)">${esc(descTxt)}</div>`;
           })()}
           <div class="uxi-pr-links">
-            <button type="button" class="uxi-link-chip" data-pr-jump="task" title="연결된 할일 상세 열기">할일 ↗</button>
+            <button type="button" class="uxi-link-chip" ${item.id ? `data-ref="${esc(`task:${item.id}`)}"` : 'data-noref="no-id"'} title="연결된 할일 상세 열기">할일 ↗</button>
             ${specChip}
             ${issueChip}
             ${firstLinkedThread ? `<button type="button" class="uxi-link-chip" data-ref="${esc(`decision:${firstLinkedThread.thread_id}`)}" title="연결된 결정·논의 열기">논의 ↗</button>` : ''}

@@ -1146,7 +1146,7 @@
             <div class="hm-inbox-head">
               <div class="hm-inbox-head-left">
                 <h3 class="hm-inbox-heading">확인할 일</h3>
-                <span class="hm-inbox-cnt tabular-nums" data-noref="parent-hit">${inboxCount}건</span>
+                <span class="hm-inbox-cnt tabular-nums" data-noref="section-count">${inboxCount}건</span>
               </div>
               <span class="muted" style="font-size:12px">급한 것이 위에 있어요</span>
             </div>

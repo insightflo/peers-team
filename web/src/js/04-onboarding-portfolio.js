@@ -1646,7 +1646,9 @@
         <div class="hm-inbox-head">
           <div class="hm-inbox-head-left">
             <h3 class="hm-inbox-heading">확인할 일</h3>
-            <span class="hm-inbox-cnt tabular-nums" data-noref="parent-hit">${esc(hmInboxCountLbl)}</span>
+            ${homeModel.inboxHasData && homeModel.inboxItems.length > 0
+              ? `<button type="button" class="hm-inbox-cnt tabular-nums" data-list="decision" data-filter="${esc(encodeRefFilter({ view: 'inbox', ...(state.projectId ? { project: state.projectId } : {}) }))}" title="확인할 일 전체 보기">${esc(hmInboxCountLbl)}</button>`
+              : `<span class="hm-inbox-cnt tabular-nums" data-noref="section-count">${esc(hmInboxCountLbl)}</span>`}
           </div>
           ${homeModel.inboxOverflowCount > 0 ? `<button type="button" class="btn xs ghost" data-list="decision" data-filter="${esc(encodeRefFilter({ view: 'inbox', ...(state.projectId ? { project: state.projectId } : {}) }))}">전체 보기 (+${homeModel.inboxOverflowCount}) →</button>` : ''}
         </div>
@@ -1721,7 +1723,9 @@
         <div class="hm-card-head">
           <div class="hm-inbox-head-left">
             <h3 class="hm-inbox-heading">목표와 일정</h3>
-            <span class="hm-inbox-cnt tabular-nums" data-noref="parent-hit">${homeModel.hasData ? `${hmMsList.length}개` : '집계 없음'}</span>
+            ${homeModel.hasData && hmMsList.length > 0
+              ? `<button type="button" class="hm-inbox-cnt tabular-nums" data-list="milestone"${state.projectId ? ` data-filter="${esc(encodeRefFilter({ project: state.projectId }))}"` : ''} title="목표 전체 보기">${hmMsList.length}개</button>`
+              : `<span class="hm-inbox-cnt tabular-nums" data-noref="section-count">${homeModel.hasData ? `${hmMsList.length}개` : '집계 없음'}</span>`}
           </div>
           <button type="button" class="btn xs ghost" data-list="milestone"${state.projectId ? ` data-filter="${esc(encodeRefFilter({ project: state.projectId }))}"` : ''}>전체 일정 →</button>
         </div>
@@ -1806,7 +1810,7 @@
         <div class="hm-card-head">
           <div class="hm-inbox-head-left">
             <h3 class="hm-inbox-heading">지난 2주 진척</h3>
-            ${hmFlow && hmFlow.hasPoints ? `<span class="hm-inbox-cnt tabular-nums" data-noref="parent-hit">${hmFlow.days.length}일</span>` : ''}
+            ${hmFlow && hmFlow.hasPoints ? `<span class="hm-inbox-cnt tabular-nums" data-noref="section-count">${hmFlow.days.length}일</span>` : ''}
           </div>
         </div>
         ${hmFlowBodyHtml}
@@ -1891,7 +1895,9 @@
         <div class="hm-card-head">
           <div class="hm-inbox-head-left">
             <h3 class="hm-inbox-heading">누가 무엇을</h3>
-            <span class="hm-inbox-cnt tabular-nums" data-noref="parent-hit">${hmParticipants.length}명</span>
+            ${hmParticipants.length > 0
+              ? `<button type="button" class="hm-inbox-cnt tabular-nums" data-list="person"${state.projectId ? ` data-filter="${esc(encodeRefFilter({ project: state.projectId }))}"` : ''} title="참여자 전체 보기">${hmParticipants.length}명</button>`
+              : `<span class="hm-inbox-cnt tabular-nums" data-noref="section-count">${hmParticipants.length}명</span>`}
           </div>
           <button type="button" class="btn xs ghost" data-home-jump="devices">팀 →</button>
         </div>
@@ -2436,7 +2442,7 @@
         const sec = document.createElement('section');
         sec.className = 'w4-mob-recent-feed';
         sec.setAttribute('aria-label', '최근 에이전트 활동');
-        sec.innerHTML = `<h3>최근 에이전트 활동</h3>${recentTasks.map(t => `<button type="button" class="w4-mob-recent-row" data-w4-recent-task="${esc(t.task_id)}" title="${esc(t.task_id)}"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(fmtHumanId(t.task_id, 'task'))}</b> · ${esc(t.title)}</span><small>${esc(taskStatusKo(t.status))}</small></button>`).join('')}`;
+        sec.innerHTML = `<h3>최근 에이전트 활동</h3>${recentTasks.map(t => `<button type="button" class="w4-mob-recent-row" data-w4-recent-task="${esc(t.task_id)}"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(t.title || '이름 없는 할일')}</span><small>${esc(taskStatusKo(t.status))}</small></button>`).join('')}`;
         sec.querySelectorAll('[data-w4-recent-task]').forEach(btn => btn.addEventListener('click', e => {
           e.preventDefault();
           const tid = btn.dataset.w4RecentTask;
