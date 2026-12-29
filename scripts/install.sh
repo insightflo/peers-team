@@ -14,7 +14,10 @@ if (set -o pipefail) 2>/dev/null; then
 fi
 
 REPO="insightflo/peers-team"
-VERSION="${PEERS_TEAM_VERSION:-v0.2.4}"
+RELEASES_URL="${PEERS_TEAM_RELEASES_URL:-https://github.com/${REPO}/releases}"
+RELEASES_URL="${RELEASES_URL%/}"
+VERSION="${PEERS_TEAM_VERSION:-}"
+VERSION_EXPLICIT=0
 PREFIX="${PREFIX:-$HOME/.local/bin}"
 DRY_RUN=0
 UNINSTALL=0
@@ -29,7 +32,7 @@ Usage:
 
 Options:
   --dry-run          Print exact URLs and planned writes; performs zero downloads/writes
-  --version <tag>    Release tag to install (default: v0.2.4)
+  --version <tag>    Release tag to install (default: latest published release)
   --prefix <dir>     Binary install directory (default: $HOME/.local/bin)
   --uninstall        Remove teamd, peers-relay, and peers-reporter from prefix
   --yes              Non-interactive yes for uninstall confirmation
@@ -37,7 +40,7 @@ Options:
 
 Examples:
   curl -fsSL https://raw.githubusercontent.com/insightflo/peers-team/main/scripts/install.sh | sh
-  sh scripts/install.sh --dry-run --version v0.2.4 --prefix "$HOME/.local/bin"
+  sh scripts/install.sh --dry-run --version <tag> --prefix "$HOME/.local/bin"
   sh scripts/install.sh --uninstall --yes
 EOF
 }
@@ -59,10 +62,12 @@ parse_args() {
   while [ "$#" -gt 0 ]; do
     arg="$1"
     val=""
+    has_eq=0
     case "$arg" in
       --*=*)
         val="${arg#*=}"
         arg="${arg%%=*}"
+        has_eq=1
         ;;
     esac
 
@@ -81,12 +86,13 @@ parse_args() {
         UNINSTALL=1
         ;;
       --version)
-        if [ -z "$val" ]; then
+        if [ "$has_eq" -eq 0 ]; then
           [ "$#" -ge 2 ] || die "Missing value for --version"
           val="$2"
           shift
         fi
         VERSION="$val"
+        VERSION_EXPLICIT=1
         ;;
       --prefix)
         if [ -z "$val" ]; then
@@ -267,23 +273,31 @@ confirm_uninstall() {
   die "Non-interactive uninstall requires --yes."
 }
 
+resolve_latest_version() {
+  latest_url="${RELEASES_URL}/latest"
+  if ! effective_url="$(curl -fsSL --max-redirs 5 --connect-timeout 10 --max-time 30 -o /dev/null -w '%{url_effective}' "$latest_url" 2>/dev/null)"; then
+    return 1
+  fi
+  case "$effective_url" in
+    */releases/tag/*)
+      tag="${effective_url##*/releases/tag/}"
+      tag="${tag%%\?*}"
+      tag="${tag%%\#*}"
+      tag="${tag%/}"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  case "$tag" in
+    ''|*/*|*[!A-Za-z0-9._-]*)
+      return 1
+      ;;
+  esac
+  printf '%s' "$tag"
+}
+
 parse_args "$@"
-
-[ -n "$VERSION" ] || die "Release tag must not be empty."
-case "$VERSION" in
-  *[!A-Za-z0-9._-]*)
-    die "Invalid release tag '$VERSION' (allowed: A-Z a-z 0-9 . _ -)"
-    ;;
-esac
-
-if ! TARGET="$(detect_target)"; then
-  die "Unsupported OS/architecture: $(uname -s 2>/dev/null || echo unknown)/$(uname -m 2>/dev/null || echo unknown). Supported targets: macos-aarch64, linux-aarch64, linux-x86_64."
-fi
-
-ASSET="peers-team-${VERSION}-${TARGET}.tar.gz"
-BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
-DOWNLOAD_URL="${BASE_URL}/${ASSET}"
-SUMS_URL="${BASE_URL}/SHA256SUMS.txt"
 
 preflight
 
@@ -300,6 +314,28 @@ if [ "$UNINSTALL" -eq 1 ]; then
   info "Removed peers-team binaries from $PREFIX (configuration and data were not touched)."
   exit 0
 fi
+
+if ! TARGET="$(detect_target)"; then
+  die "Unsupported OS/architecture: $(uname -s 2>/dev/null || echo unknown)/$(uname -m 2>/dev/null || echo unknown). Supported targets: macos-aarch64, linux-aarch64, linux-x86_64."
+fi
+
+if [ -z "$VERSION" ] && [ "$VERSION_EXPLICIT" -eq 0 ]; then
+  if ! VERSION="$(resolve_latest_version)"; then
+    die "발행된 버전을 찾지 못했어요. --version으로 적어 주세요"
+  fi
+fi
+
+[ -n "$VERSION" ] || die "Release tag must not be empty."
+case "$VERSION" in
+  *[!A-Za-z0-9._-]*)
+    die "Invalid release tag '$VERSION' (allowed: A-Z a-z 0-9 . _ -)"
+    ;;
+esac
+
+ASSET="peers-team-${VERSION}-${TARGET}.tar.gz"
+BASE_URL="${RELEASES_URL}/download/${VERSION}"
+DOWNLOAD_URL="${BASE_URL}/${ASSET}"
+SUMS_URL="${BASE_URL}/SHA256SUMS.txt"
 
 if [ "$DRY_RUN" -eq 1 ]; then
   print_plan "$TARGET" "$ASSET" "$DOWNLOAD_URL" "$SUMS_URL"

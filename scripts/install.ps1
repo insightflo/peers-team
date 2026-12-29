@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
   peers-team Windows x86_64 binary installer.
@@ -7,12 +7,12 @@
   irm https://raw.githubusercontent.com/insightflo/peers-team/main/scripts/install.ps1 | iex
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun -Version v0.2.4
+  powershell -ExecutionPolicy Bypass -File .\install.ps1 -DryRun -Version <tag>
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
   [switch]$DryRun,
-  [string]$Version = 'v0.2.4',
+  [string]$Version = '',
   [string]$Prefix = '',
   [switch]$Uninstall
 )
@@ -21,6 +21,11 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $Repo = 'insightflo/peers-team'
+$ReleasesUrl = if (-not [string]::IsNullOrWhiteSpace($env:PEERS_TEAM_RELEASES_URL)) {
+  $env:PEERS_TEAM_RELEASES_URL.TrimEnd('/')
+} else {
+  "https://github.com/$Repo/releases"
+}
 $Target = 'windows-x86_64'
 if ([string]::IsNullOrWhiteSpace($Prefix)) {
   if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
@@ -38,11 +43,53 @@ function Get-AssetName([string]$Tag) {
 }
 
 function Get-ReleaseUrls([string]$Tag, [string]$Asset) {
-  $base = "https://github.com/$Repo/releases/download/$Tag"
+  $base = "$ReleasesUrl/download/$Tag"
   return @{
     Download = "$base/$Asset"
     Checksum = "$base/SHA256SUMS.txt"
   }
+}
+
+function Resolve-LatestVersion([string]$BaseReleasesUrl) {
+  $currentUrl = "$BaseReleasesUrl/latest"
+  for ($hop = 0; $hop -lt 5; $hop++) {
+    $response = $null
+    try {
+      $request = [System.Net.HttpWebRequest]::Create($currentUrl)
+      $request.Method = 'GET'
+      $request.AllowAutoRedirect = $false
+      $request.Timeout = 30000
+      try {
+        $response = $request.GetResponse()
+      } catch [System.Net.WebException] {
+        $response = $_.Exception.Response
+        if ($null -eq $response) { return $null }
+      }
+      $statusCode = [int]$response.StatusCode
+      if ($statusCode -notin @(301, 302, 303, 307, 308)) {
+        return $null
+      }
+      $location = $response.Headers['Location']
+      if ([string]::IsNullOrWhiteSpace($location)) {
+        return $null
+      }
+      $resolvedUri = New-Object System.Uri([System.Uri]$currentUrl, $location)
+      $path = $resolvedUri.AbsolutePath
+      if ($path -match '/releases/tag/([^/]+?)/?$') {
+        $tag = $matches[1]
+        if (-not [string]::IsNullOrWhiteSpace($tag) -and $tag -match '^[A-Za-z0-9._-]+$') {
+          return $tag
+        }
+        return $null
+      }
+      $currentUrl = $resolvedUri.AbsoluteUri
+    } catch {
+      return $null
+    } finally {
+      if ($null -ne $response) { $response.Close() }
+    }
+  }
+  return $null
 }
 
 function Assert-ValidTag([string]$Tag) {
@@ -101,16 +148,12 @@ function Resolve-BinaryPath([string]$Root, [string]$Name) {
   throw "Archive is missing expected binary: $Name.exe"
 }
 
-Assert-ValidTag $Version
 if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
   throw 'install.ps1 supports Windows x86_64 only. Use scripts/install.sh on macOS/Linux.'
 }
 if ([System.Environment]::Is64BitOperatingSystem -eq $false) {
   throw 'install.ps1 requires 64-bit Windows (windows-x86_64).'
 }
-
-$asset = Get-AssetName $Version
-$urls = Get-ReleaseUrls $Version $asset
 
 if ($Uninstall) {
   $files = @('teamd.exe', 'peers-relay.exe', 'peers-reporter.exe', 'teamd', 'peers-relay', 'peers-reporter') | ForEach-Object { Join-Path $Prefix $_ }
@@ -128,6 +171,22 @@ if ($Uninstall) {
   Write-Info "Removed peers-team binaries from $Prefix (configuration and data were not touched)."
   return
 }
+
+if (-not $PSBoundParameters.ContainsKey('Version') -and [string]::IsNullOrWhiteSpace($Version)) {
+  if (-not [string]::IsNullOrWhiteSpace($env:PEERS_TEAM_VERSION)) {
+    $Version = $env:PEERS_TEAM_VERSION
+  } else {
+    $Version = Resolve-LatestVersion $ReleasesUrl
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+      throw '발행된 버전을 찾지 못했어요. -Version으로 적어 주세요'
+    }
+  }
+}
+
+Assert-ValidTag $Version
+
+$asset = Get-AssetName $Version
+$urls = Get-ReleaseUrls $Version $asset
 
 if ($DryRun) {
   Show-Plan $Version $asset $urls $Prefix
