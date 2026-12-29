@@ -2743,7 +2743,11 @@ fn issue_pairing_code(base: &str, headers: &[(&str, &str)]) -> (String, Value) {
 
 #[test]
 fn access_pairing_exchange_single_use_and_rate_limit_e2e() {
-    let (handle, dir) = start_test_server(false);
+    let (handle, dir) = start_test_server_with_limits(
+        DEFAULT_MAX_CONNECTIONS,
+        DEFAULT_MAX_CONNS_PER_IP,
+        true,
+    );
     let base = format!("http://{}", handle.addr());
 
     // 1. Anonymous session probe (open mode): authenticated=false, shape pinned.
@@ -9271,5 +9275,676 @@ fn console_html_security_headers_and_csp_compatibility() {
             );
             pos = start;
         }
+    }
+}
+
+fn start_test_server_with_limits(
+    max_connections: usize,
+    max_conns_per_ip: usize,
+    trust_proxy_headers: bool,
+) -> (ServerHandle, PathBuf) {
+    let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "teamd_conn_limit_test_{}_{}",
+        std::process::id(),
+        id
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: false,
+        evidence_dir: dir.join("evidence"),
+        watchdog_sec: 0,
+        github_sync_sec: 0,
+        sse_keepalive_sec: 2,
+        max_connections,
+        max_conns_per_ip,
+        trust_proxy_headers,
+        ..ServerConfig::default()
+    };
+    let server = TeamServer::bind(config).expect("bind conn-limit test server");
+    (server.serve_in_background(), dir)
+}
+
+fn send_raw_http_with_timeout(addr: SocketAddr, raw: &str, timeout: Duration) -> String {
+    let mut stream = TcpStream::connect(addr).expect("connect");
+    stream.set_read_timeout(Some(timeout)).unwrap();
+    stream.set_write_timeout(Some(timeout)).unwrap();
+    stream.write_all(raw.as_bytes()).expect("write request");
+    stream.flush().unwrap();
+    let mut buf = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut stream, &mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+#[test]
+fn connection_limiter_tracks_reserve_and_prunes_idle_ips() {
+    assert_eq!(compute_max_header_wait(256), 224);
+    assert_eq!(compute_max_header_wait(16), 12);
+    assert_eq!(compute_max_header_wait(4), 3);
+    assert_eq!(compute_max_header_wait(1), 1);
+
+    let limiter = Arc::new(ConnectionLimiter::new(4, 2, 2));
+    let mut p1 = limiter.try_acquire("10.0.0.1", true).unwrap();
+    let p2 = limiter.try_acquire("10.0.0.1", true).unwrap();
+    // Third permit from the same IP is still acquired provisionally so an authenticated
+    // request can promote into the per-actor bucket; unauthenticated claim fails.
+    let mut p3 = limiter.try_acquire("10.0.0.1", true).unwrap();
+    assert!(!p3.claim_or_swap_ip("10.0.0.1"));
+    assert!(p1.holds_header_slot());
+    assert!(p2.holds_header_slot());
+    assert!(p3.holds_header_slot());
+
+    // Promoting p1 releases its per-IP slot and tracks it under the actor bucket.
+    assert!(p1.promote_to_actor("session:password:admin"));
+    assert!(p3.claim_or_swap_ip("10.0.0.1"));
+
+    // Fourth slot uses the reserve lane (header_wait capped at 3 for max_connections=4).
+    let p4 = limiter.try_acquire("10.0.0.3", true).unwrap();
+    assert!(!p4.holds_header_slot());
+    assert_eq!(
+        limiter.try_acquire("10.0.0.4", true).err(),
+        Some(ConnRejectReason::GlobalLimit)
+    );
+
+    p1.release_header_slot();
+    assert_eq!(limiter.snapshot(), (4, 2, 2, 1));
+    drop((p1, p2, p3, p4));
+    assert_eq!(limiter.snapshot(), (0, 0, 0, 0));
+}
+
+fn measure_trickling_header_timeout(addr: SocketAddr, interval: Duration, chunks: usize) -> (String, Duration) {
+    let mut writer = TcpStream::connect(addr).expect("connect");
+    writer
+        .set_read_timeout(Some(interval * (chunks as u32 + 2) + Duration::from_secs(5)))
+        .unwrap();
+    writer
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    writer
+        .write_all(b"GET /api/projects HTTP/1.1\r\nHost: localhost\r\n")
+        .unwrap();
+    writer.flush().unwrap();
+
+    let mut reader = writer.try_clone().expect("clone stream");
+    let start = Instant::now();
+    let done = Arc::new(AtomicBool::new(false));
+    let done_bg = Arc::clone(&done);
+    let trickle_handle = thread::spawn(move || {
+        for i in 0..chunks {
+            thread::sleep(interval);
+            if done_bg.load(Ordering::SeqCst) {
+                break;
+            }
+            if writer
+                .write_all(format!("X-Trickle-{i}: v\r\n").as_bytes())
+                .is_err()
+                || writer.flush().is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let mut buf = Vec::new();
+    let _ = std::io::Read::read_to_end(&mut reader, &mut buf);
+    let elapsed = start.elapsed();
+    done.store(true, Ordering::SeqCst);
+    let _ = trickle_handle.join();
+    (String::from_utf8_lossy(&buf).into_owned(), elapsed)
+}
+
+#[test]
+fn server_closes_trickling_incomplete_headers_at_default_10s_deadline() {
+    let (handle, dir) = start_test_server(false);
+    let addr = handle.addr();
+
+    let (resp, elapsed) = measure_trickling_header_timeout(addr, Duration::from_secs(2), 8);
+
+    assert!(
+        resp.starts_with("HTTP/1.1 408 Request Timeout\r\n"),
+        "expected 408 timeout response, got: {resp:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(9) && elapsed < Duration::from_secs(12),
+        "expected connection close near 10s deadline, got {elapsed:?}"
+    );
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn server_closes_trickling_incomplete_headers_at_custom_3s_deadline() {
+    let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "teamd_hdr_timeout_3s_{}_{}",
+        std::process::id(),
+        id
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: false,
+        evidence_dir: dir.join("evidence"),
+        watchdog_sec: 0,
+        github_sync_sec: 0,
+        sse_keepalive_sec: 2,
+        header_read_timeout_sec: 3,
+        ..ServerConfig::default()
+    };
+    let handle = TeamServer::bind(config)
+        .expect("bind custom header timeout server")
+        .serve_in_background();
+
+    let (resp, elapsed) = measure_trickling_header_timeout(handle.addr(), Duration::from_millis(800), 10);
+
+    assert!(
+        resp.starts_with("HTTP/1.1 408 Request Timeout\r\n"),
+        "expected 408 timeout response, got: {resp:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(2500) && elapsed < Duration::from_secs(5),
+        "expected connection close near 3s deadline, got {elapsed:?}"
+    );
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn global_and_per_ip_limits_reject_cleanly_and_recover() {
+    // Global limit check.
+    let (handle, dir) = start_test_server_with_limits(4, 4, false);
+    let addr = handle.addr();
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        let mut s = TcpStream::connect(addr).expect("connect");
+        s.write_all(b"GET /api/projects HTTP/1.1\r\n").unwrap();
+        s.flush().unwrap();
+        held.push(s);
+    }
+    thread::sleep(Duration::from_millis(50));
+
+    let start = Instant::now();
+    let resp = send_raw_http_with_timeout(
+        addr,
+        "GET /api/projects HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    assert!(
+        resp.starts_with("HTTP/1.1 503 Service Unavailable\r\n")
+            && resp.contains("Retry-After: 1\r\n"),
+        "expected 503 with Retry-After at global cap, got: {resp:?}"
+    );
+    assert!(start.elapsed() < Duration::from_secs(1));
+
+    // Closing one held connection frees a slot immediately.
+    held.pop();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut ok = false;
+    while Instant::now() < deadline {
+        let r = send_raw_http_with_timeout(
+            addr,
+            "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            Duration::from_secs(1),
+        );
+        if r.starts_with("HTTP/1.1 200 OK\r\n") {
+            ok = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(ok, "expected /health to recover after freeing a connection slot");
+    drop(held);
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Per-IP limit check.
+    let (handle, dir) = start_test_server_with_limits(16, 3, false);
+    let addr = handle.addr();
+    let mut held = Vec::new();
+    for _ in 0..3 {
+        let mut s = TcpStream::connect(addr).expect("connect");
+        s.write_all(b"GET /api/projects HTTP/1.1\r\n").unwrap();
+        s.flush().unwrap();
+        held.push(s);
+    }
+    thread::sleep(Duration::from_millis(50));
+
+    let resp = send_raw_http_with_timeout(
+        addr,
+        "GET /api/projects HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    assert!(
+        resp.starts_with("HTTP/1.1 503 Service Unavailable\r\n")
+            && resp.contains("Retry-After: 1\r\n"),
+        "expected 503 with Retry-After at per-IP cap, got: {resp:?}"
+    );
+
+    drop(held);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut ok = false;
+    while Instant::now() < deadline {
+        let r = send_raw_http_with_timeout(
+            addr,
+            "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            Duration::from_secs(1),
+        );
+        if r.starts_with("HTTP/1.1 200 OK\r\n") {
+            ok = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(ok, "expected /health to recover after releasing per-IP connections");
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn health_responds_fast_when_header_wait_pool_is_saturated() {
+    // max_connections=16 -> compute_max_header_wait(16) == 12 (4 reserve slots).
+    let (handle, dir) = start_test_server_with_limits(16, 16, false);
+    let addr = handle.addr();
+
+    let mut held = Vec::new();
+    for _ in 0..12 {
+        let mut s = TcpStream::connect(addr).expect("connect");
+        s.write_all(b"GET /api/projects HTTP/1.1\r\n").unwrap();
+        s.flush().unwrap();
+        held.push(s);
+    }
+    // Wait briefly so all 12 connections are registered in the server.
+    thread::sleep(Duration::from_millis(80));
+
+    let start = Instant::now();
+    let health = send_raw_http_with_timeout(
+        addr,
+        "GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    let elapsed = start.elapsed();
+    assert!(
+        health.starts_with("HTTP/1.1 200 OK\r\n") && health.contains("\"ok\":true"),
+        "expected /health 200 OK while header-wait pool is full, got: {health:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "expected /health in <1s, took {elapsed:?}"
+    );
+
+    // An incomplete connection arriving in the reserve lane times out quickly (~250ms).
+    let reserve_start = Instant::now();
+    let reserve_resp = send_raw_http_with_timeout(
+        addr,
+        "GET /api/projects HTTP/1.1\r\n",
+        Duration::from_secs(2),
+    );
+    assert!(
+        reserve_resp.starts_with("HTTP/1.1 408 Request Timeout\r\n"),
+        "expected reserve-lane incomplete request to get 408, got: {reserve_resp:?}"
+    );
+    assert!(
+        reserve_start.elapsed() < Duration::from_secs(1),
+        "expected reserve-lane timeout <1s, took {:?}",
+        reserve_start.elapsed()
+    );
+
+    drop(held);
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn trusted_proxy_counts_per_forwarded_client_ip_and_allows_shared_traffic() {
+    let (handle, dir) = start_test_server_with_limits(32, 2, true);
+    let addr = handle.addr();
+
+    // Two concurrent SSE streams from the same forwarded client IP fill its cap of 2.
+    let mut sse_held = Vec::new();
+    for _ in 0..2 {
+        let mut s = TcpStream::connect(addr).expect("connect SSE");
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        s.write_all(
+            b"GET /api/team/stream HTTP/1.1\r\n\
+              Host: localhost\r\n\
+              X-Forwarded-For: 10.0.0.9, 198.51.100.1\r\n\r\n",
+        )
+        .unwrap();
+        s.flush().unwrap();
+        // Wait until SSE headers are sent so the deferred per-IP slot is claimed.
+        let mut first_line = String::new();
+        let mut reader = BufReader::new(s.try_clone().unwrap());
+        reader.read_line(&mut first_line).unwrap();
+        assert!(
+            first_line.starts_with("HTTP/1.1 200 OK"),
+            "unexpected SSE response: {first_line:?}"
+        );
+        sse_held.push(s);
+    }
+
+    // A 3rd non-health request from the same forwarded IP is rejected with 503.
+    let blocked = send_raw_http_with_timeout(
+        addr,
+        "GET /api/projects HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         X-Forwarded-For: 198.51.100.1\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    assert!(
+        blocked.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+        "expected 503 for third concurrent request from same forwarded IP, got: {blocked:?}"
+    );
+
+    // /health from that same forwarded IP still succeeds via the fast-path.
+    let health = send_raw_http_with_timeout(
+        addr,
+        "GET /health HTTP/1.1\r\n\
+         Host: localhost\r\n\
+         X-Forwarded-For: 198.51.100.1\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    assert!(
+        health.starts_with("HTTP/1.1 200 OK\r\n"),
+        "expected /health fast-path 200 OK, got: {health:?}"
+    );
+
+    // Distinct forwarded client IPs arriving from the same loopback proxy stay allowed.
+    for client_ip in ["198.51.100.2", "198.51.100.3", "198.51.100.4"] {
+        let resp = send_raw_http_with_timeout(
+            addr,
+            &format!(
+                "GET /api/projects HTTP/1.1\r\n\
+                 Host: localhost\r\n\
+                 X-Forwarded-For: {client_ip}\r\n\r\n"
+            ),
+            Duration::from_secs(2),
+        );
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK\r\n"),
+            "expected normal proxy-shared request for {client_ip} to succeed, got: {resp:?}"
+        );
+    }
+
+    drop(sse_held);
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn authenticated_sse_streams_exceed_per_ip_cap_while_normal_and_heartbeat_succeed() {
+    let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "teamd_auth_sse_cap_{}_{}",
+        std::process::id(),
+        id
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let auth = AuthConfig {
+        mode: AuthMode::Password,
+        admin_password_hash: Some(crate::auth::hash_password_with_iterations("pw-test", 1_000)),
+        ..AuthConfig::default()
+    };
+    let config = ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: false,
+        evidence_dir: dir.join("evidence"),
+        watchdog_sec: 0,
+        github_sync_sec: 0,
+        sse_keepalive_sec: 2,
+        auth,
+        ..ServerConfig::default()
+    };
+    let handle = TeamServer::bind(config)
+        .expect("bind auth sse test server")
+        .serve_in_background();
+    let addr = handle.addr();
+    let base = format!("http://{addr}");
+
+    // Login as console owner and register a device token.
+    let (s, set_cookie, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/auth/login"),
+        Some(json!({"username": "admin", "password": "pw-test"})),
+        &[],
+    );
+    assert_eq!(s, 200);
+    let cookie = set_cookie
+        .expect("session cookie")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let (s, _, dev) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/devices"),
+        Some(json!({"host_id": "sse-dev", "display_name": "SSE Dev"})),
+        &[("Cookie", &cookie)],
+    );
+    assert_eq!(s, 201);
+    let dev_token = dev["token"].as_str().unwrap().to_string();
+
+    // Open 100 authenticated SSE streams from the same peer IP (exceeds default per-IP cap of 64).
+    let mut sse_streams = Vec::with_capacity(100);
+    for idx in 0..100 {
+        let mut s = TcpStream::connect(addr).expect("connect SSE");
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        s.write_all(
+            format!(
+                "GET /api/team/stream HTTP/1.1\r\n\
+                 Host: localhost\r\n\
+                 Cookie: {cookie}\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        s.flush().unwrap();
+        let mut first_line = String::new();
+        let mut reader = BufReader::new(s.try_clone().unwrap());
+        reader.read_line(&mut first_line).unwrap();
+        assert!(
+            first_line.starts_with("HTTP/1.1 200 OK"),
+            "SSE #{idx} expected 200 OK, got: {first_line:?}"
+        );
+        sse_streams.push(s);
+    }
+
+    // Normal authenticated request and device heartbeat still return 200 from the same peer IP.
+    let (s, _, _) = http_json_with_headers(
+        "GET",
+        &format!("{base}/api/projects"),
+        None,
+        &[("Cookie", &cookie)],
+    );
+    assert_eq!(s, 200, "expected authenticated GET /api/projects to return 200");
+
+    let (s, _, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/heartbeat"),
+        Some(json!({"host_id": "sse-dev"})),
+        &[("Authorization", &format!("Bearer {dev_token}"))],
+    );
+    assert_eq!(s, 200, "expected device heartbeat to return 200");
+
+    drop(sse_streams);
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unauthenticated_per_ip_cap_leaves_authenticated_requests_unaffected() {
+    let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "teamd_unauth_ip_cap_{}_{}",
+        std::process::id(),
+        id
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let auth = AuthConfig {
+        mode: AuthMode::Password,
+        admin_password_hash: Some(crate::auth::hash_password_with_iterations("pw-test", 1_000)),
+        ..AuthConfig::default()
+    };
+    let config = ServerConfig {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        db_path: dir.join("teamd.db"),
+        seed: false,
+        evidence_dir: dir.join("evidence"),
+        watchdog_sec: 0,
+        github_sync_sec: 0,
+        sse_keepalive_sec: 2,
+        header_read_timeout_sec: 15,
+        auth,
+        ..ServerConfig::default()
+    };
+    let handle = TeamServer::bind(config)
+        .expect("bind unauth ip cap server")
+        .serve_in_background();
+    let addr = handle.addr();
+    let base = format!("http://{addr}");
+
+    let (s, set_cookie, _) = http_json_with_headers(
+        "POST",
+        &format!("{base}/api/auth/login"),
+        Some(json!({"username": "admin", "password": "pw-test"})),
+        &[],
+    );
+    assert_eq!(s, 200);
+    let cookie = set_cookie
+        .expect("session cookie")
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Hold 64 unauthenticated connections (default max_conns_per_ip) from 127.0.0.1.
+    let mut held_unauth = Vec::with_capacity(DEFAULT_MAX_CONNS_PER_IP);
+    for _ in 0..DEFAULT_MAX_CONNS_PER_IP {
+        let mut s = TcpStream::connect(addr).expect("connect unauth");
+        s.write_all(b"GET /api/auth/me HTTP/1.1\r\n").unwrap();
+        s.flush().unwrap();
+        held_unauth.push(s);
+    }
+    thread::sleep(Duration::from_millis(80));
+
+    // A 65th unauthenticated request from the same peer IP receives 503.
+    let unauth_resp = send_raw_http_with_timeout(
+        addr,
+        "GET /api/auth/me HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        Duration::from_secs(2),
+    );
+    assert!(
+        unauth_resp.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+        "expected 503 for 65th unauthenticated connection, got: {unauth_resp:?}"
+    );
+
+    // Authenticated requests from the same peer IP still return 200.
+    let (s, _, _) = http_json_with_headers(
+        "GET",
+        &format!("{base}/api/projects"),
+        None,
+        &[("Cookie", &cookie)],
+    );
+    assert_eq!(s, 200, "expected authenticated request to succeed while unauth IP cap is full");
+
+    drop(held_unauth);
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn forwarding_headers_ignored_from_untrusted_peer_and_when_disabled() {
+    for (trust_flag, trusted_list) in [
+        (false, Vec::<String>::new()),
+        (true, vec!["192.0.2.10".to_string()]),
+    ] {
+        let id = TEST_COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "teamd_untrusted_proxy_{}_{}",
+            std::process::id(),
+            id
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = ServerConfig {
+            host: "127.0.0.1".to_string(),
+            port: 0,
+            db_path: dir.join("teamd.db"),
+            seed: false,
+            evidence_dir: dir.join("evidence"),
+            watchdog_sec: 0,
+            github_sync_sec: 0,
+            sse_keepalive_sec: 2,
+            max_connections: 16,
+            max_conns_per_ip: 2,
+            trust_proxy_headers: trust_flag,
+            trusted_proxy_ips: trusted_list,
+            ..ServerConfig::default()
+        };
+        let handle = TeamServer::bind(config)
+            .expect("bind untrusted proxy test server")
+            .serve_in_background();
+        let addr = handle.addr();
+
+        // Two unauthenticated SSE streams carrying distinct forwarding headers must
+        // still count against the direct peer IP (127.0.0.1).
+        let mut held = Vec::new();
+        for ip in ["198.51.100.1", "198.51.100.2"] {
+            let mut s = TcpStream::connect(addr).expect("connect SSE");
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            s.write_all(
+                format!(
+                    "GET /api/team/stream HTTP/1.1\r\n\
+                     Host: localhost\r\n\
+                     X-Forwarded-For: {ip}\r\n\
+                     CF-Connecting-IP: {ip}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            s.flush().unwrap();
+            let mut first_line = String::new();
+            let mut reader = BufReader::new(s.try_clone().unwrap());
+            reader.read_line(&mut first_line).unwrap();
+            assert!(
+                first_line.starts_with("HTTP/1.1 200 OK"),
+                "unexpected SSE response: {first_line:?}"
+            );
+            held.push(s);
+        }
+
+        // Third unauthenticated request with yet another forwarding header is still 503.
+        let blocked = send_raw_http_with_timeout(
+            addr,
+            "GET /api/projects HTTP/1.1\r\n\
+             Host: localhost\r\n\
+             X-Forwarded-For: 198.51.100.3\r\n\
+             CF-Connecting-IP: 198.51.100.3\r\n\r\n",
+            Duration::from_secs(2),
+        );
+        assert!(
+            blocked.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+            "expected forwarding headers to be ignored (trust={trust_flag}), got: {blocked:?}"
+        );
+
+        drop(held);
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

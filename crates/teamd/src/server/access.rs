@@ -188,6 +188,18 @@ impl RequestAccess {
         }
     }
 
+    /// Stable principal key used for authenticated per-actor connection tracking.
+    pub(super) fn actor_limit_key(&self) -> Option<String> {
+        match self {
+            RequestAccess::OwnerSession { user, provider } => {
+                Some(format!("session:{provider}:{user}"))
+            }
+            RequestAccess::OwnerCredential { cred_id, .. } => Some(format!("cred:{cred_id}")),
+            RequestAccess::Machine { host_id, .. } => Some(format!("device:{host_id}")),
+            RequestAccess::Anonymous => None,
+        }
+    }
+
     /// Whether this caller is bound to a device or a DPoP key.
     pub(super) fn device_bound(&self) -> bool {
         match self {
@@ -627,7 +639,12 @@ pub(super) fn handle_access_exchange(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    let rate_key = client_rate_key(req, peer_ip, state.trust_proxy_headers);
+    let rate_key = client_rate_key_with_proxies(
+        req,
+        peer_ip,
+        state.trust_proxy_headers,
+        &state.trusted_proxy_ips,
+    );
     if state.rate_limiter.is_limited(&rate_key) {
         return HttpResponse::json(
             429,

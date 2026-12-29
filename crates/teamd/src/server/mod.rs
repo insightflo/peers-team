@@ -4,16 +4,17 @@
 //! with the Python reference server (`teamd/server.py`).
 
 use crate::auth::{
-    client_rate_key, dpop_ath, extract_cookie, generate_pairing_code, generate_random_hex,
-    hash_pairing_code, is_https_request, is_well_formed_pairing_code, now_unix_sec,
-    verify_dpop_proof, verify_dpop_proof_for_jkt, AuthConfig, DpopReplayCache, LocalAccessToken,
-    LoginRateLimiter, CREDENTIAL_PREFIX, SESSION_COOKIE_NAME,
+    client_rate_key_with_proxies, dpop_ath, extract_cookie, generate_pairing_code,
+    generate_random_hex, hash_pairing_code, is_https_request, is_trusted_proxy_peer,
+    is_well_formed_pairing_code, now_unix_sec, parse_trusted_proxy_list, verify_dpop_proof,
+    verify_dpop_proof_for_jkt, AuthConfig, DpopReplayCache, LocalAccessToken, LoginRateLimiter,
+    TrustedProxy, CREDENTIAL_PREFIX, SESSION_COOKIE_NAME,
 };
 use crate::broker_client::{self, BrokerClient, BrokerError};
 use crate::github_sync::{self, GitHubClient};
 use crate::http_proto::{
     serve_sse_with_keepalive, EventBus, HttpParseError, HttpRequest, HttpResponse,
-    DEFAULT_SSE_KEEPALIVE_SEC,
+    DEFAULT_HEADER_READ_TIMEOUT_SEC, DEFAULT_SSE_KEEPALIVE_SEC,
 };
 use crate::installer::{self, TargetOs};
 use crate::mcp;
@@ -22,7 +23,8 @@ use peers_relay::tunnel::{default_relay_key_path, HostUplinkHandle, HostUplinkSt
 use rusqlite::{Connection, ErrorCode};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::Write;
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -58,6 +60,247 @@ use routes_post::*;
 
 pub const EMBEDDED_TEAM_HTML: &str = include_str!("../../../../web/team.html");
 
+/// Default maximum number of concurrent open client connections.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 256;
+
+/// Default maximum number of concurrent open connections per client IP (unauthenticated).
+pub const DEFAULT_MAX_CONNS_PER_IP: usize = 64;
+
+/// Default maximum number of concurrent open authenticated connections per principal.
+pub const DEFAULT_MAX_CONNS_PER_ACTOR: usize = 192;
+
+/// Short header read timeout applied to reserve-lane connections when normal
+/// header-wait slots are saturated.
+const RESERVE_HEADER_READ_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Default socket read/write timeout after request headers have completed.
+const BODY_IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Brief backoff after accept errors to prevent CPU spinning.
+const ACCEPT_ERR_BACKOFF: Duration = Duration::from_millis(10);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConnRejectReason {
+    GlobalLimit,
+}
+
+#[derive(Default)]
+struct ConnCounts {
+    total: usize,
+    header_wait: usize,
+    per_ip: HashMap<String, usize>,
+    per_actor: HashMap<String, usize>,
+}
+
+/// Shared concurrency guard tracking total, header-reading, unauthenticated per-IP,
+/// and authenticated per-principal connections.
+pub(crate) struct ConnectionLimiter {
+    max_connections: usize,
+    max_header_wait: usize,
+    max_conns_per_ip: usize,
+    max_conns_per_actor: usize,
+    counts: Mutex<ConnCounts>,
+}
+
+pub(crate) fn compute_max_header_wait(max_connections: usize) -> usize {
+    let max_conn = max_connections.max(1);
+    if max_conn <= 1 {
+        return 1;
+    }
+    let reserve = (max_conn / 4).clamp(1, 32);
+    max_conn.saturating_sub(reserve).max(1)
+}
+
+fn dec_map(map: &mut HashMap<String, usize>, key: &str) {
+    if let Some(entry) = map.get_mut(key) {
+        *entry = entry.saturating_sub(1);
+        if *entry == 0 {
+            map.remove(key);
+        }
+    }
+}
+
+impl ConnectionLimiter {
+    pub(crate) fn new(
+        max_connections: usize,
+        max_conns_per_ip: usize,
+        max_conns_per_actor: usize,
+    ) -> Self {
+        let max_connections = max_connections.max(1);
+        let max_conns_per_ip = max_conns_per_ip.max(1);
+        let max_conns_per_actor = max_conns_per_actor.max(1);
+        let max_header_wait = compute_max_header_wait(max_connections);
+        Self {
+            max_connections,
+            max_header_wait,
+            max_conns_per_ip,
+            max_conns_per_actor,
+            counts: Mutex::new(ConnCounts::default()),
+        }
+    }
+
+    /// Acquire a global connection slot and an optional provisional per-IP slot.
+    ///
+    /// Per-IP saturation does not reject at accept time so authenticated requests
+    /// from the same peer IP can still parse headers and move to the per-actor bucket.
+    pub(crate) fn try_acquire(
+        self: &Arc<Self>,
+        peer_ip: &str,
+        provisional_ip: bool,
+    ) -> Result<ConnectionPermit, ConnRejectReason> {
+        let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        if counts.total >= self.max_connections {
+            return Err(ConnRejectReason::GlobalLimit);
+        }
+        counts.total += 1;
+        let ip = if provisional_ip {
+            let ip_count = counts.per_ip.get(peer_ip).copied().unwrap_or(0);
+            if ip_count < self.max_conns_per_ip {
+                *counts.per_ip.entry(peer_ip.to_string()).or_insert(0) += 1;
+                Some(peer_ip.to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let holds_header_slot = if counts.header_wait < self.max_header_wait {
+            counts.header_wait += 1;
+            true
+        } else {
+            false
+        };
+        Ok(ConnectionPermit {
+            limiter: Arc::clone(self),
+            ip,
+            actor: None,
+            holds_header_slot,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> (usize, usize, usize, usize) {
+        let counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            counts.total,
+            counts.header_wait,
+            counts.per_ip.len(),
+            counts.per_actor.len(),
+        )
+    }
+}
+
+pub(crate) struct ConnectionPermit {
+    limiter: Arc<ConnectionLimiter>,
+    ip: Option<String>,
+    actor: Option<String>,
+    holds_header_slot: bool,
+}
+
+impl ConnectionPermit {
+    pub(crate) fn holds_header_slot(&self) -> bool {
+        self.holds_header_slot
+    }
+
+    pub(crate) fn release_header_slot(&mut self) {
+        if self.holds_header_slot {
+            self.holds_header_slot = false;
+            let mut counts = self.limiter.counts.lock().unwrap_or_else(|e| e.into_inner());
+            counts.header_wait = counts.header_wait.saturating_sub(1);
+        }
+    }
+
+    /// Release any provisional per-IP slot (used for `/health` fast-path).
+    pub(crate) fn release_ip(&mut self) {
+        if let Some(ip) = self.ip.take() {
+            let mut counts = self.limiter.counts.lock().unwrap_or_else(|e| e.into_inner());
+            dec_map(&mut counts.per_ip, &ip);
+        }
+    }
+
+    /// Ensure this unauthenticated connection holds a per-IP slot for `client_ip`.
+    pub(crate) fn claim_or_swap_ip(&mut self, client_ip: &str) -> bool {
+        if self.ip.as_deref() == Some(client_ip) {
+            return true;
+        }
+        let mut counts = self.limiter.counts.lock().unwrap_or_else(|e| e.into_inner());
+        let ip_count = counts.per_ip.get(client_ip).copied().unwrap_or(0);
+        if ip_count >= self.limiter.max_conns_per_ip {
+            return false;
+        }
+        if let Some(old_ip) = self.ip.take() {
+            dec_map(&mut counts.per_ip, &old_ip);
+        }
+        *counts.per_ip.entry(client_ip.to_string()).or_insert(0) += 1;
+        self.ip = Some(client_ip.to_string());
+        true
+    }
+
+    /// Move an authenticated connection out of the unauthenticated per-IP bucket
+    /// and account for it under `actor_key`.
+    pub(crate) fn promote_to_actor(&mut self, actor_key: &str) -> bool {
+        let mut counts = self.limiter.counts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(old_ip) = self.ip.take() {
+            dec_map(&mut counts.per_ip, &old_ip);
+        }
+        if self.actor.as_deref() == Some(actor_key) {
+            return true;
+        }
+        let actor_count = counts.per_actor.get(actor_key).copied().unwrap_or(0);
+        if actor_count >= self.limiter.max_conns_per_actor {
+            return false;
+        }
+        if let Some(old_actor) = self.actor.take() {
+            dec_map(&mut counts.per_actor, &old_actor);
+        }
+        *counts.per_actor.entry(actor_key.to_string()).or_insert(0) += 1;
+        self.actor = Some(actor_key.to_string());
+        true
+    }
+}
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        let mut counts = self.limiter.counts.lock().unwrap_or_else(|e| e.into_inner());
+        counts.total = counts.total.saturating_sub(1);
+        if self.holds_header_slot {
+            counts.header_wait = counts.header_wait.saturating_sub(1);
+        }
+        if let Some(ip) = self.ip.take() {
+            dec_map(&mut counts.per_ip, &ip);
+        }
+        if let Some(actor) = self.actor.take() {
+            dec_map(&mut counts.per_actor, &actor);
+        }
+    }
+}
+
+fn write_reject_response(stream: &mut TcpStream, status: u16, msg: &str) {
+    let body = format!(r#"{{"error":"{msg}"}}"#);
+    let reason = if status == 408 {
+        "Request Timeout"
+    } else {
+        "Service Unavailable"
+    };
+    let retry = if status == 503 {
+        "Retry-After: 1\r\n"
+    } else {
+        ""
+    };
+    let raw = format!(
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: application/json; charset=utf-8\r\n\
+         {retry}\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n\
+         {body}",
+        body.len()
+    );
+    let _ = stream.set_nonblocking(true);
+    let _ = stream.write(raw.as_bytes());
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
 /// Runtime configuration for [`TeamServer`].
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -77,8 +320,19 @@ pub struct ServerConfig {
     pub github_sync_sec: u64,
     pub require_cross_device: bool,
     pub sse_keepalive_sec: u64,
-    /// Believe `X-Forwarded-For` from any peer, not only from a proxy on this machine.
+    /// Total deadline for receiving request line and headers (seconds).
+    pub header_read_timeout_sec: u64,
+    /// Maximum concurrent open client connections.
+    pub max_connections: usize,
+    /// Maximum concurrent unauthenticated open connections per client IP.
+    pub max_conns_per_ip: usize,
+    /// Maximum concurrent authenticated open connections per account or device.
+    pub max_conns_per_actor: usize,
+    /// Honor `X-Forwarded-For` from peers matching `trusted_proxy_ips`
+    /// (loopback only when `trusted_proxy_ips` is empty).
     pub trust_proxy_headers: bool,
+    /// Explicit trusted proxy IP/CIDR allowlist used when `trust_proxy_headers` is enabled.
+    pub trusted_proxy_ips: Vec<String>,
     pub auth: AuthConfig,
     pub relay_url: Option<String>,
     pub relay_key_file: Option<PathBuf>,
@@ -101,7 +355,12 @@ impl Default for ServerConfig {
             github_sync_sec: 300,
             require_cross_device: false,
             sse_keepalive_sec: DEFAULT_SSE_KEEPALIVE_SEC,
+            header_read_timeout_sec: DEFAULT_HEADER_READ_TIMEOUT_SEC,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            max_conns_per_ip: DEFAULT_MAX_CONNS_PER_IP,
+            max_conns_per_actor: DEFAULT_MAX_CONNS_PER_ACTOR,
             trust_proxy_headers: false,
+            trusted_proxy_ips: Vec::new(),
             auth: AuthConfig::default(),
             relay_url: None,
             relay_key_file: None,
@@ -123,7 +382,10 @@ pub(crate) struct ServerState {
     pub(crate) broker_client: Option<BrokerClient>,
     pub(crate) require_cross_device: bool,
     pub(crate) sse_keepalive: Duration,
+    pub(crate) header_read_timeout: Duration,
+    pub(crate) conn_limiter: Arc<ConnectionLimiter>,
     pub(crate) trust_proxy_headers: bool,
+    pub(crate) trusted_proxy_ips: Vec<TrustedProxy>,
     pub(crate) auth: AuthConfig,
     pub(crate) rate_limiter: Arc<LoginRateLimiter>,
     pub(crate) relay_status: Option<HostUplinkStatus>,
@@ -333,6 +595,7 @@ impl TeamServer {
             ),
             None => None,
         };
+        let trusted_proxy_ips = parse_trusted_proxy_list(&config.trusted_proxy_ips)?;
 
         let state = Arc::new(ServerState {
             db: Mutex::new(conn),
@@ -348,7 +611,14 @@ impl TeamServer {
             broker_client,
             require_cross_device: config.require_cross_device,
             sse_keepalive: Duration::from_secs(config.sse_keepalive_sec.max(1)),
+            header_read_timeout: Duration::from_secs(config.header_read_timeout_sec.max(1)),
+            conn_limiter: Arc::new(ConnectionLimiter::new(
+                config.max_connections,
+                config.max_conns_per_ip,
+                config.max_conns_per_actor,
+            )),
             trust_proxy_headers: config.trust_proxy_headers,
+            trusted_proxy_ips,
             auth,
             rate_limiter: Arc::new(LoginRateLimiter::default()),
             relay_status,
@@ -559,35 +829,71 @@ fn run_accept_loop(listener: TcpListener, state: Arc<ServerState>, stop: Arc<Ato
             break;
         }
         match incoming {
-            Ok(stream) => {
+            Ok(mut stream) => {
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
+                let accepted_at = Instant::now();
+                let peer_ip = stream
+                    .peer_addr()
+                    .map(|a| a.ip().to_string())
+                    .unwrap_or_else(|_| "unknown".to_string());
+                let from_trusted_proxy = state.trust_proxy_headers
+                    && is_trusted_proxy_peer(&peer_ip, &state.trusted_proxy_ips);
+                let permit = match state.conn_limiter.try_acquire(&peer_ip, !from_trusted_proxy) {
+                    Ok(p) => p,
+                    Err(ConnRejectReason::GlobalLimit) => {
+                        write_reject_response(&mut stream, 503, "too many concurrent connections");
+                        continue;
+                    }
+                };
                 let st = state.clone();
-                let _ = thread::spawn(move || {
-                    handle_connection(stream, &st);
-                });
+                if let Err(e) = thread::Builder::new()
+                    .name("teamd-http-conn".to_string())
+                    .spawn(move || {
+                        handle_connection(stream, &st, peer_ip, permit, accepted_at);
+                    })
+                {
+                    eprintln!("[teamd] failed to spawn connection handler: {e}");
+                    thread::sleep(ACCEPT_ERR_BACKOFF);
+                }
             }
             Err(_) => {
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
+                thread::sleep(ACCEPT_ERR_BACKOFF);
             }
         }
     }
 }
 
-fn handle_connection(mut stream: TcpStream, state: &ServerState) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-    let peer_ip = stream
-        .peer_addr()
-        .map(|a| a.ip().to_string())
-        .unwrap_or_else(|_| "unknown".to_string());
+fn handle_connection(
+    mut stream: TcpStream,
+    state: &ServerState,
+    peer_ip: String,
+    mut permit: ConnectionPermit,
+    accepted_at: Instant,
+) {
+    let header_timeout = if permit.holds_header_slot() {
+        state.header_read_timeout
+    } else {
+        RESERVE_HEADER_READ_TIMEOUT
+    };
+    let header_deadline = accepted_at + header_timeout;
+    let _ = stream.set_write_timeout(Some(BODY_IO_TIMEOUT));
 
-    let req = match HttpRequest::parse(&mut stream) {
+    let req = match HttpRequest::parse_tcp_with_header_deadline_at(
+        &mut stream,
+        header_deadline,
+        Some(BODY_IO_TIMEOUT),
+    ) {
         Ok(r) => r,
         Err(HttpParseError::EmptyRequest) => return,
+        Err(HttpParseError::RequestTimeout(_)) => {
+            write_reject_response(&mut stream, 408, "request header read timed out");
+            return;
+        }
         Err(HttpParseError::BodyTooLarge(n)) => {
             let _ = HttpResponse::json(
                 413,
@@ -611,6 +917,10 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
         }
     };
 
+    // Header reading is complete; free the header-wait slot immediately.
+    permit.release_header_slot();
+
+    let is_health = req.method == "GET" && req.path == "/health";
     let require_sign_in = {
         let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
         db::get_require_sign_in(&conn).unwrap_or(true)
@@ -618,6 +928,34 @@ fn handle_connection(mut stream: TcpStream, state: &ServerState) {
     };
     let effective_required = state.auth.mode.is_enabled() || require_sign_in;
     let access = resolve_access(&req, state, &peer_ip);
+
+    if let Some(actor_key) = access.actor_limit_key() {
+        if !permit.promote_to_actor(&actor_key) {
+            write_reject_response(
+                &mut stream,
+                503,
+                "too many concurrent connections for this account",
+            );
+            return;
+        }
+    } else if is_health {
+        permit.release_ip();
+    } else {
+        let client_ip = client_rate_key_with_proxies(
+            &req,
+            &peer_ip,
+            state.trust_proxy_headers,
+            &state.trusted_proxy_ips,
+        );
+        if !permit.claim_or_swap_ip(&client_ip) {
+            write_reject_response(
+                &mut stream,
+                503,
+                "too many concurrent connections from this client",
+            );
+            return;
+        }
+    }
 
     // A valid device token is a secret another site cannot have, so its holder may call
     // from anywhere. Cookies and the open mode prove nothing about who is asking.

@@ -908,25 +908,130 @@ pub fn is_https_request(req: &HttpRequest) -> bool {
         .unwrap_or(false)
 }
 
-/// Derive a client key for login rate limiting that the client cannot choose.
-///
-/// `X-Forwarded-For` counts only when it comes from a reverse proxy: a loopback peer, or
-/// any peer when `trust_proxy_headers` is set (proxy in another container or host). Even
-/// then only the rightmost address is used, because the proxy appends it; entries before
-/// it, and `CF-Connecting-IP`, may be passed through from the client. Cloudflare Tunnel
-/// and Caddy both put the client address in the rightmost position.
-pub fn client_rate_key(req: &HttpRequest, peer_ip: &str, trust_proxy_headers: bool) -> String {
-    let from_proxy = trust_proxy_headers
-        || peer_ip
+/// An IP address or CIDR prefix allowed to supply forwarding headers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedProxy {
+    addr: IpAddr,
+    prefix_len: u8,
+}
+
+impl TrustedProxy {
+    /// Parse a single IPv4/IPv6 address or CIDR range (e.g. `127.0.0.1` or `10.0.0.0/8`).
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let s = raw.trim();
+        if s.is_empty() {
+            return Err("empty trusted proxy entry".to_string());
+        }
+        let (addr_str, prefix_str) = match s.split_once('/') {
+            Some((a, p)) => (a.trim(), Some(p.trim())),
+            None => (s, None),
+        };
+        let addr = addr_str
             .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.to_canonical().is_loopback());
-    if !from_proxy {
+            .map_err(|_| format!("invalid trusted proxy address: {raw}"))?
+            .to_canonical();
+        let max_bits = match addr {
+            IpAddr::V4(_) => 32u8,
+            IpAddr::V6(_) => 128u8,
+        };
+        let prefix_len = match prefix_str {
+            Some(p) => {
+                let bits = p
+                    .parse::<u8>()
+                    .map_err(|_| format!("invalid trusted proxy prefix: {raw}"))?;
+                if bits > max_bits {
+                    return Err(format!("trusted proxy prefix out of range: {raw}"));
+                }
+                bits
+            }
+            None => max_bits,
+        };
+        Ok(Self { addr, prefix_len })
+    }
+
+    pub fn matches(&self, candidate: IpAddr) -> bool {
+        let candidate = candidate.to_canonical();
+        match (self.addr, candidate) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => {
+                if self.prefix_len == 0 {
+                    return true;
+                }
+                let mask = u32::MAX << (32 - self.prefix_len);
+                (u32::from(net) & mask) == (u32::from(ip) & mask)
+            }
+            (IpAddr::V6(net), IpAddr::V6(ip)) => {
+                if self.prefix_len == 0 {
+                    return true;
+                }
+                let mask = u128::MAX << (128 - self.prefix_len);
+                (u128::from(net) & mask) == (u128::from(ip) & mask)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Parse a comma-separated list of IP addresses or CIDR ranges.
+pub fn parse_trusted_proxy_ips(raw: &str) -> Result<Vec<TrustedProxy>, String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(TrustedProxy::parse)
+        .collect()
+}
+
+/// Parse a slice of raw IP/CIDR strings into [`TrustedProxy`] entries.
+pub fn parse_trusted_proxy_list(entries: &[String]) -> Result<Vec<TrustedProxy>, String> {
+    entries
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(TrustedProxy::parse)
+        .collect()
+}
+
+/// Whether `peer_ip` matches the trusted proxy configuration.
+///
+/// When `trusted_proxies` is empty, only loopback peers match.
+pub fn is_trusted_proxy_peer(peer_ip: &str, trusted_proxies: &[TrustedProxy]) -> bool {
+    let Ok(ip) = peer_ip.parse::<IpAddr>() else {
+        return false;
+    };
+    let ip = ip.to_canonical();
+    if trusted_proxies.is_empty() {
+        ip.is_loopback()
+    } else {
+        trusted_proxies.iter().any(|entry| entry.matches(ip))
+    }
+}
+
+/// Derive a client key for rate limiting and unauthenticated per-IP connection limits.
+///
+/// Forwarding headers are ignored unless `trust_proxy_headers` is enabled AND `peer_ip`
+/// matches `trusted_proxies` (loopback only when `trusted_proxies` is empty).
+/// Even then only the rightmost valid address of `X-Forwarded-For` is used, because the
+/// proxy appends it; earlier entries and `CF-Connecting-IP` may be passed through from
+/// the client. Cloudflare Tunnel and Caddy both put the client address in the rightmost
+/// position.
+pub fn client_rate_key_with_proxies(
+    req: &HttpRequest,
+    peer_ip: &str,
+    trust_proxy_headers: bool,
+    trusted_proxies: &[TrustedProxy],
+) -> String {
+    if !trust_proxy_headers || !is_trusted_proxy_peer(peer_ip, trusted_proxies) {
         return peer_ip.to_string();
     }
     req.header("x-forwarded-for")
         .and_then(|v| v.rsplit(',').next())
         .and_then(|v| v.trim().parse::<IpAddr>().ok())
         .map_or_else(|| peer_ip.to_string(), |ip| ip.to_string())
+}
+
+/// Convenience wrapper for [`client_rate_key_with_proxies`] with the default loopback allowlist.
+pub fn client_rate_key(req: &HttpRequest, peer_ip: &str, trust_proxy_headers: bool) -> String {
+    client_rate_key_with_proxies(req, peer_ip, trust_proxy_headers, &[])
 }
 
 /// Sliding-window in-memory brute-force rate limiter for `/api/auth/login`.
@@ -2166,16 +2271,47 @@ mod tests {
             ("CF-Connecting-IP", "192.0.2.1"),
             ("X-Forwarded-For", "10.0.0.1, 198.51.100.7"),
         ]);
-        // Reached directly: headers are the client's own words.
+        // Disabled: forwarding headers are ignored even from loopback peers.
         assert_eq!(client_rate_key(&req, "203.0.113.9", false), "203.0.113.9");
-        // Behind a local proxy, or one the operator vouches for.
-        assert_eq!(client_rate_key(&req, "127.0.0.1", false), "198.51.100.7");
-        assert_eq!(client_rate_key(&req, "::ffff:127.0.0.1", false), "198.51.100.7");
-        assert_eq!(client_rate_key(&req, "172.18.0.3", true), "198.51.100.7");
+        assert_eq!(client_rate_key(&req, "127.0.0.1", false), "127.0.0.1");
+        assert_eq!(client_rate_key(&req, "::ffff:127.0.0.1", false), "::ffff:127.0.0.1");
+
+        // Enabled with default (empty) allowlist: only loopback peers are trusted.
+        assert_eq!(client_rate_key(&req, "127.0.0.1", true), "198.51.100.7");
+        assert_eq!(client_rate_key(&req, "::ffff:127.0.0.1", true), "198.51.100.7");
+        assert_eq!(client_rate_key(&req, "::1", true), "198.51.100.7");
+        assert_eq!(client_rate_key(&req, "172.18.0.3", true), "172.18.0.3");
+        assert_eq!(client_rate_key(&req, "203.0.113.9", true), "203.0.113.9");
+
+        // Enabled with explicit allowlist: only matching peers are trusted.
+        let proxies = parse_trusted_proxy_ips("172.18.0.0/16, 2001:db8::1").unwrap();
+        assert_eq!(
+            client_rate_key_with_proxies(&req, "172.18.0.3", true, &proxies),
+            "198.51.100.7"
+        );
+        assert_eq!(
+            client_rate_key_with_proxies(&req, "2001:db8::1", true, &proxies),
+            "198.51.100.7"
+        );
+        assert_eq!(
+            client_rate_key_with_proxies(&req, "127.0.0.1", true, &proxies),
+            "127.0.0.1"
+        );
+        assert_eq!(
+            client_rate_key_with_proxies(&req, "172.19.0.1", true, &proxies),
+            "172.19.0.1"
+        );
+        // Flag still required even if peer is in allowlist.
+        assert_eq!(
+            client_rate_key_with_proxies(&req, "172.18.0.3", false, &proxies),
+            "172.18.0.3"
+        );
 
         let junk = make_req(&[("X-Forwarded-For", "198.51.100.7, not-an-ip")]);
-        assert_eq!(client_rate_key(&junk, "127.0.0.1", false), "127.0.0.1");
-        assert_eq!(client_rate_key(&make_req(&[]), "127.0.0.1", false), "127.0.0.1");
+        assert_eq!(client_rate_key(&junk, "127.0.0.1", true), "127.0.0.1");
+        assert_eq!(client_rate_key(&make_req(&[]), "127.0.0.1", true), "127.0.0.1");
+        assert!(parse_trusted_proxy_ips("not-an-ip").is_err());
+        assert!(parse_trusted_proxy_ips("10.0.0.0/33").is_err());
     }
 
     #[test]
