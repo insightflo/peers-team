@@ -331,11 +331,6 @@
 
     const mobPane = state.areaViewMode === 'baalda' ? 'baalda' : (state.mobAreaPane || 'cards');
     const modeSwitchHtml = `
-      <div class="seg-pill work-view-seg" role="group" aria-label="할일 하위 보기 전환">
-        <button type="button" data-work-subtab="tasks" aria-pressed="false">할일</button>
-        <button type="button" data-work-subtab="areas" class="active" aria-pressed="true">영역·브랜치</button>
-        <button type="button" data-work-subtab="inflight" aria-pressed="false">PR·배포</button>
-      </div>
       <div class="seg-pill" id="areaModeSwitch">
         <button type="button" data-amode="map" class="${state.areaViewMode === 'map' ? 'active' : ''}">영역·브랜치 맵 (기본)</button>
         <button type="button" data-amode="baalda" class="${state.areaViewMode === 'baalda' ? 'active' : ''}">영역 권한 보드</button>
@@ -350,6 +345,7 @@
 
     if (state.areaViewMode === 'baalda') {
       el.innerHTML = `
+        ${renderAllViewBackBarHtml('영역 모두 보기')}
         <div class="toolbar area-toolbar">
           <div class="toolbar-left">
             ${modeSwitchHtml}
@@ -370,6 +366,7 @@
     if (state.areaViewMode === 'table') {
       const sortArrow = k => state.areaSortKey === k ? (state.areaSortDir > 0 ? ' ▲' : ' ▼') : '';
       el.innerHTML = `
+        ${renderAllViewBackBarHtml('영역 모두 보기')}
         <div class="toolbar">
           <div class="toolbar-left">
             ${modeSwitchHtml}
@@ -607,6 +604,7 @@
     }).join('');
 
     el.innerHTML = `
+      ${renderAllViewBackBarHtml('영역 모두 보기')}
       <div class="toolbar area-toolbar">
         <div class="toolbar-left">
           ${modeSwitchHtml}
@@ -868,9 +866,7 @@
     }));
     el.querySelectorAll('[data-jump-thread]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
-      state.activeThreadId = b.dataset.jumpThread;
-      await switchTab('threads');
-      await openThreadInspector(b.dataset.jumpThread);
+      await openRef({ kind: 'decision', id: b.dataset.jumpThread });
     }));
     el.querySelectorAll('[data-rebase-area]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
@@ -951,4 +947,5 @@
       if (t) openTaskInspector(t);
     }));
     initAreasPanZoomViewports(el);
+    bindAllViewBackBar(el);
   }

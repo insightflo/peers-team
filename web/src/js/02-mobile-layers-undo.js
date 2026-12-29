@@ -343,9 +343,11 @@
       <div class="insp-sec" style="padding:10px">
         <h4>빠른 이동</h4>
         <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px">
-          ${Object.entries(TAB_META).map(([k, m]) =>
-            `<button type="button" class="btn sm ${state.tab === k ? 'primary' : ''}" data-mob-dr-tab="${k}" style="justify-content:flex-start">${esc(m.num)} ${esc(m.label)}</button>`
-          ).join('')}
+          ${['portfolio', 'wbs', 'tasks', 'threads', 'devices'].map(k => {
+            const m = TAB_META[k];
+            const isActive = (state.tab === 'areas' || state.tab === 'inflight') ? k === 'tasks' : state.tab === k;
+            return `<button type="button" class="btn sm ${isActive ? 'primary' : ''}" data-mob-dr-tab="${k}" style="justify-content:flex-start">${esc(m.num)} ${esc(m.label)}</button>`;
+          }).join('')}
         </div>
       </div>
       <div class="insp-sec" style="padding:10px">
@@ -374,7 +376,7 @@
         <details class="mob-drawer-adv">
           <summary>저장된 필터 뷰 (${saved.length})</summary>
           <div class="mob-drawer-adv-body">
-          ${saved.map(v => `<button type="button" class="mob-sheet-row" data-mob-dr-view="${esc(v.id)}"><span>★ ${esc(v.name)}</span><span class="badge">${esc(TAB_META[v.tab]?.label || v.tab)}</span></button>`).join('')}
+          ${saved.map((v, idx) => `<button type="button" class="mob-sheet-row" data-mob-dr-view-idx="${idx}"><span>★ ${esc(v.name)}</span><span class="badge">${esc(TAB_META[resolveLegacyTab(v.tab)]?.label || v.tab)}</span></button>`).join('')}
           </div>
         </details>` : ''}
       <details class="mob-drawer-adv">
@@ -400,16 +402,11 @@
       syncTabUi();
       await refreshAll();
     }));
-    body.querySelectorAll('[data-mob-dr-view]').forEach(b => b.addEventListener('click', async () => {
-      const v = saved.find(x => x.id === b.dataset.mobDrView);
+    body.querySelectorAll('[data-mob-dr-view-idx]').forEach(b => b.addEventListener('click', async () => {
+      const v = saved[Number(b.dataset.mobDrViewIdx)];
       if (!v) return;
       closeMobDrawer();
-      state.projectId = v.projectId || '';
-      state.milestoneId = v.milestoneId || '';
-      state.search = v.search || '';
-      syncSearchInputUi();
-      await switchTab(v.tab || 'portfolio');
-      await refreshAll();
+      await applySavedView(v);
     }));
     body.querySelector('#btnMobDrProjSheet')?.addEventListener('click', () => { closeMobDrawer(); openMobProjSheet(); });
     body.querySelector('#btnMobDrArchived')?.addEventListener('click', async () => {
@@ -444,11 +441,6 @@
     syncMobInstallUi();
     const s = document.getElementById('mobMoreSheet');
     if (s) {
-      s.querySelectorAll('[data-mob-more-tab]').forEach(b => {
-        const on = b.dataset.mobMoreTab === state.tab;
-        b.classList.toggle('active', on);
-        b.setAttribute('aria-current', on ? 'page' : 'false');
-      });
       const projVal = document.getElementById('mobMoreProjVal');
       const curProj = state.projects.find(p => p.project_id === state.projectId);
       if (projVal) projVal.textContent = curProj ? curProj.name : `전체 (${state.projects.length})`;
@@ -754,8 +746,28 @@
       scrollTop: mainEl ? Math.round(mainEl.scrollTop) : 0,
       label: mobReturnLabelFor(state.tab)
     });
-    await switchTab(targetTab);
     const jumpId = String(opts.id || '');
+    if (targetTab === 'inflight') {
+      if (jumpId && (opts.kind === 'pr' || opts.kind === 'inflight')) {
+        await openRef({ kind: 'pr', id: jumpId });
+      } else {
+        await openList({ kind: 'pr', filter: state.projectId ? { project: state.projectId } : {} });
+      }
+      showMobReturnPill(state.mobReturnStack.length ? state.mobReturnStack[state.mobReturnStack.length - 1].label : '');
+      triggerMobHaptic();
+      return;
+    }
+    if (targetTab === 'areas') {
+      if (jumpId && opts.kind === 'area') {
+        await openRef({ kind: 'area', id: jumpId });
+      } else {
+        await openList({ kind: 'area', filter: state.projectId ? { project: state.projectId } : {} });
+      }
+      showMobReturnPill(state.mobReturnStack.length ? state.mobReturnStack[state.mobReturnStack.length - 1].label : '');
+      triggerMobHaptic();
+      return;
+    }
+    await switchTab(targetTab);
     if (jumpId && opts.kind === 'thread') {
       state.activeThreadId = jumpId;
       state.threadViewMode = 'room';
@@ -790,7 +802,9 @@
     const prev = state.mobReturnStack.pop();
     hideMobReturnPill(false);
     if (!prev) return;
-    await switchTab(prev.tab);
+    if (prev.tab === 'inflight') await openList({ kind: 'pr', filter: state.projectId ? { project: state.projectId } : {} });
+    else if (prev.tab === 'areas') await openList({ kind: 'area', filter: state.projectId ? { project: state.projectId } : {} });
+    else await switchTab(prev.tab);
     const mainEl = document.getElementById('mainView');
     if (mainEl && prev.scrollTop) mainEl.scrollTop = prev.scrollTop;
     triggerMobHaptic();

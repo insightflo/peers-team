@@ -487,7 +487,11 @@
     return `
       <div class="mob-insp-jump-row" role="group" aria-label="관련 항목 바로가기">
         ${list.map(c => {
-          const refAttr = (c.refKind && c.id) ? ` data-ref="${esc(`${c.refKind}:${c.id}`)}"` : ` data-insp-jump="${esc(c.tab)}" data-jump-id="${esc(c.id || '')}" data-jump-kind="${esc(c.kind || 'tab')}"`;
+          const refAttr = (c.refKind && c.id)
+            ? ` data-ref="${esc(`${c.refKind}:${c.id}`)}"`
+            : (c.listKind
+              ? ` data-list="${esc(c.listKind)}"${c.filter ? ` data-filter="${esc(c.filter)}"` : ''}`
+              : ` data-insp-jump="${esc(c.tab)}" data-jump-id="${esc(c.id || '')}" data-jump-kind="${esc(c.kind || 'tab')}"`);
           return `<button type="button" class="mob-insp-jump-chip"${refAttr} title="${esc(c.title || c.label)}">${esc(c.label)} <span aria-hidden="true">↗</span></button>`;
         }).join('')}
       </div>`;
@@ -1887,10 +1891,18 @@
       </div>
       ${mobInspJumpChipsHtml([
         activeTasks.length ? { tab: 'tasks', label: '할일 보드', title: '할일 보드에서 이 영역 과제 보기' } : null,
-        openPrItems.length ? { tab: 'inflight', label: '열린 PR', title: 'PR·배포 화면 열기' } : null,
+        openPrItems.length ? { listKind: 'pr', filter: a.project_id ? `project=${a.project_id}` : '', label: '열린 PR', title: 'PR 모두 보기 화면 열기' } : null,
+        { listKind: 'area', filter: a.project_id ? `project=${a.project_id}` : '', label: '영역 모두 보기', title: '영역 맵·권한 보드·Git 그래프 열기' },
         areaThreads[0] ? { refKind: 'decision', id: areaThreads[0].thread_id, label: '결정 열기', title: '연결된 결정·논의 열기' } : null,
       ])}
     `;
+    const areaActRowHtml = `
+      <div class="insp-sec">
+        <div class="insp-area-actions">
+          ${!rfApproved ? `<button type="button" class="btn sm emerald" id="btnInspApproveArea">영역 승인</button>` : ''}
+          <button type="button" class="btn sm${(a.drift_count || 0) > 0 ? ' danger-outline' : ''}" id="btnInspRebaseArea">리베이스${(a.drift_count || 0) > 0 ? ` (${esc(a.drift_count)})` : ''}</button>
+        </div>
+      </div>`;
     // ---- UXI-R05 (#57): 브랜치 커밋 이력 (최대 10건 · SHA 복사 · GitHub 링크) ----
     const inspCommits = uxiAreaCommits(a).slice(0, 10);
     const uxiBranchCommitsHtml = list => list.length
@@ -1907,6 +1919,7 @@
         </div>
       </div>` : '';
     setInspector('영역', a.name, `${rfSummaryHtml}
+      ${areaActRowHtml}
       ${uxiViolHtml}
       <div class="insp-sec">
         <h4>브랜치 커밋 이력 <span class="badge">${inspCommits.length}건</span></h4>
@@ -1919,7 +1932,6 @@
             ${ownerHtml ? `<div style="font-size:11.5px"><b>담당 컴퓨터:</b> ${ownerHtml}</div>` : ''}
             <div style="font-size:11.5px"><b>승인자:</b> ${esc(a.approved_by || '미승인')}</div>
             <div style="font:500 11px var(--mono);background:var(--surface);padding:6px;border-radius:6px;border:1px solid var(--border)">${esc(parseList(a.scope_globs).join('\n'))}</div>
-            ${!a.approved_by ? `<button class="btn sm emerald" id="btnInspApproveArea">영역 승인</button>` : ''}
           </div>
         </details>
       </div>
@@ -1959,9 +1971,35 @@
         await switchTab('threads');
         await openThreadInspector(th.thread_id);
       } else if (Number(a.open_pr_number || 0) > 0) {
-        await switchTab('inflight');
+        await openRef({ kind: 'pr', id: String(a.open_pr_number) });
       } else {
         toast('연결된 위반 스레드나 열린 PR이 없습니다.', 'info');
+      }
+    });
+
+    document.getElementById('btnInspRebaseArea')?.addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        if (a.project_id && a.project_id !== activeProjectIdFallback()) {
+          await api('/api/tasks', {
+            method: 'POST',
+            body: JSON.stringify({
+              project_id: a.project_id,
+              area_id: a.area_id,
+              title: `[rebase] ${a.name} 브랜치 최신화`,
+              priority: 'P1'
+            })
+          });
+          toast('리베이스 과제가 생성되었습니다.', 'ok');
+          await refreshAll();
+        } else {
+          await createRebaseTask(a.area_id, a.name);
+        }
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        btn.disabled = false;
       }
     });
 
