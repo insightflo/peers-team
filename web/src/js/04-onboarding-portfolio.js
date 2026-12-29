@@ -1100,7 +1100,7 @@
     const prefs = loadPfPrefs();
     state.pfExpandedTodos = state.pfExpandedTodos || new Set();
     const baseProjs = state.projects.filter(p => matchSearch(p.name, p.project_id, p.repo, p.description, p.deploy_env));
-    const isRiskProj = p => {
+    const hasProjRisk = p => {
       const s = p.summary || {};
       return (s.task_blocked || 0) > 0 || (s.drift_count || 0) > 0 || (s.inbox_count || 0) > 0;
     };
@@ -1109,12 +1109,12 @@
       return p.status === 'archived' || (total > 0 && done >= total);
     };
     const cntAll = baseProjs.length;
-    const cntRisk = baseProjs.filter(isRiskProj).length;
+    const cntRisk = baseProjs.filter(hasProjRisk).length;
     const cntActive = baseProjs.filter(p => p.status === 'active' && !isDoneProj(p)).length;
     const cntDone = baseProjs.filter(isDoneProj).length;
 
     let projs = baseProjs.filter(p => {
-      if (prefs.filter === 'risk') return isRiskProj(p);
+      if (prefs.filter === 'risk') return hasProjRisk(p);
       if (prefs.filter === 'active') return p.status === 'active' && !isDoneProj(p);
       if (prefs.filter === 'done') return isDoneProj(p);
       return true;
@@ -1124,7 +1124,6 @@
       const s = p.summary || {};
       return (s.task_blocked || 0) * 10 + (s.drift_count || 0) * 5 + (s.inbox_count || 0) * 3;
     };
-    const pctOf = p => readHubProgress(p.summary, { doneKey: 'task_done', totalKey: 'task_total' }).pct;
     const openTodosOf = p => {
       const rt = p.summary?.repo_todos;
       return rt ? Math.max(0, (Number(rt.total) || 0) - (Number(rt.done) || 0)) : 0;
@@ -1138,125 +1137,110 @@
     projs.sort((a, b) => {
       const pinDiff = Number(prefs.pinned.has(b.project_id)) - Number(prefs.pinned.has(a.project_id));
       if (pinDiff !== 0) return pinDiff;
-      if (prefs.sort === 'pct') return pctOf(b) - pctOf(a);
+      if (prefs.sort === 'pct') {
+        return readHubProgress(b.summary, { doneKey: 'task_done', totalKey: 'task_total' }).pct
+          - readHubProgress(a.summary, { doneKey: 'task_done', totalKey: 'task_total' }).pct;
+      }
       if (prefs.sort === 'todos') return openTodosOf(b) - openTodosOf(a);
       if (prefs.sort === 'active') return liveRunOfSummary(b.summary) - liveRunOfSummary(a.summary);
       if (prefs.sort === 'name') return String(a.name || '').localeCompare(String(b.name || ''));
       return riskScore(b) - riskScore(a) || liveRunOfSummary(b.summary) - liveRunOfSummary(a.summary);
     });
 
-    const activeCnt = baseProjs.filter(p => p.status === 'active').length;
-    let tTotal = 0, tDone = 0, inboxTotal = 0, driftTotal = 0, blockedTotal = 0, openTodoTotal = 0;
-    baseProjs.forEach(p => {
-      const s = p.summary || {};
-      tTotal += s.task_total || 0;
-      tDone += s.task_done || 0;
-      inboxTotal += s.inbox_count || 0;
-      driftTotal += s.drift_count || 0;
-      blockedTotal += s.task_blocked || 0;
-      openTodoTotal += openTodosOf(p);
-    });
-    const avgPct = tTotal ? Math.round((tDone / tTotal) * 100) : 0;
-    const hubKpi = state.overview?.kpi || {};
-    const liveDevsList = (state.devices || []).filter(d => !isDeviceRevoked(d));
-    const devCounts = summarizeDevicePresence(liveDevsList, hubKpi);
-    const onlineDevs = devCounts.online;
-    const totalDevs = devCounts.total;
-    const quietDevs = devCounts.quiet;
-    const quietDevsList = liveDevsList
-      .map(d => ({ d, meta: devicePresenceMeta(d) }))
-      .filter(x => x.meta.quiet);
-    let totalSlots = 0, activeSlots = 0;
-    liveDevsList.forEach(d => {
-      const devQuiet = devicePresenceMeta(d).quiet;
-      (d.members || []).forEach(m => {
-        totalSlots += Number(m.capacity || 1);
-        const rawActive = Number(m.active_tasks || 0);
-        const quietTasks = (m.quiet_tasks !== undefined && m.quiet_tasks !== null && Number.isFinite(Number(m.quiet_tasks)))
-          ? Math.max(0, Number(m.quiet_tasks))
-          : (devQuiet ? rawActive : 0);
-        activeSlots += Math.max(0, rawActive - quietTasks);
-      });
-    });
-    const devKpiSubParts = [];
-    if (devCounts.slow > 0) devKpiSubParts.push(`응답 지연 ${devCounts.slow}`);
-    if (quietDevs > 0) {
-      if (quietDevs === 1 && quietDevsList.length === 1) {
-        devKpiSubParts.push(`조용한 장치 1 (${quietDevsList[0].meta.lbl})`);
-      } else {
-        devKpiSubParts.push(`조용한 장치 ${quietDevs}`);
-      }
-    }
-    devKpiSubParts.push(`가동 슬롯 ${activeSlots}/${totalSlots}`);
-    const devKpiSub = devKpiSubParts.join(' · ');
-    const devKpiTitle = quietDevsList.length
-      ? `⑥ 팀원·장치로 이동 — ${quietDevsList.map(x => `${x.d.display_name || x.d.host_id}: ${x.meta.lbl}`).join(', ')}`
-      : '⑥ 팀원·장치로 이동';
     const msAll = state.overview?.milestones || [];
-    const healthAlertMs = msAll
-      .filter(m => {
-        if (!m) return false;
-        const st = String(m.status || '').trim().toLowerCase();
-        if (st === 'done' || st === 'cancelled') return false;
-        const h = resolveMilestoneHealth(m).health;
-        return h === 'late' || h === 'at_risk';
-      })
-      .sort((a, b) => {
-        const ha = resolveMilestoneHealth(a);
-        const hb = resolveMilestoneHealth(b);
-        const rDiff = (ha.health === 'late' ? 0 : 1) - (hb.health === 'late' ? 0 : 1);
-        if (rDiff !== 0) return rDiff;
-        if (ha.health === 'late') {
-          const oa = ha.daysOverdue ?? -1;
-          const ob = hb.daysOverdue ?? -1;
-          if (oa !== ob) return ob - oa;
-        }
-        const la = ha.daysLeft ?? 1e9;
-        const lb = hb.daysLeft ?? 1e9;
-        if (la !== lb) return la - lb;
-        return Number(a.due_at || 0) - Number(b.due_at || 0);
-      });
-    const lateFromList = healthAlertMs.filter(m => resolveMilestoneHealth(m).health === 'late').length;
-    const riskFromList = healthAlertMs.filter(m => resolveMilestoneHealth(m).health === 'at_risk').length;
-    const kpiLate = (hubKpi.late_milestones !== undefined && hubKpi.late_milestones !== null && Number.isFinite(Number(hubKpi.late_milestones)))
-      ? Math.max(0, Number(hubKpi.late_milestones))
-      : lateFromList;
-    const kpiAtRiskRaw = hubKpi.at_risk_milestones ?? hubKpi.at_risk;
-    const kpiAtRisk = (kpiAtRiskRaw !== undefined && kpiAtRiskRaw !== null && Number.isFinite(Number(kpiAtRiskRaw)))
-      ? Math.max(0, Number(kpiAtRiskRaw))
-      : riskFromList;
-    const milestoneHealthStripHtml = (healthAlertMs.length > 0 || kpiLate > 0 || kpiAtRisk > 0) ? `
-      <section class="uxi-ms-health-strip uxi-signpost ${kpiLate > 0 ? 'has-late' : 'only-risk'}" aria-label="지연·위험 마일스톤 알림">
-        <div class="uxi-ms-health-lead">
-          <span class="dot ${kpiLate > 0 ? 'danger' : 'warn'}" aria-hidden="true"></span>
-          <b>마일스톤 주의</b>
-          ${kpiLate > 0 ? `<span class="badge danger">지연 ${kpiLate}</span>` : ''}
-          ${kpiAtRisk > 0 ? `<span class="badge warn">위험 ${kpiAtRisk}</span>` : ''}
-        </div>
-        ${healthAlertMs.length ? `<div class="uxi-ms-health-items" role="group" aria-label="지연·위험 마일스톤 바로가기">${healthAlertMs.map(m => {
-          const mh = resolveMilestoneHealth(m);
-          const isLate = mh.health === 'late';
-          const tagLbl = isLate ? '지연' : '위험';
-          const daysLbl = isLate
-            ? (mh.daysOverdue !== null && mh.daysOverdue > 0 ? `${mh.daysOverdue}일 지남` : '마감 지남')
-            : (mh.daysLeft !== null
-              ? (mh.daysLeft > 0 ? `${mh.daysLeft}일 남음` : (mh.daysLeft === 0 ? '오늘 마감' : `${Math.abs(mh.daysLeft)}일 지남`))
-              : '');
-          const filteredReasons = mh.reasons.filter(r => {
-            if (!daysLbl) return true;
-            if (r === daysLbl || r.includes(daysLbl)) return false;
-            if (isLate && /마감\s*(?:\d+\s*일\s*)?지남/.test(r)) return false;
-            if (!isLate && mh.daysLeft !== null && /(?:오늘\s*마감|\d+\s*일\s*(?:남음|지남))/.test(r)) return false;
-            return true;
-          });
-          const reasonsTxt = filteredReasons.join(' · ');
-          const msName = m.title || fmtHumanId(m.milestone_id, 'milestone');
-          const tip = [msName, daysLbl, reasonsTxt].filter(Boolean).join(' · ');
-          return `<button type="button" class="uxi-ms-health-chip ${isLate ? 'is-late' : 'is-at-risk'}" data-jump-ms="${esc(m.milestone_id)}" data-jump-ms-proj="${esc(m.project_id || '')}" title="${esc(tip)}"><span class="uxi-ms-h-tag">${tagLbl}</span><b>${esc(msName)}</b>${daysLbl ? `<span class="uxi-ms-h-days">${esc(daysLbl)}</span>` : ''}${reasonsTxt ? `<span class="uxi-ms-h-reasons">${esc(reasonsTxt)}</span>` : ''}<span aria-hidden="true">→</span></button>`;
-        }).join('')}</div>` : ''}
-      </section>` : '';
-    const hubInboxCount = resolveHubInboxCount(state.overview, state.inbox, inboxTotal);
+    const wbsMsById = new Map(((state.wbs && Array.isArray(state.wbs.milestones)) ? state.wbs.milestones : []).map(m => [m.milestone_id, m]));
+    const homeMilestones = Array.isArray(state.overview?.milestones)
+      ? state.overview.milestones.map(m => {
+          const w = wbsMsById.get(m.milestone_id);
+          return w ? { ...m, bottlenecks: m.bottlenecks ?? w.bottlenecks, verified_count: m.verified_count ?? w.verified_count } : m;
+        })
+      : null;
+    const homeModel = buildHomeModel({
+      tasks: Array.isArray(state.tasks) ? state.tasks : null,
+      milestones: homeMilestones,
+      devices: Array.isArray(state.devices) ? state.devices : null,
+      inbox: Array.isArray(state.inbox) ? state.inbox : null,
+      flow: state.overview?.flow ?? state.flow ?? null,
+      projects: Array.isArray(state.projects) ? state.projects : [],
+      projectId: state.projectId || '',
+      now: Date.now(),
+      overview: state.overview || null,
+    });
     const ringR = 22, ringC = +(2 * Math.PI * ringR).toFixed(2);
+
+    const hmStatus = homeModel.status;
+    const hmStatusCtaHtml = hmStatus.milestoneId
+      ? `<button type="button" class="btn sm hm-status-cta" data-jump-ms="${esc(hmStatus.milestoneId)}" data-jump-ms-proj="${esc(hmStatus.projectId || '')}">목표 보기 →</button>`
+      : ((hmStatus.rule === 3 || hmStatus.rule === 4)
+        ? `<button type="button" class="btn sm hm-status-cta" data-home-jump="tasks">할일 보기 →</button>`
+        : '');
+    const hmStatusHtml = `
+      <section class="hm-status tone-${esc(hmStatus.tone)}" role="status" aria-live="polite" aria-label="현재 상태 요약">
+        <div class="hm-status-main">
+          <span class="hm-status-dot" aria-hidden="true"></span>
+          <div class="hm-status-copy">
+            <h3 class="hm-status-headline">${esc(hmStatus.headline)}</h3>
+            ${hmStatus.subtext ? `<p class="hm-status-sub">${esc(hmStatus.subtext)}</p>` : ''}
+          </div>
+        </div>
+        ${hmStatusCtaHtml ? `<div class="hm-status-acts">${hmStatusCtaHtml}</div>` : ''}
+      </section>`;
+
+    const hmKpiHtml = `
+      <section class="kpi-grid-4 hm-kpi-grid" aria-label="핵심 지표 4개">
+        ${homeModel.kpis.map(k => {
+          const isActive = (k.key === 'progress' && prefs.filter === 'done') || (k.key === 'late' && prefs.filter === 'risk');
+          const toneCls = k.tone === 'danger' ? 'hm-kpi-danger' : (k.tone === 'warn' ? 'warn' : '');
+          const ariaLabel = `${k.label}: ${k.display}${k.sub ? ` (${k.sub})` : ''}`;
+          return `<div class="kpi-card clickable ${toneCls} ${isActive ? 'kpi-active' : ''}" role="button" tabindex="0" data-hm-kpi="${esc(k.key)}" aria-label="${esc(ariaLabel)}">
+            <span class="k-lbl">${esc(k.label)}</span>
+            <span class="k-val tabular-nums">${esc(k.display)}</span>
+            <span class="k-sub">${esc(k.sub)}</span>
+          </div>`;
+        }).join('')}
+      </section>`;
+
+    const hmInboxCountLbl = homeModel.inboxItems.length > 5
+      ? `상위 5 / ${homeModel.inboxItems.length}건`
+      : (homeModel.inboxHasData ? `${homeModel.inboxItems.length}건` : '집계 없음');
+    const hmInboxBodyHtml = homeModel.topInbox.length > 0
+      ? `<div class="hm-inbox-list" id="homeInboxList">
+          ${homeModel.topInbox.map((row, idx) => `
+            <div class="hm-inbox-item" data-hm-row="${idx}">
+              <div class="hm-inbox-row">
+                <span class="hm-kind-pill tone-${esc(row.tone)}">${esc(row.kindLabel)}</span>
+                <div class="hm-inbox-copy">
+                  <div class="hm-inbox-title" title="${esc(row.title)}">${esc(row.title)}</div>
+                  <div class="hm-inbox-reason">${esc(row.reason)}</div>
+                </div>
+                <div class="hm-inbox-acts">
+                  ${row.actions.map(act => `<button type="button" class="btn sm ${act.primary ? 'primary' : ''}" data-hm-act="${esc(act.action)}" data-hm-target-type="${esc(act.targetType)}" data-hm-target-id="${esc(act.targetId)}" data-hm-inbox-kind="${esc(act.inboxKind || '')}" data-hm-proj="${esc(row.projectId || '')}" aria-label="${esc(`${row.title} ${act.label}`)}">${esc(act.label)}</button>`).join('')}
+                </div>
+              </div>
+              <div class="hm-row-err" role="alert" hidden></div>
+            </div>
+          `).join('')}
+        </div>`
+      : (!homeModel.inboxHasData
+        ? `<div class="hm-inbox-empty">
+            <p>확인할 일 집계를 아직 불러오지 못했어요.</p>
+            <button type="button" class="btn sm primary" id="btnHmRetryInbox">다시 불러오기</button>
+          </div>`
+        : `<div class="hm-inbox-empty">
+            <p>지금 확인할 일이 없어요.</p>
+            <button type="button" class="btn sm" data-home-jump="tasks">할일 보드 보기</button>
+          </div>`);
+    const hmInboxHtml = `
+      <section class="hm-inbox" aria-label="확인할 일">
+        <div class="hm-inbox-head">
+          <div class="hm-inbox-head-left">
+            <h3 class="hm-inbox-heading">확인할 일</h3>
+            <span class="hm-inbox-cnt tabular-nums">${esc(hmInboxCountLbl)}</span>
+          </div>
+          ${homeModel.inboxOverflowCount > 0 ? `<button type="button" class="btn xs ghost" data-home-jump="threads">전체 보기 (+${homeModel.inboxOverflowCount}) →</button>` : ''}
+        </div>
+        ${hmInboxBodyHtml}
+      </section>`;
 
     const sparkBarHtml = s => {
       const tot = Math.max(1, s.task_total || 0);
@@ -1268,58 +1252,6 @@
       const tip = `완료 ${s.task_done || 0} · 실행 ${liveRun} · 차단 ${s.task_blocked || 0} · 대기 ${Math.max(0, (s.task_total || 0) - (s.task_done || 0) - liveRun - (s.task_blocked || 0))}`;
       return `<div class="pf-spark" title="${esc(tip)}" aria-label="${esc(tip)}">${d ? `<span class="pf-spark-seg done" style="width:${d}%"></span>` : ''}${r ? `<span class="pf-spark-seg run" style="width:${r}%"></span>` : ''}${blk ? `<span class="pf-spark-seg blk" style="width:${blk}%"></span>` : ''}${q ? `<span class="pf-spark-seg q" style="width:${q}%"></span>` : ''}</div>`;
     };
-
-    const urgentPrIds = new Set();
-    (state.inflight?.sections || []).forEach(sec => (sec.items || []).forEach(it => {
-      const hasPr = it && it.pr_number !== null && it.pr_number !== undefined && it.pr_number !== '';
-      if (!hasPr) return;
-      const ciRaw = String(it.ci_status != null ? it.ci_status : '').trim().toLowerCase();
-      const ciFail = ciRaw === 'failing';
-      const mergeDirty = String(it.mergeable_state || '').trim().toLowerCase() === 'dirty';
-      const oneWay = it.merge_danger_door === 'one-way';
-      const isReview = sec.key === 'ready_review' || sec.key === 'to_approve' || it.section === 'ready_review' || it.section === 'to_approve';
-      const blockedNoCiFail = String(it.status || '').trim().toLowerCase() === 'blocked' && !ciFail && !mergeDirty && !oneWay && !isReview;
-      if (!blockedNoCiFail && (it.need_you || ciFail || mergeDirty || oneWay || isReview)) {
-        urgentPrIds.add(String(it.id || it.pr_number || `${it.area_id || ''}:${it.title || ''}`));
-      }
-    }));
-    const urgentAreaCount = (state.areas || []).filter(a => !a.approved_by).length;
-    const urgentTaskCount = (state.tasks || []).filter(t => t.status === 'blocked' || t.status === 'failed').length;
-    const urgentThreadCount = (state.threads || []).filter(t => t.status !== 'resolved' && t.status !== 'deferred' && (t.severity === 'critical' || t.status === 'needs_human' || t.kind === 'blocker' || t.kind === 'decision') && !isHubAutoBlockerForBlockedTask(t, state.tasks)).length;
-    const stuckTasksList = resolveStuckTasks(state.tasks, state.overview);
-    const kpiStuckRaw = hubKpi.stuck_tasks ?? hubKpi.quiet_tasks ?? state.overview?.counts?.stuck_tasks ?? state.overview?.counts?.quiet_tasks;
-    const stuckTaskCount = (kpiStuckRaw !== undefined && kpiStuckRaw !== null && Number.isFinite(Number(kpiStuckRaw)))
-      ? Math.max(0, Math.floor(Number(kpiStuckRaw)))
-      : stuckTasksList.length;
-    const urgentCounts = { pr: urgentPrIds.size, area: urgentAreaCount, task: urgentTaskCount, thread: urgentThreadCount, stuck: stuckTaskCount };
-    const urgentTotal = urgentCounts.pr + urgentCounts.area + urgentCounts.task + urgentCounts.thread + urgentCounts.stuck;
-    const stuckTasksRowHtml = stuckTasksList.length > 0 ? `
-        <div class="uxi-stuck-tasks-row" role="group" aria-label="멈춘 것 같은 과제 목록">
-          ${stuckTasksList.slice(0, 5).map(st => {
-            const reason = taskStuckReasonKo(st);
-            const who = st.assignee_host || st.assignee_name || st.assignee_id || '';
-            const label = st.title || fmtHumanId(st.task_id || '', 'task');
-            const tip = [label, who, reason].filter(Boolean).join(' · ');
-            return `<button type="button" class="uxi-stuck-chip" data-jump-stuck-task="${esc(st.task_id || '')}" title="${esc(tip)}"><span class="uxi-stuck-tag">멈춘 것 같음</span><b>${esc(label)}</b>${who ? `<span class="uxi-stuck-meta">${esc(who)}</span>` : ''}${reason ? `<span class="uxi-stuck-reason">${esc(reason)}</span>` : ''}<span aria-hidden="true">→</span></button>`;
-          }).join('')}
-        </div>` : '';
-    const homeSignpostHtml = urgentTotal > 0 ? `
-      <section class="uxi-home-signpost uxi-signpost" aria-label="지금 확인 필요 항목 요약">
-        <div class="uxi-home-signpost-lead">
-          <span class="dot ${urgentTotal ? 'warn' : 'ok'}" aria-hidden="true"></span>
-          <b>지금 확인 필요</b>
-          <strong>${urgentTotal}건</strong>
-          <span>${urgentCounts.stuck > 0 ? 'PR·승인·차단·논의·조용한 장치 중 사람의 확인이 필요한 항목입니다.' : 'PR·승인·차단·논의 중 사람의 확인이 필요한 항목입니다.'}</span>
-        </div>
-        <div class="uxi-home-signpost-actions" role="group" aria-label="확인 항목 바로가기">
-          ${urgentCounts.stuck ? `<button type="button" class="uxi-home-chip warn" data-home-jump="tasks">멈춘 것 같음 <b>${urgentCounts.stuck}</b><span aria-hidden="true">→</span></button>` : ''}
-          ${urgentCounts.pr ? `<button type="button" class="uxi-home-chip danger" data-home-jump="inflight">PR 확인 <b>${urgentCounts.pr}</b><span aria-hidden="true">→</span></button>` : ''}
-          ${urgentCounts.area ? `<button type="button" class="uxi-home-chip warn" data-home-jump="areas">영역 승인 <b>${urgentCounts.area}</b><span aria-hidden="true">→</span></button>` : ''}
-          ${urgentCounts.task ? `<button type="button" class="uxi-home-chip danger" data-home-jump="tasks">차단 보기 <b>${urgentCounts.task}</b><span aria-hidden="true">→</span></button>` : ''}
-          ${urgentCounts.thread ? `<button type="button" class="uxi-home-chip warn" data-home-jump="threads">논의 보기 <b>${urgentCounts.thread}</b><span aria-hidden="true">→</span></button>` : ''}
-        </div>
-        ${stuckTasksRowHtml}
-      </section>` : '';
 
     const emptyHtml = state.projects.length === 0
       ? renderEmptyCoachingBox({
@@ -1345,7 +1277,7 @@
             <tbody>
               ${projs.map(p => {
                 const s = p.summary || {};
-                const pct = pctOf(p);
+                const pct = readHubProgress(s, { doneKey: 'task_done', totalKey: 'task_total' }).pct;
                 const pinned = prefs.pinned.has(p.project_id);
                 const act = getProjectLiveActivity(p);
                 const oTodo = openTodosOf(p);
@@ -1369,7 +1301,7 @@
         : `<div class="grid-4 ${projs.length === 1 ? 'pf-grid-single' : projs.length === 2 ? 'pf-grid-pair' : ''}">
         ${projs.length ? projs.map(p => {
           const s = p.summary || {};
-          const pct = pctOf(p);
+          const pct = readHubProgress(s, { doneKey: 'task_done', totalKey: 'task_total' }).pct;
           const offset = +(ringC * (1 - pct / 100)).toFixed(2);
           const inspOpen = isMobileViewport()
             ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
@@ -1491,16 +1423,11 @@
 
       ${obStripHtml}
 
-      ${milestoneHealthStripHtml}
+      ${hmStatusHtml}
 
-      ${homeSignpostHtml}
+      ${hmKpiHtml}
 
-      <div class="kpi-grid-4">
-        <div class="kpi-card clickable ${prefs.filter === 'all' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성 프로젝트</span><span class="k-val">${activeCnt}/${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
-        <div class="kpi-card clickable ${prefs.filter === 'done' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="done" title="완료 프로젝트 필터"><span class="k-lbl">전체 진척</span><span class="k-val">${avgPct}%</span><span class="k-sub">완료 ${tDone} / 전체 ${tTotal} 과제</span></div>
-        <div class="kpi-card clickable ${quietDevs > 0 ? 'warn' : ''}" role="button" tabindex="0" data-kpi-act="devices" title="${esc(devKpiTitle)}"><span class="k-lbl">온라인 장치</span><span class="k-val">${onlineDevs}/${totalDevs}</span><span class="k-sub">${esc(devKpiSub)}</span></div>
-        <div class="kpi-card w2-kpi-secondary clickable ${(hubInboxCount + blockedTotal + driftTotal + kpiLate + kpiAtRisk) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단·위험</span><span class="k-val tabular-nums">${hubInboxCount}건</span><span class="k-sub">차단 ${blockedTotal} · 커밋 지연 ${driftTotal}${(kpiLate > 0 || kpiAtRisk > 0) ? ` · 마일스톤 지연 ${kpiLate}·위험 ${kpiAtRisk}` : ''}</span></div>
-      </div>
+      ${hmInboxHtml}
 
       <div class="pf-filter-bar">
         <div class="pf-pills mob-scroll-strip" role="group" aria-label="포트폴리오 상태 필터">
@@ -1569,6 +1496,149 @@
     }));
     el.querySelectorAll('[data-jump-ms]').forEach(b => b.addEventListener('click', () => {
       navigateToMilestone(b.dataset.jumpMs, b.dataset.jumpMsProj || '');
+    }));
+    el.querySelector('#btnHmRetryInbox')?.addEventListener('click', async () => {
+      await refreshAll();
+    });
+    el.querySelectorAll('[data-hm-kpi]').forEach(c => {
+      const runKpi = async () => {
+        const key = c.dataset.hmKpi;
+        if (key === 'working') {
+          if (isMobileViewport()) await mobNavigateWithReturn('devices');
+          else await switchTab('devices');
+          return;
+        }
+        if (key === 'late') {
+          if (isMobileViewport()) await mobNavigateWithReturn('wbs');
+          else await switchTab('wbs');
+          return;
+        }
+        if (key === 'inbox') {
+          const listEl = el.querySelector('#homeInboxList');
+          if (listEl) {
+            listEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            return;
+          }
+          if (isMobileViewport()) openMobInboxSheet();
+          else await switchTab('threads');
+          return;
+        }
+        if (key === 'progress') {
+          if (isMobileViewport()) await mobNavigateWithReturn('tasks');
+          else await switchTab('tasks');
+        }
+      };
+      c.addEventListener('click', runKpi);
+      c.addEventListener('keydown', ev => {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); runKpi(); }
+      });
+    });
+    el.querySelectorAll('[data-hm-act]').forEach(btn => btn.addEventListener('click', async ev => {
+      ev.stopPropagation();
+      const act = btn.dataset.hmAct;
+      const targetType = btn.dataset.hmTargetType;
+      const targetId = btn.dataset.hmTargetId;
+      const inboxKind = btn.dataset.hmInboxKind || '';
+      const itemEl = btn.closest('.hm-inbox-item');
+      const errEl = itemEl ? itemEl.querySelector('.hm-row-err') : null;
+      const setErr = msg => {
+        if (errEl) {
+          errEl.textContent = msg || '';
+          errEl.hidden = !msg;
+        }
+      };
+      setErr('');
+      const origTxt = btn.textContent;
+      btn.disabled = true;
+      try {
+        const findTask = id => (state.tasks || []).find(t => t && t.task_id === id) || null;
+        const findInflight = id => {
+          const secs = (state.inflight && Array.isArray(state.inflight.sections)) ? state.inflight.sections : [];
+          for (const sec of secs) {
+            const hit = (sec.items || []).find(it => it && (String(it.id || '') === String(id) || String(it.task_id || '') === String(id)));
+            if (hit) return hit;
+          }
+          return null;
+        };
+        if (act === 'unblock') {
+          if (!targetId) throw new Error('대상 할일 ID가 없습니다.');
+          const tk = findTask(targetId);
+          const nextSt = (tk && taskContinueTarget(tk.status)) || 'queued';
+          const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
+            method: 'POST',
+            body: JSON.stringify({ status: nextSt, actor: 'human' }),
+          });
+          toast(`${fmtHumanId(targetId, 'task')} 막힘을 풀었습니다.`, 'ok', undoToastAction(r?._undoEntryId));
+          await refreshAll();
+        } else if (act === 'close') {
+          if (!targetId) throw new Error('대상 할일 ID가 없습니다.');
+          const tk = findTask(targetId);
+          if (inboxKind === 'merge_pr' && !tk) {
+            const inf = findInflight(targetId);
+            if (inf) { await openInflightInspector(inf); return; }
+            await switchTab('inflight');
+            return;
+          }
+          const st = String((tk && tk.status) || '').trim().toLowerCase();
+          const closeSt = st === 'verified' ? 'done' : 'human_closed';
+          const r = await api(`/api/tasks/${encodeURIComponent(targetId)}/transition`, {
+            method: 'POST',
+            body: JSON.stringify({ status: closeSt, actor: 'human' }),
+          });
+          toast(`${fmtHumanId(targetId, 'task')} 마감 처리했습니다.`, 'ok', undoToastAction(r?._undoEntryId));
+          await refreshAll();
+        } else if (act === 'inspect') {
+          if (targetType === 'inflight' || inboxKind === 'merge_pr') {
+            const inf = findInflight(targetId);
+            if (inf) { await openInflightInspector(inf); return; }
+          }
+          const tk = findTask(targetId);
+          if (tk) { await openTaskInspector(tk); return; }
+          await switchTab('tasks');
+        } else if (act === 'reassign') {
+          const tk = findTask(targetId);
+          if (!tk) throw new Error('해당 할일을 찾을 수 없습니다.');
+          const hasThr = (state.threads || []).some(x => x.task_id === tk.task_id);
+          if (!tk.assignee_id && !hasThr) {
+            await openTaskInspector(tk);
+            toast('담당자를 선택해 다시 맡겨 주세요.', 'info');
+            return;
+          }
+          await wsRetryTask(tk.task_id);
+        } else if (act === 'decide') {
+          if (!targetId) { await switchTab('threads'); return; }
+          state.activeThreadId = targetId;
+          await switchTab('threads');
+          await ensureThreadDetail(targetId, true);
+        } else if (act === 'approve') {
+          if (!targetId) throw new Error('승인 대상 ID가 없습니다.');
+          if (targetType === 'area' || inboxKind === 'area_approval') {
+            await api(`/api/areas/${encodeURIComponent(targetId)}/approve`, {
+              method: 'POST',
+              body: JSON.stringify({ approved_by: 'human' }),
+            });
+            toast('영역 경계를 승인했습니다.', 'ok');
+          } else {
+            await api(`/api/tasks/${encodeURIComponent(targetId)}/approve-proposal`, {
+              method: 'POST',
+              body: JSON.stringify({}),
+            });
+            toast(`${fmtHumanId(targetId, 'task')} 제안을 승인했습니다.`, 'ok');
+          }
+          await refreshAll();
+        } else if (act === 'view_task') {
+          const tk = findTask(targetId);
+          await switchTab('tasks');
+          if (tk && typeof openTaskInspector === 'function') await openTaskInspector(tk);
+        }
+      } catch (err) {
+        const msg = (err && err.message) ? err.message : '처리에 실패했어요. 잠시 후 다시 시도해 주세요.';
+        setErr(msg);
+        toast(msg, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origTxt;
+      }
     }));
     el.querySelector('#btnPfOpenObStrip')?.addEventListener('click', () => openOnboardingHome());
     el.querySelector('#btnPfHideObStrip')?.addEventListener('click', () => {
