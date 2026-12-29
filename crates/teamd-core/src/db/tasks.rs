@@ -127,10 +127,10 @@ fn attach_device_presence(task: &mut Value, now: i64) {
     let dev_last_seen = obj
         .remove("assignee_device_last_seen_at")
         .and_then(|v| v.as_i64());
-    let is_active = obj
+    let is_stuck_eligible = obj
         .get("status")
         .and_then(Value::as_str)
-        .is_some_and(|s| ACTIVE_TASK_STATUSES.contains(&s));
+        .is_some_and(|s| STUCK_ELIGIBLE_TASK_STATUSES.contains(&s));
 
     let Some(status) = dev_status else {
         obj.insert("device_presence".into(), Value::Null);
@@ -142,22 +142,16 @@ fn attach_device_presence(task: &mut Value, now: i64) {
     };
 
     let p = compute_device_presence(&status, dev_last_seen, now);
-    let is_quiet_active = is_active && p.is_quiet();
+    let is_quiet_active = is_stuck_eligible && p.is_quiet();
     let (silent_minutes, stuck_reason) = if is_quiet_active {
-        match p.presence {
-            "silent" => {
-                let mins = p.silent_minutes;
-                let reason = mins
-                    .map(|m| format!("{m}분째 신호 없음"))
-                    .unwrap_or_else(|| "신호 없음".to_string());
-                (
-                    mins.map(Value::from).unwrap_or(Value::Null),
-                    Value::from(reason),
-                )
-            }
-            "never" => (Value::Null, Value::from("아직 신호 없음")),
-            _ => (Value::Null, Value::Null),
-        }
+        let mins = p.silent_minutes;
+        let reason = mins
+            .map(|m| format!("{m}분째 신호 없음"))
+            .unwrap_or_else(|| "신호 없음".to_string());
+        (
+            mins.map(Value::from).unwrap_or(Value::Null),
+            Value::from(reason),
+        )
     } else {
         (Value::Null, Value::Null)
     };

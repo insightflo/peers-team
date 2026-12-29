@@ -277,10 +277,10 @@ fn never_and_slow_classifications_and_non_active_task_exclusion() {
 
     let t_never = get_task(&conn, "T-NEVER").expect("get_task").expect("exists");
     assert_eq!(t_never["device_presence"], "never");
-    assert_eq!(t_never["device_silent"], true);
+    assert_eq!(t_never["device_silent"], false);
     assert!(t_never["device_silent_minutes"].is_null());
-    assert_eq!(t_never["maybe_stuck"], true);
-    assert_eq!(t_never["stuck_reason"], "아직 신호 없음");
+    assert_eq!(t_never["maybe_stuck"], false);
+    assert!(t_never["stuck_reason"].is_null());
 
     let t_slow = get_task(&conn, "T-SLOW").expect("get_task").expect("exists");
     assert_eq!(t_slow["device_presence"], "slow");
@@ -299,9 +299,157 @@ fn never_and_slow_classifications_and_non_active_task_exclusion() {
     assert_eq!(ov["kpi"]["slow_devices"], 1);
     assert_eq!(ov["kpi"]["silent_devices"], 1);
     assert_eq!(ov["kpi"]["never_devices"], 3);
+    assert_eq!(ov["kpi"]["live_working_tasks"], 2);
+    assert_eq!(ov["kpi"]["stuck_tasks"], 0);
+    assert_eq!(ov["kpi"]["quiet_tasks"], 0);
+    assert!(ov["stuck_tasks"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn verifying_task_on_silent_device_is_not_flagged_maybe_stuck() {
+    let conn = setup_empty();
+    let pid = "presence-verifying";
+    let now = now_ms();
+    setup_presence_project(&conn, pid);
+
+    let silent_at = now - 30 * MIN_MS;
+    add_device_with_member(&conn, "dev-silent", "p-silent", Some(silent_at));
+
+    create_milestone(
+        &conn,
+        &json!({
+            "project_id": pid,
+            "milestone_id": "MS-VER",
+            "title": "MS Verifying",
+            "status": "active",
+        }),
+    )
+    .expect("create milestone");
+
+    for (tid, status) in [
+        ("T-DISP", "dispatched"),
+        ("T-ACC", "accepted"),
+        ("T-RUN", "running"),
+        ("T-VER", "verifying"),
+    ] {
+        create_task(
+            &conn,
+            &json!({
+                "project_id": pid,
+                "area_id": format!("{pid}-area"),
+                "milestone_id": "MS-VER",
+                "task_id": tid,
+                "title": tid,
+                "status": status,
+                "assignee_id": "p-silent",
+            }),
+        )
+        .expect("create task");
+    }
+
+    for tid in ["T-DISP", "T-ACC", "T-RUN"] {
+        let t = get_task(&conn, tid).expect("get_task").expect("exists");
+        assert_eq!(t["device_presence"], "silent");
+        assert_eq!(t["device_silent"], true, "{tid} should be device_silent");
+        assert_eq!(t["maybe_stuck"], true, "{tid} should be maybe_stuck");
+        assert_eq!(t["stuck_reason"], "30분째 신호 없음");
+    }
+
+    let t_ver = get_task(&conn, "T-VER").expect("get_task").expect("exists");
+    assert_eq!(t_ver["device_presence"], "silent");
+    assert_eq!(t_ver["device_silent"], false);
+    assert!(t_ver["device_silent_minutes"].is_null());
+    assert_eq!(t_ver["maybe_stuck"], false);
+    assert!(t_ver["stuck_reason"].is_null());
+
+    // Member active_tasks keeps all 4, while quiet_tasks excludes verifying
+    let devices = list_devices(&conn).expect("list_devices");
+    let m = &find_device(&devices, "dev-silent")["members"][0];
+    assert_eq!(m["active_tasks"], 4);
+    assert_eq!(m["quiet_tasks"], 3);
+
+    let ov = get_overview(&conn, Some(pid), None).expect("get_overview");
+    assert_eq!(ov["kpi"]["active_tasks"], 4);
     assert_eq!(ov["kpi"]["live_working_tasks"], 1);
-    assert_eq!(ov["kpi"]["stuck_tasks"], 1);
-    assert_eq!(ov["stuck_tasks"][0]["task_id"], "T-NEVER");
+    assert_eq!(ov["kpi"]["stuck_tasks"], 3);
+    assert_eq!(ov["kpi"]["quiet_tasks"], 3);
+    assert_eq!(ov["counts"]["stuck_tasks"], 3);
+    assert_eq!(ov["counts"]["quiet_tasks"], 3);
+    assert_eq!(ov["projects"][0]["summary"]["task_running"], 4);
+    assert_eq!(ov["projects"][0]["summary"]["task_quiet_device"], 3);
+    assert_eq!(ov["projects"][0]["summary"]["task_live_working"], 1);
+    assert_eq!(ov["projects"][0]["summary"]["task_live_verifying"], 1);
+
+    let stuck_ids: Vec<&str> = ov["stuck_tasks"]
+        .as_array()
+        .expect("stuck_tasks array")
+        .iter()
+        .filter_map(|t| t["task_id"].as_str())
+        .collect();
+    assert!(!stuck_ids.contains(&"T-VER"));
+    assert_eq!(stuck_ids.len(), 3);
+
+    let ms = list_milestones(&conn, Some(pid)).expect("list_milestones");
+    assert_eq!(ms[0]["running_count"], 4);
+}
+
+#[test]
+fn silent_device_with_two_active_tasks_keeps_status_only_active_counts() {
+    let conn = setup_empty();
+    let pid = "presence-status-counts";
+    let now = now_ms();
+    setup_presence_project(&conn, pid);
+
+    add_device_with_member(&conn, "dev-on", "p-on", Some(now - 10_000));
+    add_device_with_member(&conn, "dev-sil", "p-sil", Some(now - 25 * MIN_MS));
+
+    create_milestone(
+        &conn,
+        &json!({
+            "project_id": pid,
+            "milestone_id": "MS-CNT",
+            "title": "MS Counts",
+            "status": "active",
+        }),
+    )
+    .expect("create milestone");
+
+    for (tid, status, assignee) in [
+        ("T-ON-1", "running", "p-on"),
+        ("T-ON-2", "running", "p-on"),
+        ("T-SIL-1", "running", "p-sil"),
+        ("T-SIL-2", "dispatched", "p-sil"),
+    ] {
+        create_task(
+            &conn,
+            &json!({
+                "project_id": pid,
+                "area_id": format!("{pid}-area"),
+                "milestone_id": "MS-CNT",
+                "task_id": tid,
+                "title": tid,
+                "status": status,
+                "assignee_id": assignee,
+            }),
+        )
+        .expect("create task");
+    }
+
+    let ov = get_overview(&conn, Some(pid), None).expect("get_overview");
+    assert_eq!(ov["kpi"]["active_tasks"], 4);
+    assert_eq!(ov["kpi"]["live_working_tasks"], 2);
+    assert_eq!(ov["kpi"]["stuck_tasks"], 2);
+    assert_eq!(ov["kpi"]["quiet_tasks"], 2);
+    assert_eq!(ov["projects"][0]["summary"]["task_running"], 4);
+    assert_eq!(ov["projects"][0]["summary"]["task_live_working"], 2);
+    assert_eq!(ov["projects"][0]["summary"]["task_quiet_device"], 2);
+
+    let ms = list_milestones(&conn, Some(pid)).expect("list_milestones");
+    assert_eq!(ms[0]["running_count"], 4);
+
+    let devices = list_devices(&conn).expect("list_devices");
+    assert!(find_device(&devices, "dev-on")["silent_minutes"].is_null());
+    assert_eq!(find_device(&devices, "dev-sil")["silent_minutes"], 25);
 }
 
 #[test]

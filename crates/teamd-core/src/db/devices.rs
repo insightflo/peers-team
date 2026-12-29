@@ -14,8 +14,10 @@ pub struct DevicePresence {
 }
 
 impl DevicePresence {
+    /// True when the device was previously seen and has stopped reporting past `PRESENCE_SLOW_MS`.
+    /// Never-seen and revoked devices are excluded from stuck/quiet-task counts.
     pub fn is_quiet(&self) -> bool {
-        matches!(self.presence, "silent" | "never")
+        self.presence == "silent"
     }
 }
 
@@ -74,11 +76,17 @@ pub fn list_devices(conn: &Connection) -> Result<Vec<Value>, DbError> {
         &[],
     )?;
 
-    let placeholders = vec!["?"; ACTIVE_TASK_STATUSES.len()].join(",");
-    let active_params: Vec<SqlValue> = ACTIVE_TASK_STATUSES
+    let active_placeholders = vec!["?"; ACTIVE_TASK_STATUSES.len()].join(",");
+    let stuck_placeholders = vec!["?"; STUCK_ELIGIBLE_TASK_STATUSES.len()].join(",");
+    let mut mem_params: Vec<SqlValue> = ACTIVE_TASK_STATUSES
         .iter()
         .map(|s| SqlValue::Text((*s).to_string()))
         .collect();
+    mem_params.extend(
+        STUCK_ELIGIBLE_TASK_STATUSES
+            .iter()
+            .map(|s| SqlValue::Text((*s).to_string())),
+    );
     let mem_rows = query_maps(
         conn,
         &format!(
@@ -96,12 +104,18 @@ pub fn list_devices(conn: &Connection) -> Result<Vec<Value>, DbError> {
                     SELECT COUNT(*)
                     FROM tasks t
                     WHERE t.assignee_id = m.peer_id
-                      AND t.status IN ({placeholders})
-                ) AS active_tasks
+                      AND t.status IN ({active_placeholders})
+                ) AS active_tasks,
+                (
+                    SELECT COUNT(*)
+                    FROM tasks t
+                    WHERE t.assignee_id = m.peer_id
+                      AND t.status IN ({stuck_placeholders})
+                ) AS stuck_eligible_tasks
              FROM members m
              ORDER BY m.created_at ASC"
         ),
-        &active_params,
+        &mem_params,
     )?;
 
     let mut members_by_host: HashMap<String, Vec<Value>> = HashMap::new();
@@ -127,13 +141,13 @@ pub fn list_devices(conn: &Connection) -> Result<Vec<Value>, DbError> {
         let mut mems = members_by_host.remove(&host_id).unwrap_or_default();
         for m in &mut mems {
             if let Some(mobj) = m.as_object_mut() {
-                let active_tasks = mobj
-                    .get("active_tasks")
-                    .and_then(Value::as_i64)
+                let stuck_eligible_tasks = mobj
+                    .remove("stuck_eligible_tasks")
+                    .and_then(|v| v.as_i64())
                     .unwrap_or(0);
                 mobj.insert(
                     "quiet_tasks".into(),
-                    Value::from(if is_quiet { active_tasks } else { 0 }),
+                    Value::from(if is_quiet { stuck_eligible_tasks } else { 0 }),
                 );
             }
         }

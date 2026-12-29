@@ -149,7 +149,8 @@ fn project_summary(
             )
             .is_quiet()
         });
-        if ACTIVE_TASK_STATUSES.contains(&status) && device_quiet {
+        let is_quiet_stuck = STUCK_ELIGIBLE_TASK_STATUSES.contains(&status) && device_quiet;
+        if is_quiet_stuck {
             task_quiet_device += 1;
         }
         if matches!(status, "dispatched" | "accepted") {
@@ -170,7 +171,7 @@ fn project_summary(
         let updated_live = map_i64(task, "updated_at")
             .map(|updated| is_fresh_liveness_ts(updated, now))
             .unwrap_or(false);
-        if !device_quiet && (lease_live || heartbeat_live || updated_live) {
+        if !is_quiet_stuck && (lease_live || heartbeat_live || updated_live) {
             if status == "running" {
                 task_live_running += 1;
             } else {
