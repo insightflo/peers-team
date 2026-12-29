@@ -408,6 +408,31 @@
     return `${mm}월 ${dd}일`;
   }
 
+  function hmMilestoneDueChange(m) {
+    const list = Array.isArray(m && m.due_changes) ? m.due_changes : [];
+    if (!list.length) return { count: 0, label: '' };
+    const fmtMD = raw => {
+      if (raw === null || raw === undefined || raw === '') return '';
+      const n = Number(raw);
+      const d = (Number.isFinite(n) && n > 0) ? new Date(n) : new Date(String(raw));
+      if (Number.isNaN(d.getTime())) return '';
+      return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+    };
+    const first = list[0] || {};
+    const last = list[list.length - 1] || {};
+    const fromRaw = first.old_value ?? (m && m.first_due_at) ?? null;
+    const toRaw = last.new_value ?? (m && m.due_at) ?? null;
+    const fromLbl = fromRaw !== null && fromRaw !== undefined && fromRaw !== '' ? fmtMD(fromRaw) : '미정';
+    const toLbl = toRaw !== null && toRaw !== undefined && toRaw !== '' ? fmtMD(toRaw) : '미정';
+    if (!fromLbl || !toLbl) return { count: list.length, label: '' };
+    const particle = toLbl === '미정' ? '으로' : '로';
+    const countSuffix = list.length >= 2 ? ` (${list.length}회)` : '';
+    return {
+      count: list.length,
+      label: `마감이 ${fromLbl}에서 ${toLbl}${particle} 바뀜${countSuffix}`,
+    };
+  }
+
   function hmWaitingIds(b) {
     if (!b || typeof b !== 'object') return [];
     const arr = Array.isArray(b.waiting_task_ids)
@@ -1073,6 +1098,7 @@
               };
             }
           }
+          const dueChange = hmMilestoneDueChange(m);
           const summaryAria = isEmpty
             ? `${label}: 할일 없음`
             : `${label}: ${segMeta.map(s => `${s.label} ${s.count}`).join(', ')} (총 ${total}개)`;
@@ -1090,6 +1116,8 @@
             daysLeft: e.meta.daysLeft,
             daysOverdue: e.meta.daysOverdue,
             dDayLabel,
+            dueChangeCount: dueChange.count,
+            dueChangeLabel: dueChange.label,
             timeline,
             total,
             done: seg.done,

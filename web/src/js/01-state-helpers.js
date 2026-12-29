@@ -939,6 +939,29 @@
     return { health, reasons, daysLeft, daysOverdue, hasHubHealth };
   }
 
+  function fmtKoreanMonthDay(raw) {
+    if (raw === null || raw === undefined || raw === '') return '';
+    const n = Number(raw);
+    const d = (Number.isFinite(n) && n > 0) ? new Date(n) : new Date(String(raw));
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  }
+
+  function fmtMilestoneDueChangeLabel(m) {
+    const list = Array.isArray(m && m.due_changes) ? m.due_changes : [];
+    if (!list.length) return '';
+    const first = list[0] || {};
+    const last = list[list.length - 1] || {};
+    const fromRaw = first.old_value ?? (m && m.first_due_at) ?? null;
+    const toRaw = last.new_value ?? (m && m.due_at) ?? null;
+    const fromLbl = fromRaw !== null && fromRaw !== undefined && fromRaw !== '' ? fmtKoreanMonthDay(fromRaw) : '미정';
+    const toLbl = toRaw !== null && toRaw !== undefined && toRaw !== '' ? fmtKoreanMonthDay(toRaw) : '미정';
+    if (!fromLbl || !toLbl) return '';
+    const particle = toLbl === '미정' ? '으로' : '로';
+    const countSuffix = list.length >= 2 ? ` (${list.length}회)` : '';
+    return `마감이 ${fromLbl}에서 ${toLbl}${particle} 바뀜${countSuffix}`;
+  }
+
   function fmtMilestoneHealthDelta(m) {
     const h = resolveMilestoneHealth(m);
     if (h.health === 'done') return '';

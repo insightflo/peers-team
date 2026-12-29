@@ -1076,6 +1076,8 @@
           verified_count: m.verified_count !== undefined && m.verified_count !== null ? m.verified_count : prev.verified_count,
           start_at: m.start_at !== undefined && m.start_at !== null ? m.start_at : prev.start_at,
           due_at: m.due_at !== undefined && m.due_at !== null ? m.due_at : prev.due_at,
+          due_changes: Array.isArray(m.due_changes) ? m.due_changes : (Array.isArray(prev.due_changes) ? prev.due_changes : []),
+          first_due_at: m.first_due_at !== undefined && m.first_due_at !== null ? m.first_due_at : (prev.first_due_at ?? null),
         });
       });
     };
@@ -1313,6 +1315,7 @@
         </div>
         ${barHtml}
         ${timelineHtml}
+        ${ms.dueChangeLabel ? `<div class="hm-ms-due-change">${esc(ms.dueChangeLabel)}</div>` : ''}
         ${countsHtml}
       </button>`;
     };
