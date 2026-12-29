@@ -118,7 +118,7 @@ What `install-relay-linux.sh` does automatically:
 ```bash
 sudo ./deploy/install-relay-linux.sh \
   --binary ./peers-relay \
-  --version v0.2.1
+  --version v0.2.2
 ```
 If the post-restart `/healthz` probe fails, `install-relay-linux.sh` automatically reverts `/opt/peers-team/current` to the previous release and restores the prior service/env state. For manual rollback at any time:
 ```bash
