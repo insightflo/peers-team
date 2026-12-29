@@ -48,6 +48,8 @@ mod routes_get;
 mod routes_mutate;
 mod routes_post;
 #[cfg(test)]
+mod evidence_link_tests;
+#[cfg(test)]
 mod people_tests;
 #[cfg(test)]
 mod tests;
@@ -59,6 +61,7 @@ use mcp_gateway::*;
 pub(crate) use people::{is_loopback_url, normalize_public_url};
 use routes_get::*;
 use routes_mutate::*;
+pub(crate) use routes_post::reevaluate_pending_link_evidence;
 use routes_post::*;
 
 pub const EMBEDDED_TEAM_HTML: &str = include_str!("../../../../web/team.html");
@@ -1227,8 +1230,8 @@ fn dispatch_request(
     }
     match req.method.as_str() {
         "GET" => handle_get(req, state, access),
-        "POST" => handle_post(req, state, peer_ip, access),
-        "PATCH" => handle_patch(req, state),
+        "POST" => handle_post(req, state, peer_ip, access, effective_required),
+        "PATCH" => handle_patch(req, state, access, effective_required),
         "DELETE" => handle_delete(req, state),
         other => HttpResponse::json(405, json!({"error": format!("Method not allowed: {other}")})),
     }
