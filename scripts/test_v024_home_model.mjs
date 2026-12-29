@@ -858,7 +858,52 @@ function run() {
 
     const hasInlineGuard = /hm-inline-(?:slot|inp)/.test(draftFn);
     if (hasInlineGuard) {
-      const openSlot = { classes: ['hm-inline-slot'], hidden: false };
+      const makeInlineSlot = ({ mode = 'reassign', innerHTML = '<div>다시 맡기기</div>', textContent = '다시 맡기기', lastTouchedAt, inputs = [] } = {}) => {
+        const dataset = { mode };
+        if (lastTouchedAt !== undefined) dataset.lastTouchedAt = String(lastTouchedAt);
+        const slot = {
+          classes: ['hm-inline-slot'],
+          hidden: false,
+          dataset,
+          innerHTML,
+          textContent,
+          children: innerHTML ? [{}] : [],
+          querySelector(sel) {
+            if (sel && (sel.includes('.hm-inline-inp') || sel.includes('input') || sel.includes('textarea'))) {
+              return inputs[0] || null;
+            }
+            return null;
+          },
+          querySelectorAll(sel) {
+            if (sel && (sel.includes('.hm-inline-inp') || sel.includes('input') || sel.includes('textarea'))) {
+              return inputs;
+            }
+            return [];
+          },
+          getAttribute(name) {
+            if (name === 'data-last-touched-at') return dataset.lastTouchedAt ?? null;
+            if (name === 'data-mode') return dataset.mode ?? null;
+            return null;
+          },
+          setAttribute(name, val) {
+            if (name === 'data-last-touched-at') dataset.lastTouchedAt = String(val);
+            if (name === 'data-mode') dataset.mode = String(val);
+          },
+          removeAttribute(name) {
+            if (name === 'data-last-touched-at') delete dataset.lastTouchedAt;
+            if (name === 'data-mode') delete dataset.mode;
+          },
+          closest() {
+            return null;
+          },
+        };
+        for (const inp of inputs) {
+          inp.closest = sel => (sel === '[hidden]' ? (slot.hidden ? slot : null) : null);
+        }
+        return slot;
+      };
+
+      const openSlot = makeInlineSlot({ mode: 'unblock', innerHTML: '<input class="hm-inline-inp">', textContent: '막힘 풀기' });
       const inp = {
         classes: ['hm-inline-inp'],
         hidden: false,
@@ -870,6 +915,72 @@ function run() {
 
       openSlot.hidden = true;
       assert.equal(hasUnsavedReplyDraft(), false, 'hidden .hm-inline-slot must not block refresh');
+
+      const hasIdleTtl = /lastTouchedAt|last-touched-at/.test(draftFn);
+      if (hasIdleTtl) {
+        const realNow = Date.now;
+        const fixedNow = NOW;
+        Date.now = () => fixedNow;
+        try {
+          // Case 1a: Empty .hm-inline-slot idle for 1 min (60_000 ms) -> stays open, refresh deferred
+          const activeEmptySlot = makeInlineSlot({
+            mode: 'reassign',
+            innerHTML: '<div>다시 맡기기 확인</div>',
+            textContent: '다시 맡기기 확인',
+            lastTouchedAt: fixedNow - 60_000,
+            inputs: [],
+          });
+          ctx.document = createMockDocument([activeEmptySlot]);
+          assert.equal(hasUnsavedReplyDraft(), true, 'empty .hm-inline-slot at 1m idle must still block refresh');
+          assert.equal(activeEmptySlot.hidden, false, 'empty .hm-inline-slot at 1m idle must stay open');
+
+          // Case 1b: Empty .hm-inline-slot idle > 2 min (120_001 ms) -> auto-closed, refresh resumes
+          const staleEmptySlot = makeInlineSlot({
+            mode: 'reassign',
+            innerHTML: '<div>다시 맡기기 확인</div>',
+            textContent: '다시 맡기기 확인',
+            lastTouchedAt: fixedNow - 120_001,
+            inputs: [],
+          });
+          ctx.document = createMockDocument([staleEmptySlot]);
+          assert.equal(hasUnsavedReplyDraft(), false, 'empty .hm-inline-slot past 2m idle must auto-close and resume refresh');
+          assert.equal(staleEmptySlot.hidden, true, 'stale empty .hm-inline-slot must be hidden after auto-close');
+          assert.equal(String(staleEmptySlot.innerHTML || '').trim(), '', 'stale empty .hm-inline-slot innerHTML must be cleared');
+          assert.equal(String(staleEmptySlot.dataset.mode || '').trim(), '', 'stale empty .hm-inline-slot mode must be cleared');
+
+          // Case 1c: Whitespace-only .hm-inline-inp past 2 min idle -> also auto-closed, refresh resumes
+          const blankInp = { classes: ['hm-inline-inp'], hidden: false, value: '   ' };
+          const staleBlankSlot = makeInlineSlot({
+            mode: 'unblock',
+            innerHTML: '<input class="hm-inline-inp" value="   ">',
+            textContent: '막힘 풀기',
+            lastTouchedAt: fixedNow - 120_001,
+            inputs: [blankInp],
+          });
+          ctx.document = createMockDocument([staleBlankSlot, blankInp]);
+          assert.equal(hasUnsavedReplyDraft(), false, 'whitespace-only .hm-inline-slot past 2m idle must auto-close and resume refresh');
+          assert.equal(staleBlankSlot.hidden, true, 'stale whitespace-only .hm-inline-slot must be hidden after auto-close');
+
+          // Case 2: Non-empty .hm-inline-inp even at 30 min idle -> stays open, text intact, blocks refresh
+          const draftInp = { classes: ['hm-inline-inp'], hidden: false, value: '재할당 사유 작성 중' };
+          const staleDraftSlot = makeInlineSlot({
+            mode: 'unblock',
+            innerHTML: '<input class="hm-inline-inp" value="재할당 사유 작성 중">',
+            textContent: '막힘 풀기',
+            lastTouchedAt: fixedNow - 30 * 60_000,
+            inputs: [draftInp],
+          });
+          ctx.document = createMockDocument([staleDraftSlot, draftInp]);
+          assert.equal(hasUnsavedReplyDraft(), true, 'non-empty .hm-inline-inp must block refresh even after 30m idle');
+          assert.equal(staleDraftSlot.hidden, false, 'non-empty .hm-inline-slot must stay open even after 30m idle');
+          assert.equal(draftInp.value, '재할당 사유 작성 중', 'non-empty .hm-inline-inp text must stay intact');
+          console.log('PASS hm-inline-slot idle-TTL checks (1m hold, >2m empty auto-close, 30m draft preserved)');
+        } finally {
+          Date.now = realNow;
+        }
+      } else {
+        console.log('SKIP hm-inline-slot idle-TTL (lastTouchedAt) guard not present in target hasUnsavedReplyDraft');
+      }
     } else {
       console.log('SKIP hm-inline-slot / hm-inline-inp guard not present in target hasUnsavedReplyDraft');
     }
