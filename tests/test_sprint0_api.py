@@ -284,6 +284,78 @@ class Sprint0ApiTest(unittest.TestCase):
         assert isinstance(created, dict)
         self.assertIsNone(created["approved_by"])
 
+    def test_unicode_and_space_area_names_and_branch_validation(self) -> None:
+        status, billing = self._request(
+            "POST",
+            "/api/areas",
+            {
+                "project_id": "peers-bridge",
+                "name": "billing",
+                "scope_globs": ["src/billing/**"],
+            },
+        )
+        self.assertEqual(status, 201)
+        assert isinstance(billing, dict)
+        self.assertEqual(billing["name"], "billing")
+        self.assertEqual(billing["branch"], "area/billing")
+
+        cases = [
+            ("결제", "src/pay/**"),
+            ("결제2", "src/pay2/**"),
+            ("결제 화면", "src/pay-ui/**"),
+            ("🚀 결제", "src/pay-emoji/**"),
+            ("pay page", "src/pay-page/**"),
+            ("pay  page", "src/pay-page2/**"),
+        ]
+        seen_branches: set[str] = set()
+        by_name: dict[str, dict[str, Any]] = {}
+        for name, glob in cases:
+            st, created = self._request(
+                "POST",
+                "/api/areas",
+                {
+                    "project_id": "peers-bridge",
+                    "name": name,
+                    "scope_globs": [glob],
+                },
+            )
+            self.assertEqual(st, 201, f"expected 201 for '{name}', got {st}: {created}")
+            assert isinstance(created, dict)
+            self.assertEqual(created["name"], name)
+            branch = created["branch"]
+            self.assertTrue(
+                db.is_safe_git_branch_ref(branch),
+                f"unsafe branch derived for '{name}': {branch!r}",
+            )
+            self.assertNotIn(branch, seen_branches, f"duplicate branch '{branch}' for '{name}'")
+            seen_branches.add(branch)
+            by_name[name] = created
+
+        for name in ("결제", "결제2", "결제 화면", "🚀 결제"):
+            area = by_name[name]
+            self.assertEqual(area["branch"], f"area/{area['area_id'].lower()}")
+        self.assertEqual(by_name["pay page"]["branch"], "area/pay-page")
+        self.assertEqual(
+            by_name["pay  page"]["branch"],
+            f"area/{by_name['pay  page']['area_id'].lower()}",
+        )
+
+        # Explicit invalid branches return HTTP 400 with exact Korean message.
+        for bad in ("--output=/tmp/pwned", "브랜치", "pay page", "area/bad branch"):
+            st, err = self._request(
+                "POST",
+                "/api/areas",
+                {
+                    "project_id": "peers-bridge",
+                    "name": "valid-name",
+                    "scope_globs": ["src/bad/**"],
+                    "branch": bad,
+                },
+            )
+            self.assertEqual(st, 400, f"expected 400 for explicit branch {bad!r}, got {st}: {err}")
+            assert isinstance(err, dict)
+            self.assertEqual(err["error"], "브랜치 이름에는 영어, 숫자, -, /만 쓸 수 있어요")
+
     def test_task_transition_audit_and_auto_blocker_thread(self) -> None:
         # Create a queued task in approved area 'api'
         status, created = self._request(

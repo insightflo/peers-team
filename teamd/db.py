@@ -3185,6 +3185,54 @@ def list_areas(
     return result
 
 
+INVALID_AREA_BRANCH_MSG = "브랜치 이름에는 영어, 숫자, -, /만 쓸 수 있어요"
+_SAFE_BRANCH_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-./"
+)
+_UNSAFE_BRANCH_CHARS = frozenset("~^:?*[")
+
+
+def is_safe_git_branch_ref(branch: str) -> bool:
+    """Return true when ``branch`` is safe to pass to git as a branch/ref argument."""
+    if not branch or len(branch) > 255:
+        return False
+    if branch.startswith(("-", "/", ".")) or branch.endswith(("/", ".", ".lock")):
+        return False
+    if any(tok in branch for tok in ("..", "//", "@{", "\\")):
+        return False
+    if any(
+        c.isspace() or ord(c) < 32 or ord(c) == 127 or c in _UNSAFE_BRANCH_CHARS
+        for c in branch
+    ):
+        return False
+    return all(c in _SAFE_BRANCH_CHARS for c in branch)
+
+
+def _derive_area_branch(name: str, area_id: str, existing_branches: set[str]) -> str:
+    direct = f"area/{name}"
+    if is_safe_git_branch_ref(direct) and direct not in existing_branches:
+        return direct
+    if name.isascii():
+        slug_parts: list[str] = []
+        prev_sep = False
+        for ch in name:
+            if ch.isascii() and (ch.isalnum() or ch in "_./"):
+                slug_parts.append(ch)
+                prev_sep = False
+            elif not prev_sep and slug_parts:
+                slug_parts.append("-")
+                prev_sep = True
+        slug = "".join(slug_parts).strip("-./")
+        if slug:
+            candidate = f"area/{slug}"
+            if is_safe_git_branch_ref(candidate) and candidate not in existing_branches:
+                return candidate
+    fallback = f"area/{area_id.lower()}"
+    if is_safe_git_branch_ref(fallback) and fallback not in existing_branches:
+        return fallback
+    return f"area/{new_id('AREA-').lower()}"
+
+
 def create_area(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
     name = (data.get("name") or "").strip()
     if not name:
@@ -3216,9 +3264,12 @@ def create_area(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
 
     # Static glob overlap check against existing areas in the same project
     existing_areas = conn.execute(
-        "SELECT area_id, name, scope_globs FROM areas WHERE project_id = ?",
+        "SELECT area_id, name, scope_globs, branch FROM areas WHERE project_id = ?",
         (project_id,),
     ).fetchall()
+    existing_branches: set[str] = {
+        str(ex["branch"]) for ex in existing_areas if ex["branch"]
+    }
     for ex in existing_areas:
         if ex["name"] == name:
             raise ValueError(f"Area '{name}' already exists in project '{project_id}'.")
@@ -3234,7 +3285,13 @@ def create_area(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
                     )
 
     area_id = data.get("area_id") or new_id("AREA-")
-    branch = data.get("branch") or f"area/{name}"
+    raw_branch = data.get("branch")
+    if raw_branch is None or raw_branch == "":
+        branch = _derive_area_branch(name, area_id, existing_branches)
+    else:
+        branch = str(raw_branch)
+        if not is_safe_git_branch_ref(branch):
+            raise ValueError(INVALID_AREA_BRANCH_MSG)
     base_commit = data.get("base_commit") or "9c1e4a2"
     merge_order = data.get("merge_order") or []
     if not isinstance(merge_order, list):
