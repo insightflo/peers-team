@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="referrer" content="no-referrer">
+  <title>내 할일 — peers-team</title>
+  <link rel="stylesheet" href="/me.css">
+  <script src="/me.js" defer></script>
+</head>
+<body>
+  <div class="page-shell">
+    <header class="topbar" id="topbar">
+      <div class="topbar-inner">
+        <div class="brand-group">
+          <span class="brand-mark">peers-team</span>
+          <h1 class="greeting" id="greetingHeading">내 할일</h1>
+          <p class="summary-line" id="summaryLine" aria-live="polite">불러오는 중...</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="refresh-status" id="refreshStatus" aria-live="polite"></span>
+          <button type="button" class="btn btn-secondary" id="refreshBtn" aria-label="목록 새로고침">새로고침</button>
+          <button type="button" class="btn btn-secondary" id="logoutBtn">로그아웃</button>
+        </div>
+      </div>
+      <p class="inline-error topbar-error" id="topbarError" role="alert" hidden></p>
+    </header>
+
+    <main class="main-content" id="mainContent">
+      <section class="auth-card" id="authView" hidden aria-labelledby="authTitle">
+        <h2 id="authTitle" class="auth-title">로그인이 필요합니다</h2>
+        <p class="auth-body" id="authMessage">초대 링크로 다시 접속하거나 대표에게 새 초대 링크를 요청해 주세요.</p>
+        <div class="auth-actions">
+          <a class="btn btn-primary" href="/join">초대 링크 안내로 이동</a>
+        </div>
+      </section>
+
+      <div id="workspaceView">
+        <nav class="tabs" role="tablist" aria-label="내 화면 메뉴">
+          <button type="button" role="tab" class="tab-btn" id="tabTasks" aria-selected="true" aria-controls="panelTasks">
+            <span>내 할일</span>
+            <span class="count-badge" id="tabTasksCount">0</span>
+          </button>
+          <button type="button" role="tab" class="tab-btn" id="tabDevices" aria-selected="false" aria-controls="panelDevices">
+            <span>내 에이전트 연결</span>
+            <span class="count-badge" id="tabDevicesCount">0/5</span>
+          </button>
+        </nav>
+
+        <section id="panelTasks" role="tabpanel" aria-labelledby="tabTasks">
+          <p class="inline-error section-error" id="tasksError" role="alert" hidden></p>
+
+          <div class="stats-grid" id="statsGrid" aria-label="상태별 할일 개수">
+            <button type="button" class="stat-card stat-running" data-scroll-target="section-running">
+              <span class="stat-label">하는 중</span>
+              <span class="stat-value" id="statRunning">0</span>
+            </button>
+            <button type="button" class="stat-card stat-waiting" data-scroll-target="section-waiting">
+              <span class="stat-label">기다리는 중</span>
+              <span class="stat-value" id="statWaiting">0</span>
+            </button>
+            <button type="button" class="stat-card stat-blocked" data-scroll-target="section-blocked">
+              <span class="stat-label">막힘</span>
+              <span class="stat-value" id="statBlocked">0</span>
+            </button>
+            <button type="button" class="stat-card stat-checking" data-scroll-target="section-checking">
+              <span class="stat-label">확인 기다림</span>
+              <span class="stat-value" id="statChecking">0</span>
+            </button>
+          </div>
+
+          <div id="loadingSkeleton" class="skeleton-list" aria-busy="true" aria-label="할일 불러오는 중">
+            <div class="skeleton-card"></div>
+            <div class="skeleton-card"></div>
+            <div class="skeleton-card"></div>
+          </div>
+
+          <section class="empty-all" id="emptyAllView" hidden>
+            <h2 class="empty-title">아직 배정된 할일이 없습니다</h2>
+            <p class="empty-body">대표가 할일을 배정하면 이 화면에 바로 나타납니다. 원하시면 지금 내 컴퓨터의 에이전트를 연결해 둘 수 있습니다.</p>
+            <button type="button" class="btn btn-primary" id="emptyConnectAgentBtn">내 에이전트 연결하기</button>
+          </section>
+
+          <div class="task-sections" id="taskSections" hidden>
+            <section class="task-section" id="section-running" aria-labelledby="heading-running">
+              <div class="section-head">
+                <h2 id="heading-running" class="section-title">하는 중</h2>
+                <span class="count-badge badge-running" id="count-running">0</span>
+              </div>
+              <div class="task-list" id="list-running"></div>
+              <p class="section-empty" id="empty-running" hidden>현재 진행 중인 할일이 없습니다.</p>
+            </section>
+
+            <section class="task-section" id="section-waiting" aria-labelledby="heading-waiting">
+              <div class="section-head">
+                <h2 id="heading-waiting" class="section-title">기다리는 중</h2>
+                <span class="count-badge badge-waiting" id="count-waiting">0</span>
+              </div>
+              <div class="task-list" id="list-waiting"></div>
+              <p class="section-empty" id="empty-waiting" hidden>기다리는 할일이 없습니다.</p>
+            </section>
+
+            <section class="task-section" id="section-blocked" aria-labelledby="heading-blocked">
+              <div class="section-head">
+                <h2 id="heading-blocked" class="section-title">막힘</h2>
+                <span class="count-badge badge-blocked" id="count-blocked">0</span>
+              </div>
+              <div class="task-list" id="list-blocked"></div>
+              <p class="section-empty" id="empty-blocked" hidden>막힌 할일이 없습니다.</p>
+            </section>
+
+            <section class="task-section" id="section-checking" aria-labelledby="heading-checking">
+              <div class="section-head">
+                <h2 id="heading-checking" class="section-title">확인 기다림</h2>
+                <span class="count-badge badge-checking" id="count-checking">0</span>
+              </div>
+              <div class="task-list" id="list-checking"></div>
+              <p class="section-empty" id="empty-checking" hidden>대표 확인을 기다리는 할일이 없습니다.</p>
+            </section>
+          </div>
+        </section>
+
+        <section id="panelDevices" role="tabpanel" aria-labelledby="tabDevices" hidden>
+          <div class="panel-card">
+            <div class="panel-head">
+              <div>
+                <h2 class="section-title">내 에이전트 연결</h2>
+                <p class="panel-desc">웹에서 할일을 보면서 내 컴퓨터의 AI 에이전트도 연결할 수 있습니다. 한 사람당 최대 5대까지 연결할 수 있습니다.</p>
+              </div>
+              <span class="device-limit-pill" id="deviceLimitPill">0 / 5</span>
+            </div>
+
+            <div class="device-list-wrap">
+              <h3 class="sub-title">연결된 장치</h3>
+              <ul class="device-list" id="deviceList"></ul>
+              <p class="section-empty" id="deviceListEmpty">아직 연결된 에이전트 장치가 없습니다.</p>
+            </div>
+
+            <form id="deviceForm" class="device-form" novalidate>
+              <label for="deviceNameInput" class="field-label">연결할 컴퓨터 이름</label>
+              <div class="inline-form-row">
+                <input
+                  id="deviceNameInput"
+                  name="computer_name"
+                  type="text"
+                  class="text-input"
+                  maxlength="80"
+                  required
+                  placeholder="예: Alice MacBook"
+                  autocomplete="off"
+                >
+                <button type="submit" class="btn btn-primary" id="addDeviceBtn">연결 설정 발급</button>
+              </div>
+              <p class="field-hint" id="deviceLimitHint" hidden>최대 5대까지 연결할 수 있습니다. 새 장치를 추가하려면 대표에게 기존 장치 정리를 요청해 주세요.</p>
+              <p class="inline-error" id="deviceError" role="alert" hidden></p>
+            </form>
+
+            <div class="mcp-result" id="mcpResultBox" hidden>
+              <p class="inline-notice notice-ok" role="status">연결 설정이 발급되었습니다. 이 토큰은 지금 한 번만 보여드리니 바로 복사해 안전한 곳에 붙여넣어 주세요.</p>
+              <pre class="mcp-pre" id="mcpConfigOutput"></pre>
+              <div class="mcp-actions">
+                <button type="button" class="btn btn-secondary" id="copyMcpBtn">설정 복사</button>
+                <span class="copy-status" id="copyMcpStatus" aria-live="polite"></span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
+  <aside
+    class="task-drawer"
+    id="taskDrawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="drawerTitle"
+    hidden
+  >
+    <div class="drawer-header">
+      <div class="drawer-header-meta">
+        <span class="status-pill" id="drawerStatusPill">상태</span>
+        <span class="overdue-badge" id="drawerOverdueBadge" hidden>기한 지남</span>
+        <span class="task-id-mono" id="drawerTaskId"></span>
+      </div>
+      <button type="button" class="btn btn-secondary btn-close" id="drawerCloseBtn" aria-label="상세 창 닫기">닫기</button>
+    </div>
+
+    <div class="drawer-body" id="drawerBody">
+      <h2 class="drawer-title" id="drawerTitle"></h2>
+
+      <dl class="meta-grid" id="drawerMeta">
+        <div class="meta-item">
+          <dt>프로젝트</dt>
+          <dd id="drawerProject">-</dd>
+        </div>
+        <div class="meta-item">
+          <dt>영역</dt>
+          <dd id="drawerArea">-</dd>
+        </div>
+        <div class="meta-item">
+          <dt>마감일</dt>
+          <dd id="drawerDue" class="tabular">-</dd>
+        </div>
+        <div class="meta-item">
+          <dt>우선순위</dt>
+          <dd id="drawerPriority" class="tabular">-</dd>
+        </div>
+      </dl>
+
+      <p class="inline-notice notice-ok" id="drawerNotice" role="status" hidden></p>
+      <p class="inline-error" id="drawerActionError" role="alert" hidden></p>
+
+      <section class="drawer-section" aria-label="할일 상태 변경">
+        <h3 class="sub-title">할일 진행</h3>
+        <div class="action-grid">
+          <button type="button" class="btn btn-primary" id="btnStart">시작하기</button>
+          <button type="button" class="btn btn-success" id="btnDone">다 했어요</button>
+          <button type="button" class="btn btn-danger-outline" id="btnBlockToggle" aria-expanded="false" aria-controls="blockForm">막혔어요</button>
+          <button type="button" class="btn btn-secondary" id="btnHandToAgent">내 에이전트에게 맡기기</button>
+        </div>
+
+        <form id="blockForm" class="block-form" hidden novalidate>
+          <label for="blockReasonInput" class="field-label">막힌 이유 (필수)</label>
+          <input
+            id="blockReasonInput"
+            name="reason"
+            type="text"
+            class="text-input"
+            maxlength="300"
+            required
+            placeholder="예: 디자인 시안이 아직 도착하지 않았어요"
+          >
+          <p class="inline-error" id="blockError" role="alert" hidden></p>
+          <div class="block-form-actions">
+            <button type="submit" class="btn btn-danger" id="btnBlockSubmit">막힘 등록</button>
+            <button type="button" class="btn btn-secondary" id="btnBlockCancel">취소</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="drawer-section" id="drawerBlockedReasonSection" hidden>
+        <h3 class="sub-title">현재 막힌 이유</h3>
+        <p class="blocked-reason-box" id="drawerBlockedReasonText"></p>
+      </section>
+
+      <section class="drawer-section">
+        <h3 class="sub-title">설명</h3>
+        <p class="detail-text" id="drawerDescription"></p>
+      </section>
+
+      <section class="drawer-section">
+        <h3 class="sub-title">완료 기준 체크리스트</h3>
+        <ul class="checklist" id="drawerChecklist"></ul>
+        <p class="section-empty" id="drawerChecklistEmpty" hidden>등록된 완료 기준이 없습니다.</p>
+      </section>
+
+      <section class="drawer-section">
+        <h3 class="sub-title">타임라인 및 댓글</h3>
+        <ul class="timeline-list" id="drawerTimeline"></ul>
+        <p class="section-empty" id="drawerTimelineEmpty" hidden>아직 기록이나 댓글이 없습니다.</p>
+      </section>
+
+      <section class="drawer-section">
+        <form id="commentForm" class="comment-form" novalidate>
+          <label for="commentInput" class="field-label">댓글 남기기</label>
+          <textarea
+            id="commentInput"
+            name="body"
+            class="text-area"
+            rows="3"
+            maxlength="2000"
+            placeholder="진행 상황이나 궁금한 점을 남겨주세요"
+          ></textarea>
+          <p class="inline-error" id="commentError" role="alert" hidden></p>
+          <div class="comment-actions">
+            <button type="submit" class="btn btn-primary" id="commentSubmitBtn">댓글 남기기</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  </aside>
+</body>
+</html>
