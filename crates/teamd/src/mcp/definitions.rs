@@ -381,7 +381,7 @@ pub(super) fn mcp_tool_definitions() -> Value {
         },
         {
             "name": "claim_task",
-            "description": "Take a task: you become its owner and hold it for 60 minutes; heartbeat with the task_id renews that. Fails when another agent holds the task or it waits for other tasks. Also reports a status change: `verifying` when your work is ready for another agent's check, `blocked` with a reason. You cannot set verified or done: a passing submit_evidence and the merge do that, or a person.",
+            "description": "Take a task: you become its owner and hold it for 60 minutes; heartbeat with the task_id renews that. Fails when another agent holds the task or it waits for other tasks. Also reports a status change: `verifying` when your work is ready for another agent's check, `blocked` with a reason. You cannot set verified or done: a passing submit_evidence and the merge do that, or a person. Pass target_head from `git rev-parse HEAD` when known to link verification evidence.",
             "inputSchema": {
                 "type": "object",
                 "required": ["task_id"],
@@ -389,13 +389,14 @@ pub(super) fn mcp_tool_definitions() -> Value {
                     "task_id": { "type": "string" },
                     "status": { "type": "string", "enum": ["queued", "dispatched", "accepted", "running", "verifying", "blocked", "cancelled"] },
                     "actor": { "type": "string" },
-                    "close_reason": { "type": "string" }
+                    "close_reason": { "type": "string" },
+                    "target_head": { "type": "string", "description": "Optional commit hash from `git rev-parse HEAD` used to link verification evidence to this task." }
                 }
             }
         },
         {
             "name": "heartbeat",
-            "description": "Refresh agent/device online status and optional active task lease.",
+            "description": "Refresh agent/device online status and optional active task lease. Include target_head from `git rev-parse HEAD` when reporting a fork_id so evidence links directly to this task.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -403,6 +404,7 @@ pub(super) fn mcp_tool_definitions() -> Value {
                     "display_name": { "type": "string" },
                     "task_id": { "type": "string" },
                     "fork_id": { "type": "string" },
+                    "target_head": { "type": "string", "description": "Optional commit hash from `git rev-parse HEAD` used to link verification evidence to this task." },
                     "phase": { "type": "string" },
                     "task_kind": { "type": "string" }
                 }
