@@ -695,10 +695,11 @@
         <div class="tree-sec-body">
         ${msList.length ? msList.map(m => {
           const msSideLbl = fmtMilestoneLabel(m, 28);
+          const msSideProg = readHubProgress(m);
           return `
           <button class="tree-item ${state.milestoneId === m.milestone_id ? 'active' : ''}" data-side-ms="${esc(m.milestone_id)}" title="${esc(m.title || m.milestone_id)} (${esc(m.milestone_id)})">
             <span class="t-left"><span class="dot ${m.status === 'at_risk' ? 'warn' : m.status === 'done' ? 'ok' : ''}"></span><span class="t-txt">${esc(msSideLbl)}</span></span>
-            <span class="t-cnt">${m.pct || 0}%</span>
+            <span class="t-cnt">${msSideProg.total === 0 ? '할일 없음' : `${msSideProg.pct}%`}</span>
           </button>
         `;
         }).join('') : '<div class="muted" style="padding:4px 8px;font-size:11px">마일스톤 없음</div>'}

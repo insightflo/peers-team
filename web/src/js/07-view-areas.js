@@ -453,7 +453,7 @@
       const globs = parseList(a.scope_globs);
       const globTxt = (globs[0] || '*').slice(0, 22);
       const areaTasks = state.tasks.filter(t => t.area_id === a.area_id);
-      const activeCnt = areaTasks.filter(t => t.status !== 'done' && t.status !== 'cancelled').length;
+      const activeCnt = areaTasks.filter(t => t.status !== 'done' && t.status !== 'human_closed' && t.status !== 'cancelled').length;
       const approved = Boolean(a.approved_by);
       const isSel = (state.selected?.type === 'area' && state.selected?.id === a.area_id) || state.baaldaAreaId === a.area_id;
       const hasDrift = (a.drift_count || 0) > 0;
@@ -557,8 +557,8 @@
       const pRail = rails.find(x => x.kind === 'area' && x.area.area_id === t.area_id) || rails[0];
       const splitX = 280;
       const commitX = 430;
-      const mergeX = t.status === 'done' || t.status === 'verified' ? 680 : 540;
-      const isDone = t.status === 'done';
+      const mergeX = isTaskProgressDoneStatus(t.status) || t.status === 'verified' ? 680 : 540;
+      const isDone = isTaskProgressDoneStatus(t.status);
       const titleTxt = (t.title || '').slice(0, 22);
       const titleW = Math.max(60, titleTxt.length * 8.5 + 14);
       return `
@@ -631,7 +631,7 @@
           const globs = parseList(a.scope_globs);
           const approved = Boolean(a.approved_by);
           const aTasks = state.tasks.filter(t => t.area_id === a.area_id);
-          const actCnt = aTasks.filter(t => t.status !== 'done' && t.status !== 'cancelled').length;
+          const actCnt = aTasks.filter(t => t.status !== 'done' && t.status !== 'human_closed' && t.status !== 'cancelled').length;
           const prCnt = aTasks.filter(t => t.pr_number).length;
           const isSel = state.selected?.type === 'area' && state.selected?.id === a.area_id;
           const curOrder = Number(a.merge_order || idx + 1);

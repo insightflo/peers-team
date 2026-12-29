@@ -243,16 +243,23 @@
   function openMilestoneInspector(m) {
     // ---- UXI-R03 (#55): 목표 기준 · 연결 과제 진행 · 설계/이슈 연결 요약 ----
     const msTasks = (state.tasks || []).filter(x => x.milestone_id === m.milestone_id);
-    const msDone = msTasks.filter(x => x.status === 'done' || x.status === 'cancelled').length;
-    const msPct = msTasks.length ? Math.round((msDone / msTasks.length) * 100) : 0;
+    const hasHubMsProgress = m && (m.total_count !== undefined && m.total_count !== null);
+    const { done: msDone, total: msTotal, pct: msPct } = hasHubMsProgress
+      ? readHubProgress(m)
+      : (() => {
+          const countable = msTasks.filter(x => x.status !== 'cancelled');
+          const d = countable.filter(x => isTaskProgressDoneStatus(x.status)).length;
+          const tot = countable.length;
+          return { done: d, total: tot, pct: tot ? Math.round((d / tot) * 100) : 0 };
+        })();
     const msSpecCnt = msTasks.filter(x => x.spec_path || x.spec_url).length;
     const msIssueCnt = msTasks.filter(x => x.issue_number || x.issue_url).length;
     setInspector('마일스톤', `${fmtHumanId(m.milestone_id, 'milestone')} · ${m.title}`, `
       <div class="insp-sec">
         <h4>목표 · 진행 현황</h4>
         <div class="uxi-ms-goal ${m.goal_criteria ? '' : 'uxi-empty'}">${m.goal_criteria ? esc(m.goal_criteria) : '목표 기준(Goal Criteria)이 아직 등록되지 않았습니다.'}</div>
-        <div class="uxi-ms-bar" role="img" aria-label="마일스톤 완료 ${msPct}%"><span style="width:${msPct}%"></span></div>
-        <div class="uxi-ms-meta">과제 ${msDone}/${msTasks.length} 완료 (${msPct}%) · 설계 연결 ${msSpecCnt}건 · 이슈 연결 ${msIssueCnt}건</div>
+        <div class="uxi-ms-bar" role="img" aria-label="${msTotal === 0 ? '할일 없음' : `마일스톤 완료 ${msPct}%`}"><span style="width:${msTotal === 0 ? 0 : msPct}%"></span></div>
+        <div class="uxi-ms-meta tabular-nums">${msTotal === 0 ? '할일 없음' : `과제 ${msDone}/${msTotal} 완료 (${msPct}%)`} · 설계 연결 ${msSpecCnt}건 · 이슈 연결 ${msIssueCnt}건</div>
         <button type="button" class="btn sm primary" id="btnMsAddTask" style="margin-top:2px">+ 이 마일스톤에 할일 추가</button>
       </div>
       <div class="insp-sec">
@@ -977,7 +984,7 @@
     // ---- MOB3-R09: Read-First 요약 + 크로스 엔티티 점프 칩 (모바일 전용) ----
     const rfApproved = Boolean(a.approved_by);
     const rfAreaTasks = (state.tasks || []).filter(t => t.area_id === a.area_id);
-    const rfActive = rfAreaTasks.filter(t => t.status !== 'done' && t.status !== 'cancelled').length;
+    const rfActive = rfAreaTasks.filter(t => t.status !== 'done' && t.status !== 'human_closed' && t.status !== 'cancelled').length;
     const rfPrCnt = rfAreaTasks.filter(t => t.pr_number).length;
     const rfOwner = uxiAreaOwnerLabel(a);
     const rfDiverge = uxiDivergeText(a, 'main');

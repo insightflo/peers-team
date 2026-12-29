@@ -373,11 +373,32 @@
     return map[key] || String(role || '참여자');
   }
 
+  function isTaskProgressDoneStatus(st) {
+    const s = String(st || '').trim();
+    return s === 'done' || s === 'human_closed';
+  }
+
+  function readHubProgress(obj, { doneKey = 'done_count', totalKey = 'total_count', pctKey = 'pct' } = {}) {
+    const src = obj && typeof obj === 'object' ? obj : {};
+    const done = Math.max(0, Number(src[doneKey] ?? 0) || 0);
+    const total = Math.max(0, Number(src[totalKey] ?? 0) || 0);
+    const rawPct = src[pctKey];
+    const pct = (rawPct !== undefined && rawPct !== null && Number.isFinite(Number(rawPct)))
+      ? Math.max(0, Math.min(100, Math.round(Number(rawPct))))
+      : (total > 0 ? Math.round((done / total) * 100) : 0);
+    return { done, total, pct };
+  }
+
+  function fmtMilestoneProgressLabel(obj) {
+    const mp = readHubProgress(obj);
+    return mp.total === 0 ? '할일 없음' : `${mp.pct}% (${mp.done}/${mp.total})`;
+  }
+
   function taskStatusKo(st) {
     const map = {
       queued: '대기', requeued: '재대기', assigned: '배정됨', dispatched: '전달됨', accepted: '수락됨',
       running: '실행 중', verifying: '검증 중', verified: '검증 완료', blocked: '차단됨', failed: '실패',
-      done: '완료', cancelled: '취소됨', active: '진행 중', paused: '일시중지', at_risk: '위험'
+      done: '완료', human_closed: '사람이 마감', cancelled: '취소됨', active: '진행 중', paused: '일시중지', at_risk: '위험'
     };
     return map[String(st || '').trim()] || String(st || '-');
   }
@@ -516,8 +537,7 @@
     const hasBlocked = (s.task_blocked || 0) > 0;
     const hasDrift = (s.drift_count || 0) > 0;
     const hasInbox = (s.inbox_count || 0) > 0;
-    const total = Number(s.task_total || 0);
-    const done = Number(s.task_done || 0);
+    const { done, total } = readHubProgress(s, { doneKey: 'task_done', totalKey: 'task_total' });
 
     let liveRunCnt = 0, liveVerCnt = 0, staleCnt = 0, assignedCnt = 0, queuedCnt = 0;
     let latestTs = 0, liveLease = 0, sampleRun = '', sampleVer = '', sampleStale = '', sampleAssigned = '', nextQueue = '';
@@ -651,6 +671,16 @@
         dotCls: 'idle',
         label: '대기 중',
         title: `실행 중 없음 · 대기 ${queuedCnt}건${nextQueue}`,
+      };
+    }
+    if (total === 0) {
+      return {
+        spinning: false,
+        kind: 'empty',
+        pillCls: 'is-waiting',
+        dotCls: 'idle',
+        label: p && p.status === 'archived' ? '보관' : '할일 없음',
+        title: '등록된 할일 없음',
       };
     }
     return {
