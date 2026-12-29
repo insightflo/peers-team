@@ -378,6 +378,7 @@
       <details class="mob-drawer-adv">
         <summary>기타 도구</summary>
         <div class="mob-drawer-adv-body">
+          <button type="button" class="mob-sheet-row" id="btnMobDrTools"><span>${icoSvg('gear')} 도구 · 설정 더보기</span><span>→</span></button>
           <button type="button" class="mob-sheet-row" id="btnMobDrOnb"><span>${icoSvg('sparkle')} 시작하기 · 온보딩</span><span>→</span></button>
           <button type="button" class="mob-sheet-row" id="btnMobDrGuide"><span>${icoSvg('book')} 인앱 가이드 · Doctor</span><span>→</span></button>
           <button type="button" class="mob-sheet-row" id="btnMobDrNewProj"><span>+ 새 프로젝트 등록</span><span>→</span></button>
@@ -412,6 +413,7 @@
     body.querySelector('#btnMobDrArchived')?.addEventListener('click', async () => {
       await setIncludeArchived(!state.includeArchived, { reopenMobDrawer: true });
     });
+    body.querySelector('#btnMobDrTools')?.addEventListener('click', () => { closeMobDrawer(); openMobMoreSheet(); });
     body.querySelector('#btnMobDrOnb')?.addEventListener('click', () => { closeMobDrawer(); openOnboardingHome(); });
     body.querySelector('#btnMobDrGuide')?.addEventListener('click', () => { closeMobDrawer(); openGuideModal('quickstart'); });
     body.querySelector('#btnMobDrNewProj')?.addEventListener('click', () => { closeMobDrawer(); openProjectModal(null); });
