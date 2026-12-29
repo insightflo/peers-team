@@ -1078,6 +1078,221 @@ def get_task(
     return _enrich_task_row(row, now=now) if row else None
 
 
+_ASCII_LOWER_TRANS = str.maketrans(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
+)
+
+
+def _ascii_lower(value: str) -> str:
+    return value.translate(_ASCII_LOWER_TRANS)
+
+
+def _task_row_visible_for_dep(
+    allowed_projects: set[str] | frozenset[str] | None,
+    person_id: str | None,
+    project_id: str,
+    proposed_by_person_id: str | None,
+    approved_at: int | None,
+) -> bool:
+    if allowed_projects is None:
+        return True
+    if project_id not in allowed_projects:
+        return False
+    is_unapproved = (
+        bool(proposed_by_person_id and str(proposed_by_person_id).strip())
+        and approved_at is None
+    )
+    if is_unapproved:
+        return person_id is not None and proposed_by_person_id == person_id
+    return True
+
+
+def _escape_sql_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _resolve_dependency_task_id(
+    conn: sqlite3.Connection,
+    raw_entry: str,
+    allowed_projects: set[str] | frozenset[str] | None = None,
+    person_id: str | None = None,
+) -> str:
+    # 1. Exact canonical task_id match first.
+    exact = conn.execute(
+        """
+        SELECT task_id, project_id, proposed_by_person_id, approved_at
+        FROM tasks
+        WHERE task_id = ?
+        """,
+        (raw_entry,),
+    ).fetchone()
+    if exact is not None:
+        if _task_row_visible_for_dep(
+            allowed_projects,
+            person_id,
+            exact["project_id"] or "",
+            exact["proposed_by_person_id"],
+            exact["approved_at"],
+        ):
+            return str(exact["task_id"])
+        # Fail identically to a missing task so non-visible IDs are not leaked.
+        raise ValueError(f"Unknown depends_on task_id: {raw_entry}")
+
+    # 2. Short ID / suffix match (optional single leading '#').
+    suffix = raw_entry[1:] if raw_entry.startswith("#") else raw_entry
+    if not suffix or any(ch.isspace() for ch in suffix):
+        raise ValueError(f"Unknown depends_on task_id: {raw_entry}")
+    if len(suffix) < MIN_DEPENDS_ON_SUFFIX_LEN:
+        raise ValueError(
+            f"Unknown depends_on task_id: {raw_entry} "
+            f"(short ID suffix must be at least {MIN_DEPENDS_ON_SUFFIX_LEN} characters)."
+        )
+
+    suffix_lower = _ascii_lower(suffix)
+    like_pattern = f"%{_escape_sql_like(suffix)}"
+    candidates = conn.execute(
+        """
+        SELECT task_id, project_id, proposed_by_person_id, approved_at
+        FROM tasks
+        WHERE task_id LIKE ? ESCAPE '\\'
+        ORDER BY task_id ASC
+        """,
+        (like_pattern,),
+    ).fetchall()
+
+    matches: list[str] = []
+    for row in candidates:
+        tid = row["task_id"]
+        if not tid:
+            continue
+        if not _ascii_lower(str(tid)).endswith(suffix_lower):
+            continue
+        if _task_row_visible_for_dep(
+            allowed_projects,
+            person_id,
+            row["project_id"] or "",
+            row["proposed_by_person_id"],
+            row["approved_at"],
+        ):
+            matches.append(str(tid))
+
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) == 0:
+        raise ValueError(f"Unknown depends_on task_id: {raw_entry}")
+    raise ValueError(
+        f"Ambiguous depends_on task_id '{raw_entry}': matches {len(matches)} tasks; "
+        "use the full task_id."
+    )
+
+
+def _find_dependency_cycle(
+    conn: sqlite3.Connection,
+    start_task_id: str,
+    dep_id: str,
+) -> list[str] | None:
+    visited: set[str] = set()
+    stack: list[tuple[str, list[str]]] = [(dep_id, [start_task_id, dep_id])]
+    while stack:
+        cur_id, path = stack.pop()
+        if cur_id in visited:
+            continue
+        visited.add(cur_id)
+        row = conn.execute(
+            "SELECT depends_on FROM tasks WHERE task_id = ?",
+            (cur_id,),
+        ).fetchone()
+        if row is None:
+            continue
+        deps = _parse_json(row["depends_on"], [])
+        if not isinstance(deps, list):
+            continue
+        for item in deps:
+            if not isinstance(item, str):
+                continue
+            nxt = item.strip()
+            if not nxt:
+                continue
+            if nxt == start_task_id:
+                return [*path, start_task_id]
+            if nxt not in visited:
+                stack.append((nxt, [*path, nxt]))
+    return None
+
+
+MIN_DEPENDS_ON_SUFFIX_LEN = 4
+
+
+def validate_and_resolve_depends_on(
+    conn: sqlite3.Connection,
+    task_id: str,
+    raw_depends_on: Any,
+    allowed_projects: set[str] | frozenset[str] | None = None,
+    person_id: str | None = None,
+    existing_depends_on: list[str] | set[str] | frozenset[str] | None = None,
+) -> list[str]:
+    """Resolve and validate a ``depends_on`` list against existing tasks.
+
+    - Rejects non-list inputs and non-string entries with ``ValueError``.
+    - Preserves unchanged entries from ``existing_depends_on`` so legacy invalid
+      or cyclic rows can be re-saved or pruned without failing validation.
+    - For newly added entries, resolves exact canonical ``task_id`` first;
+      otherwise resolves a short ID (optional single leading ``#``, e.g.
+      ``#8666``, at least 4 characters after any ``#``) matching exactly one
+      visible existing task ID as a suffix (ASCII case-insensitive, SQL ``LIKE``
+      wildcards escaped). Fails closed on 0 or >1 matches.
+    - When ``allowed_projects`` is not ``None``, enforces visibility scope
+      (``project_id`` in ``allowed_projects``, and unapproved proposals visible
+      only to ``person_id``) before counting matches and before returning error
+      messages to prevent existence or ambiguity-oracle leaks.
+    - Rejects self-dependencies and reachable cycles (DFS with ``visited`` set
+      so legacy cycles never hang). Omits hidden intermediate IDs when
+      ``allowed_projects`` is set.
+    - Deduplicates resolved canonical IDs while preserving input order.
+    """
+    if not isinstance(raw_depends_on, list):
+        raise ValueError("depends_on must be a list of task IDs.")
+
+    existing_set: set[str] = set()
+    if existing_depends_on:
+        for existing_item in existing_depends_on:
+            if isinstance(existing_item, str):
+                ex_trimmed = existing_item.strip()
+                if ex_trimmed:
+                    existing_set.add(ex_trimmed)
+
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for item in raw_depends_on:
+        if not isinstance(item, str):
+            raise ValueError("depends_on entries must be task ID strings.")
+        trimmed = item.strip()
+        if not trimmed:
+            continue
+        if trimmed in existing_set:
+            if trimmed not in seen:
+                seen.add(trimmed)
+                resolved.append(trimmed)
+            continue
+        canonical = _resolve_dependency_task_id(
+            conn, trimmed, allowed_projects=allowed_projects, person_id=person_id
+        )
+        if canonical == task_id:
+            raise ValueError(f"Task '{task_id}' cannot depend on itself.")
+        cycle = _find_dependency_cycle(conn, task_id, canonical)
+        if cycle is not None:
+            if allowed_projects is not None:
+                raise ValueError(
+                    f"Cyclic depends_on detected: '{task_id}' -> '{canonical}' "
+                    "creates a dependency cycle."
+                )
+            raise ValueError(f"Cyclic depends_on detected: {' -> '.join(cycle)}.")
+        if canonical not in seen:
+            seen.add(canonical)
+            resolved.append(canonical)
+    return resolved
+
+
 def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any]:
     title = (data.get("title") or "").strip()
     if not title:
@@ -1108,16 +1323,19 @@ def create_task(conn: sqlite3.Connection, data: dict[str, Any]) -> dict[str, Any
     if status not in VALID_TASK_STATUSES:
         raise ValueError(f"Invalid task status: {status}")
 
-    depends_on = data.get("depends_on") or []
-    if not isinstance(depends_on, list):
-        raise ValueError("depends_on must be a list of task IDs.")
+    task_id = data.get("task_id") or new_id("T-")
+
+    raw_depends_on = data.get("depends_on")
+    if raw_depends_on is None:
+        depends_on: list[str] = []
+    else:
+        depends_on = validate_and_resolve_depends_on(conn, task_id, raw_depends_on)
 
     start_at = _parse_optional_int(data.get("start_at"), "start_at")
     due_at = _parse_optional_int(data.get("due_at"), "due_at")
     _validate_date_range(start_at, due_at)
     sort_order = _parse_sort_order(data.get("sort_order"), default=0)
 
-    task_id = data.get("task_id") or new_id("T-")
     parent_task_id = data.get("parent_task_id") or None
     if parent_task_id == task_id:
         raise ValueError("parent_task_id cannot reference the task itself.")
@@ -1335,21 +1553,13 @@ def update_task(
     _validate_date_range(eff_start, eff_due)
 
     if "depends_on" in data:
-        raw_deps = data.get("depends_on")
-        if not isinstance(raw_deps, list):
-            raise ValueError("depends_on must be a list of task IDs.")
-        deps: list[str] = []
-        seen_deps: set[str] = set()
-        for dep in raw_deps:
-            dep_str = str(dep).strip()
-            if not dep_str:
-                continue
-            if dep_str == task_id:
-                raise ValueError("Task cannot depend on itself.")
-            if dep_str not in seen_deps:
-                seen_deps.add(dep_str)
-                deps.append(dep_str)
         old_deps = _parse_json(existing["depends_on"], [])
+        deps = validate_and_resolve_depends_on(
+            conn,
+            task_id,
+            data.get("depends_on"),
+            existing_depends_on=old_deps if isinstance(old_deps, list) else None,
+        )
         updates["depends_on"] = json.dumps(deps, ensure_ascii=False)
         if deps != old_deps:
             changes["depends_on"] = {"from": old_deps, "to": deps}
