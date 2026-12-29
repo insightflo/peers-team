@@ -223,6 +223,38 @@ class TeamFlowTest(unittest.TestCase):
         self.assertEqual(by_idx_done[-3:], [1, 0, 1])
         self.assertEqual(res["last7"], {"done": 1, "created": 1})
 
+    def test_2b_last7_done_requires_currently_done_latest_entry(self) -> None:
+        _insert_project(self.conn, "p1", "owner/p1", ts=self.now - 10 * DAY_MS)
+        _insert_area(self.conn, "a1", "p1")
+
+        # Case 1: completed 3d ago -> reopened yesterday -> still open today => last7.done == 0
+        _insert_task(
+            self.conn,
+            "T-still-open",
+            "p1",
+            "a1",
+            status="running",
+            created_at=self.now - 5 * DAY_MS,
+            updated_at=self.now - 1 * DAY_MS,
+        )
+        _insert_transition(self.conn, "T-still-open", self.now - 3 * DAY_MS, "running", "done")
+        _insert_transition(self.conn, "T-still-open", self.now - 1 * DAY_MS, "done", "running")
+
+        res_open = flow.get_team_flow(self.conn, project_id="p1", days=7, tz_offset_min=540, now=self.now)
+        self.assertEqual(res_open["last7"]["done"], 0)
+        self.assertEqual(res_open["days"][-1]["done"], 0)
+
+        # Case 2: completed 3d ago -> reopened yesterday -> completed today => last7.done == 1
+        _insert_transition(self.conn, "T-still-open", self.now, "running", "done")
+        self.conn.execute(
+            "UPDATE tasks SET status = 'done', updated_at = ? WHERE task_id = 'T-still-open'",
+            (self.now,),
+        )
+
+        res_redone = flow.get_team_flow(self.conn, project_id="p1", days=7, tz_offset_min=540, now=self.now)
+        self.assertEqual(res_redone["last7"]["done"], 1)
+        self.assertEqual(res_redone["days"][-1]["done"], 1)
+
     def test_3_cancel_drops_total_and_proposal_starts_at_approved_at(self) -> None:
         _insert_project(self.conn, "p1", "owner/p1", ts=self.now - 10 * DAY_MS)
         _insert_area(self.conn, "a1", "p1")

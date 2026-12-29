@@ -93,8 +93,10 @@ def get_team_flow(
       day (``days[-1]``) always matches ``get_overview`` ``total`` and ``done``.
     - ``last7`` covers the 7 calendar days ending today in ``tz_offset_min``
       (``[today - 6 days, today]``, independent of ``days``):
-        * ``last7.done``: count of countable (non-unapproved, non-cancelled) tasks
-          that entered a done state (``done`` / ``human_closed``) in that window.
+        * ``last7.done``: count of countable, currently done (``done`` /
+          ``human_closed``) tasks whose latest entry into the done set falls in
+          that window (reopened-then-redone counts as ``1``; reopened-and-still-open
+          counts as ``0``).
         * ``last7.created``: count of countable (non-unapproved, non-cancelled)
           tasks whose effective start (``approved_at`` for proposals,
           ``created_at`` otherwise) falls in that window.
@@ -169,7 +171,7 @@ def get_team_flow(
     # [4] cur_done: int (0 or 1 while active)
     # [5] activated: bool
     # [6] pre_start_status: str | None
-    # [7] entered_done_last7: bool
+    # [7] last_done_entry_day: int | None
     states: dict[str, list[Any]] = {}
     for row in task_rows:
         proposed_by = row[4]
@@ -200,7 +202,7 @@ def get_team_flow(
             0,
             False,
             None,
-            False,
+            None,
         ]
 
     total_delta = [0] * clamped_days
@@ -260,8 +262,8 @@ def get_team_flow(
                         widx = start_day - window_start_idx
                         total_delta[widx] += init_total
                         done_delta[widx] += init_done
-                if init_done and last7_start_idx <= start_day <= today_idx:
-                    st[7] = True
+                if init_done:
+                    st[7] = start_day
                 st[3] = init_total
                 st[4] = init_done
                 st[5] = True
@@ -280,8 +282,10 @@ def get_team_flow(
                     widx = event_day - window_start_idx
                     total_delta[widx] += dt
                     done_delta[widx] += dd
-                if cur_done == 0 and next_done == 1 and event_day >= last7_start_idx:
-                    st[7] = True
+                if cur_done == 0 and next_done == 1:
+                    st[7] = event_day
+                elif cur_done == 1 and next_done == 0:
+                    st[7] = None
                 st[3] = next_total
                 st[4] = next_done
 
@@ -302,8 +306,8 @@ def get_team_flow(
                     widx = start_day - window_start_idx
                     total_delta[widx] += init_total
                     done_delta[widx] += init_done
-            if init_done and last7_start_idx <= start_day <= today_idx:
-                st[7] = True
+            if init_done:
+                st[7] = start_day
             st[3] = init_total
             st[4] = init_done
             st[5] = True
@@ -322,14 +326,21 @@ def get_team_flow(
                 widx = fallback_day - window_start_idx
                 total_delta[widx] += dt
                 done_delta[widx] += dd
-            if st[4] == 0 and want_done == 1 and fallback_day >= last7_start_idx:
-                st[7] = True
+            if st[4] == 0 and want_done == 1:
+                st[7] = fallback_day
+            elif st[4] == 1 and want_done == 0:
+                st[7] = None
 
         if want_total == 1:
             if last7_start_idx <= start_day <= today_idx:
                 last7_created += 1
-            if st[7]:
-                last7_done += 1
+            if want_done == 1:
+                last_done_day = st[7]
+                if (
+                    last_done_day is not None
+                    and last7_start_idx <= last_done_day <= today_idx
+                ):
+                    last7_done += 1
 
     series: list[dict[str, Any]] = []
     running_total = base_total
