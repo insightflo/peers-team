@@ -7661,8 +7661,8 @@ fn post_evidence_fork_id_lookup_enforces_independence_and_fails_closed() {
     {
         let conn = db::connect(&dir.join("teamd.db")).unwrap();
         conn.execute(
-            "UPDATE tasks SET fork_id = ?1 WHERE task_id = ?2",
-            rusqlite::params![unique_fork, &t_unique],
+            "UPDATE tasks SET fork_id = ?1, target_head = ?2 WHERE task_id = ?3",
+            rusqlite::params![unique_fork, "abcdef1234567890", &t_unique],
         )
         .unwrap();
     }
@@ -7750,12 +7750,37 @@ fn post_evidence_fork_id_lookup_enforces_independence_and_fails_closed() {
     );
     assert_eq!(c_404, 404, "{b_404:?}");
 
-    // 5) Omitted task_id with unique fork_id and independent verifier succeeds (200 verified).
+    // 5a) Omitted task_id with mismatched commit stays verifying while storing evidence.
+    let (c_mismatch, b_mismatch) = http_json(
+        "POST",
+        &format!("{base}/evidence"),
+        Some(json!({
+            "fork_id": unique_fork,
+            "repo": "acme/shop",
+            "assignee_model": "anthropic/claude-coder",
+            "verdict": {
+                "target_head": "deadbeefdeadbeef",
+                "decision": "pass",
+                "producer_model": "google/gemini-verifier",
+                "checked_commands": ["cargo test"],
+                "artifacts": ["test.log"],
+                "merge_danger": {"door": "two-way", "blast_radius": "docs only"},
+            }
+        })),
+        Some(&bob.token),
+    );
+    assert_eq!(c_mismatch, 200, "{b_mismatch:?}");
+    assert_eq!(b_mismatch["task_id"], t_unique);
+    assert_eq!(b_mismatch["task_status"], "verifying");
+    assert_eq!(b_mismatch["pending_link"], true);
+
+    // 5) Omitted task_id with unique fork_id, matching repo/commit, and independent verifier succeeds (200 verified).
     let (c_ok, b_ok) = http_json(
         "POST",
         &format!("{base}/evidence"),
         Some(json!({
             "fork_id": unique_fork,
+            "repo": "acme/shop",
             "assignee_model": "anthropic/claude-coder",
             "verdict": {
                 "target_head": "abcdef1234567890",
