@@ -831,8 +831,51 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                 return tool_result_err(msg);
             }
 
+            let touches_assignee = ["assignee_id", "assignee_kind", "assignee_person_id"]
+                .iter()
+                .any(|k| args.get(*k).is_some());
             let mut updated = {
                 let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
+                if touches_assignee {
+                    let existing = match db::get_task(&conn, task_id) {
+                        Ok(Some(t)) => t,
+                        Ok(None) => return tool_result_err(format!("Task not found: {task_id}")),
+                        Err(e) => return tool_result_err(e.to_string()),
+                    };
+                    let status = existing
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let created_by = existing
+                        .get("created_by")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    // Use authenticated caller identity only; never trust args.actor for authz.
+                    let caller_id = caller
+                        .device_host_id
+                        .as_deref()
+                        .unwrap_or(caller.actor_label.as_str())
+                        .trim();
+                    let is_identified_caller = (caller.device_host_id.is_some() || caller.is_human)
+                        && !caller_id.is_empty()
+                        && !caller_id.eq_ignore_ascii_case("unknown")
+                        && caller_id != "mcp-local";
+                    let creator_matches = is_identified_caller && created_by == Some(caller_id);
+                    let is_unstarted = matches!(status, "queued" | "requeued");
+                    if !is_unstarted || !creator_matches {
+                        let msg = if !is_unstarted {
+                            format!(
+                                "Conflict: task {task_id} is already {status}; agents cannot change or clear its assignee via MCP update_task. 다른 할일은 next_task로 받으세요."
+                            )
+                        } else {
+                            format!(
+                                "Conflict: only the task creator can change or clear the assignee of unstarted task {task_id} via MCP update_task. 다른 할일은 next_task로 받으세요."
+                            )
+                        };
+                        return tool_result_err(msg);
+                    }
+                }
                 match db::update_task(&conn, task_id, &payload, actor) {
                     Ok(u) => u,
                     Err(e) => return tool_result_err(e.to_string()),
