@@ -23,7 +23,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Run Rust workspace tests
         run: cargo test --workspace
@@ -84,4 +84,12 @@ jobs:
             node scripts/test_v024_409_assignee.mjs --html web/team.html
           else
             echo "SKIP: v0.2.4 assignee test or UI not present"
+          fi
+
+      - name: Run v0.2.8 navigation and ref rules check (Chrome)
+        run: |
+          if [ -f scripts/test_v028_ref_rules.mjs ]; then
+            node scripts/test_v028_ref_rules.mjs --html web/team.html
+          else
+            echo "::notice::scripts/test_v028_ref_rules.mjs not present on this base branch (runs on combined v0.2.8 tree with PR #236 + #237)."
           fi
