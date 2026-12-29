@@ -523,6 +523,13 @@ fn web_dir_override_serves_custom_html() {
         .call()
         .unwrap();
     assert_eq!(resp.status(), 200);
+    assert_eq!(resp.header("X-Frame-Options"), Some("DENY"));
+    assert_eq!(resp.header("X-Content-Type-Options"), Some("nosniff"));
+    assert_eq!(resp.header("Referrer-Policy"), Some("no-referrer"));
+    assert_eq!(
+        resp.header("Content-Security-Policy"),
+        Some(routes_get::CONSOLE_CSP)
+    );
     assert_eq!(resp.into_string().unwrap(), "<html>override-ui</html>");
 
     handle.shutdown();
@@ -8366,4 +8373,316 @@ fn waiting_evidence_alert_flattens_separators_and_resolves_unique_fork_id() {
 
     drop(conn);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn console_html_security_headers_and_csp_compatibility() {
+    use std::collections::BTreeMap;
+
+    fn parse_csp(header: &str) -> BTreeMap<String, Vec<String>> {
+        let mut map = BTreeMap::new();
+        for part in header.split(';') {
+            let mut tokens = part.split_whitespace();
+            if let Some(name) = tokens.next() {
+                map.insert(
+                    name.to_ascii_lowercase(),
+                    tokens.map(ToOwned::to_owned).collect(),
+                );
+            }
+        }
+        map
+    }
+
+    fn directive_tokens<'a>(
+        csp: &'a BTreeMap<String, Vec<String>>,
+        name: &str,
+    ) -> &'a [String] {
+        csp.get(name)
+            .or_else(|| csp.get("default-src"))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    fn allows_value(
+        csp: &BTreeMap<String, Vec<String>>,
+        directive: &str,
+        value: &str,
+    ) -> bool {
+        let v = value.trim();
+        if v.is_empty() || v.starts_with('#') || v.starts_with("${") {
+            return true;
+        }
+        let tokens = directive_tokens(csp, directive);
+        let lower = v.to_ascii_lowercase();
+        if lower.starts_with("data:") {
+            return tokens.iter().any(|t| t == "data:");
+        }
+        if lower.starts_with("blob:") {
+            return tokens.iter().any(|t| t == "blob:");
+        }
+        if let Some(origin) = extract_origin(v) {
+            return tokens.iter().any(|t| t == &origin);
+        }
+        // Relative URL is same-origin.
+        tokens.iter().any(|t| t == "'self'")
+    }
+
+    fn extract_origin(raw: &str) -> Option<String> {
+        let s = raw.trim();
+        let (scheme, rest) = if let Some(r) = s.strip_prefix("https://") {
+            ("https://", r)
+        } else if let Some(r) = s.strip_prefix("http://") {
+            ("http://", r)
+        } else if let Some(r) = s.strip_prefix("//") {
+            ("https://", r)
+        } else {
+            return None;
+        };
+        let host_end = rest.find(&['/', '?', '#'][..]).unwrap_or(rest.len());
+        let host = &rest[..host_end];
+        if host.is_empty() || host.contains('{') {
+            return None;
+        }
+        Some(format!("{scheme}{host}"))
+    }
+
+    fn extract_attr(tag: &str, attr: &str) -> Option<String> {
+        let lower = tag.to_ascii_lowercase();
+        let bytes = tag.as_bytes();
+        let attr_bytes = attr.as_bytes();
+        let mut i = 0;
+        while i + attr_bytes.len() < lower.len() {
+            let prev_ok = i == 0 || lower.as_bytes()[i - 1].is_ascii_whitespace();
+            if prev_ok && lower[i..].starts_with(attr) {
+                let mut j = i + attr_bytes.len();
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'=' {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                        let q = bytes[j];
+                        j += 1;
+                        let start = j;
+                        while j < bytes.len() && bytes[j] != q {
+                            j += 1;
+                        }
+                        return Some(tag[start..j].to_string());
+                    }
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn collect_tags(html: &str, tag_name: &str) -> Vec<String> {
+        let lower = html.to_ascii_lowercase();
+        let needle = format!("<{tag_name}");
+        let mut out = Vec::new();
+        let mut pos = 0;
+        while let Some(rel) = lower[pos..].find(&needle) {
+            let start = pos + rel;
+            let after = start + needle.len();
+            let boundary_ok = lower
+                .as_bytes()
+                .get(after)
+                .map(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+                .unwrap_or(false);
+            if boundary_ok {
+                if let Some(end_rel) = html[start..].find('>') {
+                    let end = start + end_rel + 1;
+                    out.push(html[start..end].to_string());
+                    pos = end;
+                    continue;
+                }
+            }
+            pos = after;
+        }
+        out
+    }
+
+    let (handle, dir) = start_test_server(false);
+    let base = format!("http://{}", handle.addr());
+
+    let mut observed_csp = String::new();
+    for path in ["/", "/team.html", "/web/team.html"] {
+        let resp = ureq::get(&format!("{base}{path}"))
+            .call()
+            .expect("GET console html");
+        assert_eq!(resp.status(), 200, "path={path}");
+        assert_eq!(resp.header("X-Frame-Options"), Some("DENY"), "path={path}");
+        assert_eq!(
+            resp.header("X-Content-Type-Options"),
+            Some("nosniff"),
+            "path={path}"
+        );
+        assert_eq!(
+            resp.header("Referrer-Policy"),
+            Some("no-referrer"),
+            "path={path}"
+        );
+        let csp_raw = resp
+            .header("Content-Security-Policy")
+            .unwrap_or_else(|| panic!("missing Content-Security-Policy on {path}"))
+            .to_string();
+        assert_eq!(csp_raw, routes_get::CONSOLE_CSP, "path={path}");
+        let csp = parse_csp(&csp_raw);
+        assert!(
+            csp.get("default-src")
+                .is_some_and(|v| v.iter().any(|t| t == "'self'")),
+            "default-src must include 'self': {csp_raw}"
+        );
+        assert_eq!(
+            csp.get("frame-ancestors").map(Vec::as_slice),
+            Some(&["'none'".to_string()][..]),
+            "frame-ancestors must be 'none': {csp_raw}"
+        );
+        assert_eq!(
+            csp.get("object-src").map(Vec::as_slice),
+            Some(&["'none'".to_string()][..]),
+            "object-src must be 'none': {csp_raw}"
+        );
+        assert_eq!(
+            csp.get("base-uri").map(Vec::as_slice),
+            Some(&["'self'".to_string()][..]),
+            "base-uri must be 'self': {csp_raw}"
+        );
+        assert_eq!(
+            csp.get("form-action").map(Vec::as_slice),
+            Some(&["'self'".to_string()][..]),
+            "form-action must be 'self': {csp_raw}"
+        );
+        observed_csp = csp_raw;
+    }
+
+    handle.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let csp = parse_csp(&observed_csp);
+    let html = EMBEDDED_TEAM_HTML;
+
+    // Inline <script> and external <script src=...>
+    let scripts = collect_tags(html, "script");
+    assert!(!scripts.is_empty(), "expected inline <script> in team.html");
+    for tag in scripts {
+        if let Some(src) = extract_attr(&tag, "src") {
+            assert!(
+                allows_value(&csp, "script-src", &src),
+                "script src incompatible with CSP: {src} ({observed_csp})"
+            );
+        } else {
+            assert!(
+                directive_tokens(&csp, "script-src")
+                    .iter()
+                    .any(|t| t == "'unsafe-inline'"),
+                "inline <script> requires 'unsafe-inline' in script-src: {observed_csp}"
+            );
+        }
+    }
+
+    // Inline <style>
+    let styles = collect_tags(html, "style");
+    if !styles.is_empty() {
+        assert!(
+            directive_tokens(&csp, "style-src")
+                .iter()
+                .any(|t| t == "'unsafe-inline'"),
+            "inline <style> requires 'unsafe-inline' in style-src: {observed_csp}"
+        );
+    }
+
+    // <link> tags (icons, manifest, stylesheets)
+    for tag in collect_tags(html, "link") {
+        let rel = extract_attr(&tag, "rel")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let Some(href) = extract_attr(&tag, "href") else {
+            continue;
+        };
+        let directive = if rel.contains("manifest") {
+            "manifest-src"
+        } else if rel.contains("icon") {
+            "img-src"
+        } else if rel.contains("stylesheet") {
+            "style-src"
+        } else {
+            "default-src"
+        };
+        assert!(
+            allows_value(&csp, directive, &href),
+            "link rel={rel:?} href incompatible with {directive}: {href:.80} ({observed_csp})"
+        );
+    }
+
+    // Embedded media, frame, and object tags
+    for (tag_name, attr, directive) in [
+        ("img", "src", "img-src"),
+        ("iframe", "src", "frame-src"),
+        ("object", "data", "object-src"),
+        ("embed", "src", "object-src"),
+        ("source", "src", "media-src"),
+        ("audio", "src", "media-src"),
+        ("video", "src", "media-src"),
+    ] {
+        for tag in collect_tags(html, tag_name) {
+            if let Some(val) = extract_attr(&tag, attr) {
+                assert!(
+                    allows_value(&csp, directive, &val),
+                    "<{tag_name} {attr}=...> incompatible with {directive}: {val:.80}"
+                );
+            }
+        }
+    }
+
+    // Inspect CSS <style> block for @import, @font-face, and url(...) resources.
+    let lower_html = html.to_ascii_lowercase();
+    if let (Some(style_open), Some(style_close)) = (
+        lower_html.find("<style>"),
+        lower_html.find("</style>"),
+    ) {
+        let css = &html[style_open + "<style>".len()..style_close];
+        let css_lower = css.to_ascii_lowercase();
+        assert!(
+            !css_lower.contains("@import"),
+            "unexpected CSS @import in team.html; verify style-src compatibility"
+        );
+        assert!(
+            !css_lower.contains("@font-face"),
+            "unexpected CSS @font-face in team.html; verify font-src compatibility"
+        );
+        let mut pos = 0;
+        while let Some(rel) = css_lower[pos..].find("url(") {
+            let start = pos + rel + 4;
+            if let Some(end_rel) = css[start..].find(')') {
+                let target = css[start..start + end_rel]
+                    .trim()
+                    .trim_matches(&['"', '\''][..]);
+                assert!(
+                    allows_value(&csp, "img-src", target),
+                    "CSS url(...) incompatible with img-src: {target:.80} ({observed_csp})"
+                );
+                pos = start + end_rel + 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    // All EventSource and fetch calls must stay same-origin (via ${API_BASE}).
+    for call_prefix in ["new EventSource(", "fetch("] {
+        let mut pos = 0;
+        while let Some(rel) = html[pos..].find(call_prefix) {
+            let start = pos + rel + call_prefix.len();
+            let snippet = html[start..html.len().min(start + 80)].trim_start();
+            assert!(
+                snippet.starts_with("`${API_BASE}"),
+                "unexpected non-API_BASE {call_prefix} target: {snippet}"
+            );
+            pos = start;
+        }
+    }
 }
