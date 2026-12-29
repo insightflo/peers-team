@@ -1255,6 +1255,7 @@
           return `<button type="button" class="uxi-ms-health-chip ${isLate ? 'is-late' : 'is-at-risk'}" data-jump-ms="${esc(m.milestone_id)}" data-jump-ms-proj="${esc(m.project_id || '')}" title="${esc(tip)}"><span class="uxi-ms-h-tag">${tagLbl}</span><b>${esc(msName)}</b>${daysLbl ? `<span class="uxi-ms-h-days">${esc(daysLbl)}</span>` : ''}${reasonsTxt ? `<span class="uxi-ms-h-reasons">${esc(reasonsTxt)}</span>` : ''}<span aria-hidden="true">→</span></button>`;
         }).join('')}</div>` : ''}
       </section>` : '';
+    const hubInboxCount = resolveHubInboxCount(state.overview, state.inbox, inboxTotal);
     const ringR = 22, ringC = +(2 * Math.PI * ringR).toFixed(2);
 
     const sparkBarHtml = s => {
@@ -1498,7 +1499,7 @@
         <div class="kpi-card clickable ${prefs.filter === 'all' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="all" title="전체 프로젝트 보기"><span class="k-lbl">활성 프로젝트</span><span class="k-val">${activeCnt}/${baseProjs.length}</span><span class="k-sub">등록 저장소 · 오픈 TODO ${openTodoTotal}건</span></div>
         <div class="kpi-card clickable ${prefs.filter === 'done' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="done" title="완료 프로젝트 필터"><span class="k-lbl">전체 진척</span><span class="k-val">${avgPct}%</span><span class="k-sub">완료 ${tDone} / 전체 ${tTotal} 과제</span></div>
         <div class="kpi-card clickable ${quietDevs > 0 ? 'warn' : ''}" role="button" tabindex="0" data-kpi-act="devices" title="${esc(devKpiTitle)}"><span class="k-lbl">온라인 장치</span><span class="k-val">${onlineDevs}/${totalDevs}</span><span class="k-sub">${esc(devKpiSub)}</span></div>
-        <div class="kpi-card w2-kpi-secondary clickable ${(inboxTotal + blockedTotal + driftTotal + kpiLate + kpiAtRisk) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단·위험</span><span class="k-val">${inboxTotal}건</span><span class="k-sub">차단 ${blockedTotal} · 커밋 지연 ${driftTotal}${(kpiLate > 0 || kpiAtRisk > 0) ? ` · 마일스톤 지연 ${kpiLate}·위험 ${kpiAtRisk}` : ''}</span></div>
+        <div class="kpi-card w2-kpi-secondary clickable ${(hubInboxCount + blockedTotal + driftTotal + kpiLate + kpiAtRisk) > 0 ? 'warn' : ''} ${prefs.filter === 'risk' ? 'kpi-active' : ''}" role="button" tabindex="0" data-kpi-act="risk" title="위험·병목 프로젝트만 필터"><span class="k-lbl">결단·위험</span><span class="k-val tabular-nums">${hubInboxCount}건</span><span class="k-sub">차단 ${blockedTotal} · 커밋 지연 ${driftTotal}${(kpiLate > 0 || kpiAtRisk > 0) ? ` · 마일스톤 지연 ${kpiLate}·위험 ${kpiAtRisk}` : ''}</span></div>
       </div>
 
       <div class="pf-filter-bar">

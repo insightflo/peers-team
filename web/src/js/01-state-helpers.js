@@ -36,6 +36,10 @@
     projectParticipants: [],
     people: [],
     peopleSignInEnabled: false, // TEAM-03: GET /api/people sign_in_enabled (owner-only when sign-in required)
+    peoplePublicUrl: '',
+    peoplePublicUrlConfigured: false,
+    peopleIsLoopbackUrl: false,
+    peopleUrlWarning: '',
     feedEvents: [],
     // 뷰 상태
     wbsViewMode: 'gantt', // gantt | calendar
@@ -397,6 +401,21 @@
   function fmtMilestoneProgressLabel(obj) {
     const mp = readHubProgress(obj);
     return mp.total === 0 ? '할일 없음' : `${mp.pct}% (${mp.done}/${mp.total})`;
+  }
+
+  function resolveHubInboxCount(overview, inboxItems, fallbackCount = 0) {
+    const kpiRaw = overview && overview.kpi ? overview.kpi.inbox_count : undefined;
+    if (kpiRaw !== undefined && kpiRaw !== null && kpiRaw !== '' && Number.isFinite(Number(kpiRaw))) {
+      return Math.max(0, Math.floor(Number(kpiRaw)));
+    }
+    if (Array.isArray(inboxItems)) return inboxItems.length;
+    return Math.max(0, Math.floor(Number(fallbackCount) || 0));
+  }
+
+  function resolveBlockReasonLabel(obj) {
+    const raw = obj && (obj.block_reason ?? (obj.meta && obj.meta.block_reason));
+    const txt = String(raw ?? '').trim();
+    return txt || '이유 없음';
   }
 
   const VALID_MILESTONE_HEALTHS = new Set(['done', 'no_date', 'late', 'at_risk', 'on_track']);
