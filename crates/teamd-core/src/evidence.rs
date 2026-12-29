@@ -251,7 +251,7 @@ pub fn heads_match(doc_head: Option<&str>, expected_head: Option<&str>) -> bool 
 }
 
 /// Map an `ingest_evidence` / `submit_evidence` result payload to its HTTP status code
-/// (`200` when valid, idempotent, or late; `422` when rejected).
+/// (`200` when valid, idempotent, late, or pending link confirmation; `422` when rejected).
 pub fn evidence_result_status_code(result: &Value) -> u16 {
     let valid = result.get("valid").and_then(Value::as_bool).unwrap_or(false);
     let idempotent = result
@@ -259,7 +259,11 @@ pub fn evidence_result_status_code(result: &Value) -> u16 {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let late = result.get("late").and_then(Value::as_bool).unwrap_or(false);
-    if valid || idempotent || late {
+    let pending_link = result
+        .get("pending_link_confirmation")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if valid || idempotent || late || pending_link {
         200
     } else {
         422
@@ -537,7 +541,8 @@ pub fn ingest_evidence(
     let task = conn
         .query_row(
             "SELECT task_id, project_id, area_id, milestone_id, title, status,
-                    fork_id, target_head, assignee_id, reworks, lease_until
+                    fork_id, target_head, target_head_stage, target_head_source,
+                    assignee_id, reworks, lease_until
              FROM tasks
              WHERE task_id = ?1",
             params![task_id],
@@ -551,9 +556,11 @@ pub fn ingest_evidence(
                     status: row.get(5)?,
                     fork_id: row.get(6)?,
                     target_head: row.get(7)?,
-                    assignee_id: row.get(8)?,
-                    reworks: row.get(9)?,
-                    lease_until: row.get(10)?,
+                    target_head_stage: row.get(8)?,
+                    target_head_source: row.get(9)?,
+                    assignee_id: row.get(10)?,
+                    reworks: row.get(11)?,
+                    lease_until: row.get(12)?,
                 })
             },
         )
@@ -752,12 +759,20 @@ pub fn ingest_evidence(
     let (md_ok, md_door, md_rad) = validate_merge_danger(verdict);
     let mut reject_reason: Option<&'static str> = None;
 
-    if task
-        .target_head
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .is_some_and(|expected_head| !heads_match(Some(&target_head), Some(expected_head)))
-    {
+    let pre_verifying_non_human_head = task.target_head_stage.as_deref() == Some("work")
+        && task.target_head_source.as_deref() != Some("human");
+    let mismatched_expected_head = if !pre_verifying_non_human_head {
+        task.target_head
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .filter(|expected_head| !heads_match(Some(&target_head), Some(expected_head)))
+    } else {
+        None
+    };
+    let non_blocking_head_mismatch =
+        mismatched_expected_head.filter(|_| task.target_head_source.as_deref() != Some("human"));
+    if mismatched_expected_head.is_some() {
         reject_reason = Some("target_head_mismatch");
     } else if !md_ok {
         reject_reason = Some("missing_or_invalid_merge_danger");
@@ -813,22 +828,40 @@ pub fn ingest_evidence(
     audit_detail.insert("from".to_string(), json!(task.status));
 
     let mut thread_spec: Option<AutoThreadSpec> = None;
+    let mut non_blocking_mismatch = false;
+    let mut mismatch_message: Option<String> = None;
 
     if valid == 0 {
         let reason_str = reject_reason.unwrap_or("unknown");
-        new_status = "blocked";
-        audit_event = "evidence_rejected";
-        audit_detail.insert("to".to_string(), json!("blocked"));
-        audit_detail.insert("reason".to_string(), json!(reason_str));
-        thread_spec = Some(AutoThreadSpec {
-            kind: "blocker",
-            severity: "critical",
-            title: format!("[evidence_rejected:{reason_str}] {}", task.title),
-            body: format!(
-                "증거 검증 거부({reason_str}). {}",
-                format_findings(verdict)
-            ),
-        });
+        if let Some(expected_head) = non_blocking_head_mismatch {
+            // Non-human target_head mismatch keeps the task in its current state without opening
+            // a blocker thread; surface both commits and next steps to the caller.
+            non_blocking_mismatch = true;
+            new_status = task.status.as_str();
+            audit_event = "evidence_head_mismatch";
+            audit_detail.insert("to".to_string(), json!(new_status));
+            audit_detail.insert("reason".to_string(), json!(reason_str));
+            audit_detail.insert("expected_target_head".to_string(), json!(expected_head));
+            audit_detail.insert("got_target_head".to_string(), json!(target_head));
+            audit_detail.insert("non_blocking".to_string(), json!(true));
+            mismatch_message = Some(format!(
+                "넘긴 커밋은 {expected_head}인데 {target_head}를 확인했어요. {expected_head}를 확인하거나, 맡은 에이전트에게 새 커밋을 target_head로 알려 달라고 하세요."
+            ));
+        } else {
+            new_status = "blocked";
+            audit_event = "evidence_rejected";
+            audit_detail.insert("to".to_string(), json!("blocked"));
+            audit_detail.insert("reason".to_string(), json!(reason_str));
+            thread_spec = Some(AutoThreadSpec {
+                kind: "blocker",
+                severity: "critical",
+                title: format!("[evidence_rejected:{reason_str}] {}", task.title),
+                body: format!(
+                    "증거 검증 거부({reason_str}). {}",
+                    format_findings(verdict)
+                ),
+            });
+        }
     } else if decision == "pass" {
         new_status = "verified";
         audit_event = "evidence_verified";
@@ -880,6 +913,7 @@ pub fn ingest_evidence(
 
     let audit_detail_json = Value::Object(audit_detail).to_string();
     let new_lease = db::lease_after_status_change(&task.status, new_status, task.lease_until, ts);
+    let lowers_target_head_stage = db::should_lower_target_head_stage(&task.status, new_status);
 
     // 6) Single atomic SQLite transaction
     let auto_thread_id = db::with_transaction(conn, |c| {
@@ -920,16 +954,29 @@ pub fn ingest_evidence(
                 telemetry.cost_status,
             ],
         )?;
-        c.execute(
-            "UPDATE tasks
-             SET status = ?1,
-                 reworks = ?2,
-                 lease_until = ?3,
-                 updated_at = ?4,
-                 version = version + 1
-             WHERE task_id = ?5",
-            params![new_status, new_reworks, new_lease, ts, task_id],
-        )?;
+        if !non_blocking_mismatch {
+            c.execute(
+                "UPDATE tasks
+                 SET status = ?1,
+                     reworks = ?2,
+                     lease_until = ?3,
+                     target_head_stage = CASE
+                         WHEN ?4 AND (target_head_source IS NULL OR target_head_source != 'human') AND target_head_stage = 'verifying' THEN 'work'
+                         ELSE target_head_stage
+                     END,
+                     updated_at = ?5,
+                     version = version + 1
+                 WHERE task_id = ?6",
+                params![
+                    new_status,
+                    new_reworks,
+                    new_lease,
+                    lowers_target_head_stage,
+                    ts,
+                    task_id
+                ],
+            )?;
+        }
         c.execute(
             "INSERT INTO task_audit (task_id, at, actor, event, detail)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -951,7 +998,7 @@ pub fn ingest_evidence(
         Ok(tid)
     })?;
 
-    Ok(json!({
+    let mut result = json!({
         "ok": valid != 0,
         "idempotent": false,
         "late": false,
@@ -963,7 +1010,369 @@ pub fn ingest_evidence(
         "payload_path": payload_path,
         "auto_thread_id": auto_thread_id,
         "reworks": new_reworks,
+    });
+    if non_blocking_mismatch {
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("non_blocking".to_string(), json!(true));
+            if let Some(msg) = mismatch_message {
+                obj.insert("message".to_string(), json!(msg));
+            }
+            if let Some(expected_head) = non_blocking_head_mismatch {
+                obj.insert("expected_target_head".to_string(), json!(expected_head));
+                obj.insert("got_target_head".to_string(), json!(target_head));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Store evidence awaiting task-link confirmation without blocking the task or bumping reworks.
+///
+/// The evidence row is persisted with `valid = 0` and `reject_reason = 'link_unconfirmed'`.
+/// Active/non-terminal tasks not yet in `verifying` (or `verified`) are moved to `verifying`.
+#[allow(clippy::too_many_arguments)]
+pub fn store_unconfirmed_evidence(
+    conn: &Connection,
+    payload: &Value,
+    device: &Value,
+    fork_id: &str,
+    target_head: &str,
+    decision: &str,
+    evidence_dir: &Path,
+    ts: i64,
+) -> Result<Value, EvidenceError> {
+    let task_id = payload
+        .get("task_id")
+        .map(value_to_string)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if task_id.is_empty() {
+        return Err(EvidenceError::Validation(
+            "task_id is required.".to_string(),
+        ));
+    }
+    validate_path_segment("task_id", &task_id)?;
+
+    let reporter_host_id = device
+        .get("host_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let member_person_id = device
+        .get("person_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let reporter_peer_id = if member_person_id.is_some() {
+        reporter_host_id.clone()
+    } else {
+        first_truthy_string(&[payload.get("reporter_peer_id")])
+            .unwrap_or_else(|| reporter_host_id.clone())
+    };
+
+    let idempotency_key = resolve_idempotency_key_for_reporter(
+        conn,
+        &task_id,
+        payload,
+        member_person_id
+            .is_some()
+            .then_some(reporter_host_id.as_str()),
+    )?;
+
+    let existing_ev: Option<(String, String, i64, Option<String>)> = conn
+        .query_row(
+            "SELECT evidence_id, task_id, valid, reject_reason
+             FROM evidence
+             WHERE idempotency_key = ?1
+             LIMIT 1",
+            params![idempotency_key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    if let Some((existing_id, existing_task_id, existing_valid, existing_reject)) = existing_ev {
+        let task_status: Option<String> = conn
+            .query_row(
+                "SELECT status FROM tasks WHERE task_id = ?1",
+                params![existing_task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        return Ok(json!({
+            "ok": true,
+            "idempotent": true,
+            "evidence_id": existing_id,
+            "task_id": existing_task_id,
+            "task_status": task_status,
+            "valid": existing_valid != 0,
+            "reject_reason": existing_reject,
+            "pending_link_confirmation": existing_reject.as_deref() == Some("link_unconfirmed"),
+        }));
+    }
+
+    let task_status: String = conn
+        .query_row(
+            "SELECT status FROM tasks WHERE task_id = ?1",
+            params![task_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| EvidenceError::NotFound(format!("Task not found: {task_id}")))?;
+
+    let empty_obj = Value::Object(Map::new());
+    let verdict = match payload.get("verdict") {
+        Some(v) if v.is_object() => v,
+        _ => &empty_obj,
+    };
+    let fork_status =
+        first_truthy_string(&[payload.get("fork_status")]).unwrap_or_else(|| "ok".to_string());
+    let producer_model = verdict
+        .get("producer_model")
+        .filter(|v| !v.is_null())
+        .map(value_to_string);
+    let reported_at = payload
+        .get("reported_at")
+        .and_then(value_as_i64)
+        .filter(|&v| v != 0)
+        .unwrap_or(ts);
+    let verdict_sha256 = canonical_verdict_sha256(verdict);
+    let telemetry = extract_telemetry(payload);
+
+    let evidence_id = db::new_id("EV-");
+    let payload_path = write_payload_atomic(evidence_dir, &task_id, &evidence_id, payload)?;
+
+    let move_to_verifying =
+        task_status != "verifying" && task_status != "verified" && !TERMINAL_STATES.contains(&task_status.as_str());
+    let next_status = if move_to_verifying {
+        "verifying".to_string()
+    } else {
+        task_status.clone()
+    };
+
+    let audit_detail = json!({
+        "evidence_id": evidence_id,
+        "fork_id": fork_id,
+        "target_head": target_head,
+        "decision": decision,
+        "host_id": reporter_host_id,
+        "from": task_status,
+        "to": next_status,
+    })
+    .to_string();
+
+    db::with_transaction(conn, |c| {
+        c.execute(
+            "INSERT INTO evidence (
+                evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                target_head, decision, producer_model, merge_danger_door,
+                merge_danger_rad, reporter_host_id, reporter_peer_id,
+                verdict_sha256, payload_path, valid, reject_reason,
+                reported_at, received_at,
+                input_tokens, output_tokens, cache_read_tokens,
+                cache_write_tokens, cost_usd, cost_status
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, ?9, ?10, ?11, ?12, 0, 'link_unconfirmed', ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            params![
+                evidence_id,
+                idempotency_key,
+                task_id,
+                fork_id,
+                fork_status,
+                target_head,
+                decision,
+                producer_model,
+                reporter_host_id,
+                reporter_peer_id,
+                verdict_sha256,
+                payload_path,
+                reported_at,
+                ts,
+                telemetry.input_tokens,
+                telemetry.output_tokens,
+                telemetry.cache_read_tokens,
+                telemetry.cache_write_tokens,
+                telemetry.cost_usd,
+                telemetry.cost_status,
+            ],
+        )?;
+        if move_to_verifying {
+            c.execute(
+                "UPDATE tasks SET status = 'verifying', updated_at = ?1, version = version + 1 WHERE task_id = ?2",
+                params![ts, task_id],
+            )?;
+        }
+        c.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail)
+             VALUES (?1, ?2, ?3, 'evidence_link_unconfirmed', ?4)",
+            params![task_id, ts, reporter_peer_id, audit_detail],
+        )?;
+        Ok(())
+    })?;
+
+    Ok(json!({
+        "ok": true,
+        "idempotent": false,
+        "evidence_id": evidence_id,
+        "task_id": task_id,
+        "task_status": next_status,
+        "valid": false,
+        "reject_reason": "link_unconfirmed",
+        "pending_link_confirmation": true,
+        "payload_path": payload_path,
     }))
+}
+
+/// Return all pending `link_unconfirmed` evidence rows for `task_id` with parsed payload JSON.
+pub fn list_pending_link_evidence(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<Vec<Value>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                target_head, decision, producer_model, merge_danger_door,
+                merge_danger_rad, reporter_host_id, reporter_peer_id,
+                verdict_sha256, payload_path, valid, reject_reason,
+                reported_at, received_at,
+                input_tokens, output_tokens, cache_read_tokens,
+                cache_write_tokens, cost_usd, cost_status,
+                link_reviewed_by, link_reviewed_at
+         FROM evidence
+         WHERE task_id = ?1
+           AND valid = 0
+           AND reject_reason = 'link_unconfirmed'
+         ORDER BY received_at DESC, evidence_id DESC",
+    )?;
+    let rows = stmt
+        .query_map(params![task_id], evidence_row_to_json)?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for mut item in rows {
+        let parsed_payload = item
+            .get("payload_path")
+            .and_then(Value::as_str)
+            .and_then(|p| fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .unwrap_or(Value::Null);
+        if let Some(obj) = item.as_object_mut() {
+            obj.insert("payload".to_string(), parsed_payload);
+        }
+        out.push(item);
+    }
+    Ok(out)
+}
+
+/// Dismiss a pending `link_unconfirmed` evidence row while leaving the task in `verifying`.
+pub fn dismiss_unconfirmed_evidence(
+    conn: &Connection,
+    task_id: &str,
+    evidence_id: &str,
+    actor: &str,
+    ts: i64,
+) -> Result<Value, DbError> {
+    db::with_transaction(conn, |c| {
+        let row: Option<(i64, Option<String>)> = c
+            .query_row(
+                "SELECT valid, reject_reason FROM evidence WHERE evidence_id = ?1 AND task_id = ?2",
+                params![evidence_id, task_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((valid, reject_reason)) = row else {
+            return Err(DbError::NotFound(format!(
+                "Evidence {evidence_id} not found for task {task_id}"
+            )));
+        };
+        if valid != 0 || reject_reason.as_deref() != Some("link_unconfirmed") {
+            return Err(DbError::Conflict(format!(
+                "Evidence {evidence_id} is not pending link confirmation."
+            )));
+        }
+
+        c.execute(
+            "UPDATE evidence
+             SET reject_reason = 'link_dismissed',
+                 link_reviewed_by = ?1,
+                 link_reviewed_at = ?2
+             WHERE evidence_id = ?3 AND task_id = ?4",
+            params![actor, ts, evidence_id, task_id],
+        )?;
+        let detail = json!({
+            "evidence_id": evidence_id,
+            "actor": actor,
+        })
+        .to_string();
+        c.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail)
+             VALUES (?1, ?2, ?3, 'evidence_link_dismissed', ?4)",
+            params![task_id, ts, actor, detail],
+        )?;
+        Ok(json!({
+            "ok": true,
+            "evidence_id": evidence_id,
+            "task_id": task_id,
+            "valid": false,
+            "reject_reason": "link_dismissed",
+            "link_reviewed_by": actor,
+            "link_reviewed_at": ts,
+        }))
+    })
+}
+
+/// Mark a pending `link_unconfirmed` evidence row as confirmed and record reviewer metadata.
+pub fn mark_unconfirmed_evidence_confirmed(
+    conn: &Connection,
+    task_id: &str,
+    evidence_id: &str,
+    actor: &str,
+    ts: i64,
+) -> Result<Value, DbError> {
+    db::with_transaction(conn, |c| {
+        let row: Option<(i64, Option<String>)> = c
+            .query_row(
+                "SELECT valid, reject_reason FROM evidence WHERE evidence_id = ?1 AND task_id = ?2",
+                params![evidence_id, task_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((valid, reject_reason)) = row else {
+            return Err(DbError::NotFound(format!(
+                "Evidence {evidence_id} not found for task {task_id}"
+            )));
+        };
+        if valid != 0 || reject_reason.as_deref() != Some("link_unconfirmed") {
+            return Err(DbError::Conflict(format!(
+                "Evidence {evidence_id} is not pending link confirmation."
+            )));
+        }
+
+        c.execute(
+            "UPDATE evidence
+             SET valid = 1,
+                 reject_reason = NULL,
+                 link_reviewed_by = ?1,
+                 link_reviewed_at = ?2
+             WHERE evidence_id = ?3 AND task_id = ?4",
+            params![actor, ts, evidence_id, task_id],
+        )?;
+        let detail = json!({
+            "evidence_id": evidence_id,
+            "actor": actor,
+        })
+        .to_string();
+        c.execute(
+            "INSERT INTO task_audit (task_id, at, actor, event, detail)
+             VALUES (?1, ?2, ?3, 'evidence_link_confirmed', ?4)",
+            params![task_id, ts, actor, detail],
+        )?;
+        Ok(json!({
+            "ok": true,
+            "evidence_id": evidence_id,
+            "task_id": task_id,
+            "valid": true,
+            "reject_reason": Value::Null,
+            "link_reviewed_by": actor,
+            "link_reviewed_at": ts,
+        }))
+    })
 }
 
 /// Return all submitted evidence records for a given task, newest first.
@@ -975,7 +1384,8 @@ pub fn list_task_evidence(conn: &Connection, task_id: &str) -> Result<Vec<Value>
                 verdict_sha256, payload_path, valid, reject_reason,
                 reported_at, received_at,
                 input_tokens, output_tokens, cache_read_tokens,
-                cache_write_tokens, cost_usd, cost_status
+                cache_write_tokens, cost_usd, cost_status,
+                link_reviewed_by, link_reviewed_at
          FROM evidence
          WHERE task_id = ?1
          ORDER BY received_at DESC, evidence_id DESC",
@@ -996,7 +1406,8 @@ pub fn get_evidence(conn: &Connection, evidence_id: &str) -> Result<Option<Value
                     verdict_sha256, payload_path, valid, reject_reason,
                     reported_at, received_at,
                     input_tokens, output_tokens, cache_read_tokens,
-                    cache_write_tokens, cost_usd, cost_status
+                    cache_write_tokens, cost_usd, cost_status,
+                    link_reviewed_by, link_reviewed_at
              FROM evidence
              WHERE evidence_id = ?1
              LIMIT 1",
@@ -1020,6 +1431,8 @@ struct TaskSnapshot {
     status: String,
     fork_id: Option<String>,
     target_head: Option<String>,
+    target_head_stage: Option<String>,
+    target_head_source: Option<String>,
     assignee_id: Option<String>,
     reworks: i64,
     lease_until: Option<i64>,
@@ -1125,6 +1538,8 @@ fn evidence_row_to_json(row: &Row<'_>) -> rusqlite::Result<Value> {
     let cache_write_tokens: i64 = row.get(21)?;
     let cost_usd: f64 = row.get(22)?;
     let cost_status: String = row.get(23)?;
+    let link_reviewed_by: Option<String> = row.get(24)?;
+    let link_reviewed_at: Option<i64> = row.get(25)?;
     Ok(json!({
         "evidence_id": row.get::<_, String>(0)?,
         "idempotency_key": row.get::<_, String>(1)?,
@@ -1152,6 +1567,8 @@ fn evidence_row_to_json(row: &Row<'_>) -> rusqlite::Result<Value> {
             "cost_usd": cost_usd,
             "cost_status": cost_status,
         },
+        "link_reviewed_by": link_reviewed_by,
+        "link_reviewed_at": link_reviewed_at,
     }))
 }
 
@@ -2190,6 +2607,12 @@ mod tests {
     #[test]
     fn test_target_head_mismatch_and_empty_pass_evidence() {
         let env = TestEnv::new("head_and_empty_pass");
+        env.conn
+            .execute(
+                "UPDATE tasks SET target_head_source = 'human' WHERE task_id = ?1",
+                params![env.task_id],
+            )
+            .unwrap();
 
         let mut bad_head = env.make_payload();
         bad_head["idempotency_key"] = json!("bad-head");

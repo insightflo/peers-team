@@ -149,7 +149,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   attempt        INTEGER NOT NULL DEFAULT 0,
   broker_msg_id  INTEGER,
   fork_id        TEXT,
+  fork_id_host   TEXT,
+  fork_id_at     INTEGER,
   target_head    TEXT,
+  target_head_source TEXT,
+  target_head_host TEXT,
+  target_head_at INTEGER,
+  target_head_stage TEXT,
   branch         TEXT,
   pr_number      INTEGER,
   merge_sha      TEXT,
@@ -195,7 +201,9 @@ CREATE TABLE IF NOT EXISTS evidence (
   cache_read_tokens INTEGER NOT NULL DEFAULT 0,
   cache_write_tokens INTEGER NOT NULL DEFAULT 0,
   cost_usd          REAL NOT NULL DEFAULT 0.0,
-  cost_status       TEXT NOT NULL DEFAULT 'unknown'
+  cost_status       TEXT NOT NULL DEFAULT 'unknown',
+  link_reviewed_by  TEXT,
+  link_reviewed_at  INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS task_audit (
@@ -575,6 +583,12 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
         "TEXT NOT NULL DEFAULT 'agent'",
     )?;
     ensure_column(conn, "tasks", &task_cols, "assignee_person_id", "TEXT")?;
+    ensure_column(conn, "tasks", &task_cols, "fork_id_host", "TEXT")?;
+    ensure_column(conn, "tasks", &task_cols, "fork_id_at", "INTEGER")?;
+    ensure_column(conn, "tasks", &task_cols, "target_head_source", "TEXT")?;
+    ensure_column(conn, "tasks", &task_cols, "target_head_host", "TEXT")?;
+    ensure_column(conn, "tasks", &task_cols, "target_head_at", "INTEGER")?;
+    ensure_column(conn, "tasks", &task_cols, "target_head_stage", "TEXT")?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_tasks_assignee_person ON tasks(assignee_person_id, status);",
     )?;
@@ -661,6 +675,8 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
         "cost_status",
         "TEXT NOT NULL DEFAULT 'unknown'",
     )?;
+    ensure_column(conn, "evidence", &ev_cols, "link_reviewed_by", "TEXT")?;
+    ensure_column(conn, "evidence", &ev_cols, "link_reviewed_at", "INTEGER")?;
 
     let comment_cols = table_columns(conn, "task_comments")?;
     ensure_column(
