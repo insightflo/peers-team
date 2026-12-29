@@ -40,8 +40,14 @@
   }
 
   function rosterHostStatusHtml(p) {
-    const active = String(p.host_status || '') === 'active';
-    return `<span class="badge ${active ? 'ok' : 'danger'}">${active ? '장치 온라인' : '장치 오프라인'}</span>`;
+    const mp = resolveMemberHostPresence(p);
+    if (mp.presence === 'revoked') return '<span class="badge danger">해지됨</span>';
+    if (mp.presence === 'online') return '<span class="badge ok">장치 온라인</span>';
+    if (mp.presence === 'slow') return '<span class="badge warn">응답 지연</span>';
+    if (mp.presence === 'silent') {
+      return `<span class="badge warn">${esc(mp.silentMinutes !== null ? `${mp.silentMinutes}분째 신호 없음` : '신호 없음')}</span>`;
+    }
+    return '<span class="badge warn">아직 신호 없음</span>';
   }
 
   function rosterAreasHtml(p) {
@@ -291,12 +297,14 @@
   }
 
   function personDeviceSummaryHtml(p) {
-    const devs = Array.isArray(p.devices) ? p.devices : [];
+    const devs = Array.isArray(p.devices) ? p.devices.filter(d => !isDeviceRevoked(d)) : [];
     if (!devs.length) return '<span class="badge">연결 장치 없음</span>';
-    const online = devs.filter(d => d.status === 'active').length;
-    const latest = devs[0];
+    const dc = summarizeDevicePresence(devs);
+    const online = dc.online;
+    const latest = devs.find(d => isDeviceOnline(d)) || devs[0];
     const nameTxt = online ? ` · ${esc(latest && (latest.display_name || latest.host_id) || '')}` : '';
-    return `<span class="badge ${online ? 'ok' : ''}" title="참여 장치 ${devs.length}대 중 연결된 장치 ${online}대">장치 ${devs.length}대 · 연결됨 ${online}${nameTxt}</span>`;
+    const quietTxt = dc.quiet > 0 ? ` · 조용한 장치 ${dc.quiet}` : '';
+    return `<span class="badge ${online ? 'ok' : (dc.quiet > 0 ? 'warn' : '')}" title="참여 장치 ${dc.total}대 중 온라인 ${online}대">장치 ${dc.total}대 · 온라인 ${online}${quietTxt}${nameTxt}</span>`;
   }
 
   function renderInvitedPeopleHtml(mobDevPane) {
@@ -489,23 +497,28 @@
     const projectScoped = Boolean(state.projectId);
     const participantPeers = projectParticipantPeerIds();
     const nowTs = Date.now();
-    const hbClass = d => {
-      if (d.status !== 'active' || !d.last_seen_at) return { cls: 'danger', dot: '', lbl: '오프라인' };
-      const ageMs = Math.max(0, nowTs - Number(d.last_seen_at));
-      if (ageMs < 120000) return { cls: 'ok', dot: 'ok', lbl: '정상 작동 중' };
-      if (ageMs < 600000) return { cls: 'warn', dot: 'warn', lbl: '응답 지연' };
-      return { cls: 'danger', dot: 'danger', lbl: '오프라인' };
-    };
-    const freshCnt = allDevs.filter(d => hbClass(d).cls === 'ok').length;
-    const agingCnt = allDevs.filter(d => hbClass(d).cls === 'warn').length;
-    const staleCnt = allDevs.length - freshCnt - agingCnt;
-    const totalActiveTasks = allDevs.reduce((s, d) => s + (d.members || []).reduce((mAcc, m) => mAcc + Number(m.active_tasks || 0), 0), 0);
-    const onlineDevs = allDevs.filter(d => d.status === 'active').length;
-    const devsBaseAll = state.topoHideOffline ? allDevs.filter(d => d.status === 'active') : allDevs;
-    const revokedDevsBase = devsBaseAll.filter(d => d.status === 'revoked');
-    const devsBase = devsBaseAll.filter(d => d.status !== 'revoked');
+    const hbClass = d => devicePresenceMeta(d, nowTs);
+    const revokedAllDevs = allDevs.filter(d => isDeviceRevoked(d));
+    const liveAllDevs = allDevs.filter(d => !isDeviceRevoked(d));
+    const devCounts = summarizeDevicePresence(liveAllDevs, null, nowTs);
+    const freshCnt = devCounts.online;
+    const agingCnt = devCounts.slow;
+    const quietCnt = devCounts.quiet;
+    const totalLiveDevs = devCounts.total;
+    const onlineDevs = freshCnt;
+    const totalActiveTasks = liveAllDevs.reduce((s, d) => {
+      const devQuiet = devicePresenceMeta(d, nowTs).quiet;
+      return s + (d.members || []).reduce((mAcc, m) => {
+        const rawActive = Number(m.active_tasks || 0);
+        const quietTasks = (m.quiet_tasks !== undefined && m.quiet_tasks !== null && Number.isFinite(Number(m.quiet_tasks)))
+          ? Math.max(0, Number(m.quiet_tasks))
+          : (devQuiet ? rawActive : 0);
+        return mAcc + Math.max(0, rawActive - quietTasks);
+      }, 0);
+    }, 0);
+    const devsBase = state.topoHideOffline ? liveAllDevs.filter(d => isDeviceOnline(d, nowTs)) : liveAllDevs;
     const devs = projectScoped && state.devShowProjectOnly ? devsBase.filter(deviceInCurrentProject) : devsBase;
-    const revokedDevs = projectScoped && state.devShowProjectOnly ? revokedDevsBase.filter(deviceInCurrentProject) : revokedDevsBase;
+    const revokedDevs = projectScoped && state.devShowProjectOnly ? revokedAllDevs.filter(deviceInCurrentProject) : revokedAllDevs;
     const brokerConnected = Boolean(state.brokerConnected || (state.overview && state.overview.broker_connected));
     const msgs = buildBridgeMessages();
     const totalMsgs = msgs.length;
@@ -518,8 +531,15 @@
     const maxPerRow = 4;
     const devW = 175, devH = 98, gapX = 28, colPitch = devW + gapX;
 
+    const presenceRank = d => {
+      const p = resolveDevicePresence(d, nowTs).presence;
+      if (p === 'online') return 0;
+      if (p === 'slow') return 1;
+      if (p === 'silent') return 2;
+      return 3;
+    };
     // 온라인/활성 장치를 상단 행(Row 1) 우선 배치, 이후 나머지 장치 균형 멀티로우(최대 4대/행)
-    const topoDevs = [...devs].sort((a, b) => (a.status === 'active' ? 0 : 1) - (b.status === 'active' ? 0 : 1));
+    const topoDevs = [...devs].sort((a, b) => presenceRank(a) - presenceRank(b));
     const rows = [];
     for (let i = 0; i < topoDevs.length; i += maxPerRow) {
       rows.push(topoDevs.slice(i, i + maxPerRow));
@@ -549,13 +569,14 @@
 
       const rowNodesSvg = rowDevs.map((d, colIdx) => {
         const dx = hubX + (colIdx - (n - 1) / 2) * rowPitch;
-        const online = d.status === 'active';
+        const devPres = hbClass(d);
+        const online = devPres.presence === 'online';
         const members = d.members || [];
         const totalCap = members.reduce((s, m) => s + Number(m.capacity || 1), 0) || 1;
         const activeTasks = members.reduce((s, m) => s + Number(m.active_tasks || 0), 0);
         const leasePct = Math.min(100, Math.round((activeTasks / totalCap) * 100));
         const leaseCol = leasePct > 85 ? '#dc2626' : leasePct > 50 ? '#d97706' : '#10b981';
-        const hbAge = fmtTimeAgo(d.last_seen_at);
+        const hbAge = (devPres.presence === 'online' || devPres.presence === 'slow') ? fmtTimeAgo(d.last_seen_at) : devPres.lbl;
         const isDevSel = state.selected?.type === 'device' && state.selected?.id === d.host_id;
         const devNameDisp = truncSvgText(d.display_name || d.host_id, 17);
         const devHostDisp = truncSvgText(d.tailscale_ip || d.host_id, 15);
@@ -633,11 +654,11 @@
         return `
           <path class="flow-line" d="M ${hubX} ${busY} L ${dx} ${busY} L ${dx} ${rowDevTop - 4}" fill="none" stroke="var(--cyan)" stroke-opacity="${devOutProj ? '0.24' : '1'}" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-cyan)"/>
           <g class="topo-node" data-topo-dev="${esc(d.host_id)}" style="cursor:pointer"${devOpacity}>
-            <title>${esc(d.display_name || d.host_id)} (${esc(d.host_id)}${d.tailscale_ip ? ` · ${esc(d.tailscale_ip)}` : ''})</title>
+            <title>${esc(d.display_name || d.host_id)} (${esc(d.host_id)}${d.tailscale_ip ? ` · ${esc(d.tailscale_ip)}` : ''}) · ${esc(devPres.lbl)}</title>
             <rect x="${dx - devW / 2}" y="${rowDevTop}" width="${devW}" height="${devH}" rx="12" fill="var(--surface-2)" stroke="${devStroke}" stroke-width="${isDevSel ? 2.4 : 1.6}"/>
             <rect x="${dx - 18}" y="${rowDevTop + 10}" width="36" height="22" rx="4" fill="var(--surface-3)" stroke="var(--soft)" stroke-width="1.3"/>
             <path d="M${dx - 8} ${rowDevTop + 36}h16M${dx} ${rowDevTop + 32}v4" stroke="var(--soft)" stroke-width="1.3"/>
-            <circle cx="${dx + devW / 2 - 14}" cy="${rowDevTop + 14}" r="4.5" fill="${online ? 'var(--emerald)' : 'var(--red)'}"/>
+            <circle cx="${dx + devW / 2 - 14}" cy="${rowDevTop + 14}" r="4.5" fill="${online ? 'var(--emerald)' : (devPres.presence === 'never' ? 'var(--muted)' : 'var(--amber)')}"/>
             <text x="${dx - devW / 2 + 12}" y="${rowDevTop + 17}" font-size="9" font-family="monospace" fill="var(--muted)">${esc(hbAge)}</text>
             <text x="${dx}" y="${rowDevTop + 53}" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">${esc(devNameDisp)}</text>
             <text x="${dx}" y="${rowDevTop + 68}" text-anchor="middle" font-size="9.2" font-family="monospace" fill="var(--muted)">${esc(devHostDisp)} · 슬롯 ${activeTasks}/${totalCap}</text>
@@ -779,11 +800,11 @@
       <div class="mob-dev-summary-strip mob-scroll-strip" data-mob-hidden="${mobDevPane !== 'cards' ? '1' : '0'}" role="region" aria-label="네트워크 요약">
         <span class="mob-dev-sum-txt">${brokerConnected
           ? (totalMsgs > 0
-            ? `온라인 <b>${onlineDevs}/${allDevs.length}</b> · 시그널 <b>${totalMsgs}건</b> · 대기열 <b>${queuedCnt}건</b>`
-            : `온라인 <b>${onlineDevs}/${allDevs.length}</b> · 시그널 기록 없음`)
-          : `온라인 <b>${onlineDevs}/${allDevs.length}</b> · 브로커 연결 안 됨`}</span>
+            ? `온라인 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 조용한 장치 <b>${quietCnt}</b>` : ''} · 시그널 <b>${totalMsgs}건</b> · 대기열 <b>${queuedCnt}건</b>`
+            : `온라인 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 조용한 장치 <b>${quietCnt}</b>` : ''} · 시그널 기록 없음`)
+          : `온라인 <b>${onlineDevs}/${totalLiveDevs}</b>${quietCnt > 0 ? ` · 조용한 장치 <b>${quietCnt}</b>` : ''} · 브로커 연결 안 됨`}</span>
         <div class="mob-dev-sum-acts">
-          <button type="button" class="mob-dev-sum-chip ${staleCnt > 0 ? 'has-stale' : ''} ${state.topoHideOffline ? 'active' : ''}" id="btnMobDevOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}">오프라인 ${staleCnt}${state.topoHideOffline ? ' 숨김' : ''}</button>
+          <button type="button" class="mob-dev-sum-chip ${quietCnt > 0 ? 'has-stale' : ''} ${state.topoHideOffline ? 'active' : ''}" id="btnMobDevOffline" aria-pressed="${state.topoHideOffline ? 'true' : 'false'}">조용한 장치 ${quietCnt}${state.topoHideOffline ? ' 숨김' : ''}</button>
           <button type="button" class="mob-dev-sum-chip" id="btnMobBrokerSync" aria-label="브로커 동기화">↻</button>
         </div>
       </div>
@@ -809,7 +830,7 @@
 
       <div class="topo-box full-topo dev-topo-section ${state.topoPaused ? 'topo-paused' : ''} ${state.mobTopoFullscreen ? 'mob-fullscreen' : ''}" id="topoBox" data-mob-hidden="${mobDevPane !== 'topo' && !state.mobTopoFullscreen ? '1' : '0'}">
         <div class="mob-fs-topbar">
-          <b>라이브 토폴로지 (${onlineDevs}/${allDevs.length} 온라인)</b>
+          <b>라이브 토폴로지 (${onlineDevs}/${totalLiveDevs} 온라인)</b>
           <button type="button" class="mob-ico-btn" id="btnMobTopoFsClose" aria-label="토폴로지 전체화면 닫기">×</button>
         </div>
         <div class="pb-metrics">
@@ -826,20 +847,23 @@
                   </div>
                 </div>
                 <span class="pb-stat-pill ${queuedCnt > 0 ? 'warn' : 'ok'}">대기열 ${queuedCnt}건</span>
-                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
+                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${totalLiveDevs}</span>
+                ${quietCnt > 0 ? `<span class="pb-stat-pill warn">조용한 장치 ${quietCnt}</span>` : ''}
                 <span class="pb-stat-pill">시그널 ${totalMsgs}건</span>
               `
               : `
                 <span class="pb-stat-pill">시그널 기록 없음</span>
-                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
+                <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${totalLiveDevs}</span>
+                ${quietCnt > 0 ? `<span class="pb-stat-pill warn">조용한 장치 ${quietCnt}</span>` : ''}
               `)
             : `
               <span class="pb-stat-pill">브로커 연결 안 됨</span>
-              <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${allDevs.length}</span>
+              <span class="pb-stat-pill ok">온라인 ${onlineDevs}/${totalLiveDevs}</span>
+              ${quietCnt > 0 ? `<span class="pb-stat-pill warn">조용한 장치 ${quietCnt}</span>` : ''}
             `}
 
           <div class="pb-toggles">
-            <button type="button" class="btn xs ${state.topoHideOffline ? 'primary' : ''}" id="btnTopoHideOffline">오프라인 ${state.topoHideOffline ? '숨김' : '표시'}</button>
+            <button type="button" class="btn xs ${state.topoHideOffline ? 'primary' : ''}" id="btnTopoHideOffline">조용한 장치 ${state.topoHideOffline ? '숨김' : '표시'}</button>
             <button type="button" class="btn xs ${state.topoPairLinks ? 'primary' : ''}" id="btnTopoPairLinks">피어 링크 ${state.topoPairLinks ? 'ON' : 'OFF'}</button>
             <button type="button" class="btn xs ${state.topoBubbles ? 'primary' : ''}" id="btnTopoBubbles">메시지 버블 ${state.topoBubbles ? 'ON' : 'OFF'}</button>
             <button type="button" class="btn xs" id="btnTopoPause">${state.topoPaused ? '▶ 재개' : '⏸ 정지'}</button>
@@ -883,7 +907,7 @@
           <div class="topo-legend-items">
             <span><span class="dot ok"></span> 정상 작동 중 (${freshCnt})</span>
             <span><span class="dot warn"></span> 응답 지연 (${agingCnt})</span>
-            <span><span class="dot danger"></span> 오프라인 (${staleCnt})</span>
+            <span><span class="dot stale"></span> 조용한 장치 (${quietCnt})</span>
             <span class="mob-hide-kbd">활성 슬롯 작업 ${totalActiveTasks}건</span>
           </div>
           <span class="mob-hide-kbd">노드 호버: 연결 스포트라이트 · ${state.sseConnected ? 'SSE 실시간 연결' : 'HTTP 폴링'}</span>
@@ -911,12 +935,12 @@
           const totalCap = dMembers.reduce((s, m) => s + Number(m.capacity || 1), 0) || Math.max(1, dMembers.length);
           const activeTasks = dMembers.reduce((s, m) => s + Number(m.active_tasks || 0), 0);
           const osLbl = inferDevOs(d);
-          const isOnline = d.status === 'active';
+          const isOnline = hb.presence === 'online';
           return `
             <article class="mob-dev-card" data-mob-dev-card="${esc(d.host_id)}">
               <div class="mob-dev-card-head">
                 <div class="mob-dev-card-title-row">
-                  <span class="dot ${hb.dot || (isOnline ? 'ok' : 'danger')} ${isOnline ? 'pulse' : ''}"></span>
+                  <span class="dot ${hb.dot || (isOnline ? 'ok' : 'stale')} ${isOnline ? 'pulse' : ''}"></span>
                   <b class="mob-dev-card-title">${esc(d.display_name || d.host_id)}</b>
                   <span class="badge mob-dev-os-pill">${esc(osLbl)}</span>
                   ${deviceProjectBadgeHtml(d)}
@@ -957,7 +981,7 @@
                   <td class="mono"><b>${esc(d.host_id)}</b></td>
                   <td>${esc(d.display_name)}</td>
                   <td class="mono">${esc(d.tailscale_ip || '-')}</td>
-                  <td><span class="badge ${d.status === 'active' ? 'ok' : 'danger'}">${d.status === 'revoked' ? '해지됨' : esc(d.status)}</span></td>
+                  <td><span class="badge ${d.status === 'revoked' ? 'danger' : 'ok'}">${d.status === 'revoked' ? '해지됨' : '등록됨'}</span></td>
                   <td>${deviceProjectBadgeHtml(d) || '<span class="muted">전체</span>'}</td>
                   <td>${(d.members || []).map(m => { const c = peerColor(m.peer_id); return `<span class="badge" style="border-color:${c.bd};color:${c.tx || c.bg}">${esc(m.peer_id)}</span>`; }).join(' ') || '-'}</td>
                   <td><span class="hb-meter"><span class="dot ${hb.dot}"></span><span class="badge ${hb.cls}">${hb.lbl}</span><span class="muted">${fmtTimeAgo(d.last_seen_at)}</span></span></td>
@@ -1141,12 +1165,12 @@
   }
 
   function openHubInspector() {
-    const online = state.devices.filter(d => d.status === 'active').length;
+    const dc = summarizeDevicePresence(state.devices);
     setInspector('중앙 허브', 'teamd :8787 중앙 허브', `
       <div class="insp-sec">
         <h4>실시간 연결 상태</h4>
         <div style="font-size:11.5px"><b>SSE 스트림:</b> ${state.sseConnected ? '연결됨 (LIVE)' : '폴링/대기'}</div>
-        <div style="font-size:11.5px"><b>온라인 장치:</b> ${online} / ${state.devices.length}대</div>
+        <div style="font-size:11.5px"><b>온라인 장치:</b> ${dc.online} / ${dc.total}대${dc.quiet > 0 ? ` · 조용한 장치 ${dc.quiet}대` : ''}</div>
         <button class="btn sm primary" id="btnHubAddDev">+ 새 장치 등록</button>
       </div>
       ${renderBridgeInspectorSection('', '')}
@@ -1158,16 +1182,18 @@
   function openMemberInspector(m, d) {
     const skills = parseList(m.skills);
     const assigned = state.tasks.filter(t => t.assignee_id === m.peer_id);
+    const dp = devicePresenceMeta(d);
     setInspector('에이전트 팀원', `${m.display_name || m.peer_id} (${m.peer_id})`, `
       <div class="insp-sec">
         <div style="display:flex;align-items:center;gap:9px">
-          ${agentAvatarHtml(m.peer_id, 34, true, d.status === 'active')}
+          ${agentAvatarHtml(m.peer_id, 34, true, dp.presence === 'online')}
           <div>
             <div style="font:800 12.5px var(--sans)">${esc(m.peer_id)}</div>
             <div class="mono muted" style="font-size:10.5px">${esc(d.display_name)} (${esc(d.host_id)}) · ${esc(humanRoleLabel(m.role || 'coder'))}</div>
           </div>
         </div>
-        <div style="font-size:11.5px"><b>에이전트 ID:</b> <code>${esc(m.agent_id || '-')}</code> · 슬롯 ${m.active_tasks || 0}/${m.capacity || 1}</div>
+        <div style="font-size:11.5px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><b>장치 신호:</b> <span class="badge ${dp.cls}">${esc(dp.lbl)}</span></div>
+        <div style="font-size:11.5px"><b>에이전트 ID:</b> <code>${esc(m.agent_id || '-')}</code> · 슬롯 ${m.active_tasks || 0}/${m.capacity || 1}${Number(m.quiet_tasks || 0) > 0 ? ` · 멈춘 것 같음 ${Number(m.quiet_tasks)}` : ''}</div>
         <div style="display:flex;gap:4px;flex-wrap:wrap">${skills.map(s => `<span class="badge cyan">${esc(s)}</span>`).join('')}</div>
       </div>
       <div class="insp-sec">
