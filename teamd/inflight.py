@@ -631,6 +631,8 @@ def build_inflight_board(
             dev.get("last_seen_at") if dev else None,
             dev.get("status") if dev else None,
             current_ms,
+            assignee_kind=task.get("assignee_kind"),
+            assignee_person_id=task.get("assignee_person_id"),
         )
         device_silent = pres_info["device_silent"]
         device_silent_minutes = pres_info["device_silent_minutes"]
