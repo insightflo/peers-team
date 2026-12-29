@@ -144,7 +144,7 @@ Because `ExecStart` points through `/opt/peers-team/current`, upgrading or rolli
 ### Atomic Upgrade
 
 ```bash
-NEW_SHA="v0.2.1" # or commit SHA
+NEW_SHA="v0.2.2" # or commit SHA
 sudo install -d -m 0755 "/opt/peers-team/releases/${NEW_SHA}"
 sudo install -m 0755 ./target/release/teamd "/opt/peers-team/releases/${NEW_SHA}/teamd"
 sudo install -m 0755 ./target/release/peers-relay "/opt/peers-team/releases/${NEW_SHA}/peers-relay"
