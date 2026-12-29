@@ -60,6 +60,9 @@ pub const VALID_TASK_STATUSES: &[&str] = &[
 
 pub const CLOSED_TASK_STATUSES: &[&str] = &["done", "cancelled", "human_closed"];
 
+/// Task statuses counted as completed for progress numerators (excludes `cancelled`).
+pub const PROGRESS_DONE_STATUSES: &[&str] = &["done", "human_closed"];
+
 pub const VALID_MILESTONE_STATUSES: &[&str] = &["planned", "active", "at_risk", "done", "cancelled"];
 
 pub const VALID_PRIORITIES: &[&str] = &["P0", "P1", "P2"];
@@ -549,6 +552,33 @@ fn round_pct(done: usize, total: usize) -> i64 {
         return 0;
     }
     (((done as f64) / (total as f64)) * 100.0).round() as i64
+}
+
+fn is_unapproved_proposal_map(task: &Map<String, Value>) -> bool {
+    let proposed = map_str(task, "proposed_by_person_id").is_some_and(|s| !s.is_empty());
+    let approved = map_i64(task, "approved_at").is_some();
+    proposed && !approved
+}
+
+fn is_countable_progress_task_map(task: &Map<String, Value>) -> bool {
+    map_str(task, "status") != Some("cancelled") && !is_unapproved_proposal_map(task)
+}
+
+fn is_done_progress_task_map(task: &Map<String, Value>) -> bool {
+    is_countable_progress_task_map(task)
+        && map_str(task, "status").is_some_and(|s| PROGRESS_DONE_STATUSES.contains(&s))
+}
+
+fn is_countable_progress_task(task: &Value) -> bool {
+    task.get("status").and_then(Value::as_str) != Some("cancelled") && !is_unapproved_proposal(task)
+}
+
+fn is_done_progress_task(task: &Value) -> bool {
+    is_countable_progress_task(task)
+        && task
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| PROGRESS_DONE_STATUSES.contains(&s))
 }
 
 fn default_project_id(conn: &Connection) -> Result<Option<String>, DbError> {

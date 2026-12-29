@@ -66,16 +66,20 @@ pub fn list_milestones(
         let mid = map_str(&ms, "milestone_id").unwrap_or("").to_string();
         let m_tasks = tasks_by_ms.get(&mid).map(|v| v.as_slice()).unwrap_or(&[]);
 
-        let total_count = m_tasks.len();
-        let done_count = m_tasks
+        let countable_tasks: Vec<&&Map<String, Value>> = m_tasks
             .iter()
-            .filter(|t| map_str(t, "status") == Some("done"))
+            .filter(|t| is_countable_progress_task_map(t))
+            .collect();
+        let total_count = countable_tasks.len();
+        let done_count = countable_tasks
+            .iter()
+            .filter(|t| is_done_progress_task_map(t))
             .count();
-        let blocked_count = m_tasks
+        let blocked_count = countable_tasks
             .iter()
             .filter(|t| map_str(t, "status") == Some("blocked"))
             .count();
-        let running_count = m_tasks
+        let running_count = countable_tasks
             .iter()
             .filter(|t| {
                 map_str(t, "status")
@@ -83,11 +87,11 @@ pub fn list_milestones(
                     .unwrap_or(false)
             })
             .count();
-        let queued_count = m_tasks
+        let queued_count = countable_tasks
             .iter()
             .filter(|t| matches!(map_str(t, "status"), Some("queued") | Some("requeued")))
             .count();
-        let verified_count = m_tasks
+        let verified_count = countable_tasks
             .iter()
             .filter(|t| map_str(t, "status") == Some("verified"))
             .count();
@@ -96,7 +100,7 @@ pub fn list_milestones(
         // Preserve insertion order for area_progress
         let mut area_order: Vec<String> = Vec::new();
         let mut area_stats: HashMap<String, (String, usize, usize, usize)> = HashMap::new();
-        for t in m_tasks {
+        for t in &countable_tasks {
             let aid = map_str(t, "area_id").unwrap_or("").to_string();
             let aname = map_str(t, "area_name")
                 .filter(|s| !s.is_empty())
@@ -109,7 +113,7 @@ pub fn list_milestones(
             let entry = area_stats.get_mut(&aname).unwrap();
             entry.2 += 1; // total
             let st = map_str(t, "status").unwrap_or("");
-            if st == "done" {
+            if PROGRESS_DONE_STATUSES.contains(&st) {
                 entry.1 += 1; // done
             }
             if st == "blocked" {

@@ -419,7 +419,7 @@ fn test_project_summary_disaggregated_liveness_counts_and_clock_skew_bounds() {
         .expect("get project")
         .expect("project exists")["summary"]
         .clone();
-    assert_eq!(summary["task_total"], 7);
+    assert_eq!(summary["task_total"], 6);
     assert_eq!(summary["task_live_running"], 1);
     assert_eq!(summary["task_live_verifying"], 1);
     assert_eq!(summary["task_live_working"], 2);

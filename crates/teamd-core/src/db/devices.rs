@@ -1054,16 +1054,20 @@ pub fn get_overview(
     let inbox = list_inbox(conn, project_id)?;
     let devices = list_devices(conn)?;
 
-    let total_tasks = tasks.len();
-    let done_tasks = tasks
+    let countable_tasks: Vec<&Value> = tasks
         .iter()
-        .filter(|t| t.get("status").and_then(|v| v.as_str()) == Some("done"))
+        .filter(|t| is_countable_progress_task(t))
+        .collect();
+    let total_tasks = countable_tasks.len();
+    let done_tasks = countable_tasks
+        .iter()
+        .filter(|t| is_done_progress_task(t))
         .count();
-    let blocked_tasks = tasks
+    let blocked_tasks = countable_tasks
         .iter()
         .filter(|t| t.get("status").and_then(|v| v.as_str()) == Some("blocked"))
         .count();
-    let active_tasks = tasks
+    let active_tasks = countable_tasks
         .iter()
         .filter(|t| {
             t.get("status")
@@ -1072,7 +1076,7 @@ pub fn get_overview(
                 .unwrap_or(false)
         })
         .count();
-    let verified_tasks = tasks
+    let verified_tasks = countable_tasks
         .iter()
         .filter(|t| t.get("status").and_then(|v| v.as_str()) == Some("verified"))
         .count();
