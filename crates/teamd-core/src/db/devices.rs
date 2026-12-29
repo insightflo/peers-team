@@ -3,7 +3,70 @@
 use super::*;
 use rusqlite::OptionalExtension;
 
+pub const PRESENCE_ONLINE_MS: i64 = 2 * 60 * 1000;
+pub const PRESENCE_SLOW_MS: i64 = 10 * 60 * 1000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevicePresence {
+    pub presence: &'static str,
+    pub age_ms: Option<i64>,
+    pub silent_minutes: Option<i64>,
+}
+
+impl DevicePresence {
+    /// True when the device was previously seen and has stopped reporting past `PRESENCE_SLOW_MS`.
+    /// Never-seen and revoked devices are excluded from stuck/quiet-task counts.
+    pub fn is_quiet(&self) -> bool {
+        self.presence == "silent"
+    }
+}
+
+/// Derive device presence from registration status and `last_seen_at` timestamp.
+///
+/// The `status` column stays strictly for registration/revocation and is never mutated.
+pub fn compute_device_presence(
+    status: &str,
+    last_seen_at: Option<i64>,
+    now: i64,
+) -> DevicePresence {
+    if status == "revoked" {
+        return DevicePresence {
+            presence: "revoked",
+            age_ms: None,
+            silent_minutes: None,
+        };
+    }
+    let Some(ts) = last_seen_at.filter(|&v| v > 0) else {
+        return DevicePresence {
+            presence: "never",
+            age_ms: None,
+            silent_minutes: None,
+        };
+    };
+    let age_ms = now.saturating_sub(ts).max(0);
+    if age_ms <= PRESENCE_ONLINE_MS {
+        DevicePresence {
+            presence: "online",
+            age_ms: Some(age_ms),
+            silent_minutes: None,
+        }
+    } else if age_ms <= PRESENCE_SLOW_MS {
+        DevicePresence {
+            presence: "slow",
+            age_ms: Some(age_ms),
+            silent_minutes: None,
+        }
+    } else {
+        DevicePresence {
+            presence: "silent",
+            age_ms: Some(age_ms),
+            silent_minutes: Some(age_ms / 60_000),
+        }
+    }
+}
+
 pub fn list_devices(conn: &Connection) -> Result<Vec<Value>, DbError> {
+    let now = now_ms();
     let dev_rows = query_maps(
         conn,
         "SELECT d.host_id, d.display_name, d.tailscale_ip, d.status, d.last_seen_at, d.created_at,
@@ -13,11 +76,17 @@ pub fn list_devices(conn: &Connection) -> Result<Vec<Value>, DbError> {
         &[],
     )?;
 
-    let placeholders = vec!["?"; ACTIVE_TASK_STATUSES.len()].join(",");
-    let active_params: Vec<SqlValue> = ACTIVE_TASK_STATUSES
+    let active_placeholders = vec!["?"; ACTIVE_TASK_STATUSES.len()].join(",");
+    let stuck_placeholders = vec!["?"; STUCK_ELIGIBLE_TASK_STATUSES.len()].join(",");
+    let mut mem_params: Vec<SqlValue> = ACTIVE_TASK_STATUSES
         .iter()
         .map(|s| SqlValue::Text((*s).to_string()))
         .collect();
+    mem_params.extend(
+        STUCK_ELIGIBLE_TASK_STATUSES
+            .iter()
+            .map(|s| SqlValue::Text((*s).to_string())),
+    );
     let mem_rows = query_maps(
         conn,
         &format!(
@@ -35,12 +104,18 @@ pub fn list_devices(conn: &Connection) -> Result<Vec<Value>, DbError> {
                     SELECT COUNT(*)
                     FROM tasks t
                     WHERE t.assignee_id = m.peer_id
-                      AND t.status IN ({placeholders})
-                ) AS active_tasks
+                      AND t.status IN ({active_placeholders})
+                ) AS active_tasks,
+                (
+                    SELECT COUNT(*)
+                    FROM tasks t
+                    WHERE t.assignee_id = m.peer_id
+                      AND t.status IN ({stuck_placeholders})
+                ) AS stuck_eligible_tasks
              FROM members m
              ORDER BY m.created_at ASC"
         ),
-        &active_params,
+        &mem_params,
     )?;
 
     let mut members_by_host: HashMap<String, Vec<Value>> = HashMap::new();
@@ -59,7 +134,32 @@ pub fn list_devices(conn: &Connection) -> Result<Vec<Value>, DbError> {
     let mut devices = Vec::with_capacity(dev_rows.len());
     for mut dr in dev_rows {
         let host_id = map_str(&dr, "host_id").unwrap_or("").to_string();
-        let mems = members_by_host.remove(&host_id).unwrap_or_default();
+        let status = map_str(&dr, "status").unwrap_or("");
+        let last_seen_at = map_i64(&dr, "last_seen_at");
+        let p = compute_device_presence(status, last_seen_at, now);
+        let is_quiet = p.is_quiet();
+        let mut mems = members_by_host.remove(&host_id).unwrap_or_default();
+        for m in &mut mems {
+            if let Some(mobj) = m.as_object_mut() {
+                let stuck_eligible_tasks = mobj
+                    .remove("stuck_eligible_tasks")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                mobj.insert(
+                    "quiet_tasks".into(),
+                    Value::from(if is_quiet { stuck_eligible_tasks } else { 0 }),
+                );
+            }
+        }
+        dr.insert("presence".into(), Value::from(p.presence));
+        dr.insert(
+            "age_ms".into(),
+            p.age_ms.map(Value::from).unwrap_or(Value::Null),
+        );
+        dr.insert(
+            "silent_minutes".into(),
+            p.silent_minutes.map(Value::from).unwrap_or(Value::Null),
+        );
         dr.insert("members".into(), Value::Array(mems));
         devices.push(Value::Object(dr));
     }
@@ -1105,6 +1205,7 @@ pub fn get_overview(
         .iter()
         .filter(|t| t.get("status").and_then(|v| v.as_str()) == Some("blocked"))
         .count();
+    let now = now_ms();
     let active_tasks = countable_tasks
         .iter()
         .filter(|t| {
@@ -1114,6 +1215,63 @@ pub fn get_overview(
                 .unwrap_or(false)
         })
         .count();
+    let live_working_tasks = countable_tasks
+        .iter()
+        .filter(|t| {
+            let status = t.get("status").and_then(|v| v.as_str()).unwrap_or("");
+            if status != "running" && status != "verifying" {
+                return false;
+            }
+            if t.get("device_silent")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                return false;
+            }
+            let lease_live = t
+                .get("lease_until")
+                .and_then(|v| v.as_i64())
+                .map(|lease| lease > now)
+                .unwrap_or(false);
+            let heartbeat_live = t
+                .get("last_heartbeat")
+                .and_then(|v| v.as_i64())
+                .map(|hb| is_fresh_liveness_ts(hb, now))
+                .unwrap_or(false);
+            let updated_live = t
+                .get("updated_at")
+                .and_then(|v| v.as_i64())
+                .map(|upd| is_fresh_liveness_ts(upd, now))
+                .unwrap_or(false);
+            lease_live || heartbeat_live || updated_live
+        })
+        .count();
+    let stuck_tasks: Vec<Value> = countable_tasks
+        .iter()
+        .filter(|t| {
+            t.get("device_silent")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        })
+        .map(|t| {
+            json!({
+                "task_id": t.get("task_id").cloned().unwrap_or(Value::Null),
+                "project_id": t.get("project_id").cloned().unwrap_or(Value::Null),
+                "milestone_id": t.get("milestone_id").cloned().unwrap_or(Value::Null),
+                "title": t.get("title").cloned().unwrap_or(Value::Null),
+                "status": t.get("status").cloned().unwrap_or(Value::Null),
+                "assignee_id": t.get("assignee_id").cloned().unwrap_or(Value::Null),
+                "assignee_name": t.get("assignee_name").cloned().unwrap_or(Value::Null),
+                "assignee_host": t.get("assignee_host").cloned().unwrap_or(Value::Null),
+                "device_presence": t.get("device_presence").cloned().unwrap_or(Value::Null),
+                "device_silent": t.get("device_silent").cloned().unwrap_or(Value::from(false)),
+                "device_silent_minutes": t.get("device_silent_minutes").cloned().unwrap_or(Value::Null),
+                "maybe_stuck": t.get("maybe_stuck").cloned().unwrap_or(Value::from(false)),
+                "stuck_reason": t.get("stuck_reason").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect();
+    let stuck_task_count = stuck_tasks.len();
     let verified_tasks = countable_tasks
         .iter()
         .filter(|t| t.get("status").and_then(|v| v.as_str()) == Some("verified"))
@@ -1156,10 +1314,27 @@ pub fn get_overview(
         "check_task": inbox.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("check_task")).count(),
     });
 
-    let online_devices = devices
+    let active_devices: Vec<&Value> = devices
         .iter()
-        .filter(|d| d.get("status").and_then(|v| v.as_str()) == Some("active"))
+        .filter(|d| d.get("status").and_then(|v| v.as_str()) != Some("revoked"))
+        .collect();
+    let online_devices = active_devices
+        .iter()
+        .filter(|d| d.get("presence").and_then(|v| v.as_str()) == Some("online"))
         .count();
+    let slow_devices = active_devices
+        .iter()
+        .filter(|d| d.get("presence").and_then(|v| v.as_str()) == Some("slow"))
+        .count();
+    let silent_devices = active_devices
+        .iter()
+        .filter(|d| d.get("presence").and_then(|v| v.as_str()) == Some("silent"))
+        .count();
+    let never_devices = active_devices
+        .iter()
+        .filter(|d| d.get("presence").and_then(|v| v.as_str()) == Some("never"))
+        .count();
+    let total_devices = active_devices.len();
 
     let kpi = json!({
         "total_tasks": total_tasks,
@@ -1175,10 +1350,16 @@ pub fn get_overview(
         "drift_count": drift_areas,
         "blocked_tasks": blocked_tasks,
         "active_tasks": active_tasks,
+        "live_working_tasks": live_working_tasks,
+        "stuck_tasks": stuck_task_count,
+        "quiet_tasks": stuck_task_count,
         "verified_tasks": verified_tasks,
         "unapproved_areas": unapproved_areas,
         "online_devices": online_devices,
-        "total_devices": devices.len(),
+        "slow_devices": slow_devices,
+        "silent_devices": silent_devices,
+        "never_devices": never_devices,
+        "total_devices": total_devices,
     });
 
     let ms_summary: Vec<Value> = milestones
@@ -1228,7 +1409,10 @@ pub fn get_overview(
         "inbox_counts": inbox_counts,
         "counts": {
             "external_waiting_threads": external_waiting_threads,
+            "stuck_tasks": stuck_task_count,
+            "quiet_tasks": stuck_task_count,
         },
+        "stuck_tasks": stuck_tasks,
         "task_counts_by_status": status_counts,
         "projects": projects,
         "milestones": ms_summary,

@@ -117,6 +117,52 @@ fn attach_cancelled_dependencies(task: &mut Value, cancelled_ids: &HashSet<Strin
     obj.insert("cancelled_dependencies".into(), Value::Array(cancelled));
 }
 
+fn attach_device_presence(task: &mut Value, now: i64) {
+    let Some(obj) = task.as_object_mut() else {
+        return;
+    };
+    let dev_status = obj
+        .remove("assignee_device_status")
+        .and_then(|v| v.as_str().map(str::to_string));
+    let dev_last_seen = obj
+        .remove("assignee_device_last_seen_at")
+        .and_then(|v| v.as_i64());
+    let is_stuck_eligible = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|s| STUCK_ELIGIBLE_TASK_STATUSES.contains(&s));
+
+    let Some(status) = dev_status else {
+        obj.insert("device_presence".into(), Value::Null);
+        obj.insert("device_silent".into(), Value::from(false));
+        obj.insert("device_silent_minutes".into(), Value::Null);
+        obj.insert("maybe_stuck".into(), Value::from(false));
+        obj.insert("stuck_reason".into(), Value::Null);
+        return;
+    };
+
+    let p = compute_device_presence(&status, dev_last_seen, now);
+    let is_quiet_active = is_stuck_eligible && p.is_quiet();
+    let (silent_minutes, stuck_reason) = if is_quiet_active {
+        let mins = p.silent_minutes;
+        let reason = mins
+            .map(|m| format!("{m}분째 신호 없음"))
+            .unwrap_or_else(|| "신호 없음".to_string());
+        (
+            mins.map(Value::from).unwrap_or(Value::Null),
+            Value::from(reason),
+        )
+    } else {
+        (Value::Null, Value::Null)
+    };
+
+    obj.insert("device_presence".into(), Value::from(p.presence));
+    obj.insert("device_silent".into(), Value::from(is_quiet_active));
+    obj.insert("device_silent_minutes".into(), silent_minutes);
+    obj.insert("maybe_stuck".into(), Value::from(is_quiet_active));
+    obj.insert("stuck_reason".into(), stuck_reason);
+}
+
 fn has_any_dependencies(tasks: &[Value]) -> bool {
     tasks.iter().any(|t| {
         t.get("depends_on")
@@ -254,6 +300,8 @@ pub fn list_tasks(
             a.name AS area_name,
             m.display_name AS assignee_name,
             m.host_id AS assignee_host,
+            ad.status AS assignee_device_status,
+            ad.last_seen_at AS assignee_device_last_seen_at,
             COALESCE(ms.title, t.milestone_id) AS milestone_title,
             (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count,
             (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count,
@@ -271,6 +319,7 @@ pub fn list_tasks(
             t.sort_order ASC,
             t.created_at ASC"
     );
+    let now = now_ms();
     let rows = query_maps(conn, &sql, &params)?;
     let mut tasks: Vec<Value> = rows.into_iter().map(enrich_task_row).collect();
     let cancelled_ids = if has_any_dependencies(&tasks) {
@@ -280,6 +329,7 @@ pub fn list_tasks(
     };
     for task in &mut tasks {
         attach_cancelled_dependencies(task, &cancelled_ids);
+        attach_device_presence(task, now);
     }
     Ok(tasks)
 }
@@ -290,6 +340,8 @@ pub fn get_task(conn: &Connection, task_id: &str) -> Result<Option<Value>, DbErr
             a.name AS area_name,
             m.display_name AS assignee_name,
             m.host_id AS assignee_host,
+            ad.status AS assignee_device_status,
+            ad.last_seen_at AS assignee_device_last_seen_at,
             COALESCE(ms.title, t.milestone_id) AS milestone_title,
             (SELECT COUNT(*) FROM threads th WHERE th.task_id = t.task_id) AS thread_count,
             (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.task_id) AS comment_count,
@@ -317,6 +369,7 @@ pub fn get_task(conn: &Connection, task_id: &str) -> Result<Option<Value>, DbErr
         HashSet::new()
     };
     attach_cancelled_dependencies(&mut task, &cancelled_ids);
+    attach_device_presence(&mut task, now_ms());
     Ok(Some(task))
 }
 
