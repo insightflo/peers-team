@@ -196,18 +196,30 @@ TEAMD_PUBLIC_URL=https://hub.example.com
 When `teamd` runs behind a reverse proxy or a single Cloudflare Tunnel (`cloudflared`), incoming connections can share the proxy's peer IP. Configure proxy trust and connection limits explicitly so client addressing and per-client concurrency remain accurate:
 
 ```bash
-# Honor forwarding headers only from trusted proxy peers
+# Forwarding header trust (default: false; 1/true/yes enables)
 TEAMD_TRUST_PROXY_HEADERS=1
-TEAMD_TRUSTED_PROXY_IPS=127.0.0.1,::1   # include proxy container/host IP or CIDR if remote
+# Comma-separated IPv4/IPv6 or CIDR list (default: empty)
+# Empty with TEAMD_TRUST_PROXY_HEADERS enabled trusts loopback peers only;
+# when set, only listed peers are trusted (loopback is not implicitly added).
+TEAMD_TRUSTED_PROXY_IPS=127.0.0.1,::1
 
-# Optional connection concurrency caps (positive integers)
-TEAMD_MAX_CONNECTIONS=256               # default: 256 total concurrent connections
-TEAMD_MAX_CONNS_PER_IP=64               # default: 64 unauthenticated connections per IP
+# Optional header read deadline and connection concurrency caps (positive integers)
+TEAMD_HEADER_READ_TIMEOUT_SEC=10        # default: 10 (positive integer seconds)
+TEAMD_MAX_CONNECTIONS=256               # default: 256 (global cap)
+TEAMD_MAX_CONNS_PER_IP=64               # default: 64 (unauthenticated connections only)
+TEAMD_MAX_CONNS_PER_ACTOR=192           # default: 192 (authenticated per session/credential/device)
 ```
 
-- **Trusted proxy check**: Forwarding headers are honored only when `TEAMD_TRUST_PROXY_HEADERS` is enabled **and** the direct TCP peer matches `TEAMD_TRUSTED_PROXY_IPS`.
-- **Authenticated exemption (`v0.2.3`)**: `max_conns_per_ip` (`TEAMD_MAX_CONNS_PER_IP`, default `64`) applies only to **unauthenticated** connections. Authenticated browser sessions and device tokens are exempt from the per-IP bucket and tracked per principal or device instead, allowing multiple team members behind a shared tunnel or NAT to connect normally.
-- **Unauthenticated traffic behind a shared tunnel**: Ensure `TEAMD_TRUST_PROXY_HEADERS=1` and `TEAMD_TRUSTED_PROXY_IPS` match your `cloudflared` or reverse proxy peer address so unauthenticated requests are grouped by forwarded client address rather than sharing one tunnel peer bucket. You can also raise `TEAMD_MAX_CONNS_PER_IP` (positive integer) if your environment expects high unauthenticated concurrency from a single shared egress IP.
+- **Trusted proxy check**:
+  - `TEAMD_TRUST_PROXY_HEADERS` defaults to `false`; setting `1`, `true`, or `yes` enables forwarding-header parsing.
+  - `TEAMD_TRUSTED_PROXY_IPS` defaults to empty and accepts a comma-separated IPv4/IPv6 or CIDR list. When `TEAMD_TRUST_PROXY_HEADERS` is enabled and `TEAMD_TRUSTED_PROXY_IPS` is empty, only loopback peers (`127.0.0.0/8`, `::1`, IPv4-mapped loopback) are trusted. When `TEAMD_TRUSTED_PROXY_IPS` is set, only listed peers are trusted (loopback is not implicitly added).
+  - Only the rightmost valid `X-Forwarded-For` address is used; `CF-Connecting-IP` does not override it.
+- **Connection limits & header timeout**:
+  - `TEAMD_HEADER_READ_TIMEOUT_SEC` (default `10`, positive integer seconds) bounds the total deadline for receiving the request line and headers.
+  - `TEAMD_MAX_CONNECTIONS` (default `256`) sets the global concurrent connection cap.
+  - `TEAMD_MAX_CONNS_PER_IP` (default `64`) applies only to **unauthenticated** connections.
+  - `TEAMD_MAX_CONNS_PER_ACTOR` (default `192`) caps **authenticated** connections per session, credential, or device, allowing multiple authenticated users behind a shared tunnel or NAT to connect independently of the per-IP bucket.
+- **Unauthenticated traffic behind a shared tunnel**: Enable `TEAMD_TRUST_PROXY_HEADERS=1` and ensure `TEAMD_TRUSTED_PROXY_IPS` includes your `cloudflared` or reverse proxy peer address (or leave it empty if the proxy connects from loopback) so unauthenticated requests are grouped by the rightmost valid `X-Forwarded-For` address rather than sharing one tunnel peer bucket. You can also raise `TEAMD_MAX_CONNS_PER_IP` (positive integer) if your environment expects high unauthenticated concurrency from a single shared egress IP.
 
 Check `teamd` relay status & public identity (`host_id` + `sign_pub`):
 ```bash
@@ -268,7 +280,7 @@ peers-reporter \
 - **Host auth fails after switching domains or ports**: `PEERS_RELAY_PUBLIC_ORIGIN` on `peers-relay` must match `TEAMD_RELAY_URL` (`--relay-url`) on `teamd` verbatim (scheme + host + non-default port, no trailing slash).
 - **`peers-relay` refuses to bind `0.0.0.0`**: By design, non-loopback binds require `PEERS_RELAY_PUBLIC_ORIGIN` and/or `PEERS_RELAY_TRUST_PROXY_HEADERS=1` to prevent Host-header spoofing.
 - **Invite link creation returns HTTP `400` (`public_url_not_configured`)**: On `v0.2.3+`, loopback-bound `teamd` instances require `TEAMD_PUBLIC_URL` (or `--public-url`, e.g. `https://hub.example.com`) before generating `/join` links, or a per-request `public_url` field.
-- **Unexpected connection throttling behind Cloudflare Tunnel**: Behind a single tunnel, all requests arrive from one peer IP. Enable `TEAMD_TRUST_PROXY_HEADERS=1` and list the proxy address in `TEAMD_TRUSTED_PROXY_IPS` so forwarded client addresses are recognized; `max_conns_per_ip` (default `64`) only caps unauthenticated connections in `v0.2.3+`.
+- **Unexpected connection throttling behind Cloudflare Tunnel**: Behind a single tunnel, all requests arrive from one peer IP. Enable `TEAMD_TRUST_PROXY_HEADERS=1` (leave `TEAMD_TRUSTED_PROXY_IPS` empty for loopback-only trust, or list the proxy IP/CIDR explicitly; loopback is not implicitly added when set) so the rightmost valid `X-Forwarded-For` address is used. `TEAMD_MAX_CONNS_PER_IP` (default `64`) caps unauthenticated connections only; authenticated connections use `TEAMD_MAX_CONNS_PER_ACTOR` (default `192`).
 - **Docker `full` profile without external TLS**: If testing locally without Caddy or Cloudflare Tunnel, leave `PEERS_RELAY_PUBLIC_ORIGIN` unset, keep `PEERS_RELAY_TRUST_PROXY_HEADERS=1`, and set `TEAMD_RELAY_URL=ws://peers-relay:7788`.
 
 ---
