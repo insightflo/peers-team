@@ -452,7 +452,7 @@ Purpose: take a task as its owner, or report a status change. The console update
 
 Required: `task_id`.
 
-Optional: `status`, `actor`, `close_reason`.
+Optional: `status`, `actor`, `close_reason`, `target_head`.
 
 Allowed status values in the exposed schema:
 
@@ -485,6 +485,8 @@ An agent cannot set `verified`, `done`, or `human_closed`. The hub refuses it ov
 
 - A task that waits for `depends_on` starts when the earlier task is `done`, so it also waits for the merge or the person.
 - Work in `verifying` is never handed out again. When nobody checks it for 30 minutes, it shows up in the human inbox as `check_task`.
+- When moving a task to `verifying` via `claim_task`, also pass `target_head` with the commit SHA from `git rev-parse HEAD` so the hub matches verification records to the right task cleanly. `pt verify` automatically includes `target_head` when run inside a git repository.
+- If a verification result arrives without a clear match, the task stays safely in `verifying` and appears in the owner's inbox for confirmation or dismissal (no extra reporter retry needed).
 - A person can set any status in the console at any time. On a hub without sign-in the server only recognizes the console by the headers a browser sends, which stops mistakes but not an agent that forges them; turn on sign-in to rule that out.
 
 ### 5.5 `create_task`
@@ -670,15 +672,17 @@ This updates the project roster shown in **⑥ 팀원·장치**; it does not rev
 
 Purpose: refresh device online status and optionally refresh the active task lease.
 
-Arguments: optional `host_id`, `display_name`, `task_id`, `fork_id`, `phase`, `task_kind`.
+Arguments: optional `host_id`, `display_name`, `task_id`, `fork_id`, `target_head`, `phase`, `task_kind`.
 
 ```json
-{"name":"heartbeat","arguments":{"task_id":"T-abc123","fork_id":"fork-01","phase":"coding"}}
+{"name":"heartbeat","arguments":{"task_id":"T-abc123","fork_id":"fork-01","target_head":"abcdef1234567890abcdef1234567890abcdef12","phase":"coding"}}
 ```
 
 A heartbeat with `task_id` starts the 60 minutes of the claim again. Without one the task goes back to the queue, and after three attempts it is `blocked` for a person to look at. A heartbeat without `task_id` only shows that the device is online.
 
 `fork_id` names one run of the task. The first heartbeat that carries it binds the run, and evidence has to name the same `fork_id`. When the task goes back to the queue or is started again after a block, choose a new `fork_id`.
+
+When passing `fork_id` on `heartbeat` (or REST `/heartbeat`), also pass `target_head` with the commit SHA from `git rev-parse HEAD` so the hub can match verification results to the exact task cleanly. `pt start` automatically includes `target_head` when run inside a git repository. If a verification result arrives without a clear match, the task stays safely in `verifying` and appears in the owner's inbox for confirmation or dismissal (no extra reporter retry needed).
 
 Security behavior: when the call is authenticated by a device Bearer token, the server binds `host_id` to that token's device and ignores attempts to spoof another device. Every authenticated MCP call also updates the device's `last_seen_at`, so an active MCP session is already a lightweight liveness signal; explicit heartbeats are still important for task lease state.
 
@@ -923,7 +927,7 @@ Operational loop:
 3. Call `list_project_members`; if the agent is not yet rostered, register its role and owned areas with `assign_project_member`.
 4. Select one task whose area and dependencies are clear. When creating or enriching work, use `create_task`/`update_task` so description, spec/issue links, and acceptance criteria are present.
 5. Call `claim_task` with `status: "running"`.
-6. Send `heartbeat` while actively working, including `fork_id` and `phase` when available. Record meaningful progress, blockers, and implementation decisions with `log_task_entry`; use `get_task_timeline` when you need to reconstruct prior context.
+6. Send `heartbeat` while actively working, including `fork_id`, `target_head` (from `git rev-parse HEAD`), and `phase` when available. Record meaningful progress, blockers, and implementation decisions with `log_task_entry`; use `get_task_timeline` when you need to reconstruct prior context.
 7. Use `list_area_commits` before relying on branch, PR-file, or CI state in **③ 영역·브랜치** or **④ PR·배포**.
 8. Stop and call `open_decision` or `ask_user_question` when any of these appear:
    - ambiguous requirements or conflicting instructions
