@@ -72,6 +72,8 @@ fn enrich_task_row(mut row: Map<String, Value>) -> Value {
     }
     let sort_order = map_i64(&row, "sort_order").unwrap_or(0);
     row.insert("sort_order".into(), Value::from(sort_order));
+    let version = map_i64(&row, "version").unwrap_or(1);
+    row.insert("version".into(), Value::from(version));
 
     // Parsed acceptance criteria + derived checklist counts
     let criteria = match parse_acceptance_criteria(row.get("acceptance_criteria_json")) {
@@ -161,6 +163,253 @@ fn attach_device_presence(task: &mut Value, now: i64) {
     obj.insert("device_silent_minutes".into(), silent_minutes);
     obj.insert("maybe_stuck".into(), Value::from(is_quiet_active));
     obj.insert("stuck_reason".into(), stuck_reason);
+}
+
+fn task_row_visible_for_dep(
+    allowed_projects: Option<&HashSet<String>>,
+    person_id: Option<&str>,
+    project_id: &str,
+    proposed_by_person_id: Option<&str>,
+    approved_at: Option<i64>,
+) -> bool {
+    let Some(allowed) = allowed_projects else {
+        return true;
+    };
+    if !allowed.contains(project_id) {
+        return false;
+    }
+    let is_unapproved =
+        proposed_by_person_id.is_some_and(|s| !s.is_empty()) && approved_at.is_none();
+    if is_unapproved {
+        person_id.is_some() && proposed_by_person_id == person_id
+    } else {
+        true
+    }
+}
+
+fn escape_sql_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn resolve_dependency_task_id(
+    conn: &Connection,
+    raw_entry: &str,
+    allowed_projects: Option<&HashSet<String>>,
+    person_id: Option<&str>,
+) -> Result<String, DbError> {
+    // 1. Exact canonical task_id match first.
+    let exact: Option<(String, String, Option<String>, Option<i64>)> = query_one_map(
+        conn,
+        "SELECT task_id, project_id, proposed_by_person_id, approved_at
+         FROM tasks
+         WHERE task_id = ?",
+        &[SqlValue::Text(raw_entry.to_string())],
+    )?
+    .and_then(|row| {
+        let tid = map_str(&row, "task_id")?.to_string();
+        let pid = map_str(&row, "project_id").unwrap_or("").to_string();
+        let proposer = map_str(&row, "proposed_by_person_id").map(|s| s.to_string());
+        let approved_at = map_i64(&row, "approved_at");
+        Some((tid, pid, proposer, approved_at))
+    });
+    if let Some((tid, pid, proposer, approved_at)) = exact {
+        if task_row_visible_for_dep(
+            allowed_projects,
+            person_id,
+            &pid,
+            proposer.as_deref(),
+            approved_at,
+        ) {
+            return Ok(tid);
+        }
+        // Fail identically to a missing task so non-visible IDs are not leaked.
+        return Err(DbError::Validation(format!(
+            "Unknown depends_on task_id: {raw_entry}"
+        )));
+    }
+
+    // 2. Short ID / suffix match (optional single leading '#', min 4 chars).
+    const MIN_SHORT_ID_SUFFIX_LEN: usize = 4;
+    let suffix = raw_entry.strip_prefix('#').unwrap_or(raw_entry);
+    if suffix.chars().count() < MIN_SHORT_ID_SUFFIX_LEN || suffix.chars().any(char::is_whitespace)
+    {
+        return Err(DbError::Validation(format!(
+            "Unknown depends_on task_id: {raw_entry}"
+        )));
+    }
+    let suffix_lower = suffix.to_ascii_lowercase();
+    let like_pattern = format!("%{}", escape_sql_like(suffix));
+    let candidates = query_maps(
+        conn,
+        "SELECT task_id, project_id, proposed_by_person_id, approved_at
+         FROM tasks
+         WHERE task_id LIKE ? ESCAPE '\\'
+         ORDER BY task_id ASC",
+        &[SqlValue::Text(like_pattern)],
+    )?;
+    let mut matches: Vec<String> = Vec::new();
+    for row in candidates {
+        let Some(tid) = map_str(&row, "task_id") else {
+            continue;
+        };
+        if !tid.to_ascii_lowercase().ends_with(&suffix_lower) {
+            continue;
+        }
+        let pid = map_str(&row, "project_id").unwrap_or("");
+        let proposer = map_str(&row, "proposed_by_person_id");
+        let approved_at = map_i64(&row, "approved_at");
+        if task_row_visible_for_dep(allowed_projects, person_id, pid, proposer, approved_at) {
+            matches.push(tid.to_string());
+        }
+    }
+
+    match matches.len() {
+        1 => Ok(matches.into_iter().next().unwrap()),
+        0 => Err(DbError::Validation(format!(
+            "Unknown depends_on task_id: {raw_entry}"
+        ))),
+        n => Err(DbError::Validation(format!(
+            "Ambiguous depends_on task_id '{raw_entry}': matches {n} tasks; use the full task_id."
+        ))),
+    }
+}
+
+fn find_dependency_cycle(
+    conn: &Connection,
+    start_task_id: &str,
+    dep_id: &str,
+) -> Result<Option<Vec<String>>, DbError> {
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut stack: Vec<(String, Vec<String>)> =
+        vec![(dep_id.to_string(), vec![start_task_id.to_string(), dep_id.to_string()])];
+    while let Some((cur_id, path)) = stack.pop() {
+        if !visited.insert(cur_id.clone()) {
+            continue;
+        }
+        let Some(row) = query_one_map(
+            conn,
+            "SELECT depends_on FROM tasks WHERE task_id = ?",
+            &[SqlValue::Text(cur_id)],
+        )?
+        else {
+            continue;
+        };
+        let deps = parse_json_str(row.get("depends_on"), Value::Array(Vec::new()));
+        let Some(arr) = deps.as_array() else {
+            continue;
+        };
+        for next in arr.iter().filter_map(Value::as_str).map(str::trim) {
+            if next.is_empty() {
+                continue;
+            }
+            if next == start_task_id {
+                let mut cycle = path;
+                cycle.push(start_task_id.to_string());
+                return Ok(Some(cycle));
+            }
+            if !visited.contains(next) {
+                let mut next_path = path.clone();
+                next_path.push(next.to_string());
+                stack.push((next.to_string(), next_path));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Resolve and validate a `depends_on` JSON array against existing tasks.
+///
+/// - Rejects non-array inputs and non-string entries with `DbError::Validation`.
+/// - Resolves exact canonical `task_id` first; otherwise resolves a short ID
+///   (optional single leading `#`, e.g. `#8666`, minimum 4 characters) matching
+///   **exactly one** visible existing task ID as a suffix (case-insensitive
+///   ASCII). Fails closed on 0, >1 matches, or suffixes shorter than 4 chars.
+/// - When `allowed_projects` is `Some(set)`, visibility matches member scope
+///   (`project_id` in `set`, and unapproved proposals visible only when
+///   `proposed_by_person_id == person_id`). Missing and non-visible IDs produce
+///   the exact same `DbError::Validation` message to avoid existence leaks.
+/// - Rejects self-dependencies and any reachable cycle (`A -> B -> A`,
+///   `A -> B -> C -> A`, ...) without leaking hidden intermediate task IDs
+///   when `allowed_projects` is set.
+/// - Deduplicates resolved canonical IDs while preserving input order.
+pub fn validate_and_resolve_depends_on(
+    conn: &Connection,
+    task_id: &str,
+    raw_depends_on: &Value,
+    allowed_projects: Option<&HashSet<String>>,
+    person_id: Option<&str>,
+) -> Result<Vec<String>, DbError> {
+    validate_and_resolve_depends_on_update(conn, task_id, raw_depends_on, &[], allowed_projects, person_id)
+}
+
+/// Like [`validate_and_resolve_depends_on`], but preserves already-stored
+/// `existing_depends_on` entries unchanged (so legacy invalid IDs or
+/// pre-existing cycles do not block title-only updates, resending unchanged
+/// values, or removing invalid entries). Only newly added entries are resolved
+/// and validated.
+pub fn validate_and_resolve_depends_on_update(
+    conn: &Connection,
+    task_id: &str,
+    raw_depends_on: &Value,
+    existing_depends_on: &[String],
+    allowed_projects: Option<&HashSet<String>>,
+    person_id: Option<&str>,
+) -> Result<Vec<String>, DbError> {
+    let raw_deps = raw_depends_on.as_array().ok_or_else(|| {
+        DbError::Validation("depends_on must be a list of task IDs.".to_string())
+    })?;
+    let existing_set: HashSet<&str> = existing_depends_on
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut resolved: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for item in raw_deps {
+        let Some(s) = item.as_str() else {
+            return Err(DbError::Validation(
+                "depends_on entries must be task ID strings.".to_string(),
+            ));
+        };
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Preserve already-stored unchanged entries verbatim (legacy support).
+        if existing_set.contains(trimmed) {
+            if seen.insert(trimmed.to_string()) {
+                resolved.push(trimmed.to_string());
+            }
+            continue;
+        }
+        let canonical = resolve_dependency_task_id(conn, trimmed, allowed_projects, person_id)?;
+        if canonical == task_id {
+            return Err(DbError::Validation(format!(
+                "Task '{task_id}' cannot depend on itself."
+            )));
+        }
+        if let Some(cycle) = find_dependency_cycle(conn, task_id, &canonical)? {
+            let msg = if allowed_projects.is_some() {
+                format!(
+                    "Cyclic depends_on detected: '{task_id}' -> '{canonical}' creates a dependency cycle."
+                )
+            } else {
+                format!("Cyclic depends_on detected: {}.", cycle.join(" -> "))
+            };
+            return Err(DbError::Validation(msg));
+        }
+        if seen.insert(canonical.clone()) {
+            resolved.push(canonical);
+        }
+    }
+    Ok(resolved)
 }
 
 fn has_any_dependencies(tasks: &[Value]) -> bool {
@@ -612,14 +861,13 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
         return Err(DbError::Validation(format!("Invalid task status: {status}")));
     }
 
+    let task_id = data_opt_str(obj, "task_id")
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| new_id("T-"));
+
     let depends_on = match obj.get("depends_on") {
-        None | Some(Value::Null) => Value::Array(Vec::new()),
-        Some(v @ Value::Array(_)) => v.clone(),
-        _ => {
-            return Err(DbError::Validation(
-                "depends_on must be a list of task IDs.".to_string(),
-            ))
-        }
+        None | Some(Value::Null) => Vec::new(),
+        Some(raw) => validate_and_resolve_depends_on(conn, &task_id, raw, None, None)?,
     };
 
     let start_at = parse_optional_int(obj.get("start_at"), "start_at")?;
@@ -627,9 +875,6 @@ pub fn create_task(conn: &Connection, data: &Value) -> Result<Value, DbError> {
     validate_date_range(start_at, due_at)?;
     let sort_order = parse_sort_order(obj.get("sort_order"), 0)?;
 
-    let task_id = data_opt_str(obj, "task_id")
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| new_id("T-"));
     let parent_task_id = data_opt_str(obj, "parent_task_id").filter(|s| !s.is_empty());
     if parent_task_id.as_deref() == Some(task_id.as_str()) {
         return Err(DbError::Validation(
@@ -781,370 +1026,397 @@ pub fn update_task(
     actor: &str,
 ) -> Result<Value, DbError> {
     let obj = data_obj(data)?;
-    let existing = query_one_map(
-        conn,
-        "SELECT * FROM tasks WHERE task_id = ?",
-        &[SqlValue::Text(task_id.to_string())],
-    )?
-    .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))?;
-
-    let existing_project_id = map_str(&existing, "project_id").unwrap_or("").to_string();
-
-    let mut update_cols: Vec<&str> = Vec::new();
-    let mut update_vals: Vec<SqlValue> = Vec::new();
-    let mut changes: Map<String, Value> = Map::new();
-
-    if obj.contains_key("title") {
-        let title = data_str_trimmed(obj, "title");
-        if title.is_empty() {
-            return Err(DbError::Validation("Task title cannot be empty.".to_string()));
-        }
-        let old = map_str(&existing, "title").unwrap_or("");
-        if title != old {
-            changes.insert("title".into(), json!({"from": old, "to": title}));
-        }
-        update_cols.push("title");
-        update_vals.push(SqlValue::Text(title));
-    }
-
-    if obj.contains_key("milestone_id") {
-        let raw_ms = data_str_trimmed(obj, "milestone_id");
-        let ms_id = if raw_ms.is_empty() {
-            None
-        } else {
-            let ms_row = query_one_map(
-                conn,
-                "SELECT project_id FROM milestones WHERE milestone_id = ?",
-                &[SqlValue::Text(raw_ms.clone())],
-            )?
-            .ok_or_else(|| DbError::Validation(format!("Unknown milestone_id: {raw_ms}")))?;
-            if map_str(&ms_row, "project_id").unwrap_or("") != existing_project_id {
-                return Err(DbError::BadRequest(
-                    "milestone_id does not belong to the task's project".to_string(),
-                ));
-            }
-            Some(raw_ms)
-        };
-        let old = map_str(&existing, "milestone_id").map(|s| s.to_string());
-        if ms_id != old {
-            changes.insert("milestone_id".into(), json!({"from": old, "to": ms_id}));
-        }
-        update_cols.push("milestone_id");
-        update_vals.push(opt_text_sql(ms_id));
-    }
-
-    if obj.contains_key("parent_task_id") {
-        let raw_parent = data_str_trimmed(obj, "parent_task_id");
-        let parent_id = if raw_parent.is_empty() {
-            None
-        } else {
-            if raw_parent == task_id {
-                return Err(DbError::Validation(
-                    "parent_task_id cannot reference the task itself.".to_string(),
-                ));
-            }
-            let mut cur: Option<String> = Some(raw_parent.clone());
-            let mut visited: HashSet<String> = HashSet::new();
-            visited.insert(task_id.to_string());
-            while let Some(c_id) = cur {
-                if visited.contains(&c_id) {
-                    return Err(DbError::Validation(
-                        "Cyclic parent_task_id relationship is not allowed.".to_string(),
-                    ));
-                }
-                visited.insert(c_id.clone());
-                let p_row = query_one_map(
-                    conn,
-                    "SELECT parent_task_id, project_id FROM tasks WHERE task_id = ?",
-                    &[SqlValue::Text(c_id.clone())],
-                )?;
-                match p_row {
-                    None => {
-                        if c_id == raw_parent {
-                            return Err(DbError::Validation(format!(
-                                "Unknown parent_task_id: {raw_parent}"
-                            )));
-                        }
-                        break;
-                    }
-                    Some(pr) => {
-                        if c_id == raw_parent
-                            && map_str(&pr, "project_id").unwrap_or("") != existing_project_id
-                        {
-                            return Err(DbError::Validation(
-                                "parent_task_id must belong to the same project.".to_string(),
-                            ));
-                        }
-                        cur = map_str(&pr, "parent_task_id").map(|s| s.to_string());
-                    }
-                }
-            }
-            Some(raw_parent)
-        };
-        let old = map_str(&existing, "parent_task_id").map(|s| s.to_string());
-        if parent_id != old {
-            changes.insert("parent_task_id".into(), json!({"from": old, "to": parent_id}));
-        }
-        update_cols.push("parent_task_id");
-        update_vals.push(opt_text_sql(parent_id));
-    }
-
-    if obj.contains_key("area_id") {
-        let area_ref = data_str_trimmed(obj, "area_id");
-        if area_ref.is_empty() {
-            return Err(DbError::Validation("area_id cannot be empty.".to_string()));
-        }
-        let area = resolve_area_row(conn, &area_ref, Some(&existing_project_id))?
-            .ok_or_else(|| DbError::Validation(format!("Unknown area: {area_ref}")))?;
-        let area_name = map_str(&area, "name").unwrap_or("").to_string();
-        if area.get("approved_by").map(|v| v.is_null()).unwrap_or(true) {
-            return Err(DbError::Validation(format!(
-                "Area '{area_name}' is not approved yet (approved_by IS NULL)."
-            )));
-        }
-        if map_str(&area, "project_id").unwrap_or("") != existing_project_id {
+    let expected_version = parse_optional_int(obj.get("expected_version"), "expected_version")?;
+    if let Some(v) = expected_version {
+        if v < 1 {
             return Err(DbError::Validation(
-                "area_id does not belong to the task's project.".to_string(),
+                "expected_version must be an integer >= 1.".to_string(),
             ));
         }
-        let new_aid = map_str(&area, "area_id").unwrap_or("").to_string();
-        let old = map_str(&existing, "area_id").unwrap_or("");
-        if new_aid != old {
-            changes.insert("area_id".into(), json!({"from": old, "to": new_aid}));
-        }
-        update_cols.push("area_id");
-        update_vals.push(SqlValue::Text(new_aid));
     }
 
-    if obj.contains_key("assignee_id") {
-        let raw_assignee = data_str_trimmed(obj, "assignee_id");
-        let assignee_id = if raw_assignee.is_empty() {
-            None
-        } else {
-            if query_one_map(
-                conn,
-                "SELECT 1 AS x FROM members WHERE peer_id = ?",
-                &[SqlValue::Text(raw_assignee.clone())],
-            )?
-            .is_none()
-            {
-                return Err(DbError::Validation(format!(
-                    "Unknown assignee_id: {raw_assignee}"
+    with_transaction(conn, |conn| {
+        let existing = query_one_map(
+            conn,
+            "SELECT * FROM tasks WHERE task_id = ?",
+            &[SqlValue::Text(task_id.to_string())],
+        )?
+        .ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))?;
+
+        let current_version = map_i64(&existing, "version").unwrap_or(1);
+        if let Some(expected) = expected_version {
+            if current_version != expected {
+                return Err(DbError::Conflict(format!(
+                    "Task was updated concurrently (expected version {expected}, current {current_version}); please re-read and retry."
                 )));
             }
-            Some(raw_assignee)
-        };
-        let old = map_str(&existing, "assignee_id").map(|s| s.to_string());
-        if assignee_id != old {
-            changes.insert("assignee_id".into(), json!({"from": old, "to": assignee_id}));
         }
-        update_cols.push("assignee_id");
-        update_vals.push(opt_text_sql(assignee_id));
-    }
 
-    if obj.contains_key("priority") {
-        let priority = data_opt_str(obj, "priority").unwrap_or_default();
-        if !VALID_PRIORITIES.contains(&priority.as_str()) {
-            return Err(DbError::Validation(format!("Invalid priority: {priority}")));
-        }
-        let old = map_str(&existing, "priority").unwrap_or("");
-        if priority != old {
-            changes.insert("priority".into(), json!({"from": old, "to": priority}));
-        }
-        update_cols.push("priority");
-        update_vals.push(SqlValue::Text(priority));
-    }
+        let existing_project_id = map_str(&existing, "project_id").unwrap_or("").to_string();
 
-    let old_start = map_i64(&existing, "start_at");
-    let old_due = map_i64(&existing, "due_at");
-    let mut eff_start = old_start;
-    let mut eff_due = old_due;
+        let mut update_cols: Vec<&str> = Vec::new();
+        let mut update_vals: Vec<SqlValue> = Vec::new();
+        let mut changes: Map<String, Value> = Map::new();
 
-    if obj.contains_key("start_at") {
-        eff_start = parse_optional_int(obj.get("start_at"), "start_at")?;
-        if eff_start != old_start {
-            changes.insert("start_at".into(), json!({"from": old_start, "to": eff_start}));
+        if obj.contains_key("title") {
+            let title = data_str_trimmed(obj, "title");
+            if title.is_empty() {
+                return Err(DbError::Validation("Task title cannot be empty.".to_string()));
+            }
+            let old = map_str(&existing, "title").unwrap_or("");
+            if title != old {
+                changes.insert("title".into(), json!({"from": old, "to": title}));
+            }
+            update_cols.push("title");
+            update_vals.push(SqlValue::Text(title));
         }
-        update_cols.push("start_at");
-        update_vals.push(opt_int_sql(eff_start));
-    }
-    if obj.contains_key("due_at") {
-        eff_due = parse_optional_int(obj.get("due_at"), "due_at")?;
-        if eff_due != old_due {
-            changes.insert("due_at".into(), json!({"from": old_due, "to": eff_due}));
-        }
-        update_cols.push("due_at");
-        update_vals.push(opt_int_sql(eff_due));
-    }
-    validate_date_range(eff_start, eff_due)?;
 
-    if obj.contains_key("depends_on") {
-        let raw_deps = obj
-            .get("depends_on")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| {
-                DbError::Validation("depends_on must be a list of task IDs.".to_string())
-            })?;
-        let mut deps: Vec<String> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        for dep in raw_deps {
-            let dep_str = match dep {
-                Value::String(s) => s.trim().to_string(),
-                other => other.to_string().trim().to_string(),
+        if obj.contains_key("milestone_id") {
+            let raw_ms = data_str_trimmed(obj, "milestone_id");
+            let ms_id = if raw_ms.is_empty() {
+                None
+            } else {
+                let ms_row = query_one_map(
+                    conn,
+                    "SELECT project_id FROM milestones WHERE milestone_id = ?",
+                    &[SqlValue::Text(raw_ms.clone())],
+                )?
+                .ok_or_else(|| DbError::Validation(format!("Unknown milestone_id: {raw_ms}")))?;
+                if map_str(&ms_row, "project_id").unwrap_or("") != existing_project_id {
+                    return Err(DbError::BadRequest(
+                        "milestone_id does not belong to the task's project".to_string(),
+                    ));
+                }
+                Some(raw_ms)
             };
-            if dep_str.is_empty() {
-                continue;
+            let old = map_str(&existing, "milestone_id").map(|s| s.to_string());
+            if ms_id != old {
+                changes.insert("milestone_id".into(), json!({"from": old, "to": ms_id}));
             }
-            if dep_str == task_id {
+            update_cols.push("milestone_id");
+            update_vals.push(opt_text_sql(ms_id));
+        }
+
+        if obj.contains_key("parent_task_id") {
+            let raw_parent = data_str_trimmed(obj, "parent_task_id");
+            let parent_id = if raw_parent.is_empty() {
+                None
+            } else {
+                if raw_parent == task_id {
+                    return Err(DbError::Validation(
+                        "parent_task_id cannot reference the task itself.".to_string(),
+                    ));
+                }
+                let mut cur: Option<String> = Some(raw_parent.clone());
+                let mut visited: HashSet<String> = HashSet::new();
+                visited.insert(task_id.to_string());
+                while let Some(c_id) = cur {
+                    if visited.contains(&c_id) {
+                        return Err(DbError::Validation(
+                            "Cyclic parent_task_id relationship is not allowed.".to_string(),
+                        ));
+                    }
+                    visited.insert(c_id.clone());
+                    let p_row = query_one_map(
+                        conn,
+                        "SELECT parent_task_id, project_id FROM tasks WHERE task_id = ?",
+                        &[SqlValue::Text(c_id.clone())],
+                    )?;
+                    match p_row {
+                        None => {
+                            if c_id == raw_parent {
+                                return Err(DbError::Validation(format!(
+                                    "Unknown parent_task_id: {raw_parent}"
+                                )));
+                            }
+                            break;
+                        }
+                        Some(pr) => {
+                            if c_id == raw_parent
+                                && map_str(&pr, "project_id").unwrap_or("") != existing_project_id
+                            {
+                                return Err(DbError::Validation(
+                                    "parent_task_id must belong to the same project.".to_string(),
+                                ));
+                            }
+                            cur = map_str(&pr, "parent_task_id").map(|s| s.to_string());
+                        }
+                    }
+                }
+                Some(raw_parent)
+            };
+            let old = map_str(&existing, "parent_task_id").map(|s| s.to_string());
+            if parent_id != old {
+                changes.insert("parent_task_id".into(), json!({"from": old, "to": parent_id}));
+            }
+            update_cols.push("parent_task_id");
+            update_vals.push(opt_text_sql(parent_id));
+        }
+
+        if obj.contains_key("area_id") {
+            let area_ref = data_str_trimmed(obj, "area_id");
+            if area_ref.is_empty() {
+                return Err(DbError::Validation("area_id cannot be empty.".to_string()));
+            }
+            let area = resolve_area_row(conn, &area_ref, Some(&existing_project_id))?
+                .ok_or_else(|| DbError::Validation(format!("Unknown area: {area_ref}")))?;
+            let area_name = map_str(&area, "name").unwrap_or("").to_string();
+            if area.get("approved_by").map(|v| v.is_null()).unwrap_or(true) {
+                return Err(DbError::Validation(format!(
+                    "Area '{area_name}' is not approved yet (approved_by IS NULL)."
+                )));
+            }
+            if map_str(&area, "project_id").unwrap_or("") != existing_project_id {
                 return Err(DbError::Validation(
-                    "Task cannot depend on itself.".to_string(),
+                    "area_id does not belong to the task's project.".to_string(),
                 ));
             }
-            if seen.insert(dep_str.clone()) {
-                deps.push(dep_str);
+            let new_aid = map_str(&area, "area_id").unwrap_or("").to_string();
+            let old = map_str(&existing, "area_id").unwrap_or("");
+            if new_aid != old {
+                changes.insert("area_id".into(), json!({"from": old, "to": new_aid}));
+            }
+            update_cols.push("area_id");
+            update_vals.push(SqlValue::Text(new_aid));
+        }
+
+        if obj.contains_key("assignee_id") {
+            let raw_assignee = data_str_trimmed(obj, "assignee_id");
+            let assignee_id = if raw_assignee.is_empty() {
+                None
+            } else {
+                if query_one_map(
+                    conn,
+                    "SELECT 1 AS x FROM members WHERE peer_id = ?",
+                    &[SqlValue::Text(raw_assignee.clone())],
+                )?
+                .is_none()
+                {
+                    return Err(DbError::Validation(format!(
+                        "Unknown assignee_id: {raw_assignee}"
+                    )));
+                }
+                Some(raw_assignee)
+            };
+            let old = map_str(&existing, "assignee_id").map(|s| s.to_string());
+            if assignee_id != old {
+                changes.insert("assignee_id".into(), json!({"from": old, "to": assignee_id}));
+            }
+            update_cols.push("assignee_id");
+            update_vals.push(opt_text_sql(assignee_id));
+        }
+
+        if obj.contains_key("priority") {
+            let priority = data_opt_str(obj, "priority").unwrap_or_default();
+            if !VALID_PRIORITIES.contains(&priority.as_str()) {
+                return Err(DbError::Validation(format!("Invalid priority: {priority}")));
+            }
+            let old = map_str(&existing, "priority").unwrap_or("");
+            if priority != old {
+                changes.insert("priority".into(), json!({"from": old, "to": priority}));
+            }
+            update_cols.push("priority");
+            update_vals.push(SqlValue::Text(priority));
+        }
+
+        let old_start = map_i64(&existing, "start_at");
+        let old_due = map_i64(&existing, "due_at");
+        let mut eff_start = old_start;
+        let mut eff_due = old_due;
+
+        if obj.contains_key("start_at") {
+            eff_start = parse_optional_int(obj.get("start_at"), "start_at")?;
+            if eff_start != old_start {
+                changes.insert("start_at".into(), json!({"from": old_start, "to": eff_start}));
+            }
+            update_cols.push("start_at");
+            update_vals.push(opt_int_sql(eff_start));
+        }
+        if obj.contains_key("due_at") {
+            eff_due = parse_optional_int(obj.get("due_at"), "due_at")?;
+            if eff_due != old_due {
+                changes.insert("due_at".into(), json!({"from": old_due, "to": eff_due}));
+            }
+            update_cols.push("due_at");
+            update_vals.push(opt_int_sql(eff_due));
+        }
+        validate_date_range(eff_start, eff_due)?;
+
+        if let Some(raw_deps) = obj.get("depends_on") {
+            let old_deps = parse_json_str(existing.get("depends_on"), Value::Array(Vec::new()));
+            let existing_deps: Vec<String> = old_deps
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            let deps = validate_and_resolve_depends_on_update(
+                conn,
+                task_id,
+                raw_deps,
+                &existing_deps,
+                None,
+                None,
+            )?;
+            let new_deps_val = Value::from(deps.clone());
+            if new_deps_val != old_deps {
+                changes.insert(
+                    "depends_on".into(),
+                    json!({"from": old_deps, "to": new_deps_val}),
+                );
+            }
+            update_cols.push("depends_on");
+            update_vals.push(SqlValue::Text(
+                serde_json::to_string(&deps).unwrap_or_else(|_| "[]".to_string()),
+            ));
+        }
+
+        if obj.contains_key("sort_order") {
+            let raw_sort = obj.get("sort_order");
+            match raw_sort {
+                None | Some(Value::Null) => {
+                    return Err(DbError::Validation(
+                        "sort_order must be an integer.".to_string(),
+                    ));
+                }
+                Some(Value::String(s)) if s.is_empty() => {
+                    return Err(DbError::Validation(
+                        "sort_order must be an integer.".to_string(),
+                    ));
+                }
+                _ => {}
+            }
+            let sort_order = parse_sort_order(raw_sort, 0)?;
+            let old_sort = map_i64(&existing, "sort_order").unwrap_or(0);
+            if sort_order != old_sort {
+                changes.insert(
+                    "sort_order".into(),
+                    json!({"from": old_sort, "to": sort_order}),
+                );
+            }
+            update_cols.push("sort_order");
+            update_vals.push(SqlValue::Integer(sort_order));
+        }
+
+        // UXI-R01: description / spec / issue / acceptance_criteria updates
+        if obj.contains_key("description") {
+            let description = data_opt_str(obj, "description").unwrap_or_default();
+            let old = map_str(&existing, "description").unwrap_or("");
+            if description != old {
+                changes.insert("description".into(), json!({"from": old, "to": description}));
+            }
+            update_cols.push("description");
+            update_vals.push(SqlValue::Text(description));
+        }
+
+        for (key, col) in [("spec_url", "spec_url"), ("spec_path", "spec_path"), ("issue_url", "issue_url")] {
+            if obj.contains_key(key) {
+                let new_val = data_opt_str(obj, key);
+                let old = map_str(&existing, col).map(|s| s.to_string());
+                if new_val != old {
+                    changes.insert(key.into(), json!({"from": old, "to": new_val}));
+                }
+                update_cols.push(col);
+                update_vals.push(opt_text_sql(new_val));
             }
         }
-        let old_deps = parse_json_str(existing.get("depends_on"), Value::Array(Vec::new()));
-        let new_deps_val = Value::from(deps.clone());
-        if new_deps_val != old_deps {
-            changes.insert(
-                "depends_on".into(),
-                json!({"from": old_deps, "to": new_deps_val}),
-            );
-        }
-        update_cols.push("depends_on");
-        update_vals.push(SqlValue::Text(
-            serde_json::to_string(&deps).unwrap_or_else(|_| "[]".to_string()),
-        ));
-    }
 
-    if obj.contains_key("sort_order") {
-        let raw_sort = obj.get("sort_order");
-        match raw_sort {
-            None | Some(Value::Null) => {
-                return Err(DbError::Validation(
-                    "sort_order must be an integer.".to_string(),
-                ));
+        if obj.contains_key("issue_number") {
+            let new_num = parse_optional_int(obj.get("issue_number"), "issue_number")?;
+            let old = map_i64(&existing, "issue_number");
+            if new_num != old {
+                changes.insert("issue_number".into(), json!({"from": old, "to": new_num}));
             }
-            Some(Value::String(s)) if s.is_empty() => {
-                return Err(DbError::Validation(
-                    "sort_order must be an integer.".to_string(),
-                ));
-            }
-            _ => {}
+            update_cols.push("issue_number");
+            update_vals.push(opt_int_sql(new_num));
         }
-        let sort_order = parse_sort_order(raw_sort, 0)?;
-        let old_sort = map_i64(&existing, "sort_order").unwrap_or(0);
-        if sort_order != old_sort {
-            changes.insert(
-                "sort_order".into(),
-                json!({"from": old_sort, "to": sort_order}),
-            );
-        }
-        update_cols.push("sort_order");
-        update_vals.push(SqlValue::Integer(sort_order));
-    }
 
-    // UXI-R01: description / spec / issue / acceptance_criteria updates
-    if obj.contains_key("description") {
-        let description = data_opt_str(obj, "description").unwrap_or_default();
-        let old = map_str(&existing, "description").unwrap_or("");
-        if description != old {
-            changes.insert("description".into(), json!({"from": old, "to": description}));
-        }
-        update_cols.push("description");
-        update_vals.push(SqlValue::Text(description));
-    }
-
-    for (key, col) in [("spec_url", "spec_url"), ("spec_path", "spec_path"), ("issue_url", "issue_url")] {
-        if obj.contains_key(key) {
-            let new_val = data_opt_str(obj, key);
-            let old = map_str(&existing, col).map(|s| s.to_string());
-            if new_val != old {
-                changes.insert(key.into(), json!({"from": old, "to": new_val}));
-            }
-            update_cols.push(col);
-            update_vals.push(opt_text_sql(new_val));
-        }
-    }
-
-    if obj.contains_key("issue_number") {
-        let new_num = parse_optional_int(obj.get("issue_number"), "issue_number")?;
-        let old = map_i64(&existing, "issue_number");
-        if new_num != old {
-            changes.insert("issue_number".into(), json!({"from": old, "to": new_num}));
-        }
-        update_cols.push("issue_number");
-        update_vals.push(opt_int_sql(new_num));
-    }
-
-    if obj.contains_key("acceptance_criteria") {
-        let new_criteria = parse_acceptance_criteria(obj.get("acceptance_criteria"))?
-            .unwrap_or_default();
-        let old_criteria =
-            parse_acceptance_criteria(existing.get("acceptance_criteria_json"))?
+        if obj.contains_key("acceptance_criteria") {
+            let new_criteria = parse_acceptance_criteria(obj.get("acceptance_criteria"))?
                 .unwrap_or_default();
-        if new_criteria != old_criteria {
-            changes.insert(
-                "acceptance_criteria".into(),
-                json!({"from": old_criteria, "to": new_criteria}),
-            );
+            let old_criteria =
+                parse_acceptance_criteria(existing.get("acceptance_criteria_json"))?
+                    .unwrap_or_default();
+            if new_criteria != old_criteria {
+                changes.insert(
+                    "acceptance_criteria".into(),
+                    json!({"from": old_criteria, "to": new_criteria}),
+                );
+            }
+            update_cols.push("acceptance_criteria_json");
+            update_vals.push(SqlValue::Text(
+                serde_json::to_string(&new_criteria).unwrap_or_else(|_| "[]".to_string()),
+            ));
         }
-        update_cols.push("acceptance_criteria_json");
-        update_vals.push(SqlValue::Text(
-            serde_json::to_string(&new_criteria).unwrap_or_else(|_| "[]".to_string()),
-        ));
-    }
 
-    if !update_cols.is_empty() {
-        let ts = now_ms();
-        let actor_clean = {
-            let s = actor.trim();
-            if s.is_empty() { "human" } else { s }
-        };
-        let schedule_fields = [
-            "start_at",
-            "due_at",
-            "sort_order",
-            "parent_task_id",
-            "depends_on",
-            "milestone_id",
-        ];
-        let is_schedule = if !changes.is_empty() {
-            changes.keys().any(|k| schedule_fields.contains(&k.as_str()))
-        } else {
-            update_cols.iter().any(|k| schedule_fields.contains(k))
-        };
-        let event_name = if is_schedule {
-            "schedule_updated"
-        } else {
-            "updated"
-        };
+        if !update_cols.is_empty() {
+            let ts = now_ms();
+            let actor_clean = {
+                let s = actor.trim();
+                if s.is_empty() { "human" } else { s }
+            };
+            let schedule_fields = [
+                "start_at",
+                "due_at",
+                "sort_order",
+                "parent_task_id",
+                "depends_on",
+                "milestone_id",
+            ];
+            let is_schedule = if !changes.is_empty() {
+                changes.keys().any(|k| schedule_fields.contains(&k.as_str()))
+            } else {
+                update_cols.iter().any(|k| schedule_fields.contains(k))
+            };
+            let event_name = if is_schedule {
+                "schedule_updated"
+            } else {
+                "updated"
+            };
 
-        let mut set_clauses: Vec<String> = update_cols.iter().map(|c| format!("{c} = ?")).collect();
-        set_clauses.push("updated_at = ?".to_string());
-        update_vals.push(SqlValue::Integer(ts));
-        update_vals.push(SqlValue::Text(task_id.to_string()));
-        let sql = format!(
-            "UPDATE tasks SET {} WHERE task_id = ?",
-            set_clauses.join(", ")
-        );
+            let cas_version = expected_version.unwrap_or(current_version);
+            let mut set_clauses: Vec<String> =
+                update_cols.iter().map(|c| format!("{c} = ?")).collect();
+            set_clauses.push("updated_at = ?".to_string());
+            set_clauses.push("version = version + 1".to_string());
+            update_vals.push(SqlValue::Integer(ts));
+            update_vals.push(SqlValue::Text(task_id.to_string()));
+            update_vals.push(SqlValue::Integer(cas_version));
+            let sql = format!(
+                "UPDATE tasks SET {} WHERE task_id = ? AND version = ?",
+                set_clauses.join(", ")
+            );
 
-        with_transaction(conn, |c| {
-            c.execute(&sql, params_from_iter(update_vals.iter()))?;
+            let affected = conn.execute(&sql, params_from_iter(update_vals.iter()))?;
+            if affected != 1 {
+                let actual = query_one_map(
+                    conn,
+                    "SELECT version FROM tasks WHERE task_id = ?",
+                    &[SqlValue::Text(task_id.to_string())],
+                )?;
+                return match actual {
+                    Some(row) => {
+                        let cur = map_i64(&row, "version").unwrap_or(1);
+                        Err(DbError::Conflict(format!(
+                            "Task was updated concurrently (expected version {cas_version}, current {cur}); please re-read and retry."
+                        )))
+                    }
+                    None => Err(DbError::NotFound(format!("Task not found: {task_id}"))),
+                };
+            }
             if !changes.is_empty() {
                 let detail = json!({"changes": changes}).to_string();
-                c.execute(
+                conn.execute(
                     "INSERT INTO task_audit (task_id, at, actor, event, detail)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                     rusqlite::params![task_id, ts, actor_clean, event_name, detail],
                 )?;
             }
-            Ok(())
-        })?;
-    }
+        }
 
-    get_task(conn, task_id)?.ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))
+        get_task(conn, task_id)?.ok_or_else(|| DbError::NotFound(format!("Task not found: {task_id}")))
+    })
 }
 
 /// Return the lease a task should carry after moving to `new_status`.
@@ -1258,7 +1530,8 @@ pub fn transition_task(
                  priority = ?5,
                  lease_until = ?6,
                  fork_id = CASE WHEN ?7 THEN NULL ELSE fork_id END,
-                 updated_at = ?8
+                 updated_at = ?8,
+                 version = version + 1
              WHERE task_id = ?9",
             rusqlite::params![
                 new_status,
@@ -1526,13 +1799,25 @@ mod tests {
         let closed_child_id = closed_child["task_id"].as_str().unwrap().to_string();
         transition_task(&conn, &closed_child_id, "done", "human", None, None, None).unwrap();
 
+        let other_dep = create_task(
+            &conn,
+            &json!({
+                "task_id": format!("{dep_id}-2"),
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "접두사만 같은 선행 과제"
+            }),
+        )
+        .unwrap();
+        let other_dep_id = other_dep["task_id"].as_str().unwrap().to_string();
+
         let prefix_unrelated = create_task(
             &conn,
             &json!({
                 "project_id": "peers-bridge",
                 "area_id": "api",
                 "title": "다른 선행 과제",
-                "depends_on": [format!("{dep_id}-2")]
+                "depends_on": [other_dep_id]
             }),
         )
         .unwrap();
@@ -1754,5 +2039,941 @@ mod tests {
         assert!(!timeline_json.contains(prop_title));
         assert!(!timeline_json.contains(prop_reason));
         assert!(!timeline_json.contains("dependency_title"));
+    }
+
+    #[test]
+    fn depends_on_rejects_missing_and_non_string_entries_on_create_and_update() {
+        let conn = setup();
+
+        let err = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "missing dep create",
+                "depends_on": ["T-DOES-NOT-EXIST"]
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("T-DOES-NOT-EXIST"), "{err}");
+
+        let err = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "bad type create",
+                "depends_on": [123]
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+
+        let task = create_task(
+            &conn,
+            &json!({"project_id": "peers-bridge", "area_id": "api", "title": "base task"}),
+        )
+        .unwrap();
+        let tid = task["task_id"].as_str().unwrap();
+
+        let err = update_task(
+            &conn,
+            tid,
+            &json!({"depends_on": ["T-MISSING-UPDATE"]}),
+            "human",
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("T-MISSING-UPDATE"), "{err}");
+
+        let err = update_task(&conn, tid, &json!({"depends_on": Value::Null}), "human")
+            .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+    }
+
+    #[test]
+    fn depends_on_resolves_unique_short_id_and_rejects_missing_or_ambiguous() {
+        let conn = setup();
+        let target = create_task(
+            &conn,
+            &json!({
+                "task_id": "T-01JABC000000000000866A",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "short id target"
+            }),
+        )
+        .unwrap();
+        let target_id = target["task_id"].as_str().unwrap().to_string();
+
+        // Unique short ID with '#' resolves to canonical ID on create (and deduplicates).
+        let created = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "created with short id",
+                "depends_on": ["#866A", target_id.clone()]
+            }),
+        )
+        .unwrap();
+        assert_eq!(created["depends_on"], json!([target_id.clone()]));
+
+        // Unique short ID (bare lowercase suffix) resolves to canonical ID on update.
+        let other = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "updated with short id"
+            }),
+        )
+        .unwrap();
+        let other_id = other["task_id"].as_str().unwrap();
+        let updated = update_task(
+            &conn,
+            other_id,
+            &json!({"depends_on": ["866a"]}),
+            "human",
+        )
+        .unwrap();
+        assert_eq!(updated["depends_on"], json!([target_id.clone()]));
+
+        // Nonexistent short ID and lone '#' fail closed with 400.
+        for bad in ["#9999", "#"] {
+            let err = create_task(
+                &conn,
+                &json!({
+                    "project_id": "peers-bridge",
+                    "area_id": "api",
+                    "title": "bad short id",
+                    "depends_on": [bad]
+                }),
+            )
+            .unwrap_err();
+            assert!(matches!(err, DbError::Validation(_)), "{bad}: {err:?}");
+            assert!(err.to_string().contains(bad), "{bad}: {err}");
+        }
+
+        // LIKE wildcard characters must not match arbitrary tasks.
+        let err = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "wildcard short id",
+                "depends_on": ["%"]
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+
+        // Second task with same suffix makes '#866a' ambiguous -> 400 on create & update.
+        create_task(
+            &conn,
+            &json!({
+                "task_id": "T-01JXYZ000000000000866a",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "ambiguous twin"
+            }),
+        )
+        .unwrap();
+        let err = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "ambiguous create",
+                "depends_on": ["#866a"]
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("#866a"), "{err}");
+
+        let err = update_task(&conn, other_id, &json!({"depends_on": ["#866a"]}), "human")
+            .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("#866a"), "{err}");
+    }
+
+    #[test]
+    fn depends_on_rejects_self_two_node_and_three_node_cycles() {
+        let conn = setup();
+
+        // Self-dependency on create.
+        let err = create_task(
+            &conn,
+            &json!({
+                "task_id": "T-SELF-CREATE",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "self create",
+                "depends_on": ["T-SELF-CREATE"]
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("T-SELF-CREATE"), "{err}");
+
+        let a = create_task(
+            &conn,
+            &json!({"task_id": "T-CYC-A", "project_id": "peers-bridge", "area_id": "api", "title": "A"}),
+        )
+        .unwrap();
+        let a_id = a["task_id"].as_str().unwrap();
+        let b = create_task(
+            &conn,
+            &json!({"task_id": "T-CYC-B", "project_id": "peers-bridge", "area_id": "api", "title": "B", "depends_on": [a_id]}),
+        )
+        .unwrap();
+        let b_id = b["task_id"].as_str().unwrap();
+        let c = create_task(
+            &conn,
+            &json!({"task_id": "T-CYC-C", "project_id": "peers-bridge", "area_id": "api", "title": "C", "depends_on": [b_id]}),
+        )
+        .unwrap();
+        let c_id = c["task_id"].as_str().unwrap();
+
+        // Self-dependency on update.
+        let err = update_task(&conn, a_id, &json!({"depends_on": [a_id]}), "human").unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains(a_id), "{err}");
+
+        // 2-node cycle on update: A -> B -> A.
+        let err = update_task(&conn, a_id, &json!({"depends_on": [b_id]}), "human").unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains(a_id) && err.to_string().contains(b_id), "{err}");
+
+        // 3-node cycle on update: A -> C -> B -> A.
+        let err = update_task(&conn, a_id, &json!({"depends_on": [c_id]}), "human").unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains(a_id) && err.to_string().contains(c_id), "{err}");
+
+        // 2-node cycle on create when a legacy row already points to the new task ID.
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, depends_on, status, created_by, created_at, updated_at)
+             VALUES ('T-LEGACY-PTR', 'peers-bridge', 'api', 'legacy ptr', '[\"T-NEW-CYC\"]', 'queued', 'human', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let err = create_task(
+            &conn,
+            &json!({
+                "task_id": "T-NEW-CYC",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "new cyc",
+                "depends_on": ["T-LEGACY-PTR"]
+            }),
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(
+            err.to_string().contains("T-NEW-CYC") && err.to_string().contains("T-LEGACY-PTR"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn depends_on_scope_prevents_leaking_hidden_tasks_and_detects_hidden_cycles() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, created_at)
+             VALUES ('secret-proj', 'Secret', 'acme/secret', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, approved_by, approved_at, created_at)
+             VALUES ('secret-api', 'secret-proj', 'api', '[]', 'area/api', 'human', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        let person =
+            create_person_and_invite(&conn, "Bob", &["peers-bridge".into()], Some(10)).unwrap();
+        let bob_id = person["person_id"].as_str().unwrap().to_string();
+        let allowed: HashSet<String> = ["peers-bridge".to_string()].into_iter().collect();
+
+        create_task(
+            &conn,
+            &json!({
+                "task_id": "T-PUB-7777",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "Public"
+            }),
+        )
+        .unwrap();
+        create_task(
+            &conn,
+            &json!({
+                "task_id": "T-SEC-7777",
+                "project_id": "secret-proj",
+                "area_id": "secret-api",
+                "title": "SecretTitle"
+            }),
+        )
+        .unwrap();
+
+        // Scoped caller cannot reference hidden task by full ID (same error as missing).
+        let err_hidden = validate_and_resolve_depends_on(
+            &conn,
+            "T-CALLER",
+            &json!(["T-SEC-7777"]),
+            Some(&allowed),
+            Some(&bob_id),
+        )
+        .unwrap_err();
+        let err_missing = validate_and_resolve_depends_on(
+            &conn,
+            "T-CALLER",
+            &json!(["T-NOPE-7777"]),
+            Some(&allowed),
+            Some(&bob_id),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err_hidden.to_string().replace("T-SEC-7777", "X"),
+            err_missing.to_string().replace("T-NOPE-7777", "X")
+        );
+        assert!(!err_hidden.to_string().contains("SecretTitle"), "{err_hidden}");
+
+        // Scoped short ID resolves to the single visible task without ambiguity oracle leak.
+        let resolved = validate_and_resolve_depends_on(
+            &conn,
+            "T-CALLER",
+            &json!(["#7777"]),
+            Some(&allowed),
+            Some(&bob_id),
+        )
+        .unwrap();
+        assert_eq!(resolved, vec!["T-PUB-7777".to_string()]);
+
+        // Cycle through a hidden task is still rejected without leaking the hidden task ID.
+        update_task(&conn, "T-SEC-7777", &json!({"depends_on": ["T-PUB-7777"]}), "human").unwrap();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, depends_on, status, created_by, created_at, updated_at)
+             VALUES ('T-PUB-BRIDGE', 'peers-bridge', 'api', 'bridge', '[\"T-SEC-7777\"]', 'queued', 'human', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let err_cyc = validate_and_resolve_depends_on(
+            &conn,
+            "T-PUB-7777",
+            &json!(["T-PUB-BRIDGE"]),
+            Some(&allowed),
+            Some(&bob_id),
+        )
+        .unwrap_err();
+        assert!(matches!(err_cyc, DbError::Validation(_)), "{err_cyc:?}");
+        assert!(!err_cyc.to_string().contains("T-SEC-7777"), "{err_cyc}");
+    }
+
+    #[test]
+    fn legacy_invalid_and_cyclic_depends_on_rows_load_cleanly() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, depends_on, status, created_by, created_at, updated_at)
+             VALUES
+               ('T-LEG-A', 'peers-bridge', 'api', 'legacy A', '[\"T-LEG-B\", \"#8666\", \"T-GHOST\"]', 'queued', 'human', 1, 1),
+               ('T-LEG-B', 'peers-bridge', 'api', 'legacy B', '[\"T-LEG-A\"]', 'queued', 'human', 2, 2)",
+            [],
+        )
+        .unwrap();
+
+        let got_a = get_task(&conn, "T-LEG-A").unwrap().unwrap();
+        assert_eq!(got_a["depends_on"], json!(["T-LEG-B", "#8666", "T-GHOST"]));
+        let got_b = get_task(&conn, "T-LEG-B").unwrap().unwrap();
+        assert_eq!(got_b["depends_on"], json!(["T-LEG-A"]));
+
+        let listed = list_tasks(&conn, Some("peers-bridge"), None, None, None).unwrap();
+        assert!(listed.iter().any(|t| t["task_id"] == "T-LEG-A"));
+        assert!(listed.iter().any(|t| t["task_id"] == "T-LEG-B"));
+    }
+
+    #[test]
+    fn legacy_invalid_and_cyclic_depends_on_allow_title_update_resend_and_removal() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, depends_on, status, created_by, created_at, updated_at)
+             VALUES
+               ('T-LEG-A', 'peers-bridge', 'api', 'legacy A', '[\"T-LEG-B\", \"#8666\", \"T-GHOST\"]', 'queued', 'human', 1, 1),
+               ('T-LEG-B', 'peers-bridge', 'api', 'legacy B', '[\"T-LEG-A\"]', 'queued', 'human', 2, 2),
+               ('T-LEG-OK', 'peers-bridge', 'api', 'ok dep', '[]', 'queued', 'human', 3, 3)",
+            [],
+        )
+        .unwrap();
+
+        // Title-only update succeeds even with legacy invalid & cyclic depends_on.
+        let updated = update_task(&conn, "T-LEG-A", &json!({"title": "renamed A"}), "human").unwrap();
+        assert_eq!(updated["title"], json!("renamed A"));
+        assert_eq!(updated["depends_on"], json!(["T-LEG-B", "#8666", "T-GHOST"]));
+
+        // Resending already-stored unchanged values alongside a title edit succeeds.
+        let updated = update_task(
+            &conn,
+            "T-LEG-A",
+            &json!({"title": "renamed A2", "depends_on": ["T-LEG-B", "#8666", "T-GHOST"]}),
+            "human",
+        )
+        .unwrap();
+        assert_eq!(updated["title"], json!("renamed A2"));
+        assert_eq!(updated["depends_on"], json!(["T-LEG-B", "#8666", "T-GHOST"]));
+
+        // Adding a valid new dependency while preserving legacy entries succeeds.
+        let updated = update_task(
+            &conn,
+            "T-LEG-A",
+            &json!({"depends_on": ["T-LEG-B", "#8666", "T-GHOST", "T-LEG-OK"]}),
+            "human",
+        )
+        .unwrap();
+        assert_eq!(
+            updated["depends_on"],
+            json!(["T-LEG-B", "#8666", "T-GHOST", "T-LEG-OK"])
+        );
+
+        // Adding a NEW invalid entry must still be rejected.
+        let err = update_task(
+            &conn,
+            "T-LEG-A",
+            &json!({"depends_on": ["T-LEG-B", "#8666", "T-GHOST", "T-NEW-INVALID"]}),
+            "human",
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Validation(_)), "{err:?}");
+        assert!(err.to_string().contains("T-NEW-INVALID"), "{err}");
+
+        // Removing invalid values succeeds.
+        let cleaned = update_task(&conn, "T-LEG-A", &json!({"depends_on": ["T-LEG-OK"]}), "human").unwrap();
+        assert_eq!(cleaned["depends_on"], json!(["T-LEG-OK"]));
+    }
+
+    #[test]
+    fn depends_on_suffix_match_requires_at_least_4_chars() {
+        let conn = setup();
+        create_task(
+            &conn,
+            &json!({
+                "task_id": "T-UNIQUE-XYZ9",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "unique ending"
+            }),
+        )
+        .unwrap();
+
+        // Short suffixes (< 4 chars) must be rejected even when unique.
+        for short_ref in ["9", "N", "#9", "#N", "Z9", "#Z9", "YZ9", "#YZ9"] {
+            let err = create_task(
+                &conn,
+                &json!({
+                    "project_id": "peers-bridge",
+                    "area_id": "api",
+                    "title": "too short suffix",
+                    "depends_on": [short_ref]
+                }),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, DbError::Validation(_)),
+                "expected Validation error for '{short_ref}', got {err:?}"
+            );
+        }
+
+        // Exact 4-char suffix resolves cleanly.
+        let ok = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "valid 4-char suffix",
+                "depends_on": ["#xyz9"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(ok["depends_on"], json!(["T-UNIQUE-XYZ9"]));
+
+        // Exact canonical ID still matches even if shorter than 4 chars.
+        create_task(
+            &conn,
+            &json!({
+                "task_id": "T1",
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "short canonical"
+            }),
+        )
+        .unwrap();
+        let exact_ok = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "exact canonical ref",
+                "depends_on": ["T1"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(exact_ok["depends_on"], json!(["T1"]));
+    }
+
+    #[test]
+    fn depends_on_scoped_caller_never_leaks_unapproved_proposal_or_hidden_ids() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO projects (project_id, name, repo, created_at)
+             VALUES ('hidden-p', 'Hidden', 'acme/hidden', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (area_id, project_id, name, scope_globs, branch, approved_by, approved_at, created_at)
+             VALUES ('hidden-a', 'hidden-p', 'api', '[]', 'area/api', 'human', 1, 1)",
+            [],
+        )
+        .unwrap();
+        let alice =
+            create_person_and_invite(&conn, "Alice", &["peers-bridge".into()], Some(10)).unwrap();
+        let alice_id = alice["person_id"].as_str().unwrap().to_string();
+        let bob =
+            create_person_and_invite(&conn, "Bob", &["peers-bridge".into()], Some(10)).unwrap();
+        let bob_id = bob["person_id"].as_str().unwrap().to_string();
+        let allowed: HashSet<String> = ["peers-bridge".to_string()].into_iter().collect();
+
+        // Only a hidden task and Alice's unapproved proposal match suffix 5555.
+        create_task(
+            &conn,
+            &json!({
+                "task_id": "T-HID-5555",
+                "project_id": "hidden-p",
+                "area_id": "hidden-a",
+                "title": "Hidden task"
+            }),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (task_id, project_id, area_id, title, depends_on, status, proposed_by_person_id, approved_at, created_by, created_at, updated_at)
+             VALUES ('T-ALICE-PROP-5555', 'peers-bridge', 'api', 'Alice prop', '[]', 'queued', ?1, NULL, 'alice', 1, 1)",
+            [&alice_id],
+        )
+        .unwrap();
+
+        // Bob sees neither -> fails with neutral unknown error leaking neither ID.
+        let err = validate_and_resolve_depends_on(
+            &conn,
+            "T-BOB",
+            &json!(["#5555"]),
+            Some(&allowed),
+            Some(&bob_id),
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(!msg.contains("T-HID-5555"), "{msg}");
+        assert!(!msg.contains("T-ALICE-PROP-5555"), "{msg}");
+        assert!(!msg.contains("Ambiguous"), "{msg}");
+
+        // Alice sees only her own unapproved proposal -> resolves to it cleanly.
+        let resolved = validate_and_resolve_depends_on(
+            &conn,
+            "T-ALICE",
+            &json!(["#5555"]),
+            Some(&allowed),
+            Some(&alice_id),
+        )
+        .unwrap();
+        assert_eq!(resolved, vec!["T-ALICE-PROP-5555".to_string()]);
+    }
+
+    #[test]
+    fn update_task_expected_version_conflict_preserves_first_write() {
+        let conn = setup();
+        let created = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "CAS conflict task",
+                "description": "- [ ] item A\n- [ ] item B"
+            }),
+        )
+        .unwrap();
+        let tid = created["task_id"].as_str().unwrap();
+        assert_eq!(created["version"], 1);
+        assert_eq!(get_task(&conn, tid).unwrap().unwrap()["version"], 1);
+        let listed = list_tasks(&conn, Some("peers-bridge"), None, None, None).unwrap();
+        assert_eq!(
+            listed.iter().find(|t| t["task_id"] == tid).unwrap()["version"],
+            1
+        );
+
+        // Agent 1 updates based on version 1 -> succeeds and bumps to 2.
+        let after_first = update_task(
+            &conn,
+            tid,
+            &json!({
+                "expected_version": 1,
+                "description": "- [x] item A\n- [ ] item B"
+            }),
+            "agent-1",
+        )
+        .unwrap();
+        assert_eq!(after_first["version"], 2);
+        assert_eq!(after_first["description"], "- [x] item A\n- [ ] item B");
+
+        // Agent 2 writes with stale expected_version=1 -> 409 Conflict, does not overwrite.
+        let err = update_task(
+            &conn,
+            tid,
+            &json!({
+                "expected_version": 1,
+                "description": "- [ ] item A\n- [x] item B"
+            }),
+            "agent-2",
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Conflict(_)), "{err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains("expected version 1") && msg.contains("current 2"), "{msg}");
+        assert!(msg.contains("re-read") && msg.contains("retry"), "{msg}");
+
+        let still_first = get_task(&conn, tid).unwrap().unwrap();
+        assert_eq!(still_first["version"], 2);
+        assert_eq!(still_first["description"], "- [x] item A\n- [ ] item B");
+    }
+
+    #[test]
+    fn update_task_fresh_versions_preserve_both_changes_and_increment_monotonically() {
+        let conn = setup();
+        let created = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "CAS retry task",
+                "description": "- [ ] item A\n- [ ] item B"
+            }),
+        )
+        .unwrap();
+        let tid = created["task_id"].as_str().unwrap();
+        assert_eq!(created["version"], 1);
+
+        let v2 = update_task(
+            &conn,
+            tid,
+            &json!({
+                "expected_version": 1,
+                "description": "- [x] item A\n- [ ] item B"
+            }),
+            "agent-1",
+        )
+        .unwrap();
+        assert_eq!(v2["version"], 2);
+
+        // Agent 2 re-reads version 2 and merges its toggle -> succeeds at version 3.
+        let current = get_task(&conn, tid).unwrap().unwrap();
+        assert_eq!(current["version"], 2);
+        let merged = current["description"]
+            .as_str()
+            .unwrap()
+            .replace("- [ ] item B", "- [x] item B");
+        let v3 = update_task(
+            &conn,
+            tid,
+            &json!({
+                "expected_version": 2,
+                "description": merged
+            }),
+            "agent-2",
+        )
+        .unwrap();
+        assert_eq!(v3["version"], 3);
+        assert_eq!(v3["description"], "- [x] item A\n- [x] item B");
+
+        // No-op field write (empty fields) with matching expected_version does not bump.
+        let same = update_task(&conn, tid, &json!({"expected_version": 3}), "agent-2").unwrap();
+        assert_eq!(same["version"], 3);
+
+        // Stale expected_version with no other fields still returns Conflict.
+        let err = update_task(&conn, tid, &json!({"expected_version": 2}), "agent-2").unwrap_err();
+        assert!(matches!(err, DbError::Conflict(_)), "{err:?}");
+
+        // Invalid expected_version values return Validation.
+        for bad in [json!(0), json!(-1), json!("not-a-number"), json!(true)] {
+            let err = update_task(&conn, tid, &json!({"expected_version": bad}), "human")
+                .unwrap_err();
+            assert!(matches!(err, DbError::Validation(_)), "{bad}: {err:?}");
+        }
+    }
+
+    #[test]
+    fn update_task_without_expected_version_stays_backwards_compatible() {
+        let conn = setup();
+        let created = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "Legacy update task"
+            }),
+        )
+        .unwrap();
+        let tid = created["task_id"].as_str().unwrap();
+        assert_eq!(created["version"], 1);
+
+        let v2 = update_task(&conn, tid, &json!({"title": "Updated legacy"}), "human").unwrap();
+        assert_eq!(v2["version"], 2);
+        assert_eq!(v2["title"], "Updated legacy");
+
+        let v3 = update_task(
+            &conn,
+            tid,
+            &json!({"expected_version": Value::Null, "title": "Updated again"}),
+            "human",
+        )
+        .unwrap();
+        assert_eq!(v3["version"], 3);
+        assert_eq!(v3["title"], "Updated again");
+    }
+
+    #[test]
+    fn migrate_legacy_tasks_adds_version_defaulting_to_one() {
+        let conn = connect(Path::new(":memory:")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE projects (
+               project_id TEXT PRIMARY KEY,
+               repo TEXT NOT NULL UNIQUE,
+               default_branch TEXT NOT NULL DEFAULT 'main',
+               ci_ready INTEGER NOT NULL DEFAULT 0,
+               drift_warn_n INTEGER NOT NULL DEFAULT 20,
+               created_at INTEGER NOT NULL
+             );
+             CREATE TABLE areas (
+               area_id TEXT PRIMARY KEY,
+               project_id TEXT NOT NULL,
+               name TEXT NOT NULL,
+               scope_globs TEXT NOT NULL,
+               branch TEXT NOT NULL,
+               branch_mode TEXT NOT NULL DEFAULT 'two_tier',
+               created_at INTEGER NOT NULL,
+               UNIQUE(project_id, name)
+             );
+             CREATE TABLE tasks (
+               task_id TEXT PRIMARY KEY,
+               project_id TEXT NOT NULL,
+               milestone_id TEXT,
+               area_id TEXT NOT NULL,
+               title TEXT NOT NULL,
+               priority TEXT NOT NULL DEFAULT 'P1',
+               depends_on TEXT NOT NULL DEFAULT '[]',
+               assignee_id TEXT,
+               status TEXT NOT NULL DEFAULT 'queued',
+               attempt INTEGER NOT NULL DEFAULT 0,
+               reworks INTEGER NOT NULL DEFAULT 0,
+               created_by TEXT NOT NULL,
+               created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL
+             );
+             INSERT INTO projects (project_id, repo, created_at)
+             VALUES ('p1', 'acme/p1', 1);
+             INSERT INTO areas (area_id, project_id, name, scope_globs, branch, created_at)
+             VALUES ('a1', 'p1', 'core', '[]', 'area/core', 1);
+             INSERT INTO tasks (task_id, project_id, area_id, title, created_by, created_at, updated_at)
+             VALUES ('T-OLD', 'p1', 'a1', 'pre-migration task', 'human', 1, 1);",
+        )
+        .unwrap();
+
+        init_db(&conn).unwrap();
+        // Idempotent when called a second time.
+        init_db(&conn).unwrap();
+
+        let task = get_task(&conn, "T-OLD").unwrap().unwrap();
+        assert_eq!(task["version"], 1);
+        let listed = list_tasks(&conn, Some("p1"), None, None, None).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["version"], 1);
+
+        let updated = update_task(&conn, "T-OLD", &json!({"expected_version": 1, "title": "migrated"}), "human").unwrap();
+        assert_eq!(updated["version"], 2);
+    }
+
+    #[test]
+    fn detail_open_agent_claim_then_stale_title_save_returns_409_and_preserves_assignee() {
+        let conn = setup();
+        let created = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "Original title",
+                "status": "queued"
+            }),
+        )
+        .unwrap();
+        let tid = created["task_id"].as_str().unwrap();
+
+        // 1. User opens detail panel -> observes version 1, unassigned.
+        let opened = get_task(&conn, tid).unwrap().unwrap();
+        assert_eq!(opened["version"], 1);
+        assert!(opened["assignee_id"].is_null());
+
+        // 2. Agent claims the task via transition_task (sets assignee + running).
+        let claimed = transition_task(
+            &conn,
+            tid,
+            "running",
+            "mac-coder",
+            None,
+            Some("mac-coder"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(claimed["assignee_id"], "mac-coder");
+        assert_eq!(claimed["status"], "running");
+        assert_eq!(claimed["version"], 2);
+
+        // 3. User clicks save on detail panel with stale expected_version=1 (even title-only).
+        let err = update_task(
+            &conn,
+            tid,
+            &json!({"expected_version": 1, "title": "Edited title"}),
+            "human",
+        )
+        .unwrap_err();
+        assert!(matches!(err, DbError::Conflict(_)), "{err:?}");
+
+        // Assignee and original title are preserved untouched.
+        let after = get_task(&conn, tid).unwrap().unwrap();
+        assert_eq!(after["version"], 2);
+        assert_eq!(after["assignee_id"], "mac-coder");
+        assert_eq!(after["title"], "Original title");
+    }
+
+    #[test]
+    fn version_increments_on_assign_transition_lease_expiry_revocation_not_heartbeat() {
+        let conn = setup();
+        let created = create_task(
+            &conn,
+            &json!({
+                "project_id": "peers-bridge",
+                "area_id": "api",
+                "title": "Version path task",
+                "status": "queued"
+            }),
+        )
+        .unwrap();
+        let tid = created["task_id"].as_str().unwrap();
+        assert_eq!(created["version"], 1);
+
+        // 1. assign_task increments version (1 -> 2).
+        let assigned = crate::state_machine::assign_task(
+            &conn,
+            tid,
+            "mac-coder",
+            None,
+            "human",
+            None,
+            Some(1_000),
+        )
+        .unwrap();
+        assert_eq!(assigned["version"], 2);
+
+        // 2. record_heartbeat MUST NOT increment version (stays 2).
+        let hb = crate::state_machine::record_heartbeat(
+            &conn,
+            tid,
+            "mac",
+            "mac-coder",
+            Some("fk-1"),
+            Some("coding"),
+            "short",
+            Some(2_000),
+        )
+        .unwrap();
+        assert_eq!(hb["version"], 2);
+        assert_eq!(get_task(&conn, tid).unwrap().unwrap()["version"], 2);
+
+        // 3. transition_task (status/priority change) increments version (2 -> 3).
+        let bumped = transition_task(
+            &conn,
+            tid,
+            "running",
+            "human",
+            None,
+            None,
+            Some("P0"),
+        )
+        .unwrap();
+        assert_eq!(bumped["version"], 3);
+
+        // 4. sweep_expired_leases (requeue) increments version (3 -> 4).
+        conn.execute(
+            "UPDATE tasks SET lease_until = 500 WHERE task_id = ?1",
+            [tid],
+        )
+        .unwrap();
+        let events = crate::state_machine::sweep_expired_leases(&conn, Some(10_000), None).unwrap();
+        assert!(events.iter().any(|e| e["type"] == "task_requeued"));
+        assert_eq!(get_task(&conn, tid).unwrap().unwrap()["version"], 4);
+
+        // 5. sweep_expired_leases (attempts_exhausted -> blocked) increments version (4 -> 5).
+        conn.execute(
+            "UPDATE tasks SET status = 'running', assignee_id = 'mac-coder', attempt = 2, lease_until = 500 WHERE task_id = ?1",
+            [tid],
+        )
+        .unwrap();
+        let events = crate::state_machine::sweep_expired_leases(&conn, Some(10_000), None).unwrap();
+        assert!(events.iter().any(|e| e["type"] == "task_blocked"));
+        assert_eq!(get_task(&conn, tid).unwrap().unwrap()["version"], 5);
+
+        // 6. Person revocation (release blocked task assignee) increments version (5 -> 6).
+        let person =
+            create_person_and_invite(&conn, "Temp", &["peers-bridge".into()], Some(10)).unwrap();
+        let pid = person["person_id"].as_str().unwrap();
+        let invite_code = person["code"].as_str().unwrap();
+        let redeemed = redeem_person_invite(&conn, invite_code, "Temp Mac", Some(20)).unwrap();
+        let host_id = redeemed["host_id"].as_str().unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, active, created_at)
+             VALUES ('temp-peer', ?1, 'ag-temp', 'Temp Coder', 'coder', 1, 1)",
+            [host_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tasks SET assignee_id = 'temp-peer', status = 'blocked' WHERE task_id = ?1",
+            [tid],
+        )
+        .unwrap();
+        let v_before_remove = get_task(&conn, tid).unwrap().unwrap()["version"].as_i64().unwrap();
+        remove_person(&conn, pid, None).unwrap();
+        let v_after_remove = get_task(&conn, tid).unwrap().unwrap()["version"].as_i64().unwrap();
+        assert_eq!(v_after_remove, v_before_remove + 1);
+
+        // 7. Device unregister purge (clear assignee_id / verifier_id) increments version.
+        conn.execute(
+            "INSERT INTO devices (host_id, display_name, token_hash, status, last_seen_at, created_at)
+             VALUES ('purge-h', 'Purge', 'tok-purge', 'active', 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, active, created_at)
+             VALUES ('purge-peer', 'purge-h', 'ag-purge', 'Purge Peer', 'coder', 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE tasks SET assignee_id = 'purge-peer', verifier_id = 'purge-peer' WHERE task_id = ?1",
+            [tid],
+        )
+        .unwrap();
+        let v_before_purge = get_task(&conn, tid).unwrap().unwrap()["version"].as_i64().unwrap();
+        unregister_device(&conn, "purge-h", true).unwrap();
+        let v_after_purge = get_task(&conn, tid).unwrap().unwrap()["version"].as_i64().unwrap();
+        assert!(v_after_purge > v_before_purge);
     }
 }

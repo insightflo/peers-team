@@ -329,7 +329,8 @@ pub fn assign_task(
                  status = ?3,
                  broker_msg_id = ?4,
                  lease_until = ?5,
-                 updated_at = ?6
+                 updated_at = ?6,
+                 version = version + 1
              WHERE task_id = ?7",
             params![
                 assignee_id,
@@ -630,7 +631,8 @@ pub fn sweep_expired_leases(
                          fork_id = NULL,
                          assignee_id = NULL,
                          broker_msg_id = NULL,
-                         updated_at = ?2
+                         updated_at = ?2,
+                         version = version + 1
                      WHERE task_id = ?3",
                     params![next_attempt, ts, row.task_id],
                 )?;
@@ -669,7 +671,8 @@ pub fn sweep_expired_leases(
                      SET status = 'blocked',
                          attempt = ?1,
                          lease_until = NULL,
-                         updated_at = ?2
+                         updated_at = ?2,
+                         version = version + 1
                      WHERE task_id = ?3",
                     params![next_attempt, ts, row.task_id],
                 )?;

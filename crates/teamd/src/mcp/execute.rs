@@ -781,6 +781,7 @@ pub(super) fn execute_tool(name: &str, args: &Value, caller: &McpCaller, state: 
                     "milestone_id",
                     "start_at",
                     "due_at",
+                    "expected_version",
                 ],
             );
             if let Err(e) = set_validated_url(args, &mut payload, "spec_url") {

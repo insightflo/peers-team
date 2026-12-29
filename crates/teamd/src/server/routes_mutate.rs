@@ -77,6 +77,16 @@ pub(super) fn handle_patch(req: &HttpRequest, state: &ServerState) -> HttpRespon
             let conn = state.db.lock().unwrap_or_else(|e| e.into_inner());
             match db::update_task(&conn, task_id, &body, actor) {
                 Ok(u) => u,
+                Err(DbError::Conflict(msg)) => {
+                    return HttpResponse::json(
+                        409,
+                        json!({
+                            "error": format!("다른 작업자가 먼저 수정했습니다. 새로고침 후 다시 시도해 주세요. ({msg})"),
+                            "code": "version_conflict",
+                            "detail": msg,
+                        }),
+                    );
+                }
                 Err(e) => return db_err_response(e),
             }
         };
