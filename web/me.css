@@ -1196,6 +1196,10 @@ a {
     gap: 10px;
   }
 
+  .brand-group {
+    flex: none;
+  }
+
   .topbar-actions {
     justify-content: space-between;
   }
