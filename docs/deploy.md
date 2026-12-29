@@ -51,7 +51,7 @@
 4. Verify:
    ```bash
    curl -fsS https://relay.example.com/healthz
-   # Expected: {"ok":true,"version":"0.2.6","relay":"peers-relay","contract":"1.13","passes":"off"}
+   # Expected: {"ok":true,"version":"0.2.7","relay":"peers-relay","contract":"1.13","passes":"off"}
    ```
 
 ---
@@ -165,7 +165,7 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env \
 sudo groupadd --system peers-teamd
 sudo useradd --system --gid peers-teamd --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin peers-teamd
 sudo install -d -o root -g peers-teamd -m 0750 /etc/peers-team
-RELEASE_ID="v0.2.6" # or a git short SHA
+RELEASE_ID="v0.2.7" # or a git short SHA
 sudo install -d -m 0755 "/opt/peers-team/releases/${RELEASE_ID}"
 sudo install -o root -g root -m 0755 ./teamd "/opt/peers-team/releases/${RELEASE_ID}/teamd"
 sudo ln -sfn "/opt/peers-team/releases/${RELEASE_ID}" /opt/peers-team/current

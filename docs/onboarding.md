@@ -53,7 +53,7 @@ Mac
 ### Day-0 — prove the loop locally
 
 - [ ] Run the demo or a clean loopback `teamd` using [Quickstart](./quickstart.md).
-- [ ] Verify `curl -fsS http://127.0.0.1:8787/health` returns `{"ok":true,"engine":"rust","version":"0.2.6"}`.
+- [ ] Verify `curl -fsS http://127.0.0.1:8787/health` returns `{"ok":true,"engine":"rust","version":"0.2.7"}`.
 - [ ] Create or identify one project in `OWNER/REPO` form.
 - [ ] Create one narrow area such as `docs` with non-overlapping `scope_globs`.
 - [ ] Approve the area before creating implementation tasks.
