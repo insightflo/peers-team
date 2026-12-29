@@ -2489,6 +2489,175 @@ pub fn list_inbox_at(
         }
     }
 
+    // 9. link_unconfirmed (pending evidence link confirmation while task is verifying)
+    let link_unconfirmed_rows = query_maps(
+        conn,
+        &format!(
+            "SELECT e.evidence_id,
+                    e.task_id,
+                    e.reporter_host_id,
+                    e.target_head,
+                    e.fork_id,
+                    e.received_at,
+                    t.title AS task_title,
+                    t.area_id,
+                    t.milestone_id,
+                    a.name AS area_name,
+                    ms.title AS milestone_title
+             FROM evidence e
+             JOIN tasks t ON t.task_id = e.task_id
+             LEFT JOIN areas a ON a.area_id = t.area_id
+             LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+             WHERE e.valid = 0
+               AND e.reject_reason = 'link_unconfirmed'
+               AND t.status = 'verifying' {proj_filter_t}
+             ORDER BY e.received_at DESC, e.evidence_id DESC"
+        ),
+        &params,
+    )?;
+    let mut seen_link_unconfirmed: HashSet<(String, String)> = HashSet::new();
+    let mut link_unconfirmed_task_ids: HashSet<String> = HashSet::new();
+    for row in link_unconfirmed_rows {
+        let eid = map_str(&row, "evidence_id").unwrap_or("");
+        let tid = map_str(&row, "task_id").unwrap_or("");
+        let fork_id = map_str(&row, "fork_id").unwrap_or("").trim();
+        if !seen_link_unconfirmed.insert((tid.to_string(), fork_id.to_string())) {
+            continue;
+        }
+        link_unconfirmed_task_ids.insert(tid.to_string());
+        let aid = map_str(&row, "area_id").unwrap_or("");
+        let area_label = map_str(&row, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
+        let task_title = map_str(&row, "task_title").unwrap_or("");
+        items.push(json!({
+            "id": format!("inbox-link-unconfirmed-{eid}"),
+            "kind": "link_unconfirmed",
+            "severity": "warn",
+            "title": "통과가 왔는데 이 할일의 것인지 확실하지 않아요",
+            "subtitle": format!("영역: {area_label} · {task_title}"),
+            "ref_id": eid,
+            "area_id": aid,
+            "area_name": area_label,
+            "created_at": map_i64(&row, "received_at"),
+            "task_id": tid,
+            "meta": {
+                "task_id": tid,
+                "task_title": task_title,
+                "evidence_id": eid,
+                "reporter_host_id": map_str(&row, "reporter_host_id").unwrap_or(""),
+                "target_head": map_str(&row, "target_head").unwrap_or(""),
+                "fork_id": fork_id,
+                "area_label": area_label,
+                "milestone_id": row.get("milestone_id").cloned().unwrap_or(Value::Null),
+                "milestone_title": row.get("milestone_title").cloned().unwrap_or(Value::Null),
+                "affected_areas": if area_label.is_empty() { Vec::new() } else { vec![area_label] },
+            },
+        }));
+    }
+    if !link_unconfirmed_task_ids.is_empty() {
+        items.retain(|item| {
+            if item.get("kind").and_then(Value::as_str) != Some("check_task") {
+                return true;
+            }
+            let tid = item
+                .get("ref_id")
+                .and_then(Value::as_str)
+                .or_else(|| item.pointer("/meta/task_id").and_then(Value::as_str))
+                .unwrap_or("");
+            !link_unconfirmed_task_ids.contains(tid)
+        });
+    }
+
+    // 10. link_conflict (>=2 active/verifying tasks in the same owner scope sharing fork_id)
+    let conflict_rows = query_maps(
+        conn,
+        "SELECT t.task_id,
+                t.project_id,
+                t.area_id,
+                t.milestone_id,
+                t.title AS task_title,
+                TRIM(t.fork_id) AS fork_id,
+                t.updated_at,
+                t.created_at,
+                a.name AS area_name,
+                ms.title AS milestone_title,
+                CASE
+                    WHEN t.assignee_kind = 'human'
+                         AND t.assignee_person_id IS NOT NULL
+                         AND TRIM(t.assignee_person_id) != ''
+                         AND t.assignee_person_id != 'owner'
+                        THEN t.assignee_person_id
+                    WHEN fd.person_id IS NOT NULL AND TRIM(fd.person_id) != ''
+                        THEN fd.person_id
+                    WHEN ad.person_id IS NOT NULL AND TRIM(ad.person_id) != ''
+                        THEN ad.person_id
+                    ELSE ''
+                END AS owner_scope
+         FROM tasks t
+         LEFT JOIN areas a ON a.area_id = t.area_id
+         LEFT JOIN milestones ms ON ms.milestone_id = t.milestone_id
+         LEFT JOIN members m ON m.peer_id = t.assignee_id
+         LEFT JOIN devices ad ON ad.host_id = COALESCE(m.host_id, t.assignee_id)
+         LEFT JOIN devices fd ON fd.host_id = t.fork_id_host
+         WHERE t.status NOT IN ('verified', 'done', 'cancelled', 'human_closed')
+           AND t.fork_id IS NOT NULL
+           AND TRIM(t.fork_id) != ''
+         ORDER BY t.updated_at DESC, t.task_id ASC",
+        &[],
+    )?;
+    let mut conflict_groups: BTreeMap<(String, String), Vec<Map<String, Value>>> = BTreeMap::new();
+    for row in conflict_rows {
+        let scope = map_str(&row, "owner_scope").unwrap_or("").to_string();
+        let fk = map_str(&row, "fork_id").unwrap_or("").to_string();
+        if !fk.is_empty() {
+            conflict_groups.entry((scope, fk)).or_default().push(row);
+        }
+    }
+    let filter_proj = project_id.map(str::trim).filter(|s| !s.is_empty());
+    for ((scope, fk), group) in conflict_groups {
+        if group.len() < 2 {
+            continue;
+        }
+        if let Some(pid) = filter_proj {
+            if !group.iter().any(|r| map_str(r, "project_id") == Some(pid)) {
+                continue;
+            }
+        }
+        let mut conflicting_ids: Vec<String> = group
+            .iter()
+            .filter_map(|r| map_str(r, "task_id").map(str::to_string))
+            .collect();
+        conflicting_ids.sort();
+        let primary = &group[0];
+        let first_tid = conflicting_ids.first().map(String::as_str).unwrap_or("");
+        let aid = map_str(primary, "area_id").unwrap_or("");
+        let area_label = map_str(primary, "area_name").filter(|s| !s.is_empty()).unwrap_or(aid);
+        let created_at = group
+            .iter()
+            .filter_map(|r| map_i64(r, "updated_at").or_else(|| map_i64(r, "created_at")))
+            .max();
+        let scope_tag = if scope.is_empty() { "owner" } else { scope.as_str() };
+        items.push(json!({
+            "id": format!("inbox-link-conflict-{scope_tag}-{fk}"),
+            "kind": "link_conflict",
+            "severity": "warn",
+            "title": "같은 fork_id가 여러 할일에 적혀 있어요",
+            "subtitle": format!("fork_id: {fk} · 할일 {}개 ({})", conflicting_ids.len(), conflicting_ids.join(", ")),
+            "ref_id": fk,
+            "area_id": aid,
+            "area_name": area_label,
+            "created_at": created_at,
+            "task_id": first_tid,
+            "meta": {
+                "task_id": first_tid,
+                "fork_id": fk,
+                "conflicting_task_ids": conflicting_ids,
+                "milestone_id": primary.get("milestone_id").cloned().unwrap_or(Value::Null),
+                "milestone_title": primary.get("milestone_title").cloned().unwrap_or(Value::Null),
+                "affected_areas": if area_label.is_empty() { Vec::new() } else { vec![area_label] },
+            },
+        }));
+    }
+
     items.sort_by(|a, b| {
         let sa = severity_rank(a.get("severity").and_then(|v| v.as_str()).unwrap_or(""));
         let sb = severity_rank(b.get("severity").and_then(|v| v.as_str()).unwrap_or(""));
