@@ -54,7 +54,15 @@ pub(super) fn handle_people_route(
     }
 
     if method == "POST" && (path == "/join/preview" || path == "/join/redeem") {
-        let rate_key = format!("join:{}", client_rate_key(req, peer_ip, state.trust_proxy_headers));
+        let rate_key = format!(
+            "join:{}",
+            client_rate_key_with_proxies(
+                req,
+                peer_ip,
+                state.trust_proxy_headers,
+                &state.trusted_proxy_ips,
+            )
+        );
         if state.rate_limiter.is_limited(&rate_key) {
             return Some(too_many_attempts_response());
         }

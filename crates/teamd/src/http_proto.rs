@@ -88,13 +88,26 @@ impl HttpRequest {
         header_timeout: Duration,
         body_timeout: Option<Duration>,
     ) -> Result<Self, HttpParseError> {
-        let deadline = Instant::now() + header_timeout;
+        Self::parse_tcp_with_header_deadline_at(
+            stream,
+            Instant::now() + header_timeout,
+            body_timeout,
+        )
+    }
+
+    /// Same as [`Self::parse_tcp_with_header_deadline`], anchored at an already-captured
+    /// `header_deadline` (for example, computed when the TCP connection was accepted).
+    pub fn parse_tcp_with_header_deadline_at(
+        stream: &mut TcpStream,
+        header_deadline: Instant,
+        body_timeout: Option<Duration>,
+    ) -> Result<Self, HttpParseError> {
         let wrapper = DeadlineStream {
             stream,
-            deadline: Some(deadline),
+            deadline: Some(header_deadline),
             body_timeout,
         };
-        Self::parse_inner(wrapper, Some(deadline), DeadlineStream::finish_headers)
+        Self::parse_inner(wrapper, Some(header_deadline), DeadlineStream::finish_headers)
     }
 
     fn parse_inner<R: Read>(
