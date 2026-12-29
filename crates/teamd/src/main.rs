@@ -37,6 +37,8 @@ fn print_help() {
            --github-sync-sec <SECS>       Sync branches and pull requests this often when a GitHub token is\n\
                                           set, 0 disables (default: TEAMD_GITHUB_SYNC_SEC or 300)\n\
            --web-dir <DIR>                Optional directory containing team.html override\n\
+           --public-url <URL>             Public hub base URL used for invite and join links\n\
+                                          (default: TEAMD_PUBLIC_URL env)\n\
            --trust-proxy-headers          Count login failures by the last X-Forwarded-For address from any\n\
                                           peer; set it when a reverse proxy runs in another container or host\n\
                                           (default: TEAMD_TRUST_PROXY_HEADERS=1; a local proxy needs no setting)\n\
@@ -124,6 +126,7 @@ where
             Some(raw) => parse_sync_interval(&raw)?,
             None => ServerConfig::default().github_sync_sec,
         },
+        public_url: env_non_empty("TEAMD_PUBLIC_URL"),
         trust_proxy_headers: env_non_empty("TEAMD_TRUST_PROXY_HEADERS")
             .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes")),
         auth: auth_cfg,
@@ -196,6 +199,14 @@ where
                     Some(PathBuf::from(v))
                 };
             }
+            "--public-url" => {
+                let v = take_val("--public-url")?;
+                cfg.public_url = if v.trim().is_empty() {
+                    None
+                } else {
+                    Some(v.trim().to_string())
+                };
+            }
             "--relay-url" => {
                 let v = take_val("--relay-url")?;
                 cfg.relay_url = if v.trim().is_empty() { None } else { Some(v) };
@@ -256,6 +267,13 @@ where
         }
     }
 
+    if let Some(ref raw_url) = cfg.public_url {
+        cfg.public_url = Some(
+            crate::server::normalize_public_url(raw_url)
+                .map_err(|e| format!("invalid --public-url value: {e}"))?,
+        );
+    }
+
     cfg.auth = cfg.auth.normalized();
     Ok(ParseOutcome::Run(Box::new(cfg)))
 }
@@ -284,6 +302,13 @@ fn startup_warnings(cfg: &ServerConfig) -> Vec<String> {
             "sign-in is off, so everyone who can reach {} can use this hub: set TEAMD_AUTH_MODE",
             cfg.host
         ));
+    }
+    if let Some(ref raw_url) = cfg.public_url {
+        if crate::server::is_loopback_url(raw_url) {
+            warnings.push(format!(
+                "TEAMD_PUBLIC_URL ({raw_url}) points to a loopback address; invite links will only work on this machine"
+            ));
+        }
     }
     warnings
 }
@@ -384,6 +409,8 @@ mod tests {
             "--github-sync-sec=0".to_string(),
             "--web-dir".to_string(),
             "/tmp/web".to_string(),
+            "--public-url".to_string(),
+            "https://hub.example/".to_string(),
             "--auth-mode".to_string(),
             "both".to_string(),
             "--admin-user".to_string(),
@@ -416,6 +443,7 @@ mod tests {
                 assert_eq!(cfg.watchdog_sec, 0);
                 assert_eq!(cfg.github_sync_sec, 0);
                 assert_eq!(cfg.web_dir, Some(PathBuf::from("/tmp/web")));
+                assert_eq!(cfg.public_url.as_deref(), Some("https://hub.example"));
                 assert_eq!(cfg.auth.mode, AuthMode::Both);
                 assert_eq!(cfg.auth.admin_user, "root");
                 assert_eq!(
@@ -456,5 +484,9 @@ mod tests {
         assert_eq!(warnings(&["--auth-mode=both"]).len(), 2);
         let ready = ["--auth-mode=password", "--admin-password-hash=x", "--host=0.0.0.0"];
         assert!(warnings(&ready).is_empty());
+        assert!(
+            warnings(&["--public-url=http://127.0.0.1:8787"])[0].contains("TEAMD_PUBLIC_URL")
+        );
+        assert!(parse_args(["--public-url", "ftp://hub.example"].map(String::from)).is_err());
     }
 }
