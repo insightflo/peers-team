@@ -3,10 +3,14 @@
 
   const POLL_INTERVAL_MS = 30000;
   const MAX_DEVICES_FALLBACK = 5;
+  const CLOSED_PAGE_SIZE = 20;
+  const BLOCK_DEDUPE_WINDOW_MS = 10000;
+  const OWNER_CONFIRM_NOTICE = "대표가 확인하면 끝나요";
 
   const CLOSED_STATUSES = new Set(["done", "human_closed", "cancelled"]);
   const START_DISABLED_STATUSES = new Set(["running", "verified", "done", "human_closed", "cancelled"]);
   const DONE_DISABLED_STATUSES = new Set(["verifying", "verified", "done", "human_closed", "cancelled"]);
+  const AGENT_PRE_START_STATUSES = new Set(["assigned", "dispatched", "queued", "requeued", "accepted"]);
 
   const STATUS_GROUPS = {
     running: { key: "running", label: "하는 중" },
@@ -62,6 +66,9 @@
     blockDrafts: new Map(),
     blockFormOpenFor: null,
     lastNoticeByTask: new Map(),
+    closedVisibleCount: CLOSED_PAGE_SIZE,
+    detailReqSeq: 0,
+    detailLatestSeqByTask: new Map(),
     signedOut: false,
     loadedOnce: false,
     refreshInFlight: false,
@@ -262,16 +269,22 @@
       .filter((item) => item && item.text.trim());
   }
 
+  function isOwnerActorToken(value) {
+    const lower = String(value || "").trim().toLowerCase().replace(/님$/, "");
+    return lower === "human" || lower === "owner" || lower === "human-undo";
+  }
+
   function resolveActorName(rawActor, explicitName, actorNames) {
-    const explicit = String(explicitName || "").trim();
-    if (explicit) return explicit;
     const raw = String(rawActor || "").trim();
+    const explicit = String(explicitName || "").trim();
+    if (isOwnerActorToken(raw) || isOwnerActorToken(explicit)) return "대표";
+    if (explicit) return explicit;
     if (raw && actorNames && typeof actorNames === "object" && actorNames[raw]) {
       const mapped = String(actorNames[raw]).trim();
+      if (isOwnerActorToken(mapped)) return "대표";
       if (mapped) return mapped;
     }
     const lower = raw.toLowerCase();
-    if (lower === "human") return "대표";
     if (!raw || lower === "teamd" || lower === "system") return "시스템";
     if (state.profile?.personId && raw === state.profile.personId) {
       return state.profile.displayName || "나";
@@ -283,6 +296,24 @@
     }
     if (/^PER-/i.test(raw)) return "팀원";
     return raw;
+  }
+
+  function parseBlockedWorklogText(rawBody) {
+    const text = String(rawBody || "").trim();
+    const match = text.match(/^Blocked\s*전이\s*:\s*([\s\S]*)$/i);
+    if (!match) return null;
+    const rest = match[1].trim();
+    if (!rest || /^'?[^']+'?\s*상태에서\s*blocked로\s*변경되었습니다\.?$/i.test(rest)) {
+      return { reason: "" };
+    }
+    return { reason: rest };
+  }
+
+  function formatBlockedMessage(who, reason) {
+    const cleanReason = String(reason || "").trim();
+    return cleanReason
+      ? `${who}님이 막힘으로 바꿨어요: ${cleanReason}`
+      : `${who}님이 막힘으로 바꿨어요`;
   }
 
   function parseAuditDetail(rawDetail) {
@@ -303,45 +334,86 @@
     return null;
   }
 
-  function formatAuditText(entry, actorLabel, actorNames) {
+  function formatAuditMeta(entry, actorLabel, actorNames) {
     const event = String(entry?.event || "").trim().toLowerCase();
     const detail = parseAuditDetail(entry?.detail);
     const detailObj = detail && typeof detail === "object" && !Array.isArray(detail) ? detail : null;
     const who = actorLabel || "시스템";
+    const rawActorLower = String(entry?.actor ?? entry?.author ?? entry?.created_by ?? "").trim().toLowerCase();
 
     if (event === "transition") {
+      const from = String(detailObj?.from || entry?.from_status || "").trim().toLowerCase();
       const to = String(detailObj?.to || entry?.to_status || entry?.status || "").trim().toLowerCase();
-      const reason = String(detailObj?.reason || detailObj?.block_reason || "").trim();
-      if (to === "running") return `${who}님이 시작했어요`;
-      if (to === "verifying") return `${who}님이 확인을 요청했어요`;
-      if (to === "blocked") {
-        return reason ? `${who}님이 막힘으로 표시했어요: ${reason}` : `${who}님이 막힘으로 표시했어요`;
+      const reason = String(detailObj?.reason || detailObj?.block_reason || detailObj?.close_reason || "").trim();
+      if (to === "running") return { body: `${who}님이 시작했어요`, event, toStatus: to, blockReason: "" };
+      if (to === "verifying") {
+        if (rawActorLower === "human-undo" || from === "done" || from === "human_closed") {
+          return {
+            body: `${who}님이 완료를 되돌려 팀원 확인 대기로 바꿨어요`,
+            event,
+            toStatus: to,
+            blockReason: "",
+          };
+        }
+        return { body: `${who}님이 확인을 요청했어요`, event, toStatus: to, blockReason: "" };
       }
-      if (to === "queued" || to === "requeued") return `${who}님이 대기로 돌렸어요`;
-      if (to === "verified") return `${who}님이 확인을 마쳤어요`;
-      if (to === "done" || to === "human_closed") return `${who}님이 마감했어요`;
-      if (to === "cancelled") return `${who}님이 취소했어요`;
-      if (to) return `${who}님이 상태를 '${labelForStatus(to)}'(으)로 바꿨어요`;
-      return `${who}님이 상태를 바꿨어요`;
+      if (to === "blocked") {
+        return {
+          body: formatBlockedMessage(who, reason),
+          event,
+          toStatus: to,
+          blockReason: reason,
+        };
+      }
+      if (to === "queued" || to === "requeued") {
+        return { body: `${who}님이 대기로 돌렸어요`, event, toStatus: to, blockReason: "" };
+      }
+      if (to === "verified") {
+        return { body: `${who}님이 확인을 마쳤어요`, event, toStatus: to, blockReason: "" };
+      }
+      if (to === "done" || to === "human_closed") {
+        return { body: `${who}님이 마감했어요`, event, toStatus: to, blockReason: "" };
+      }
+      if (to === "cancelled") {
+        return { body: `${who}님이 취소했어요`, event, toStatus: to, blockReason: "" };
+      }
+      if (to) {
+        return {
+          body: `${who}님이 상태를 '${labelForStatus(to)}'(으)로 바꿨어요`,
+          event,
+          toStatus: to,
+          blockReason: "",
+        };
+      }
+      return { body: `${who}님이 상태를 바꿨어요`, event, toStatus: to, blockReason: "" };
     }
     if (event === "handed_to_agent") {
       const toHost = String(detailObj?.to_host_id || detailObj?.host_id || "").trim();
       const devName = toHost
         ? resolveActorName(toHost, detailObj?.to_host_name || detailObj?.device_name, actorNames)
         : "내 에이전트";
-      return `${who}님이 ${devName}에 맡겼어요`;
+      return { body: `${who}님이 ${devName}에 맡겼어요`, event, toStatus: "", blockReason: "" };
     }
     if (event === "created" || event === "task_created") {
-      return `${who}님이 할일을 만들었어요`;
+      return { body: `${who}님이 할일을 만들었어요`, event, toStatus: "", blockReason: "" };
     }
     if (event === "assigned" || event === "human_assigned") {
-      return `${who}님이 담당을 바꿨어요`;
+      return { body: `${who}님이 담당을 바꿨어요`, event, toStatus: "", blockReason: "" };
     }
     if (event === "proposal_approved") {
-      return `${who}님이 제안을 승인했어요`;
+      return { body: `${who}님이 제안을 승인했어요`, event, toStatus: "", blockReason: "" };
     }
     if (typeof detail === "string" && detail.trim()) {
-      return detail.trim();
+      const parsedBlocked = parseBlockedWorklogText(detail);
+      if (parsedBlocked) {
+        return {
+          body: formatBlockedMessage(who, parsedBlocked.reason),
+          event,
+          toStatus: "blocked",
+          blockReason: parsedBlocked.reason,
+        };
+      }
+      return { body: detail.trim(), event, toStatus: "", blockReason: "" };
     }
     const fallbackEvents = {
       comment_added: `${who}님이 댓글을 남겼어요`,
@@ -350,8 +422,18 @@
       closed: `${who}님이 할일을 마감했어요`,
       verified: `${who}님이 확인을 마쳤어요`,
     };
-    if (fallbackEvents[event]) return fallbackEvents[event];
-    return `${who}님이 변경 사항을 남겼어요`;
+    if (fallbackEvents[event]) {
+      return { body: fallbackEvents[event], event, toStatus: "", blockReason: "" };
+    }
+    return { body: `${who}님이 변경 사항을 남겼어요`, event, toStatus: "", blockReason: "" };
+  }
+
+  function sameTimelineActor(a, b) {
+    if (a.rawActor && b.rawActor) {
+      if (a.rawActor === b.rawActor) return true;
+      if (isOwnerActorToken(a.rawActor) && isOwnerActorToken(b.rawActor)) return true;
+    }
+    return Boolean(a.author && b.author && a.author === b.author);
   }
 
   function parseTimeline(task) {
@@ -387,33 +469,124 @@
       }
     }
 
-    const seen = new Set();
-    return rawEntries
+    const normalized = rawEntries
       .map(({ kind, entry }) => {
-        const rawActor = entry.actor ?? entry.author ?? entry.created_by ?? "";
+        const rawActor = String(entry.actor ?? entry.author ?? entry.created_by ?? "").trim();
         const explicitName = entry.author_name ?? entry.actor_name ?? "";
         const author = resolveActorName(rawActor, explicitName, actorNames);
+        const entryKind = String(entry.entry_kind || "").trim().toLowerCase();
         const treatAsAudit =
           kind === "audit" ||
           (Boolean(entry.event) && entry.body === undefined && entry.text === undefined && entry.message === undefined);
+        let itemKind = treatAsAudit ? "audit" : "comment";
         let body = "";
+        let blockReason = "";
+        let isBlockedEvent = false;
+        let isBlockedWorklog = false;
+        let isBlockerComment = false;
+
         if (treatAsAudit) {
-          body = formatAuditText(entry, author, actorNames);
+          const formatted = formatAuditMeta(entry, author, actorNames);
+          body = formatted.body;
+          if (formatted.toStatus === "blocked") {
+            isBlockedEvent = true;
+            blockReason = formatted.blockReason;
+          }
         } else {
           const rawBody = entry.body ?? entry.text ?? entry.message ?? "";
-          body = typeof rawBody === "object"
-            ? formatAuditText(entry, author, actorNames)
-            : String(rawBody).trim();
+          if (typeof rawBody === "object") {
+            const formatted = formatAuditMeta(entry, author, actorNames);
+            body = formatted.body;
+            itemKind = "audit";
+            if (formatted.toStatus === "blocked") {
+              isBlockedEvent = true;
+              blockReason = formatted.blockReason;
+            }
+          } else {
+            body = String(rawBody).trim();
+            const parsedWorklog = entryKind === "worklog" || !entryKind
+              ? parseBlockedWorklogText(body)
+              : null;
+            if (parsedWorklog) {
+              itemKind = "audit";
+              isBlockedWorklog = true;
+              blockReason = parsedWorklog.reason;
+              body = formatBlockedMessage(author, blockReason);
+            } else if (entryKind === "blocker") {
+              isBlockerComment = true;
+              blockReason = body;
+            }
+          }
         }
+
         if (!body || body === "[object Object]") return null;
         const at = entry.created_at ?? entry.at ?? entry.timestamp ?? null;
-        const key = `${treatAsAudit ? "audit" : "comment"}|${author}|${at || ""}|${body}`;
-        if (seen.has(key)) return null;
-        seen.add(key);
-        return { kind: treatAsAudit ? "audit" : "comment", author, body, at, ms: parseTimestamp(at) ?? 0 };
+        return {
+          kind: itemKind,
+          author,
+          rawActor,
+          body,
+          at,
+          ms: parseTimestamp(at) ?? 0,
+          blockReason,
+          isBlockedEvent,
+          isBlockedWorklog,
+          isBlockerComment,
+        };
       })
       .filter(Boolean)
-      .sort((a, b) => a.ms - b.ms);
+      .sort((a, b) => {
+        if (a.ms !== b.ms) return a.ms - b.ms;
+        const rank = (x) => (x.isBlockedEvent ? 0 : x.isBlockedWorklog ? 1 : x.isBlockerComment ? 2 : 3);
+        return rank(a) - rank(b);
+      });
+
+    const seen = new Set();
+    const blockedEvents = [];
+    const result = [];
+
+    for (const item of normalized) {
+      if (item.isBlockedWorklog) {
+        const matched = blockedEvents.find(
+          (ev) =>
+            Math.abs(ev.ms - item.ms) <= BLOCK_DEDUPE_WINDOW_MS &&
+            sameTimelineActor(ev, item) &&
+            (!item.blockReason || !ev.blockReason || ev.blockReason === item.blockReason),
+        );
+        if (matched) {
+          if (!matched.blockReason && item.blockReason) {
+            matched.blockReason = item.blockReason;
+            matched.body = formatBlockedMessage(matched.author, item.blockReason);
+          }
+          continue;
+        }
+      } else if (item.isBlockerComment) {
+        const matched = blockedEvents.find(
+          (ev) =>
+            Math.abs(ev.ms - item.ms) <= BLOCK_DEDUPE_WINDOW_MS &&
+            sameTimelineActor(ev, item) &&
+            (!ev.blockReason || ev.blockReason === item.blockReason),
+        );
+        if (matched) {
+          if (!matched.blockReason && item.blockReason) {
+            matched.blockReason = item.blockReason;
+            matched.body = formatBlockedMessage(matched.author, item.blockReason);
+          }
+          continue;
+        }
+      }
+
+      const key = `${item.kind}|${item.author}|${item.at || ""}|${item.body}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      if (item.isBlockedEvent || item.isBlockedWorklog) {
+        blockedEvents.push(item);
+      }
+      result.push(item);
+    }
+
+    return result;
   }
 
   function getBlockedReason(task) {
@@ -643,14 +816,33 @@
       $(`empty-${key}`).hidden = items.length > 0;
     }
 
+    closedTasks.sort((a, b) => {
+      const aMs = parseTimestamp(a.closed_at ?? a.done_at ?? a.completed_at ?? a.updated_at ?? a.created_at) ?? 0;
+      const bMs = parseTimestamp(b.closed_at ?? b.done_at ?? b.completed_at ?? b.updated_at ?? b.created_at) ?? 0;
+      return bMs - aMs;
+    });
+
     $("closedTasksCount").textContent = String(closedCount);
     const closedSection = $("closedTasksSection");
     closedSection.hidden = closedCount === 0;
+    const visibleClosed = closedTasks.slice(0, state.closedVisibleCount);
     const closedFrag = document.createDocumentFragment();
-    for (const task of closedTasks) {
+    for (const task of visibleClosed) {
       closedFrag.appendChild(renderTaskCard(task));
     }
     $("list-closed").replaceChildren(closedFrag);
+
+    const remainingClosed = closedCount - visibleClosed.length;
+    const moreWrap = $("closedMoreWrap");
+    const moreBtn = $("closedMoreBtn");
+    if (remainingClosed > 0) {
+      const nextCount = Math.min(CLOSED_PAGE_SIZE, remainingClosed);
+      moreBtn.textContent = `더 보기 (${remainingClosed}개 남음)`;
+      moreBtn.setAttribute("aria-label", `끝난 할일 ${nextCount}개 더 보기 (전체 ${remainingClosed}개 남음)`);
+      moreWrap.hidden = false;
+    } else {
+      moreWrap.hidden = true;
+    }
 
     if (state.selectedTaskId && !$("taskDrawer").hidden) {
       const updated = findTaskById(state.selectedTaskId);
@@ -735,7 +927,14 @@
       blockedSec.hidden = true;
     }
 
-    const notice = state.lastNoticeByTask.get(id) || "";
+    const statusLower = String(task.status || "").toLowerCase();
+    const isClosed = CLOSED_STATUSES.has(statusLower);
+
+    let notice = state.lastNoticeByTask.get(id) || "";
+    if (isClosed || (notice === OWNER_CONFIRM_NOTICE && statusLower !== "verifying" && statusLower !== "verified")) {
+      state.lastNoticeByTask.delete(id);
+      notice = "";
+    }
     showNotice("drawerNotice", notice);
 
     const desc = String(task.description || "").trim();
@@ -757,23 +956,25 @@
 
     const timeline = parseTimeline(task);
     const tlEl = $("drawerTimeline");
-    const tlFrag = document.createDocumentFragment();
-    for (const entry of timeline) {
-      const li = el("li", entry.kind === "audit" ? "timeline-item is-audit" : "timeline-item is-comment");
-      const head = el("div", "timeline-head");
-      head.appendChild(el("span", "timeline-author", entry.author));
-      if (entry.at) {
-        head.appendChild(el("span", "timeline-time", formatDateTime(entry.at)));
+    const tlSig = JSON.stringify(timeline.map((e) => [e.kind, e.author, e.at || "", e.body]));
+    if (tlEl.dataset.sig !== tlSig) {
+      const tlFrag = document.createDocumentFragment();
+      for (const entry of timeline) {
+        const li = el("li", entry.kind === "audit" ? "timeline-item is-audit" : "timeline-item is-comment");
+        const head = el("div", "timeline-head");
+        head.appendChild(el("span", "timeline-author", entry.author));
+        if (entry.at) {
+          head.appendChild(el("span", "timeline-time", formatDateTime(entry.at)));
+        }
+        li.appendChild(head);
+        li.appendChild(el("p", "timeline-body", entry.body));
+        tlFrag.appendChild(li);
       }
-      li.appendChild(head);
-      li.appendChild(el("p", "timeline-body", entry.body));
-      tlFrag.appendChild(li);
+      tlEl.replaceChildren(tlFrag);
+      tlEl.dataset.sig = tlSig;
     }
-    tlEl.replaceChildren(tlFrag);
     $("drawerTimelineEmpty").hidden = timeline.length > 0;
 
-    const statusLower = String(task.status || "").toLowerCase();
-    const isClosed = CLOSED_STATUSES.has(statusLower);
     const assignedToAgent = isAssignedToAgent(task);
     const agentNoticeEl = $("drawerAgentAssignedNotice");
     const actionGridEl = $("drawerActionGrid");
@@ -782,15 +983,22 @@
     if (assignedToAgent) {
       const agentName = getAgentDisplayName(task);
       const subject = withSubjectParticle(agentName);
-      let agentMsg = `${subject} 하고 있어요`;
+      let agentMsg = `${subject} 맡았어요`;
       if (isClosed) {
         agentMsg = `${subject} 맡았던 할일이에요`;
       } else if (statusLower === "verifying" || statusLower === "verified") {
         agentMsg = `${subject} 마치고 확인을 기다리고 있어요`;
+      } else if (statusLower === "running") {
+        agentMsg = `${subject} 하고 있어요`;
+      } else if (statusLower === "blocked") {
+        agentMsg = `${subject} 맡은 할일이 막혀 있어요`;
+      } else if (AGENT_PRE_START_STATUSES.has(statusLower)) {
+        agentMsg = `${subject} 맡았어요`;
       }
       agentNoticeEl.textContent = agentMsg;
       agentNoticeEl.hidden = false;
       actionGridEl.hidden = true;
+      if (state.blockFormOpenFor === id) state.blockFormOpenFor = null;
       $("blockForm").hidden = true;
       $("btnBlockToggle").setAttribute("aria-expanded", "false");
       noDeviceWrap.hidden = true;
@@ -803,9 +1011,18 @@
 
     $("btnStart").disabled = START_DISABLED_STATUSES.has(statusLower);
     $("btnDone").disabled = DONE_DISABLED_STATUSES.has(statusLower);
+    $("btnBlockToggle").hidden = isClosed;
+    $("btnBlockToggle").disabled = isClosed;
+    $("btnHandToAgent").hidden = isClosed;
+    $("btnHandToAgent").disabled = isClosed;
+    if (isClosed) {
+      if (state.blockFormOpenFor === id) state.blockFormOpenFor = null;
+      $("blockForm").hidden = true;
+      $("btnBlockToggle").setAttribute("aria-expanded", "false");
+    }
 
     if (!preserveInputs) {
-      const blockOpen = !assignedToAgent && state.blockFormOpenFor === id;
+      const blockOpen = !assignedToAgent && !isClosed && state.blockFormOpenFor === id;
       $("blockForm").hidden = !blockOpen;
       $("btnBlockToggle").setAttribute("aria-expanded", String(blockOpen));
       $("commentInput").value = state.commentDrafts.get(id) || "";
@@ -818,15 +1035,22 @@
 
   async function fetchTaskDetail(id) {
     if (!id || state.signedOut) return;
+    const reqSeq = (state.detailReqSeq += 1);
+    state.detailLatestSeqByTask.set(id, reqSeq);
     const res = await apiFetch(`/api/me/tasks/${encodeURIComponent(id)}`).catch(() => null);
     if (!res) return;
     if (res.status === 401) {
       setSignedOut();
       return;
     }
+    if (reqSeq < (state.detailLatestSeqByTask.get(id) || 0)) {
+      return;
+    }
     if (res.status === 403) {
-      showError("drawerActionError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
-      await refreshTasks({ silent: true });
+      if (state.selectedTaskId === id && !$("taskDrawer").hidden) {
+        showError("drawerActionError", errorTextFrom(res.data, "이 작업을 수행할 권한이 없습니다."));
+      }
+      await refreshTasks({ silent: true, includeDetail: false });
       return;
     }
     if (!res.ok || !res.data || typeof res.data !== "object") return;
@@ -873,12 +1097,13 @@
     }
   }
 
-  async function refreshTasks({ silent = false } = {}) {
+  async function refreshTasks({ silent = false, includeDetail = false } = {}) {
     if (state.refreshInFlight || state.signedOut) return;
     state.refreshInFlight = true;
     if (!silent) {
       showError("tasksError", "");
     }
+    let openTaskIdToRefresh = null;
     try {
       const res = await apiFetch("/api/me/tasks");
       if (res.status === 401) {
@@ -915,6 +1140,9 @@
       showError("tasksError", "");
       renderTasks();
       updateRefreshStatus();
+      if (includeDetail && state.selectedTaskId && !$("taskDrawer").hidden && !state.signedOut) {
+        openTaskIdToRefresh = state.selectedTaskId;
+      }
     } catch {
       if (!state.loadedOnce) {
         $("loadingSkeleton").hidden = true;
@@ -922,6 +1150,9 @@
       showError("tasksError", "허브에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.");
     } finally {
       state.refreshInFlight = false;
+    }
+    if (openTaskIdToRefresh) {
+      await fetchTaskDetail(openTaskIdToRefresh);
     }
   }
 
@@ -1040,8 +1271,13 @@
       const current = findTaskById(id);
       if (current) {
         const st = String(current.status || "").toLowerCase();
+        const closed = CLOSED_STATUSES.has(st);
         $("btnStart").disabled = START_DISABLED_STATUSES.has(st);
         $("btnDone").disabled = DONE_DISABLED_STATUSES.has(st);
+        $("btnBlockToggle").hidden = closed;
+        $("btnBlockToggle").disabled = closed;
+        $("btnHandToAgent").hidden = closed;
+        $("btnHandToAgent").disabled = closed;
       }
     }
   }
@@ -1049,6 +1285,10 @@
   async function handleHandToAgent() {
     const id = state.selectedTaskId;
     if (!id) return;
+    const currentTask = findTaskById(id);
+    if (currentTask && CLOSED_STATUSES.has(String(currentTask.status || "").toLowerCase())) {
+      return;
+    }
     showError("drawerActionError", "");
     if (state.devices.length === 0) {
       showError("drawerActionError", "연결된 에이전트가 없습니다. '내 에이전트 연결' 탭에서 먼저 연결해 주세요.");
@@ -1082,7 +1322,10 @@
     } catch {
       showError("drawerActionError", "허브에 연결하지 못했습니다.");
     } finally {
-      btn.disabled = false;
+      const current = findTaskById(id);
+      const closed = current ? CLOSED_STATUSES.has(String(current.status || "").toLowerCase()) : false;
+      btn.hidden = closed;
+      btn.disabled = closed;
     }
   }
 
@@ -1241,8 +1484,12 @@
       $("deviceNameInput").focus();
     });
 
-    $("refreshBtn").addEventListener("click", () => refreshTasks());
+    $("refreshBtn").addEventListener("click", () => refreshTasks({ includeDetail: true }));
     $("logoutBtn").addEventListener("click", handleLogout);
+    $("closedMoreBtn").addEventListener("click", () => {
+      state.closedVisibleCount += CLOSED_PAGE_SIZE;
+      renderTasks();
+    });
 
     document.querySelectorAll(".stat-card[data-scroll-target]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1267,12 +1514,16 @@
     });
 
     $("btnDone").addEventListener("click", () => {
-      updateTaskStatus({ status: "verifying" }, "대표가 확인하면 끝나요");
+      updateTaskStatus({ status: "verifying" }, OWNER_CONFIRM_NOTICE);
     });
 
     $("btnBlockToggle").addEventListener("click", () => {
       const id = state.selectedTaskId;
       if (!id) return;
+      const currentTask = findTaskById(id);
+      if (currentTask && CLOSED_STATUSES.has(String(currentTask.status || "").toLowerCase())) {
+        return;
+      }
       const form = $("blockForm");
       const openNow = form.hidden;
       form.hidden = !openNow;
@@ -1301,6 +1552,11 @@
 
     $("blockForm").addEventListener("submit", async (ev) => {
       ev.preventDefault();
+      const id = state.selectedTaskId;
+      const currentTask = id ? findTaskById(id) : null;
+      if (currentTask && CLOSED_STATUSES.has(String(currentTask.status || "").toLowerCase())) {
+        return;
+      }
       const reason = $("blockReasonInput").value.trim();
       if (!reason) {
         showError("blockError", "막힌 이유를 한 줄로 입력해 주세요.");
@@ -1339,7 +1595,7 @@
         !state.signedOut &&
         Date.now() - state.lastRefreshedAt >= POLL_INTERVAL_MS
       ) {
-        refreshTasks({ silent: true });
+        refreshTasks({ silent: true, includeDetail: true });
       }
     });
   }
@@ -1348,7 +1604,7 @@
     if (state.pollTimerId !== null) return;
     state.pollTimerId = window.setInterval(() => {
       if (document.visibilityState === "visible" && !state.signedOut) {
-        refreshTasks({ silent: true });
+        refreshTasks({ silent: true, includeDetail: true });
       }
     }, POLL_INTERVAL_MS);
   }
