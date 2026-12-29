@@ -36,6 +36,27 @@ const SENT_FILE: &str = ".sent_keys.json";
 const REJECTED_FILE: &str = ".rejected_log.json";
 const REJECTED_KEYS_FILE: &str = ".rejected_keys.json";
 const MAX_REJECTED_LOG: usize = 500;
+const CLOSED_TASK_STATUSES: [&str; 3] = ["done", "cancelled", "human_closed"];
+
+fn is_closed_task_error(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("is closed") || lower.contains("task_closed") || lower.contains("human_closed")
+    {
+        return true;
+    }
+    if CLOSED_TASK_STATUSES
+        .iter()
+        .any(|status| lower.contains(&format!("({status})")))
+    {
+        return true;
+    }
+    let compact: String = lower.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    CLOSED_TASK_STATUSES.iter().any(|status| {
+        compact.contains(&format!("\"status\":\"{status}\""))
+            || compact.contains(&format!("\"task_status\":\"{status}\""))
+            || compact.contains(&format!("\"code\":\"{status}\""))
+    })
+}
 
 #[derive(Debug)]
 pub enum ReporterError {
@@ -735,15 +756,21 @@ impl FileOutbox {
         guard.rejected.clone()
     }
 
-    /// Remove previously blacklisted keys whose rejection reason is retryable so a subsequent
-    /// scan re-enqueues and delivers the verdict file, while preserving `.rejected_log.json`.
+    /// Remove previously blacklisted keys whose latest rejection reason is retryable so a
+    /// subsequent scan re-enqueues and delivers the verdict file, while preserving
+    /// `.rejected_log.json`.
     pub fn release_retryable_rejections(&self) -> usize {
         let mut guard = self.state.lock().expect("outbox mutex poisoned");
-        let retryable: BTreeSet<String> = guard
-            .rejected
-            .iter()
-            .filter(|rec| is_retryable_reject_reason(&rec.reason))
-            .map(|rec| rec.idempotency_key.clone())
+        let mut latest_by_key: HashMap<&str, &RejectedRecord> = HashMap::new();
+        for rec in &guard.rejected {
+            latest_by_key.insert(rec.idempotency_key.as_str(), rec);
+        }
+        let retryable: BTreeSet<String> = latest_by_key
+            .into_iter()
+            .filter(|(_, rec)| {
+                !is_closed_task_error(&rec.reason) && is_retryable_reject_reason(&rec.reason)
+            })
+            .map(|(key, _)| key.to_string())
             .collect();
         let mut released = Vec::new();
         for key in retryable {
@@ -1428,80 +1455,88 @@ impl ReporterClient {
                     error: None,
                     response: Some(resp_body),
                 });
-            } else if {
-                let body_text = resp_body.to_string();
-                (status == 400
-                    && (body_text.contains("missing_coder_model")
-                        || body_text.contains("task_id is required")))
-                    || (status == 409
-                        && (body_text.contains("no recorded worker yet")
-                            || body_text.contains("Ambiguous fork_id")))
-            } {
-                // Retain pending bundles (neither deleting nor blacklisting) so fixing
-                // task_map/dgate.db, resolving ambiguous fork_id, upgrading a pre-#117 hub,
-                // or moving the task to verifying allows delivery.
-                let attempts = item.attempts + 1;
-                let delay = backoff_sec(attempts);
-                let err_msg = format!("HTTP {status}: {resp_body}");
-                item.attempts = attempts;
-                item.next_retry_at = now_sec_f64() + delay as f64;
-                item.last_error = Some(err_msg.clone());
-                let _ = self.outbox.update_item(&path, &item);
-                eprintln!("[peers-reporter] retaining pending evidence {key} ({err_msg})");
-                failed += 1;
-                next_backoff_sec = next_backoff_sec.max(delay);
-                results.push(FlushItemResult {
-                    idempotency_key: Some(key),
-                    path: None,
-                    outcome: "retry".to_string(),
-                    status: Some(status),
-                    attempts: Some(attempts),
-                    backoff_sec: Some(delay),
-                    reason: None,
-                    error: Some(err_msg),
-                    response: None,
-                });
-            } else if PERMANENT_REJECT_STATUSES.contains(&status) {
-                let reason = format!("HTTP {status}: {resp_body}");
-                let _ = self.outbox.remember_rejected_key(&key);
-                let _ = self.outbox.mark_rejected(&path, &reason);
-                rejected += 1;
-                results.push(FlushItemResult {
-                    idempotency_key: Some(key),
-                    path: None,
-                    outcome: "rejected".to_string(),
-                    status: Some(status),
-                    attempts: None,
-                    backoff_sec: None,
-                    reason: Some(reason),
-                    error: None,
-                    response: None,
-                });
             } else {
-                let attempts = item.attempts + 1;
-                let delay = backoff_sec(attempts);
-                item.attempts = attempts;
-                item.next_retry_at = now_sec_f64() + delay as f64;
-                let err_msg = if status > 0 {
-                    format!("HTTP {status}: {resp_body}")
+                let body_text = resp_body.to_string();
+                let is_closed_task =
+                    (status == 400 || status == 409) && is_closed_task_error(&body_text);
+                if !is_closed_task
+                    && ((status == 400
+                        && (body_text.contains("missing_coder_model")
+                            || body_text.contains("task_id is required")))
+                        || (status == 409
+                            && (body_text.contains("no recorded worker yet")
+                                || body_text.contains("Ambiguous fork_id"))))
+                {
+                    // Retain pending bundles (neither deleting nor blacklisting) so fixing
+                    // task_map/dgate.db or moving the task to verifying allows delivery.
+                    let attempts = item.attempts + 1;
+                    let delay = backoff_sec(attempts);
+                    let err_msg = format!("HTTP {status}: {body_text}");
+                    item.attempts = attempts;
+                    item.next_retry_at = now_sec_f64() + delay as f64;
+                    item.last_error = Some(err_msg.clone());
+                    let _ = self.outbox.update_item(&path, &item);
+                    eprintln!("[peers-reporter] retaining pending evidence {key} ({err_msg})");
+                    failed += 1;
+                    next_backoff_sec = next_backoff_sec.max(delay);
+                    results.push(FlushItemResult {
+                        idempotency_key: Some(key),
+                        path: None,
+                        outcome: "retry".to_string(),
+                        status: Some(status),
+                        attempts: Some(attempts),
+                        backoff_sec: Some(delay),
+                        reason: None,
+                        error: Some(err_msg),
+                        response: None,
+                    });
+                } else if PERMANENT_REJECT_STATUSES.contains(&status) {
+                    let reason = format!("HTTP {status}: {body_text}");
+                    if is_closed_task {
+                        eprintln!(
+                            "[peers-reporter] rejecting evidence {key} for closed task ({reason})"
+                        );
+                    }
+                    let _ = self.outbox.remember_rejected_key(&key);
+                    let _ = self.outbox.mark_rejected(&path, &reason);
+                    rejected += 1;
+                    results.push(FlushItemResult {
+                        idempotency_key: Some(key),
+                        path: None,
+                        outcome: "rejected".to_string(),
+                        status: Some(status),
+                        attempts: None,
+                        backoff_sec: None,
+                        reason: Some(reason),
+                        error: None,
+                        response: None,
+                    });
                 } else {
-                    resp_body.to_string()
-                };
-                item.last_error = Some(err_msg.clone());
-                let _ = self.outbox.update_item(&path, &item);
-                failed += 1;
-                next_backoff_sec = next_backoff_sec.max(delay);
-                results.push(FlushItemResult {
-                    idempotency_key: Some(key),
-                    path: None,
-                    outcome: "retry".to_string(),
-                    status: Some(status),
-                    attempts: Some(attempts),
-                    backoff_sec: Some(delay),
-                    reason: None,
-                    error: Some(err_msg),
-                    response: None,
-                });
+                    let attempts = item.attempts + 1;
+                    let delay = backoff_sec(attempts);
+                    item.attempts = attempts;
+                    item.next_retry_at = now_sec_f64() + delay as f64;
+                    let err_msg = if status > 0 {
+                        format!("HTTP {status}: {body_text}")
+                    } else {
+                        body_text
+                    };
+                    item.last_error = Some(err_msg.clone());
+                    let _ = self.outbox.update_item(&path, &item);
+                    failed += 1;
+                    next_backoff_sec = next_backoff_sec.max(delay);
+                    results.push(FlushItemResult {
+                        idempotency_key: Some(key),
+                        path: None,
+                        outcome: "retry".to_string(),
+                        status: Some(status),
+                        attempts: Some(attempts),
+                        backoff_sec: Some(delay),
+                        reason: None,
+                        error: Some(err_msg),
+                        response: None,
+                    });
+                }
             }
         }
 
@@ -4910,5 +4945,184 @@ mod tests {
         assert!(ob2.is_rejected("k-bad-400"));
         assert!(ob2.is_rejected("k-perm-422"));
         assert_eq!(ob2.rejected_log().len(), 3);
+    }
+
+    #[test]
+    fn closed_task_409_and_400_stop_retrying_and_record_rejection() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let responses = vec![
+            (
+                "409 Conflict",
+                r#"{"error":"Task T-DONE has no recorded worker yet (done). Claim it or move it to `verifying` before submitting a passing check."}"#,
+            ),
+            (
+                "409 Conflict",
+                r#"{"error":"Task T-CXL has no recorded worker yet (cancelled)."}"#,
+            ),
+            (
+                "409 Conflict",
+                r#"{"error":"Task T-HC is closed or already verified (human_closed)."}"#,
+            ),
+            (
+                "400 Bad Request",
+                r#"{"code":"task_closed","error":"task is closed"}"#,
+            ),
+            (
+                "400 Bad Request",
+                r#"{"status":"done","error":"already finalized"}"#,
+            ),
+        ];
+        let expected_count = responses.len();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_thread = thread::spawn(move || {
+            for (code, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            for line in String::from_utf8_lossy(&raw[..pos]).lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if raw.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
+                let resp = format!(
+                    "HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let dir = TempDir::new("reporter_closed_tasks");
+        let outbox = FileOutbox::new(dir.path.join("outbox"), 10).unwrap();
+        let keys = [
+            "fk_done:1:aaa",
+            "fk_cxl:1:bbb",
+            "fk_hc:1:ccc",
+            "fk_tc:1:ddd",
+            "fk_st:1:eee",
+        ];
+        for (idx, key) in keys.iter().enumerate() {
+            outbox
+                .enqueue(key, "/evidence", json!({"task_id": format!("T-{idx}")}))
+                .unwrap();
+        }
+
+        let client = ReporterClient::new(&format!("http://{addr}"), "tok", outbox, 5.0);
+        let flush = client.flush_outbox(false);
+        assert_eq!(flush.rejected, expected_count, "{flush:?}");
+        assert_eq!(flush.failed, 0, "{flush:?}");
+        assert_eq!(flush.pending, 0, "{flush:?}");
+        assert!(client.outbox().list_pending().unwrap().is_empty());
+
+        for key in keys {
+            assert!(client.outbox().is_rejected(key), "{key} must stay rejected");
+        }
+        assert_eq!(client.outbox().rejected_log().len(), expected_count);
+        assert_eq!(
+            client.outbox().release_retryable_rejections(),
+            0,
+            "closed-task rejections must never be released back into the outbox"
+        );
+        for key in keys {
+            assert!(
+                client.outbox().is_rejected(key),
+                "{key} must remain rejected after release_retryable_rejections"
+            );
+        }
+
+        server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn release_retryable_rejections_checks_only_latest_record_per_key() {
+        let dir = TempDir::new("reporter_latest_reject_only");
+        let outbox = FileOutbox::new(dir.path.join("outbox"), 10).unwrap();
+
+        // Key 1: earlier record was retryable "no recorded worker yet", latest record is a
+        // different permanent 409 -> MUST NOT be released.
+        let k1 = "k-retryable-then-permanent";
+        let p1 = outbox.enqueue(k1, "/evidence", json!({"task_id": "T-1"})).unwrap();
+        outbox.remember_rejected_key(k1).unwrap();
+        outbox
+            .mark_rejected(
+                &p1,
+                "HTTP 409: {\"error\":\"Task T-1 has no recorded worker yet (running).\"}",
+            )
+            .unwrap();
+        let p1_again = outbox.enqueue(k1, "/evidence", json!({"task_id": "T-1"})).unwrap();
+        outbox
+            .mark_rejected(
+                &p1_again,
+                "HTTP 409: {\"error\":\"You did the work of task T-1, so you cannot pass it yourself.\"}",
+            )
+            .unwrap();
+
+        // Key 2: earlier record was retryable, latest record indicates closed task with
+        // "no recorded worker yet (done)" -> MUST NOT be released.
+        let k2 = "k-retryable-then-closed";
+        let p2 = outbox.enqueue(k2, "/evidence", json!({"task_id": "T-2"})).unwrap();
+        outbox.remember_rejected_key(k2).unwrap();
+        outbox
+            .mark_rejected(
+                &p2,
+                "HTTP 409: {\"error\":\"Task T-2 has no recorded worker yet (running).\"}",
+            )
+            .unwrap();
+        let p2_again = outbox.enqueue(k2, "/evidence", json!({"task_id": "T-2"})).unwrap();
+        outbox
+            .mark_rejected(
+                &p2_again,
+                "HTTP 409: {\"error\":\"Task T-2 has no recorded worker yet (done).\"}",
+            )
+            .unwrap();
+
+        // Key 3: earlier record was permanent, latest record is retryable -> MUST be released.
+        let k3 = "k-permanent-then-retryable";
+        let p3 = outbox.enqueue(k3, "/evidence", json!({"task_id": "T-3"})).unwrap();
+        outbox.remember_rejected_key(k3).unwrap();
+        outbox
+            .mark_rejected(&p3, "HTTP 409: {\"error\":\"transient conflict\"}")
+            .unwrap();
+        let p3_again = outbox.enqueue(k3, "/evidence", json!({"task_id": "T-3"})).unwrap();
+        outbox
+            .mark_rejected(
+                &p3_again,
+                "HTTP 409: {\"error\":\"Task T-3 has no recorded worker yet (running).\"}",
+            )
+            .unwrap();
+
+        let released = outbox.release_retryable_rejections();
+        assert_eq!(released, 1, "only key whose latest record is retryable should be released");
+        assert!(outbox.is_rejected(k1), "latest permanent 409 must keep k1 rejected");
+        assert!(outbox.is_rejected(k2), "latest closed-task 409 must keep k2 rejected");
+        assert!(!outbox.is_rejected(k3), "latest retryable 409 must release k3");
+        // Audit log stays intact across all historical entries.
+        assert_eq!(outbox.rejected_log().len(), 6);
+        assert_eq!(outbox.release_retryable_rejections(), 0);
     }
 }
