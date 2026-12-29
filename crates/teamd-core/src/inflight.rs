@@ -1,8 +1,9 @@
 //! Inflight PR and deployment timeline engine for `teamd-core`.
 //!
 //! Matches the Python reference implementation (`teamd/inflight.py`) in
-//! section classification, stack grouping, `need_you` rules, actual+forecast
-//! rail segments, 6-step `path_to_production`, and summary KPIs.
+//! section classification, stack grouping, truthful `need_you` rules, actual
+//! rail segments (without fabricated ETA forecasts), 6-step
+//! `path_to_production`, and summary KPIs.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
@@ -36,7 +37,14 @@ const STEP_DEFS: &[(&str, &str)] = &[
     ("live_deploy", "Live Deploy"),
 ];
 
-const TIME_BUCKETS: &[&str] = &["agent_work", "verifying", "ready_wait", "failing", "shipping"];
+const TIME_BUCKETS: &[&str] = &[
+    "agent_work",
+    "verifying",
+    "ready_wait",
+    "failing",
+    "blocked",
+    "shipping",
+];
 
 fn kind_to_bucket(kind: &str) -> Option<&'static str> {
     match kind {
@@ -44,9 +52,31 @@ fn kind_to_bucket(kind: &str) -> Option<&'static str> {
         "checks" | "verifying" => Some("verifying"),
         "ready_wait" | "merge_queue" => Some("ready_wait"),
         "failed" => Some("failing"),
+        "blocked" => Some("blocked"),
         "deploying" => Some("shipping"),
         _ => None,
     }
+}
+
+fn has_failure_evidence(
+    task: &TaskRow,
+    area: &AreaRow,
+    accepted_ev: Option<&AcceptedEvidence>,
+    audits: &[AuditRow],
+) -> bool {
+    if area.ci_status.as_deref() == Some("failing") {
+        return true;
+    }
+    if task.reworks > 0 {
+        return true;
+    }
+    if accepted_ev
+        .and_then(|e| e.decision.as_deref())
+        .is_some_and(|d| d != "pass")
+    {
+        return true;
+    }
+    audits.iter().any(|a| a.event == "rework_requested")
 }
 
 #[derive(Debug, Clone)]
@@ -244,29 +274,59 @@ fn load_members(conn: &Connection) -> Result<HashMap<String, MemberRow>, DbError
     Ok(members)
 }
 
+#[derive(Debug, Clone, Default)]
+struct AcceptedEvidence {
+    merge_danger_door: Option<String>,
+    verifier_id: Option<String>,
+    verifier_model: Option<String>,
+    decision: Option<String>,
+    reported_at: Option<i64>,
+}
+
+fn non_empty_trimmed(val: Option<String>) -> Option<String> {
+    val.and_then(|s| {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
 fn load_latest_evidence(
     conn: &Connection,
     task_ids: &[String],
-) -> Result<HashMap<String, Option<String>>, DbError> {
+) -> Result<HashMap<String, AcceptedEvidence>, DbError> {
     if task_ids.is_empty() || !table_exists(conn, "evidence")? {
         return Ok(HashMap::new());
     }
     let placeholders = vec!["?"; task_ids.len()].join(",");
     let sql = format!(
-        "SELECT task_id, merge_danger_door FROM evidence \
+        "SELECT task_id, merge_danger_door, reporter_peer_id, producer_model, decision, reported_at \
+         FROM evidence \
          WHERE task_id IN ({placeholders}) AND valid = 1 \
          ORDER BY reported_at DESC, received_at DESC"
     );
     let params: Vec<SqlValue> = task_ids.iter().map(|id| SqlValue::Text(id.clone())).collect();
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params_from_iter(params), |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            AcceptedEvidence {
+                merge_danger_door: non_empty_trimmed(row.get::<_, Option<String>>(1)?),
+                verifier_id: non_empty_trimmed(row.get::<_, Option<String>>(2)?),
+                verifier_model: non_empty_trimmed(row.get::<_, Option<String>>(3)?),
+                decision: non_empty_trimmed(row.get::<_, Option<String>>(4)?),
+                reported_at: row.get::<_, Option<i64>>(5)?,
+            },
+        ))
     })?;
 
     let mut latest = HashMap::new();
     for row in rows {
-        let (tid, door) = row?;
-        latest.entry(tid).or_insert(door);
+        let (tid, ev) = row?;
+        latest.entry(tid).or_insert(ev);
     }
     Ok(latest)
 }
@@ -442,12 +502,33 @@ fn compute_need_you(
     section: &str,
     area_violation: i64,
     merge_danger_door: Option<&str>,
+    task_status: &str,
+    ci_status: Option<&str>,
+    mergeable_state: Option<&str>,
+    has_assignee: bool,
 ) -> (bool, Option<&'static str>) {
     if area_violation == 1 {
         return (true, Some("영역 위반(shared 분리)"));
     }
     if section == "failing" {
-        return (true, Some("CI/검증 실패 — 수정 담당자 없음"));
+        if ci_status == Some("failing") {
+            return if has_assignee {
+                (true, Some("CI 실패 — 확인 필요"))
+            } else {
+                (true, Some("CI 실패 — 수정 담당자 없음"))
+            };
+        }
+        if mergeable_state == Some("dirty") {
+            return (true, Some("병합 충돌 — 확인 필요"));
+        }
+        if task_status == "blocked" {
+            return if has_assignee {
+                (true, Some("작업 차단됨 — 확인 필요"))
+            } else {
+                (true, Some("작업 차단됨 — 담당자 미배정"))
+            };
+        }
+        return (true, Some("확인 필요"));
     }
     if section == "ready_review" {
         if merge_danger_door == Some("one-way") {
@@ -481,6 +562,7 @@ fn make_segment(
 fn build_rail_and_activity(
     task: &TaskRow,
     section: &str,
+    is_failure: bool,
     audits: &[AuditRow],
     done_at: i64,
     now_ms: i64,
@@ -549,7 +631,8 @@ fn build_rail_and_activity(
             segments.push(make_segment("verifying", "Verifying", cursor, va, "done", false));
             cursor = va;
         } else if let Some(fa) = failed_at.filter(|&v| v >= cursor) {
-            segments.push(make_segment("verifying", "Verifying", cursor, fa, "failed", false));
+            let st = if is_failure { "failed" } else { "blocked" };
+            segments.push(make_segment("verifying", "Verifying", cursor, fa, st, false));
             cursor = fa;
         } else if section == "verifying" {
             segments.push(make_segment("verifying", "Verifying", cursor, now_ms, "active", false));
@@ -579,78 +662,26 @@ fn build_rail_and_activity(
             segments.push(make_segment("agent_work", "Agent Work", cursor, fail_start, "done", false));
             cursor = fail_start;
         }
-        segments.push(make_segment("failed", "Failed", cursor, now_ms, "failed", false));
-        cursor = now_ms;
+        if is_failure {
+            segments.push(make_segment("failed", "Failed", cursor, now_ms, "failed", false));
+        } else {
+            segments.push(make_segment("blocked", "Blocked", cursor, now_ms, "blocked", false));
+        }
     } else if section == "shipping" {
         let deploy_start = done_at.min(now_ms);
         segments.push(make_segment("deploying", "Deploying", deploy_start, now_ms, "active", false));
-        cursor = now_ms;
     } else if section == "landed" {
         let deploy_start = done_at.min(now_ms);
-        let deploy_end = (deploy_start + 15 * MIN_MS).min(now_ms);
-        segments.push(make_segment("deploying", "Deployed", deploy_start, deploy_end, "done", false));
-        cursor = deploy_end;
+        segments.push(make_segment("deploying", "Deployed", deploy_start, deploy_start, "done", false));
     }
 
     if segments.is_empty() {
         segments.push(make_segment("agent_work", "Agent Work", work_start, now_ms, "active", false));
-        cursor = now_ms;
     }
 
-    // Forecast segments after `now_ms` (forecast=true)
-    let mut forecast_cursor = cursor.max(now_ms);
-    let mut forecast_live_in_min: Option<i64> = None;
-
-    let forecast_plan: &[(&str, &str, i64)] = match section {
-        "coding" => &[
-            ("agent_work", "Est. Agent Work", 15),
-            ("checks", "Est. PR Checks", 5),
-            ("verifying", "Est. Verifying", 5),
-            ("merge_queue", "Est. Merge Queue", 8),
-            ("build_deploy", "Est. Build & Deploy", 15),
-        ],
-        "verifying" => &[
-            ("verifying", "Est. Verifying", 5),
-            ("merge_queue", "Est. Merge Queue", 8),
-            ("build_deploy", "Est. Build & Deploy", 15),
-        ],
-        "ready_review" => &[
-            ("ready_wait", "Est. Review", 10),
-            ("merge_queue", "Est. Merge Queue", 8),
-            ("build_deploy", "Est. Build & Deploy", 15),
-        ],
-        "merge_queue" => &[
-            ("merge_queue", "Est. Merge Queue", 8),
-            ("build_deploy", "Est. Build & Deploy", 15),
-        ],
-        _ => &[],
-    };
-
-    if !forecast_plan.is_empty() {
-        for &(kind, label, mins) in forecast_plan {
-            let nxt = forecast_cursor + mins * MIN_MS;
-            segments.push(make_segment(kind, label, forecast_cursor, nxt, "pending", true));
-            forecast_cursor = nxt;
-        }
-    } else if section == "shipping" {
-        let remaining_ms =
-            MIN_MS.max((15 * MIN_MS).min(SHIPPING_WINDOW_MS - (now_ms - done_at).max(0)));
-        let nxt = forecast_cursor + remaining_ms;
-        segments.push(make_segment(
-            "build_deploy",
-            "Est. Deploy Complete",
-            forecast_cursor,
-            nxt,
-            "active",
-            true,
-        ));
-        forecast_cursor = nxt;
-    }
-
-    if !matches!(section, "failing" | "landed") && forecast_cursor > now_ms {
-        let mins = ((forecast_cursor - now_ms) as f64 / MIN_MS as f64).round() as i64;
-        forecast_live_in_min = Some(mins.max(1));
-    }
+    // Do not invent ETA forecasts or hardcoded future segment durations when
+    // no historical stage-duration data exists.
+    let forecast_live_in_min: Option<i64> = None;
 
     let is_active = section == "coding"
         || matches!(task.status.as_str(), "running" | "accepted" | "dispatched");
@@ -678,10 +709,12 @@ fn build_path_to_production(
     task: &TaskRow,
     area: &AreaRow,
     section: &str,
-    merge_danger_door: Option<&str>,
+    is_failure: bool,
+    accepted_evidence: Option<&AcceptedEvidence>,
     audits: &[AuditRow],
     done_at: i64,
 ) -> Vec<Value> {
+    let merge_danger_door = accepted_evidence.and_then(|e| e.merge_danger_door.as_deref());
     let status = task.status.as_str();
     let pr_number = task.pr_number;
     let ci_status = area.ci_status.as_deref();
@@ -714,7 +747,7 @@ fn build_path_to_production(
     } else if matches!(status, "running" | "accepted" | "dispatched") {
         "active"
     } else if status == "blocked" {
-        "failed"
+        if is_failure { "failed" } else { "blocked" }
     } else {
         "pending"
     };
@@ -724,7 +757,7 @@ fn build_path_to_production(
         "failed"
     } else if ci_status == Some("passing") && mergeable_state == Some("clean") && area_violation == 0 {
         "done"
-    } else if status == "verifying" || ci_status == Some("pending") {
+    } else if ci_status == Some("pending") {
         "active"
     } else {
         "pending"
@@ -733,7 +766,11 @@ fn build_path_to_production(
     // 3. verifier_pass
     let s3 = if matches!(status, "verified" | "done") {
         "done"
-    } else if status == "blocked" {
+    } else if status == "blocked"
+        && accepted_evidence
+            .and_then(|e| e.decision.as_deref())
+            .is_some_and(|d| d != "pass")
+    {
         "failed"
     } else if status == "verifying" {
         "active"
@@ -746,8 +783,6 @@ fn build_path_to_production(
         "done"
     } else if section == "ready_review" {
         "active"
-    } else if section == "failing" && status == "blocked" {
-        "failed"
     } else {
         "pending"
     };
@@ -974,19 +1009,33 @@ pub fn build_inflight_board(
         let default_area = AreaRow::default();
         let area = areas.get(aid).unwrap_or(&default_area);
         let audits = audits_by_task.get(tid).map(Vec::as_slice).unwrap_or(&[]);
-        let merge_danger_door = latest_evidence
-            .get(tid)
-            .and_then(|opt| opt.as_deref());
+        let accepted_ev = latest_evidence.get(tid);
+        let merge_danger_door = accepted_ev.and_then(|e| e.merge_danger_door.as_deref());
+        let verifier_id = accepted_ev.and_then(|e| e.verifier_id.as_deref());
+        let verifier_model = accepted_ev.and_then(|e| e.verifier_model.as_deref());
+        let verified_at = accepted_ev.and_then(|e| e.reported_at);
         let done_at = find_done_at(task, audits);
 
+        let has_assignee = task
+            .assignee_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
         let section = classify_section(task, area, merge_danger_door, done_at, current_ms);
+        let is_failure = has_failure_evidence(task, area, accepted_ev, audits);
         let area_violation = area.area_violation;
-        let (need_you, need_you_reason) =
-            compute_need_you(section, area_violation, merge_danger_door);
+        let (need_you, need_you_reason) = compute_need_you(
+            section,
+            area_violation,
+            merge_danger_door,
+            task.status.as_str(),
+            area.ci_status.as_deref(),
+            area.mergeable_state.as_deref(),
+            has_assignee,
+        );
         let (rail, agent_activity, forecast_live_in_min) =
-            build_rail_and_activity(task, section, audits, done_at, current_ms);
+            build_rail_and_activity(task, section, is_failure, audits, done_at, current_ms);
         let path_to_production =
-            build_path_to_production(task, area, section, merge_danger_door, audits, done_at);
+            build_path_to_production(task, area, section, is_failure, accepted_ev, audits, done_at);
 
         let member = task
             .assignee_id
@@ -1048,7 +1097,11 @@ pub fn build_inflight_board(
             "area_id": aid,
             "area_name": area_name,
             "section": section,
+            "status": task.status,
             "assignee": assignee,
+            "verifier_id": verifier_id,
+            "verifier_model": verifier_model,
+            "verified_at": verified_at,
             "stack": stack_val,
             "ci_status": area.ci_status,
             "mergeable_state": area.mergeable_state,
@@ -1100,13 +1153,24 @@ pub fn build_inflight_board(
         .iter()
         .filter(|it| it.get("need_you_reason").and_then(Value::as_str) == Some("one-way 리스크 확인"))
         .count();
+    let item_has_failed_rail = |it: &Value| -> bool {
+        it.get("rail")
+            .and_then(Value::as_array)
+            .is_some_and(|r| {
+                r.iter()
+                    .any(|s| s.get("kind").and_then(Value::as_str) == Some("failed"))
+            })
+    };
     let failing = need_you_items
         .iter()
+        .filter(|it| item_has_failed_rail(it))
+        .count();
+    let blocked = need_you_items
+        .iter()
         .filter(|it| {
-            matches!(
-                it.get("need_you_reason").and_then(Value::as_str),
-                Some("영역 위반(shared 분리)" | "CI/검증 실패 — 수정 담당자 없음")
-            )
+            !item_has_failed_rail(it)
+                && (it.get("section").and_then(Value::as_str) == Some("failing")
+                    || it.get("area_violation").and_then(Value::as_i64) == Some(1))
         })
         .count();
 
@@ -1152,6 +1216,7 @@ pub fn build_inflight_board(
             "to_approve": to_approve,
             "review_risk": review_risk,
             "failing": failing,
+            "blocked": blocked,
         },
         "next_live": next_live,
         "landed_count": landed_count,
@@ -1274,7 +1339,7 @@ mod tests {
         assert_eq!(summary["need_you_count"].as_i64(), Some(2));
         assert_eq!(
             summary["need_you_breakdown"],
-            json!({"to_approve": 0, "review_risk": 0, "failing": 2})
+            json!({"to_approve": 0, "review_risk": 0, "failing": 2, "blocked": 0})
         );
         assert_eq!(summary["landed_count"].as_i64(), Some(2));
         assert_eq!(summary["now_ms"].as_i64(), Some(now));
@@ -1290,9 +1355,7 @@ mod tests {
             .sum();
         assert_eq!(pct_sum, 100);
 
-        assert!(!summary["next_live"].is_null());
-        assert_eq!(summary["next_live"]["task_id"].as_str(), Some("T-03"));
-        assert_eq!(summary["next_live"]["pr_number"].as_i64(), Some(41));
+        assert!(summary["next_live"].is_null());
 
         let t05 = find_item(&board, "T-05");
         assert_eq!(t05["stack"]["group_id"].as_str(), Some("shared"));
@@ -1365,8 +1428,9 @@ mod tests {
         assert_eq!(t04["need_you"].as_bool(), Some(true));
         assert_eq!(
             t04["need_you_reason"].as_str(),
-            Some("CI/검증 실패 — 수정 담당자 없음")
+            Some("작업 차단됨 — 확인 필요")
         );
+        assert_eq!(t04["ci_status"].as_str(), Some("pending"));
 
         let t06 = find_item(&board, "T-06");
         assert_eq!(t06["section"].as_str(), Some("failing"));
@@ -1404,7 +1468,7 @@ mod tests {
         let t03_shipping = find_item(&board_shipping, "T-03");
         assert_eq!(t03_shipping["section"].as_str(), Some("shipping"));
         assert_eq!(t03_shipping["need_you"].as_bool(), Some(false));
-        assert!(!t03_shipping["forecast_live_in_min"].is_null());
+        assert!(t03_shipping["forecast_live_in_min"].is_null());
 
         let later = merge_time + SHIPPING_WINDOW_MS + 60_000;
         let board_shipped =
@@ -1432,11 +1496,9 @@ mod tests {
             .filter(|s| s["forecast"].as_bool().unwrap())
             .collect();
         assert!(!actual.is_empty());
-        assert!(!forecast.is_empty());
+        assert!(forecast.is_empty());
         assert!(actual.iter().all(|s| s["end_ms"].as_i64().unwrap() <= now));
-        assert!(forecast
-            .iter()
-            .all(|s| s["start_ms"].as_i64().unwrap() >= now));
+        assert!(t05["forecast_live_in_min"].is_null());
 
         let steps = t05["path_to_production"].as_array().unwrap();
         let step_names: Vec<&str> = steps
@@ -1547,5 +1609,345 @@ mod tests {
             json!({"min_ms": now - 60 * MIN_MS, "max_ms": now + 60 * MIN_MS})
         );
         assert_eq!(board["sections"].as_array().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn test_missing_ci_status_stays_null_and_blocked_reports_blocked_reason() {
+        let conn = setup_db();
+        let now = 1_700_000_000_000_i64;
+        conn.execute(
+            "INSERT INTO projects (project_id, repo, default_branch, ci_ready, drift_warn_n, created_at) VALUES (?1, ?2, 'main', 0, 20, ?3)",
+            params!["truth-proj", "insightflo/truth-proj", now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO devices (host_id, display_name, token_hash, status, last_seen_at, created_at) VALUES ('mac', 'Mac', 'tok-mac', 'active', ?1, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, active, created_at) VALUES ('mac-coder', 'mac', 'ag-mac', 'Mac Coder', 'coder', 1, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (
+                area_id, project_id, name, scope_globs, branch, branch_mode,
+                owner_host_id, base_commit, merge_order, branch_state,
+                ci_status, mergeable_state, area_violation, created_at
+            ) VALUES ('core-no-ci', 'truth-proj', 'core', '[\"crates/**\"]', 'area/core', 'direct', 'mac', 'abc', '[]', 'provisioned', NULL, NULL, 0, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (
+                task_id, project_id, area_id, title, priority, depends_on, sort_order,
+                assignee_id, status, attempt, pr_number, reworks, created_by, created_at, updated_at
+            ) VALUES
+                ('TR-RUN', 'truth-proj', 'core-no-ci', 'Running without CI', 'P1', '[]', 1, 'mac-coder', 'running', 1, 101, 0, 'human', ?1, ?2),
+                ('TR-BLK', 'truth-proj', 'core-no-ci', 'Blocked without CI', 'P1', '[]', 2, 'mac-coder', 'blocked', 1, 102, 0, 'human', ?1, ?2),
+                ('TR-BLK-UN', 'truth-proj', 'core-no-ci', 'Blocked unassigned without CI', 'P1', '[]', 3, NULL, 'blocked', 1, 103, 0, 'human', ?1, ?2)",
+            params![now - 30 * MIN_MS, now - 5 * MIN_MS],
+        )
+        .unwrap();
+
+        let board = build_inflight_board(&conn, Some("truth-proj"), Some(now)).unwrap();
+
+        let tr_run = find_item(&board, "TR-RUN");
+        assert!(tr_run["ci_status"].is_null());
+        assert!(tr_run["mergeable_state"].is_null());
+        assert_eq!(tr_run["section"].as_str(), Some("coding"));
+        assert_eq!(tr_run["need_you"].as_bool(), Some(false));
+        let run_pr_checks = tr_run["path_to_production"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["step"] == "pr_checks")
+            .unwrap();
+        assert_eq!(run_pr_checks["state"].as_str(), Some("pending"));
+
+        let tr_blk = find_item(&board, "TR-BLK");
+        assert!(tr_blk["ci_status"].is_null());
+        assert_eq!(tr_blk["section"].as_str(), Some("failing"));
+        assert_eq!(tr_blk["status"].as_str(), Some("blocked"));
+        assert_eq!(tr_blk["need_you"].as_bool(), Some(true));
+        let blk_reason = tr_blk["need_you_reason"].as_str().unwrap();
+        assert_eq!(blk_reason, "작업 차단됨 — 확인 필요");
+        assert!(!blk_reason.contains("CI"));
+        let blk_steps: HashMap<&str, &str> = tr_blk["path_to_production"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["step"].as_str().unwrap(), s["state"].as_str().unwrap()))
+            .collect();
+        assert_eq!(blk_steps["pr_checks"], "pending");
+        assert_eq!(blk_steps["verifier_pass"], "pending");
+        assert_eq!(blk_steps["human_review"], "pending");
+
+        let tr_blk_un = find_item(&board, "TR-BLK-UN");
+        assert_eq!(
+            tr_blk_un["need_you_reason"].as_str(),
+            Some("작업 차단됨 — 담당자 미배정")
+        );
+        assert_eq!(
+            board["summary"]["need_you_breakdown"]["failing"].as_i64(),
+            Some(0)
+        );
+        assert_eq!(
+            board["summary"]["need_you_breakdown"]["blocked"].as_i64(),
+            Some(2)
+        );
+        assert_eq!(
+            board["summary"]["time_breakdown_pct"]["failing"].as_i64(),
+            Some(0)
+        );
+        assert!(
+            board["summary"]["time_breakdown_pct"]["blocked"].as_i64().unwrap() > 0
+        );
+        for id in ["TR-BLK", "TR-BLK-UN"] {
+            let item = find_item(&board, id);
+            let rail = item["rail"].as_array().unwrap();
+            assert!(
+                rail.iter().all(|s| s["kind"] != "failed" && s["label"] != "Failed"),
+                "{id} without CI/rework failure must not show Failed segment"
+            );
+            assert!(
+                rail.iter().any(|s| s["kind"] == "blocked" && s["label"] == "Blocked" && s["status"] == "blocked"),
+                "{id} without CI/rework failure must show Blocked segment"
+            );
+        }
+    }
+
+    #[test]
+    fn test_blocked_without_ci_vs_real_failure_evidence() {
+        let conn = setup_db();
+        let now = 1_700_000_000_000_i64;
+        conn.execute(
+            "INSERT INTO projects (project_id, repo, default_branch, ci_ready, drift_warn_n, created_at) VALUES ('fail-ev', 'insightflo/fail-ev', 'main', 0, 20, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO devices (host_id, display_name, token_hash, status, last_seen_at, created_at) VALUES
+                ('mac', 'Mac', 'tok-mac', 'active', ?1, ?1),
+                ('win', 'Win', 'tok-win', 'active', ?1, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (
+                area_id, project_id, name, scope_globs, branch, branch_mode,
+                owner_host_id, base_commit, merge_order, branch_state,
+                ci_status, mergeable_state, area_violation, created_at
+            ) VALUES
+                ('area-no-ci', 'fail-ev', 'no-ci', '[\"a/**\"]', 'area/no-ci', 'direct', 'mac', 'abc', '[]', 'active', NULL, NULL, 0, ?1),
+                ('area-ci-fail', 'fail-ev', 'ci-fail', '[\"b/**\"]', 'area/ci-fail', 'direct', 'mac', 'abc', '[]', 'active', 'failing', 'clean', 0, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (
+                task_id, project_id, area_id, title, priority, depends_on, sort_order,
+                status, attempt, pr_number, reworks, created_by, created_at, updated_at
+            ) VALUES
+                ('BLK-PLAIN', 'fail-ev', 'area-no-ci', 'Plain blocked no CI', 'P1', '[]', 1, 'blocked', 1, NULL, 0, 'human', ?1, ?2),
+                ('BLK-CI', 'fail-ev', 'area-ci-fail', 'Blocked with CI failing', 'P1', '[]', 2, 'blocked', 1, 401, 0, 'human', ?1, ?2),
+                ('BLK-REWORK', 'fail-ev', 'area-no-ci', 'Blocked with rework', 'P1', '[]', 3, 'blocked', 2, 402, 1, 'human', ?1, ?2),
+                ('BLK-EVFAIL', 'fail-ev', 'area-no-ci', 'Blocked with failing evidence', 'P1', '[]', 4, 'blocked', 1, 403, 0, 'human', ?1, ?2)",
+            params![now - 30 * MIN_MS, now - 5 * MIN_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO evidence (
+                evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                target_head, decision, producer_model, merge_danger_door,
+                merge_danger_rad, reporter_host_id, reporter_peer_id,
+                verdict_sha256, payload_path, valid, reject_reason,
+                reported_at, received_at
+            ) VALUES ('EV-FAIL', 'idem-ev-fail', 'BLK-EVFAIL', 'fk1', 'fail', 'aaa', 'fail', 'claude', 'two-way', 'low', 'win', 'win-ver', '0000', '/tmp/f.json', 1, NULL, ?1, ?1)",
+            params![now - 5 * MIN_MS],
+        )
+        .unwrap();
+
+        let board = build_inflight_board(&conn, Some("fail-ev"), Some(now)).unwrap();
+
+        // Plain blocked task with no CI and no rework/fail evidence -> blocked, NOT failed
+        let plain = find_item(&board, "BLK-PLAIN");
+        let plain_rail = plain["rail"].as_array().unwrap();
+        assert_eq!(plain_rail[0]["kind"].as_str(), Some("blocked"));
+        assert_eq!(plain_rail[0]["label"].as_str(), Some("Blocked"));
+        assert_eq!(plain_rail[0]["status"].as_str(), Some("blocked"));
+        let plain_agent_exec = plain["path_to_production"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["step"] == "agent_exec")
+            .unwrap();
+        assert_eq!(plain_agent_exec["state"].as_str(), Some("blocked"));
+
+        // Tasks with CI failing, reworks > 0, or valid fail evidence -> Failed
+        for id in ["BLK-CI", "BLK-REWORK", "BLK-EVFAIL"] {
+            let item = find_item(&board, id);
+            let rail = item["rail"].as_array().unwrap();
+            assert!(
+                rail.iter().any(|s| s["kind"] == "failed" && s["label"] == "Failed" && s["status"] == "failed"),
+                "{id} with failure evidence must produce Failed segment"
+            );
+        }
+
+        assert_eq!(board["summary"]["need_you_breakdown"]["failing"].as_i64(), Some(3));
+        assert_eq!(board["summary"]["need_you_breakdown"]["blocked"].as_i64(), Some(1));
+        assert!(board["summary"]["time_breakdown_pct"]["failing"].as_i64().unwrap() > 0);
+        assert!(board["summary"]["time_breakdown_pct"]["blocked"].as_i64().unwrap() > 0);
+    }
+
+    #[test]
+    fn test_verifier_only_from_accepted_evidence_never_assignee() {
+        let conn = setup_db();
+        let now = 1_700_000_000_000_i64;
+        conn.execute(
+            "INSERT INTO projects (project_id, repo, default_branch, ci_ready, drift_warn_n, created_at) VALUES ('ev-proj', 'insightflo/ev-proj', 'main', 1, 20, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO devices (host_id, display_name, token_hash, status, last_seen_at, created_at) VALUES
+                ('mac', 'Mac', 'tok-mac', 'active', ?1, ?1),
+                ('win', 'Win', 'tok-win', 'active', ?1, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO members (peer_id, host_id, agent_id, display_name, role, active, created_at) VALUES
+                ('mac-coder', 'mac', 'ag-mac', 'Mac Coder', 'coder', 1, ?1),
+                ('win-verifier', 'win', 'ag-win', 'Win Verifier', 'verifier', 1, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (
+                area_id, project_id, name, scope_globs, branch, branch_mode,
+                owner_host_id, base_commit, merge_order, branch_state,
+                ci_status, mergeable_state, area_violation, created_at
+            ) VALUES ('ev-core', 'ev-proj', 'core', '[\"crates/**\"]', 'area/core', 'direct', 'mac', 'abc', '[]', 'active', NULL, NULL, 0, ?1)",
+            params![now - HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (
+                task_id, project_id, area_id, title, priority, depends_on, sort_order,
+                assignee_id, verifier_id, status, attempt, pr_number, reworks, created_by, created_at, updated_at
+            ) VALUES ('EV-TASK', 'ev-proj', 'ev-core', 'Verify me', 'P1', '[]', 1, 'mac-coder', 'win-verifier', 'verifying', 1, 201, 0, 'human', ?1, ?2)",
+            params![now - 30 * MIN_MS, now - 5 * MIN_MS],
+        )
+        .unwrap();
+
+        // No evidence at all -> verifier fields MUST remain null (never assignee or planned verifier_id)
+        let board_none = build_inflight_board(&conn, Some("ev-proj"), Some(now)).unwrap();
+        let item_none = find_item(&board_none, "EV-TASK");
+        assert!(item_none["verifier_id"].is_null());
+        assert!(item_none["verifier_model"].is_null());
+        assert!(item_none["verified_at"].is_null());
+
+        // Rejected evidence (valid = 0) -> verifier fields MUST still remain null
+        conn.execute(
+            "INSERT INTO evidence (
+                evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                target_head, decision, producer_model, merge_danger_door,
+                merge_danger_rad, reporter_host_id, reporter_peer_id,
+                verdict_sha256, payload_path, valid, reject_reason,
+                reported_at, received_at
+            ) VALUES ('EV-REJ', 'idem-rej', 'EV-TASK', 'fk1', 'pass', 'aaa', 'pass', 'bad-model', 'two-way', 'low', 'mac', 'mac-coder', '0000', '/tmp/rej.json', 0, 'same_device_verifier', ?1, ?1)",
+            params![now - 10 * MIN_MS],
+        )
+        .unwrap();
+        let board_rej = build_inflight_board(&conn, Some("ev-proj"), Some(now)).unwrap();
+        let item_rej = find_item(&board_rej, "EV-TASK");
+        assert!(item_rej["verifier_id"].is_null());
+        assert!(item_rej["verifier_model"].is_null());
+        assert!(item_rej["verified_at"].is_null());
+
+        // Accepted evidence (valid = 1) -> verifier fields reflect the accepted evidence record
+        let reported_at = now - 3 * MIN_MS;
+        conn.execute(
+            "INSERT INTO evidence (
+                evidence_id, idempotency_key, task_id, fork_id, fork_status,
+                target_head, decision, producer_model, merge_danger_door,
+                merge_danger_rad, reporter_host_id, reporter_peer_id,
+                verdict_sha256, payload_path, valid, reject_reason,
+                reported_at, received_at
+            ) VALUES ('EV-OK', 'idem-ok', 'EV-TASK', 'fk2', 'pass', 'bbb', 'pass', 'claude-sonnet', 'two-way', 'low', 'win', 'win-verifier', '1111', '/tmp/ok.json', 1, NULL, ?1, ?1)",
+            params![reported_at],
+        )
+        .unwrap();
+        let board_ok = build_inflight_board(&conn, Some("ev-proj"), Some(now)).unwrap();
+        let item_ok = find_item(&board_ok, "EV-TASK");
+        assert_eq!(item_ok["verifier_id"].as_str(), Some("win-verifier"));
+        assert_eq!(item_ok["verifier_model"].as_str(), Some("claude-sonnet"));
+        assert_eq!(item_ok["verified_at"].as_i64(), Some(reported_at));
+    }
+
+    #[test]
+    fn test_no_invented_eta_or_forecast_segments_without_history() {
+        let conn = setup_db();
+        let now = 1_700_000_000_000_i64;
+        conn.execute(
+            "INSERT INTO projects (project_id, repo, default_branch, ci_ready, drift_warn_n, created_at) VALUES ('eta-proj', 'insightflo/eta-proj', 'main', 1, 20, ?1)",
+            params![now - 2 * HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO devices (host_id, display_name, token_hash, status, last_seen_at, created_at) VALUES ('mac', 'Mac', 'tok-mac', 'active', ?1, ?1)",
+            params![now - 2 * HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO areas (
+                area_id, project_id, name, scope_globs, branch, branch_mode,
+                owner_host_id, base_commit, merge_order, branch_state,
+                ci_status, mergeable_state, area_violation, created_at
+            ) VALUES ('eta-core', 'eta-proj', 'core', '[\"crates/**\"]', 'area/core', 'direct', 'mac', 'abc', '[]', 'active', 'passing', 'clean', 0, ?1)",
+            params![now - 2 * HOUR_MS],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (
+                task_id, project_id, area_id, title, priority, depends_on, sort_order,
+                status, attempt, pr_number, merge_sha, reworks, created_by, created_at, updated_at
+            ) VALUES
+                ('ETA-CODE', 'eta-proj', 'eta-core', 'Coding task', 'P1', '[]', 1, 'running', 1, 301, NULL, 0, 'human', ?1, ?2),
+                ('ETA-VER', 'eta-proj', 'eta-core', 'Verifying task', 'P1', '[]', 2, 'verifying', 1, 302, NULL, 0, 'human', ?1, ?2),
+                ('ETA-MQ', 'eta-proj', 'eta-core', 'Merge queue task', 'P1', '[]', 3, 'verified', 1, 303, NULL, 0, 'human', ?1, ?2),
+                ('ETA-SHIP', 'eta-proj', 'eta-core', 'Shipping task', 'P1', '[]', 4, 'done', 1, 304, 'abc1234', 0, 'human', ?1, ?2),
+                ('ETA-LAND', 'eta-proj', 'eta-core', 'Landed task', 'P1', '[]', 5, 'done', 1, 305, 'def5678', 0, 'human', ?3, ?4)",
+            params![now - 30 * MIN_MS, now - 5 * MIN_MS, now - 3 * HOUR_MS, now - 2 * HOUR_MS],
+        )
+        .unwrap();
+
+        let board = build_inflight_board(&conn, Some("eta-proj"), Some(now)).unwrap();
+        assert!(board["summary"]["next_live"].is_null());
+
+        for id in ["ETA-CODE", "ETA-VER", "ETA-MQ", "ETA-SHIP", "ETA-LAND"] {
+            let item = find_item(&board, id);
+            assert!(
+                item["forecast_live_in_min"].is_null(),
+                "{id} must not invent forecast_live_in_min"
+            );
+            let rail = item["rail"].as_array().unwrap();
+            assert!(
+                rail.iter()
+                    .all(|seg| !seg["forecast"].as_bool().unwrap_or(false)),
+                "{id} must not contain fabricated forecast segments"
+            );
+        }
+
+        let landed = find_item(&board, "ETA-LAND");
+        let deploy_seg = landed["rail"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|seg| seg["kind"] == "deploying")
+            .unwrap();
+        assert_eq!(deploy_seg["duration_ms"].as_i64(), Some(0));
     }
 }
