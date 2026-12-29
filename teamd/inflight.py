@@ -6,7 +6,10 @@ import json
 import sqlite3
 from typing import Any
 
-from .db import now_ms as _db_now_ms
+from .db import (
+    _task_device_presence_info,
+    now_ms as _db_now_ms,
+)
 
 MIN_MS = 60 * 1000
 SHIPPING_WINDOW_MS = 30 * MIN_MS
@@ -80,6 +83,13 @@ def _load_areas(conn: sqlite3.Connection, project_id: str | None) -> dict[str, d
 def _load_members(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     rows = conn.execute("SELECT * FROM members").fetchall()
     return {row["peer_id"]: dict(row) for row in rows}
+
+
+def _load_devices(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+    if not _table_exists(conn, "devices"):
+        return {}
+    rows = conn.execute("SELECT host_id, status, last_seen_at FROM devices").fetchall()
+    return {row["host_id"]: dict(row) for row in rows}
 
 
 def _load_latest_evidence(conn: sqlite3.Connection, task_ids: list[str]) -> dict[str, dict[str, Any]]:
@@ -572,6 +582,7 @@ def build_inflight_board(
 
     areas = _load_areas(conn, project_id)
     members = _load_members(conn)
+    devices = _load_devices(conn)
     latest_evidence = _load_latest_evidence(conn, task_ids)
     audits_by_task = _load_audits(conn, task_ids)
     stack_map = _compute_stack_map(areas)
@@ -600,6 +611,16 @@ def build_inflight_board(
 
         assignee_id = task.get("assignee_id")
         member = members.get(assignee_id) if assignee_id else None
+        dev = devices.get(member["host_id"]) if member and member.get("host_id") else None
+        pres_info = _task_device_presence_info(
+            task.get("status"),
+            assignee_id,
+            dev.get("last_seen_at") if dev else None,
+            dev.get("status") if dev else None,
+            current_ms,
+        )
+        device_silent = pres_info["device_silent"]
+        device_silent_minutes = pres_info["device_silent_minutes"]
         assignee = {
             "peer_id": member["peer_id"] if member else assignee_id,
             "display_name": member["display_name"] if member else None,
@@ -608,6 +629,7 @@ def build_inflight_board(
                 member
                 and member.get("active")
                 and task.get("status") in ("running", "accepted", "dispatched")
+                and not device_silent
             ),
         }
 
@@ -640,6 +662,11 @@ def build_inflight_board(
             "mergeable_state": area.get("mergeable_state"),
             "area_violation": area_violation,
             "merge_danger_door": merge_danger_door,
+            "device_presence": pres_info["device_presence"],
+            "device_silent": device_silent,
+            "device_silent_minutes": device_silent_minutes,
+            "maybe_stuck": pres_info["maybe_stuck"],
+            "stuck_reason": pres_info["stuck_reason"],
             "reworks": int(task.get("reworks") or 0),
             "attempt": int(task.get("attempt") or 0),
             "need_you": need_you,
