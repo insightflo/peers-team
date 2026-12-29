@@ -420,6 +420,7 @@
             <input type="text" id="uxiAcNewInp" placeholder="+ 완료 기준 추가 (예: 유닛테스트 통과)" autocomplete="off">
             <button type="button" class="btn sm primary" id="btnUxiAcAdd">추가</button>
           </div>
+          <div id="uxiAcInlineErr" role="alert" style="color:var(--red);font-size:11.5px;margin-top:4px" hidden></div>
         </div>
       </div>
     `;
@@ -463,7 +464,7 @@
               <div class="f-group full"><label>과제 제목</label><input id="itTitle" value="${esc(t.title)}"></div>
               <div class="f-group"><label>시작일</label><input id="itStart" type="date" value="${fmtIsoInput(t.start_at)}"></div>
               <div class="f-group"><label>마감일</label><input id="itDue" type="date" value="${fmtIsoInput(t.due_at)}"></div>
-              <div class="f-group"><label>선행 의존 (쉼표 구분)</label><input id="itDeps" value="${esc(parseList(t.depends_on).join(', '))}" placeholder="T-01, T-02"></div>
+              <div class="f-group"><label>선행 의존 (쉼표 구분)</label><input id="itDeps" value="${esc(parseList(t.depends_on).join(', '))}" placeholder="T-01, T-02"><div id="itDepsErr" role="alert" style="color:var(--red);font-size:11px;margin-top:2px" hidden></div></div>
               <div class="f-group"><label>상위 작업 ID</label><input id="itParent" value="${esc(t.parent_task_id || '')}" placeholder="예: T-01"></div>
               <div class="f-group"><label>담당자</label><input id="itAssignee" value="${esc(t.assignee_id || '')}"></div>
               <div class="f-group"><label>우선순위</label>
@@ -479,6 +480,7 @@
               <button class="btn sm primary" id="btnSaveTaskInsp" style="flex:1">저장</button>
               <button class="btn sm emerald" id="btnDoneTaskInsp">완료 처리</button>
             </div>
+            <div id="taskSaveInlineErr" role="alert" style="color:var(--red);font-size:11.5px;margin-top:4px" ${opts && opts.notice ? '' : 'hidden'}>${opts && opts.notice ? esc(opts.notice) : ''}</div>
           </div>
         </details>
       </div>
@@ -490,12 +492,40 @@
     `, { type: 'task', id: t.task_id, title: t.title, data: t });
     bindMobInspJumpChips();
 
+    const isDepValidationMsg = msg => /depend|cycle|순환|의존|자기\s*자신|self|short|invalid|not\s*found|찾을 수 없|유효|존재하지/i.test(String(msg || ''));
+    const buildTaskPatchBody = payload => (
+      t.version !== undefined && t.version !== null && Number.isFinite(Number(t.version))
+        ? { ...payload, expected_version: Number(t.version) }
+        : payload
+    );
+    const showInlineTaskErr = (elId, msg) => {
+      const box = document.getElementById(elId);
+      if (!box) return;
+      if (msg) {
+        box.textContent = String(msg);
+        box.hidden = false;
+      } else {
+        box.textContent = '';
+        box.hidden = true;
+      }
+    };
+    const handleTaskConflictReload = async (errSlotId) => {
+      const conflictMsg = '그사이 바뀌었어요';
+      showInlineTaskErr(errSlotId, conflictMsg);
+      toast(`${conflictMsg} — 최신 내용으로 다시 불러왔습니다.`, 'warn');
+      await refreshAll();
+      const fresh = (state.tasks || []).find(x => x.task_id === t.task_id);
+      if (fresh) await openTaskInspector(fresh, { notice: conflictMsg });
+    };
+
     document.getElementById('btnSaveTaskInsp').addEventListener('click', async () => {
+      showInlineTaskErr('itDepsErr', '');
+      showInlineTaskErr('taskSaveInlineErr', '');
       try {
         const deps = document.getElementById('itDeps').value.split(',').map(s => s.trim()).filter(Boolean);
         const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}`, {
           method: 'PATCH',
-          body: JSON.stringify({
+          body: JSON.stringify(buildTaskPatchBody({
             title: document.getElementById('itTitle').value.trim(),
             start_at: parseIsoDateMs(document.getElementById('itStart').value, false),
             due_at: parseIsoDateMs(document.getElementById('itDue').value, true),
@@ -508,11 +538,24 @@
             spec_url: document.getElementById('itSpecUrl').value.trim() || null,
             issue_number: document.getElementById('itIssueNum').value ? Number(document.getElementById('itIssueNum').value) : null,
             issue_url: document.getElementById('itIssueUrl').value.trim() || null
-          })
+          }))
         });
+        if (r && r.version !== undefined && r.version !== null) t.version = r.version;
         toast('과제가 저장되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         await refreshAll();
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        if (err && err.status === 409) {
+          await handleTaskConflictReload('taskSaveInlineErr');
+          return;
+        }
+        const msg = String(err?.message || '저장에 실패했습니다.');
+        showInlineTaskErr('taskSaveInlineErr', msg);
+        if (isDepValidationMsg(msg)) {
+          showInlineTaskErr('itDepsErr', msg);
+          document.getElementById('itDeps')?.focus();
+        }
+        toast(msg, 'err');
+      }
     });
     document.getElementById('btnDoneTaskInsp').addEventListener('click', async () => {
       try {
@@ -569,8 +612,9 @@
     const uxiPatchCriteria = async next => {
       const r = await api(`/api/tasks/${encodeURIComponent(t.task_id)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ acceptance_criteria: next })
+        body: JSON.stringify(buildTaskPatchBody({ acceptance_criteria: next }))
       });
+      if (r && r.version !== undefined && r.version !== null) t.version = r.version;
       const applied = Array.isArray(r?.acceptance_criteria) ? r.acceptance_criteria : next;
       t.acceptance_criteria = applied;
       uxiAcItems.length = 0;
@@ -583,6 +627,7 @@
       const cb = ev.target.closest('input[type="checkbox"][data-uxi-ac-idx]');
       if (!cb) return;
       const idx = Number(cb.dataset.uxiAcIdx);
+      showInlineTaskErr('uxiAcInlineErr', '');
       try {
         const r = await uxiPatchCriteria(uxiAcItems.map((it, i) => (i === idx ? { ...it, done: cb.checked } : { ...it })));
         cb.closest('.uxi-check-row')?.classList.toggle('is-done', cb.checked);
@@ -590,21 +635,36 @@
         toast('완료 기준이 갱신되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         renderMainView();
       } catch (err) {
-        toast(err.message, 'err');
         cb.checked = !cb.checked;
+        if (err && err.status === 409) {
+          await handleTaskConflictReload('uxiAcInlineErr');
+          return;
+        }
+        const msg = String(err?.message || '완료 기준 갱신 실패');
+        showInlineTaskErr('uxiAcInlineErr', msg);
+        toast(msg, 'err');
       }
     });
     document.getElementById('btnUxiAcAdd')?.addEventListener('click', async () => {
       const inp = document.getElementById('uxiAcNewInp');
       const txt = (inp?.value || '').trim();
       if (!txt) return toast('완료 기준 내용을 입력하세요.', 'err');
+      showInlineTaskErr('uxiAcInlineErr', '');
       try {
         const r = await uxiPatchCriteria([...uxiAcItems.map(it => ({ ...it })), { id: `ac-${uxiAcItems.length + 1}`, text: txt, done: false }]);
         if (inp) inp.value = '';
         uxiRefreshChecklist();
         toast('완료 기준이 추가되었습니다.', 'ok', undoToastAction(r?._undoEntryId));
         renderMainView();
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        if (err && err.status === 409) {
+          await handleTaskConflictReload('uxiAcInlineErr');
+          return;
+        }
+        const msg = String(err?.message || '완료 기준 추가 실패');
+        showInlineTaskErr('uxiAcInlineErr', msg);
+        toast(msg, 'err');
+      }
     });
 
     document.querySelectorAll('#inspBody [data-uxi-spec][data-copy-text]').forEach(elm => elm.addEventListener('click', async e => {

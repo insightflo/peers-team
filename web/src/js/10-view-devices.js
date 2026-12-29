@@ -278,6 +278,10 @@
       const r = await api('/api/people');
       state.people = Array.isArray(r.people) ? r.people : [];
       state.peopleSignInEnabled = Boolean(r.sign_in_enabled);
+      state.peoplePublicUrl = String(r.public_url || '');
+      state.peoplePublicUrlConfigured = Boolean(r.public_url_configured);
+      state.peopleIsLoopbackUrl = Boolean(r.is_loopback_url);
+      state.peopleUrlWarning = String(r.warning || '');
     } catch { /* owner 전용 등 실패 시 기존 데이터 유지 */ }
   }
 
@@ -322,6 +326,11 @@
           <button type="button" class="btn xs" data-people-open-access>${icoSvg('gear', 12)} 로그인 기기 · QR 설정 열기</button>
         </div>
       </div>`;
+    const loopbackWarnHtml = state.peopleIsLoopbackUrl ? `
+      <div class="uxi-people-warn uxi-people-loopback-warn" role="alert" data-people-loopback-warn>
+        <b>${icoSvg('alert', 13)} 초대 주소가 로컬(loopback)입니다 — 외부 팀원이 접속할 수 없습니다</b>
+        <span>${esc(state.peopleUrlWarning || '초대 링크를 만들기 전에 public_url을 외부에서 접속 가능한 주소(도메인·터널 URL)로 설정하세요.')}${state.peoplePublicUrl ? ` (현재: <code>${esc(state.peoplePublicUrl)}</code>)` : ''}</span>
+      </div>` : '';
     const joinHtml = join ? `
       <div class="uxi-join-result" role="status">
         <b>${icoSvg('check', 12)} ${esc(join.label)} 초대 링크가 만들어졌습니다 (1회용)</b>
@@ -381,6 +390,7 @@
           </div>
         </div>
         ${warnHtml}
+        ${loopbackWarnHtml}
         ${joinHtml}
         <div class="uxi-people-form" role="group" aria-label="팀원 초대 링크 만들기">
           <div class="uxi-people-form-fields">
