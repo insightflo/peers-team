@@ -113,8 +113,9 @@
 .wbs-row.wbs-ms-row{background:var(--surface-2);border-top:1px solid var(--border-2);font-weight:700}
 .wbs-ms-row .wbs-title-txt{font-weight:700;color:var(--text)}
 @media(min-width:821px){
-  .wbs-row .wbs-act-desktop{opacity:0;pointer-events:none;transition:opacity .14s}
-  .wbs-row:hover .wbs-act-desktop,.wbs-row:focus-within .wbs-act-desktop,.wbs-row.selected .wbs-act-desktop{opacity:1;pointer-events:auto}
+  .wbs-row .wbs-act-desktop,.wbs-row [data-wbs-bcast]{opacity:0;pointer-events:none;transition:opacity .14s}
+  .wbs-row:hover .wbs-act-desktop,.wbs-row:focus-within .wbs-act-desktop,.wbs-row.selected .wbs-act-desktop,
+  .wbs-row:hover [data-wbs-bcast],.wbs-row:focus-within [data-wbs-bcast],.wbs-row.selected [data-wbs-bcast]{opacity:1;pointer-events:auto}
 }
 .task-card .uxi-card-ctx{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px}
 .task-card .uxi-card-ctx .uxi-ctx-chip{
