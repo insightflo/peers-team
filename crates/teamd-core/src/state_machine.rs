@@ -245,6 +245,20 @@ pub fn assign_task(
                 .filter(|dep_id| dep_status_map.get(dep_id).map(String::as_str) != Some("done"))
                 .collect();
             if !unfinished.is_empty() {
+                let cancelled: Vec<String> = unfinished
+                    .iter()
+                    .filter(|dep_id| {
+                        dep_status_map.get(*dep_id).map(String::as_str) == Some("cancelled")
+                    })
+                    .cloned()
+                    .collect();
+                if !cancelled.is_empty() {
+                    return Err(DbError::Validation(format!(
+                        "Task {task_id} has cancelled dependencies ({}); update depends_on or cancel this task (unfinished: {}).",
+                        cancelled.join(", "),
+                        unfinished.join(", ")
+                    )));
+                }
                 return Err(DbError::Validation(format!(
                     "Task {task_id} has unfinished dependencies: {}",
                     unfinished.join(", ")
@@ -1206,6 +1220,28 @@ mod tests {
         let err = assign_task(&conn, "T-DONE", "coder-2", None, "human", Some(16), Some(BASE_TS))
             .unwrap_err();
         assert_eq!(db_error_status_code(&err), 409);
+
+        // 6. Cancelled dependency produces explicit diagnostic message
+        insert_task(&conn, "T-CDEP", "area-api", "cancelled", &[], None, 0, None, None, BASE_TS);
+        insert_task(
+            &conn,
+            "T-CCHILD",
+            "area-api",
+            "queued",
+            &["T-CDEP"],
+            None,
+            0,
+            None,
+            None,
+            BASE_TS,
+        );
+        let err = assign_task(&conn, "T-CCHILD", "coder-2", None, "human", Some(17), Some(BASE_TS))
+            .unwrap_err();
+        assert_eq!(db_error_status_code(&err), 400);
+        assert!(
+            err.to_string().contains("cancelled dependencies (T-CDEP)"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
