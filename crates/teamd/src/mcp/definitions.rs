@@ -406,7 +406,8 @@ pub(super) fn mcp_tool_definitions() -> Value {
                     "fork_id": { "type": "string" },
                     "target_head": { "type": "string", "description": "Optional commit hash from `git rev-parse HEAD` used to link verification evidence to this task." },
                     "phase": { "type": "string" },
-                    "task_kind": { "type": "string" }
+                    "task_kind": { "type": "string" },
+                    "ack_comment_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional task comment IDs received in a previous heartbeat's pending_notes to acknowledge as read." }
                 }
             }
         },
