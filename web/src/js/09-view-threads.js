@@ -92,17 +92,61 @@
     }
   }
 
+  function isEndpointMissingError(err) {
+    const st = err && (err.status || err.statusCode);
+    return st === 404 || st === 405;
+  }
+
+  async function restoreAreaProposal(areaId, areaName = '', opts = {}) {
+    const id = String(areaId || '').trim();
+    if (!id) throw new Error('영역 정보를 찾을 수 없어요.');
+    try {
+      await api(`/api/areas/${encodeURIComponent(id)}/restore`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+    } catch (err) {
+      if (!isEndpointMissingError(err)) throw err;
+    }
+    clearRejectedAreaLocal(id);
+    if (!opts.silent) {
+      const label = areaName || ((state.areas || []).find(a => a && a.area_id === id)?.name) || '새 영역';
+      toast(`${label}을(를) 다시 승인 후보에 올렸어요.`, 'ok');
+      await refreshAll();
+    }
+  }
+
   async function rejectAreaProposal(areaId, reason = '', areaName = '') {
     const id = String(areaId || '').trim();
     if (!id) throw new Error('영역 정보를 찾을 수 없어요.');
-    saveRejectedAreaLocal(id, reason);
+    const trimmedReason = String(reason || '').trim();
+    const payload = trimmedReason ? { reason: trimmedReason } : {};
+    let usedFallback = false;
+    try {
+      await api(`/api/areas/${encodeURIComponent(id)}/reject`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      clearRejectedAreaLocal(id);
+    } catch (err) {
+      if (isEndpointMissingError(err)) {
+        usedFallback = true;
+        saveRejectedAreaLocal(id, trimmedReason);
+      } else {
+        throw err;
+      }
+    }
     const label = areaName || ((state.areas || []).find(a => a && a.area_id === id)?.name) || '새 영역';
     toast(`${label}을(를) 받지 않기로 했어요.`, 'ok', {
       label: '되돌리기',
       onClick: async () => {
-        clearRejectedAreaLocal(id);
-        toast(`${label}을(를) 다시 승인 후보에 올렸어요.`, 'ok');
-        await refreshAll();
+        if (usedFallback) {
+          clearRejectedAreaLocal(id);
+          toast(`${label}을(를) 다시 승인 후보에 올렸어요.`, 'ok');
+          await refreshAll();
+        } else {
+          await restoreAreaProposal(id, label);
+        }
       }
     });
     await refreshAll();
@@ -832,6 +876,7 @@
     window.saveRejectedAreaLocal = saveRejectedAreaLocal;
     window.clearRejectedAreaLocal = clearRejectedAreaLocal;
     window.rejectAreaProposal = rejectAreaProposal;
+    window.restoreAreaProposal = restoreAreaProposal;
     window.rejectTaskProposal = rejectTaskProposal;
     window.openRefKeepTab = openRefKeepTab;
     ensureDecUxGlobalBindings();

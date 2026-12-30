@@ -2821,7 +2821,12 @@
     const rejectedAreasMap = (typeof loadRejectedAreasLocal === 'function')
       ? loadRejectedAreasLocal()
       : ((typeof hmGetRejectedAreasMap === 'function') ? hmGetRejectedAreasMap() : {});
-    const rejectedAreaInfo = !rfApproved && rejectedAreasMap && rejectedAreasMap[a.area_id] ? rejectedAreasMap[a.area_id] : null;
+    const rawRejection = (typeof hmGetAreaRejection === 'function')
+      ? hmGetAreaRejection(a, rejectedAreasMap)
+      : ((a && (a.rejected_at || a.rejected_by))
+        ? { reason: String(a.rejected_reason || '').trim(), at: a.rejected_at ?? null, by: a.rejected_by ?? null, source: 'server' }
+        : (rejectedAreasMap && rejectedAreasMap[a.area_id] ? rejectedAreasMap[a.area_id] : null));
+    const rejectedAreaInfo = !rfApproved ? rawRejection : null;
     const rfAreaTasks = (state.tasks || []).filter(t => t.area_id === a.area_id);
     const activeTasks = inspSortTasksByUrgency(
       rfAreaTasks.filter(t => !isTaskProgressDoneStatus(t.status) && t.status !== 'cancelled')
@@ -3054,18 +3059,32 @@
     });
     document.getElementById('btnInspRejectAreaSubmit')?.addEventListener('click', async () => {
       const reason = String(document.getElementById('inspRejectAreaInput')?.value || '').trim();
-      if (typeof rejectAreaProposal === 'function') {
-        await rejectAreaProposal(a.area_id, reason, a.name);
-      } else {
-        toast(`${a.name || '새 영역'}을(를) 받지 않기로 했어요.`, 'ok');
+      try {
+        if (typeof rejectAreaProposal === 'function') {
+          await rejectAreaProposal(a.area_id, reason, a.name);
+        } else {
+          toast(`${a.name || '새 영역'}을(를) 받지 않기로 했어요.`, 'ok');
+        }
+        const latest = (state.areas || []).find(x => x && x.area_id === a.area_id) || a;
+        openAreaInspector(latest, opts);
+      } catch (err) {
+        toast((err && err.message) || '처리에 실패했어요.', 'err');
       }
-      openAreaInspector(a, opts);
     });
     document.getElementById('btnInspRestoreAreaProposal')?.addEventListener('click', async () => {
-      if (typeof clearRejectedAreaLocal === 'function') clearRejectedAreaLocal(a.area_id);
-      toast(`${a.name || '새 영역'}을(를) 다시 승인 후보에 올렸어요.`, 'ok');
-      await refreshAll();
-      openAreaInspector(a, opts);
+      try {
+        if (typeof restoreAreaProposal === 'function') {
+          await restoreAreaProposal(a.area_id, a.name);
+        } else {
+          if (typeof clearRejectedAreaLocal === 'function') clearRejectedAreaLocal(a.area_id);
+          toast(`${a.name || '새 영역'}을(를) 다시 승인 후보에 올렸어요.`, 'ok');
+          await refreshAll();
+        }
+        const latest = (state.areas || []).find(x => x && x.area_id === a.area_id) || a;
+        openAreaInspector(latest, opts);
+      } catch (err) {
+        toast((err && err.message) || '처리에 실패했어요.', 'err');
+      }
     });
   }
 
