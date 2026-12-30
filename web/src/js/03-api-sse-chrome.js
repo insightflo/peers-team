@@ -508,13 +508,38 @@
     const bss = document.getElementById('bottomSseStatus');
     if (bss && !state._apiOffline) bss.innerHTML = `<span class="dot ok"></span> ${state.sseConnected ? 'SSE 실시간 연결됨' : 'API 연결됨'}`;
 
-    // 프로젝트 스위처
+    // 프로젝트 선택기 (새 프로젝트 · 프로젝트 관리 통합)
     const pSel = document.getElementById('globalProjectSel');
-    const pOpts = [`<option value="">전체 포트폴리오 (${state.projects.length})</option>`]
-      .concat(state.projects.map(p => `<option value="${esc(p.project_id)}">${p.status === 'archived' ? '[보관] ' : ''}${esc(p.name)} (${esc(p.repo)})</option>`))
-      .concat([`<option value="__toggle_archived__">${state.includeArchived ? '— 종료·보관 프로젝트 숨기기 —' : '+ 종료·보관 프로젝트 포함하기...'}</option>`]);
-    pSel.innerHTML = pOpts.join('');
-    pSel.value = state.projectId;
+    if (pSel) {
+      if (!pSel._ptProjMenuBound) {
+        pSel._ptProjMenuBound = true;
+        pSel.addEventListener('change', e => {
+          const val = e.target.value;
+          if (val === '__new_project__') {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            e.target.value = state.projectId || '';
+            if (typeof openProjectModal === 'function') openProjectModal(null);
+            return;
+          }
+          if (val === '__edit_project__') {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            e.target.value = state.projectId || '';
+            const pid = activeProjectIdFallback();
+            const proj = (state.projects || []).find(x => x.project_id === pid);
+            if (proj && typeof openProjectModal === 'function') openProjectModal(proj);
+          }
+        }, true);
+      }
+      const pOpts = [`<option value="">전체 프로젝트 (${state.projects.length})</option>`]
+        .concat(state.projects.map(p => `<option value="${esc(p.project_id)}">${p.status === 'archived' ? '[보관] ' : ''}${esc(p.name)}${p.repo ? ` (${esc(p.repo)})` : ''}</option>`))
+        .concat([`<option value="__new_project__">+ 새 프로젝트</option>`])
+        .concat(state.projectId ? [`<option value="__edit_project__">프로젝트 관리</option>`] : [])
+        .concat([`<option value="__toggle_archived__">${state.includeArchived ? '보관 프로젝트 숨기기' : '보관 프로젝트 보기'}</option>`]);
+      pSel.innerHTML = pOpts.join('');
+      pSel.value = state.projectId;
+    }
 
     // 마일스톤 필터 (목표)
     const mSel = document.getElementById('globalMilestoneSel');
@@ -1809,11 +1834,40 @@
     }
   }
 
+  function syncHomeTitleForProject() {
+    if (state.tab !== 'portfolio') return;
+    const h = document.querySelector('#mainView .pf-toolbar-desktop h2.sec-title');
+    if (!h) return;
+    const curProj = state.projectId
+      ? (state.projects || []).find(p => p.project_id === state.projectId)
+      : null;
+    h.textContent = curProj ? curProj.name : '전체 프로젝트';
+  }
+
   function syncContextualTopChrome() {
     const msWrap = document.getElementById('globalMilestoneSel')?.closest('.pill-select');
     if (msWrap) msWrap.classList.toggle('is-ctx-hidden', !['wbs', 'tasks', 'areas', 'inflight'].includes(state.tab));
     const editBtn = document.getElementById('btnEditProjectTop');
     if (editBtn) editBtn.classList.toggle('is-ctx-hidden', !state.projectId);
+    const alertChip = document.getElementById('topAlertChip');
+    if (alertChip) {
+      const hideOnTab = state.tab === 'portfolio' || state.tab === 'threads';
+      alertChip.hidden = hideOnTab;
+      if (!alertChip._ptKeyBound) {
+        alertChip._ptKeyBound = true;
+        alertChip.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            alertChip.click();
+          }
+        });
+      }
+    }
+    const inspBtn = document.getElementById('btnToggleInspTop');
+    if (inspBtn) {
+      inspBtn.hidden = !Boolean(state.selected);
+    }
+    syncHomeTitleForProject();
   }
 
   function renderAllViewBackBarHtml(listTitle) {
@@ -1953,6 +2007,7 @@
     if (root) root.classList.toggle('insp-closed', !state.desktopInspOpen);
     const topBtn = document.getElementById('btnToggleInspTop');
     if (topBtn) {
+      topBtn.hidden = !Boolean(state.selected);
       topBtn.setAttribute('aria-pressed', state.desktopInspOpen ? 'true' : 'false');
       topBtn.classList.toggle('active', state.desktopInspOpen);
     }
@@ -2591,7 +2646,10 @@
     try {
       // MOB3-R06..R09: 현재 뷰 마킹 (모바일 전용 밀도 CSS 스코핑 · 데스크톱 무영향)
       if (el) el.dataset.view = curTab;
-      if (curTab === 'portfolio') renderPortfolioView(el);
+      if (curTab === 'portfolio') {
+        renderPortfolioView(el);
+        syncHomeTitleForProject();
+      }
       else if (curTab === 'wbs') renderWbsView(el);
       else if (curTab === 'tasks') renderTasksView(el);
       else if (curTab === 'areas') renderAreasView(el);

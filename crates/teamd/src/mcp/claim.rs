@@ -1382,3 +1382,65 @@ pub(crate) fn attach_skipped_link_metadata_notice(
         }
     }
 }
+
+/// Default batch size for pending task notes attached to a heartbeat response.
+pub(crate) const DEFAULT_PENDING_NOTES_LIMIT: usize = 20;
+
+/// Extract trimmed, non-empty string IDs from a JSON array field (e.g. `ack_comment_ids`).
+pub(crate) fn parse_ack_comment_ids(value: Option<&Value>) -> Vec<String> {
+    let Some(Value::Array(items)) = value else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Claim and attach undelivered direct task notes (`pending_notes`) to a heartbeat response,
+/// returning the delivered `comment_id`s for SSE publication.
+pub(crate) fn deliver_and_attach_pending_notes(
+    conn: &Connection,
+    task_id: &str,
+    recipient_host_id: &str,
+    target: &mut Value,
+) -> Vec<String> {
+    let notes = db::deliver_pending_task_notes(
+        conn,
+        task_id,
+        recipient_host_id,
+        DEFAULT_PENDING_NOTES_LIMIT,
+    )
+    .unwrap_or_default();
+    let delivered_ids: Vec<String> = notes
+        .iter()
+        .filter_map(|n| n.get("comment_id").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    if let Some(obj) = target.as_object_mut() {
+        obj.insert("pending_notes".to_string(), Value::Array(notes));
+    }
+    delivered_ids
+}
+
+/// Acknowledge task notes passed via a heartbeat's optional `ack_comment_ids` field,
+/// returning the acknowledged `comment_id`s for SSE publication.
+pub(crate) fn ack_notes_quietly(
+    conn: &Connection,
+    task_id: &str,
+    reader_host_id: &str,
+    comment_ids: &[String],
+) -> Vec<String> {
+    if comment_ids.is_empty() {
+        return Vec::new();
+    }
+    db::ack_task_notes(conn, task_id, reader_host_id, comment_ids)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|row| row.get("comment_id").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect()
+}

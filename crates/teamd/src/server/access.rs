@@ -573,7 +573,10 @@ pub(super) fn handle_access_session(state: &ServerState, access: &RequestAccess)
     )
 }
 
-/// `POST /api/access/pair` — issue a single-use, 10-minute pairing code.
+/// Default lifetime for newly issued one-time pairing codes (5 minutes).
+pub(super) const DEFAULT_PAIRING_TTL_SEC: i64 = 300;
+
+/// `POST /api/access/pair` — issue a single-use, 5-minute pairing code.
 pub(super) fn handle_access_pair(
     req: &HttpRequest,
     state: &ServerState,
@@ -599,7 +602,12 @@ pub(super) fn handle_access_pair(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    let ttl_sec = body.get("ttl_sec").and_then(Value::as_i64).unwrap_or(600);
+    // Normalize omitted or non-positive TTL here so it uses the 5-minute default
+    // rather than falling back to teamd-core's legacy 10-minute default.
+    let ttl_sec = match body.get("ttl_sec").and_then(Value::as_i64) {
+        Some(v) if v > 0 => v,
+        _ => DEFAULT_PAIRING_TTL_SEC,
+    };
     let code = generate_pairing_code();
     let code_hash = hash_pairing_code(&code);
     let created_by = access.credential_id().map(str::to_string);
@@ -621,7 +629,7 @@ pub(super) fn handle_access_pair(
         json!({
             "code": code,
             "expires_at": created.get("expires_at").cloned().unwrap_or(Value::Null),
-            "ttl_sec": created.get("ttl_sec").cloned().unwrap_or(json!(600)),
+            "ttl_sec": created.get("ttl_sec").cloned().unwrap_or(json!(DEFAULT_PAIRING_TTL_SEC)),
             "pair_fragment": format!("#pair={code}"),
         }),
     )

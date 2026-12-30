@@ -89,6 +89,10 @@
     lastFocusedBeforeDrawer: null,
     lastFocusedTaskId: null,
     pollTimerId: null,
+    awayReadIds: new Set(),
+    awayNewlyUnblockedIds: new Set(),
+    awayLoadedForKey: "",
+    awayUnreadCount: 0,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1123,6 +1127,362 @@
     $("panelDevices").hidden = isTasks;
   }
 
+  function getAwayStorageSuffix() {
+    const pid = String(state.profile?.personId || "").trim();
+    return pid ? `.${pid}` : "";
+  }
+
+  function getAwayKeys() {
+    const suf = getAwayStorageSuffix();
+    return {
+      lastSeen: suf ? `pt.me.lastSeenAt${suf}` : "pt.me.lastSeenAt",
+      readIds: `pt.me.awayRead${suf}`,
+      blockedDeps: `pt.me.blockedDeps${suf}`,
+      unblockedIds: `pt.me.newlyUnblocked${suf}`,
+    };
+  }
+
+  function safeLsGet(key) {
+    try {
+      return window.localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function safeLsSet(key, value) {
+    try {
+      window.localStorage.setItem(key, String(value));
+    } catch {
+      // Ignore storage errors (private mode / quota).
+    }
+  }
+
+  function safeLsRemove(key) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  function readJsonArraySet(key) {
+    const raw = safeLsGet(key);
+    if (!raw) return new Set();
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.map((x) => String(x || "")).filter(Boolean)) : new Set();
+    } catch {
+      return new Set();
+    }
+  }
+
+  function writeJsonSet(key, setObj) {
+    safeLsSet(key, JSON.stringify(Array.from(setObj)));
+  }
+
+  function ensureAwayStateLoaded() {
+    const keys = getAwayKeys();
+    if (state.awayLoadedForKey === keys.lastSeen) return;
+    state.awayLoadedForKey = keys.lastSeen;
+    state.awayReadIds = readJsonArraySet(keys.readIds);
+    state.awayNewlyUnblockedIds = readJsonArraySet(keys.unblockedIds);
+  }
+
+  function getOrInitMeLastSeenAt() {
+    const keys = getAwayKeys();
+    ensureAwayStateLoaded();
+    let lastSeen = parseTimestamp(safeLsGet(keys.lastSeen));
+    if (lastSeen === null || lastSeen <= 0) {
+      const legacy = keys.lastSeen !== "pt.me.lastSeenAt" ? parseTimestamp(safeLsGet("pt.me.lastSeenAt")) : null;
+      if (legacy !== null && legacy > 0) {
+        lastSeen = legacy;
+        safeLsSet(keys.lastSeen, String(lastSeen));
+      } else {
+        lastSeen = Date.now();
+        safeLsSet(keys.lastSeen, String(lastSeen));
+      }
+    }
+    return lastSeen;
+  }
+
+  function syncDocumentTitle() {
+    const unread = Number(state.awayUnreadCount || 0);
+    document.title = unread > 0 ? `(${unread}) 내 할일 — peers-team` : "내 할일 — peers-team";
+  }
+
+  function updateBlockedDepsSnapshot(taskMap) {
+    const keys = getAwayKeys();
+    ensureAwayStateLoaded();
+    const prevBlocked = readJsonArraySet(keys.blockedDeps);
+    const curBlocked = new Set();
+    let unblockedChanged = false;
+
+    for (const task of state.tasks) {
+      const id = taskIdOf(task);
+      if (!id) continue;
+      const st = String(task.status || "queued").trim().toLowerCase();
+      if (CLOSED_STATUSES.has(st)) continue;
+      const depInfo = getUnresolvedDependencyInfo(task, taskMap);
+      if (depInfo) {
+        curBlocked.add(id);
+      } else if (prevBlocked.has(id) && !state.awayReadIds.has(id)) {
+        state.awayNewlyUnblockedIds.add(id);
+        unblockedChanged = true;
+      }
+    }
+    writeJsonSet(keys.blockedDeps, curBlocked);
+    if (unblockedChanged) {
+      writeJsonSet(keys.unblockedIds, state.awayNewlyUnblockedIds);
+    }
+  }
+
+  function hasDependencyClosedSince(task, taskMap, sinceMs) {
+    const deps = parseDependsOn(task);
+    if (!deps.length) return false;
+    if (getUnresolvedDependencyInfo(task, taskMap)) return false;
+    for (const dep of deps) {
+      if (dep && typeof dep === "object") {
+        const dst = String(dep.status || "").trim().toLowerCase();
+        const dTs = parseTimestamp(dep.closed_at ?? dep.done_at ?? dep.completed_at ?? dep.updated_at);
+        if (CLOSED_STATUSES.has(dst) && dTs !== null && dTs > sinceMs) return true;
+      } else {
+        const depStr = String(dep || "").trim();
+        if (depStr && taskMap && taskMap.has(depStr)) {
+          const dt = taskMap.get(depStr);
+          const dst = String(dt?.status || "").trim().toLowerCase();
+          const dTs = parseTimestamp(dt?.closed_at ?? dt?.done_at ?? dt?.completed_at ?? dt?.updated_at);
+          if (CLOSED_STATUSES.has(dst) && dTs !== null && dTs > sinceMs) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function collectAwayChanges(taskMap) {
+    if (!state.loadedOnce || state.signedOut) return [];
+    const lastSeenAt = getOrInitMeLastSeenAt();
+    ensureAwayStateLoaded();
+    const items = [];
+    const seenTaskIds = new Set();
+
+    for (const rawTask of state.tasks) {
+      const id = taskIdOf(rawTask);
+      if (!id || seenTaskIds.has(id) || state.awayReadIds.has(id)) continue;
+      const task = mergeTaskData(rawTask);
+      const st = String(task.status || "queued").trim().toLowerCase();
+      if (CLOSED_STATUSES.has(st)) continue;
+
+      let reason = "";
+      let atMs = 0;
+
+      // Priority 1: returned task (return_feedback)
+      const rf = task.return_feedback && typeof task.return_feedback === "object" ? task.return_feedback : null;
+      const rfNote = rf ? String(rf.note || "").trim() : "";
+      const rfAt = rf ? parseTimestamp(rf.at) : null;
+      const rfEffectiveAt = rfAt !== null ? rfAt : parseTimestamp(task.updated_at);
+      if (rfNote && rfEffectiveAt !== null && rfEffectiveAt > lastSeenAt) {
+        reason = "돌려보내짐";
+        atMs = rfEffectiveAt;
+      }
+
+      // Priority 2: owner comments since lastSeenAt
+      if (!reason) {
+        const comments = Array.isArray(task.comments) ? task.comments : [];
+        let latestOwnerAt = null;
+        for (const c of comments) {
+          if (!c || typeof c !== "object") continue;
+          const actorRaw = String(c.actor ?? c.author ?? c.created_by ?? "").trim();
+          const actorName = String(c.author_name ?? c.actor_name ?? "").trim();
+          const isOwner = isOwnerActorToken(actorRaw) || isOwnerActorToken(actorName);
+          if (!isOwner) continue;
+          const cAt = parseTimestamp(c.created_at ?? c.at ?? c.timestamp);
+          if (cAt !== null && cAt > lastSeenAt && (latestOwnerAt === null || cAt > latestOwnerAt)) {
+            latestOwnerAt = cAt;
+          }
+        }
+        const metaOwnerAt = parseTimestamp(task.last_owner_comment_at);
+        if (metaOwnerAt !== null && metaOwnerAt > lastSeenAt && (latestOwnerAt === null || metaOwnerAt > latestOwnerAt)) {
+          latestOwnerAt = metaOwnerAt;
+        }
+        if (latestOwnerAt !== null) {
+          reason = "대표 댓글";
+          atMs = latestOwnerAt;
+        }
+      }
+
+      // Priority 3: newly unblocked (depends_on resolved)
+      if (!reason && (state.awayNewlyUnblockedIds.has(id) || hasDependencyClosedSince(task, taskMap, lastSeenAt))) {
+        reason = "앞선 일 끝남";
+        atMs = parseTimestamp(task.updated_at) || lastSeenAt + 1;
+      }
+
+      // Priority 4: newly assigned task
+      if (!reason) {
+        const assignedAt = parseTimestamp(task.assigned_at ?? task.human_assigned_at ?? task.created_at);
+        let auditAssignedAt = null;
+        const auditList = Array.isArray(task.audit) ? task.audit : [];
+        for (const a of auditList) {
+          if (!a || typeof a !== "object") continue;
+          const ev = String(a.event || "").trim().toLowerCase();
+          if (ev === "assigned" || ev === "human_assigned" || ev === "created" || ev === "task_created") {
+            const aAt = parseTimestamp(a.created_at ?? a.at ?? a.timestamp);
+            if (aAt !== null && aAt > lastSeenAt && (auditAssignedAt === null || aAt > auditAssignedAt)) {
+              auditAssignedAt = aAt;
+            }
+          }
+        }
+        const hitAt = (auditAssignedAt !== null && (assignedAt === null || auditAssignedAt > assignedAt))
+          ? auditAssignedAt
+          : ((assignedAt !== null && assignedAt > lastSeenAt) ? assignedAt : null);
+        if (hitAt !== null) {
+          reason = "새로 맡김";
+          atMs = hitAt;
+        }
+      }
+
+      if (reason) {
+        seenTaskIds.add(id);
+        items.push({
+          taskId: id,
+          title: String(task.title || "(제목 없음)"),
+          reason,
+          atMs,
+        });
+      }
+    }
+
+    items.sort((a, b) => b.atMs - a.atMs);
+    return items;
+  }
+
+  function markAwayTaskRead(taskId) {
+    const id = String(taskId || "").trim();
+    if (!id) return;
+    const keys = getAwayKeys();
+    ensureAwayStateLoaded();
+    state.awayReadIds.add(id);
+    writeJsonSet(keys.readIds, state.awayReadIds);
+    if (state.awayNewlyUnblockedIds.has(id)) {
+      state.awayNewlyUnblockedIds.delete(id);
+      writeJsonSet(keys.unblockedIds, state.awayNewlyUnblockedIds);
+    }
+  }
+
+  function dismissAllAwayChanges() {
+    const keys = getAwayKeys();
+    const nowMs = Date.now();
+    safeLsSet(keys.lastSeen, String(nowMs));
+    state.awayReadIds = new Set();
+    state.awayNewlyUnblockedIds = new Set();
+    safeLsRemove(keys.readIds);
+    safeLsRemove(keys.unblockedIds);
+    renderTasks();
+  }
+
+  function renderAwayChangesStrip(taskMap) {
+    const panelTasks = $("panelTasks");
+    if (!panelTasks) return;
+    let strip = $("awayChangesStrip");
+    if (!strip) {
+      strip = el("section", "panel-card");
+      strip.id = "awayChangesStrip";
+      strip.setAttribute("aria-label", "없는 동안 바뀐 것");
+      strip.style.marginBottom = "12px";
+      strip.style.padding = "10px 12px";
+      const anchor = $("tasksOverviewHead") || $("heroTaskSlot") || panelTasks.firstChild;
+      if (anchor) panelTasks.insertBefore(strip, anchor);
+      else panelTasks.appendChild(strip);
+    }
+
+    const items = collectAwayChanges(taskMap);
+    state.awayUnreadCount = items.length;
+    syncDocumentTitle();
+
+    if (items.length === 0) {
+      strip.replaceChildren();
+      strip.hidden = true;
+      return;
+    }
+
+    const head = el("div", "");
+    head.style.display = "flex";
+    head.style.alignItems = "center";
+    head.style.justifyContent = "space-between";
+    head.style.gap = "8px";
+    head.style.marginBottom = "6px";
+    head.style.flexWrap = "wrap";
+
+    const titleWrap = el("div", "");
+    titleWrap.style.display = "flex";
+    titleWrap.style.alignItems = "center";
+    titleWrap.style.gap = "6px";
+    const heading = el("strong", "", "없는 동안 바뀐 것");
+    heading.style.fontSize = "13px";
+    titleWrap.appendChild(heading);
+    const cnt = el("span", "count-badge tabular-nums", String(items.length));
+    titleWrap.appendChild(cnt);
+    head.appendChild(titleWrap);
+
+    const dismissBtn = el("button", "btn btn-secondary", "모두 확인");
+    dismissBtn.type = "button";
+    dismissBtn.style.minHeight = "30px";
+    dismissBtn.style.padding = "0 10px";
+    dismissBtn.style.fontSize = "12px";
+    dismissBtn.addEventListener("click", dismissAllAwayChanges);
+    head.appendChild(dismissBtn);
+
+    const list = el("ul", "");
+    list.style.listStyle = "none";
+    list.style.margin = "0";
+    list.style.padding = "0";
+    list.style.display = "flex";
+    list.style.flexDirection = "column";
+    list.style.gap = "4px";
+
+    for (const item of items) {
+      const li = el("li", "");
+      const rowBtn = el("button", "task-row-compact");
+      rowBtn.type = "button";
+      rowBtn.dataset.awayTaskId = item.taskId;
+      rowBtn.style.width = "100%";
+      rowBtn.style.textAlign = "left";
+      rowBtn.style.minHeight = "36px";
+      rowBtn.style.padding = "6px 8px";
+      rowBtn.style.display = "flex";
+      rowBtn.style.alignItems = "center";
+      rowBtn.style.gap = "8px";
+
+      const tag = el("span", "task-meta-chip", item.reason);
+      tag.style.flexShrink = "0";
+      rowBtn.appendChild(tag);
+
+      const titleSpan = el("span", "task-row-title", item.title);
+      titleSpan.style.flex = "1";
+      titleSpan.style.minWidth = "0";
+      titleSpan.style.overflow = "hidden";
+      titleSpan.style.textOverflow = "ellipsis";
+      titleSpan.style.whiteSpace = "nowrap";
+      rowBtn.appendChild(titleSpan);
+
+      if (item.atMs > 0) {
+        const timeSpan = el("span", "task-row-cue tabular-nums", formatRelativeKo(item.atMs));
+        timeSpan.style.flexShrink = "0";
+        rowBtn.appendChild(timeSpan);
+      }
+
+      rowBtn.addEventListener("click", () => {
+        markAwayTaskRead(item.taskId);
+        openTaskDrawer(item.taskId, rowBtn);
+      });
+      li.appendChild(rowBtn);
+      list.appendChild(li);
+    }
+
+    strip.replaceChildren(head, list);
+    strip.hidden = false;
+  }
+
   function applyProfile(data) {
     if (!data || typeof data !== "object") return;
     const person = data.person && typeof data.person === "object" ? data.person : data;
@@ -1142,7 +1502,7 @@
     if (menuNameEl) menuNameEl.textContent = state.profile.displayName;
     const menuBtnEl = $("accountMenuBtn");
     if (menuBtnEl) menuBtnEl.setAttribute("aria-label", `${state.profile.displayName} 계정 메뉴`);
-    document.title = `${state.profile.displayName}님의 할일 — peers-team`;
+    syncDocumentTitle();
   }
 
   function renderTaskCard(task, classification = { section: "closed", waitingReason: "" }) {
@@ -1509,6 +1869,11 @@
       const id = taskIdOf(task);
       if (id) taskMap.set(id, task);
     }
+
+    if (state.loadedOnce && !state.signedOut) {
+      updateBlockedDepsSnapshot(taskMap);
+    }
+    renderAwayChangesStrip(taskMap);
 
     const todoItems = [];
     const waitingOthersItems = [];
@@ -2051,6 +2416,14 @@
       const merged = findTaskById(id) || mergedDetail;
       renderDrawerData(merged, { preserveInputs: true });
     }
+    if (state.loadedOnce && !state.signedOut) {
+      const tMap = new Map();
+      for (const tk of state.tasks) {
+        const tid = taskIdOf(tk);
+        if (tid) tMap.set(tid, tk);
+      }
+      renderAwayChangesStrip(tMap);
+    }
   }
 
   function openTaskDrawer(id, triggerEl, options = {}) {
@@ -2059,6 +2432,7 @@
     state.lastFocusedBeforeDrawer = triggerEl || document.activeElement;
     state.lastFocusedTaskId = id;
     state.selectedTaskId = id;
+    markAwayTaskRead(id);
     const statusLower = String(task.status || "").toLowerCase();
     if (options.openCompleteForm && statusLower === "running" && !isAssignedToAgent(task)) {
       state.completeFormOpenFor = id;
