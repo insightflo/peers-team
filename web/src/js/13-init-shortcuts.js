@@ -196,17 +196,30 @@
       await refreshAll();
     });
 
-    // 검색 & Ctrl+K
+    // [9-04] 통합 찾기 팔레트 (클릭/포커스/'/'/Ctrl+K 모두 단일 #cmdBackdrop 사용)
     const sInp = document.getElementById('globalSearchInput');
     const sClr = document.getElementById('btnClearSearch');
     const sKbd = document.getElementById('searchKbdHint');
-    sInp.addEventListener('input', () => {
-      state.search = sInp.value;
-      syncSearchInputUi();
-      syncUrlHashState();
-      renderMainView();
-    });
-    sClr.addEventListener('click', () => {
+    let suppressSearchFocusOpenUntil = 0;
+    if (sInp) {
+      sInp.setAttribute('aria-haspopup', 'dialog');
+      sInp.setAttribute('aria-controls', 'cmdBackdrop');
+      sInp.placeholder = '검색 (할일·목표·결정·사람)...';
+      sInp.addEventListener('click', () => {
+        openCommandPalette(sInp.value || state.search || '');
+      });
+      sInp.addEventListener('focus', () => {
+        if (Date.now() < suppressSearchFocusOpenUntil) return;
+        openCommandPalette(sInp.value || state.search || '');
+      });
+      sInp.addEventListener('input', () => {
+        const val = sInp.value;
+        state.search = '';
+        syncSearchInputUi();
+        openCommandPalette(val);
+      });
+    }
+    sClr?.addEventListener('click', () => {
       state.search = '';
       syncSearchInputUi();
       syncUrlHashState();
@@ -343,35 +356,71 @@
           },
         });
       });
-      // 4. 할일 과제
+      // 4. 할일
       (state.tasks || []).slice(0, 80).forEach(tk => {
         catalog.push({
           id: `task:${tk.task_id}`,
-          group: '할일 과제',
+          group: '할일',
           icon: tk.status === 'blocked' ? 'warn' : 'check',
           title: tk.title || fmtHumanId(tk.task_id, 'task'),
-          sub: `${fmtHumanId(tk.task_id, 'task')} · ${tk.status}${tk.area_name ? ' · ' + tk.area_name : ''}`,
+          sub: `${fmtHumanId(tk.task_id, 'task')} · ${taskStatusKo(tk.status)}${tk.area_name ? ' · ' + tk.area_name : ''}`,
           kbd: '',
-          run: async () => {
-            if (state.tab !== 'tasks') await switchTab('tasks');
-            await openTaskInspector(tk);
-          },
+          run: () => openRef({ kind: 'task', id: tk.task_id }),
         });
       });
-      // 5. 결정·논의 스레드
+      // 4b. 목표 (마일스톤)
+      const msSeen = new Set();
+      [...(state.milestones || []), ...((state.overview && state.overview.milestones) || []), ...((state.wbs && state.wbs.milestones) || [])].forEach(ms => {
+        const mid = ms && ms.milestone_id ? String(ms.milestone_id) : '';
+        if (!mid || msSeen.has(mid)) return;
+        msSeen.add(mid);
+        const prog = typeof fmtMilestoneProgressLabel === 'function' ? fmtMilestoneProgressLabel(ms) : '';
+        catalog.push({
+          id: `ms:${mid}`,
+          group: '목표',
+          icon: 'target',
+          title: ms.title || fmtHumanId(mid, 'milestone'),
+          sub: `${fmtHumanId(mid, 'milestone')}${prog ? ' · ' + prog : ''}`,
+          kbd: '',
+          run: () => openRef({ kind: 'milestone', id: mid }),
+        });
+      });
+      // 5. 결정
       (state.threads || []).slice(0, 50).forEach(th => {
         catalog.push({
           id: `thread:${th.thread_id}`,
-          group: '결정·논의',
+          group: '결정',
           icon: 'chat',
           title: th.title || fmtHumanId(th.thread_id, 'thread'),
-          sub: `${th.kind || 'discussion'} · ${th.status}`,
+          sub: `${th.kind || 'discussion'} · ${th.status === 'needs_human' ? '답변 필요' : th.status === 'resolved' ? '완료' : '진행 중'}`,
           kbd: '',
-          run: async () => {
-            state.activeThreadId = th.thread_id;
-            if (state.tab !== 'threads') await switchTab('threads');
-            await openThreadInspector(th.thread_id);
-          },
+          run: () => openRef({ kind: 'decision', id: th.thread_id }),
+        });
+      });
+      // 5b. 사람 (팀원 · 참여자)
+      const personSeen = new Set();
+      const pushPerson = (pid, name, sub) => {
+        const id = String(pid || '').trim();
+        if (!id || personSeen.has(id)) return;
+        personSeen.add(id);
+        catalog.push({
+          id: `person:${id}`,
+          group: '사람',
+          icon: 'user',
+          title: String(name || id).trim(),
+          sub: String(sub || '').trim(),
+          kbd: '',
+          run: () => openRef({ kind: 'person', id }),
+        });
+      };
+      pushPerson('owner', '대표', '소유자');
+      (Array.isArray(state.people) ? state.people : []).forEach(p => {
+        if (!p || String(p.status || '').toLowerCase() === 'removed') return;
+        pushPerson(p.person_id || p.id, p.display_name || p.name, p.role === 'owner' ? '소유자' : '사람');
+      });
+      (Array.isArray(state.devices) ? state.devices : []).forEach(dv => {
+        (dv.members || []).forEach(m => {
+          if (m && m.peer_id) pushPerson(m.peer_id, m.display_name || m.peer_id, `${humanRoleLabel(m.role)}${dv.display_name ? ' · ' + dv.display_name : ''}`);
         });
       });
       // 6. 영역
@@ -404,6 +453,21 @@
       return catalog;
     }
 
+    // [9-04] 찾기 결과 순서 고정: 할일 → 목표 → 결정 → 사람 → (영역·프로젝트·장치·명령)
+    const CMD_SEARCH_GROUP_ORDER = [
+      '할일',
+      '목표',
+      '결정',
+      '사람',
+      '영역·브랜치',
+      '프로젝트',
+      '팀원·장치',
+      '뷰 이동',
+      '빠른 실행',
+      '도움말 · 온보딩 · 자가 진단'
+    ];
+    const CMD_GROUP_RANK = new Map(CMD_SEARCH_GROUP_ORDER.map((g, idx) => [g, idx]));
+
     function renderCommandPaletteList(query) {
       const listEl = document.getElementById('cmdList');
       const inpEl = document.getElementById('cmdInput');
@@ -419,12 +483,28 @@
         const base = catalog.filter(c => !seen.has(c.id) && (c.group === '도움말 · 온보딩 · 자가 진단' || c.group === '빠른 실행' || c.group === '뷰 이동' || c.group === '프로젝트')).slice(0, 26);
         filtered = [...recents, ...base];
       } else {
-        filtered = catalog
+        const scored = catalog
           .map(c => ({ item: c, score: Math.max(fuzzyScore(q, c.title), fuzzyScore(q, c.sub) * 0.85, fuzzyScore(q, c.group) * 0.5) }))
-          .filter(x => x.score > 0)
-          .sort((a, b) => b.score - a.score)
-          .slice(0, 30)
-          .map(x => x.item);
+          .filter(x => x.score > 0);
+        const byGroup = new Map();
+        scored.forEach(entry => {
+          const g = entry.item.group;
+          if (!byGroup.has(g)) byGroup.set(g, []);
+          byGroup.get(g).push(entry);
+        });
+        const orderedGroups = Array.from(byGroup.keys()).sort((a, b) => {
+          const ra = CMD_GROUP_RANK.has(a) ? CMD_GROUP_RANK.get(a) : 99;
+          const rb = CMD_GROUP_RANK.has(b) ? CMD_GROUP_RANK.get(b) : 99;
+          return ra - rb;
+        });
+        orderedGroups.forEach(g => {
+          const topInGroup = byGroup.get(g)
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 8)
+            .map(x => x.item);
+          filtered.push(...topInGroup);
+        });
+        filtered = filtered.slice(0, 40);
       }
       cmdItems = filtered;
       if (cmdActiveIdx >= cmdItems.length) cmdActiveIdx = Math.max(0, cmdItems.length - 1);
@@ -479,7 +559,7 @@
       }
     }
 
-    function openCommandPalette() {
+    function openCommandPalette(initialQuery = '') {
       const mb = document.getElementById('modalBackdrop');
       if (mb && !mb.hidden && typeof state._modalBeforeClose === 'function') {
         let allow = true;
@@ -489,11 +569,21 @@
       const bd = document.getElementById('cmdBackdrop');
       const inp = document.getElementById('cmdInput');
       if (!bd || !inp) return;
+      const seed = typeof initialQuery === 'string' ? initialQuery : '';
+      if (!bd.hidden) {
+        if (seed && inp.value !== seed) {
+          inp.value = seed;
+          cmdActiveIdx = 0;
+          renderCommandPaletteList(seed);
+        }
+        try { inp.focus(); } catch {}
+        return;
+      }
       cmdPrevFocus = document.activeElement;
       bd.hidden = false;
-      inp.value = '';
+      inp.value = seed;
       cmdActiveIdx = 0;
-      renderCommandPaletteList('');
+      renderCommandPaletteList(seed);
       MobLayerStack.pushLayer('cmd', () => closeCommandPalette(true));
       try { inp.focus(); } catch {}
       requestAnimationFrame(() => inp.focus());
@@ -505,6 +595,7 @@
       bd.hidden = true;
       MobLayerStack.popLayer('cmd');
       if (restoreFocus && cmdPrevFocus && typeof cmdPrevFocus.focus === 'function') {
+        if (cmdPrevFocus === sInp) suppressSearchFocusOpenUntil = Date.now() + 300;
         try { cmdPrevFocus.focus(); } catch {}
       }
     }
@@ -514,7 +605,7 @@
       if (!item) return;
       saveRecentCmd(item.id);
       closeCommandPalette(false);
-      try { await item.run(); } catch (err) { toast(err.message || '명령 실행 실패', 'err'); }
+      try { await item.run(); } catch (err) { toast(typeof humanErrorKo === 'function' ? humanErrorKo(err) : (err.message || '명령 실행 실패'), 'err'); }
     }
 
     function getNavigableMainItems() {
@@ -762,8 +853,7 @@
 
       if (sk === '/') {
         e.preventDefault();
-        sInp.focus();
-        sInp.select();
+        openCommandPalette('');
         return;
       }
       if (sk === '?') {
@@ -908,7 +998,7 @@
     document.getElementById('modalForm').addEventListener('submit', async e => {
       e.preventDefault();
       if (state.modalOnSubmit) {
-        try { await state.modalOnSubmit(); } catch (err) { toast(err.message, 'err'); }
+        try { await state.modalOnSubmit(); } catch (err) { toast(typeof humanErrorKo === 'function' ? humanErrorKo(err) : err.message, 'err'); }
       }
     });
 

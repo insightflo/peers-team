@@ -52,6 +52,10 @@
     initialLoadStartedAt: Date.now(),
     lastApiSuccessAt: 0,
     lastApiError: null,
+    failedSections: {},
+    sectionLastSuccessAt: {},
+    _apiOffline: false,
+    _partialBannerDismissed: false,
     _skelSlowTimer: null,
     projects: [],
     overview: null,
@@ -1761,6 +1765,82 @@
     }, remaining);
   }
 
+  function eulReulKo(word) {
+    const s = String(word || '').trim();
+    if (!s) return '을';
+    const last = s.charCodeAt(s.length - 1);
+    if (last >= 0xAC00 && last <= 0xD7A3) {
+      return ((last - 0xAC00) % 28 === 0) ? '를' : '을';
+    }
+    return '을';
+  }
+
+  function _isCleanKoreanErrorMsg(raw) {
+    if (!raw || raw.length > 90) return false;
+    if (!/[가-힣]/.test(raw)) return false;
+    if (/\bHTTP\s*\d{3}\b|:\d{2,5}\b|localhost|127\.0\.0\.1|failed to fetch|networkerror|econnrefused|syntaxerror|typeerror|referenceerror|abort(?:error)?|timeout|timed\s*out|\b[A-Z]{2,5}-[0-9A-Z]{8,}\b/i.test(raw)) {
+      return false;
+    }
+    return true;
+  }
+
+  function humanErrorKo(err) {
+    const raw = (typeof err === 'string'
+      ? err
+      : (err && typeof err.message === 'string' ? err.message : (err && typeof err.error === 'string' ? err.error : ''))).trim();
+    const rawStatus = (err && typeof err === 'object' && err.status !== undefined && err.status !== null && err.status !== '')
+      ? Number(err.status)
+      : NaN;
+    const inferredMatch = !Number.isFinite(rawStatus) ? /\bHTTP\s*(\d{3})\b|\b(400|401|403|404|409|413|429|500|502|503|504)\b/i.exec(raw) : null;
+    const status = Number.isFinite(rawStatus) ? rawStatus : (inferredMatch ? Number(inferredMatch[1] || inferredMatch[2]) : NaN);
+    const errName = (err && typeof err === 'object' && typeof err.name === 'string') ? err.name : '';
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false && !Number.isFinite(status)) {
+      return '인터넷이 끊겼어요. 연결을 확인한 뒤 다시 시도해 주세요.';
+    }
+    if (errName === 'AbortError' || /timeout|timed\s*out|시간\s*초과|abort/i.test(raw)) {
+      return '응답이 너무 늦어졌어요. 잠시 뒤 다시 시도해 주세요.';
+    }
+    if (/failed to fetch|networkerror|load failed|econnrefused|err_connection|err_network/i.test(raw)) {
+      return '허브에 연결하지 못했어요. 인터넷이나 허브 상태를 확인한 뒤 다시 시도해 주세요.';
+    }
+
+    switch (status) {
+      case 400:
+        return _isCleanKoreanErrorMsg(raw) ? raw : '입력 내용을 확인한 뒤 다시 시도해 주세요.';
+      case 401:
+        return '로그인이 만료됐어요. 다시 로그인해 주세요.';
+      case 403:
+        return '이 작업을 할 권한이 없어요. 관리자에게 확인해 주세요.';
+      case 404:
+        return '찾으시는 항목이 없어요. 목록을 새로고침해 확인해 주세요.';
+      case 409:
+        return '그사이 다른 곳에서 바뀌었어요. 새로고침한 뒤 다시 시도해 주세요.';
+      case 413:
+        return '보낼 내용이 너무 커요. 크기를 줄인 뒤 다시 시도해 주세요.';
+      case 429:
+        return '요청이 많았어요. 잠시 뒤 다시 시도해 주세요.';
+      case 502:
+      case 503:
+      case 504:
+        return '허브가 잠시 응답하지 않아요. 잠시 뒤 다시 시도해 주세요.';
+      case 500:
+        return '허브에서 문제가 생겼어요. 잠시 뒤 다시 시도해 주세요.';
+      default:
+        break;
+    }
+    if (Number.isFinite(status) && status >= 500 && status < 600) {
+      return '허브에서 문제가 생겼어요. 잠시 뒤 다시 시도해 주세요.';
+    }
+    if (Number.isFinite(status) && status >= 400 && status < 500) {
+      return _isCleanKoreanErrorMsg(raw) ? raw : '요청을 처리하지 못했어요. 입력 내용을 확인한 뒤 다시 시도해 주세요.';
+    }
+    if (_isCleanKoreanErrorMsg(raw)) {
+      return raw;
+    }
+    return '처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
+  }
+
   function describeHubDisconnectKo(err, opts = {}) {
     const rawDetail = (typeof err === 'string'
       ? err
@@ -1823,15 +1903,24 @@
     return { label: '되돌리기', undoEntryId: entryId, onClick: () => runGlobalUndo(entryId) };
   }
 
-  function toast(msg, kind = 'info', action = null) {
+  function toast(msg, kind = 'info', action = null, opts = null) {
     const wrap = document.getElementById('toastWrap');
     if (!wrap) return;
     while (wrap.children.length >= 4) {
-      wrap.firstElementChild?.remove();
+      const evictCandidate = Array.from(wrap.children).find(n => !n.classList.contains('err')) || wrap.firstElementChild;
+      evictCandidate?.remove();
     }
+    const explicitDuration = (opts && typeof opts.durationMs === 'number')
+      ? opts.durationMs
+      : (action && typeof action === 'object' && typeof action.durationMs === 'number' ? action.durationMs : undefined);
+    const durationMs = explicitDuration !== undefined
+      ? explicitDuration
+      : (kind === 'err' ? 0 : (action ? 6000 : 3200));
+    const persistent = durationMs <= 0;
     const el = document.createElement('div');
     el.className = `toast ${kind}`;
     el.setAttribute('role', kind === 'err' ? 'alert' : 'status');
+    if (persistent) el.dataset.persistent = '1';
     const icon = kind === 'ok' ? '✓' : kind === 'err' ? '⚠' : 'ℹ';
     el.innerHTML = `<span aria-hidden="true">${icon}</span><span class="toast-msg">${esc(msg)}</span>${action && action.label ? `<button type="button" class="toast-act"${action.undoEntryId != null ? ` data-undo-entry-id="${Number(action.undoEntryId)}"` : ''}>${esc(action.label)}</button>` : ''}<button type="button" class="toast-x" aria-label="알림 닫기">×</button>`;
     let timer = null;
@@ -1849,7 +1938,9 @@
     }
     el.querySelector('.toast-x')?.addEventListener('click', dismiss);
     el.addEventListener('mouseenter', () => { if (timer) { clearTimeout(timer); timer = null; } });
-    el.addEventListener('mouseleave', () => { timer = setTimeout(dismiss, 1800); });
+    el.addEventListener('mouseleave', () => {
+      if (!persistent && !timer) timer = setTimeout(dismiss, 1800);
+    });
     // R03-06 / R09-07: 모바일 토스트 가로 스와이프 닫기 (rAF 스로틀)
     let tStartX = 0, tStartY = 0, tDx = 0, tTracking = false, tRaf = 0;
     el.addEventListener('touchstart', ev => {
@@ -1890,5 +1981,7 @@
       el.style.opacity = '';
     }, { passive: true });
     wrap.appendChild(el);
-    timer = setTimeout(dismiss, action ? 6000 : (kind === 'err' ? 4600 : 3200));
+    if (!persistent) {
+      timer = setTimeout(dismiss, durationMs);
+    }
   }
