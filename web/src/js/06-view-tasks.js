@@ -310,6 +310,161 @@
     }
   }
 
+  function tasksQuickDueDateMs(preset, nowMs = Date.now()) {
+    const p = String(preset || '').trim().toLowerCase();
+    if (p === 'none' || p === '') return null;
+    const base = new Date(nowMs);
+    base.setHours(0, 0, 0, 0);
+    const dow = base.getDay();
+    let addDays = 0;
+    if (p === 'tomorrow') {
+      addDays = 1;
+    } else if (p === 'this_friday') {
+      if (dow === 5) addDays = 7;
+      else if (dow === 6) addDays = 6;
+      else if (dow === 0) addDays = 5;
+      else addDays = 5 - dow;
+    } else if (p === 'next_monday') {
+      addDays = dow === 0 ? 1 : (8 - dow);
+    } else {
+      return null;
+    }
+    const target = new Date(base.getFullYear(), base.getMonth(), base.getDate() + addDays, 23, 59, 59, 999);
+    return target.getTime();
+  }
+
+  function tasksDuePresetLabel(preset) {
+    return ({
+      tomorrow: '내일',
+      this_friday: '이번 금요일',
+      next_monday: '다음 월요일',
+      none: '마감 없음',
+    })[String(preset || '').trim().toLowerCase()] || '마감';
+  }
+
+  async function tasksPatchDueDate(task, nextDueMs, opts = {}) {
+    if (!task || !task.task_id) return null;
+    const payload = { due_at: nextDueMs };
+    if (task.version !== undefined && task.version !== null && Number.isFinite(Number(task.version))) {
+      payload.expected_version = Number(task.version);
+    }
+    const r = await api(`/api/tasks/${encodeURIComponent(task.task_id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    const label = opts.label || (nextDueMs === null ? '마감 없음' : tasksFormatDueKo(nextDueMs) || fmtDate(nextDueMs));
+    toast(`"${truncText(task.title || '할일', 22)}" 마감 → ${label}`, 'ok', undoToastAction(r?._undoEntryId));
+    await refreshAll();
+    const fresh = (state.tasks || []).find(x => x && x.task_id === task.task_id) || task;
+    if (typeof opts.onDone === 'function') await opts.onDone(fresh, r);
+    return r;
+  }
+
+  function openTaskDuePopover(anchorEl, task, opts = {}) {
+    if (!task || !task.task_id || !anchorEl) return;
+    const prev = document.getElementById('ptDuePop');
+    if (prev) {
+      const sameAnchor = prev._anchorEl === anchorEl;
+      if (typeof prev._cleanup === 'function') prev._cleanup();
+      else prev.remove();
+      if (sameAnchor) return;
+    }
+    const rect = anchorEl.getBoundingClientRect();
+    const pop = document.createElement('div');
+    pop.id = 'ptDuePop';
+    pop.className = 'pln-col-pop';
+    pop._anchorEl = anchorEl;
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', `${task.title || '할일'} 마감 날짜 바꾸기`);
+    pop.style.cssText = `min-width:190px;padding:8px;display:flex;flex-direction:column;gap:4px;z-index:1200;left:${Math.min(window.innerWidth - 208, Math.max(12, rect.left))}px;top:${Math.min(window.innerHeight - 250, Math.max(12, rect.bottom + 6))}px`;
+    const curIso = fmtIsoInput(task.due_at);
+    pop.innerHTML = `
+      <div class="muted" style="font-size:11px;padding:0 4px 2px">마감 다시 정하기</div>
+      <button type="button" class="btn sm ghost" data-due-preset="tomorrow" style="justify-content:flex-start;width:100%">내일</button>
+      <button type="button" class="btn sm ghost" data-due-preset="this_friday" style="justify-content:flex-start;width:100%">이번 금요일</button>
+      <button type="button" class="btn sm ghost" data-due-preset="next_monday" style="justify-content:flex-start;width:100%">다음 월요일</button>
+      <label style="display:flex;flex-direction:column;gap:3px;padding:4px 4px 2px;font-size:11px;color:var(--soft)">
+        <span>날짜 고르기</span>
+        <input type="date" id="ptDuePickInp" class="f-input" value="${esc(curIso)}" aria-label="마감 날짜 직접 고르기" style="font-size:12px;padding:4px 6px">
+      </label>
+      <button type="button" class="btn sm ghost" data-due-preset="none" style="justify-content:flex-start;width:100%;color:var(--soft)">마감 없음</button>
+      <div id="ptDuePopErr" class="pt-inline-err" role="alert" style="font-size:11px;padding:0 4px" hidden></div>
+    `;
+    document.body.appendChild(pop);
+    const ac = new AbortController();
+    const closePop = (restoreFocus = false) => {
+      ac.abort();
+      pop.remove();
+      if (restoreFocus && anchorEl && anchorEl.isConnected) {
+        try { anchorEl.focus(); } catch {}
+      }
+    };
+    pop._cleanup = () => closePop(false);
+    const applyDue = async (nextMs, label) => {
+      const errEl = pop.querySelector('#ptDuePopErr');
+      if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+      pop.querySelectorAll('button, input').forEach(node => { node.disabled = true; });
+      try {
+        await tasksPatchDueDate(task, nextMs, { label, onDone: opts.onDone });
+        closePop(false);
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = (err && err.message) ? err.message : '마감을 바꾸지 못했어요.';
+          errEl.hidden = false;
+        }
+        pop.querySelectorAll('button, input').forEach(node => { node.disabled = false; });
+        toast((err && err.message) ? err.message : '마감을 바꾸지 못했어요.', 'err');
+      }
+    };
+    pop.querySelectorAll('[data-due-preset]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        const preset = btn.dataset.duePreset;
+        applyDue(tasksQuickDueDateMs(preset), tasksDuePresetLabel(preset));
+      });
+    });
+    const dateInp = pop.querySelector('#ptDuePickInp');
+    dateInp?.addEventListener('change', () => {
+      const v = String(dateInp.value || '').trim();
+      if (!v) {
+        applyDue(null, '마감 없음');
+        return;
+      }
+      const ms = parseIsoDateMs(v, true);
+      if (ms !== null && Number.isFinite(ms)) applyDue(ms, v);
+    });
+    dateInp?.addEventListener('keydown', ev => {
+      const ime = (typeof isImeComposing === 'function') ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+      if (ime) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closePop(true);
+      }
+    });
+    requestAnimationFrame(() => {
+      pop.querySelector('[data-due-preset="tomorrow"]')?.focus();
+    });
+    setTimeout(() => {
+      document.addEventListener('click', ev => {
+        if (!pop.contains(ev.target) && ev.target !== anchorEl) closePop(false);
+      }, { signal: ac.signal });
+      window.addEventListener('keydown', ev => {
+        const ime = (typeof isImeComposing === 'function') ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+        if (ime) return;
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          closePop(true);
+        }
+      }, { signal: ac.signal });
+    }, 0);
+  }
+  if (typeof window !== 'undefined') {
+    window.tasksQuickDueDateMs = tasksQuickDueDateMs;
+    window.openTaskDuePopover = openTaskDuePopover;
+  }
+
   function taskCardHtml(t, cardOpts = null) {
     const inspOpen = isMobileViewport()
       ? Boolean(document.getElementById('rightInspector')?.classList.contains('mob-open'))
@@ -334,9 +489,9 @@
     const isLateCard = tasksIsLate(t);
     const dueLabel = tasksFormatDueKo(t.due_at);
     const dueBadgeHtml = isLateCard
-      ? `<span class="badge warn tabular-nums" title="${dueLabel ? `마감: ${esc(fmtIsoInput(t.due_at))}` : '마감 지남'}">${esc(dueLabel || '늦음')}</span>`
+      ? `<button type="button" class="badge warn tc-due tabular-nums" data-due-pop="${esc(t.task_id)}" aria-haspopup="dialog" title="${dueLabel ? `마감: ${esc(fmtIsoInput(t.due_at))} · 눌러서 다시 정하기` : '마감 지남 · 눌러서 다시 정하기'}">${esc(dueLabel || '늦음')}</button>`
       : (dueLabel && !isDoneCard && !isCancelledCard
-        ? `<span class="badge ${dueLabel === '오늘' || dueLabel === '내일' ? 'warn' : ''} tc-due tabular-nums" title="마감: ${esc(fmtIsoInput(t.due_at))}">${esc(dueLabel)}</span>`
+        ? `<button type="button" class="badge ${dueLabel === '오늘' || dueLabel === '내일' ? 'warn' : ''} tc-due tabular-nums" data-due-pop="${esc(t.task_id)}" aria-haspopup="dialog" title="마감: ${esc(fmtIsoInput(t.due_at))} · 눌러서 다시 정하기">${esc(dueLabel)}</button>`
         : '');
     const prBadgeHtml = t.pr_number
       ? refHtml({ kind: 'pr', id: String(t.pr_number), label: `PR #${t.pr_number}`, cls: 'badge cyan tc-id', title: `PR #${t.pr_number} 상세 열기` })
@@ -510,11 +665,11 @@
                   ${plnCols.id ? `<td class="mono muted">${esc(fmtHumanId(t.task_id, 'task'))}</td>` : ''}
                   ${plnCols.assignee ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="assignee" data-task-id="${esc(t.task_id)}" title="눌러서 담당 바꾸기" aria-haspopup="menu">${tasksAssigneeDisplayHtml(t)}</button></td>` : ''}
                   ${plnCols.area ? `<td>${(t.area_id && t.area_name !== '공용' && t.area_name !== '공통') ? refHtml({ kind: 'area', id: t.area_id, label: t.area_name || t.area_id, cls: 'pt-ref-inline' }) : `<span data-noref="${esc(t.area_name || 'area')}">${esc(t.area_name || '-')}</span>`}</td>` : ''}
-                  <td><button type="button" class="tc-title task-title" data-tc-open="${esc(t.task_id)}" style="text-align:left;padding:0;margin:0;background:transparent;border:0;color:inherit;font-weight:700">${esc(t.title)}</button>${tasksIsLate(t, nowMs) ? ' <span class="badge warn">늦음</span>' : ''}</td>
+                  <td><button type="button" class="tc-title task-title" data-tc-open="${esc(t.task_id)}" style="text-align:left;padding:0;margin:0;background:transparent;border:0;color:inherit;font-weight:700">${esc(t.title)}</button>${tasksIsLate(t, nowMs) ? ` <button type="button" class="badge warn" data-due-pop="${esc(t.task_id)}" aria-haspopup="dialog" title="눌러서 마감 다시 정하기">늦음</button>` : ''}</td>
                   ${plnCols.priority ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="priority" data-task-id="${esc(t.task_id)}" title="눌러서 중요도 바꾸기" aria-haspopup="menu"><span class="badge">${esc(t.priority)}</span></button></td>` : ''}
                   ${plnCols.status ? `<td><button type="button" class="cir-inline-pick" data-cir-pick="status" data-task-id="${esc(t.task_id)}" title="눌러서 상태 바꾸기" aria-haspopup="menu">${statusBadge(t.status)}</button></td>` : ''}
                   ${plnCols.pr ? `<td class="mono tabular-nums">${t.pr_number ? refHtml({ kind: 'pr', id: String(t.pr_number), label: `#${t.pr_number}`, cls: 'pt-ref-inline' }) : '-'}</td>` : ''}
-                  ${plnCols.due ? `<td class="mono tabular-nums">${esc(tasksFormatDueKo(t.due_at, nowMs) || fmtDate(t.due_at))}</td>` : ''}
+                  ${plnCols.due ? `<td class="mono tabular-nums"><button type="button" class="cir-inline-pick tabular-nums" data-due-pop="${esc(t.task_id)}" aria-haspopup="dialog" title="눌러서 마감 다시 정하기">${esc(tasksFormatDueKo(t.due_at, nowMs) || fmtDate(t.due_at) || '마감 없음')}</button></td>` : ''}
                 </tr>
               `).join('') : `<tr><td colspan="${plnVisibleCols}" class="muted" style="text-align:center;padding:24px">조건에 맞는 할일이 없어요.</td></tr>`}
             </tbody>
@@ -729,6 +884,7 @@
           <select id="selBulkPriority" class="pln-bulk-sel" aria-label="중요도 한꺼번에 바꾸기"><option value="">중요도…</option><option value="P0">P0 꼭 확인</option><option value="P1">P1 높음</option><option value="P2">P2 보통</option></select>
           <select id="selBulkAssignee" class="pln-bulk-sel" aria-label="담당 한꺼번에 바꾸기"><option value="__none__">담당…</option>${buildAssigneeSelectOptionsHtml(pid, '', { unassignedLabel: '맡은 쪽 없음' })}</select>
           <select id="selBulkMilestone" class="pln-bulk-sel" aria-label="목표 한꺼번에 옮기기"><option value="__none__">목표…</option><option value="">목표 없음</option>${bulkMsList.map(m => `<option value="${esc(m.milestone_id)}">${esc(truncText(m.title || '목표', 20))}</option>`).join('')}</select>
+          <select id="selBulkDue" class="pln-bulk-sel" aria-label="마감 한꺼번에 바꾸기"><option value="">마감…</option><option value="tomorrow">내일</option><option value="next_monday">다음 월요일</option><option value="none">없음</option></select>
           <button type="button" class="btn xs ghost" id="btnBulkClear" style="color:inherit">선택 해제 (Esc)</button>
         </div>
       </div>` : '';
@@ -1303,6 +1459,19 @@
       if (e.target.value === '__none__') return;
       await runPlnBulkPatch({ milestone_id: e.target.value }, '목표 옮기기');
     });
+    el.querySelector('#selBulkDue')?.addEventListener('change', async e => {
+      const preset = String(e.target.value || '').trim();
+      if (!preset) return;
+      const dueMs = tasksQuickDueDateMs(preset);
+      await runPlnBulkPatch({ due_at: dueMs }, `마감(${tasksDuePresetLabel(preset)})`);
+    });
+    el.querySelectorAll('[data-due-pop]').forEach(btn => btn.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const tid = btn.dataset.duePop;
+      const tk = (state.tasks || []).find(x => x && x.task_id === tid);
+      if (tk) openTaskDuePopover(btn, tk);
+    }));
     el.querySelector('#tblQuickAddInp')?.addEventListener('keydown', ev => {
       const ime = (typeof isImeComposing === "function") ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
       if (ime && ev.key === 'Enter') ev.preventDefault();
@@ -1376,11 +1545,16 @@
       }, 0);
     });
 
-    // 카드 호버 퀵액션 (다음 단계 옮기기)
+    // 카드 호버 퀵액션 (다음 단계 옮기기 · 막힘은 답하고 풀기 모달 경유)
     el.querySelectorAll('[data-tc-adv]').forEach(b => b.addEventListener('click', async e => {
       e.stopPropagation();
       const id = b.dataset.tcAdv, st = b.dataset.tcNext;
       const tk = (state.tasks || []).find(x => x.task_id === id) || { task_id: id };
+      const curSt = String(tk.status || '').toLowerCase();
+      if ((curSt === 'blocked' || curSt === 'failed') && typeof openUnblockModal === 'function') {
+        openUnblockModal(tk, { targetStatus: st });
+        return;
+      }
       try {
         const r = await transitionTaskWithAssigneeGuard(tk, st, {
           onSuccess: async res => {
@@ -1480,6 +1654,10 @@
         if (!tid || !targetSt) return;
         if (draggedFromCol === 'queued' && targetSt === 'queued') return;
         const tk = (state.tasks || []).find(x => x.task_id === tid) || { task_id: tid };
+        if (draggedFromCol === 'blocked' && targetSt !== 'blocked' && targetSt !== 'cancelled' && targetSt !== 'done' && typeof openUnblockModal === 'function') {
+          openUnblockModal(tk, { targetStatus: targetSt });
+          return;
+        }
         try {
           const r = await transitionTaskWithAssigneeGuard(tk, targetSt, {
             onSuccess: async res => {

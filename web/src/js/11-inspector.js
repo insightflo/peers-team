@@ -964,6 +964,134 @@
     });
   }
 
+  // [8-03] 어디서 막힘을 풀든 공유하는 "답하고 풀기" 모달
+  function openUnblockModal(task, opts = {}) {
+    const rawId = String((task && task.task_id) || (typeof task === 'string' ? task : '') || '').trim();
+    if (!rawId) {
+      toast('막힌 할일을 찾을 수 없어요.', 'err');
+      return;
+    }
+    const tk = (state.tasks || []).find(x => x && x.task_id === rawId)
+      || (typeof task === 'object' && task ? task : { task_id: rawId });
+    const title = String(tk.title || '막힌 할일').trim();
+    const reasonText = (typeof inspTaskStatusReason === 'function' ? inspTaskStatusReason(tk) : '')
+      || String(tk.block_reason || tk.blocked_reason || '').trim()
+      || '막힌 까닭이 아직 적혀 있지 않아요.';
+    const nextSt = opts.targetStatus
+      || (typeof taskContinueTarget === 'function' ? taskContinueTarget(tk.status) : null)
+      || 'queued';
+    const idemKey = (typeof makeIdempotencyKey === 'function') ? makeIdempotencyKey() : `unb-${Date.now()}`;
+    const bodyHtml = `
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div style="font-size:13px"><b>${esc(title)}</b></div>
+        <div class="insp-reason-note is-danger" role="note" style="margin:0">${esc(reasonText)}</div>
+        <div class="f-group full">
+          <label class="f-label" for="unblockAnswerInp">답변 또는 풀어 주는 이유</label>
+          <input id="unblockAnswerInp" class="f-input" type="text" maxlength="500" placeholder="질문에 대한 답을 한 줄 적어 주세요" autocomplete="off" aria-describedby="unblockSecretWarn unblockErr">
+          <div id="unblockSecretWarn" class="muted" style="font-size:11.5px;margin-top:4px">비밀번호나 토큰은 적지 마세요</div>
+        </div>
+        <div id="unblockErr" class="pt-inline-err" role="alert" hidden></div>
+      </div>
+    `;
+    let busy = false;
+    const runUnblock = async (withAnswer) => {
+      if (busy) return;
+      const inp = document.getElementById('unblockAnswerInp');
+      const errEl = document.getElementById('unblockErr');
+      const retryBtn = document.getElementById('btnUnblockRetryOnly');
+      const submitBtn = document.getElementById('btnSubmitModal');
+      const answer = String((inp && inp.value) || '').trim();
+      if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+      if (inp) inp.removeAttribute('aria-invalid');
+      if (withAnswer && !answer) {
+        if (inp) inp.setAttribute('aria-invalid', 'true');
+        if (errEl) {
+          errEl.textContent = "답을 한 줄 적어 주세요. 답 없이 진행하려면 '그냥 다시 해 보기'를 눌러 주세요.";
+          errEl.hidden = false;
+        }
+        inp?.focus();
+        return;
+      }
+      busy = true;
+      if (retryBtn) retryBtn.disabled = true;
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        if (withAnswer && answer) {
+          await api(`/api/tasks/${encodeURIComponent(rawId)}/comments`, {
+            method: 'POST',
+            headers: (typeof idempotencyHeaders === 'function') ? idempotencyHeaders(`${idemKey}-cmt`) : undefined,
+            body: JSON.stringify({ author: 'human', body: answer, entry_kind: 'comment' }),
+          });
+        }
+        const r = await api(`/api/tasks/${encodeURIComponent(rawId)}/transition`, {
+          method: 'POST',
+          headers: (typeof idempotencyHeaders === 'function') ? idempotencyHeaders(idemKey) : undefined,
+          body: JSON.stringify({ status: nextSt, actor: 'human' }),
+        });
+        const localTask = (state.tasks || []).find(x => x && x.task_id === rawId);
+        if (localTask) localTask.block_reason = null;
+        closeModal(true);
+        toast(
+          withAnswer ? `"${truncText(title, 22)}" 답을 남기고 막힘을 풀었어요.` : `"${truncText(title, 22)}" 다시 해 보기로 옮겼어요.`,
+          'ok',
+          undoToastAction(r?._undoEntryId)
+        );
+        await refreshAll();
+        if (typeof opts.onDone === 'function') await opts.onDone(r);
+      } catch (err) {
+        const msg = String((err && err.message) || '막힘을 풀지 못했어요.');
+        if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+        toast(msg, 'err');
+      } finally {
+        busy = false;
+        if (retryBtn && retryBtn.isConnected) retryBtn.disabled = false;
+        if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
+      }
+    };
+
+    openModal('막힘 풀기', bodyHtml, async () => {
+      await runUnblock(true);
+    }, false, null, { submitBusyLabel: '푸는 중…' });
+
+    const submitBtn = document.getElementById('btnSubmitModal');
+    if (submitBtn) submitBtn.textContent = '답하고 풀기';
+    const foot = document.getElementById('modalFoot');
+    const oldRetry = foot ? foot.querySelector('#btnUnblockRetryOnly') : null;
+    if (oldRetry) oldRetry.remove();
+    let retryBtn = null;
+    if (foot) {
+      retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.id = 'btnUnblockRetryOnly';
+      retryBtn.className = 'btn sm';
+      retryBtn.style.marginRight = 'auto';
+      retryBtn.textContent = '그냥 다시 해 보기';
+      retryBtn.addEventListener('click', () => { runUnblock(false); });
+      foot.prepend(retryBtn);
+    }
+    state._modalCleanup = () => {
+      const f = document.getElementById('modalFoot');
+      const rb = f ? f.querySelector('#btnUnblockRetryOnly') : null;
+      if (rb) rb.remove();
+    };
+    const inp = document.getElementById('unblockAnswerInp');
+    inp?.addEventListener('keydown', ev => {
+      const ime = (typeof isImeComposing === 'function') ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+      if (ime) return;
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        runUnblock(true);
+      }
+    });
+    inp?.addEventListener('input', () => {
+      inp.removeAttribute('aria-invalid');
+      const errEl = document.getElementById('unblockErr');
+      if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+    });
+    requestAnimationFrame(() => { try { inp?.focus(); } catch {} });
+  }
+  if (typeof window !== 'undefined') window.openUnblockModal = openUnblockModal;
+
   async function openTaskInspector(t, opts = {}) {
     const turnStatus = wsTaskStatus(t);
     const hasActualFailure = turnStatus === 'failed'
@@ -991,20 +1119,54 @@
     const rfBranch = displayTaskBranch(t);
     const rfPrItem = t.pr_number ? inspFindInflightByTaskId(t.task_id) : null;
     const rfPrioCls = t.priority === 'P0' ? 'danger' : (t.priority === 'P1' ? 'warn' : '');
+    const inspIsCancelled = t.status === 'cancelled';
+    const isUnapprovedProposal = !inspIsCancelled && (
+      t.pending_approval === true
+      || String(t.proposal_status || '').trim().toLowerCase() === 'pending'
+      || (String(t.proposed_by_person_id || '').trim() !== '' && !(t.approved_at !== null && t.approved_at !== undefined && t.approved_at !== '' && Number.isFinite(Number(t.approved_at))))
+    );
+    const isBlockedTask = inspIsTaskBlocked(t) && !isUnapprovedProposal && !inspIsCancelled;
+    const rawProposerName = String(t.proposed_by_name || t.proposer_name || '').trim();
+    const proposerName = rawProposerName && !/^PER-/i.test(rawProposerName)
+      ? rawProposerName
+      : resolveHandoffPersonName(t.proposed_by_person_id);
+    const openedFromList = ['portfolio', 'threads'].includes(opts.fromTab || state.tab);
+    const proposalBannerHtml = isUnapprovedProposal ? `
+      <div class="insp-sec" id="inspProposalBanner">
+        <div class="insp-reason-note" role="note" style="margin:0"><b>${esc(proposerName)}님의 제안이에요</b> — 받기 전에는 실행할 수 없어요.</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+          <button type="button" class="btn sm primary" id="btnInspProposalApprove">받기</button>
+          <button type="button" class="btn sm danger-outline" id="btnInspProposalRejectToggle">안 할래요</button>
+        </div>
+        <div id="inspProposalRejectBox" hidden style="margin-top:8px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <input type="text" id="inspProposalRejectInput" class="f-input" maxlength="300" placeholder="안 할래요 이유를 적어 주세요 (선택)" aria-label="안 할래요 이유 (선택)" style="flex:1;min-width:160px">
+            <button type="button" class="btn sm danger" id="btnInspProposalRejectSubmit">안 할래요 확정</button>
+          </div>
+        </div>
+        <div id="inspProposalErr" class="pt-inline-err" role="alert" hidden></div>
+      </div>` : '';
+    const dueCellHtml = (!isUnapprovedProposal && !inspIsCancelled)
+      ? `<button type="button" class="cir-inline-pick tabular-nums" data-insp-due-pop="${esc(t.task_id)}" aria-haspopup="dialog" title="눌러서 마감 날짜 바꾸기">${esc(t.due_at ? fmtDate(t.due_at) : '마감 없음')}</button>`
+      : (t.due_at ? esc(fmtDate(t.due_at)) : '');
     const rfSummaryHtml = `
+      ${proposalBannerHtml}
       <div class="insp-sec mob-insp-readfirst">
-        <h4>핵심 요약 ${inspIdCopyBarHtml(t.task_id)}</h4>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <h4 style="margin:0">핵심 요약 ${inspIdCopyBarHtml(t.task_id)}</h4>
+          ${openedFromList ? `<button type="button" class="btn xs ghost" id="btnInspViewInTasks">할일 화면에서 보기 ↗</button>` : ''}
+        </div>
         <div class="mob-rf-grid">
           ${mobReadFirstCell('상태', `${statusBadge(t.status)}${rfLate ? '<span class="badge danger">늦음</span>' : ''}`)}
           ${t.priority ? mobReadFirstCell('우선순위', `<span class="badge ${rfPrioCls}">${esc(t.priority)}</span>`) : ''}
           ${rfAssigneeHtml ? mobReadFirstCell('담당', rfAssigneeHtml, true) : ''}
           ${rfMilestone ? mobReadFirstCell('목표', inspRefBtnHtml('milestone', rfMilestone.milestone_id, rfMilestone.title, { inline: true }), true) : ''}
-          ${t.due_at ? mobReadFirstCell('마감', esc(fmtDate(t.due_at))) : (t.start_at ? mobReadFirstCell('일정', esc(fmtDateRange(t.start_at, t.due_at))) : '')}
+          ${dueCellHtml ? mobReadFirstCell('마감', dueCellHtml) : (t.start_at ? mobReadFirstCell('일정', esc(fmtDateRange(t.start_at, t.due_at))) : '')}
           ${rfArea ? mobReadFirstCell('영역', inspRefBtnHtml('area', rfArea.area_id, rfArea.name, { inline: true })) : ''}
           ${t.pr_number ? mobReadFirstCell('PR', inspRefBtnHtml('pr', rfPrItem ? rfPrItem.id : t.task_id, `PR #${t.pr_number}`, { inline: true })) : ''}
           ${rfBranch ? mobReadFirstCell('브랜치', `<span class="mono">${esc(rfBranch)}</span>`) : ''}
         </div>
-        ${!isTaskProgressDoneStatus(t.status) && t.status !== 'cancelled' ? `
+        ${!isUnapprovedProposal && !isTaskProgressDoneStatus(t.status) && t.status !== 'cancelled' ? `
           <div class="insp-summary-group" id="taskReassignBox">
             <div class="insp-summary-label">다시 맡기기</div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -1132,17 +1294,17 @@
         </div>
       </div>
     `;
-    const inspCanStart = !isTaskProgressDoneStatus(t.status) && t.status !== 'running' && t.status !== 'cancelled';
-    const inspIsCancelled = t.status === 'cancelled';
+    const inspCanStart = !isUnapprovedProposal && !isBlockedTask && !isTaskProgressDoneStatus(t.status) && t.status !== 'running' && t.status !== 'cancelled';
     const inspAllMilestones = inspFindAllMilestones();
-    const inspStatusActionsHtml = `
+    const inspStatusActionsHtml = isUnapprovedProposal ? '' : `
       <div class="insp-sec pt-insp-status-sec">
         <div class="pt-insp-status-bar">
-          <span class="muted" style="font-size:11.5px">${inspIsCancelled ? '취소된 할일' : '상태 빠른 전환'}</span>
+          <span class="muted" style="font-size:11.5px">${inspIsCancelled ? '취소된 할일' : (isBlockedTask ? '막힌 할일' : '상태 빠른 전환')}</span>
           <div class="pt-insp-status-btns">
             ${inspIsCancelled ? `<button type="button" class="btn xs primary" id="btnRestoreTaskInsp" aria-label="취소한 할일 다시 살리기">다시 살리기</button>` : ''}
+            ${isBlockedTask ? `<button type="button" class="btn xs primary" id="btnUnblockTaskInsp">답하고 풀기</button>` : ''}
             ${inspCanStart ? `<button type="button" class="btn xs primary" id="btnStartTaskInsp">하는 중 시작</button>` : ''}
-            ${!isTaskProgressDoneStatus(t.status) && !inspIsCancelled ? `<button type="button" class="btn xs emerald" id="btnQuickDoneTaskInsp">완료</button>` : ''}
+            ${!isBlockedTask && !isTaskProgressDoneStatus(t.status) && !inspIsCancelled ? `<button type="button" class="btn xs emerald" id="btnQuickDoneTaskInsp">완료</button>` : ''}
             ${!isTaskProgressDoneStatus(t.status) && !inspIsCancelled ? `<button type="button" class="btn xs danger-outline" id="btnCancelTaskInsp" aria-label="이 할일 안 하기로 표시">안 하기로</button>` : ''}
           </div>
         </div>
@@ -1192,7 +1354,7 @@
             </div>
             <div style="display:flex;gap:6px;margin-top:4px">
               <button class="btn sm primary" id="btnSaveTaskInsp" style="flex:1">저장</button>
-              <button class="btn sm emerald" id="btnDoneTaskInsp">완료 처리</button>
+              ${!isUnapprovedProposal && !inspIsCancelled ? `<button class="btn sm ${isBlockedTask ? '' : 'emerald'}" id="btnDoneTaskInsp">${isBlockedTask ? '그래도 완료 처리' : '완료 처리'}</button>` : ''}
             </div>
             <div id="taskSaveInlineErr" role="alert" style="color:var(--red);font-size:11.5px;margin-top:4px" ${opts && opts.notice ? '' : 'hidden'}>${opts && opts.notice ? esc(opts.notice) : ''}</div>
           </div>
@@ -1377,6 +1539,95 @@
     };
     document.getElementById('btnDoneTaskInsp')?.addEventListener('click', handleInspDone);
     document.getElementById('btnQuickDoneTaskInsp')?.addEventListener('click', handleInspDone);
+    document.getElementById('btnInspViewInTasks')?.addEventListener('click', async () => {
+      if (isMobileViewport() && typeof closeMobInspectorSheet === 'function') closeMobInspectorSheet();
+      await openRef({ kind: 'task', id: t.task_id });
+    });
+    document.querySelector('[data-insp-due-pop]')?.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof openTaskDuePopover === 'function') {
+        openTaskDuePopover(e.currentTarget, t, {
+          onDone: async fresh => {
+            if (fresh) await openTaskInspector(fresh, opts);
+          }
+        });
+      }
+    });
+    document.getElementById('btnUnblockTaskInsp')?.addEventListener('click', () => {
+      openUnblockModal(t, {
+        onDone: async () => {
+          const fresh = (state.tasks || []).find(x => x && x.task_id === t.task_id);
+          if (fresh) await openTaskInspector(fresh, opts);
+        }
+      });
+    });
+    document.getElementById('btnInspProposalApprove')?.addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      const errBox = document.getElementById('inspProposalErr');
+      if (errBox) { errBox.textContent = ''; errBox.hidden = true; }
+      btn.disabled = true;
+      try {
+        await api(`/api/tasks/${encodeURIComponent(t.task_id)}/approve-proposal`, {
+          method: 'POST',
+          body: JSON.stringify({})
+        });
+        toast(`"${truncText(t.title || '할일', 22)}" 제안을 받았어요.`, 'ok');
+        await refreshAll();
+        const fresh = (state.tasks || []).find(x => x && x.task_id === t.task_id);
+        if (fresh) await openTaskInspector(fresh, opts);
+      } catch (err) {
+        const msg = String((err && err.message) || '제안을 받지 못했어요.');
+        if (errBox) { errBox.textContent = msg; errBox.hidden = false; }
+        toast(msg, 'err');
+        btn.disabled = false;
+      }
+    });
+    document.getElementById('btnInspProposalRejectToggle')?.addEventListener('click', () => {
+      const box = document.getElementById('inspProposalRejectBox');
+      if (box) {
+        box.hidden = !box.hidden;
+        if (!box.hidden) document.getElementById('inspProposalRejectInput')?.focus();
+      }
+    });
+    document.getElementById('inspProposalRejectInput')?.addEventListener('keydown', ev => {
+      const ime = (typeof isImeComposing === 'function') ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+      if (ime) return;
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        document.getElementById('btnInspProposalRejectSubmit')?.click();
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        const box = document.getElementById('inspProposalRejectBox');
+        if (box) box.hidden = true;
+      }
+    });
+    document.getElementById('btnInspProposalRejectSubmit')?.addEventListener('click', async e => {
+      const btn = e.currentTarget;
+      const errBox = document.getElementById('inspProposalErr');
+      const reason = String(document.getElementById('inspProposalRejectInput')?.value || '').trim();
+      if (errBox) { errBox.textContent = ''; errBox.hidden = true; }
+      btn.disabled = true;
+      try {
+        if (typeof rejectTaskProposal === 'function') {
+          await rejectTaskProposal(t.task_id, reason, t.title);
+        } else {
+          await api(`/api/tasks/${encodeURIComponent(t.task_id)}/transition`, {
+            method: 'POST',
+            body: JSON.stringify({ status: 'cancelled', actor: 'human', close_reason: reason || '제안을 받지 않았어요' })
+          });
+          toast(`"${truncText(t.title || '할일', 22)}" 제안을 받지 않기로 했어요.`, 'ok');
+          await refreshAll();
+        }
+        const fresh = (state.tasks || []).find(x => x && x.task_id === t.task_id);
+        if (fresh) await openTaskInspector(fresh, opts);
+      } catch (err) {
+        const msg = String((err && err.message) || '처리에 실패했어요.');
+        if (errBox) { errBox.textContent = msg; errBox.hidden = false; }
+        toast(msg, 'err');
+        btn.disabled = false;
+      }
+    });
     document.getElementById('btnCancelTaskInsp')?.addEventListener('click', () => {
       if (typeof openCancelTaskModal === 'function') {
         openCancelTaskModal(t, {
@@ -2163,9 +2414,13 @@
     }
   }
 
-  function openAreaInspector(a) {
+  function openAreaInspector(a, opts = {}) {
     // ---- v0.2.8: 통일된 상단 요약 (남은 할일 · 하는 중 · 열린 PR · 담당) ----
     const rfApproved = Boolean(a.approved_by);
+    const rejectedAreasMap = (typeof loadRejectedAreasLocal === 'function')
+      ? loadRejectedAreasLocal()
+      : ((typeof hmGetRejectedAreasMap === 'function') ? hmGetRejectedAreasMap() : {});
+    const rejectedAreaInfo = !rfApproved && rejectedAreasMap && rejectedAreasMap[a.area_id] ? rejectedAreasMap[a.area_id] : null;
     const rfAreaTasks = (state.tasks || []).filter(t => t.area_id === a.area_id);
     const activeTasks = inspSortTasksByUrgency(
       rfAreaTasks.filter(t => !isTaskProgressDoneStatus(t.status) && t.status !== 'cancelled')
@@ -2243,10 +2498,19 @@
     `;
     const areaActRowHtml = `
       <div class="insp-sec">
-        <div class="insp-area-actions">
-          ${!rfApproved ? `<button type="button" class="btn sm emerald" id="btnInspApproveArea">영역 승인</button>` : ''}
+        ${rejectedAreaInfo ? `<div class="insp-reason-note" role="note" style="margin:0 0 8px">받지 않기로 한 영역이에요${rejectedAreaInfo.reason ? ` — ${esc(rejectedAreaInfo.reason)}` : ''}</div>` : ''}
+        <div class="insp-area-actions" style="display:flex;gap:6px;flex-wrap:wrap">
+          ${!rfApproved ? `<button type="button" class="btn sm emerald" id="btnInspApproveArea">승인하기</button>` : ''}
+          ${!rfApproved && !rejectedAreaInfo ? `<button type="button" class="btn sm danger-outline" id="btnInspRejectAreaToggle">안 할래요</button>` : ''}
+          ${!rfApproved && rejectedAreaInfo ? `<button type="button" class="btn sm" id="btnInspRestoreAreaProposal">다시 승인 후보에 올리기</button>` : ''}
           <button type="button" class="btn sm${(a.drift_count || 0) > 0 ? ' danger-outline' : ''}" id="btnInspRebaseArea">리베이스${(a.drift_count || 0) > 0 ? ` (${esc(a.drift_count)})` : ''}</button>
         </div>
+        ${!rfApproved && !rejectedAreaInfo ? `<div id="inspRejectAreaBox" hidden style="margin-top:8px">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+            <input type="text" id="inspRejectAreaInput" class="f-input" maxlength="300" placeholder="안 할래요 이유를 적어 주세요 (선택)" aria-label="영역 안 할래요 이유 (선택)" style="flex:1;min-width:160px">
+            <button type="button" class="btn sm danger" id="btnInspRejectAreaSubmit">안 할래요 확정</button>
+          </div>
+        </div>` : ''}
       </div>`;
     // ---- UXI-R05 (#57): 브랜치 커밋 이력 (최대 10건 · SHA 복사 · GitHub 링크) ----
     const inspCommits = uxiAreaCommits(a).slice(0, 10);
@@ -2350,8 +2614,43 @@
 
     document.getElementById('btnInspApproveArea')?.addEventListener('click', async () => {
       await api(`/api/areas/${encodeURIComponent(a.area_id)}/approve`, { method: 'POST', body: JSON.stringify({ approved_by: 'human' }) });
-      toast('승인되었습니다.', 'ok');
+      if (typeof clearRejectedAreaLocal === 'function') clearRejectedAreaLocal(a.area_id);
+      toast('영역을 승인했어요.', 'ok');
       await refreshAll();
+    });
+    document.getElementById('btnInspRejectAreaToggle')?.addEventListener('click', () => {
+      const box = document.getElementById('inspRejectAreaBox');
+      if (box) {
+        box.hidden = !box.hidden;
+        if (!box.hidden) document.getElementById('inspRejectAreaInput')?.focus();
+      }
+    });
+    document.getElementById('inspRejectAreaInput')?.addEventListener('keydown', ev => {
+      const ime = (typeof isImeComposing === 'function') ? isImeComposing(ev) : Boolean(ev && (ev.isComposing || ev.keyCode === 229 || ev.which === 229));
+      if (ime) return;
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        document.getElementById('btnInspRejectAreaSubmit')?.click();
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        const box = document.getElementById('inspRejectAreaBox');
+        if (box) box.hidden = true;
+      }
+    });
+    document.getElementById('btnInspRejectAreaSubmit')?.addEventListener('click', async () => {
+      const reason = String(document.getElementById('inspRejectAreaInput')?.value || '').trim();
+      if (typeof rejectAreaProposal === 'function') {
+        await rejectAreaProposal(a.area_id, reason, a.name);
+      } else {
+        toast(`${a.name || '새 영역'}을(를) 받지 않기로 했어요.`, 'ok');
+      }
+      openAreaInspector(a, opts);
+    });
+    document.getElementById('btnInspRestoreAreaProposal')?.addEventListener('click', async () => {
+      if (typeof clearRejectedAreaLocal === 'function') clearRejectedAreaLocal(a.area_id);
+      toast(`${a.name || '새 영역'}을(를) 다시 승인 후보에 올렸어요.`, 'ok');
+      await refreshAll();
+      openAreaInspector(a, opts);
     });
   }
 
