@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <code>Rust v0.2.7</code> &nbsp;·&nbsp;
+  <code>Rust v0.2.8</code> &nbsp;·&nbsp;
   <code>단일 바이너리 + SQLite WAL + 실시간 SSE</code> &nbsp;·&nbsp;
   <code>macOS · Linux · Windows</code> &nbsp;·&nbsp;
   <code>Rust + Python 오라클 테스트</code> &nbsp;·&nbsp;
@@ -101,7 +101,7 @@ curl -fsS http://127.0.0.1:8787/health
 기대 출력 체크포인트:
 
 ```json
-{"ok":true,"engine":"rust","version":"0.2.7"}
+{"ok":true,"engine":"rust","version":"0.2.8"}
 ```
 
 ### 소스에서 빌드 — 개발용 허브
@@ -115,7 +115,7 @@ cargo build --release --workspace
 
 ```bash
 curl -fsS http://127.0.0.1:8787/health
-# {"ok":true,"engine":"rust","version":"0.2.7"}
+# {"ok":true,"engine":"rust","version":"0.2.8"}
 ```
 
 > **편의 설치 및 자가 진단:** [scripts/install.sh](scripts/install.sh)(macOS/Linux; 사전 빌드 Linux 바이너리는 **GLIBC 2.34 이상** 필요: Ubuntu 22.04+, Debian 12+, RHEL/AlmaLinux 9+), [scripts/install.ps1](scripts/install.ps1)(Windows), [scripts/peers-doctor.sh](scripts/peers-doctor.sh)(자가 진단), [deploy/docker-compose.quickstart.yml](deploy/docker-compose.quickstart.yml)(단일 Docker 퀵스타트)를 바로 사용할 수 있습니다.
@@ -227,7 +227,7 @@ scripts/peers-doctor.sh --json   # 연결·인증·릴레이·아웃박스 자�
   <img src="./assets/readme/architecture.svg" width="100%" alt="peers-team 3계층 아키텍처 — macOS, Linux, Windows peers-reporter가 단일 Rust teamd 허브로 증거를 전송하고 peers-bridge 및 GitHub과 동기화">
 </p>
 
-### Rust 워크스페이스 구성 (`Cargo.toml` v0.2.7)
+### Rust 워크스페이스 구성 (`Cargo.toml` v0.2.8)
 
 | 크레이트 | 경로 | 역할 |
 |---|---|---|
