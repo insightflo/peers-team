@@ -104,7 +104,7 @@ curl -fsS "$TEAMD_URL/health"
 Expected output checkpoint:
 
 ```json
-{"ok":true,"engine":"rust","version":"0.2.9"}
+{"ok":true,"engine":"rust","version":"0.2.10"}
 ```
 
 Check the `pt` operator CLI summary:
@@ -181,7 +181,7 @@ curl -fsS -X POST "$TEAMD_URL/mcp" \
 Expected output checkpoint: one JSON line containing:
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","serverInfo":{"name":"peers-team","version":"0.2.9"}}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","serverInfo":{"name":"peers-team","version":"0.2.10"}}}
 ```
 
 The response may contain additional fields such as `capabilities` and `instructions`; that is normal.
