@@ -1063,6 +1063,18 @@
     return '신호 없음';
   }
 
+  function taskNoProgressReasonKo(t) {
+    if (!t || typeof t !== 'object') return '';
+    if (isHumanAssignedTask(t)) return '';
+    if (t.no_progress !== true) return '';
+    const explicit = String(t.no_progress_reason || '').trim();
+    if (explicit) return explicit;
+    if (t.no_progress_minutes !== null && t.no_progress_minutes !== undefined && t.no_progress_minutes !== '' && Number.isFinite(Number(t.no_progress_minutes))) {
+      return `${Math.max(0, Math.floor(Number(t.no_progress_minutes)))}분째 소식 없음`;
+    }
+    return '소식 없음';
+  }
+
   function resolveStuckTasks(tasks, overview = null) {
     if (overview && Array.isArray(overview.stuck_tasks)) return overview.stuck_tasks;
     return (Array.isArray(tasks) ? tasks : []).filter(t => isTaskQuietOrStuck(t));

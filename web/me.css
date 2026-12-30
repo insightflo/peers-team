@@ -1089,6 +1089,37 @@ a {
   overflow-wrap: anywhere;
 }
 
+.return-feedback-banner {
+  padding: 12px 14px;
+  border: 1px solid var(--amber-bd);
+  border-left: 4px solid var(--amber);
+  background: var(--amber-bg);
+  color: var(--text);
+  border-radius: var(--r-md);
+  display: grid;
+  gap: 4px;
+}
+
+.return-feedback-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--amber);
+}
+
+.return-feedback-note {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.return-feedback-meta {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .detail-text {
   font-size: 14px;
   line-height: 1.55;

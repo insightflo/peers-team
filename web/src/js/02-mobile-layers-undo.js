@@ -556,7 +556,7 @@
     // TEAM-03: 인박스 관문 유형 한글 라벨 (결정 보드·표 공통)
     blocked_task: '차단 해제', merge_pr: 'PR 병합', check_task: '검증 확인', unattributed_check: '확인 필요',
     task_proposal: '제안 승인', member_check: '팀원 검증', area_approval: '영역 승인', thread: '스레드',
-    stalled_assignment: '시작 안 됨', link_unconfirmed: '연결 확인', link_conflict: 'fork_id 충돌'
+    stalled_assignment: '시작 안 됨', no_progress: '소식 없음', link_unconfirmed: '연결 확인', link_conflict: 'fork_id 충돌'
   };
   function uxiThreadKindLabel(kind) {
     return UXI_THREAD_KIND_LABELS[String(kind || 'discussion')] || '논의';

@@ -69,6 +69,20 @@
       return `<div class="thr-card-acts"><button type="button" class="btn xs primary" data-proposal-approve="${esc(it.refId)}" title="제안된 과제를 승인해 프로젝트에 반영합니다">제안 승인</button></div>`;
     }
     if (it.kind === 'member_check') {
+      const rawIt = it.raw || {};
+      const rawMeta = (rawIt.meta && typeof rawIt.meta === 'object') ? rawIt.meta : {};
+      const rawSub = String(rawIt.subtitle || it.reason || '');
+      const isMeDone = rawMeta.me_done === true || /다\s*했대요/.test(rawSub);
+      if (isMeDone) {
+        const mcTid = String(it.targetId || it.refId || rawMeta.task_id || '').trim();
+        const lbl = String(it.title || '팀원이 다 했대요').trim();
+        return `<div class="thr-card-acts">
+          <button type="button" class="btn xs primary" data-hm-act="approve_member_done" data-hm-target-type="task" data-hm-target-id="${esc(mcTid)}" data-hm-inbox-kind="member_check" aria-label="${esc(`${lbl} 확인했어요`)}">확인했어요</button>
+          <button type="button" class="btn xs" data-hm-act="return_member_done" data-hm-target-type="task" data-hm-target-id="${esc(mcTid)}" data-hm-inbox-kind="member_check" aria-label="${esc(`${lbl} 돌려보내기`)}">돌려보내기</button>
+        </div>
+        <div class="hm-inline-slot" hidden></div>
+        <div class="hm-row-err" role="alert" hidden></div>`;
+      }
       return `<div class="thr-card-hint" role="note">${icoSvg('shield', 11)} 주인 컴퓨터의 검증·확인이 필요합니다 — 카드를 누르면 과제 상세가 열립니다.</div>`;
     }
     if (it.kind === 'link_unconfirmed') {
@@ -159,12 +173,30 @@
         };
       }
       if (relInbox.kind === 'member_check') {
+        const mcSub = String(relInbox.subtitle || '');
+        const isMeDone = relInbox.meta?.me_done === true || /다\s*했대요/.test(mcSub);
+        if (isMeDone) {
+          const mcName = String(relInbox.meta?.member_name || '').trim() || (() => {
+            const m = mcSub.match(/([^\s·|]+)님이\s*다\s*했대요/);
+            return (m && m[1]) ? m[1] : '팀원';
+          })();
+          return {
+            kind: 'member_check',
+            targetId: relInbox.ref_id,
+            headline: `${mcName}님이 다 했대요 — 확인해 주세요`,
+            code: '',
+            approveLabel: '확인했어요',
+            isMeDone: true,
+            waitingOn
+          };
+        }
         return {
           kind: 'member_check',
           targetId: relInbox.ref_id,
           headline: `[${relInbox.meta?.task_title || thread.title}] 초대된 팀원 작업의 검증 확인이 필요합니다`,
           code: `task: ${relInbox.ref_id} · 상태: verifying\n팀원 장치가 제출한 증거(evidence)를 주인 컴퓨터에서 확인해야 합니다`,
           approveLabel: '확인 · 과제 상세 열기',
+          isMeDone: false,
           waitingOn
         };
       }
@@ -584,7 +616,9 @@
     const waitBadge = gate.kind === 'task_proposal'
       ? '<span class="db-badge">' + icoSvg('user', 12) + ' 작업 제안 승인 대기</span>'
       : gate.kind === 'member_check'
-        ? '<span class="db-badge db-human">' + icoSvg('shield', 12) + ' 팀원 검증 확인 필요</span>'
+        ? (gate.isMeDone
+          ? '<span class="db-badge db-human">' + icoSvg('user', 12) + ' 팀원이 다 했대요</span>'
+          : '<span class="db-badge db-human">' + icoSvg('shield', 12) + ' 팀원 검증 확인 필요</span>')
         : calmWait
           ? (gate.waitingOn === 'external'
             ? '<span class="db-badge db-calm">⏳ 외부 응답 대기 중</span>'
@@ -606,7 +640,9 @@
       <div class="db-body">${esc(truncText(latestReport, 240))}</div>
       <div class="db-missing-warn" role="note">에이전트가 구체적인 결정 질문·선택지를 아직 등록하지 않았습니다.</div>` : '';
     const approveEffectText = gate.kind === 'member_check'
-      ? '확인 버튼으로 과제 상세를 열어 증거를 검토하고, 문제가 없으면 과제를 완료로 전환할 수 있습니다.'
+      ? (gate.isMeDone
+        ? '확인했어요를 누르면 이 할일이 완료로 처리돼요. 고칠 점이 있으면 아래에서 돌려보낼 수 있어요.'
+        : '확인 버튼으로 과제 상세를 열어 증거를 검토하고, 문제가 없으면 과제를 완료로 전환할 수 있습니다.')
       : unstructuredHuman && !thr?.approve_effect && !thr?.approval_effect
         ? '미등록 — 아래 버튼으로 에이전트에 선택지·효과 정리를 요청하거나 직접 결론을 입력하세요.'
         : prof.approveEffect;
@@ -639,7 +675,7 @@
         <div class="db-actions">
           ${(prof.waitingKind !== 'human' || calmWait) ? `<button type="button" class="btn sm" id="btnWaitSwitchHuman">대표 결정으로 전환</button>` : ''}
           ${unstructuredHuman ? (() => { const briefPending = Boolean(state.briefReqInFlight && thr && state.briefReqInFlight.has(thr.thread_id)); return `<button type="button" class="btn sm primary" id="btnRequestDecisionBrief"${briefPending ? ' disabled' : ''}>${briefPending ? '요청 전송 중...' : '에이전트에 정리 요청'}</button><button type="button" class="btn sm ghost" id="btnMarkExternalWait">외부 대기</button>`; })() : ''}
-          <button type="button" class="btn sm ${unstructuredHuman ? '' : 'primary'}" id="btnInlineApprove" data-gate-kind="${esc(gate.kind)}" data-gate-target="${esc(gate.targetId)}"${openAdrAttr}>${esc(approveLabel)}</button>
+          <button type="button" class="btn sm ${unstructuredHuman ? '' : 'primary'}" id="btnInlineApprove" data-gate-kind="${esc(gate.kind)}" data-gate-target="${esc(gate.targetId)}"${gate.isMeDone ? ' data-me-done="1"' : ''}${openAdrAttr}>${esc(approveLabel)}</button>
           <button type="button" class="btn sm danger-outline" id="btnInlineRejectToggle">반려</button>
           <button type="button" class="btn sm ghost" id="btnInlineSnooze">1시간 보류</button>
         </div>
@@ -1684,12 +1720,25 @@
             await api(`/api/tasks/${encodeURIComponent(target)}/approve-proposal`, { method: 'POST', body: JSON.stringify({}) });
             toast(`${fmtHumanId(target, 'task')} 작업 제안을 승인했습니다.`, 'ok');
           } else if (kind === 'member_check') {
-            toast('검증 확인을 위해 과제 상세를 엽니다. 주인 컴퓨터에서 증거를 확인해 주세요.', 'info');
-            await ensureThreadDetail(state.activeThreadId, true);
-            await refreshAll();
-            const mt = (state.tasks || []).find(x => x.task_id === target);
-            if (mt) await openTaskInspector(mt);
-            return;
+            if (e.currentTarget.dataset.meDone === '1') {
+              const btnEl = e.currentTarget;
+              const doApprove = async () => {
+                await api(`/api/tasks/${encodeURIComponent(target)}/member-check/approve`, {
+                  method: 'POST',
+                  body: JSON.stringify({})
+                });
+                toast('확인했어요.', 'ok');
+              };
+              if (typeof runWithSubmitGuard === 'function') await runWithSubmitGuard(btnEl, doApprove, { busyLabel: '처리하는 중…' });
+              else await doApprove();
+            } else {
+              toast('검증 확인을 위해 과제 상세를 엽니다. 주인 컴퓨터에서 증거를 확인해 주세요.', 'info');
+              await ensureThreadDetail(state.activeThreadId, true);
+              await refreshAll();
+              const mt = (state.tasks || []).find(x => x.task_id === target);
+              if (mt) await openTaskInspector(mt);
+              return;
+            }
           } else if (kind === 'thread_resolve') {
             const selectedOpt = el.querySelector('#inlineWaitCard input[name="dbriefOpt"]:checked');
             const payload = selectedOpt
