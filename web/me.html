@@ -173,6 +173,26 @@
             </div>
           </div>
         </section>
+
+        <section class="panel-card push-card" id="push" aria-labelledby="pushTitle">
+          <div class="push-head">
+            <div class="push-head-copy">
+              <div class="push-title-row">
+                <h2 class="section-title" id="pushTitle">휴대폰 알림</h2>
+                <span class="push-status-pill" id="pushStatusPill">확인 중</span>
+              </div>
+              <p class="panel-desc">확인할 일이 생겼을 때만 잠금 화면에 중립적인 알림을 보내요. 작업 제목이나 민감한 내용은 노출하지 않아요.</p>
+            </div>
+            <label class="push-toggle" for="pushToggleInput">
+              <input type="checkbox" id="pushToggleInput" class="push-toggle-input" role="switch" aria-describedby="pushHint" disabled>
+              <span class="push-toggle-track" aria-hidden="true"></span>
+              <span class="sr-only">휴대폰 알림 켜기 또는 끄기</span>
+            </label>
+          </div>
+          <p class="push-hint" id="pushHint">알림 설정을 불러오는 중입니다...</p>
+          <p class="inline-notice notice-ok push-notice" id="pushNotice" role="status" hidden></p>
+          <p class="inline-error push-error" id="pushError" role="alert" hidden></p>
+        </section>
       </div>
     </main>
   </div>

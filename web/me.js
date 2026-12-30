@@ -98,6 +98,12 @@
     pairCode: "",
     pairUrl: "",
     pairBusy: false,
+    pushConfigLoaded: false,
+    pushServerEnabled: false,
+    pushPublicKey: "",
+    pushSupported: false,
+    pushSubscribed: false,
+    pushBusy: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -2616,6 +2622,13 @@
     await refreshTasks();
     if (!state.signedOut) {
       refreshDevices();
+      loadPushConfig();
+    }
+    if (window.location.hash === "#push") {
+      const pushEl = $("push");
+      if (pushEl && typeof pushEl.scrollIntoView === "function") {
+        pushEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
     }
   }
 
@@ -3085,6 +3098,228 @@
     }
   }
 
+  function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const rawData = window.atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; i += 1) {
+      outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+  }
+
+  function isPushSupported() {
+    return (
+      typeof window !== "undefined" &&
+      "serviceWorker" in navigator &&
+      "PushManager" in window &&
+      "Notification" in window
+    );
+  }
+
+  function setPushNotice(msg) {
+    const node = $("pushNotice");
+    if (!node) return;
+    if (!msg) {
+      node.textContent = "";
+      node.hidden = true;
+      return;
+    }
+    node.textContent = String(msg);
+    node.hidden = false;
+  }
+
+  function renderPushState(options = {}) {
+    const pill = $("pushStatusPill");
+    const input = $("pushToggleInput");
+    const hint = $("pushHint");
+    if (!pill || !input || !hint) return;
+
+    const hintText = options.hint;
+    input.disabled = state.pushBusy || !state.pushServerEnabled || !state.pushSupported;
+    input.checked = Boolean(state.pushSubscribed);
+
+    pill.classList.remove("is-on", "is-muted");
+    if (!state.pushConfigLoaded) {
+      pill.textContent = "확인 중";
+      pill.classList.add("is-muted");
+      hint.textContent = hintText || "알림 설정을 불러오는 중입니다...";
+      return;
+    }
+    if (!state.pushServerEnabled) {
+      pill.textContent = "꺼짐(서버)";
+      pill.classList.add("is-muted");
+      hint.textContent = hintText || "서버에 알림 설정(VAPID 키)이 아직 꺼져 있어요";
+      return;
+    }
+    if (!state.pushSupported) {
+      pill.textContent = "미지원";
+      pill.classList.add("is-muted");
+      hint.textContent = hintText || "이 브라우저에서는 휴대폰 알림을 지원하지 않아요";
+      return;
+    }
+    if (Notification.permission === "denied") {
+      pill.textContent = "권한 차단";
+      pill.classList.add("is-muted");
+      input.checked = false;
+      hint.textContent = hintText || "브라우저 알림 권한이 차단되어 있어요. 브라우저 설정에서 허용해 주세요.";
+      return;
+    }
+    if (state.pushSubscribed) {
+      pill.textContent = "켜짐";
+      pill.classList.add("is-on");
+      hint.textContent = hintText || "확인할 일이 생기면 이 기기로 알림을 보내요. 스위치를 누르면 바로 꺼집니다.";
+      return;
+    }
+    pill.textContent = "꺼짐";
+    hint.textContent = hintText || "스위치를 켜면 확인할 일이 생겼을 때 이 기기로 알림을 받아요.";
+  }
+
+  async function loadPushConfig() {
+    state.pushSupported = isPushSupported();
+    state.pushConfigLoaded = false;
+    state.pushServerEnabled = false;
+    state.pushPublicKey = "";
+    state.pushSubscribed = false;
+    showError("pushError", "");
+    setPushNotice("");
+    renderPushState();
+
+    let res;
+    try {
+      res = await apiFetch("/api/push/config");
+    } catch {
+      state.pushConfigLoaded = true;
+      renderPushState({ hint: "서버에 알림 설정(VAPID 키)이 아직 꺼져 있어요" });
+      return;
+    }
+
+    if (res.status === 404 || res.status === 405 || !res.ok || !res.data || res.data.enabled !== true) {
+      state.pushConfigLoaded = true;
+      renderPushState({ hint: "서버에 알림 설정(VAPID 키)이 아직 꺼져 있어요" });
+      return;
+    }
+
+    const publicKey =
+      (typeof res.data.public_key === "string" && res.data.public_key.trim()) ||
+      (typeof res.data.publicKey === "string" && res.data.publicKey.trim()) ||
+      (typeof res.data.vapid_public_key === "string" && res.data.vapid_public_key.trim()) ||
+      (typeof res.data.vapidPublicKey === "string" && res.data.vapidPublicKey.trim()) ||
+      "";
+
+    if (!publicKey) {
+      state.pushConfigLoaded = true;
+      renderPushState({ hint: "서버에 알림 설정(VAPID 키)이 아직 꺼져 있어요" });
+      return;
+    }
+
+    state.pushServerEnabled = true;
+    state.pushPublicKey = publicKey;
+    state.pushConfigLoaded = true;
+
+    if (state.pushSupported) {
+      try {
+        const reg = await navigator.serviceWorker.register("/sw.js");
+        const existing = await reg.pushManager.getSubscription();
+        const serverPrefEnabled =
+          res.data.prefs && typeof res.data.prefs.enabled === "boolean"
+            ? res.data.prefs.enabled
+            : null;
+        state.pushSubscribed = Boolean(existing) && serverPrefEnabled !== false;
+      } catch {
+        state.pushSubscribed = false;
+      }
+    }
+
+    renderPushState();
+  }
+
+  async function handlePushToggleChange(ev) {
+    const input = ev && ev.target ? ev.target : $("pushToggleInput");
+    const wantEnabled = Boolean(input && input.checked);
+    if (!state.pushServerEnabled || !state.pushSupported || state.pushBusy) {
+      renderPushState();
+      return;
+    }
+
+    state.pushBusy = true;
+    showError("pushError", "");
+    setPushNotice("");
+    renderPushState();
+
+    try {
+      if (!wantEnabled) {
+        const prefRes = await apiFetch("/api/push/prefs", {
+          method: "POST",
+          body: JSON.stringify({ enabled: false }),
+        });
+        const reg = await navigator.serviceWorker.getRegistration("/sw.js");
+        const existing = reg ? await reg.pushManager.getSubscription() : null;
+        if (existing) {
+          await apiFetch("/api/push/subscriptions", {
+            method: "DELETE",
+            body: JSON.stringify({ endpoint: existing.endpoint }),
+          }).catch(() => null);
+          await existing.unsubscribe().catch(() => false);
+        }
+        state.pushSubscribed = false;
+        if (!prefRes.ok && prefRes.status !== 404 && prefRes.status !== 405) {
+          showError("pushError", errorTextFrom(prefRes.data, "알림 설정을 저장하지 못했어요. 잠시 후 다시 시도해 주세요."));
+        } else {
+          setPushNotice("휴대폰 알림을 껐어요.");
+        }
+        return;
+      }
+
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        state.pushSubscribed = false;
+        showError("pushError", "브라우저 알림 권한이 허용되지 않았어요.");
+        return;
+      }
+
+      await navigator.serviceWorker.register("/sw.js");
+      const readyReg = await navigator.serviceWorker.ready;
+      let sub = await readyReg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await readyReg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(state.pushPublicKey),
+        });
+      }
+
+      const subRes = await apiFetch("/api/push/subscriptions", {
+        method: "POST",
+        body: JSON.stringify(sub.toJSON()),
+      });
+      if (!subRes.ok) {
+        showError("pushError", errorTextFrom(subRes.data, "알림 구독을 등록하지 못했어요. 잠시 후 다시 시도해 주세요."));
+        state.pushSubscribed = false;
+        return;
+      }
+
+      const prefRes = await apiFetch("/api/push/prefs", {
+        method: "POST",
+        body: JSON.stringify({ enabled: true }),
+      });
+      if (!prefRes.ok && prefRes.status !== 404 && prefRes.status !== 405) {
+        showError("pushError", errorTextFrom(prefRes.data, "알림 설정을 저장하지 못했어요."));
+        state.pushSubscribed = false;
+        return;
+      }
+
+      state.pushSubscribed = true;
+      setPushNotice("휴대폰 알림을 켰어요.");
+    } catch {
+      state.pushSubscribed = false;
+      showError("pushError", "알림 설정을 변경하는 중 문제가 발생했어요. 잠시 후 다시 시도해 주세요.");
+    } finally {
+      state.pushBusy = false;
+      renderPushState();
+    }
+  }
+
   async function handleLogout() {
     showError("topbarError", "");
     const confirmed = window.confirm("로그아웃할까요?\n다시 들어오려면 대표의 새 링크가 필요해요");
@@ -3188,6 +3423,7 @@
       setAccountMenuOpen(false);
       handleLogout();
     });
+    $("pushToggleInput")?.addEventListener("change", handlePushToggleChange);
     $("closedMoreBtn").addEventListener("click", () => {
       state.closedVisibleCount += CLOSED_PAGE_SIZE;
       renderTasks();
