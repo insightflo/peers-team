@@ -286,7 +286,11 @@ CREATE TABLE IF NOT EXISTS task_comments (
   mentions       TEXT NOT NULL DEFAULT '[]',
   evidence_ref   TEXT,
   created_at     INTEGER NOT NULL,
-  entry_kind     TEXT NOT NULL DEFAULT 'comment'
+  entry_kind     TEXT NOT NULL DEFAULT 'comment',
+  delivered_at   INTEGER,
+  delivered_to   TEXT,
+  read_at        INTEGER,
+  read_by        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS project_members (
@@ -697,6 +701,15 @@ pub fn init_db(conn: &Connection) -> Result<(), DbError> {
         &comment_cols,
         "entry_kind",
         "TEXT NOT NULL DEFAULT 'comment'",
+    )?;
+    ensure_column(conn, "task_comments", &comment_cols, "delivered_at", "INTEGER")?;
+    ensure_column(conn, "task_comments", &comment_cols, "delivered_to", "TEXT")?;
+    ensure_column(conn, "task_comments", &comment_cols, "read_at", "INTEGER")?;
+    ensure_column(conn, "task_comments", &comment_cols, "read_by", "TEXT")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_task_comments_undelivered
+           ON task_comments(task_id, created_at)
+           WHERE delivered_at IS NULL;",
     )?;
 
     let area_cols = table_columns(conn, "areas")?;

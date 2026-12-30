@@ -2902,7 +2902,8 @@ pub fn get_task_timeline(conn: &Connection, task_id: &str) -> Result<Vec<Value>,
     // 1. Task comments (worklog / comment / blocker / decision)
     let comment_rows = query_maps(
         conn,
-        "SELECT comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind
+        "SELECT comment_id, task_id, author, body, mentions, evidence_ref, created_at, entry_kind,
+                delivered_at, delivered_to, read_at, read_by
          FROM task_comments WHERE task_id = ? ORDER BY created_at ASC, comment_id ASC",
         &[SqlValue::Text(task_id.to_string())],
     )?;
@@ -2910,9 +2911,15 @@ pub fn get_task_timeline(conn: &Connection, task_id: &str) -> Result<Vec<Value>,
         let at = map_i64(&r, "created_at").unwrap_or(0);
         let mentions = parse_json_str(r.get("mentions"), Value::Array(Vec::new()));
         let kind = map_str(&r, "entry_kind").unwrap_or("comment").to_string();
+        let delivered_at = map_i64(&r, "delivered_at");
+        let read_at = map_i64(&r, "read_at");
         r.insert("mentions".into(), mentions);
         r.insert("type".into(), Value::from(kind));
         r.insert("at".into(), Value::from(at));
+        r.insert(
+            "delivery_status".into(),
+            Value::from(comment_delivery_status(delivered_at, read_at)),
+        );
         entries.push((at, Value::Object(r)));
     }
 
