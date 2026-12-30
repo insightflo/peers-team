@@ -235,7 +235,7 @@ async function run() {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
     const step2Active = document.querySelector('[data-ob-step="device"]')?.classList.contains('is-active');
 
-    // Template secondary copy button present
+    // [10-02] Broken 6-template bundle removed; keep est-time badges check
     const copyTplCount = document.querySelectorAll('[data-ob-copy-tpl]').length;
     const estBadgeCount = document.querySelectorAll('.ob-est-badge').length;
 
@@ -253,7 +253,7 @@ async function run() {
   assert(r07.whyExpanded && r07.whyPanelVisible, 'Inline 30s why-guide toggles cleanly');
   assert(r07.exCount === 4 && r07.draftLen > 10 && r07.chipsHasP0, 'Quick example pills fill draft and update live chips');
   assert(r07.step2Active, 'Keyboard 1-5 navigation activates checklist step');
-  assert(r07.copyTplCount >= 4 && r07.estBadgeCount === 5, 'Template prompt copy buttons & 5 est-time badges present');
+  assert(r07.copyTplCount === 0 && r07.estBadgeCount === 5, 'Broken starter templates removed & 5 est-time badges present');
   await sleep(200);
   await checkOverflow('1440-light-onboarding-home');
 
