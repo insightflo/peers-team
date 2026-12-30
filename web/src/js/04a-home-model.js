@@ -130,6 +130,8 @@
     if (/^(?:decision|question|proposal|blocker|risk|area[-_ ]?violation|thread|task|member_check|merge_pr|check_task|unattributed_check|stalled_assignment|link_unconfirmed|link_conflict)\s*[·|•-]\s*작성\s*:/i.test(s)) return true;
     if (/작성\s*:\s*(?:mcp-|peer-|claude-|codex-|cursor-)/i.test(s)) return true;
     if (/\b(?:mcp-[a-z0-9-]+|peer-[a-z0-9-]+)\b/i.test(s)) return true;
+    if (/(?:^|[\s·|])scope\s*:/i.test(s)) return true;
+    if (/\bmode\s*:\s*(?:two_tier|one_tier|strict|auto|manual|[a-z0-9_-]+)\b/i.test(s)) return true;
     return false;
   }
 
@@ -401,10 +403,8 @@
     if (dueMs === null || !Number.isFinite(dueMs) || dueMs <= 0) return '';
     const d = new Date(dueMs);
     if (Number.isNaN(d.getTime())) return '';
-    const cur = new Date(nowMs);
     const mm = d.getMonth() + 1;
     const dd = d.getDate();
-    if (d.getFullYear() !== cur.getFullYear()) return `${d.getFullYear()}.${mm}.${dd}`;
     return `${mm}월 ${dd}일`;
   }
 
@@ -452,10 +452,12 @@
       return String(a.task_id || a.title || '').localeCompare(String(b.task_id || b.title || ''));
     });
     const top = blockedOnly[0];
+    const waitingTaskIds = hmWaitingIds(top);
     return {
       taskId: String(top.task_id || '').trim() || null,
       title: String(top.title || top.task_id || '').trim(),
-      waitingCount: hmWaitingIds(top).length,
+      waitingCount: waitingTaskIds.length,
+      waitingTaskIds,
     };
   }
 
@@ -535,6 +537,7 @@
     const rawProjects = Array.isArray(opts.projects) ? opts.projects : [];
     const rawAreas = Array.isArray(opts.areas) ? opts.areas : [];
     const rawPeople = Array.isArray(opts.people) ? opts.people : [];
+    const rawThreads = Array.isArray(opts.threads) ? opts.threads : [];
     const scopePid = String(opts.projectId || '').trim();
     const nowMs = (opts.now !== undefined && opts.now !== null && Number.isFinite(Number(opts.now)))
       ? Number(opts.now)
@@ -892,6 +895,10 @@
           subtext,
           milestoneId: String(top.m.milestone_id || '') || null,
           projectId: String(top.m.project_id || scopePid || '') || null,
+          blockerTaskId: blocker ? blocker.taskId : null,
+          blockerTitle: blocker ? blocker.title : null,
+          waitingCount: blocker ? blocker.waitingCount : 0,
+          waitingTaskIds: blocker ? blocker.waitingTaskIds : [],
         };
       } else if (stalledCount > 0) {
         // Rule 3 (+ Rule 4 combined detail when late verified-only milestone also exists)
@@ -908,6 +915,8 @@
             subtext: parts.join(' · '),
             milestoneId: String(lv.m.milestone_id || '') || null,
             projectId: String(lv.m.project_id || scopePid || '') || null,
+            blockedTaskIds: blockedTasks.map(t => String(t.task_id || '')).filter(Boolean),
+            stuckTaskIds: stuckTasks.map(t => String(t.task_id || '')).filter(Boolean),
           };
         } else {
           status = {
@@ -917,6 +926,8 @@
             subtext: parts.join(' · '),
             milestoneId: null,
             projectId: scopePid || null,
+            blockedTaskIds: blockedTasks.map(t => String(t.task_id || '')).filter(Boolean),
+            stuckTaskIds: stuckTasks.map(t => String(t.task_id || '')).filter(Boolean),
           };
         }
       } else if (lateVerifiedOnly.length > 0) {
@@ -933,10 +944,19 @@
         };
       } else if (remainingTasks.length > 0 && last7Done === 0 && liveWorking === 0) {
         // Rule 5 (only when flow.last7.done is explicitly 0 and liveWorking is explicitly 0)
+        // v0.2.8 item 10: 프로젝트를 만든 지 7일이 안 됐으면 "아직 시작한 할일이 없어요"
+        const scopedProjectsForAge = scopePid
+          ? rawProjects.filter(p => p && String(p.project_id || '') === scopePid)
+          : rawProjects.filter(Boolean);
+        const projCreatedTimes = scopedProjectsForAge
+          .map(p => hmFiniteNonNeg(p && p.created_at))
+          .filter(ts => ts !== null && ts > 0);
+        const oldestProjCreated = projCreatedTimes.length > 0 ? Math.min(...projCreatedTimes) : null;
+        const isYoungProject = oldestProjCreated !== null && (nowMs - oldestProjCreated) < 7 * HOME_DAY_MS;
         status = {
           tone: 'muted',
           rule: 5,
-          headline: '7일째 움직임이 없어요',
+          headline: isYoungProject ? '아직 시작한 할일이 없어요' : '7일째 움직임이 없어요',
           subtext: `남은 할일 ${remainingTasks.length}개 · 일하는 중 없음`,
           milestoneId: null,
           projectId: scopePid || null,
@@ -1067,7 +1087,7 @@
           const pct = isEmpty ? null : Math.max(0, Math.min(100, Math.round((seg.done / total) * 100)));
           const segMeta = [
             { key: 'done', label: '끝남', count: seg.done },
-            { key: 'active', label: '진행', count: seg.active },
+            { key: 'active', label: '하는 중', count: seg.active },
             { key: 'verify', label: '검증 기다림', count: seg.verify },
             { key: 'blocked', label: '막힘', count: seg.blocked },
             { key: 'todo', label: '남음', count: seg.todo },
@@ -1176,9 +1196,9 @@
 
     // 4c. Participants (1 row per participant, hides raw device IDs, human assignees never show "신호 없음")
     const pickBestWork = taskList => {
-      if (!taskList || !taskList.length) return { text: '대기 중', count: 0, taskId: null, topStatus: '' };
+      if (!taskList || !taskList.length) return { text: '대기 중', topTitle: '', count: 0, taskId: null, taskIds: [], topStatus: '' };
       const activePool = taskList.filter(t => !hmTaskDone(t.status));
-      if (!activePool.length) return { text: '대기 중', count: 0, taskId: null, topStatus: '' };
+      if (!activePool.length) return { text: '대기 중', topTitle: '', count: 0, taskId: null, taskIds: [], topStatus: '' };
       activePool.sort((a, b) => {
         const ra = HOME_WORK_STATUS_RANK[String(a.status || '').trim().toLowerCase()] ?? 9;
         const rb = HOME_WORK_STATUS_RANK[String(b.status || '').trim().toLowerCase()] ?? 9;
@@ -1189,8 +1209,10 @@
       const title = hmCleanTitle(top.title, top.task_id || '할일');
       return {
         text: activePool.length > 1 ? `${title} +${activePool.length - 1}` : title,
+        topTitle: title,
         count: activePool.length,
         taskId: String(top.task_id || '') || null,
+        taskIds: activePool.map(t => String(t.task_id || '')).filter(Boolean),
         topStatus: String(top.status || '').trim().toLowerCase(),
       };
     };
@@ -1278,11 +1300,15 @@
 
           participants.push({
             key: `agent:${key}`,
+            refId: peerId || key,
+            hostId: hostId || '',
             kind: 'agent',
             name: dispName,
             computer: compLabel,
             currentWork: work.text,
+            currentTaskTitle: work.topTitle,
             currentTaskId: work.taskId,
+            assignedTaskIds: work.taskIds,
             activeCount: work.count,
             statusLabel: st.statusLabel,
             statusTone: st.statusTone,
@@ -1324,11 +1350,15 @@
 
       participants.push({
         key: `human:${key}`,
+        refId: pid || key,
+        hostId: '',
         kind: 'human',
         name,
         computer: invitedByText || (pid === 'owner' ? '직접 참여' : '초대된 팀원'),
         currentWork: work.text,
+        currentTaskTitle: work.topTitle,
         currentTaskId: work.taskId,
+        assignedTaskIds: work.taskIds,
         activeCount: work.count,
         statusLabel: st.statusLabel,
         statusTone: st.statusTone,
@@ -1492,9 +1522,93 @@
     };
 
     const humanRowReason = (rawSub, createdAt, fallback) => {
-      if (!hmIsRawMetaSubtitle(rawSub)) return hmReasonSentence(rawSub, fallback);
+      if (!hmIsRawMetaSubtitle(rawSub)) return hmReasonSentence(String(rawSub || '').replace(/\bdecision\b/gi, '결정'), fallback);
       const waitTxt = hmFormatWaitAge(createdAt, nowMs);
       return waitTxt || fallback;
+    };
+
+    // v0.2.8 item 2: 막힌 까닭을 먼저 표시 ("이전할 서버 비밀번호가 없음 · 할일 2개가 기다려요")
+    const hmBlockedReasonText = (primaryObj, linkedTask, wCnt, createdAt, rawSubtitle) => {
+      const meta = (primaryObj && primaryObj.meta && typeof primaryObj.meta === 'object') ? primaryObj.meta : {};
+      const tMeta = (linkedTask && linkedTask.meta && typeof linkedTask.meta === 'object') ? linkedTask.meta : {};
+      const candidates = [
+        primaryObj && primaryObj.block_reason,
+        meta.block_reason,
+        linkedTask && linkedTask.block_reason,
+        linkedTask && linkedTask.blocked_reason,
+        linkedTask && linkedTask.close_reason,
+        tMeta.block_reason,
+      ];
+      let reason = '';
+      for (const c of candidates) {
+        const txt = String(c || '').replace(/\s+/g, ' ').trim();
+        if (txt && !hmIsRawMetaSubtitle(txt)) {
+          reason = txt.replace(/[.]+$/, '');
+          break;
+        }
+      }
+      if (!reason && rawSubtitle && !hmIsRawMetaSubtitle(rawSubtitle)) {
+        reason = String(rawSubtitle).replace(/\s+/g, ' ').trim().replace(/[.]+$/, '');
+      }
+      const waitSuffix = wCnt > 0 ? `할일 ${wCnt}개가 기다려요` : '';
+      if (reason && waitSuffix) return `${reason} · ${waitSuffix}`;
+      if (reason) return hmReasonSentence(reason, reason);
+      if (waitSuffix) return waitSuffix;
+      const waitTxt = hmFormatWaitAge(createdAt, nowMs);
+      return waitTxt || '진행이 막혀 있어 이유를 확인하고 풀어 줘야 해요.';
+    };
+
+    // v0.2.8 item 3: 같은 할일의 막힘 안건([blocked] …)은 그 할일 한 줄로 합치기
+    const blockedTaskIds = new Set();
+    const blockedTaskCleanTitles = new Set();
+    const registerBlockedTask = (tid, title) => {
+      const id = String(tid || '').trim();
+      if (id) blockedTaskIds.add(id);
+      const cl = hmCleanTitle(title, '').toLowerCase().trim();
+      if (cl && cl.length >= 2) blockedTaskCleanTitles.add(cl);
+    };
+    if (countableTasks) {
+      countableTasks.forEach(t => {
+        if (t && String(t.status || '').trim().toLowerCase() === 'blocked') {
+          registerBlockedTask(t.task_id, t.title);
+        }
+      });
+    }
+    if (scopedInbox) {
+      scopedInbox.forEach(it => {
+        if (!it || String(it.kind || '').trim().toLowerCase() !== 'blocked_task') return;
+        const meta = (it.meta && typeof it.meta === 'object') ? it.meta : {};
+        registerBlockedTask(it.task_id || meta.task_id || it.ref_id, meta.task_title || it.title);
+        if (it.thread_id) linkedBlockedThreadIds.add(String(it.thread_id));
+        if (meta.thread_id) linkedBlockedThreadIds.add(String(meta.thread_id));
+        if (Array.isArray(it.linked_thread_ids)) it.linked_thread_ids.forEach(x => linkedBlockedThreadIds.add(String(x)));
+      });
+    }
+    const threadById = new Map();
+    rawThreads.forEach(th => {
+      if (!th || !th.thread_id) return;
+      const thrId = String(th.thread_id).trim();
+      threadById.set(thrId, th);
+      const thTaskId = String(th.task_id || '').trim();
+      const thKind = String(th.kind || '').trim().toLowerCase();
+      const isBlockedThread = thKind === 'blocker' || /^\[blocked\]/i.test(String(th.title || '').trim());
+      if (isBlockedThread && thTaskId && blockedTaskIds.has(thTaskId)) {
+        linkedBlockedThreadIds.add(thrId);
+      }
+    });
+    const isDuplicateBlockedThread = (thrId, title, taskId) => {
+      const id = String(thrId || '').trim();
+      if (id && linkedBlockedThreadIds.has(id)) return true;
+      const tid = String(taskId || '').trim();
+      if (tid && blockedTaskIds.has(tid)) return true;
+      const rawTitle = String(title || '').trim();
+      const hasBlockedPrefix = /^\[blocked\]\s*/i.test(rawTitle);
+      if (!hasBlockedPrefix) return false;
+      const stripped = hmCleanTitle(rawTitle.replace(/^\[blocked\]\s*/i, ''), '').toLowerCase().trim();
+      if (stripped && blockedTaskCleanTitles.has(stripped)) return true;
+      const thObj = id ? threadById.get(id) : null;
+      if (thObj && thObj.task_id && blockedTaskIds.has(String(thObj.task_id).trim())) return true;
+      return false;
     };
 
     // Pass A: Hub unified inbox items
@@ -1508,21 +1622,17 @@
         const createdAt = hmFiniteNonNeg(it.created_at) ?? 0;
         const projId = String(it.project_id || meta.project_id || scopePid || '').trim();
         const linkedTask = tid ? taskById.get(tid) : null;
+        const areas = Array.from(new Set([
+          it.area_name || meta.area_label || (aid && areaMap.get(aid)) || (linkedTask && resolveTaskAreaName(linkedTask)) || '',
+          ...(Array.isArray(meta.affected_areas) ? meta.affected_areas : []),
+        ].map(x => String(x || '').trim()).filter(Boolean)));
+        const waitAgeLabel = hmFormatWaitAge(createdAt, nowMs);
 
         if (kind === 'blocked_task') {
           if (thrId) linkedBlockedThreadIds.add(thrId);
           if (Array.isArray(it.linked_thread_ids)) it.linked_thread_ids.forEach(x => linkedBlockedThreadIds.add(String(x)));
           const wCnt = waitingCountFor(tid, it.waiting_count ?? meta.waiting_count);
-          const blkReason = String(it.block_reason || meta.block_reason || '').trim();
-          const waitTxt = hmFormatWaitAge(createdAt, nowMs);
-          let reason;
-          if (wCnt > 0) {
-            reason = `${wCnt}개 할일이 막혀 있음`;
-          } else if (blkReason && !hmIsRawMetaSubtitle(blkReason)) {
-            reason = hmReasonSentence(blkReason, waitTxt || '진행이 막혀 있어 이유를 확인하고 풀어 줘야 해요.');
-          } else {
-            reason = humanRowReason(it.subtitle, createdAt, '진행이 막혀 있어 이유를 확인하고 풀어 줘야 해요.');
-          }
+          const reason = hmBlockedReasonText(it, linkedTask, wCnt, createdAt, it.subtitle);
           pushItem({
             key: tid ? `task:${tid}` : `inbox:${it.id}`,
             category: 'blocked',
@@ -1530,6 +1640,8 @@
             severityRank: sevRank(it.severity || 'danger'),
             waitingCount: wCnt,
             createdAt,
+            waitAgeLabel,
+            areas,
             kindLabel: '막힘',
             tone: 'danger',
             title: hmCleanTitle(meta.task_title || it.title, tid || '막힌 할일'),
@@ -1564,6 +1676,8 @@
             severityRank: sevRank(it.severity || 'warn'),
             waitingCount: 0,
             createdAt,
+            waitAgeLabel,
+            areas,
             kindLabel: '연결 확인',
             tone: 'warn',
             title: hmCleanTitle(it.title, '통과가 왔는데 이 할일의 것인지 확실하지 않아요'),
@@ -1619,6 +1733,8 @@
             severityRank: sevRank(it.severity || 'warn'),
             waitingCount: 0,
             createdAt,
+            waitAgeLabel,
+            areas,
             kindLabel: 'fork_id 충돌',
             tone: 'warn',
             title: hmCleanTitle(it.title, '같은 fork_id가 여러 할일에 적혀 있어요'),
@@ -1653,6 +1769,8 @@
             severityRank: sevRank(it.severity || 'warn'),
             waitingCount: 0,
             createdAt,
+            waitAgeLabel,
+            areas,
             kindLabel: '확인 대기',
             tone: 'warn',
             title: hmCleanTitle(meta.task_title || it.title, tid || '확인 대기 할일'),
@@ -1670,7 +1788,12 @@
               ],
           });
         } else if (kind === 'thread') {
-          if (thrId && linkedBlockedThreadIds.has(thrId)) return;
+          const thrObj = thrId ? threadById.get(thrId) : null;
+          if (isDuplicateBlockedThread(thrId, it.title, meta.task_id || (thrObj && thrObj.task_id))) return;
+          const thrAreas = Array.from(new Set([
+            ...areas,
+            ...(thrObj && thrObj.area_name ? [String(thrObj.area_name).trim()] : []),
+          ].filter(Boolean)));
           pushItem({
             key: thrId ? `thread:${thrId}` : `inbox:${it.id}`,
             category: 'decision',
@@ -1678,9 +1801,11 @@
             severityRank: sevRank(it.severity || 'warn'),
             waitingCount: 0,
             createdAt,
+            waitAgeLabel,
+            areas: thrAreas,
             kindLabel: '결정 필요',
             tone: 'warn',
-            title: hmCleanTitle(it.title, thrId || '결정 안건'),
+            title: hmCleanTitle(it.title, '결정 안건'),
             reason: humanRowReason(it.subtitle, createdAt, '사람의 결정이 있어야 다음 단계로 가요.'),
             targetType: 'thread',
             targetId: thrId || String(it.ref_id || ''),
@@ -1693,6 +1818,19 @@
           const isArea = kind === 'area_approval';
           const targetType = isArea ? 'area' : 'task';
           const targetId = isArea ? (aid || String(it.ref_id || '')) : (tid || String(it.ref_id || ''));
+          const areaObj = isArea ? rawAreas.find(a => a && a.area_id === targetId) : null;
+          const areaScopeFolders = (() => {
+            if (!isArea) return [];
+            const rawSub = String(it.subtitle || '');
+            const scopeMatch = rawSub.match(/scope\s*:\s*([^·|]+?)(?:\s*[·|]|$)/i);
+            const rawList = scopeMatch
+              ? scopeMatch[1].split(',')
+              : (Array.isArray(areaObj && areaObj.scope_globs) ? areaObj.scope_globs : []);
+            return Array.from(new Set(rawList.map(g => String(g || '').trim().replace(/\/?\*\*.*$/, '').replace(/\/\*.*$/, '').replace(/\/+$/, '').trim()).filter(Boolean))).slice(0, 3);
+          })();
+          const areaPlainReason = areaScopeFolders.length
+            ? `${areaScopeFolders.join(', ')} 폴더를 맡는 영역이에요. 승인하면 작업을 이어갈 수 있어요.`
+            : '영역 경계를 승인해야 작업을 이어갈 수 있어요.';
           pushItem({
             key: `${targetType}:${targetId || it.id}`,
             category: 'approval',
@@ -1700,14 +1838,14 @@
             severityRank: sevRank(it.severity || 'info'),
             waitingCount: 0,
             createdAt,
+            waitAgeLabel,
+            areas,
             kindLabel: '승인 대기',
             tone: 'info',
             title: hmCleanTitle(isArea ? (it.area_name || it.title) : (meta.task_title || it.title), targetId || '승인 요청'),
-            reason: humanRowReason(
-              it.subtitle,
-              createdAt,
-              isArea ? '영역 경계를 승인해야 작업을 이어갈 수 있어요.' : '제안된 할일을 승인하면 진행 목록에 올라가요.'
-            ),
+            reason: isArea
+              ? (hmIsRawMetaSubtitle(it.subtitle) ? areaPlainReason : humanRowReason(it.subtitle, createdAt, areaPlainReason))
+              : humanRowReason(it.subtitle, createdAt, '제안된 할일을 승인하면 진행 목록에 올라가요.'),
             targetType,
             targetId,
             projectId: projId || null,
@@ -1728,6 +1866,8 @@
             severityRank: sevRank(it.severity || 'warn'),
             waitingCount: 0,
             createdAt,
+            waitAgeLabel,
+            areas,
             kindLabel: '신호 없음',
             tone: 'warn',
             title: hmCleanTitle(meta.task_title || it.title, tid || '시작되지 않은 할일'),
@@ -1747,6 +1887,8 @@
             severityRank: sevRank(it.severity || 'warn'),
             waitingCount: 0,
             createdAt,
+            waitAgeLabel,
+            areas,
             kindLabel: '검증 기다림',
             tone: 'muted',
             title: hmCleanTitle(meta.task_title || it.title, tid || '검증 기다림'),
@@ -1774,13 +1916,8 @@
 
         if (st === 'blocked') {
           const wCnt = waitingCountFor(tid, t.waiting_count);
-          const blkReason = String(t.block_reason || (t.meta && t.meta.block_reason) || '').trim();
-          const waitTxt = hmFormatWaitAge(createdAt, nowMs);
-          const reason = wCnt > 0
-            ? `${wCnt}개 할일이 막혀 있음`
-            : (blkReason && !hmIsRawMetaSubtitle(blkReason)
-              ? hmReasonSentence(blkReason, waitTxt || '진행이 막혀 있어 이유를 확인하고 풀어 줘야 해요.')
-              : (waitTxt || '진행이 막혀 있어 이유를 확인하고 풀어 줘야 해요.'));
+          const reason = hmBlockedReasonText(t, t, wCnt, createdAt, '');
+          const tAreas = t.area_name || t.area_id ? [resolveTaskAreaName(t)] : [];
           pushItem({
             key: `task:${tid}`,
             category: 'blocked',
@@ -1788,9 +1925,11 @@
             severityRank: 0,
             waitingCount: wCnt,
             createdAt,
+            waitAgeLabel: hmFormatWaitAge(createdAt, nowMs),
+            areas: tAreas,
             kindLabel: '막힘',
             tone: 'danger',
-            title: hmCleanTitle(t.title, tid),
+            title: hmCleanTitle(t.title, '막힌 할일'),
             reason,
             targetType: 'task',
             targetId: tid,
@@ -1814,9 +1953,11 @@
             severityRank: 1,
             waitingCount: 0,
             createdAt,
+            waitAgeLabel: hmFormatWaitAge(createdAt, nowMs),
+            areas: t.area_name || t.area_id ? [resolveTaskAreaName(t)] : [],
             kindLabel: '확인 대기',
             tone: 'warn',
-            title: hmCleanTitle(t.title, tid),
+            title: hmCleanTitle(t.title, '확인 대기 할일'),
             reason: hasPr ? 'PR이 붙어 있어 내용을 확인한 뒤 마감해 주세요.' : '검증이 끝났으니 확인하고 마감하면 완료돼요.',
             targetType: 'task',
             targetId: tid,
@@ -1838,9 +1979,11 @@
             severityRank: 1,
             waitingCount: 0,
             createdAt,
+            waitAgeLabel: hmFormatWaitAge(createdAt, nowMs),
+            areas: t.area_name || t.area_id ? [resolveTaskAreaName(t)] : [],
             kindLabel: '신호 없음',
             tone: 'warn',
-            title: hmCleanTitle(t.title, tid),
+            title: hmCleanTitle(t.title, '신호 없는 할일'),
             reason: hmStuckReason(t),
             targetType: 'task',
             targetId: tid,
@@ -1857,9 +2000,11 @@
             severityRank: 2,
             waitingCount: 0,
             createdAt,
+            waitAgeLabel: hmFormatWaitAge(createdAt, nowMs),
+            areas: t.area_name || t.area_id ? [resolveTaskAreaName(t)] : [],
             kindLabel: '승인 대기',
             tone: 'info',
-            title: hmCleanTitle(t.title, tid),
+            title: hmCleanTitle(t.title, '승인 대기 할일'),
             reason: hmFormatWaitAge(createdAt, nowMs) || '제안된 할일을 승인하면 진행 목록에 올라가요.',
             targetType: 'task',
             targetId: tid,
@@ -1876,9 +2021,11 @@
             severityRank: 2,
             waitingCount: 0,
             createdAt,
+            waitAgeLabel: hmFormatWaitAge(createdAt, nowMs),
+            areas: t.area_name || t.area_id ? [resolveTaskAreaName(t)] : [],
             kindLabel: '검증 기다림',
             tone: 'muted',
-            title: hmCleanTitle(t.title, tid),
+            title: hmCleanTitle(t.title, '검증 기다림'),
             reason: hmFormatWaitAge(createdAt, nowMs) || '다른 에이전트의 검증을 기다리고 있어요.',
             targetType: 'task',
             targetId: tid,
@@ -1892,7 +2039,7 @@
     }
 
     const filteredQueue = queue.filter(it => {
-      if (it.category === 'decision' && it.targetId && linkedBlockedThreadIds.has(it.targetId)) return false;
+      if (it.category === 'decision' && isDuplicateBlockedThread(it.targetId, it.title, null)) return false;
       if (it.category === 'waiting_verify' && it.targetId && linkUnconfirmedTaskIds.has(it.targetId)) return false;
       return true;
     });
@@ -2030,6 +2177,9 @@
         doneTasks,
         totalTasks,
         lateMilestones,
+        lateMilestoneIds: lateEntries
+          ? lateEntries.map(e => String((e.m && e.m.milestone_id) || '')).filter(Boolean)
+          : [],
         atRiskMilestones,
         inboxCount,
         liveWorking,

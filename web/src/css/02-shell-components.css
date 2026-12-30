@@ -30,7 +30,6 @@
   box-shadow:0 10px 28px rgba(15,23,42,.2);padding:6px;display:flex;flex-direction:column;gap:4px;
 }
 .w2-foot-pop>.btn{width:100%;justify-content:flex-start;text-align:left}
-.icon-rail .r-num{display:none}
 .top-left .pill-select:first-of-type{min-width:210px;max-width:310px}
 .top-left .pill-select:first-of-type select{max-width:255px}
 .grid-4.pf-grid-single{grid-template-columns:minmax(0,680px)}
@@ -198,44 +197,8 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
    ========================================================= */
 .shell-body{
   display:flex;min-height:0;overflow:hidden;
-  padding:8px 10px 0 0;gap:10px;
+  padding:8px 10px 0 10px;gap:10px;
 }
-
-/* 좌측 아이콘 레일 (48px) — 하단 L-바와 연속 연결 */
-.icon-rail{
-  width:48px;flex-shrink:0;
-  background:var(--surface);
-  border-right:1px solid var(--border);
-  border-top:1px solid var(--border);
-  border-top-right-radius:14px;
-  display:flex;flex-direction:column;align-items:center;
-  padding:8px 0 9px;gap:4px;
-  position:relative;z-index:26;margin-bottom:-1px;
-}
-.icon-rail::before{
-  content:"";position:absolute;left:0;right:0;bottom:0;height:2px;
-  background:var(--surface);pointer-events:none;
-}
-.icon-rail::after{
-  content:"";position:absolute;right:-14px;bottom:0;width:14px;height:14px;
-  background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' shape-rendering='geometricPrecision'%3E%3Cpath d='M0.5 0C0.5 7.456 6.544 13.5 14 13.5' fill='none' stroke='rgba(20,38,30,0.045)' stroke-width='3.5'/%3E%3Cpath d='M0 0L0.5 0C0.5 7.456 6.544 13.5 14 13.5L14 14L0 14Z' fill='%23ffffff'/%3E%3Cpath d='M0.5 0C0.5 7.456 6.544 13.5 14 13.5' fill='none' stroke='%23dde5e0' stroke-width='1'/%3E%3C/svg%3E") no-repeat 0 0 / 14px 14px;
-  pointer-events:none;
-}
-.rail-btn{
-  width:36px;height:36px;border-radius:var(--r-card);border:0;background:transparent;
-  color:var(--soft);display:flex;flex-direction:column;align-items:center;justify-content:center;
-  gap:1px;position:relative;transition:background-color .15s ease,border-color .15s ease,color .15s ease;
-}
-.rail-btn:hover{background:var(--surface-3);color:var(--text)}
-.rail-btn.active{background:var(--charcoal);color:#fff}
-.rail-btn .r-num{font:700 8.5px var(--mono);opacity:.75;line-height:1}
-.rail-btn svg{width:16px;height:16px}
-.rail-badge{
-  position:absolute;top:3px;right:3px;min-width:14px;height:14px;padding:0 3px;
-  border-radius:var(--r-pill);background:var(--amber);color:#fff;font:700 8.5px var(--mono);
-  display:grid;place-items:center;border:1.5px solid var(--surface);
-}
-.rail-spacer{flex:1}
 
 /* 접기 가능한 서브트리 사이드바 (210px) */
 .sub-sidebar{
@@ -330,6 +293,7 @@ details.onb-adv summary{cursor:pointer;font-size:11.5px;font-weight:600;color:va
   display:flex;flex-direction:column;overflow:hidden;position:relative;
 }
 .main-scroll{flex:1;min-height:0;overflow-y:auto;padding:14px 16px 24px;display:flex;flex-direction:column;gap:12px}
+#mainView > *{flex-shrink:0}
 
 /* 우측 고정 인스펙터 (410px, 둥근 순백 면, 오버레이 절대 금지!) */
 .inspector{
