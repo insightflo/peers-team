@@ -25,6 +25,7 @@ mod flow;
 mod auth_mcp;
 mod people;
 mod idempotency;
+mod push;
 
 pub use schema::*;
 pub use projects::*;
@@ -37,6 +38,7 @@ pub use flow::*;
 pub use auth_mcp::*;
 pub use people::*;
 pub use idempotency::*;
+pub use push::*;
 
 #[cfg(test)]
 mod onboarding_tests;

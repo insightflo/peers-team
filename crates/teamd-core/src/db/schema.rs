@@ -407,6 +407,41 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   created_at    INTEGER NOT NULL,
   PRIMARY KEY (scope, key)
 );
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  sub_id       TEXT PRIMARY KEY,
+  endpoint     TEXT NOT NULL UNIQUE,
+  p256dh       TEXT NOT NULL,
+  auth         TEXT NOT NULL,
+  person_id    TEXT,
+  host_id      TEXT,
+  user_agent   TEXT,
+  enabled      INTEGER NOT NULL DEFAULT 1,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  last_sent_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_person
+  ON push_subscriptions(person_id);
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_host
+  ON push_subscriptions(host_id);
+
+CREATE TABLE IF NOT EXISTS push_prefs (
+  principal_key    TEXT PRIMARY KEY,
+  enabled          INTEGER NOT NULL DEFAULT 1,
+  quiet_start_hour INTEGER,
+  quiet_end_hour   INTEGER,
+  updated_at       INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS push_dedup (
+  principal_key TEXT NOT NULL,
+  task_id       TEXT NOT NULL,
+  event_kind    TEXT NOT NULL,
+  sent_at       INTEGER NOT NULL,
+  PRIMARY KEY (principal_key, task_id, event_kind)
+);
 "#;
 
 /// Open a SQLite connection configured for WAL mode, foreign keys, and busy timeout.
