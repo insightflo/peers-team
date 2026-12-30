@@ -2762,16 +2762,28 @@ fn access_pairing_exchange_single_use_and_rate_limit_e2e() {
     assert_eq!(session["cloudflare_enabled"], false);
     assert_eq!(session["device_bound"], false);
 
-    // 2. Anonymous pair in open mode (bootstrap): 10-minute XXXX-XXXX code.
+    // 2. Anonymous pair in open mode (bootstrap): 5-minute XXXX-XXXX code.
     let (code, pair_res) = issue_pairing_code(&base, &[]);
     assert_eq!(code.len(), 9);
     assert_eq!(&code[4..5], "-");
     let expires_at = pair_res["expires_at"].as_i64().unwrap();
     let ttl = pair_res["ttl_sec"].as_i64().unwrap();
-    assert_eq!(ttl, 600);
+    assert_eq!(ttl, 300);
     let now = db::now_ms();
-    assert!(expires_at > now && expires_at <= now + 600_000);
+    assert!(expires_at > now && expires_at <= now + 300_000);
     assert_eq!(pair_res["pair_fragment"], format!("#pair={code}"));
+
+    // 2b. Non-positive ttl_sec also defaults to 5 minutes (300s).
+    for bad_ttl in [0, -10] {
+        let (s, _, res) = http_json_with_headers(
+            "POST",
+            &format!("{base}/api/access/pair"),
+            Some(json!({"ttl_sec": bad_ttl})),
+            &[],
+        );
+        assert_eq!(s, 201, "pair with ttl_sec={bad_ttl} failed: {res:?}");
+        assert_eq!(res["ttl_sec"], 300, "ttl_sec={bad_ttl} must default to 300s");
+    }
 
     // 3. Exchange (browser mode) -> HttpOnly cookie + credential.
     let (s, set_cookie, ex) = http_json_with_headers(
